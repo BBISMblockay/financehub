@@ -24,7 +24,7 @@ vm.runInNewContext(
 
 const api = window.SiloTodayBoard;
 assert.ok(api && api.boot, 'the page needs a boot');
-const { REQUIRED, ORDER, HREF_OK, keeps, fill, shown, blocksOf, state } = api._internals;
+const { REQUIRED, ORDER, HREF_OK, hrefOk, keeps, fill, shown, blocksOf, state } = api._internals;
 
 // ------------------------------------------------------------- one job only
 // Blake, 2026-12-11: "This page looks like just suite department lists."
@@ -35,7 +35,14 @@ assert.equal(ORDER.join(','), 'decision,evidence,moved,quiet,followup,link',
   'the decision leads, its evidence follows, then what moved, the quiet line, where to go next, and last the hand-offs between them');
 
 // --------------------------------------------------------- the kind contract
-assert.equal(Object.keys(REQUIRED).sort().join(','), 'decision,evidence,followup,link,moved,quiet');
+assert.equal(Object.keys(REQUIRED).sort().join(','), 'coverage,decision,evidence,followup,link,moved,quiet');
+// Coverage is a contract like the others, and is NOT in the order a job is
+// drawn in: it belongs to no job, so a job can never draw it by accident.
+assert.equal(REQUIRED.coverage.join(','), 'area,checks,wired,asks,state');
+assert.ok(!ORDER.includes('coverage'), 'coverage is found by its kind, never drawn inside a job');
+assert.equal(keeps('coverage', [{ area: 'a', checks: '0', wired: '0', asks: '3', state: 'nothing is watching it' }]), true);
+assert.equal(keeps('coverage', [{ area: 'a', checks: '0', wired: '0', state: 'x' }]), false,
+  'a coverage row with no ask figure is a lens with a column renamed under it');
 // A hand-off names the two checks it runs between and the state measured on
 // it. A link row missing any of the three is a wire drawn between things the
 // reader cannot see, so the block is counted broken rather than half-drawn.
@@ -90,16 +97,54 @@ assert.equal(shown('\n  select 1 where c = {{company}}\n'), 'select 1 where c = 
 
 // --------------------------------------------------------------- the link
 // open_href arrives from a table row, so it is matched rather than trusted.
+// Every href goes through hrefOk: the pattern allows one folder down (Affiliate
+// Studio lives at /v2/affiliates/index.html), and because a dot is a legal
+// file-name character the dot-dot refusal is a second condition beside it.
 for (const ok of ['/v2/request_manager.html', '/v2/launch-calendar.html',
-  '/v2/inventory.html', '/v2/po-builder.html?po_id=abc-123']) {
-  assert.equal(HREF_OK.test(ok), true, `${ok} is one of SILO's own pages`);
+  '/v2/inventory.html', '/v2/po-builder.html?po_id=abc-123', '/v2/affiliates/index.html']) {
+  assert.equal(hrefOk(ok), true, `${ok} is one of SILO's own pages`);
 }
 for (const no of ['javascript:alert(1)', 'https://example.com/v2/x.html',
-  '//example.com/v2/x.html', '/v2/../pages/login.html', '/pages/login.html',
+  '//example.com/v2/x.html', '/v2/../pages/login.html', '/v2/a/../../pages/login.html',
+  '/v2/../../etc/x.html', '/pages/login.html', '/v2//x.html',
   '/v2/x.html"onmouseover="alert(1)', '/v2/x.html?a=<script>', 'data:text/html,x',
   ' /v2/x.html', '/v2/x.html ']) {
-  assert.equal(HREF_OK.test(no), false, `${no} must not become a link`);
+  assert.equal(hrefOk(no), false, `${no} must not become a link`);
 }
+assert.equal(HREF_OK.test('/v2/../pages/login.html'), true,
+  'the pattern alone allows a dot-dot path -- which is exactly why hrefOk refuses it separately');
+
+// -------------------------------------------------------------- audiences
+// Blake, 2026-12-12: "Should be owner executive cant just be one person?" An
+// audience is read off the jobs, in the order their first job sits, and a job
+// with no audience reads as the owner's.
+const { audiences, audienceOf, jobsOf, coverageBlock } = api._internals;
+state.jobs = [
+  { job_key: 'a', slot: 10, audience: 'owner', audience_label: 'Owner' },
+  { job_key: 'b', slot: 20, audience: 'executive', audience_label: 'Executive' },
+  { job_key: 'c', slot: 30, audience: 'owner', audience_label: 'Owner' },
+  { job_key: 'd', slot: 40, audience: 'buying', audience_label: null },
+  { job_key: 'e', slot: 50 },
+];
+assert.equal(audiences().map((a) => a.key + ':' + a.label).join(','),
+  'owner:Owner,executive:Executive,buying:buying',
+  'one pill per audience, in slot order, and an unlabelled one is shown under its own key rather than hidden');
+assert.equal(audienceOf({}), 'owner', 'a job carrying no audience is the owner\'s');
+assert.equal(jobsOf('owner').map((j) => j.job_key).join(','), 'a,c,e');
+assert.equal(jobsOf('nobody').length, 0);
+state.jobs = null;
+
+// The coverage block is found by its KIND with no job on it -- a coverage row
+// filed under a job is a job's block, not the lens.
+state.blocks = [
+  { block_key: 'x', job_key: 'j', kind: 'coverage' },
+  { block_key: 'y', job_key: null, kind: 'evidence' },
+  { block_key: 'z', job_key: null, kind: 'coverage' },
+];
+assert.equal(coverageBlock().block_key, 'z');
+state.blocks = [{ block_key: 'x', job_key: 'j', kind: 'coverage' }];
+assert.equal(coverageBlock(), null, 'no job-less coverage block, no lens');
+state.blocks = null;
 
 // -------------------------------------------------------- what the page reads
 // Order is the page's, not the rows': a migration that ships a decision at
@@ -203,5 +248,14 @@ state.readAt = { j: new Date(Date.now() - 90 * 60 * 1000) };
 assert.equal(clockText('j'), 'looked 1 hour ago');
 assert.ok(RELOOK_MS >= 60 * 1000 && RELOOK_MS <= 30 * 60 * 1000,
   'it looks again on a human interval, not a hammering one');
+
+// The ask bar is drawn from text: a thousands separator must not shrink it, and
+// something unreadable draws an EMPTY bar, never a full one.
+const { askCount } = api._internals;
+assert.equal(askCount('1,442'), 1442);
+assert.equal(askCount('220'), 220);
+assert.equal(askCount(null), 0);
+assert.equal(askCount('n/a'), 0);
+assert.equal(askCount('-4'), 0);
 
 console.log('today-board unit checks passed');

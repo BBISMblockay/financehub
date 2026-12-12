@@ -32,7 +32,10 @@ alter table public.silo_board_blocks
                   --   evidence  claim                     (detail extra)
                   --   moved     label, value              (note extra)
                   --   followup  label, open_href
-                  'decision', 'evidence', 'moved', 'followup', 'link'));
+                  'decision', 'evidence', 'moved', 'followup', 'link',
+                  -- coverage: 20261212080000. Listed here because the rebuild
+                  -- replays this file after that one's rows exist.
+                  'coverage'));
 
 alter table public.silo_board_blocks drop constraint if exists silo_board_blocks_title_len;
 alter table public.silo_board_blocks

@@ -96,7 +96,12 @@ const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanyto
   'followoffsite', 'followunlinked', 'nodocknote', 'barecount',
   // PR 4, the circuit: the hand-offs between the checks.
   'linkoffring', 'linkbadstate', 'linkmarkless', 'linkalwaysbroken',
-  'costanywhere', 'giveawayanywhere'];
+  'costanywhere', 'giveawayanywhere',
+  // PR 5, the audience, the second loop and the coverage lens.
+  'areawritegrant', 'areaanycompany', 'areaoffsitehref', 'oneaudience',
+  'coverageblind', 'coverageloose', 'coverageaskanycompany', 'coverageaskforever',
+  'moneyalwaysflow', 'moneynoamountok', 'coveragewiredalways', 'coveragewiredprefix',
+  'moneyquotesmirror', 'moneydollarminus', 'coveragecountspastes'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -385,6 +390,38 @@ insert into public.inventory_on_hand_current_v (company_entity_id, product_title
 `);
 
 // ---------------------------------------------------------------------------
+// The questions the coverage lens counts, and the RLS that decides how many of
+// them a reader can see at all. On production silo_chat_audit_log is readable
+// row by row -- your own, or everybody's if you are an exec or the owner -- so
+// the ask figure is the demand THE READER CAN SEE. Modelled here, because a
+// lens that silently showed one person's questions as the workspace's demand
+// would be wrong in the direction nobody checks.
+await db.exec(`
+create function public.is_exec_or_owner() returns boolean language sql stable as
+  $$ select coalesce(nullif(current_setting('test.exec', true), '')::boolean, false) $$;
+create table public.silo_chat_audit_log (
+  id uuid primary key default gen_random_uuid(), company_entity_id uuid,
+  created_by uuid, question text, status text,
+  created_at timestamptz default now());
+alter table public.silo_chat_audit_log enable row level security;
+create policy chat_read on public.silo_chat_audit_log for select to authenticated
+  using (company_entity_id = public.active_company_id()
+         and (created_by = auth.uid() or public.is_exec_or_owner()));
+grant select on public.silo_chat_audit_log to authenticated;
+insert into public.silo_chat_audit_log (company_entity_id, created_by, question, created_at) values
+  ('${A}', '${UA}', 'what stock is on hand for the new drop', now() - interval '2 days'),
+  ('${A}', '${UA}', 'which purchase order is late', now() - interval '3 days'),
+  ('${A}', '${UB}', 'how much is past due in payment requests', now() - interval '4 days'),
+  ('${A}', '${UB}', 'which vendor has the most open purchase orders', now() - interval '5 days'),
+  -- A pasted report naming every area at once. Over 400 characters, so it is
+  -- not an ask about any one of them.
+  ('${A}', '${UA}', 'Summarise this: ' || repeat('purchase order vendor stock launch payment request ', 12), now() - interval '1 day'),
+  -- Outside the 120-day window, so it counts for nothing.
+  ('${A}', '${UA}', 'what is our return rate', now() - interval '200 days'),
+  -- Another workspace's question, which must never land in this one's demand.
+  ('${B}', '${UB}', 'how much is past due in payment requests', now() - interval '2 days');
+`);
+
 const MIGRATION = new URL('../../supabase/migrations/20261211090000_silo_board_blocks.sql',
   import.meta.url);
 const MIGRATION2 = new URL('../../supabase/migrations/20261211120000_silo_board_business_date.sql',
@@ -407,6 +444,12 @@ const MIGRATION5 = new URL('../../supabase/migrations/20261212000000_silo_board_
 // The hand-offs between the checks are DATA, one declared query, so they are
 // here with the rest.
 const MIGRATION6 = new URL('../../supabase/migrations/20261212020000_silo_board_circuit.sql',
+  import.meta.url);
+
+// PR 5: the board gets an AUDIENCE, a second loop, and a lens that says what
+// nothing is watching. Blake, 2026-12-12: "Should be owner executive cant just
+// be one person?" and "Def cool how to ensure all be captured".
+const MIGRATION7 = new URL('../../supabase/migrations/20261212080000_silo_board_audiences.sql',
   import.meta.url);
 
 function mutate(sql) {
@@ -680,6 +723,78 @@ $q$),
     swap("case when (select total from m) = 0 then 'weak'\nwhen (select priced from m) < (select total from m) then 'weak' else 'flow' end",
       "case when true then 'weak' else 'flow' end");
   }
+  if (MUT === 'areawritegrant') {
+    // A browser able to write an area could file every check under an area of
+    // its own and the lens would report full coverage.
+    swap('grant select on public.silo_board_areas to authenticated;',
+      'grant select, insert, update on public.silo_board_areas to authenticated;');
+  }
+  if (MUT === 'areaanycompany') {
+    swap("using (active and (company_entity_id is null or company_entity_id = public.active_company_id()));",
+      'using (active);');
+  }
+  if (MUT === 'areaoffsitehref') {
+    swap("check (open_href is null\n           or (open_href ~ '^/v2/[A-Za-z0-9._/-]+\\.html$' and position('..' in open_href) = 0))",
+      'check (open_href is null or true)');
+  }
+  if (MUT === 'oneaudience') {
+    // Both loops under one audience: the switcher then has nothing to switch.
+    swap("values ('job.money', null, 'Is the money moving?', 20, 'executive', 'Executive')",
+      "values ('job.money', null, 'Is the money moving?', 20, 'owner', 'Owner')");
+  }
+  if (MUT === 'coverageblind') {
+    // Every area reads watched, so an area nothing is watching looks covered.
+    swap("case when checks = 0 then 'nothing is watching it'\nwhen wired = 0 then 'watched, not on a loop'\nelse 'watched' end as state",
+      "'watched' as state");
+  }
+  if (MUT === 'coverageloose') {
+    // The checks filed under no area stop being counted anywhere.
+    swap("from u where loose > 0) z", 'from u where false) z');
+  }
+  if (MUT === 'coveragewiredalways') {
+    // Every check reads as being on a loop, so a check no hand-off names is
+    // counted as wired in.
+    swap('position(chr(39) || block_key || chr(39) in (select txt from w)) > 0 as wired', 'true as wired');
+  }
+  if (MUT === 'coveragewiredprefix') {
+    // The bare key, unquoted: a key that is the PREFIX of a key a hand-off
+    // names reads as named itself.
+    swap('position(chr(39) || block_key || chr(39) in (select txt from w)) > 0 as wired',
+      'position(block_key in (select txt from w)) > 0 as wired');
+  }
+  if (MUT === 'coveragecountspastes') {
+    swap("and length(coalesce(q.question, '')) <= 400\n", '');
+  }
+  if (MUT === 'coverageaskanycompany') {
+    // The ask count stops being scoped to the workspace.
+    swap('on q.company_entity_id = {{company}}\nand (q.created_at at time zone', 'on true\nand (q.created_at at time zone');
+  }
+  if (MUT === 'coverageaskforever') {
+    // The window disappears, so a question from last year reads as demand now.
+    swap('>= (select public.silo_business_today()) - 119',
+      '>= (select public.silo_business_today()) - 99999');
+  }
+  if (MUT === 'moneyquotesmirror') {
+    // The decision quoting a balance its own bank check refuses to state --
+    // exactly what the first run on production did.
+    swap("         when (select mirrors from a) > 0\n           then '$' || to_char((select amount from r), 'FM999,999,999') || ' is owed and the bank balance cannot be stated today, so nothing here says it can be covered.'\n",
+      '');
+  }
+  if (MUT === 'moneydollarminus') {
+    swap("(select case when stated < 0 then '-$' else '$' end || to_char(abs(stated), 'FM999,999,999') from a)",
+      "('$' || (select to_char(stated, 'FM999,999,999') from a))");
+  }
+  if (MUT === 'moneyalwaysflow') {
+    // The money loop asserts the first hand-off instead of measuring it.
+    swap("case when (select open_n from r) = 0 then 'flow'\nwhen (select accounts from a) = 0 or (select unreported from a) > 0\nor (select mirrors from a) > 0 then 'break'\nwhen (select stated from a) < (select amount from r) then 'break'\nwhen (select past from r) > 0 then 'weak' else 'flow' end as state",
+      "'flow' as state");
+  }
+  if (MUT === 'moneynoamountok') {
+    // A request carrying no amount stops breaking the loop, so the figure the
+    // first hand-off compares is short and nothing says so.
+    swap("select 'job.money.ev.cost', 'job.money.ev.owed',\ncase when (select no_amount from r) > 0 then 'break' else 'flow' end",
+      "select 'job.money.ev.cost', 'job.money.ev.owed',\n'flow'");
+  }
   if (MUT === 'noplural') {
     swap("when awaiting_receipt = 1 then ' · one is waiting on a receipt being recorded'",
       "when false then ''");
@@ -694,7 +809,8 @@ const migrationSql = mutate(
   + `\n${await readFile(MIGRATION3, 'utf8')}`
   + `\n${await readFile(MIGRATION4, 'utf8')}`
   + `\n${await readFile(MIGRATION5, 'utf8')}`
-  + `\n${await readFile(MIGRATION6, 'utf8')}`);
+  + `\n${await readFile(MIGRATION6, 'utf8')}`
+  + `\n${await readFile(MIGRATION7, 'utf8')}`);
 
 test('A  the migration applies, twice, and the view is invoker-scoped', async () => {
   await db.exec('reset role;');
@@ -768,12 +884,15 @@ test('C  the shape CHECK refuses anything but one self-scoping SELECT', async ()
 test('D  every shipped block satisfies its own rule', async () => {
   await db.exec('reset role;');
   const all = await rows('select * from public.silo_board_blocks order by coalesce(suite, job_key), slot');
-  assert.equal(all.length, 24, 'thirteen suite blocks and eleven job blocks');
+  // Thirteen suite blocks, eleven on the launch loop, seven on the money loop
+  // (20261212080000) and the one coverage block that belongs to no loop.
+  assert.equal(all.length, 32, 'thirteen suite blocks, eighteen job blocks and one coverage block');
   const suites = new Set(['owner', 'marketing', 'finance', 'purchasing']);
   const kinds = new Set(['lead', 'queue', 'numbers', 'bars', 'quiet', 'decision', 'evidence',
-    'moved', 'followup', 'link']);
+    'moved', 'followup', 'link', 'coverage']);
   for (const b of all) {
-    assert.ok(b.suite !== null || b.job_key !== null, `${b.block_key} belongs to neither a suite nor a job`);
+    assert.ok(b.suite !== null || b.job_key !== null || b.kind === 'coverage',
+      `${b.block_key} belongs to neither a suite nor a job`);
     if (b.suite !== null) assert.ok(suites.has(b.suite), `${b.block_key} has an unknown suite`);
     assert.ok(kinds.has(b.kind), `${b.block_key} has an unknown kind`);
     assert.equal(b.company_entity_id, null, `${b.block_key} must ship to every workspace`);
@@ -790,9 +909,13 @@ test('D  every shipped block satisfies its own rule', async () => {
   // The thirteen are kept in the table -- a workspace may have its own row
   // pointing at one, and a migration that deletes rows deletes somebody's --
   // but every one of them is OFF, so nothing draws a department list.
-  for (const b of all.filter((x) => x.job_key === null)) {
+  for (const b of all.filter((x) => x.job_key === null && x.kind !== 'coverage')) {
     assert.equal(b.active, false, `${b.block_key} is a suite block and must ship switched off`);
   }
+  const cov = all.filter((x) => x.kind === 'coverage');
+  assert.equal(cov.length, 1, 'one coverage block, or the lens has two answers');
+  assert.equal(cov[0].active, true, 'the coverage block ships on');
+  assert.equal(cov[0].job_key, null, 'coverage is about every loop, so it belongs to none');
   for (const b of all.filter((x) => x.job_key !== null)) {
     assert.equal(b.active, true, `${b.block_key} is a job block and must ship on`);
   }
@@ -811,8 +934,8 @@ test('E  every shipped query runs and returns what its kind promises', async () 
     const m = line.match(/^\s*(\w+):\s*\[(.*)\]/);
     if (m) contracts[m[1]] = (m[2].match(/'[a-z_]+'/g) || []).map((s) => s.replace(/'/g, ''));
   }
-  assert.ok(Object.keys(contracts).length === 6,
-    'six kinds are declared in v2/today-board.js: decision, evidence, moved, quiet, followup, link');
+  assert.ok(Object.keys(contracts).length === 7,
+    'seven kinds are declared in v2/today-board.js: decision, evidence, moved, quiet, followup, link, coverage');
 
   // The list is read as the owner, because the suite blocks ship switched off
   // and the read policy only returns an active one. Every query is then RUN as
@@ -1055,10 +1178,12 @@ test('G  another workspace reaches none of it', async () => {
   // Ten, not twenty-three: a block with no company ships to every workspace,
   // and the read policy returns the ACTIVE ones -- which is the job's ten,
   // because the thirteen department blocks ship switched off.
-  const blocks = await rows('select block_key from public.silo_board_blocks');
-  assert.equal(blocks.length, 11, 'the job blocks ship to every workspace');
-  assert.ok(blocks.every((b) => b.block_key.startsWith('job.')),
-    'and a client role is served the job, never a department list');
+  // Nineteen since 20261212080000: the money loop's seven and the coverage
+  // block joined the launch loop's eleven.
+  const blocks = await rows('select block_key, kind, job_key from public.silo_board_blocks');
+  assert.equal(blocks.length, 19, 'the job blocks ship to every workspace');
+  assert.ok(blocks.every((b) => b.job_key !== null || b.kind === 'coverage'),
+    'and a client role is served the jobs and the lens, never a department list');
 
   // A company's own block belongs to that company alone. Inserted as the
   // migration would, because no client role can write this table.
@@ -1081,8 +1206,11 @@ test('G  another workspace reaches none of it', async () => {
   // reads nothing rather than reading everything.
   await as(UA, '');
   assert.equal((await rows('select 1 from public.launch_stock_readiness_v')).length, 0);
-  assert.equal((await rows('select 1 from public.silo_board_blocks')).length, 11,
+  assert.equal((await rows('select 1 from public.silo_board_blocks')).length, 19,
     'the blocks themselves are not company data; their ROWS are');
+  // Same for the areas: SILO's vocabulary, shipped to every workspace.
+  assert.equal((await rows('select 1 from public.silo_board_areas')).length, 14,
+    'the areas are not company data either');
 });
 
 test('H  silo_day_count says "1 day", never "1 days"', async () => {
@@ -1145,8 +1273,23 @@ test('I  the verify fragment runs and answers ok', async () => {
   assert.doesNotMatch(followText, /\bb\.kind\b/,
     'the follow-up fragment must not name a column by hand -- that resolves at plan time');
 
+  // The circuit and audience fragments, run too. The circuit one was
+  // reachable but never RUN here, so a fault in it would have waited for the
+  // daily drift check to say so.
+  const circuitText = await readFile(
+    new URL('../../supabase/verify_v2_schema.d/silo_board_circuit.sql', import.meta.url), 'utf8');
+  const audText = await readFile(
+    new URL('../../supabase/verify_v2_schema.d/silo_board_audiences.sql', import.meta.url), 'utf8');
+  assert.ok(readSharedText('verify').includes('silo_board_audiences'),
+    'the audience fragment has to be reachable through the composed verify text');
+  assert.doesNotMatch(audText, /from\s+public\.silo_board_areas/i,
+    'the audience fragment must not read a row of the table its own migration creates');
+  assert.doesNotMatch(audText, /\b[bj]\.(audience|area_key)\b/,
+    'nor name a column its own migration adds -- that resolves at plan time');
+
   const statements = [...splitSqlStatements(text), ...splitSqlStatements(dateText),
-    ...splitSqlStatements(jobText), ...splitSqlStatements(followText)];
+    ...splitSqlStatements(jobText), ...splitSqlStatements(followText),
+    ...splitSqlStatements(circuitText), ...splitSqlStatements(audText)];
   assert.ok(statements.length >= 5, 'the fragments have to contain every check');
   for (const statement of statements) {
     const answer = await rows(statement.text);
@@ -1185,11 +1328,30 @@ test('J  the page and the blocks agree on every kind', async () => {
   const guard = page.match(/var HREF_OK = (\/.*\/);/);
   assert.ok(guard, 'the page must keep its open_href guard');
   const re = new RegExp(guard[1].slice(1, -1));
-  assert.equal(re.test('/v2/request_manager.html'), true);
-  assert.equal(re.test('/v2/po-builder.html?po_id=1'), true);
-  assert.equal(re.test('javascript:alert(1)'), false);
-  assert.equal(re.test('https://example.com/v2/x.html'), false);
-  assert.equal(re.test('/v2/../pages/login.html'), false);
+  // The pattern allows a folder since 20261212080000 (Affiliate Studio lives
+  // one level down), and a dot is a legal file-name character, so the dot-dot
+  // refusal is a SECOND condition in hrefOk -- held here as the page wrote it.
+  const fn = page.match(/function hrefOk\(href\) \{([\s\S]*?)\n  \}/);
+  assert.ok(fn, 'the page must route every href through hrefOk');
+  assert.match(fn[1], /HREF_OK\.test\(href\)/, 'hrefOk must use the pattern');
+  assert.match(fn[1], /href\.indexOf\('\.\.'\) < 0/, 'hrefOk must refuse a dot-dot path');
+  const ok = (h) => re.test(h) && h.indexOf('..') < 0;
+  assert.equal(ok('/v2/request_manager.html'), true);
+  assert.equal(ok('/v2/po-builder.html?po_id=1'), true);
+  assert.equal(ok('/v2/affiliates/index.html'), true);
+  assert.equal(ok('javascript:alert(1)'), false);
+  assert.equal(ok('https://example.com/v2/x.html'), false);
+  assert.equal(ok('/v2/../pages/login.html'), false);
+  assert.equal(ok('/v2/a/../../pages/login.html'), false);
+  assert.equal(ok('//evil.example/v2/x.html'), false);
+  // Nothing but hrefOk may test an href: a second, older test elsewhere in the
+  // file would be a door the dot-dot rule does not guard.
+  assert.equal((page.match(/HREF_OK\.test\(/g) || []).length, 1,
+    'every href goes through hrefOk and nothing else');
+
+  // Coverage is found by its kind, not drawn in a job, so it is held here
+  // rather than by the loop above.
+  assert.match(page, /var COVERAGE = 'coverage'/, 'the page must know the coverage kind');
 });
 
 // ---------------------------------------------------------------------------
@@ -1346,16 +1508,19 @@ test('N  a job is data too, and nobody but a migration can write one', async () 
 
   await as(UA, A);
   const jobs = await rows('select * from public.silo_board_jobs order by slot');
-  assert.equal(jobs.length, 1, 'one job ships: prove it on one real cross-team job first');
-  assert.equal(jobs[0].job_key, 'job.launch');
+  // One job shipped first, by Blake's rule: prove it on one real cross-team
+  // job. Two ship since 20261212080000, one per AUDIENCE -- his call on
+  // 2026-12-12: "Should be owner executive cant just be one person?"
+  assert.deepEqual(jobs.map((j) => j.job_key), ['job.launch', 'job.money']);
   // The question is the words a person asks it in, which is the whole premise:
   // nobody should have to decide whether it is a marketing, buying or finance
   // question before they can read the answer.
   assert.match(jobs[0].question, /^Can we still run the next launch\?$/);
-  assert.equal(jobs[0].company_entity_id, null, 'it ships to every workspace');
-  // Another workspace reads the same shipped job and none of its rows.
+  assert.match(jobs[1].question, /^Is the money moving\?$/);
+  for (const j of jobs) assert.equal(j.company_entity_id, null, `${j.job_key} ships to every workspace`);
+  // Another workspace reads the same shipped jobs and none of its rows.
   await as(UB, B);
-  assert.equal((await rows('select job_key from public.silo_board_jobs')).length, 1);
+  assert.equal((await rows('select job_key from public.silo_board_jobs')).length, 2);
   await as(UA, A);
 });
 
@@ -1684,9 +1849,11 @@ test('U  the follow-up strip is a live count and the page that owns it', async (
 
 test('V  every claim that opens carries the line saying what its rows are not', async () => {
   await as(UA, A);
+  // EVERY job's evidence, not one job's. A second loop shipped with no
+  // provenance line at all and this test, scoped to the first, said nothing.
   const evidence = await rows(`select block_key, subtitle from public.silo_board_blocks
-    where job_key = 'job.launch' and kind = 'evidence' order by slot`);
-  assert.equal(evidence.length, 6);
+    where job_key is not null and kind = 'evidence' order by job_key, slot`);
+  assert.ok(evidence.length >= 10, 'the board has lost evidence blocks');
   for (const b of evidence) {
     assert.ok(b.subtitle && b.subtitle.trim().length >= 30,
       `${b.block_key} opens a query with no line saying what those rows are not`);
@@ -1814,6 +1981,333 @@ test('W  the circuit draws only hand-offs it measured, between checks that are o
     await db.exec('reset role;');
     await db.exec('rollback');
     await as(UA, A);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// PR 5: an AUDIENCE, a second loop, and the lens that says what nothing is
+// watching. Blake, 2026-12-12: "Should be owner executive cant just be one
+// person?" and "Def cool how to ensure all be captured".
+
+const covRows = async () => rows(await jobQuery('board.coverage'));
+
+test('X  an audience is a view, and more than one of them ships', async () => {
+  await db.exec('reset role;');
+  const def = (await one(`select pg_get_constraintdef(c.oid) as def from pg_constraint c
+     where c.conrelid = 'public.silo_board_jobs'::regclass
+       and c.conname = 'silo_board_jobs_audience_shape'`));
+  assert.ok(def, 'the audience has no shape rule at all');
+
+  await as(UA, A);
+  const jobs = await rows(`select job_key, audience, audience_label, slot
+                             from public.silo_board_jobs order by slot`);
+  const auds = [...new Set(jobs.map((j) => String(j.audience)))];
+  // One audience is a page with a switcher that switches nothing, which is
+  // the suite menu this board replaced wearing a different control.
+  assert.ok(auds.length >= 2, `only ${auds.length} audience ships, so the switcher has nothing to do`);
+  assert.equal(String(jobs.find((j) => j.job_key === 'job.launch').audience), 'owner',
+    'the launch loop is what an owner opens');
+  for (const j of jobs) {
+    assert.ok(String(j.audience_label || '').trim().length >= 2,
+      `${j.job_key} has no word for its switcher`);
+  }
+
+  // An audience may not be a permission. Every block still runs through
+  // chat_run_readonly_query as the reader, so the page must not be filtering
+  // by audience in SQL or gating a read on one.
+  const page = await readFile(new URL('../../v2/today-board.js', import.meta.url), 'utf8');
+  assert.match(page, /audience is a VIEW|VIEW and never a permission/,
+    'the page must say in its own file that an audience is not a permission');
+  assert.equal(/\baudience\b[^\n]*\.eq\(/.test(page), false,
+    'an audience must never become a filter on a read');
+});
+
+test('Y  the areas are data, readable and writable by nobody from a browser', async () => {
+  await db.exec('reset role;');
+  assert.equal((await one(`select c.relrowsecurity as rls from pg_class c
+    where c.oid = 'public.silo_board_areas'::regclass`)).rls, true, 'RLS must be on');
+  for (const priv of ['insert', 'update', 'delete']) {
+    assert.equal((await one(
+      `select has_table_privilege('authenticated', 'public.silo_board_areas', $1) as ok`, [priv])).ok,
+      false, `authenticated must not ${priv} an area`);
+  }
+  assert.equal((await one(
+    `select has_table_privilege('anon', 'public.silo_board_areas', 'select') as ok`)).ok, false,
+    'anon must not read an area');
+  assert.equal((await rows(`select p.polcmd from pg_policy p
+    where p.polrelid = 'public.silo_board_areas'::regclass and p.polcmd <> 'r'`)).length, 0,
+    'a write policy would let a browser decide what counts as covered');
+  assert.match((await one(`select pg_get_expr(p.polqual, p.polrelid) as q from pg_policy p
+    where p.polrelid = 'public.silo_board_areas'::regclass and p.polcmd = 'r'`)).q,
+    /active_company_id/, 'an area belongs to every workspace or to one, like a block');
+
+  // The link an area carries is followed by the page, so the table refuses one
+  // that leaves SILO -- and refuses a dot-dot path, which the pattern alone
+  // would allow because a dot is a legal character in a file name.
+  for (const href of ['https://example.com/x.html', '/v2/../secrets.html', 'javascript:x']) {
+    await assert.rejects(
+      db.query(`insert into public.silo_board_areas (area_key, label, ask_pattern, open_href)
+                values ('probe', 'Probe', 'probe', $1)`, [href]),
+      `an area accepted ${href}`);
+  }
+  // And accepts the two shapes SILO actually ships: a page, and a page one
+  // folder down.
+  await db.exec('begin');
+  try {
+    for (const href of ['/v2/tasks.html', '/v2/affiliates/index.html']) {
+      await db.query(`insert into public.silo_board_areas (area_key, label, ask_pattern, open_href)
+                      values ($2, 'Probe', 'probe', $1)`, [href, `probe${href.length}`]);
+    }
+  } finally { await db.exec('rollback'); }
+
+  await as(UA, A);
+  const mine = await rows(`select area_key, label, open_href from public.silo_board_areas order by slot`);
+  assert.ok(mine.length >= 10, 'a coverage lens over a handful of areas is not coverage');
+  const page = await readFile(new URL('../../v2/today-board.js', import.meta.url), 'utf8');
+  for (const a of mine) {
+    if (!a.open_href) continue;
+    // The page checks the href before it follows it; an area whose href the
+    // page would refuse is an area with a dead button.
+    assert.match(String(a.open_href), /^\/v2\/[A-Za-z0-9._/-]+\.html$/,
+      `${a.area_key} points somewhere the page will not follow`);
+  }
+  assert.match(page, /hrefOk\(href\)/, 'the page must run every href through one check');
+});
+
+test('Z  the lens says what nothing is watching, and counts only what you can read', async () => {
+  await as(UA, A);
+  const r = await covRows();
+  assert.ok(r.length >= 10, 'the lens has almost nothing to report');
+  for (const need of ['area', 'checks', 'wired', 'asks', 'state']) {
+    assert.ok(Object.prototype.hasOwnProperty.call(r[0], need),
+      `the coverage block does not return ${need}, which the page requires`);
+  }
+
+  // The point of the whole lens: an area with no check must SAY it is unread.
+  // Returns ships as an area and no check on this board watches it.
+  const blind = r.filter((x) => String(x.state) === 'nothing is watching it');
+  assert.ok(blind.length > 0, 'every area reads as watched, so the lens cannot report a blind spot');
+  for (const b of blind) assert.equal(String(b.checks), '0', `${b.area} is blind with checks on it`);
+
+  // A check a hand-off NAMES is on a loop; one nothing names is not. That is
+  // the ring's own rule, and coverage has to count it the same way or the two
+  // views disagree about the same board.
+  const ap = r.find((x) => String(x.area) === 'Money owed');
+  assert.ok(ap, 'money owed is not an area');
+  assert.ok(Number(String(ap.wired).replace(/,/g, '')) > 0,
+    'the money checks are on a loop and the lens does not know it');
+  const cust = r.find((x) => String(x.area) === 'Customers');
+  assert.ok(cust && Number(String(cust.wired).replace(/,/g, '')) === 0,
+    'an area with no check cannot be on a loop');
+  // An area WITH a check that no hand-off names: watched, and not on a loop.
+  // The money loop's quiet line is filed under the close and nothing names it.
+  const close = r.find((x) => String(x.area) === 'Accounting close');
+  assert.ok(close, 'the close is an area');
+  assert.equal(String(close.checks), '1', 'one check watches the close');
+  assert.equal(String(close.wired), '0', 'and no hand-off names it');
+  assert.equal(String(close.state), 'watched, not on a loop',
+    'a watched area off every loop has to say so, not read as fully watched');
+  // And on an area that is partly wired: the launch's decision, what moved,
+  // the quiet line and the follow-ups are filed under launches and no hand-off
+  // names any of them, so on a loop has to read fewer than its checks.
+  const launches = r.find((x) => String(x.area) === 'Launches');
+  assert.ok(Number(launches.wired) > 0 && Number(launches.wired) < Number(launches.checks),
+    `launches reads ${launches.wired} of ${launches.checks} on a loop`);
+
+  // A check whose key is the PREFIX of a key a hand-off names is not named by
+  // it. Matching the bare key would read it as wired; the quoted key does not.
+  await db.exec('begin');
+  try {
+    await db.exec('reset role;');
+    await db.exec(`insert into public.silo_board_blocks
+                     (block_key, job_key, slot, kind, title, area_key, query)
+                   values ('job.money.ev.co', 'job.money', 99, 'evidence', 'Prefix probe', 'customers',
+                           'select ''probe'' as claim where {{company}} is not null')`);
+    await as(UA, A);
+    const probe = (await covRows()).find((x) => String(x.area) === 'Customers');
+    assert.equal(String(probe.checks), '1', 'the probe is filed under customers');
+    assert.equal(String(probe.wired), '0',
+      'a key that is only the prefix of a named key is not on a loop');
+  } finally {
+    await db.exec('reset role;');
+    await db.exec('rollback');
+    await as(UA, A);
+  }
+
+  // A check filed under no area is in none of the figures above it, so it is
+  // counted in a row of its own rather than rounded away.
+  await db.exec('begin');
+  try {
+    await db.exec('reset role;');
+    await db.exec(`update public.silo_board_blocks set area_key = null
+                    where block_key = 'job.launch.ev.stock'`);
+    await as(UA, A);
+    const loose = (await covRows()).find((x) => String(x.state) === 'in none of the figures above');
+    assert.ok(loose, 'a check filed under no area vanished from the lens');
+    assert.equal(String(loose.checks), '1', 'the uncounted checks are counted');
+  } finally {
+    await db.exec('reset role;');
+    await db.exec('rollback');
+    await as(UA, A);
+  }
+
+  // The ask figure is the demand THE READER CAN SEE. UA can read its own two
+  // questions; as an exec it can read all four in the window, and never the
+  // other workspace's, and never the one outside the window.
+  const asksFor = async (area, list) => {
+    const row = list.find((x) => String(x.area) === area);
+    return Number(String((row || {}).asks || '0').replace(/,/g, ''));
+  };
+  assert.equal(await asksFor('Purchasing and orders', r), 1,
+    'a reader must see their own questions and no more');
+  await db.query('select set_config($1,$2,false)', ['test.exec', 'true']);
+  const execRows = await covRows();
+  assert.equal(await asksFor('Purchasing and orders', execRows), 2,
+    'an exec reads the workspace, and only this workspace');
+  assert.equal(await asksFor('Returns', execRows), 0,
+    'a question outside the window is not demand now');
+  await db.query('select set_config($1,$2,false)', ['test.exec', '']);
+
+  // The query scopes ITSELF, and does not lean on the chat log's policy to do
+  // it: run where RLS does not apply -- the owner, a service role, a future
+  // definer wrapper -- the other workspace's question still must not count.
+  await db.exec('reset role;');
+  const sql = (await one(`select query from public.silo_board_blocks
+                           where block_key = 'board.coverage'`)).query
+    .split('{{company}}').join(`'${A}'::uuid`);
+  const unscoped = await rows(sql);
+  assert.equal(await asksFor('Money owed', unscoped), 1,
+    'the ask count reached into another workspace once RLS was out of the way');
+  await as(UA, A);
+});
+
+test('AA the money loop measures its own hand-offs, and the short figure says so', async () => {
+  await as(UA, A);
+  const links = await jobRows('job.money.links');
+  assert.equal(links.length, 4, 'the money loop is four hand-offs');
+  await db.exec('reset role;');
+  const known = new Set((await rows(
+    `select block_key from public.silo_board_blocks where job_key = 'job.money' and kind = 'evidence'`))
+    .map((r) => r.block_key));
+  await db.exec('set role authenticated;');
+  for (const l of links) {
+    assert.ok(known.has(String(l.from_key)) && known.has(String(l.to_key)),
+      `${l.from_key} -> ${l.to_key} runs between checks that are not on this loop`);
+    assert.ok(['flow', 'weak', 'break'].includes(String(l.state)), `${l.state} is not a drawable state`);
+    if (l.state !== 'flow') {
+      assert.ok(String(l.mark || '').trim().length > 0, `${l.from_key} breaks with nothing written on it`);
+      assert.ok(String(l.mark).length <= 60, 'a mark has to sit on the wire it is drawn on');
+    }
+  }
+
+  // The hand-off that keeps the first one honest. A request carrying no amount
+  // is missing from the figure the first hand-off compares, so the loop breaks
+  // on it rather than reading a short total as good news. Latent on a
+  // workspace where every request carries an amount, which is why it is here.
+  const noAmount = links.find((l) => String(l.from_key) === 'job.money.ev.cost');
+  assert.ok(noAmount, 'the cost hand-off is on the loop');
+  await db.exec('begin');
+  try {
+    await db.exec('reset role;');
+    await db.exec(`insert into public.payment_requests
+                     (company_entity_id, vendor_name, amount_due, workflow_status, created_by)
+                   values ('${A}', 'No Amount Co', null, 'new', '${UA}')`);
+    await as(UA, A);
+    const after = (await jobRows('job.money.links'))
+      .find((l) => String(l.from_key) === 'job.money.ev.cost');
+    assert.equal(String(after.state), 'break',
+      'a request with no amount leaves the figure short and nothing says so');
+    assert.match(String(after.mark), /carry no amount/, 'and the wire has to say which');
+  } finally {
+    await db.exec('reset role;');
+    await db.exec('rollback');
+    await as(UA, A);
+  }
+
+  // Cash that cannot be stated is not cash. With a connected account that has
+  // reported no balance, the first hand-off BREAKS rather than comparing what
+  // is owed against a total that silently reads a null as zero.
+  await db.exec('begin');
+  try {
+    await db.exec('reset role;');
+    await db.exec(`update public.plaid_accounts set current_balance = null
+                    where company_entity_id = '${A}' and type = 'depository'`);
+    await as(UA, A);
+    const owed = (await jobRows('job.money.links'))
+      .find((l) => String(l.from_key) === 'job.money.ev.owed');
+    assert.equal(String(owed.state), 'break', 'a balance nobody reported must not read as cover');
+    assert.match(String(owed.mark), /nobody reported|no account/, 'and the wire says why');
+    const decision = (await jobRows('job.money.decision'))[0];
+    assert.match(String(decision.headline), /nothing here says it can be covered/,
+      'the decision must not claim cover it cannot state');
+  } finally {
+    await db.exec('reset role;');
+    await db.exec('rollback');
+    await as(UA, A);
+  }
+
+  // A balance that is the exact mirror of its own pending rows cannot be
+  // stated -- the bank check says so -- and the decision must not quote it
+  // anyway. On production the first run said "owed against $-233,713 the bank
+  // has stated" beside a bank check refusing to state that very figure.
+  await db.exec('begin');
+  try {
+    await db.exec('reset role;');
+    const acct = await one(`select id, current_balance from public.plaid_accounts
+                             where company_entity_id = '${A}' and type = 'depository' limit 1`);
+    await db.exec(`delete from public.card_transactions where plaid_account_id = '${acct.id}'`);
+    await db.query(`insert into public.card_transactions (company_entity_id, plaid_account_id, amount, provider_status)
+                    values ($1, $2, $3, 'pending')`, [A, acct.id, -Number(acct.current_balance)]);
+    await as(UA, A);
+    const dec = (await jobRows('job.money.decision'))[0];
+    assert.match(String(dec.headline), /cannot be stated today/,
+      'the decision refuses the figure its own bank check refuses');
+    assert.doesNotMatch(String(dec.headline), /the bank has stated|the bank states/,
+      'and never quotes it anyway');
+    const cashEv = (await jobRows('job.money.ev.cash'))[0];
+    assert.match(String(cashEv.claim), /exact mirror/, 'the bank check says why');
+    const w1 = (await jobRows('job.money.links')).find((l) => String(l.from_key) === 'job.money.ev.owed');
+    assert.equal(String(w1.state), 'break', 'and the hand-off from owed to cash breaks on it');
+    assert.match(String(w1.mark), /cannot be stated/, 'saying so on the wire');
+  } finally {
+    await db.exec('reset role;');
+    await db.exec('rollback');
+    await as(UA, A);
+  }
+
+  // An overdrawn account is written -$233,713, never $-233,713.
+  await db.exec('begin');
+  try {
+    await db.exec('reset role;');
+    await db.exec(`delete from public.card_transactions where company_entity_id = '${A}'`);
+    // One account overdrawn, the other empty: the sum is the overdraft.
+    await db.exec(`update public.plaid_accounts set current_balance = -233713
+                    where id = 'ffffffff-0000-4000-8000-000000000001'`);
+    await db.exec(`update public.plaid_accounts set current_balance = 0
+                    where id = 'ffffffff-0000-4000-8000-000000000002'`);
+    await as(UA, A);
+    const dec = (await jobRows('job.money.decision'))[0];
+    assert.doesNotMatch(String(dec.headline), /\$-/, 'a negative figure never reads $-');
+    assert.match(String(dec.headline), /-\$233,713/, 'it reads -$233,713');
+  } finally {
+    await db.exec('reset role;');
+    await db.exec('rollback');
+    await as(UA, A);
+  }
+
+  // One account is one account.
+  const cashOne = (await jobRows('job.money.ev.cash'))[0];
+  assert.doesNotMatch(`${cashOne.claim} ${cashOne.detail}`, /\b1 (cash )?accounts\b/,
+    'never "1 accounts"');
+
+  // Every one of its own blocks answers with the columns its kind promises.
+  for (const key of ['job.money.decision', 'job.money.ev.owed', 'job.money.ev.cash',
+    'job.money.ev.orders', 'job.money.ev.cost', 'job.money.quiet']) {
+    const got = await jobRows(key);
+    assert.ok(got.length > 0, `${key} answered with no row, and the page skips a block with no row`);
+    for (const v of Object.values(got[0])) {
+      assert.notEqual(v, null, `${key} returned a null in a sentence, which draws as nothing at all`);
+    }
   }
 });
 

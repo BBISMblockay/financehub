@@ -93,7 +93,7 @@ const MUTATIONS = {
     '    return text;'],
   // A chip with nowhere to go says nothing, so an href this page will not
   // follow must not become one.
-  followloose: ['/today-board.js', '      if (!href || !HREF_OK.test(href)) return;', ''],
+  followloose: ['/today-board.js', '      if (!href || !hrefOk(href)) return;', ''],
   // The bug Blake photographed: .tb-wrap is a sibling of .bcn-header, which
   // has padding of its own, so without padding here the headline sits flush
   // against the sidebar while the page title is indented.
@@ -119,6 +119,34 @@ const MUTATIONS = {
   // for: those claims then exist nowhere above 861px.
   ringhidesall: ['/today-circuit.css', '.tb-wrap--ring .tb-ev--onring { display: none; }',
     '.tb-wrap--ring .tb-ev { display: none; }'],
+  // PR 5: the audience, the nodes that travel, and the coverage lens.
+  // A switcher that is never drawn leaves the page on one loop for good.
+  noswitch: ['/today-board.js', '    if (list.length > 1) {\n      var seg', '    if (false) {\n      var seg'],
+  // A press on an audience that moves the pill and leaves the loop where it was.
+  audiencesticky: ['/today-board.js', '    S.job = mine[0].job_key;\n    S.open = {};', '    S.open = {};'],
+  // Nodes that simply reappear in their new slots: the page reloads instead
+  // of recomposing, which is the whole of what Blake asked for.
+  notravel: ['/today-circuit.js', "    if (!to || typeof node.animate !== 'function') return;",
+    '    return;'],
+  // A node redrawn mid-move starting its move over, or landing early: the
+  // board redraws on every answer, so without this the travel lasts a frame.
+  travelrestart: ['/today-circuit.js', '      if (elapsed > 0) anim.currentTime = elapsed;', '',
+    '      from = f.from;\n      elapsed = now - f.start;', '      elapsed = 0;\n      return;'],
+  // Keyframes holding only the offset: while an animation runs it overrides
+  // the transform attribute, so the node would start from the middle of the
+  // drawing rather than from where it was.
+  travelrelative: ['/today-circuit.js',
+    "        [{ transform: 'translate(' + from.x.toFixed(1) + 'px,' + from.y.toFixed(1) + 'px)' },\n         { transform: 'translate(' + to.x.toFixed(1) + 'px,' + to.y.toFixed(1) + 'px)' }],",
+    "        [{ transform: 'translate(' + dx.toFixed(1) + 'px,' + dy.toFixed(1) + 'px)' },\n         { transform: 'translate(0px,0px)' }],"],
+  // An area nothing is watching, drawn in the same colour as a watched one.
+  covblind: ['/today-board.js', "    if (v === 'nothing is watching it') return 'bad';", ''],
+  // The dot-dot refusal dropped: the pattern alone allows /v2/../anything.
+  covhreflax: ['/today-board.js', "    return HREF_OK.test(href) && href.indexOf('..') < 0;", '    return HREF_OK.test(href);'],
+  // A lens that could not be read drawing as an empty table, which reads as
+  // nothing being unwatched.
+  covsilentfail: ['/today-board.js',
+    "      wrap.appendChild(el('div', 'tb-empty',\n        'What is watched could not be read, so nothing here says the board is covering your work.'));\n      return wrap;",
+    '      return wrap;'],
   ringonly: ['/today-circuit.css', '@media (min-width: 861px) {\n  /* Only the checks the ring ANSWERED FOR. A check no hand-off names has no\n     node, so hiding its row would take it off the page entirely. */\n  .tb-wrap--ring .tb-sec--empty,',
     '@media (min-width: 1px) {\n  .tb-wrap--ring .tb-sec--empty,'],
 };
@@ -309,6 +337,110 @@ const ANSWERS_LATER = (args) => {
     return [{ label: '14 launches in the window with nothing linked', open_href: '/v2/launch-calendar.html' }];
   }
   return [];
+};
+
+// ── PR 5: two audiences, each with its loop, and the coverage lens ──
+// Blake, 2026-12-12: "Should be owner executive cant just be one person?" Each
+// audience is one job. Money owed and cost are on BOTH loops under the same
+// AREA, measured by a different check in each -- which is what travels.
+const JOBS2 = [
+  { job_key: 'job.launch', question: 'Can we still run the next launch?', slot: 10,
+    audience: 'owner', audience_label: 'Owner' },
+  { job_key: 'job.money', question: 'Is the money moving?', slot: 20,
+    audience: 'executive', audience_label: 'Executive' },
+];
+const blk = (key, job, slot, kind, title, area, marker) => ({
+  block_key: key, job_key: job, slot, kind, title, subtitle: null, area_key: area,
+  query: "select '" + marker + "' as marker where company_entity_id = {{company}}" });
+const BLOCKS2 = [
+  blk('l.decision', 'job.launch', 10, 'decision', null, 'launches', 'LDEC'),
+  blk('l.links', 'job.launch', 15, 'link', null, 'launches', 'LLINKS'),
+  blk('l.record', 'job.launch', 20, 'evidence', 'Launch record', 'launches', 'LREC'),
+  blk('l.stock', 'job.launch', 30, 'evidence', 'Stock on it', 'stock', 'LSTOCK'),
+  blk('l.owed', 'job.launch', 40, 'evidence', 'Money behind it', 'ap', 'LOWED'),
+  blk('l.cost', 'job.launch', 50, 'evidence', 'Why margin is not quoted', 'cost', 'LCOST'),
+  blk('m.decision', 'job.money', 10, 'decision', null, 'ap', 'MDEC'),
+  blk('m.links', 'job.money', 15, 'link', null, 'ap', 'MLINKS'),
+  blk('m.owed', 'job.money', 20, 'evidence', 'What is owed', 'ap', 'MOWED'),
+  blk('m.cash', 'job.money', 30, 'evidence', 'What the bank states', 'cash', 'MCASH'),
+  blk('m.orders', 'job.money', 40, 'evidence', 'Bills still coming', 'purchasing', 'MORDERS'),
+  blk('m.cost', 'job.money', 50, 'evidence', 'What can be priced', 'cost', 'MCOST'),
+  { block_key: 'board.coverage', job_key: null, slot: 10, kind: 'coverage', title: 'What is watched',
+    subtitle: 'Asks count the questions you can read, your own unless you are an exec.', area_key: null,
+    query: "select 'COVERAGE' as marker where company_entity_id = {{company}}" },
+];
+// Serialised into the page: closes over nothing.
+const ANSWERS2 = (args) => {
+  const ID = '11111111-1111-1111-1111-111111111111';
+  const q = String((args && args.query) || '');
+  if (!q.includes("'" + ID + "'::uuid")) return { __error: { message: 'the query was not scoped' } };
+  const ev = (claim) => [{ claim: claim, detail: 'fixture' }];
+  if (q.includes('LDEC')) {
+    return [{ headline: 'We cannot verify stock for 8 launch products.',
+      tradeoff: 'Match them to stock, or run the launch short.',
+      open_label: 'Review unmatched products', open_href: '/v2/launch-calendar.html' }];
+  }
+  if (q.includes('MDEC')) {
+    return [{ headline: '$3,441,974 is owed against $52,711 the bank has stated.',
+      tradeoff: '152 requests are past their due date',
+      open_label: 'Open in Request Manager', open_href: '/v2/request_manager.html' }];
+  }
+  if (q.includes('LLINKS')) {
+    return [{ from_key: 'l.record', to_key: 'l.stock', state: 'flow', mark: null },
+      { from_key: 'l.stock', to_key: 'l.owed', state: 'break', mark: '8 of 8 not matched to stock' },
+      { from_key: 'l.owed', to_key: 'l.cost', state: 'flow', mark: null },
+      { from_key: 'l.cost', to_key: 'l.record', state: 'weak', mark: 'cost on 2 of 8' }];
+  }
+  if (q.includes('MLINKS')) {
+    return [{ from_key: 'm.owed', to_key: 'm.cash', state: 'break', mark: 'owed is more than the bank states' },
+      { from_key: 'm.cash', to_key: 'm.orders', state: 'weak', mark: '82 orders past their arrival date' },
+      { from_key: 'm.orders', to_key: 'm.cost', state: 'weak', mark: 'cost on 2 of 21,598' },
+      { from_key: 'm.cost', to_key: 'm.owed', state: 'flow', mark: null }];
+  }
+  if (q.includes('LREC')) return ev('The record reads planned.');
+  if (q.includes('LSTOCK')) return ev('8 of 8 products are not in the stock snapshot.');
+  if (q.includes('LOWED')) return ev('$3,441,974 is waiting to be paid.');
+  if (q.includes('LCOST')) return ev('Unit cost is set on 2 of 8 of its products.');
+  if (q.includes('MOWED')) return ev('$3,441,974 is waiting to be paid across 224 requests.');
+  if (q.includes('MCASH')) return ev('The bank states $52,711 across 1 accounts.');
+  if (q.includes('MORDERS')) return ev('82 open orders are past the date they were due to arrive.');
+  if (q.includes('MCOST')) return ev('Unit cost is set on 2 of 21,598 products.');
+  if (q.includes('COVERAGE')) {
+    return [
+      { area: 'Purchasing and orders', checks: '0', wired: '0', asks: '228', state: 'nothing is watching it',
+        open_href: '/v2/po-report.html', note: null },
+      { area: 'Sales and orders', checks: '1', wired: '0', asks: '323', state: 'watched, not on a loop',
+        open_href: '/v2/../pages/login.html', note: null },
+      { area: 'Affiliates', checks: '0', wired: '0', asks: '47', state: 'nothing is watching it',
+        open_href: '/v2/affiliates/index.html', note: null },
+      { area: 'Money owed', checks: '3', wired: '2', asks: '21', state: 'watched',
+        open_href: 'https://example.com/v2/x.html', note: null },
+      { area: 'Checks filed under no area', checks: '1', wired: '0', asks: '0',
+        state: 'in none of the figures above', open_href: null,
+        note: 'a check with no area is counted here and nowhere else' },
+    ];
+  }
+  return [];
+};
+// The lens answering with a column renamed under it.
+const ANSWERS2_BADCOV = (args) => {
+  const ID = '11111111-1111-1111-1111-111111111111';
+  const q = String((args && args.query) || '');
+  if (!q.includes("'" + ID + "'::uuid")) return { __error: { message: 'the query was not scoped' } };
+  if (q.includes('LDEC')) {
+    return [{ headline: 'We cannot verify stock for 8 launch products.',
+      tradeoff: 'Match them to stock, or run the launch short.',
+      open_label: 'Review unmatched products', open_href: '/v2/launch-calendar.html' }];
+  }
+  if (q.includes('COVERAGE')) return [{ area: 'Purchasing and orders', checks: '0', wired: '0' }];
+  return [];
+};
+const TABLES2 = {
+  profiles: [{ id: USER, name: 'Jenny Okafor', email: 'test@example.com', role: 'admin',
+    department: 'accounting', is_active: true, active_company_id: CO.id }],
+  entity_memberships: [{ user_id: USER, entity_id: CO.id, role: 'admin' }],
+  silo_board_jobs: JOBS2,
+  silo_board_blocks: BLOCKS2,
 };
 
 const TABLES = {
@@ -658,6 +790,156 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     R.has(none, 'nothing here says your work is clear',
       'and refuses the all-clear it never measured');
     await noJob.close();
+    // ── PR 5: one page, three loops ────────────────────────────────────
+    // Blake, 2026-12-12: "Should be owner executive cant just be one person?"
+    // and "Def cool how to ensure all be captured".
+    R.test('the switcher names audiences, and each one is a loop', async () => {});
+    const loops = await suite.open('/v2/today.html', TABLES2,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS2 } });
+    await loops.setViewportSize({ width: 1400, height: 1000 });
+    const seg = await loops.$$eval('.tb-segbtn', (ns) => ns.map((n) => n.textContent.trim() + ':'
+      + n.getAttribute('aria-pressed')));
+    R.eq(seg.join(','), 'Owner:true,Executive:false',
+      'one pill per audience, from the data, and the first one is the one open');
+    R.eq(await loops.locator('#tb-root .bcn-tabs').count(), 0,
+      'one job per audience, so no question tabs on top of the switcher');
+    R.ok('no pill names a person',
+      !(await loops.$$eval('.tb-segbtn', (ns) => ns.some((n) => /Jenny|Okafor/.test(n.textContent)))));
+    R.has(await text(loops, '.tb-decision-head'), 'cannot verify stock',
+      'the owner reads the launch loop');
+
+    // The mockup's bar, held as an assertion rather than as a picture: the
+    // decision is the first thing drawn, and the main view carries ONE move.
+    R.test('the main view matches the signed-off mockup', async () => {});
+    R.eq((await keys(loops))[0], 'l.decision', 'the decision leads the page');
+    R.eq(await loops.locator('#tb-root .bcn-btn--primary:visible').count(), 1,
+      'exactly one primary move on the main view');
+
+    // Open the fold so the ring is drawn, and note where every node sits.
+    await loops.click('#tb-why');
+    await loops.waitForFunction(() => document.querySelectorAll('.tc-node').length >= 4);
+    R.eq(await loops.locator('.tc-cv:visible').count(), 1, 'the ring is drawn at desktop width');
+    const where = () => loops.$$eval('.tc-node', (ns) => ns.map((n) => ({
+      key: n.getAttribute('data-node'), travel: n.getAttribute('data-travel'),
+      at: n.getAttribute('transform') })));
+    const ownerNodes = await where();
+    R.eq(ownerNodes.map((n) => n.travel).join(','), 'launches,stock,ap,cost',
+      'each node travels as the AREA it watches, not as its check');
+
+    R.test('switching audience recomposes the loop instead of reloading it', async () => {});
+    const apBefore = (await where()).find((n) => n.travel === 'ap');
+    await loops.click('.tb-segbtn[data-audience="executive"]');
+    await loops.waitForFunction(() => {
+      const h = document.querySelector('.tb-decision-head');
+      return !!h && h.textContent.indexOf('is owed against') >= 0
+        && document.querySelectorAll('.tc-node[data-node^="m."]').length >= 4;
+    });
+    R.eq(await loops.$$eval('.tb-segbtn', (ns) => ns.map((n) => n.getAttribute('aria-pressed')).join(',')),
+      'false,true', 'the pill moves with the press');
+    R.has(await text(loops, '.tb-decision-head'), 'is owed against',
+      'and the executive reads the money loop');
+    // The node that watches money owed is on BOTH loops. It is a different
+    // check here -- m.owed, not l.owed -- and it has to TRAVEL from where it
+    // was rather than simply appear in its new slot.
+    const moved = await loops.evaluate(() => {
+      const n = document.querySelector('.tc-node[data-travel="ap"]');
+      const a = (n.getAnimations && n.getAnimations()) || [];
+      const k = a.length ? a[0].effect.getKeyframes() : [];
+      return { key: n.getAttribute('data-node'), at: n.getAttribute('transform'),
+        running: a.length, first: k.length ? String(k[0].transform) : '' };
+    });
+    R.eq(moved.key, 'm.owed', 'the node on the new loop is the new loop\'s own check');
+    R.ok('it was moved to a new slot', moved.at !== apBefore.at);
+    R.ok('and it travels there, rather than reappearing', moved.running > 0);
+    const was = (apBefore.at.match(/translate\(([-\d.]+),([-\d.]+)\)/) || []).slice(1).map(Number);
+    // The browser normalises the keyframe ("438.0px" reads back as "438px"),
+    // so the two points are compared as numbers.
+    const from = (moved.first.match(/translate\(\s*([-\d.]+)px,\s*([-\d.]+)px\)/) || []).slice(1).map(Number);
+    R.ok('from exactly where it was drawn before, not from the middle of the ring',
+      was.length === 2 && from.length === 2
+      && Math.abs(from[0] - was[0]) < 0.2 && Math.abs(from[1] - was[1]) < 0.2,
+      JSON.stringify({ was, from }));
+    // An area that was not on the last ring has nowhere to travel from.
+    const fresh = await loops.evaluate(() => {
+      const n = document.querySelector('.tc-node[data-travel="cash"]');
+      return n ? ((n.getAnimations && n.getAnimations()) || []).length : -1;
+    });
+    R.eq(fresh, 0, 'a node new to this loop is drawn where it belongs, with no travel invented for it');
+
+    // An audience is a VIEW. Switching it changes which checks run and never
+    // how they are scoped: every query still carries this workspace, and no
+    // query is filtered by the audience.
+    const askedLoops = await loops.evaluate(() => (window.__QUERIES__ || [])
+      .filter((q) => q.table === 'rpc:chat_run_readonly_query').map((q) => q.args.query));
+    R.ok('every query after the switch is still scoped to the active company',
+      askedLoops.every((q) => q.includes("'" + CO.id + "'::uuid")));
+    R.ok('and none is filtered by the audience it was read for',
+      askedLoops.every((q) => !/executive|owner/i.test(q)));
+
+    R.test('the lens says what nothing is watching', async () => {});
+    await loops.click('#tb-lens');
+    await loops.waitForFunction(() => document.querySelectorAll('.tb-covtable tbody tr').length >= 5);
+    R.eq(await text(loops, '.tb-kick-q'), 'What is watched', 'the lens has its own heading');
+    R.eq(await loops.locator('.tc-cv').count(), 0, 'and leaves the loop behind');
+    const areaState = (area) => loops.$eval(`.tb-covtable tr[data-area="${area}"] .tb-covstate`,
+      (n) => n.className);
+    R.ok('an area nothing is watching is drawn as a fault',
+      (await areaState('Purchasing and orders')).includes('tb-covstate--bad'));
+    R.ok('one watched but on no loop is drawn as thin',
+      (await areaState('Sales and orders')).includes('tb-covstate--thin'));
+    R.ok('and one on a loop as watched',
+      (await areaState('Money owed')).includes('tb-covstate--ok'));
+    R.has(await text(loops, '.tb-covband'), 'have nothing watching it',
+      'the band counts the blind areas before the table lists them');
+    R.has(await text(loops, '.tb-covband'), '4', 'four areas, and the row of unfiled checks is not one');
+    R.has(await text(loops, '.tb-covtable tr[data-area="Checks filed under no area"]'),
+      'counted here and nowhere else', 'a check filed under no area is said out loud');
+    const covLink = (area) => loops.$$eval(`.tb-covtable tr[data-area="${area}"] a`,
+      (ns) => ns.map((n) => n.getAttribute('href')));
+    R.eq((await covLink('Purchasing and orders')).join(','), '/v2/po-report.html',
+      'an area links to the page that owns the work');
+    R.eq((await covLink('Affiliates')).join(','), '/v2/affiliates/index.html',
+      'including a page that lives one folder down');
+    R.eq((await covLink('Sales and orders')).length, 0, 'a dot-dot path is not followed');
+    R.eq((await covLink('Money owed')).length, 0, 'nor a link that leaves SILO');
+    await loops.click('.tb-cov .tb-chip');
+    await loops.waitForFunction(() => !!document.querySelector('.tb-cov .tb-dock-sql'));
+    R.has(await text(loops, '.tb-cov .tb-dock-sql'), '$company',
+      'the lens opens its own query, declared as the migration wrote it');
+    R.has(await text(loops, '.tb-cov .tb-dock-note'), 'questions you can read',
+      'and says whose questions the ask figure can see');
+
+    R.test('both views fit a phone and a wide screen', async () => {});
+    for (const width of [390, 1600]) {
+      await loops.setViewportSize({ width, height: 900 });
+      await loops.waitForTimeout(120);
+      const w = await loops.evaluate(() => ({ s: document.documentElement.scrollWidth,
+        c: document.documentElement.clientWidth }));
+      R.eq(w.s, w.c, `the lens has no horizontal overflow at ${width}px`);
+    }
+    await loops.click('#tb-lens');
+    await loops.waitForFunction(() => !!document.querySelector('.tb-decision-head'));
+    R.has(await text(loops, '.tb-decision-head'), 'is owed against',
+      'leaving the lens returns to the audience you were reading');
+    for (const width of [390, 1600]) {
+      await loops.setViewportSize({ width, height: 900 });
+      await loops.waitForTimeout(120);
+      const w = await loops.evaluate(() => ({ s: document.documentElement.scrollWidth,
+        c: document.documentElement.clientWidth }));
+      R.eq(w.s, w.c, `the loop has no horizontal overflow at ${width}px`);
+    }
+    await loops.close();
+
+    R.test('a lens that could not be read says so, rather than reading as covered', async () => {});
+    const badCov = await suite.open('/v2/today.html', TABLES2,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS2_BADCOV } });
+    await badCov.click('#tb-lens');
+    await badCov.waitForFunction(() => !!document.querySelector('.tb-cov .tb-empty'));
+    R.has(await text(badCov, '.tb-cov .tb-empty'), 'could not be read',
+      'a coverage answer missing a column is a lens that could not be read');
+    R.eq(await badCov.locator('.tb-covtable').count(), 0, 'and no half-table is drawn');
+    await badCov.close();
+
   } catch (err) {
     R.ok('suite ran without throwing', false, err && err.stack);
   } finally {

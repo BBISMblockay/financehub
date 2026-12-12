@@ -26,22 +26,37 @@
  *
  * WHERE EVERY WORD COMES FROM. public.silo_board_jobs (the question) and
  * public.silo_board_blocks (the decision, the evidence, what moved, the
- * follow-ups), migrations 20261211200000, 20261211230000 and 20261212020000
- * (the `link` rows the ring is drawn from). One declared
+ * follow-ups), public.silo_board_areas (what coverage is measured over),
+ * migrations 20261211200000, 20261211230000, 20261212020000 (the `link` rows
+ * the ring is drawn from) and 20261212080000 (the audience, the second loop
+ * and the coverage lens). One declared
  * SELECT per block, written only by a migration, run here through
  * `chat_run_readonly_query` (SECURITY INVOKER, SELECT-only), so RLS is the
  * tenant boundary exactly as on every other page and the page costs no model
  * call at all. Nothing here is generated, and nothing writes.
  *
+ * WHO IT IS FOR, AND WHY THAT IS NOT A PERSON. Blake, 2026-12-12: "Should be
+ * owner executive cant just be one person?" So the switcher names an
+ * AUDIENCE -- owner, executive -- and each audience is one loop. It is a VIEW
+ * and never a permission: every block still runs through
+ * chat_run_readonly_query as whoever opened the page, so switching audience
+ * cannot show one extra row, and a check an audience cannot read comes back
+ * empty on its loop exactly as it would anywhere else. A person's name
+ * appears on this page only where a record names them.
+ *
+ * WHAT IS WATCHED. Blake, same night: "Def cool how to ensure all be
+ * captured." A second view lists every AREA of the business with how many
+ * checks watch it, how many of those a hand-off names, and how often somebody
+ * asked about it -- so the page can say where it is blind rather than leaving
+ * a reader to infer coverage from the checks that happen to exist.
+ *
  * WHAT IT STILL REFUSES TO DO. It offers no action: there is no write path for
  * this board yet, and a button that only opens a drawer is a worse answer than
  * a link into the page that owns the work. There is no composer, because there
  * is no model on this page -- a follow-up is a count it can read now and the
- * page that owns it. There is no person switcher: the page is already composed
- * under the reader's own permissions, so showing somebody else's board would
- * mean showing rows the reader cannot query. And it does not report an
- * all-clear it did not measure: a block that fails, or answers with columns
- * its kind cannot draw, is COUNTED and said out loud.
+ * page that owns it. There is no person switcher, for the reason above. And it
+ * does not report an all-clear it did not measure: a block that fails, or
+ * answers with columns its kind cannot draw, is COUNTED and said out loud.
  *
  * COLUMN CONTRACTS. The kind fixes the columns:
  *   decision  headline, tradeoff
@@ -50,6 +65,7 @@
  *   quiet     label
  *   followup  label, open_href
  *   link      from_key, to_key, state      (mark extra)
+ *   coverage  area, checks, wired, asks, state   (open_href, note extra)
  * A block whose first row is missing a required column is counted as broken,
  * not drawn with blanks -- a half-drawn block is how a board starts lying.
  *
@@ -60,12 +76,17 @@
 
   var UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-  /* A page this board is allowed to send someone to. open_href arrives from a
-   * database row, so it is checked here rather than trusted: one of SILO's own
-   * v2 pages, optionally with a query string, and nothing else. A row that
-   * fails this is drawn WITHOUT its button instead of being dropped, because
-   * the claim itself is still true. */
-  var HREF_OK = /^\/v2\/[A-Za-z0-9._-]+\.html(\?[A-Za-z0-9=&_.%-]*)?$/;
+  /* open_href arrives from a database row, so it is checked here rather than
+   * trusted. A row that fails the check is drawn WITHOUT its button instead of
+   * being dropped, because the claim itself is still true. */
+  /* A page this board is allowed to send someone to. One of SILO's own v2
+   * pages, in a folder or not -- some pages live one level down -- and nothing
+   * else. A dot IS allowed in a segment, so `..` is refused separately rather
+   * than left to the pattern. */
+  var HREF_OK = /^\/v2\/(?:[A-Za-z0-9._-]+\/)*[A-Za-z0-9._-]+\.html(\?[A-Za-z0-9=&_.%-]*)?$/;
+  function hrefOk(href) {
+    return HREF_OK.test(href) && href.indexOf('..') < 0;
+  }
 
   var REQUIRED = {
     decision: ['headline', 'tradeoff'],
@@ -73,7 +94,8 @@
     moved:    ['label', 'value'],
     quiet:    ['label'],
     followup: ['label', 'open_href'],
-    link:     ['from_key', 'to_key', 'state']
+    link:     ['from_key', 'to_key', 'state'],
+    coverage: ['area', 'checks', 'wired', 'asks', 'state']
   };
 
   /* The order the page draws, whatever order the rows arrive in. A kind this
@@ -81,6 +103,11 @@
    * migration this file has not caught up with) is not drawn at all -- and
    * because it is never drawn it is never counted as read either. */
   var ORDER = ['decision', 'evidence', 'moved', 'quiet', 'followup', 'link'];
+
+  /* Coverage is deliberately NOT in that list. It belongs to no job -- it is
+   * the view that says what every loop put together does and does not watch --
+   * so it is found by its kind and drawn on its own. */
+  var COVERAGE = 'coverage';
 
   /* How long before it looks again by itself, and how often it checks whether
    * it is time. Nothing fires while the tab is hidden. */
@@ -97,6 +124,9 @@
     person: '',
     jobs: null,            // null until read; [] means none ship for this workspace
     job: null,             // the job_key being shown
+    audience: null,        // which loop is being read; null until the jobs land
+    view: 'loop',          // 'loop' or 'coverage'
+    cov: null,             // the coverage block's entry, once it has answered
     blocks: null,          // every block row this workspace can read, any job
     entries: {},           // job_key -> [{ block, rows, pending, failed, broken, moved }]
     loading: {},           // job_key -> true
@@ -225,18 +255,81 @@
   async function loadJobs() {
     var jobs = await S.db
       .from('silo_board_jobs')
-      .select('job_key, question, slot')
+      .select('job_key, question, slot, audience, audience_label')
       .order('slot');
     if (jobs.error) throw new Error(jobs.error.message || 'Could not read the board');
+    /* Every block this workspace can read, job or no job: the coverage block
+     * belongs to no job on purpose. The read policy already refuses a block
+     * that is switched off, which is what retired the thirteen suite blocks,
+     * so nothing here has to filter for that. */
     var blocks = await S.db
       .from('silo_board_blocks')
-      .select('block_key, job_key, slot, kind, title, subtitle, query')
-      .not('job_key', 'is', null)
+      .select('block_key, job_key, slot, kind, title, subtitle, area_key, query')
       .order('slot');
     if (blocks.error) throw new Error(blocks.error.message || 'Could not read the board');
     S.jobs = jobs.data || [];
     S.blocks = blocks.data || [];
-    if (!S.job && S.jobs.length) S.job = S.jobs[0].job_key;
+    if (!S.audience && S.jobs.length) S.audience = audienceOf(S.jobs[0]);
+    var mine = jobsOf(S.audience);
+    if (!S.job && mine.length) S.job = mine[0].job_key;
+  }
+
+  /* ----------------------------------------------------------- audiences */
+
+  function audienceOf(job) {
+    return String((job && job.audience) || 'owner');
+  }
+
+  /** The audiences, in the order their first job sits in, each with the word
+   *  the switcher shows. A job whose audience carries no label is shown under
+   *  its own key rather than being hidden: an unlabelled loop is still a loop. */
+  function audiences() {
+    var seen = {};
+    var out = [];
+    (S.jobs || []).forEach(function (j) {
+      var key = audienceOf(j);
+      if (seen[key]) return;
+      seen[key] = 1;
+      out.push({ key: key, label: String(j.audience_label || key) });
+    });
+    return out;
+  }
+
+  function jobsOf(audience) {
+    return (S.jobs || []).filter(function (j) { return audienceOf(j) === audience; });
+  }
+
+  function coverageBlock() {
+    var all = S.blocks || [];
+    for (var i = 0; i < all.length; i++) {
+      if (all[i].kind === COVERAGE && !all[i].job_key) return all[i];
+    }
+    return null;
+  }
+
+  /** The coverage block, run once and kept. It reads the board's own rows and
+   *  the questions the reader can see, so it moves far more slowly than a
+   *  check does; a re-read is what the Look again button is for. */
+  async function loadCoverage(force) {
+    var block = coverageBlock();
+    if (!block) return;
+    if (S.cov && S.cov.pending) return;
+    if (S.cov && !force) return;
+    S.cov = { block: block, rows: [], pending: true, failed: false, broken: false, moved: false };
+    render();
+    try {
+      var rows = await runBlock(block);
+      S.cov.rows = rows;
+      if (!keeps(COVERAGE, rows)) {
+        S.cov.broken = true;
+        if (window.console) window.console.warn('Coverage block broke its own column contract');
+      }
+    } catch (err) {
+      S.cov.failed = true;
+      if (window.console) window.console.warn('Coverage block failed', err.message || err);
+    }
+    S.cov.pending = false;
+    render();
   }
 
   function blocksOf(jobKey) {
@@ -387,7 +480,7 @@
    * href is matched, not trusted: it arrives from a table row. */
   function openLink(row) {
     var href = row && row.open_href ? String(row.open_href) : '';
-    if (!href || !HREF_OK.test(href)) return null;
+    if (!href || !hrefOk(href)) return null;
     var link = el('a', 'bcn-btn tb-open', row.open_label || 'Open');
     link.href = href;
     return link;
@@ -461,7 +554,7 @@
     var drawn = 0;
     entry.rows.forEach(function (row) {
       var href = row && row.open_href ? String(row.open_href) : '';
-      if (!href || !HREF_OK.test(href)) return;
+      if (!href || !hrefOk(href)) return;
       var chip = el('a', 'tb-follow-chip', row.label);
       chip.href = href;
       strip.appendChild(chip);
@@ -527,7 +620,8 @@
   function currentJob() {
     var jobs = S.jobs || [];
     for (var i = 0; i < jobs.length; i++) if (jobs[i].job_key === S.job) return jobs[i];
-    return jobs[0] || null;
+    var mine = jobsOf(S.audience);
+    return mine[0] || jobs[0] || null;
   }
 
 
@@ -550,6 +644,12 @@
       .map(function (e) {
         return {
           key: e.block.block_key,
+          /* What TRAVELS between two loops is the area of the business, not
+           * the check: money owed is on the launch loop and on the money loop,
+           * measured by a different query in each, and keeping its node is
+           * what makes the switch read as one surface recomposing. A check
+           * with no area travels as itself and simply stays put. */
+          travel: e.block.area_key || e.block.block_key,
           label: e.block.title || 'check',
           pending: !!e.pending,
           moved: !!e.moved
@@ -670,6 +770,162 @@
     return btn;
   }
 
+  /* The switcher: one pill per audience, and the lens that leaves the loops
+   * behind and says what is watched. An audience is a VIEW -- the pills change
+   * which loop you are reading, and change nothing about what you may read. */
+  function drawLens() {
+    var bar = el('div', 'tb-lens');
+    var list = audiences();
+    if (list.length > 1) {
+      var seg = el('div', 'tb-seg');
+      seg.setAttribute('role', 'group');
+      seg.setAttribute('aria-label', 'Which loop to read');
+      list.forEach(function (a) {
+        var on = S.view === 'loop' && a.key === S.audience;
+        var b = el('button', 'tb-segbtn' + (on ? ' tb-segbtn--on' : ''), a.label);
+        b.type = 'button';
+        b.setAttribute('data-audience', a.key);
+        b.setAttribute('aria-pressed', on ? 'true' : 'false');
+        b.addEventListener('click', function () { pickAudience(a.key); });
+        seg.appendChild(b);
+      });
+      bar.appendChild(seg);
+    }
+    if (coverageBlock()) {
+      var on2 = S.view === 'coverage';
+      var lens = el('button', 'tb-lensbtn' + (on2 ? ' tb-lensbtn--on' : ''),
+        on2 ? 'Back to the loop' : 'What is watched');
+      lens.type = 'button';
+      lens.id = 'tb-lens';
+      lens.setAttribute('aria-pressed', on2 ? 'true' : 'false');
+      lens.addEventListener('click', function () {
+        S.view = S.view === 'coverage' ? 'loop' : 'coverage';
+        render();
+        if (S.view === 'coverage') loadCoverage(false);
+      });
+      bar.appendChild(lens);
+    }
+    return bar.childNodes.length ? bar : null;
+  }
+
+  function pickAudience(key) {
+    var mine = jobsOf(key);
+    if (!mine.length) return;
+    var wasLoop = S.view === 'loop';
+    S.view = 'loop';
+    if (wasLoop && key === S.audience) return;
+    S.audience = key;
+    S.job = mine[0].job_key;
+    S.open = {};
+    S.pick = null;
+    render();
+    loadJob(S.job, false);
+  }
+
+  /* What is watched, and what nothing is watching. The state column is the
+   * point of the table: an area with no check is not a quiet area, it is an
+   * unread one, and it says so in its own words rather than by being absent. */
+  function drawCoverage(entry) {
+    var wrap = el('div', 'tb-cov');
+    if (!entry || !entry.block) {
+      // The migration has not been applied, or no coverage block ships.
+      wrap.appendChild(el('div', 'tb-empty', 'Nothing on this board measures its own coverage yet.'));
+      return wrap;
+    }
+    wrap.setAttribute('data-block', entry.block.block_key);
+    if (entry.pending) {
+      wrap.appendChild(el('div', 'tb-empty', 'Reading what is watched.'));
+      return wrap;
+    }
+    if (entry.failed || entry.broken) {
+      wrap.appendChild(el('div', 'tb-empty',
+        'What is watched could not be read, so nothing here says the board is covering your work.'));
+      return wrap;
+    }
+    var rows = entry.rows || [];
+    if (!rows.length) {
+      wrap.appendChild(el('div', 'tb-empty', 'No area of the business is on this board yet.'));
+      return wrap;
+    }
+
+    var blind = 0;
+    var loose = 0;
+    rows.forEach(function (r) {
+      if (String(r.state) === 'nothing is watching it') blind += 1;
+      if (String(r.state) === 'in none of the figures above') loose += 1;
+    });
+
+    var band = el('div', 'tb-covband');
+    band.appendChild(covCell(String(rows.length - loose), 'areas on this board'));
+    band.appendChild(covCell(String(blind), blind === 1 ? 'has nothing watching it' : 'have nothing watching it'));
+    wrap.appendChild(band);
+
+    var table = el('table', 'bcn-table tb-covtable');
+    table.setAttribute('data-mobile', 'rows');
+    var head = el('thead');
+    var hr = el('tr');
+    [['Area of the business', null], ['Checks', 'num'], ['On a loop', 'num'],
+      ['Asked in 120 days', 'num tb-cov-askh'], ['State', null], ['Owns the work', 'tb-cov-go']]
+      .forEach(function (c) { hr.appendChild(el('th', c[1], c[0])); });
+    head.appendChild(hr);
+    table.appendChild(head);
+    var body = el('tbody');
+    var most = 0;
+    rows.forEach(function (r) { most = Math.max(most, askCount(r.asks)); });
+    rows.forEach(function (r) {
+      var tr = el('tr', 'tb-covrow--' + stateClass(r.state));
+      tr.setAttribute('data-area', String(r.area));
+      tr.appendChild(el('td', 'tb-cov-area', r.area));
+      tr.appendChild(el('td', 'num bcn-mono', r.checks));
+      tr.appendChild(el('td', 'num bcn-mono', r.wired));
+      var ask = el('td', 'num bcn-mono tb-cov-ask');
+      var bar = el('span', 'tb-covbar');
+      var fill = el('span', 'tb-covbar-fill');
+      fill.style.width = (most > 0 ? Math.round(askCount(r.asks) * 100 / most) : 0) + '%';
+      bar.appendChild(fill);
+      ask.appendChild(bar);
+      ask.appendChild(el('span', 'tb-cov-askn', r.asks));
+      tr.appendChild(ask);
+      var st = el('td');
+      st.appendChild(el('span', 'tb-covstate tb-covstate--' + stateClass(r.state), r.state));
+      if (r.note) st.appendChild(el('div', 'tb-cov-note', r.note));
+      tr.appendChild(st);
+      var go = el('td', 'tb-cov-go');
+      var link = openLink(r);
+      if (link) { link.textContent = r.open_label || 'Open'; go.appendChild(link); }
+      tr.appendChild(go);
+      body.appendChild(tr);
+    });
+    table.appendChild(body);
+    wrap.appendChild(table);
+
+    var acts = el('div', 'tb-decision-acts');
+    acts.appendChild(sourceChip(entry));
+    wrap.appendChild(acts);
+    if (S.open[entry.block.block_key]) wrap.appendChild(drawDock(entry));
+    return wrap;
+  }
+
+  // "1,442" -> 1442; anything unreadable draws an empty bar, never a full one.
+  function askCount(v) {
+    var n = parseInt(String(v == null ? '' : v).replace(/,/g, ''), 10);
+    return isFinite(n) && n > 0 ? n : 0;
+  }
+
+  function covCell(value, label) {
+    var cell = el('div', 'tb-moved-cell');
+    cell.appendChild(el('div', 'tb-moved-value bcn-mono', value));
+    cell.appendChild(el('div', 'tb-moved-label', label));
+    return cell;
+  }
+
+  function stateClass(state) {
+    var v = String(state || '');
+    if (v === 'watched') return 'ok';
+    if (v === 'nothing is watching it') return 'bad';
+    return 'thin';
+  }
+
   function render() {
     var root = document.getElementById('tb-root');
     if (!root) return;
@@ -677,11 +933,35 @@
 
     var job = currentJob();
 
-    // More than one job ships: the questions are a switcher, never a
-    // department menu. One job ships today, so nothing is drawn.
-    if ((S.jobs || []).length > 1) {
+    var lens = drawLens();
+    if (lens) root.appendChild(lens);
+
+    if (S.view === 'coverage') {
+      root.className = 'tb-wrap tb-wrap--cov';
+      var covBlock = coverageBlock();
+      var covKick = el('div', 'tb-kick');
+      covKick.appendChild(el('span', 'tb-kick-q', 'What is watched'));
+      var covAgain = el('button', 'tb-again', 'Look again');
+      covAgain.type = 'button';
+      covAgain.id = 'tb-again';
+      if (!covBlock) covAgain.disabled = true;
+      covAgain.addEventListener('click', function () { loadCoverage(true); });
+      covKick.appendChild(covAgain);
+      root.appendChild(covKick);
+      root.appendChild(drawCoverage(S.cov
+        || { block: covBlock, rows: [], pending: true, failed: false, broken: false }));
+      root.appendChild(el('div', 'tb-foot',
+        'Every query here ran as you' + (S.person ? ', ' + S.person : '')
+        + '. What you can read is what you could query yourself.'));
+      return;
+    }
+
+    // More than one job in this audience: the questions are a switcher, never
+    // a department menu. One job an audience ships today, so nothing is drawn.
+    var mineJobs = jobsOf(S.audience);
+    if (mineJobs.length > 1) {
       var tabs = el('div', 'bcn-tabs tb-tabs');
-      S.jobs.forEach(function (j) {
+      mineJobs.forEach(function (j) {
         var b = el('button', 'bcn-tab' + (j.job_key === (job && job.job_key) ? ' bcn-tab--active' : ''), j.question);
         b.type = 'button';
         b.setAttribute('data-job', j.job_key);
@@ -874,7 +1154,9 @@
       REQUIRED: REQUIRED, ORDER: ORDER, HREF_OK: HREF_OK, keeps: keeps, fill: fill, shown: shown,
       blocksOf: blocksOf, rowSig: rowSig, noteAnswer: noteAnswer, clockText: clockText,
       circuitNodes: circuitNodes, linkEntryOf: linkEntryOf, firstBroken: firstBroken,
-      drawCircuit: drawCircuit,
+      drawCircuit: drawCircuit, COVERAGE: COVERAGE, hrefOk: hrefOk,
+      audiences: audiences, audienceOf: audienceOf, jobsOf: jobsOf,
+      coverageBlock: coverageBlock, loadCoverage: loadCoverage, stateClass: stateClass, askCount: askCount,
       SEEN_KEY: SEEN_KEY, RELOOK_MS: RELOOK_MS, tick: tick, state: S
     }
   };
