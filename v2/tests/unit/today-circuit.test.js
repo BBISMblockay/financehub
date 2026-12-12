@@ -7,10 +7,24 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
+// A recorder standing in for the DOM, so the drawing itself can be read back:
+// the arc geometry and the hub's wording are claims about what was measured,
+// and there is no browser fixture that joins two nodes the long way round.
+const made = [];
+function mk(tag) {
+  const n = { tag, attrs: {}, kids: [], text: '' };
+  n.setAttribute = (k, v) => { n.attrs[k] = String(v); };
+  n.appendChild = (c) => { n.kids.push(c); return c; };
+  n.addEventListener = () => {};
+  Object.defineProperty(n, 'textContent', { set(v) { n.text = String(v); }, get() { return n.text; } });
+  made.push(n);
+  return n;
+}
+const flat = (n, out = []) => { out.push(n); n.kids.forEach((k) => flat(k, out)); return out; };
 const window = {};
 vm.runInNewContext(
   fs.readFileSync(path.resolve(__dirname, '../../today-circuit.js'), 'utf8'),
-  { window, document: { createElementNS: () => ({ setAttribute() {}, appendChild() {}, addEventListener() {} }) } });
+  { window, document: { createElementNS: (_ns, tag) => mk(tag) } });
 
 const api = window.SiloTodayCircuit;
 assert.ok(api && api.draw, 'the circuit needs a draw');
@@ -89,5 +103,52 @@ const p0 = at(0, 4);
 const p2 = at(2, 4);
 assert.ok(Math.abs(p0.x - p2.x) < 0.01, 'opposite nodes share a centre line');
 assert.ok(p0.y < p2.y, 'the first node is at the top');
+
+// ------------------------------------------- the drawing reads back honestly
+// from_key and to_key are TABLE ROWS, so a future migration may join any two
+// nodes in either direction. The arc is derived from the step around the ring
+// rather than assuming one slot forwards.
+const four = [{ key: 'a' }, { key: 'b' }, { key: 'c' }, { key: 'd' }];
+const svg = api.draw({
+  nodes: four,
+  links: [
+    { from_key: 'a', to_key: 'b', state: 'flow', mark: null },
+    { from_key: 'b', to_key: 'c', state: 'flow', mark: null },
+    { from_key: 'a', to_key: 'd', state: 'break', mark: 'joined the long way round' },
+  ],
+});
+assert.ok(svg, 'four nodes and three measured hand-offs draw');
+assert.equal(svg.attrs.role, 'group', 'not an image: the nodes inside are buttons');
+const arcs = flat(svg).filter((n) => n.tag === 'path');
+assert.equal(arcs.length, 3);
+const farArc = arcs.find((a) => a.attrs['data-link'] === 'a>d');
+assert.equal(farArc.attrs.d.split(' A ')[1].split(' ')[3], '1',
+  'three quarters of the way round the ring is drawn as the large arc');
+assert.equal(arcs.find((a) => a.attrs['data-link'] === 'a>b').attrs.d.split(' A ')[1].split(' ')[3], '0',
+  'and one slot along is not');
+// Its label sits on the wire it belongs to: the midpoint of the step, not of
+// one assumed slot.
+const plate = flat(svg).find((n) => n.tag === 'rect' && Number(n.attrs.height) === 18);
+const midX = Number(plate.attrs.x) + (Number(plate.attrs.width) / 2);
+assert.ok(Math.abs(midX - at(1.5, 4).x) < 0.5, 'the mark is drawn at the middle of its own wire');
+// 10px IBM Plex Mono with .06em tracking measures 6.62px a character.
+assert.ok(Number(plate.attrs.width) >= ('joined the long way round'.length * 6.6) + 18,
+  'the plate behind the mark is wide enough for the mark');
+
+// A hand-off the ring could not draw is counted IN THE MIDDLE, where the
+// verdict is. Otherwise two clean wires print "closes" over an all-clear
+// nobody measured.
+const partial = api.draw({
+  nodes: four,
+  links: [
+    { from_key: 'a', to_key: 'b', state: 'flow', mark: null },
+    { from_key: 'b', to_key: 'c', state: 'flow', mark: null },
+    { from_key: 'c', to_key: 'gone', state: 'break', mark: 'to a check that could not be read' },
+  ],
+});
+const hub = flat(partial).filter((n) => n.tag === 'text').map((n) => n.text).join(' | ');
+assert.ok(!hub.includes('closes'), 'a ring with an unread hand-off does not say the loop closes');
+assert.ok(hub.includes('NOT ALL READ') && hub.includes('2 of 3 hand-offs read'),
+  'it says how many it read, and of how many');
 
 console.log('today-circuit: contracts hold');

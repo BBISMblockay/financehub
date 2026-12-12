@@ -105,7 +105,10 @@
     var svg = el('svg', {
       'class': 'tc-cv',
       viewBox: '0 0 ' + VB_W + ' ' + VB_H,
-      role: 'img',
+      /* NOT role="img": a browser prunes the subtree of an image, and the
+       * nodes inside are real buttons. Above 861px the numbered evidence is
+       * display:none, so this drawing is the only path to the claims. */
+      role: 'group',
       'aria-label': 'The checks on this job, drawn as the loop they belong to'
     });
 
@@ -117,16 +120,25 @@
     ws.forEach(function (w) {
       var p1 = pts[w.a];
       var p2 = pts[w.b];
+      /* The hand-offs that ship join ring-adjacent nodes, but from_key and
+       * to_key are TABLE ROWS: a future row may join any two nodes, in either
+       * direction. So the step is measured forwards around the ring and the
+       * large-arc flag is derived from it, rather than assuming one slot. */
+      var step = (((w.b - w.a) % n) + n) % n;
       arcs.appendChild(el('path', {
         'class': 'tc-arc tc-arc--' + w.state,
         'data-link': nodes[w.a].key + '>' + nodes[w.b].key,
         d: 'M ' + p1.x.toFixed(1) + ' ' + p1.y.toFixed(1)
-           + ' A ' + RX + ' ' + RY + ' 0 0 1 ' + p2.x.toFixed(1) + ' ' + p2.y.toFixed(1)
+           + ' A ' + RX + ' ' + RY + ' 0 ' + (step * 2 > n ? 1 : 0) + ' 1 '
+           + p2.x.toFixed(1) + ' ' + p2.y.toFixed(1)
       }));
       if (!w.mark || w.state === 'flow') return;
-      var mid = at(w.b === 0 && w.a === n - 1 ? n - 0.5 : w.a + 0.5, n);
+      var mid = at(w.a + (step / 2), n);
       var g = el('g', { 'class': 'tc-mark tc-mark--' + w.state });
-      var width = (w.mark.length * 5.7) + 18;
+      /* 10px IBM Plex Mono, uppercased, with .06em tracking, measures 6.62px
+       * a character in Chromium. 5.7 left a 60-character mark hanging over
+       * the dashes it sits on. */
+      var width = (w.mark.length * 6.8) + 18;
       g.appendChild(el('rect', { x: mid.x - (width / 2), y: mid.y - 9, width: width, height: 18, rx: 4 }));
       g.appendChild(el('text', { x: mid.x, y: mid.y + 4, 'text-anchor': 'middle' }, w.mark));
       arcs.appendChild(g);
@@ -134,15 +146,22 @@
     svg.appendChild(arcs);
 
     var c = counts(ws);
+    /* A hand-off whose endpoint check failed, timed out or was renamed is
+     * DROPPED by wires(), and a drawing that then prints "closes" would be
+     * claiming an all-clear nobody measured. So the drop is counted in the
+     * middle of the ring, where the verdict is, and not only in the footer. */
+    var dropped = Math.max(0, (links || []).length - ws.length);
     var hub = el('g', { 'class': 'tc-hub' });
     hub.appendChild(el('text', { x: CX, y: CY - 22, 'text-anchor': 'middle', 'class': 'tc-hub-k' },
-      c['break'] ? 'THE BREAK' : c.weak ? 'WHERE IT IS THIN' : 'THE LOOP'));
+      c['break'] ? 'THE BREAK' : c.weak ? 'WHERE IT IS THIN' : dropped ? 'NOT ALL READ' : 'THE LOOP'));
     hub.appendChild(el('text', { x: CX, y: CY + 10, 'text-anchor': 'middle', 'class': 'tc-hub-n' },
       c['break'] ? (c['break'] + (c['break'] === 1 ? ' break' : ' breaks'))
                  : c.weak ? (c.weak + (c.weak === 1 ? ' thin hand-off' : ' thin hand-offs'))
+                 : dropped ? (dropped + (dropped === 1 ? ' hand-off unread' : ' hand-offs unread'))
                  : 'closes'));
     hub.appendChild(el('text', { x: CX, y: CY + 32, 'text-anchor': 'middle', 'class': 'tc-hub-s' },
-      ws.length + ' hand-offs read'));
+      dropped ? (ws.length + ' of ' + (links || []).length + ' hand-offs read')
+              : (ws.length + ' hand-offs read')));
     svg.appendChild(hub);
 
     var gs = el('g', { 'class': 'tc-nodes' });
@@ -160,6 +179,7 @@
         transform: 'translate(' + (p.x - (w / 2)).toFixed(1) + ',' + (p.y - (NODE_H / 2)).toFixed(1) + ')',
         tabindex: '0',
         role: 'button',
+        'aria-label': label + (nd.moved ? ', moved since you last looked' : ''),
         'aria-pressed': nd.key === opts.selected ? 'true' : 'false'
       });
       g.appendChild(el('rect', { x: 0, y: 0, width: w, height: NODE_H, rx: 12 }));

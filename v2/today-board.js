@@ -26,7 +26,8 @@
  *
  * WHERE EVERY WORD COMES FROM. public.silo_board_jobs (the question) and
  * public.silo_board_blocks (the decision, the evidence, what moved, the
- * follow-ups), migrations 20261211200000 and 20261211230000. One declared
+ * follow-ups), migrations 20261211200000, 20261211230000 and 20261212020000
+ * (the `link` rows the ring is drawn from). One declared
  * SELECT per block, written only by a migration, run here through
  * `chat_run_readonly_query` (SECURITY INVOKER, SELECT-only), so RLS is the
  * tenant boundary exactly as on every other page and the page costs no model
@@ -48,6 +49,7 @@
  *   moved     label, value                 (note extra)
  *   quiet     label
  *   followup  label, open_href
+ *   link      from_key, to_key, state      (mark extra)
  * A block whose first row is missing a required column is counted as broken,
  * not drawn with blanks -- a half-drawn block is how a board starts lying.
  *
@@ -572,14 +574,16 @@
    *  the page opens on the thing that is wrong rather than on whatever sorts
    *  first. With nothing broken it opens on nothing. */
   function firstBroken(nodes, rows) {
-    var worst = null;
-    (rows || []).forEach(function (r) {
-      if (String(r.state || '').toLowerCase() !== 'break' || worst) return;
-      for (var i = 0; i < nodes.length; i++) {
-        if (nodes[i].key === String(r.from_key)) { worst = nodes[i].key; return; }
-      }
-    });
-    return worst;
+    /* Read the wires the ring will actually DRAW, not the raw rows: a break
+     * whose other end names a check that failed or was renamed is dropped by
+     * the drawing, and selecting its node would open the page on a node with
+     * a green light and no visible fault. */
+    var ic = window.SiloTodayCircuit && window.SiloTodayCircuit._internals;
+    var ws = ic && ic.wires ? ic.wires(nodes, rows) : [];
+    for (var i = 0; i < ws.length; i++) {
+      if (ws[i].state === 'break') return nodes[ws[i].a].key;
+    }
+    return null;
   }
 
   /* The claim behind whichever node is open, under the ring, with its query.
@@ -617,8 +621,16 @@
       links: linkEntry.rows,
       selected: S.pick,
       onPick: function (key) {
-        if (S.pick === key) { delete S.open[key]; S.pick = null; }
-        else { S.pick = key; S.open[key] = true; }
+        /* The ring OPENS on the break, so the break node is the most likely
+         * first press. Treating a press on the selected node as a deselect
+         * made that press do nothing at all -- the next draw re-selected the
+         * same node. A press on the selected node toggles its query instead. */
+        if (S.pick === key) {
+          if (S.open[key]) delete S.open[key]; else S.open[key] = true;
+        } else {
+          S.pick = key;
+          S.open[key] = true;
+        }
         render();
       }
     });
@@ -635,7 +647,9 @@
    * folded away. The label is a count, not a sentence -- it says how much is
    * behind the decision before you decide whether to look. */
   function whyToggle(entries, evidenceCount) {
-    var moved = movedCount(entries);
+    /* Counted over the SAME checks the label counts. Counting every entry put
+     * "6 checks · 7 moved" on the button, which reads as 7 of 6. */
+    var moved = movedCount((entries || []).filter(function (e) { return e.block.kind === 'evidence'; }));
     var btn = el('button', 'tb-whybtn' + (S.why ? ' tb-whybtn--open' : ''));
     btn.type = 'button';
     btn.id = 'tb-why';

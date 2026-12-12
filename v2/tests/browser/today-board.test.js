@@ -102,6 +102,13 @@ const MUTATIONS = {
   // A wire naming a block that is not on the ring would be drawn to an edge
   // of the canvas: a hand-off between two things the reader cannot see.
   ringghost: ['/today-circuit.js', '      if (a === undefined || b === undefined || a === b) return;', ''],
+  // A dropped hand-off counted as nothing: the ring would print a verdict
+  // over hand-offs it never read.
+  hubsilent: ['/today-circuit.js', '    var dropped = Math.max(0, (links || []).length - ws.length);',
+    '    var dropped = 0;'],
+  // A press on the node the ring opened on, doing nothing.
+  pickdead: ['/today-board.js', '          if (S.open[key]) delete S.open[key]; else S.open[key] = true;',
+    '          delete S.open[key]; S.pick = null;'],
   // A node must be as bad as the WORST wire touching it. Taking the best
   // instead hides the break behind a node that reads fine.
   ringworse: ['/today-circuit.js', "      if (RANK[w.state] > RANK[st[w.a]]) st[w.a] = w.state;",
@@ -489,9 +496,45 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
       && !classOf('job.ev.three').includes('tc-node--break'));
     R.eq(nodeCls.length, 3, 'the three readable checks are the ring; the ones that failed are not on it');
 
+    // A hand-off that was DROPPED is still counted in the middle of the ring.
+    // Dropping it quietly would let a ring with two clean wires print
+    // "closes" over an all-clear nobody measured.
+    R.has(await text(page, '.tc-hub-s'), '3 of 4 hand-offs read',
+      'the hand-off it could not draw is counted where the verdict is');
+
+    // The drawing is a group, not an image: a browser prunes an image's
+    // subtree, and the nodes inside it are the only path to the claims once
+    // the numbered list is folded away.
+    R.eq(await page.$eval('.tc-cv', (n) => n.getAttribute('role')), 'group',
+      'the ring does not hide its own buttons from assistive tech');
+    R.eq(await page.$eval('.tc-node[data-node="job.ev.two"]', (n) => n.getAttribute('aria-label')),
+      'Stock on it', 'and each node carries its own name');
+
     // It opens on the break, not on whatever sorts first.
     R.has(await text(page, '.tc-caption'), 'The record reads planned',
       'the ring opens on the check the break runs from, with its claim in full');
+
+    // The ring opens ON the break, so the break node is the likeliest first
+    // press. Treating that press as a deselect made it do nothing at all:
+    // the next draw re-selected the same node and shut the query again. So a
+    // press on the open node TOGGLES its query, and two presses come back to
+    // where they started.
+    //
+    // Dispatched rather than clicked: this node sits at the top of the ring,
+    // under the sticky header, so a real pointer lands on the header.
+    const pressBreak = () => page.evaluate(() => {
+      document.querySelector('.tc-node[data-node="job.ev.one"]')
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    const ringDock = () => page.evaluate(() => !!document.querySelector('.tc-caption .tb-dock-sql'));
+    const before = await ringDock();
+    await pressBreak();
+    R.eq(await ringDock(), !before, 'a press on the node the ring opened on is never a dead press');
+    await pressBreak();
+    R.eq(await ringDock(), before, 'and a second press puts it back');
+    if (!(await ringDock())) await pressBreak();
+    R.has(await text(page, '.tc-caption .tb-dock-sql'), "select 'EV1' as marker",
+      'the query it opens is that node\'s own');
     await page.click('.tc-node[data-node="job.ev.three"] rect');
     await page.waitForFunction(() => {
       const c = document.querySelector('.tc-caption');

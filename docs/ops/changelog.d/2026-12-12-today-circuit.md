@@ -6,10 +6,10 @@ numbered findings are now a ring: the same evidence blocks as nodes, and the
 state of each hand-off drawn ON the wire between them.
 
 - **New block kind `link`** (`from_key`, `to_key`, `state`, optional `mark`),
-  migration `20261212020000`. One declared query measures all six hand-offs on
-  the reader's own rows — nothing linked to measure, products that cannot sell,
-  a promo sharing a pool, requests past their due date, cash that cannot be
-  stated, a catalogue with no cost. `state` is one of `flow`, `weak`, `break`;
+  migration `20261212020000`. One declared query measures the launch's four
+  hand-offs on the reader's own rows — nothing linked to measure, launch
+  products not matched to stock, a promo sharing one pool with something sold,
+  and cost set on only some of them. `state` is one of `flow`, `weak`, `break`;
   anything else is drawn as an ordinary hand-off rather than invented into a
   fault.
 - **`v2/today-circuit.js` + `today-circuit.css`** draw the ring on Beacon tokens
