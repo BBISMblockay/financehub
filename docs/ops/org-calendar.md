@@ -105,7 +105,8 @@ Why this wins in *this* codebase specifically:
    view already runs as the caller (migration `20260616030000`). A UNION-ALL
    projection view therefore inherits each source's own SELECT policy: a
    member-tier user silently gets no PO or payment rows, a non-finance user
-   gets no payroll rows, private tasks stay private. No new ACL layer, no
+   got no payroll rows while that branch existed, private tasks stay private.
+   No new ACL layer, no
    SECURITY DEFINER escape hatch, no way for the calendar to leak what the
    source tool hides. This kills Option B's biggest cost (keeping a registry's
    copied rows in sync with source records AND re-implementing their

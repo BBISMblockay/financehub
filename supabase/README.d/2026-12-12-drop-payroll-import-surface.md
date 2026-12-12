@@ -29,3 +29,19 @@ Three things worth knowing before writing SQL near this:
   dropped table resolves at PLAN time and would abort the whole verify file —
   which is how a single bad reference once turned every row of the production
   check into nothing at all.
+
+- **The seven views had an order.** Three read `payroll_combined_cost_v`, one
+  reads `payroll_register_bucket_v`. Alphabetical drops would have been refused
+  at the merge. Nothing in this repo holds those view definitions, so the order
+  came from `pg_depend` on production — worth doing for any set of views being
+  removed together, and worth putting in the fixture rather than the comment.
+
+- **`apply_all_post_merge.sql` inlines pre-fragment migrations.** Dropping a
+  relation is therefore not finished when its own migration is written: the
+  frozen base carried three statements against these tables (policies from
+  `20260714210000`, the index and the calendar branch from `20260810120000`),
+  and the tables are created by no file the rebuild composes, so the rebuild
+  would have aborted on the first of them. They were removed as a deliberate
+  base correction with the digest re-pinned. **Check the composed rebuild**
+  (`node scripts/build-post-merge.mjs`) for live references before dropping
+  anything that has been in the schema a while.

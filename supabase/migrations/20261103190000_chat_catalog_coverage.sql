@@ -147,21 +147,11 @@ with seed (relname, description, keywords) as (values
  array['coding rules','rules','automation','merchant pattern','card coding','bank']),
 
 -- Payroll -------------------------------------------------------------------
-('payroll_register_lines',
- $d$Imported payroll register detail, one row per employee per pay type per batch. Columns: (ee_code / ee_name, typecode / typedesc, register_type, amount, hours_units, wages, department and location codes, pay_period_start..pay_period_end). An adjusted row keeps its original_amount / original_hours_units / original_wages beside the corrected values, so summing both columns double counts. STALE: the newest pay period ends 2026-05-22 (checked 2026-11-03) -- nothing has been imported since, so payroll answers are historic and a "payroll cost this month" question has no data rather than a zero. Totals are easier from payroll_register_monthly_v, payroll_employee_cost_v and payroll_department_cost_v.$d$,
- array['payroll','wages','register','employee pay','hours','gross pay','taxes']),
-
-('payroll_register_monthly_v',
- $d$Payroll by month, and the month-level answer for what payroll costs. Columns: employee_count, register_hours, gross_wages, employer_taxes, payroll_expense, net_pay, ee_taxes, deductions and wage_rate per month_start. The month-level answer for "what does payroll cost". Inherits payroll_register_lines' staleness -- nothing imported past the pay period ending 2026-05-22 as of 2026-11-03, so recent months are absent, not zero.$d$,
- array['payroll','monthly payroll','wages','payroll cost','gross wages','net pay','employer taxes']),
-
-('payroll_employee_cost_v',
- $d$Payroll by employee within a pay period. Columns: gross_earnings, net_pay, employee_tax, employer_tax, total_hours and total_payroll_amount per ee_code per batch, with the pay period and check_date. Employee-level pay is sensitive; RLS is narrow by design. Same staleness as payroll_register_lines.$d$,
- array['payroll','employee cost','per employee','gross earnings','net pay','compensation']),
-
-('payroll_department_cost_v',
- $d$Payroll by department and location within a pay period. Columns: employee_count, total_hours, total_payroll_amount, gross_earnings, net_pay, employee_tax, employer_tax and the time-allocation split (time_hours, register_hours, time_allocation_amount). Same staleness as payroll_register_lines.$d$,
- array['payroll','department cost','labor cost','by department','by location','headcount cost']),
+-- The four payroll rows seeded here were REMOVED FROM THIS FILE on 2026-12-12,
+-- when 20261212080000 dropped the relations they described. A seed row for a
+-- relation that does not exist is worse than nothing: this file is re-run by
+-- apply_all_post_merge.sql, and it would put a payroll surface back in front of
+-- Ask SILO that no longer answers a query.
 
 -- Receivables ---------------------------------------------------------------
 ('ar_invoices',
@@ -363,9 +353,7 @@ begin
     'journal_adjustment_lines', 'schedule_items', 'schedule_item_balances_v',
     'fixed_asset_balances_v', 'card_transactions_v',
     'card_coding_effective_lines', 'card_coding_suggestions_v',
-    'card_coding_rules', 'payroll_register_lines',
-    'payroll_register_monthly_v', 'payroll_employee_cost_v',
-    'payroll_department_cost_v', 'ar_invoices', 'ar_invoice_workbench_v',
+    'card_coding_rules', 'ar_invoices', 'ar_invoice_workbench_v',
     'ar_customer_rollup_v', 'ar_contact_log', 'payment_requests_v',
     'payment_request_activity_v', 'mail_items_v', 'v_po_header_summary',
     'v_po_arrival', 'v_po_shipment_lines', 'incoming_shipment_lines',

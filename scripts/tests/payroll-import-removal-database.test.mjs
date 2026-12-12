@@ -32,12 +32,17 @@
 //   A  the migration APPLIES, twice, with no transaction control of its own
 //      (auto-apply-migrations.yml refuses a file that commits itself)
 //   B  all three tables and all seven views are gone, and so are their
-//      policies, grants, indexes and triggers
+//      policies, grants, indexes and triggers -- and the views come off
+//      DEPENDENTS FIRST, which the fixture can only prove because it carries
+//      production's own dependency shape (three views read
+//      payroll_combined_cost_v, one reads payroll_register_bucket_v)
 //   C  calendar_events_v keeps its other NINE branches -- same columns, same
 //      rows, still security_invoker -- and the payment-request branch that
 //      merely mentions payroll_payment survives
 //   D  the payroll rows leave silo_chat_schema_catalog and no other row does,
-//      and the refresh does not bring them back
+//      and the refresh does not bring them back. The fixture's refresh PRUNES,
+//      the way production's own body does, so the suite does not credit the
+//      explicit delete with work the refresh had already done
 //   E  it FAILS CLOSED on a view it does not understand: an eleventh branch,
 //      or a second branch naming the table, raises instead of reporting
 //      success over a view it half-read
@@ -49,9 +54,10 @@
 //   PAYROLL_REMOVAL_MUTATION=loosematch     the branch filter matches 'payroll', so the AP branch goes too
 //   PAYROLL_REMOVAL_MUTATION=nosurgery      the view keeps its payday branch, and the drop is left to cascade or fail
 //   PAYROLL_REMOVAL_MUTATION=definerview    the view is put back without security_invoker, making RLS decorative
-//   PAYROLL_REMOVAL_MUTATION=keepcatalog    Ask SILO goes on offering relations that no longer exist
+//   PAYROLL_REMOVAL_MUTATION=keepcatalog    both the refresh and the delete go, so Ask SILO goes on offering relations that no longer exist
 //   PAYROLL_REMOVAL_MUTATION=keepview       one read view is left behind
 //   PAYROLL_REMOVAL_MUTATION=parentfirst    the batch parent is dropped before its children
+//   PAYROLL_REMOVAL_MUTATION=viewalpha      the views are dropped alphabetically, so a view with dependents goes first
 //   PAYROLL_REMOVAL_MUTATION=noidempotence  the second apply raises instead of doing nothing
 //   PAYROLL_REMOVAL_MUTATION=nobranchcount  a drifted view is edited anyway instead of raising
 //
@@ -65,7 +71,7 @@ import { readSharedText } from '../lib/shared-file-fragments.mjs';
 
 const MUT = process.env.PAYROLL_REMOVAL_MUTATION || '';
 const MUTS = ['loosematch', 'nosurgery', 'definerview', 'keepcatalog', 'keepview',
-  'parentfirst', 'noidempotence', 'nobranchcount'];
+  'parentfirst', 'viewalpha', 'noidempotence', 'nobranchcount'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const MIGRATION = '20261212080000_drop_payroll_import_surface.sql';
@@ -150,27 +156,39 @@ end $$;
 create trigger stamp_company_entity_id before insert on public.payroll_import_batches
   for each row execute function public.stamp_company_entity_id();
 
+-- The seven views in PRODUCTION'S OWN DEPENDENCY SHAPE, read off pg_depend
+-- 2026-12-12: three read payroll_combined_cost_v, one reads
+-- payroll_register_bucket_v, and three read the tables. Flat views over the
+-- tables would let an alphabetical drop order pass here and fail at the merge.
+create view public.payroll_combined_cost_v with (security_invoker = true) as
+  select r.company_entity_id, r.ee_code, b.pay_period_end,
+         sum(r.amount) as amount, sum(r.wages) as wages, sum(t.hours) as hours
+    from public.payroll_register_lines r
+    join public.payroll_import_batches b on b.id = r.batch_id
+    left join public.payroll_time_lines t on t.batch_id = r.batch_id
+   group by 1, 2, 3;
+create view public.payroll_register_bucket_v with (security_invoker = true) as
+  select r.company_entity_id, b.pay_period_end, sum(r.wages) as wages
+    from public.payroll_register_lines r
+    join public.payroll_import_batches b on b.id = r.batch_id
+   group by 1, 2;
+create view public.payroll_time_daily_summary_v with (security_invoker = true) as
+  select t.company_entity_id, t.punch_date, sum(t.hours) as hours
+    from public.payroll_time_lines t
+    join public.payroll_import_batches b on b.id = t.batch_id
+   group by 1, 2;
+create view public.payroll_department_cost_v with (security_invoker = true) as
+  select company_entity_id, count(*) as employee_count, sum(hours) as time_hours
+    from public.payroll_combined_cost_v group by 1;
+create view public.payroll_employee_cost_v with (security_invoker = true) as
+  select company_entity_id, ee_code, sum(amount) as total_payroll_amount
+    from public.payroll_combined_cost_v group by 1, 2;
+create view public.payroll_pay_type_summary_v with (security_invoker = true) as
+  select company_entity_id, sum(amount) as amount from public.payroll_combined_cost_v group by 1;
 create view public.payroll_register_monthly_v with (security_invoker = true) as
   select company_entity_id, date_trunc('month', pay_period_end)::date as month_start,
          sum(wages) as gross_wages
-    from public.payroll_register_lines group by 1, 2;
-create view public.payroll_employee_cost_v with (security_invoker = true) as
-  select company_entity_id, ee_code, sum(amount) as total_payroll_amount
-    from public.payroll_register_lines group by 1, 2;
-create view public.payroll_department_cost_v with (security_invoker = true) as
-  select company_entity_id, count(*) as employee_count from public.payroll_register_lines group by 1;
-create view public.payroll_pay_type_summary_v with (security_invoker = true) as
-  select company_entity_id, sum(amount) as amount from public.payroll_register_lines group by 1;
-create view public.payroll_register_bucket_v with (security_invoker = true) as
-  select company_entity_id, sum(wages) as wages from public.payroll_register_lines group by 1;
-create view public.payroll_time_daily_summary_v with (security_invoker = true) as
-  select company_entity_id, punch_date, sum(hours) as hours
-    from public.payroll_time_lines group by 1, 2;
-create view public.payroll_combined_cost_v with (security_invoker = true) as
-  select r.company_entity_id, sum(r.amount) as amount, sum(t.hours) as hours
-    from public.payroll_register_lines r
-    left join public.payroll_time_lines t on t.batch_id = r.batch_id
-   group by 1;
+    from public.payroll_register_bucket_v group by 1, 2;
 
 -- The other sources the calendar projects.
 create table public.calendar_events (
@@ -273,6 +291,13 @@ create function public.refresh_chat_schema_catalog() returns integer
       from pg_class c join pg_namespace n on n.oid = c.relnamespace
      where n.nspname = 'public' and c.relkind in ('r', 'v', 'm')
     on conflict (relname) do update set auto_refreshed_at = now();
+    -- Production's own body PRUNES, and the fixture must too, or the suite
+    -- would credit the delete with work the refresh already did.
+    delete from public.silo_chat_schema_catalog s
+     where not exists (
+       select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = 'public' and c.relname = s.relname
+          and c.relkind in ('r', 'p', 'v', 'm'));
     select count(*) into v from public.silo_chat_schema_catalog;
     return v;
   end $fn$;
@@ -333,6 +358,10 @@ if (MUT === 'definerview') {
          "  execute 'create or replace view public.calendar_events_v as '");
 }
 if (MUT === 'keepcatalog') {
+  // BOTH statements, because either one on its own removes the rows: the
+  // refresh prunes and the delete names them. What must not survive is a
+  // catalog that still offers them.
+  mutate('select public.refresh_chat_schema_catalog();', 'select 1;');
   mutate('delete from public.silo_chat_schema_catalog\n where relname in (', 'select 1 where false and false in (');
 }
 if (MUT === 'keepview') {
@@ -341,6 +370,24 @@ if (MUT === 'keepview') {
 if (MUT === 'parentfirst') {
   mutate('drop table if exists public.payroll_register_lines;\ndrop table if exists public.payroll_time_lines;\ndrop table if exists public.payroll_import_batches;',
          'drop table if exists public.payroll_import_batches;\ndrop table if exists public.payroll_register_lines;\ndrop table if exists public.payroll_time_lines;');
+}
+if (MUT === 'viewalpha') {
+  // What this file had on its first pass, and what the merge would have
+  // refused: payroll_combined_cost_v has three dependents.
+  mutate(`drop view if exists public.payroll_department_cost_v;
+drop view if exists public.payroll_employee_cost_v;
+drop view if exists public.payroll_pay_type_summary_v;
+drop view if exists public.payroll_register_monthly_v;
+drop view if exists public.payroll_combined_cost_v;
+drop view if exists public.payroll_register_bucket_v;
+drop view if exists public.payroll_time_daily_summary_v;`,
+         `drop view if exists public.payroll_combined_cost_v;
+drop view if exists public.payroll_department_cost_v;
+drop view if exists public.payroll_employee_cost_v;
+drop view if exists public.payroll_pay_type_summary_v;
+drop view if exists public.payroll_register_bucket_v;
+drop view if exists public.payroll_register_monthly_v;
+drop view if exists public.payroll_time_daily_summary_v;`);
 }
 if (MUT === 'noidempotence') {
   mutate("  if position('payroll_import_batches' in v_def) = 0 then\n    return;\n  end if;", '  null;');

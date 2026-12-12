@@ -192,25 +192,10 @@ update public.silo_chat_schema_catalog set
   updated_at = now()
 where relname = 'instagram_account_insights_daily';
 
-update public.silo_chat_schema_catalog set
-  description = $d$Payroll by department and location within a pay period. Columns: employee_count, total_hours, total_payroll_amount, gross_earnings, net_pay, employee_tax, employer_tax and the time-allocation split (time_hours, register_hours, time_allocation_amount). Same coverage rule as payroll_register_lines: check the newest pay period present before concluding anything is missing.$d$,
-  updated_at = now()
-where relname = 'payroll_department_cost_v';
-
-update public.silo_chat_schema_catalog set
-  description = $d$Payroll by employee within a pay period. Columns: gross_earnings, net_pay, employee_tax, employer_tax, total_hours and total_payroll_amount per ee_code per batch, with the pay period and check_date. Employee-level pay is sensitive; RLS is narrow by design. Same coverage rule as payroll_register_lines: check the newest pay period present before concluding anything is missing.$d$,
-  updated_at = now()
-where relname = 'payroll_employee_cost_v';
-
-update public.silo_chat_schema_catalog set
-  description = $d$Imported payroll register detail, one row per employee per pay type per batch. Columns: (ee_code / ee_name, typecode / typedesc, register_type, amount, hours_units, wages, department and location codes, pay_period_start..pay_period_end). An adjusted row keeps its original_amount / original_hours_units / original_wages beside the corrected values, so summing both columns double counts. COVERAGE IS NOT CONTINUOUS: payroll arrives by import, and imports stop and start. Read max(pay_period_end) for the company before answering a period question, and call an absent period NOT IMPORTED rather than zero -- silo_feed_health_v carries the same judgement for the feeds SILO syncs itself. Totals are easier from payroll_register_monthly_v, payroll_employee_cost_v and payroll_department_cost_v.$d$,
-  updated_at = now()
-where relname = 'payroll_register_lines';
-
-update public.silo_chat_schema_catalog set
-  description = $d$Payroll by month, and the month-level answer for what payroll costs. Columns: employee_count, register_hours, gross_wages, employer_taxes, payroll_expense, net_pay, ee_taxes, deductions and wage_rate per month_start. The month-level answer for "what does payroll cost". Covers only the months imported into payroll_register_lines, so read the newest month present before answering a recent-month question and call an absent month not imported rather than zero.$d$,
-  updated_at = now()
-where relname = 'payroll_register_monthly_v';
+-- The four payroll descriptions this block rewrote were REMOVED FROM THIS FILE
+-- on 2026-12-12: 20261212080000 dropped the relations, and 20261103190000 no
+-- longer seeds them, so these updates matched nothing and only described a
+-- surface that is gone.
 
 update public.silo_chat_schema_catalog set
   description = $d$The sample tracker, one row per sample. Columns: sample_ref, product_title, factory_name, product_type, collection, bulk_eta, the per-stage dates (sent_at, received_at, warehouse_ready_at, picked_up_at, photo_received_at) and sample_status -- values seen include 'pps_received', 'received', 'full_run_received', 'warehouse_ready' and 'picked_up', and it is not a closed list. size_requests, sizes_ready_warehouse and sizes_picked_up are the size-level detail, and photo_status / copy_status / live_status track the content work. Links to its launch and PO.$d$,

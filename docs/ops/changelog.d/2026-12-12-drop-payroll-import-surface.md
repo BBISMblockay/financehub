@@ -47,3 +47,32 @@ own `UNION ALL` separator, drops the one branch that names
 branch among exactly ten and it raises rather than reporting success over a view
 it did not understand — and it is idempotent, because a definition with no
 payroll branch left is a no-op.
+
+**Three things a first pass got wrong, found in review and fixed here.**
+
+1. **The view drops have to go dependents first.** These are not seven flat
+   views over the tables: `payroll_department_cost_v`,
+   `payroll_employee_cost_v` and `payroll_pay_type_summary_v` read
+   `payroll_combined_cost_v`, and `payroll_register_monthly_v` reads
+   `payroll_register_bucket_v` (read off `pg_depend` on production). In
+   alphabetical order Postgres would have refused `payroll_combined_cost_v`
+   ("other objects depend on it") and the whole file would have rolled back at
+   the merge. The suite's fixture now carries production's own dependency
+   shape, so the `viewalpha` mutation catches it.
+2. **The post-merge rebuild had to be corrected.** The payroll tables are
+   created by no file the rebuild composes, but three statements in the frozen
+   `supabase/apply_all_post_merge.sql` referenced them — the three RLS
+   policies, the payday index and the `calendar_events_v` payday branch. After
+   the drop, re-running the rebuild against a live database (the drift check's
+   own remediation path) would have aborted ~134,000 lines before the drop.
+   Those three are removed from the base as a deliberate correction, with the
+   digest re-pinned by `check-shared-fragments --freeze`. The rebuild now
+   builds the same nine-branch view production has, which is exactly what the
+   migration's early return is for.
+3. **The catalog seed had to stop naming them.** `20261103190000` seeded four
+   payroll descriptions and then raised if any seeded name had no catalog row,
+   so after the drop a re-apply would both fail and, before failing, put a
+   payroll surface back in front of Ask SILO. Those four rows, the four names
+   in its presence check and the four dead description updates in
+   `20261103220000` are gone, with the two assertions in
+   `integration-feed-health-database.test.mjs` that read them.

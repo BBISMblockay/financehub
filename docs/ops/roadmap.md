@@ -366,8 +366,10 @@ These look like oversights and are not. Each was settled deliberately.
 `v2/backend.html` is the exception — it loads Tailwind and mounts no chrome.
 
 Payroll BI retired 2026-08-17 (`payroll.html` + `v2/hidden/payroll.html`) — bad
-flow. Tables stay, and `calendar_events_v` still deep-links to the dead
-`/payroll.html`.
+flow. **The tables, views and the `calendar_events_v` payday branch that
+deep-linked the dead `/payroll.html` came out 2026-12-12** (`20261212080000`):
+payroll is not imported by hand any more, and it reaches the books from
+QuickBooks.
 
 Retired 2026-08-16: `allocation`, `aprio`, `cashflow`, `modelapps`, `recon`,
 `travel`, `wpvaccounts`, plus standalone `accountspayable.html` / `ap-report.html`.

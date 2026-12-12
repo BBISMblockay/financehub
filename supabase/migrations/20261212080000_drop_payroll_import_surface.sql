@@ -113,13 +113,23 @@ begin
   end if;
 end $$;
 
--- ── 2. The read views ───────────────────────────────────────────────────────
-drop view if exists public.payroll_combined_cost_v;
+-- ── 2. The read views, DEPENDENTS FIRST ─────────────────────────────────────
+-- These seven are not seven flat views over the tables: four of them read
+-- another one. Read off pg_depend on production 2026-12-12 --
+--   payroll_department_cost_v  ─┐
+--   payroll_employee_cost_v     ├─ read payroll_combined_cost_v
+--   payroll_pay_type_summary_v ─┘
+--   payroll_register_monthly_v ─── reads payroll_register_bucket_v
+-- and combined/bucket/time_daily read the tables. So alphabetical order would
+-- try payroll_combined_cost_v first, Postgres would refuse it ("other objects
+-- depend on it"), and the whole file would roll back at the merge. No CASCADE:
+-- a cascade would hide exactly this and could take an object nobody listed.
 drop view if exists public.payroll_department_cost_v;
 drop view if exists public.payroll_employee_cost_v;
 drop view if exists public.payroll_pay_type_summary_v;
-drop view if exists public.payroll_register_bucket_v;
 drop view if exists public.payroll_register_monthly_v;
+drop view if exists public.payroll_combined_cost_v;
+drop view if exists public.payroll_register_bucket_v;
 drop view if exists public.payroll_time_daily_summary_v;
 
 -- ── 3. The tables ───────────────────────────────────────────────────────────
@@ -131,9 +141,13 @@ drop table if exists public.payroll_time_lines;
 drop table if exists public.payroll_import_batches;
 
 -- ── 4. Ask SILO stops offering them ─────────────────────────────────────────
--- The catalog is generated from pg_class, so the refresh is what keeps every
--- OTHER relation's row current after a schema change; it cannot bring a
--- dropped relation back, and it does not remove one either -- the delete does.
+-- Two statements, deliberately. refresh_chat_schema_catalog() keeps every
+-- OTHER relation's row current after a schema change and, on production,
+-- PRUNES rows whose relation has gone -- so it would remove these ten by
+-- itself. The delete is explicit anyway, because this file should not depend
+-- on the body of a function it does not define: a refresh that stops pruning
+-- would otherwise leave Ask SILO offering a surface that is gone, silently.
+-- Either statement suffices; the suite's keepcatalog mutation removes both.
 select public.refresh_chat_schema_catalog();
 
 delete from public.silo_chat_schema_catalog
