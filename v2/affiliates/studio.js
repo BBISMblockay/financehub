@@ -687,7 +687,7 @@ const PROSPECT_LIST_CAP = 20;
 // Declared before S, because S.view calls readView() as it is built: a const
 // read before its own initializer throws, and the choice silently reverted.
 const VIEW_KEY = 'silo.affiliates.view';
-const S = { moneyMore: false, ppConnect: false, programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'send', sendFilter: 'all', justSent: {}, commsMore: false, commsSecondary: [], profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', affSel: new Set(), affSched: null, imp: null, prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
+const S = { moneyMore: false, ppConnect: false, programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'lane', sendFilter: 'all', justSent: {}, laneAt: null, laneSkip: new Set(), commsMore: false, commsSecondary: [], profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', affSel: new Set(), affSched: null, imp: null, prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
 const prog = () => S.programs.find((p) => p.id === S.programId) || null;
 // "All programs" (Blake 2026-11-18: a company manages a group of people, not
 // program by program). People and Home read across every program; the other
@@ -3423,6 +3423,138 @@ function renderOutreach() {
     { left: true, h: 'Applied', f: (x) => `<span class="af-sub">${fmtTime(x.collected_at || x.created_at)}</span>` },
     { h: '', f: (x) => (MANAGE ? `<div class="af-rowacts">${btn(x.contact_email ? 'Send invite' : 'Reach out', 'prospect-status', { id: x.id, s: 'approved' }, 'primary')}${btn('Not a fit', 'prospect-status', { id: x.id, s: 'rejected' })}</div>` : '') },
   ];
+  // ── One lane, one person ────────────────────────────────────────────────
+  // Blake 2026-12-11: admins "getting confused at the outreach flow", wanting
+  // "a linear progression rather than hopping between queues", DMs harder
+  // than emails, and "marking something as sent not clear"; then "just make
+  // it smooth for user". So Outreach is a line, not a queue: the person in
+  // front of you, the message that will go to them, WHO FIRES IT, and one
+  // button that acts and brings up the next person. Nothing is lost -- every
+  // list and bulk action that was here is on the Queue view, unchanged.
+  //
+  // An applicant waits on a person rather than on a send, so they are at the
+  // front; messages go oldest first, so nobody rots at the bottom of a list;
+  // anybody skipped this session goes to the back of the line rather than out
+  // of it.
+  const laneSkip = (S.laneSkip ||= new Set());
+  const byOld = (a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''));
+  const laneAll = [
+    ...applied.map((a) => ({ k: `app:${a.id}`, pr: a })),
+    // From every waiting message, not toSend: the channel filter belongs to
+    // the Queue, and the line has no control to undo it.
+    ...all.filter((x) => !S.justSent?.[x.id]).sort(byOld).map((x) => ({ k: x.id, x })),
+  ];
+  const lane = [...laneAll.filter((i) => !laneSkip.has(i.k)), ...laneAll.filter((i) => laneSkip.has(i.k))];
+  // Who is on screen survives a re-render, a send and a refresh of the data;
+  // when that person leaves the line the next one steps up, which is what
+  // makes a send advance on its own.
+  if (!lane.some((i) => i.k === S.laneAt)) S.laneAt = lane[0]?.k || null;
+  const laneIdx = Math.max(0, lane.findIndex((i) => i.k === S.laneAt));
+  const laneCur = lane[laneIdx] || null;
+  const laneFacts = (pr) => {
+    const f = followersFrom(pr?.evidence);
+    const st = creatorStats(pr?.evidence);
+    return [
+      f ? `${num(f.count)} followers` : '',
+      st?.rate != null ? `${(st.rate * 100).toFixed(1)}% engagement` : '',
+    ].filter(Boolean).join(' · ');
+  };
+  // The message as it will go out, with the link where the link will be. An
+  // email's personal link is minted by the send itself (it expires, and
+  // minting a second one cancels the first), so the card names it rather
+  // than showing a link that does not exist yet.
+  const laneBody = (x) => {
+    const mark = '\u0000link\u0000';
+    const body = isDm(x) ? dmText(x) : String(x.body || '').split('{signup_link}').join(mark);
+    return esc(body).split(mark).join('<span class="af-mono af-lane-link">their own sign-up link</span>');
+  };
+  // Who fires it and who marks it off, as the page's own chips: green is
+  // SILO's own step, amber waits on a person. This is the question Blake
+  // asked ("its not clear what silo does vs what a user does and markoffs").
+  const laneWork = (x) => {
+    const st = stage(x);
+    if (st.k === 'ai') {
+      const app = viaApp(x) || 'Your AI';
+      return { steps: [['auto', `${app} sends it from your mailbox`], ['auto', `${app} marks it sent here`]], acts: '' };
+    }
+    if (isDm(x)) {
+      const { name } = dmInfo(x);
+      return {
+        steps: [['auto', `SILO copies it and opens ${name}`], ['you', `You paste and send it in ${name}`], ['auto', 'SILO marks it sent · Undo 60s']],
+        acts: btn(`Copy, open ${name} ›`, 'dm-send-open', { id: x.id }, 'primary', { title: `Copies the message, opens ${name}, and marks it sent` }),
+      };
+    }
+    if (x.recipient_email && !x.token_id) {
+      return {
+        steps: [['auto', 'SILO writes it and mints their own sign-up link'], ['you', 'You send it from your mailbox'], ['auto', 'SILO marks it sent · Undo 60s']],
+        acts: btn('Copy and next ›', 'draft-copy-send', { id: x.id }, 'primary', { title: 'Copies subject and message with their personal sign-up link in it, marks it sent, and brings up the next person' }),
+      };
+    }
+    // A link was minted and the row is still unsent, so either the clipboard
+    // or the mark failed. The link itself is gone (only its hash is kept), so
+    // the way back is the same deliberate pair of presses the list had.
+    if (x.recipient_email) {
+      return {
+        steps: [['you', 'You already have their link'], ['auto', 'SILO marks it sent']],
+        acts: btn('Marked sent ›', 'draft-sent-now', { id: x.id }, 'primary')
+          + btn('Copy a new link', 'draft-copy-send', { id: x.id }, 'ghost', { confirm: true, confirmText: 'Click again: their old link stops working', title: 'Copies the message with a replacement sign-up link, and marks it sent. The link minted before this stops working, including one already sent from the CSV.' }),
+      };
+    }
+    return { steps: [['you', 'You send it'], ['auto', 'SILO marks it sent']], acts: btn('Marked sent ›', 'draft-sent-now', { id: x.id }, 'primary') };
+  };
+  const laneCount = `<span class="af-lane-pos af-mono">${num(laneIdx + 1)} of ${num(lane.length)}</span>`;
+  const laneDraftCard = (x) => {
+    const pr = d.prospectById[x.prospect_id] || {};
+    const w = laneWork(x);
+    const facts = laneFacts(pr);
+    const sub = [pr.handle, PLATFORM_NAMES[pr.platform] || pr.platform, x.recipient_email || x.recipient_handle].filter(Boolean).join(' · ');
+    return `<article class="af-lane">
+      <header class="af-lane-head">
+        <div class="af-lane-who">${photoAvatar({ name: pr.display_name || named(x), email: x.recipient_email }, prospectPhotoUrl(pr.evidence))}
+          <div><div class="af-lane-name">${esc(pr.display_name || named(x))}</div>
+          <div class="af-sub">${esc(sub || '—')}</div>
+          ${facts ? `<div class="af-kv-line">${esc(facts)}</div>` : ''}</div></div>
+        <div class="af-lane-right">${laneCount}${MANAGE ? btn('Not a fit', 'lane-not-fit', { id: x.id }, 'ghost', { confirm: true, confirmText: 'Click again: they leave the line' }) : ''}</div>
+      </header>
+      <div class="af-lane-msg">${isDm(x) ? '' : `<div class="af-lane-subject">${esc(x.subject || '—')}</div>`}
+        ${['exported', 'draft'].includes(x.state) ? `<div class="af-sub">${esc(stage(x).line)}</div>` : ''}
+        <div class="af-lane-text">${laneBody(x)}</div></div>
+      <footer class="af-lane-foot">${chain(w.steps)}<div class="af-lane-acts">${
+      MANAGE && w.acts ? `${btn('Skip', 'lane-skip', { k: x.id })}${btn('Edit', 'draft-edit', { id: x.id })}${w.acts}` : MANAGE ? btn('Skip', 'lane-skip', { k: x.id }) : ''}</div></footer>
+    </article>`;
+  };
+  // An applicant came to you, so the line asks the one question that is open
+  // about them. Approving emails their invite (the button has said so since
+  // 2026-11-17); it is the same press the Applied chip carried.
+  const laneApplicantCard = (a) => {
+    const facts = laneFacts(a);
+    const said = a.evidence?.note || a.evidence?.pitch || '';
+    const steps = a.contact_email
+      ? [['auto', 'SILO emails their invite'], ['you', 'They sign'], ['auto', 'Code and portal']]
+      : [['auto', 'SILO drafts their message'], ['you', 'You send it'], ['auto', 'SILO marks it sent']];
+    return `<article class="af-lane">
+      <header class="af-lane-head">
+        <div class="af-lane-who">${photoAvatar({ name: a.display_name || a.handle, email: a.contact_email }, prospectPhotoUrl(a.evidence))}
+          <div><div class="af-lane-name">${a.profile_url ? ext(a.profile_url, a.display_name || a.handle || 'Applicant') : esc(a.display_name || a.handle || 'Applicant')}</div>
+          <div class="af-sub">${esc([a.handle, a.contact_email].filter(Boolean).join(' · ') || '—')}</div>
+          ${facts ? `<div class="af-kv-line">${esc(facts)}</div>` : ''}</div></div>
+        <div class="af-lane-right">${pill('Applied', 'accent')}${laneCount}${MANAGE ? btn('Not a fit', 'prospect-status', { id: a.id, s: 'rejected', stay: '1' }, 'ghost') : ''}</div>
+      </header>
+      <div class="af-lane-msg"><div class="af-sub">Applied ${esc(fmtTime(a.collected_at || a.created_at))}</div>
+        <div class="af-lane-text">${said ? esc(String(said).slice(0, 600)) : 'They left no note.'}</div></div>
+      <footer class="af-lane-foot">${chain(steps)}<div class="af-lane-acts">${
+      MANAGE ? `${btn('Skip', 'lane-skip', { k: `app:${a.id}` })}${btn(a.contact_email ? 'Send invite ›' : 'Reach out ›', 'prospect-status', { id: a.id, s: 'approved', stay: '1' }, 'primary')}` : ''}</div></footer>
+    </article>`;
+  };
+  // A send stays on screen for a minute as one line with its Undo, rather
+  // than holding the card the next person needs.
+  const laneSent = all.filter((x) => S.justSent?.[x.id]);
+  const laneSentStrip = laneSent.length ? `<div class="af-lane-sent">${laneSent.map((x) => `<div class="af-lane-sent-row"><span>${esc(named(x))} — sent just now</span>${MANAGE ? btn('Undo', 'draft-sent-undo', { id: x.id }, 'ghost') : ''}</div>`).join('')}</div>` : '';
+  const laneView = () => surface('Outreach', `${laneSentStrip}${
+    laneCur ? (laneCur.pr ? laneApplicantCard(laneCur.pr) : laneDraftCard(laneCur.x))
+      : empty('Nobody is waiting on a message. Reaching out to somebody puts them in this line.', btn('Find creators', 'go-tab', { t: 'people' }, 'primary'))}`,
+  lane.length ? `${num(lane.length)} to contact` : '');
+
   // One control row: the filter chips, how these get sent, and the ways out.
   const chip = (k, label, n) => `<button type="button" class="bcn-btn af-filter-chip${(S.sendFilter || 'all') === k ? ' af-filter-chip--on bcn-btn--primary' : ''}" data-act="send-filter" data-k="${k}">${esc(label)} <span class="af-mono">${num(n)}</span></button>`;
   const emailN = all.filter((x) => chan(x) === 'email').length;
@@ -3442,10 +3574,16 @@ function renderOutreach() {
   // SILO's own emails) have no chip of their own: they open from the ··· menu
   // and show a chip only while they are the one on screen.
   const views = [
-    ['send', 'To send', toSend.length, () => surface('To send', `${sendHead}${queueTable('msgs', toSend, sendCols, bulk,
-      { text: 'Nobody is waiting on a message. Reaching out to somebody drafts theirs here.', go: btn('Find creators', 'go-tab', { t: 'people' }, 'primary') })}`,
-    `${num(toSend.length)} waiting`)],
-    ['inbound', 'Applied', applied.length, () => surface('Applied', table(appCols, applied, 'No applications waiting.'), `${num(applied.length)} applied`), !applied.length],
+    // The line is the tab. Applicants are cards in it, so the Applied chip is
+    // gone (Blake 2026-12-11: fewer places to hop between).
+    ['lane', 'Outreach', lane.length, laneView],
+    // Every list and bulk action Outreach had, exactly as it was: the channel
+    // chips, the AI hand-off, Queue to send, Mark as sent, the CSV export and
+    // Delete. It opens from the ··· menu, which is where the mockup put it.
+    ['queue', 'Queue', toSend.length, () => surface('Queue', `${sendHead}${queueTable('msgs', toSend, sendCols, bulk,
+      { text: 'Nobody is waiting on a message. Reaching out to somebody drafts theirs here.', go: btn('Find creators', 'go-tab', { t: 'people' }, 'primary') })}${
+      applied.length ? `<div class="af-section">${table(appCols, applied, 'No applications waiting.')}</div>` : ''}`,
+    `${num(toSend.length)} waiting`), false, true],
     ['template', 'Message template', 0, () => card('Message template', `${field('Subject', input('tplSubject', `${MANAGE ? '' : 'disabled'} maxlength="200" value="${esc(tpl.subject)}"`))}
       ${field('Message', `<textarea class="bcn-field" id="tplBody" rows="8" ${MANAGE ? '' : 'disabled'}>${esc(tpl.body)}</textarea>`)}
       <div class="af-set-tags">${TAGS.map((t) => `<span class="af-mono">${t}</span>`).join('')}</div>
@@ -3458,7 +3596,7 @@ function renderOutreach() {
     ['notices', 'Emails SILO sent', (d.notifications || []).length, () => card('Emails to affiliates', table(noteCols, (d.notifications || []).slice(0, 15), 'Nothing sent yet.'), 'Sent by SILO'), !(d.notifications || []).length, true],
   ].filter(([, , , , hide]) => !hide);
   // Open on what is waiting, so the first thing seen is the first thing to do.
-  if (!views.some(([k]) => k === S.commsTab)) S.commsTab = (views.find(([, , n, , , second]) => n && !second) || views[0] || [])[0] || 'send';
+  if (!views.some(([k]) => k === S.commsTab)) S.commsTab = (views.find(([, , n, , , second]) => n && !second) || views[0] || [])[0] || 'lane';
   const chosenComms = views.find(([k]) => k === S.commsTab);
   const chipViews = views.filter(([k, , , , , second]) => !second || k === S.commsTab);
   // What the ··· menu offers: the views with no chip of their own. A program
@@ -6275,7 +6413,10 @@ const A = {
   'cust-page': ({ p }) => { const c = custState(); c.page = Math.max(0, Number(p) || 0); loadCustomers(true); return null; },
   'prospect-show-all': () => { S.prospectShowAll = true; render(); scrollWorkflowTo('afCreatorsList'); return null; },
   'prospect-show-fewer': () => { S.prospectShowAll = false; render(); scrollWorkflowTo('afCreatorsList'); return null; },
-  'prospect-status': async ({ id, s }) => {
+  // `stay` is set by a press from the Outreach line: a message drafted there
+  // belongs in that same line, so the page must not jump to People under the
+  // person who pressed.
+  'prospect-status': async ({ id, s, stay }) => {
     await updateRows('affiliate_prospects', { status: s, reviewed_by: me.id, reviewed_at: new Date().toISOString(), changed_by: me.id }, { id });
     if (s !== 'approved') return `Creator ${s}.`;
     // Someone added by hand or who applied is emailed their invite on approval.
@@ -6283,7 +6424,7 @@ const A = {
     if (x && INVITE_SOURCES.has(x.source) && x.contact_email) return `Creator approved. ${await sendInvite(id)}`;
     // Approving drafts the message, unless one is already in progress.
     const live = S.d.drafts.some((x) => x.prospect_id === id && ['draft', 'approved', 'exported'].includes(x.state));
-    if (!live) { await A['draft-create']({ id }); S.tab = 'people'; }
+    if (!live) { await A['draft-create']({ id }); if (stay !== '1') S.tab = 'people'; }
     return live ? 'Already reaching out to them.' : 'Their message is written and queued to send on Outreach.';
   },
   'prospect-suppress': async ({ id }) => {
@@ -6529,8 +6670,43 @@ const A = {
     delete S.justSent[id];
     return 'Put back.';
   },
+  // Not now, but not never: the person goes to the back of the line for this
+  // session only. Nothing is written, so a refresh brings them back.
+  'lane-skip': ({ k }) => {
+    (S.laneSkip ||= new Set()).add(k);
+    S.laneAt = null;
+    keepFields('outreachBody', renderOutreach);
+    return null;
+  },
+  // "Not a fit" on a message card: the person is archived and the message is
+  // closed with why, so neither comes back into the line. It is not the
+  // do-not-contact list -- that is 'Asked to stop', on Records.
+  'lane-not-fit': async ({ id }) => {
+    const x = S.d.drafts.find((r) => r.id === id);
+    if (!x) throw new Error('That message is no longer waiting.');
+    // The person first: if that write fails nothing has changed and the card
+    // stays, so the press can simply be repeated. Closing the message first
+    // would take the card away and leave the person active.
+    if (x.prospect_id) await A['prospect-status']({ id: x.prospect_id, s: 'rejected' });
+    try {
+      await updateRows('affiliate_outreach_drafts', { state: 'declined', outcome_note: 'not a fit' }, { id });
+    } catch {
+      throw new Error('They are archived, but their message did not close. Press Not a fit again.');
+    }
+    S.laneAt = null;
+    return 'Closed, and they are out of the line.';
+  },
   'send-filter': ({ k }) => { S.sendFilter = ['email', 'dm'].includes(k) ? k : 'all'; keepFields('outreachBody', renderOutreach); return null; },
-  'comms-more': () => { S.commsMore = true; render(); return null; },
+  // Opening the menu re-renders the page, so what is typed in the template is
+  // buffered first -- the same stance the chips take. Without it, opening the
+  // menu to reach the Queue would wipe an unsaved template.
+  'comms-more': () => {
+    if ($('tplBody')) S.tplDraft = { subject: val('tplSubject'), body: $('tplBody').value };
+    if ($('custTplBody')) S.custTplDraft = { subject: val('custTplSubject'), body: $('custTplBody').value };
+    S.commsMore = true;
+    render();
+    return null;
+  },
   'money-more': () => { S.moneyMore = true; render(); return null; },
   // Which slice of the one payout list is on: owed, in flight, paid, or all.
   'money-view': ({ k }) => { S.moneyView = k; renderPayoutsTab({ quiet: true }); return null; },

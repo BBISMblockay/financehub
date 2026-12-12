@@ -61,6 +61,14 @@
  *   AFFILIATE_UI_MUTATION=photostuck   removing the photo leaves it on the card
  *   AFFILIATE_UI_MUTATION=affownphoto an affiliate's card ignores the photo the rep set in the portal
  *   AFFILIATE_UI_MUTATION=sillodraft  a new draft ignores the program's own outreach message
+ *   AFFILIATE_UI_MUTATION=lanelist    Outreach draws every waiting person at once, not one card
+ *   AFFILIATE_UI_MUTATION=lanestuck   a person just sent to stays in front of you, no next person
+ *   AFFILIATE_UI_MUTATION=lanenowork  the card no longer says what SILO does and what you do
+ *   AFFILIATE_UI_MUTATION=laneskipnoop Skip leaves the same person in front of you
+ *   AFFILIATE_UI_MUTATION=laneappsout an applicant is left out of the outreach line
+ *   AFFILIATE_UI_MUTATION=lanerawlink the card shows {signup_link} instead of naming their link
+ *   AFFILIATE_UI_MUTATION=lanefiltered the Queue's channel filter drops people out of the line
+ *   AFFILIATE_UI_MUTATION=lanenotfitswallow a failed Not a fit message close is reported as done
  *   AFFILIATE_UI_MUTATION=claimany   claiming one drop marks a different one
  *   AFFILIATE_UI_MUTATION=launchpushui a launch card lists its products again
  *   AFFILIATE_UI_MUTATION=ordersrestart Show more asks for the first page again
@@ -446,6 +454,42 @@ const MUTATIONS = {
   // A link is minted before the copy is attempted and only its hash is
   // stored, so a row left unsent with a token must offer a replacement: with
   // only "Mark sent" it would claim a send of a link nobody can reach.
+  // ── The outreach line (2026-12-11) ──────────────────────────────────────
+  // One card at a time is the whole change; a lane that draws the list again
+  // is the old screen with new markup.
+  lanelist: ['/affiliates/studio.js',
+    "    laneCur ? (laneCur.pr ? laneApplicantCard(laneCur.pr) : laneDraftCard(laneCur.x))",
+    "    lane.length ? lane.map((i) => (i.pr ? laneApplicantCard(i.pr) : laneDraftCard(i.x))).join('')"],
+  // A person who was just sent to must leave the line, or the one button
+  // leaves you where you were and the next person needs a second press.
+  lanestuck: ['/affiliates/studio.js',
+    "    ...all.filter((x) => !S.justSent?.[x.id]).sort(byOld).map((x) => ({ k: x.id, x })),",
+    '    ...all.sort(byOld).map((x) => ({ k: x.id, x })),'],
+  // The Queue's channel filter must not reach the line (review of #1657).
+  lanefiltered: ['/affiliates/studio.js',
+    "    ...all.filter((x) => !S.justSent?.[x.id]).sort(byOld).map((x) => ({ k: x.id, x })),",
+    "    ...toSend.filter((x) => !S.justSent?.[x.id]).sort(byOld).map((x) => ({ k: x.id, x })),"],
+  // A failed message close after the person is archived must be said, not
+  // reported as done (review of #1657).
+  lanenotfitswallow: ['/affiliates/studio.js',
+    "      throw new Error('They are archived, but their message did not close. Press Not a fit again.');",
+    "      /* swallowed */"],
+  // Who fires it and who marks it off: the question Blake asked.
+  lanenowork: ['/affiliates/studio.js',
+    '      <footer class="af-lane-foot">${chain(w.steps)}<div class="af-lane-acts">${',
+    '      <footer class="af-lane-foot">${\'\'}<div class="af-lane-acts">${'],
+  // Skip means later, so it has to change who is in front of you.
+  laneskipnoop: ['/affiliates/studio.js',
+    '  const lane = [...laneAll.filter((i) => !laneSkip.has(i.k)), ...laneAll.filter((i) => laneSkip.has(i.k))];',
+    '  const lane = [...laneAll];'],
+  // An applicant waits on a person: they belong in the same line, at the front.
+  laneappsout: ['/affiliates/studio.js',
+    '    ...applied.map((a) => ({ k: `app:${a.id}`, pr: a })),\n',
+    ''],
+  // The card shows the message that will go out, never the placeholder.
+  lanerawlink: ['/affiliates/studio.js',
+    "    return esc(body).split(mark).join('<span class=\"af-mono af-lane-link\">their own sign-up link</span>');",
+    '    return esc(body).split(mark).join(esc(\'{signup_link}\'));'],
   strandedrow: ['/affiliates/studio.js', '    if (!isDm(x) && x.recipient_email) {', '    if (false) {'],
   // And a replacement must be asked for twice: the link it cancels may
   // already be in somebody's inbox, above all on an exported row.
@@ -568,6 +612,16 @@ const commsMenu = async (p, k) => {
   await p.waitForFunction((x) => !!document.querySelector(`#afDialogBody [data-act="comms-tab"][data-k="${x}"]`), k, { timeout: 5000 });
   await p.click(`#afDialogBody [data-act="comms-tab"][data-k="${k}"]`);
   await p.waitForFunction(() => !document.getElementById('afDialog')?.open, null, { timeout: 5000 });
+};
+// The full list -- channel chips, the AI hand-off, Queue to send, Mark as
+// sent, the CSV and Delete -- is the Queue view now, behind the ··· menu
+// (Blake 2026-12-11: Outreach itself is a line, one person at a time).
+// Once on the Queue, it is a chip rather than a menu entry, so a second
+// call is a no-op.
+const toQueue = async (p) => {
+  const on = await p.evaluate(() => [...document.querySelectorAll('#outreachBody [data-act="comms-tab"][data-k="queue"]')]
+    .some((el) => el.getAttribute('aria-selected') === 'true'));
+  if (!on) await commsMenu(p, 'queue');
 };
 const toProgram = async (p) => { await p.click('#tabs [data-tab="overview"]'); await p.waitForFunction(() => !!document.getElementById('overviewBody')?.innerHTML.trim(), null, { timeout: 5000 }); };
 // People is two sub-tabs now (Blake 2026-11-20): Affiliates and Discovery.
@@ -779,28 +833,36 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // queue vs outreach vs approved were four touchpoints for two decisions).
     // Everything still waiting on a send is on To send, whatever state the
     // row is in; the template and SILO's own emails moved to the menu.
-    R.ok('exactly one list is shown', (await page.$$('#outreachBody .af-surface, #outreachBody .bcn-card')).length === 1);
+    R.ok('exactly one thing is shown', (await page.$$('#outreachBody .af-surface, #outreachBody .bcn-card')).length === 1);
     R.ok('there is no approval queue to pass through', !(await page.$('#outreachBody [data-act="comms-tab"][data-k="approve"]')));
     R.ok('and no separate email and DM queues', !(await page.$('#outreachBody [data-act="comms-tab"][data-k="email"], #outreachBody [data-act="comms-tab"][data-k="dm"], #outreachBody [data-act="comms-tab"][data-k="sent"]')));
     R.ok('the template is one press away, in the overflow menu', !!(await page.$('#outreachBody [data-act="comms-more"]')));
     if (process.env.OUTREACH_SHOT) { await page.setViewportSize({ width: 1280, height: 900 }); await (await page.$('#outreachBody')).screenshot({ path: process.env.OUTREACH_SHOT }); }
+    // Outreach is a LINE now, not a list of lists (Blake 2026-12-11). With
+    // nobody in it, the one thing on screen is the step that fills it.
+    R.ok('with nobody waiting, Outreach says so and offers the step that fills it',
+      !!(await page.$('#outreachBody [data-act="go-tab"][data-t="people"]')));
+    // The AI hand-off and every bulk control moved WITH the list.
+    await toQueue(page);
     const ob = await text(page, '#outreachBody');
     R.has(ob, 'Let your AI send these from your email', 'the handoff says what it does, in plain words');
     R.not(ob, 'MCP client', 'and not in the words of the protocol behind it');
     R.ok('Connect your AI is the primary action', !!(await page.$('#outreachBody a.bcn-btn--primary[href="../settings-connect-ai.html"]')));
+    await commsChip(page, 'lane');
     // The overflow menu holds the CSV and whichever secondary views this
     // program has; it never offers one that is not there.
     await page.click('#outreachBody [data-act="comms-more"]');
     await page.waitForFunction(() => /Export everything waiting as CSV/.test(document.getElementById('afDialogBody')?.textContent || ''), null, { timeout: 5000 });
     const menuKeys = await page.$$eval('#afDialogBody [data-act="comms-tab"]', (n) => n.map((e) => e.dataset.k));
-    R.ok('the menu offers only views this program has', menuKeys.every((k) => ['template', 'notices'].includes(k)));
+    R.ok('the menu offers only views this program has', menuKeys.every((k) => ['queue', 'template', 'notices'].includes(k)));
+    R.ok('and the full list is one of them', menuKeys.includes('queue'));
     if (menuKeys.includes('notices')) {
       await page.click('#afDialogBody [data-act="comms-tab"][data-k="notices"]');
       await page.waitForFunction(() => !document.getElementById('afDialog')?.open, null, { timeout: 5000 });
       R.ok('a view opened from the menu closes it behind itself', true);
     }
     await closeDialog(page);
-    await commsChip(page, 'send');
+    await commsChip(page, 'lane');
     await closeDialog(page);
     await toDiscovery(page);
     await toTiles(page);
@@ -1138,7 +1200,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       });
       await closeDialog(inv);
       await inv.click('#tabs [data-tab="comms"]');
-      await commsChip(inv, 'inbound');
+      // An applicant is a card in the line itself now, at the front of it:
+      // they are waiting on a person, not on a send.
       await inv.waitForFunction(() => !!document.querySelector('#outreachBody [data-act="prospect-status"][data-id="p-app"]'), null, { timeout: 5000 });
       await inv.click('#outreachBody [data-act="prospect-status"][data-s="approved"][data-id="p-app"]');
       await inv.waitForFunction(() => /Invite emailed/.test(document.querySelector('#status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
@@ -1972,6 +2035,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await closeDialog(ai);
     await ai.click('#tabs [data-tab="comms"]');
     await ai.waitForFunction(() => !!document.querySelector('#outreachBody .af-surface'), null, { timeout: 5000 });
+    await toQueue(ai);
     const how = await text(ai, '#aiSendHow');
     R.has(how, 'sends these from your own mailbox', 'the handoff says what happens, from the person\u2019s side');
     R.has(how, 'ticks them off here', 'and that nothing is left for them to mark');
@@ -3385,6 +3449,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // Comms: the message queue, ticked one at a time.
     await closeDialog(ct);
     await ct.click('#tabs [data-tab="comms"]');
+    await ct.waitForFunction(() => !!document.querySelector('#outreachBody .af-surface'), null, { timeout: 5000 });
+    await toQueue(ct);
     await ct.waitForFunction(() => !!document.querySelector('#outreachBody [data-act="q-pick"][data-q="msgs"]'), null, { timeout: 5000 });
     await ct.click('#outreachBody [data-act="q-pick"][data-q="msgs"][data-id="d1"]');
     if (process.env.OUTREACH_ROWS_SHOT) { await ct.setViewportSize({ width: 1280, height: 700 }); await (await ct.$('#outreachBody')).screenshot({ path: process.env.OUTREACH_ROWS_SHOT }); }
@@ -3418,10 +3484,15 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // editor and the template are rebuilt from the saved row (review 2026-11-20).
     await ct.fill('#tplBody', 'Typed, not saved: {signup_link}');
     await ct.fill('#tplSubject', 'Typed subject');
-    await commsChip(ct, 'send');
+    // Left by a chip (the comms-tab path)...
+    await commsChip(ct, 'lane');
     await commsMenu(ct, 'template');
     R.eq(await ct.inputValue('#tplBody'), 'Typed, not saved: {signup_link}', 'an unsaved template survives leaving its view and coming back');
     R.eq(await ct.inputValue('#tplSubject'), 'Typed subject', 'and so does its subject');
+    // ...and by the ··· menu, which re-renders the whole page to open.
+    await toQueue(ct);
+    await commsMenu(ct, 'template');
+    R.eq(await ct.inputValue('#tplBody'), 'Typed, not saved: {signup_link}', 'and leaving through the menu keeps it too');
     await ct.click('#outreachBody [data-act="comms-tab"][data-k="template"]');
     R.eq(await ct.inputValue('#tplBody'), 'Typed, not saved: {signup_link}', 'and clicking the chip it is already on changes nothing');
     await ct.click('#outreachBody [data-act="tpl-save"]');
@@ -3429,7 +3500,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // A creator with no email: the person sends a DM by hand, SILO sends
     // nothing. One tap copies it, opens their account and records the send
     // (Blake 2026-12-02: the DM path is manual and marking it sent is a chore).
-    await commsChip(ct, 'send');
+    await toQueue(ct);
     const dmBody = await text(ct, '#outreachBody');
     R.has(dmBody, 'Message them on', 'a creator with no email says where to message them, on the one list');
     R.has(dmBody, 'Join: http', 'with open applications the DM carries the application link');
@@ -3461,6 +3532,119 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('Undo puts it back and clears who marked it, when, and the evidence',
       undone.patch.state === 'approved' && undone.patch.sent_marked_by === null && undone.patch.sent_evidence === null
       && undone.filters.some((f) => f.col === 'state' && f.val === 'sent'));
+    // ── Outreach is a LINE, one person at a time (Blake 2026-12-11) ──────
+    // "They would like to see a linear progression rather than hopping
+    // between queues. DMs harder to facilitate than emails. marking something
+    // as sent not clear." So: one card, who fires it said on the card, and
+    // one button that acts and brings up the next person.
+    {
+      const lnPr = (id, name, extra) => ({ id, company_entity_id: CO, program_id: PROG, display_name: name, platform: 'instagram', collected_at: now, evidence: {}, ...extra });
+      const laneTables = { ...ctTables,
+        affiliate_prospects: [
+          lnPr('p-ada', 'Ada Email', { handle: '@adaemail', contact_email: 'ada@creator.invalid', source: 'serp', status: 'approved' }),
+          lnPr('p-bea', 'Bea Social', { handle: '@beasocial', profile_url: 'https://www.instagram.com/beasocial', contact_email: null, source: 'serp', status: 'approved' }),
+          lnPr('p-cy', 'Cy Applies', { handle: '@cyapplies', contact_email: 'cy@creator.invalid', source: 'applied', status: 'new', evidence: { note: 'I post every week' } })],
+        affiliate_outreach_drafts: [
+          { id: 'L1', company_entity_id: CO, program_id: PROG, prospect_id: 'p-ada', state: 'approved', channel: 'email', recipient_email: 'ada@creator.invalid', subject: 'Partner with us?', body: 'Hi Ada, join here: {signup_link}', created_at: '2026-12-01T00:00:00Z' },
+          { id: 'L2', company_entity_id: CO, program_id: PROG, prospect_id: 'p-bea', state: 'approved', channel: 'dm', recipient_email: null, recipient_handle: '@beasocial', subject: 'Hi', body: 'Hey Bea, join here: {signup_link}', created_at: '2026-12-02T00:00:00Z' }] };
+      const ln = await suite.open('/v2/affiliates/index.html', laneTables, { ready, rpc: ctRpc,
+        edge: { 'affiliate-invite': { status: 200, body: { signup_url: 'https://get-silo.invalid/join?t=lane', expires_at: '2026-12-31T00:00:00Z' } } } });
+      ln.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(ln);
+      await ln.click('#tabs [data-tab="comms"]');
+      await ln.waitForFunction(() => !!document.querySelector('#outreachBody .af-lane'), null, { timeout: 5000 });
+      // THE POINT OF THE WHOLE CHANGE: three people are waiting and the page
+      // shows one of them.
+      R.eq(await ln.$$eval('#outreachBody .af-lane', (n) => n.length), 1, 'three people are waiting and exactly one card is on screen');
+      R.eq(await ln.$$eval('#outreachBody .af-lane .bcn-btn--primary', (n) => n.length), 1, 'with one button that acts');
+      R.ok('and no channel chips to choose between', !(await ln.$('#outreachBody [data-act="send-filter"]')));
+      // An applicant is at the front: they are waiting on a person, not on a
+      // send. The Applied chip is gone, they are a card in the same line.
+      const app = await text(ln, '#outreachBody .af-lane');
+      R.has(app, 'Cy Applies', 'somebody who applied comes up first');
+      R.has(app, 'Applied', 'badged for what they are');
+      R.has(app, 'I post every week', 'with what they said');
+      R.has(app, '1 of 3', 'and the line says where you are in it');
+      R.ok('their button emails the invite', !!(await ln.$('#outreachBody [data-act="prospect-status"][data-id="p-cy"][data-s="approved"]')));
+      // Skip is for later, not never: nothing is written, and the next person
+      // comes up.
+      await ln.click('#outreachBody [data-act="lane-skip"]');
+      await ln.waitForFunction(() => /Ada Email/.test(document.getElementById('outreachBody')?.textContent || ''), null, { timeout: 5000 });
+      R.ok('Skip writes nothing at all', !(await ln.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q._op === 'update'))));
+      if (process.env.LANE_SHOT) { await ln.setViewportSize({ width: 1280, height: 800 }); await (await ln.$('#outreachBody')).screenshot({ path: process.env.LANE_SHOT }); }
+      const mail = await text(ln, '#outreachBody .af-lane');
+      R.has(mail, 'Partner with us?', 'an email card shows the subject that will go out');
+      R.has(mail, 'their own sign-up link', 'and names the personal link the send will mint');
+      R.not(mail, '{signup_link}', 'never the placeholder');
+      // The question Blake asked: what does SILO do, what do I do, and who
+      // marks it off. It is on the card, in the page's own chips.
+      const work = await ln.$$eval('#outreachBody .af-lane .af-chain i', (n) => n.map((e) => `${e.className}|${e.textContent}`));
+      R.ok('the card says SILO writes it and mints the link', work.some((w) => /is-auto/.test(w) && /SILO writes it/.test(w)));
+      R.ok('that the person sends it from their own mailbox', work.some((w) => /is-you/.test(w) && /your mailbox/.test(w)));
+      R.ok('and that SILO does the marking off', work.some((w) => /is-auto/.test(w) && /marks it sent/.test(w)));
+      await ln.evaluate(() => {
+        window.__COPIED__ = null;
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (x) => { window.__COPIED__ = x; } } });
+      });
+      await ln.click('#outreachBody .af-lane [data-act="draft-copy-send"]');
+      await ln.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'sent'), null, { timeout: 5000 });
+      R.has(await ln.evaluate(() => window.__COPIED__ || ''), 'https://get-silo.invalid/join?t=lane', 'one press copies the message with the real link in it');
+      // Auto-advance: the next person is on screen without another press, and
+      // the one just sent keeps its minute of Undo as a single line.
+      await ln.waitForFunction(() => /Bea Social/.test(document.getElementById('outreachBody')?.textContent || ''), null, { timeout: 5000 });
+      R.eq(await ln.$$eval('#outreachBody .af-lane', (n) => n.length), 1, 'the next person comes up on her own, still one card');
+      R.ok('the send that just happened is one line with Undo on it', !!(await ln.$('#outreachBody .af-lane-sent [data-act="draft-sent-undo"][data-id="L1"]')));
+      const dm = await text(ln, '#outreachBody .af-lane');
+      R.has(dm, 'Bea Social', 'the DM card is the next person');
+      R.has(dm, 'You paste and send it in Instagram', 'and says the one step SILO cannot reach');
+      R.ok('with the button that copies it and opens their account', !!(await ln.$('#outreachBody .af-lane [data-act="dm-send-open"][data-id="L2"]')));
+      // A message write that fails after the person is archived is said,
+      // and the card stays so the press can be repeated (review of #1657:
+      // it used to say "out of the line" whatever the second write did).
+      // Zero rows changed is how a refused update really answers.
+      await ln.evaluate(() => {
+        let once = true;
+        window.__FIXTURE_UPDATE_RETURNS__ = (table, patch) => {
+          if (once && table === 'affiliate_outreach_drafts' && patch?.state === 'declined') { once = false; return []; }
+          return undefined;
+        };
+      });
+      await ln.click('#outreachBody .af-lane [data-act="lane-not-fit"][data-id="L2"]');
+      await ln.click('#outreachBody .af-lane [data-act="lane-not-fit"][data-id="L2"]');
+      await ln.waitForFunction(() => /did not close/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 })
+        .catch(async () => { throw new Error('Not a fit failure not said: ' + (await ln.evaluate(() => document.getElementById('status')?.textContent + ' | ' + JSON.stringify(window.__QUERIES__.filter((q) => q._op === 'update').map((q) => [q.table, q.patch]))))); });
+      R.has(await ln.evaluate(() => document.getElementById('status')?.textContent || ''), 'Press Not a fit again', 'a half-done Not a fit says so, and how to finish it');
+      R.ok('and the card is still there to press', !!(await ln.$('#outreachBody .af-lane [data-act="lane-not-fit"][data-id="L2"]')));
+      // Not a fit closes the message and archives the person, so neither
+      // comes back into the line. It is not the do-not-contact list.
+      await ln.click('#outreachBody .af-lane [data-act="lane-not-fit"][data-id="L2"]');
+      await ln.click('#outreachBody .af-lane [data-act="lane-not-fit"][data-id="L2"]');
+      await ln.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'declined'), null, { timeout: 5000 });
+      const nf = await ln.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'declined').pop());
+      R.eq(nf.patch.outcome_note, 'not a fit', 'Not a fit closes the message with why');
+      await ln.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q._op === 'update' && q.patch?.status === 'rejected'), null, { timeout: 5000 });
+      R.ok('and archives the person rather than suppressing them', await ln.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q._op === 'update' && q.patch?.status === 'rejected'))
+        && !(await ln.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_suppressions' && q._op === 'insert'))));
+      // Nothing was taken away: the whole list, with every bulk action it had,
+      // is the Queue view behind the ··· menu.
+      await toQueue(ln);
+      await ln.waitForSelector('#outreachBody [data-act="q-pick"][data-q="msgs"]', { timeout: 5000 });
+      R.ok('the Queue keeps the ticks', true);
+      await ln.click('#outreachBody [data-act="q-pick"][data-q="msgs"]');
+      const q = await text(ln, '#outreachBody');
+      R.has(q, 'Mark as sent', 'and every bulk action it had');
+      R.has(q, 'Export as CSV', 'and the CSV');
+      R.ok('with the channel chips that only make sense over a list', !!(await ln.$('#outreachBody [data-act="send-filter"]')));
+      // The Queue's channel filter stays in the Queue: picking Email there
+      // must not drop the DMs out of the line, which has no filter to undo it
+      // (review of #1657). The fixture never applies writes, so Bea's DM is
+      // still waiting here.
+      await ln.click('#outreachBody [data-act="send-filter"][data-k="email"]');
+      await commsChip(ln, 'lane');
+      await ln.waitForFunction(() => !!document.querySelector('#outreachBody .af-lane'), null, { timeout: 5000 });
+      R.has(await text(ln, '#outreachBody .af-lane'), 'of 2', 'filtering the Queue to Email leaves the DM in the line');
+      await ln.close();
+    }
     // Money: drafts wait in a queue; Approve selected approves the ticked ones.
     await closeDialog(ct);
     await ct.click('#tabs [data-tab="payouts"]');
@@ -3752,6 +3936,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await ex.evaluate(() => { window.__files = []; window.__names = []; const click = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.download) window.__names.push(this.download); return click.call(this); }; const orig = URL.createObjectURL; URL.createObjectURL = (b) => { b.text().then((t) => window.__files.push(t)); return orig.call(URL, b); }; });
       await closeDialog(ex);
       await ex.click('#tabs [data-tab="comms"]');
+      await ex.waitForFunction(() => !!document.querySelector('#outreachBody .af-surface'), null, { timeout: 5000 });
+      await toQueue(ex);
       await ex.waitForSelector('#outreachBody [data-act="q-pick"][data-q="msgs"][data-id="d1"]', { timeout: 5000 });
       await ex.click('#outreachBody [data-act="q-pick"][data-q="msgs"][data-id="d1"]');
       await ex.click('#outreachBody [data-act="q-pick"][data-q="msgs"][data-id="d2"]');
@@ -3799,7 +3985,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       // link in place of {signup_link}, and marks it sent -- the by-hand email
       // route was the one that pasted a placeholder (Blake 2026-12-07).
       await closeDialog(ex);
-      await commsChip(ex, 'send');
+      await toQueue(ex);
       await ex.waitForSelector('#outreachBody [data-act="draft-copy-send"][data-id="d5"]', { timeout: 5000 });
       R.has(await text(ex, '#outreachBody'), 'Personal invite link', 'an email row names the link its message carries');
       await ex.evaluate(() => {
@@ -4132,11 +4318,11 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.has(await text(inb, '#tabs'), 'Outreach', 'Comms is now called Outreach');
     await closeDialog(inb);
     await inb.click('#tabs [data-tab="comms"]');
-    await commsChip(inb, 'inbound');
     await inb.waitForFunction(() => /Ava Applies/.test(document.getElementById('outreachBody').textContent), null, { timeout: 5000 });
-    R.has(await text(inb, '#outreachBody'), 'Applied', 'applications have their own list');
+    R.has(await text(inb, '#outreachBody'), 'Applied', 'an applicant comes up in the same line, badged');
     R.has(await text(inb, '#outreachBody'), 'Send invite', 'and the button says what it does, which is email them their invite');
-    R.ok('an application can be accepted from that list', !!(await inb.$('#outreachBody [data-act="prospect-status"][data-id="pa1"][data-s="approved"]')));
+    R.ok('an application can be accepted from the line', !!(await inb.$('#outreachBody [data-act="prospect-status"][data-id="pa1"][data-s="approved"]')));
+    R.has(await text(inb, '#outreachBody'), 'Love the hats', 'with what they said on the card');
     await closeDialog(inb);
     await inb.click('#tabs [data-tab="people"]');
     R.not(await text(inb, '#prospectsBody'), 'Ava Applies', 'and is not mixed into People to review');
