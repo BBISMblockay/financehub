@@ -3440,7 +3440,9 @@ function renderOutreach() {
   const byOld = (a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''));
   const laneAll = [
     ...applied.map((a) => ({ k: `app:${a.id}`, pr: a })),
-    ...toSend.filter((x) => !S.justSent?.[x.id]).sort(byOld).map((x) => ({ k: x.id, x })),
+    // From every waiting message, not toSend: the channel filter belongs to
+    // the Queue, and the line has no control to undo it.
+    ...all.filter((x) => !S.justSent?.[x.id]).sort(byOld).map((x) => ({ k: x.id, x })),
   ];
   const lane = [...laneAll.filter((i) => !laneSkip.has(i.k)), ...laneAll.filter((i) => laneSkip.has(i.k))];
   // Who is on screen survives a re-render, a send and a refresh of the data;
@@ -3594,7 +3596,7 @@ function renderOutreach() {
     ['notices', 'Emails SILO sent', (d.notifications || []).length, () => card('Emails to affiliates', table(noteCols, (d.notifications || []).slice(0, 15), 'Nothing sent yet.'), 'Sent by SILO'), !(d.notifications || []).length, true],
   ].filter(([, , , , hide]) => !hide);
   // Open on what is waiting, so the first thing seen is the first thing to do.
-  if (!views.some(([k]) => k === S.commsTab)) S.commsTab = (views.find(([, , n, , , second]) => n && !second) || views[0] || [])[0] || 'send';
+  if (!views.some(([k]) => k === S.commsTab)) S.commsTab = (views.find(([, , n, , , second]) => n && !second) || views[0] || [])[0] || 'lane';
   const chosenComms = views.find(([k]) => k === S.commsTab);
   const chipViews = views.filter(([k, , , , , second]) => !second || k === S.commsTab);
   // What the ··· menu offers: the views with no chip of their own. A program
@@ -6682,8 +6684,15 @@ const A = {
   'lane-not-fit': async ({ id }) => {
     const x = S.d.drafts.find((r) => r.id === id);
     if (!x) throw new Error('That message is no longer waiting.');
-    await updateRows('affiliate_outreach_drafts', { state: 'declined', outcome_note: 'not a fit' }, { id });
-    if (x.prospect_id) { try { await A['prospect-status']({ id: x.prospect_id, s: 'rejected' }); } catch { /* the message is closed either way */ } }
+    // The person first: if that write fails nothing has changed and the card
+    // stays, so the press can simply be repeated. Closing the message first
+    // would take the card away and leave the person active.
+    if (x.prospect_id) await A['prospect-status']({ id: x.prospect_id, s: 'rejected' });
+    try {
+      await updateRows('affiliate_outreach_drafts', { state: 'declined', outcome_note: 'not a fit' }, { id });
+    } catch {
+      throw new Error('They are archived, but their message did not close. Press Not a fit again.');
+    }
     S.laneAt = null;
     return 'Closed, and they are out of the line.';
   },

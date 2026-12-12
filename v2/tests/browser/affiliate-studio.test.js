@@ -67,6 +67,8 @@
  *   AFFILIATE_UI_MUTATION=laneskipnoop Skip leaves the same person in front of you
  *   AFFILIATE_UI_MUTATION=laneappsout an applicant is left out of the outreach line
  *   AFFILIATE_UI_MUTATION=lanerawlink the card shows {signup_link} instead of naming their link
+ *   AFFILIATE_UI_MUTATION=lanefiltered the Queue's channel filter drops people out of the line
+ *   AFFILIATE_UI_MUTATION=lanenotfitswallow a failed Not a fit message close is reported as done
  *   AFFILIATE_UI_MUTATION=claimany   claiming one drop marks a different one
  *   AFFILIATE_UI_MUTATION=launchpushui a launch card lists its products again
  *   AFFILIATE_UI_MUTATION=ordersrestart Show more asks for the first page again
@@ -461,8 +463,17 @@ const MUTATIONS = {
   // A person who was just sent to must leave the line, or the one button
   // leaves you where you were and the next person needs a second press.
   lanestuck: ['/affiliates/studio.js',
-    "    ...toSend.filter((x) => !S.justSent?.[x.id]).sort(byOld).map((x) => ({ k: x.id, x })),",
-    '    ...toSend.sort(byOld).map((x) => ({ k: x.id, x })),'],
+    "    ...all.filter((x) => !S.justSent?.[x.id]).sort(byOld).map((x) => ({ k: x.id, x })),",
+    '    ...all.sort(byOld).map((x) => ({ k: x.id, x })),'],
+  // The Queue's channel filter must not reach the line (review of #1657).
+  lanefiltered: ['/affiliates/studio.js',
+    "    ...all.filter((x) => !S.justSent?.[x.id]).sort(byOld).map((x) => ({ k: x.id, x })),",
+    "    ...toSend.filter((x) => !S.justSent?.[x.id]).sort(byOld).map((x) => ({ k: x.id, x })),"],
+  // A failed message close after the person is archived must be said, not
+  // reported as done (review of #1657).
+  lanenotfitswallow: ['/affiliates/studio.js',
+    "      throw new Error('They are archived, but their message did not close. Press Not a fit again.');",
+    "      /* swallowed */"],
   // Who fires it and who marks it off: the question Blake asked.
   lanenowork: ['/affiliates/studio.js',
     '      <footer class="af-lane-foot">${chain(w.steps)}<div class="af-lane-acts">${',
@@ -605,7 +616,13 @@ const commsMenu = async (p, k) => {
 // The full list -- channel chips, the AI hand-off, Queue to send, Mark as
 // sent, the CSV and Delete -- is the Queue view now, behind the ··· menu
 // (Blake 2026-12-11: Outreach itself is a line, one person at a time).
-const toQueue = (p) => commsMenu(p, 'queue');
+// Once on the Queue, it is a chip rather than a menu entry, so a second
+// call is a no-op.
+const toQueue = async (p) => {
+  const on = await p.evaluate(() => [...document.querySelectorAll('#outreachBody [data-act="comms-tab"][data-k="queue"]')]
+    .some((el) => el.getAttribute('aria-selected') === 'true'));
+  if (!on) await commsMenu(p, 'queue');
+};
 const toProgram = async (p) => { await p.click('#tabs [data-tab="overview"]'); await p.waitForFunction(() => !!document.getElementById('overviewBody')?.innerHTML.trim(), null, { timeout: 5000 }); };
 // People is two sub-tabs now (Blake 2026-11-20): Affiliates and Discovery.
 // Clicking anything in the creators list means picking Discovery first.
@@ -3576,6 +3593,23 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.has(dm, 'Bea Social', 'the DM card is the next person');
       R.has(dm, 'You paste and send it in Instagram', 'and says the one step SILO cannot reach');
       R.ok('with the button that copies it and opens their account', !!(await ln.$('#outreachBody .af-lane [data-act="dm-send-open"][data-id="L2"]')));
+      // A message write that fails after the person is archived is said,
+      // and the card stays so the press can be repeated (review of #1657:
+      // it used to say "out of the line" whatever the second write did).
+      // Zero rows changed is how a refused update really answers.
+      await ln.evaluate(() => {
+        let once = true;
+        window.__FIXTURE_UPDATE_RETURNS__ = (table, patch) => {
+          if (once && table === 'affiliate_outreach_drafts' && patch?.state === 'declined') { once = false; return []; }
+          return undefined;
+        };
+      });
+      await ln.click('#outreachBody .af-lane [data-act="lane-not-fit"][data-id="L2"]');
+      await ln.click('#outreachBody .af-lane [data-act="lane-not-fit"][data-id="L2"]');
+      await ln.waitForFunction(() => /did not close/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 })
+        .catch(async () => { throw new Error('Not a fit failure not said: ' + (await ln.evaluate(() => document.getElementById('status')?.textContent + ' | ' + JSON.stringify(window.__QUERIES__.filter((q) => q._op === 'update').map((q) => [q.table, q.patch]))))); });
+      R.has(await ln.evaluate(() => document.getElementById('status')?.textContent || ''), 'Press Not a fit again', 'a half-done Not a fit says so, and how to finish it');
+      R.ok('and the card is still there to press', !!(await ln.$('#outreachBody .af-lane [data-act="lane-not-fit"][data-id="L2"]')));
       // Not a fit closes the message and archives the person, so neither
       // comes back into the line. It is not the do-not-contact list.
       await ln.click('#outreachBody .af-lane [data-act="lane-not-fit"][data-id="L2"]');
@@ -3596,6 +3630,14 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.has(q, 'Mark as sent', 'and every bulk action it had');
       R.has(q, 'Export as CSV', 'and the CSV');
       R.ok('with the channel chips that only make sense over a list', !!(await ln.$('#outreachBody [data-act="send-filter"]')));
+      // The Queue's channel filter stays in the Queue: picking Email there
+      // must not drop the DMs out of the line, which has no filter to undo it
+      // (review of #1657). The fixture never applies writes, so Bea's DM is
+      // still waiting here.
+      await ln.click('#outreachBody [data-act="send-filter"][data-k="email"]');
+      await commsChip(ln, 'lane');
+      await ln.waitForFunction(() => !!document.querySelector('#outreachBody .af-lane'), null, { timeout: 5000 });
+      R.has(await text(ln, '#outreachBody .af-lane'), 'of 2', 'filtering the Queue to Email leaves the DM in the line');
       await ln.close();
     }
     // Money: drafts wait in a queue; Approve selected approves the ticked ones.
