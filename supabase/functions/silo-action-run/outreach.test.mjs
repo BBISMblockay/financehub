@@ -173,7 +173,7 @@ function startMailbox(reply) {
   }));
 }
 
-function sendWorld(serverUrl, { claimError = null } = {}) {
+function sendWorld(serverUrl, { claimError = null, releaseError = null } = {}) {
   const state = { runs: new Map(), token: null, minted: 0, released: 0, marked: 0, evidence: null, calls: [] };
   const action = {
     id: ACTION, company_entity_id: COMPANY, capability: 'send_affiliate_outreach', title: 'Send outreach',
@@ -206,8 +206,9 @@ function sendWorld(serverUrl, { claimError = null } = {}) {
         state.token = `tok-${state.minted}`;
         return { data: { draft_id: MSG, to: 'ada@creator.example', subject: 'Partner with us?', body: 'Hi Ada, join here: {signup_link}', token_id: state.token, signup_url: URL_MINTED }, error: null };
       case 'silo_action_outreach_release':
-        if (args.p_token_id === state.token) { state.token = null; state.released += 1; }
-        return { data: 1, error: null };
+        if (releaseError) return { data: null, error: { message: releaseError } };
+        if (args.p_token_id === state.token) { state.token = null; state.released += 1; return { data: 1, error: null }; }
+        return { data: 0, error: null };
       case 'silo_action_outreach_mark_sent':
         if (!state.token) return { data: null, error: { message: 'not_claimed' } };
         state.marked += 1; state.evidence = args.p_evidence;
@@ -284,5 +285,17 @@ test('a claim the database refuses sends nothing and settles the run', async () 
     assert.match(body.message, /asked not to be contacted/);
     assert.equal(mailbox.sent.length, 0);
     assert.equal([...w.state.runs.values()][0].outcome, 'error', 'the run does not hang as running');
+  } finally { await mailbox.close(); }
+});
+
+test('a refused send whose link could not be taken back says so, and how to recover', async () => {
+  const mailbox = await startMailbox(() => ({ delivers: false, result: { isError: true, content: [{ type: 'text', text: 'Invalid To header' }] } }));
+  try {
+    const w = sendWorld(mailbox.url, { releaseError: 'permission denied' });
+    const body = await (await press(handlerFor(w, globalThis.fetch))).json();
+    assert.equal(body.status, 'failed');
+    assert.equal(body.link_kept, true);
+    assert.match(body.message, /Copy a new link/);
+    assert.equal(w.state.marked, 0);
   } finally { await mailbox.close(); }
 });

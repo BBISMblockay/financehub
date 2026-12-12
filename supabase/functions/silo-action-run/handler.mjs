@@ -2943,12 +2943,27 @@ async function sendOutreachEmail({ action, caller, admin, fetchImpl, now, userId
     p_run_id: runId, p_outcome: outcome, p_evidence: extra.evidence ?? null, p_error: extra.error ?? null,
     p_result: extra.result ?? null, p_as_of: now().toISOString(),
   });
-  const notSent = async (message, tokenId) => {
-    if (tokenId) {
-      try { await caller.rpc('silo_action_outreach_release', { p_action_id: action.id, p_token_id: tokenId }); } catch { /* the link simply stays */ }
+  // Handing an unsent link back. A release the database refused (or that
+  // changed nothing) leaves the message holding a link nobody received, which
+  // SILO will not send over -- so that is SAID, with the way out (Copy a new
+  // link in Studio replaces it), rather than reported as a clean retry.
+  const releaseLink = async (tokenId) => {
+    if (!tokenId) return true;
+    try {
+      const { data, error } = await caller.rpc('silo_action_outreach_release', { p_action_id: action.id, p_token_id: tokenId });
+      return !error && Number(data) > 0;
+    } catch {
+      return false;
     }
+  };
+  const KEPT = ' SILO could not take back the sign-up link it made for this message, so Send stays off for it: use Copy a new link in Affiliate Studio.';
+  const notSent = async (message, tokenId) => {
+    const released = await releaseLink(tokenId);
     await settle('error', { error: message });
-    return reply({ ok: false, status: 'failed', action_id: action.id, outcome: 'error', message: `Nothing was sent: ${message}.` }, 422);
+    return reply({
+      ok: false, status: 'failed', action_id: action.id, outcome: 'error', link_kept: !released,
+      message: `Nothing was sent: ${message}.${released ? '' : KEPT}`,
+    }, 422);
   };
 
   // The claim is made as the PERSON: the database judges their own session.
@@ -2975,17 +2990,16 @@ async function sendOutreachEmail({ action, caller, admin, fetchImpl, now, userId
     if (verdict.phase === 'connect' && (error?.status === 401 || error?.status === 403)) {
       await markNeedsReauth({ admin, connection, reason: message, now });
     }
-    if (verdict.certain) {
-      try { await caller.rpc('silo_action_outreach_release', { p_action_id: action.id, p_token_id: claim.token_id }); } catch { /* stays */ }
-    }
+    const released = verdict.certain ? await releaseLink(claim.token_id) : false;
     await settle(verdict.outcome, { error: verdict.certain ? message : `not confirmed either way: ${message}` });
     return reply({
       ok: false,
       status: verdict.certain ? 'failed' : 'unknown',
       action_id: action.id,
       outcome: verdict.outcome,
+      link_kept: !released,
       message: verdict.certain
-        ? `Nothing was sent: ${message}.`
+        ? `Nothing was sent: ${message}.${released ? '' : KEPT}`
         : `${connection.label} did not confirm, so SILO cannot say whether it went out. Check your sent mail before trying again.`,
     }, 502);
   }

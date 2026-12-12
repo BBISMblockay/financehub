@@ -35,6 +35,7 @@
 process.on('unhandledRejection', (e) => { console.error('\nFAILED:', e?.message || e); process.exit(1); });
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
+import { refusalReason } from '../lib/apply-migrations-core.mjs';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.AFFILIATE_SEND_MUTATION || '';
@@ -305,6 +306,10 @@ await check('G1 anon can call none of it; the helpers are not callable from a br
     assert.equal(await priv('authenticated', sig), false, `a browser may call ${sig}`);
     assert.equal(await priv('anon', sig), false, `anon may call ${sig}`);
   }
+});
+
+await check('G2 the merge-time applier accepts the file (no transaction control of its own)', async () => {
+  assert.equal(refusalReason(sql), null);
 });
 
 console.log(`\naffiliate-outreach-send-database: ${passed} passed`);

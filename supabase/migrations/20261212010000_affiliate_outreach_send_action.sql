@@ -18,7 +18,6 @@
 -- The routine clock has no session, so silo_action_may_send_affiliate_outreach
 -- answers false for it: outreach is never sent by a schedule.
 
-begin;
 
 -- ── 1. The authority ────────────────────────────────────────────────────────
 alter table public.silo_action_capabilities
@@ -327,4 +326,3 @@ grant execute on function public.silo_action_outreach_claim(uuid) to authenticat
 grant execute on function public.silo_action_outreach_release(uuid, uuid) to authenticated;
 grant execute on function public.silo_action_outreach_mark_sent(uuid, text, text) to authenticated;
 
-commit;
