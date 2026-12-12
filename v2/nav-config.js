@@ -411,7 +411,7 @@
     // Ask SILO because Home carries no gate: the board is for everyone who can
     // read rows, and Ask SILO's row is exec/owner or a silo_chat_managers
     // grant. No phoneTab either.
-    { id: 'start/today', section: 'Start', label: 'Today', href: '/v2/today.html', profiles: ['grandfathered', 'standard'], tabOf: 'finance/menu' },
+    { id: 'start/today', section: 'Start', label: 'Today', href: '/v2/today.html', profiles: ['grandfathered', 'standard'], tabOf: 'finance/menu', unlisted: true },
     // Routines (20261208230000): the cards somebody keeps, and the log of what
     // the clock did with them. A `tabOf` row, so the sidebar is UNCHANGED --
     // Ask SILO stays the single accented link it was asked to be (featured
@@ -963,13 +963,29 @@
       .filter((s) => s.items.length);
   }
 
+  // What SEARCH offers: `unlisted` is a row that is reachable by URL and is
+  // not offered anywhere a person browses. `tabOf` already keeps a row out of
+  // the sidebar, but it deliberately KEEPS it in "Jump to" -- that is right
+  // for a page that lives in another row's tab strip, and wrong for one that
+  // is not finished. Blake, 2026-12-12, seeing Today in the palette: "I saw
+  // 'today' in search menu need to ensure hidden until go live with ut".
+  //
+  // This is presentation, exactly like sidebarSections: nav is UX and RLS is
+  // the boundary, so an unlisted page still answers at its own URL to anyone
+  // whose policies let it. Removing the flag is what ships the page.
+  function searchSections(sections) {
+    return sections
+      .map((s) => ({ ...s, items: s.items.filter((i) => !i.unlisted) }))
+      .filter((s) => s.items.length);
+  }
+
   /* The phone tab bar's destinations (silo-chrome.js draws it under 760px).
      Declared ON the nav row with `phoneTab`, so an href lives in exactly one
      place: change a row's href and the tab follows it. The bar still only
      draws a slot the rendered sidebar actually contains, so every gate above
      applies unchanged -- this list is the candidates, never the permission. */
   const PHONE_TABS = NAV_ITEMS
-    .filter((i) => i.phoneTab && i.href)
+    .filter((i) => i.phoneTab && i.href && !i.unlisted)
     .map((i) => ({ ...i.phoneTab, href: i.href, id: i.id }));
 
   global.SiloNav = {
@@ -993,6 +1009,7 @@
     PROJECTIONS_ROW,
     PROJECTIONS_SUITE_PAGES,
     sidebarSections,
+    searchSections,
     sidebarGroups,
     iconPathFor,
     SIDEBAR_GROUPS,
