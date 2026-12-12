@@ -692,9 +692,13 @@
   let paletteCursor = 0;
 
   function paletteSource() {
-    const sections = navSectionsForCompany(
+    // searchSections drops rows marked `unlisted`: a page reachable by URL
+    // that is not offered anywhere a person browses. The rule lives in
+    // nav-config.js with every other nav rule; this file only asks for it, and
+    // tolerates a cached nav-config from before it existed.
+    const sections = (Nav.searchSections || ((x) => x))(navSectionsForCompany(
       getActiveCompany(), getCachedDepartment(), paletteRole, getCachedGrantIds()
-    );
+    ));
     const out = [];
     for (const sec of sections) {
       for (const item of sec.items) out.push({ ...item, section: sec.section });
