@@ -455,7 +455,7 @@ case when (select no_amount from r) > 0
 then (select to_char(no_amount, 'FM999,999,999') || ' requests carry no amount' from r) else null end
 $q$),
 
-('job.money.quiet', null, 'job.money', null, 90, 'quiet', null, null, 'close',
+('job.money.quiet', null, 'job.money', null, 90, 'quiet', null, null, 'ap',
 $q$
 select 'Also read and not raised here: '
        || (select to_char(count(*), 'FM999,999,999') from public.payment_requests where company_entity_id = {{company}} and coalesce(workflow_status, '') = 'paid')
@@ -503,6 +503,10 @@ on conflict (block_key) do update
 -- once and inflated each of them by up to half. A pasted report is not
 -- somebody asking about money owed.
 --
+-- Only an EVIDENCE block is a check here. A decision restates its evidence, and
+-- moved, quiet and follow-up lines are summaries: one filed under an area
+-- measures nothing about it, so counting it would call a blind area watched.
+--
 -- The last row is the one that keeps the rest honest: an active check filed
 -- under no area is in none of the figures above it, so it is counted and named
 -- rather than rounded away.
@@ -522,7 +526,7 @@ w as (select coalesce(string_agg(query, ' '), '') as txt from b where kind = 'li
 c as (
 select block_key, area_key,
 position(chr(39) || block_key || chr(39) in (select txt from w)) > 0 as wired
-from b where kind in ('decision', 'evidence', 'moved', 'quiet', 'followup')),
+from b where kind = 'evidence'),
 ar as (
 select area_key, label, slot, open_href, ask_pattern from public.silo_board_areas
 where active and (company_entity_id is null or company_entity_id = {{company}})),

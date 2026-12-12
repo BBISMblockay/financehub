@@ -101,6 +101,7 @@ const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanyto
   'areawritegrant', 'areaanycompany', 'areaoffsitehref', 'oneaudience',
   'coverageblind', 'coverageloose', 'coverageaskanycompany', 'coverageaskforever',
   'moneyalwaysflow', 'moneynoamountok', 'coveragewiredalways', 'coveragewiredprefix',
+  'coveragecountssummary',
   'moneyquotesmirror', 'moneydollarminus', 'coveragecountspastes'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
@@ -761,6 +762,11 @@ $q$),
     // names reads as named itself.
     swap('position(chr(39) || block_key || chr(39) in (select txt from w)) > 0 as wired',
       'position(block_key in (select txt from w)) > 0 as wired');
+  }
+  if (MUT === 'coveragecountssummary') {
+    // Summary lines count as checks, so an area with only a quiet line on it
+    // reads as watched.
+    swap("from b where kind = 'evidence'),", "from b where kind in ('decision', 'evidence', 'moved', 'quiet', 'followup')),");
   }
   if (MUT === 'coveragecountspastes') {
     swap("and length(coalesce(q.question, '')) <= 400\n", '');
@@ -2099,20 +2105,49 @@ test('Z  the lens says what nothing is watching, and counts only what you can re
   const cust = r.find((x) => String(x.area) === 'Customers');
   assert.ok(cust && Number(String(cust.wired).replace(/,/g, '')) === 0,
     'an area with no check cannot be on a loop');
-  // An area WITH a check that no hand-off names: watched, and not on a loop.
-  // The money loop's quiet line is filed under the close and nothing names it.
-  const close = r.find((x) => String(x.area) === 'Accounting close');
-  assert.ok(close, 'the close is an area');
-  assert.equal(String(close.checks), '1', 'one check watches the close');
-  assert.equal(String(close.wired), '0', 'and no hand-off names it');
-  assert.equal(String(close.state), 'watched, not on a loop',
-    'a watched area off every loop has to say so, not read as fully watched');
-  // And on an area that is partly wired: the launch's decision, what moved,
-  // the quiet line and the follow-ups are filed under launches and no hand-off
-  // names any of them, so on a loop has to read fewer than its checks.
-  const launches = r.find((x) => String(x.area) === 'Launches');
-  assert.ok(Number(launches.wired) > 0 && Number(launches.wired) < Number(launches.checks),
-    `launches reads ${launches.wired} of ${launches.checks} on a loop`);
+  // Only EVIDENCE is a check. A decision, what moved, a quiet line or a
+  // follow-up filed under an area measures nothing about it, so an area
+  // holding only those is still blind (review cycle 1 of #1665: the money
+  // loop's quiet line once made "Accounting close" read watched).
+  for (const x of r) {
+    if (String(x.state) === 'in none of the figures above') continue;
+    const n = Number(String(x.checks).replace(/,/g, ''));
+    const shipped = Number((await one(`select count(*)::int as n from public.silo_board_blocks b
+       join public.silo_board_areas a on a.area_key = b.area_key
+      where b.active and b.kind = 'evidence' and a.label = $1`, [String(x.area)])).n);
+    assert.equal(n, shipped, `${x.area} counts ${n} checks, but ${shipped} evidence blocks are filed under it`);
+  }
+  // Partly wired: the money loop's owed check is named by a hand-off, the
+  // launch's AP check is filed under the same area and nothing names it.
+  const owedRow = r.find((x) => String(x.area) === 'Money owed');
+  assert.ok(Number(owedRow.wired) > 0 && Number(owedRow.wired) < Number(owedRow.checks),
+    `money owed reads ${owedRow.wired} of ${owedRow.checks} on a loop`);
+  await db.exec('begin');
+  try {
+    await db.exec('reset role;');
+    // A summary line alone leaves an area blind; one evidence check that no
+    // hand-off names makes it watched and off every loop.
+    await db.exec(`insert into public.silo_board_blocks
+                     (block_key, job_key, slot, kind, title, area_key, query)
+                   values ('probe.quiet', 'job.money', 98, 'quiet', null, 'returns',
+                           'select ''probe'' as label where {{company}} is not null'),
+                          ('probe.ev', 'job.money', 97, 'evidence', 'Probe', 'team',
+                           'select ''probe'' as claim where {{company}} is not null')`);
+    await as(UA, A);
+    const now = await covRows();
+    const ret = now.find((x) => String(x.area) === 'Returns');
+    assert.equal(String(ret.checks), '0', 'a quiet line counted as a check on returns');
+    assert.equal(String(ret.state), 'nothing is watching it',
+      'an area with only a summary line on it reads as watched');
+    const team = now.find((x) => String(x.area) === 'Team and tasks');
+    assert.equal(String(team.checks), '1');
+    assert.equal(String(team.state), 'watched, not on a loop',
+      'a watched area off every loop has to say so, not read as fully watched');
+  } finally {
+    await db.exec('reset role;');
+    await db.exec('rollback');
+    await as(UA, A);
+  }
 
   // A check whose key is the PREFIX of a key a hand-off names is not named by
   // it. Matching the bare key would read it as wired; the quoted key does not.
