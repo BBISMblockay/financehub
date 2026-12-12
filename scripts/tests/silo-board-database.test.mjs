@@ -93,7 +93,7 @@ const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanyto
   'suitestillon', 'offsitehref', 'mirrorsubtract', 'pickanylaunch',
   'poolshared', 'creditiscash', 'nullcash', 'nullamount',
   // PR 3, the follow-up strip and the dock note.
-  'followoffsite', 'followunlinked', 'nodocknote'];
+  'followoffsite', 'followunlinked', 'nodocknote', 'barecount'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -347,13 +347,20 @@ insert into public.products_master (company_entity_id, product_title, unit_cost)
   ('${A}', 'Never Made Tee', 0), ('${A}', 'Twin Tee', null),
   ('${B}', 'Other Tee', 5);
 
+-- Anchored to the COMPANY's day, never to now(). An order stamped now() is
+-- today in UTC and YESTERDAY in California for the eight hours after UTC
+-- midnight, so a fixture built from now() makes this suite fail between 00:00
+-- and 08:00 UTC and pass the rest of the day -- which is how it went red at
+-- 00:07 UTC on a PR that had not touched it.
 insert into public.shopify_orders (company_entity_id, total_price, created_at) values
-  -- Yesterday in the COMPANY's zone, stated in UTC: 08:00 UTC is midnight in
-  -- California, so this pair is yesterday there and yesterday here.
-  ('${A}', 100, date_trunc('day', now()) - interval '16 hours'),
-  ('${A}', 50, date_trunc('day', now()) - interval '14 hours'),
-  ('${A}', 999, now()),
-  ('${B}', 7, date_trunc('day', now()) - interval '15 hours');
+  ('${A}', 100, (((select public.silo_business_today()) - 1) + time '00:30')
+                at time zone (select public.silo_business_timezone())),
+  ('${A}', 50,  (((select public.silo_business_today()) - 1) + time '02:00')
+                at time zone (select public.silo_business_timezone())),
+  ('${A}', 999, ((select public.silo_business_today()) + time '00:05')
+                at time zone (select public.silo_business_timezone())),
+  ('${B}', 7,   (((select public.silo_business_today()) - 1) + time '09:00')
+                at time zone (select public.silo_business_timezone()));
 
 -- A giveaway listing and a product the shop sells, under ONE SKU. Production
 -- holds 49 of these pairs with units in stock.
@@ -385,6 +392,10 @@ const MIGRATION3 = new URL('../../supabase/migrations/20261211200000_silo_board_
 // DATA -- the follow-up strip, and the line under an opened query saying what
 // the rows are not -- so they are here.
 const MIGRATION4 = new URL('../../supabase/migrations/20261211230000_silo_board_followups.sql',
+  import.meta.url);
+// A chip reads 21,596, not 21596: every other number on this board is grouped,
+// and one that is not reads as a different kind of number.
+const MIGRATION5 = new URL('../../supabase/migrations/20261212000000_silo_board_followup_counts.sql',
   import.meta.url);
 
 function mutate(sql) {
@@ -602,6 +613,12 @@ $q$),
     swap("where a.company_entity_id = {{company}} and a.type = 'depository')",
       'where a.company_entity_id = {{company}})');
   }
+  if (MUT === 'barecount') {
+    swap(`       to_char((select count(*) from public.products_master
+         where company_entity_id = {{company}} and coalesce(unit_cost, 0) = 0)::bigint, 'FM999,999,999')`,
+      `       (select count(*) from public.products_master
+         where company_entity_id = {{company}} and coalesce(unit_cost, 0) = 0)`);
+  }
   if (MUT === 'followoffsite') {
     // A chip is a link built from a table row. One that leaves SILO is a chip
     // the page must refuse, and the page's own guard is asserted against
@@ -611,10 +628,11 @@ $q$),
   if (MUT === 'followunlinked') {
     // The chip and the quiet line count the same thing. A chip that counts
     // every launch in the window reads like a disaster that is not there.
+    // Both copies: 20261212000000 re-declares the block, so changing only the
+    // first file changes text nothing reads.
     swap(`           and not exists (select 1 from public.launch_product_readiness r
-                            where r.launch_id = c.id and r.company_entity_id = c.company_entity_id))
-       || ' launches in the window with nothing linked' as label`,
-      "           )\n       || ' launches in the window with nothing linked' as label");
+                            where r.launch_id = c.id and r.company_entity_id = c.company_entity_id))`,
+      '           )');
   }
   if (MUT === 'nodocknote') {
     swap(`update public.silo_board_blocks set subtitle = 'Counted across every location the snapshot holds, not the web store alone.'
@@ -632,7 +650,8 @@ $q$),
 const migrationSql = mutate(
   `${await readFile(MIGRATION, 'utf8')}\n${await readFile(MIGRATION2, 'utf8')}`
   + `\n${await readFile(MIGRATION3, 'utf8')}`
-  + `\n${await readFile(MIGRATION4, 'utf8')}`);
+  + `\n${await readFile(MIGRATION4, 'utf8')}`
+  + `\n${await readFile(MIGRATION5, 'utf8')}`);
 
 test('A  the migration applies, twice, and the view is invoker-scoped', async () => {
   await db.exec('reset role;');
@@ -1338,6 +1357,9 @@ test('O  the job draws one decision, six pieces of evidence, what moved and a qu
     const moved = await jobRows('job.launch.moved');
     assert.equal(moved.length, 4, 'four things moved: requests, orders, orders touched, the snapshot');
     const orders = moved.find((r) => /Orders yesterday/.test(r.label));
+    // Two, at any hour of any day: the fixture stamps its orders against the
+    // company's own day rather than now(), so this cannot pass in the
+    // afternoon and fail at 00:07 UTC.
     assert.equal(orders.value, '2', 'yesterday in the COMPANY\'s zone, not the session\'s');
     assert.match(orders.note, /\$150$/);
     assert.equal(moved.find((r) => /Stock snapshot/.test(r.label)).value.length, 5,
@@ -1575,8 +1597,20 @@ test('U  the follow-up strip is a live count and the page that owns it', async (
     assert.ok(re.test(String(chip.open_href)),
       `a chip to ${chip.open_href} is one the page will refuse to draw`);
     assert.match(String(chip.label), /^\d/, 'a chip leads with the count it read');
+    // Every other number this board says is grouped. A bare run of four digits
+    // is one chip disagreeing with the page it sits on.
+    assert.doesNotMatch(String(chip.label), /\d{4}/,
+      `${chip.label} carries an ungrouped number`);
     assert.ok(String(chip.label).length >= 12, 'and says what the count is of');
   }
+  // Every count goes through to_char. Asserted on the query itself, because a
+  // fixture whose counts fit in three digits would never show the fault in a
+  // label -- which is exactly how it reached production.
+  const followSql = (await one(
+    `select query from public.silo_board_blocks where block_key = 'job.launch.followup'`)).query;
+  assert.equal((followSql.match(/to_char\(/g) || []).length, chips.length,
+    'every chip count is grouped, as every other number on this board is');
+
   // Ordered by the query, not by the planner: the first chip is the one the
   // decision is about.
   assert.match(chips[0].label, /launches in the window with nothing linked$/);
@@ -1587,7 +1621,7 @@ test('U  the follow-up strip is a live count and the page that owns it', async (
   const quiet = (await jobRows('job.launch.quiet'))[0].label;
   const inQuiet = quiet.match(/of which (\d+) have nothing linked/);
   assert.ok(inQuiet, 'the quiet line still carries the count it is compared with');
-  assert.equal(chips[0].label.match(/^(\d+)/)[1], inQuiet[1],
+  assert.equal(chips[0].label.match(/^([\d,]+)/)[1].replace(/,/g, ''), inQuiet[1],
     'the chip and the quiet line disagree, so one of them is wrong');
 
   // And each chip is read from this workspace's rows: another workspace gets
