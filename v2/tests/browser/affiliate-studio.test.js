@@ -69,6 +69,11 @@
  *   AFFILIATE_UI_MUTATION=lanerawlink the card shows {signup_link} instead of naming their link
  *   AFFILIATE_UI_MUTATION=lanefiltered the Queue's channel filter drops people out of the line
  *   AFFILIATE_UI_MUTATION=lanenotfitswallow a failed Not a fit message close is reported as done
+ *   AFFILIATE_UI_MUTATION=lanesendcopy  a connected mailbox is ignored and the card still asks you to copy
+ *   AFFILIATE_UI_MUTATION=lanesendundo  an email SILO sent offers an Undo that cannot call it back
+ *   AFFILIATE_UI_MUTATION=lanesendmsg   a refused send hides the runner's reason behind a status code
+ *   AFFILIATE_UI_MUTATION=laneconnectoff Connect Gmail is offered where the workspace has actions off
+ *   AFFILIATE_UI_MUTATION=lanesendvia   with two mailboxes, the one pressed is not the one asked for
  *   AFFILIATE_UI_MUTATION=claimany   claiming one drop marks a different one
  *   AFFILIATE_UI_MUTATION=launchpushui a launch card lists its products again
  *   AFFILIATE_UI_MUTATION=ordersrestart Show more asks for the first page again
@@ -474,6 +479,27 @@ const MUTATIONS = {
   lanenotfitswallow: ['/affiliates/studio.js',
     "      throw new Error('They are archived, but their message did not close. Press Not a fit again.');",
     "      /* swallowed */"],
+  // SILO sends from the person's own connected mailbox (Blake 2026-12-11:
+  // "if connected, Silo uses your Gmail to send").
+  lanesendcopy: ['/affiliates/studio.js',
+    '    if (x.recipient_email && !x.token_id && (snd?.via || snd?.choices)) {',
+    '    if (false) {'],
+  // An email that left cannot be un-sent; only a hand mark has an Undo.
+  lanesendundo: ['/affiliates/studio.js',
+    "${MANAGE && !S.justSent[x.id].via ? btn('Undo',",
+    "${MANAGE ? btn('Undo',"],
+  // The runner explains a refusal in `message`; the page must show it.
+  lanesendmsg: ['/affiliates/studio.js',
+    '  if (!res.ok) throw new Error(out.error || out.message || `The ${fn} service',
+    '  if (!res.ok) throw new Error(out.error || `The ${fn} service'],
+  // Actions switched off for the workspace: Connect Gmail would go nowhere.
+  laneconnectoff: ['/affiliates/studio.js',
+    "        acts: (snd && !snd.off ? '<a class=",
+    "        acts: (snd ? '<a class="],
+  // Two mailboxes: the button pressed names the one SILO must send from.
+  lanesendvia: ['/affiliates/studio.js',
+    "target: id, inputs: via ? { connection: via } : {} });",
+    "target: id, inputs: {} });"],
   // Who fires it and who marks it off: the question Blake asked.
   lanenowork: ['/affiliates/studio.js',
     '      <footer class="af-lane-foot">${chain(w.steps)}<div class="af-lane-acts">${',
@@ -3644,6 +3670,84 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await ln.waitForFunction(() => !!document.querySelector('#outreachBody .af-lane'), null, { timeout: 5000 });
       R.has(await text(ln, '#outreachBody .af-lane'), 'of 2', 'filtering the Queue to Email leaves the DM in the line');
       await ln.close();
+    }
+    // ── SILO sends it from the person's own Gmail (2026-12-12) ───────────
+    // The runner is asked which mailbox first; with one connected the card
+    // says SILO sends and marks it, and one press sends and moves on.
+    {
+      const lnPr = (id, name, extra) => ({ id, company_entity_id: CO, program_id: PROG, display_name: name, platform: 'instagram', collected_at: now, evidence: {}, ...extra });
+      const sendTables = { ...ctTables,
+        affiliate_prospects: [
+          lnPr('p-ada', 'Ada Email', { handle: '@adaemail', contact_email: 'ada@creator.invalid', source: 'serp', status: 'approved' }),
+          lnPr('p-bea', 'Bea Social', { handle: '@beasocial', profile_url: 'https://www.instagram.com/beasocial', contact_email: null, source: 'serp', status: 'approved' })],
+        affiliate_outreach_drafts: [
+          { id: 'L1', company_entity_id: CO, program_id: PROG, prospect_id: 'p-ada', state: 'approved', channel: 'email', recipient_email: 'ada@creator.invalid', subject: 'Partner with us?', body: 'Hi Ada, join here: {signup_link}', created_at: '2026-12-01T00:00:00Z' },
+          { id: 'L2', company_entity_id: CO, program_id: PROG, prospect_id: 'p-bea', state: 'approved', channel: 'dm', recipient_email: null, recipient_handle: '@beasocial', subject: 'Hi', body: 'Hey Bea, join here: {signup_link}', created_at: '2026-12-02T00:00:00Z' }] };
+      const CARD = '00000000-0000-4000-8000-0000000000a1';
+      const openWith = async (answers) => {
+        const pg = await suite.open('/v2/affiliates/index.html', sendTables, { ready, rpc: ctRpc,
+          edge: { 'silo-action-run': answers, 'affiliate-invite': { status: 200, body: { signup_url: 'https://get-silo.invalid/join?t=x', expires_at: '2026-12-31T00:00:00Z' } } } });
+        pg.on('pageerror', (e) => errors.push(e.message));
+        await closeDialog(pg);
+        await pg.click('#tabs [data-tab="comms"]');
+        await pg.waitForFunction(() => !!document.querySelector('#outreachBody .af-lane'), null, { timeout: 5000 });
+        await pg.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.name === 'silo-action-run'), null, { timeout: 5000 });
+        await pg.waitForTimeout(200);
+        return pg;
+      };
+      const runs = (pg) => pg.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-action-run').map((c) => c.body));
+      const SENDER = { status: 200, body: { ok: true, via: 'Gmail', choices: null, blocked: null } };
+      const DRAFTED = { status: 200, body: { ok: true, action: { id: CARD, capability: 'send_affiliate_outreach', via: 'Gmail' } } };
+
+      const sd = await openWith([SENDER, DRAFTED, { status: 200, body: { ok: true, status: 'done', action_id: CARD, evidence: 'msg-1', via: 'Gmail' } }]);
+      R.eq((await runs(sd))[0], { mode: 'outreach_sender' }, 'Studio asks which mailbox SILO would send from');
+      const chips = await sd.$$eval('#outreachBody .af-lane .af-chain i', (n) => n.map((e) => `${e.className}|${e.textContent}`));
+      R.ok('the card says SILO sends it from Gmail', chips.some((w) => /is-auto/.test(w) && /SILO sends it from Gmail/.test(w)));
+      R.ok('and that SILO marks it sent', chips.some((w) => /is-auto/.test(w) && /marks it sent/.test(w)));
+      R.ok('with no step left for the person', !chips.some((w) => /is-you/.test(w)));
+      R.ok('one button, Send and next', (await text(sd, '#outreachBody .af-lane .bcn-btn--primary')).includes('Send and next'));
+      R.ok('and no copy button beside it', !(await sd.$('#outreachBody .af-lane [data-act="draft-copy-send"]')));
+      R.ok('and no Connect Gmail when it is connected', !(await sd.$('#outreachBody .af-lane a[href*="tools=1"]')));
+      await sd.click('#outreachBody .af-lane [data-act="lane-send"][data-id="L1"]');
+      await sd.waitForFunction(() => /Bea Social/.test(document.querySelector('#outreachBody .af-lane')?.textContent || ''), null, { timeout: 5000 });
+      const asked = await runs(sd);
+      R.eq({ mode: asked[1].mode, capability: asked[1].capability, target: asked[1].target, inputs: asked[1].inputs },
+        { mode: 'draft', capability: 'send_affiliate_outreach', target: 'L1', inputs: {} }, 'the press raises the send card for that message');
+      R.eq(asked[2], { action_id: CARD }, 'and runs exactly that card');
+      R.ok('SILO mints the link, not the page', !(await sd.evaluate(() => window.__EDGE_CALLS__.some((c) => c.name === 'affiliate-invite'))));
+      R.ok('and the page marks nothing itself: the send does', !(await sd.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update'))));
+      R.has(await text(sd, '#outreachBody .af-lane-sent'), 'sent from Gmail', 'the send is one line naming the mailbox');
+      R.ok('with no Undo, because an email cannot be called back', !(await sd.$('#outreachBody .af-lane-sent [data-act="draft-sent-undo"]')));
+      R.has(await text(sd, '#status'), 'Sent from Gmail to ada@creator.invalid', 'and the status says where it went');
+      await sd.close();
+
+      // A refused send says why, leaves the person in front of you, and
+      // claims nothing.
+      const rf = await openWith([SENDER, DRAFTED, { status: 422, body: { ok: false, status: 'failed', message: 'Nothing was sent: their address is on the do-not-contact list.' } }]);
+      await rf.click('#outreachBody .af-lane [data-act="lane-send"][data-id="L1"]');
+      await rf.waitForFunction(() => /do-not-contact/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
+      R.has(await text(rf, '#outreachBody .af-lane'), 'Ada Email', 'a refused send keeps the same person in front of you');
+      R.ok('and claims no send', !(await rf.$('#outreachBody .af-lane-sent')));
+      await rf.close();
+
+      // No mailbox: the copy path stays, with Connect Gmail beside it.
+      const nm = await openWith([{ status: 200, body: { ok: true, via: null, choices: null, blocked: 'no connected system can send email' } }]);
+      R.ok('with no mailbox the card still copies', !!(await nm.$('#outreachBody .af-lane .bcn-btn--primary[data-act="draft-copy-send"]')));
+      R.ok('and offers Connect Gmail, which opens the connectors', !!(await nm.$('#outreachBody .af-lane a[href="../silo-chat.html?tools=1"]')));
+      await nm.close();
+
+      // Actions switched off for the workspace: no door to nowhere.
+      const off = await openWith([{ status: 403, body: { error: 'Ask SILO actions are not enabled for this workspace.', code: 'actions_disabled' } }]);
+      R.ok('actions off: the copy path, and no Connect Gmail', !!(await off.$('#outreachBody .af-lane [data-act="draft-copy-send"]')) && !(await off.$('#outreachBody .af-lane a[href*="tools=1"]')));
+      await off.close();
+
+      // Two mailboxes: one button each, and the one pressed is the one asked.
+      const two = await openWith([{ status: 200, body: { ok: true, via: null, choices: ['Gmail', 'Work mail'] } }, DRAFTED, { status: 200, body: { ok: true, status: 'done', action_id: CARD, evidence: 'm', via: 'Work mail' } }]);
+      R.eq(await two.$$eval('#outreachBody .af-lane [data-act="lane-send"]', (n) => n.map((e) => e.textContent.trim())), ['Send from Gmail ›', 'Send from Work mail ›'], 'two mailboxes, one button each');
+      await two.click('#outreachBody .af-lane [data-act="lane-send"][data-via="Work mail"]');
+      await two.waitForFunction(() => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-action-run').length >= 3, null, { timeout: 5000 });
+      R.eq((await runs(two))[1].inputs, { connection: 'Work mail' }, 'the card is raised for the mailbox pressed');
+      await two.close();
     }
     // Money: drafts wait in a queue; Approve selected approves the ticked ones.
     await closeDialog(ct);

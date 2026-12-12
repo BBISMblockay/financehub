@@ -3836,6 +3836,16 @@
     // button stays hidden: nobody is offered a door that is not there.
     const on = await _mcp.mount();
     if (on) el('btnTools').hidden = false;
+    // Another page's "Connect Gmail" lands here with ?tools=1: open the
+    // overlay it meant, once, and drop the parameter so a refresh does not.
+    try {
+      const u = new URL(location.href);
+      if (u.searchParams.get('tools') === '1') {
+        u.searchParams.delete('tools');
+        history.replaceState(null, '', u.pathname + u.search + u.hash);
+        if (on) openToolsModal();
+      }
+    } catch { /* the page works without it */ }
     // The history is a list of actions, so it appears for a workspace that
     // has actions at all and nowhere else.
     if (on) el('btnHistory').hidden = false;
