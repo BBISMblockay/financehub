@@ -18,6 +18,20 @@
  * block, or fewer than three answered nodes, this draws nothing and the page
  * falls back to the numbered evidence it has always drawn.
  *
+ * WHY THE NODES TRAVEL. Blake, 2026-12-12: "make morphing generative cool and
+ * legit and specific to that person etc department and person", and then the
+ * correction that fixes who it is specific TO: "Should be owner executive
+ * cant just be one person?" So the page draws one loop per AUDIENCE, and the
+ * same area of the business keeps its node when you switch: money owed, cash
+ * and product cost are on both loops, measured by a different check in each.
+ * A node that is on both rings MOVES to its new slot rather than the drawing
+ * being thrown away and redrawn, which is what makes it read as one surface
+ * recomposing instead of two pages.
+ *
+ * It is a drawing of a position change and nothing more: the node that lands
+ * is a different check, with its own declared query, and the state on every
+ * wire is measured after the move, never carried across it.
+ *
  * Generic by construction: no company, entity_key or id appears here.
  */
 (function () {
@@ -39,6 +53,69 @@
   var NODE_H = 52;
   var MIN_NODES = 3;
   var MARK_MAX = 60;
+  var TRAVEL_MS = 700;
+  var TRAVEL_EASE = 'cubic-bezier(.22,.8,.3,1)';
+
+  /* Where each travelling thing was last drawn, by its travel key -- the AREA
+   * of the business, not the check, because it is the area that is on two
+   * loops. A key that was not on the last ring has nowhere to travel from and
+   * is simply drawn where it belongs. */
+  var lastPos = {};
+
+  function travelKeyOf(nd) {
+    return String((nd && (nd.travel || nd.key)) || '');
+  }
+
+  /* Moves still in the air, by travel key. The board redraws its whole page
+   * every time a check answers, and the checks of a freshly opened loop answer
+   * one after another within a few hundred milliseconds -- so a node is drawn
+   * as a NEW element several times during its own move. Without this, the
+   * first redraw after a switch would land every node at once and the travel
+   * would last one frame. */
+  var flights = {};
+
+  function clock() {
+    return (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  }
+
+  /** Move a node from where it was last drawn to where it belongs now.
+   *  Transitions cannot be used here: the board rebuilds its page on every
+   *  render, and a transition does NOT run on an element whose host was
+   *  detached and re-attached in the same task -- measured in Chromium, not
+   *  assumed. So the move is an explicit animation, and a browser without that
+   *  API simply draws the node where it belongs.
+   *
+   *  Both keyframes are ABSOLUTE. An animation of the transform PROPERTY
+   *  overrides the transform ATTRIBUTE for as long as it runs -- the attribute
+   *  is a presentation attribute and loses -- so a keyframe holding only the
+   *  offset would snap the node to the middle of the drawing on its way.
+   *
+   *  A node redrawn while its move is in the air picks the same move up where
+   *  it had got to, rather than starting again or landing early. */
+  function travel(node, tk, from, to) {
+    if (!to || typeof node.animate !== 'function') return;
+    var now = clock();
+    var f = flights[tk];
+    var elapsed = 0;
+    if (f && f.to.x === to.x && f.to.y === to.y && (now - f.start) < TRAVEL_MS) {
+      from = f.from;
+      elapsed = now - f.start;
+    } else {
+      delete flights[tk];
+      if (!from) return;
+      var dx = from.x - to.x;
+      var dy = from.y - to.y;
+      if ((dx * dx) + (dy * dy) < 4) return;
+      flights[tk] = { from: from, to: to, start: now };
+    }
+    try {
+      var anim = node.animate(
+        [{ transform: 'translate(' + from.x.toFixed(1) + 'px,' + from.y.toFixed(1) + 'px)' },
+         { transform: 'translate(' + to.x.toFixed(1) + 'px,' + to.y.toFixed(1) + 'px)' }],
+        { duration: TRAVEL_MS, easing: TRAVEL_EASE });
+      if (elapsed > 0) anim.currentTime = elapsed;
+    } catch (e) { /* a browser that will not animate still draws the ring */ }
+  }
 
   function el(tag, attrs, text) {
     var n = document.createElementNS(NS, tag);
@@ -164,6 +241,12 @@
               : (ws.length + ' hand-offs read')));
     svg.appendChild(hub);
 
+    /* Read every remembered point BEFORE the loop starts overwriting them:
+     * two nodes can swap slots, and the second would otherwise travel from
+     * where the first has just been written. */
+    var seen = {};
+    for (var k in lastPos) { if (Object.prototype.hasOwnProperty.call(lastPos, k)) seen[k] = lastPos[k]; }
+
     var gs = el('g', { 'class': 'tc-nodes' });
     nodes.forEach(function (nd, i) {
       var p = pts[i];
@@ -173,10 +256,13 @@
         + (nd.pending ? ' tc-node--live' : '')
         + (nd.moved ? ' tc-node--moved' : '')
         + (nd.key === opts.selected ? ' tc-node--sel' : '');
+      var base = { x: p.x - (w / 2), y: p.y - (NODE_H / 2) };
+      var tk = travelKeyOf(nd);
       var g = el('g', {
         'class': cls,
         'data-node': nd.key,
-        transform: 'translate(' + (p.x - (w / 2)).toFixed(1) + ',' + (p.y - (NODE_H / 2)).toFixed(1) + ')',
+        'data-travel': tk,
+        transform: 'translate(' + base.x.toFixed(1) + ',' + base.y.toFixed(1) + ')',
         tabindex: '0',
         role: 'button',
         'aria-label': label + (nd.moved ? ', moved since you last looked' : ''),
@@ -192,6 +278,8 @@
           if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); opts.onPick(nd.key); }
         });
       }
+      travel(g, tk, seen[tk], base);
+      lastPos[tk] = base;
       gs.appendChild(g);
     });
     svg.appendChild(gs);
@@ -203,7 +291,8 @@
     draw: draw,
     _internals: {
       STATES: STATES, RANK: RANK, MIN_NODES: MIN_NODES, MARK_MAX: MARK_MAX,
-      wires: wires, nodeStates: nodeStates, stateOf: stateOf, counts: counts, at: at
+      wires: wires, nodeStates: nodeStates, stateOf: stateOf, counts: counts, at: at,
+      TRAVEL_MS: TRAVEL_MS, travelKeyOf: travelKeyOf, travel: travel, lastPos: lastPos, flights: flights
     }
   };
 })();
