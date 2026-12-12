@@ -158,6 +158,19 @@ delete from public.silo_chat_schema_catalog
    'payroll_register_bucket_v', 'payroll_register_monthly_v',
    'payroll_time_daily_summary_v');
 
+-- ── 4b. The calendar's own description stops advertising paydays ────────────
+-- refresh_chat_schema_catalog() PRESERVES a curated description, so deleting
+-- the payroll rows leaves calendar_events_v telling the model it projects
+-- paydays. A model that believes it then reads zero rows and answers "no
+-- paydays scheduled" instead of "SILO does not track paydays" -- the same
+-- stale-surface fault this migration removes everywhere else. Rewritten only
+-- where it still says what it said, so a later edit is not clobbered.
+update public.silo_chat_schema_catalog set
+  description = $d$Org calendar -- one time layer over launches, tasks, POs, AP, live slots and mail.$d$,
+  updated_at = now()
+where relname = 'calendar_events_v'
+  and description = $d$Org calendar -- one time layer over launches, tasks, POs, AP, paydays, live slots and mail.$d$;
+
 -- ── 5. Nothing payroll-shaped is left in public ─────────────────────────────
 -- Named relations only -- a later company-specific payroll table would be a
 -- different change, and this check is about THIS file having finished its job.

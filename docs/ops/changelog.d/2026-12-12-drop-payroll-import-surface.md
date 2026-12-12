@@ -76,3 +76,22 @@ payroll branch left is a no-op.
    in its presence check and the four dead description updates in
    `20261103220000` are gone, with the two assertions in
    `integration-feed-health-database.test.mjs` that read them.
+
+**Review cycle 2** found three smaller things, all fixed here. The Org
+Calendar's own Ask SILO description still said the view projects **paydays**,
+and `refresh_chat_schema_catalog()` preserves a curated description — so a
+model would have been told paydays are there, read zero rows and answered "no
+paydays scheduled" rather than "SILO does not track paydays"; the migration
+now rewrites that one description, and only where it still says what it said.
+The `keepcatalog` mutation failed on a SQL type error rather than on
+behaviour, which proves nothing; it is a valid no-op now, and it removes both
+the refresh and the delete. And the migration itself was missing from *Sync
+logic tests*' path list, so a later change to the file the suite reads — the
+ten-branch guard, say — would not have run the suite.
+
+Said plainly, because it is the one thing in here with no mutation behind it:
+the migration's final "payroll relations survived the drop" guard cannot be
+reached by breaking anything else in the file. Every one of the seven views
+reads a payroll table or another payroll view, so a view left behind is a
+dependency and the table drop is refused first. It is a tripwire for a name
+that stops matching, not a guard with a path to it.

@@ -266,6 +266,15 @@ on:
       - 'scripts/tests/buy-plan-database.test.mjs'
       - 'supabase/migrations/*buy_plan.sql'
       - 'supabase/verify_v2_schema.d/buy_plan.sql'
+      # Dropping the by-hand payroll import surface
+      # (payroll-import-removal-database.test.mjs): the surgery on
+      # calendar_events_v's LIVE definition, the drop order across seven views
+      # that read each other, and the Ask SILO catalog rows. The migration is
+      # named here as well as the suite, so a change to the file the suite
+      # READS -- widening its ten-branch guard, say -- runs the suite.
+      - 'scripts/tests/payroll-import-removal-database.test.mjs'
+      - 'supabase/migrations/*drop_payroll_import_surface.sql'
+      - 'supabase/verify_v2_schema.d/payroll_import_surface_gone.sql'
       # Locations on the buy plan (buy-plan-locations-database.test.mjs): a
       # location's demand is its OWN sales, nothing on order is divided
       # between locations, and excluded stock stops covering the plan.

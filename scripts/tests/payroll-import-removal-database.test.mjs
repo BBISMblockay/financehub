@@ -42,13 +42,23 @@
 //   D  the payroll rows leave silo_chat_schema_catalog and no other row does,
 //      and the refresh does not bring them back. The fixture's refresh PRUNES,
 //      the way production's own body does, so the suite does not credit the
-//      explicit delete with work the refresh had already done
+//      explicit delete with work the refresh had already done -- and
+//      calendar_events_v's own curated description stops advertising paydays,
+//      which the refresh would otherwise preserve for ever
 //   E  it FAILS CLOSED on a view it does not understand: an eleventh branch,
 //      or a second branch naming the table, raises instead of reporting
 //      success over a view it half-read
 //   F  the verify fragment answers MISSING before and ok after, every
 //      statement in it RUNS, and it names no dropped relation in a FROM --
 //      which would abort the whole verify file between a merge and its apply
+//
+// Not mutation-proved, and said plainly: the migration's final "payroll
+// relations survived the drop" guard cannot be reached by breaking anything
+// else in the file. Every one of the seven views reads a payroll table or
+// another payroll view, so a view left behind is a DEPENDENCY and the table
+// drop is refused first (that is what keepview actually proves). The guard is
+// a tripwire for a name that stops matching -- a renamed relation, a matview
+// added later under one of these names -- not a guard with a path to it.
 //
 // Mutations (CI runs each and requires the suite to FAIL):
 //   PAYROLL_REMOVAL_MUTATION=loosematch     the branch filter matches 'payroll', so the AP branch goes too
@@ -58,6 +68,7 @@
 //   PAYROLL_REMOVAL_MUTATION=keepview       one read view is left behind
 //   PAYROLL_REMOVAL_MUTATION=parentfirst    the batch parent is dropped before its children
 //   PAYROLL_REMOVAL_MUTATION=viewalpha      the views are dropped alphabetically, so a view with dependents goes first
+//   PAYROLL_REMOVAL_MUTATION=keepcalendardesc the calendar's own catalog description goes on advertising paydays
 //   PAYROLL_REMOVAL_MUTATION=noidempotence  the second apply raises instead of doing nothing
 //   PAYROLL_REMOVAL_MUTATION=nobranchcount  a drifted view is edited anyway instead of raising
 //
@@ -71,7 +82,7 @@ import { readSharedText } from '../lib/shared-file-fragments.mjs';
 
 const MUT = process.env.PAYROLL_REMOVAL_MUTATION || '';
 const MUTS = ['loosematch', 'nosurgery', 'definerview', 'keepcatalog', 'keepview',
-  'parentfirst', 'viewalpha', 'noidempotence', 'nobranchcount'];
+  'parentfirst', 'viewalpha', 'keepcalendardesc', 'noidempotence', 'nobranchcount'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const MIGRATION = '20261212110000_drop_payroll_import_surface.sql';
@@ -279,7 +290,7 @@ grant select on public.calendar_events_v to anon, authenticated;
 create table public.silo_chat_schema_catalog (
   relname text primary key, relkind text, description text, keywords text[],
   is_hidden boolean not null default false, reportable boolean not null default false,
-  auto_refreshed_at timestamptz);
+  auto_refreshed_at timestamptz, updated_at timestamptz not null default now());
 create function public.refresh_chat_schema_catalog() returns integer
   language plpgsql as $fn$
   declare v integer;
@@ -305,6 +316,12 @@ select public.refresh_chat_schema_catalog();
 update public.silo_chat_schema_catalog
    set description = 'Imported payroll register detail.', keywords = array['payroll']
  where relname like 'payroll%';
+-- The curated description production carries for the calendar, which the
+-- refresh PRESERVES: it tells the model the view projects paydays.
+update public.silo_chat_schema_catalog
+   set description = $d$Org calendar -- one time layer over launches, tasks, POs, AP, paydays, live slots and mail.$d$,
+       keywords = array['calendar','events','dates','deadline']
+ where relname = 'calendar_events_v';
 
 -- Rows, so "the nine branches still return what they returned" is a real
 -- comparison and not an empty one.
@@ -362,14 +379,24 @@ if (MUT === 'keepcatalog') {
   // refresh prunes and the delete names them. What must not survive is a
   // catalog that still offers them.
   mutate('select public.refresh_chat_schema_catalog();', 'select 1;');
-  mutate('delete from public.silo_chat_schema_catalog\n where relname in (', 'select 1 where false and false in (');
+  // A valid no-op, not a type error: a mutation that makes the first apply
+  // throw would "fail the suite" even with test D deleted, which is not proof.
+  mutate('delete from public.silo_chat_schema_catalog\n where relname in (',
+         'delete from public.silo_chat_schema_catalog where relname in (select null::text where false) and relname in (');
 }
 if (MUT === 'keepview') {
+  // A view left behind does not merely survive: it is a dependency, so the
+  // table drop below is refused and the whole file rolls back. That is the
+  // same property the drop ORDER rests on, from the other side.
   mutate('drop view if exists public.payroll_register_monthly_v;', 'select 1;');
 }
 if (MUT === 'parentfirst') {
   mutate('drop table if exists public.payroll_register_lines;\ndrop table if exists public.payroll_time_lines;\ndrop table if exists public.payroll_import_batches;',
          'drop table if exists public.payroll_import_batches;\ndrop table if exists public.payroll_register_lines;\ndrop table if exists public.payroll_time_lines;');
+}
+if (MUT === 'keepcalendardesc') {
+  mutate('  description = $d$Org calendar -- one time layer over launches, tasks, POs, AP, live slots and mail.$d$,',
+         '  description = description,');
 }
 if (MUT === 'viewalpha') {
   // What this file had on its first pass, and what the merge would have
@@ -482,6 +509,13 @@ test('D  Ask SILO stops offering them, and the refresh does not bring them back'
   await db.exec('select public.refresh_chat_schema_catalog();');
   assert.deepEqual(
     await rows("select relname from public.silo_chat_schema_catalog where relname like 'payroll%'"), []);
+
+  // And the calendar's OWN description stops advertising paydays. The refresh
+  // preserves a curated description, so a model would otherwise be told the
+  // view projects them, read zero rows, and answer "no paydays scheduled".
+  const cal = await one("select description from public.silo_chat_schema_catalog where relname = 'calendar_events_v'");
+  assert.equal(cal.description.includes('paydays'), false, cal.description);
+  assert.match(cal.description, /launches, tasks, POs, AP, live slots and mail/);
 });
 
 test('E  a view it does not understand is left alone and raises', async () => {
