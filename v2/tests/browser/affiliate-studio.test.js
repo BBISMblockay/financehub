@@ -3484,10 +3484,15 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // editor and the template are rebuilt from the saved row (review 2026-11-20).
     await ct.fill('#tplBody', 'Typed, not saved: {signup_link}');
     await ct.fill('#tplSubject', 'Typed subject');
-    await toQueue(ct);
+    // Left by a chip (the comms-tab path)...
+    await commsChip(ct, 'lane');
     await commsMenu(ct, 'template');
     R.eq(await ct.inputValue('#tplBody'), 'Typed, not saved: {signup_link}', 'an unsaved template survives leaving its view and coming back');
     R.eq(await ct.inputValue('#tplSubject'), 'Typed subject', 'and so does its subject');
+    // ...and by the ··· menu, which re-renders the whole page to open.
+    await toQueue(ct);
+    await commsMenu(ct, 'template');
+    R.eq(await ct.inputValue('#tplBody'), 'Typed, not saved: {signup_link}', 'and leaving through the menu keeps it too');
     await ct.click('#outreachBody [data-act="comms-tab"][data-k="template"]');
     R.eq(await ct.inputValue('#tplBody'), 'Typed, not saved: {signup_link}', 'and clicking the chip it is already on changes nothing');
     await ct.click('#outreachBody [data-act="tpl-save"]');
