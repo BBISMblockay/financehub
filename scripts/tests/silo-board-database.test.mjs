@@ -102,6 +102,9 @@ const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanyto
   'coverageblind', 'coverageloose', 'coverageaskanycompany', 'coverageaskforever',
   'moneyalwaysflow', 'moneynoamountok', 'coveragewiredalways', 'coveragewiredprefix',
   'coveragecountssummary', 'coverageunknownarea',
+  'matchnosku', 'matchanyage', 'matchanygarment', 'matchnocolour', 'matchtieconfirmable',
+  'confirmdefiner', 'confirmnocount', 'confirmanylisting', 'stockbylaunchname',
+  'unlinkedcannotsell', 'unlinkedbreaks', 'absentaszero', 'absentnorelink',
   'moneyquotesmirror', 'moneydollarminus', 'coveragecountspastes'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
@@ -141,6 +144,7 @@ create function auth.uid() returns uuid language sql stable as
 create function public.active_company_id() returns uuid language sql stable as
   $$ select nullif(current_setting('test.company', true), '')::uuid $$;
 create function public.attach_stamp_company_entity_id_triggers() returns void language plpgsql as $$ begin return; end $$;
+create function public.refresh_chat_schema_catalog() returns void language plpgsql as $$ begin return; end $$;
 -- On production this is (now() at time zone the company's own zone)::date.
 -- Here it is settable, which is the only way to stage the hours when the
 -- company's day and the session's day are different days.
@@ -163,7 +167,7 @@ create table public.launch_product_readiness (
   id uuid primary key default gen_random_uuid(), company_entity_id uuid,
   launch_id uuid, product_title text, po_number text, vendor_name text,
   expected_units integer, readiness_status text, website_status text,
-  product_shot_status text, copy_status text);
+  product_shot_status text, copy_status text, updated_at timestamptz default now());
 create table public.launch_channel_items (
   id uuid primary key default gen_random_uuid(), company_entity_id uuid,
   launch_id uuid, channel text, item_title text, scheduled_date date,
@@ -210,6 +214,9 @@ create table public.inventory_on_hand_current_mv (
 
 grant select on all tables in schema public to authenticated;
 revoke all on public.inventory_on_hand_current_mv from authenticated, anon;
+-- Production: launch_product_readiness_active_write, an ALL policy on the
+-- active company, and Supabase's default table grants.
+grant update on public.launch_product_readiness to authenticated;
 `);
 
 // RLS, so "security_invoker" means something here. These are the policies the
@@ -223,6 +230,10 @@ for (const t of ['launch_calendar', 'launch_product_readiness', 'launch_channel_
     create policy ${t}_sel on public.${t} for select to authenticated
       using (company_entity_id = public.active_company_id());`);
 }
+await db.exec(`
+  create policy launch_product_readiness_wr on public.launch_product_readiness for update to authenticated
+    using (company_entity_id = public.active_company_id())
+    with check (company_entity_id = public.active_company_id());`);
 
 // ---------------------------------------------------------------------------
 // THE FIXTURE. Workspace A holds the production shape that made this view
@@ -453,6 +464,12 @@ const MIGRATION6 = new URL('../../supabase/migrations/20261212020000_silo_board_
 const MIGRATION7 = new URL('../../supabase/migrations/20261212080000_silo_board_audiences.sql',
   import.meta.url);
 
+// The gap closer: a launch product that sells under another name is a LINK
+// gap. Blake, 2026-12-12, on Tech Travel: "reads as false claims cause is
+// ready technically".
+const MIGRATION8 = new URL('../../supabase/migrations/20261212100000_launch_listing_match.sql',
+  import.meta.url);
+
 function mutate(sql) {
   if (!MUT) return sql;
   const swap = (from, to) => {
@@ -503,6 +520,11 @@ function mutate(sql) {
   if (MUT === 'rawtitle') {
     swap('where lower(btrim(i.product_title)) = lower(btrim(r.product_title))',
       'where i.product_title = r.product_title');
+    // The view 20261212100000 redeclares reads under the confirmed listing;
+    // the raw compare has to reach that one too, or the shipped view keeps
+    // the fix and the mutation tests nothing.
+    swap("where lower(btrim(i.product_title))\n         = lower(btrim(coalesce(nullif(btrim(r.listing_title), ''), r.product_title)))",
+      "where i.product_title\n         = coalesce(nullif(btrim(r.listing_title), ''), r.product_title)");
   }
   if (MUT === 'exactstatus') {
     sql = sql.split('lower(btrim(o.name)) = lower(btrim(p.status))').join('o.name = p.status');
@@ -608,6 +630,14 @@ $q$),
 $q$),
 
 ('job.launch.ev.record'`);
+    // ...and the same join in the decision 20261212100000 re-declares, which
+    // is the one that ships.
+    swap(`  left join public.silo_next_launch_v n on n.company_entity_id = {{company}}
+$q$
+ where block_key = 'job.launch.decision';`,
+      `  join public.silo_next_launch_v n on n.company_entity_id = {{company}}
+$q$
+ where block_key = 'job.launch.decision';`);
   }
   if (MUT === 'suitestillon') {
     // The department lists Blake rejected, left switched on underneath the job.
@@ -748,6 +778,64 @@ $q$),
     swap("case when checks = 0 then 'nothing is watching it'\nwhen wired = 0 then 'watched, not on a loop'\nelse 'watched' end as state",
       "'watched' as state");
   }
+  if (MUT === 'matchnosku') {
+    // Only the title is searched for the colourway, so a colour the listing
+    // writes differently in its name is never found.
+    swap("(position(u.colour in t.skus) > 0\n          or position(u.colour in lower(regexp_replace(t.product_title, '[^A-Za-z0-9]', '', 'g'))) > 0)",
+      "(position(u.colour in lower(regexp_replace(t.product_title, '[^A-Za-z0-9]', '', 'g'))) > 0)");
+  }
+  if (MUT === 'matchanyage') {
+    swap("and (t.product_title ~* '\\y(youth|kids?|toddler|infant)\\y') = u.young\n", '');
+  }
+  if (MUT === 'matchanygarment') {
+    swap("and lower(t.product_title) ~ ('\\y' || u.garment)\n", '');
+  }
+  if (MUT === 'matchnocolour') {
+    // A name with no colourway is matched on the garment alone.
+    swap("     and u.colour <> ''\n", '');
+  }
+  if (MUT === 'matchtieconfirmable') {
+    // A tie stops being shown as one.
+    swap("(count(*) over (partition by s.readiness_id, s.score_n) - 1)::int", '0');
+  }
+  if (MUT === 'confirmdefiner') {
+    swap("returns integer\nlanguage plpgsql\nsecurity invoker", "returns integer\nlanguage plpgsql\nsecurity definer");
+  }
+  if (MUT === 'confirmnocount') {
+    // A refused row (zero changed) is taken as done.
+    swap("    if v_changed <> 1 then", "    if false then");
+  }
+  if (MUT === 'confirmanylisting') {
+    swap("    if v_listing is not null and not exists (", "    if false and not exists (");
+  }
+  if (MUT === 'stockbylaunchname') {
+    // Stock is read under the launch's own name even after a listing is
+    // confirmed, so confirming changes nothing.
+    swap("         = lower(btrim(coalesce(nullif(btrim(r.listing_title), ''), r.product_title)))",
+      "         = lower(btrim(r.product_title))");
+  }
+  if (MUT === 'unlinkedcannotsell') {
+    // A product the snapshot does not know by name is counted as one with no
+    // units -- the exact false claim on Tech Travel.
+    swap("when n.blocked - n.missing = n.products then", "when n.blocked = n.products then");
+    swap("when n.blocked - n.missing = 1 then 'One of '", "when n.blocked = 1 then 'One of '");
+    swap("when n.blocked - n.missing > 0 then (n.blocked - n.missing) || ' of '",
+      "when n.blocked > 0 then n.blocked || ' of '");
+  }
+  if (MUT === 'absentaszero') {
+    // A confirmed listing missing from the snapshot is read as zero units --
+    // a renamed, still-stocked listing becomes a false "no units".
+    swap("  (s.stock_as_of is null)                     as unknown_to_stock,",
+      "  (s.stock_as_of is null and nullif(btrim(r.listing_title), '') is null) as unknown_to_stock,");
+  }
+  if (MUT === 'absentnorelink') {
+    // The relink is offered but never says the confirmed listing is gone.
+    swap("case when r.listing_absent then r.listing_title end", "null::text");
+  }
+  if (MUT === 'unlinkedbreaks') {
+    swap("when coalesce((select max(missing) from n), 0) > 0 then 'weak' else 'flow' end",
+      "when coalesce((select max(missing) from n), 0) > 0 then 'break' else 'flow' end");
+  }
   if (MUT === 'coverageunknownarea') {
     // Only a NULL area counts as unfiled, so a typo'd or switched-off area's
     // checks are in no figure at all.
@@ -821,7 +909,8 @@ const migrationSql = mutate(
   + `\n${await readFile(MIGRATION4, 'utf8')}`
   + `\n${await readFile(MIGRATION5, 'utf8')}`
   + `\n${await readFile(MIGRATION6, 'utf8')}`
-  + `\n${await readFile(MIGRATION7, 'utf8')}`);
+  + `\n${await readFile(MIGRATION7, 'utf8')}`
+  + `\n${await readFile(MIGRATION8, 'utf8')}`);
 
 test('A  the migration applies, twice, and the view is invoker-scoped', async () => {
   await db.exec('reset role;');
@@ -897,10 +986,12 @@ test('D  every shipped block satisfies its own rule', async () => {
   const all = await rows('select * from public.silo_board_blocks order by coalesce(suite, job_key), slot');
   // Thirteen suite blocks, eleven on the launch loop, seven on the money loop
   // (20261212080000) and the one coverage block that belongs to no loop.
-  assert.equal(all.length, 32, 'thirteen suite blocks, eighteen job blocks and one coverage block');
+  // And the launch loop's match block (20261212100000), which offers the
+  // listing an unlinked product likely sells under.
+  assert.equal(all.length, 33, 'thirteen suite blocks, nineteen job blocks and one coverage block');
   const suites = new Set(['owner', 'marketing', 'finance', 'purchasing']);
   const kinds = new Set(['lead', 'queue', 'numbers', 'bars', 'quiet', 'decision', 'evidence',
-    'moved', 'followup', 'link', 'coverage']);
+    'moved', 'followup', 'link', 'coverage', 'match']);
   for (const b of all) {
     assert.ok(b.suite !== null || b.job_key !== null || b.kind === 'coverage',
       `${b.block_key} belongs to neither a suite nor a job`);
@@ -945,8 +1036,8 @@ test('E  every shipped query runs and returns what its kind promises', async () 
     const m = line.match(/^\s*(\w+):\s*\[(.*)\]/);
     if (m) contracts[m[1]] = (m[2].match(/'[a-z_]+'/g) || []).map((s) => s.replace(/'/g, ''));
   }
-  assert.ok(Object.keys(contracts).length === 7,
-    'seven kinds are declared in v2/today-board.js: decision, evidence, moved, quiet, followup, link, coverage');
+  assert.ok(Object.keys(contracts).length === 8,
+    'eight kinds are declared in v2/today-board.js: decision, evidence, moved, quiet, followup, link, coverage, match');
 
   // The list is read as the owner, because the suite blocks ship switched off
   // and the read policy only returns an active one. Every query is then RUN as
@@ -964,12 +1055,15 @@ test('E  every shipped query runs and returns what its kind promises', async () 
     } catch (err) {
       assert.fail(`${b.block_key} did not run: ${err.message}`);
     }
-    assert.ok(out.length >= 1, `${b.block_key} returned nothing against the fixture`);
+    // A match block answering nothing is the GOOD case -- nothing on the
+    // launch is unlinked -- and the page draws nothing for it. Its rows are
+    // staged and asserted in AC, where the shape that needs it exists.
+    if (b.kind !== 'match') assert.ok(out.length >= 1, `${b.block_key} returned nothing against the fixture`);
     assert.ok(out.length < 1000, `${b.block_key} has lost its limit`);
     // The suite blocks still RUN -- they are kept, switched off -- but their
     // kinds are not ones this page draws any more, so only the job's kinds
     // are held to the page's column contracts.
-    for (const col of contracts[b.kind] || []) {
+    for (const col of (out.length ? contracts[b.kind] || [] : [])) {
       assert.ok(Object.prototype.hasOwnProperty.call(out[0], col),
         `${b.block_key} (${b.kind}) does not return ${col}`);
     }
@@ -1192,7 +1286,7 @@ test('G  another workspace reaches none of it', async () => {
   // Nineteen since 20261212080000: the money loop's seven and the coverage
   // block joined the launch loop's eleven.
   const blocks = await rows('select block_key, kind, job_key from public.silo_board_blocks');
-  assert.equal(blocks.length, 19, 'the job blocks ship to every workspace');
+  assert.equal(blocks.length, 20, 'the job blocks ship to every workspace');
   assert.ok(blocks.every((b) => b.job_key !== null || b.kind === 'coverage'),
     'and a client role is served the jobs and the lens, never a department list');
 
@@ -1217,7 +1311,7 @@ test('G  another workspace reaches none of it', async () => {
   // reads nothing rather than reading everything.
   await as(UA, '');
   assert.equal((await rows('select 1 from public.launch_stock_readiness_v')).length, 0);
-  assert.equal((await rows('select 1 from public.silo_board_blocks')).length, 19,
+  assert.equal((await rows('select 1 from public.silo_board_blocks')).length, 20,
     'the blocks themselves are not company data; their ROWS are');
   // Same for the areas: SILO's vocabulary, shipped to every workspace.
   assert.equal((await rows('select 1 from public.silo_board_areas')).length, 14,
@@ -1291,6 +1385,15 @@ test('I  the verify fragment runs and answers ok', async () => {
     new URL('../../supabase/verify_v2_schema.d/silo_board_circuit.sql', import.meta.url), 'utf8');
   const audText = await readFile(
     new URL('../../supabase/verify_v2_schema.d/silo_board_audiences.sql', import.meta.url), 'utf8');
+  // The listing match (20261212100000): it names no new column or view
+  // directly, because those resolve at plan time and the file must answer
+  // between the merge and the apply.
+  const matchText = await readFile(
+    new URL('../../supabase/verify_v2_schema.d/launch_listing_match.sql', import.meta.url), 'utf8');
+  assert.doesNotMatch(matchText, /from\s+public\.silo_launch_listing_candidates/i,
+    'the listing fragment must not call the function its own migration creates');
+  assert.doesNotMatch(matchText, /\b[a-z]\.listing_title\b/,
+    'nor name the column its own migration adds');
   assert.ok(readSharedText('verify').includes('silo_board_audiences'),
     'the audience fragment has to be reachable through the composed verify text');
   assert.doesNotMatch(audText, /from\s+public\.silo_board_areas/i,
@@ -1300,7 +1403,8 @@ test('I  the verify fragment runs and answers ok', async () => {
 
   const statements = [...splitSqlStatements(text), ...splitSqlStatements(dateText),
     ...splitSqlStatements(jobText), ...splitSqlStatements(followText),
-    ...splitSqlStatements(circuitText), ...splitSqlStatements(audText)];
+    ...splitSqlStatements(circuitText), ...splitSqlStatements(audText),
+    ...splitSqlStatements(matchText)];
   assert.ok(statements.length >= 5, 'the fragments have to contain every check');
   for (const statement of statements) {
     const answer = await rows(statement.text);
@@ -1320,7 +1424,7 @@ test('J  the page and the blocks agree on every kind', async () => {
   const order = page.match(/var ORDER = \[([^\]]*)\]/);
   assert.ok(order, 'the page declares the order it draws a job in');
   assert.equal((order[1].match(/'[a-z]+'/g) || []).join(',').replace(/'/g, ''),
-    'decision,evidence,moved,quiet,followup,link');
+    'decision,match,evidence,moved,quiet,followup,link');
 
   await as(UA, A);
   const kinds = (await rows(
@@ -1540,7 +1644,7 @@ test('O  the job draws one decision, six pieces of evidence, what moved and a qu
     await as(UA, A);
     const blocks = await rows(`select block_key, kind, slot, title from public.silo_board_blocks
       where job_key = 'job.launch' order by slot`);
-    assert.equal(blocks.length, 11);
+    assert.equal(blocks.length, 12);
     assert.equal(blocks.filter((b) => b.kind === 'followup').length, 1,
       'one strip of follow-ups, each row a count and the page that owns it');
     assert.equal(blocks.filter((b) => b.kind === 'decision').length, 1,
@@ -1554,10 +1658,14 @@ test('O  the job draws one decision, six pieces of evidence, what moved and a qu
     }
 
     // The decision itself, on the staged production shape: Drop One is two
-    // days out with 2 of its 4 products unable to sell, and the twin launch of
-    // the same name on the same date is NOT folded into it.
+    // days out; ONE of its 4 products is in the snapshot with no units and one
+    // more is not in it by name at all -- which is a naming gap, not a product
+    // that cannot sell (Blake, 2026-12-12: "reads as false claims cause is
+    // ready technically"). The twin launch of the same name is NOT folded in.
     const decision = (await jobRows('job.launch.decision'))[0];
-    assert.equal(decision.headline, '2 of 4 products on Drop One cannot sell.');
+    assert.equal(decision.headline, 'One of 4 products on Drop One has no units to sell.');
+    assert.match(decision.tradeoff, /One more is not linked to the listing it sells under, so its units are not counted yet\./,
+      'the unlinked product is named as a link gap beside the real one, in the singular');
     assert.match(decision.tradeoff, /Pull those products off the launch, or run it short/,
       'a decision carries what it costs either way, or it is only a fact');
     assert.match(decision.tradeoff, /not from the purchase order status/,
@@ -1572,9 +1680,9 @@ test('O  the job draws one decision, six pieces of evidence, what moved and a qu
     assert.match(record.detail, /Mike/, 'and it names who owns the items');
 
     const stock = (await jobRows('job.launch.ev.stock'))[0];
-    assert.match(stock.claim, /^2 of its 4 products have no units in the snapshot/);
-    assert.match(stock.claim, /one of them is not in the snapshot at all\.$/,
-      'never "1 of them", and never "are not" about one product');
+    assert.match(stock.claim, /^1 of its 4 products has no units in the snapshot/);
+    assert.match(stock.claim, /and one more is not linked to the listing it sells under\.$/,
+      'never "1 more", and never "are not" about one product');
 
     const moved = await jobRows('job.launch.moved');
     assert.equal(moved.length, 4, 'four things moved: requests, orders, orders touched, the snapshot');
@@ -2418,6 +2526,187 @@ test('T  CI runs every mutation, because it reads the list out of the suite', as
         `${rel} hard-codes mutation ${name} -- that list is how the newest guards go unrun`);
     }
   }
+});
+
+// ---------------------------------------------------------------------------
+// AC. A launch product that sells under another name is a LINK gap, and the
+// board offers the listing, a person confirms it, and stock is read under it.
+// Blake, 2026-12-12, on Tech Travel: "shopify has different names so this
+// reads as false claims cause is ready technically". Staged on Drop One inside
+// a transaction, so every other test keeps its fixture.
+test('AC a product sold under another name is offered its listing, and confirming it counts the units', async () => {
+  const DROP = 'eeeeeeee-0000-4000-8000-000000000001';
+  await db.exec('begin');
+  try {
+    await db.exec('reset role;');
+    await db.exec(`
+      insert into public.launch_product_readiness (company_entity_id, launch_id, product_title, readiness_status, website_status)
+      values ('${A}', '${DROP}', 'Flag Tech Travel Hoodie - Washed Black', 'not_reviewed', 'not_started'),
+             ('${A}', '${DROP}', 'Flag Tech Travel Youth Hoodie - HT Grey', 'not_reviewed', 'not_started'),
+             ('${A}', '${DROP}', 'Plain Tech Hoodie', 'not_reviewed', 'not_started'),
+             ('${A}', '${DROP}', 'Twin Tech Jacket - Navy', 'not_reviewed', 'not_started');
+      insert into public.inventory_on_hand_current_v (company_entity_id, product_title, variant_sku, total_available_quantity, snapshot_at) values
+        -- the right one: same garment, adult, colourway in SKU and name
+        ('${A}', 'Game Day Hoodie - Washed Black', 'M-TTHoodie(WashedBlack)-Mens', 70, now()),
+        ('${A}', 'Game Day Hoodie - Washed Black', 'L-TTHoodie(WashedBlack)-Mens', 44, now()),
+        -- decoys: youth of the same colour, adult of another colour, another garment
+        ('${A}', 'Game Day Youth Hoodie - Washed Black', 'YL-TTHoodie(WashedBlack)-Y', 204, now()),
+        ('${A}', 'Game Day Hoodie - Heather Grey', 'M-TTHoodie(HTGrey)-Mens', 48, now()),
+        ('${A}', 'Game Day Sweatpants - Washed Black', 'M-TTSweats(WashedBlack)-Mens', 121, now()),
+        -- the youth one: its colour is only in the SKU ("HT Grey" -> htgrey)
+        ('${A}', 'Game Day Youth Hoodie - Heather Grey', 'YL-TTHoodie(HTGrey)-Y', 125, now()),
+        -- a tie: two jackets in navy that score the same
+        ('${A}', 'Coach Jacket - Navy', 'CJ-Navy', 5, now()),
+        ('${A}', 'Bench Jacket - Navy', 'BJ-Navy', 6, now()),
+        -- the other workspace holds a perfect match by name; A must never see it
+        ('${B}', 'Other Game Day Hoodie - Washed Black', 'O-TTHoodie(WashedBlack)', 999, now());`);
+    await as(UA, A);
+
+    const offers = await jobRows('job.launch.match');
+    const by = (p) => offers.find((r) => r.product === p);
+    const hood = by('Flag Tech Travel Hoodie - Washed Black');
+    assert.ok(hood, 'an unlinked product with a likely listing is offered it');
+    assert.equal(hood.listing, 'Game Day Hoodie - Washed Black',
+      'same garment, adult, and its colourway -- not the youth one, not grey, not sweatpants');
+    assert.equal(hood.units, '114');
+    assert.match(hood.reason, /Washed Black in its SKU and its name/);
+    assert.equal(Number(hood.others), 0);
+    const youth = by('Flag Tech Travel Youth Hoodie - HT Grey');
+    assert.equal(youth.listing, 'Game Day Youth Hoodie - Heather Grey',
+      'a colourway written differently in the name is still found in the SKU');
+    assert.match(youth.reason, /HT Grey in its SKU$/);
+    assert.equal(by('Plain Tech Hoodie'), undefined,
+      'a name with no colourway gets no offer rather than a guess from the garment alone');
+    const tie = by('Twin Tech Jacket - Navy');
+    assert.ok(tie && Number(tie.others) === 1, 'two listings that score the same are shown as a tie');
+    assert.match(tie.reason, /1 other listing scores the same/);
+    assert.ok(!offers.some((r) => /^Other /.test(r.listing)), 'another workspace\'s stock is never offered');
+
+    // With every product that IS in the snapshot holding units, all that is
+    // left is a naming gap: the decision says NOT LINKED, never "cannot sell",
+    // its move is on this page (no button of its own), and the stock hand-off
+    // is weak, not broken. Received Tee is given units for this one reading.
+    await db.exec('reset role;');
+    await db.exec(`update public.inventory_on_hand_current_v set total_available_quantity = 5
+                    where company_entity_id = '${A}' and product_title = 'Received Tee'`);
+    await as(UA, A);
+    const gapOnly = (await jobRows('job.launch.decision'))[0];
+    assert.equal(gapOnly.headline, '5 of 8 products on Drop One are not linked to the listing they sell under.');
+    assert.match(gapOnly.tradeoff, /naming gap, not proof they cannot sell/);
+    assert.equal(gapOnly.open_href, null, 'the move is the Confirm press under it, not another page');
+    const weak = (await jobRows('job.launch.links')).find((w) => w.from_key === 'job.launch.ev.stock');
+    assert.equal(weak.state, 'weak', 'a naming gap is not a red node');
+    assert.equal(weak.mark, '5 of 8 not linked to a listing');
+    const gapStock = (await jobRows('job.launch.ev.stock'))[0];
+    assert.equal(gapStock.claim,
+      '5 of its 8 products are not linked to the listing they sell under, so their units are not counted.');
+
+    // And with Received Tee back at zero units, THAT is a real break.
+    await db.exec('reset role;');
+    await db.exec(`update public.inventory_on_hand_current_v set total_available_quantity = 0
+                    where company_entity_id = '${A}' and product_title = 'Received Tee'`);
+    await as(UA, A);
+    const before = (await jobRows('job.launch.decision'))[0];
+    assert.equal(before.headline, 'One of 8 products on Drop One has no units to sell.');
+    const stockWire = (await jobRows('job.launch.links')).find((w) => w.from_key === 'job.launch.ev.stock');
+    assert.equal(stockWire.state, 'break', 'a product in the snapshot with NO units is a real break');
+    assert.equal(stockWire.mark, '1 of 8 show no units');
+
+    // Confirm the two right ones in one call.
+    const ids = await rows(`select id, product_title from public.launch_product_readiness
+      where launch_id = '${DROP}' and product_title like 'Flag Tech%' order by product_title`);
+    const pairs = ids.map((r) => ({ readiness_id: r.id,
+      listing_title: r.product_title.includes('Youth') ? 'Game Day Youth Hoodie - Heather Grey'
+        : 'Game Day Hoodie - Washed Black' }));
+    await db.query('select set_config($1,$2,false)', ['test.uid', UA]);
+    const linked = await one('select public.silo_confirm_launch_listings($1::jsonb) as n', [JSON.stringify(pairs)]);
+    assert.equal(Number(linked.n), 2);
+    const after = await rows(`select product_title, on_hand_units, unknown_to_stock, stock_read_by
+      from public.launch_stock_readiness_v where launch_id = '${DROP}' and product_title like 'Flag Tech%'
+      order by product_title`);
+    assert.deepEqual(after.map((r) => [Number(r.on_hand_units), r.unknown_to_stock, r.stock_read_by]),
+      [[114, false, 'confirmed listing'], [125, false, 'confirmed listing']],
+      'once confirmed, the launch is read under the listing name and counts its units');
+    assert.ok(!(await jobRows('job.launch.match')).some((r) => r.product.startsWith('Flag Tech')),
+      'a confirmed product is no longer offered');
+    const stock = (await jobRows('job.launch.ev.stock'))[0];
+    assert.match(stock.detail, /2 read through a confirmed listing/);
+
+    // A CONFIRMED listing that leaves the snapshot was most likely RENAMED in
+    // the store, still stocked under its new title. Absence of a title is not
+    // zero units: it reads as not linked, never "no units", and the renamed
+    // listing is offered with the reason saying the old one is gone.
+    await db.exec('reset role;');
+    await db.exec(`update public.inventory_on_hand_current_v set product_title = 'Game Day Comfort Hoodie - Washed Black'
+                    where company_entity_id = '${A}' and product_title = 'Game Day Hoodie - Washed Black'`);
+    await as(UA, A);
+    const gone = await one(`select on_hand_units, unknown_to_stock, listing_absent, stock_read_by
+      from public.launch_stock_readiness_v where launch_id = '${DROP}' and listing_title = 'Game Day Hoodie - Washed Black'`);
+    assert.deepEqual([gone.unknown_to_stock, gone.listing_absent, gone.stock_read_by],
+      [true, true, 'confirmed listing'], 'a confirmed listing gone from the snapshot is a link gap, flagged as one');
+    const relink = (await jobRows('job.launch.match')).find((r) => r.product === 'Flag Tech Travel Hoodie - Washed Black');
+    assert.ok(relink, 'it is offered a listing again');
+    assert.equal(relink.listing, 'Game Day Comfort Hoodie - Washed Black', 'the renamed listing, with its units');
+    assert.equal(relink.units, '114');
+    assert.match(relink.reason, /^Its confirmed listing "Game Day Hoodie - Washed Black" is no longer in the snapshot · Same hoodie/);
+    const goneDec = (await jobRows('job.launch.decision'))[0];
+    assert.equal(goneDec.headline, 'One of 8 products on Drop One has no units to sell.',
+      'only Received Tee has no units; the renamed listing is not counted as a stock break');
+    const goneStock = (await jobRows('job.launch.ev.stock'))[0];
+    assert.match(goneStock.detail, / · 1 read through a confirmed listing · 1 confirmed listing is no longer in the snapshot$/);
+    await db.query('select set_config($1,$2,false)', ['test.uid', UA]);
+
+    // A listing the reader's snapshot does not hold -- here, B's -- is refused.
+    await assert.rejects(
+      one('select public.silo_confirm_launch_listings($1::jsonb)', [JSON.stringify([
+        { readiness_id: ids[0].id, listing_title: 'Other Game Day Hoodie - Washed Black' }])]),
+      /no listing called/, 'a listing only another workspace holds cannot be linked');
+  } finally {
+    // Rollback FIRST: in an aborted transaction even a reset role fails, and
+    // that second error would hide the first.
+    await db.exec('rollback');
+    await as(UA, A);
+  }
+});
+
+test('AD confirming is all or nothing, and only what RLS lets you change', async () => {
+  await db.exec('reset role;');
+  const mine = await one(`select id from public.launch_product_readiness where company_entity_id = '${A}'
+    and product_title = 'Never Made Tee'`);
+  const theirs = await one(`select id from public.launch_product_readiness where company_entity_id = '${B}' limit 1`);
+  await as(UA, A);
+  await db.query('select set_config($1,$2,false)', ['test.uid', UA]);
+  // One good pair and one row RLS will not let A touch: the whole batch fails,
+  // and the good pair is NOT left half-applied.
+  await assert.rejects(
+    one('select public.silo_confirm_launch_listings($1::jsonb)', [JSON.stringify([
+      { readiness_id: mine.id, listing_title: 'Sellable Tee' },
+      { readiness_id: theirs.id, listing_title: 'Sellable Tee' }])]),
+    /could not be changed/, 'a row RLS refuses changes zero rows, and that is a failure, not a success');
+  await db.exec('reset role;');
+  const still = await one(`select listing_title from public.launch_product_readiness where id = '${mine.id}'`);
+  assert.equal(still.listing_title, null, 'nothing from the failed batch was kept');
+  await as(UA, A);
+  await db.query('select set_config($1,$2,false)', ['test.uid', UA]);
+  for (const bad of ['[]', '{}', JSON.stringify([{ readiness_id: 'not-a-uuid', listing_title: 'Sellable Tee' }])]) {
+    await assert.rejects(one('select public.silo_confirm_launch_listings($1::jsonb)', [bad]),
+      `the call refuses ${bad}`);
+  }
+  // Signed out: refused before anything is read.
+  await db.query('select set_config($1,$2,false)', ['test.uid', '']);
+  await assert.rejects(one('select public.silo_confirm_launch_listings($1::jsonb)', [JSON.stringify([
+    { readiness_id: mine.id, listing_title: 'Sellable Tee' }])]), /Sign in/);
+  await db.query('select set_config($1,$2,false)', ['test.uid', UA]);
+  await db.exec('reset role;');
+  assert.equal((await one(`select has_function_privilege('anon',
+    'public.silo_confirm_launch_listings(jsonb)', 'execute') as ok`)).ok, false, 'anon cannot call it');
+  const fn = await one(`select prosecdef from pg_proc where proname = 'silo_confirm_launch_listings'`);
+  assert.equal(fn.prosecdef, false, 'INVOKER: the readiness table\'s RLS is the boundary');
+  const cand = await one(`select prosecdef from pg_proc where proname = 'silo_launch_listing_candidates'`);
+  assert.equal(cand.prosecdef, false, 'the candidates read as the caller, so RLS scopes the stock they search');
+  assert.equal((await one(`select has_function_privilege('anon',
+    'public.silo_launch_listing_candidates(uuid)', 'execute') as ok`)).ok, false);
+  await as(UA, A);
 });
 
 test.after(async () => { await db.close(); });

@@ -129,7 +129,7 @@ alter table public.silo_board_blocks
                   --   followup  label, open_href
                   --   link      from_key, to_key, state          (mark extra)
                   --   coverage  area, checks, wired, asks, state  (open_href, note extra)
-                  'decision', 'evidence', 'moved', 'followup', 'link', 'coverage'));
+                  'decision', 'evidence', 'moved', 'followup', 'link', 'coverage', 'match'));
 
 comment on constraint silo_board_blocks_kind_check on public.silo_board_blocks is
   'The kinds v2/today-board.js can draw. coverage (area, checks, wired, asks, state) added 20261212080000.';

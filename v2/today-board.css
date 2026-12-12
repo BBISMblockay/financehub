@@ -369,3 +369,38 @@ tr.tb-covrow--thin .tb-covbar-fill { background: var(--bcn-warn); }
   .tb-covbar { width: 64px; margin-right: 8px; }
   table.bcn-table.tb-covtable td.tb-cov-go { text-align: left; }
 }
+
+/* ---------------------------------------------------------- likely listings */
+.tb-match {
+  margin-top: 22px; border: 1px solid var(--bcn-border); border-radius: 12px;
+  background: var(--bcn-surface); overflow: hidden;
+}
+.tb-match-head {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: 6px 16px; padding: 14px 18px; border-bottom: 1px solid var(--bcn-border);
+}
+.tb-match-title { font-weight: 600; color: var(--bcn-ink); }
+.tb-match-sum { font-size: 11.5px; color: var(--bcn-ink-3); }
+table.bcn-table.tb-matchtable { width: 100%; }
+table.bcn-table.tb-matchtable th {
+  font-family: var(--bcn-mono); font-size: 9.5px; font-weight: 500;
+  letter-spacing: .1em; text-transform: uppercase; color: var(--bcn-ink-3); text-align: left;
+}
+table.bcn-table.tb-matchtable td { vertical-align: middle; }
+table.bcn-table.tb-matchtable th.num { text-align: right; }
+table.bcn-table.tb-matchtable td.num { text-align: right; font-family: var(--bcn-mono); font-size: 12.5px; }
+table.bcn-table.tb-matchtable th.tb-match-go,
+table.bcn-table.tb-matchtable td.tb-match-go { text-align: right; white-space: nowrap; }
+.tb-match-product { color: var(--bcn-ink-2); }
+.tb-match-listing { font-weight: 600; color: var(--bcn-ink); }
+.tb-match-why { color: var(--bcn-ink-3); font-size: 12.5px; }
+.tb-match-one { padding: 4px 12px; font-size: 12px; }
+.tb-match-tie { font-family: var(--bcn-mono); font-size: 10.5px; color: var(--bcn-warn); }
+table.bcn-table.tb-matchtable tr.tb-matchrow--tie td {
+  background: color-mix(in srgb, var(--bcn-warn) 5%, var(--bcn-surface));
+}
+.tb-match .tb-decision-acts { padding: 12px 18px; margin: 0; }
+.tb-match-note { padding: 0 18px 14px; color: var(--bcn-neg); font-size: 12.5px; }
+@media (max-width: 760px) {
+  table.bcn-table.tb-matchtable td.tb-match-go { text-align: left; }
+}

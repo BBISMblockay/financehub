@@ -54,6 +54,17 @@ const { createReporter } = require('../lib/assert');
 const R = createReporter('today-board');
 
 const MUTATIONS = {
+  // The gap closer.
+  capsaysall: ['/today-board.js', "          : ready.length > MATCH_CAP ? 'Confirm the first ' + MATCH_CAP\n", ''],
+  tieconfirmed: ['/today-board.js', "    return !(Number(row.others) > 0) && !!row.readiness_id && !!row.listing;",
+    "    return !!row.readiness_id && !!row.listing;"],
+  matchfolded: ['/today-board.js', "        node = entry.rows.length ? drawMatch(entry, jobKey, !decisionHasMove(entries)) : null;\n        into = root;",
+    "        node = entry.rows.length ? drawMatch(entry, jobKey, !decisionHasMove(entries)) : null;\n        into = det;"],
+  matchtwoprimary: ['/today-board.js', "'bcn-btn' + (primary ? ' bcn-btn--primary tb-move' : '') + ' tb-match-all'",
+    "'bcn-btn bcn-btn--primary tb-move tb-match-all'"],
+  refusedaslinked: ['/today-board.js', "      if (!res || res.error) throw (res && res.error) || new Error('no answer');", ''],
+  matchnoreread: ['/today-board.js', "    S.linking = false;\n    loadJob(jobKey, true);\n  }", "    S.linking = false;\n  }"],
+  matchemptybroken: ['/today-board.js', '    if (!rows.length) return kind === MATCH;', '    if (!rows.length) return false;'],
   drawanyway: ['/today-board.js', 'if (!keeps(entry.block.kind, rows)) {', 'if (false) {'],
   // A block that broke its own contract must be COUNTED, or a malfunction is
   // indistinguishable from "there was nothing to say".
@@ -441,6 +452,97 @@ const TABLES2 = {
   entity_memberships: [{ user_id: USER, entity_id: CO.id, role: 'admin' }],
   silo_board_jobs: JOBS2,
   silo_board_blocks: BLOCKS2,
+};
+
+// ── The gap closer: a launch product that sells under another name ──
+// Blake, 2026-12-12, on Tech Travel: "shopify has different names so this
+// reads as false claims cause is ready technically". The decision says NOT
+// LINKED and carries no button; the likely listings sit under it with the one
+// primary press. Serialised into the page: closes over nothing, and keeps its
+// state on window so a confirm changes what the next reading returns.
+const JOBS3 = [{ job_key: 'job.launch', question: 'Can we still run the next launch?', slot: 10,
+  audience: 'owner', audience_label: 'Owner' }];
+const BLOCKS3 = [
+  blk('g.decision', 'job.launch', 10, 'decision', null, 'launches', 'GDEC'),
+  { block_key: 'g.match', job_key: 'job.launch', slot: 12, kind: 'match', title: 'Likely listings',
+    subtitle: null, area_key: 'stock',
+    query: "select 'GMATCH' as marker where company_entity_id = {{company}}" },
+  blk('g.stock', 'job.launch', 30, 'evidence', 'Stock on it', 'stock', 'GSTOCK'),
+];
+const ANSWERS3 = (args) => {
+  const q = String((args && args.query) || '');
+  const linked = !!window.__LINKED__;
+  if (q.includes('GDEC')) {
+    return linked
+      ? [{ headline: 'Tech Travel Collection can sell everything on it.', tradeoff: 'Measured against the stock snapshot.',
+        open_label: 'Open in Launch Calendar', open_href: '/v2/launch-calendar.html' }]
+      : [{ headline: 'None of the 3 products on Tech Travel Collection is linked to the listing it sells under.',
+        tradeoff: 'Until then this is a naming gap, not proof they cannot sell.', open_label: null, open_href: null }];
+  }
+  if (q.includes('GMATCH')) {
+    if (linked) return [];
+    return [
+      { readiness_id: 'r-1', product: 'Flag Man Tech Travel Hoodie - Washed Black',
+        listing: 'Game Day Comfort Hoodie - Washed Black', units: '114', reason: 'Same hoodie, Washed Black in its SKU and its name', others: 0 },
+      { readiness_id: 'r-2', product: 'Flag Man Youth Tech Travel Hoodie - HT Grey',
+        listing: 'Game Day Comfort Youth Hoodie - Heather Grey', units: '1,025', reason: 'Same hoodie, HT Grey in its SKU', others: 0 },
+      { readiness_id: 'r-3', product: 'Twin Jacket - Navy', listing: 'Bench Jacket - Navy', units: '6',
+        reason: 'Same jacket, Navy in its name · 1 other listing scores the same', others: 1 },
+    ];
+  }
+  if (q.includes('GSTOCK')) return [{ claim: linked ? 'Every product on it has units in the snapshot.'
+    : '3 of its 3 products are not linked to the listing they sell under, so their units are not counted.' }];
+  return [];
+};
+// A launch with a REAL stock problem as well: the decision keeps its own move
+// (another page), so the listings' Confirm all is not a second primary.
+const ANSWERS3_BOTH = (args) => {
+  const q = String((args && args.query) || '');
+  if (q.includes('GDEC')) {
+    return [{ headline: 'One of 4 products on Tech Travel Collection has no units to sell.',
+      tradeoff: 'Pull it off the launch, or run it short.', open_label: 'Open in Launch Calendar',
+      open_href: '/v2/launch-calendar.html' }];
+  }
+  if (q.includes('GMATCH')) {
+    return [{ readiness_id: 'r-1', product: 'Flag Man Tech Travel Hoodie - Washed Black',
+      listing: 'Game Day Comfort Hoodie - Washed Black', units: '114', reason: 'Same hoodie', others: 0 }];
+  }
+  if (q.includes('GSTOCK')) return [{ claim: '1 of its 4 products has no units in the snapshot.' }];
+  return [];
+};
+// More confirmable products than one call may link: the press must say it
+// links the first 50, not "all 51". Serialised into the page, so the rows are
+// built inside and close over nothing.
+const ANSWERS3_MANY = (args) => {
+  const q = String((args && args.query) || '');
+  if (q.includes('GDEC')) {
+    return window.__LINKED__ ? [{ headline: 'One of 51 products on Big Drop is not linked to the listing it sells under.',
+      tradeoff: 'Until then this is a naming gap.', open_label: null, open_href: null }]
+      : [{ headline: 'None of the 51 products on Big Drop is linked to the listing it sells under.',
+        tradeoff: 'Until then this is a naming gap.', open_label: null, open_href: null }];
+  }
+  if (q.includes('GMATCH')) {
+    const n = window.__LINKED__ ? 1 : 51;
+    const out = [];
+    for (let i = 0; i < n; i++) {
+      out.push({ readiness_id: 'm-' + i, product: 'Tee ' + i + ' - Navy', listing: 'Shop Tee ' + i + ' - Navy',
+        units: '1', reason: 'Same tee, Navy in its SKU', others: 0 });
+    }
+    return out;
+  }
+  return [];
+};
+const CONFIRM_OK = (args) => {
+  window.__LINKED__ = true;
+  return ((args && args.p_pairs) || []).length;
+};
+const CONFIRM_REFUSED = () => ({ __error: { message: 'That launch product could not be changed, so nothing was linked.' } });
+const TABLES3 = {
+  profiles: [{ id: USER, name: 'Jenny Okafor', email: 'test@example.com', role: 'admin',
+    department: 'accounting', is_active: true, active_company_id: CO.id }],
+  entity_memberships: [{ user_id: USER, entity_id: CO.id, role: 'admin' }],
+  silo_board_jobs: JOBS3,
+  silo_board_blocks: BLOCKS3,
 };
 
 const TABLES = {
@@ -939,6 +1041,88 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
       'a coverage answer missing a column is a lens that could not be read');
     R.eq(await badCov.locator('.tb-covtable').count(), 0, 'and no half-table is drawn');
     await badCov.close();
+
+    R.test('a product sold under another name is offered its listing, and one press links it', async () => {});
+    const gap = await suite.open('/v2/today.html', TABLES3,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS3, silo_confirm_launch_listings: CONFIRM_OK } });
+    await gap.waitForFunction(() => !!document.querySelector('.tb-match'));
+    R.has(await text(gap, '.tb-decision-head'), 'is linked to the listing it sells under',
+      'the decision names a naming gap, not a product that cannot sell');
+    R.ok('the decision never says "cannot sell" about it',
+      !/cannot sell\./.test(await text(gap, '.tb-decision-head')));
+    R.ok('the listings sit outside the fold, right under the decision',
+      await gap.evaluate(() => {
+        const d = document.querySelector('.tb-decision'); const m = document.querySelector('.tb-match');
+        return !!d && !!m && d.nextElementSibling === m && !m.closest('.tb-detail');
+      }));
+    R.eq(await gap.locator('#tb-root .bcn-btn--primary:visible').count(), 1,
+      'still exactly one primary press on the page');
+    R.eq(await text(gap, '#tb-match-all'), 'Confirm all 2',
+      'a tie is not confirmed for anyone, so Confirm all leaves it out');
+    R.eq(await gap.locator('.tb-match tr[data-readiness="r-3"] button').count(), 0,
+      'and the tied row has no press of its own');
+    R.has(await text(gap, '.tb-match tr[data-readiness="r-3"]'), 'Pick in Launch Calendar');
+    R.has(await text(gap, '.tb-match-sum'), '1,145 units', 'units are summed from grouped text, not concatenated');
+    await gap.click('#tb-match-all');
+    await gap.waitForFunction(() => !document.querySelector('.tb-match')
+      && /can sell everything/.test((document.querySelector('.tb-decision-head') || {}).textContent || ''));
+    const call = await gap.evaluate(() => (window.__QUERIES__ || [])
+      .filter((q) => q.table === 'rpc:silo_confirm_launch_listings').map((q) => q.args));
+    R.eq(call.length, 1, 'one call for the lot');
+    R.eq(JSON.stringify(call[0] && call[0].p_pairs), JSON.stringify([
+      { readiness_id: 'r-1', listing_title: 'Game Day Comfort Hoodie - Washed Black' },
+      { readiness_id: 'r-2', listing_title: 'Game Day Comfort Youth Hoodie - Heather Grey' }]),
+      'it sends exactly the confirmable rows, each with the listing shown beside it');
+    R.has(await text(gap, '#status'), 'Linked 2 products', 'the outcome is said even though the block is gone');
+    R.ok('and the launch was read again', /can sell everything/.test(await text(gap, '.tb-decision-head')));
+    R.eq(await gap.locator('#tb-root .tb-empty').count(), 0,
+      'a match block with nothing left to offer is the good case, not a check that could not be read');
+    for (const w of [390, 1600]) {
+      await gap.setViewportSize({ width: w, height: 900 });
+      R.ok(`no horizontal overflow at ${w}`, await gap.evaluate(() =>
+        document.documentElement.scrollWidth <= document.documentElement.clientWidth));
+    }
+    await gap.setViewportSize({ width: 820, height: 900 });
+    await gap.close();
+
+    R.test('with a real stock problem too, the decision keeps the one primary press', async () => {});
+    const both = await suite.open('/v2/today.html', TABLES3,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS3_BOTH } });
+    await both.waitForFunction(() => !!document.querySelector('.tb-match'));
+    R.eq(await both.locator('#tb-root .bcn-btn--primary:visible').count(), 1, 'one primary, not two');
+    R.ok('and it is the decision\'s', await both.evaluate(() =>
+      !document.querySelector('#tb-match-all').classList.contains('bcn-btn--primary')
+      && !!document.querySelector('.tb-decision .bcn-btn--primary')));
+    R.eq(await text(both, '#tb-match-all'), 'Confirm this listing');
+    await both.close();
+
+    R.test('more than one call can link says so, and links exactly that many', async () => {});
+    const many = await suite.open('/v2/today.html', TABLES3,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS3_MANY, silo_confirm_launch_listings: CONFIRM_OK } });
+    await many.waitForFunction(() => !!document.querySelector('.tb-match'));
+    R.eq(await text(many, '#tb-match-all'), 'Confirm the first 50',
+      'a press that links 50 of 51 never says "all"');
+    await many.click('#tb-match-all');
+    await many.waitForFunction(() => /Linked/.test((document.querySelector('#status') || {}).textContent || '')
+      && document.querySelectorAll('.tb-match tr[data-readiness]').length === 1);
+    const sent = await many.evaluate(() => (window.__QUERIES__ || [])
+      .filter((q) => q.table === 'rpc:silo_confirm_launch_listings').map((q) => q.args.p_pairs.length));
+    R.eq(JSON.stringify(sent), '[50]', 'one call, the 50 the press named');
+    R.has(await text(many, '#status'), 'Linked 50 products');
+    R.eq(await text(many, '#tb-match-all'), 'Confirm this listing', 'and the one left over is offered again, by itself');
+    await many.close();
+
+    R.test('a refused link says nothing was linked and leaves the offers up', async () => {});
+    const refused = await suite.open('/v2/today.html', TABLES3,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS3, silo_confirm_launch_listings: CONFIRM_REFUSED } });
+    await refused.waitForFunction(() => !!document.querySelector('.tb-match'));
+    await refused.click('.tb-match tr[data-readiness="r-1"] button');
+    await refused.waitForFunction(() => !!document.querySelector('.tb-match-note'));
+    R.has(await text(refused, '.tb-match-note'), 'Nothing was linked',
+      'a refusal is never reported as linked');
+    R.eq(await refused.locator('.tb-match tr[data-readiness]').count(), 3, 'and every offer is still there');
+    R.ok('the presses come back', await refused.evaluate(() => !document.querySelector('#tb-match-all').disabled));
+    await refused.close();
 
   } catch (err) {
     R.ok('suite ran without throwing', false, err && err.stack);

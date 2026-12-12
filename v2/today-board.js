@@ -95,19 +95,28 @@
     quiet:    ['label'],
     followup: ['label', 'open_href'],
     link:     ['from_key', 'to_key', 'state'],
-    coverage: ['area', 'checks', 'wired', 'asks', 'state']
+    coverage: ['area', 'checks', 'wired', 'asks', 'state'],
+    match:    ['readiness_id', 'product', 'listing', 'units', 'reason']
   };
 
   /* The order the page draws, whatever order the rows arrive in. A kind this
    * page does not know (the four PR 1 suite kinds, or one added later by a
    * migration this file has not caught up with) is not drawn at all -- and
    * because it is never drawn it is never counted as read either. */
-  var ORDER = ['decision', 'evidence', 'moved', 'quiet', 'followup', 'link'];
+  var ORDER = ['decision', 'match', 'evidence', 'moved', 'quiet', 'followup', 'link'];
 
   /* Coverage is deliberately NOT in that list. It belongs to no job -- it is
    * the view that says what every loop put together does and does not watch --
    * so it is found by its kind and drawn on its own. */
   var COVERAGE = 'coverage';
+
+  /* Likely listings: a launch product the snapshot does not know by the name
+   * the launch gives it, and the listing it most likely sells under. Blake,
+   * 2026-12-12, on Tech Travel: it "reads as false claims cause is ready
+   * technically" -- the products were in stock under other names. The move is
+   * ON this page: a person confirms the listing and the launch is read again. */
+  var MATCH = 'match';
+  var MATCH_CAP = 50;
 
   /* How long before it looks again by itself, and how often it checks whether
    * it is time. Nothing fires while the tab is hidden. */
@@ -120,6 +129,8 @@
 
   var S = {
     db: null,
+    linking: false,
+    linkNote: '',
     company: null,
     person: '',
     jobs: null,            // null until read; [] means none ship for this workspace
@@ -175,7 +186,9 @@
 
   /** True when the first row carries every column the kind promises. */
   function keeps(kind, rows) {
-    if (!rows.length) return false;
+    // A match block with nothing to offer is the good case: nothing on the
+    // launch is unlinked. Every other kind always answers with a row.
+    if (!rows.length) return kind === MATCH;
     var need = REQUIRED[kind] || [];
     var first = rows[0] || {};
     for (var i = 0; i < need.length; i++) {
@@ -498,6 +511,141 @@
       render();
     });
     return chip;
+  }
+
+  /* Whether the decision already carries the page's one primary move. While
+   * the move is "confirm the listings below", the decision ships without a
+   * link and the match block's Confirm-all is the primary press. */
+  function decisionHasMove(entries) {
+    for (var i = 0; i < entries.length; i++) {
+      var e = entries[i];
+      if (e.block.kind === 'decision' && !e.pending && !e.failed && !e.broken && e.rows[0]) {
+        var href = e.rows[0].open_href ? String(e.rows[0].open_href) : '';
+        return !!href && hrefOk(href);
+      }
+    }
+    return false;
+  }
+
+  function unitCount(v) {
+    var n = parseInt(String(v == null ? '' : v).replace(/,/g, ''), 10);
+    return isFinite(n) && n > 0 ? n : 0;
+  }
+
+  /* A tie is never confirmed for anyone: two listings scoring the same is a
+   * question for a person, so a tied row has no press of its own and is left
+   * out of Confirm all. */
+  function confirmable(row) {
+    return !(Number(row.others) > 0) && !!row.readiness_id && !!row.listing;
+  }
+
+  function drawMatch(entry, jobKey, primary) {
+    var rows = entry.rows;
+    var sec = el('section', 'tb-match');
+    sec.setAttribute('data-block', entry.block.block_key);
+
+    var units = 0;
+    var ready = [];
+    rows.forEach(function (r) {
+      units += unitCount(r.units);
+      if (confirmable(r)) ready.push(r);
+    });
+    var head = el('div', 'tb-match-head');
+    head.appendChild(el('span', 'tb-match-title', entry.block.title || 'Likely listings'));
+    head.appendChild(el('span', 'tb-match-sum bcn-mono',
+      rows.length + (rows.length === 1 ? ' product · ' : ' products · ')
+      + units.toLocaleString('en-US') + (units === 1 ? ' unit' : ' units') + ' under these names'));
+    sec.appendChild(head);
+
+    var table = el('table', 'bcn-table tb-matchtable');
+    table.setAttribute('data-mobile', 'rows');
+    var hr = el('tr');
+    [['On the launch', null], ['Sells as', null], ['Units', 'num'], ['Why', null], ['', 'tb-match-go']]
+      .forEach(function (c) { hr.appendChild(el('th', c[1], c[0])); });
+    var thead = el('thead');
+    thead.appendChild(hr);
+    table.appendChild(thead);
+    var body = el('tbody');
+    rows.forEach(function (r) {
+      var tr = el('tr', Number(r.others) > 0 ? 'tb-matchrow--tie' : null);
+      tr.setAttribute('data-readiness', String(r.readiness_id));
+      tr.appendChild(el('td', 'tb-match-product', r.product));
+      tr.appendChild(el('td', 'tb-match-listing', r.listing));
+      tr.appendChild(el('td', 'num bcn-mono', r.units));
+      tr.appendChild(el('td', 'tb-match-why', r.reason));
+      var go = el('td', 'tb-match-go');
+      if (confirmable(r)) {
+        var b = el('button', 'bcn-btn tb-match-one', 'Confirm');
+        b.type = 'button';
+        b.setAttribute('data-confirm', String(r.readiness_id));
+        b.disabled = !!S.linking;
+        b.addEventListener('click', function () { confirmListings([r], jobKey); });
+        go.appendChild(b);
+      } else {
+        go.appendChild(el('span', 'tb-match-tie', 'Pick in Launch Calendar'));
+      }
+      tr.appendChild(go);
+      body.appendChild(tr);
+    });
+    table.appendChild(body);
+    sec.appendChild(table);
+
+    var acts = el('div', 'tb-decision-acts');
+    if (ready.length) {
+      var all = el('button', 'bcn-btn' + (primary ? ' bcn-btn--primary tb-move' : '') + ' tb-match-all',
+        ready.length === 1 ? 'Confirm this listing'
+          : ready.length > MATCH_CAP ? 'Confirm the first ' + MATCH_CAP
+          : 'Confirm all ' + ready.length);
+      all.type = 'button';
+      all.id = 'tb-match-all';
+      all.disabled = !!S.linking;
+      all.addEventListener('click', function () { confirmListings(ready.slice(0, MATCH_CAP), jobKey); });
+      acts.appendChild(all);
+    }
+    acts.appendChild(sourceChip(entry));
+    sec.appendChild(acts);
+    if (S.linkNote) sec.appendChild(el('div', 'tb-match-note', S.linkNote));
+    if (S.open[entry.block.block_key]) sec.appendChild(drawDock(entry));
+    return sec;
+  }
+
+  /* One call for the lot, all or nothing on the database side. The function
+   * is SECURITY INVOKER, so what a person may link is what the launch tables
+   * already let them change; a refused row fails the whole batch. */
+  async function confirmListings(list, jobKey) {
+    if (S.linking || !list.length || !S.db) return;
+    S.linking = true;
+    S.linkNote = '';
+    render();
+    var pairs = list.map(function (r) {
+      return { readiness_id: String(r.readiness_id), listing_title: String(r.listing) };
+    });
+    var n = 0;
+    try {
+      var res = await S.db.rpc('silo_confirm_launch_listings', { p_pairs: pairs });
+      if (!res || res.error) throw (res && res.error) || new Error('no answer');
+      n = Number(res.data) || 0;
+    } catch (err) {
+      S.linkNote = 'Nothing was linked: ' + ((err && err.message) || String(err));
+      S.linking = false;
+      render();
+      return;
+    }
+    // Once every listing is linked the match block answers nothing and is not
+    // drawn, so the outcome goes on the page's own status line, not in it.
+    S.linkNote = '';
+    pageStatus('Linked ' + n + (n === 1 ? ' product' : ' products') + '. The launch is read again under '
+      + (n === 1 ? 'its listing name.' : 'their listing names.'), 'pos');
+    S.linking = false;
+    loadJob(jobKey, true);
+  }
+
+  function pageStatus(msg, type) {
+    var box = typeof document !== 'undefined' ? document.getElementById('status') : null;
+    if (!box) return;
+    box.className = 'bcn-status bcn-status--' + type;
+    box.textContent = msg;
+    box.hidden = false;
   }
 
   function drawEvidence(entry, n) {
@@ -1040,6 +1188,11 @@
       var node = null;
       var into = det;
       if (entry.block.kind === 'decision') { node = drawDecision(entry); into = root; decisionDrawn = true; }
+      else if (entry.block.kind === 'match') {
+        // Under the decision, outside the fold: it IS the next move.
+        node = entry.rows.length ? drawMatch(entry, jobKey, !decisionHasMove(entries)) : null;
+        into = root;
+      }
       else if (entry.block.kind === 'evidence') {
         if (!openedWhy) { whySec = section('Why', 'tb-sec--why'); det.appendChild(whySec); openedWhy = true; }
         evidence += 1;
@@ -1157,6 +1310,7 @@
       drawCircuit: drawCircuit, COVERAGE: COVERAGE, hrefOk: hrefOk,
       audiences: audiences, audienceOf: audienceOf, jobsOf: jobsOf,
       coverageBlock: coverageBlock, loadCoverage: loadCoverage, stateClass: stateClass, askCount: askCount,
+      MATCH: MATCH, confirmable: confirmable, confirmListings: confirmListings, decisionHasMove: decisionHasMove,
       SEEN_KEY: SEEN_KEY, RELOOK_MS: RELOOK_MS, tick: tick, state: S
     }
   };
