@@ -25,7 +25,7 @@ const ok = (n, c, x) => { if (c) { console.log('  ok   ' + n); pass++; } else { 
  ok('lists tables and views from the catalog', names.length>=4, names.join(','));
  ok('HIDDEN objects (credential tables) are not offered', !names.includes('ad_platform_connections'));
  ok('finance/HR tables are not offered even though Ask SILO can see them',
-    !names.includes('payroll_register_lines'), names.join(','));
+    !names.includes('ar_invoices'), names.join(','));
  ok('the rail says why some tables are missing',
     (await p.textContent('#srcList')).includes('deliberately not offered'));
  const groups=await p.$$eval('.rb-group-label',n=>n.map(x=>x.textContent.trim()));

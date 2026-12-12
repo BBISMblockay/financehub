@@ -44,10 +44,12 @@ This doc is the audit + architecture record for the org-wide calendar layer.
 - TikTok Live schedule: `live_sessions.slot_start` — the only `timestamptz`
   slot table and the only timezone-correct date modeling in the schema.
   **No deep link support.**
-- Payroll: `payroll_import_batches.check_date` + pay-period range.
-  Finance/admin-gated at the DB. **The Payroll BI page this linked to
-  (root `payroll.html`) was retired 2026-08-17** — the payday events still
-  project, but their deep link is dead. See the note under "Deep-link targets".
+- Payroll: **gone (2026-12-12).** The payday branch projected
+  `payroll_import_batches.check_date`, and that table was dropped with the rest
+  of the by-hand payroll import surface (`20261212080000`) — nothing had
+  written to it since the upload page was retired 2026-08-17. The calendar is
+  nine branches now, and payroll reaches the books from QuickBooks, which has
+  no payday date to project.
 - Travel: **not in Supabase at all** — a Google-Sheets-backed legacy tool with
   its own hand-rolled month grid. Cannot feed the calendar until migrated.
 - Checkwriter / recon / allocation / cashflow: CSV/localStorage/Sheets tools,
@@ -68,8 +70,6 @@ This doc is the audit + architecture record for the org-wide calendar layer.
 | PO Costing | `po_costing` | `shipped_at`, `factory_invoice_date` | Costing workflow stamps | No — workflow internals | — | — |
 | Request Manager | `payment_requests` | `due_date` | Vendor payment due | **Yes (V1)** | `payment_due` | AP managers (admin tier or dept finance/admin/exec) + own rows |
 | Request Manager | `payment_requests` | `date_completed` | Paid date | No — historical | — | — |
-| Payroll | `payroll_import_batches` | `check_date` | Payday | **Yes (V1)** | `payroll_payday` | admins + finance dept only |
-| Payroll | `payroll_import_batches` | `pay_period_start/end` | Period bounds | No — context, not events | — | — |
 | Live schedule | `live_sessions` | `slot_start` (timestamptz) | Claimed live-stream slot | **Yes (V1)** | `live_session` | all company members |
 | Mailroom | `mail_items` | `due_date` | Mail action deadline | **Yes (V1)** | `mail_due` | all company members |
 | Mailroom | `mail_items` | `received_date` | Mail arrived | No — intake log | — | — |
@@ -149,8 +149,9 @@ Rejected:
   (`stamp_created_by`, `stamp_company_entity_id`) attach automatically.
 - `calendar_events_v` — the org-wide projection (see §5 for the contract):
   manual events ∪ launches ∪ campaign sends ∪ open task due dates ∪ active-PO
-  ship/arrival dates ∪ open payment-request due dates ∪ payroll check dates ∪
-  live slots ∪ open mail due dates. `security_invoker = true`.
+  ship/arrival dates ∪ open payment-request due dates ∪ live slots ∪ open
+  mail due dates. `security_invoker = true`. (Payroll paydays were a tenth
+  branch until `20261212080000` dropped the table behind them.)
 - Supporting indexes on `calendar_events(company_entity_id, start_on)` and on
   the source date columns the view scans.
 
@@ -169,8 +170,9 @@ Every row of `calendar_events_v` (what the frontend consumes):
 ```
 event_id      text     -- '<source_type>:<uuid>' — stable, unique
 source_type   text     -- 'manual' | 'launch' | 'launch_channel_item' | 'launch_task'
-                       -- | 'po' | 'payment_request' | 'payroll_batch'
+                       -- | 'po' | 'payment_request'
                        -- | 'live_session' | 'mail_item'
+                       -- ('payroll_batch' retired 2026-12-12)
 source_id     uuid     -- PK of the source row
 event_type    text     -- taxonomy leaf, see §6
 category      text     -- taxonomy group: product | supply_chain | finance
@@ -192,17 +194,16 @@ company_entity_id uuid
 
 Deep-link targets used: `launch-calendar.html?launch=`, `po-builder.html?
 po_id=`, `mailroom.html?item=`, `tasks.html`, `request_manager.html`,
-`live-schedule.html`, `/payroll.html`. Known gap: request_manager and
+`live-schedule.html`. Known gap: request_manager and
 live-schedule accept no row params yet — page-level links for now; adding
 `?request=` / `?date=` there is a Phase-B follow-up.
 
-**Dead link (2026-08-17):** `/payroll.html` was retired as a bad flow, but the
-payday branch of `calendar_events_v` still hardcodes it, so the "OPEN PAYROLL"
-button on a payday event 404s. Low blast radius today — 3 batches exist, the
-newest payday is 2026-05-29 and none are in the future, and the branch is
-finance/admin-gated. Fixing it properly means a migration that sets that
-branch's link column to `null` (the drawer hides the button when there is no
-link); until then the events are still correct, only the button is broken.
+**Dead link, fixed 2026-12-12 by removal.** `/payroll.html` was retired
+2026-08-17 and the payday branch went on hardcoding it, so the "OPEN PAYROLL"
+button 404'd. The branch, the three payroll import tables and their seven views
+are gone (`20261212080000`); `payroll_payday` and `payroll_batch` are no longer
+part of the event contract, and `v2/calendar.html` no longer carries their
+labels.
 
 ## 6. Taxonomy
 
@@ -210,7 +211,7 @@ link); until then the events are still correct, only the button is broken.
 |---|---|---|
 | `product` | `launch`, `campaign_send` | `campaign_window`, `bulk_eta` |
 | `supply_chain` | `po_ship`, `po_arrival` | receiving deadlines |
-| `finance` | `payment_due`, `payroll_payday`, `deadline` (manual: tax/close) | `ar_invoice_due`, `payout` |
+| `finance` | `payment_due`, `deadline` (manual: tax/close) | `ar_invoice_due`, `payout` |
 | `people` | — | `goal_due`, review cycles, PTO, anniversaries |
 | `operations` | `task_due`, `mail_due`, `live_session`, `milestone` (manual) | travel |
 | `company` | `company_event`, `holiday`, `meeting` (all manual) | — |
@@ -272,7 +273,7 @@ existing edge-function + Resend pattern.
 - **Leaks via the calendar** — killed structurally: `security_invoker` + no
   SECURITY DEFINER anywhere in the read path. The one soft spot inherited
   from today: AR/payroll dept-hiding on *legacy* pages is client-side; the
-  calendar only projects payroll (DB-gated) and defers AR.
+  calendar defers AR, and no longer projects payroll at all.
 - **Duplicates** — one canonical source per event type; the view is the only
   projector. Launch dates come from `launch_calendar` only (product_tracker
   and readiness reference it, they don't emit events).
