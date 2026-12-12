@@ -347,13 +347,20 @@ insert into public.products_master (company_entity_id, product_title, unit_cost)
   ('${A}', 'Never Made Tee', 0), ('${A}', 'Twin Tee', null),
   ('${B}', 'Other Tee', 5);
 
+-- Anchored to the COMPANY's day, never to now(). An order stamped now() is
+-- today in UTC and YESTERDAY in California for the eight hours after UTC
+-- midnight, so a fixture built from now() makes this suite fail between 00:00
+-- and 08:00 UTC and pass the rest of the day -- which is how it went red at
+-- 00:07 UTC on a PR that had not touched it.
 insert into public.shopify_orders (company_entity_id, total_price, created_at) values
-  -- Yesterday in the COMPANY's zone, stated in UTC: 08:00 UTC is midnight in
-  -- California, so this pair is yesterday there and yesterday here.
-  ('${A}', 100, date_trunc('day', now()) - interval '16 hours'),
-  ('${A}', 50, date_trunc('day', now()) - interval '14 hours'),
-  ('${A}', 999, now()),
-  ('${B}', 7, date_trunc('day', now()) - interval '15 hours');
+  ('${A}', 100, (((select public.silo_business_today()) - 1) + time '00:30')
+                at time zone (select public.silo_business_timezone())),
+  ('${A}', 50,  (((select public.silo_business_today()) - 1) + time '02:00')
+                at time zone (select public.silo_business_timezone())),
+  ('${A}', 999, ((select public.silo_business_today()) + time '00:05')
+                at time zone (select public.silo_business_timezone())),
+  ('${B}', 7,   (((select public.silo_business_today()) - 1) + time '09:00')
+                at time zone (select public.silo_business_timezone()));
 
 -- A giveaway listing and a product the shop sells, under ONE SKU. Production
 -- holds 49 of these pairs with units in stock.
@@ -1350,6 +1357,9 @@ test('O  the job draws one decision, six pieces of evidence, what moved and a qu
     const moved = await jobRows('job.launch.moved');
     assert.equal(moved.length, 4, 'four things moved: requests, orders, orders touched, the snapshot');
     const orders = moved.find((r) => /Orders yesterday/.test(r.label));
+    // Two, at any hour of any day: the fixture stamps its orders against the
+    // company's own day rather than now(), so this cannot pass in the
+    // afternoon and fail at 00:07 UTC.
     assert.equal(orders.value, '2', 'yesterday in the COMPANY\'s zone, not the session\'s');
     assert.match(orders.note, /\$150$/);
     assert.equal(moved.find((r) => /Stock snapshot/.test(r.label)).value.length, 5,
