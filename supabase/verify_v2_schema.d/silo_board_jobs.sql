@@ -46,9 +46,13 @@ select
     when (select count(*) from public.silo_board_blocks b
            where b.active and (to_jsonb(b) ->> 'job_key') is not null) < 9
       then 'BROKEN: fewer than nine active job blocks -- the board is missing its decision or its evidence'
+    -- A job-less block that is ON is a department list come back -- unless it
+    -- is the coverage block, which belongs to no job by design
+    -- (20261212080000): it reports on every loop, so it cannot sit in one.
     when exists (
       select 1 from public.silo_board_blocks b
-       where b.active and (to_jsonb(b) ->> 'job_key') is null)
+       where b.active and (to_jsonb(b) ->> 'job_key') is null
+         and coalesce(to_jsonb(b) ->> 'kind', '') <> 'coverage')
       then 'BROKEN: a department block is still active -- the suite lists were the thing that was rejected (20261211200000 owed)'
     when exists (
       select 1 from public.silo_board_blocks b

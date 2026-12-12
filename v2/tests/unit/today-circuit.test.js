@@ -16,15 +16,24 @@ function mk(tag) {
   n.setAttribute = (k, v) => { n.attrs[k] = String(v); };
   n.appendChild = (c) => { n.kids.push(c); return c; };
   n.addEventListener = () => {};
+  // Element.animate, recorded: travel is a claim about where a node came from.
+  n.animate = (frames, opts) => {
+    const anim = { frames, opts, currentTime: 0 };
+    n.anims = (n.anims || []).concat([anim]);
+    return anim;
+  };
   Object.defineProperty(n, 'textContent', { set(v) { n.text = String(v); }, get() { return n.text; } });
   made.push(n);
   return n;
 }
 const flat = (n, out = []) => { out.push(n); n.kids.forEach((k) => flat(k, out)); return out; };
 const window = {};
+// A clock the test moves by hand, so a move "still in the air" is a fact the
+// test sets rather than a race it hopes to win.
+let now = 1000;
 vm.runInNewContext(
   fs.readFileSync(path.resolve(__dirname, '../../today-circuit.js'), 'utf8'),
-  { window, document: { createElementNS: (_ns, tag) => mk(tag) } });
+  { window, document: { createElementNS: (_ns, tag) => mk(tag) }, performance: { now: () => now } });
 
 const api = window.SiloTodayCircuit;
 assert.ok(api && api.draw, 'the circuit needs a draw');
@@ -150,5 +159,54 @@ const hub = flat(partial).filter((n) => n.tag === 'text').map((n) => n.text).joi
 assert.ok(!hub.includes('closes'), 'a ring with an unread hand-off does not say the loop closes');
 assert.ok(hub.includes('NOT ALL READ') && hub.includes('2 of 3 hand-offs read'),
   'it says how many it read, and of how many');
+
+// ------------------------------------------------------------ the travel
+// Blake, 2026-12-12: "make morphing generative cool and legit". An area that is
+// on two loops keeps its node, and the node MOVES to its new slot.
+const { TRAVEL_MS } = api._internals;
+const nodeOf = (drawn, travelKey) => flat(drawn).find((n) => n.tag === 'g' && n.attrs['data-travel'] === travelKey);
+const xy = (n) => n.attrs.transform.match(/translate\(([-\d.]+),([-\d.]+)\)/).slice(1).map(Number);
+const ring = (keys) => keys.map((k) => ({ key: 'chk.' + k, travel: k, label: k }));
+const loopOf = (keys) => keys.map((k, i) => ({
+  from_key: 'chk.' + k, to_key: 'chk.' + keys[(i + 1) % keys.length], state: 'flow', mark: null }));
+
+const owner = ['launches', 'stock', 'ap', 'cost'];
+const exec = ['ap', 'cash', 'orders', 'cost'];
+const d1 = api.draw({ nodes: ring(owner), links: loopOf(owner) });
+const apWas = xy(nodeOf(d1, 'ap'));
+assert.equal((nodeOf(d1, 'ap').anims || []).length, 0, 'nothing travels on the first drawing: there is nowhere to come from');
+
+now += 5000;
+const d2 = api.draw({ nodes: ring(exec), links: loopOf(exec) });
+const apNode = nodeOf(d2, 'ap');
+const apNow = xy(apNode);
+assert.notDeepEqual(apNow, apWas, 'money owed sits in a different slot on the second loop');
+assert.equal((apNode.anims || []).length, 1, 'and it travels there');
+const kf = apNode.anims[0].frames;
+const nums = (t) => t.match(/translate\(([-\d.]+)px,([-\d.]+)px\)/).slice(1).map(Number);
+// ABSOLUTE keyframes: while the animation runs it overrides the transform
+// attribute, so a keyframe holding only the offset would start the node from
+// the middle of the drawing.
+assert.deepEqual(nums(kf[0].transform), apWas, 'it starts from exactly where it was drawn');
+assert.deepEqual(nums(kf[1].transform), apNow, 'and ends exactly where it belongs');
+assert.equal(apNode.anims[0].opts.duration, TRAVEL_MS);
+assert.equal((nodeOf(d2, 'cash').anims || []).length, 0,
+  'an area new to this loop is drawn in place, with no travel invented for it');
+assert.equal((nodeOf(d2, 'cost').anims || []).length, 0,
+  'and an area in the same slot on both loops does not move');
+
+// The board redraws on every answer, so a node is redrawn MID-MOVE. It picks
+// the same move up where it had got to, rather than landing early.
+now += 300;
+const d3 = api.draw({ nodes: ring(exec), links: loopOf(exec) });
+const mid = nodeOf(d3, 'ap').anims || [];
+assert.equal(mid.length, 1, 'a node redrawn mid-move is still moving');
+assert.deepEqual(nums(mid[0].frames[0].transform), apWas, 'from the same place it set out from');
+assert.equal(mid[0].currentTime, 300, 'and 300ms into the same move, not starting again');
+
+// Once the move has finished, a redraw is just a drawing.
+now += TRAVEL_MS;
+const d4 = api.draw({ nodes: ring(exec), links: loopOf(exec) });
+assert.equal((nodeOf(d4, 'ap').anims || []).length, 0, 'a landed node does not move again');
 
 console.log('today-circuit: contracts hold');

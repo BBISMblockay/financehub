@@ -94,7 +94,10 @@ alter table public.silo_board_blocks
                   -- follow-up block that later file inserted already exists --
                   -- and a constraint this file re-adds without it would fail
                   -- the whole rebuild. Same class as the cascade drops above.
-                  'decision', 'evidence', 'moved', 'followup', 'link'));
+                  'decision', 'evidence', 'moved', 'followup', 'link',
+                  -- coverage: 20261212080000. Listed here because the rebuild
+                  -- replays this file after that one's rows exist.
+                  'coverage'));
 
 -- A decision carries no heading either: it IS the heading.
 alter table public.silo_board_blocks drop constraint if exists silo_board_blocks_title_len;

@@ -271,3 +271,101 @@ table.tb-dock-table td { vertical-align: top; overflow-wrap: anywhere; }
 .tb-whybtn-n { font-size: 11px; color: var(--bcn-ink-3); letter-spacing: .04em; }
 .tb-detail { margin-top: 6px; }
 @media (max-width: 760px) { .tb-whybtn { margin-left: 0; } }
+
+/* ------------------------------------------------------- audience + lens */
+/* Blake, 2026-12-12: "Should be owner executive cant just be one person?" The
+   switcher names an audience, so it is drawn as a segmented control rather
+   than as tabs -- tabs would read as the suite menu this page replaced. The
+   lens sits on the far side of the bar because it is not one of the loops: it
+   is the view that says what every loop put together does not watch. */
+.tb-lens {
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  margin: 0 0 20px;
+}
+.tb-seg {
+  display: inline-flex; padding: 3px; gap: 3px;
+  border: 1px solid var(--bcn-border); border-radius: 999px;
+  background: var(--bcn-band);
+}
+.tb-segbtn {
+  background: none; border: 0; border-radius: 999px; cursor: pointer;
+  padding: 7px 15px; color: var(--bcn-ink-3);
+  font-family: var(--bcn-mono); font-size: 9.5px;
+  letter-spacing: .14em; text-transform: uppercase;
+}
+.tb-segbtn:hover { color: var(--bcn-ink); }
+.tb-segbtn--on {
+  background: var(--bcn-surface); color: var(--bcn-ink);
+  box-shadow: inset 0 0 0 1px var(--bcn-border-strong);
+}
+.tb-lensbtn {
+  margin-left: auto;
+  background: none; border: 1px solid var(--bcn-border); border-radius: 999px;
+  color: var(--bcn-ink-3); cursor: pointer;
+  font-family: var(--bcn-mono); font-size: 9.5px;
+  letter-spacing: .12em; text-transform: uppercase; padding: 7px 12px;
+}
+.tb-lensbtn:hover { color: var(--bcn-ink); border-color: var(--bcn-accent); }
+.tb-lensbtn--on { color: var(--bcn-ink); border-color: var(--bcn-border-strong); }
+
+/* ---------------------------------------------------------- what is watched */
+.tb-cov { margin-top: 18px; }
+.tb-covband {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 215px), 1fr));
+  border: 1px solid var(--bcn-border); border-radius: 12px; overflow: hidden;
+  margin-bottom: 22px;
+}
+table.bcn-table.tb-covtable { width: 100%; }
+table.bcn-table.tb-covtable th { text-align: left; }
+table.bcn-table.tb-covtable th.num,
+table.bcn-table.tb-covtable td.num { text-align: right; width: 92px; }
+table.bcn-table.tb-covtable td { vertical-align: middle; }
+table.bcn-table.tb-covtable th {
+  font-family: var(--bcn-mono); font-size: 9.5px; font-weight: 500;
+  letter-spacing: .1em; text-transform: uppercase; color: var(--bcn-ink-3);
+}
+table.bcn-table.tb-covtable td.num { font-family: var(--bcn-mono); font-size: 12.5px; }
+table.bcn-table.tb-covtable th.tb-cov-askh,
+table.bcn-table.tb-covtable td.tb-cov-ask { width: 230px; }
+table.bcn-table.tb-covtable th.tb-cov-go,
+table.bcn-table.tb-covtable td.tb-cov-go { text-align: right; }
+table.bcn-table.tb-covtable tr.tb-covrow--bad td { background: color-mix(in srgb, var(--bcn-neg) 4%, var(--bcn-surface)); }
+table.bcn-table.tb-covtable tr.tb-covrow--thin td { background: color-mix(in srgb, var(--bcn-warn) 5%, var(--bcn-surface)); }
+.tb-cov-ask { white-space: nowrap; }
+.tb-covbar {
+  display: inline-block; vertical-align: middle; width: 150px; height: 6px;
+  border-radius: 999px; background: color-mix(in srgb, var(--bcn-ink-3) 16%, transparent);
+  overflow: hidden; margin-right: 12px;
+}
+.tb-covbar-fill { display: block; height: 100%; border-radius: 999px; background: var(--bcn-ink-3); }
+tr.tb-covrow--bad .tb-covbar-fill { background: var(--bcn-neg); }
+tr.tb-covrow--thin .tb-covbar-fill { background: var(--bcn-warn); }
+.tb-cov-askn { display: inline-block; min-width: 38px; }
+.tb-cov-go .tb-open { padding: 4px 12px; font-size: 12px; }
+.tb-cov-area { font-weight: 600; color: var(--bcn-ink); }
+.tb-cov-note { margin-top: 5px; color: var(--bcn-ink-3); font-size: 11.5px; }
+.tb-covstate {
+  display: inline-block; padding: 3px 9px; border-radius: 999px;
+  font-family: var(--bcn-mono); font-size: 9.5px;
+  letter-spacing: .1em; text-transform: uppercase; white-space: nowrap;
+}
+.tb-covstate--ok {
+  color: var(--bcn-pos);
+  background: color-mix(in srgb, var(--bcn-pos) 12%, transparent);
+}
+.tb-covstate--thin {
+  color: var(--bcn-warn);
+  background: color-mix(in srgb, var(--bcn-warn) 14%, transparent);
+}
+.tb-covstate--bad {
+  color: var(--bcn-neg);
+  background: color-mix(in srgb, var(--bcn-neg) 13%, transparent);
+}
+@media (max-width: 760px) {
+  .tb-lensbtn { margin-left: 0; }
+  table.bcn-table.tb-covtable th.num,
+  table.bcn-table.tb-covtable td.num { width: auto; }
+  table.bcn-table.tb-covtable td.tb-cov-ask { width: auto; }
+  .tb-covbar { width: 64px; margin-right: 8px; }
+  table.bcn-table.tb-covtable td.tb-cov-go { text-align: left; }
+}
