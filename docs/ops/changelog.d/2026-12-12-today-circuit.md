@@ -8,8 +8,10 @@ state of each hand-off drawn ON the wire between them.
 - **New block kind `link`** (`from_key`, `to_key`, `state`, optional `mark`),
   migration `20261212020000`. One declared query measures the launch's four
   hand-offs on the reader's own rows — nothing linked to measure, launch
-  products not matched to stock, a promo sharing one pool with something sold,
-  and cost set on only some of them. `state` is one of `flow`, `weak`, `break`;
+  products not matched to stock, a promo sharing one pool with something the
+  launch sells, and cost set on only some of the launch's products. Each of the
+  four is measured on THAT LAUNCH's own products: a promo or an unpriced
+  product the launch does not name is not a fault on its ring. `state` is one of `flow`, `weak`, `break`;
   anything else is drawn as an ordinary hand-off rather than invented into a
   fault.
 - **`v2/today-circuit.js` + `today-circuit.css`** draw the ring on Beacon tokens
