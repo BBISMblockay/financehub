@@ -205,7 +205,8 @@ const ANSWERS = (args) => {
   if (q.includes('{{company}}')) return { __error: { message: 'the placeholder was not filled' } };
   if (q.includes('DECIDE')) {
     return [{ headline: 'Nothing on Tech Travel Collection can sell.',
-      tradeoff: 'Pull those products off the launch, or run it short. Stock is read from the snapshot, not from the purchase order status.' }];
+      tradeoff: 'Pull those products off the launch, or run it short. Stock is read from the snapshot, not from the purchase order status.',
+      open_label: 'Review unmatched products', open_href: '/v2/launch-calendar.html' }];
   }
   if (q.includes('EV1')) {
     return [{ claim: 'The record reads planned and carries 8 products.',
@@ -253,7 +254,8 @@ const ANSWERS_LATER = (args) => {
   if (!q.includes("'" + ID + "'::uuid")) return { __error: { message: 'the query was not scoped' } };
   if (q.includes('DECIDE')) {
     return [{ headline: 'Nothing on Tech Travel Collection can sell.',
-      tradeoff: 'Pull those products off the launch, or run it short. Stock is read from the snapshot, not from the purchase order status.' }];
+      tradeoff: 'Pull those products off the launch, or run it short. Stock is read from the snapshot, not from the purchase order status.',
+      open_label: 'Review unmatched products', open_href: '/v2/launch-calendar.html' }];
   }
   if (q.includes('EV1')) {
     return [{ claim: 'The record reads planned and carries 11 products.',
@@ -328,6 +330,26 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
       'and what it costs either way');
     const firstBlock = (await keys(page))[0];
     R.eq(firstBlock, 'job.decision', 'and it is the first thing on the page');
+
+    // ── 2b: one decision, why, one next move ───────────────────────────
+    // Blake, 2026-12-12, on the first cut of the ring: "the actual decision
+    // gets buried. It's still a list of checks, just arranged in a circle."
+    // So the main view is the decision, the trade-off that is its why, and
+    // ONE move -- and everything the decision was read off is folded away
+    // until it is asked for, at every width.
+    R.test('the main view is one decision, its why, and one next move', async () => {});
+    R.eq(await page.locator('#tb-root .tb-decision-acts .bcn-btn').count(), 1,
+      'exactly one next move on the main view');
+    R.eq(await page.locator('#tb-root .tb-ev:visible').count(), 0,
+      'and no check is on it until it is asked for');
+    R.eq(await page.locator('.tc-wrap:visible').count(), 0, 'nor the ring');
+    R.eq(await page.$eval('#tb-why', (b) => b.getAttribute('aria-expanded')), 'false',
+      'the fold says it is shut');
+    R.has(await text(page, '#tb-why'), 'checks', 'and says how much is behind the decision');
+    await page.click('#tb-why');
+    await page.waitForFunction(() => !!document.querySelector('.tb-ev'));
+    R.eq(await page.$eval('#tb-why', (b) => b.getAttribute('aria-expanded')), 'true',
+      'and opens on a press');
 
     // ── 3: numbered evidence that opens its own query ───────────────────
     R.test('evidence is numbered, and each row opens its query and its rows', async () => {});

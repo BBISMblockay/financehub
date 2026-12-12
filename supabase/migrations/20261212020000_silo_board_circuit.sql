@@ -51,8 +51,20 @@ alter table public.silo_board_blocks
   check (kind in ('quiet', 'decision', 'followup', 'link')
          or (title is not null and length(btrim(title)) between 2 and 80));
 
--- The hand-offs. Six rows, each naming the two blocks it runs between and the
--- state measured right now. `mark` is the words drawn on the wire, and is kept
+-- The hand-offs. FOUR rows, each naming the two blocks it runs between and the
+-- state measured right now.
+--
+-- LAUNCH-SCOPED ONLY, and that is the rule, not an accident. Blake,
+-- 2026-12-12: "Keep workspace-wide AP and cash warnings out of the launch
+-- verdict unless they actually affect it." Money owed across the workspace and
+-- a bank feed that cannot state cash are both true and both worth reading --
+-- they are still evidence blocks on this page -- but neither is a hand-off IN
+-- this launch, so neither is on the ring. A check no hand-off names is not
+-- drawn as a node at all.
+--
+-- The stock mark says what was MEASURED: a product that is not in the snapshot
+-- is a product whose stock could not be VERIFIED, which is not the same claim
+-- as "it cannot sell". `mark` is the words drawn on the wire, and is kept
 -- short enough to sit on it -- the page truncates anything longer rather than
 -- letting a sentence run across the ring.
 --
@@ -66,76 +78,47 @@ values
  'measured on your own rows each time the page looks',
 $q$
 with n as (
-  select * from public.silo_next_launch_v where company_entity_id = {{company}}),
+select * from public.silo_next_launch_v where company_entity_id = {{company}}),
 t as (
-  select i.variant_sku,
-  max(i.product_title) filter (where i.product_title ~* '\y(free|gift|giveaway)\y') as free_title,
-  max(i.product_title) filter (where i.product_title !~* '\y(free|gift|giveaway)\y') as sold_title,
-  sum(i.total_available_quantity) as units
-  from public.inventory_on_hand_current_v i
-  where i.company_entity_id = {{company}}
-  and nullif(btrim(i.variant_sku), '') is not null
-  group by i.variant_sku),
+select i.variant_sku,
+max(i.product_title) filter (where i.product_title ~* '\y(free|gift|giveaway)\y') as free_title,
+max(i.product_title) filter (where i.product_title !~* '\y(free|gift|giveaway)\y') as sold_title,
+sum(i.total_available_quantity) as units
+from public.inventory_on_hand_current_v i
+where i.company_entity_id = {{company}}
+and nullif(btrim(i.variant_sku), '') is not null
+group by i.variant_sku),
 g as (select count(*) as pairs from t
-  where free_title is not null and sold_title is not null and units > 0),
-a as (
-  select count(*) filter (where due_date < (select public.silo_business_today())) as past
-  from public.payment_requests
-  where company_entity_id = {{company}}
-  and coalesce(workflow_status, '') not in ('paid', 'rejected', 'cancelled')),
-d as (
-  select x.id, x.current_balance as balance
-  from public.plaid_accounts x
-  where x.company_entity_id = {{company}} and x.type = 'depository'),
-p as (
-  select c.plaid_account_id, count(*) as cn, sum(c.amount) as psum
-  from public.card_transactions c join d on d.id = c.plaid_account_id
-  where coalesce(c.provider_status, '') = 'pending'
-  group by c.plaid_account_id),
-k as (
-  select count(*) as accounts,
-  count(*) filter (where d.balance is null) as unreported,
-  count(*) filter (where coalesce(p.cn, 0) > 0 and d.balance is not null
-  and abs(d.balance + coalesce(p.psum, 0)) < 1) as mirrors
-  from d left join p on p.plaid_account_id = d.id),
+where free_title is not null and sold_title is not null and units > 0),
 m as (
-  select count(*) as total, count(*) filter (where coalesce(unit_cost, 0) > 0) as priced
-  from public.products_master where company_entity_id = {{company}})
+select count(*) as total, count(*) filter (where coalesce(unit_cost, 0) > 0) as priced
+from public.products_master where company_entity_id = {{company}})
 
 select 'job.launch.ev.record' as from_key, 'job.launch.ev.stock' as to_key,
-  case when (select count(*) from n) = 0 then 'break'
-  when (select max(products) from n) = 0 then 'break' else 'flow' end as state,
-  case when (select count(*) from n) = 0 then 'no launch in the window'
-  when (select max(products) from n) = 0 then 'nothing linked to measure' else null end as mark
+case when (select count(*) from n) = 0 then 'break'
+when (select max(products) from n) = 0 then 'break' else 'flow' end as state,
+case when (select count(*) from n) = 0 then 'no launch in the window'
+when (select max(products) from n) = 0 then 'nothing linked to measure' else null end as mark
 union all
 select 'job.launch.ev.stock', 'job.launch.ev.giveaway',
-  case when coalesce((select max(blocked) from n), 0) > 0 then 'break' else 'flow' end,
-  case when coalesce((select max(blocked) from n), 0) > 0
-  then (select max(blocked) || ' of ' || max(products) || ' cannot sell' from n) else null end
+case when coalesce((select max(blocked) from n), 0) > 0 then 'break' else 'flow' end,
+case when coalesce((select max(missing) from n), 0) > 0
+then (select max(missing) || ' of ' || max(products) || ' not matched to stock' from n)
+when coalesce((select max(blocked) from n), 0) > 0
+then (select max(blocked) || ' of ' || max(products) || ' show no units' from n) else null end
 union all
-select 'job.launch.ev.giveaway', 'job.launch.ev.ap',
-  case when (select pairs from g) > 0 then 'weak' else 'flow' end,
-  case when (select pairs from g) > 0
-  then (select pairs || ' promo pairs share one pool' from g) else null end
-union all
-select 'job.launch.ev.ap', 'job.launch.ev.cash',
-  case when (select past from a) > 0 then 'break' else 'flow' end,
-  case when (select past from a) > 0
-  then (select past || ' past their due date' from a) else null end
-union all
-select 'job.launch.ev.cash', 'job.launch.ev.cost',
-  case when (select accounts from k) = 0 then 'weak'
-  when (select mirrors + unreported from k) > 0 then 'break' else 'flow' end,
-  case when (select accounts from k) = 0 then 'no account connected'
-  when (select mirrors + unreported from k) > 0 then 'cash not stated today' else null end
+select 'job.launch.ev.giveaway', 'job.launch.ev.cost',
+case when (select pairs from g) > 0 then 'weak' else 'flow' end,
+case when (select pairs from g) > 0
+then (select pairs || ' promo pairs share one pool' from g) else null end
 union all
 select 'job.launch.ev.cost', 'job.launch.ev.record',
-  case when (select total from m) = 0 then 'weak'
-  when (select priced from m) < (select total from m) then 'weak' else 'flow' end,
-  case when (select total from m) = 0 then 'no catalogue to price'
-  when (select priced from m) < (select total from m)
-  then (select 'cost on ' || to_char(priced, 'FM999,999,999') || ' of '
-  || to_char(total, 'FM999,999,999') from m) else null end
+case when (select total from m) = 0 then 'weak'
+when (select priced from m) < (select total from m) then 'weak' else 'flow' end,
+case when (select total from m) = 0 then 'no catalogue to price'
+when (select priced from m) < (select total from m)
+then (select 'cost on ' || to_char(priced, 'FM999,999,999') || ' of '
+|| to_char(total, 'FM999,999,999') from m) else null end
 $q$)
 
 on conflict (block_key) do update

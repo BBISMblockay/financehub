@@ -21,3 +21,13 @@ state of each hand-off drawn ON the wire between them.
   ships or the link query fails.
 - Still $0 of model, still read-only, still run as the reader through
   `chat_run_readonly_query`.
+
+**Recut the same day, after Blake saw it:** *"every node looks red and the
+actual decision gets buried. It's still a list of checks, just arranged in a
+circle."* So the main view is now **one decision, its why, and one next move**,
+at every width, and the ring plus every check is folded behind a single control
+labelled with how much is behind the decision. The ring also became
+**launch-scoped**: a check no hand-off names is not a node, so workspace-wide
+AP and cash stay on the page as evidence and out of the launch verdict. And the
+stock hand-off now reports what it measured — "8 of 8 not matched to stock" —
+rather than "cannot sell", which is a different claim.

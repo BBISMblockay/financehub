@@ -104,6 +104,7 @@
     moved: {},             // block_key -> true, this check is not what it was
     open: {},              // block_key -> true  (its dock is open)
     pick: null,            // block_key of the node open on the circuit
+    why: false,            // the checks behind the decision are showing
     timer: null
   };
 
@@ -359,6 +360,11 @@
     return dock;
   }
 
+  /* The decision, the why, and ONE next move. Blake, 2026-12-12: "The main
+   * view on both should show one decision, why, and one next move." So the
+   * trade-off is the why and the decision's own link is the move -- one
+   * button, drawn as the primary thing on the page, with everything that
+   * stands behind it folded away under it. */
   function drawDecision(entry) {
     var row = entry.rows[0];
     var box = el('section', 'tb-decision');
@@ -366,9 +372,9 @@
     box.appendChild(el('h2', 'tb-decision-head', row.headline));
     box.appendChild(el('div', 'tb-decision-trade', row.tradeoff));
     var acts = el('div', 'tb-decision-acts');
-    acts.appendChild(sourceChip(entry));
     var link = openLink(row);
-    if (link) acts.appendChild(link);
+    if (link) { link.className = 'bcn-btn bcn-btn--primary tb-move'; acts.appendChild(link); }
+    acts.appendChild(sourceChip(entry));
     box.appendChild(acts);
     if (S.open[entry.block.block_key]) box.appendChild(drawDock(entry));
     return box;
@@ -528,9 +534,17 @@
   /* The evidence blocks, as nodes, in the order their slots put them around
    * the ring. A check still running is a node too: a ring that appears only
    * once everything has answered cannot show you what it is doing. */
-  function circuitNodes(entries) {
+  function circuitNodes(entries, links) {
+    // Only a check a HAND-OFF NAMES is a node. Blake, 2026-12-12: "Keep
+    // workspace-wide AP and cash warnings out of the launch verdict unless
+    // they actually affect it." Those checks are still on the page; they are
+    // simply not part of this loop, and a ring that drew every check would be
+    // claiming they were.
+    var named = {};
+    (links || []).forEach(function (r) { named[String(r.from_key)] = 1; named[String(r.to_key)] = 1; });
     return entries
       .filter(function (e) { return e.block.kind === 'evidence' && !e.failed && !e.broken; })
+      .filter(function (e) { return named[e.block.block_key] === 1; })
       .map(function (e) {
         return {
           key: e.block.block_key,
@@ -592,7 +606,7 @@
     if (!window.SiloTodayCircuit || !window.SiloTodayCircuit.draw) return null;
     var linkEntry = linkEntryOf(entries);
     if (!linkEntry) return null;
-    var nodes = circuitNodes(entries);
+    var nodes = circuitNodes(entries, linkEntry.rows);
     if (!nodes.length) return null;
 
     if (S.pick && !entryByKey(entries, S.pick)) S.pick = null;
@@ -615,6 +629,23 @@
     var picked = S.pick ? entryByKey(entries, S.pick) : null;
     if (picked && !picked.pending && !picked.failed && !picked.broken) wrap.appendChild(drawCaption(picked));
     return wrap;
+  }
+
+  /* The one control on the main view: everything the decision was read off,
+   * folded away. The label is a count, not a sentence -- it says how much is
+   * behind the decision before you decide whether to look. */
+  function whyToggle(entries, evidenceCount) {
+    var moved = movedCount(entries);
+    var btn = el('button', 'tb-whybtn' + (S.why ? ' tb-whybtn--open' : ''));
+    btn.type = 'button';
+    btn.id = 'tb-why';
+    btn.setAttribute('aria-expanded', S.why ? 'true' : 'false');
+    btn.appendChild(el('span', 'tb-whybtn-k', S.why ? 'Hide the checks' : 'Show the checks'));
+    btn.appendChild(el('span', 'tb-whybtn-n bcn-mono',
+      evidenceCount + (evidenceCount === 1 ? ' check' : ' checks')
+      + (moved ? ' · ' + moved + ' moved' : '')));
+    btn.addEventListener('click', function () { S.why = !S.why; render(); });
+    return btn;
   }
 
   function render() {
@@ -681,6 +712,11 @@
 
     root.appendChild(drawTrace(entries));
 
+    // Everything that stands BEHIND the decision goes in here, folded away
+    // until it is asked for. Blake, 2026-12-12: "The main view on both should
+    // show one decision, why, and one next move." The checks are still the
+    // whole argument -- they are just not the first thing you read.
+    var det = el('div', 'tb-detail');
     var drawn = 0;
     // The ring, when a link block answered. The numbered evidence below is
     // the same blocks in the shape a phone can read, and the shape this page
@@ -697,13 +733,14 @@
       if (entry.pending) return;
       if (entry.failed || entry.broken) { broke += 1; return; }
       var node = null;
-      if (entry.block.kind === 'decision') node = drawDecision(entry);
+      var into = det;
+      if (entry.block.kind === 'decision') { node = drawDecision(entry); into = root; }
       else if (entry.block.kind === 'evidence') {
-        if (!openedWhy) { root.appendChild(section('Why', 'tb-sec--why')); openedWhy = true; }
+        if (!openedWhy) { det.appendChild(section('Why', 'tb-sec--why')); openedWhy = true; }
         evidence += 1;
         node = drawEvidence(entry, evidence);
       } else if (entry.block.kind === 'moved') {
-        root.appendChild(section(entry.block.title || 'What moved'));
+        det.appendChild(section(entry.block.title || 'What moved'));
         node = drawMoved(entry);
       } else if (entry.block.kind === 'quiet') {
         node = el('div', 'tb-quiet', entry.rows[0].label);
@@ -712,19 +749,25 @@
         if (strip) { follow.push(strip); drawn += 1; }
         node = null;
       }
-      if (node) { root.appendChild(node); drawn += 1; }
-      // The decision leads, then the loop it was read off. The ring goes under
-      // the sentence it explains, never above it.
+      if (node) { into.appendChild(node); drawn += 1; }
+      // The decision leads; the loop it was read off is the first thing inside
+      // the fold, above the checks it is drawn from.
       if (ring && !ringPlaced && entry.block.kind === 'decision') {
-        root.appendChild(ring); ringPlaced = true; drawn += 1;
+        det.appendChild(ring); ringPlaced = true; drawn += 1;
       }
     });
 
-    if (ring && !ringPlaced) { root.appendChild(ring); ringPlaced = true; drawn += 1; }
+    if (ring && !ringPlaced) { det.appendChild(ring); ringPlaced = true; drawn += 1; }
 
     if (follow.length) {
-      root.appendChild(section('Where to go next'));
-      follow.forEach(function (n) { root.appendChild(n); });
+      det.appendChild(section('Where to go next'));
+      follow.forEach(function (n) { det.appendChild(n); });
+    }
+
+    if (det.childNodes.length) {
+      root.appendChild(whyToggle(entries, evidence));
+      det.hidden = !S.why;
+      root.appendChild(det);
     }
 
     if (!drawn && !S.loading[jobKey]) {

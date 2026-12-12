@@ -650,18 +650,18 @@ $q$),
     swap("'job.launch.ev.record' as from_key", "'job.launch.ev.ghost' as from_key");
   }
   if (MUT === 'linkbadstate') {
-    swap("case when (select past from a) > 0 then 'break' else 'flow' end",
-      "case when (select past from a) > 0 then 'catastrophe' else 'flow' end");
+    swap("when (select priced from m) < (select total from m) then 'weak' else 'flow' end",
+      "when (select priced from m) < (select total from m) then 'catastrophe' else 'flow' end");
   }
   if (MUT === 'linkmarkless') {
     // A break with nothing written on it: the ring then says something is
     // wrong without saying what.
-    swap("then (select past || ' past their due date' from a) else null end", "then null else null end");
+    swap("then (select 'cost on ' || to_char(priced, 'FM999,999,999') || ' of '\n|| to_char(total, 'FM999,999,999') from m) else null end", "then null else null end");
   }
   if (MUT === 'linkalwaysbroken') {
     // A state asserted rather than measured.
-    swap("case when (select past from a) > 0 then 'break' else 'flow' end",
-      "case when true then 'break' else 'flow' end");
+    swap("case when (select total from m) = 0 then 'weak'\nwhen (select priced from m) < (select total from m) then 'weak' else 'flow' end",
+      "case when true then 'weak' else 'flow' end");
   }
   if (MUT === 'noplural') {
     swap("when awaiting_receipt = 1 then ' · one is waiting on a receipt being recorded'",
@@ -1736,20 +1736,40 @@ test('W  the circuit draws only hand-offs it measured, between checks that are o
       `${key} hands off to nothing`);
   }
 
+  // LAUNCH-SCOPED. Blake, 2026-12-12: "Keep workspace-wide AP and cash
+  // warnings out of the launch verdict unless they actually affect it." Money
+  // owed across the workspace and a bank feed that cannot state cash are both
+  // true, and both stay on the page as evidence -- but neither is a hand-off
+  // in THIS launch, so neither may be a node on its ring.
+  const named = new Set(links.flatMap((l) => [String(l.from_key), String(l.to_key)]));
+  for (const wide of ['job.launch.ev.ap', 'job.launch.ev.cash']) {
+    assert.ok(!named.has(wide), `${wide} is workspace-wide and must not be on the launch ring`);
+  }
+
+  // A mark says what was MEASURED. A product that is not in the stock snapshot
+  // is a product whose stock could not be verified, which is a different claim
+  // from "it cannot sell" -- the two were being used interchangeably, and that
+  // is what Blake caught.
+  const stockWire = links.find((l) => String(l.to_key) === 'job.launch.ev.giveaway');
+  if (stockWire && stockWire.mark) {
+    assert.doesNotMatch(String(stockWire.mark), /cannot sell/i,
+      'the stock hand-off reports what it measured, not a verdict it did not');
+  }
+
   // And the states are MEASURED, not asserted. Take away the thing a wire is
   // reporting and the wire has to go quiet.
   await db.exec('begin');
   try {
     await db.exec('reset role;');
-    await db.exec(`update public.payment_requests
-                      set due_date = (select public.silo_business_today()) + 30
+    await db.exec(`update public.products_master set unit_cost = 1
                     where company_entity_id = '${A}'`);
     await as(UA, A);
     const quiet = (await jobRows('job.launch.links'))
-      .find((l) => String(l.from_key) === 'job.launch.ev.ap');
-    assert.ok(quiet, 'the money hand-off is on the ring');
+      .find((l) => String(l.from_key) === 'job.launch.ev.cost');
+    assert.ok(quiet, 'the cost hand-off is on the ring');
     assert.equal(String(quiet.state), 'flow',
-      'with nothing past its due date, that hand-off is an ordinary one');
+      'with every product priced, that hand-off is an ordinary one');
+    assert.ok(!quiet.mark, 'and it carries nothing written on it');
   } finally {
     await db.exec('reset role;');
     await db.exec('rollback');
