@@ -104,7 +104,7 @@ const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanyto
   'coveragecountssummary', 'coverageunknownarea',
   'matchnosku', 'matchanyage', 'matchanygarment', 'matchnocolour', 'matchtieconfirmable',
   'confirmdefiner', 'confirmnocount', 'confirmanylisting', 'stockbylaunchname',
-  'unlinkedcannotsell', 'unlinkedbreaks', 'confirmedvanishedunlinked',
+  'unlinkedcannotsell', 'unlinkedbreaks', 'absentaszero', 'absentnorelink',
   'moneyquotesmirror', 'moneydollarminus', 'coveragecountspastes'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
@@ -822,9 +822,15 @@ $q$
     swap("when n.blocked - n.missing > 0 then (n.blocked - n.missing) || ' of '",
       "when n.blocked > 0 then n.blocked || ' of '");
   }
-  if (MUT === 'confirmedvanishedunlinked') {
-    // A confirmed listing gone from the snapshot reads as "not linked" again.
-    swap("  (s.stock_as_of is null\n   and nullif(btrim(r.listing_title), '') is null)", "  (s.stock_as_of is null)");
+  if (MUT === 'absentaszero') {
+    // A confirmed listing missing from the snapshot is read as zero units --
+    // a renamed, still-stocked listing becomes a false "no units".
+    swap("  (s.stock_as_of is null)                     as unknown_to_stock,",
+      "  (s.stock_as_of is null and nullif(btrim(r.listing_title), '') is null) as unknown_to_stock,");
+  }
+  if (MUT === 'absentnorelink') {
+    // The relink is offered but never says the confirmed listing is gone.
+    swap("case when r.listing_absent then r.listing_title end", "null::text");
   }
   if (MUT === 'unlinkedbreaks') {
     swap("when coalesce((select max(missing) from n), 0) > 0 then 'weak' else 'flow' end",
@@ -2626,24 +2632,28 @@ test('AC a product sold under another name is offered its listing, and confirmin
     const stock = (await jobRows('job.launch.ev.stock'))[0];
     assert.match(stock.detail, /2 read through a confirmed listing/);
 
-    // A CONFIRMED listing that later leaves the snapshot is not a naming gap:
-    // the link is on the record, so it reads as a product with no units, it
-    // is not offered again, and the wire is a real break.
+    // A CONFIRMED listing that leaves the snapshot was most likely RENAMED in
+    // the store, still stocked under its new title. Absence of a title is not
+    // zero units: it reads as not linked, never "no units", and the renamed
+    // listing is offered with the reason saying the old one is gone.
     await db.exec('reset role;');
-    await db.exec(`delete from public.inventory_on_hand_current_v
+    await db.exec(`update public.inventory_on_hand_current_v set product_title = 'Game Day Comfort Hoodie - Washed Black'
                     where company_entity_id = '${A}' and product_title = 'Game Day Hoodie - Washed Black'`);
     await as(UA, A);
-    const gone = await one(`select on_hand_units, unknown_to_stock, is_sellable, stock_read_by
+    const gone = await one(`select on_hand_units, unknown_to_stock, listing_absent, stock_read_by
       from public.launch_stock_readiness_v where launch_id = '${DROP}' and listing_title = 'Game Day Hoodie - Washed Black'`);
-    assert.deepEqual([Number(gone.on_hand_units), gone.unknown_to_stock, gone.is_sellable, gone.stock_read_by],
-      [0, false, false, 'confirmed listing'], 'a confirmed listing gone from the snapshot is no units, not unlinked');
-    assert.ok(!(await jobRows('job.launch.match')).some((r) => r.product.startsWith('Flag Tech')),
-      'and it is not offered a listing again');
+    assert.deepEqual([gone.unknown_to_stock, gone.listing_absent, gone.stock_read_by],
+      [true, true, 'confirmed listing'], 'a confirmed listing gone from the snapshot is a link gap, flagged as one');
+    const relink = (await jobRows('job.launch.match')).find((r) => r.product === 'Flag Tech Travel Hoodie - Washed Black');
+    assert.ok(relink, 'it is offered a listing again');
+    assert.equal(relink.listing, 'Game Day Comfort Hoodie - Washed Black', 'the renamed listing, with its units');
+    assert.equal(relink.units, '114');
+    assert.match(relink.reason, /^Its confirmed listing "Game Day Hoodie - Washed Black" is no longer in the snapshot · Same hoodie/);
     const goneDec = (await jobRows('job.launch.decision'))[0];
-    assert.match(goneDec.headline, /^2 of 8 products on Drop One have no units to sell\.$/,
-      'the decision counts it as a stock break, never as "not linked"');
-    const goneWire = (await jobRows('job.launch.links')).find((w) => w.from_key === 'job.launch.ev.stock');
-    assert.equal(goneWire.state, 'break');
+    assert.equal(goneDec.headline, 'One of 8 products on Drop One has no units to sell.',
+      'only Received Tee has no units; the renamed listing is not counted as a stock break');
+    const goneStock = (await jobRows('job.launch.ev.stock'))[0];
+    assert.match(goneStock.detail, / · 1 read through a confirmed listing · 1 confirmed listing is no longer in the snapshot$/);
     await db.query('select set_config($1,$2,false)', ['test.uid', UA]);
 
     // A listing the reader's snapshot does not hold -- here, B's -- is refused.

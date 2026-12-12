@@ -82,18 +82,18 @@ select
   coalesce(s.on_hand_units, 0)                as on_hand_units,
   s.stock_as_of,
   (coalesce(s.on_hand_units, 0) > 0)          as is_sellable,
-  -- The snapshot has no row under the LAUNCH's own name and nobody has
-  -- confirmed the listing it sells under: a naming gap, so it reads "not
-  -- linked", never "sold out" -- silo_launch_listing_candidates() looks for it.
-  -- A CONFIRMED listing the snapshot no longer holds is not a naming gap: the
-  -- link is on the record and the listing shows no units, so it reads as no
-  -- units to sell (is_sellable false, unknown_to_stock false).
-  (s.stock_as_of is null
-   and nullif(btrim(r.listing_title), '') is null)
-                                              as unknown_to_stock,
+  -- The snapshot has no row under the name stock was read by. That is never
+  -- proof of zero units: before a listing is confirmed it is a naming gap,
+  -- and a CONFIRMED listing that is absent was most likely renamed in the
+  -- store (listing_absent says which). Either way it reads "not linked",
+  -- never "no units", and silo_launch_listing_candidates() looks again.
+  (s.stock_as_of is null)                     as unknown_to_stock,
   nullif(btrim(r.listing_title), '')          as listing_title,
   case when nullif(btrim(r.listing_title), '') is null then 'launch name'
-       else 'confirmed listing' end           as stock_read_by
+       else 'confirmed listing' end           as stock_read_by,
+  (s.stock_as_of is null
+   and nullif(btrim(r.listing_title), '') is not null)
+                                              as listing_absent
 from public.launch_calendar l
 join public.launch_product_readiness r
   on r.launch_id = l.id
@@ -112,7 +112,7 @@ left join lateral (
 where l.archived_at is null;
 alter view public.launch_stock_readiness_v set (security_invoker = true);
 comment on view public.launch_stock_readiness_v is
-  'One row per product on a launch: the launch, the purchase order named on the row, and whether it has sellable stock in the current snapshot. Stock is read under the CONFIRMED listing name when a person has set one (listing_title), otherwise under the launch''s own product name; stock_read_by says which. is_sellable is "the snapshot holds units"; unknown_to_stock is "no listing is confirmed and the snapshot has no row under the launch''s name", a naming gap, not proof the product does not exist; a confirmed listing the snapshot no longer holds is NOT unknown, it is a product with no units. A launch with NO products has no row here at all. days_to_launch is counted from the company''s own date. security_invoker, so the launch tables'' RLS is the boundary; stock arrives through inventory_on_hand_current_v, the definer wrapper, because authenticated has no grant on the matview. 20261212100000.';
+  'One row per product on a launch: the launch, the purchase order named on the row, and whether it has sellable stock in the current snapshot. Stock is read under the CONFIRMED listing name when a person has set one (listing_title), otherwise under the launch''s own product name; stock_read_by says which. is_sellable is "the snapshot holds units"; unknown_to_stock is "the snapshot has no row under that name", which is a naming gap, never proof of zero units; listing_absent marks the case where the name is a CONFIRMED listing the snapshot no longer holds (most likely renamed in the store), which is offered a new listing like any other gap. A launch with NO products has no row here at all. days_to_launch is counted from the company''s own date. security_invoker, so the launch tables'' RLS is the boundary; stock arrives through inventory_on_hand_current_v, the definer wrapper, because authenticated has no grant on the matview. 20261212100000.';
 
 -- --------------------------------------------------------- 3. likely listings
 -- How a candidate is found, in the order the conditions cut:
@@ -144,6 +144,7 @@ set search_path = public
 as $fn$
 with u as (
   select r.launch_id, r.company_entity_id, r.readiness_id, r.product_title,
+         case when r.listing_absent then r.listing_title end                as gone_listing,
          lower(regexp_replace(coalesce(substring(r.product_title from ' - ([^-]+)$'), ''),
                               '[^A-Za-z0-9]', '', 'g'))                     as colour,
          btrim(coalesce(substring(r.product_title from ' - ([^-]+)$'), '')) as colour_text,
@@ -171,7 +172,7 @@ t as (
 c as (
   select u.launch_id, u.company_entity_id, u.readiness_id, u.product_title,
          t.product_title as listing_title, t.units, t.sku_example, t.stock_as_of,
-         u.colour_text, u.garment,
+         u.colour_text, u.garment, u.gone_listing,
          (position(u.colour in t.skus) > 0)                                as colour_in_sku,
          (position(u.colour in lower(regexp_replace(t.product_title, '[^A-Za-z0-9]', '', 'g'))) > 0)
                                                                             as colour_in_title,
@@ -198,7 +199,8 @@ s as (
 select z.launch_id, z.company_entity_id, z.readiness_id, z.product_title,
        z.listing_title, z.units, z.sku_example, z.stock_as_of, z.score_n::int, z.rank_n,
        z.others_n,
-       'Same ' || z.garment || ', '
+       coalesce('Its confirmed listing "' || z.gone_listing || '" is no longer in the snapshot · ', '')
+       || 'Same ' || z.garment || ', '
        || case when z.colour_in_sku and z.colour_in_title then z.colour_text || ' in its SKU and its name'
                when z.colour_in_sku then z.colour_text || ' in its SKU'
                else z.colour_text || ' in its name' end
@@ -412,6 +414,14 @@ select coalesce(
                               where r.launch_id = n.launch_id
                                 and r.company_entity_id = n.company_entity_id
                                 and r.stock_read_by = 'confirmed listing'
+                                and not r.listing_absent
+                             having count(*) > 0), '')
+                || coalesce((select ' · ' || count(*) || ' confirmed listing'
+                                    || case when count(*) = 1 then ' is' else 's are' end || ' no longer in the snapshot'
+                               from public.launch_stock_readiness_v r
+                              where r.launch_id = n.launch_id
+                                and r.company_entity_id = n.company_entity_id
+                                and r.listing_absent
                              having count(*) > 0), ''),
                 'No snapshot time to quote') as detail,
        'Open in Inventory' as open_label,
