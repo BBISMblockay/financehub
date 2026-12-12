@@ -12,7 +12,7 @@
  *
  * NOTHING HERE DECIDES ANYTHING. The nodes are the evidence blocks the board
  * already ran; the state of every wire comes from a declared query of kind
- * `link` (migration 20261212010000), measured on the workspace's own rows, not
+ * `link` (migration 20261212020000), measured on the workspace's own rows, not
  * inferred in this file. A node's own state is the worst of the wires touching
  * it, so a node can never claim a condition no query measured. With no link
  * block, or fewer than three answered nodes, this draws nothing and the page

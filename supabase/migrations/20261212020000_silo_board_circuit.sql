@@ -149,4 +149,4 @@ on conflict (block_key) do update
       active = true;
 
 comment on constraint silo_board_blocks_kind_check on public.silo_board_blocks is
-  'The kinds v2/today-board.js can draw. link (from_key, to_key, state, mark) added 20261212010000.';
+  'The kinds v2/today-board.js can draw. link (from_key, to_key, state, mark) added 20261212020000.';

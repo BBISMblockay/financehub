@@ -402,7 +402,7 @@ const MIGRATION5 = new URL('../../supabase/migrations/20261212000000_silo_board_
 // PR 4: Today stops being a list and becomes the loop, with the break in it.
 // The hand-offs between the checks are DATA, one declared query, so they are
 // here with the rest.
-const MIGRATION6 = new URL('../../supabase/migrations/20261212010000_silo_board_circuit.sql',
+const MIGRATION6 = new URL('../../supabase/migrations/20261212020000_silo_board_circuit.sql',
   import.meta.url);
 
 function mutate(sql) {

@@ -54,7 +54,7 @@ select
       select 1 from public.silo_board_blocks b
        where b.active and (to_jsonb(b) ->> 'job_key') is not null
          -- 'followup' arrives with 20261211230000 and 'link' with
-         -- 20261212010000. Both are allowed here as
+         -- 20261212020000. Both are allowed here as
          -- well, because this check runs against production while that apply
          -- may still be owed, and a kind the page CAN draw is not a fault.
          and b.kind not in ('decision', 'evidence', 'moved', 'quiet', 'followup', 'link'))
