@@ -79,6 +79,11 @@ values
 $q$
 with n as (
 select * from public.silo_next_launch_v where company_entity_id = {{company}}),
+p as (
+select distinct lower(btrim(r.product_title)) as title
+from public.launch_stock_readiness_v r
+join n on n.launch_id = r.launch_id and n.company_entity_id = r.company_entity_id
+where nullif(btrim(r.product_title), '') is not null),
 t as (
 select i.variant_sku,
 max(i.product_title) filter (where i.product_title ~* '\y(free|gift|giveaway)\y') as free_title,
@@ -89,10 +94,12 @@ where i.company_entity_id = {{company}}
 and nullif(btrim(i.variant_sku), '') is not null
 group by i.variant_sku),
 g as (select count(*) as pairs from t
-where free_title is not null and sold_title is not null and units > 0),
+where free_title is not null and sold_title is not null and units > 0
+and lower(btrim(sold_title)) in (select title from p)),
 m as (
 select count(*) as total, count(*) filter (where coalesce(unit_cost, 0) > 0) as priced
-from public.products_master where company_entity_id = {{company}})
+from public.products_master pm where pm.company_entity_id = {{company}}
+and lower(btrim(pm.product_title)) in (select title from p))
 
 select 'job.launch.ev.record' as from_key, 'job.launch.ev.stock' as to_key,
 case when (select count(*) from n) = 0 then 'break'
@@ -110,15 +117,16 @@ union all
 select 'job.launch.ev.giveaway', 'job.launch.ev.cost',
 case when (select pairs from g) > 0 then 'weak' else 'flow' end,
 case when (select pairs from g) > 0
-then (select pairs || ' promo pairs share one pool' from g) else null end
+then (select pairs || ' of its products share a pool with a giveaway' from g)
+else null end
 union all
 select 'job.launch.ev.cost', 'job.launch.ev.record',
 case when (select total from m) = 0 then 'weak'
 when (select priced from m) < (select total from m) then 'weak' else 'flow' end,
-case when (select total from m) = 0 then 'no catalogue to price'
+case when (select total from m) = 0 then 'its products are not in the catalogue'
 when (select priced from m) < (select total from m)
 then (select 'cost on ' || to_char(priced, 'FM999,999,999') || ' of '
-|| to_char(total, 'FM999,999,999') from m) else null end
+|| to_char(total, 'FM999,999,999') || ' of its products' from m) else null end
 $q$)
 
 on conflict (block_key) do update

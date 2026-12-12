@@ -95,7 +95,8 @@ const MUTS = ['noshape', 'writepolicy', 'writegrant', 'noboundary', 'nocompanyto
   // PR 3, the follow-up strip and the dock note.
   'followoffsite', 'followunlinked', 'nodocknote', 'barecount',
   // PR 4, the circuit: the hand-offs between the checks.
-  'linkoffring', 'linkbadstate', 'linkmarkless', 'linkalwaysbroken'];
+  'linkoffring', 'linkbadstate', 'linkmarkless', 'linkalwaysbroken',
+  'costanywhere', 'giveawayanywhere'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -347,6 +348,9 @@ insert into public.card_transactions (company_entity_id, plaid_account_id, amoun
 insert into public.products_master (company_entity_id, product_title, unit_cost) values
   ('${A}', 'Sellable Tee', 10), ('${A}', 'Received Tee', null),
   ('${A}', 'Never Made Tee', 0), ('${A}', 'Twin Tee', null),
+  -- In the catalogue and on no launch: the launch's own hand-offs must not
+  -- answer for it, and the workspace-wide evidence block still must.
+  ('${A}', 'Catalogue Only Tee', null),
   ('${B}', 'Other Tee', 5);
 
 -- Anchored to the COMPANY's day, never to now(). An order stamped now() is
@@ -656,7 +660,20 @@ $q$),
   if (MUT === 'linkmarkless') {
     // A break with nothing written on it: the ring then says something is
     // wrong without saying what.
-    swap("then (select 'cost on ' || to_char(priced, 'FM999,999,999') || ' of '\n|| to_char(total, 'FM999,999,999') from m) else null end", "then null else null end");
+    swap("then (select 'cost on ' || to_char(priced, 'FM999,999,999') || ' of '\n|| to_char(total, 'FM999,999,999') || ' of its products' from m) else null end",
+      "then null else null end");
+  }
+  if (MUT === 'costanywhere') {
+    // The cost hand-off measuring the WHOLE catalogue again: one unpriced
+    // product anywhere in the workspace then pins this launch's wire to weak.
+    swap("from public.products_master pm where pm.company_entity_id = {{company}}\nand lower(btrim(pm.product_title)) in (select title from p))",
+      'from public.products_master pm where pm.company_entity_id = {{company}})');
+  }
+  if (MUT === 'giveawayanywhere') {
+    // The giveaway hand-off measuring every SKU in the workspace, so a promo
+    // on something this launch does not name lights a wire on its ring.
+    swap("where free_title is not null and sold_title is not null and units > 0\nand lower(btrim(sold_title)) in (select title from p)),",
+      'where free_title is not null and sold_title is not null and units > 0),');
   }
   if (MUT === 'linkalwaysbroken') {
     // A state asserted rather than measured.
@@ -1554,7 +1571,7 @@ test('S  the money evidence refuses what it cannot stand behind', async () => {
   // board says so instead of quoting a margin it cannot source. On production
   // it is 2 of 21,598.
   const cost = (await jobRows('job.launch.ev.cost'))[0];
-  assert.equal(cost.claim, 'Unit cost is set on 1 of 4 products, so margin is not quoted here.');
+  assert.equal(cost.claim, 'Unit cost is set on 1 of 5 products, so margin is not quoted here.');
   assert.match(cost.detail, /SILO says what it cannot stand behind/);
 
   // AN AMOUNT NOBODY FILLED IN IS NOT ZERO EITHER. Staged rather than left in
@@ -1728,13 +1745,19 @@ test('W  the circuit draws only hand-offs it measured, between checks that are o
     }
   }
 
-  // Every ring position is reachable: the hand-offs form one loop rather than
-  // a handful of unconnected pairs.
-  const ends = new Set(links.map((l) => String(l.to_key)));
-  for (const key of links.map((l) => String(l.from_key))) {
-    assert.ok(ends.has(key) || links.some((l) => String(l.from_key) === key),
-      `${key} hands off to nothing`);
+  // Every ring position is reachable: the hand-offs form ONE loop rather than
+  // a handful of unconnected pairs. Walked, not asserted -- the first version
+  // of this check compared a key against the list it came from, so it could
+  // never fail.
+  const adj = new Map();
+  const edge = (a, b) => { if (!adj.has(a)) adj.set(a, new Set()); adj.get(a).add(b); };
+  for (const l of links) { edge(String(l.from_key), String(l.to_key)); edge(String(l.to_key), String(l.from_key)); }
+  const seen = new Set([String(links[0].from_key)]);
+  const queue = [String(links[0].from_key)];
+  while (queue.length) {
+    for (const next of adj.get(queue.pop()) || []) if (!seen.has(next)) { seen.add(next); queue.push(next); }
   }
+  assert.equal(seen.size, adj.size, 'the hand-offs are one loop, not unconnected pairs');
 
   // LAUNCH-SCOPED. Blake, 2026-12-12: "Keep workspace-wide AP and cash
   // warnings out of the launch verdict unless they actually affect it." Money
@@ -1745,6 +1768,20 @@ test('W  the circuit draws only hand-offs it measured, between checks that are o
   for (const wide of ['job.launch.ev.ap', 'job.launch.ev.cash']) {
     assert.ok(!named.has(wide), `${wide} is workspace-wide and must not be on the launch ring`);
   }
+
+  // The same rule inside a wire, not only in which blocks are nodes. The
+  // workspace holds a giveaway listing sharing a SKU with something sold
+  // (Flag Socks), and this launch names none of them -- so the giveaway
+  // hand-off on ITS ring is an ordinary one, while the evidence block still
+  // reports the pair. A warning that does not touch the launch is not a
+  // warning about the launch.
+  const giveWire = links.find((l) => String(l.from_key) === 'job.launch.ev.giveaway');
+  assert.ok(giveWire, 'the giveaway hand-off is on the ring');
+  assert.equal(String(giveWire.state), 'flow',
+    'a promo on something this launch does not name is not a fault on its ring');
+  const givenAnyway = (await jobRows('job.launch.ev.giveaway'))[0];
+  assert.match(String(givenAnyway.claim), /shares its SKU/,
+    'and the workspace-wide pair is still reported as evidence');
 
   // A mark says what was MEASURED. A product that is not in the stock snapshot
   // is a product whose stock could not be verified, which is a different claim
@@ -1761,8 +1798,11 @@ test('W  the circuit draws only hand-offs it measured, between checks that are o
   await db.exec('begin');
   try {
     await db.exec('reset role;');
+    // Only the products THIS LAUNCH names: 'Catalogue Only Tee' stays
+    // unpriced, and the wire has to go quiet anyway.
     await db.exec(`update public.products_master set unit_cost = 1
-                    where company_entity_id = '${A}'`);
+                    where company_entity_id = '${A}'
+                      and product_title <> 'Catalogue Only Tee'`);
     await as(UA, A);
     const quiet = (await jobRows('job.launch.links'))
       .find((l) => String(l.from_key) === 'job.launch.ev.cost');
@@ -1775,6 +1815,33 @@ test('W  the circuit draws only hand-offs it measured, between checks that are o
     await db.exec('rollback');
     await as(UA, A);
   }
+});
+
+test('T2 CI runs this suite when a board file changes, every board file', async () => {
+  // Three board migrations shipped before anyone noticed the path filter
+  // still named only the first. A suite that does not RUN on the file it
+  // guards is a suite that has stopped guarding it.
+  const yml = await readFile(new URL('../../.github/workflows/sync-tests.yml', import.meta.url), 'utf8');
+  // The BOARD's own filter block alone: every other suite's patterns are in
+  // the same file, and one of them is broad enough to make any check against
+  // the whole file pass whatever this one says.
+  const from = yml.indexOf("- 'scripts/tests/silo-board-database.test.mjs'");
+  assert.ok(from > 0, 'the board suite is not in the path filter at all');
+  const block = yml.slice(from).split(/\n\s+# /)[0];
+  const globs = [...block.matchAll(/- '([^']+)'/g)].map((m) => m[1]);
+  const covers = (path) => globs.some((g) => new RegExp('^' + g.split('*').map((x) =>
+    x.replace(/[.+?^${}()|[\]\\]/g, '\\$&')).join('[^/]*') + '$').test(path));
+  const { readdir } = await import('node:fs/promises');
+  const owed = [];
+  for (const [dir, pick] of [['../../supabase/migrations', (f) => f.includes('silo_board')],
+    ['../../supabase/verify_v2_schema.d', (f) => f.startsWith('silo_board')]]) {
+    const here = dir.split('../../')[1];
+    for (const f of await readdir(new URL(dir, import.meta.url))) {
+      if (pick(f) && !covers(`${here}/${f}`)) owed.push(`${here}/${f}`);
+    }
+  }
+  for (const f of ['v2/today-board.js', 'v2/today-circuit.js']) if (!covers(f)) owed.push(f);
+  assert.deepEqual(owed, [], 'these board files change without running the board suite');
 });
 
 test('T  CI runs every mutation, because it reads the list out of the suite', async () => {

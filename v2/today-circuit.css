@@ -58,8 +58,10 @@
  * a narrow screen can read. It stays in the DOM -- it is what a phone draws,
  * and what every screen draws when no link block ships. */
 @media (min-width: 861px) {
-  .tb-wrap--ring .tb-sec--why,
-  .tb-wrap--ring .tb-ev { display: none; }
+  /* Only the checks the ring ANSWERED FOR. A check no hand-off names has no
+     node, so hiding its row would take it off the page entirely. */
+  .tb-wrap--ring .tb-sec--empty,
+  .tb-wrap--ring .tb-ev--onring { display: none; }
 }
 .tc-caption-detail { margin-top: 6px; color: var(--bcn-ink-3); font-size: 13px; }
 .tc-caption .tb-decision-acts { margin-top: 10px; }

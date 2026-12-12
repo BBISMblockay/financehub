@@ -606,7 +606,12 @@
 
   /** The ring, or null when this page cannot honestly draw one: no link block
    *  answered, too few nodes, or the drawing module did not load. */
+  /* Which checks the ring answered for, so the numbered list can keep the
+   * ones it did NOT. Null when no ring was drawn. */
+  var ringKeys = null;
+
   function drawCircuit(entries) {
+    ringKeys = null;
     if (!window.SiloTodayCircuit || !window.SiloTodayCircuit.draw) return null;
     var linkEntry = linkEntryOf(entries);
     if (!linkEntry) return null;
@@ -635,6 +640,9 @@
       }
     });
     if (!svg) return null;
+
+    ringKeys = {};
+    nodes.forEach(function (nd) { ringKeys[nd.key] = 1; });
 
     var wrap = el('div', 'tc-wrap');
     wrap.appendChild(svg);
@@ -740,19 +748,27 @@
     var ringPlaced = false;
     root.className = ring ? 'tb-wrap tb-wrap--ring' : 'tb-wrap';
     var broke = 0;
+    var decisionDrawn = false;
     var evidence = 0;
     var follow = [];
     var openedWhy = false;
+    var whySec = null;
+    var offRing = 0;
     entries.forEach(function (entry) {
       if (entry.pending) return;
       if (entry.failed || entry.broken) { broke += 1; return; }
       var node = null;
       var into = det;
-      if (entry.block.kind === 'decision') { node = drawDecision(entry); into = root; }
+      if (entry.block.kind === 'decision') { node = drawDecision(entry); into = root; decisionDrawn = true; }
       else if (entry.block.kind === 'evidence') {
-        if (!openedWhy) { det.appendChild(section('Why', 'tb-sec--why')); openedWhy = true; }
+        if (!openedWhy) { whySec = section('Why', 'tb-sec--why'); det.appendChild(whySec); openedWhy = true; }
         evidence += 1;
         node = drawEvidence(entry, evidence);
+        // A check the ring answered for is folded away beside it; a check NO
+        // hand-off names has no node, so its claim, its detail and its query
+        // have to stay reachable or they are on the page in name only.
+        if (ring && ringKeys && ringKeys[entry.block.block_key]) node.className += ' tb-ev--onring';
+        else offRing += 1;
       } else if (entry.block.kind === 'moved') {
         det.appendChild(section(entry.block.title || 'What moved'));
         node = drawMoved(entry);
@@ -777,6 +793,17 @@
       det.appendChild(section('Where to go next'));
       follow.forEach(function (n) { det.appendChild(n); });
     }
+
+    // With every check on the ring there is nothing under this heading once
+    // the ring is up, and a heading over nothing reads as a block that failed.
+    if (ring && whySec && !offRing) whySec.className += ' tb-sec--empty';
+
+    // The decision is the whole main view. If the decision itself could not be
+    // read, leaving the fold shut would leave the reader with a question, a
+    // button and nothing else; the checks are then the answer. Only once the
+    // job has finished answering: the page draws each block AS it answers, and
+    // every job is decisionless for the first paint.
+    if (!decisionDrawn && !S.loading[jobKey] && det.childNodes.length) S.why = true;
 
     if (det.childNodes.length) {
       root.appendChild(whyToggle(entries, evidence));

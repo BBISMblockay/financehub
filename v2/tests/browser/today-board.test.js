@@ -115,8 +115,12 @@ const MUTATIONS = {
     "      if (RANK[w.state] < RANK[st[w.a]]) st[w.a] = w.state;"],
   // The numbered evidence is what a narrow screen draws. Folding it away
   // everywhere would make the ring the only way in.
-  ringonly: ['/today-circuit.css', '@media (min-width: 861px) {\n  .tb-wrap--ring .tb-sec--why,',
-    '@media (min-width: 1px) {\n  .tb-wrap--ring .tb-sec--why,'],
+  // The ring hiding every numbered check, including the ones it has no node
+  // for: those claims then exist nowhere above 861px.
+  ringhidesall: ['/today-circuit.css', '.tb-wrap--ring .tb-ev--onring { display: none; }',
+    '.tb-wrap--ring .tb-ev { display: none; }'],
+  ringonly: ['/today-circuit.css', '@media (min-width: 861px) {\n  /* Only the checks the ring ANSWERED FOR. A check no hand-off names has no\n     node, so hiding its row would take it off the page entirely. */\n  .tb-wrap--ring .tb-sec--empty,',
+    '@media (min-width: 1px) {\n  .tb-wrap--ring .tb-sec--empty,'],
 };
 const MUT = process.env.TODAY_BOARD_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -174,6 +178,10 @@ const BLOCKS = [
   // One of the four names a block that is not on the ring.
   { block_key: 'job.links', job_key: 'job.launch', slot: 15, kind: 'link', title: null, subtitle: null,
     query: "select 'LINKS' as marker where company_entity_id = {{company}}" },
+  // Readable, and named by NO hand-off: what workspace-wide AP and cash are
+  // on the live board. It has no node, so its row has to stay on the page.
+  { block_key: 'job.ev.wide', job_key: 'job.launch', slot: 36, kind: 'evidence', title: 'Money across the workspace', subtitle: null,
+    query: "select 'EVWIDE' as marker where company_entity_id = {{company}}" },
   { block_key: 'job.ev.broken', job_key: 'job.launch', slot: 40, kind: 'evidence', title: 'Half a claim', subtitle: null,
     query: "select 'SHORT' as marker where company_entity_id = {{company}}" },
   // One that cannot run at all, which is what a statement timeout looks like.
@@ -228,6 +236,10 @@ const ANSWERS = (args) => {
       { from_key: 'job.ev.three', to_key: 'job.ev.one', state: 'flow', mark: null },
       { from_key: 'job.ev.one', to_key: 'job.ev.ghost', state: 'break', mark: 'to a block not on the ring' }];
   }
+  if (q.includes('EVWIDE')) {
+    return [{ claim: 'A workspace-wide check that this launch does not hand off to.',
+      open_label: 'Open in Request Manager', open_href: '/v2/request_manager.html' }];
+  }
   if (q.includes('EV3')) {
     return [{ claim: '$3,711,713 is waiting to be paid across 225 requests.',
       detail: 'A discount weekend is a money question as well as a marketing one',
@@ -274,6 +286,10 @@ const ANSWERS_LATER = (args) => {
       { from_key: 'job.ev.two', to_key: 'job.ev.three', state: 'weak', mark: 'a promo shares one pool' },
       { from_key: 'job.ev.three', to_key: 'job.ev.one', state: 'flow', mark: null },
       { from_key: 'job.ev.one', to_key: 'job.ev.ghost', state: 'break', mark: 'to a block not on the ring' }];
+  }
+  if (q.includes('EVWIDE')) {
+    return [{ claim: 'A workspace-wide check that this launch does not hand off to.',
+      open_label: 'Open in Request Manager', open_href: '/v2/request_manager.html' }];
   }
   if (q.includes('EV3')) {
     return [{ claim: '$3,711,713 is waiting to be paid across 225 requests.',
@@ -361,8 +377,8 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     // ── 3: numbered evidence that opens its own query ───────────────────
     R.test('evidence is numbered, and each row opens its query and its rows', async () => {});
     const nums = await page.$$eval('.tb-ev .tb-ev-num', (ns) => ns.map((n) => n.textContent.trim()));
-    R.eq(nums.join(','), '01,02,03',
-      'the three readable evidence rows are numbered in order, in the margin, as the mockup numbers them');
+    R.eq(nums.join(','), '01,02,03,04',
+      'the four readable evidence rows are numbered in order, in the margin, as the mockup numbers them');
     R.eq(await page.locator('.tb-dock').count(), 0, 'nothing is open until it is asked for');
     await page.click('.tb-ev[data-block="job.ev.one"] .tb-chip');
     await page.waitForFunction(() => !!document.querySelector('.tb-dock'));
@@ -385,7 +401,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     R.ok('the failing block is not on the page', !drawn.includes('job.ev.angry'));
     R.ok('the truncated answer is not on the page', !drawn.includes('job.ev.huge'));
     R.ok('a kind this page does not draw never reaches it', !drawn.includes('job.stray'));
-    R.eq(drawn.join(','), 'job.decision,job.ev.one,job.ev.two,job.ev.three,job.moved,job.follow',
+    R.eq(drawn.join(','), 'job.decision,job.ev.one,job.ev.two,job.ev.three,job.ev.wide,job.moved,job.follow',
       'decision, evidence, what moved, then where to go next -- in that order whatever order they arrived in');
     R.ok('the quiet line is drawn, without a heading', !!(await page.locator('.tb-quiet').count()));
     R.has(await text(page, '#tb-root .tb-empty'), '3 checks could not be read',
@@ -396,8 +412,8 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     const pillClasses = await page.$$eval('.tb-trace .tb-pill', (ns) => ns.map((n) => n.className));
     R.eq(pillClasses.filter((c) => c.includes('tb-pill--bad')).length, 3,
       'the three that could not be read are marked as such, not lit');
-    R.eq(pillClasses.filter((c) => c.includes('tb-pill--ok')).length, 8,
-      'and the eight that answered are the eight the page used -- seven drawn, plus the hand-offs the ring is made of');
+    R.eq(pillClasses.filter((c) => c.includes('tb-pill--ok')).length, 9,
+      'and the nine that answered are the nine the page used -- eight drawn, plus the hand-offs the ring is made of');
     R.eq(pillClasses.filter((c) => c.includes('tb-pill--moved')).length, 0,
       'nothing is lit as moved on the first read, because nothing was there to compare with');
 
@@ -405,8 +421,8 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     R.test('the strip opens with when it last looked and how much of it ran', async () => {});
     const clock = await text(page, '.tb-pill--clock');
     R.has(clock, 'looked just now', 'the clock is live, not a static line');
-    R.has(clock, '8 of 11 checks', 'and it says how many of its checks answered');
-    R.eq(await text(page, '.tb-pill--sum'), '0 of 11 moved',
+    R.has(clock, '9 of 12 checks', 'and it says how many of its checks answered');
+    R.eq(await text(page, '.tb-pill--sum'), '0 of 12 moved',
       'and on a first read nothing has moved');
     R.eq(await page.locator('.tb-moved-tag').count(), 0,
       'so no row claims to have changed');
@@ -551,7 +567,12 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     // The numbered evidence is not removed -- it is what a narrow screen
     // draws, and what every screen draws when no link block ships.
     const foldedAway = await page.$eval('.tb-ev', (n) => getComputedStyle(n).display === 'none');
-    R.ok('with the ring up, the numbered list is folded away', foldedAway);
+    R.ok('with the ring up, a check the ring answered for is folded away', foldedAway);
+    // But a check NO hand-off names has no node to fold into. Hiding its row
+    // would take its claim, its detail and its query off the page entirely --
+    // which is what workspace-wide AP and cash are on the live board.
+    R.ok('and a check the ring does not answer for stays on the page',
+      await page.$eval('.tb-ev[data-block="job.ev.wide"]', (n) => getComputedStyle(n).display !== 'none'));
     await page.setViewportSize({ width: 820, height: 1000 });
     await page.waitForFunction(() => getComputedStyle(document.querySelector('.tb-ev')).display !== 'none');
     R.ok('and comes back on a screen too narrow for a ring',
@@ -562,7 +583,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
       .filter((q) => q.table === 'rpc:chat_run_readonly_query')
       .map((q) => q.args.query));
     R.test('every query reaches the database scoped to the active company', async () => {});
-    R.eq(asked.length, 11, 'the eleven blocks this page can use, and not the kind it cannot');
+    R.eq(asked.length, 12, 'the twelve blocks this page can use, and not the kind it cannot');
     R.ok('no query reached the database with its placeholder unfilled',
       asked.every((q) => !q.includes('{{company}}')));
     R.ok('and every one carried the company as a uuid literal',
@@ -602,7 +623,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
       'the two checks that answer differently are the two marked, and only those');
     R.eq(await again.$$eval('.tb-trace .tb-pill--moved', (ns) => ns.length), 5,
       'their pills are lit too -- those two, what moved, where to go next, and the summary');
-    R.has(await text(again, '.tb-pill--sum'), 'of 11 moved',
+    R.has(await text(again, '.tb-pill--sum'), 'of 12 moved',
       'and the strip counts them for a phone, where the pills do not fit');
     R.eq(await again.locator('.tb-ev[data-block="job.decision"] .tb-moved-tag').count(), 0,
       'a check that answered the same is not marked');
