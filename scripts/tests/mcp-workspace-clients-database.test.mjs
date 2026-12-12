@@ -36,6 +36,7 @@
 //   MCP_WS_CLIENT_MUTATION=nobinding     a save may omit the issuer and redirect
 //   MCP_WS_CLIENT_MUTATION=emptyclears   a re-save with no secret wipes the stored one
 //   MCP_WS_CLIENT_MUTATION=forgetblind   forget returns true whether or not a row went
+//   MCP_WS_CLIENT_MUTATION=anonforgets   anon keeps its direct execute grant on forget
 //   MCP_WS_CLIENT_MUTATION=browserwrites the browser is granted writes on the table
 //   MCP_WS_CLIENT_MUTATION=twoapps       two applications may be stored for one vendor
 //
@@ -47,7 +48,7 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 
 const MUT = process.env.MCP_WS_CLIENT_MUTATION || '';
 const MUTS = ['secretgrant', 'nogrant', 'nopolicy', 'noviewcompany', 'anyonesaves', 'anyoneforgets',
-  'nobinding', 'emptyclears', 'keepsecret', 'putforanyone', 'forgetblind', 'browserwrites', 'twoapps'];
+  'nobinding', 'emptyclears', 'keepsecret', 'putforanyone', 'forgetblind', 'browserwrites', 'twoapps', 'anonforgets'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -206,6 +207,12 @@ if (MUT === 'twoapps') {
 await db.exec('reset role;');
 await db.exec(sql);
 if (MUT !== 'twoapps') await db.exec(sql);
+// The follow-up that closes anon's direct execute grant on forget
+// (20261212004500): this fixture's default privileges grant anon directly,
+// as Supabase's do, which is how the first migration's revoke missed it.
+if (MUT !== 'anonforgets') {
+  await db.exec(await readFile(new URL('../../supabase/migrations/20261212004500_mcp_workspace_client_forget_anon.sql', import.meta.url), 'utf8'));
+}
 
 // ---- H: the vendor's limit is data, and the page can see it ---------------
 
@@ -339,6 +346,8 @@ test('another workspace sees none of it, and anon nothing', async () => {
   await asAnon();
   const said = await fails('select 1 from public.silo_mcp_workspace_clients_v');
   assert.match(String(said), /permission denied/i);
+  const forget = await fails('select public.silo_mcp_workspace_client_forget($1)', ['gmail']);
+  assert.match(String(forget), /permission denied/i, 'anon cannot even reach the forget RPC');
 });
 
 test('the view filters by workspace itself, not only through the policy', async () => {
