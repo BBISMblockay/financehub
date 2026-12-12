@@ -1761,8 +1761,10 @@
 
     // reportable, not is_hidden. is_hidden means "keep this out of Ask
     // SILO's model index"; this means "this is a commercial reporting
-    // surface". Ask SILO still needs payroll and comp tables to answer
-    // headcount questions -- the workbench does not. It is an allowlist, so
+    // surface". Ask SILO still needs the comp and AR tables to answer a
+    // people or receivables question -- the workbench does not. (It needed
+    // the payroll tables for the same reason until they were dropped
+    // 2026-12-12.) It is an allowlist, so
     // a newly synced table stays out until someone opts it in.
     const { data, error } = await sb.from('silo_chat_schema_catalog')
       .select('relname, relkind, columns, description, report_priority')

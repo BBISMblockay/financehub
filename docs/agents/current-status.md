@@ -28,7 +28,7 @@ than this section.
   back after — 74ms to open the same 106-line entry, the identical fix Card Coding's table needed
   for the same reason
 - **Mailroom** (`/v2/mail-intake.html`, `/v2/mailroom.html`) — intake, routing, email notifications
-- **Org Calendar** (`/v2/calendar.html`, the Org calendar tab of the Calendar nav row) — one time layer over launches, tasks, POs, AP, payroll,
+- **Org Calendar** (`/v2/calendar.html`, the Org calendar tab of the Calendar nav row) — one time layer over launches, tasks, POs, AP,
   live slots and mail via the `security_invoker` `calendar_events_v` union
 - **Task Manager** (`/v2/tasks.html`), **TikTok Live schedule** (`/v2/live-schedule.html`),
   **Products** (`/v2/products.html`, replacing the old product-manager pages)
@@ -245,10 +245,13 @@ Not bugs to fix blind — context so you don't mistake leftovers for live code:
   loaded for anyone, `buyer.html` and `checkwriter.html`, were deleted 2026-10-06 (keepsakes saved
   privately). A v2 wrapper's auth gate never covers its target's own URL
 - **Payroll BI was retired 2026-08-17** (`payroll.html` + `v2/hidden/payroll.html`) — a bad flow, per
-  Blake. The payroll TABLES remain in Postgres and are still referenced elsewhere: `live-schedule.html`
-  files host payouts as `request_type = 'payroll_payment'`, and `calendar_events_v` projects
-  `payroll_import_batches.check_date` as payday events. **That calendar branch still deep-links to
-  `/payroll.html`, which no longer exists** — see the note in `docs/ops/org-calendar.md`
+  Blake. **The payroll TABLES came out 2026-12-12** (`20261212110000`), because nothing had imported a
+  pay period since: `payroll_import_batches`, `payroll_register_lines`, `payroll_time_lines`, their
+  seven read views, their Ask SILO catalog rows, and the `calendar_events_v` payday branch that still
+  deep-linked the dead `/payroll.html`. What is still live and still spelled "payroll":
+  `live-schedule.html` files host and moderator payouts as `request_type = 'payroll_payment'`, the
+  `payroll_settlement` accounting treatment on card/bank transactions, and payroll in the general
+  ledger — which comes from QuickBooks, never from those tables, so no reported number moved
 - **`v2/profile.html`'s `LANDING_OPTIONS` offered `/finance.html` and `/ops.html` until 2026-09-10** —
   neither file exists, so picking either set a `profiles.default_page` that 404'd on next login. Fixed:
   the list now holds only pages that exist, and a stored value that is no longer offered renders as a
