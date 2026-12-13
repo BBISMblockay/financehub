@@ -145,6 +145,42 @@ test('with no mailbox, the vendors that send email are offered from catalog data
   assert.deepEqual(saved.connect.map((v) => [v.slug, v.ready]), [['mailco', true], ['open', true]]);
 });
 
+// Two mailboxes may share a label (an owned and a shared "Gmail"): each is
+// named by its connection id, and the card is raised for that exact one
+// (review of #1668, cycle 2).
+const TWIN = '99999999-0000-4000-8000-0000000000ee';
+const twins = (lapsedTwin) => ({ ...TABLES,
+  silo_mcp_connections_v: [{ ...CONNECTION_ROW, needs_reauth: false }, { ...CONNECTION_ROW, id: TWIN, needs_reauth: lapsedTwin }],
+  silo_mcp_results: [{ connection_id: CONNECTION, payload: { tools: [GMAIL_SEND] }, created_at: '2026-12-12T00:00:00Z' },
+    { connection_id: TWIN, payload: { tools: [GMAIL_SEND] }, created_at: '2026-12-12T00:00:00Z' }] });
+const draftOn = async (tables, inputs) => {
+  const db = fakeDb({ tables });
+  const res = await handlerFor(db)(request({ mode: 'draft', capability: 'send_affiliate_outreach', target: MSG, inputs }));
+  const made = db.writes.find((w) => w.kind === 'insert' && w.table === 'silo_action_requests');
+  return { status: res.status, body: await res.json(), connection: made?.payload?.connection_id ?? null };
+};
+
+test('same label, one signed out: Studio is told the healthy one by id, and the draft uses exactly it', async () => {
+  const p = await probe(twins(true));
+  assert.deepEqual(p.senders, [{ connection_id: CONNECTION, label: 'Gmail' }]);
+  assert.deepEqual(p.lapsed, [{ connection_id: TWIN, label: 'Gmail' }]);
+  assert.equal(p.connection_id, CONNECTION);
+  const ok = await draftOn(twins(true), { connection_id: CONNECTION });
+  assert.equal(ok.connection, CONNECTION);
+  // Asked for the signed-out one by id: refused, nothing proposed.
+  const no = await draftOn(twins(true), { connection_id: TWIN });
+  assert.equal(no.status, 409);
+  assert.match(no.body.error, /sign in again/);
+  assert.equal(no.connection, null);
+});
+
+test('same label, both healthy: the card is raised for the one pressed, not the first match', async () => {
+  const p = await probe(twins(false));
+  assert.deepEqual(p.senders.map((c) => c.connection_id), [CONNECTION, TWIN]);
+  const second = await draftOn(twins(false), { connection_id: TWIN });
+  assert.equal(second.connection, TWIN);
+});
+
 test('a catalog that cannot be read offers nothing, and still answers', async () => {
   const broken = await probe({ ...NO_SENDER, silo_mcp_catalog: () => { throw new Error('boom'); } });
   assert.equal(broken.ok, true);

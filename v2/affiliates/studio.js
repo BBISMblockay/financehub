@@ -567,6 +567,10 @@ async function probeSender() {
       choices: Array.isArray(out.choices) && out.choices.length ? out.choices : null,
       off: false,
       connectionId: out.connection_id || null,
+      // Every mailbox SILO can send from, by connection id: two may share a
+      // label, and the press must send from the one it showed.
+      senders: Array.isArray(out.senders) ? out.senders
+        : (out.via ? [{ connection_id: out.connection_id || null, label: out.via }] : []),
       // Signed out at the vendor: never a way to send, always a Sign in.
       lapsed: Array.isArray(out.lapsed) ? out.lapsed : [],
       connect: Array.isArray(out.connect) ? out.connect : [],
@@ -3545,10 +3549,10 @@ function renderOutreach() {
     // send is what marks it: there is no step left for anybody.
     const snd = S.sender;
     if (x.recipient_email && !x.token_id && canMail(snd)) {
-      const from = snd.via ? [snd.via] : snd.choices;
+      const from = snd.senders?.length ? snd.senders : (snd.choices || [snd.via]).map((label) => ({ connection_id: null, label }));
       return {
-        steps: [['auto', `SILO sends it from ${from.length === 1 ? from[0] : 'your mailbox'}`], ['auto', 'SILO marks it sent']],
-        acts: from.map((v, i) => btn(from.length === 1 ? 'Send and next ›' : `Send from ${v} ›`, 'lane-send', { id: x.id, via: v }, i === 0 ? 'primary' : 'surface', { title: `Sends it from ${v} with their own sign-up link, and brings up the next person` })).join(''),
+        steps: [['auto', `SILO sends it from ${from.length === 1 ? from[0].label : 'your mailbox'}`], ['auto', 'SILO marks it sent']],
+        acts: from.map((m, i) => btn(from.length === 1 ? 'Send and next ›' : `Send from ${m.label} ›`, 'lane-send', { id: x.id, via: m.label, conn: m.connection_id || '' }, i === 0 ? 'primary' : 'surface', { title: `Sends it from ${m.label} with their own sign-up link, and brings up the next person` })).join(''),
       };
     }
     if (x.recipient_email && !x.token_id) {
@@ -6743,10 +6747,10 @@ const A = {
     await startMailSignIn(conn ? { connection_id: conn } : { slug });
     return null;
   },
-  'lane-send': async ({ id, via }) => {
+  'lane-send': async ({ id, via, conn }) => {
     const x = S.d.drafts.find((r) => r.id === id);
     if (!x) throw new Error('That message is no longer waiting.');
-    const card = await invoke('silo-action-run', { mode: 'draft', capability: 'send_affiliate_outreach', target: id, inputs: via ? { connection: via } : {} });
+    const card = await invoke('silo-action-run', { mode: 'draft', capability: 'send_affiliate_outreach', target: id, inputs: conn ? { connection_id: conn } : (via ? { connection: via } : {}) });
     if (!card?.action?.id) throw new Error(card?.message || 'SILO could not prepare that send. Nothing was sent.');
     const out = await invoke('silo-action-run', { action_id: card.action.id });
     if (out?.status !== 'done') throw new Error(out?.message || 'SILO could not confirm that send. Check your sent mail before trying again.');

@@ -528,7 +528,7 @@ const MUTATIONS = {
     "    if (st.k === 'done') return S.justSent[x.id]?.via ? '' : `",
     "    if (st.k === 'done') return `"],
   lanesendvia: ['/affiliates/studio.js',
-    "target: id, inputs: via ? { connection: via } : {} });",
+    "target: id, inputs: conn ? { connection_id: conn } : (via ? { connection: via } : {}) });",
     "target: id, inputs: {} });"],
   // Who fires it and who marks it off: the question Blake asked.
   lanenowork: ['/affiliates/studio.js',
@@ -3732,7 +3732,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         return pg;
       };
       const runs = (pg) => pg.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-action-run').map((c) => c.body));
-      const SENDER = { status: 200, body: { ok: true, via: 'Gmail', choices: null, blocked: null } };
+      const SENDER = { status: 200, body: { ok: true, via: 'Gmail', connection_id: 'conn-g', choices: null, blocked: null, senders: [{ connection_id: 'conn-g', label: 'Gmail' }] } };
       const DRAFTED = { status: 200, body: { ok: true, action: { id: CARD, capability: 'send_affiliate_outreach', via: 'Gmail' } } };
 
       const sd = await openWith([SENDER, DRAFTED, { status: 200, body: { ok: true, status: 'done', action_id: CARD, evidence: 'msg-1', via: 'Gmail' } }]);
@@ -3753,7 +3753,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await sd.waitForFunction(() => /Bea Social/.test(document.querySelector('#outreachBody .af-lane')?.textContent || ''), null, { timeout: 5000 });
       const asked = await runs(sd);
       R.eq({ mode: asked[1].mode, capability: asked[1].capability, target: asked[1].target, inputs: asked[1].inputs },
-        { mode: 'draft', capability: 'send_affiliate_outreach', target: 'L1', inputs: { connection: 'Gmail' } }, 'the press raises the send card for that message, from that mailbox');
+        { mode: 'draft', capability: 'send_affiliate_outreach', target: 'L1', inputs: { connection_id: 'conn-g' } }, 'the press raises the send card for that message, from that exact mailbox');
       R.eq(asked[2], { action_id: CARD }, 'and runs exactly that card');
       R.ok('SILO mints the link, not the page', !(await sd.evaluate(() => window.__EDGE_CALLS__.some((c) => c.name === 'affiliate-invite'))));
       R.ok('and the page marks nothing itself: the send does', !(await sd.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update'))));
@@ -3812,12 +3812,17 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
 
       // One mailbox fine and one signed out (review of #1668): send from the
       // fine one only, and offer Sign in for the other.
-      const mx = await openWith([{ status: 200, body: { ok: true, via: 'Work mail', connection_id: 'conn-2', lapsed: [{ connection_id: 'conn-1', label: 'Gmail' }], connect: [] } }], noAiTables);
+      const mx = await openWith([{ status: 200, body: { ok: true, via: 'Work mail', connection_id: 'conn-2', senders: [{ connection_id: 'conn-2', label: 'Work mail' }], lapsed: [{ connection_id: 'conn-1', label: 'Gmail' }], connect: [] } }], noAiTables);
       const mxs = await text(mx, '#outreachBody #mailStrip');
       R.ok('the strip shows the connected mailbox and the signed-out one', /Sending from Work mail/.test(mxs) && /Connected/.test(mxs) && /Gmail/.test(mxs) && /Sign in again/.test(mxs));
       R.eq(await mx.$$eval('#outreachBody .af-lane [data-act="lane-send"]', (n) => n.map((e) => e.dataset.via)), ['Work mail'], 'and the card sends only from the one that works');
       R.ok('with Sign in for the other', !!(await mx.$('#outreachBody #mailStrip [data-act="mail-connect"][data-conn="conn-1"]')));
       await mx.close();
+      // The same label twice, one signed out (review of #1668, cycle 2): the
+      // press names the healthy one by id, never the label.
+      const tw = await openWith([{ status: 200, body: { ok: true, via: 'Gmail', connection_id: 'own-g', senders: [{ connection_id: 'own-g', label: 'Gmail' }], lapsed: [{ connection_id: 'shared-g', label: 'Gmail' }], connect: [] } }], noAiTables);
+      R.eq(await tw.$$eval('#outreachBody .af-lane [data-act="lane-send"]', (n) => n.map((e) => e.dataset.conn)), ['own-g'], 'two mailboxes called Gmail: Send names the healthy one by id');
+      await tw.close();
 
       // Back from the vendor: Studio opens on Outreach, says so, and drops
       // the parameter.
@@ -3835,11 +3840,11 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await off.close();
 
       // Two mailboxes: one button each, and the one pressed is the one asked.
-      const two = await openWith([{ status: 200, body: { ok: true, via: null, choices: ['Gmail', 'Work mail'] } }, DRAFTED, { status: 200, body: { ok: true, status: 'done', action_id: CARD, evidence: 'm', via: 'Work mail' } }]);
+      const two = await openWith([{ status: 200, body: { ok: true, via: null, choices: ['Gmail', 'Work mail'], senders: [{ connection_id: 'conn-a', label: 'Gmail' }, { connection_id: 'conn-b', label: 'Work mail' }] } }, DRAFTED, { status: 200, body: { ok: true, status: 'done', action_id: CARD, evidence: 'm', via: 'Work mail' } }]);
       R.eq(await two.$$eval('#outreachBody .af-lane [data-act="lane-send"]', (n) => n.map((e) => e.textContent.trim())), ['Send from Gmail ›', 'Send from Work mail ›'], 'two mailboxes, one button each');
       await two.click('#outreachBody .af-lane [data-act="lane-send"][data-via="Work mail"]');
       await two.waitForFunction(() => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-action-run').length >= 3, null, { timeout: 5000 });
-      R.eq((await runs(two))[1].inputs, { connection: 'Work mail' }, 'the card is raised for the mailbox pressed');
+      R.eq((await runs(two))[1].inputs, { connection_id: 'conn-b' }, 'the card is raised for the mailbox pressed');
       await two.close();
     }
     // Money: drafts wait in a queue; Approve selected approves the ticked ones.
