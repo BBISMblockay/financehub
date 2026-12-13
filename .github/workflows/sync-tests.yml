@@ -2445,6 +2445,16 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+      - name: The payout block guards, removed, must break them
+        run: |
+          set -u
+          for m in activedefault nullbase lastclick suffixloose noeffective clawback norelease opengate draftpaid deletenorelease deletenoaccrue; do
+            if BLOCKS_DB_MUTATION="$m" node scripts/tests/affiliate-payout-blocks-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
       - name: The affiliate bells' guards, removed, must break them
         run: |
           set -u
@@ -4086,6 +4096,12 @@ jobs:
       # see a CHECK constraint.
       - name: Affiliate auto-pay database (real PostgreSQL)
         run: node scripts/tests/affiliate-autopay-database.test.mjs
+
+      # 20261213060000 on real PostgreSQL with the REAL accrual behind it:
+      # whether a coupon-site order stops paying is arithmetic between two
+      # migrations and a CHECK constraint, which no mock can see.
+      - name: Affiliate payout blocks database (real PostgreSQL)
+        run: node scripts/tests/affiliate-payout-blocks-database.test.mjs
 
       - name: Notification bell database (real PostgreSQL)
         run: node scripts/tests/notification-bell-database.test.mjs
