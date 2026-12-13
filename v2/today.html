@@ -10,8 +10,7 @@
   <link rel="stylesheet" href="silo-brand.css" />
   <script src="../pages/config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.js"></script>
-  <link rel="stylesheet" href="today-board.css" />
-  <link rel="stylesheet" href="today-circuit.css" />
+  <link rel="stylesheet" href="today-canvas.css" />
   <link rel="stylesheet" href="beacon-mirrors-unified.css" />
   <link rel="stylesheet" href="v2-mobile.css" />
   <script src="v2-shell.js" defer></script>
@@ -27,15 +26,14 @@
 
     <div class="bcn-status" id="status" hidden></div>
 
-    <div class="tb-wrap" id="tb-root"></div>
+    <div class="tc-wrap" id="tc-root"></div>
   </main>
 </div>
 
 <script src="nav-config.js"></script>
 <script src="avatar.js"></script>
 <script src="silo-chrome.js"></script>
-<script src="today-circuit.js"></script>
-<script src="today-board.js"></script>
+<script src="today-canvas.js"></script>
 <script>
 (async () => {
   function setStatus(msg, type = 'info', ms = 0) {
@@ -69,14 +67,10 @@
   const company = await window.__SILO_CONFIG__?.ensureActiveCompany?.(db) || null;
 
   let role = 'user';
-  let person = '';
   try {
-    const me = await db.from('profiles').select('name, role').eq('id', session.user.id).single();
-    if (me.data) {
-      role = me.data.role || role;
-      person = (me.data.name || '').trim().split(/\s+/)[0] || '';
-    }
-  } catch (err) { /* the greeting is not worth a failed page */ }
+    const me = await db.from('profiles').select('role').eq('id', session.user.id).single();
+    if (me.data) role = me.data.role || role;
+  } catch (err) { /* the role only shapes the sidebar */ }
 
   if (window.SiloChrome && window.SiloChrome.mount) {
     window.SiloChrome.mount({
@@ -93,7 +87,11 @@
     return;
   }
 
-  await window.SiloTodayBoard.boot({ db, company, person });
+  await window.SiloToday.boot({
+    db, company,
+    functionsUrl: SUPABASE_URL.replace(/\/rest\/v1\/?$/, '').replace(/\/$/, '') + '/functions/v1',
+    anonKey: SUPABASE_ANON_KEY,
+  });
 })();
 </script>
 </body>

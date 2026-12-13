@@ -1,0 +1,391 @@
+/* /v2/today.html — the canvas, with the real page and the real renderer.
+ *
+ * Blake, 2026-12-13: "Be generative", "just cause silo has status on item etc
+ * doesn't make it the Bible for reality", "Just want agent and human working
+ * together moving things forward". So what this suite holds is that nothing
+ * on the page is written story by story, and that nothing moves without a
+ * press:
+ *
+ *   1. the lead is the biggest stake in dollars; a check with no stake ranks
+ *      after every check with one
+ *   2. the picture comes from the SHAPE of the answer; an answer of no known
+ *      shape is still drawn, as a table
+ *   3. a record a story names gets its card from its type's own query, with
+ *      the keys quoted safely; a status a record CLAIMS is drawn as a claim
+ *   4. a check that broke its contract, failed, or came back truncated is
+ *      COUNTED, never silently dropped, and a page that read nothing never
+ *      says nothing needs you
+ *   5. "Leave it" quiets a story only while its watch value holds; once it
+ *      moves the story comes back saying so
+ *   6. In motion: SILO offers what the records' own capabilities allow,
+ *      prepares a draft on a press, asks when it needs an answer, runs only on
+ *      Approve, then watches the outcome
+ *   7. every query reaches the database scoped to the active company, hostile
+ *      text renders as text, links are SILO's own pages, images are https
+ *   8. the launch listing match keeps its two rules: ties are never confirmed,
+ *      and a press capped at N says N
+ *   9. no horizontal overflow at 390px, and the canvas is indented like the
+ *      page title
+ *
+ * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS.
+ */
+'use strict';
+
+const { startSuite } = require('../lib/harness');
+const { createReporter } = require('../lib/assert');
+
+const R = createReporter('today-canvas');
+
+const MUTATIONS = {
+  // Ranked by slot alone: the lead stops being what is most at stake.
+  norank: ['/today-canvas.js', '      if (sa !== null && sb !== null && sa !== sb) return sb - sa;\n      if (sa !== null && sb === null) return -1;\n      if (sa === null && sb !== null) return 1;\n', ''],
+  noscope: ['/today-canvas.js', "return String(query).split('{{company}}').join(companyLiteral());",
+    'companyLiteral(); return String(query);'],
+  // A record's name is typed by a person; unquoted it is SQL.
+  keysraw: ['/today-canvas.js', `.split("'").join("''")`, ''],
+  drawanyway: ['/today-canvas.js', '        if (!keeps(rows)) { entry.broken = true; return; }', ''],
+  silentbroken: ['/today-canvas.js', "    if (broke) stage.appendChild(el('div', 'tc-quiet bcn-mono', broke + (broke === 1 ? ' check' : ' checks') + ' could not be read",
+    "    if (false) stage.appendChild(el('div', 'tc-quiet bcn-mono', broke + (broke === 1 ? ' check' : ' checks') + ' could not be read"],
+  fullpage: ['/today-canvas.js', "    if (r.data.length >= 1000) throw new Error('Check returned a full page');", ''],
+  innerhtml: ['/today-canvas.js', "    if (!lead) art.appendChild(el('h3', 'tc-h', row.headline));",
+    "    if (!lead) { var hh = el('h3', 'tc-h'); hh.innerHTML = row.headline; art.appendChild(hh); }"],
+  imgloose: ['/today-canvas.js', "typeof c.image_url === 'string' && IMG_OK.test(c.image_url)", "typeof c.image_url === 'string'"],
+  // A status is a claim. Drawn like a fact, it is the "Bible for reality".
+  claimsolid: ['/today-canvas.js', "x.tone === 'claim' || ", ''],
+  decisionforever: ['/today-canvas.js', '    return { mark: m, holds: m.watch_value === now };', '    return { mark: m, holds: true };'],
+  noreopen: ['/today-canvas.js', "    if (d && !d.holds) art.appendChild(el('div', 'tc-reopened',", "    if (false) art.appendChild(el('div', 'tc-reopened',"],
+  hrefloose: ['/today-canvas.js', "    return typeof href === 'string' && HREF_OK.test(href) && href.indexOf('..') < 0;",
+    "    return typeof href === 'string';"],
+  // A draft that runs itself: agent without the human.
+  skipapprove: ['/today-canvas.js', "        d.state = 'ready';\n        d.action = r.out.action;",
+    "        d.state = 'ready';\n        d.action = r.out.action;\n        setTimeout(function () { approve(offer); }, 0);"],
+  nowatch: ['/today-canvas.js', "      await mark(offer.entry, 'watch', (d.action.title || verb(offer.cap)) + ' · ' + offer.rec.key, d.action.id);", ''],
+  falseallclear: ['/today-canvas.js', '      } else if (broke && broke === all.length) {', '      } else if (false) {'],
+  tieconfirmed: ['/today-canvas.js', "    var ready = entry.rows.filter(function (r) { return !(Number(r.others) > 0) && !!r.readiness_id && !!r.right_label; });",
+    "    var ready = entry.rows.filter(function (r) { return !!r.readiness_id && !!r.right_label; });"],
+  capsaysall: ['/today-canvas.js', "        : ready.length > MATCH_CAP ? 'Confirm the first ' + MATCH_CAP : 'Confirm all ' + ready.length);",
+    "        : 'Confirm all ' + ready.length);"],
+  nohero: ['/today-canvas.js', "      if (hero) {\n        var hi = el('img', 'tc-hero');", "      if (false) {\n        var hi = el('img', 'tc-hero');"],
+  leadtwice: ['/today-canvas.js', "    if (!lead) art.appendChild(el('h3', 'tc-h', row.headline));", "    art.appendChild(el('h3', 'tc-h', row.headline));"],
+  flushleft: ['/today-canvas.css', '  padding: 18px clamp(18px, 3.4vw, 46px) 90px;', '  padding: 18px 0 90px;'],
+};
+const MUT = process.env.TODAY_CANVAS_MUTATION || '';
+if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
+const stale = (name, rel) => {
+  console.error(`mutation ${name}: pattern missing in ${rel} -- the mutation is stale, not caught`);
+  process.exit(3);
+};
+const pairs = (spec) => {
+  const out = [];
+  for (let i = 1; i < spec.length; i += 2) out.push([spec[i], spec[i + 1]]);
+  return out;
+};
+const transform = (rel, source) => {
+  if (!MUT) {
+    for (const [name, spec] of Object.entries(MUTATIONS)) {
+      if (!rel.endsWith(spec[0])) continue;
+      for (const [from] of pairs(spec)) if (!source.includes(from)) stale(name, rel);
+    }
+    return source;
+  }
+  if (!rel.endsWith(MUTATIONS[MUT][0])) return source;
+  let out = source;
+  for (const [from, to] of pairs(MUTATIONS[MUT])) {
+    if (!out.includes(from)) stale(MUT, rel);
+    out = out.split(from).join(to);
+  }
+  return out;
+};
+
+const USER = 'test-user';
+const CO = { id: '11111111-1111-1111-1111-111111111111', title: 'Acme', entity_key: 'acme' };
+
+const q = (marker) => `select '${marker}' as m from t where company_entity_id = {{company}}`;
+const CHECKS = [
+  { check_key: 'stock.runway', area_key: 'stock', title: 'Stock', slot: 10, origin: 'shipped', active: true, query: q('RUNWAY') },
+  { check_key: 'launch.match', area_key: 'launches', title: 'Launches', slot: 20, origin: 'shipped', active: true, query: q('MATCH') },
+  { check_key: 'marketing.depth', area_key: 'marketing', title: 'Marketing', slot: 30, origin: 'shipped', active: true, query: q('DEPTH') },
+  { check_key: 'sales.pace', area_key: 'sales', title: 'Sales', slot: 5, origin: 'shipped', active: true, query: q('PACE') },
+  { check_key: 'money.bills', area_key: 'ap', title: 'Bills', slot: 50, origin: 'shipped', active: true, query: q('BILLS') },
+  { check_key: 'odd.shape', area_key: 'ops', title: 'Ops', slot: 60, origin: 'silo', active: true, query: q('ODD') },
+  { check_key: 'bad.contract', area_key: 'ops', title: 'Broken', slot: 70, origin: 'silo', active: true, query: q('BROKEN') },
+  { check_key: 'bad.fails', area_key: 'ops', title: 'Fails', slot: 80, origin: 'silo', active: true, query: q('FAILS') },
+  { check_key: 'bad.full', area_key: 'ops', title: 'Full', slot: 90, origin: 'silo', active: true, query: q('FULLPAGE') },
+];
+const TYPES = [
+  { record_type: 'product', company_entity_id: null, label: 'Product', target_table: null, active: true,
+    card_query: "select 'CARD_PRODUCT' as m from p where c = {{company}} and k = any({{keys}})" },
+  { record_type: 'po', company_entity_id: null, label: 'Purchase order', target_table: 'po_headers', active: true,
+    card_query: "select 'CARD_PO' as m from p where c = {{company}} and k = any({{keys}})" },
+];
+const CAPS = [
+  { capability: 'set_po_status', noun: 'purchase order', target_table: 'po_headers', record_write: { ask: 'Move to' }, active: true },
+  { capability: 'send_po_email', noun: 'purchase order', target_table: 'po_headers', record_write: null, active: true },
+  { capability: 'set_task_stage', noun: 'task', target_table: 'launch_tasks', record_write: { ask: 'Move to' }, active: true },
+];
+const IMG = 'https://cdn.example.com/backpack.jpg';
+
+// Fixture functions are SERIALISED into the page, so they close over nothing:
+// every value they return is written inline.
+const ANSWERS = (args) => {
+  const s = String((args && args.query) || '');
+  const head = (o) => Object.assign({ stake_usd: null, stake_label: null, forecast: null, as_of: new Date().toISOString(),
+    records: [], watch: 'w', open_href: null }, o);
+  if (s.includes('RUNWAY')) {
+    return [0, 1, 2, 3, 4, 5].map((i) => head({
+      headline: 'Taylor Backpack has 43 left and runs out in 3 days.',
+      stake_usd: 81967, stake_label: '~$2,928 a day of sales', forecast: 'If nothing changes it is out by Dec 16.',
+      records: [{ type: 'product', key: 'Taylor Backpack' }, { type: 'po', key: "O'Brien-K3" }, { type: 'nope', key: 'x' }],
+      watch: '43', open_href: '/v2/inventory.html?q=Taylor',
+      day: '2026-12-0' + (i + 1), units: 10 + i, stock_left: 43, out_on: '2026-12-16', arrival_label: "O'Brien-K3 says Shipped · was due Nov 16",
+    }));
+  }
+  if (s.includes('DEPTH')) {
+    return [0, 1, 2].map((i) => head({
+      headline: 'Discounts ran 18.5% of gross this week against 15.6% last year.',
+      stake_usd: 75442, stake_label: '$75,442 over 30 days', watch: '18.5', open_href: 'https://evil.example/x',
+      day: '2026-12-0' + (i + 1), pct: 18 + i, last_year_pct: 15,
+    }));
+  }
+  if (s.includes('PACE')) {
+    return [0, 1, 2].map((i) => head({
+      headline: 'Online sales are 20% behind last year this week.', watch: '-20', open_href: '/v2/../secret.html',
+      day: '2026-12-0' + (i + 1), value: 100 + i, last_year: 130,
+    }));
+  }
+  if (s.includes('BILLS')) {
+    return [head({ headline: '$457,263 of bills fall due in the next two weeks.', watch: '457263',
+      day: '2026-12-16', amount: 95184 })];
+  }
+  if (s.includes('ODD')) {
+    return [head({ headline: '<img src=x onerror="window.__PWNED__=1">', watch: 'o', region: 'West', count: 3 })];
+  }
+  if (s.includes('BROKEN')) return [{ day: '2026-12-01', value: 1 }];
+  if (s.includes('FAILS')) return { __error: { message: 'relation does not exist' } };
+  if (s.includes('FULLPAGE')) return Array.from({ length: 1000 }, () => head({ headline: 'Truncated', watch: 't' }));
+  if (s.includes('MATCH')) return [];
+  if (s.includes('CARD_PRODUCT')) {
+    return [{ key: 'Taylor Backpack', name: 'Taylor Glove Leather Backpack', image_url: 'https://cdn.example.com/backpack.jpg',
+      facts: [{ text: '43 on hand', tone: null }, { text: '~21 a day', tone: 'neg' }], as_of: null, open_href: null }];
+  }
+  if (s.includes('CARD_PO')) {
+    return [{ key: "O'Brien-K3", name: "O'Brien-K3", image_url: 'javascript:alert(1)',
+      facts: [{ text: 'says Shipped · unconfirmed', tone: 'claim' }, { text: '27 days late', tone: 'neg' }], as_of: null, open_href: null }];
+  }
+  return [];
+};
+// Every check broken: the page must not read as an all-clear.
+const ALL_BAD = () => ({ __error: { message: 'permission denied' } });
+
+const MARKS = [
+  // Left while bills read 457263 -- they still do, so the story stays quiet.
+  { id: 'm1', check_key: 'money.bills', kind: 'decision', watch_value: '457263', note: 'Bills are scheduled',
+    action_id: null, created_by: USER, created_at: new Date(Date.now() - 3600e3).toISOString(), cleared_at: null, company_entity_id: CO.id },
+  // Left at -15; it is -20 now, so it comes back saying so.
+  { id: 'm2', check_key: 'sales.pace', kind: 'decision', watch_value: '-15', note: 'Pace is fine',
+    action_id: null, created_by: 'someone-else', created_at: new Date(Date.now() - 86400e3).toISOString(), cleared_at: null, company_entity_id: CO.id },
+];
+
+const TABLES = {
+  profiles: [{ id: USER, name: 'Jenny Okafor', email: 'test@example.com', role: 'admin', is_active: true, active_company_id: CO.id }],
+  entity_memberships: [{ user_id: USER, entity_id: CO.id, role: 'admin' }],
+  silo_today_checks: CHECKS,
+  silo_record_types: TYPES,
+  silo_action_capabilities: CAPS,
+  silo_today_marks: MARKS,
+};
+
+const EDGE = {
+  'silo-action-run': [
+    { body: { ok: true, capability: 'set_po_status', needs_input: [{ key: 'value', kind: 'choice', question: 'Move to ...?',
+      choices: [{ value: 'Received', label: 'Received' }, { value: 'Closed', label: 'Closed' }] }] } },
+    { body: { ok: true, action: { id: 'act-1', title: "Move to Received: O'Brien-K3" } } },
+    { body: { ok: true, status: 'done', message: "O'Brien-K3 is now Received" } },
+  ],
+};
+
+const READY = () => {
+  const c = document.querySelector('[data-clock]');
+  return !!c && /^Read /.test(c.textContent) && !document.querySelector('.tc-live--busy');
+};
+const text = (page, sel) => page.$eval(sel, (e) => e.textContent.trim());
+const order = (page) => page.$$eval('.tc-story', (ns) => ns.map((n) => n.dataset.check));
+const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
+  .filter((x) => x.table === 'rpc:chat_run_readonly_query').map((x) => x.args.query));
+
+(async () => {
+  const suite = await startSuite({ viewport: { width: 1440, height: 1000 }, transform });
+  try {
+    const page = await suite.open('/v2/today.html', TABLES,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS }, edge: EDGE });
+    await page.waitForFunction(() => !!document.querySelector('.tc-rec-img'), null, { timeout: 8000 }).catch(() => {});
+
+    // ── 1: biggest stake leads ─────────────────────────────────────────
+    R.test('the lead is the biggest stake, and a check with none ranks after', async () => {});
+    const ord = await order(page);
+    R.eq(ord[0], 'stock.runway', 'the biggest stake in dollars leads');
+    R.eq(ord[1], 'marketing.depth', 'the next stake is next, ahead of a lower slot with no stake');
+    R.ok('a check with no stake comes after every check that has one', ord.indexOf('sales.pace') > ord.indexOf('marketing.depth'));
+    R.eq(await text(page, '.tc-headline'), 'Taylor Backpack has 43 left and runs out in 3 days.', 'its headline is the page headline');
+    R.has(await text(page, '.tc-story--lead'), 'Most at stake');
+    // The mockup's top: the headline with the picture of what it names beside
+    // it, said once -- the lead card below carries the evidence, not a copy.
+    R.eq(await page.getAttribute('.tc-top .tc-hero', 'src'), 'https://cdn.example.com/backpack.jpg',
+      'the lead names a product SILO has a picture of, so the picture sits beside the headline');
+    R.eq(await page.locator('.tc-story--lead .tc-h').count(), 0, 'the lead headline is said once, at the top');
+
+    // ── 2: picture by shape ────────────────────────────────────────────
+    R.test('the picture comes from the shape of the answer', async () => {});
+    R.ok('runway drawn as a picture', await page.locator('[data-check="stock.runway"] svg.tc-viz .tc-drain').count() === 1);
+    R.ok('depth drawn as two lines', await page.locator('[data-check="marketing.depth"] svg.tc-viz polyline').count() === 2);
+    R.ok('an unknown shape is still drawn, as a table', await page.locator('[data-check="odd.shape"] table.tc-table').count() === 1);
+
+    // ── 3: record cards ────────────────────────────────────────────────
+    R.test('a record a story names gets its own card', async () => {});
+    const cardQs = (await queries(page)).filter((s) => s.includes('CARD_'));
+    R.eq(cardQs.length, 2, 'one card query per record type, none for a type nobody declared');
+    const poQ = cardQs.find((s) => s.includes('CARD_PO')) || '';
+    R.has(poQ, "array['O''Brien-K3']::text[]", "a record's name is quoted, its own quote doubled");
+    R.ok('the placeholder is gone', !poQ.includes('{{keys}}') && !poQ.includes('{{company}}'));
+    R.eq(await page.getAttribute('[data-check="stock.runway"] .tc-rec-img', 'src'), IMG, 'the product photo is drawn');
+    R.eq(await page.locator('.tc-rec-img[src^="javascript"]').count(), 0, 'a non-https image never becomes an image');
+    R.ok('a card with no usable picture has a glyph instead', await page.locator('[data-check="stock.runway"] .tc-rec-glyph').count() >= 1);
+    R.has(await text(page, '[data-check="stock.runway"] .tc-fact--claim'), 'says Shipped',
+      'a status the record claims is drawn as a claim, not a fact');
+
+    // ── 4: counted, not dropped ────────────────────────────────────────
+    R.test('a broken, failed or truncated check is counted', async () => {});
+    const quiet = (await page.$$eval('.tc-quiet', (ns) => ns.map((n) => n.textContent))).join(' | ');
+    R.has(quiet, '3 checks could not be read', 'contract broken + query failed + full page = 3');
+    R.ok('a truncated answer is never drawn', await page.locator('[data-check="bad.full"]').count() === 0);
+    R.has(await text(page, '[data-clock]'), '3 could not be read');
+
+    // ── 5: decisions ───────────────────────────────────────────────────
+    R.test('a decision quiets a story only while its watch holds', async () => {});
+    R.eq(await page.locator('[data-check="money.bills"]').count(), 0, 'left, and nothing moved: quiet');
+    R.has(quiet, '1 story is left until it moves');
+    R.has(await text(page, '[data-check="sales.pace"] .tc-reopened'), 'Reopened', 'left, but it moved: back, saying so');
+
+    // ── 7: scope, text, links ──────────────────────────────────────────
+    R.test('every query is scoped, hostile text is text, links are our own', async () => {});
+    const all = await queries(page);
+    R.ok('every query names the active company', all.length > 0 && all.every((s) => s.includes(`'${CO.id}'::uuid`) && !s.includes('{{company}}')));
+    R.ok('a hostile headline renders as text', await page.evaluate(() => !window.__PWNED__
+      && !document.querySelector('.tc-story img[onerror]')));
+    R.has(await text(page, '[data-check="odd.shape"] .tc-h'), '<img', 'and reads as the text it is');
+    R.eq(await page.getAttribute('[data-check="stock.runway"] .tc-open', 'href'), '/v2/inventory.html?q=Taylor', 'our own page links');
+    R.eq(await page.locator('[data-check="marketing.depth"] .tc-open').count(), 0, 'another site never becomes a link');
+    R.eq(await page.locator('[data-check="sales.pace"] .tc-open').count(), 0, 'nor a path that climbs out of /v2/');
+
+    // ── 6: In motion ───────────────────────────────────────────────────
+    R.test('SILO offers what the records allow, and nothing runs without a press', async () => {});
+    const offers = await page.$$eval('.tc-card--offer p', (ns) => ns.map((n) => n.textContent));
+    R.ok('an offer for each capability on the PO the lead names', offers.includes("Move the purchase order · O'Brien-K3")
+      && offers.includes("Send the purchase order · O'Brien-K3"), JSON.stringify(offers));
+    R.ok('nothing for a table no record here lives on', !offers.some((o) => /task/.test(o)));
+    R.eq(await page.evaluate(() => (window.__EDGE_CALLS__ || []).length), 0, 'nothing called before a press');
+    await page.click('.tc-card--offer:has-text("Move the purchase order") button');
+    await page.waitForFunction(() => !!document.querySelector('.tc-choices button'));
+    let calls = await page.evaluate(() => window.__EDGE_CALLS__);
+    R.eq(calls[0].body.mode, 'draft', 'Prepare asks for a DRAFT');
+    R.eq(calls[0].body.capability, 'set_po_status');
+    R.eq(calls[0].body.target, "O'Brien-K3", 'about the record the story named');
+    R.eq(calls[0].headers.apikey, 'fake-anon-key', 'carrying the project key the gateway needs');
+    await page.click('.tc-choices button:has-text("Received")');
+    await page.waitForFunction(() => !!document.querySelector('.tc-card--ready .bcn-btn--primary'));
+    calls = await page.evaluate(() => window.__EDGE_CALLS__);
+    R.eq(JSON.stringify(calls[1].body.inputs), '{"value":"Received"}', 'the answer goes back with the draft');
+    await page.waitForTimeout(300);
+    R.eq(await page.evaluate(() => window.__EDGE_CALLS__.length), 2, 'a prepared card waits for Approve');
+    R.has(await text(page, '.tc-card--ready'), 'Nothing changes until you press');
+    await page.click('.tc-card--ready .bcn-btn--primary');
+    await page.waitForFunction(() => !!document.querySelector('.tc-card--done'));
+    calls = await page.evaluate(() => window.__EDGE_CALLS__);
+    R.eq(calls[2].body.action_id, 'act-1', 'Approve runs that card and nothing else');
+    const watch = await page.evaluate(() => (window.__QUERIES__ || [])
+      .filter((x) => x.table === 'silo_today_marks' && x._op === 'insert').map((x) => x.rows));
+    R.eq(watch.length, 1, 'once done, SILO watches the outcome');
+    R.eq(watch[0].kind, 'watch');
+    R.eq(watch[0].watch_value, '43', 'against the value the story read when it acted');
+    R.has(await text(page, '[data-motion]'), 'Watching · no change yet');
+
+    R.test('"Leave it" remembers the decision and the story goes quiet', async () => {});
+    await page.click('[data-check="marketing.depth"] .tc-leave');
+    await page.waitForFunction(() => !document.querySelector('[data-check="marketing.depth"]'));
+    const dec = await page.evaluate(() => (window.__QUERIES__ || [])
+      .filter((x) => x.table === 'silo_today_marks' && x._op === 'insert').map((x) => x.rows).pop());
+    R.eq(dec.kind, 'decision');
+    R.eq(dec.watch_value, '18.5', 'held against the value it was left at');
+    R.eq(dec.company_entity_id, CO.id);
+    R.ok('only your own decision offers to bring it back',
+      await page.locator('.tc-card--decided:has-text("by a teammate") button').count() === 0
+      && await page.locator('.tc-card--decided:has-text("by you") button').count() >= 1);
+
+    // ── 9: layout ──────────────────────────────────────────────────────
+    R.test('indented like the page title', async () => {});
+    const lefts = await page.evaluate(() => ({
+      title: document.querySelector('.bcn-header-title').getBoundingClientRect().left,
+      head: document.querySelector('.tc-headline').getBoundingClientRect().left,
+    }));
+    R.ok('the headline starts no further left than the title', lefts.head >= lefts.title - 1, JSON.stringify(lefts));
+    await page.close();
+
+    R.test('no overflow at 390px', async () => {});
+    const phone = await suite.context.newPage();
+    await phone.setViewportSize({ width: 390, height: 900 });
+    await phone.close();
+    const narrow = await suite.open('/v2/today.html', TABLES,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS } });
+    await narrow.setViewportSize({ width: 390, height: 900 });
+    await narrow.waitForTimeout(200);
+    R.ok('no horizontal overflow', await narrow.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+    await narrow.close();
+
+    // ── 4b: nothing readable is not an all-clear ───────────────────────
+    R.test('a page that read nothing never says nothing needs you', async () => {});
+    const bad = await suite.open('/v2/today.html', TABLES,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ALL_BAD } });
+    R.has(await text(bad, '.tc-empty'), 'None of the checks could be read');
+    await bad.close();
+
+    // ── 8: listing match ───────────────────────────────────────────────
+    R.test('the listing match never confirms a tie, and says how many', async () => {});
+    // Serialised into the page, so the counts are literals in each.
+    const MATCH3 = (args) => {
+      if (!String(args.query).includes('MATCH')) return [];
+      return [0, 1, 2].map((i) => ({
+        headline: 'Tech Travel has products with no listing linked.', stake_usd: 9000, watch: '3',
+        records: [], as_of: null, open_href: null, stake_label: null, forecast: null,
+        left_label: 'Hoodie ' + i, right_label: 'Game Day Hoodie ' + i, value: 10, readiness_id: 'r-' + i,
+        others: i < 2 ? 1 : 0, reason: 'same garment',
+      }));
+    };
+    const MATCH51 = (args) => {
+      if (!String(args.query).includes('MATCH')) return [];
+      return Array.from({ length: 51 }, (_, i) => ({
+        headline: 'Tech Travel has products with no listing linked.', stake_usd: 9000, watch: '51',
+        records: [], as_of: null, open_href: null, stake_label: null, forecast: null,
+        left_label: 'Hoodie ' + i, right_label: 'Game Day Hoodie ' + i, value: 10, readiness_id: 'r-' + i,
+        others: 0, reason: 'same garment',
+      }));
+    };
+    const tie = await suite.open('/v2/today.html', TABLES,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: MATCH3, silo_confirm_launch_listings: (a) => a.p_pairs.length } });
+    R.eq(await text(tie, '.tc-match-act button'), 'Confirm this listing', 'two ties of three leave one to confirm');
+    await tie.click('.tc-match-act button');
+    await tie.waitForFunction(() => (window.__QUERIES__ || []).some((x) => x.table === 'rpc:silo_confirm_launch_listings'));
+    const sent = await tie.evaluate(() => (window.__QUERIES__ || []).filter((x) => x.table === 'rpc:silo_confirm_launch_listings')[0].args.p_pairs);
+    R.eq(JSON.stringify(sent), '[{"readiness_id":"r-2","listing_title":"Game Day Hoodie 2"}]', 'and only that one is sent');
+    await tie.close();
+    const many = await suite.open('/v2/today.html', TABLES,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: MATCH51 } });
+    R.eq(await text(many, '.tc-match-act button'), 'Confirm the first 50', 'a press that links 50 of 51 never says "all"');
+    await many.close();
+  } catch (err) {
+    R.ok('suite ran without throwing', false, err && err.stack);
+  } finally {
+    await suite.close();
+  }
+  const out = R.summary();
+  process.exit(out.fail ? 1 : 0);
+})();
