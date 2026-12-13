@@ -566,7 +566,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
   // at 1400 further down.
   const suite = await startSuite({ viewport: { width: 820, height: 1000 }, transform });
   try {
-    const page = await suite.open('/v2/today.html', TABLES,
+    const page = await suite.open('/v2/today-board.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS } });
 
     // ── 1: already full, and not a department menu ─────────────────────
@@ -848,7 +848,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     // answering differently. This is the whole point of the page: a board
     // that reads identically every morning is the staleness v4 exists to end.
     R.test('a check whose answer changed since this browser last read it is lit', async () => {});
-    const again = await suite.open('/v2/today.html', TABLES,
+    const again = await suite.open('/v2/today-board.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS_LATER } });
     await again.waitForFunction(() => !!document.querySelector('.tb-moved-tag'));
     const movedRows = await again.$$eval('.tb-ev .tb-moved-tag',
@@ -865,7 +865,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
 
     // ── 5 again: a job whose every block failed ────────────────────────
     R.test('a job whose every block failed says so, instead of a false answer', async () => {});
-    const allBad = await suite.open('/v2/today.html', {
+    const allBad = await suite.open('/v2/today-board.html', {
       ...TABLES,
       silo_board_blocks: [
         { block_key: 'bad.one', job_key: 'job.launch', slot: 10, kind: 'decision', title: null, subtitle: null,
@@ -884,7 +884,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
 
     // ── no job at all ──────────────────────────────────────────────────
     R.test('a workspace with no job is told nothing was looked at', async () => {});
-    const noJob = await suite.open('/v2/today.html', { ...TABLES, silo_board_jobs: [], silo_board_blocks: [] },
+    const noJob = await suite.open('/v2/today-board.html', { ...TABLES, silo_board_jobs: [], silo_board_blocks: [] },
       { cachedCompany: CO, rpc: { chat_run_readonly_query: ANSWERS },
         ready: () => !!document.querySelector('#tb-root .tb-empty') });
     const none = await noJob.$eval('#tb-root', (e) => e.textContent);
@@ -896,7 +896,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     // Blake, 2026-12-12: "Should be owner executive cant just be one person?"
     // and "Def cool how to ensure all be captured".
     R.test('the switcher names audiences, and each one is a loop', async () => {});
-    const loops = await suite.open('/v2/today.html', TABLES2,
+    const loops = await suite.open('/v2/today-board.html', TABLES2,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS2 } });
     await loops.setViewportSize({ width: 1400, height: 1000 });
     const seg = await loops.$$eval('.tb-segbtn', (ns) => ns.map((n) => n.textContent.trim() + ':'
@@ -1033,7 +1033,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     await loops.close();
 
     R.test('a lens that could not be read says so, rather than reading as covered', async () => {});
-    const badCov = await suite.open('/v2/today.html', TABLES2,
+    const badCov = await suite.open('/v2/today-board.html', TABLES2,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS2_BADCOV } });
     await badCov.click('#tb-lens');
     await badCov.waitForFunction(() => !!document.querySelector('.tb-cov .tb-empty'));
@@ -1043,7 +1043,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     await badCov.close();
 
     R.test('a product sold under another name is offered its listing, and one press links it', async () => {});
-    const gap = await suite.open('/v2/today.html', TABLES3,
+    const gap = await suite.open('/v2/today-board.html', TABLES3,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS3, silo_confirm_launch_listings: CONFIRM_OK } });
     await gap.waitForFunction(() => !!document.querySelector('.tb-match'));
     R.has(await text(gap, '.tb-decision-head'), 'is linked to the listing it sells under',
@@ -1086,7 +1086,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     await gap.close();
 
     R.test('with a real stock problem too, the decision keeps the one primary press', async () => {});
-    const both = await suite.open('/v2/today.html', TABLES3,
+    const both = await suite.open('/v2/today-board.html', TABLES3,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS3_BOTH } });
     await both.waitForFunction(() => !!document.querySelector('.tb-match'));
     R.eq(await both.locator('#tb-root .bcn-btn--primary:visible').count(), 1, 'one primary, not two');
@@ -1097,7 +1097,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     await both.close();
 
     R.test('more than one call can link says so, and links exactly that many', async () => {});
-    const many = await suite.open('/v2/today.html', TABLES3,
+    const many = await suite.open('/v2/today-board.html', TABLES3,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS3_MANY, silo_confirm_launch_listings: CONFIRM_OK } });
     await many.waitForFunction(() => !!document.querySelector('.tb-match'));
     R.eq(await text(many, '#tb-match-all'), 'Confirm the first 50',
@@ -1113,7 +1113,7 @@ const keys = (page) => page.$$eval('#tb-root [data-block]', (ns) => ns.map((n) =
     await many.close();
 
     R.test('a refused link says nothing was linked and leaves the offers up', async () => {});
-    const refused = await suite.open('/v2/today.html', TABLES3,
+    const refused = await suite.open('/v2/today-board.html', TABLES3,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS3, silo_confirm_launch_listings: CONFIRM_REFUSED } });
     await refused.waitForFunction(() => !!document.querySelector('.tb-match'));
     await refused.click('.tb-match tr[data-readiness="r-1"] button');
