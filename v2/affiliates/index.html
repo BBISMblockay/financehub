@@ -40,6 +40,17 @@
     .af-set-unit { display: flex; align-items: center; gap: 8px; }
     .af-set-unit .af-set-input { max-width: 7.5rem; font-family: var(--bcn-mono); }
     .af-set-unit span { font-size: 12px; color: var(--bcn-ink-3); }
+    /* Payout blocks: four measured numbers, the rules, then the sources the
+       journeys show. Dense -- same type scale as the rest of Setup. */
+    .af-blk-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; margin: -4px 0 12px; background: var(--bcn-border); border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius-sm); overflow: hidden; }
+    @media (min-width: 720px) { .af-blk-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+    /* --bcn-sunken, never --bcn-band: the band is near-black in BOTH themes and
+       carries its own ink, so page ink on it is black-on-black in light. */
+    .af-blk-kpi { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; background: var(--bcn-sunken); color: var(--bcn-ink-2); }
+    .af-blk-kpi span { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--bcn-ink-3); }
+    .af-blk-kpi b { font-size: 16px; font-weight: 500; font-family: var(--bcn-mono); color: var(--bcn-ink); }
+    .af-blk-add { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 10px 0 2px; }
+    @media (min-width: 720px) { .af-blk-add { grid-template-columns: 1.1fr 1.6fr 1fr 1fr 1fr .9fr auto; align-items: center; } }
     .af-set-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
     .af-set-tags span { font-size: 11px; padding: 2px 8px; border-radius: var(--bcn-radius-sm); background: var(--bcn-sunken); color: var(--bcn-ink-2); }
     .af-progpick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

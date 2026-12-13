@@ -15,6 +15,10 @@
  *   - the affiliate pages carry no SILO navigation.
  *
  * Mutations (each must fail at least one assertion):
+ *   AFFILIATE_UI_MUTATION=blocksalwayson SILO's coupon list is copied in switched ON
+ *   AFFILIATE_UI_MUTATION=blocksnoapply  a rule is switched on and the ledger is left until tonight
+ *   AFFILIATE_UI_MUTATION=blockspaidlabel commission already paid out reads as not paid
+ *   AFFILIATE_UI_MUTATION=blocksloudfail a workspace without the migration is told something failed
  *   AFFILIATE_UI_MUTATION=endnoshopify ending an affiliate leaves their code working in Shopify
  *   AFFILIATE_UI_MUTATION=endretry    a retry after a half-done ending never reaches Shopify
  *   AFFILIATE_UI_MUTATION=poststate   a post dialog offers decisions the server refuses for that state
@@ -386,6 +390,10 @@ const MUTATIONS = {
   seednopathui: ['/affiliates/portal.html', "  if (i.seedable === false) return '';\n", ''],
   seedstick: ['/affiliates/portal.html', "    document.querySelectorAll('[data-seed]').forEach((x) => { if (seedFor(x.dataset.seed)) x.outerHTML = seedBtn({ kind: 'product', id: x.dataset.seed }); });\n", ''],
   seedqall: ['/affiliates/studio.js', "    const ids = (S.d.seeds || []).filter((x) => x.state === 'requested').map((x) => x.id);", "    const ids = (S.d.seeds || []).map((x) => x.id);"],
+  blocksalwayson: ['/affiliates/studio.js', "touch: 'last', active: false, created_by: me.id }));", "touch: 'last', active: true, created_by: me.id }));"],
+  blocksnoapply: ['/affiliates/studio.js', "    const a = await db.rpc('affiliate_accrue_commissions', { p_program: id, p_from: from, p_to: to });\n    if (a.error) failed += 1;\n", ''],
+  blockspaidlabel: ['/affiliates/studio-core.js', "  if (row?.blocked_rule_id && b?.earns) return { label: 'Paid before this rule', earns: true };\n", ''],
+  blocksloudfail: ['/affiliates/studio.js', "    if (r.error && keys[i] === 'blocks') { d.blocks = null; return; }\n", ''],
   seedloudfail: ['/affiliates/studio.js', "    if (r.error && keys[i] === 'seeds') { d.seeds = null; return; }\n", ''],
   claimany: ['/affiliates/portal.html', '    const item = (FEED?.items || []).find((x) => x.id === id);', '    const item = (FEED?.items || [])[0];'],
   launchpushui: ['/affiliates/portal.html', "${copyBtn(i.link, 'Copy my link', 'ghost')}</div></div>`;", "${copyBtn(i.link, 'Copy my link', 'ghost')}</div>${(i.push || []).map((p) => esc(p.title)).join(', ')}</div>`;"],
@@ -3167,6 +3175,103 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.has(rtext, 'Earns: credited by link', 'Records names a link-credited order as one that earns');
     R.has(rtext, 'pat10', 'and shows the campaign that named the rep, where a code would be');
     await link.close();
+
+    // ── Payout blocks (20261213060000) ────────────────────────────────────
+    // Sources whose orders never pay a rep and never count as revenue. Rules
+    // ship OFF, so the page's job is to show what each one has held, to make
+    // switching one on one press, and never to read money already paid out as
+    // "not paid".
+    const BRULE = 'bbbbbbbb-1111-4111-8111-000000000001';
+    const blockTables = { ...qTables,
+      affiliate_payout_blocks: [
+        { id: BRULE, company_entity_id: CO, program_id: null, kind: 'channel', pattern: 'Shop App', label: 'Shop App', match_mode: 'exact', touch: 'last', effective_from: '2026-12-01', active: true, created_at: now },
+        { id: 'bbbbbbbb-1111-4111-8111-000000000002', company_entity_id: CO, program_id: null, kind: 'referrer_host', pattern: 'capitaloneshopping.com', label: 'Capital One Shopping', match_mode: 'suffix', touch: 'last', effective_from: null, active: false, created_at: now }],
+      affiliate_payout_block_effect_v: [
+        { company_entity_id: CO, rule_id: BRULE, orders_held: 3, orders_paid_before_rule: 1, affiliates: 1, revenue_not_credited_cents: 30000, commission_reversed_cents: 3000, first_order_day: DAY_A2, last_order_day: DAY_A1 }],
+      affiliate_payout_block_candidates_v: [
+        { company_entity_id: CO, program_id: PROG, kind: 'referrer_host', value: 'simplycodes.com', orders: 4, orders_blocked: 0, base_cents: 24000, first_order_day: DAY_A2, last_order_day: DAY_A1, blocked: false },
+        { company_entity_id: CO, program_id: PROG, kind: 'channel', value: 'shop app', orders: 3, orders_blocked: 3, base_cents: 0, first_order_day: DAY_A2, last_order_day: DAY_A1, blocked: true }],
+      silo_coupon_source_catalog: [
+        { slug: 'honey', label: 'Honey', kind: 'referrer_host', pattern: 'joinhoney.com', match_mode: 'suffix', note: null, active: true },
+        { slug: 'rakuten', label: 'Rakuten', kind: 'referrer_host', pattern: 'rakuten.com', match_mode: 'suffix', note: null, active: true }],
+      affiliate_attributions: [...qTables.affiliate_attributions,
+        { id: 'aB', company_entity_id: CO, program_id: PROG, affiliate_id: AFF, order_id: '1701', order_number: '#1701', order_day: DAY_A1, order_currency: 'USD',
+          codes_on_order: 1, matched_code: 'PAT10', basis: 'blocked_source', blocked_rule_id: BRULE, blocked_value: 'shop app', blocked_prior_basis: 'single_affiliate_code',
+          gross_subtotal_cents: 9600, refunded_subtotal_cents: 0, commissionable_cents: 0 },
+        { id: 'aP', company_entity_id: CO, program_id: PROG, affiliate_id: AFF, order_id: '1702', order_number: '#1702', order_day: DAY_A1, order_currency: 'USD',
+          codes_on_order: 1, matched_code: 'PAT10', basis: 'single_affiliate_code', blocked_rule_id: BRULE, blocked_value: 'shop app',
+          gross_subtotal_cents: 6200, refunded_subtotal_cents: 0, commissionable_cents: 6200 }] };
+
+    // Setup, waiting on a row every program has -- these fixtures carry no
+    // auto-pay columns, so #rowAutoPay is not the thing to wait for.
+    const toBlocks = async (pg) => { await pg.click('#tabs [data-tab="program"]'); await pg.waitForSelector('#pGrace', { timeout: 5000 }); };
+    // A workspace whose database is behind sees no card at all, and no
+    // complaint: the rules simply do not exist yet.
+    const blkBehind = await suite.open('/v2/affiliates/index.html', blockTables,
+      { ready, broken: ['affiliate_payout_blocks'], rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+    blkBehind.on('pageerror', (e) => errors.push(e.message));
+    await toBlocks(blkBehind);
+    const behindText = await text(blkBehind, '#programBody');
+    R.not(behindText, 'Payout blocks', 'no payout blocks card before the migration');
+    R.not(behindText, 'could not be read', 'and the rest of Setup is not disturbed by it');
+    await blkBehind.close();
+
+    const blk = await suite.open('/v2/affiliates/index.html', blockTables,
+      { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true, // RPC fixtures cross into the page as SOURCE, so a plain object becomes
+        // "[object Object]" and the page throws: a function is the shape here.
+        affiliate_apply_payout_blocks: () => ({ orders_blocked: 2, orders_released: 0 }),
+        affiliate_accrue_commissions: () => ({ entries_reduced: 2 }) } });
+    blk.on('pageerror', (e) => errors.push(e.message));
+    await toBlocks(blk);
+    await blk.waitForFunction(() => /Payout blocks/.test(document.getElementById('programBody')?.textContent || ''), null, { timeout: 5000 });
+    const btext = await text(blk, '#programBody');
+    R.has(btext, 'Shop App', 'the rule is named the way a person wrote it, not by a channel id');
+    R.has(btext, 'Commission not paid', 'what the rules have held back is on the card');
+    R.has(btext, '$30.00', 'the commission a rule took back is the measured number');
+    R.has(btext, 'simplycodes.com', 'a source the journeys show, with no rule yet, is offered');
+    R.not(btext, 'shop app', 'a source a rule already covers is not offered again');
+    // One press switches a rule on, and the money moves with it: the same
+    // pass the nightly run calls, then the accrual that appends the reversal.
+    await blk.click('#programBody [data-act="block-toggle"][data-id="bbbbbbbb-1111-4111-8111-000000000002"]');
+    await blk.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_payout_blocks' && q._op === 'update' && q.patch?.active === true), null, { timeout: 5000 });
+    await blk.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'rpc:affiliate_apply_payout_blocks'), null, { timeout: 5000 });
+    R.ok('switching a rule on applies it and accrues, so the ledger agrees with the screen',
+      await blk.evaluate(() => {
+        const names = window.__QUERIES__.filter((q) => q._op === 'rpc').map((q) => q.table);
+        return names.includes('rpc:affiliate_apply_payout_blocks') && names.includes('rpc:affiliate_accrue_commissions')
+          && names.indexOf('rpc:affiliate_apply_payout_blocks') < names.lastIndexOf('rpc:affiliate_accrue_commissions');
+      }));
+    // SILO's starter list is copied in OFF: a person decides which matter.
+    await blk.click('#programBody [data-act="block-seed"]');
+    await blk.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_payout_blocks' && q._op === 'insert'), null, { timeout: 5000 });
+    const seeded = await blk.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_payout_blocks' && q._op === 'insert').pop().rows);
+    R.ok('every source copied from SILO\u2019s list arrives switched off',
+      Array.isArray(seeded) && seeded.length === 2 && seeded.every((r) => r.active === false));
+    await blk.close();
+
+    // Records: a blocked order says which source, and an order whose
+    // commission was already PAID before the rule existed does not read as
+    // unpaid -- SILO never claws that back.
+    const blkRec = await suite.open('/v2/affiliates/index.html', blockTables,
+      { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+    blkRec.on('pageerror', (e) => errors.push(e.message));
+    await openRecords(blkRec);
+    await recTab(blkRec, 'orders');
+    await blkRec.waitForFunction(() => /#1701/.test(document.getElementById('recordsBody')?.textContent || ''), null, { timeout: 5000 });
+    const brec = await text(blkRec, '#recordsBody');
+    R.has(brec, 'Not paid: shop app', 'a blocked order names the source it was blocked on');
+    R.has(brec, 'Paid before this rule', 'and money already paid out is not presented as unpaid');
+    await blkRec.close();
+
+    // A member sees the rules and none of the presses that change them.
+    const blkMember = await suite.open('/v2/affiliates/index.html', blockTables,
+      { ready, rpc: { can_manage_affiliate_programs: false, can_approve_affiliate_commissions: false } });
+    blkMember.on('pageerror', (e) => errors.push(e.message));
+    await blkMember.click('#tabs [data-tab="program"]');
+    await blkMember.waitForFunction(() => /Payout blocks/.test(document.getElementById('programBody')?.textContent || ''), null, { timeout: 5000 });
+    R.ok('a member is offered no press that would stop paying somebody',
+      await blkMember.evaluate(() => !document.querySelector('#programBody [data-act="block-toggle"], #programBody [data-act="block-add"], #programBody [data-act="block-seed"], #programBody [data-act="block-remove"]')));
+    await blkMember.close();
 
     // ── Product seeding, the brand's side ─────────────────────────────────
     // Requests are approved from Home in one press; Records → Products lists

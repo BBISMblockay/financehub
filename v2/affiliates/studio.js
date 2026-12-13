@@ -4,7 +4,7 @@
 // this file is a permission: hiding a button is convenience, the database
 // decides. Pure logic (money, CSV, validation, labels) is in studio-core.js.
 import {
-  formatMoney, minorUnits, parseMajorToMinor, describeCommission, basisLabel, BASIS_LABELS, validateProgram, slugify,
+  formatMoney, minorUnits, parseMajorToMinor, describeCommission, basisLabel, validateProgram, slugify,
   toCsv, IMPORT_TEMPLATE, fillTemplate, outreachTemplate, templateRow, prospectEditRow, asWebUrl, liveCodeCount, affiliatePhotoUrl, OUTREACH_HEADER, outreachRows, sha256Hex, PAYOUT_HEADER, payoutRows,
   linkUrl, affiliateLink, storeLinkFor, applyUrl, stageLabels, safeHref, SEARCH_COUNTRIES, SEARCH_LANGUAGES, countryName, languageName, friendlySearchError,
   parseCsv, parseRepImport, REP_IMPORT_TEMPLATE, chunk, runKindLabel, followersFrom, creatorStats, prospectPhotoUrl, sourceLabel, pastCustomerBadge,
@@ -17,6 +17,7 @@ import {
   customerSocialView, customerScanLine, huntLine, huntProgress, LIKELY_SCORE, liveScan, scanTermsFromRead, huntCounts,
   researchPhase, discoveryRunLine, fmtElapsed, RESEARCH_STALE_MS, prospectIsNew, newFoundCount,
   postPlatform, postStats, compactCount, clockDuration, POST_SORTS, sortPosts, offerOpen, postNeedsStats, parseSiloPeople, askSources,
+  attributionVerdict, BLOCK_KINDS, BLOCK_KIND_LABEL, BLOCK_MATCH_MODES, blockWhere,
 } from './studio-core.js';
 
 const $ = (id) => document.getElementById(id);
@@ -808,6 +809,13 @@ async function loadProgramData() {
     payConn: db.from('affiliate_payout_connection_status_v').select('*').eq('provider', 'paypal').maybeSingle(),
     payAccounts: db.from('affiliate_payout_accounts').select('affiliate_id, payout_email, provider')
       .eq('company_entity_id', CO).eq('provider', 'paypal'),
+    // Payout blocks (20261213060000) and the sources a rule could still
+    // cover. Both fail-soft: before the migration there is no table, and
+    // Setup simply has no Payout blocks card. The rules are read COMPANY-wide
+    // even on one program, because a rule with no program is every program's.
+    blocks: db.from('affiliate_payout_blocks').select('*').eq('company_entity_id', CO).order('created_at', { ascending: true }),
+    blockCandidates: by('affiliate_payout_block_candidates_v'),
+    blockEffect: db.from('affiliate_payout_block_effect_v').select('*').eq('company_entity_id', CO),
     // The Friday auto-pay log (20261203080000). Fail-soft: before the
     // migration there is no table, and Money simply has no auto-pay card.
     autopayRuns: by('affiliate_autopay_runs').order('ran_for_date', { ascending: false }).limit(60),
@@ -843,6 +851,10 @@ async function loadProgramData() {
     // Before 20261203080000 there is no auto-pay log. An empty list is the
     // right answer then, and Money leaves the card out.
     if (r.error && keys[i] === 'autopayRuns') { d.autopayRuns = []; return; }
+    // Before 20261213060000 there are no payout block rules, and no card.
+    if (r.error && keys[i] === 'blocks') { d.blocks = null; return; }
+    if (r.error && keys[i] === 'blockCandidates') { d.blockCandidates = []; return; }
+    if (r.error && keys[i] === 'blockEffect') { d.blockEffect = []; return; }
     if (r.error) failed.push(`${keys[i]}: ${r.error.message}`);
   });
   // Could not read the whole list: nobody is offered to another program
@@ -2825,9 +2837,101 @@ function renderProgram(isNew = S.creating) {
   const create = isNew && MANAGE ? `<div class="af-settings-save">${btn('Create program', 'save-program', {}, 'primary')}${S.programs.length ? btn('Cancel', 'cancel-new', {}, 'surface') : ''}</div>` : '';
   const saved = !isNew && MANAGE ? '<span class="af-set-saved" id="setSaved" aria-live="polite"></span>' : '';
   $('programBody').innerHTML = `<div class="af-settings">${saved}
-    <div class="af-settings-col">${program}${storesCard(p, dis)}${pay}${seeding}${codes}${create}</div>
+    <div class="af-settings-col">${program}${storesCard(p, dis)}${pay}${seeding}${codes}${blocksCard(p)}${create}</div>
     <div class="af-settings-col">${joins}${recruit}${auto}${message}${terms}${access}</div></div>`;
   syncCommissionFields();
+}
+
+// ── Payout blocks ──────────────────────────────────────────────────────────
+// Sources whose orders never pay a rep and never count as what that rep
+// generated. Data, per workspace: a rule names a channel, a referring site, a
+// journey source, a utm source or a marker in the landing page. Title, rows,
+// actions -- what each rule has held back is the measured number from
+// affiliate_payout_block_effect_v, never a count of whatever is loaded here.
+const hasPayoutBlocks = () => Array.isArray(S.d?.blocks);
+function blocksCard(p) {
+  if (!hasPayoutBlocks() || !p?.id) return '';
+  const rules = S.d.blocks || [];
+  const effect = Object.fromEntries((S.d.blockEffect || []).map((x) => [x.rule_id, x]));
+  const progName = (id) => (id ? (S.programs.find((x) => x.id === id)?.name || 'One program') : 'All');
+  const cur = p.currency || 'USD';
+  const on = rules.filter((r) => r.active);
+  const held = on.reduce((n, r) => n + Number(effect[r.id]?.orders_held || 0), 0);
+  const notCredited = on.reduce((n, r) => n + Number(effect[r.id]?.revenue_not_credited_cents || 0), 0);
+  const reversed = on.reduce((n, r) => n + Number(effect[r.id]?.commission_reversed_cents || 0), 0);
+  const kpis = `<div class="af-blk-kpis">${[
+    ['Rules on', num(on.length)],
+    ['Orders held', num(held)],
+    ['Commission not paid', formatMoney(reversed, cur)],
+    ['Revenue not credited', formatMoney(notCredited, cur)],
+  ].map(([k, v]) => `<div class="af-blk-kpi"><span>${esc(k)}</span><b class="bcn-mono">${esc(v)}</b></div>`).join('')}</div>`;
+  const ruleRows = table([
+    { left: true, h: 'Block', f: (r) => `<span class="af-mono">${esc(r.label || r.pattern)}</span>${r.label && r.label !== r.pattern ? `<div class="af-sub af-mono">${esc(r.pattern)}</div>` : ''}` },
+    { left: true, h: 'Where', f: (r) => `${esc(BLOCK_KIND_LABEL[r.kind] || r.kind)}<div class="af-sub">${esc(blockWhere(r))}</div>` },
+    { left: true, h: 'Program', f: (r) => esc(progName(r.program_id)) },
+    { num: true, h: 'Held', f: (r) => `${num(effect[r.id]?.orders_held || 0)}<div class="af-sub">${esc(formatMoney(effect[r.id]?.commission_reversed_cents || 0, cur))}</div>` },
+    { num: true, h: 'Paid before', f: (r) => num(effect[r.id]?.orders_paid_before_rule || 0) },
+    { left: true, h: 'From', f: (r) => (r.effective_from ? fmtDate(r.effective_from) : 'Any order') },
+    { h: '', f: (r) => `<div class="af-rowacts">${MANAGE ? btn(r.active ? 'On' : 'Off', 'block-toggle', { id: r.id }, r.active ? 'primary' : 'surface') : pill(r.active ? 'On' : 'Off', r.active ? 'pos' : '')}${MANAGE ? btn('Remove', 'block-remove', { id: r.id }, 'surface', { confirm: true }) : ''}</div>` },
+  ], rules, 'No rules yet.');
+  // What the journeys and channels of this program's own attributed orders
+  // actually show, so nobody has to know a domain to ban it. Only sources no
+  // rule covers, worth most first.
+  const seen = (S.d.blockCandidates || [])
+    .filter((c) => !c.blocked && c.kind !== 'landing_param')
+    .sort((a, b) => Number(b.base_cents || 0) - Number(a.base_cents || 0))
+    .slice(0, S.blocksAll ? 50 : 8);
+  const seenRows = seen.length ? table([
+    { left: true, h: 'Source', f: (c) => `<span class="af-mono">${esc(c.value)}</span>` },
+    { left: true, h: 'Where', f: (c) => esc(BLOCK_KIND_LABEL[c.kind] || c.kind) },
+    { num: true, h: 'Orders', f: (c) => num(c.orders) },
+    { num: true, h: 'Base', f: (c) => esc(formatMoney(c.base_cents, cur)) },
+    { left: true, h: 'Last', f: (c) => fmtDate(c.last_order_day) },
+    { h: '', f: (c) => `<div class="af-rowacts">${MANAGE ? btn('Block', 'block-add-seen', { kind: c.kind, v: c.value }, 'surface') : ''}</div>` },
+  ], seen, '') : '';
+  const add = MANAGE ? `<div class="af-blk-add">
+    <select class="bcn-field" id="blkKind" aria-label="What to read">${BLOCK_KINDS.map(([v, l]) => `<option value="${v}">${esc(l)}</option>`).join('')}</select>
+    ${input('blkPattern', 'placeholder="capitaloneshopping.com" aria-label="Source"')}
+    <select class="bcn-field" id="blkMode" aria-label="How to match">${BLOCK_MATCH_MODES.map(([v, l]) => `<option value="${v}"${v === 'suffix' ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>
+    <select class="bcn-field" id="blkTouch" aria-label="Which visit"><option value="last">Last click</option><option value="any">Any touch</option></select>
+    <select class="bcn-field" id="blkScope" aria-label="Which programs"><option value="">All programs</option><option value="${esc(p.id)}">${esc(p.name || 'This program')}</option></select>
+    ${input('blkFrom', 'type="date" aria-label="From"')}
+    ${btn('Add', 'block-add', {}, 'primary')}
+  </div>` : '';
+  const acts = MANAGE ? `<div class="af-row">${btn('Use SILO\u2019s coupon list', 'block-seed')}${btn('Apply now', 'block-apply', {}, 'primary')}${seen.length >= 8 && !S.blocksAll ? btn('More sources', 'blocks-all') : ''}</div>` : '';
+  return card('Payout blocks', `${kpis}${ruleRows}${add}${seenRows}${acts}`, '', '', '');
+}
+
+// Applying the rules is the same function the nightly run calls, over the same
+// 45-day window, followed by the same accrual -- a rule that is true on screen
+// and not in the ledger until tonight is the one thing this must not be. The
+// numbers it reports are the function's own, never a guess.
+const BLOCK_WINDOW_DAYS = 45;
+async function applyBlocks(said) {
+  const to = dayShift(today(), -1);              // tomorrow, as the sweep reads it
+  const from = dayShift(to, BLOCK_WINDOW_DAYS);
+  // Every program this person can see, so a workspace-wide rule is applied
+  // everywhere rather than only where they happen to be standing.
+  const ids = (companyScope() ? S.programs : [prog()]).filter(Boolean)
+    .filter((x) => x.status !== 'draft').map((x) => x.id);
+  let held = 0; let released = 0; let failed = 0;
+  for (const id of ids) {
+    const r = await db.rpc('affiliate_apply_payout_blocks', { p_program: id, p_from: from, p_to: to });
+    if (r.error) { failed += 1; continue; }
+    held += Number(r.data?.orders_blocked || 0);
+    released += Number(r.data?.orders_released || 0);
+    // The money only moves on accrual: blocking writes a known zero, accrual
+    // appends the reversing delta. A failure here leaves the verdict standing
+    // and is said out loud rather than swallowed.
+    const a = await db.rpc('affiliate_accrue_commissions', { p_program: id, p_from: from, p_to: to });
+    if (a.error) failed += 1;
+  }
+  await loadAllData(); render();
+  const parts = [];
+  if (held) parts.push(`${held} order${held === 1 ? '' : 's'} held`);
+  if (released) parts.push(`${released} back to earning`);
+  if (failed) parts.push(`${failed} program${failed === 1 ? '' : 's'} could not be applied`);
+  return `${said}${parts.length ? ` ${parts.join(', ')}.` : ''}`;
 }
 
 // Chips and switches on Setup, and saving as you go.
@@ -4851,11 +4955,11 @@ function orderLookupHtml() {
   const PAY = { draft: 'in a draft payout', approved: 'in an approved payout', exported: 'in an exported payout', marked_paid: 'paid', paid: 'paid' };
   const kv = (k, v) => `<div class="af-kv-line"><span class="af-muted">${esc(k)}</span> ${v}</div>`;
   const lines = L.lines.length ? `<div class="af-slist" role="list">${L.lines.map((l) => `<div class="af-srow" role="listitem"><div class="af-srow-txt"><strong>${esc(KIND[l.kind] || l.kind)}</strong><div class="af-muted">${fmtDate(l.created_at)}${l.memo ? ` · ${esc(l.memo)}` : ''}</div></div><div class="af-srow-act"><span class="af-mono">${esc(formatMoney(l.amount_cents, l.currency))}</span><div class="af-muted">${esc(L.payoutOf[l.id] ? PAY[L.payoutOf[l.id]] || L.payoutOf[l.id] : 'not in a payout yet')}</div></div></div>`).join('')}</div>`
-    : `<p class="af-muted">${BASIS_LABELS[a.basis]?.earns ? 'No commission yet. Commissions update every night.' : 'No commission: this order is not credited.'}</p>`;
+    : `<p class="af-muted">${attributionVerdict(a).earns ? 'No commission yet. Commissions update every night.' : 'No commission: this order is not credited.'}</p>`;
   const total = L.lines.reduce((n, l) => n + Number(l.amount_cents || 0), 0);
   return wrap(`${form}
-    <div class="af-item-head">Order <span class="af-mono">${esc(a.order_number || a.order_id)}</span> · ${fmtDate(a.order_day)} ${BASIS_LABELS[a.basis]?.earns ? pill('counted', 'pos') : pill('not counted')}</div>
-    ${kv('Why', esc(basisLabel(a.basis)))}
+    <div class="af-item-head">Order <span class="af-mono">${esc(a.order_number || a.order_id)}</span> · ${fmtDate(a.order_day)} ${attributionVerdict(a).earns ? pill('counted', 'pos') : pill('not counted')}</div>
+    ${kv('Why', esc(attributionVerdict(a).label))}
     ${kv('Affiliate', esc(S.d.affById[a.affiliate_id]?.display_name || '—'))}
     ${kv('Code', a.matched_code ? `<span class="af-mono">${esc(a.matched_code)}</span>` : '—')}${a.codes_on_order > 1 ? kv('Codes on the order', num(a.codes_on_order)) : ''}
     ${a.credit_source === 'link_visit' ? kv('Link visit', `<span class="af-mono">${esc(a.matched_utm_campaign || '')}</span>${a.link_visit_at ? ` · ${fmtDate(a.link_visit_at)}` : ''}`) : ''}
@@ -4908,9 +5012,9 @@ const linkCell = (r) => esc(r.matched_code
 function commissionsBodyHtml() {
   const d = S.d; const p = prog();
   const attrRow = (r) => {
-    const earns = BASIS_LABELS[r.basis]?.earns;
+    const v = attributionVerdict(r);
     const base = formatMoney(r.commissionable_cents, r.order_currency);
-    return `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head">${esc(d.affById[r.affiliate_id]?.display_name || '—')} ${earns ? pill(basisLabel(r.basis), 'pos') : pill(basisLabel(r.basis))}</div><div class="af-muted">${fmtDate(r.order_day)} · <span class="af-mono">${esc(r.order_number || r.order_id)}</span> · <span class="af-mono">${linkCell(r)}</span></div><div class="af-kv-line">Base ${base}${r.codes_on_order > 1 ? ` · ${r.codes_on_order} codes on order` : ''}</div></div>${r.order_number ? `<div class="af-item-foot"><div class="af-actions">${btn('Explain', 'order-explain', { q: r.order_number })}</div></div>` : ''}</article>`;
+    return `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head">${esc(d.affById[r.affiliate_id]?.display_name || '—')} ${v.earns ? pill(v.label, 'pos') : pill(v.label, 'neg')}</div><div class="af-muted">${fmtDate(r.order_day)} · <span class="af-mono">${esc(r.order_number || r.order_id)}</span> · <span class="af-mono">${linkCell(r)}</span></div><div class="af-kv-line">Base ${base}${r.codes_on_order > 1 ? ` · ${r.codes_on_order} codes on order` : ''}</div></div>${r.order_number ? `<div class="af-item-foot"><div class="af-actions">${btn('Explain', 'order-explain', { q: r.order_number })}</div></div>` : ''}</article>`;
   };
   const periodRow = (x) => {
     const t = d.periodTotals.filter((r) => r.period_id === x.id);
@@ -4932,7 +5036,7 @@ function commissionsBodyHtml() {
       { left: true, h: 'Order', sort: 'order', f: (r) => `<span class="af-mono">${esc(r.order_number || r.order_id)}</span><div class="af-sub">${fmtDate(r.order_day)}</div>` },
       { left: true, h: 'Person', sort: 'who', f: (r) => esc(d.affById[r.affiliate_id]?.display_name || '—') },
       { left: true, h: 'Code', f: (r) => `<span class="af-mono">${linkCell(r)}</span>` },
-      { left: true, h: 'Basis', f: (r) => (BASIS_LABELS[r.basis]?.earns ? pill(basisLabel(r.basis), 'pos') : pill(basisLabel(r.basis))) },
+      { left: true, h: 'Basis', f: (r) => { const v = attributionVerdict(r); return v.earns ? pill(v.label, 'pos') : pill(v.label, 'neg'); } },
       { num: true, h: 'Base', sort: 'base', f: (r) => `${formatMoney(r.commissionable_cents, r.order_currency)}${r.codes_on_order > 1 ? `<div class="af-sub">${r.codes_on_order} codes on order</div>` : ''}` },
       { h: '', f: (r) => `<div class="af-rowacts">${r.order_number ? btn('Explain', 'order-explain', { q: r.order_number }) : ''}</div>` },
     ], recSortRows(recWindow(d.attributions, (x) => x.order_day), {
@@ -5722,6 +5826,11 @@ function moneyTop() {
   const inFlight = (d.payouts || []).filter((x) => ['draft', 'approved', 'exported'].includes(x.status) && x.currency === cur);
   const flightCents = inFlight.reduce((t, x) => t + Number(x.amount_cents || 0), 0);
   const viaPaypal = multi ? S.programs.every(paysByPaypal) : paysByPaypal(p);
+  // Orders a payout block rule held in the same window, so a payout run is
+  // never a surprise. Counted from the rows the page holds, which is why it is
+  // a COUNT beside the earned figure and not a second money total.
+  const blockedHeld = (d.attributions || []).filter((r) => r.basis === 'blocked_source'
+    && r.order_day >= w.from && r.order_day <= w.to).length;
   const stage = (mark, label, value, sub, tone = '') => `<div class="af-flow-step${tone ? ` af-flow-step--${tone}` : ''}"><div class="af-flow-mark">${mark}</div><div class="af-flow-lab">${esc(label)}</div><div class="af-flow-val">${value}</div><div class="af-flow-sub">${sub}</div></div>`;
   // The arrows went with the pastel tiles (audit finding 6): a KPI band
   // reads as one row without them.
@@ -5730,7 +5839,7 @@ function moneyTop() {
   return `<section class="af-flow" aria-label="Where the money is, last ${num(w.days)} days">
     ${stage(shopifyMark(), 'Sales from codes', sales ? esc(moneyRound(sales.sales)) : '—', sales ? `${esc(ovPlural(sales.orders, 'order'))} in Shopify` : 'Shopify')}
     ${arrow}
-    ${stage(icon('<path d="M12 3v18M17 7.5c0-1.9-2.2-3.5-5-3.5s-5 1.6-5 3.5S9.2 11 12 11.5s5 1.6 5 3.5-2.2 3.5-5 3.5-5-1.6-5-3.5"/>'), 'Commission earned', esc(moneyRound(comm)), esc(multi ? `${num(S.programs.length)} programs` : rateShort(p)), 'pos')}
+    ${stage(icon('<path d="M12 3v18M17 7.5c0-1.9-2.2-3.5-5-3.5s-5 1.6-5 3.5S9.2 11 12 11.5s5 1.6 5 3.5-2.2 3.5-5 3.5-5-1.6-5-3.5"/>'), 'Commission earned', esc(moneyRound(comm)), `${esc(multi ? `${num(S.programs.length)} programs` : rateShort(p))}${blockedHeld ? ` · ${esc(ovPlural(blockedHeld, 'order'))} not paid` : ''}`, 'pos')}
     ${arrow}
     ${stage(icon('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'), 'Owed now', esc(money(owed + 0)), `${esc(ovPlural(toPay, 'affiliate'))}${inFlight.length ? ` · ${esc(money(flightCents))} in ${esc(plural(inFlight.length, 'payout'))}` : ''}${info('Sales, commission and paid cover the dates picked. Owed is the whole unpaid balance, whenever it was earned.')}`, owed > 0 ? 'warn' : '')}
     ${arrow}
@@ -5940,6 +6049,58 @@ const A = {
     return null;
   },
   'rec-tab': ({ k }) => { S.recTab = k; S.recAll = false; renderRecords(); return null; },
+  'blocks-all': () => { S.blocksAll = true; keepFields('programBody', () => renderProgram()); return null; },
+  // A rule is switched on or off, never half-applied: the pass is re-derived
+  // from the rules every time it runs, so flipping one and applying is the
+  // whole gesture. Applying here is the same function the nightly run calls,
+  // and the accrual after it is what moves the money -- without it the rule
+  // would be true on screen and not in the ledger until tonight.
+  'block-toggle': async ({ id }) => {
+    const r = (S.d?.blocks || []).find((x) => x.id === id);
+    if (!r) return 'That rule is no longer here.';
+    await updateRows('affiliate_payout_blocks', { active: !r.active, changed_by: me.id, updated_at: new Date().toISOString() }, { id });
+    return applyBlocks(r.active ? 'Rule switched off.' : 'Rule switched on.');
+  },
+  'block-remove': async ({ id }) => {
+    must(await db.from('affiliate_payout_blocks').delete().eq('company_entity_id', CO).eq('id', id).select('id'));
+    return applyBlocks('Rule removed.');
+  },
+  'block-add': async () => {
+    const pattern = (val('blkPattern') || '').trim();
+    if (!pattern) return 'Type the channel, site or source to block.';
+    const row = {
+      company_entity_id: CO, kind: val('blkKind') || 'referrer_host', pattern,
+      match_mode: val('blkMode') || 'suffix', touch: val('blkTouch') || 'last',
+      program_id: val('blkScope') || null, effective_from: val('blkFrom') || null,
+      label: pattern, active: true, created_by: me.id,
+    };
+    must(await db.from('affiliate_payout_blocks').insert(row).select('id').single());
+    return applyBlocks('Rule added and on.');
+  },
+  // One press from a source the journeys actually show. A host is matched with
+  // its subdomains; anything else exactly, because a channel name or a utm
+  // value is the whole value.
+  'block-add-seen': async ({ kind, v }) => {
+    must(await db.from('affiliate_payout_blocks').insert({
+      company_entity_id: CO, kind, pattern: v, label: v,
+      match_mode: kind === 'referrer_host' ? 'suffix' : 'exact',
+      touch: 'last', active: true, created_by: me.id,
+    }).select('id').single());
+    return applyBlocks(`${v} is blocked.`);
+  },
+  // SILO's starter list, copied in SWITCHED OFF: a person decides which of
+  // them matter (Blake 2026-12-13). A rule already here is left alone.
+  'block-seed': async () => {
+    const cat = must(await db.from('silo_coupon_source_catalog').select('kind, pattern, match_mode, label, note').eq('active', true));
+    const have = new Set((S.d?.blocks || []).filter((r) => !r.program_id).map((r) => `${r.kind}:${String(r.pattern).trim().toLowerCase()}`));
+    const rows = (cat || []).filter((c) => !have.has(`${c.kind}:${String(c.pattern).trim().toLowerCase()}`))
+      .map((c) => ({ company_entity_id: CO, kind: c.kind, pattern: c.pattern, match_mode: c.match_mode, label: c.label, note: c.note, touch: 'last', active: false, created_by: me.id }));
+    if (!rows.length) return 'Every source on SILO\u2019s list is already here.';
+    must(await db.from('affiliate_payout_blocks').insert(rows).select('id'));
+    await loadAllData(); render();
+    return `${rows.length} sources added, all off. Switch on the ones that matter.`;
+  },
+  'block-apply': async () => applyBlocks('Rules applied.'),
   'share-all': () => { S.shareAll = true; renderShare(); return null; },
   // The rest of the stores, on the page beside the ones already chosen.
   'stores-all': () => { S.storesAll = true; keepFields('programBody', () => renderProgram()); return null; },

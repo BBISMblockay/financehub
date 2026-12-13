@@ -93,7 +93,7 @@ async function test(name, fn) {
   catch (e) { console.error(`FAILED: ${name}\n`, e); process.exit(1); }
 }
 
-function fake({ fail = null, seedFail = null, refreshFail = null, matchFail = null, programs = null, slowWindow = null } = {}) {
+function fake({ fail = null, seedFail = null, refreshFail = null, matchFail = null, programs = null, slowWindow = null, blockFail = null } = {}) {
   const log = [];
   return {
     log,
@@ -128,6 +128,9 @@ function fake({ fail = null, seedFail = null, refreshFail = null, matchFail = nu
     rpc: async (name, args) => {
       log.push({ rpc: name, args });
       if (fail && fail === args.p_program && name === 'affiliate_accrue_commissions') return { data: null, error: { message: 'boom' } };
+      if (blockFail === 'missing' && name === 'affiliate_apply_payout_blocks') return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.affiliate_apply_payout_blocks(p_program, p_from, p_to) in the schema cache' } };
+      if (blockFail === 'boom' && name === 'affiliate_apply_payout_blocks') return { data: null, error: { code: 'P0001', message: 'blocks boom' } };
+      if (name === 'affiliate_apply_payout_blocks') return { data: { rules_active: 2, orders_blocked: 3, orders_released: 0, orders_paid_before_rule: 1 }, error: null };
       if (seedFail === 'missing' && name === 'affiliate_seed_sweep') return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.affiliate_seed_sweep(p_program) in the schema cache' } };
       if (seedFail === 'boom' && name === 'affiliate_seed_sweep') return { data: null, error: { code: 'P0001', message: 'seed boom' } };
       if (name === 'affiliate_seed_sweep') return { data: { purchased: 0, earned: 1, expired: 0 }, error: null };
@@ -157,10 +160,10 @@ await test('each active program: match orders, then accrue, over the last 45 day
   // The past-customer badge is asserted on its own below; the money steps are
   // what this order is about.
   const rpcs = sb.log.filter((x) => x.rpc && !/customer/.test(x.rpc));
-  assert.deepEqual(rpcs.map((x) => `${x.rpc}:${x.args.p_program}`), ['affiliate_resolve_attributions:p1', 'affiliate_accrue_commissions:p1', 'affiliate_refresh_credited_orders:p1', 'affiliate_seed_sweep:p1', 'affiliate_resolve_attributions:p2', 'affiliate_accrue_commissions:p2', 'affiliate_refresh_credited_orders:p2', 'affiliate_seed_sweep:p2'], 'credited orders of any age are re-read, then seeding is swept, after each program accrues');
+  assert.deepEqual(rpcs.map((x) => `${x.rpc}:${x.args.p_program}`), ['affiliate_resolve_attributions:p1', 'affiliate_apply_payout_blocks:p1', 'affiliate_accrue_commissions:p1', 'affiliate_refresh_credited_orders:p1', 'affiliate_seed_sweep:p1', 'affiliate_resolve_attributions:p2', 'affiliate_apply_payout_blocks:p2', 'affiliate_accrue_commissions:p2', 'affiliate_refresh_credited_orders:p2', 'affiliate_seed_sweep:p2'], 'payout blocks sit between resolve and accrual -- resolve writes the earning basis, blocks turn a matched order into a known zero, accrual appends the reversal -- then credited orders of any age are re-read and seeding is swept');
   assert.equal(rpcs[0].args.p_from, '2026-09-26');
   assert.equal(rpcs[0].args.p_to, '2026-11-11', 'through tomorrow UTC, so every zone\'s today is in');
-  assert.equal(rpcs[1].args.p_period, undefined, 'new lines go to the open period that contains each order');
+  assert.equal(rpcs[2].args.p_period, undefined, 'new lines go to the open period that contains each order');
   assert.deepEqual(sb.log.find((x) => x.select).f, { 'in:status': ['draft', 'active', 'paused', 'closed'] },
     'every program is swept, whatever its status');
   const jobs = sb.log.filter((x) => x.insert === 'sync_jobs');
@@ -192,6 +195,10 @@ await test('a closed or paused program is still RECORDED, and accrues nothing', 
   // positive delta (20261210190000); the caller must not skip the call.
   assert.deepEqual(by('affiliate_accrue_commissions'), ['pa', 'pc', 'pp', 'pd'],
     'every recorded program is accrued, so its refunds reverse');
+  // And every program a run records has its payout blocks applied, for the
+  // same reason: a leaked code on a closed program must stop paying too.
+  assert.deepEqual(by('affiliate_apply_payout_blocks'), ['pa', 'pc', 'pp', 'pd'],
+    'payout blocks are applied wherever orders are recorded');
   assert.deepEqual(by('affiliate_seed_sweep'), ['pa'], 'only an active program pays a seed back');
   // Refunds on what a program accrued WHILE it was active must still reverse
   // after it closes, so this one is not gated on earning.
@@ -296,6 +303,38 @@ await test('the workflow runs nightly, uses the service key, and has no concurre
 });
 
 
+await test('payout blocks: before the migration the step is simply absent; a real error stops the program rather than paying it', async () => {
+  // Before 20261213060000 the function does not exist. That is a run with no
+  // rules, not a failed run.
+  const absent = fake({ blockFail: 'missing' });
+  const s0 = await runCommissions({ supabase: absent, now: () => NOW });
+  assert.equal(s0.failed, 0);
+  const jobs0 = absent.log.filter((x) => x.insert === 'sync_jobs');
+  assert.deepEqual(jobs0.map((x) => x.row.status), ['success', 'success']);
+  assert.equal(jobs0[0].row.result.payout_blocks, undefined, 'nothing claims blocks were applied');
+  assert.ok(absent.log.some((x) => x.rpc === 'affiliate_accrue_commissions'), 'and the money steps still run');
+
+  // Applied and broken is the opposite case: the rules exist and could not be
+  // applied, so accruing anyway would PAY orders a rule says not to. The
+  // program fails and nothing after it runs for that program.
+  const broken = fake({ blockFail: 'boom' });
+  const s1 = await runCommissions({ supabase: broken, now: () => NOW });
+  assert.equal(s1.failed, 2);
+  const jobs1 = broken.log.filter((x) => x.insert === 'sync_jobs');
+  assert.deepEqual(jobs1.map((x) => x.row.status), ['error', 'error']);
+  assert.match(jobs1[0].row.result.error, /payout blocks: blocks boom/);
+  assert.ok(!broken.log.some((x) => x.rpc === 'affiliate_accrue_commissions'),
+    'a program whose blocks could not be applied is not accrued');
+
+  // And what it did is on the run record, so "no commission tonight" reads as
+  // the rule rather than as a run that did nothing.
+  const ok = fake();
+  await runCommissions({ supabase: ok, now: () => NOW });
+  const job = ok.log.find((x) => x.insert === 'sync_jobs');
+  assert.deepEqual(job.row.result.payout_blocks,
+    { rules_active: 2, orders_blocked: 3, orders_released: 0, orders_paid_before_rule: 1 });
+});
+
 await test('a chained run updates only the companies it was given, over the short window, and says so in the record', async () => {
   const sb = fake();
   const s = await runCommissions({ supabase: sb, now: () => NOW, onlyCompanyIds: ['c2'], lookbackDays: CHAINED_LOOKBACK_DAYS, source: 'shopify_sync' });
@@ -304,7 +343,7 @@ await test('a chained run updates only the companies it was given, over the shor
   // The past-customer badge is asserted on its own below; the money steps are
   // what this order is about.
   const rpcs = sb.log.filter((x) => x.rpc && !/customer/.test(x.rpc));
-  assert.deepEqual(rpcs.map((x) => `${x.rpc}:${x.args.p_program}`), ['affiliate_resolve_attributions:p2', 'affiliate_accrue_commissions:p2', 'affiliate_seed_sweep:p2'], 'c1 has a program too and is left alone');
+  assert.deepEqual(rpcs.map((x) => `${x.rpc}:${x.args.p_program}`), ['affiliate_resolve_attributions:p2', 'affiliate_apply_payout_blocks:p2', 'affiliate_accrue_commissions:p2', 'affiliate_seed_sweep:p2'], 'c1 has a program too and is left alone');
   assert.equal(rpcs[0].args.p_from, '2026-11-07');
   assert.equal(rpcs[0].args.p_to, '2026-11-11');
   const jobs = sb.log.filter((x) => x.insert === 'sync_jobs');

@@ -106,6 +106,22 @@ export async function runCommissions({ supabase, now = () => new Date(), deliver
       // refund permanently payable -- the resolver above has already written
       // the reduced base onto the attribution, so the any-age re-read below
       // finds nothing to disagree with and never takes the money back.
+      // Payout blocks (20261213060000), BETWEEN resolve and accrual and never
+      // beside them: resolve has just written each order's earning basis, this
+      // turns the matched ones into a known ZERO, and the accrual below is what
+      // appends the reversal. Running it after accrual would leave the money
+      // payable for a night; running it before resolve would be overwritten by
+      // it. Before the migration is applied the function does not exist, which
+      // is not a failure -- and a program with no active rules is one cheap
+      // query that writes nothing.
+      const rb = await supabase.rpc('affiliate_apply_payout_blocks', { p_program: p.id, p_from: from, p_to: to });
+      if (rb.error) {
+        const missing = rb.error.code === 'PGRST202'
+          || (/affiliate_apply_payout_blocks/.test(rb.error.message || '') && /not find|does not exist/i.test(rb.error.message || ''));
+        if (!missing) throw new Error(`payout blocks: ${rb.error.message}`);
+      } else if (rb.data) {
+        result.payout_blocks = rb.data;
+      }
       const r2 = await supabase.rpc('affiliate_accrue_commissions', { p_program: p.id, p_from: from, p_to: to });
       if (r2.error) throw new Error(`accrue: ${r2.error.message}`);
       result = { ...result, orders_recorded: r1.data?.rows_written ?? null, entries_accrued: r2.data?.entries_accrued ?? 0,

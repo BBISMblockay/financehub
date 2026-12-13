@@ -59,8 +59,42 @@ export const BASIS_LABELS = {
   affiliate_link_visit: { label: 'Earns: credited by link', earns: true },
   affiliate_own_order: { label: 'Held: the rep\'s own order', earns: false },
   ambiguous_multiple_affiliate_links: { label: 'Not credited: two affiliates’ links', earns: false },
+  // Payout blocks (20261213060000): the order came from a source the workspace
+  // does not pay on -- a coupon site, a code-discovery channel. The matched
+  // source itself is said beside this by attributionVerdict().
+  blocked_source: { label: 'Not paid: blocked source', earns: false },
 };
 export const basisLabel = (b) => BASIS_LABELS[b]?.label || b;
+
+// What ONE order's verdict reads as, with the part of it that is not the basis.
+// Two rows look the same to basisLabel and are not the same thing: a blocked
+// order names the source it was blocked on, and an EARNING order that carries a
+// rule is one whose commission was already paid out before the rule existed --
+// money SILO never claws back, so it must not read as "not paid".
+export function attributionVerdict(row) {
+  const b = BASIS_LABELS[row?.basis];
+  if (row?.basis === 'blocked_source') {
+    return { label: row.blocked_value ? `Not paid: ${row.blocked_value}` : (b?.label || 'Not paid: blocked source'), earns: false };
+  }
+  if (row?.blocked_rule_id && b?.earns) return { label: 'Paid before this rule', earns: true };
+  return { label: b?.label || row?.basis || '—', earns: !!b?.earns };
+}
+
+// The five things a rule can read, in the words the page uses for them.
+export const BLOCK_KINDS = [
+  ['channel', 'Channel'],
+  ['referrer_host', 'Referring site'],
+  ['journey_source', 'Journey source'],
+  ['utm_source', 'utm source'],
+  ['landing_param', 'Landing page'],
+];
+export const BLOCK_KIND_LABEL = Object.fromEntries(BLOCK_KINDS);
+export const BLOCK_MATCH_MODES = [['exact', 'Exact'], ['suffix', 'Site + subdomains'], ['contains', 'Contains']];
+// A rule reads the journey's last visit unless it says otherwise, and a
+// channel is a property of the order rather than of any visit.
+export const blockWhere = (r) => (r?.kind === 'channel'
+  ? 'Channel'
+  : `${r?.touch === 'any' ? 'Any touch' : 'Last click'}${r?.match_mode === 'suffix' ? ' + subdomains' : r?.match_mode === 'contains' ? ' · contains' : ''}`);
 
 // Where a discovery search looks, by name. The numbers are the search
 // provider's location codes (Google geo target ids); nobody should have to
