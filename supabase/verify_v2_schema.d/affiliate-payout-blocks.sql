@@ -101,6 +101,10 @@ select 'affiliate payout block pass' as check_name,
          and t.tgname = 'affiliate_payout_blocks_release_before_delete'
          and not t.tgisinternal)
       then 'BROKEN: no release trigger on affiliate_payout_blocks -- deleting a rule that blocked an order fails the basis shape check'
+    when (select pg_get_functiondef(p.oid) from pg_proc p
+           where p.oid = to_regprocedure('public.affiliate_payout_block_release_on_delete()'))
+         not like '%affiliate_accrue_commissions%'
+      then 'CRITICAL: the release trigger no longer accrues the dates it released -- an order older than the caller''s window would count as revenue with its commission still reversed'
     when to_regclass('public.affiliate_performance_v') is null
       then 'MISSING: affiliate_performance_v'
     when (select pg_get_viewdef(to_regclass('public.affiliate_performance_v'), true)) like '%blocked_source%'

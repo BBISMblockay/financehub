@@ -27,7 +27,12 @@ Deleting a rule RELEASES what it blocked, in a `before delete` trigger
 (`affiliate_payout_block_release_on_delete`), because the basis shape check
 requires a `blocked_source` row to name its rule: without the release the
 foreign key's `on delete set null` would break that shape and a rule that had
-blocked anything could never be deleted.
+blocked anything could never be deleted. The trigger also calls
+`affiliate_accrue_commissions` over the exact dates it released, per program:
+a delete is not bounded by a date range the way switching a rule off is, so an
+order blocked months ago would otherwise get its earning basis back while the
+caller's 45-day accrual never reached it, counting as the rep's revenue with
+its reversal still standing in the ledger.
 
 `affiliate_apply_payout_blocks(program, from, to)` is the pass; the nightly
 commissions run calls it between `affiliate_resolve_attributions` and

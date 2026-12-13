@@ -27,6 +27,8 @@
 //      reversal leaves the stale draft un-approvable rather than payable
 //   L  deleting a rule RELEASES what it blocked instead of failing on the
 //      shape check, and the credit is paid again
+//   M  and it accrues the dates it released, so an order older than any
+//      window the caller will ask for does not come back unpaid
 //   J  the production verify_v2_schema.d fragment predicates read clean
 //
 // Mutations (CI runs each and requires the suite to FAIL):
@@ -40,6 +42,7 @@
 //   BLOCKS_DB_MUTATION=opengate       the pass is callable by anyone
 //   BLOCKS_DB_MUTATION=draftpaid      a draft payout counts as money sent
 //   BLOCKS_DB_MUTATION=deletenorelease  deleting a rule does not release
+//   BLOCKS_DB_MUTATION=deletenoaccrue   the release is not accrued with it
 
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -267,6 +270,9 @@ const ORDERS = [
   { id: 'o-old', day: '2026-11-20', channel: '3890849', sub: 600, journey: null },
   // Already paid out.
   { id: 'o-paid', day: '2026-12-12', channel: '3890849', sub: 700, journey: null },
+  // Older than any window the nightly run or Studio will ever ask for, which
+  // is the case a delete has to get right by itself.
+  { id: 'o-ancient', day: '2026-09-15', channel: '3426665', sub: 1000, journey: null },
   // Its commission sits in a DRAFT payout -- a proposal nobody has signed.
   { id: 'o-draft', day: '2026-12-12', channel: '2329312', sub: 900, journey: null },
   // A clean order, which must never be touched by any of this.
@@ -349,6 +355,10 @@ switch (MUT) {
     mutate(`          and po.status in ('approved', 'exported', 'marked_paid')`,
       `          and po.status <> 'void'`);
     break;
+  case 'deletenoaccrue':
+    mutate(`    perform public.affiliate_accrue_commissions(
+      (r->>'p')::uuid, (r->>'f')::date, (r->>'t')::date);`, '    perform 1;');
+    break;
   case 'deletenorelease':
     mutate(`create trigger affiliate_payout_blocks_release_before_delete
   before delete on public.affiliate_payout_blocks
@@ -387,7 +397,9 @@ await test('A: SILO’s starter list changes no money until somebody switches a 
   // The first accrual is what the orders are worth before any rule bites:
   // 10% of each subtotal.
   const first = await accrue();
-  assert.equal(first.entries_accrued, ORDERS.length);
+  // Every order but o-ancient, which is months outside this window -- that is
+  // the whole point of it (M).
+  assert.equal(first.entries_accrued, ORDERS.length - 1);
   assert.equal(await ledger('o-shopapp'), 1000);
   const r = await apply();
   assert.equal(r.rules_active, 0);
@@ -588,8 +600,9 @@ await test('L: deleting a rule releases what it blocked, and it pays again', asy
   assert.equal(Number(a.commissionable_cents), 90000);
   assert.equal(a.blocked_prior_basis, null);
   assert.equal(a.flagged, false);
-  await accrue();
-  assert.equal(await ledger('o-draft'), 9000, 'paid again');
+  // No accrual of our own: the delete carried its own, so the ledger is
+  // already whole when it returns.
+  assert.equal(await ledger('o-draft'), 9000, 'paid again, by the delete itself');
   // And a rule deleted while it was only FLAGGING a paid order takes its
   // reason with it rather than leaving a value pointing at nothing.
   await db.exec(`delete from public.affiliate_payout_blocks where company_entity_id = '${CO}' and kind = 'channel'`);
@@ -597,6 +610,32 @@ await test('L: deleting a rule releases what it blocked, and it pays again', asy
   assert.equal(paid.flagged, false);
   assert.equal(paid.blocked_value, null);
   assert.equal((await row('o-shopapp')).basis, 'single_affiliate_code');
+});
+
+await test('M: a delete accrues the dates it released, however old they are', async () => {
+  await db.exec(`insert into public.affiliate_payout_blocks
+    (company_entity_id, kind, pattern, match_mode, label, active)
+    values ('${CO}', 'channel', '3426665', 'exact', 'An old channel', true)`);
+  // Blocked over a range that reaches it. Nothing else ever will: the nightly
+  // run and Studio both ask for the last 45 days.
+  await db.exec(`select public.affiliate_apply_payout_blocks('${PROG}'::uuid, '2026-09-01'::date, '2026-12-31'::date)`);
+  await db.exec(`select public.affiliate_accrue_commissions('${PROG}'::uuid, '2026-09-01'::date, '2026-12-31'::date)`);
+  assert.equal((await row('o-ancient')).basis, 'blocked_source');
+  assert.equal(await ledger('o-ancient'), 0, 'the commission was reversed');
+
+  await db.exec(`delete from public.affiliate_payout_blocks
+                  where company_entity_id = '${CO}' and kind = 'channel' and pattern = '3426665'`);
+  const a = await row('o-ancient');
+  assert.equal(a.basis, 'single_affiliate_code', 'the credit is back');
+  assert.equal(Number(a.commissionable_cents), 100000);
+  // And so is the money. Releasing the basis without this would count the
+  // order as the rep's revenue again while the reversal stood in the ledger
+  // unpaid, which no later 45-day run would ever reach.
+  assert.equal(await ledger('o-ancient'), 10000, 'the commission came back with it');
+  // The recent window a caller would ask for next changes nothing more.
+  const after = await accrue();
+  assert.equal(await ledger('o-ancient'), 10000);
+  assert.ok(after.entries_accrued >= 0);
 });
 
 await test('J: the production verify fragment predicates read clean', async () => {

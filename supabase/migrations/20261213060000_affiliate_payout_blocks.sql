@@ -249,29 +249,53 @@ alter table public.affiliate_attributions add constraint affiliate_attributions_
 --
 -- DEFINER because it must leave no half-released row behind whatever the
 -- deleter's own reach is, and it is scoped to this rule's own company.
+--
+-- The RELEASE AND ITS ACCRUAL ARE ONE ACT (review cycle 2, P1). A delete is
+-- not bounded by a date range the way switching the rule off is, so an order
+-- blocked months ago would get its earning basis back here while the caller's
+-- 45-day accrual never reached it: the rep's revenue would count it again and
+-- the reversal would sit in the ledger for ever, unpaid. So this accrues the
+-- exact dates it released, per program, before it returns -- the caller's own
+-- accrual afterwards is then only a no-op over the recent window.
 create or replace function public.affiliate_payout_block_release_on_delete()
 returns trigger
 language plpgsql
 security definer
 set search_path = public, pg_temp
 as $$
+declare v_ranges jsonb; r jsonb;
 begin
-  update public.affiliate_attributions a
-     set basis                = coalesce(a.blocked_prior_basis,
-                                  case when a.credit_source = 'link_visit' then 'affiliate_link_visit'
-                                       when a.codes_on_order = 1 then 'single_affiliate_code'
-                                       else 'first_affiliate_code' end),
-         commissionable_cents = case
-           when a.gross_subtotal_cents is null or a.refunded_subtotal_cents is null then 0::bigint
-           else greatest(a.gross_subtotal_cents - a.refunded_subtotal_cents, 0) end,
-         blocked_prior_basis  = null,
-         blocked_rule_id      = null,
-         blocked_value        = null,
-         blocked_at           = null,
-         updated_at           = now()
-   where a.company_entity_id = old.company_entity_id
-     and a.blocked_rule_id = old.id
-     and a.basis = 'blocked_source';
+  with released as (
+    update public.affiliate_attributions a
+       set basis                = coalesce(a.blocked_prior_basis,
+                                    case when a.credit_source = 'link_visit' then 'affiliate_link_visit'
+                                         when a.codes_on_order = 1 then 'single_affiliate_code'
+                                         else 'first_affiliate_code' end),
+           commissionable_cents = case
+             when a.gross_subtotal_cents is null or a.refunded_subtotal_cents is null then 0::bigint
+             else greatest(a.gross_subtotal_cents - a.refunded_subtotal_cents, 0) end,
+           blocked_prior_basis  = null,
+           blocked_rule_id      = null,
+           blocked_value        = null,
+           blocked_at           = null,
+           updated_at           = now()
+     where a.company_entity_id = old.company_entity_id
+       and a.blocked_rule_id = old.id
+       and a.basis = 'blocked_source'
+    returning a.program_id, a.order_day
+  )
+  select coalesce(jsonb_agg(jsonb_build_object('p', program_id, 'f', f, 't', t)), '[]'::jsonb)
+    into v_ranges
+    from (select program_id, min(order_day) as f, max(order_day) as t
+            from released where program_id is not null and order_day is not null
+           group by program_id) g;
+
+  -- A rule can be company-wide, so the orders it held may belong to several
+  -- programs; each gets its own accrual over its own dates.
+  for r in select e from jsonb_array_elements(v_ranges) e loop
+    perform public.affiliate_accrue_commissions(
+      (r->>'p')::uuid, (r->>'f')::date, (r->>'t')::date);
+  end loop;
 
   -- An "approved before this rule" flag loses its reason too: the key would
   -- null the id and leave the value and the timestamp claiming a rule that is
