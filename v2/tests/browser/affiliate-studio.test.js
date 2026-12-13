@@ -73,6 +73,12 @@
  *   AFFILIATE_UI_MUTATION=lanesendundo  an email SILO sent offers an Undo that cannot call it back
  *   AFFILIATE_UI_MUTATION=lanesendmsg   a refused send hides the runner's reason behind a status code
  *   AFFILIATE_UI_MUTATION=laneconnectoff Connect Gmail is offered where the workspace has actions off
+ *   AFFILIATE_UI_MUTATION=laneemailnomove an email added on a DM card leaves their message a DM
+ *   AFFILIATE_UI_MUTATION=editnomovehelper editing a creator's email leaves their waiting message a DM
+ *   AFFILIATE_UI_MUTATION=laneasknone  a sent DM waiting on their email leaves the line
+ *   AFFILIATE_UI_MUTATION=laneaskmove  their reply rewrites the sent DM instead of writing an email
+ *   AFFILIATE_UI_MUTATION=laneaskrefused a reply whose email the database refused to queue is called ready to send
+ *   AFFILIATE_UI_MUTATION=laneemailbad  a mistyped email on a DM card is saved anyway
  *   AFFILIATE_UI_MUTATION=lanesendaihides a connected AI app hides Send and next from a person with a mailbox
  *   AFFILIATE_UI_MUTATION=lanesendqundo the Queue offers Undo for an email SILO sent
  *   AFFILIATE_UI_MUTATION=lanesendvia   with two mailboxes, the one pressed is not the one asked for
@@ -465,8 +471,8 @@ const MUTATIONS = {
   // One card at a time is the whole change; a lane that draws the list again
   // is the old screen with new markup.
   lanelist: ['/affiliates/studio.js',
-    "    laneCur ? (laneCur.pr ? laneApplicantCard(laneCur.pr) : laneDraftCard(laneCur.x))",
-    "    lane.length ? lane.map((i) => (i.pr ? laneApplicantCard(i.pr) : laneDraftCard(i.x))).join('')"],
+    "    laneCur ? (laneCur.pr ? laneApplicantCard(laneCur.pr) : laneCur.ask ? laneAskCard(laneCur.ask) : laneDraftCard(laneCur.x))",
+    "    lane.length ? lane.map((i) => (i.pr ? laneApplicantCard(i.pr) : i.ask ? laneAskCard(i.ask) : laneDraftCard(i.x))).join('')"],
   // A person who was just sent to must leave the line, or the one button
   // leaves you where you were and the next person needs a second press.
   lanestuck: ['/affiliates/studio.js',
@@ -501,6 +507,29 @@ const MUTATIONS = {
   // Two mailboxes: the button pressed names the one SILO must send from.
   // Review of #1663: an AI app must not hide the mailbox send, and the Queue
   // must not offer Undo for a real send either.
+  // The DM card's email field: the address must move the waiting message,
+  // and a mistyped one must write nothing.
+  laneemailnomove: ['/affiliates/studio.js',
+    '      const moved = await moveWaitingToEmail(withEmail);',
+    '      const moved = 0;'],
+  // Editing a creator's email moves their waiting DM to email (the helper
+  // both edits share since the DM card's field).
+  editnomovehelper: ['/affiliates/studio.js',
+    '      ? await moveWaitingToEmail({ ...x, ...row }) : 0;',
+    '      ? 0 : 0;'],
+  // The reply comes after the DM was sent (review of #1667).
+  laneasknone: ['/affiliates/studio.js',
+    "    ...awaitingEmail.map((x) => ({ k: `ask:${x.id}`, ask: x })),\n",
+    ''],
+  laneaskmove: ['/affiliates/studio.js',
+    "    if (x.state !== 'sent') {",
+    '    if (true) {'],
+  laneaskrefused: ['/affiliates/studio.js',
+    '    if (!S.lastDraftQueued) return `Saved ${email}, but',
+    '    if (false) return `Saved ${email}, but'],
+  laneemailbad: ['/affiliates/studio.js',
+    "    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) throw new Error('That email address is not valid.');\n",
+    ''],
   lanesendaihides: ['/affiliates/studio.js',
     "    if (canSend && !(S.sender?.via || S.sender?.choices)) return { k: 'ai'",
     "    if (canSend) return { k: 'ai'"],
@@ -658,6 +687,16 @@ const toQueue = async (p) => {
   const on = await p.evaluate(() => [...document.querySelectorAll('#outreachBody [data-act="comms-tab"][data-k="queue"]')]
     .some((el) => el.getAttribute('aria-selected') === 'true'));
   if (!on) await commsMenu(p, 'queue');
+};
+// The line can draw itself again while late reads land, which empties a
+// field typed into too early: type, let it settle, and type again if so.
+const fillLaneEmail = async (p, v) => {
+  for (let i = 0; i < 5; i += 1) {
+    await p.fill('#outreachBody #laneEmail', v);
+    await p.waitForTimeout(300);
+    if (await p.$eval('#outreachBody #laneEmail', (e) => e.value).catch(() => '') === v) return;
+  }
+  throw new Error('the email field kept emptying');
 };
 const toProgram = async (p) => { await p.click('#tabs [data-tab="overview"]'); await p.waitForFunction(() => !!document.getElementById('overviewBody')?.innerHTML.trim(), null, { timeout: 5000 }); };
 // People is two sub-tabs now (Blake 2026-11-20): Affiliates and Discovery.
@@ -3634,6 +3673,66 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.has(dm, 'Bea Social', 'the DM card is the next person');
       R.has(dm, 'You paste and send it in Instagram', 'and says the one step SILO cannot reach');
       R.ok('with the button that copies it and opens their account', !!(await ln.$('#outreachBody .af-lane [data-act="dm-send-open"][data-id="L2"]')));
+      // They answered the DM with an address: it goes on the person and their
+      // waiting message becomes an email, so the same card sends it next.
+      R.ok('the DM card takes their email', !!(await ln.$('#outreachBody .af-lane #laneEmail')) && !!(await ln.$('#outreachBody .af-lane [data-act="lane-add-email"][data-id="L2"]')));
+      const prospectWrites = () => ln.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_prospects' && q._op === 'update').length);
+      const beforeBad = await prospectWrites();
+      await ln.fill('#outreachBody #laneEmail', 'not an address');
+      await ln.click('#outreachBody .af-lane [data-act="lane-add-email"][data-id="L2"]');
+      await ln.waitForFunction(() => /not valid/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
+      R.eq(await prospectWrites(), beforeBad, 'a mistyped address writes nothing');
+      await ln.fill('#outreachBody #laneEmail', ' Bea@Creator.invalid ');
+      await ln.click('#outreachBody .af-lane [data-act="lane-add-email"][data-id="L2"]');
+      await ln.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.channel === 'email'), null, { timeout: 5000 });
+      const onPerson = await ln.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_prospects' && q._op === 'update').pop());
+      R.ok('the address goes on the person, tidied', onPerson.patch.contact_email === 'bea@creator.invalid' && onPerson.filters.some((f) => f.col === 'id' && f.val === 'p-bea'));
+      const moved = await ln.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.channel === 'email').pop());
+      R.ok('and their waiting message becomes an email to it', moved.patch.recipient_email === 'bea@creator.invalid' && moved.filters.some((f) => f.col === 'prospect_id' && f.val === 'p-bea'));
+      R.has(await text(ln, '#status'), 'now goes to bea@creator.invalid', 'and the page says so');
+      // The real order of things (review of #1667): the DM goes first and is
+      // marked sent, and their reply with an address comes days later. The
+      // sent DM waits at the back of the line for it, and the address writes
+      // a NEW email message rather than rewriting the DM that went.
+      {
+        const sentAt = new Date(Date.now() - 2 * 86400000).toISOString();
+        const askTables = { ...laneTables,
+          affiliate_programs: laneTables.affiliate_programs.map((pg) => ({ ...pg, intake_mode: 'invite_only' })),
+          affiliate_prospects: [lnPr('p-dee', 'Dee Replies', { handle: '@deereplies', profile_url: 'https://www.instagram.com/deereplies', contact_email: null, source: 'serp', status: 'invited' })],
+          affiliate_outreach_drafts: [{ id: 'L3', company_entity_id: CO, program_id: PROG, prospect_id: 'p-dee', state: 'sent', channel: 'dm', recipient_email: null, recipient_handle: '@deereplies',
+            subject: 'Hi', body: 'Hey Dee, reply with your email', created_at: sentAt, sent_marked_at: sentAt, sent_marked_by: 'test-user', sent_evidence: 'Sent by DM on Instagram' }] };
+        const ak = await suite.open('/v2/affiliates/index.html', askTables, { ready, rpc: ctRpc });
+        ak.on('pageerror', (e) => errors.push(e.message));
+        await closeDialog(ak);
+        await ak.click('#tabs [data-tab="comms"]');
+        await ak.waitForFunction(() => !!document.querySelector('#outreachBody .af-lane'), null, { timeout: 5000 });
+        const card = await text(ak, '#outreachBody .af-lane');
+        R.has(card, 'Dee Replies', 'a DM that asked for their email is still in the line');
+        R.has(card, 'Waiting on their email', 'waiting for the address they reply with');
+        await fillLaneEmail(ak, 'dee@creator.invalid');
+        await ak.click('#outreachBody .af-lane [data-act="lane-add-email"][data-id="L3"]');
+        await ak.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert'), null, { timeout: 5000 });
+        const made = await ak.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert').pop());
+        const row = Array.isArray(made.rows) ? made.rows[0] : made.rows;
+        R.ok('their reply writes a new email message to that address', row.channel === 'email' && row.recipient_email === 'dee@creator.invalid' && row.prospect_id === 'p-dee');
+        R.ok('and the DM that went is left as it was', !(await ak.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.channel === 'email'))));
+        R.has(await text(ak, '#status'), 'is next in the line', 'and the page says it is next');
+        await ak.close();
+        // The database refuses to queue it (they are on the do-not-contact
+        // list now): the address is kept, and the page does not say it is
+        // ready to send (review of #1667, cycle 2).
+        const ak2 = await suite.open('/v2/affiliates/index.html', askTables, { ready, rpc: ctRpc });
+        ak2.on('pageerror', (e) => errors.push(e.message));
+        await closeDialog(ak2);
+        await ak2.click('#tabs [data-tab="comms"]');
+        await ak2.waitForFunction(() => !!document.querySelector('#outreachBody #laneEmail'), null, { timeout: 5000 });
+        await ak2.evaluate(() => { window.__FIXTURE_UPDATE_RETURNS__ = (table, patch) => (table === 'affiliate_outreach_drafts' && patch?.state === 'approved' ? [] : undefined); });
+        await fillLaneEmail(ak2, 'dee@creator.invalid');
+        await ak2.click('#outreachBody .af-lane [data-act="lane-add-email"][data-id="L3"]');
+        await ak2.waitForFunction(() => /could not be queued/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
+        R.not(await text(ak2, '#status'), 'is next in the line', 'a refused email is never called ready to send');
+        await ak2.close();
+      }
       // A message write that fails after the person is archived is said,
       // and the card stays so the press can be repeated (review of #1657:
       // it used to say "out of the line" whatever the second write did).
