@@ -3556,6 +3556,7 @@ function renderOutreach() {
       <div class="af-lane-msg">${isDm(x) ? '' : `<div class="af-lane-subject">${esc(x.subject || '—')}</div>`}
         ${['exported', 'draft'].includes(x.state) ? `<div class="af-sub">${esc(stage(x).line)}</div>` : ''}
         <div class="af-lane-text">${laneBody(x)}</div></div>
+      ${MANAGE && isDm(x) && ['draft', 'approved'].includes(x.state) ? `<div class="af-lane-email"><input class="bcn-field" type="email" id="laneEmail" placeholder="Their email" autocomplete="off" aria-label="Their email" />${btn('Use email', 'lane-add-email', { id: x.id })}</div>` : ''}
       <footer class="af-lane-foot">${chain(w.steps)}<div class="af-lane-acts">${
       MANAGE && w.acts ? `${btn('Skip', 'lane-skip', { k: x.id })}${btn('Edit', 'draft-edit', { id: x.id })}${w.acts}` : MANAGE ? btn('Skip', 'lane-skip', { k: x.id }) : ''}</div></footer>
     </article>`;
@@ -3678,6 +3679,15 @@ const SEND_PROMPT = 'Using SILO, send my approved affiliate outreach by email fr
 // DM. A customer: by their CURRENT email consent (re-read, not the snapshot
 // taken when they were added), so somebody who has since unsubscribed is
 // never given an email draft (customerContactPath). Null: no way to reach.
+// A creator who now has an email is reached by email: their waiting message
+// moves from DM to email (sent ones keep their history) -- unless they are a
+// customer who unsubscribed, who stays on DM. Answers how many moved.
+async function moveWaitingToEmail(x) {
+  if (!x?.contact_email || (await prospectContact(x))?.channel !== 'email') return 0;
+  const r = must(await db.from('affiliate_outreach_drafts').update({ channel: 'email', recipient_email: x.contact_email })
+    .eq('company_entity_id', CO).eq('prospect_id', x.id).in('state', ['draft', 'approved']).select('id'));
+  return r?.length || 0;
+}
 async function prospectContact(x) {
   if (!x) return null;
   if (x.source !== 'customer') {
@@ -6529,14 +6539,8 @@ const A = {
     await updateRows('affiliate_prospects', { ...row, changed_by: me.id }, { id });
     // A creator who now has an email is reached by email: their waiting
     // message moves from DM to email. Sent ones keep their history.
-    let moved = 0;
-    if (row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase()
-      // ...unless they are a customer who unsubscribed: they stay on DM.
-      && (await prospectContact({ ...x, ...row }))?.channel === 'email') {
-      const r = must(await db.from('affiliate_outreach_drafts').update({ channel: 'email', recipient_email: row.contact_email })
-        .eq('company_entity_id', CO).eq('prospect_id', id).in('state', ['draft', 'approved']).select('id'));
-      moved = r?.length || 0;
-    }
+    const moved = row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase()
+      ? await moveWaitingToEmail({ ...x, ...row }) : 0;
     // Someone invited who has not signed up yet gets their next invite at
     // the corrected address, and their record shows it (Fix email).
     let fixed = false;
@@ -6697,6 +6701,22 @@ const A = {
     if (out?.status !== 'done') throw new Error(out?.message || 'SILO could not confirm that send. Check your sent mail before trying again.');
     S.justSent[id] = { at: Date.now(), was: null, via: out.via || card.action.via || 'your mailbox' };
     return `Sent from ${S.justSent[id].via} to ${x.recipient_email}.`;
+  },
+  // They replied to the DM with an address: it goes on the person, their
+  // waiting message becomes an email, and the same card now sends it.
+  'lane-add-email': async ({ id }) => {
+    const x = S.d.drafts.find((r) => r.id === id);
+    if (!x) throw new Error('That message is no longer waiting.');
+    const email = String(val('laneEmail') || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('That email address is not valid.');
+    const pr = S.d.prospectById[x.prospect_id];
+    if (!pr) throw new Error('Their record is not in this program.');
+    if (!(await updateRows('affiliate_prospects', { contact_email: email, changed_by: me.id }, { id: pr.id })).length) {
+      throw new Error('Their email could not be saved.');
+    }
+    const moved = await moveWaitingToEmail({ ...pr, contact_email: email });
+    S.laneAt = id;
+    return moved ? `Saved. Their message now goes to ${email}.` : 'Saved. They unsubscribed from email, so their message stays a DM.';
   },
   'dm-send-open': async ({ id }) => {
     const x = S.d.drafts.find((r) => r.id === id);
