@@ -29,6 +29,9 @@
 //      shape check, and the credit is paid again
 //   M  and it accrues the dates it released, so an order older than any
 //      window the caller will ask for does not come back unpaid
+//   N  20261213190000: the same-company twin refuses a rule naming another
+//      company's program, blocked_rule_id's twin still lets a delete through,
+//      and a scoped manager cannot write a program they were not given
 //   J  the production verify_v2_schema.d fragment predicates read clean
 //
 // Mutations (CI runs each and requires the suite to FAIL):
@@ -43,6 +46,7 @@
 //   BLOCKS_DB_MUTATION=draftpaid      a draft payout counts as money sent
 //   BLOCKS_DB_MUTATION=deletenorelease  deleting a rule does not release
 //   BLOCKS_DB_MUTATION=deletenoaccrue   the release is not accrued with it
+//   BLOCKS_DB_MUTATION=noguards       20261213190000 attaches neither sweep
 
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -364,12 +368,47 @@ switch (MUT) {
   before delete on public.affiliate_payout_blocks
   for each row execute function public.affiliate_payout_block_release_on_delete();`, '');
     break;
+  // Handled later, where 20261213190000 is read.
+  case 'noguards': break;
   default: throw new Error(`unknown mutation ${MUT}`);
 }
 
 // Applied twice, the way apply_all_post_merge.sql re-runs every migration.
 await db.exec(sql);
 await db.exec(sql);
+
+// The two sweeps every new affiliate table is supposed to end with, taken
+// verbatim from the migrations that own them, plus the two scope predicates
+// they call. 20261213190000 is the migration that calls them for this table,
+// and it is applied here so its own assertions run for real.
+const slice = (text, from, to) => {
+  const a = text.indexOf(from);
+  assert.ok(a >= 0, `slice: ${from} not found`);
+  const b = text.indexOf(to, a);
+  assert.ok(b > a, `slice: ${to} not found after ${from}`);
+  return text.slice(a, b + to.length);
+};
+const twinsSql = await readFile(new URL('../../supabase/migrations/20261201214000_close_drift_gaps_and_payout_returns.sql', import.meta.url), 'utf8');
+const scopeSql = await readFile(new URL('../../supabase/migrations/20261121210000_affiliate_program_scoped_access.sql', import.meta.url), 'utf8');
+await db.exec(`
+create function public.affiliate_manager_scoped() returns boolean language sql as $$
+  select coalesce(current_setting('test.scoped', true), 'no') = 'yes' $$;
+create function public.affiliate_visible_program(p uuid) returns boolean language sql as $$
+  select p is not null and p::text = coalesce(current_setting('test.held_program', true), '') $$;`);
+await db.exec(slice(twinsSql, 'create or replace function public.attach_affiliate_same_company_twins()', 'end $fn$;'));
+await db.exec(slice(scopeSql, 'create or replace function public.affiliate_program_scope_guard()', '$$;'));
+await db.exec(slice(scopeSql, 'create or replace function public.attach_affiliate_program_scope_triggers()', 'end $fn$;'));
+let guardsSql = await readFile(new URL('../../supabase/migrations/20261213190000_affiliate_payout_blocks_guards.sql', import.meta.url), 'utf8');
+if (MUT === 'noguards') {
+  // Both sweeps removed: the migration's own assertions must refuse to apply
+  // rather than leave the table unguarded, which is how 20261213060000 went
+  // out in the first place.
+  guardsSql = guardsSql
+    .replace('select public.attach_affiliate_same_company_twins();', '')
+    .replace('select public.attach_affiliate_program_scope_triggers();', '');
+}
+await db.exec(guardsSql);
+await db.exec(guardsSql);
 
 const apply = async () => (await q(
   `select public.affiliate_apply_payout_blocks('${PROG}'::uuid, '2026-11-01'::date, '2026-12-31'::date) as r`))[0].r;
@@ -636,6 +675,49 @@ await test('M: a delete accrues the dates it released, however old they are', as
   const after = await accrue();
   assert.equal(await ledger('o-ancient'), 10000);
   assert.ok(after.entries_accrued >= 0);
+});
+
+await test('N: the same-company twin and the program scope guard hold on the rules table', async () => {
+  // The twin. A rule in company A naming company B's program is refused by
+  // the database, not by a policy -- which is the point, because a dozen
+  // definer functions are callable on the company gate alone.
+  const [t] = await q(`select
+    (select count(*)::int from pg_constraint
+      where conrelid = 'public.affiliate_payout_blocks'::regclass
+        and contype = 'f' and array_length(conkey, 1) = 2) as twins,
+    (select confdeltype::text from pg_constraint
+      where conrelid = 'public.affiliate_attributions'::regclass
+        and conname = 'affiliate_attributions_blocked_rule_id_same_co') as blocked_rule_action,
+    (select count(*)::int from pg_trigger
+      where tgrelid = 'public.affiliate_payout_blocks'::regclass
+        and tgname like '%\\_program\\_scope\\_%' and tgenabled <> 'D') as scope_triggers`);
+  assert.ok(t.twins >= 1, 'program_id has a same-company twin');
+  assert.equal(t.blocked_rule_action, 'n', "blocked_rule_id's twin still sets null, so a delete is not refused");
+  assert.equal(t.scope_triggers, 3);
+
+  await db.exec(`insert into public.affiliate_programs (id, company_entity_id, name)
+                 values ('dddddddd-0000-4000-8000-000000000009', '${CO_B}', 'Another company')`);
+  assert.ok(await refused(`insert into public.affiliate_payout_blocks
+    (company_entity_id, program_id, kind, pattern, label)
+    values ('${CO}', 'dddddddd-0000-4000-8000-000000000009', 'channel', 'x', 'x')`),
+    "a rule cannot name another company's program");
+
+  // The scope guard. A manager given ONE program cannot write a rule for
+  // another, nor a company-wide rule (program_id null is everything).
+  await db.exec(`set test.role = 'authenticated'; set test.uid = '${UID}';
+                 set test.scoped = 'yes'; set test.held_program = '${PROG}';`);
+  assert.ok(await refused(`insert into public.affiliate_payout_blocks
+    (company_entity_id, program_id, kind, pattern, label)
+    values ('${CO}', 'dddddddd-0000-4000-8000-000000000009', 'channel', 'y', 'y')`),
+    'a program they were not given');
+  assert.ok(await refused(`insert into public.affiliate_payout_blocks
+    (company_entity_id, kind, pattern, label) values ('${CO}', 'channel', 'z', 'z')`),
+    'and company-wide is not theirs to write');
+  await db.exec(`insert into public.affiliate_payout_blocks
+    (company_entity_id, program_id, kind, pattern, label)
+    values ('${CO}', '${PROG}', 'channel', 'their own', 'their own')`);
+  await db.exec(`set test.scoped = 'no'; set test.role = 'service_role';`);
+  await db.exec(`delete from public.affiliate_payout_blocks where pattern = 'their own'`);
 });
 
 await test('J: the production verify fragment predicates read clean', async () => {
