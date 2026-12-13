@@ -1546,15 +1546,18 @@ test('an unreadable admin answer refuses rather than shares', async () => {
 // lived before the module moved -- so a person who connected Resend from the
 // directory landed on a page that does not list it.
 
-test('the page to return to is a key, and only ever one of two', () => {
+test('the page to return to is a key, and only ever one of the listed pages', () => {
   assert.equal(returnPage('integrations'), 'integrations');
+  assert.equal(returnPage('affiliates'), 'affiliates');
   assert.equal(returnPage('silo-chat'), 'silo-chat');
   // Anything else, including a path somebody put in the request, falls back to
   // the page the directory lives on rather than being used.
   assert.equal(returnPage('https://evil.example.net/'), 'silo-chat');
   assert.equal(returnPage('/v2/backend.html'), 'silo-chat');
   assert.equal(returnPage(undefined), 'silo-chat');
-  assert.equal(Object.keys(RETURN_PAGES).length, 2);
+  assert.equal(Object.keys(RETURN_PAGES).length, 3);
+  assert.equal(redirectTo('https://app.example', { mcp_connected: 'c1' }, 'affiliates'),
+    'https://app.example/v2/affiliates/index.html?mcp_connected=c1');
 });
 
 test('the redirect lands on that page, and never on a URL from the request', () => {

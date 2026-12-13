@@ -254,12 +254,25 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
     // connections only, nothing proposed.
     if (String(body?.mode || '') === 'outreach_sender') {
       try {
-        const sender = resolveWriteTool(await readConnections(caller), { shape: WRITE_SHAPES.message });
+        // A mailbox the vendor signed out is never offered as a way to send:
+        // it is listed apart, to sign in to again (review of #1668).
+        // Each mailbox is named by its CONNECTION ID, because two may share a
+        // label (an owned and a shared "Gmail"), and Studio sends from the one
+        // it showed (review of #1668).
+        const all = await readConnections(caller);
+        const fits = (c) => resolveWriteTool([c], { shape: WRITE_SHAPES.message }).ok;
+        const senders = all.filter((c) => !c.needs_reauth && fits(c)).map((c) => ({ connection_id: c.id, label: c.label }));
+        const lapsed = all.filter((c) => c.needs_reauth && fits(c)).map((c) => ({ connection_id: c.id, label: c.label }));
+        const one = senders.length === 1 ? senders[0] : null;
         return reply({
           ok: true,
-          via: sender.ok ? sender.connection.label : null,
-          choices: sender.ok ? null : sender.choices || null,
-          blocked: sender.ok ? null : sender.reason,
+          via: one ? one.label : null,
+          connection_id: one ? one.connection_id : null,
+          choices: senders.length > 1 ? senders.map((c) => c.label) : null,
+          senders,
+          blocked: senders.length ? null : resolveWriteTool(all.filter((c) => !c.needs_reauth), { shape: WRITE_SHAPES.message }).reason || null,
+          lapsed,
+          ...(await outreachMailboxState({ caller, admin, hasSender: senders.length > 0, lapsed })),
         });
       } catch (error) {
         if (error instanceof Refusal) return reply({ error: error.message }, error.status);
@@ -467,10 +480,45 @@ async function reportIfFailed(response, { caller, actionId }) {
 // The connections this person may use, with the tool schemas SILO stored the
 // last time each was checked. Same reads silo-chat makes, for the same reason:
 // the token lives in the table, and the views are what anybody else reads.
+/**
+ * What Affiliate Studio's mailbox strip needs beyond which mailbox (signed-out
+ * mailboxes are listed apart by the caller, as `lapsed`): where there is none --
+ * which directory vendors send email (`silo_mcp_catalog.offers`, data, never a
+ * vendor named here) and whether pressing Connect can go straight to the
+ * vendor. `ready` is false for an own-application vendor this workspace has
+ * not saved an application for: that person goes to Ask SILO's connectors.
+ * Every read is fail-soft: the strip loses a detail, the send path nothing.
+ */
+export async function outreachMailboxState({ admin, caller, hasSender = false, lapsed = [] }) {
+  const out = { connect: [] };
+  // A mailbox to send from, or one to sign in to again: nothing new to connect.
+  if (hasSender || lapsed.length) return out;
+  try {
+    const { data: vendors } = await admin.from('silo_mcp_catalog')
+      .select('slug,name,sign_in_route,icon_file,offers,active,native_provider,sort')
+      .contains('offers', ['send_email'])
+      .eq('active', true)
+      .order('sort');
+    const rows = (vendors || []).filter((v) => !v.native_provider && ['discover', 'own_client'].includes(v.sign_in_route));
+    let saved = new Set();
+    if (rows.some((v) => v.sign_in_route === 'own_client')) {
+      const { data: apps } = await caller.from('silo_mcp_workspace_clients_v').select('catalog_slug');
+      saved = new Set((apps || []).map((a) => a.catalog_slug));
+    }
+    out.connect = rows.map((v) => ({
+      slug: v.slug,
+      name: v.name,
+      icon_file: v.icon_file || null,
+      ready: v.sign_in_route === 'discover' || saved.has(v.slug),
+    }));
+  } catch { /* no offer: the strip links to Ask SILO's connectors */ }
+  return out;
+}
+
 async function readConnections(caller) {
   const { data: rows, error } = await caller
     .from('silo_mcp_connections_v')
-    .select('id,company_entity_id,label,tool_allowlist,write_allowlist,enabled,last_error')
+    .select('id,company_entity_id,label,tool_allowlist,write_allowlist,enabled,last_error,needs_reauth')
     .eq('enabled', true)
     .order('label');
   if (error) throw new Refusal('Connections could not be read.', 502);
@@ -1570,8 +1618,18 @@ async function draftOutreachEmail({ capability, targetRef, inputs, note, caller,
   const unknownSend = await findUnknownAttempt({ caller, capability: capability.capability, targetId: msg.id });
   if (unknownSend) return unknownAttemptReply(unknownSend, { what: msg.recipient_email });
 
+  // The exact mailbox Studio showed, by id: a label can name two. A mailbox
+  // signed out at its vendor is never sent from (review of #1668).
   const connections = await readConnections(caller);
-  const sending = resolveWriteTool(connections, { label: inputs?.connection, shape: WRITE_SHAPES.message });
+  const wantId = String(inputs?.connection_id || '').trim();
+  let pool = connections.filter((c) => !c.needs_reauth);
+  if (wantId) {
+    const exact = connections.find((c) => c.id === wantId);
+    if (!exact) throw new Refusal('That mailbox is no longer connected here. Reload and pick again.', 409);
+    if (exact.needs_reauth) throw new Refusal(`${exact.label} needs you to sign in again before SILO can send from it.`, 409);
+    pool = [exact];
+  }
+  const sending = resolveWriteTool(pool, { label: wantId ? undefined : inputs?.connection, shape: WRITE_SHAPES.message });
   if (!sending.ok) throw new Refusal(`${sending.reason}.`, 409, sending.choices);
 
   const body = String(msg.body || '');

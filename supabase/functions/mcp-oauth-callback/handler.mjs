@@ -25,6 +25,7 @@ export const DEFAULT_APP_URL = 'https://bbismblockay.github.io/financehub';
 export const RETURN_PAGES = {
   'silo-chat': '/v2/silo-chat.html',
   integrations: '/v2/integrations.html',
+  affiliates: '/v2/affiliates/index.html',
 };
 
 export function redirectTo(appUrl, params, page) {

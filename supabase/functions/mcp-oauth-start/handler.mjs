@@ -159,8 +159,10 @@ export async function handleStart({ req, env, fetchImpl, createClient, checkMfa,
  *  borrows it for the one "Add actions" button on a natively-synced vendor's
  *  row -- and landing on the wrong one of the two means the person's new
  *  connection is nowhere they can see. A KEY is stored, never a path from the
- *  request, so a redirect can only ever be one of these two pages. */
+ *  request, so a redirect can only ever be one of these pages. */
 export function returnPage(from) {
+  // Affiliate Studio connects the mailbox outreach is sent from (20261213010000).
+  if (from === 'affiliates') return 'affiliates';
   return from === 'integrations' ? 'integrations' : 'silo-chat';
 }
 

@@ -526,6 +526,29 @@ async function invoke(fn, body) {
   if (!res.ok) throw new Error(out.error || out.message || `The ${fn} service answered ${res.status}. It may not be deployed yet.`);
   return out;
 }
+// SILO can send from a mailbox now: one is connected and signed in, or there
+// are several to pick from on the card.
+const canMail = (snd) => !!(snd?.via || snd?.choices);
+// Start a sign-in from Studio, returning here. A vendor whose application the
+// workspace has not saved, or any other refusal SILO's own page can answer,
+// goes to Ask SILO's connectors, where that form lives.
+async function startMailSignIn(body) {
+  const { data: { session: s } } = await db.auth.getSession();
+  let out = {};
+  try {
+    const res = await fetch(`${cfg.SUPABASE_URL.replace(/\/$/, '')}/functions/v1/mcp-oauth-start`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', apikey: cfg.SUPABASE_ANON_KEY, Authorization: `Bearer ${s?.access_token || ''}` },
+      body: JSON.stringify({ ...body, from: 'affiliates' }),
+    });
+    out = await res.json().catch(() => ({}));
+  } catch {
+    throw new Error('SILO could not reach the sign-in service. Try again.');
+  }
+  if (out.url) { location.assign(out.url); return; }
+  if (['needs_own_client', 'no_oauth', 'needs_key'].includes(out.code)) { location.assign('../silo-chat.html?tools=1'); return; }
+  throw new Error(out.error || 'That sign-in could not be started.');
+}
 // The mailbox SILO would send outreach from: the caller's OWN connection, read
 // by the action runner. Asked once a page load. `off` is a workspace whose
 // actions are switched off, where offering Connect Gmail would be a door to
@@ -540,7 +563,19 @@ async function probeSender() {
     });
     const out = await res.json().catch(() => ({}));
     if (!res.ok) return { via: null, choices: null, off: out.code === 'actions_disabled' || res.status === 403 };
-    return { via: out.via || null, choices: Array.isArray(out.choices) && out.choices.length ? out.choices : null, off: false };
+    return {
+      via: out.via || null,
+      choices: Array.isArray(out.choices) && out.choices.length ? out.choices : null,
+      off: false,
+      connectionId: out.connection_id || null,
+      // Every mailbox SILO can send from, by connection id: two may share a
+      // label, and the press must send from the one it showed.
+      senders: Array.isArray(out.senders) ? out.senders
+        : (out.via ? [{ connection_id: out.connection_id || null, label: out.via }] : []),
+      // Signed out at the vendor: never a way to send, always a Sign in.
+      lapsed: Array.isArray(out.lapsed) ? out.lapsed : [],
+      connect: Array.isArray(out.connect) ? out.connect : [],
+    };
   } catch {
     return { via: null, choices: null, off: false };
   }
@@ -3478,7 +3513,7 @@ function renderOutreach() {
     if (isDm(x)) return { k: 'dm', line: `Message them on ${dmInfo(x).name}` };
     // A mailbox SILO can send from wins over an AI app for a message no app
     // has claimed yet: the person is right here with one press to send it.
-    if (canSend && !(S.sender?.via || S.sender?.choices)) return { k: 'ai', line: 'Your AI will send this' };
+    if (canSend && !canMail(S.sender)) return { k: 'ai', line: 'Your AI will send this' };
     return { k: 'hand', line: 'Ready to send from your own email' };
   };
   // One primary button per row (Blake's Studio rule), and none at all on a
@@ -3638,18 +3673,17 @@ function renderOutreach() {
     // SILO sends it itself, from the person's own connected mailbox, and the
     // send is what marks it: there is no step left for anybody.
     const snd = S.sender;
-    if (x.recipient_email && !x.token_id && (snd?.via || snd?.choices)) {
-      const from = snd.via ? [snd.via] : snd.choices;
+    if (x.recipient_email && !x.token_id && canMail(snd)) {
+      const from = snd.senders?.length ? snd.senders : (snd.choices || [snd.via]).map((label) => ({ connection_id: null, label }));
       return {
-        steps: [['auto', `SILO sends it from ${from.length === 1 ? from[0] : 'your mailbox'}`], ['auto', 'SILO marks it sent']],
-        acts: from.map((v, i) => btn(from.length === 1 ? 'Send and next ›' : `Send from ${v} ›`, 'lane-send', { id: x.id, via: snd.via ? '' : v }, i === 0 ? 'primary' : 'surface', { title: `Sends it from ${v} with their own sign-up link, and brings up the next person` })).join(''),
+        steps: [['auto', `SILO sends it from ${from.length === 1 ? from[0].label : 'your mailbox'}`], ['auto', 'SILO marks it sent']],
+        acts: from.map((m, i) => btn(from.length === 1 ? 'Send and next ›' : `Send from ${m.label} ›`, 'lane-send', { id: x.id, via: m.label, conn: m.connection_id || '' }, i === 0 ? 'primary' : 'surface', { title: `Sends it from ${m.label} with their own sign-up link, and brings up the next person` })).join(''),
       };
     }
     if (x.recipient_email && !x.token_id) {
       return {
         steps: [['auto', 'SILO writes it and mints their own sign-up link'], ['you', 'You send it from your mailbox'], ['auto', 'SILO marks it sent · Undo 60s']],
-        acts: (snd && !snd.off ? '<a class="bcn-btn" href="../silo-chat.html?tools=1">Connect Gmail</a>' : '')
-          + btn('Copy and next ›', 'draft-copy-send', { id: x.id }, 'primary', { title: 'Copies subject and message with their personal sign-up link in it, marks it sent, and brings up the next person' }),
+        acts: btn('Copy and next ›', 'draft-copy-send', { id: x.id }, 'primary', { title: 'Copies subject and message with their personal sign-up link in it, marks it sent, and brings up the next person' }),
       };
     }
     // A link was minted and the row is still unsent, so either the clipboard
@@ -3730,7 +3764,26 @@ function renderOutreach() {
       MANAGE ? btn('Skip', 'lane-skip', { k: `ask:${x.id}` }) : ''}</div></footer>
     </article>`;
   };
-  const laneView = () => surface('Outreach', `${laneSentStrip}${
+  // Whose mailbox SILO sends from, on every card, the person's own only:
+  // connected, signed out at the vendor, or none yet with Connect in place.
+  const mailStrip = () => {
+    const snd = S.sender;
+    if (!MANAGE || !snd || snd.off) return '';
+    const row = (who, state, kind, acts) => `<div class="af-mailbox-row"><span>${who}</span>${pill(state, kind)}<span class="af-mailbox-acts">${acts}</span></div>`;
+    const tools = (label, primary) => `<a class="bcn-btn${primary ? ' bcn-btn--primary' : ''}" href="../silo-chat.html?tools=1">${esc(label)}</a>`;
+    const rows = [];
+    if (snd.via) rows.push(row(`Sending from <strong>${esc(snd.via)}</strong>`, 'Connected', 'pos', tools('Change')));
+    else if (snd.choices) rows.push(row(`Sending from <strong>${esc(snd.choices.join(' or '))}</strong>`, 'Connected', 'pos', tools('Change')));
+    (snd.lapsed || []).forEach((c) => rows.push(row(esc(c.label), 'Sign in again', 'warn', btn('Sign in', 'mail-connect', { conn: c.connection_id }, 'primary'))));
+    if (!rows.length) {
+      const offers = (snd.connect || []).map((v, i) => (v.ready
+        ? btn(`Connect ${v.name}`, 'mail-connect', { slug: v.slug }, i === 0 ? 'primary' : 'surface')
+        : tools(`Connect ${v.name}`, i === 0)));
+      rows.push(row('Send from your own email', 'Not connected', 'warn', offers.join('') || tools('Connect a mailbox', true)));
+    }
+    return `<div class="af-mailbox" id="mailStrip">${rows.join('')}</div>`;
+  };
+  const laneView = () => surface('Outreach', `${mailStrip()}${laneSentStrip}${
     laneCur ? (laneCur.pr ? laneApplicantCard(laneCur.pr) : laneCur.ask ? laneAskCard(laneCur.ask) : laneDraftCard(laneCur.x))
       : empty('Nobody is waiting on a message. Reaching out to somebody puts them in this line.', btn('Find creators', 'go-tab', { t: 'people' }, 'primary'))}`,
   lane.length ? `${num(lane.length)} to contact` : '');
@@ -6892,10 +6945,16 @@ const A = {
   },
   // SILO sends it from the person's own mailbox: a card, then the run, both as
   // this person. An email that left cannot be called back, so it has no Undo.
-  'lane-send': async ({ id, via }) => {
+  // Connect (or sign in again to) the mailbox outreach is sent from, right
+  // here; the vendor sends the person back to Studio.
+  'mail-connect': async ({ slug, conn }) => {
+    await startMailSignIn(conn ? { connection_id: conn } : { slug });
+    return null;
+  },
+  'lane-send': async ({ id, via, conn }) => {
     const x = S.d.drafts.find((r) => r.id === id);
     if (!x) throw new Error('That message is no longer waiting.');
-    const card = await invoke('silo-action-run', { mode: 'draft', capability: 'send_affiliate_outreach', target: id, inputs: via ? { connection: via } : {} });
+    const card = await invoke('silo-action-run', { mode: 'draft', capability: 'send_affiliate_outreach', target: id, inputs: conn ? { connection_id: conn } : (via ? { connection: via } : {}) });
     if (!card?.action?.id) throw new Error(card?.message || 'SILO could not prepare that send. Nothing was sent.');
     const out = await invoke('silo-action-run', { action_id: card.action.id });
     if (out?.status !== 'done') throw new Error(out?.message || 'SILO could not confirm that send. Check your sent mail before trying again.');
@@ -7834,6 +7893,18 @@ $('studioQ')?.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && e.target.value) { e.target.value = ''; clearTimeout(findTimer); S.find = ''; render(); }
 });
 
+// Back from a sign-in started on Outreach: land there, say how it went, and
+// drop the parameters so a refresh does not say it again.
+try {
+  const u = new URL(location.href);
+  const done = u.searchParams.get('mcp_connected'); const failed = u.searchParams.get('mcp_error');
+  if (done || failed) {
+    S.tab = 'comms'; S.commsTab = 'lane';
+    u.searchParams.delete('mcp_connected'); u.searchParams.delete('mcp_error');
+    history.replaceState(null, '', u.pathname + u.search + u.hash);
+    setStatus(done ? 'Connected. SILO sends outreach from your mailbox now.' : 'That sign-in did not finish. Press Connect to try again.', done ? 'pos' : 'neg', done ? 6000 : 0);
+  }
+} catch { /* the page works without it */ }
 try {
   const { data: ent } = await db.from('entities').select('title').eq('id', CO).maybeSingle();
   S.brand = ent?.title || '';

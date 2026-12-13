@@ -60,7 +60,7 @@ function fakeDb({ tables = {}, rpc = {}, writes = [] } = {}) {
         return { data: Array.isArray(rows) ? rows : (rows ? [rows] : []), error: null };
       };
       const b = {
-        select: () => b, eq: () => b, in: () => b, order: () => b, limit: () => b,
+        select: () => b, eq: () => b, in: () => b, order: () => b, limit: () => b, contains: () => b,
         insert: (payload) => { state.op = 'insert'; state.payload = payload; writes.push({ kind: 'insert', table, payload }); return b; },
         update: (payload) => { state.op = 'update'; writes.push({ kind: 'update', table, payload }); return b; },
         maybeSingle: async () => { const r = result(); return { data: r.data[0] ?? null, error: null }; },
@@ -102,6 +102,89 @@ test('Studio is told which mailbox would send, and why none would', async () => 
   const none = await (await handlerFor(fakeDb({ tables: { ...TABLES, silo_mcp_connections_v: [{ ...CONNECTION_ROW, write_allowlist: [] }] } }))(request({ mode: 'outreach_sender' }))).json();
   assert.equal(none.via, null);
   assert.match(none.blocked, /no connected mailbox/);
+});
+
+// ---- the mailbox strip (20261213010000) -------------------------------------
+const CATALOG = [
+  { slug: 'mailco', name: 'MailCo', sign_in_route: 'own_client', icon_file: 'mailco.svg', offers: ['send_email'], active: true, native_provider: null, sort: 1 },
+  { slug: 'nat', name: 'Native', sign_in_route: 'discover', icon_file: null, offers: ['send_email'], active: true, native_provider: 'shopify', sort: 2 },
+  { slug: 'listed', name: 'Listed', sign_in_route: 'not_available', icon_file: null, offers: ['send_email'], active: true, native_provider: null, sort: 3 },
+  { slug: 'open', name: 'OpenMail', sign_in_route: 'discover', icon_file: null, offers: ['send_email'], active: true, native_provider: null, sort: 4 },
+];
+const NO_SENDER = { ...TABLES, silo_mcp_connections_v: [{ ...CONNECTION_ROW, write_allowlist: [] }], silo_mcp_catalog: CATALOG };
+const probe = async (tables) => (await handlerFor(fakeDb({ tables }))(request({ mode: 'outreach_sender' }))).json();
+
+test('a connected mailbox says which connection; a signed-out one is never a way to send', async () => {
+  const fine = await probe(TABLES);
+  assert.deepEqual([fine.via, fine.connection_id, fine.lapsed, fine.connect], ['Gmail', CONNECTION, [], []]);
+  // Signed out: not the sender, listed to sign in to again, nothing to connect.
+  const lapsed = await probe({ ...TABLES, silo_mcp_connections_v: [{ ...CONNECTION_ROW, needs_reauth: true }], silo_mcp_catalog: CATALOG });
+  assert.equal(lapsed.via, null);
+  assert.deepEqual(lapsed.lapsed, [{ connection_id: CONNECTION, label: 'Gmail' }]);
+  assert.deepEqual(lapsed.connect, []);
+});
+
+test('one mailbox fine and one signed out: send from the fine one, list the other (review of #1668)', async () => {
+  const WORK = '99999999-0000-4000-8000-0000000000ff';
+  const mixed = await probe({ ...TABLES,
+    silo_mcp_connections_v: [{ ...CONNECTION_ROW, needs_reauth: true }, { ...CONNECTION_ROW, id: WORK, label: 'Work mail', needs_reauth: false }],
+    silo_mcp_results: [{ connection_id: CONNECTION, payload: { tools: [GMAIL_SEND] }, created_at: '2026-12-12T00:00:00Z' },
+      { connection_id: WORK, payload: { tools: [GMAIL_SEND] }, created_at: '2026-12-12T00:00:00Z' }] });
+  assert.equal(mixed.via, 'Work mail');
+  assert.equal(mixed.choices, null);
+  assert.equal(mixed.connection_id, WORK);
+  assert.deepEqual(mixed.lapsed, [{ connection_id: CONNECTION, label: 'Gmail' }]);
+});
+
+test('with no mailbox, the vendors that send email are offered from catalog data', async () => {
+  const none = await probe(NO_SENDER);
+  assert.equal(none.via, null);
+  // A native-integration row and a listed-only row are never a Connect button.
+  assert.deepEqual(none.connect.map((v) => [v.slug, v.ready]), [['mailco', false], ['open', true]]);
+  const saved = await probe({ ...NO_SENDER, silo_mcp_workspace_clients_v: [{ catalog_slug: 'mailco' }] });
+  assert.deepEqual(saved.connect.map((v) => [v.slug, v.ready]), [['mailco', true], ['open', true]]);
+});
+
+// Two mailboxes may share a label (an owned and a shared "Gmail"): each is
+// named by its connection id, and the card is raised for that exact one
+// (review of #1668, cycle 2).
+const TWIN = '99999999-0000-4000-8000-0000000000ee';
+const twins = (lapsedTwin) => ({ ...TABLES,
+  silo_mcp_connections_v: [{ ...CONNECTION_ROW, needs_reauth: false }, { ...CONNECTION_ROW, id: TWIN, needs_reauth: lapsedTwin }],
+  silo_mcp_results: [{ connection_id: CONNECTION, payload: { tools: [GMAIL_SEND] }, created_at: '2026-12-12T00:00:00Z' },
+    { connection_id: TWIN, payload: { tools: [GMAIL_SEND] }, created_at: '2026-12-12T00:00:00Z' }] });
+const draftOn = async (tables, inputs) => {
+  const db = fakeDb({ tables });
+  const res = await handlerFor(db)(request({ mode: 'draft', capability: 'send_affiliate_outreach', target: MSG, inputs }));
+  const made = db.writes.find((w) => w.kind === 'insert' && w.table === 'silo_action_requests');
+  return { status: res.status, body: await res.json(), connection: made?.payload?.connection_id ?? null };
+};
+
+test('same label, one signed out: Studio is told the healthy one by id, and the draft uses exactly it', async () => {
+  const p = await probe(twins(true));
+  assert.deepEqual(p.senders, [{ connection_id: CONNECTION, label: 'Gmail' }]);
+  assert.deepEqual(p.lapsed, [{ connection_id: TWIN, label: 'Gmail' }]);
+  assert.equal(p.connection_id, CONNECTION);
+  const ok = await draftOn(twins(true), { connection_id: CONNECTION });
+  assert.equal(ok.connection, CONNECTION);
+  // Asked for the signed-out one by id: refused, nothing proposed.
+  const no = await draftOn(twins(true), { connection_id: TWIN });
+  assert.equal(no.status, 409);
+  assert.match(no.body.error, /sign in again/);
+  assert.equal(no.connection, null);
+});
+
+test('same label, both healthy: the card is raised for the one pressed, not the first match', async () => {
+  const p = await probe(twins(false));
+  assert.deepEqual(p.senders.map((c) => c.connection_id), [CONNECTION, TWIN]);
+  const second = await draftOn(twins(false), { connection_id: TWIN });
+  assert.equal(second.connection, TWIN);
+});
+
+test('a catalog that cannot be read offers nothing, and still answers', async () => {
+  const broken = await probe({ ...NO_SENDER, silo_mcp_catalog: () => { throw new Error('boom'); } });
+  assert.equal(broken.ok, true);
+  assert.deepEqual(broken.connect, []);
 });
 
 // ---- the card ------------------------------------------------------------
