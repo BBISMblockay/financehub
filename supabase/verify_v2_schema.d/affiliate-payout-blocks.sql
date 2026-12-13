@@ -91,6 +91,16 @@ select 'affiliate payout block pass' as check_name,
            where p.oid = to_regprocedure('public.affiliate_apply_payout_blocks(uuid, date, date)'))
          not like '%affiliate_payout_items%'
       then 'CRITICAL: the pass no longer spares commission already paid out -- a rule would claw money back'
+    when (select pg_get_functiondef(p.oid) from pg_proc p
+           where p.oid = to_regprocedure('public.affiliate_apply_payout_blocks(uuid, date, date)'))
+         not like '%marked_paid%'
+      then 'CRITICAL: the pass no longer asks WHICH payout holds the commission -- a draft would count as money sent'
+    when not exists (
+      select 1 from pg_trigger t
+       where t.tgrelid = to_regclass('public.affiliate_payout_blocks')
+         and t.tgname = 'affiliate_payout_blocks_release_before_delete'
+         and not t.tgisinternal)
+      then 'BROKEN: no release trigger on affiliate_payout_blocks -- deleting a rule that blocked an order fails the basis shape check'
     when to_regclass('public.affiliate_performance_v') is null
       then 'MISSING: affiliate_performance_v'
     when (select pg_get_viewdef(to_regclass('public.affiliate_performance_v'), true)) like '%blocked_source%'

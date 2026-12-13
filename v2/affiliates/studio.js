@@ -2870,7 +2870,7 @@ function blocksCard(p) {
     { left: true, h: 'Where', f: (r) => `${esc(BLOCK_KIND_LABEL[r.kind] || r.kind)}<div class="af-sub">${esc(blockWhere(r))}</div>` },
     { left: true, h: 'Program', f: (r) => esc(progName(r.program_id)) },
     { num: true, h: 'Held', f: (r) => `${num(effect[r.id]?.orders_held || 0)}<div class="af-sub">${esc(formatMoney(effect[r.id]?.commission_reversed_cents || 0, cur))}</div>` },
-    { num: true, h: 'Paid before', f: (r) => num(effect[r.id]?.orders_paid_before_rule || 0) },
+    { num: true, h: 'Approved before', f: (r) => num(effect[r.id]?.orders_paid_before_rule || 0) },
     { left: true, h: 'From', f: (r) => (r.effective_from ? fmtDate(r.effective_from) : 'Any order') },
     { h: '', f: (r) => `<div class="af-rowacts">${MANAGE ? btn(r.active ? 'On' : 'Off', 'block-toggle', { id: r.id }, r.active ? 'primary' : 'surface') : pill(r.active ? 'On' : 'Off', r.active ? 'pos' : '')}${MANAGE ? btn('Remove', 'block-remove', { id: r.id }, 'surface', { confirm: true }) : ''}</div>` },
   ], rules, 'No rules yet.');

@@ -76,7 +76,7 @@ export function attributionVerdict(row) {
   if (row?.basis === 'blocked_source') {
     return { label: row.blocked_value ? `Not paid: ${row.blocked_value}` : (b?.label || 'Not paid: blocked source'), earns: false };
   }
-  if (row?.blocked_rule_id && b?.earns) return { label: 'Paid before this rule', earns: true };
+  if (row?.blocked_rule_id && b?.earns) return { label: 'Approved before this rule', earns: true };
   return { label: b?.label || row?.basis || '—', earns: !!b?.earns };
 }
 

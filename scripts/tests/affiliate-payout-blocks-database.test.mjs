@@ -23,6 +23,10 @@
 //      per-rep performance view stops counting it
 //   I  the gates: another company and a non-manager are refused, anon has no
 //      EXECUTE at all
+//   K  a DRAFT payout is not money: the order blocks like any other, and the
+//      reversal leaves the stale draft un-approvable rather than payable
+//   L  deleting a rule RELEASES what it blocked instead of failing on the
+//      shape check, and the credit is paid again
 //   J  the production verify_v2_schema.d fragment predicates read clean
 //
 // Mutations (CI runs each and requires the suite to FAIL):
@@ -34,6 +38,8 @@
 //   BLOCKS_DB_MUTATION=clawback       paid commission is reversed too
 //   BLOCKS_DB_MUTATION=norelease      a rule switched off keeps the block
 //   BLOCKS_DB_MUTATION=opengate       the pass is callable by anyone
+//   BLOCKS_DB_MUTATION=draftpaid      a draft payout counts as money sent
+//   BLOCKS_DB_MUTATION=deletenorelease  deleting a rule does not release
 
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -261,6 +267,8 @@ const ORDERS = [
   { id: 'o-old', day: '2026-11-20', channel: '3890849', sub: 600, journey: null },
   // Already paid out.
   { id: 'o-paid', day: '2026-12-12', channel: '3890849', sub: 700, journey: null },
+  // Its commission sits in a DRAFT payout -- a proposal nobody has signed.
+  { id: 'o-draft', day: '2026-12-12', channel: '2329312', sub: 900, journey: null },
   // A clean order, which must never be touched by any of this.
   { id: 'o-clean', day: '2026-12-12', channel: 'web', sub: 800, journey: journey([
     visit('v7', '2026-12-12T09:00:00Z', { referrer: 'https://instagram.com/p/z', source: 'Instagram' }),
@@ -325,8 +333,8 @@ switch (MUT) {
     mutate('       and not exists (select 1 from settled s where s.attribution_id = a.id)', '       and true');
     break;
   case 'norelease':
-    mutate('       and not exists (select 1 from matched x where x.attribution_id = a.id)\n    returning 1\n  ),\n  -- And a "paid before this rule" flag',
-      '       and false\n    returning 1\n  ),\n  -- And a "paid before this rule" flag');
+    mutate('       and not exists (select 1 from matched x where x.attribution_id = a.id)\n    returning 1\n  ),\n  -- And an "approved before this rule" flag',
+      '       and false\n    returning 1\n  ),\n  -- And an "approved before this rule" flag');
     break;
   case 'opengate':
     mutate(`  if coalesce(auth.role()::text, '') <> 'service_role'
@@ -336,6 +344,15 @@ switch (MUT) {
       using errcode = '42501';
   end if;`, '  if false then raise exception \'unreachable\'; end if;');
     mutate('revoke execute on function public.affiliate_apply_payout_blocks(uuid, date, date) from public, anon;', '');
+    break;
+  case 'draftpaid':
+    mutate(`          and po.status in ('approved', 'exported', 'marked_paid')`,
+      `          and po.status <> 'void'`);
+    break;
+  case 'deletenorelease':
+    mutate(`create trigger affiliate_payout_blocks_release_before_delete
+  before delete on public.affiliate_payout_blocks
+  for each row execute function public.affiliate_payout_block_release_on_delete();`, '');
     break;
   default: throw new Error(`unknown mutation ${MUT}`);
 }
@@ -518,6 +535,68 @@ await test('I: the gates hold', async () => {
   assert.ok(await refused(`select public.affiliate_apply_payout_blocks('${PROG}'::uuid, '2020-01-01'::date, '2026-12-31'::date)`),
     'an unbounded range');
   await db.exec(`set test.role = 'service_role';`);
+});
+
+await test('K: a DRAFT payout is not money -- the order blocks, and the stale draft cannot be approved', async () => {
+  // The draft claims o-draft's commission, built before anybody wrote a rule.
+  await db.exec(`
+    insert into public.affiliate_payouts (id, company_entity_id, program_id, affiliate_id, currency, amount_cents, status)
+    values ('eeeeeeee-0000-4000-8000-000000000002', '${CO}', '${PROG}', '${AFF}', 'USD', 9000, 'draft');
+    insert into public.affiliate_payout_items (company_entity_id, payout_id, ledger_entry_id, amount_cents)
+    select '${CO}', 'eeeeeeee-0000-4000-8000-000000000002', l.id, l.amount_cents
+      from public.affiliate_commission_ledger l
+      join public.affiliate_attributions a on a.id = l.attribution_id
+     where a.order_id = 'o-draft';`);
+  assert.equal(await ledger('o-draft'), 9000, 'accrued and claimed by the draft');
+
+  await db.exec(`insert into public.affiliate_payout_blocks
+    (company_entity_id, kind, pattern, match_mode, label, active)
+    values ('${CO}', 'channel', '2329312', 'exact', 'Meta Shop', true)`);
+  await apply();
+  const a = await row('o-draft');
+  assert.equal(a.basis, 'blocked_source', 'a draft is a proposal, not a payment');
+  assert.equal(Number(a.commissionable_cents), 0);
+  assert.equal(a.blocked_prior_basis, 'single_affiliate_code');
+  await accrue();
+  assert.equal(await ledger('o-draft'), 0, 'the commission is reversed');
+
+  // Which is exactly the state affiliate_approve_payout refuses on: an
+  // unclaimed negative entry for this affiliate means "void it and build
+  // again", so the old total can never be approved and paid.
+  const [n] = await q(`select coalesce(sum(l.amount_cents), 0)::bigint as newer
+     from public.affiliate_commission_ledger l
+    where l.company_entity_id = '${CO}' and l.affiliate_id = '${AFF}' and l.currency = 'USD'
+      and l.amount_cents < 0
+      and not exists (select 1 from public.affiliate_payout_items i where i.ledger_entry_id = l.id)`);
+  assert.ok(Number(n.newer) <= -900, `the reversal is unclaimed and negative (${n.newer})`);
+  // And the draft's own stored total no longer equals what its items are
+  // worth once the reversal lands beside them -- the second guard in approve.
+  const [d] = await q(`select p.amount_cents::bigint as says,
+                              (select coalesce(sum(amount_cents), 0) from public.affiliate_payout_items where payout_id = p.id)::bigint as claims
+                         from public.affiliate_payouts p where p.id = 'eeeeeeee-0000-4000-8000-000000000002'`);
+  assert.equal(Number(d.says), 9000);
+  assert.equal(Number(d.claims), 9000, 'the claim itself is history; the reversal is a new entry');
+});
+
+await test('L: deleting a rule releases what it blocked, and it pays again', async () => {
+  // The shape check says a blocked_source row must name its rule, so without
+  // the release this DELETE cannot succeed at all.
+  await db.exec(`delete from public.affiliate_payout_blocks
+                  where company_entity_id = '${CO}' and kind = 'channel' and pattern = '2329312'`);
+  const a = await row('o-draft');
+  assert.equal(a.basis, 'single_affiliate_code', 'the rule never applied');
+  assert.equal(Number(a.commissionable_cents), 90000);
+  assert.equal(a.blocked_prior_basis, null);
+  assert.equal(a.flagged, false);
+  await accrue();
+  assert.equal(await ledger('o-draft'), 9000, 'paid again');
+  // And a rule deleted while it was only FLAGGING a paid order takes its
+  // reason with it rather than leaving a value pointing at nothing.
+  await db.exec(`delete from public.affiliate_payout_blocks where company_entity_id = '${CO}' and kind = 'channel'`);
+  const paid = await row('o-paid');
+  assert.equal(paid.flagged, false);
+  assert.equal(paid.blocked_value, null);
+  assert.equal((await row('o-shopapp')).basis, 'single_affiliate_code');
 });
 
 await test('J: the production verify fragment predicates read clean', async () => {

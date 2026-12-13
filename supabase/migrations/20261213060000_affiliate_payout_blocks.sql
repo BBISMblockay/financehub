@@ -25,10 +25,12 @@
 -- a commission already accrued payable for ever. Zero makes the delta
 -- negative and the reversal is appended the same night.
 --
--- MONEY ALREADY SENT IS NEVER CLAWED BACK (Blake's answer 3). A matched order
--- whose commission is already claimed by a payout that is not void keeps its
--- earning basis and its money, and carries blocked_rule_id so Studio can say
--- "Paid before this rule". Only unpaid credit reverses.
+-- MONEY ALREADY COMMITTED IS NEVER CLAWED BACK (Blake's answer 3). A matched
+-- order whose commission is already claimed by an APPROVED, exported or paid
+-- payout keeps its earning basis and its money, and carries blocked_rule_id so
+-- Studio can say "Approved before this rule". A DRAFT payout is a proposal
+-- nobody has signed, so it blocks like any other order. Only credit nobody has
+-- approved reverses.
 --
 -- LAST CLICK DECIDES (Blake's answer 1). A rule reads the journey's LAST
 -- visit unless it says `touch = 'any'`: a rep whose shopper merely passed a
@@ -196,7 +198,7 @@ alter table public.affiliate_attributions
   add column if not exists blocked_at timestamptz;
 
 comment on column public.affiliate_attributions.blocked_rule_id is
-  'The payout block rule that matched this order. With basis blocked_source the order pays nothing; with an EARNING basis it means the rule matched an order whose commission was already paid out, which is never clawed back -- Studio shows it as "Paid before this rule".';
+  'The payout block rule that matched this order. With basis blocked_source the order pays nothing; with an EARNING basis it means the rule matched an order whose commission is already in an APPROVED, exported or paid payout, which is never clawed back -- Studio shows it as "Approved before this rule". A draft payout is not money and does not earn this flag.';
 comment on column public.affiliate_attributions.blocked_prior_basis is
   'The basis this order had before a rule blocked it, so switching the rule off restores exactly what it was rather than a guess.';
 
@@ -235,6 +237,67 @@ alter table public.affiliate_attributions add constraint affiliate_attributions_
       else false
     end
   );
+
+-- A blocked_source row must always name the rule that blocked it (the shape
+-- check above), so the foreign key's ON DELETE SET NULL would break that shape
+-- and a rule that has blocked anything could never be deleted at all -- the
+-- CHECK would reject the transaction and Setup's Remove press would simply
+-- fail (review cycle 1, P2). Deleting a rule says it never applied, so the
+-- credit goes back here, BEFORE the key sees the rows, exactly as switching
+-- the rule off would. The positive delta is appended by the next accrual; the
+-- Studio press runs one straight away.
+--
+-- DEFINER because it must leave no half-released row behind whatever the
+-- deleter's own reach is, and it is scoped to this rule's own company.
+create or replace function public.affiliate_payout_block_release_on_delete()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  update public.affiliate_attributions a
+     set basis                = coalesce(a.blocked_prior_basis,
+                                  case when a.credit_source = 'link_visit' then 'affiliate_link_visit'
+                                       when a.codes_on_order = 1 then 'single_affiliate_code'
+                                       else 'first_affiliate_code' end),
+         commissionable_cents = case
+           when a.gross_subtotal_cents is null or a.refunded_subtotal_cents is null then 0::bigint
+           else greatest(a.gross_subtotal_cents - a.refunded_subtotal_cents, 0) end,
+         blocked_prior_basis  = null,
+         blocked_rule_id      = null,
+         blocked_value        = null,
+         blocked_at           = null,
+         updated_at           = now()
+   where a.company_entity_id = old.company_entity_id
+     and a.blocked_rule_id = old.id
+     and a.basis = 'blocked_source';
+
+  -- An "approved before this rule" flag loses its reason too: the key would
+  -- null the id and leave the value and the timestamp claiming a rule that is
+  -- gone.
+  update public.affiliate_attributions a
+     set blocked_rule_id = null,
+         blocked_value   = null,
+         blocked_at      = null,
+         updated_at      = now()
+   where a.company_entity_id = old.company_entity_id
+     and a.blocked_rule_id = old.id
+     and a.basis <> 'blocked_source';
+
+  return old;
+end;
+$$;
+
+comment on function public.affiliate_payout_block_release_on_delete() is
+  'Before a payout block rule is deleted, gives every order it blocked its basis and its commissionable base back, and clears the reason from the orders it only flagged. Without it the basis shape check (blocked_source must name a rule) would make a rule that has blocked anything undeletable.';
+
+revoke execute on function public.affiliate_payout_block_release_on_delete() from public, anon, authenticated;
+
+drop trigger if exists affiliate_payout_blocks_release_before_delete on public.affiliate_payout_blocks;
+create trigger affiliate_payout_blocks_release_before_delete
+  before delete on public.affiliate_payout_blocks
+  for each row execute function public.affiliate_payout_block_release_on_delete();
 
 -- ── 4. The pass ─────────────────────────────────────────────────────────────
 
@@ -418,10 +481,16 @@ begin
     select h.id as attribution_id, h.rule_id, left(h.v, 200) as matched_value
       from hits h where h.rn = 1
   ),
-  -- An order whose commission is already claimed by a payout that is not void
-  -- keeps its basis and its money: sent money is never taken back out of a
-  -- rep's next payout (Blake 2026-12-13). It carries the rule so Studio can
-  -- say so, and it is counted here rather than hidden.
+  -- An order whose commission a person with money authority has already
+  -- APPROVED keeps its basis and its money: committed money is never taken
+  -- back out of a rep's next payout (Blake 2026-12-13). It carries the rule
+  -- so Studio can say so, and it is counted here rather than hidden.
+  --
+  -- A DRAFT payout is not money (review cycle 1, P1). It is a proposal nobody
+  -- has signed, so a draft-held order blocks like any other, the reversal is
+  -- appended, and affiliate_approve_payout then refuses that stale draft --
+  -- "void it and build again" -- exactly as it already does for a refund that
+  -- lands after a draft was built. Voiding frees its items for the rebuild.
   settled as (
     select x.attribution_id, x.rule_id, x.matched_value
       from matched x
@@ -429,7 +498,8 @@ begin
        select 1
          from public.affiliate_commission_ledger l
          join public.affiliate_payout_items pi on pi.ledger_entry_id = l.id
-         join public.affiliate_payouts po on po.id = pi.payout_id and po.status <> 'void'
+         join public.affiliate_payouts po on po.id = pi.payout_id
+          and po.status in ('approved', 'exported', 'marked_paid')
         where l.company_entity_id = v_company
           and l.attribution_id = x.attribution_id)
   ),
@@ -492,7 +562,7 @@ begin
        and not exists (select 1 from matched x where x.attribution_id = a.id)
     returning 1
   ),
-  -- And a "paid before this rule" flag whose rule is gone stops claiming one.
+  -- And an "approved before this rule" flag whose rule is gone stops claiming one.
   cleared as (
     update public.affiliate_attributions a
        set blocked_rule_id = null,
@@ -525,7 +595,7 @@ end;
 $$;
 
 comment on function public.affiliate_apply_payout_blocks(uuid, date, date) is
-  'Apply a workspace''s payout block rules to one program''s attributed orders in a date range. A matched order becomes basis blocked_source with a base of zero, so accrual reverses what it accrued and the per-rep performance views stop counting it; a matched order whose commission was already paid out keeps both and is only flagged. Re-derived from the current rules on every call, so switching a rule off restores the credit of any order still in range. Called by the nightly commissions run between resolve and accrual.';
+  'Apply a workspace''s payout block rules to one program''s attributed orders in a date range. A matched order becomes basis blocked_source with a base of zero, so accrual reverses what it accrued and the per-rep performance views stop counting it; a matched order whose commission is already in an approved, exported or paid payout keeps both and is only flagged -- a DRAFT payout is a proposal, not money, and blocks like any other order. Re-derived from the current rules on every call, so switching a rule off restores the credit of any order still in range. Called by the nightly commissions run between resolve and accrual.';
 revoke execute on function public.affiliate_apply_payout_blocks(uuid, date, date) from public, anon;
 grant execute on function public.affiliate_apply_payout_blocks(uuid, date, date) to authenticated, service_role;
 
@@ -661,7 +731,7 @@ where a.blocked_rule_id is not null
 group by 1, 2;
 
 comment on view public.affiliate_payout_block_effect_v is
-  'Per payout block rule: the orders it holds, the orders it matched whose commission was already paid out (never clawed back), the merchandise revenue no longer credited to a rep, and the commission the reversal took back.';
+  'Per payout block rule: the orders it holds, the orders it matched whose commission was already approved for payout (never clawed back), the merchandise revenue no longer credited to a rep, and the commission the reversal took back.';
 revoke all on public.affiliate_payout_block_effect_v from anon;
 grant select on public.affiliate_payout_block_effect_v to authenticated, service_role;
 

@@ -392,7 +392,7 @@ const MUTATIONS = {
   seedqall: ['/affiliates/studio.js', "    const ids = (S.d.seeds || []).filter((x) => x.state === 'requested').map((x) => x.id);", "    const ids = (S.d.seeds || []).map((x) => x.id);"],
   blocksalwayson: ['/affiliates/studio.js', "touch: 'last', active: false, created_by: me.id }));", "touch: 'last', active: true, created_by: me.id }));"],
   blocksnoapply: ['/affiliates/studio.js', "    const a = await db.rpc('affiliate_accrue_commissions', { p_program: id, p_from: from, p_to: to });\n    if (a.error) failed += 1;\n", ''],
-  blockspaidlabel: ['/affiliates/studio-core.js', "  if (row?.blocked_rule_id && b?.earns) return { label: 'Paid before this rule', earns: true };\n", ''],
+  blockspaidlabel: ['/affiliates/studio-core.js', "  if (row?.blocked_rule_id && b?.earns) return { label: 'Approved before this rule', earns: true };\n", ''],
   blocksloudfail: ['/affiliates/studio.js', "    if (r.error && keys[i] === 'blocks') { d.blocks = null; return; }\n", ''],
   seedloudfail: ['/affiliates/studio.js', "    if (r.error && keys[i] === 'seeds') { d.seeds = null; return; }\n", ''],
   claimany: ['/affiliates/portal.html', '    const item = (FEED?.items || []).find((x) => x.id === id);', '    const item = (FEED?.items || [])[0];'],
@@ -3260,7 +3260,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await blkRec.waitForFunction(() => /#1701/.test(document.getElementById('recordsBody')?.textContent || ''), null, { timeout: 5000 });
     const brec = await text(blkRec, '#recordsBody');
     R.has(brec, 'Not paid: shop app', 'a blocked order names the source it was blocked on');
-    R.has(brec, 'Paid before this rule', 'and money already paid out is not presented as unpaid');
+    R.has(brec, 'Approved before this rule', 'and money already approved for payout is not presented as unpaid');
     await blkRec.close();
 
     // A member sees the rules and none of the presses that change them.

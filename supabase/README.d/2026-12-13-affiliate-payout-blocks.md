@@ -15,10 +15,19 @@ A matched order becomes `affiliate_attributions.basis = 'blocked_source'` with
 `commissionable_cents = 0` -- zero, not NULL, because accrual skips an unknown
 base and a NULL would leave commission already accrued payable for ever. The
 previous basis is kept in `blocked_prior_basis`, so switching the rule off
-restores exactly what the order had. Commission already claimed by a payout
-that is not void is never clawed back: that order keeps its basis and its
-money and only carries `blocked_rule_id`, which Studio shows as "Paid before
-this rule".
+restores exactly what the order had. Commission already claimed by an
+APPROVED, exported or paid payout is never clawed back: that order keeps its
+basis and its money and only carries `blocked_rule_id`, which Studio shows as
+"Approved before this rule". A DRAFT payout is a proposal nobody has signed,
+so a draft-held order blocks like any other and the reversal is appended;
+`affiliate_approve_payout` then refuses that stale draft ("void it and build
+again"), exactly as it already does for a refund landing after a build.
+
+Deleting a rule RELEASES what it blocked, in a `before delete` trigger
+(`affiliate_payout_block_release_on_delete`), because the basis shape check
+requires a `blocked_source` row to name its rule: without the release the
+foreign key's `on delete set null` would break that shape and a rule that had
+blocked anything could never be deleted.
 
 `affiliate_apply_payout_blocks(program, from, to)` is the pass; the nightly
 commissions run calls it between `affiliate_resolve_attributions` and
