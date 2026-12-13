@@ -120,5 +120,21 @@ select 'affiliate payout block pass' as check_name,
       then 'MISSING: affiliate_payout_block_effect_v -- nothing says what a rule has held back'
     when to_regclass('public.silo_coupon_source_catalog') is null
       then 'MISSING: silo_coupon_source_catalog -- the starter list a workspace copies from'
+    -- 20261213190000. The two sweeps 20261213060000 should have ended with;
+    -- the global affiliate checks report these as well, but by class, so this
+    -- one names the table.
+    when not exists (select 1 from pg_constraint
+                      where conrelid = to_regclass('public.affiliate_payout_blocks')
+                        and contype = 'f' and array_length(conkey, 1) = 2)
+      then 'CRITICAL: affiliate_payout_blocks has no same-company twin on program_id -- run 20261213190000'
+    when (select count(*) from pg_trigger
+           where tgrelid = to_regclass('public.affiliate_payout_blocks')
+             and tgname like '%\_program\_scope\_%' and tgenabled <> 'D') <> 3
+      then 'BROKEN: affiliate_payout_blocks has no program scope guard, so a definer RPC can write a rule across programs -- run 20261213190000'
+    when not exists (select 1 from pg_constraint
+                      where conrelid = to_regclass('public.affiliate_attributions')
+                        and conname = 'affiliate_attributions_blocked_rule_id_same_co'
+                        and confdeltype = 'n')
+      then 'CRITICAL: affiliate_attributions.blocked_rule_id has no SET NULL same-company twin -- run 20261213190000'
     else 'ok'
   end as status;

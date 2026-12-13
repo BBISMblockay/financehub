@@ -2448,7 +2448,7 @@ jobs:
       - name: The payout block guards, removed, must break them
         run: |
           set -u
-          for m in activedefault nullbase lastclick suffixloose noeffective clawback norelease opengate draftpaid deletenorelease deletenoaccrue; do
+          for m in activedefault nullbase lastclick suffixloose noeffective clawback norelease opengate draftpaid deletenorelease deletenoaccrue noguards; do
             if BLOCKS_DB_MUTATION="$m" node scripts/tests/affiliate-payout-blocks-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
