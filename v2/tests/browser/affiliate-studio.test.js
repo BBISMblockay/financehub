@@ -77,6 +77,7 @@
  *   AFFILIATE_UI_MUTATION=editnomovehelper editing a creator's email leaves their waiting message a DM
  *   AFFILIATE_UI_MUTATION=laneasknone  a sent DM waiting on their email leaves the line
  *   AFFILIATE_UI_MUTATION=laneaskmove  their reply rewrites the sent DM instead of writing an email
+ *   AFFILIATE_UI_MUTATION=laneaskrefused a reply whose email the database refused to queue is called ready to send
  *   AFFILIATE_UI_MUTATION=laneemailbad  a mistyped email on a DM card is saved anyway
  *   AFFILIATE_UI_MUTATION=lanesendaihides a connected AI app hides Send and next from a person with a mailbox
  *   AFFILIATE_UI_MUTATION=lanesendqundo the Queue offers Undo for an email SILO sent
@@ -523,6 +524,9 @@ const MUTATIONS = {
   laneaskmove: ['/affiliates/studio.js',
     "    if (x.state !== 'sent') {",
     '    if (true) {'],
+  laneaskrefused: ['/affiliates/studio.js',
+    '    if (!S.lastDraftQueued) return `Saved ${email}, but',
+    '    if (false) return `Saved ${email}, but'],
   laneemailbad: ['/affiliates/studio.js',
     "    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) throw new Error('That email address is not valid.');\n",
     ''],
@@ -3704,6 +3708,20 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         R.ok('and the DM that went is left as it was', !(await ak.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.channel === 'email'))));
         R.has(await text(ak, '#status'), 'is next in the line', 'and the page says it is next');
         await ak.close();
+        // The database refuses to queue it (they are on the do-not-contact
+        // list now): the address is kept, and the page does not say it is
+        // ready to send (review of #1667, cycle 2).
+        const ak2 = await suite.open('/v2/affiliates/index.html', askTables, { ready, rpc: ctRpc });
+        ak2.on('pageerror', (e) => errors.push(e.message));
+        await closeDialog(ak2);
+        await ak2.click('#tabs [data-tab="comms"]');
+        await ak2.waitForFunction(() => !!document.querySelector('#outreachBody #laneEmail'), null, { timeout: 5000 });
+        await ak2.evaluate(() => { window.__FIXTURE_UPDATE_RETURNS__ = (table, patch) => (table === 'affiliate_outreach_drafts' && patch?.state === 'approved' ? [] : undefined); });
+        await ak2.fill('#outreachBody #laneEmail', 'dee@creator.invalid');
+        await ak2.click('#outreachBody .af-lane [data-act="lane-add-email"][data-id="L3"]');
+        await ak2.waitForFunction(() => /could not be queued/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
+        R.not(await text(ak2, '#status'), 'is next in the line', 'a refused email is never called ready to send');
+        await ak2.close();
       }
       // A message write that fails after the person is archived is said,
       // and the card stays so the press can be repeated (review of #1657:

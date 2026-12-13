@@ -6685,6 +6685,7 @@ const A = {
     // row the database refuses to approve stays a draft, visible on To send
     // with its own line, rather than disappearing with the queue that held it.
     const approved = await approveDrafts(id);
+    S.lastDraftQueued = !!approved;
     return approved ? 'Message written and queued to send.' : 'Message written. It could not be queued to send yet; it is on Outreach.';
   },
   'draft-edit': ({ id }) => { S.editDraft = id; render(); },
@@ -6762,8 +6763,12 @@ const A = {
       return moved ? `Saved. Their message now goes to ${email}.` : 'Saved. They unsubscribed from email, so their message stays a DM.';
     }
     if ((await prospectContact(withEmail))?.channel !== 'email') return 'Saved. They unsubscribed from email, so SILO will not email them.';
+    S.lastDraftQueued = null;
     await A['draft-create']({ id: pr.id });
     S.laneFocusProspect = pr.id;
+    // The database may refuse to queue it (the do-not-contact list, say):
+    // the address is kept, and the page says the email is NOT ready.
+    if (!S.lastDraftQueued) return `Saved ${email}, but their email could not be queued to send: they may be on the do-not-contact list. It is on Outreach, not sent.`;
     return `Saved. Their email to ${email} is next in the line.`;
   },
   'dm-send-open': async ({ id }) => {
