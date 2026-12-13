@@ -254,13 +254,20 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
     // connections only, nothing proposed.
     if (String(body?.mode || '') === 'outreach_sender') {
       try {
-        const sender = resolveWriteTool(await readConnections(caller), { shape: WRITE_SHAPES.message });
+        // A mailbox the vendor signed out is never offered as a way to send:
+        // it is listed apart, to sign in to again (review of #1668).
+        const all = await readConnections(caller);
+        const sender = resolveWriteTool(all.filter((c) => !c.needs_reauth), { shape: WRITE_SHAPES.message });
+        const lapsed = all
+          .filter((c) => c.needs_reauth && resolveWriteTool([c], { shape: WRITE_SHAPES.message }).ok)
+          .map((c) => ({ connection_id: c.id, label: c.label }));
         return reply({
           ok: true,
           via: sender.ok ? sender.connection.label : null,
           choices: sender.ok ? null : sender.choices || null,
           blocked: sender.ok ? null : sender.reason,
-          ...(await outreachMailboxState({ caller, admin, sender })),
+          lapsed,
+          ...(await outreachMailboxState({ caller, admin, sender, lapsed })),
         });
       } catch (error) {
         if (error instanceof Refusal) return reply({ error: error.message }, error.status);
@@ -469,25 +476,19 @@ async function reportIfFailed(response, { caller, actionId }) {
 // last time each was checked. Same reads silo-chat makes, for the same reason:
 // the token lives in the table, and the views are what anybody else reads.
 /**
- * What Affiliate Studio's mailbox strip needs beyond which mailbox: whether
- * that connection has to be signed in to again, and -- where there is none --
+ * What Affiliate Studio's mailbox strip needs beyond which mailbox (signed-out
+ * mailboxes are listed apart by the caller, as `lapsed`): where there is none --
  * which directory vendors send email (`silo_mcp_catalog.offers`, data, never a
  * vendor named here) and whether pressing Connect can go straight to the
  * vendor. `ready` is false for an own-application vendor this workspace has
  * not saved an application for: that person goes to Ask SILO's connectors.
  * Every read is fail-soft: the strip loses a detail, the send path nothing.
  */
-export async function outreachMailboxState({ caller, admin, sender }) {
-  const out = { connection_id: null, needs_reauth: false, connect: [] };
-  if (sender?.ok) {
-    out.connection_id = sender.connection.id;
-    try {
-      const { data } = await caller.from('silo_mcp_connections_v')
-        .select('needs_reauth').eq('id', sender.connection.id).maybeSingle();
-      out.needs_reauth = data?.needs_reauth === true;
-    } catch { /* unknown reads as signed in; a send then says otherwise */ }
-    return out;
-  }
+export async function outreachMailboxState({ admin, caller, sender, lapsed = [] }) {
+  const out = { connection_id: null, connect: [] };
+  if (sender?.ok) { out.connection_id = sender.connection.id; return out; }
+  // Several healthy mailboxes, or one signed out: nothing new to connect.
+  if (sender?.choices?.length || lapsed.length) return out;
   try {
     const { data: vendors } = await admin.from('silo_mcp_catalog')
       .select('slug,name,sign_in_route,icon_file,offers,active,native_provider,sort')
@@ -513,7 +514,7 @@ export async function outreachMailboxState({ caller, admin, sender }) {
 async function readConnections(caller) {
   const { data: rows, error } = await caller
     .from('silo_mcp_connections_v')
-    .select('id,company_entity_id,label,tool_allowlist,write_allowlist,enabled,last_error')
+    .select('id,company_entity_id,label,tool_allowlist,write_allowlist,enabled,last_error,needs_reauth')
     .eq('enabled', true)
     .order('label');
   if (error) throw new Refusal('Connections could not be read.', 502);

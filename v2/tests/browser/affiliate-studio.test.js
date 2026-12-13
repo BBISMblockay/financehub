@@ -73,7 +73,7 @@
  *   AFFILIATE_UI_MUTATION=lanesendundo  an email SILO sent offers an Undo that cannot call it back
  *   AFFILIATE_UI_MUTATION=lanesendmsg   a refused send hides the runner's reason behind a status code
  *   AFFILIATE_UI_MUTATION=laneconnectoff the mailbox strip shows where the workspace has actions off
- *   AFFILIATE_UI_MUTATION=mailreauthsend a lapsed mailbox sign-in still offers Send and next
+ *   AFFILIATE_UI_MUTATION=maillapsedhidden a mailbox signed out at the vendor is not shown, so it cannot be signed in again
  *   AFFILIATE_UI_MUTATION=mailfrom      Connect in Studio does not return to Studio
  *   AFFILIATE_UI_MUTATION=mailreturn    coming back from a sign-in neither lands on Outreach nor says so
  *   AFFILIATE_UI_MUTATION=mailnostrip   Outreach does not show whose mailbox SILO sends from
@@ -503,9 +503,9 @@ const MUTATIONS = {
     "    if (!MANAGE || !snd || snd.off) return '';",
     "    if (!MANAGE || !snd) return '';"],
   // A lapsed sign-in must not offer a send that can only fail.
-  mailreauthsend: ['/affiliates/studio.js',
-    'const canMail = (snd) => !!((snd?.via && !snd.needsReauth) || snd?.choices);',
-    'const canMail = (snd) => !!(snd?.via || snd?.choices);'],
+  maillapsedhidden: ['/affiliates/studio.js',
+    "    (snd.lapsed || []).forEach((c) => rows.push(",
+    "    [].forEach((c) => rows.push("],
   // Connect in Studio must bring the person back to Studio.
   mailfrom: ['/affiliates/studio.js',
     "      body: JSON.stringify({ ...body, from: 'affiliates' }),",
@@ -3753,7 +3753,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await sd.waitForFunction(() => /Bea Social/.test(document.querySelector('#outreachBody .af-lane')?.textContent || ''), null, { timeout: 5000 });
       const asked = await runs(sd);
       R.eq({ mode: asked[1].mode, capability: asked[1].capability, target: asked[1].target, inputs: asked[1].inputs },
-        { mode: 'draft', capability: 'send_affiliate_outreach', target: 'L1', inputs: {} }, 'the press raises the send card for that message');
+        { mode: 'draft', capability: 'send_affiliate_outreach', target: 'L1', inputs: { connection: 'Gmail' } }, 'the press raises the send card for that message, from that mailbox');
       R.eq(asked[2], { action_id: CARD }, 'and runs exactly that card');
       R.ok('SILO mints the link, not the page', !(await sd.evaluate(() => window.__EDGE_CALLS__.some((c) => c.name === 'affiliate-invite'))));
       R.ok('and the page marks nothing itself: the send does', !(await sd.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update'))));
@@ -3801,7 +3801,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
 
       // Signed out at the vendor: the strip says so, Sign in goes back to the
       // same connection, and the card copies rather than offer a send that fails.
-      const ra = await openWith([{ status: 200, body: { ok: true, via: 'Gmail', connection_id: 'conn-1', needs_reauth: true } }], noAiTables,
+      const ra = await openWith([{ status: 200, body: { ok: true, via: null, lapsed: [{ connection_id: 'conn-1', label: 'Gmail' }], connect: [] } }], noAiTables,
         { 'mcp-oauth-start': { status: 409, body: { error: 'Not now.' } } });
       R.has(await text(ra, '#outreachBody #mailStrip'), 'Sign in again', 'a lapsed sign-in says Sign in again');
       R.ok('and the card does not offer a send that would fail', !(await ra.$('#outreachBody .af-lane [data-act="lane-send"]')) && !!(await ra.$('#outreachBody .af-lane [data-act="draft-copy-send"]')));
@@ -3809,6 +3809,15 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await ra.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.name === 'mcp-oauth-start'), null, { timeout: 5000 });
       R.eq(await ra.evaluate(() => window.__EDGE_CALLS__.find((c) => c.name === 'mcp-oauth-start').body), { connection_id: 'conn-1', from: 'affiliates' }, 'Sign in reconnects that same connection');
       await ra.close();
+
+      // One mailbox fine and one signed out (review of #1668): send from the
+      // fine one only, and offer Sign in for the other.
+      const mx = await openWith([{ status: 200, body: { ok: true, via: 'Work mail', connection_id: 'conn-2', lapsed: [{ connection_id: 'conn-1', label: 'Gmail' }], connect: [] } }], noAiTables);
+      const mxs = await text(mx, '#outreachBody #mailStrip');
+      R.ok('the strip shows the connected mailbox and the signed-out one', /Sending from Work mail/.test(mxs) && /Connected/.test(mxs) && /Gmail/.test(mxs) && /Sign in again/.test(mxs));
+      R.eq(await mx.$$eval('#outreachBody .af-lane [data-act="lane-send"]', (n) => n.map((e) => e.dataset.via)), ['Work mail'], 'and the card sends only from the one that works');
+      R.ok('with Sign in for the other', !!(await mx.$('#outreachBody #mailStrip [data-act="mail-connect"][data-conn="conn-1"]')));
+      await mx.close();
 
       // Back from the vendor: Studio opens on Outreach, says so, and drops
       // the parameter.

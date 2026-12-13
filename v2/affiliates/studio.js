@@ -527,7 +527,7 @@ async function invoke(fn, body) {
 }
 // SILO can send from a mailbox now: one is connected and signed in, or there
 // are several to pick from on the card.
-const canMail = (snd) => !!((snd?.via && !snd.needsReauth) || snd?.choices);
+const canMail = (snd) => !!(snd?.via || snd?.choices);
 // Start a sign-in from Studio, returning here. A vendor whose application the
 // workspace has not saved, or any other refusal SILO's own page can answer,
 // goes to Ask SILO's connectors, where that form lives.
@@ -567,7 +567,8 @@ async function probeSender() {
       choices: Array.isArray(out.choices) && out.choices.length ? out.choices : null,
       off: false,
       connectionId: out.connection_id || null,
-      needsReauth: out.needs_reauth === true,
+      // Signed out at the vendor: never a way to send, always a Sign in.
+      lapsed: Array.isArray(out.lapsed) ? out.lapsed : [],
       connect: Array.isArray(out.connect) ? out.connect : [],
     };
   } catch {
@@ -3547,7 +3548,7 @@ function renderOutreach() {
       const from = snd.via ? [snd.via] : snd.choices;
       return {
         steps: [['auto', `SILO sends it from ${from.length === 1 ? from[0] : 'your mailbox'}`], ['auto', 'SILO marks it sent']],
-        acts: from.map((v, i) => btn(from.length === 1 ? 'Send and next ›' : `Send from ${v} ›`, 'lane-send', { id: x.id, via: snd.via ? '' : v }, i === 0 ? 'primary' : 'surface', { title: `Sends it from ${v} with their own sign-up link, and brings up the next person` })).join(''),
+        acts: from.map((v, i) => btn(from.length === 1 ? 'Send and next ›' : `Send from ${v} ›`, 'lane-send', { id: x.id, via: v }, i === 0 ? 'primary' : 'surface', { title: `Sends it from ${v} with their own sign-up link, and brings up the next person` })).join(''),
       };
     }
     if (x.recipient_email && !x.token_id) {
@@ -3621,15 +3622,19 @@ function renderOutreach() {
   const mailStrip = () => {
     const snd = S.sender;
     if (!MANAGE || !snd || snd.off) return '';
-    const row = (who, state, kind, acts) => `<div class="af-mailbox" id="mailStrip"><span>${who}</span>${pill(state, kind)}<span class="af-mailbox-acts">${acts}</span></div>`;
+    const row = (who, state, kind, acts) => `<div class="af-mailbox-row"><span>${who}</span>${pill(state, kind)}<span class="af-mailbox-acts">${acts}</span></div>`;
     const tools = (label, primary) => `<a class="bcn-btn${primary ? ' bcn-btn--primary' : ''}" href="../silo-chat.html?tools=1">${esc(label)}</a>`;
-    if (snd.via && snd.needsReauth) return row(esc(snd.via), 'Sign in again', 'warn', btn('Sign in', 'mail-connect', { conn: snd.connectionId || '' }, 'primary'));
-    if (snd.via) return row(`Sending from <strong>${esc(snd.via)}</strong>`, 'Connected', 'pos', tools('Change'));
-    if (snd.choices) return row(`Sending from <strong>${esc(snd.choices.join(' or '))}</strong>`, 'Connected', 'pos', tools('Change'));
-    const offers = (snd.connect || []).map((v, i) => (v.ready
-      ? btn(`Connect ${v.name}`, 'mail-connect', { slug: v.slug }, i === 0 ? 'primary' : 'surface')
-      : tools(`Connect ${v.name}`, i === 0)));
-    return row('Send from your own email', 'Not connected', 'warn', offers.join('') || tools('Connect a mailbox', true));
+    const rows = [];
+    if (snd.via) rows.push(row(`Sending from <strong>${esc(snd.via)}</strong>`, 'Connected', 'pos', tools('Change')));
+    else if (snd.choices) rows.push(row(`Sending from <strong>${esc(snd.choices.join(' or '))}</strong>`, 'Connected', 'pos', tools('Change')));
+    (snd.lapsed || []).forEach((c) => rows.push(row(esc(c.label), 'Sign in again', 'warn', btn('Sign in', 'mail-connect', { conn: c.connection_id }, 'primary'))));
+    if (!rows.length) {
+      const offers = (snd.connect || []).map((v, i) => (v.ready
+        ? btn(`Connect ${v.name}`, 'mail-connect', { slug: v.slug }, i === 0 ? 'primary' : 'surface')
+        : tools(`Connect ${v.name}`, i === 0)));
+      rows.push(row('Send from your own email', 'Not connected', 'warn', offers.join('') || tools('Connect a mailbox', true)));
+    }
+    return `<div class="af-mailbox" id="mailStrip">${rows.join('')}</div>`;
   };
   const laneView = () => surface('Outreach', `${mailStrip()}${laneSentStrip}${
     laneCur ? (laneCur.pr ? laneApplicantCard(laneCur.pr) : laneDraftCard(laneCur.x))

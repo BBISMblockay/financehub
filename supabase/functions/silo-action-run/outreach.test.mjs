@@ -114,12 +114,26 @@ const CATALOG = [
 const NO_SENDER = { ...TABLES, silo_mcp_connections_v: [{ ...CONNECTION_ROW, write_allowlist: [] }], silo_mcp_catalog: CATALOG };
 const probe = async (tables) => (await handlerFor(fakeDb({ tables }))(request({ mode: 'outreach_sender' }))).json();
 
-test('a connected mailbox says which connection, and whether it must be signed in again', async () => {
+test('a connected mailbox says which connection; a signed-out one is never a way to send', async () => {
   const fine = await probe(TABLES);
-  assert.deepEqual([fine.connection_id, fine.needs_reauth, fine.connect], [CONNECTION, false, []]);
-  const lapsed = await probe({ ...TABLES, silo_mcp_connections_v: [{ ...CONNECTION_ROW, needs_reauth: true }] });
-  assert.equal(lapsed.via, 'Gmail');
-  assert.equal(lapsed.needs_reauth, true);
+  assert.deepEqual([fine.via, fine.connection_id, fine.lapsed, fine.connect], ['Gmail', CONNECTION, [], []]);
+  // Signed out: not the sender, listed to sign in to again, nothing to connect.
+  const lapsed = await probe({ ...TABLES, silo_mcp_connections_v: [{ ...CONNECTION_ROW, needs_reauth: true }], silo_mcp_catalog: CATALOG });
+  assert.equal(lapsed.via, null);
+  assert.deepEqual(lapsed.lapsed, [{ connection_id: CONNECTION, label: 'Gmail' }]);
+  assert.deepEqual(lapsed.connect, []);
+});
+
+test('one mailbox fine and one signed out: send from the fine one, list the other (review of #1668)', async () => {
+  const WORK = '99999999-0000-4000-8000-0000000000ff';
+  const mixed = await probe({ ...TABLES,
+    silo_mcp_connections_v: [{ ...CONNECTION_ROW, needs_reauth: true }, { ...CONNECTION_ROW, id: WORK, label: 'Work mail', needs_reauth: false }],
+    silo_mcp_results: [{ connection_id: CONNECTION, payload: { tools: [GMAIL_SEND] }, created_at: '2026-12-12T00:00:00Z' },
+      { connection_id: WORK, payload: { tools: [GMAIL_SEND] }, created_at: '2026-12-12T00:00:00Z' }] });
+  assert.equal(mixed.via, 'Work mail');
+  assert.equal(mixed.choices, null);
+  assert.equal(mixed.connection_id, WORK);
+  assert.deepEqual(mixed.lapsed, [{ connection_id: CONNECTION, label: 'Gmail' }]);
 });
 
 test('with no mailbox, the vendors that send email are offered from catalog data', async () => {
