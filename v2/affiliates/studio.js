@@ -3499,11 +3499,32 @@ function renderOutreach() {
   // of it.
   const laneSkip = (S.laneSkip ||= new Set());
   const byOld = (a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''));
+  const ASK_DAYS_MS = 14 * 86400000;
+  const reached = new Set(all.map((x) => x.prospect_id));
+  const awaitingEmail = byState('sent')
+    // Only where the DM asked for it: an open program's DM carries the
+    // application link instead.
+    .filter((x) => isDm(x) && !S.justSent?.[x.id] && !reached.has(x.prospect_id)
+      && S.programs.find((pg) => pg.id === x.program_id)?.intake_mode !== 'open'
+      && Date.now() - new Date(x.sent_marked_at || x.created_at || 0).getTime() < ASK_DAYS_MS
+      && !d.prospectById[x.prospect_id]?.contact_email
+      && !d.drafts.some((y) => y.prospect_id === x.prospect_id && y.channel === 'email' && y.recipient_email))
+    .sort((a, b) => String(a.sent_marked_at || '').localeCompare(String(b.sent_marked_at || '')));
+  // Their newest message comes up first after an address turned it into one.
+  if (S.laneFocusProspect) {
+    const hit = all.find((x) => x.prospect_id === S.laneFocusProspect && !S.justSent?.[x.id]);
+    if (hit) S.laneAt = hit.id;
+    S.laneFocusProspect = null;
+  }
   const laneAll = [
     ...applied.map((a) => ({ k: `app:${a.id}`, pr: a })),
     // From every waiting message, not toSend: the channel filter belongs to
     // the Queue, and the line has no control to undo it.
     ...all.filter((x) => !S.justSent?.[x.id]).sort(byOld).map((x) => ({ k: x.id, x })),
+    // A DM that asked for their email waits for the answer at the back of the
+    // line for two weeks: their reply comes after the DM was marked sent, so
+    // this is where the address they gave goes (review of #1667).
+    ...awaitingEmail.map((x) => ({ k: `ask:${x.id}`, ask: x })),
   ];
   const lane = [...laneAll.filter((i) => !laneSkip.has(i.k)), ...laneAll.filter((i) => laneSkip.has(i.k))];
   // Who is on screen survives a re-render, a send and a refresh of the data;
@@ -3590,6 +3611,7 @@ function renderOutreach() {
       <div class="af-lane-msg">${isDm(x) ? '' : `<div class="af-lane-subject">${esc(x.subject || '—')}</div>`}
         ${['exported', 'draft'].includes(x.state) ? `<div class="af-sub">${esc(stage(x).line)}</div>` : ''}
         <div class="af-lane-text">${laneBody(x)}</div></div>
+      ${MANAGE && isDm(x) && ['draft', 'approved'].includes(x.state) ? `<div class="af-lane-email"><input class="bcn-field" type="email" id="laneEmail" data-k="${esc(x.id)}" value="${esc(S.laneEmailDraft?.k === x.id ? S.laneEmailDraft.v : '')}" placeholder="Their email" autocomplete="off" aria-label="Their email" />${btn('Use email', 'lane-add-email', { id: x.id })}</div>` : ''}
       <footer class="af-lane-foot">${chain(w.steps)}<div class="af-lane-acts">${
       MANAGE && w.acts ? `${btn('Skip', 'lane-skip', { k: x.id })}${btn('Edit', 'draft-edit', { id: x.id })}${w.acts}` : MANAGE ? btn('Skip', 'lane-skip', { k: x.id }) : ''}</div></footer>
     </article>`;
@@ -3621,6 +3643,23 @@ function renderOutreach() {
   // than holding the card the next person needs.
   const laneSent = all.filter((x) => S.justSent?.[x.id]);
   const laneSentStrip = laneSent.length ? `<div class="af-lane-sent">${laneSent.map((x) => `<div class="af-lane-sent-row"><span>${esc(named(x))} — sent${S.justSent[x.id].via ? ` from ${esc(S.justSent[x.id].via)}` : ''} just now</span>${MANAGE && !S.justSent[x.id].via ? btn('Undo', 'draft-sent-undo', { id: x.id }, 'ghost') : ''}</div>`).join('')}</div>` : '';
+  // A DM already went; the one thing left is the address they reply with.
+  const laneAskCard = (x) => {
+    const pr = d.prospectById[x.prospect_id] || {};
+    const plat = dmInfo(x).name;
+    return `<article class="af-lane">
+      <header class="af-lane-head">
+        <div class="af-lane-who">${photoAvatar({ name: pr.display_name || named(x) }, prospectPhotoUrl(pr.evidence))}
+          <div><div class="af-lane-name">${esc(pr.display_name || named(x))}</div>
+          <div class="af-sub">${esc([pr.handle || x.recipient_handle, plat].filter(Boolean).join(' · ') || '—')}</div></div></div>
+        <div class="af-lane-right">${pill('Waiting on their email', 'warn')}${laneCount}</div>
+      </header>
+      <div class="af-lane-msg"><div class="af-sub">DM sent ${esc(fmtTime(x.sent_marked_at))}</div></div>
+      ${MANAGE ? `<div class="af-lane-email"><input class="bcn-field" type="email" id="laneEmail" data-k="${esc(x.id)}" value="${esc(S.laneEmailDraft?.k === x.id ? S.laneEmailDraft.v : '')}" placeholder="Their email" autocomplete="off" aria-label="Their email" />${btn('Use email', 'lane-add-email', { id: x.id }, 'primary')}</div>` : ''}
+      <footer class="af-lane-foot">${chain([['you', 'They reply with their email'], ['auto', 'SILO writes the email with their own link']])}<div class="af-lane-acts">${
+      MANAGE ? btn('Skip', 'lane-skip', { k: `ask:${x.id}` }) : ''}</div></footer>
+    </article>`;
+  };
   // Whose mailbox SILO sends from, on every card, the person's own only:
   // connected, signed out at the vendor, or none yet with Connect in place.
   const mailStrip = () => {
@@ -3641,7 +3680,7 @@ function renderOutreach() {
     return `<div class="af-mailbox" id="mailStrip">${rows.join('')}</div>`;
   };
   const laneView = () => surface('Outreach', `${mailStrip()}${laneSentStrip}${
-    laneCur ? (laneCur.pr ? laneApplicantCard(laneCur.pr) : laneDraftCard(laneCur.x))
+    laneCur ? (laneCur.pr ? laneApplicantCard(laneCur.pr) : laneCur.ask ? laneAskCard(laneCur.ask) : laneDraftCard(laneCur.x))
       : empty('Nobody is waiting on a message. Reaching out to somebody puts them in this line.', btn('Find creators', 'go-tab', { t: 'people' }, 'primary'))}`,
   lane.length ? `${num(lane.length)} to contact` : '');
 
@@ -3731,6 +3770,15 @@ const SEND_PROMPT = 'Using SILO, send my approved affiliate outreach by email fr
 // DM. A customer: by their CURRENT email consent (re-read, not the snapshot
 // taken when they were added), so somebody who has since unsubscribed is
 // never given an email draft (customerContactPath). Null: no way to reach.
+// A creator who now has an email is reached by email: their waiting message
+// moves from DM to email (sent ones keep their history) -- unless they are a
+// customer who unsubscribed, who stays on DM. Answers how many moved.
+async function moveWaitingToEmail(x) {
+  if (!x?.contact_email || (await prospectContact(x))?.channel !== 'email') return 0;
+  const r = must(await db.from('affiliate_outreach_drafts').update({ channel: 'email', recipient_email: x.contact_email })
+    .eq('company_entity_id', CO).eq('prospect_id', x.id).in('state', ['draft', 'approved']).select('id'));
+  return r?.length || 0;
+}
 async function prospectContact(x) {
   if (!x) return null;
   if (x.source !== 'customer') {
@@ -6582,14 +6630,8 @@ const A = {
     await updateRows('affiliate_prospects', { ...row, changed_by: me.id }, { id });
     // A creator who now has an email is reached by email: their waiting
     // message moves from DM to email. Sent ones keep their history.
-    let moved = 0;
-    if (row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase()
-      // ...unless they are a customer who unsubscribed: they stay on DM.
-      && (await prospectContact({ ...x, ...row }))?.channel === 'email') {
-      const r = must(await db.from('affiliate_outreach_drafts').update({ channel: 'email', recipient_email: row.contact_email })
-        .eq('company_entity_id', CO).eq('prospect_id', id).in('state', ['draft', 'approved']).select('id'));
-      moved = r?.length || 0;
-    }
+    const moved = row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase()
+      ? await moveWaitingToEmail({ ...x, ...row }) : 0;
     // Someone invited who has not signed up yet gets their next invite at
     // the corrected address, and their record shows it (Fix email).
     let fixed = false;
@@ -6696,6 +6738,7 @@ const A = {
     // row the database refuses to approve stays a draft, visible on To send
     // with its own line, rather than disappearing with the queue that held it.
     const approved = await approveDrafts(id);
+    S.lastDraftQueued = !!approved;
     return approved ? 'Message written and queued to send.' : 'Message written. It could not be queued to send yet; it is on Outreach.';
   },
   'draft-edit': ({ id }) => { S.editDraft = id; render(); },
@@ -6756,6 +6799,37 @@ const A = {
     if (out?.status !== 'done') throw new Error(out?.message || 'SILO could not confirm that send. Check your sent mail before trying again.');
     S.justSent[id] = { at: Date.now(), was: null, via: out.via || card.action.via || 'your mailbox' };
     return `Sent from ${S.justSent[id].via} to ${x.recipient_email}.`;
+  },
+  // They replied to the DM with an address: it goes on the person, their
+  // waiting message becomes an email, and the same card now sends it.
+  'lane-add-email': async ({ id }) => {
+    const x = S.d.drafts.find((r) => r.id === id);
+    if (!x) throw new Error('That message is no longer waiting.');
+    const email = String(val('laneEmail') || '').trim().toLowerCase();
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('That email address is not valid.');
+    const pr = S.d.prospectById[x.prospect_id];
+    if (!pr) throw new Error('Their record is not in this program.');
+    if (!(await updateRows('affiliate_prospects', { contact_email: email, changed_by: me.id }, { id: pr.id })).length) {
+      throw new Error('Their email could not be saved.');
+    }
+    S.laneEmailDraft = null;
+    const withEmail = { ...pr, contact_email: email };
+    S.d.prospectById[pr.id] = withEmail;
+    // A waiting DM becomes the email; one already sent stays as history and
+    // their reply gets a NEW email message, written the way any first one is.
+    if (x.state !== 'sent') {
+      const moved = await moveWaitingToEmail(withEmail);
+      S.laneAt = id;
+      return moved ? `Saved. Their message now goes to ${email}.` : 'Saved. They unsubscribed from email, so their message stays a DM.';
+    }
+    if ((await prospectContact(withEmail))?.channel !== 'email') return 'Saved. They unsubscribed from email, so SILO will not email them.';
+    S.lastDraftQueued = null;
+    await A['draft-create']({ id: pr.id });
+    S.laneFocusProspect = pr.id;
+    // The database may refuse to queue it (the do-not-contact list, say):
+    // the address is kept, and the page says the email is NOT ready.
+    if (!S.lastDraftQueued) return `Saved ${email}, but their email could not be queued to send: they may be on the do-not-contact list. It is on Outreach, not sent.`;
+    return `Saved. Their email to ${email} is next in the line.`;
   },
   'dm-send-open': async ({ id }) => {
     const x = S.d.drafts.find((r) => r.id === id);
@@ -7642,6 +7716,11 @@ $('afDialog')?.addEventListener('click', (ev) => { if (ev.target === $('afDialog
 async function setProgram(id) { await flushProgramSave(); S.programId = id; if ($('programSel')) $('programSel').value = id; S.creating = false; S.shareAll = false; S.affTool = null; S.lookup = null; S.tplDraft = null; S.custTplDraft = null; await loadProgramData(); render(); }
 $('programSel').addEventListener('change', (e) => setProgram(e.target.value));
 $('btnNewProgram').addEventListener('click', () => A['new-program']());
+// A typed address survives the line drawing itself again (a late read, a
+// refresh): it is kept per card until it is used.
+document.addEventListener('input', (e) => {
+  if (e.target?.id === 'laneEmail') S.laneEmailDraft = { k: e.target.dataset.k, v: e.target.value };
+});
 // Typing redraws the tab a beat after the last key; Escape clears it.
 let findTimer = null;
 $('studioQ')?.addEventListener('input', (e) => {
