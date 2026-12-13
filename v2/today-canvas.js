@@ -624,9 +624,19 @@
     renderMotion();
     try {
       var r = await callRun({ mode: 'draft', capability: offer.cap.capability, target: offer.rec.key, inputs: inputs || {} });
+      // A refusal that IS a choice (two mailboxes can send this) carries the
+      // connection labels; the answer goes back as inputs.connection.
+      if (!r.ok && r.out && Array.isArray(r.out.choices) && r.out.choices.length) {
+        d.state = 'needs';
+        d.inputs = inputs || {};
+        d.needs = { key: 'connection', question: r.out.error || 'Which connection should SILO use?', choices: r.out.choices };
+        renderMotion();
+        return;
+      }
       if (!r.ok) throw new Error((r.out && r.out.error) || ('SILO answered ' + r.status));
       if (Array.isArray(r.out.needs_input) && r.out.needs_input.length) {
         d.state = 'needs';
+        d.inputs = inputs || {};
         d.needs = r.out.needs_input[0];
       } else if (r.out.action && r.out.action.id) {
         d.state = 'ready';
@@ -649,14 +659,25 @@
       if (!r.ok) throw new Error((r.out && (r.out.message || r.out.error)) || ('SILO answered ' + r.status));
       d.state = 'done';
       d.message = r.out.message || null;
-      // Done is not the end: the story it was about is now watched, and In
-      // motion says whether it has moved since.
-      await mark(offer.entry, 'watch', (d.action.title || verb(offer.cap)) + ' · ' + offer.rec.key, d.action.id);
     } catch (e) {
       d.state = 'failed';
       d.error = String((e && e.message) || e);
+      renderMotion();
+      return;
     }
     renderMotion();
+    // Done is not the end: the story it was about is now watched. The action
+    // HAS run, so a watch that cannot be saved is said separately and never
+    // turns the card back into "Not done" -- that would invite a second send.
+    try {
+      await mark(offer.entry, 'watch', (d.action.title || verb(offer.cap)) + ' · ' + offer.rec.key, d.action.id);
+    } catch (e) {
+      d.watchError = 'Done, but SILO could not start watching the outcome.';
+    }
+    // Read the outcome: the checks again, and the card of the record that was
+    // acted on, so "watching" compares against what is true now.
+    delete S.cards[offer.rec.type + '|' + offer.rec.key];
+    await refresh();
   }
 
   async function mark(entry, kind, note, actionId) {
@@ -741,7 +762,9 @@
           var ob = el('button', 'bcn-btn', label);
           ob.type = 'button';
           ob.addEventListener('click', function () {
-            var inputs = {};
+            // Earlier answers ride along, so a second question does not
+            // throw the first answer away.
+            var inputs = Object.assign({}, d.inputs || {});
             inputs[(d.needs && (d.needs.key || d.needs.name)) || 'value'] = value;
             prepare(o, inputs);
           });
@@ -758,7 +781,8 @@
         r.appendChild(ab);
         pane.appendChild(r);
       } else if (d.state === 'done') {
-        pane.appendChild(motionCard('tc-card--done', 'Done · watching the outcome', d.message || (d.action && d.action.title) || what));
+        pane.appendChild(motionCard('tc-card--done', d.watchError ? 'Done' : 'Done · watching the outcome',
+          d.message || (d.action && d.action.title) || what, d.watchError || null));
       } else {
         pane.appendChild(motionCard('tc-card--failed', 'Not done', d.error || what));
       }
@@ -885,9 +909,15 @@
   }
 
   async function refresh() {
-    await runChecks();
-    render();
-    await loadCards();
+    if (S.reading) return;
+    S.reading = true;
+    try {
+      await runChecks();
+      render();
+      await loadCards();
+    } finally {
+      S.reading = false;
+    }
   }
 
   async function boot(opts) {
@@ -909,6 +939,13 @@
     }
     render();
     await refresh();
+    // Outcomes arrive later than the press (a ship date, a status someone
+    // else changes), so the page reads again every five minutes -- never
+    // while the tab is hidden, and never on top of a read already running.
+    setInterval(function () {
+      if (document.hidden || S.reading) return;
+      refresh();
+    }, 5 * 60 * 1000);
   }
 
   window.SiloToday = { boot: boot, _shapeOf: shapeOf, _keysLiteral: keysLiteral };

@@ -67,6 +67,10 @@ const MUTATIONS = {
     "        : 'Confirm all ' + ready.length);"],
   nohero: ['/today-canvas.js', "      if (hero) {\n        var hi = el('img', 'tc-hero');", "      if (false) {\n        var hi = el('img', 'tc-hero');"],
   leadtwice: ['/today-canvas.js', "    if (!lead) art.appendChild(el('h3', 'tc-h', row.headline));", "    art.appendChild(el('h3', 'tc-h', row.headline));"],
+  watchfailsaction: ['/today-canvas.js', "      d.watchError = 'Done, but SILO could not start watching the outcome.';",
+    "      d.state = 'failed'; d.error = 'watch'; d.watchError = 'x';"],
+  noreread: ['/today-canvas.js', "    delete S.cards[offer.rec.type + '|' + offer.rec.key];\n    await refresh();\n  }", "  }"],
+  nochoices: ['/today-canvas.js', "      if (!r.ok && r.out && Array.isArray(r.out.choices) && r.out.choices.length) {", "      if (false) {"],
   flushleft: ['/today-canvas.css', '  padding: 18px clamp(18px, 3.4vw, 46px) 90px;', '  padding: 18px 0 90px;'],
 };
 const MUT = process.env.TODAY_CANVAS_MUTATION || '';
@@ -136,7 +140,9 @@ const ANSWERS = (args) => {
       headline: 'Taylor Backpack has 43 left and runs out in 3 days.',
       stake_usd: 81967, stake_label: '~$2,928 a day of sales', forecast: 'If nothing changes it is out by Dec 16.',
       records: [{ type: 'product', key: 'Taylor Backpack' }, { type: 'po', key: "O'Brien-K3" }, { type: 'nope', key: 'x' }],
-      watch: '43', open_href: '/v2/inventory.html?q=Taylor',
+      // Once the card has run (third call to the action runner) the story
+      // reads differently -- which is what the outcome watch must notice.
+      watch: ((window.__EDGE_CALLS__ || []).length >= 3 ? '40' : '43'), open_href: '/v2/inventory.html?q=Taylor',
       day: '2026-12-0' + (i + 1), units: 10 + i, stock_left: 43, out_on: '2026-12-16', arrival_label: "O'Brien-K3 says Shipped · was due Nov 16",
     }));
   }
@@ -170,7 +176,9 @@ const ANSWERS = (args) => {
   }
   if (s.includes('CARD_PO')) {
     return [{ key: "O'Brien-K3", name: "O'Brien-K3", image_url: 'javascript:alert(1)',
-      facts: [{ text: 'says Shipped · unconfirmed', tone: 'claim' }, { text: '27 days late', tone: 'neg' }], as_of: null, open_href: null }];
+      facts: (window.__EDGE_CALLS__ || []).length >= 3
+        ? [{ text: 'says Received', tone: null }]
+        : [{ text: 'says Shipped · unconfirmed', tone: 'claim' }, { text: '27 days late', tone: 'neg' }], as_of: null, open_href: null }];
   }
   return [];
 };
@@ -307,7 +315,10 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     R.eq(watch.length, 1, 'once done, SILO watches the outcome');
     R.eq(watch[0].kind, 'watch');
     R.eq(watch[0].watch_value, '43', 'against the value the story read when it acted');
-    R.has(await text(page, '[data-motion]'), 'Watching · no change yet');
+    await page.waitForFunction(() => /it has moved/.test(document.querySelector('[data-motion]').textContent));
+    R.has(await text(page, '[data-motion]'), 'Watching · it has moved', 'the outcome is READ after the action, not assumed');
+    R.has(await text(page, '[data-check="stock.runway"] .tc-rec:nth-child(2)'), 'says Received',
+      'and the card of the record acted on is read again');
 
     R.test('"Leave it" remembers the decision and the story goes quiet', async () => {});
     await page.click('[data-check="marketing.depth"] .tc-leave');
@@ -320,6 +331,39 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     R.ok('only your own decision offers to bring it back',
       await page.locator('.tc-card--decided:has-text("by a teammate") button').count() === 0
       && await page.locator('.tc-card--decided:has-text("by you") button').count() >= 1);
+
+    // ── 6b: the action ran, so it stays done ──────────────────────────
+    R.test('a watch that cannot be saved never turns a done action into "Not done"', async () => {});
+    const wf = await suite.open('/v2/today.html', TABLES,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS }, edge: {
+        'silo-action-run': [
+          { body: { ok: true, action: { id: 'act-9', title: 'Send the PO' } } },
+          { body: { ok: true, status: 'done', message: 'Sent' } },
+        ] } });
+    await wf.evaluate(() => { window.__FAIL_WRITES__ = [{ table: 'silo_today_marks', code: '57014', times: 1 }]; });
+    await wf.click('.tc-card--offer:has-text("Send the purchase order") button');
+    await wf.waitForFunction(() => !!document.querySelector('.tc-card--ready .bcn-btn--primary'));
+    await wf.click('.tc-card--ready .bcn-btn--primary');
+    await wf.waitForFunction(() => !!document.querySelector('.tc-card--done'));
+    R.eq(await wf.locator('.tc-card--failed').count(), 0, 'no "Not done" for an action that ran');
+    R.has(await text(wf, '.tc-card--done'), 'could not start watching', 'the watch failure is said on its own');
+    await wf.close();
+
+    R.test('two mailboxes: Prepare offers the choice and sends it back', async () => {});
+    const mb = await suite.open('/v2/today.html', TABLES,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS }, edge: {
+        'silo-action-run': [
+          { status: 409, body: { error: 'Two mailboxes can send this. Which one?', choices: ['Gmail · ops', 'Outlook · buying'] } },
+          { body: { ok: true, action: { id: 'act-7', title: 'Send the PO' } } },
+        ] } });
+    await mb.click('.tc-card--offer:has-text("Send the purchase order") button');
+    await mb.waitForFunction(() => document.querySelectorAll('.tc-choices button').length === 2);
+    R.has(await text(mb, '.tc-card--ready'), 'Which one?', 'the refusal reads as the question it is');
+    await mb.click('.tc-choices button:has-text("Outlook · buying")');
+    await mb.waitForFunction(() => !!document.querySelector('.tc-card--ready .bcn-btn--primary'));
+    const mbCalls = await mb.evaluate(() => window.__EDGE_CALLS__);
+    R.eq(mbCalls[1].body.inputs.connection, 'Outlook · buying', 'the mailbox chosen goes back as the connection');
+    await mb.close();
 
     // ── 9: layout ──────────────────────────────────────────────────────
     R.test('indented like the page title', async () => {});
