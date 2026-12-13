@@ -75,6 +75,8 @@
  *   AFFILIATE_UI_MUTATION=laneconnectoff Connect Gmail is offered where the workspace has actions off
  *   AFFILIATE_UI_MUTATION=laneemailnomove an email added on a DM card leaves their message a DM
  *   AFFILIATE_UI_MUTATION=editnomovehelper editing a creator's email leaves their waiting message a DM
+ *   AFFILIATE_UI_MUTATION=laneasknone  a sent DM waiting on their email leaves the line
+ *   AFFILIATE_UI_MUTATION=laneaskmove  their reply rewrites the sent DM instead of writing an email
  *   AFFILIATE_UI_MUTATION=laneemailbad  a mistyped email on a DM card is saved anyway
  *   AFFILIATE_UI_MUTATION=lanesendaihides a connected AI app hides Send and next from a person with a mailbox
  *   AFFILIATE_UI_MUTATION=lanesendqundo the Queue offers Undo for an email SILO sent
@@ -468,8 +470,8 @@ const MUTATIONS = {
   // One card at a time is the whole change; a lane that draws the list again
   // is the old screen with new markup.
   lanelist: ['/affiliates/studio.js',
-    "    laneCur ? (laneCur.pr ? laneApplicantCard(laneCur.pr) : laneDraftCard(laneCur.x))",
-    "    lane.length ? lane.map((i) => (i.pr ? laneApplicantCard(i.pr) : laneDraftCard(i.x))).join('')"],
+    "    laneCur ? (laneCur.pr ? laneApplicantCard(laneCur.pr) : laneCur.ask ? laneAskCard(laneCur.ask) : laneDraftCard(laneCur.x))",
+    "    lane.length ? lane.map((i) => (i.pr ? laneApplicantCard(i.pr) : i.ask ? laneAskCard(i.ask) : laneDraftCard(i.x))).join('')"],
   // A person who was just sent to must leave the line, or the one button
   // leaves you where you were and the next person needs a second press.
   lanestuck: ['/affiliates/studio.js',
@@ -507,13 +509,20 @@ const MUTATIONS = {
   // The DM card's email field: the address must move the waiting message,
   // and a mistyped one must write nothing.
   laneemailnomove: ['/affiliates/studio.js',
-    '    const moved = await moveWaitingToEmail({ ...pr, contact_email: email });',
-    '    const moved = 0;'],
+    '      const moved = await moveWaitingToEmail(withEmail);',
+    '      const moved = 0;'],
   // Editing a creator's email moves their waiting DM to email (the helper
   // both edits share since the DM card's field).
   editnomovehelper: ['/affiliates/studio.js',
     '      ? await moveWaitingToEmail({ ...x, ...row }) : 0;',
     '      ? 0 : 0;'],
+  // The reply comes after the DM was sent (review of #1667).
+  laneasknone: ['/affiliates/studio.js',
+    "    ...awaitingEmail.map((x) => ({ k: `ask:${x.id}`, ask: x })),\n",
+    ''],
+  laneaskmove: ['/affiliates/studio.js',
+    "    if (x.state !== 'sent') {",
+    '    if (true) {'],
   laneemailbad: ['/affiliates/studio.js',
     "    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email)) throw new Error('That email address is not valid.');\n",
     ''],
@@ -3667,6 +3676,35 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       const moved = await ln.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.channel === 'email').pop());
       R.ok('and their waiting message becomes an email to it', moved.patch.recipient_email === 'bea@creator.invalid' && moved.filters.some((f) => f.col === 'prospect_id' && f.val === 'p-bea'));
       R.has(await text(ln, '#status'), 'now goes to bea@creator.invalid', 'and the page says so');
+      // The real order of things (review of #1667): the DM goes first and is
+      // marked sent, and their reply with an address comes days later. The
+      // sent DM waits at the back of the line for it, and the address writes
+      // a NEW email message rather than rewriting the DM that went.
+      {
+        const sentAt = new Date(Date.now() - 2 * 86400000).toISOString();
+        const askTables = { ...laneTables,
+          affiliate_programs: laneTables.affiliate_programs.map((pg) => ({ ...pg, intake_mode: 'invite_only' })),
+          affiliate_prospects: [lnPr('p-dee', 'Dee Replies', { handle: '@deereplies', profile_url: 'https://www.instagram.com/deereplies', contact_email: null, source: 'serp', status: 'invited' })],
+          affiliate_outreach_drafts: [{ id: 'L3', company_entity_id: CO, program_id: PROG, prospect_id: 'p-dee', state: 'sent', channel: 'dm', recipient_email: null, recipient_handle: '@deereplies',
+            subject: 'Hi', body: 'Hey Dee, reply with your email', created_at: sentAt, sent_marked_at: sentAt, sent_marked_by: 'test-user', sent_evidence: 'Sent by DM on Instagram' }] };
+        const ak = await suite.open('/v2/affiliates/index.html', askTables, { ready, rpc: ctRpc });
+        ak.on('pageerror', (e) => errors.push(e.message));
+        await closeDialog(ak);
+        await ak.click('#tabs [data-tab="comms"]');
+        await ak.waitForFunction(() => !!document.querySelector('#outreachBody .af-lane'), null, { timeout: 5000 });
+        const card = await text(ak, '#outreachBody .af-lane');
+        R.has(card, 'Dee Replies', 'a DM that asked for their email is still in the line');
+        R.has(card, 'Waiting on their email', 'waiting for the address they reply with');
+        await ak.fill('#outreachBody #laneEmail', 'dee@creator.invalid');
+        await ak.click('#outreachBody .af-lane [data-act="lane-add-email"][data-id="L3"]');
+        await ak.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert'), null, { timeout: 5000 });
+        const made = await ak.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert').pop());
+        const row = Array.isArray(made.rows) ? made.rows[0] : made.rows;
+        R.ok('their reply writes a new email message to that address', row.channel === 'email' && row.recipient_email === 'dee@creator.invalid' && row.prospect_id === 'p-dee');
+        R.ok('and the DM that went is left as it was', !(await ak.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.channel === 'email'))));
+        R.has(await text(ak, '#status'), 'is next in the line', 'and the page says it is next');
+        await ak.close();
+      }
       // A message write that fails after the person is archived is said,
       // and the card stays so the press can be repeated (review of #1657:
       // it used to say "out of the line" whatever the second write did).

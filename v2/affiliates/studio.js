@@ -3464,11 +3464,32 @@ function renderOutreach() {
   // of it.
   const laneSkip = (S.laneSkip ||= new Set());
   const byOld = (a, b) => String(a.created_at || '').localeCompare(String(b.created_at || ''));
+  const ASK_DAYS_MS = 14 * 86400000;
+  const reached = new Set(all.map((x) => x.prospect_id));
+  const awaitingEmail = byState('sent')
+    // Only where the DM asked for it: an open program's DM carries the
+    // application link instead.
+    .filter((x) => isDm(x) && !S.justSent?.[x.id] && !reached.has(x.prospect_id)
+      && S.programs.find((pg) => pg.id === x.program_id)?.intake_mode !== 'open'
+      && Date.now() - new Date(x.sent_marked_at || x.created_at || 0).getTime() < ASK_DAYS_MS
+      && !d.prospectById[x.prospect_id]?.contact_email
+      && !d.drafts.some((y) => y.prospect_id === x.prospect_id && y.channel === 'email' && y.recipient_email))
+    .sort((a, b) => String(a.sent_marked_at || '').localeCompare(String(b.sent_marked_at || '')));
+  // Their newest message comes up first after an address turned it into one.
+  if (S.laneFocusProspect) {
+    const hit = all.find((x) => x.prospect_id === S.laneFocusProspect && !S.justSent?.[x.id]);
+    if (hit) S.laneAt = hit.id;
+    S.laneFocusProspect = null;
+  }
   const laneAll = [
     ...applied.map((a) => ({ k: `app:${a.id}`, pr: a })),
     // From every waiting message, not toSend: the channel filter belongs to
     // the Queue, and the line has no control to undo it.
     ...all.filter((x) => !S.justSent?.[x.id]).sort(byOld).map((x) => ({ k: x.id, x })),
+    // A DM that asked for their email waits for the answer at the back of the
+    // line for two weeks: their reply comes after the DM was marked sent, so
+    // this is where the address they gave goes (review of #1667).
+    ...awaitingEmail.map((x) => ({ k: `ask:${x.id}`, ask: x })),
   ];
   const lane = [...laneAll.filter((i) => !laneSkip.has(i.k)), ...laneAll.filter((i) => laneSkip.has(i.k))];
   // Who is on screen survives a re-render, a send and a refresh of the data;
@@ -3588,8 +3609,25 @@ function renderOutreach() {
   // than holding the card the next person needs.
   const laneSent = all.filter((x) => S.justSent?.[x.id]);
   const laneSentStrip = laneSent.length ? `<div class="af-lane-sent">${laneSent.map((x) => `<div class="af-lane-sent-row"><span>${esc(named(x))} — sent${S.justSent[x.id].via ? ` from ${esc(S.justSent[x.id].via)}` : ''} just now</span>${MANAGE && !S.justSent[x.id].via ? btn('Undo', 'draft-sent-undo', { id: x.id }, 'ghost') : ''}</div>`).join('')}</div>` : '';
+  // A DM already went; the one thing left is the address they reply with.
+  const laneAskCard = (x) => {
+    const pr = d.prospectById[x.prospect_id] || {};
+    const plat = dmInfo(x).name;
+    return `<article class="af-lane">
+      <header class="af-lane-head">
+        <div class="af-lane-who">${photoAvatar({ name: pr.display_name || named(x) }, prospectPhotoUrl(pr.evidence))}
+          <div><div class="af-lane-name">${esc(pr.display_name || named(x))}</div>
+          <div class="af-sub">${esc([pr.handle || x.recipient_handle, plat].filter(Boolean).join(' · ') || '—')}</div></div></div>
+        <div class="af-lane-right">${pill('Waiting on their email', 'warn')}${laneCount}</div>
+      </header>
+      <div class="af-lane-msg"><div class="af-sub">DM sent ${esc(fmtTime(x.sent_marked_at))}</div></div>
+      ${MANAGE ? `<div class="af-lane-email"><input class="bcn-field" type="email" id="laneEmail" placeholder="Their email" autocomplete="off" aria-label="Their email" />${btn('Use email', 'lane-add-email', { id: x.id }, 'primary')}</div>` : ''}
+      <footer class="af-lane-foot">${chain([['you', 'They reply with their email'], ['auto', 'SILO writes the email with their own link']])}<div class="af-lane-acts">${
+      MANAGE ? btn('Skip', 'lane-skip', { k: `ask:${x.id}` }) : ''}</div></footer>
+    </article>`;
+  };
   const laneView = () => surface('Outreach', `${laneSentStrip}${
-    laneCur ? (laneCur.pr ? laneApplicantCard(laneCur.pr) : laneDraftCard(laneCur.x))
+    laneCur ? (laneCur.pr ? laneApplicantCard(laneCur.pr) : laneCur.ask ? laneAskCard(laneCur.ask) : laneDraftCard(laneCur.x))
       : empty('Nobody is waiting on a message. Reaching out to somebody puts them in this line.', btn('Find creators', 'go-tab', { t: 'people' }, 'primary'))}`,
   lane.length ? `${num(lane.length)} to contact` : '');
 
@@ -6714,9 +6752,19 @@ const A = {
     if (!(await updateRows('affiliate_prospects', { contact_email: email, changed_by: me.id }, { id: pr.id })).length) {
       throw new Error('Their email could not be saved.');
     }
-    const moved = await moveWaitingToEmail({ ...pr, contact_email: email });
-    S.laneAt = id;
-    return moved ? `Saved. Their message now goes to ${email}.` : 'Saved. They unsubscribed from email, so their message stays a DM.';
+    const withEmail = { ...pr, contact_email: email };
+    S.d.prospectById[pr.id] = withEmail;
+    // A waiting DM becomes the email; one already sent stays as history and
+    // their reply gets a NEW email message, written the way any first one is.
+    if (x.state !== 'sent') {
+      const moved = await moveWaitingToEmail(withEmail);
+      S.laneAt = id;
+      return moved ? `Saved. Their message now goes to ${email}.` : 'Saved. They unsubscribed from email, so their message stays a DM.';
+    }
+    if ((await prospectContact(withEmail))?.channel !== 'email') return 'Saved. They unsubscribed from email, so SILO will not email them.';
+    await A['draft-create']({ id: pr.id });
+    S.laneFocusProspect = pr.id;
+    return `Saved. Their email to ${email} is next in the line.`;
   },
   'dm-send-open': async ({ id }) => {
     const x = S.d.drafts.find((r) => r.id === id);
