@@ -3577,7 +3577,7 @@ function renderOutreach() {
       <div class="af-lane-msg">${isDm(x) ? '' : `<div class="af-lane-subject">${esc(x.subject || '—')}</div>`}
         ${['exported', 'draft'].includes(x.state) ? `<div class="af-sub">${esc(stage(x).line)}</div>` : ''}
         <div class="af-lane-text">${laneBody(x)}</div></div>
-      ${MANAGE && isDm(x) && ['draft', 'approved'].includes(x.state) ? `<div class="af-lane-email"><input class="bcn-field" type="email" id="laneEmail" placeholder="Their email" autocomplete="off" aria-label="Their email" />${btn('Use email', 'lane-add-email', { id: x.id })}</div>` : ''}
+      ${MANAGE && isDm(x) && ['draft', 'approved'].includes(x.state) ? `<div class="af-lane-email"><input class="bcn-field" type="email" id="laneEmail" data-k="${esc(x.id)}" value="${esc(S.laneEmailDraft?.k === x.id ? S.laneEmailDraft.v : '')}" placeholder="Their email" autocomplete="off" aria-label="Their email" />${btn('Use email', 'lane-add-email', { id: x.id })}</div>` : ''}
       <footer class="af-lane-foot">${chain(w.steps)}<div class="af-lane-acts">${
       MANAGE && w.acts ? `${btn('Skip', 'lane-skip', { k: x.id })}${btn('Edit', 'draft-edit', { id: x.id })}${w.acts}` : MANAGE ? btn('Skip', 'lane-skip', { k: x.id }) : ''}</div></footer>
     </article>`;
@@ -3621,7 +3621,7 @@ function renderOutreach() {
         <div class="af-lane-right">${pill('Waiting on their email', 'warn')}${laneCount}</div>
       </header>
       <div class="af-lane-msg"><div class="af-sub">DM sent ${esc(fmtTime(x.sent_marked_at))}</div></div>
-      ${MANAGE ? `<div class="af-lane-email"><input class="bcn-field" type="email" id="laneEmail" placeholder="Their email" autocomplete="off" aria-label="Their email" />${btn('Use email', 'lane-add-email', { id: x.id }, 'primary')}</div>` : ''}
+      ${MANAGE ? `<div class="af-lane-email"><input class="bcn-field" type="email" id="laneEmail" data-k="${esc(x.id)}" value="${esc(S.laneEmailDraft?.k === x.id ? S.laneEmailDraft.v : '')}" placeholder="Their email" autocomplete="off" aria-label="Their email" />${btn('Use email', 'lane-add-email', { id: x.id }, 'primary')}</div>` : ''}
       <footer class="af-lane-foot">${chain([['you', 'They reply with their email'], ['auto', 'SILO writes the email with their own link']])}<div class="af-lane-acts">${
       MANAGE ? btn('Skip', 'lane-skip', { k: `ask:${x.id}` }) : ''}</div></footer>
     </article>`;
@@ -6753,6 +6753,7 @@ const A = {
     if (!(await updateRows('affiliate_prospects', { contact_email: email, changed_by: me.id }, { id: pr.id })).length) {
       throw new Error('Their email could not be saved.');
     }
+    S.laneEmailDraft = null;
     const withEmail = { ...pr, contact_email: email };
     S.d.prospectById[pr.id] = withEmail;
     // A waiting DM becomes the email; one already sent stays as history and
@@ -7656,6 +7657,11 @@ $('afDialog')?.addEventListener('click', (ev) => { if (ev.target === $('afDialog
 async function setProgram(id) { await flushProgramSave(); S.programId = id; if ($('programSel')) $('programSel').value = id; S.creating = false; S.shareAll = false; S.affTool = null; S.lookup = null; S.tplDraft = null; S.custTplDraft = null; await loadProgramData(); render(); }
 $('programSel').addEventListener('change', (e) => setProgram(e.target.value));
 $('btnNewProgram').addEventListener('click', () => A['new-program']());
+// A typed address survives the line drawing itself again (a late read, a
+// refresh): it is kept per card until it is used.
+document.addEventListener('input', (e) => {
+  if (e.target?.id === 'laneEmail') S.laneEmailDraft = { k: e.target.dataset.k, v: e.target.value };
+});
 // Typing redraws the tab a beat after the last key; Escape clears it.
 let findTimer = null;
 $('studioQ')?.addEventListener('input', (e) => {

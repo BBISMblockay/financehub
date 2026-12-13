@@ -688,6 +688,16 @@ const toQueue = async (p) => {
     .some((el) => el.getAttribute('aria-selected') === 'true'));
   if (!on) await commsMenu(p, 'queue');
 };
+// The line can draw itself again while late reads land, which empties a
+// field typed into too early: type, let it settle, and type again if so.
+const fillLaneEmail = async (p, v) => {
+  for (let i = 0; i < 5; i += 1) {
+    await p.fill('#outreachBody #laneEmail', v);
+    await p.waitForTimeout(300);
+    if (await p.$eval('#outreachBody #laneEmail', (e) => e.value).catch(() => '') === v) return;
+  }
+  throw new Error('the email field kept emptying');
+};
 const toProgram = async (p) => { await p.click('#tabs [data-tab="overview"]'); await p.waitForFunction(() => !!document.getElementById('overviewBody')?.innerHTML.trim(), null, { timeout: 5000 }); };
 // People is two sub-tabs now (Blake 2026-11-20): Affiliates and Discovery.
 // Clicking anything in the creators list means picking Discovery first.
@@ -3699,7 +3709,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         const card = await text(ak, '#outreachBody .af-lane');
         R.has(card, 'Dee Replies', 'a DM that asked for their email is still in the line');
         R.has(card, 'Waiting on their email', 'waiting for the address they reply with');
-        await ak.fill('#outreachBody #laneEmail', 'dee@creator.invalid');
+        await fillLaneEmail(ak, 'dee@creator.invalid');
         await ak.click('#outreachBody .af-lane [data-act="lane-add-email"][data-id="L3"]');
         await ak.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert'), null, { timeout: 5000 });
         const made = await ak.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert').pop());
@@ -3717,7 +3727,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         await ak2.click('#tabs [data-tab="comms"]');
         await ak2.waitForFunction(() => !!document.querySelector('#outreachBody #laneEmail'), null, { timeout: 5000 });
         await ak2.evaluate(() => { window.__FIXTURE_UPDATE_RETURNS__ = (table, patch) => (table === 'affiliate_outreach_drafts' && patch?.state === 'approved' ? [] : undefined); });
-        await ak2.fill('#outreachBody #laneEmail', 'dee@creator.invalid');
+        await fillLaneEmail(ak2, 'dee@creator.invalid');
         await ak2.click('#outreachBody .af-lane [data-act="lane-add-email"][data-id="L3"]');
         await ak2.waitForFunction(() => /could not be queued/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
         R.not(await text(ak2, '#status'), 'is next in the line', 'a refused email is never called ready to send');
