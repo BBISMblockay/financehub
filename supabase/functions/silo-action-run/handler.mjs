@@ -260,6 +260,7 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
           via: sender.ok ? sender.connection.label : null,
           choices: sender.ok ? null : sender.choices || null,
           blocked: sender.ok ? null : sender.reason,
+          ...(await outreachMailboxState({ caller, admin, sender })),
         });
       } catch (error) {
         if (error instanceof Refusal) return reply({ error: error.message }, error.status);
@@ -467,6 +468,48 @@ async function reportIfFailed(response, { caller, actionId }) {
 // The connections this person may use, with the tool schemas SILO stored the
 // last time each was checked. Same reads silo-chat makes, for the same reason:
 // the token lives in the table, and the views are what anybody else reads.
+/**
+ * What Affiliate Studio's mailbox strip needs beyond which mailbox: whether
+ * that connection has to be signed in to again, and -- where there is none --
+ * which directory vendors send email (`silo_mcp_catalog.offers`, data, never a
+ * vendor named here) and whether pressing Connect can go straight to the
+ * vendor. `ready` is false for an own-application vendor this workspace has
+ * not saved an application for: that person goes to Ask SILO's connectors.
+ * Every read is fail-soft: the strip loses a detail, the send path nothing.
+ */
+export async function outreachMailboxState({ caller, admin, sender }) {
+  const out = { connection_id: null, needs_reauth: false, connect: [] };
+  if (sender?.ok) {
+    out.connection_id = sender.connection.id;
+    try {
+      const { data } = await caller.from('silo_mcp_connections_v')
+        .select('needs_reauth').eq('id', sender.connection.id).maybeSingle();
+      out.needs_reauth = data?.needs_reauth === true;
+    } catch { /* unknown reads as signed in; a send then says otherwise */ }
+    return out;
+  }
+  try {
+    const { data: vendors } = await admin.from('silo_mcp_catalog')
+      .select('slug,name,sign_in_route,icon_file,offers,active,native_provider,sort')
+      .contains('offers', ['send_email'])
+      .eq('active', true)
+      .order('sort');
+    const rows = (vendors || []).filter((v) => !v.native_provider && ['discover', 'own_client'].includes(v.sign_in_route));
+    let saved = new Set();
+    if (rows.some((v) => v.sign_in_route === 'own_client')) {
+      const { data: apps } = await caller.from('silo_mcp_workspace_clients_v').select('catalog_slug');
+      saved = new Set((apps || []).map((a) => a.catalog_slug));
+    }
+    out.connect = rows.map((v) => ({
+      slug: v.slug,
+      name: v.name,
+      icon_file: v.icon_file || null,
+      ready: v.sign_in_route === 'discover' || saved.has(v.slug),
+    }));
+  } catch { /* no offer: the strip links to Ask SILO's connectors */ }
+  return out;
+}
+
 async function readConnections(caller) {
   const { data: rows, error } = await caller
     .from('silo_mcp_connections_v')

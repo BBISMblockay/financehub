@@ -60,7 +60,7 @@ function fakeDb({ tables = {}, rpc = {}, writes = [] } = {}) {
         return { data: Array.isArray(rows) ? rows : (rows ? [rows] : []), error: null };
       };
       const b = {
-        select: () => b, eq: () => b, in: () => b, order: () => b, limit: () => b,
+        select: () => b, eq: () => b, in: () => b, order: () => b, limit: () => b, contains: () => b,
         insert: (payload) => { state.op = 'insert'; state.payload = payload; writes.push({ kind: 'insert', table, payload }); return b; },
         update: (payload) => { state.op = 'update'; writes.push({ kind: 'update', table, payload }); return b; },
         maybeSingle: async () => { const r = result(); return { data: r.data[0] ?? null, error: null }; },
@@ -102,6 +102,39 @@ test('Studio is told which mailbox would send, and why none would', async () => 
   const none = await (await handlerFor(fakeDb({ tables: { ...TABLES, silo_mcp_connections_v: [{ ...CONNECTION_ROW, write_allowlist: [] }] } }))(request({ mode: 'outreach_sender' }))).json();
   assert.equal(none.via, null);
   assert.match(none.blocked, /no connected mailbox/);
+});
+
+// ---- the mailbox strip (20261213010000) -------------------------------------
+const CATALOG = [
+  { slug: 'mailco', name: 'MailCo', sign_in_route: 'own_client', icon_file: 'mailco.svg', offers: ['send_email'], active: true, native_provider: null, sort: 1 },
+  { slug: 'nat', name: 'Native', sign_in_route: 'discover', icon_file: null, offers: ['send_email'], active: true, native_provider: 'shopify', sort: 2 },
+  { slug: 'listed', name: 'Listed', sign_in_route: 'not_available', icon_file: null, offers: ['send_email'], active: true, native_provider: null, sort: 3 },
+  { slug: 'open', name: 'OpenMail', sign_in_route: 'discover', icon_file: null, offers: ['send_email'], active: true, native_provider: null, sort: 4 },
+];
+const NO_SENDER = { ...TABLES, silo_mcp_connections_v: [{ ...CONNECTION_ROW, write_allowlist: [] }], silo_mcp_catalog: CATALOG };
+const probe = async (tables) => (await handlerFor(fakeDb({ tables }))(request({ mode: 'outreach_sender' }))).json();
+
+test('a connected mailbox says which connection, and whether it must be signed in again', async () => {
+  const fine = await probe(TABLES);
+  assert.deepEqual([fine.connection_id, fine.needs_reauth, fine.connect], [CONNECTION, false, []]);
+  const lapsed = await probe({ ...TABLES, silo_mcp_connections_v: [{ ...CONNECTION_ROW, needs_reauth: true }] });
+  assert.equal(lapsed.via, 'Gmail');
+  assert.equal(lapsed.needs_reauth, true);
+});
+
+test('with no mailbox, the vendors that send email are offered from catalog data', async () => {
+  const none = await probe(NO_SENDER);
+  assert.equal(none.via, null);
+  // A native-integration row and a listed-only row are never a Connect button.
+  assert.deepEqual(none.connect.map((v) => [v.slug, v.ready]), [['mailco', false], ['open', true]]);
+  const saved = await probe({ ...NO_SENDER, silo_mcp_workspace_clients_v: [{ catalog_slug: 'mailco' }] });
+  assert.deepEqual(saved.connect.map((v) => [v.slug, v.ready]), [['mailco', true], ['open', true]]);
+});
+
+test('a catalog that cannot be read offers nothing, and still answers', async () => {
+  const broken = await probe({ ...NO_SENDER, silo_mcp_catalog: () => { throw new Error('boom'); } });
+  assert.equal(broken.ok, true);
+  assert.deepEqual(broken.connect, []);
 });
 
 // ---- the card ------------------------------------------------------------
