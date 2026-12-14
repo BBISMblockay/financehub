@@ -21,6 +21,10 @@ Deno.serve(createHandler({
     GOOGLE_CLIENT_SECRET: Deno.env.get('GOOGLE_CLIENT_SECRET') ?? '',
     GOOGLE_ADS_DEVELOPER_TOKEN: Deno.env.get('GOOGLE_ADS_DEVELOPER_TOKEN') ?? '',
   },
+  snapchatEnv: {
+    SNAPCHAT_CLIENT_ID: Deno.env.get('SNAPCHAT_CLIENT_ID') ?? '',
+    SNAPCHAT_CLIENT_SECRET: Deno.env.get('SNAPCHAT_CLIENT_SECRET') ?? '',
+  },
   runConnectionSync,
   syncOutcome,
   clientSideReason,

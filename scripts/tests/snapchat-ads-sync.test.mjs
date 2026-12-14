@@ -1,0 +1,319 @@
+// Snapchat Ads reporting fetch: the four Snap facts the call site cannot see.
+//
+// Each is a way the connector could look like it works and report numbers
+// nobody can explain:
+//   1. MICRO-CURRENCY. spend and conversion_purchases_value are integers where
+//      1,000,000 is one unit. Unconverted, a $25.50 day reads as $25,500,000.
+//   2. 31-DAY CAP on a DAY-granularity request. The nightly asks for 30 and
+//      never meets it; a first connect asks for 730 and would import NOTHING.
+//   3. DAY BOUNDARIES ARE THE AD ACCOUNT'S, not UTC. A request aligned to
+//      midnight UTC is refused, or answers the wrong days.
+//   4. A REFUSED CONVERSION FIELD SET must not take spend down with it, and
+//      the fall must be REPORTED, not passed off as a complete import.
+//
+// Mutations (each must fail at least one assertion):
+//   SNAPCHAT_SYNC_MUTATION=micros      spend is stored as Snap sent it
+//   SNAPCHAT_SYNC_MUTATION=valuemicros only purchase VALUE skips the division
+//   SNAPCHAT_SYNC_MUTATION=chunk       the 31-day cap is ignored
+//   SNAPCHAT_SYNC_MUTATION=gap         chunks skip a day between them
+//   SNAPCHAT_SYNC_MUTATION=endexclusive Snap's exclusive end_time is treated as inclusive
+//   SNAPCHAT_SYNC_MUTATION=paging      only the first page of a chunk is read
+//   SNAPCHAT_SYNC_MUTATION=utcday      day boundaries are taken as UTC
+//   SNAPCHAT_SYNC_MUTATION=quietfall   a refused field set is not reported
+//   SNAPCHAT_SYNC_MUTATION=swipes      clicks are read from a field Snap does not send
+//
+// Run: node --test scripts/tests/snapchat-ads-sync.test.mjs
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+
+const MUT = process.env.SNAPCHAT_SYNC_MUTATION || '';
+const libUrl = new URL('../lib/ad-platforms-sync-core.mjs', import.meta.url);
+
+async function loadCore() {
+  let src = fs.readFileSync(libUrl, 'utf8');
+  const sub = (from, to) => {
+    assert.ok(src.includes(from), `mutation ${MUT}: pattern missing`);
+    src = src.split(from).join(to);
+  };
+  if (MUT === 'micros') sub('  return Number.isFinite(n) ? n / 1e6 : 0;', '  return Number.isFinite(n) ? n : 0;');
+  if (MUT === 'valuemicros') sub('conversionValue: snapchatMicros(m.conversion_purchases_value),', 'conversionValue: m.conversion_purchases_value,');
+  if (MUT === 'chunk') sub('export const SNAPCHAT_DAY_CHUNK_DAYS = 31;', 'export const SNAPCHAT_DAY_CHUNK_DAYS = 400;');
+  if (MUT === 'gap') sub('    s = new Date(lastDay.getTime() + 86400000);', '    s = new Date(lastDay.getTime() + 2 * 86400000);');
+  // end_time is EXCLUSIVE. Taking it as inclusive drops the last day of every
+  // chunk -- a mutation, not a hang, unlike moving the chunk cursor backwards
+  // (which never terminates and is why that one is not here).
+  if (MUT === 'endexclusive') sub('const endTime = snapchatDayBoundary(isoDateOnly(addDays(lastDay, 1)), timeZone);', 'const endTime = snapchatDayBoundary(isoDateOnly(lastDay), timeZone);');
+  if (MUT === 'paging') sub("      url = data?.paging?.next_link || null;", '      url = null;');
+  if (MUT === 'utcday') sub("    : '+00:00';", "    : '+00:00';\n  return `${day}T00:00:00+00:00`;");
+  if (MUT === 'quietfall') sub("          warnings.push('conversion metrics not available for this ad account,'", "          if (false) warnings.push('conversion metrics not available for this ad account,'");
+  if (MUT === 'swipes') sub('            clicks: m.swipes,', '            clicks: m.clicks,');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'snapchat-ads-sync-'));
+  src = src.replace("'./shopify-sync-core.mjs'", `'${new URL('./shopify-sync-core.mjs', libUrl).href}'`);
+  const file = path.join(dir, 'ad-platforms-sync-core.mjs');
+  fs.writeFileSync(file, src);
+  return import(file);
+}
+const {
+  fetchSnapchatAdsRows, snapchatDayBoundary, snapchatMicros,
+  refreshSnapchatAccessToken, SNAPCHAT_FIELD_SETS,
+} = await loadCore();
+
+const conn = (over = {}) => ({
+  access_token: 'snap-token',
+  snapchat_ad_account_id: 'aa-0001',
+  snapchat_timezone: 'America/Los_Angeles',
+  display_name: 'Acme Snap',
+  ...over,
+});
+
+/** Records every request. `statsPages` keys a chunk's start_time date to how
+ *  many pages it has; `refuseConversions` makes Snap answer the rich field set
+ *  with a 400, the way an account with no pixel does. */
+function fakeSnap({ statsPages = {}, refuseConversions = false, campaigns = 'ok', accountTimezone = null } = {}) {
+  const calls = [];
+  globalThis.fetch = async (url, opts = {}) => {
+    const u = new URL(String(url));
+    const auth = opts.headers?.Authorization;
+    const text = (body, status = 200) => ({
+      ok: status < 400, status, text: async () => JSON.stringify(body), json: async () => body,
+    });
+
+    if (u.pathname.endsWith('/campaigns')) {
+      calls.push({ kind: 'campaigns', auth });
+      if (campaigns === 'fail') return text({ error: 'nope' }, 500);
+      return text({ campaigns: [{ campaign: { id: 'c-1', name: 'Spring drop' } }], paging: {} });
+    }
+    if (u.pathname.endsWith('/stats')) {
+      const fields = u.searchParams.get('fields');
+      const start = u.searchParams.get('start_time');
+      const page = Number(u.searchParams.get('__page') || 1);
+      calls.push({ kind: 'stats', fields, start, end: u.searchParams.get('end_time'), page, auth });
+      if (refuseConversions && fields.includes('conversion_purchases')) {
+        return text({ request_status: 'ERROR', debug_message: 'field conversion_purchases is not available' }, 400);
+      }
+      const day = start.slice(0, 10);
+      const pages = statsPages[day] ?? 1;
+      const body = {
+        request_status: 'SUCCESS',
+        timeseries_stats: [{
+          timeseries_stat: {
+            id: 'c-1', type: 'CAMPAIGN', granularity: 'DAY',
+            timeseries: [{
+              // Snap echoes the account's own offset back, which is what makes
+              // the date portion the account's business day.
+              start_time: `${day}T00:00:00-08:00`,
+              end_time: `${day}T00:00:00-08:00`,
+              stats: {
+                impressions: 1000,
+                swipes: 10,
+                spend: 25500000,
+                // Answers only what was asked for, so a swapped field name
+                // leaves the value absent rather than silently right.
+                ...(fields.includes('conversion_purchases')
+                  ? { conversion_purchases: 3, conversion_purchases_value: 180750000 }
+                  : {}),
+              },
+            }],
+          },
+        }],
+        paging: page < pages
+          ? { next_link: `${u.origin}${u.pathname}?${new URLSearchParams({
+            ...Object.fromEntries(u.searchParams), __page: String(page + 1),
+          })}` }
+          : {},
+      };
+      return text(body);
+    }
+    // GET /v1/adaccounts/{id} -- the timezone self-heal.
+    calls.push({ kind: 'adaccount', auth });
+    return text({ adaccounts: [{ adaccount: { id: 'aa-0001', timezone: accountTimezone, currency: 'USD' } }] });
+  };
+  return calls;
+}
+
+// NO test.after() restoring the real fetch here, and that is deliberate: a
+// root-level after hook in a file whose tests are awaited at the top level
+// fires as soon as the FIRST of them settles -- a test the
+// --test-name-pattern filter merely SKIPPED counts -- which puts the real
+// fetch back under every later test and sends it to the live Snapchat API
+// (seen as "Snapchat stats -> 401: unauthorized"). Every test below installs
+// its own fake, and the process ends with the file, so there is nothing to
+// restore.
+
+await test('money comes back in micro-currency and is divided exactly once', async () => {
+  fakeSnap();
+  const { rows } = await fetchSnapchatAdsRows(conn(), { startDate: '2026-12-01', endDate: '2026-12-01' });
+  assert.equal(rows.length, 1);
+  // 25,500,000 micros IS $25.50. Anything else here means every Snapchat
+  // spend, CPC, ROAS and MER figure in SILO is wrong by a factor of a million.
+  assert.equal(rows[0].spend, 25.5);
+  assert.equal(rows[0].conversionValue, 180.75);
+  // Counts are NOT micro-currency and must never be divided.
+  assert.equal(rows[0].impressions, 1000);
+  assert.equal(rows[0].conversions, 3);
+  assert.equal(rows[0].clicks, 10, 'a swipe up is Snap\'s click; there is no `clicks` field on this resource');
+  assert.equal(snapchatMicros('1000000'), 1);
+  assert.equal(snapchatMicros(null), 0);
+});
+
+await test('a 730-day first import is split into contiguous chunks of at most 31 days', async () => {
+  const calls = fakeSnap();
+  await fetchSnapchatAdsRows(conn(), { startDate: '2025-01-01', endDate: '2026-12-31' }, { pauseMs: 0 });
+  const stats = calls.filter((c) => c.kind === 'stats');
+  assert.ok(stats.length >= 23, `expected the window to be chunked, got ${stats.length} requests`);
+  const dayOf = (iso) => Date.parse(`${iso.slice(0, 10)}T00:00:00Z`);
+  for (const c of stats) {
+    // end_time is EXCLUSIVE, so the span it covers is end - start days.
+    const days = (dayOf(c.end) - dayOf(c.start)) / 86400000;
+    assert.ok(days <= 31, `chunk ${c.start}..${c.end} spans ${days} days, over Snap's 31-day cap`);
+    assert.ok(days >= 1, `chunk ${c.start}..${c.end} covers no day`);
+  }
+  // No gap and no overlap: every day of the asked-for window is covered once.
+  assert.equal(stats[0].start.slice(0, 10), '2025-01-01');
+  assert.equal(stats[stats.length - 1].end.slice(0, 10), '2027-01-01');
+  for (let i = 1; i < stats.length; i += 1) {
+    assert.equal(dayOf(stats[i].start), dayOf(stats[i - 1].end),
+      `chunks ${stats[i - 1].start}..${stats[i - 1].end} and ${stats[i].start}.. are not contiguous`);
+  }
+});
+
+await test('a 30-day nightly window is one request', async () => {
+  const calls = fakeSnap();
+  await fetchSnapchatAdsRows(conn(), { startDate: '2026-11-15', endDate: '2026-12-14' }, { pauseMs: 0 });
+  const stats = calls.filter((c) => c.kind === 'stats');
+  assert.equal(stats.length, 1);
+  assert.equal(stats[0].start.slice(0, 10), '2026-11-15');
+  assert.equal(stats[0].end.slice(0, 10), '2026-12-15');
+  assert.equal(stats[0].auth, 'Bearer snap-token');
+});
+
+await test('day boundaries are midnight in the AD ACCOUNT\'s zone, per date', async () => {
+  // Pacific standard time in December, daylight time in July -- computed for
+  // the boundary date, not once for the whole window.
+  assert.equal(snapchatDayBoundary('2026-12-01', 'America/Los_Angeles'), '2026-12-01T00:00:00-08:00');
+  assert.equal(snapchatDayBoundary('2026-07-01', 'America/Los_Angeles'), '2026-07-01T00:00:00-07:00');
+  assert.equal(snapchatDayBoundary('2026-12-01', 'Europe/London'), '2026-12-01T00:00:00+00:00');
+  assert.equal(snapchatDayBoundary('2026-12-01', 'Asia/Kolkata'), '2026-12-01T00:00:00+05:30');
+
+  const calls = fakeSnap();
+  await fetchSnapchatAdsRows(conn(), { startDate: '2026-12-01', endDate: '2026-12-01' }, { pauseMs: 0 });
+  const [stat] = calls.filter((c) => c.kind === 'stats');
+  assert.equal(stat.start, '2026-12-01T00:00:00-08:00',
+    'a UTC-midnight request is refused by Snap, or answers the wrong days');
+});
+
+await test('a row with no stored zone asks Snapchat rather than guessing', async () => {
+  const calls = fakeSnap({ accountTimezone: 'Europe/London' });
+  const { rows } = await fetchSnapchatAdsRows(
+    conn({ snapchat_timezone: null }), { startDate: '2026-12-01', endDate: '2026-12-01' }, { pauseMs: 0 },
+  );
+  assert.ok(calls.some((c) => c.kind === 'adaccount'), 'the ad account was never read for its zone');
+  assert.equal(calls.filter((c) => c.kind === 'stats')[0].start, '2026-12-01T00:00:00+00:00');
+  assert.equal(rows.length, 1);
+
+  // And when Snap reports no zone either, it fails loudly instead of
+  // defaulting to UTC and importing the wrong days for a year.
+  fakeSnap({ accountTimezone: null });
+  await assert.rejects(
+    () => fetchSnapchatAdsRows(conn({ snapchat_timezone: null }), { startDate: '2026-12-01', endDate: '2026-12-01' }),
+    /timezone/i,
+  );
+});
+
+await test('every page of a chunk is read', async () => {
+  const calls = fakeSnap({ statsPages: { '2026-12-01': 3 } });
+  const { rows } = await fetchSnapchatAdsRows(
+    conn(), { startDate: '2026-12-01', endDate: '2026-12-01' }, { pauseMs: 0 },
+  );
+  assert.deepEqual(calls.filter((c) => c.kind === 'stats').map((c) => c.page), [1, 2, 3]);
+  assert.equal(rows.length, 3);
+});
+
+await test('an account that refuses conversion metrics still imports spend, and says so', async () => {
+  const calls = fakeSnap({ refuseConversions: true });
+  const { rows, warning } = await fetchSnapchatAdsRows(
+    conn(), { startDate: '2026-12-01', endDate: '2026-12-01' }, { pauseMs: 0 },
+  );
+  // Spend survived: that is the whole point of the fallback.
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].spend, 25.5);
+  assert.equal(rows[0].conversions, undefined);
+  // And the partial import is REPORTED. A silent fall would have SILO show a
+  // Snapchat ROAS of zero and call the import complete.
+  assert.match(String(warning), /conversion metrics not available/i);
+
+  // The narrow set was asked for, and the rich one is not retried per chunk.
+  const asked = calls.filter((c) => c.kind === 'stats').map((c) => c.fields);
+  assert.equal(asked[asked.length - 1], SNAPCHAT_FIELD_SETS[1]);
+});
+
+await test('a complete import carries no warning', async () => {
+  fakeSnap();
+  const { warning } = await fetchSnapchatAdsRows(
+    conn(), { startDate: '2026-12-01', endDate: '2026-12-01' }, { pauseMs: 0 },
+  );
+  assert.equal(warning, null);
+});
+
+await test('a failed campaign-name lookup keeps the numbers and the ids', async () => {
+  fakeSnap({ campaigns: 'fail' });
+  const { rows } = await fetchSnapchatAdsRows(
+    conn(), { startDate: '2026-12-01', endDate: '2026-12-01' }, { pauseMs: 0 },
+  );
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].campaignId, 'c-1');
+  assert.equal(rows[0].campaignName, null);
+  assert.equal(rows[0].spend, 25.5);
+});
+
+await test('names are joined onto the rows when Snapchat answers', async () => {
+  fakeSnap();
+  const { rows } = await fetchSnapchatAdsRows(
+    conn(), { startDate: '2026-12-01', endDate: '2026-12-01' }, { pauseMs: 0 },
+  );
+  assert.equal(rows[0].campaignName, 'Spring drop');
+});
+
+await test('a connection with no ad account chosen, or no token, fails loudly', async () => {
+  fakeSnap();
+  await assert.rejects(
+    () => fetchSnapchatAdsRows(conn({ snapchat_ad_account_id: null }), { startDate: '2026-12-01', endDate: '2026-12-01' }),
+    /snapchat_ad_account_id/,
+  );
+  await assert.rejects(
+    () => fetchSnapchatAdsRows(conn({ access_token: null }), { startDate: '2026-12-01', endDate: '2026-12-01' }),
+    /access token/i,
+  );
+});
+
+await test('the token refresh hands back a rotated refresh token, and never a null one', async () => {
+  const bodies = [];
+  globalThis.fetch = async (_url, opts) => {
+    bodies.push(String(opts.body));
+    const body = { access_token: 'fresh', expires_in: 3600, refresh_token: 'rotated' };
+    return { ok: true, status: 200, text: async () => JSON.stringify(body), json: async () => body };
+  };
+  const out = await refreshSnapchatAccessToken(
+    { SNAPCHAT_CLIENT_ID: 'cid', SNAPCHAT_CLIENT_SECRET: 'sec' }, 'stored-refresh',
+  );
+  assert.equal(out.accessToken, 'fresh');
+  assert.equal(out.refreshToken, 'rotated');
+  assert.match(bodies[0], /grant_type=refresh_token/);
+  assert.match(bodies[0], /refresh_token=stored-refresh/);
+
+  globalThis.fetch = async () => {
+    const body = { access_token: 'fresh2', expires_in: 3600 };
+    return { ok: true, status: 200, text: async () => JSON.stringify(body), json: async () => body };
+  };
+  const out2 = await refreshSnapchatAccessToken(
+    { SNAPCHAT_CLIENT_ID: 'cid', SNAPCHAT_CLIENT_SECRET: 'sec' }, 'stored-refresh',
+  );
+  // Null, not '' and not the stored one echoed back: the caller writes the
+  // refresh token only when there IS a new one, and must be able to tell.
+  assert.equal(out2.refreshToken, null);
+
+  await assert.rejects(() => refreshSnapchatAccessToken({}, 'r'), /SNAPCHAT_CLIENT_ID/);
+});

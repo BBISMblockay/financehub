@@ -243,6 +243,10 @@ export const BOOTSTRAP_PLANS = {
   // with the days it has. So a first Amazon import is about three months
   // deep, and no number here can widen it.
   amazon_ads: adStages('amazon_ads'),
+  // Snapchat holds full history, so adsDaysBack is really how deep this goes
+  // (fetchSnapchatAdsRows chunks the window into Snap's 31-day per-request
+  // cap rather than clamping it, unlike Amazon above).
+  snapchat_ads: adStages('snapchat_ads'),
   search_console: SEARCH_CONSOLE_STAGES,
   redo: REDO_STAGES,
   klaviyo: KLAVIYO_STAGES,

@@ -39,7 +39,15 @@ const AMAZON_ENV = {
   AMAZON_ADS_CLIENT_ID: process.env.AMAZON_ADS_CLIENT_ID || '',
   AMAZON_ADS_CLIENT_SECRET: process.env.AMAZON_ADS_CLIENT_SECRET || '',
 };
-const SYNC_ENV = { ...GOOGLE_ENV, ...AMAZON_ENV };
+// Snapchat's OAuth client, which mints the hour-long Marketing API access
+// token from the refresh token stored on each connection. Without it a
+// snapchat_ads connection is SKIPPED rather than failed, the same rule the
+// Google and Amazon clients follow below.
+const SNAPCHAT_ENV = {
+  SNAPCHAT_CLIENT_ID: process.env.SNAPCHAT_CLIENT_ID || '',
+  SNAPCHAT_CLIENT_SECRET: process.env.SNAPCHAT_CLIENT_SECRET || '',
+};
+const SYNC_ENV = { ...GOOGLE_ENV, ...AMAZON_ENV, ...SNAPCHAT_ENV };
 
 const ONLY_COMPANY_ID = process.env.ADS_ONLY_COMPANY_ID || '';
 const ONLY_PLATFORM = (process.env.ADS_ONLY_PLATFORM || '').toLowerCase();
@@ -78,6 +86,7 @@ const JOB_TYPES = {
   meta_ads: 'meta_ads_kpis',
   tiktok_ads: 'tiktok_ads_kpis',
   amazon_ads: 'amazon_ads_kpis',
+  snapchat_ads: 'snapchat_ads_kpis',
   ga4: 'ga4_kpis',
   search_console: SEARCH_CONSOLE_JOB_TYPE,
 };
@@ -96,6 +105,10 @@ function googleEnvReady() {
 
 function amazonEnvReady() {
   return AMAZON_ENV.AMAZON_ADS_CLIENT_ID && AMAZON_ENV.AMAZON_ADS_CLIENT_SECRET;
+}
+
+function snapchatEnvReady() {
+  return SNAPCHAT_ENV.SNAPCHAT_CLIENT_ID && SNAPCHAT_ENV.SNAPCHAT_CLIENT_SECRET;
 }
 
 async function startJob(connection) {
@@ -171,6 +184,13 @@ async function syncConnection(connection) {
   if (connection.platform === 'amazon_ads' && !amazonEnvReady()) {
     console.log(`[skip] ${label}: AMAZON_ADS_CLIENT_ID/SECRET not set — add the repo secrets to activate`);
     return { connection: label, skipped: 'amazon_env_missing' };
+  }
+
+  // Same shape again: Snap's access token lasts an hour and is minted per run,
+  // so without the OAuth client there is nothing to mint it with.
+  if (connection.platform === 'snapchat_ads' && !snapchatEnvReady()) {
+    console.log(`[skip] ${label}: SNAPCHAT_CLIENT_ID/SECRET not set — add the repo secrets to activate`);
+    return { connection: label, skipped: 'snapchat_env_missing' };
   }
 
   const jobId = await startJob(connection);
@@ -260,10 +280,21 @@ async function syncConnection(connection) {
     const result = await runConnectionSync(supabase, SYNC_ENV, connection, {
       batchId: BATCH_ID,
       daysBackOverride: runDaysBack,
-      onTokenRefresh: async (accessToken, expiresAt) => {
+      // The third argument is Snapchat's ROTATED refresh token. Snap may
+      // replace it on a refresh, and the old one is then not guaranteed to
+      // work -- so it is written when present and the stored one is left
+      // alone when it is not. Never overwrite it with a null: that would
+      // destroy the only durable credential the connection has and the next
+      // run would ask the customer to reconnect for no reason.
+      onTokenRefresh: async (accessToken, expiresAt, rotatedRefreshToken = null) => {
         await supabase
           .from('ad_platform_connections')
-          .update({ access_token: accessToken, token_expires_at: expiresAt, updated_at: new Date().toISOString() })
+          .update({
+            access_token: accessToken,
+            token_expires_at: expiresAt,
+            ...(rotatedRefreshToken ? { refresh_token: rotatedRefreshToken } : {}),
+            updated_at: new Date().toISOString(),
+          })
           .eq('id', connection.id);
       },
     });

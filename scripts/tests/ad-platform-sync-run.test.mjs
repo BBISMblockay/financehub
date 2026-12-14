@@ -26,7 +26,7 @@ const MUTATIONS = {
   'no-account-check': ['if (!conn[ACCOUNT_FIELD[conn.platform]]) {', 'if (false) {'],
   'no-clamp': ['Math.min(days, MAX_DAYS_BACK)', 'days'],
   'job-not-failed': ["update({ status: 'error',", "update({ status: 'running',"],
-  'unchecked-token': ["check(await service.from('ad_platform_connections')\n            .update({ access_token", "(await service.from('ad_platform_connections')\n            .update({ access_token"],
+  'unchecked-token': ["check(await service.from('ad_platform_connections')\n            .update({\n              access_token", "(await service.from('ad_platform_connections')\n            .update({\n              access_token"],
   'unchecked-meta': ["check(await service.from('ad_platform_connections')\n        .update({\n          meta:", "(await service.from('ad_platform_connections')\n        .update({\n          meta:"],
   'unchecked-job-success': ["check(await service.from('sync_jobs')\n        .update({ status: 'success'", "(await service.from('sync_jobs')\n        .update({ status: 'success'"],
   'silent-unrecorded': ["const unrecorded = res?.error", "const unrecorded = false"],
@@ -208,7 +208,7 @@ await test('no or bad token is 401', async () => {
 
 await test('refusals name what to do, and record no job', async () => {
   const cases = [
-    [adsConn({ platform: 'search_console' }), 400, /Google Ads, GA4, Meta Ads and TikTok Ads/],
+    [adsConn({ platform: 'search_console' }), 400, /Google Ads, GA4, Meta Ads, TikTok Ads and Snapchat Ads/],
     [adsConn({ platform: 'tiktok_ads', refresh_token: null, access_token: null }), 409, /Connect TikTok again/],
     [adsConn({ platform: 'tiktok_ads', refresh_token: null, access_token: 'tt', tiktok_advertiser_id: null }), 409,
       /Choose a TikTok advertiser/],
@@ -275,7 +275,7 @@ await test('a Google refusal marks the job failed and says why', async () => {
 
 await test('a failed write never answers ok, and never leaves the job silently running', async () => {
   const cases = [
-    ['refreshed token', (t, p) => t === 'ad_platform_connections' && 'access_token' in p, /refreshed Google token/, 502],
+    ['refreshed token', (t, p) => t === 'ad_platform_connections' && 'access_token' in p, /refreshed token/, 502],
     ['last sync time', (t, p) => t === 'ad_platform_connections' && 'meta' in p, /Synced 2 rows, but Could not record the sync time/, 500],
     ['job success', (t, p) => t === 'sync_jobs' && p.status === 'success', /Synced 2 rows, but Could not record the sync job as finished/, 500],
   ];
@@ -381,7 +381,7 @@ await test('Meta: a refusal marks the job failed and says why', async () => {
 
 await test('Integrations offers Sync now on every platform this function runs, calling this function', () => {
   const page = read('v2/integrations.html');
-  assert.match(page, /const SYNC_NOW_PLATFORMS = \['google_ads', 'ga4', 'meta_ads', 'tiktok_ads'\];/);
+  assert.match(page, /const SYNC_NOW_PLATFORMS = \['google_ads', 'ga4', 'meta_ads', 'tiktok_ads', 'snapchat_ads'\];/);
   assert.match(page, /SYNC_NOW_PLATFORMS\.includes\(row\.platform\) \? `<button[^`]*syncAdConnection\('\$\{row\.id\}', this\)/);
   assert.match(page, /\$\{FUNCTIONS_URL\}\/ad-platform-sync-run`/);
   // The page's list and the function's must stay equal: a platform offered

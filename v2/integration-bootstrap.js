@@ -32,6 +32,7 @@
     meta_ads: [['recent_data', 'recent campaign and ad performance'], ['history', '365-day history']],
     tiktok_ads: [['kpis', 'daily performance']],
     amazon_ads: [['kpis', 'daily performance']],
+    snapchat_ads: [['kpis', 'daily performance']],
     search_console: [['backfill', 'search history']],
     redo: [
       ['returns_backfill', 'past returns'],
@@ -47,6 +48,7 @@
     meta_ads: 'Meta',
     tiktok_ads: 'TikTok',
     amazon_ads: 'Amazon Ads',
+    snapchat_ads: 'Snapchat Ads',
     search_console: 'Search Console',
     redo: 'Redo',
     klaviyo: 'Klaviyo',

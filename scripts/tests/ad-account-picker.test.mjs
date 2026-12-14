@@ -117,6 +117,36 @@ await test('Amazon profiles carry their region, and both are stored together', (
   })).value, '111');
   assert.deepEqual(P.options('amazon_ads', {}), []);
 });
+await test('Snapchat ad accounts carry their timezone, and both are stored together', () => {
+  // Snap refuses a day-granularity stats request that is not aligned to
+  // midnight in the ad account's OWN timezone, so the zone travels with the
+  // account the way Amazon's region does. UNLIKE the region, a missing zone is
+  // recoverable -- fetchSnapchatAdsRows asks Snapchat for the account -- so a
+  // zoneless account is OFFERED, not disabled.
+  const o = P.options('snapchat_ads', {
+    snapchat_ad_accounts: [
+      { id: 'aa-1', name: 'Acme Snap', currency: 'USD', timezone: 'America/Los_Angeles', status: 'ACTIVE' },
+      { id: 'aa-2', currency: 'GBP', timezone: 'Europe/London' },
+      { id: 'aa-3' },
+    ],
+  });
+  assert.equal(o.length, 3);
+  assert.equal(o[0].label, 'Acme Snap');
+  assert.equal(o[0].sub, 'USD · America/Los_Angeles · ACTIVE · aa-1');
+  assert.equal(o[1].label, 'aa-2', 'a nameless account falls back to its id');
+  assert.equal(o[2].disabled, false, 'a zoneless account is recoverable, so it stays selectable');
+
+  const patch = P.patchFor('snapchat_ads', o[0]);
+  assert.equal(patch.snapchat_ad_account_id, 'aa-1');
+  assert.equal(patch.snapchat_timezone, 'America/Los_Angeles', 'the zone must be written with the account');
+  assert.equal(patch.sync_enabled, true);
+  // A blank zone is written as NULL, never left at the previous account's: a
+  // stale zone would have the nightly ask Snapchat for the wrong days and get
+  // an answer, which is worse than a null the fetcher knows to resolve.
+  assert.equal(P.patchFor('snapchat_ads', o[2]).snapchat_timezone, null);
+  assert.equal(P.patchFor('snapchat_ads', o[2]).snapchat_ad_account_id, 'aa-3');
+  assert.deepEqual(P.options('snapchat_ads', {}), []);
+});
 await test('autoPick: exactly one selectable, otherwise ask', () => {
   const two = P.options('ga4', { properties: [{ property: 'properties/1' }, { property: 'properties/2' }] });
   assert.equal(P.autoPick(two), null);

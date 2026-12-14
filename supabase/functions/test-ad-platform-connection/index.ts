@@ -391,6 +391,95 @@ async function testTiktokAds(conn: Record<string, unknown>) {
   return { advertiser_id: info.advertiser_id, advertiser_name: info.name };
 }
 
+/** Snapchat's token refresh. Snap MAY rotate the refresh token, so the new
+ * one is handed back for the caller to store; the stored one still stands
+ * when Snap sends none. */
+async function refreshSnapchatToken(refreshToken: string) {
+  const clientId = Deno.env.get('SNAPCHAT_CLIENT_ID') ?? '';
+  const clientSecret = Deno.env.get('SNAPCHAT_CLIENT_SECRET') ?? '';
+  if (!clientId || !clientSecret) throw new Error('SNAPCHAT_CLIENT_ID / SNAPCHAT_CLIENT_SECRET not configured');
+  const res = await fetch('https://accounts.snapchat.com/login/oauth2/access_token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+      client_id: clientId,
+      client_secret: clientSecret,
+    }).toString(),
+  });
+  if (!res.ok) throw new Error(`Snapchat token refresh ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  const data = await res.json();
+  if (!data.access_token) throw new Error('Snapchat token refresh returned no access_token');
+  return {
+    access_token: String(data.access_token),
+    expires_at: new Date(Date.now() + (Number(data.expires_in) || 3600) * 1000).toISOString(),
+    refresh_token: data.refresh_token ? String(data.refresh_token) : null,
+  };
+}
+
+/** Every ad account this grant reaches. Snap nests them under organizations,
+ * so one call with with_ad_accounts answers the whole question. Kept in step
+ * with listAdAccounts in snapchat-oauth-callback, which reads the same shape
+ * for the same picker. */
+async function snapchatAdAccounts(accessToken: string) {
+  const res = await fetch('https://adsapi.snapchat.com/v1/me/organizations?with_ad_accounts=true', {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) throw new Error(`Snapchat organizations ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  const body = await res.json();
+  const out: Array<Record<string, unknown>> = [];
+  for (const entry of (body?.organizations ?? [])) {
+    const org = (entry?.organization ?? {}) as Record<string, unknown>;
+    for (const a of ((org.ad_accounts ?? []) as Array<Record<string, unknown>>)) {
+      if (a?.id == null) continue;
+      out.push({
+        id: String(a.id),
+        name: a.name == null ? null : String(a.name),
+        currency: a.currency == null ? null : String(a.currency),
+        timezone: a.timezone == null ? null : String(a.timezone),
+        status: a.status == null ? null : String(a.status),
+        organization_id: org.id == null ? null : String(org.id),
+        organization_name: org.name == null ? null : String(org.name),
+      });
+    }
+  }
+  return out;
+}
+
+async function testSnapchatAds(conn: Record<string, unknown>, accessToken: string) {
+  if (!conn.snapchat_ad_account_id) {
+    const live = await snapchatAdAccounts(accessToken);
+    if (live.length) {
+      return { snapchat_ad_accounts: live, note: 'choose the ad account this company advertises from' };
+    }
+    // Falls back to what the grant named at OAuth time, the same way TikTok
+    // does: a stored list still beats asking somebody to find a UUID in Ads
+    // Manager.
+    const meta = (conn.meta ?? {}) as Record<string, unknown>;
+    const stored = Array.isArray(meta.snapchat_ad_accounts) ? meta.snapchat_ad_accounts : [];
+    return { snapchat_ad_accounts: stored, note: 'set snapchat_ad_account_id to one of these' };
+  }
+  const id = String(conn.snapchat_ad_account_id);
+  const res = await fetch(`https://adsapi.snapchat.com/v1/adaccounts/${encodeURIComponent(id)}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) throw new Error(`Snapchat adaccount ${res.status}: ${(await res.text()).slice(0, 300)}`);
+  const body = await res.json();
+  const account = (body?.adaccounts ?? [])[0]?.adaccount ?? null;
+  if (!account) throw new Error('Snapchat returned no ad account for this id — choose the account again');
+  // The TIMEZONE is reported because it is not cosmetic: the nightly aligns
+  // every day-granularity request to midnight in it, and a connection storing
+  // the wrong one imports the wrong days without failing.
+  return {
+    snapchat_ad_account_id: String(account.id ?? id),
+    ad_account_name: account.name ?? null,
+    currency: account.currency ?? null,
+    timezone: account.timezone ?? null,
+    status: account.status ?? null,
+  };
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
   if (req.method !== 'POST') return new Response('Method not allowed', { status: 405 });
@@ -441,7 +530,7 @@ Deno.serve(async (req) => {
   const ACCOUNT_FIELD: Record<string, string> = {
     google_ads: 'google_customer_id', ga4: 'ga4_property_id', search_console: 'search_console_site_url',
     meta_ads: 'meta_ad_account_id', tiktok_ads: 'tiktok_advertiser_id',
-    amazon_ads: 'amazon_profile_id',
+    amazon_ads: 'amazon_profile_id', snapchat_ads: 'snapchat_ad_account_id',
   };
   const probe = listMode && ACCOUNT_FIELD[conn.platform] ? { ...conn, [ACCOUNT_FIELD[conn.platform]]: null } : conn;
 
@@ -477,6 +566,21 @@ Deno.serve(async (req) => {
         updated_at: new Date().toISOString(),
       }).eq('id', conn.id);
       result = await testAmazonAds(probe, fresh.access_token, fresh.client_id);
+    } else if (conn.platform === 'snapchat_ads') {
+      if (!conn.refresh_token) throw new Error('No refresh token stored — reconnect via OAuth');
+      const fresh = await refreshSnapchatToken(String(conn.refresh_token));
+      // Store the fresh token, exactly as the Google and Amazon branches do:
+      // the nightly sync mints its own, but leaving a known-stale one on the
+      // row makes every later read of it a lie. A ROTATED refresh token is
+      // written too, and only when Snap sent one -- overwriting it with a null
+      // would destroy the connection's only durable credential.
+      await service.from('ad_platform_connections').update({
+        access_token: fresh.access_token,
+        token_expires_at: fresh.expires_at,
+        ...(fresh.refresh_token ? { refresh_token: fresh.refresh_token } : {}),
+        updated_at: new Date().toISOString(),
+      }).eq('id', conn.id);
+      result = await testSnapchatAds(probe, fresh.access_token);
     } else {
       throw new Error(`Unknown platform: ${conn.platform}`);
     }

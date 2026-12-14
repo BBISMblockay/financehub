@@ -352,6 +352,7 @@
     { key: 'meta_ads', label: 'Meta Ads', why: 'Facebook and Instagram spend, beside the sales it produced.' },
     { key: 'google_ads', label: 'Google Ads', why: 'Search and Shopping spend, beside the sales it produced.' },
     { key: 'tiktok_ads', label: 'TikTok Ads', why: 'TikTok spend, beside the sales it produced.' },
+    { key: 'snapchat_ads', label: 'Snapchat Ads', why: 'Snapchat spend, beside the sales it produced.' },
     { key: 'klaviyo', label: 'Klaviyo', why: 'Email and SMS performance, and the audiences behind it.', guide: 'klaviyo' },
     { key: 'ga4', label: 'Google Analytics', why: 'Sessions and behaviour before the order.' },
     { key: 'search_console', label: 'Search Console', why: 'What people searched to reach the site.' },
