@@ -41,6 +41,51 @@ export const CHAINED_LOOKBACK_DAYS = 3;
 export const SWEPT_PROGRAM_STATUSES = ['draft', 'active', 'paused', 'closed'];
 export const EARNING_PROGRAM_STATUSES = ['active'];
 
+// How long one nightly run may spend summarising ONE company's order sources,
+// and how many days it may ask for at most. A first backfill is 90 days; at
+// a few seconds a day it finishes in one night on a small store and over two
+// or three nights on a large one, which is the point of making it resumable.
+export const SOURCE_SUMMARY_BUDGET_MS = 4 * 60 * 1000;
+export const SOURCE_SUMMARY_MAX_DAYS = 90;
+
+const rpcMissing = (error, name) => error.code === 'PGRST202'
+  || (new RegExp(name).test(error.message || '') && /not find|does not exist/i.test(error.message || ''));
+
+export async function summariseOrderSources(supabase, companyId, { log = () => {}, now = () => new Date(),
+  budgetMs = SOURCE_SUMMARY_BUDGET_MS, maxDays = SOURCE_SUMMARY_MAX_DAYS } = {}) {
+  const pending = await supabase.rpc('affiliate_source_days_pending',
+    { p_company: companyId, p_days: maxDays, p_recheck: 3 });
+  if (pending.error) {
+    if (rpcMissing(pending.error, 'affiliate_source_days_pending')) return null;
+    log(`[affiliate-commissions] ${companyId} source summary failed (commissions unaffected): ${pending.error.message}`);
+    return { error: pending.error.message };
+  }
+  // Newest first, as the function returns them: a run that cannot finish the
+  // whole backfill should still have today's and yesterday's numbers right.
+  const days = (pending.data || []).map((r) => (typeof r === 'string' ? r : r.day)).filter(Boolean);
+  const started = now().getTime();
+  let written = 0; let done = 0; let failedDay = null;
+  for (const day of days) {
+    if (now().getTime() - started > budgetMs) break;
+    const one = await supabase.rpc('affiliate_summarise_order_sources', { p_company: companyId, p_day: day });
+    if (one.error) {
+      if (rpcMissing(one.error, 'affiliate_summarise_order_sources')) return null;
+      // One day's failure leaves every committed day standing, and that day is
+      // pending again tomorrow. The first failure stops the run rather than
+      // spending the whole budget on the same fault.
+      failedDay = { day, error: one.error.message };
+      log(`[affiliate-commissions] ${companyId} source summary failed on ${day} (commissions unaffected): ${one.error.message}`);
+      break;
+    }
+    done += 1;
+    written += Number(one.data?.rows_written || 0);
+  }
+  const out = { days_pending: days.length, days_summarised: done, rows_written: written };
+  if (failedDay) { out.error = failedDay.error; out.failed_day = failedDay.day; }
+  if (done < days.length && !failedDay) out.days_remaining = days.length - done;
+  return out;
+}
+
 export async function runCommissions({ supabase, now = () => new Date(), deliverNotices = null, log = () => {}, onlyProgramId = '', onlyCompanyIds = null, lookbackDays = LOOKBACK_DAYS, source = 'nightly' }) {
   const summary = { programs: 0, failed: 0, entries_accrued: 0, entries_reduced: 0, notices: null };
   // An EMPTY company list means "no company in this run has an affiliate
@@ -82,6 +127,7 @@ export async function runCommissions({ supabase, now = () => new Date(), deliver
     .sort((a, b) => Number(EARNING_PROGRAM_STATUSES.includes(b.status)) - Number(EARNING_PROGRAM_STATUSES.includes(a.status)));
 
   const lookupDone = new Set();               // companies whose customer lookup this run refreshed
+  const summarised = new Set();               // companies whose order sources this run summarised
   const to = dayOffset(now(), -1);            // tomorrow (UTC) covers every zone's today
   const from = dayOffset(now(), lookbackDays);
   for (const p of swept) {
@@ -140,6 +186,26 @@ export async function runCommissions({ supabase, now = () => new Date(), deliver
           result.credited_refresh = rr.data;
           summary.entries_reduced += Number(rr.data.entries_reduced) || 0;
         }
+      }
+      // The order-source summary the payout block SUGGESTIONS read
+      // (20261214080000). Once per company per run, nightly only: it reads the
+      // whole store's journeys, which is far too heavy for the chained run
+      // that fires on every sync, and it feeds a panel rather than a payout.
+      //
+      // ONE RPC PER DAY, under a wall-clock budget. A loop inside the function
+      // would share ONE statement timeout, so a first 90-day backfill that ran
+      // out of time would roll back every day it had already written; one day
+      // per call commits as it goes and the days already written are the
+      // cursor, so the next night resumes where this one stopped. A day that
+      // fails is simply still pending tomorrow.
+      //
+      // Its failure is recorded and changes nothing else on the run -- a
+      // missing suggestion must never cost a commission. Before the migration
+      // is applied the functions do not exist, which is not a failure.
+      if (source === 'nightly' && !summarised.has(p.company_entity_id)) {
+        summarised.add(p.company_entity_id);
+        const summary = await summariseOrderSources(supabase, p.company_entity_id, { log, now });
+        if (summary) result.source_summary = summary;
       }
       // Product seeding (20261113093000): seed purchases, progress, the
       // payback (written once, to the ledger) and expiry. After accrual, so

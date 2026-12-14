@@ -96,6 +96,39 @@ export const blockWhere = (r) => (r?.kind === 'channel'
   ? 'Channel'
   : `${r?.touch === 'any' ? 'Any touch' : 'Last click'}${r?.match_mode === 'suffix' ? ' + subdomains' : r?.match_mode === 'contains' ? ' · contains' : ''}`);
 
+// ── What a suggestion says ─────────────────────────────────────────────────
+// A suggestion is only worth a press if the person can see WHY, so each
+// reason becomes one measured sentence in the brand's own numbers -- never
+// "suspicious", never a score. The function does the arithmetic the card
+// shows, so the card never does any of its own.
+const pct = (v) => `${Math.round(Number(v || 0) * 100)}%`;
+const times = (v) => `${Number(v || 0) >= 10 ? Math.round(Number(v)) : (Math.round(Number(v || 0) * 10) / 10)}\u00d7`;
+export function suggestionWhy(s) {
+  const out = [];
+  if (!s) return out;
+  const r = s.reasons || [];
+  if (r.includes('affiliate_code_lift')) {
+    out.push(`${s.orders_with_affiliate_code} order${Number(s.orders_with_affiliate_code) === 1 ? '' : 's'} on an affiliate code (${pct(s.affiliate_code_rate)} of its orders against ${pct(s.store_affiliate_code_rate)} store-wide, ${times(s.affiliate_code_lift)})`);
+  }
+  if (r.includes('journey_position')) {
+    out.push(`arrives last on ${pct(s.late_last_share)} of its visits and starts a journey on ${pct(s.first_touch_share)}`);
+  }
+  if (r.includes('discount_code_lift')) {
+    out.push(`${pct(s.code_rate)} of its orders use a discount code, against ${pct(s.store_code_rate)} store-wide (${times(s.code_lift)})`);
+  }
+  if (r.includes('on_silo_list')) out.push('on SILO\u2019s known coupon-site list');
+  return out;
+}
+// The rule a press would write. A suggestion NEVER writes an active rule, and
+// a site covers its subdomains the way the shipped list does.
+export const suggestionRule = (s) => ({
+  kind: s?.kind === 'channel' ? 'channel' : 'referrer_host',
+  pattern: String(s?.value || '').trim(),
+  match_mode: s?.kind === 'channel' ? 'exact' : 'suffix',
+  touch: 'last',
+  active: false,
+});
+
 // Where a discovery search looks, by name. The numbers are the search
 // provider's location codes (Google geo target ids); nobody should have to
 // know them.
