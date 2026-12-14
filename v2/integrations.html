@@ -3245,7 +3245,7 @@
      *  caught before merge by the column-grant check in verify_v2_schema.sql;
      *  this is the second layer, for whatever that check has not thought of. */
     const AD_CORE_COLUMNS = 'id, platform, display_name, is_active, sync_enabled, last_tested_at, last_test_success, last_test_error, meta';
-    const AD_ACCOUNT_COLUMNS = 'google_customer_id, meta_ad_account_id, tiktok_advertiser_id, ga4_property_id, search_console_site_url, amazon_profile_id, amazon_region, facebook_page_id, instagram_business_account_id';
+    const AD_ACCOUNT_COLUMNS = 'google_customer_id, meta_ad_account_id, tiktok_advertiser_id, ga4_property_id, search_console_site_url, amazon_profile_id, amazon_region, snapchat_ad_account_id, snapchat_timezone, facebook_page_id, instagram_business_account_id';
 
     async function loadAdConnections() {
       const read = (cols) => db.from('ad_platform_connections')
@@ -3556,7 +3556,23 @@
           </div>
         </td>
       </tr>`;
-      return mainRow + failRow + detailRow;
+      // A run that SUCCEEDED but imported less than it was asked for. Not a
+      // failure -- real spend landed and nightly runs will keep it current --
+      // but the shortfall has to be on screen, because marketing_kpis_daily
+      // cannot carry it: conversions is `not null default 0`, so a provider
+      // that refused to report purchases is stored as a genuine zero. Snap
+      // does that for an account with no conversion source; Amazon does it for
+      // an ad product it could not read.
+      const syncWarning = lastSync && lastSync.ok !== false ? (lastSync.warning || null) : null;
+      const warnRow = !syncWarning ? '' : `<tr data-sync-warning="${row.platform}">
+        <td colspan="${span}" style="padding-top:0;">
+          <div class="int-backfill-hint int-backfill-hint--warn">
+            <strong>Last sync imported less than everything.</strong>
+            <div style="margin-top:4px;opacity:.85;">${escHtml(syncWarning)}</div>
+          </div>
+        </td>
+      </tr>`;
+      return mainRow + failRow + warnRow + detailRow;
     }
 
     // One connection's settings, opened from its own row. Collapsed is the

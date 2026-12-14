@@ -352,7 +352,11 @@
     { key: 'meta_ads', label: 'Meta Ads', why: 'Facebook and Instagram spend, beside the sales it produced.' },
     { key: 'google_ads', label: 'Google Ads', why: 'Search and Shopping spend, beside the sales it produced.' },
     { key: 'tiktok_ads', label: 'TikTok Ads', why: 'TikTok spend, beside the sales it produced.' },
-    { key: 'snapchat_ads', label: 'Snapchat Ads', why: 'Snapchat spend, beside the sales it produced.' },
+    // NOT snapchat_ads, and not amazon_ads before it: this list sends a
+    // workspace to /v2/integrations.html to sign in, and a platform in
+    // UNLAUNCHED_PLATFORMS has no card there unless that workspace opted in.
+    // An onboarding step pointing at a card that is not on the page is worse
+    // than no step. Add it here when it leaves that list.
     { key: 'klaviyo', label: 'Klaviyo', why: 'Email and SMS performance, and the audiences behind it.', guide: 'klaviyo' },
     { key: 'ga4', label: 'Google Analytics', why: 'Sessions and behaviour before the order.' },
     { key: 'search_console', label: 'Search Console', why: 'What people searched to reach the site.' },

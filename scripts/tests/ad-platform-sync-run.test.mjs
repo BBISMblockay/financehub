@@ -40,7 +40,7 @@ const MUTATIONS = {
   // A manual failure stores no client_block, so the card offers a Retry for
   // an account only its owner can fix.
   'unclassified-failure': ['const clientBlock = clientSideReason?.(message) ?? null;', 'const clientBlock = null;'],
-  'stale-success': ['            last_sync: syncOutcome({ at: result.synced_at, ok: true }),\n', ''],
+  'stale-success': ['            last_sync: syncOutcome({ at: result.synced_at, ok: true, warning: result.warning || null }),\n', ''],
 };
 assert.ok(mutation === '' || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 
@@ -377,6 +377,50 @@ await test('Meta: a refusal marks the job failed and says why', async () => {
   assert.equal(res.status, 502);
   assert.match(body.error, /ads_read/);
   assert.equal(db.tables.sync_jobs[0].status, 'error');
+});
+
+await test('every platform this function runs can name its own account', () => {
+  // The refusal reads `Choose a ${ACCOUNT_NOUN[platform]} on this row first`,
+  // so a platform in SYNC_RUN_PLATFORMS with no noun answers "Choose a
+  // undefined on this row first" -- shown to the customer verbatim, because
+  // Integrations renders Sync now on every such row whether or not an account
+  // is chosen.
+  // The two maps are module-private, so they are read from the source.
+  const src = read('supabase/functions/ad-platform-sync-run/handler.mjs');
+  const nouns = [...src.matchAll(/const ACCOUNT_NOUN = \{([\s\S]*?)\};/g)]
+    .flatMap((m) => [...m[1].matchAll(/([a-z0-9_]+):\s*'/g)].map((x) => x[1]));
+  const accountFields = [...src.matchAll(/const ACCOUNT_FIELD = \{([\s\S]*?)\};/g)]
+    .flatMap((m) => [...m[1].matchAll(/([a-z0-9_]+):\s*'/g)].map((x) => x[1]));
+  for (const p of H.SYNC_RUN_PLATFORMS) {
+    assert.ok(accountFields.includes(p), `${p} runs here but ACCOUNT_FIELD cannot name its account column`);
+    assert.ok(nouns.includes(p), `${p} runs here but ACCOUNT_NOUN cannot name its account, so the refusal says "Choose a undefined"`);
+  }
+});
+
+await test('every account field Integrations READS is in the column list it SELECTS', () => {
+  // The page selects ad_platform_connections by an explicit column list,
+  // because the table grants SELECT per column. A platform whose account field
+  // is in AD_ACCOUNT_FIELD but NOT in AD_ACCOUNT_COLUMNS is the quietest bug
+  // this page can have: no error, no degraded read, just `undefined` -- so a
+  // connection that IS chosen and IS syncing renders forever as "nothing syncs
+  // until you choose", its button says Choose instead of Change, and accepting
+  // that prompt overwrites a working account id. Caught here rather than in a
+  // browser suite because a mock answers whatever columns it likes.
+  const page = read('v2/integrations.html');
+  const columns = page.match(/const AD_ACCOUNT_COLUMNS = '([^']*)'/)[1]
+    .split(',').map((c) => c.trim()).filter(Boolean);
+  const fields = [...page.matchAll(/const AD_ACCOUNT_FIELD = \{([\s\S]*?)\};/g)]
+    .flatMap((m) => [...m[1].matchAll(/:\s*'([a-z0-9_]+)'/g)].map((x) => x[1]));
+  assert.ok(fields.length >= 6, `expected the account-field map, found ${fields.length} entries`);
+  for (const f of fields) {
+    assert.ok(columns.includes(f),
+      `${f} is read from a connection row but is not in AD_ACCOUNT_COLUMNS, so it is never selected`);
+  }
+  // The picker writes these too, and a written column that is never read back
+  // leaves the page showing the pre-save state.
+  for (const f of ['snapchat_timezone', 'amazon_region']) {
+    assert.ok(columns.includes(f), `${f} is written by the account picker but never selected back`);
+  }
 });
 
 await test('Integrations offers Sync now on every platform this function runs, calling this function', () => {

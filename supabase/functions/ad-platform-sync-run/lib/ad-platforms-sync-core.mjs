@@ -3025,7 +3025,7 @@ export async function fetchSnapchatCampaignNames(accessToken, adAccountId, { max
  * same reason.
  */
 export async function fetchSnapchatAdsRows(connection, window, {
-  chunkDays = SNAPCHAT_DAY_CHUNK_DAYS, pauseMs = 120,
+  chunkDays = SNAPCHAT_DAY_CHUNK_DAYS, pauseMs = 120, onTimezoneResolved = null,
 } = {}) {
   const token = connection.access_token;
   if (!token) throw new Error('No access token stored on connection');
@@ -3041,6 +3041,10 @@ export async function fetchSnapchatAdsRows(connection, window, {
     if (!timeZone) {
       throw new Error('Snapchat ad account reports no timezone — a DAY request cannot be aligned without it');
     }
+    // Write it back, so this is a heal and not an extra request on every run
+    // for the rest of the connection's life. A caller that cannot persist
+    // passes no callback and simply pays the lookup.
+    if (onTimezoneResolved) await onTimezoneResolved(timeZone);
   }
 
   const names = await fetchSnapchatCampaignNames(token, adAccountId);
@@ -3061,15 +3065,24 @@ export async function fetchSnapchatAdsRows(connection, window, {
     const startTime = snapchatDayBoundary(isoDateOnly(s), timeZone);
     const endTime = snapchatDayBoundary(isoDateOnly(addDays(lastDay, 1)), timeZone);
 
-    let url = `${SNAPCHAT_API_BASE}/adaccounts/${encodeURIComponent(adAccountId)}/stats?`
+    // Built from the parameters, never patched as text: after a refusal the
+    // chunk restarts from its FIRST page with the narrower field set, rather
+    // than rewriting `fields=` inside whatever URL was in hand. That URL may
+    // be a `paging.next_link` SNAP built, with its own escaping, where a
+    // string replace would silently no-op -- the same rich request would be
+    // retried, its second refusal would find no set left, and a recoverable
+    // partial import would become a hard sync failure.
+    const statsUrl = (fieldSet) => `${SNAPCHAT_API_BASE}/adaccounts/${encodeURIComponent(adAccountId)}/stats?`
       + new URLSearchParams({
         granularity: 'DAY',
         breakdown: 'campaign',
-        fields: SNAPCHAT_FIELD_SETS[fieldSetIndex],
+        fields: fieldSet,
         start_time: startTime,
         end_time: endTime,
         limit: '200',
       }).toString();
+
+    let url = statsUrl(SNAPCHAT_FIELD_SETS[fieldSetIndex]);
 
     while (url) {
       let data;
@@ -3085,10 +3098,11 @@ export async function fetchSnapchatAdsRows(connection, window, {
             + ' spend and delivery imported without purchases'
             + ` (${String(err.message || err).slice(0, 160)})`);
           fieldSetIndex += 1;
-          url = url.replace(
-            `fields=${encodeURIComponent(SNAPCHAT_FIELD_SETS[fieldSetIndex - 1])}`,
-            `fields=${encodeURIComponent(SNAPCHAT_FIELD_SETS[fieldSetIndex])}`,
-          );
+          // Back to page 1 of this chunk. Pages already read under the rich
+          // set pushed their rows, and re-reading them under the narrow set
+          // produces the same row identity (company/platform/account/campaign/
+          // day), so the upsert settles on one row per day either way.
+          url = statsUrl(SNAPCHAT_FIELD_SETS[fieldSetIndex]);
           continue;
         }
         throw err;
@@ -3114,6 +3128,14 @@ export async function fetchSnapchatAdsRows(connection, window, {
             // on. There is no separate `clicks` field on this resource.
             clicks: m.swipes,
             spend: snapchatMicros(m.spend),
+            // When the conversion fields were never asked for these are
+             // absent, and marketing_kpis_daily.conversions is `not null
+            // default 0` -- so the row stores 0 and a reader cannot tell
+            // "Snap refused to report purchases" from "this account converted
+            // nothing". The column cannot carry that distinction, so the
+            // WARNING must: it rides out on the sync result and the
+            // orchestrator stamps it on the connection as
+            // meta.last_sync.warning, which is what Integrations renders.
             conversions: m.conversion_purchases,
             conversionValue: snapchatMicros(m.conversion_purchases_value),
           });
@@ -3153,6 +3175,7 @@ export async function runConnectionSync(supabase, env, connection, {
   now = new Date(),
   daysBackOverride = null,
   onTokenRefresh = null,
+  onTimezoneResolved = null,
   signal,
 } = {}) {
   const window = computeWindow(now, daysBackOverride ?? connection.days_back ?? 30);
@@ -3201,6 +3224,7 @@ export async function runConnectionSync(supabase, env, connection, {
     // away -- a partial import must be distinguishable from a complete one.
     const snap = await fetchSnapchatAdsRows(
       { ...connection, access_token: refreshed.accessToken }, window,
+      { onTimezoneResolved },
     );
     raw = snap.rows;
     if (snap.warning) snapchatWarning = snap.warning;
@@ -3481,8 +3505,16 @@ export async function runMetaCreativeBackfill(supabase, connection, {
  * error text can quote the request it refused, and that request carries the
  * access token.
  */
-export function syncOutcome({ at, ok, error = null, clientBlock = null }) {
+export function syncOutcome({ at, ok, error = null, clientBlock = null, warning = null }) {
   const stamp = { at, ok: !!ok };
+  // A run can SUCCEED and still have imported less than it was asked for: an
+  // Amazon ad product that failed, a Snapchat account that refuses conversion
+  // metrics. marketing_kpis_daily cannot carry that distinction -- conversions
+  // is `not null default 0`, so a refused purchase column stores a zero
+  // indistinguishable from a real one -- so the warning is stamped here, where
+  // Integrations renders it beside the row. Scrubbed like an error, because it
+  // quotes the provider.
+  if (warning) stamp.warning = scrubSyncError(warning);
   if (!ok) {
     stamp.error = scrubSyncError(error);
     // The client's to fix (their account cancelled, access revoked), so the

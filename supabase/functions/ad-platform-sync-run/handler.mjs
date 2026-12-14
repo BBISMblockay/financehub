@@ -51,7 +51,7 @@ const ACCOUNT_FIELD = {
 };
 const ACCOUNT_NOUN = {
   google_ads: 'Google Ads account', ga4: 'GA4 property', meta_ads: 'Meta ad account',
-  tiktok_ads: 'TikTok advertiser',
+  tiktok_ads: 'TikTok advertiser', snapchat_ads: 'Snapchat ad account',
 };
 const GOOGLE_PLATFORMS = ['google_ads', 'ga4'];
 
@@ -272,6 +272,14 @@ export function createHandler({
             })
             .eq('id', conn.id), 'Could not save the refreshed token');
         },
+        // Snapchat only: the ad account's timezone, when the fetcher had to
+        // ask Snap for it because the row carried none. Written once, so the
+        // next run aligns its day boundaries without the extra lookup.
+        onTimezoneResolved: async (timeZone) => {
+          check(await service.from('ad_platform_connections')
+            .update({ snapchat_timezone: timeZone, updated_at: now().toISOString() })
+            .eq('id', conn.id), 'Could not save the Snapchat ad account timezone');
+        },
       });
     } catch (err) {
       controller.signal.throwIfAborted();
@@ -299,7 +307,10 @@ export function createHandler({
             last_sync_at: result.synced_at,
             // Clears a failure the page is still showing: this attempt
             // succeeded, so the card must stop saying the feed is broken.
-            last_sync: syncOutcome({ at: result.synced_at, ok: true }),
+            // Carries a PARTIAL import's warning, same as the nightly's: a run
+            // that wrote real spend but could not read every metric is a
+            // success whose shortfall must still be on the record.
+            last_sync: syncOutcome({ at: result.synced_at, ok: true, warning: result.warning || null }),
           },
           updated_at: now().toISOString(),
         })

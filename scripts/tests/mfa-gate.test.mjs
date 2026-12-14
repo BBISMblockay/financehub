@@ -38,6 +38,9 @@ const INLINE = [
   'klaviyo-oauth-start', 'test-klaviyo-connection',
   // Amazon Ads (2026-11-20): service-role only after getUser, same as TikTok's.
   'amazon-oauth-start',
+  // Snapchat Ads (2026-12-14): the same shape as Amazon's, including the GET
+  // availability probe that stops short of this gate on purpose.
+  'snapchat-oauth-start',
 ];
 const HANDLERS = {
   'meta-oauth-start': 'handler.mjs',

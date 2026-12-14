@@ -297,6 +297,15 @@ async function syncConnection(connection) {
           })
           .eq('id', connection.id);
       },
+      // Snapchat only: the ad account's timezone, when the fetcher had to ask
+      // Snap for it because the row carried none. Written once, so the next
+      // run aligns its day boundaries without the extra lookup.
+      onTimezoneResolved: async (timeZone) => {
+        await supabase
+          .from('ad_platform_connections')
+          .update({ snapchat_timezone: timeZone, updated_at: new Date().toISOString() })
+          .eq('id', connection.id);
+      },
     });
 
     // The campaign-grain step has landed, whatever follows it.
@@ -392,7 +401,12 @@ async function syncConnection(connection) {
       last_sync_at: result.synced_at,
       // What the page shows. last_sync_at alone cannot say a run FAILED, and
       // a failed nightly sync was otherwise invisible to the customer.
-      last_sync: syncOutcome({ at: result.synced_at, ok: true }),
+      // `warning` is how a PARTIAL import stays visible: Amazon reports an ad
+      // product it could not read, Snapchat an account whose conversion
+      // metrics it refuses. Both still write real spend, so the run IS a
+      // success -- and without this the only record of what is missing from
+      // those numbers is a log line nobody reads.
+      last_sync: syncOutcome({ at: result.synced_at, ok: true, warning: result.warning || null }),
       // A connection that just synced is not blocked, whatever it was last
       // run. Cleared here rather than on reconnect so recovery needs no
       // action at all -- and so the freshness alarm can never be quietened

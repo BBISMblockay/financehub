@@ -78,6 +78,10 @@ const MUTATIONS = {
   // Connect button on a deployment with no OAuth app at all.
   'snap-launch-ignored': [["      if (!platformLaunched('snapchat_ads', _co)) return;", '      void 0;']],
   'snap-probe-ignored': [['      if (configured) { section.hidden = false; }', '      section.hidden = false;']],
+  // A partial import that renders nothing is the whole fault: real spend with
+  // silently-zeroed purchases, and the only record a log line.
+  'no-warnline': [['      const syncWarning = lastSync && lastSync.ok !== false ? (lastSync.warning || null) : null;',
+                   '      const syncWarning = null;']],
   'detail-open': [['      const detailRow = `<tr class="int-detail" id="conn-detail-${row.id}" hidden>',
                    '      const detailRow = `<tr class="int-detail" id="conn-detail-${row.id}">']],
 };
@@ -484,6 +488,58 @@ const CARD_OF = Object.fromEntries(Object.entries(CARDS).flatMap(([c, ps]) => ps
     );
     R.has(await snapLive.evaluate(htmlOf, 'snapchat_ads'), 'Acme Snap');
     await snapLive.close();
+
+    // ── A run that succeeded but imported LESS than everything ───────────
+    // marketing_kpis_daily.conversions is `not null default 0`, so a provider
+    // that refused to report purchases is stored as a genuine zero and the
+    // numbers cannot carry the distinction. The warning must be on screen, or
+    // the only record is a log line nobody reads.
+    const partial = await suite.open('/v2/integrations.html', {
+      ad_platform_connections: [adRow({
+        id: 'sn2', platform: 'snapchat_ads', display_name: 'Acme Snap',
+        snapchat_ad_account_id: 'aa-0001', snapchat_timezone: 'America/Los_Angeles', sync_enabled: true,
+        meta: {
+          last_sync: {
+            at: '2026-12-14T09:00:00Z', ok: true,
+            warning: 'conversion metrics not available for this ad account, spend and delivery imported without purchases',
+          },
+        },
+      })],
+    }, {
+      ready: () => !!document.querySelector('#snapchat_ads-connections-list tr'),
+      rpc: { is_admin_user: true },
+      serverCompany: { id: 'test-company', meta: {} },
+    });
+    const partialHtml = await partial.evaluate(htmlOf, 'snapchat_ads');
+    R.has(partialHtml, 'imported less than everything');
+    R.has(partialHtml, 'conversion metrics not available');
+    // And it is NOT dressed up as a failed sync: nothing is broken, and a
+    // "Last sync failed" line would send the customer to reconnect.
+    R.eq(
+      partialHtml.includes('Last sync failed'), false,
+      'a partial import must not be reported as a failed sync',
+    );
+    await partial.close();
+
+    // A clean run says nothing. A standing warning on a healthy connection is
+    // noise that teaches people to ignore the line.
+    const clean = await suite.open('/v2/integrations.html', {
+      ad_platform_connections: [adRow({
+        id: 'sn3', platform: 'snapchat_ads', display_name: 'Acme Snap',
+        snapchat_ad_account_id: 'aa-0001', sync_enabled: true,
+        meta: { last_sync: { at: '2026-12-14T09:00:00Z', ok: true } },
+      })],
+    }, {
+      ready: () => !!document.querySelector('#snapchat_ads-connections-list tr'),
+      rpc: { is_admin_user: true },
+      serverCompany: { id: 'test-company', meta: {} },
+    });
+    R.eq(
+      (await clean.evaluate(htmlOf, 'snapchat_ads')).includes('imported less than everything'),
+      false,
+      'a clean run must show no warning line',
+    );
+    await clean.close();
 
     // ── One unreadable column must not take the whole page down ───────────
     // ad_platform_connections grants SELECT column by column, and Postgres
