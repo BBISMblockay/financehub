@@ -87,7 +87,7 @@ const MUTATIONS = {
   // Only areas with a story drawn: the loop shrinks back to what is wrong.
   calmhidden: ['/today-loop.js', '    m.all.forEach(function (a) {\n      var g = areaNode(a);', '    m.drawn.concat(m.quiet).forEach(function (a) {\n      var g = areaNode(a);'],
   // An area nothing watches drawn as clear.
-  blindclear: ['/today-loop.js', "kind: !w.checks ? 'blind' : ", 'kind: '],
+  blindclear: ['/today-loop.js', "kind: !w.checks ? (w.figure ? 'live' : 'blind') : ", 'kind: '],
   // An area whose checks failed drawn as clear.
   failedclear: ['/today-loop.js', "w.failed ? 'unread' : ", ''],
   // Zooming into an area with no story bounces straight back out.
