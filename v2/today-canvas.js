@@ -869,8 +869,18 @@
     var list = live();
     var quiet = ranked().length - list.length;
     // Zoomed into one loop, the page is that loop: its biggest story leads.
-    var shown = S.focus ? list.filter(function (e) { return areaOf(e) === S.focus; }) : list;
-    if (!shown.length) shown = list;
+    // While a read is still landing the loop's story may not be in yet, so
+    // the zoom holds; only a COMPLETE read without it ends the zoom, on the
+    // page and on the loop together.
+    var shown = list;
+    if (S.focus) {
+      shown = list.filter(function (e) { return areaOf(e) === S.focus; });
+      if (!shown.length && !pending) {
+        S.focus = null;
+        shown = list;
+        if (LOOP()) LOOP().setFocus(null);
+      }
+    }
     if (!list.length) {
       if (pending) {
         head.appendChild(el('div', 'tc-empty', 'Reading the business…'));
@@ -881,6 +891,8 @@
         head.appendChild(el('div', 'tc-empty', quiet ? 'Everything here has been left, and nothing has moved since.'
           : 'Nothing these checks watch needs you right now.'));
       }
+    } else if (!shown.length) {
+      head.appendChild(el('div', 'tc-empty', 'Reading this loop…'));
     } else {
       var lead = shown[0];
       var top = el('section', 'tc-top');
@@ -1017,5 +1029,5 @@
     }, 5 * 60 * 1000);
   }
 
-  window.SiloToday = { boot: boot, _shapeOf: shapeOf, _keysLiteral: keysLiteral };
+  window.SiloToday = { boot: boot, refresh: function () { return refresh(); }, _shapeOf: shapeOf, _keysLiteral: keysLiteral };
 })();

@@ -284,10 +284,13 @@
       L.list.appendChild(b);
     });
 
-    if (L.focus && !keep[L.focus]) L.focus = null;
+    // Focus is the canvas's to clear: a read still landing may not have
+    // brought the focused area's story yet, so its absence here proves nothing.
     applyFocus(false);
   }
 
+  // Set without telling the canvas: the canvas itself is clearing it.
+  function setFocus(key) { L.focus = key; applyFocus(true); }
   function focus(key) {
     L.focus = key;
     applyFocus(true);
@@ -319,7 +322,7 @@
     });
     L.layerX.classList.toggle('tc-map-wires--dim', !!a);
     L.hub.classList.toggle('tc-map-hub--dim', !!a);
-    L.back.hidden = !a;
+    L.back.hidden = !L.focus;
     Array.prototype.slice.call(L.list.querySelectorAll('.tc-map-row')).forEach(function (b, i) {
       var on = !!a && m.drawn[i] && m.drawn[i].key === a.key;
       b.classList.toggle('tc-map-row--on', on);
@@ -510,7 +513,7 @@
   }
 
   window.SiloTodayLoop = {
-    mount: mount, draw: draw, focus: focus, current: function () { return L.focus; },
+    mount: mount, draw: draw, focus: focus, setFocus: setFocus, current: function () { return L.focus; },
     bannersMount: bannersMount, observe: observe, show: show, isMoved: isMoved,
     _model: model, _digest: digest
   };

@@ -62,8 +62,8 @@ const MUTATIONS = {
   reattach: ['/today-loop.js', '    var keep = {};\n    m.drawn.forEach(function (a) { keep[a.key] = true; });',
     '    var keep = {};\n    while (L.layerA.firstChild) L.layerA.removeChild(L.layerA.firstChild);\n    m.drawn.forEach(function (a) { keep[a.key] = true; });'],
   stalespot: ['/today-loop.js', 'g.__born = false; g.style.transform = g.__to;', "g.__born = false; g.style.transform = 'translate(500px,280px)';"],
-  nofocusfilter: ['/today-canvas.js', '    var shown = S.focus ? list.filter(function (e) { return areaOf(e) === S.focus; }) : list;',
-    '    var shown = list;'],
+  nofocusfilter: ['/today-canvas.js', '      shown = list.filter(function (e) { return areaOf(e) === S.focus; });',
+    '      shown = list;'],
   nobanner: ['/today-loop.js', '    if (!B.host || !result.events.length) return;', '    return;'],
   // A check that failed announced as having gone quiet.
   failgone: ['/today-loop.js', '        if (k in now || failedKeys[k]) return;', '        if (k in now) return;'],
@@ -77,6 +77,10 @@ const MUTATIONS = {
   wirenolabel: ['/today-loop.js', '      var name = L.nameOf(w.rec) || w.rec.key;', '      var name = L.nameOf(w.rec);'],
   // The loop's own display rule beating [hidden]: an empty box on the page.
   hiddenbeaten: ['/today-canvas.css', '.tc-map[hidden], .tc-map-stage[hidden] { display: none; }', ''],
+  // A partial read ends the zoom before the loop's own story has landed.
+  focuspartial: ['/today-canvas.js', '      if (!shown.length && !pending) {', '      if (!shown.length) {'],
+  // The page ends the zoom but the loop is left zoomed in.
+  focusdesync: ['/today-canvas.js', '        if (LOOP()) LOOP().setFocus(null);', ''],
   seenraw: ['/today-loop.js', '    stories.forEach(function (s) { now[s.check.check_key] = digest(s.rows[0].watch); });',
     '    stories.forEach(function (s) { now[s.check.check_key] = String(s.rows[0].watch); });'],
   fullpage: ['/today-canvas.js', "    if (r.data.length >= 1000) throw new Error('Check returned a full page');", ''],
@@ -506,6 +510,38 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: () => [] } });
     R.ok('with no story at all, no empty loop box is left on the page', await none.locator('.tc-map').isHidden());
     await none.close();
+
+    // ── 10c: the zoom survives a read that lands out of order ──────────
+    R.test('a zoom holds while a re-read lands, and ends on page and loop together', async () => {});
+    // Serialised into the page: every value is inline.
+    const OOO = (args) => {
+      const q = String(args.query);
+      const base = { as_of: null, open_href: null, stake_label: null, forecast: null, records: [], label: 'a', value: 1 };
+      if (q.includes('RUNWAY')) return [Object.assign({}, base, { headline: 'Stock leads.', stake_usd: 81967, watch: 'r' })];
+      if (q.includes('DEPTH')) {
+        window.__ND = (window.__ND || 0) + 1;
+        const rows = [Object.assign({}, base, { headline: 'Marketing story.', stake_usd: 5000, watch: 'd' + window.__ND })];
+        if (window.__ND === 1) return rows;
+        return { __delay: 900, rows: window.__QUIET__ ? [] : rows };
+      }
+      return [];
+    };
+    const oo = await suite.open('/v2/today.html', TABLES,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: OOO } });
+    await oo.dispatchEvent('[data-area="marketing"]', 'click');
+    await oo.waitForFunction(() => document.querySelector('.tc-headline') && document.querySelector('.tc-headline').textContent === 'Marketing story.');
+    await oo.evaluate(() => { window.__RR__ = window.SiloToday.refresh(); });
+    await oo.waitForTimeout(300);
+    R.ok('mid-read, the zoomed page never falls back to another loop\'s lead',
+      !(await oo.locator('.tc-headline:has-text("Stock leads.")').count()));
+    await oo.evaluate(() => window.__RR__);
+    R.eq(await text(oo, '.tc-headline'), 'Marketing story.', 'once its story lands, the loop still leads');
+    R.ok('and the loop is still zoomed in', await oo.locator('.tc-map-back').isVisible());
+    await oo.evaluate(() => { window.__QUIET__ = true; return window.SiloToday.refresh(); });
+    R.eq(await text(oo, '.tc-headline'), 'Stock leads.', 'a complete read without the loop\'s story ends the zoom on the page');
+    R.ok('and on the loop, together', await oo.locator('.tc-map-back').isHidden());
+    R.has(await text(oo, '.tc-map-side'), 'On the business now');
+    await oo.close();
 
     // ── 8: listing match ───────────────────────────────────────────────
     R.test('the listing match never confirms a tie, and says how many', async () => {});
