@@ -431,3 +431,5 @@
 @media (min-width: 761px) and (max-height: 760px) {
   .tc-focus .tc-headline { font-size: 20px; }
 }
+.tr-logo-ring { fill: var(--bcn-surface); stroke: var(--bcn-border); stroke-width: 1; }
+.tr-logo { pointer-events: none; }

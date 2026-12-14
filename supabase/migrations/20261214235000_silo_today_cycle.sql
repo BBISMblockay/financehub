@@ -82,10 +82,18 @@ with l as (
      and c.launch_date between (select public.silo_business_today()) and (select public.silo_business_today()) + 60
      and not exists (select 1 from public.launch_stock_readiness_v v where v.launch_id = c.id and v.readiness_id is not null)
 ),
-t as (select count(*)::int as n from l)
-select case when t.n > 0 then 'break' else 'flow' end as state,
-       case when t.n = 0 then null when t.n = 1 then '1 launch, nothing linked' else t.n || ' launches, nothing linked' end as label,
+t as (select count(*)::int as n,
+             count(*) filter (where c.launch_date <= (select public.silo_business_today()) + 14)::int as soon
+        from l join public.launch_calendar c on c.id = l.id)
+select case when t.soon > 0 then 'break' when t.n > 0 then 'weak' else 'flow' end as state,
+       case when t.n = 0 then null
+            when t.soon > 0 then t.soon || ' in 14 days, nothing linked'
+            when t.n = 1 then '1 launch, nothing linked' else t.n || ' launches, nothing linked' end as label,
        case when t.n = 0 then 'Every launch in the next 60 days has products linked.'
+            when t.soon = 1 then 'A launch in the next 14 days has nothing linked to buy or sell'
+                 || case when t.n > 1 then ', and ' || (t.n - 1) || ' more in the next 60.' else '.' end
+            when t.soon > 1 then t.soon || ' launches in the next 14 days have nothing linked to buy or sell'
+                 || case when t.n > t.soon then ', and ' || (t.n - t.soon) || ' more in the next 60.' else '.' end
             when t.n = 1 then 'One launch in the next 60 days has nothing linked to buy or sell.'
             else t.n || ' launches in the next 60 days have nothing linked to buy or sell.' end as headline,
        t.n, '/v2/launch-calendar.html' as open_href
@@ -98,13 +106,13 @@ with o as (
    where so.company_entity_id = {{company}} and so.is_active and coalesce(so.is_open, false)
 ),
 t as (
-  select count(*)::int as n
+  select (count(*) filter (where p.expected_arrival_date < (select public.silo_business_today())))::int as n,
+         count(*)::int as open
     from public.po_headers p
    where p.company_entity_id = {{company}}
-     and p.expected_arrival_date < (select public.silo_business_today())
      and lower(btrim(coalesce(p.status, ''))) in (select s from o)
 )
-select case when t.n > 0 then 'break' else 'flow' end as state,
+select case when t.n = 0 then 'flow' when t.n * 4 >= t.open then 'break' else 'weak' end as state,
        case when t.n = 0 then null when t.n = 1 then '1 PO past its date' else t.n || ' POs past their date' end as label,
        case when t.n = 0 then 'Every open purchase order is inside its expected date.'
             when t.n = 1 then 'One open purchase order is past its expected date, so its stock is not arriving when planned.'
@@ -142,19 +150,32 @@ select case when m.accounts = 0 or m.unstated > 0 or m.mirrors > 0 then 'weak' e
   from m
 $q$),
 ('cost', 'close', null, $q$
-with t as (
-  select count(*)::int as total, (count(*) filter (where coalesce(pm.unit_cost, 0) > 0))::int as priced
-    from public.products_master pm
-   where pm.company_entity_id = {{company}}
+with s as (
+  select x.sku, sum(x.total_net_sales) as rev
+    from public.sales_by_day x
+   where x.company_entity_id = {{company}}
+     and x.day_date >= (select public.silo_business_today()) - 90
+     and coalesce(x.sku, '') <> ''
+   group by x.sku
+  having sum(x.total_net_sales) > 0
+),
+t as (
+  select count(*)::int as skus,
+         (count(*) filter (where c.cost_unit > 0))::int as costed,
+         coalesce(sum(s.rev), 0) as rev,
+         coalesce(sum(s.rev) filter (where c.cost_unit > 0), 0) as rev_costed
+    from s left join public.v_product_cost c on c.sku = s.sku and c.company_entity_id = {{company}}
 )
-select case when t.total = 0 then 'weak' when t.priced * 2 < t.total then 'break' when t.priced < t.total then 'weak' else 'flow' end as state,
-       case when t.total = 0 then 'no catalogue' when t.priced < t.total
-            then 'cost on ' || to_char(t.priced, 'FM999,999,999') || ' of ' || to_char(t.total, 'FM999,999,999') else null end as label,
-       case when t.total = 0 then 'No product is in the catalogue, so margin cannot close.'
-            when t.priced < t.total then 'Unit cost is set on ' || to_char(t.priced, 'FM999,999,999') || ' of ' || to_char(t.total, 'FM999,999,999')
-                 || ' products, so margin cannot close for the rest.'
-            else 'Every product carries a unit cost.' end as headline,
-       (t.total - t.priced)::int as n, '/v2/product-margin.html' as open_href
+select case when t.rev = 0 then 'weak' when t.rev_costed * 2 < t.rev then 'break' when t.rev_costed * 10 < t.rev * 9 then 'weak' else 'flow' end as state,
+       case when t.rev = 0 then 'no sales to cost'
+            when t.rev_costed * 10 < t.rev * 9 then 'cost on ' || round(100 * t.rev_costed / t.rev) || '% of sales' else null end as label,
+       case when t.rev = 0 then 'Nothing sold in 90 days, so there is no margin to close.'
+            else 'SILO has a cost for ' || to_char(t.costed, 'FM999,999,999') || ' of ' || to_char(t.skus, 'FM999,999,999')
+                 || ' products sold in 90 days, ' || round(100 * t.rev_costed / t.rev) || '% of $'
+                 || to_char(round(t.rev), 'FM999,999,999') || ' net sales'
+                 || case when t.rev_costed * 10 < t.rev * 9 then '. Margin cannot close on the other $' || to_char(round(t.rev - t.rev_costed), 'FM999,999,999') || '.' else '.' end
+       end as headline,
+       (t.skus - t.costed)::int as n, '/v2/product-margin.html' as open_href
   from t
 $q$)
 on conflict (from_area, to_area, coalesce(company_entity_id, '00000000-0000-0000-0000-000000000000'::uuid))

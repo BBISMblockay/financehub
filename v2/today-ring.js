@@ -193,6 +193,24 @@
       segs.appendChild(sv('path', { d: arc(g, a0, a1), 'class': cls }));
     });
 
+    // The workspace's logo sits on the seam where the cycle closes (the last
+    // area hands back to the first), turning with the ring. A hand-off drawn
+    // on that seam keeps its marker: the logo moves aside.
+    if (R.model.logo) {
+      var seam = segOf(n - 1).state;
+      var lt = -Math.PI / 2 - st / 2 - R.rot + (seam === 'break' || seam === 'weak' ? st * 0.28 : 0);
+      var lc = pt(g, lt);
+      var cid = 'tr-logo-clip';
+      var lgp = sv('g', { 'class': 'tr-logo', 'aria-label': (R.model.name || 'Workspace') + ' logo', role: 'img' });
+      var cp = sv('clipPath', { id: cid });
+      cp.appendChild(sv('circle', { cx: lc[0], cy: lc[1], r: 13 }));
+      lgp.appendChild(cp);
+      lgp.appendChild(sv('circle', { cx: lc[0], cy: lc[1], r: 15, 'class': 'tr-logo-ring' }));
+      lgp.appendChild(sv('image', { href: R.model.logo, x: lc[0] - 13, y: lc[1] - 13, width: 26, height: 26,
+        'clip-path': 'url(#' + cid + ')', preserveAspectRatio: 'xMidYMid slice' }));
+      nodes.appendChild(lgp);
+    }
+
     A.forEach(function (a, i) {
       var t = -Math.PI / 2 + i * st - R.rot;
       var p = pt(g, t), anc = anchor(t);

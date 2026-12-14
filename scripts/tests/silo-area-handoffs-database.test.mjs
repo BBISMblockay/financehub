@@ -28,7 +28,7 @@ const MIGRATION = new URL('../../supabase/migrations/20261214235000_silo_today_c
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_area_handoffs.sql', import.meta.url);
 
 const MUT = process.env.SILO_AREA_HANDOFFS_MUTATION || '';
-const MUTS = ['noshape', 'writegrant', 'anycompany', 'otherlaunch', 'pastlaunch', 'closedpo', 'zerobalance', 'costall', 'reorderall', 'ctejoin'];
+const MUTS = ['noshape', 'writegrant', 'anycompany', 'otherlaunch', 'pastlaunch', 'closedpo', 'zerobalance', 'costall', 'costbycount', 'anylate', 'anylaunch', 'reorderall', 'ctejoin'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -55,7 +55,13 @@ function mutate(sql) {
   // A balance nobody reported read as $0, and cash called stated.
   if (MUT === 'zerobalance') swap("  select a.id, a.current_balance as balance\n", "  select a.id, coalesce(a.current_balance, 0) as balance\n");
   // Every catalogue product read as costed.
-  if (MUT === 'costall') swap('(count(*) filter (where coalesce(pm.unit_cost, 0) > 0))::int as priced', 'count(*)::int as priced');
+  // Every late PO breaks the loop, however few.
+  if (MUT === 'anylate') swap("when t.n * 4 >= t.open then 'break'", "when t.n > 0 then 'break'");
+  // A launch two months out breaks the loop like one next week.
+  if (MUT === 'anylaunch') swap("select case when t.soon > 0 then 'break' when t.n > 0 then 'weak'", "select case when t.n > 0 then 'break'");
+  if (MUT === 'costall') swap('(count(*) filter (where c.cost_unit > 0))::int as costed,', 'count(*)::int as costed,');
+  // Every SKU counts the same, however little it sold.
+  if (MUT === 'costbycount') swap("when t.rev_costed * 2 < t.rev then 'break'", "when t.costed * 2 < t.skus then 'break'");
   // A workspace's own area order overwritten.
   if (MUT === 'reorderall') swap(' where a.area_key = v.area_key and a.company_entity_id is null and', ' where a.area_key = v.area_key and');
   // The slow shape: a day bound joined in from a CTE.
@@ -105,7 +111,9 @@ create table public.po_status_options (company_entity_id uuid, name text, is_act
 create table public.po_headers (company_entity_id uuid, po_name text, status text, expected_arrival_date date);
 create table public.plaid_accounts (id uuid primary key, company_entity_id uuid, type text, current_balance numeric);
 create table public.card_transactions (company_entity_id uuid, plaid_account_id uuid, provider_status text, amount numeric);
-create table public.products_master (company_entity_id uuid, product_title text, unit_cost numeric);
+create table public.sales_by_day (company_entity_id uuid, sku text, day_date date, total_net_sales numeric);
+create table public.product_cost_cache (company_entity_id uuid, sku text, cost_unit numeric);
+create view public.v_product_cost as select * from public.product_cost_cache;
 grant select on all tables in schema public to authenticated;
 `);
 
@@ -167,7 +175,7 @@ test('D  the shipped areas are in cycle order; a workspace\'s own area is untouc
   assert.equal((await one(`select slot from public.silo_board_areas where company_entity_id = '${A}'`)).slot, 5, "a workspace's own order is its own");
 });
 
-test('E  launches -> purchasing: a launch still to come with nothing linked breaks it', async () => {
+test('E  launches -> purchasing: one close with nothing linked breaks it; further out only weakens it', async () => {
   const L1 = 'c0000000-0000-4000-8000-000000000001', L2 = 'c0000000-0000-4000-8000-000000000002';
   const L3 = 'c0000000-0000-4000-8000-000000000003', L4 = 'c0000000-0000-4000-8000-000000000004';
   await reset(`insert into public.launch_calendar values
@@ -176,12 +184,19 @@ test('E  launches -> purchasing: a launch still to come with nothing linked brea
     ('${L3}', '${A}', 'Already launched, nothing linked', '2026-12-01', null),
     ('${L4}', '${B}', 'Other workspace, nothing linked', '2026-12-20', null);
     insert into public.launch_readiness values ('${L1}', gen_random_uuid());`);
+  await reset(`update public.launch_calendar set launch_date = (select public.silo_business_today()) + 30 where id = '${L2}'`);
   const r = await answer('launches');
-  assert.equal(r.state, 'break');
+  assert.equal(r.state, 'weak', 'a month out is a gap to fill, not a break');
   assert.equal(r.n, 1, 'only the launch still to come, and only ours');
   assert.equal(r.label, '1 launch, nothing linked');
   assert.match(r.headline, /^One launch in the next 60 days has nothing linked/);
-  await reset(`insert into public.launch_readiness values ('${L2}', gen_random_uuid())`);
+  const L5 = 'c0000000-0000-4000-8000-000000000005';
+  await reset(`insert into public.launch_calendar values ('${L5}', '${A}', 'Close, nothing linked', (select public.silo_business_today()) + 5, null)`);
+  const soon = await answer('launches');
+  assert.equal(soon.state, 'break', 'one inside 14 days breaks it');
+  assert.equal(soon.label, '1 in 14 days, nothing linked');
+  assert.equal(soon.headline, 'A launch in the next 14 days has nothing linked to buy or sell, and 1 more in the next 60.');
+  await reset(`insert into public.launch_readiness values ('${L5}', gen_random_uuid()), ('${L2}', gen_random_uuid())`);
   const ok = await answer('launches');
   assert.equal(ok.state, 'flow');
   assert.equal(ok.label, null, 'a hand-off that flows draws no words');
@@ -200,6 +215,10 @@ test('E  purchasing -> stock: an OPEN PO past its date breaks it; a closed one n
   assert.equal(r.state, 'break');
   assert.equal(r.n, 2, 'two open and late, whatever the case or spacing of the status; not the received one, not the other workspace\'s');
   assert.equal(r.label, '2 POs past their date');
+  await reset(`insert into public.po_headers select '${A}', 'PO x' || g, 'Sent to factory', '2027-01-30' from generate_series(1, 6) g`);
+  const few = await answer('purchasing');
+  assert.equal(few.state, 'weak', '2 of 9 open late is under a quarter: weak, not broken');
+  assert.equal(few.n, 2);
   await reset(`update public.po_headers set expected_arrival_date = '2026-12-31' where company_entity_id = '${A}' and status <> 'Received'`);
   assert.equal((await answer('purchasing')).state, 'flow');
 });
@@ -219,15 +238,26 @@ test('E  cash -> money owed: a balance nobody reported is not stated, never $0',
   assert.equal((await answer('cash')).state, 'flow');
 });
 
-test('E  product cost -> close: half the catalogue uncosted breaks it, a few weakens it', async () => {
-  await reset(`insert into public.products_master values ('${A}', 'a', 10), ('${A}', 'b', null), ('${A}', 'c', 0), ('${B}', 'z', null)`);
-  const r = await answer('cost');
-  assert.equal(r.state, 'break');
-  assert.equal(r.label, 'cost on 1 of 3', 'a cost of 0 is no cost; the other workspace is not in the count');
-  await reset(`update public.products_master set unit_cost = 4 where product_title = 'b'`);
-  assert.equal((await answer('cost')).state, 'weak');
-  await reset(`update public.products_master set unit_cost = 4 where product_title = 'c'`);
-  assert.equal((await answer('cost')).state, 'flow');
+test('E  product cost -> close: read from SILO\'s own cost, weighted by what sold', async () => {
+  const d = (n) => `(select public.silo_business_today()) - ${n}`;
+  await reset(`insert into public.sales_by_day values
+      ('${A}', 'A1', ${d(3)}, 600), ('${A}', 'B1', ${d(3)}, 300), ('${A}', 'C1', ${d(3)}, 50), ('${A}', 'D1', ${d(3)}, 50),
+      ('${A}', 'OLD', ${d(200)}, 5000), ('${A}', '', ${d(3)}, 9999), ('${B}', 'Z1', ${d(3)}, 9000);
+    insert into public.product_cost_cache values ('${A}', 'C1', 4), ('${A}', 'D1', 2), ('${A}', 'B1', 0), ('${B}', 'A1', 7)`);
+  let r = await answer('cost');
+  assert.equal(r.state, 'break', '10% of sales costed: a cost of 0 is no cost, another workspace\'s cost is not ours');
+  assert.equal(r.label, 'cost on 10% of sales');
+  assert.match(r.headline, /SILO has a cost for 2 of 4 products sold in 90 days, 10% of \$1,000 net sales\. Margin cannot close on the other \$900\./);
+  assert.equal(r.n, 2);
+  await reset(`insert into public.product_cost_cache values ('${A}', 'A1', 9)`);
+  r = await answer('cost');
+  assert.equal(r.state, 'weak', '70% of sales costed, though only 3 of 4 products: weighted by what sold');
+  await reset(`update public.product_cost_cache set cost_unit = 3 where sku = 'B1' and company_entity_id = '${A}'`);
+  r = await answer('cost');
+  assert.equal(r.state, 'flow');
+  assert.equal(r.label, null);
+  await reset(`delete from public.sales_by_day where company_entity_id = '${A}'`);
+  assert.equal((await answer('cost')).state, 'weak', 'nothing sold is not a flowing hand-off');
 });
 
 test('F  the verify fragment runs, says ok, and reads no row of the table', async () => {

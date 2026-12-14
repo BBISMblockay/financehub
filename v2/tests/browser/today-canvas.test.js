@@ -122,6 +122,10 @@ const MUTATIONS = {
   // A failed re-read of an open break still showed the old answer and its fix.
   stalefix: ['/today-canvas.js', 'var r = h && !h.failed ? h.row : null;', 'var r = h && h.row;',
     '      h.failed = true;\n      h.row = null;\n      render();', '      h.failed = true;\n      render();'],
+  // The logo never drawn on the ring.
+  nologo: ['/today-ring.js', '    if (R.model.logo) {', '    if (false) {'],
+  // The logo read for any workspace, not the one being shown.
+  logoother: ['/today-canvas.js', ".select('logo_url').eq('company_entity_id', S.company.id).maybeSingle()", ".select('logo_url').limit(1).maybeSingle()"],
   cmdraw: ['/today-canvas.js', "encodeURIComponent(String(q).slice(0, 500))", 'String(q)'],
 };
 const MUT = process.env.TODAY_CANVAS_MUTATION || '';
@@ -283,6 +287,10 @@ const TABLES = {
   silo_action_capabilities: CAPS,
   silo_today_marks: MARKS,
   silo_board_areas: AREAS,
+  company_settings: [
+    { company_entity_id: 'f0000000-0000-4000-8000-0000000000ff', logo_url: 'https://cdn.example.test/someone-else.png' },
+    { company_entity_id: CO.id, logo_url: 'https://cdn.example.test/our-logo.png' },
+  ],
   silo_area_handoffs: [
     ['launches', 'purchasing', 'HO_BREAK'], ['purchasing', 'stock', 'HO_FLOW'], ['stock', 'sales', 'HO_NONSENSE'],
     ['sales', 'marketing', 'HO_ERR'], ['marketing', 'ap', 'HO_WEAK'], ['cost', 'close', 'HO_OFF'],
@@ -465,6 +473,8 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     R.has(await text(page, '.tr-weak[data-gap="marketing>ap"]'), 'cash not stated');
     R.eq(sg.filter((c) => /tr-seg--unread/.test(c)).length, 2, 'a failed read and a state nobody defined are both "not read"');
     R.eq(sg.filter((c) => /tr-seg--none/.test(c)).length, 1, 'a pair nobody declared is a plain line, never flowing');
+    R.eq(await page.getAttribute('.tr-ring .tr-logo image', 'href'), 'https://cdn.example.test/our-logo.png',
+      "the workspace's own logo (Workspace Settings) sits on the ring, never another workspace's");
     R.eq(await text(page, '[data-breaks]'), '2 breaks in the loop', 'every break counted, one between areas this workspace does not draw too');
 
     R.test('pressing a break brings it into the centre', async () => {});

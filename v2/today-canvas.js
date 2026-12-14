@@ -212,7 +212,10 @@
       S.db.from('silo_today_event_sources').select('table_name, area_key, noun, nouns').eq('active', true),
       S.db.from('silo_area_loops').select('area_key, company_entity_id, stages_query, items_query').eq('active', true),
       S.db.from('silo_today_pulses').select('area_key, company_entity_id, query, slot').eq('active', true).order('slot'),
-      S.db.from('silo_area_handoffs').select('from_area, to_area, company_entity_id, query').eq('active', true)
+      S.db.from('silo_area_handoffs').select('from_area, to_area, company_entity_id, query').eq('active', true),
+      S.company && S.company.id
+        ? S.db.from('company_settings').select('logo_url').eq('company_entity_id', S.company.id).maybeSingle()
+        : Promise.resolve({ data: null })
     ]);
     if (res[0].error) throw new Error(res[0].error.message || 'Checks could not be read');
     S.checks = res[0].data || [];
@@ -258,6 +261,10 @@
       var cur = S.handoffs[k];
       if (!cur || (r.company_entity_id && !cur.company_entity_id)) S.handoffs[k] = r;
     });
+    // The workspace's own logo (Workspace Settings) marks where its cycle
+    // starts. Only an https address is drawn.
+    var lg = res[9] && !res[9].error && res[9].data && res[9].data.logo_url;
+    S.logo = typeof lg === 'string' && /^https:\/\/[^\s"'<>]+$/.test(lg) ? lg : null;
     try {
       var h = await S.db.rpc('silo_action_history', { p_since: new Date(Date.now() - 7 * 864e5).toISOString(), p_limit: 8 });
       S.history = Array.isArray(h.data) ? h.data : [];
@@ -1186,7 +1193,7 @@
     var focus = S.mode === 'gap' && S.gap ? { type: 'gap', key: S.gap }
       : S.mode === 'area' && S.focus ? { type: 'area', key: S.focus }
       : S.mode === 'story' && current() ? { type: 'area', key: areaOf(current()) } : null;
-    return { areas: areas, segs: segs, focus: focus };
+    return { areas: areas, segs: segs, focus: focus, logo: S.logo || null, name: (S.company && (S.company.title || S.company.name)) || '' };
   }
 
   /* ------------------------------------------------------------- the focus */
