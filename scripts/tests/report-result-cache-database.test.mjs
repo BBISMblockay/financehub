@@ -44,7 +44,7 @@ const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_report_results.sq
 const MUT = process.env.SILO_REPORT_CACHE_MUTATION || '';
 const MUTS = ['ownerrls', 'anyreader', 'othercompany', 'nosentinel', 'savecreates',
   'losesrows', 'ignoresdirect', 'nocap', 'keepsclaim', 'anycompanyrefresh', 'companyoutofkey',
-  'retriesforever', 'onepersontakesall', 'savesanysize', 'nolock'];
+  'onepersontakesall', 'savesanysize', 'nolock', 'clientwrites', 'failsforever'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -101,7 +101,7 @@ function mutate(sql) {
     swap("       and (r.last_direct_ok_at is null or r.last_direct_ok_at < now() - interval '1 day')\n", '');
   }
   // One person can put any number of queries on the refresh list.
-  if (MUT === 'nocap') swap('   where v_mine < 300\n', '');
+  if (MUT === 'nocap') swap('    if v_mine < 300 then', '    if true then');
   // The claim is never released, so one slow report blocks its own next run.
   if (MUT === 'keepsclaim') swap('             refresh_started_at = null,\n', '');
   // The refresh recomputes an entry under whichever workspace the person is
@@ -115,10 +115,8 @@ function mutate(sql) {
   if (MUT === 'companyoutofkey') {
     swap('unique (requested_by, company_entity_id, sql_hash, p_offset)', 'unique (requested_by, sql_hash, p_offset)');
   }
-  // A query that can never produce rows is retried every minute for ever.
-  if (MUT === 'retriesforever') swap('         and (r.computed_at is not null or r.attempts < 5)\n', '');
   // One account's backlog takes every slot there is.
-  if (MUT === 'onepersontakesall') swap('      select distinct on (r.requested_by)\n', '      select\n');
+  if (MUT === 'onepersontakesall') swap('     where d.rn <= 2\n', '');
   // Two ticks may run at once, and the claim cannot stop them.
   if (MUT === 'nolock') {
     swap(`  if not pg_try_advisory_xact_lock(hashtext('silo_report_cache_tick')::bigint) then
@@ -127,6 +125,15 @@ function mutate(sql) {
     return jsonb_build_object('skipped', 'running');
   end if;\n`, '');
   }
+  // The table is writable through PostgREST, so every guard in the three
+  // functions can simply be gone round.
+  if (MUT === 'clientwrites') {
+    swap('grant select on public.silo_report_results to authenticated;',
+      'grant select, insert, update on public.silo_report_results to authenticated;');
+  }
+  // An entry that worked once and is broken now is retried every minute for
+  // ever, because the give-up count only looked at entries with no rows.
+  if (MUT === 'failsforever') swap('         and r.attempts < 5\n', '');
   // save() takes any number of rows, past the page the runner would return.
   if (MUT === 'savesanysize') swap("     or jsonb_array_length(p_rows) > 1000 then", '     then');
   return sql;
@@ -251,8 +258,15 @@ test('A  the migration applies, twice, and schedules a minute job that records i
 test('B  a result belongs to one person in one company', async () => {
   await asOwner();
   assert.equal((await one(`select relrowsecurity as rls from pg_class where oid = 'public.silo_report_results'::regclass`)).rls, true);
-  assert.equal((await one(`select has_table_privilege('authenticated', 'public.silo_report_results', 'delete') as ok`)).ok, false,
-    'nobody deletes: entries are retired by the tick');
+  for (const priv of ['insert', 'update', 'delete']) {
+    assert.equal((await one(`select has_table_privilege('authenticated', 'public.silo_report_results', $1) as ok`, [priv])).ok, false,
+      `authenticated must not ${priv} directly: PostgREST would then let anyone put any query on the refresh list, and the functions' guards would be advisory`);
+  }
+  for (const fn of ['silo_report_result_get(text, integer)', 'silo_report_result_note_timeout(text, integer, text)',
+    'silo_report_result_save(text, integer, jsonb, integer)']) {
+    assert.equal((await one(`select p.prosecdef from pg_proc p where p.oid = to_regprocedure($1)`, ['public.' + fn])).prosecdef, true,
+      `${fn} does the writing, so it is definer -- and every statement in it names auth.uid() itself`);
+  }
   for (const priv of ['select', 'insert', 'update']) {
     assert.equal((await one(`select has_table_privilege('anon', 'public.silo_report_results', $1) as ok`, [priv])).ok, false,
       `anon must not ${priv}`);
@@ -302,6 +316,15 @@ test('C  note_timeout stores one SELECT, answers with what is held, and caps the
   assert.equal((await noteTimeout('select 999 as over_the_cap')).state, 'none');
   await asOwner();
   assert.equal((await rows(`select 1 from public.silo_report_results where query_sql = 'select 999 as over_the_cap'`)).length, 0);
+  // The cap is about taking on a NEW query: an entry that exists is still
+  // brought up to date, or a person at the cap would stop being refreshed.
+  await db.query(`update public.silo_report_results set attempts = 4, last_wanted_at = now() - interval '2 days' where query_sql = $1`, [SQL]);
+  await as(UA, A);
+  await noteTimeout();
+  await asOwner();
+  const kept = await one(`select attempts, last_wanted_at from public.silo_report_results where query_sql = $1`, [SQL]);
+  assert.equal(kept.attempts, 0);
+  assert.ok(Date.now() - new Date(kept.last_wanted_at).getTime() < 60000);
   await db.query(`delete from public.silo_report_results where query_sql like 'select %' and query_sql <> $1`, [SQL]);
 });
 
@@ -361,7 +384,7 @@ test('E  the refresh runs the report AS the person, and restores the session', a
   assert.equal(row.row_count, 2);
   assert.ok(row.duration_ms !== null);
   assert.equal(row.refresh_started_at, null, 'the claim is released, so the next run is not blocked by this one');
-  assert.equal(row.attempts, 1);
+  assert.equal(row.attempts, 0, 'a successful refresh clears the failure count');
   const run = await one(`select outcome, steps from public.silo_cron_runs order by started_at desc limit 1`);
   assert.equal(run.outcome, 'ok');
   assert.equal(run.steps, 2);
@@ -453,6 +476,22 @@ test('G3 a query that can never work is tried five times, not for ever', async (
   await noteTimeout('select no_such_column from widget_rows');
   await asOwner();
   assert.equal((await one(`select attempts from public.silo_report_results`)).attempts, 0);
+
+  // The same for a report that WORKED and has since broken: it keeps its old
+  // rows, so `computed_at` stays set, and nothing but the attempt count
+  // stops it being due every minute for ever.
+  await db.exec(`delete from public.silo_report_results`);
+  await as(UA, A); await noteTimeout();
+  await tick();
+  await asOwner();
+  assert.equal((await one(`select attempts from public.silo_report_results`)).attempts, 0,
+    'a successful refresh clears the count, so five means five CONSECUTIVE failures');
+  await db.query(`update public.silo_report_results set query_sql = 'select no_such_column from widget_rows',
+    sql_hash = md5('select no_such_column from widget_rows'), computed_at = now() - interval '1 day'`);
+  for (let i = 0; i < 8; i++) await tick();
+  const broken = await one(`select attempts, result_rows from public.silo_report_results`);
+  assert.equal(broken.attempts, 5);
+  assert.deepEqual(broken.result_rows, [{ label: 'alpha' }, { label: 'alpha2' }], 'and it still shows what it had');
 });
 
 test('G4 one account\'s backlog cannot take every slot', async () => {
@@ -463,7 +502,7 @@ test('G4 one account\'s backlog cannot take every slot', async () => {
   await as(UB, B);
   await noteTimeout();
   const res = await tick();
-  assert.equal(res.computed, 2, 'one entry per person per tick, so the other workspace is served too');
+  assert.equal(res.computed, 3, 'at most two entries per person per tick, so the other workspace is served too');
   await asOwner();
   assert.equal((await rows(`select 1 from public.silo_report_results where requested_by = $1 and computed_at is not null`, [UB])).length, 1);
 });

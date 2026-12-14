@@ -398,7 +398,12 @@
       if (m.state === 'ok' && Array.isArray(m.rows)) {
         return { rows: m.rows, computedAt: m.computed_at || null, kept: true };
       }
-      if (m.state === 'failed' && m.error) return { error: m.error };
+      if (m.state === 'failed' && m.error) {
+        // Even the refresh could not finish it. Saying "canceling statement
+        // due to statement timeout" over a Retry that cannot help is the
+        // state this change exists to remove.
+        return RAN_OUT_OF_TIME.test(String(m.error)) ? { tooSlow: true } : { error: m.error };
+      }
       return null;   // 'wanted': asked for, not computed yet
     }
 
@@ -468,17 +473,23 @@
       // over, because the entry was only written after the await. The
       // in-flight promise is shared from the first caller instead.
       if (inflight.has(key)) return inflight.get(key);
+      // The MAPS are captured, not the variables: Refresh replaces both, and
+      // a read that started before it must not land in the new generation --
+      // it would cache pre-refresh rows for the rest of the session and drop
+      // the newly started fetch out of the in-flight map.
+      const myCache = dataCache;
+      const myInflight = inflight;
       const p = runQuery(sql, offset, onInterim).then((entry) => {
-        inflight.delete(key);
+        myInflight.delete(key);
         // A tile still being prepared is not an answer to cache: the next
         // poll has to ask again.
-        if (!entry.warming) dataCache.set(key, entry);
+        if (!entry.warming) myCache.set(key, entry);
         return entry;
       }, (err) => {
-        inflight.delete(key);
+        myInflight.delete(key);
         return { error: err.message || String(err) };
       });
-      inflight.set(key, p);
+      myInflight.set(key, p);
       return p;
     }
 
@@ -527,6 +538,13 @@
       // is being computed, and the tile says so. There is nothing for a
       // reader to do and nothing to explain, so there is no Retry here --
       // loadWidget polls, and the numbers arrive.
+      if (state.tooSlow) {
+        body.innerHTML = `<div class="dw-empty dw-empty--warn">
+            <strong>Too slow to finish.</strong>
+            <span class="dw-empty-hint">This report needs narrowing in Report builder.</span>
+          </div>`;
+        return;
+      }
       if (state.warming) {
         body.innerHTML = `<div class="dw-empty" role="status" aria-live="polite">
             <strong>Preparing\u2026</strong>
@@ -805,9 +823,15 @@
       pageState.delete(widget.id);
       renderBody(widget, { loading: true });
       // Rows computed earlier are drawn the moment they arrive, without
-      // waiting out the live read behind them.
-      const interim = (state) => renderBody(widget, state);
+      // waiting out the live read behind them -- but still behind the column
+      // catalogue, or the first paint uses name heuristics for semantics and
+      // currency columns flip to formatted a moment later.
+      let settled = false;
+      const interim = (state) => {
+        catalogIndexPromise.then(() => { if (!settled) renderBody(widget, state); }, () => {});
+      };
       const [entry] = await Promise.all([fetchQuery(resolved.sql, 0, interim), catalogIndexPromise]);
+      settled = true;
       // Every fresh load starts pagination over at page 1 -- a stale
       // "load more" from a previous slicer value or refresh would otherwise
       // point at an offset that no longer matches this query.
@@ -839,7 +863,11 @@
     /** How long a tile keeps waiting for its first computed result: the
         refresh runs every minute, so a few minutes covers a queue of them
         without polling forever at a board nobody is watching. */
-    const WARM_POLL_MS = 12000;
+    // Twelve seconds unless a test shortens it -- a suite proving that the
+    // poll re-reads the store and never re-runs the query would otherwise
+    // have to wait twelve real seconds per poll. Nothing in the app sets it.
+    const WARM_POLL_MS = (typeof global.__WARM_POLL_MS__ === 'number' && global.__WARM_POLL_MS__ > 0)
+      ? global.__WARM_POLL_MS__ : 12000;
     const WARM_POLL_TRIES = 15;
 
     function clearWarmPoll(id) {
@@ -852,17 +880,28 @@
       const tries = (prev ? prev.tries : 0) + 1;
       clearWarmPoll(widget.id);
       if (tries > WARM_POLL_TRIES || typeof setTimeout !== 'function') return false;
-      const timer = setTimeout(() => {
+      const timer = setTimeout(async () => {
         // The count stays: clearing it here would restart the budget on
         // every poll and leave a board polling an unanswerable query for as
         // long as it was left open.
         warmTimers.set(widget.id, { timer: null, tries });
-        // Ask again from scratch: the point of the poll is that the stored
-        // result may have appeared since.
-        const r = resolveSql(widget);
-        if (r.sql) dataCache.delete(r.sql);
         const w = widgets.find((x) => x.id === widget.id);
-        if (w) loadWidget(w);
+        const r = w && resolveSql(w);
+        if (!w || !r || !r.sql) return;
+        // ONLY the store. Re-running the live query here would re-run a
+        // query known to be cancelled at 8 s every twelve seconds, and each
+        // of those re-records the timeout -- which resets the refresh's own
+        // give-up count and keeps a broken report in the queue for as long
+        // as the board is open.
+        const m = await readRemembered(r.sql, 0);
+        const entry = m && keptEntry(m);
+        if (!entry) {
+          if (!scheduleWarmPoll(w)) renderBody(w, { warming: true, waitedOut: true });
+          return;
+        }
+        clearWarmPoll(w.id);
+        dataCache.set(r.sql, entry);
+        loadWidget(w);
       }, WARM_POLL_MS);
       warmTimers.set(widget.id, { timer, tries });
       return true;
@@ -1023,6 +1062,7 @@
     }
 
     function removeWidget(id) {
+      clearWarmPoll(id);
       disposeChart(id);
       pageState.delete(id);
       const el = tileEl(id);

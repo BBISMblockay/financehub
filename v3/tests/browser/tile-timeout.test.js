@@ -203,6 +203,45 @@ const SLOW_SQL = 'select product_title, net_sales, units from sales';   // R1's 
   ok('9  a report the refresh could not run says why, instead of preparing for ever',
     /Query failed/.test(body) && /no_such/.test(body), body);
 
+  // ── Even the refresh could not finish it ─────────────────────────────
+  await install({ slow: true, slowMs: 200, held: {
+    state: 'failed', rows: null, row_count: null, computed_at: null,
+    error: 'canceling statement due to statement timeout',
+  } });
+  await page.reload();
+  await page.waitForFunction(() => window.__siloDashboard, { timeout: 10000 });
+  await page.waitForFunction(
+    () => /Too slow|Preparing/.test(document.querySelector('[data-widget-id="W1"] [data-role="body"]').textContent),
+    null, { timeout: 10000 });
+  body = await tileText('W1');
+  ok('10 a report even the refresh cannot finish says so, not the database\'s cancel message',
+    /Too slow to finish/.test(body) && !/canceling statement/.test(body), body);
+
+  // ── The poll asks the STORE, never the slow query again ──────────────
+  // Re-running a query known to be cancelled at 8 s every twelve seconds is
+  // what would keep a broken report in the refresh queue for as long as the
+  // board is open: each run re-records the timeout, which resets the
+  // refresh's own give-up count.
+  await install({ slow: true, slowMs: 150 });
+  await page.addInitScript(() => { window.__WARM_POLL_MS__ = 150; });
+  await page.reload();
+  await page.waitForFunction(() => window.__siloDashboard, { timeout: 10000 });
+  await page.waitForFunction(
+    () => /Preparing/.test(document.querySelector('[data-widget-id="W1"] [data-role="body"]').textContent),
+    null, { timeout: 10000 });
+  const runsBefore = (await seen()).filter((c) => c.startsWith('run:')).length;
+  const notesBefore = (await seen()).filter((c) => c.startsWith('note:')).length;
+  await page.waitForFunction(
+    (n) => (window.__SILO_SEEN__ || []).filter((c) => c.startsWith('get:')).length > n,
+    (await seen()).filter((c) => c.startsWith('get:')).length, { timeout: 10000 });
+  await page.waitForTimeout(400);
+  calls = await seen();
+  ok('11 a poll re-reads the store',
+    calls.filter((c) => c.startsWith('get:')).length > 1, JSON.stringify(calls.slice(-6)));
+  ok('11 and never re-runs the query that cannot finish',
+    calls.filter((c) => c.startsWith('run:')).length === runsBefore
+    && calls.filter((c) => c.startsWith('note:')).length === notesBefore, JSON.stringify(calls.slice(-6)));
+
   const pageErrors = errors.filter((e) => !/favicon/i.test(String(e)));
   ok('no page errors', pageErrors.length === 0, JSON.stringify(pageErrors));
 

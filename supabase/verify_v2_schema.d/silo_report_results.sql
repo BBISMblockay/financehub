@@ -13,8 +13,14 @@ select
     when not (select c.relrowsecurity from pg_class c where c.oid = to_regclass('public.silo_report_results'))
       then 'CRITICAL: silo_report_results has RLS off -- one reader''s rows would reach another'
     when has_table_privilege('anon', to_regclass('public.silo_report_results'), 'select')
+      then 'BROKEN: anon can read silo_report_results'
+    -- SELECT only. With INSERT or UPDATE, PostgREST lets a signed-in user put
+    -- any query of their own on the refresh list and make it due every minute,
+    -- and the three functions' guards become advisory.
+    when has_table_privilege('authenticated', to_regclass('public.silo_report_results'), 'insert')
+      or has_table_privilege('authenticated', to_regclass('public.silo_report_results'), 'update')
       or has_table_privilege('authenticated', to_regclass('public.silo_report_results'), 'delete')
-      then 'BROKEN: silo_report_results grants are wider than anon-none / no-delete'
+      then 'CRITICAL: authenticated can write silo_report_results directly -- the refresh queue is then client-controlled'
     -- BOTH expressions, separately: a USING that still tests requested_by
     -- would hide a WITH CHECK that stopped doing so, which is how a reader
     -- would be able to re-stamp their own entry onto somebody else.

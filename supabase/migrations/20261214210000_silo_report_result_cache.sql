@@ -33,7 +33,10 @@
 --   3. A job inside the database (silo_report_cache_tick, every minute)
 --      recomputes those entries. pg_cron's session carries the database default
 --      statement_timeout of 2 minutes rather than the reader's 8 seconds, so
---      the work that cannot fit in a browser read fits here.
+--      the work that cannot fit in a browser read fits here. That ceiling is
+--      the whole TICK's, not each report's: the tick is one statement, so it
+--      stops starting reports once 45 seconds have gone and leaves the rest
+--      for the next minute.
 --   4. A read that SUCCEEDS stores its rows too (silo_report_result_save), so
 --      the memory stays current for free and a report that becomes fast again
 --      quietly stops being refreshed (last_direct_ok_at).
@@ -141,10 +144,16 @@ begin
 end $$;
 
 -- Supabase's default privileges hand every new public table to authenticated,
--- so the grant is revoked first and only what the three functions need is
--- granted back. DELETE is nobody's: entries are retired by the tick.
+-- so the grant is revoked first and only SELECT is granted back -- under RLS,
+-- so a reader sees their own entries and nothing else. INSERT and UPDATE are
+-- NOT granted: they happen inside the three functions below, which is what
+-- makes their guards (one SELECT only, 300 entries a person, a page of rows
+-- at most) real rather than advisory. With the grant, PostgREST would let any
+-- signed-in user POST a row of their own making and PATCH computed_at into
+-- the past to be recomputed every minute. DELETE is nobody's: entries are
+-- retired by the tick.
 revoke all on public.silo_report_results from public, anon, authenticated;
-grant select, insert, update on public.silo_report_results to authenticated;
+grant select on public.silo_report_results to authenticated;
 
 comment on table public.silo_report_results is
   'The last result a dashboard tile got, per person, per resolved SQL, per page. '
@@ -156,8 +165,13 @@ select public.attach_stamp_company_entity_id_triggers();
 -- ---------------------------------------------------------------------------
 -- 2. What the browser calls.
 -- ---------------------------------------------------------------------------
--- All three are SECURITY INVOKER and carry no authority of their own: every row
--- they touch is one the caller's own policies already allow.
+-- All three are SECURITY DEFINER and every one of them is written against
+-- auth.uid() and active_company_id() explicitly: the authority they carry is
+-- exactly "write MY entry for MY workspace", which is also what the policies
+-- say. They are definer rather than invoker because the table grants no INSERT
+-- or UPDATE -- see the note on the grants above. None of them runs a report:
+-- the rows a caller hands to save() are rows that caller just read under their
+-- own RLS, and the query note_timeout stores is run later AS THEM by the tick.
 
 -- Is there a remembered result for this query? Also records that somebody
 -- wanted it just now, which is what keeps the refresh pointed at the boards
@@ -168,7 +182,7 @@ create or replace function public.silo_report_result_get(
 )
 returns jsonb
 language plpgsql
-security invoker
+security definer
 set search_path = public
 as $$
 declare
@@ -218,7 +232,7 @@ create or replace function public.silo_report_result_note_timeout(
 )
 returns jsonb
 language plpgsql
-security invoker
+security definer
 set search_path = public
 as $$
 declare
@@ -240,26 +254,37 @@ begin
     return jsonb_build_object('state', 'none');
   end if;
 
-  -- A person cannot grow their own refresh list without limit: past the cap,
-  -- the tile still works, it just does not gain a remembered result.
-  select count(*) into v_mine
-    from public.silo_report_results r
-   where r.requested_by = auth.uid();
-
-  insert into public.silo_report_results as r
-    (company_entity_id, requested_by, sql_hash, p_offset, query_sql, status, last_error)
-  select v_co, auth.uid(), md5(p_sql), v_off, p_sql, 'wanted',
-         left(coalesce(p_error, ''), 500)
-   where v_mine < 300
-  on conflict on constraint silo_report_results_key do update
+  -- An entry that already exists is always brought up to date; the cap is
+  -- only about taking on a NEW query, where past it the tile still works, it
+  -- just does not gain a remembered result. The count is every entry this
+  -- person holds, in every workspace -- which is what it can be now that this
+  -- function, not the caller's RLS, does the counting.
+  update public.silo_report_results r
      set last_wanted_at = now(),
          last_error     = left(coalesce(p_error, ''), 500),
-         query_sql      = excluded.query_sql,
+         query_sql      = p_sql,
          status         = case when r.result_rows is null then 'wanted' else r.status end,
          -- Somebody is looking at this board right now, so a query the
          -- refresh gave up on after five tries is worth trying again.
          attempts       = 0,
-         updated_at     = now();
+         updated_at     = now()
+   where r.requested_by      = auth.uid()
+     and r.company_entity_id = v_co
+     and r.sql_hash          = md5(p_sql)
+     and r.p_offset          = v_off;
+
+  if not found then
+    select count(*) into v_mine
+      from public.silo_report_results r
+     where r.requested_by = auth.uid();
+
+    if v_mine < 300 then
+      insert into public.silo_report_results
+        (company_entity_id, requested_by, sql_hash, p_offset, query_sql, status, last_error)
+      values (v_co, auth.uid(), md5(p_sql), v_off, p_sql, 'wanted', left(coalesce(p_error, ''), 500))
+      on conflict on constraint silo_report_results_key do nothing;
+    end if;
+  end if;
 
   return public.silo_report_result_get(p_sql, v_off);
 end;
@@ -281,7 +306,7 @@ create or replace function public.silo_report_result_save(
 )
 returns void
 language plpgsql
-security invoker
+security definer
 set search_path = public
 as $$
 declare
@@ -371,31 +396,42 @@ begin
   end if;
 
   for j in
-    -- ONE entry per person per tick, then the global priority: never computed
-    -- first, and among those whoever asked most recently -- a board somebody
-    -- is looking at now beats one nobody has opened since Tuesday. The
-    -- per-person step is what stops one account with 300 remembered queries
-    -- from taking every slot there is.
-    with due as (
-      select distinct on (r.requested_by)
-             r.id, r.requested_by, r.company_entity_id, r.query_sql, r.p_offset, r.computed_at, r.last_wanted_at
+    -- At most TWO entries per person per tick, then the global priority:
+    -- never computed first, and among those whoever asked most recently -- a
+    -- board somebody is looking at now beats one nobody has opened since
+    -- Tuesday. The per-person step is what stops one account with 300
+    -- remembered queries from taking every slot there is; two rather than one
+    -- so that a board with several different slow reports warms in a couple
+    -- of minutes rather than one tile a minute.
+    with ranked as (
+      select r.id, r.requested_by, r.company_entity_id, r.query_sql, r.p_offset,
+             r.computed_at, r.last_wanted_at,
+             row_number() over (partition by r.requested_by
+                                order by (r.computed_at is not null), r.last_wanted_at desc) as rn
         from public.silo_report_results r
        where r.last_wanted_at > now() - interval '14 days'
          and (r.computed_at is null or r.computed_at < now() - interval '10 minutes')
          and (r.last_direct_ok_at is null or r.last_direct_ok_at < now() - interval '1 day')
          and (r.refresh_started_at is null or r.refresh_started_at < now() - interval '5 minutes')
-         -- A query that has never once produced rows is tried five times and
-         -- then left alone: it is broken, not slow, and retrying it every
-         -- minute for ever would hold a slot and keep the watchdog red. A
-         -- reader opening that board again resets the count (note_timeout).
-         and (r.computed_at is not null or r.attempts < 5)
-       order by r.requested_by, (r.computed_at is not null), r.last_wanted_at desc
+         -- Five failures and it is left alone: it is broken, not slow, and
+         -- retrying it every minute for ever would hold a slot and keep the
+         -- watchdog red. The count is of CONSECUTIVE failures -- a success
+         -- clears it -- so this catches a report that worked yesterday and
+         -- whose schema has moved since, which keeps its old rows and so
+         -- would otherwise stay due for ever. A reader opening that board
+         -- again resets the count (note_timeout).
+         and r.attempts < 5
     )
     select d.id, d.requested_by, d.company_entity_id, d.query_sql, d.p_offset
-      from due d
+      from ranked d
+     where d.rn <= 2
      order by (d.computed_at is not null), d.last_wanted_at desc
      limit greatest(coalesce(p_limit, 4), 1)
   loop
+    -- The ceiling is the TICK's: this is one statement, and pg_cron's session
+    -- carries the database default (2 minutes today). So a report is only
+    -- STARTED while there is budget left for it, and what is left over waits
+    -- for the next minute rather than being killed half way.
     exit when clock_timestamp() > v_started + make_interval(secs => greatest(coalesce(p_budget_seconds, 45), 5));
 
     -- Claimed in the OUTER transaction, so a sub-transaction that fails -- and
@@ -462,6 +498,7 @@ begin
              duration_ms        = (extract(epoch from (clock_timestamp() - v_t0)) * 1000)::integer,
              status             = 'ok',
              last_error         = null,
+             attempts           = 0,
              refresh_started_at = null,
              updated_at         = now()
        where id = j.id;

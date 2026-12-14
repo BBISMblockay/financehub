@@ -14,9 +14,12 @@ and no date range changed that.
   one reader's RLS is never offered to another.
 - A read that runs out of time records the query and the board draws the last
   result with the time it was computed. `silo_report_cache_tick()`, on pg_cron
-  every minute, recomputes those entries **as the person who wants them** (role
-  + JWT claims inside a sub-transaction that is rolled back), where the
-  database default of 2 minutes applies instead of the reader's 8 seconds.
+  every minute, recomputes those entries **as the person who wants them**, and
+  only for the workspace the entry belongs to (role + JWT claims inside a
+  sub-transaction that is rolled back). pg_cron's session carries the database
+  default `statement_timeout` of 2 minutes instead of the reader's 8 seconds —
+  that is the whole tick's ceiling, so it stops starting reports after 45
+  seconds and leaves the rest for the next minute.
 - A read that succeeds stores its rows too, so the held result stays current
   and a report that becomes fast again drops off the refresh a day later.
 - Two tiles on one report now share one in-flight query. That board was running
@@ -24,5 +27,11 @@ and no date range changed that.
 - The tile's error copy is one line again: the paragraph explaining the 8-second
   limit, narrowing the date range and daily rollups is gone.
 
-Tests: `scripts/tests/report-result-cache-database.test.mjs` (9 mutations),
-`v3/tests/browser/tile-timeout.test.js`.
+The table grants `authenticated` **SELECT only**: the three
+`silo_report_result_*` functions are SECURITY DEFINER and do the writing, so
+their guards (one SELECT only, 300 entries a person, a page of rows at most)
+are real rather than advisory — with an INSERT grant, PostgREST would let
+anyone put a query of their own on the refresh list.
+
+Tests: `scripts/tests/report-result-cache-database.test.mjs` (14 checks, 14
+mutations), `v3/tests/browser/tile-timeout.test.js` (20 checks).
