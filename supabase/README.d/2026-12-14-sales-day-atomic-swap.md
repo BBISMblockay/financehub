@@ -25,3 +25,12 @@ later one's DELETE never sees the earlier one's INSERT, and a line cancelled
 between the fetches survives both swaps. Keyed per shop rather than per window
 because rebuild windows overlap partially. Proved by
 `scripts/tests/sales-day-swap-concurrency.test.mjs`, two real connections.
+
+`p_synced_at` is the stamp of the fetch the caller is carrying. Under the same
+lock the swap collects the days whose stored rows are NEWER than it and leaves
+those days untouched, reporting them as `superseded_days` — otherwise a slow
+nightly run would undo a day the minute refresh had just corrected. Per day, not
+per window, so a run whose newest day was overtaken still rebuilds the rest.
+NULL means no judgement, for a caller with no fetch of its own. The
+six-argument shape is dropped in the same migration: left in place a caller
+omitting the stamp would resolve to it and skip the check.

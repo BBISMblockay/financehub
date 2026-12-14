@@ -21,7 +21,9 @@
 // against the unlocked function before the advisory lock was added.
 //
 // Mutations (each must make a specific assertion fail, for the right reason):
-//   SALES_SWAP_MUTATION=swap-lock-removed   the per-shop advisory lock goes
+//   SALES_SWAP_MUTATION=swap-lock-removed    the per-shop advisory lock goes
+//   SALES_SWAP_MUTATION=stale-overwrites     the staleness check goes, so a
+//                                            slower older fetch wins
 //
 // Requires a reachable PostgreSQL server. It SKIPS -- exit 0, loudly -- when
 // there is none, the same stance the other concurrency suites take.
@@ -38,7 +40,7 @@ import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 const mutation = process.env.SALES_SWAP_MUTATION || '';
-assert.ok(['', 'swap-lock-removed'].includes(mutation), `Unknown race mutation: ${mutation}`);
+assert.ok(['', 'swap-lock-removed', 'stale-overwrites'].includes(mutation), `Unknown race mutation: ${mutation}`);
 
 const root = new URL('../../', import.meta.url);
 const BASE = process.env.SILO_PG_CONN || process.env.DATABASE_URL || '';
@@ -138,6 +140,11 @@ try {
   let sql = await readFile(
     new URL('supabase/migrations/20261214190000_sales_day_atomic_swap.sql', root), 'utf8');
 
+  if (mutation === 'stale-overwrites') {
+    const before = sql;
+    sql = sql.replace('     where x.newest > p_synced_at;', '     where false;');
+    assert.notEqual(sql, before, 'stale-overwrites matched nothing; its pattern is stale');
+  }
   if (mutation === 'swap-lock-removed') {
     const before = sql;
     sql = sql.replace(/perform pg_advisory_xact_lock\(\s*hashtextextended\([^;]+\);/, '-- lock removed by the swap-lock-removed mutation');
@@ -149,10 +156,13 @@ try {
   run(dbConn, ['-f', await file('01-migration.sql', sql)]);
 
   // The day as it stands before either run: two rows, $100 of it.
+  // synced_at explicitly OLDER than the fetches below: the swap declines a day
+  // whose rows are newer than the fetch it carries, which is the subject of the
+  // second check.
   run(dbConn, ['-c', `insert into public.sales_by_day
-      (company_entity_id, location_tag, source, day_date, shop_domain, total_orders, total_sales, row_hash)
-    values ('${COMPANY}','online','shopify_api','${DAY}','${SHOP}', 1, 60, 'h-old-1'),
-           ('${COMPANY}','online','shopify_api','${DAY}','${SHOP}', 1, 40, 'h-old-2')`]);
+      (company_entity_id, location_tag, source, day_date, shop_domain, total_orders, total_sales, row_hash, synced_at)
+    values ('${COMPANY}','online','shopify_api','${DAY}','${SHOP}', 1, 60, 'h-old-1', '2026-12-14T01:00:00Z'),
+           ('${COMPANY}','online','shopify_api','${DAY}','${SHOP}', 1, 40, 'h-old-2', '2026-12-14T01:00:00Z')`]);
 
   const ctl = session('silo-ctl');
   const scalar = async (s, sqlText) => (await s.send(sqlText)).split('\n').pop().trim();
@@ -167,13 +177,14 @@ try {
     return null;
   }
 
-  const stage = (s, token, hashes) => s.send(hashes.map((h) => `insert into public.sales_by_day_rebuild (token, company_entity_id, row)
+  const stage = (s, token, hashes, stamp = '2026-12-14T06:00:00Z') => s.send(hashes.map((h) => `insert into public.sales_by_day_rebuild (token, company_entity_id, row)
     values ('${token}', '${COMPANY}', jsonb_build_object(
       'company_entity_id','${COMPANY}','location_tag','online','source','shopify_api',
-      'day_date','${DAY}','synced_at','2026-12-14T06:00:00Z','shop_domain','${SHOP}','total_orders',1,'total_sales',50,
+      'day_date','${DAY}','synced_at','${stamp}','shop_domain','${SHOP}','total_orders',1,'total_sales',50,
       'row_hash','${h}'));`).join('\n'));
-  const swap = (s, token) => s.send(`select public.shopify_commit_sales_day_rebuild(
-    '${token}'::uuid, '${COMPANY}'::uuid, '${SHOP}', 'shopify_api', '${DAY}'::date, '${DAY}'::date);`);
+  const swap = (s, token, stamp = '2026-12-14T06:00:00Z') => s.send(`select public.shopify_commit_sales_day_rebuild(
+    '${token}'::uuid, '${COMPANY}'::uuid, '${SHOP}', 'shopify_api', '${DAY}'::date, '${DAY}'::date,
+    '${stamp}'::timestamptz);`);
   const hashes = () => scalar(ctl, `select coalesce(string_agg(row_hash, ',' order by row_hash), '(none)')
       from public.sales_by_day where day_date = '${DAY}'::date and shop_domain = '${SHOP}';`);
 
@@ -209,6 +220,45 @@ try {
 
       assert.equal(await hashes(), 'h-shared',
         'the day kept a row the newer rebuild never produced: a cancelled line stays sold for ever');
+    } finally {
+      await s1.end();
+      await s2.end();
+    }
+  });
+
+  await test('a slower older fetch cannot undo a newer one that got there first', async () => {
+    // The reverse order, and the one the first check cannot reach: the nightly
+    // run reads an order, a cancellation arrives, the minute refresh fetches
+    // and COMMITS the corrected day, and the nightly swap then takes the lock.
+    // Serialised and atomic, and still wrong, unless the day's own stamps are
+    // what decide. Review cycle 2 of #1692.
+    run(dbConn, ['-c', `delete from public.sales_by_day`]);
+    run(dbConn, ['-c', `insert into public.sales_by_day
+        (company_entity_id, location_tag, source, day_date, shop_domain, total_orders, total_sales, row_hash, synced_at)
+      values ('${COMPANY}','online','shopify_api','${DAY}','${SHOP}', 1, 100, 'h-before', '2026-12-14T01:00:00Z')`]);
+
+    const older = randomUUID();
+    const newer = randomUUID();
+    const s1 = session('silo-s1b');
+    const s2 = session('silo-s2b');
+    try {
+      // The nightly run fetched at 05:00 and is slow: it stages and holds.
+      await s1.send('begin;');
+      await stage(s1, older, ['h-before', 'h-cancelled-later'], '2026-12-14T05:00:00Z');
+
+      // The minute refresh fetched at 06:00, after the cancellation, and
+      // commits first.
+      await s2.send('begin;');
+      await stage(s2, newer, ['h-before'], '2026-12-14T06:00:00Z');
+      await swap(s2, newer, '2026-12-14T06:00:00Z');
+      await s2.send('commit;');
+
+      const second = await swap(s1, older, '2026-12-14T05:00:00Z');
+      await s1.send('commit;');
+      assert.equal(await hashes(), 'h-before',
+        'the older fetch wrote its pre-cancellation rows back over the corrected day');
+      assert.match(second, /"superseded_days": \["2026-12-13"\]/,
+        'the day was right, but the older swap did not say it had declined it');
     } finally {
       await s1.end();
       await s2.end();

@@ -1934,12 +1934,17 @@ jobs:
       - name: Interleave two rebuilds of the same sales day
         run: |
           node scripts/tests/sales-day-swap-concurrency.test.mjs
-          if SALES_SWAP_MUTATION=swap-lock-removed node scripts/tests/sales-day-swap-concurrency.test.mjs > /tmp/sales-swap-race.log 2>&1; then
-            cat /tmp/sales-swap-race.log
-            echo "::error::the swap survived losing its per-shop lock -- the race it prevents is untested"
-            exit 1
-          fi
-          grep -q 'never produced' /tmp/sales-swap-race.log || { cat /tmp/sales-swap-race.log; echo "::error::swap-lock-removed failed for the wrong reason"; exit 1; }
+          set -- "swap-lock-removed:never produced" "stale-overwrites:back over the corrected day"
+          for pair in "$@"; do
+            m="${pair%%:*}"; want="${pair#*:}"
+            if SALES_SWAP_MUTATION="$m" node scripts/tests/sales-day-swap-concurrency.test.mjs > /tmp/sales-swap-race.log 2>&1; then
+              cat /tmp/sales-swap-race.log
+              echo "::error::the swap survived mutation $m -- the race it prevents is untested"
+              exit 1
+            fi
+            grep -q "$want" /tmp/sales-swap-race.log || { cat /tmp/sales-swap-race.log; echo "::error::$m failed for the wrong reason"; exit 1; }
+            echo "$m failed the race suite, as it must"
+          done
 
       # A concurrency test that cannot fail is the most expensive kind of
       # reassurance: the interleaving still happens, the guards are simply not
@@ -3716,7 +3721,7 @@ jobs:
       - name: Execute Shopify live refresh regressions
         run: |
           node scripts/tests/shopify-live-refresh-database.test.mjs
-          for m in settlenow nodedupe anyowner syncoffcounts capforever alwayskick invokerview viewnofilter nomove queuegrant stategrant anyoldclaim keepunclaimable pendinganyday swapkeepsnone swapanyshop swapanyday stagestays stagegrant; do
+          for m in settlenow nodedupe anyowner syncoffcounts capforever alwayskick invokerview viewnofilter nomove queuegrant stategrant anyoldclaim keepunclaimable pendinganyday swapkeepsnone swapanyshop swapanyday stagestays stagegrant staleoverwrites; do
             if SHOPIFY_LIVE_DB_MUTATION="$m" node scripts/tests/shopify-live-refresh-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

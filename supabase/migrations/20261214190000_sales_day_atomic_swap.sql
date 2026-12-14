@@ -62,12 +62,13 @@ comment on table public.sales_by_day_rebuild is
 -- role already bypasses RLS, and a definer here would be a second way into
 -- sales_by_day for anybody who ever gained EXECUTE.
 create or replace function public.shopify_commit_sales_day_rebuild(
-  p_token   uuid,
-  p_company uuid,
-  p_shop    text,
-  p_source  text,
-  p_start   date,
-  p_end     date
+  p_token     uuid,
+  p_company   uuid,
+  p_shop      text,
+  p_source    text,
+  p_start     date,
+  p_end       date,
+  p_synced_at timestamptz default null
 )
 returns jsonb
 language plpgsql
@@ -77,6 +78,7 @@ declare
   v_deleted integer := 0;
   v_inserted integer := 0;
   v_staged integer := 0;
+  v_stale date[] := '{}'::date[];
 begin
   if p_token is null or p_company is null or coalesce(p_shop, '') = ''
      or coalesce(p_source, '') = '' or p_start is null or p_end is null
@@ -109,13 +111,49 @@ begin
     from public.sales_by_day_rebuild s
    where s.token = p_token;
 
+  -- A SLOWER rebuild must not undo a faster, newer one.
+  --
+  -- The lock serialises two swaps; it says nothing about which FETCH each one
+  -- is carrying. The nightly run can read an order, a cancellation can arrive,
+  -- the minute refresh can fetch and commit the corrected day -- and the
+  -- nightly swap then takes the lock and writes its pre-cancellation rows back
+  -- over it. The day is wrong until the next delivery or the next night, with
+  -- both swaps atomic and correctly serialised. Found by review cycle 2.
+  --
+  -- Every row carries the stamp of the fetch that built it, so the day itself
+  -- says how fresh it is: a day already holding rows NEWER than this fetch is
+  -- left exactly as it is. Judged per day, not per window -- a run covers a
+  -- contiguous range, and declining the whole range because its newest day was
+  -- overtaken would stop yesterday converging, which is the nightly's job.
+  --
+  -- p_synced_at null means "do not judge": the stamp is optional so that a
+  -- caller with no fetch of its own (a backfill, a by-hand repair) keeps the
+  -- old behaviour.
+  if p_synced_at is not null then
+    select coalesce(array_agg(x.day_date), '{}'::date[])
+      into v_stale
+      from (
+        select d.day_date, max(d.synced_at) as newest
+          from public.sales_by_day d
+         where d.company_entity_id = p_company
+           and d.shop_domain = p_shop
+           and d.source = p_source
+           and coalesce(d.total_orders, 0) > 0
+           and d.day_date >= p_start
+           and d.day_date <= p_end
+         group by d.day_date
+      ) x
+     where x.newest > p_synced_at;
+  end if;
+
   delete from public.sales_by_day d
    where d.company_entity_id = p_company
      and d.shop_domain = p_shop
      and d.source = p_source
      and coalesce(d.total_orders, 0) > 0
      and d.day_date >= p_start
-     and d.day_date <= p_end;
+     and d.day_date <= p_end
+     and not (d.day_date = any (v_stale));
   get diagnostics v_deleted = row_count;
 
   -- distinct on, because a single INSERT cannot touch one row twice: the
@@ -149,6 +187,7 @@ begin
     cross join lateral jsonb_populate_record(null::public.sales_by_day, s.row) r
    where s.token = p_token
      and r.row_hash is not null
+     and not (r.day_date = any (v_stale))
    order by r.row_hash, s.id desc
   on conflict (row_hash) do update
     set company_entity_id   = excluded.company_entity_id,
@@ -182,13 +221,19 @@ begin
    where s.staged_at < now() - interval '6 hours';
 
   return jsonb_build_object(
-    'deleted', v_deleted, 'inserted', v_inserted, 'staged', v_staged
+    'deleted', v_deleted, 'inserted', v_inserted, 'staged', v_staged,
+    'superseded_days', to_jsonb(v_stale)
   );
 end;
 $$;
 
-revoke all on function public.shopify_commit_sales_day_rebuild(uuid, uuid, text, text, date, date)
+revoke all on function public.shopify_commit_sales_day_rebuild(uuid, uuid, text, text, date, date, timestamptz)
   from public, anon, authenticated;
+
+-- The first shape of this function, from earlier in this same PR. Dropped so
+-- that a three-argument call cannot resolve to it and skip the staleness
+-- check: a defaulted argument makes the old signature ambiguous, not replaced.
+drop function if exists public.shopify_commit_sales_day_rebuild(uuid, uuid, text, text, date, date);
 
 -- The staging table carries company_entity_id, so it takes the repo's stamp
 -- trigger like every other table that does. It is not a tenant boundary here

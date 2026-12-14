@@ -2996,10 +2996,14 @@ export async function runLiveDayRefresh(supabase, connection, {
  * The staging table is service-role only and no reader looks at it, so a
  * half-written stage shows nobody anything; the swap is the only visible step.
  *
+ * `syncedAt` is the stamp of the fetch these rows came from. The swap leaves
+ * alone any day that already holds rows from a NEWER fetch, so two rebuilds of
+ * one day may finish in either order.
+ *
  * Returns how many rows were staged for the swap.
  */
 export async function swapSalesDayRows(supabase, connection, {
-  rows = [], start, end, token = crypto.randomUUID(),
+  rows = [], start, end, syncedAt = null, token = crypto.randomUUID(),
 } = {}) {
   const staged = (rows || []).filter(Boolean);
 
@@ -3021,6 +3025,11 @@ export async function swapSalesDayRows(supabase, connection, {
     p_source: SOURCE,
     p_start: start,
     p_end: end,
+    // The stamp of THIS fetch. A day already holding rows from a newer fetch
+    // is left alone: two rebuilds of one day can finish in either order, and a
+    // slower older one must not write its pre-cancellation rows back over a
+    // faster newer one (review cycle 2 of #1692).
+    p_synced_at: syncedAt,
   });
   if (error) throw new Error(`sales_by_day rebuild swap failed: ${error.message}`);
 
@@ -3078,7 +3087,7 @@ export async function rebuildSalesDays(supabase, connection, {
     // orders created long ago that this fetch doesn't cover -- they're
     // additive-only (refunds are immutable) and refreshed by hash instead.
     rowsUpserted += await swapSalesDayRows(supabase, connection, {
-      rows: keepRows, start: run.start, end: run.end,
+      rows: keepRows, start: run.start, end: run.end, syncedAt,
     });
     daysRebuilt += Math.round(
       (new Date(`${run.end}T00:00:00Z`) - new Date(`${run.start}T00:00:00Z`)) / 86400000,

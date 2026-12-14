@@ -851,7 +851,8 @@ check('16 a rebuild stages its rows and swaps them in; it never deletes the day 
     { row_hash: 'h2', day_date: '2026-12-13', total_orders: 0, total_sales: -10 },
   ];
   const written = await core.swapSalesDayRows(db, connection, {
-    rows, start: '2026-12-13', end: '2026-12-13', token: '00000000-0000-4000-8000-000000000001',
+    rows, start: '2026-12-13', end: '2026-12-13', syncedAt: '2026-12-14T06:00:00Z',
+    token: '00000000-0000-4000-8000-000000000001',
   });
 
   assert.equal(written, 2);
@@ -872,6 +873,9 @@ check('16 a rebuild stages its rows and swaps them in; it never deletes the day 
     p_source: 'shopify_api',
     p_start: '2026-12-13',
     p_end: '2026-12-13',
+    // The fetch these rows came from: a day already rebuilt from a NEWER fetch
+    // must be left alone, however the two runs are ordered.
+    p_synced_at: '2026-12-14T06:00:00Z',
   });
 });
 
@@ -922,6 +926,7 @@ check('16 the rebuild itself goes through the swap, with nothing deleted on the 
       },
     }),
   };
+  const syncedAt = new Date().toISOString();
   const realFetch = globalThis.fetch;
   globalThis.fetch = async () => new Response(JSON.stringify({ orders: [] }), {
     status: 200, headers: { 'content-type': 'application/json' },
@@ -929,7 +934,7 @@ check('16 the rebuild itself goes through the swap, with nothing deleted on the 
   let out;
   try {
     out = await core.rebuildSalesDays(db, connection, {
-      dates: ['2026-12-13'], batchId: 'b', syncedAt: new Date().toISOString(),
+      dates: ['2026-12-13'], batchId: 'b', syncedAt,
       headers: {}, base: 'https://one.myshopify.com/admin/api/2026-10',
       locationContext: { dbLocationMap: new Map() }, skuMeta: new Map(),
     });
@@ -944,6 +949,8 @@ check('16 the rebuild itself goes through the swap, with nothing deleted on the 
   assert.equal(swaps.length, 1, 'the window was never swapped');
   assert.equal(swaps[0].args.p_start, '2026-12-13');
   assert.equal(swaps[0].args.p_end, '2026-12-13');
+  assert.equal(swaps[0].args.p_synced_at, syncedAt,
+    'the swap was not told which fetch it is carrying, so a slower older run can overwrite a newer day');
 });
 
 let failed = 0;

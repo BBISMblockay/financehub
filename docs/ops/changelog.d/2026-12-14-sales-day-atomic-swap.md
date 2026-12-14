@@ -30,3 +30,12 @@ against the unlocked function on real PostgreSQL, two sessions.
 Not changed: the initial history backfill still purges a 60-day window and
 upserts into it. That import creates days rather than replacing live ones, and
 no reader is watching a window that does not exist yet.
+
+Cycle 2 found the reverse order: with the lock in place a SLOWER rebuild can
+still take it last and write its pre-cancellation rows back over a day a faster,
+newer fetch had already corrected. Every row carries the stamp of the fetch that
+built it, so the swap now declines any day already holding rows newer than the
+fetch it is carrying — judged per day, so a run whose newest day was overtaken
+still rebuilds the rest and yesterday keeps converging. The stamp is an
+argument, and NULL means "do not judge", which keeps a by-hand repair possible.
+Both orders are reproduced in the two-session suite.

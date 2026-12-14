@@ -54,6 +54,7 @@
 //   SHOPIFY_LIVE_DB_MUTATION=swapanyday      the swap ignores the window, so rebuilding today deletes the whole history
 //   SHOPIFY_LIVE_DB_MUTATION=stagestays      the staging is never cleared, so the next rebuild writes the previous one's rows as well
 //   SHOPIFY_LIVE_DB_MUTATION=stagegrant      the staging table keeps Supabase's default grant, so a browser reads another workspace's rows
+//   SHOPIFY_LIVE_DB_MUTATION=staleoverwrites the swap stops declining a day already rebuilt from a newer fetch, so a slow nightly run undoes a corrected day
 //
 // Run: node scripts/tests/shopify-live-refresh-database.test.mjs
 import assert from 'node:assert/strict';
@@ -65,7 +66,7 @@ const MUT = process.env.SHOPIFY_LIVE_DB_MUTATION || '';
 const MUTS = ['settlenow', 'nodedupe', 'anyowner', 'syncoffcounts', 'capforever', 'alwayskick',
   'invokerview', 'viewnofilter', 'nomove', 'queuegrant', 'stategrant', 'anyoldclaim',
   'keepunclaimable', 'pendinganyday', 'swapkeepsnone', 'swapanyshop', 'swapanyday',
-  'stagestays', 'stagegrant'];
+  'stagestays', 'stagegrant', 'staleoverwrites'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -297,7 +298,16 @@ const mutate4 = (find, replace) => {
   sql4 = next;
 };
 if (MUT === 'swapkeepsnone') {
-  mutate4("     and coalesce(d.total_orders, 0) > 0\n", '');
+  // Anchored on the DELETE, not on the staleness query above it, which carries
+  // the same line more deeply indented -- a shorter pattern matched that one
+  // instead and the mutation went vacuously green.
+  mutate4(`     and coalesce(d.total_orders, 0) > 0
+     and d.day_date >= p_start
+     and d.day_date <= p_end
+     and not (d.day_date = any (v_stale));`,
+  `     and d.day_date >= p_start
+     and d.day_date <= p_end
+     and not (d.day_date = any (v_stale));`);
 }
 if (MUT === 'swapanyshop') {
   mutate4("     and d.shop_domain = p_shop\n     and d.source = p_source\n", '');
@@ -312,6 +322,9 @@ if (MUT === 'stagestays') {
 if (MUT === 'stagegrant') {
   mutate4('revoke all on table public.sales_by_day_rebuild from anon, authenticated;',
     '-- the revoke, removed');
+}
+if (MUT === 'staleoverwrites') {
+  mutate4('     where x.newest > p_synced_at;', '     where false;');
 }
 await db.exec(sql4);
 await db.exec(sql4);
@@ -579,25 +592,30 @@ const salesRow = (over = {}) => ({
   ...over,
 });
 const TOKEN = '44444444-4444-4444-8444-444444444444';
+// The fetch every staged row below came from.
+const STAMP = '2026-12-14T06:00:00Z';
 
 check('N the swap replaces the window and leaves everything else alone', async () => {
   await db.query('delete from public.sales_by_day');
   await db.query('delete from public.sales_by_day_rebuild');
   // What a reader would see half-built: the OLD rows of the day being rebuilt,
   // a refund row dated inside it, a day outside the window, and another shop.
+  // synced_at is set explicitly and OLDER than STAMP: these are the rows a
+  // previous fetch left, and the swap declines a day whose rows are newer than
+  // the fetch it is carrying.
   await db.query(`insert into public.sales_by_day
-      (company_entity_id, location_tag, source, day_date, shop_domain, total_orders, total_sales, row_hash)
-    values ($1,'online','shopify_api',$2::date,$3, 4, 87750, 'h-old'),
-           ($1,'online','shopify_api',$2::date,$3, 0, -10, 'h-refund'),
-           ($1,'online','shopify_api',$2::date - 1,$3, 2, 500, 'h-other-day'),
-           ($1,'online','shopify_api',$2::date,'two.myshopify.com', 3, 900, 'h-other-shop'),
-           ($1,'online','better_reports',$2::date,$3, 9, 42, 'h-other-source')`,
-    [A, DAY, SHOP]);
+      (company_entity_id, location_tag, source, day_date, shop_domain, total_orders, total_sales, row_hash, synced_at)
+    values ($1,'online','shopify_api',$2::date,$3, 4, 87750, 'h-old', $4::timestamptz),
+           ($1,'online','shopify_api',$2::date,$3, 0, -10, 'h-refund', $4::timestamptz),
+           ($1,'online','shopify_api',$2::date - 1,$3, 2, 500, 'h-other-day', $4::timestamptz),
+           ($1,'online','shopify_api',$2::date,'two.myshopify.com', 3, 900, 'h-other-shop', $4::timestamptz),
+           ($1,'online','better_reports',$2::date,$3, 9, 42, 'h-other-source', $4::timestamptz)`,
+    [A, DAY, SHOP, '2026-12-14T02:00:00Z']);
 
   await stage(TOKEN, [salesRow({ total_sales: 135669 })]);
   const { out } = await one(
-    'select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date) as out',
-    [TOKEN, A, SHOP, 'shopify_api', DAY, DAY],
+    'select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date,$7::timestamptz) as out',
+    [TOKEN, A, SHOP, 'shopify_api', DAY, DAY, STAMP],
   );
   assert.equal(out.deleted, 1, 'the day\'s own sales row was not replaced');
   assert.equal(out.inserted, 1);
@@ -615,8 +633,8 @@ check('N the swap replaces the window and leaves everything else alone', async (
 check('N a refund row inside the window is refreshed by hash, not duplicated', async () => {
   await db.query('delete from public.sales_by_day_rebuild');
   await stage(TOKEN, [salesRow({ row_hash: 'h-refund', total_orders: 0, total_sales: -25 })]);
-  await one('select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date) as out',
-    [TOKEN, A, SHOP, 'shopify_api', DAY, DAY]);
+  await one('select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date,$7::timestamptz) as out',
+    [TOKEN, A, SHOP, 'shopify_api', DAY, DAY, STAMP]);
   const refunds = await rows("select total_sales from public.sales_by_day where row_hash = 'h-refund'");
   assert.equal(refunds.length, 1, 'the refund row was duplicated');
   assert.equal(Number(refunds[0].total_sales), -25, 'the refund row was not refreshed');
@@ -625,19 +643,57 @@ check('N a refund row inside the window is refreshed by hash, not duplicated', a
 check('N a day whose orders all went away is emptied, and the window is required', async () => {
   await db.query('delete from public.sales_by_day_rebuild');
   const { out } = await one(
-    'select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date) as out',
-    [TOKEN, A, SHOP, 'shopify_api', DAY, DAY],
+    'select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date,$7::timestamptz) as out',
+    [TOKEN, A, SHOP, 'shopify_api', DAY, DAY, STAMP],
   );
   assert.equal(out.inserted, 0);
   assert.equal((await one("select count(*)::int as n from public.sales_by_day where row_hash = 'h-new'")).n, 0,
     'a cancelled day keeps its sales for ever');
 
   await assert.rejects(
-    db.query('select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date)',
-      [TOKEN, A, SHOP, 'shopify_api', DAY, '2026-12-01']),
+    db.query('select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date,$7::timestamptz)',
+      [TOKEN, A, SHOP, 'shopify_api', DAY, '2026-12-01', STAMP]),
     /window/,
     'an end before its start was accepted, which deletes nothing and inserts anyway',
   );
+});
+
+check('N a day already rebuilt from a NEWER fetch is left exactly as it is', async () => {
+  // Two rebuilds of one day can finish in either order. The lock serialises
+  // them; this is what decides which one's numbers survive. Judged per day, so
+  // a run whose newest day was overtaken still rebuilds the rest -- that is
+  // how yesterday keeps converging on the nightly run.
+  await db.query('delete from public.sales_by_day');
+  await db.query('delete from public.sales_by_day_rebuild');
+  await db.query(`insert into public.sales_by_day
+      (company_entity_id, location_tag, source, day_date, shop_domain, total_orders, total_sales, row_hash, synced_at)
+    values ($1,'online','shopify_api',$2::date,$3, 1, 135669, 'h-fresh', $4::timestamptz),
+           ($1,'online','shopify_api',$2::date - 1,$3, 1, 500, 'h-yesterday-old', $5::timestamptz)`,
+  [A, DAY, SHOP, '2026-12-14T07:00:00Z', '2026-12-14T02:00:00Z']);
+
+  // An older fetch, carrying the day as it was BEFORE the cancellation, over a
+  // two-day window.
+  await stage(TOKEN, [
+    salesRow({ row_hash: 'h-stale', total_sales: 87750 }),
+    salesRow({ row_hash: 'h-yesterday-new', day_date: '2026-12-12', total_sales: 480 }),
+  ]);
+  const { out } = await one(
+    'select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date,$7::timestamptz) as out',
+    [TOKEN, A, SHOP, 'shopify_api', '2026-12-12', DAY, STAMP],
+  );
+  assert.deepEqual(out.superseded_days, [DAY], 'the overtaken day was not reported');
+
+  const left = await rows('select row_hash from public.sales_by_day order by row_hash');
+  assert.deepEqual(left.map((r) => r.row_hash), ['h-fresh', 'h-yesterday-new'],
+    'a slower older rebuild wrote its pre-cancellation rows back over a corrected day');
+
+  // And with no stamp at all the caller is not judged, which is what keeps a
+  // by-hand repair possible.
+  await db.query('delete from public.sales_by_day_rebuild');
+  await stage(TOKEN, [salesRow({ row_hash: 'h-repair', total_sales: 1 })]);
+  await one('select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date,$7::timestamptz) as out',
+    [TOKEN, A, SHOP, 'shopify_api', DAY, DAY, null]);
+  assert.equal((await one("select count(*)::int as n from public.sales_by_day where row_hash = 'h-repair'")).n, 1);
 });
 
 // O ── the staging table ----------------------------------------------------
@@ -647,7 +703,7 @@ check('O staging is invisible to a browser, and a stale stage is cleaned up', as
   for (const role of ['anon', 'authenticated']) {
     assert.equal(await selectable('sales_by_day_rebuild', role), false, `${role} can read the staging table`);
     const { ok } = await one(
-      "select has_function_privilege($1, 'public.shopify_commit_sales_day_rebuild(uuid, uuid, text, text, date, date)', 'execute') as ok",
+      "select has_function_privilege($1, 'public.shopify_commit_sales_day_rebuild(uuid, uuid, text, text, date, date, timestamptz)', 'execute') as ok",
       [role],
     );
     assert.equal(ok, false, `${role} can run the swap, which writes sales_by_day directly`);
@@ -658,8 +714,8 @@ check('O staging is invisible to a browser, and a stale stage is cleaned up', as
     values ($1, $2, '{}'::jsonb, now() - interval '2 days')`,
   ['55555555-5555-4555-8555-555555555555', A]);
   await db.query('delete from public.sales_by_day_rebuild where token = $1', [TOKEN]);
-  await one('select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date) as out',
-    [TOKEN, A, SHOP, 'shopify_api', DAY, DAY]);
+  await one('select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date,$7::timestamptz) as out',
+    [TOKEN, A, SHOP, 'shopify_api', DAY, DAY, STAMP]);
   assert.equal((await one('select count(*)::int as n from public.sales_by_day_rebuild')).n, 0,
     'an abandoned stage is kept for ever');
 });
