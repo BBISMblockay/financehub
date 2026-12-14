@@ -94,7 +94,7 @@ const MUTATIONS = {
   // A story a person left counted as clear.
   leftclear: ['/today-canvas.js', '      else if (e.rows.length) { var d = decisionState(e); if (d && d.holds) w.left++; }', ''],
   // The all-clear line said over a pressed area that is not clear.
-  focusgeneric: ['/today-canvas.js', '    if (S.focus && !shown.length) {', '    if (S.focus && !shown.length && list.length) {'],
+  focusgeneric: ['/today-canvas.js', '    } else if (S.focus && !shown.length) {', '    } else if (S.focus && !shown.length && list.length) {'],
   // ── live (Blake: "not a stale canvas all day") ──
   livenosub: ['/today-canvas.js', '    await refresh();\n    subscribeLive();', '    await refresh();'],
   liveclaimslive: ['/today-canvas.js', "          S.live = status === 'SUBSCRIBED';", '          S.live = true;'],
