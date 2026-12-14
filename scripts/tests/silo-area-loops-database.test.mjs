@@ -1,4 +1,4 @@
-// 20261214100000_silo_area_loops.sql on real PostgreSQL (PGlite), applied
+// 20261214130000_silo_area_loops.sql on real PostgreSQL (PGlite), applied
 // twice, the way apply_all_post_merge.sql replays every file.
 //
 // WHY THIS FILE EXISTS. silo_area_loops holds SQL that runs on somebody's page,
@@ -31,7 +31,7 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
 const CANVAS = new URL('../../supabase/migrations/20261213090000_silo_today_canvas.sql', import.meta.url);
-const MIGRATION = new URL('../../supabase/migrations/20261214100000_silo_area_loops.sql', import.meta.url);
+const MIGRATION = new URL('../../supabase/migrations/20261214130000_silo_area_loops.sql', import.meta.url);
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_area_loops.sql', import.meta.url);
 
 const MUT = process.env.SILO_AREA_LOOPS_MUTATION || '';
@@ -352,5 +352,5 @@ test('I  CI runs this suite and every mutation in it', async () => {
   assert.match(wf, /node --test scripts\/tests\/silo-area-loops-database\.test\.mjs/);
   assert.match(wf, /silo-area-loops-database\.test\.mjs','utf8'\);const b=s\.split\('const MUTS = \['\)/,
     'the mutation loop reads its names out of this file');
-  assert.match(wf, /- 'supabase\/migrations\/20261214100000_silo_area_loops\.sql'/, 'and runs when the migration changes');
+  assert.match(wf, /- 'supabase\/migrations\/20261214130000_silo_area_loops\.sql'/, 'and runs when the migration changes');
 });
