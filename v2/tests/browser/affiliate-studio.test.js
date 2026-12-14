@@ -153,6 +153,13 @@ const assert = require('node:assert/strict');
 const R = createReporter('affiliate-studio');
 
 const MUTATIONS = {
+  // ── Email current affiliates (20261214230000) ──
+  amnopaypal: ['/affiliates/studio.js', "  return pay ? { email: pay, paypal: true } : { email: '', paypal: false };", "  return { email: '', paypal: false };"],
+  ampaused: ['/affiliates/studio.js', "for (const a of amPeople()) if (a.status === 'active') S.amSel.add(a.id);", "for (const a of amPeople()) S.amSel.add(a.id);"],
+  amunfilled: ['/affiliates/studio.js', "    go.push({ a, to: addr.email, subject: sub.out.trim(), body: bod.out });", "    go.push({ a, to: addr.email, subject: sub.out.trim(), body });"],
+  amnorest: ['/affiliates/studio.js', "    const rest = !S.amRun && amPending.length ?", "    const rest = false ?"],
+  amnoemail: ['/affiliates/studio.js', "${d.affMessages !== null ? btn(`Email ${num(S.affSel.size)}`, 'aff-email') : ''}", "${''}"],
+  amconn: ['/affiliates/studio.js', "target: id, inputs: conn ? { connection_id: conn } : {} });", "target: id, inputs: {} });"],
   // ── Access: a grant may name one program, a share may name creators ──
   // A grant that ignores the program picked puts the person over every one.
   grantall: ['/affiliates/studio.js', "    const forProgram = $('mgrProgram') ? (val('mgrProgram') || null) : null;", '    const forProgram = null;'],
@@ -5459,6 +5466,87 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         !(await nosup.$('#prospectsBody select.af-addto')) && !(await nosup.$('#afDialogBody select.af-addto')));
       await closeDialog(nosup);
       await nosup.close();
+    }
+
+    // ── Email current affiliates from your own mailbox (20261214230000) ──
+    {
+      const DEE = '33333333-3333-4333-8333-333333333333';
+      const PAUL = '44444444-4444-4444-8444-444444444444';
+      const TOM = '55555555-5555-4555-8555-555555555555';
+      const aff = (id, name, extra) => ({ id, company_entity_id: CO, program_id: PROG, display_name: name, status: 'active', terms_version_accepted: 2, terms_accepted_at: now, created_at: now, ...extra });
+      const amTables = { ...ctTables,
+        affiliate_programs: ctTables.affiliate_programs.map((x) => (x.id === PROG ? { ...x, store_url: 'https://brand.invalid' } : x)),
+        affiliates: [
+          aff(AFF, 'Pat Trails', { contact_email: 'pat@creator.invalid', contact_name: 'Pat Trails' }),
+          // Joined by DM: no contact email, the PayPal email from onboarding.
+          aff(DEE, 'Dee Social', { contact_email: null }),
+          aff(PAUL, 'Paul Paused', { contact_email: 'paul@creator.invalid', status: 'paused' }),
+          aff(TOM, 'Tom Ended', { contact_email: 'tom@creator.invalid', status: 'terminated' })],
+        affiliate_codes: [
+          { id: 'c1', company_entity_id: CO, program_id: PROG, affiliate_id: AFF, code: 'PAT10', starts_on: '2026-10-01', ends_on: null, status: 'active', verified_at: now },
+          { id: 'c9', company_entity_id: CO, program_id: PROG, affiliate_id: DEE, code: 'DEE10', starts_on: '2026-10-01', ends_on: null, status: 'active', verified_at: now }],
+        affiliate_payout_accounts: [{ company_entity_id: CO, affiliate_id: DEE, provider: 'paypal', payout_email: ' Dee@Pay.invalid ' }],
+        affiliate_messages: [],
+        affiliate_message_templates: [{ id: 't1', company_entity_id: CO, program_id: PROG, subject: 'New drop', body: 'Hi {first_name}, {code} works Friday. {link}', updated_at: now }],
+      };
+      const SENDER = { status: 200, body: { ok: true, via: 'Gmail', connection_id: 'conn-g', choices: null, blocked: null, senders: [{ connection_id: 'conn-g', label: 'Gmail' }] } };
+      const card = (n) => ({ status: 200, body: { ok: true, action: { id: `00000000-0000-4000-8000-0000000000b${n}`, capability: 'send_affiliate_message', via: 'Gmail' } } });
+      const done = (n) => ({ status: 200, body: { ok: true, status: 'done', action_id: `00000000-0000-4000-8000-0000000000b${n}`, evidence: `m-${n}`, via: 'Gmail' } });
+      const openAm = async (answers, tbl = amTables) => {
+        const pg = await suite.open('/v2/affiliates/index.html', tbl, { ready, rpc: ctRpc, edge: { 'silo-action-run': answers } });
+        pg.on('pageerror', (e) => errors.push(e.message));
+        await closeDialog(pg);
+        await pg.click('#tabs [data-tab="comms"]');
+        await pg.waitForFunction(() => !!document.querySelector('#outreachBody [data-act="comms-tab"][data-k="affiliates"]'), null, { timeout: 5000 });
+        await pg.click('#outreachBody [data-act="comms-tab"][data-k="affiliates"]');
+        await pg.waitForFunction(() => /Pat Trails/.test(document.getElementById('outreachBody')?.textContent || ''), null, { timeout: 5000 });
+        return pg;
+      };
+      const am = await openAm([SENDER, card(1), done(1), card(2), done(2)]);
+      const listText = await text(am, '#outreachBody');
+      R.ok('Outreach lists the program’s current affiliates, not an ended one', /Pat Trails/.test(listText) && /Dee Social/.test(listText) && !/Tom Ended/.test(listText));
+      R.ok('one who joined by DM shows the PayPal email SILO will write to', /dee@pay\.invalid · PayPal email/.test(listText));
+      await am.click('#outreachBody [data-act="am-pick-active"]');
+      R.eq(await am.$$eval('#outreachBody [data-act="am-pick"]:checked', (n) => n.map((e) => e.dataset.id).sort()), [AFF, DEE].sort(), 'All active ticks the active ones, not the paused one');
+      await am.click('#outreachBody [data-act="am-compose"]');
+      await am.waitForSelector('#amCompose', { timeout: 5000 });
+      R.ok('the message is written once, from your mailbox', /Gmail/.test(await text(am, '#amCompose')));
+      await am.selectOption('#amTpl', 't1');
+      await am.waitForFunction(() => document.getElementById('amSubject')?.value === 'New drop', null, { timeout: 3000 });
+      await am.waitForFunction(() => /Hi Pat, PAT10 works Friday\. https:\/\/brand\.invalid\/discount\/PAT10/.test(document.querySelector('#amCompose .af-am-preview')?.textContent || ''), null, { timeout: 3000 }).catch(() => {});
+      R.ok('a saved message fills in, and the preview is the first person’s own copy', /Hi Pat, PAT10 works Friday\./.test(await text(am, '#amCompose .af-am-preview')));
+      await am.click('#amCompose [data-act="am-send"]');
+      await am.waitForFunction(() => /Sent 2 of 2/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 8000 }).catch(() => {});
+      R.has(await am.evaluate(() => document.getElementById('status')?.textContent || ''), 'Sent 2 of 2', 'one press sends each person their own email and says how many went');
+      const queued = await am.evaluate(() => (window.__QUERIES__ || []).filter((q) => q.table === 'affiliate_messages' && q.rows).flatMap((q) => q.rows));
+      R.eq(queued.map((r) => r.recipient_email).sort(), ['dee@pay.invalid', 'pat@creator.invalid'], 'one row per person, to the address SILO holds (the PayPal email for the DM joiner)');
+      R.ok('each body is that person’s own, filled in', queued.some((r) => /Hi Dee, DEE10 works Friday/.test(r.body)) && queued.some((r) => /Hi Pat, PAT10/.test(r.body)));
+      R.ok('one press, one group', new Set(queued.map((r) => r.send_group)).size === 1);
+      const calls = await am.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-action-run').map((c) => c.body));
+      R.ok('each is a send_affiliate_message card from the mailbox shown, then run', calls.filter((b) => b.capability === 'send_affiliate_message' && b.inputs?.connection_id === 'conn-g').length === 2 && calls.filter((b) => b.action_id).length === 2);
+      await am.close();
+
+      // A refused card stops the run, and what is left waits as Send the rest.
+      const left = await openAm([SENDER, { status: 409, body: { error: 'Ask SILO actions are not enabled for this workspace.' } }], { ...amTables,
+        affiliate_messages: [{ id: 'q1', company_entity_id: CO, program_id: PROG, affiliate_id: AFF, send_group: 'g0', recipient_email: 'pat@creator.invalid', subject: 's', body: 'b', state: 'queued', created_by: 'test-user', created_at: now }] });
+      R.ok('rows a closed tab left behind wait as Send the rest', !!(await left.$('#amRest [data-act="am-rest"]')));
+      await left.click('#amRest [data-act="am-rest"]');
+      await left.waitForFunction(() => /not sent yet/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+      R.has(await left.evaluate(() => document.getElementById('status')?.textContent || ''), 'not enabled', 'a refusal stops the run and says why');
+      await left.close();
+
+      // People: Email sits beside Pause and Resume.
+      const ppl = await suite.open('/v2/affiliates/index.html', amTables, { ready, rpc: ctRpc, edge: { 'silo-action-run': [SENDER] } });
+      ppl.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(ppl);
+      await ppl.click('#peopleSubtabs [data-k="affiliates"]').catch(() => {});
+      await ppl.waitForSelector(`#affiliatesBody [data-act="aff-pick"][data-id="${AFF}"]`, { timeout: 5000 });
+      await ppl.click(`#affiliatesBody [data-act="aff-pick"][data-id="${AFF}"]`);
+      R.ok('People offers Email for the picked affiliates', !!(await ppl.$('#affiliatesBody [data-act="aff-email"]')));
+      await ppl.click('#affiliatesBody [data-act="aff-email"]');
+      await ppl.waitForSelector('#amCompose', { timeout: 5000 }).catch(() => {});
+      R.ok('and it opens the composer on Outreach with them in it', /Email 1 affiliate/.test(await text(ppl, '#outreachBody')));
+      await ppl.close();
     }
 
     R.eq(errors, [], 'no page errors on any affiliate page');
