@@ -3983,10 +3983,13 @@ function renderOutreach() {
     // Which mailbox the rest go from is asked again, never assumed: the
     // first press's choice was not kept, and with two mailboxes a silent
     // default would send from one nobody picked.
+    // One mailbox: the button names it, so a resume never sends from a
+    // mailbox the person did not see (the first one may have been removed).
+    const amSoleLabel = () => esc(snd?.senders?.[0]?.label || snd?.via || 'your mailbox');
     const restFrom = (snd?.senders || []).length > 1
       ? `<select class="bcn-field" id="amRestFrom" aria-label="Send from"><option value="">Send from…</option>${snd.senders.map((m) => `<option value="${esc(m.connection_id || '')}">${esc(m.label)}</option>`).join('')}</select>`
       : '';
-    const rest = !S.amRun && amPending.length ? `<div class="af-mailbox" id="amRest"><div class="af-mailbox-row"><span><strong>${num(amPending.length)}</strong> not sent yet from an earlier send</span>${pill('Waiting', 'warn')}<span class="af-mailbox-acts">${sendable ? restFrom : ''}${btn('Discard', 'am-discard', {}, 'ghost', { confirm: true, confirmText: 'Click again: they will not be sent' })}${sendable ? btn(`Send the rest ${num(amPending.length)}`, 'am-rest', {}, 'primary') : ''}</span></div></div>` : '';
+    const rest = !S.amRun && amPending.length ? `<div class="af-mailbox" id="amRest"><div class="af-mailbox-row"><span><strong>${num(amPending.length)}</strong> not sent yet from an earlier send</span>${pill('Waiting', 'warn')}<span class="af-mailbox-acts">${sendable ? restFrom : ''}${btn('Discard', 'am-discard', {}, 'ghost', { confirm: true, confirmText: 'Click again: they will not be sent' })}${sendable ? btn(`Send the rest ${num(amPending.length)}${restFrom ? '' : ` from ${amSoleLabel()}`}`, 'am-rest', {}, 'primary') : ''}</span></div></div>` : '';
     const compose = S.amCompose && !S.amRun ? amComposer(sendable) : '';
     const active = amList.filter((a) => a.status === 'active');
     const head = MANAGE ? `<div class="af-ctl">${S.amSel.size ? `<span class="af-mono">${num(S.amSel.size)} selected</span>` : ''}${active.length ? btn(`All ${num(active.length)} active`, 'am-pick-active') : ''}${S.amSel.size ? btn('Clear', 'am-pick-none') : ''}<span class="af-ctl-gap"></span>${S.amSel.size ? btn(`Email ${num(S.amSel.size)} ›`, 'am-compose', {}, 'primary') : ''}</div>` : '';

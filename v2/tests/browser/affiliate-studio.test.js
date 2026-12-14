@@ -166,6 +166,8 @@ const MUTATIONS = {
   // A failed batch leaves the earlier batches queued beside the retry's.
   amnocleanup: ['/affiliates/studio.js', "      try { must(await db.from('affiliate_messages').delete().eq('send_group', group).eq('state', 'queued').eq('company_entity_id', CO)); } catch { /* shown as Send the rest */ }\n", ""],
   // A second press queues the same people again while the first still waits.
+  // With one mailbox left, Send the rest sends without saying from which.
+  amrestunnamed: ['/affiliates/studio.js', "${restFrom ? '' : ` from ${amSoleLabel()}`}", ""],
   amdupqueue: ['/affiliates/studio.js', "    if (waiting) throw new Error(`${num(waiting)} from an earlier send are still waiting: send or discard them first.`);\n", ""],
   // A tab drawn before anything was read throws on the missing data.
   earlyrender: ['/affiliates/studio.js', '  if (S.d === undefined) return;\n', ''],
@@ -5539,6 +5541,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       const left = await openAm([SENDER, { status: 409, body: { error: 'Ask SILO actions are not enabled for this workspace.' } }], { ...amTables,
         affiliate_messages: [{ id: 'q1', company_entity_id: CO, program_id: PROG, affiliate_id: AFF, send_group: 'g0', recipient_email: 'pat@creator.invalid', subject: 's', body: 'b', state: 'queued', created_by: 'test-user', created_at: now }] });
       R.ok('rows a closed tab left behind wait as Send the rest', !!(await left.$('#amRest [data-act="am-rest"]')));
+      R.ok('with one mailbox, Send the rest names the mailbox it sends from', /Send the rest 1 from Gmail/.test(await text(left, '#amRest [data-act="am-rest"]')));
       await left.click('#amRest [data-act="am-rest"]');
       await left.waitForFunction(() => /not sent yet/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
       R.has(await left.evaluate(() => document.getElementById('status')?.textContent || ''), 'not enabled', 'a refusal stops the run and says why');
