@@ -1622,6 +1622,10 @@ function render() {
     if (body) body.innerHTML = card('Start here', `<p>No affiliate program exists for this company yet.</p>${MANAGE ? btn('Create a program', 'new-program', {}, 'primary') : '<p class="af-muted">Ask someone with Affiliate Studio access to create one.</p>'}`);
     return;
   }
+  // Nothing read yet: a tab pressed while the first read is still out, or
+  // a first read that a later one replaced, draws nothing here -- the read
+  // still out draws the page when it lands.
+  if (S.d === undefined) return;
   for (const r of (PANEL_RENDERERS[S.tab] || PANEL_RENDERERS.overview)) r();
   const panel = document.querySelector(`[data-panel="${PANEL_OF[S.tab] || 'overview'}"]`);
   const first = $(FIRST_BODY[PANEL_OF[S.tab]] || '');
