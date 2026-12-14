@@ -1,4 +1,4 @@
--- ── Today, live: event sources and events (20261214070000) ──
+-- ── Today, live: event sources and events (20261214070000, 20261214090000) ──
 -- An event row is visible to the whole workspace, so it must carry no record
 -- content and only the trigger may write it. Reads catalogs only: a plain
 -- table reference resolves at PLAN time and would abort this file between a
@@ -38,6 +38,8 @@ select
      and not exists (select 1 from pg_publication_tables
                       where pubname = 'supabase_realtime' and schemaname = 'public' and tablename = 'silo_today_events')
       then 'BROKEN: Today events are not published to Realtime -- the canvas goes stale'
+    when to_regprocedure('public.silo_today_strip_stamps(jsonb)') is null
+      then 'MISSING: silo_today_strip_stamps (20261214090000 not applied) -- every sync batch reads as an update'
     when to_regclass('public.payment_requests') is not null
      and not exists (select 1 from pg_trigger t
                       where t.tgrelid = to_regclass('public.payment_requests') and t.tgname = 'silo_today_event_upd')

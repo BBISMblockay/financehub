@@ -20,10 +20,11 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MIGRATION = new URL('../../supabase/migrations/20261214070000_silo_today_events.sql', import.meta.url);
+const MIGRATION2 = new URL('../../supabase/migrations/20261214090000_silo_today_events_run_stamps.sql', import.meta.url);
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_today_events.sql', import.meta.url);
 
 const MUT = process.env.SILO_TODAY_EVENTS_MUTATION || '';
-const MUTS = ['noexcept', 'noopcounts', 'anycompany', 'writegrant', 'rowlevel', 'personless'];
+const MUTS = ['noexcept', 'noopcounts', 'anycompany', 'writegrant', 'rowlevel', 'personless', 'stampslist'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -50,6 +51,24 @@ function mutate(sql) {
       "       where n.company_entity_id is not null\n       group by 1, n;");
   }
   if (MUT === 'personless') swap('  v_person boolean := auth.uid() is not null;', '  v_person boolean := false;');
+  return sql;
+}
+// The second file replaces the trigger body; a mutation of the body lands in
+// whichever file now defines it. stampslist puts back the four-name list.
+function mutate2(sql) {
+  const swap = (from, to) => {
+    if (!sql.includes(from)) throw new Error(`mutation ${MUT} could not find its target`);
+    sql = sql.split(from).join(to);
+  };
+  if (MUT === 'stampslist') {
+    swap("     and e.key !~ '_(checked|synced|seen|refreshed|fetched|ingested|imported|polled)_at$'\n     and e.key !~ '(^|_)(batch|run)_id$'\n", '');
+  }
+  if (['noexcept', 'noopcounts', 'rowlevel', 'personless'].includes(MUT)) {
+    const keep = MUT;
+    sql = mutate(sql.replaceAll('public.silo_today_strip_stamps(to_jsonb(x))', "to_jsonb(x) - 'updated_at' - 'synced_at' - 'last_synced_at' - 'last_seen_at'")
+      .replaceAll('public.silo_today_strip_stamps(to_jsonb(y))', "to_jsonb(y) - 'updated_at' - 'synced_at' - 'last_synced_at' - 'last_seen_at'"));
+    void keep;
+  }
   return sql;
 }
 
@@ -89,7 +108,7 @@ create table public.entities (id uuid primary key);
 insert into public.entities (id) values ('${A}'), ('${B}');
 -- Two watched tables that exist here, one (po_headers) with no company column.
 create table public.payment_requests (id serial primary key, company_entity_id uuid, workflow_status text,
-  vendor_name text, updated_at timestamptz default now());
+  vendor_name text, updated_at timestamptz default now(), sync_batch_id uuid, paid_at_checked_at timestamptz);
 create table public.po_headers (id serial primary key, po_name text);
 -- A second watched table whose company column sits elsewhere in the row.
 create table public.launch_tasks (title text, id serial primary key, extra jsonb, company_entity_id uuid);
@@ -98,11 +117,14 @@ grant usage on sequence public.payment_requests_id_seq to authenticated;
 `);
 
 const migrationSql = mutate(await readFile(MIGRATION, 'utf8'));
+const migration2Sql = mutate2(await readFile(MIGRATION2, 'utf8'));
 
 test('A  applies twice and attaches only where it can', async () => {
   await db.exec('reset role;');
   await db.exec(migrationSql);
+  await db.exec(migration2Sql);
   await db.exec(migrationSql);
+  await db.exec(migration2Sql);
   assert.equal((await one('select count(*)::int as n from public.silo_today_event_sources')).n, 10, 'a replay re-ships the same sources');
   const t = await rows(`select tgname from pg_trigger where tgrelid = 'public.payment_requests'::regclass and not tgisinternal order by 1`);
   assert.deepEqual(t.map((r) => r.tgname).join(','), 'silo_today_event_ins,silo_today_event_upd', 'payment_requests is watched, once');
@@ -144,6 +166,9 @@ test('C  an update counts only rows whose content moved', async () => {
   await clear();
   await db.exec(`update public.payment_requests set updated_at = now() + interval '1 hour' where company_entity_id = '${A}'`);
   assert.equal((await events()).length, 0, 'a stamp-only upsert is no event');
+  // What the order sync does on production every run.
+  await db.exec(`update public.payment_requests set sync_batch_id = gen_random_uuid(), paid_at_checked_at = now() where company_entity_id = '${A}'`);
+  assert.equal((await events()).length, 0, 'a new batch id and a re-check stamp are no event');
   await db.exec(`update public.payment_requests set workflow_status = case when vendor_name in ('V1','V2') then 'approved' else workflow_status end, updated_at = now()
     where company_entity_id = '${A}'`);
   const e = await events();
