@@ -17,3 +17,11 @@ additive. They are refreshed by hash, never purged.
 The function is SECURITY INVOKER on purpose — only the service role calls it,
 and the service role already bypasses RLS, so a definer here would be a second
 way into `sales_by_day` for anybody who ever gained EXECUTE.
+
+It takes `pg_advisory_xact_lock` on company + shop + source before the delete.
+Atomicity alone is not enough: two rebuilds of one day (the nightly run and the
+minute refresh, each from its own fetch) would otherwise interleave so that the
+later one's DELETE never sees the earlier one's INSERT, and a line cancelled
+between the fetches survives both swaps. Keyed per shop rather than per window
+because rebuild windows overlap partially. Proved by
+`scripts/tests/sales-day-swap-concurrency.test.mjs`, two real connections.

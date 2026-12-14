@@ -17,6 +17,16 @@ only — refund rows are dated by their own date, are immutable and additive, an
 are refreshed by `row_hash` instead. An abandoned stage is cleaned up after six
 hours. Migration `20261214190000`.
 
+Atomic was not the whole promise, and the review of the PR caught the rest: the
+nightly run and the minute refresh can rebuild one day at once, each from its
+own fetch. Without a lock the later swap's DELETE starts before the earlier one
+commits, so its snapshot never holds the earlier run's rows — it deletes the
+old rows, upserts its own, and a line cancelled between the two fetches stays
+sold for ever, with each swap still perfectly atomic. The swap now takes a
+transaction-scoped advisory lock on company + shop + source before its delete.
+`scripts/tests/sales-day-swap-concurrency.test.mjs` reproduces that race
+against the unlocked function on real PostgreSQL, two sessions.
+
 Not changed: the initial history backfill still purges a 60-day window and
 upserts into it. That import creates days rather than replacing live ones, and
 no reader is watching a window that does not exist yet.

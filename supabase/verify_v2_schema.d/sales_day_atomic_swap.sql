@@ -24,5 +24,8 @@ select
     when pg_get_functiondef(to_regprocedure('public.shopify_commit_sales_day_rebuild(uuid, uuid, text, text, date, date)'))
          not like '%d.day_date >= p_start%'
       then 'BROKEN: the swap no longer bounds its delete to the rebuilt window'
+    when pg_get_functiondef(to_regprocedure('public.shopify_commit_sales_day_rebuild(uuid, uuid, text, text, date, date)'))
+         not like '%pg_advisory_xact_lock%'
+      then 'BROKEN: the swap takes no per-shop lock, so the nightly run and the minute refresh can rebuild one day at once and leave behind a row neither of them built'
     else 'ok'
   end as sales_day_atomic_swap_check;

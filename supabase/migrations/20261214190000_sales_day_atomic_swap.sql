@@ -85,6 +85,26 @@ begin
     raise exception 'shopify_commit_sales_day_rebuild: a token, a company, a shop, a source and a window are all required';
   end if;
 
+  -- ONE swap per shop and source at a time.
+  --
+  -- Atomic is not enough on its own, and this is the fault the review of this
+  -- PR found: the nightly run and the minute refresh can rebuild the same day
+  -- at once, each from its own fetch. Without this lock the second swap's
+  -- DELETE begins before the first commits, so its snapshot never sees the
+  -- rows the first inserted; it deletes the OLD rows (already gone) and then
+  -- upserts its own, which refreshes a matching hash but cannot remove one the
+  -- first run invented -- a line cancelled between the two fetches stays in the
+  -- day for ever. Taken BEFORE the delete, the later swap starts its delete
+  -- after the earlier one commits and therefore sees everything it wrote.
+  --
+  -- Transaction-scoped, so it is released by the commit or the rollback and
+  -- never by this function. Keyed on company + shop + source rather than the
+  -- window: rebuild windows overlap partially, and a per-shop queue of two is
+  -- cheaper than reasoning about which ranges intersect.
+  perform pg_advisory_xact_lock(
+    hashtextextended(p_company::text || '|' || p_shop || '|' || p_source, 0)
+  );
+
   select count(*) into v_staged
     from public.sales_by_day_rebuild s
    where s.token = p_token;
@@ -109,13 +129,22 @@ begin
     taxes, shipping, total_sales,
     shop_domain, sync_batch_id, synced_at, row_hash
   )
+  --
+  -- coalesce on the three NOT NULL columns that carry a DEFAULT:
+  -- jsonb_populate_record returns NULL for a key the json does not hold, and
+  -- an explicit NULL does not take a column's default, so a row missing one
+  -- would be refused where the old PostgREST upsert simply omitted the column.
+  -- The sync always sends all three; this is what keeps that from being
+  -- load-bearing. day_date is deliberately NOT coalesced: a row that does not
+  -- say which day it is should fail loudly, not land on today.
   select distinct on (r.row_hash)
-         r.company_entity_id, r.location_tag, r.location_name, r.source, r.day_date,
+         r.company_entity_id, coalesce(r.location_tag, 'online'), r.location_name,
+         coalesce(r.source, p_source), r.day_date,
          r.product_name, r.sku, r.product_type, r.vendor_original,
          r.total_quantity_sold, r.total_orders,
          r.total_gross_sales, r.total_discounts, r.total_refunds, r.total_net_sales,
          r.taxes, r.shipping, r.total_sales,
-         r.shop_domain, r.sync_batch_id, r.synced_at, r.row_hash
+         r.shop_domain, r.sync_batch_id, coalesce(r.synced_at, now()), r.row_hash
     from public.sales_by_day_rebuild s
     cross join lateral jsonb_populate_record(null::public.sales_by_day, s.row) r
    where s.token = p_token

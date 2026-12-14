@@ -1925,6 +1925,22 @@ jobs:
       - name: Interleave two sessions against the workspace membership functions
         run: node scripts/tests/workspace-settings-concurrency.test.mjs
 
+      # One day, two rebuilds. The swap in 20261214190000 is atomic, and
+      # atomic alone still let the LATER rebuild leave a row it never built:
+      # its delete began before the earlier swap committed, so its snapshot
+      # never held the earlier run's rows. A line cancelled between the two
+      # fetches then stayed sold for ever. Reproduced here against the
+      # unlocked function; PGlite, being one connection, cannot reach it.
+      - name: Interleave two rebuilds of the same sales day
+        run: |
+          node scripts/tests/sales-day-swap-concurrency.test.mjs
+          if SALES_SWAP_MUTATION=swap-lock-removed node scripts/tests/sales-day-swap-concurrency.test.mjs > /tmp/sales-swap-race.log 2>&1; then
+            cat /tmp/sales-swap-race.log
+            echo "::error::the swap survived losing its per-shop lock -- the race it prevents is untested"
+            exit 1
+          fi
+          grep -q 'never produced' /tmp/sales-swap-race.log || { cat /tmp/sales-swap-race.log; echo "::error::swap-lock-removed failed for the wrong reason"; exit 1; }
+
       # A concurrency test that cannot fail is the most expensive kind of
       # reassurance: the interleaving still happens, the guards are simply not
       # what stops it. These remove one lock each and REQUIRE the suite to go
