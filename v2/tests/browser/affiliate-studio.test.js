@@ -169,6 +169,8 @@ const MUTATIONS = {
   // With one mailbox left, Send the rest sends without saying from which.
   amrestunnamed: ['/affiliates/studio.js', "${restFrom ? '' : ` from ${amSoleLabel()}`}", ""],
   amdupqueue: ['/affiliates/studio.js', "    if (waiting) throw new Error(`${num(waiting)} from an earlier send are still waiting: send or discard them first.`);\n", ""],
+  // An import's empty code cell shows nothing until something is typed.
+  impfocuslist: ['/affiliates/studio.js', "  if (!el || (el.value || '').trim()) return;", "  if (!el || true) return;"],
   // A tab drawn before anything was read throws on the missing data.
   earlyrender: ['/affiliates/studio.js', '  if (S.d === undefined) return;\n', ''],
   // ── Access: a grant may name one program, a share may name creators ──
@@ -5608,6 +5610,20 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await ppl.waitForSelector('#amCompose', { timeout: 5000 }).catch(() => {});
       R.ok('and it opens the composer on Outreach with them in it', /Email 1 affiliate/.test(await text(ppl, '#outreachBody')));
       await ppl.close();
+
+      // Import reps: an empty code cell lists the store's codes on focus.
+      const imp = await suite.open('/v2/affiliates/index.html', amTables, { ready, rpc: ctRpc, edge: { 'silo-action-run': [SENDER],
+        'affiliate-invite': [{ status: 200, body: { status: 'ok', codes: [{ code: 'SPRING20', basic: true, discount_percent: 20, taken_by: null }], next: null } }] } });
+      imp.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(imp);
+      await imp.click('#peopleSubtabs [data-k="affiliates"]').catch(() => {});
+      await imp.click('[data-act="rep-import-open"]');
+      await imp.waitForSelector('#impCode0', { timeout: 5000 });
+      await imp.focus('#impCode0');
+      await imp.waitForFunction(() => /SPRING20/.test(document.getElementById('impSug0')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+      R.ok('an empty code cell lists the store’s codes without typing', /SPRING20/.test(await imp.evaluate(() => document.getElementById('impSug0')?.textContent || '')));
+      R.ok('by asking for the newest, not a guessed name', await imp.evaluate(() => window.__EDGE_CALLS__.some((c) => c.name === 'affiliate-invite' && c.body?.action === 'list_shopify_codes' && !c.body.q)));
+      await imp.close();
     }
 
     // A tab pressed while the first read is still out: the first read is

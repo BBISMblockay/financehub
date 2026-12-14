@@ -8103,7 +8103,7 @@ async function impSearch(i, q) {
   box.hidden = false;
   box.innerHTML = codes.length
     ? codes.map((c) => impSugItem(i, c)).join('')
-    : '<div class="af-impsug-note">No code like that in your store, so SILO will make it.</div>';
+    : `<div class="af-impsug-note">${q ? 'No code like that in your store, so SILO will make it.' : 'Your store has no discount codes yet, so SILO will make one.'}</div>`;
 }
 // A pasted block fills ROWS, so a brand can bring a spreadsheet over without
 // touching a format: the same reader the CSV upload uses. More than the cap is
@@ -8141,6 +8141,14 @@ document.addEventListener('input', (ev) => {
   clearTimeout(impSearchTimer);
   if (q.length < 2) { impCloseSug(i); return; }
   impSearchTimer = setTimeout(() => { impSearch(i, q).catch(() => impCloseSug(i)); }, 350);
+});
+// An empty code cell lists the store's newest codes the moment it is
+// focused, so a brand moving over sees its codes without guessing a name.
+document.addEventListener('focusin', (ev) => {
+  const el = ev.target.closest?.('.af-impsearch');
+  if (!el || (el.value || '').trim()) return;
+  const i = Number(el.dataset.i);
+  impSearch(i, '').catch(() => impCloseSug(i));
 });
 // mousedown, not click: the input's blur must not take the list away first.
 document.addEventListener('mousedown', (ev) => {
