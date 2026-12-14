@@ -48,6 +48,19 @@
        It reads as Beacon's own KPI band: one dark strip, figures in IBM Plex
        Mono. Same ids, same three tiles -- the markup and the script that
        fills them are untouched. */
+    .int-reconnect {
+      border: 1px solid var(--bcn-warn); border-radius: 12px;
+      background: color-mix(in srgb, var(--bcn-warn) 8%, transparent);
+      padding: 14px 16px; margin-bottom: 16px;
+    }
+    .int-reconnect--expired { border-color: var(--bcn-neg); background: color-mix(in srgb, var(--bcn-neg) 8%, transparent); }
+    .int-reconnect-head { display: flex; align-items: center; gap: 10px; }
+    .int-reconnect-title { font-weight: 700; }
+    .int-reconnect-list { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 6px; }
+    .int-reconnect-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
+    .int-reconnect-who { font-weight: 600; }
+    .int-reconnect-when { font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 12px; }
+
     .int-summary-band {
       display: grid;
       grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
@@ -639,6 +652,15 @@
       </header>
 
       <div class="bcn-status" id="status" hidden></div>
+
+      <!-- Grants that end on a date a person has to act on. Hidden unless one
+           is inside thirty days, so the page looks the same on a good day. -->
+      <section class="int-reconnect" id="reconnectCard" hidden>
+        <div class="int-reconnect-head">
+          <span class="int-reconnect-title" id="reconnectTitle"></span>
+        </div>
+        <ul class="int-reconnect-list" id="reconnectList"></ul>
+      </section>
 
       <div class="int-page">
         <div class="int-summary-band" id="int-summary-band">
@@ -1546,6 +1568,7 @@
       refreshBootstrapJobs();
       loadQboConnection();
       loadStripe();
+      loadReconnects();
 
       /** The onboarding pilot's way back, or null. Fresh (30 minutes), for
        *  THIS workspace, and consumed whether or not it is used so a stale
@@ -4760,6 +4783,51 @@
       'meta', 'created_at', 'updated_at', 'created_by', 'updated_by',
       'location_tracking_enabled',
     ].join(',');
+
+    /** Grants whose end date needs a person, read from
+     *  silo_connection_expiry_v (20261214220000). The view is a definer
+     *  wrapper scoped to the active workspace, so there is nothing to filter
+     *  here; a failure leaves the banner hidden rather than shouting at a
+     *  workspace about a read that did not land. */
+    async function loadReconnects() {
+      const card = document.getElementById('reconnectCard');
+      if (!card) return;
+      const { data, error } = await db
+        .from('silo_connection_expiry_v')
+        .select('connection_id,provider_label,account_label,reconnect_at,days_left,state')
+        .in('state', ['due', 'expired'])
+        .order('reconnect_at');
+      if (error || !data || !data.length) { card.hidden = true; return; }
+
+      const expired = data.filter((r) => r.state === 'expired').length;
+      card.classList.toggle('int-reconnect--expired', expired > 0);
+      document.getElementById('reconnectTitle').textContent = data.length === 1
+        ? (expired ? '1 connection needs you to sign in again' : '1 connection needs you to sign in again soon')
+        : `${data.length} connections need you to sign in again`;
+
+      const fmt = (iso) => {
+        const d = new Date(iso);
+        return Number.isNaN(d.getTime()) ? '' : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+      };
+      const list = document.getElementById('reconnectList');
+      list.textContent = '';
+      for (const r of data) {
+        const li = document.createElement('li');
+        const who = document.createElement('span');
+        who.className = 'int-reconnect-who';
+        who.textContent = r.account_label
+          ? `${r.provider_label} \u00b7 ${r.account_label}`
+          : r.provider_label;
+        const when = document.createElement('span');
+        when.className = 'int-reconnect-when';
+        when.textContent = r.state === 'expired'
+          ? `expired ${fmt(r.reconnect_at)}`
+          : `${r.days_left} day${r.days_left === 1 ? '' : 's'} left \u00b7 ${fmt(r.reconnect_at)}`;
+        li.append(who, when);
+        list.appendChild(li);
+      }
+      card.hidden = false;
+    }
 
     async function loadQboConnection() {
       if (!_co?.id) return;

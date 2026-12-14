@@ -158,6 +158,12 @@
                 <span class="ws-you" id="companyCount"></span>
               </div>
               <p class="plat-note">Directory of every tenant on this SILO project. Rows with no owner admin are flagged.</p>
+              <div class="bcn-card" id="cardExpiring" hidden>
+                <div class="bcn-card-header"><h2>Grants expiring</h2><span class="ws-you" id="expiringCount"></span></div>
+                <div class="bcn-card-body" style="padding:0">
+                  <div id="tblExpiring" role="list" aria-label="Grants expiring"></div>
+                </div>
+              </div>
               <div id="tblCompanies" role="list" aria-label="Companies"></div>
             </section>
 
@@ -401,6 +407,46 @@
     } finally { setInterestBusy(false); }
   }
 
+  /** Every workspace's expiring grants, from silo_connection_expiry_all_v
+   *  (20261214220000). The view answers a platform admin and nobody else, so
+   *  this card simply stays hidden for anyone it refuses -- and for the good
+   *  case where nothing is expiring at all. */
+  async function loadExpiring() {
+    const card = el('cardExpiring');
+    if (!card) return;
+    const { data, error } = await db
+      .from('silo_connection_expiry_all_v')
+      .select('connection_id,company_title,provider,account_label,reconnect_at,days_left,state')
+      .in('state', ['due', 'expired'])
+      .order('reconnect_at');
+    if (error || !data || !data.length) { card.hidden = true; return; }
+
+    el('expiringCount').textContent = `${data.length} inside 30 days`;
+    const box = el('tblExpiring');
+    box.textContent = '';
+    for (const r of data) {
+      const row = document.createElement('div');
+      row.className = r.state === 'expired' ? 'plat-co-row plat-warn' : 'plat-co-row';
+      row.setAttribute('role', 'listitem');
+      const who = document.createElement('div');
+      const title = document.createElement('div');
+      title.className = 'plat-co-title';
+      title.textContent = r.company_title || '—';
+      const sub = document.createElement('div');
+      sub.className = 'plat-co-slug';
+      sub.textContent = r.account_label ? `${r.provider} \u00b7 ${r.account_label}` : r.provider;
+      who.append(title, sub);
+      const when = document.createElement('div');
+      when.className = 'plat-co-end bcn-mono';
+      when.textContent = r.state === 'expired'
+        ? `expired ${String(r.reconnect_at).slice(0, 10)}`
+        : `${r.days_left}d \u00b7 ${String(r.reconnect_at).slice(0, 10)}`;
+      row.append(who, when);
+      box.appendChild(row);
+    }
+    card.hidden = false;
+  }
+
   async function loadCompanies() {
     const { data, error } = await db.rpc('platform_list_companies');
     const root = el('tblCompanies');
@@ -589,9 +635,9 @@
       btn.addEventListener('click', () => showPlatTab(btn.dataset.platTabJump));
     });
 
-    await Promise.all([loadCompanies(), loadInvites(), loadInterest(), loadAccounts()]);
+    await Promise.all([loadCompanies(), loadInvites(), loadInterest(), loadAccounts(), loadExpiring()]);
 
-    el('btnReload').addEventListener('click', () => Promise.all([loadCompanies(), loadInvites(), loadInterest(), loadAccounts()]));
+    el('btnReload').addEventListener('click', () => Promise.all([loadCompanies(), loadInvites(), loadInterest(), loadAccounts(), loadExpiring()]));
     el('accountFilter').addEventListener('change', renderAccounts);
 
     el('interestFilter').addEventListener('change', () => { interestPage = 0; loadInterest(); });
