@@ -62,7 +62,7 @@
     db: null, company: null, root: null, functionsUrl: '',
     checks: [], entries: {}, types: {}, caps: [], marks: [], cards: {},
     history: [], drafts: {}, userId: null, anonKey: '', readAt: null, linking: false,
-    areas: [], focus: null
+    areas: [], focus: null, view: null
   };
   var LOOP = function () { return window.SiloTodayLoop || null; };
 
@@ -866,6 +866,7 @@
     var rest = stage.querySelector('[data-rest]');
     head.textContent = '';
     rest.textContent = '';
+    stage.classList.remove('tc-stage--story');
     var list = live();
     var quiet = ranked().length - list.length;
     // Zoomed into one loop, the page is that loop: its biggest story leads.
@@ -894,34 +895,46 @@
     } else if (!shown.length) {
       head.appendChild(el('div', 'tc-empty', 'Reading this loop…'));
     } else {
-      var lead = shown[0];
-      var top = el('section', 'tc-top');
-      var words = el('div', 'tc-top-words');
-      words.appendChild(el('h2', 'tc-headline', lead.rows[0].headline));
-      if (lead.rows[0].forecast) words.appendChild(el('p', 'tc-trade', lead.rows[0].forecast));
-      top.appendChild(words);
-      // The picture of the first thing the lead names, where SILO has one.
-      var hero = recordsOf(lead.rows[0]).map(function (r) { return S.cards[r.type + '|' + r.key]; })
-        .filter(function (c) { return c && typeof c.image_url === 'string' && IMG_OK.test(c.image_url); })[0];
-      if (hero) {
-        var hi = el('img', 'tc-hero');
-        hi.src = hero.image_url;
-        hi.alt = String(hero.name || '');
-        hi.referrerPolicy = 'no-referrer';
-        top.appendChild(hi);
-      }
-      head.appendChild(top);
-      var g1 = el('div', 'tc-stories');
-      g1.appendChild(story(lead, true));
-      head.appendChild(g1);
-      // The rest: every live story, or only the zoomed area's.
-      var others = shown.slice(1);
-      if (others.length) {
-        var g2 = el('div', 'tc-stories');
-        others.forEach(function (e) { g2.appendChild(story(e, false)); });
-        rest.appendChild(g2);
-      } else if (S.focus) {
-        rest.appendChild(el('div', 'tc-quiet bcn-mono', 'This is the loop\'s only story.'));
+      // ONE SCREEN. The stage holds either the business (headline, the row of
+      // stories, the loop) or ONE story, morphed in from a press: a story
+      // button, a dot or area on the loop, a banner. Nothing below the fold.
+      var open = S.view ? list.filter(function (e) { return e.check.check_key === S.view; })[0] : null;
+      if (S.view && !open && !pending) S.view = null;   // left, or gone quiet
+      stage.classList.toggle('tc-stage--story', !!open);
+      if (open) {
+        var back = el('button', 'tc-back', '← The business');
+        back.type = 'button';
+        back.addEventListener('click', function () { openStory(null); });
+        var bar = el('div', 'tc-story-bar');
+        bar.appendChild(back);
+        bar.appendChild(rail(shown, open.check.check_key));
+        head.appendChild(bar);
+        var one = el('div', 'tc-stories tc-stories--one');
+        one.appendChild(story(open, false));
+        head.appendChild(one);
+      } else {
+        var lead = shown[0];
+        var top = el('section', 'tc-top');
+        var words = el('div', 'tc-top-words');
+        var hl = el('button', 'tc-headline', lead.rows[0].headline);
+        hl.type = 'button';
+        hl.setAttribute('data-open', lead.check.check_key);
+        hl.addEventListener('click', function () { openStory(lead.check.check_key); });
+        words.appendChild(hl);
+        if (lead.rows[0].forecast) words.appendChild(el('p', 'tc-trade', lead.rows[0].forecast));
+        top.appendChild(words);
+        // The picture of the first thing the lead names, where SILO has one.
+        var hero = recordsOf(lead.rows[0]).map(function (r) { return S.cards[r.type + '|' + r.key]; })
+          .filter(function (c) { return c && typeof c.image_url === 'string' && IMG_OK.test(c.image_url); })[0];
+        if (hero) {
+          var hi = el('img', 'tc-hero');
+          hi.src = hero.image_url;
+          hi.alt = String(hero.name || '');
+          hi.referrerPolicy = 'no-referrer';
+          top.appendChild(hi);
+        }
+        head.appendChild(top);
+        head.appendChild(rail(shown, null));
       }
     }
     if (LOOP() && mapHost) {
@@ -930,6 +943,46 @@
     if (quiet) rest.appendChild(el('div', 'tc-quiet bcn-mono', quiet + (quiet === 1 ? ' story is' : ' stories are') + ' left until it moves.'));
     if (broke) rest.appendChild(el('div', 'tc-quiet bcn-mono', broke + (broke === 1 ? ' check' : ' checks') + ' could not be read and ' + (broke === 1 ? 'is' : 'are') + ' not on this page.'));
     renderMotion();
+  }
+
+  /* Every live story as one press each, biggest stake first. */
+  function rail(entries, current) {
+    var r = el('nav', 'tc-rail');
+    r.setAttribute('aria-label', 'Stories');
+    entries.forEach(function (e, i) {
+      var row = e.rows[0];
+      var b = el('button', 'tc-chip' + (e.check.check_key === current ? ' tc-chip--on' : ''));
+      b.type = 'button';
+      b.setAttribute('data-open', e.check.check_key);
+      b.setAttribute('aria-pressed', e.check.check_key === current ? 'true' : 'false');
+      var stake = num(row.stake_usd);
+      b.appendChild(el('i', 'tc-dot ' + (stake === null ? '' : i === 0 && !S.focus ? 'tc-dot--neg' : 'tc-dot--warn')));
+      b.appendChild(el('span', 'tc-chip-t', e.check.title));
+      if (row.stake_label) b.appendChild(el('span', 'tc-chip-v bcn-mono', row.stake_label));
+      if (LOOP() && LOOP().isMoved(e.check.check_key)) b.appendChild(el('span', 'tc-moved bcn-mono', 'Moved'));
+      b.addEventListener('click', function () { openStory(e.check.check_key); });
+      r.appendChild(b);
+    });
+    return r;
+  }
+
+  /* A press morphs the stage: the old view and the new one cross over, so a
+   * story arrives where the business was rather than the page scrolling. */
+  function openStory(key) {
+    S.view = key;
+    var go = function () { render(); };
+    var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (document.startViewTransition && !calm) document.startViewTransition(go);
+    else go();
+  }
+
+  /* On a wide screen the canvas is exactly the window below the header. */
+  function fit() {
+    var wrap = S.root && S.root.closest('.tc-wrap');
+    if (!wrap) return;
+    if (window.innerWidth <= 1100) { wrap.style.height = ''; return; }
+    var top = wrap.getBoundingClientRect().top + window.scrollY;
+    wrap.style.height = Math.max(560, window.innerHeight - top) + 'px';
   }
 
   function shell(root) {
@@ -960,7 +1013,8 @@
     root.appendChild(banners);
     if (LOOP()) {
       LOOP().mount(stage.querySelector('[data-map]'), {
-        onFocus: function (key) { S.focus = key; render(); },
+        onFocus: function (key) { S.focus = key; S.view = null; render(); },
+        onOpen: function (key) { openStory(key); },
         // The card's name once it is read; the loop falls back to the
         // record's own key until then, or for good when it cannot be read.
         nameOf: function (rec) { var c = S.cards[rec.type + '|' + rec.key]; return c && c.name ? c.name : null; }
@@ -1012,6 +1066,8 @@
       S.userId = u && u.data && u.data.user ? u.data.user.id : null;
     } catch (e) { S.userId = null; }
     shell(S.root);
+    fit();
+    window.addEventListener('resize', fit);
     try {
       await loadAll();
     } catch (e) {
