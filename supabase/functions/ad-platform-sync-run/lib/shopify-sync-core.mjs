@@ -2851,6 +2851,147 @@ export async function syncVariantUnitCosts(supabase, connection, {
   }
 }
 
+/**
+ * Rebuild whole DAYS of this shop's sales from Shopify, the only way a day
+ * aggregate can be rebuilt: sales_by_day holds one row per day + location +
+ * SKU over every order of that day, so a refund, an edit or a cancellation
+ * changes an existing row rather than adding to it. Each affected date is
+ * re-fetched in full and this shop's rows for it are replaced.
+ *
+ * Lifted out of runIncrementalSales unchanged (20261214100000) so that the
+ * live refresh the order webhooks drive runs the SAME code: a live number and
+ * a nightly number must never be produced two different ways.
+ */
+/**
+ * One live rebuild: the days a Shopify order webhook said changed, rebuilt
+ * through rebuildSalesDays -- the nightly sync's own code, which is the point.
+ *
+ * What it deliberately does NOT do:
+ *   - it does not advance meta.last_order_sync_at. That watermark belongs to
+ *     the nightly sync's own window; moving it here would let a live rebuild
+ *     of ONE day persuade the nightly run that it has already seen everything
+ *     touched since.
+ *   - it does not write meta.last_sales_sync_at. That stamp is what the
+ *     freshness alarm judges the NIGHTLY run by (scripts/lib/freshness-quiet.mjs),
+ *     and a live refresh writing it would keep the alarm green through a
+ *     nightly sync that had stopped running altogether.
+ *
+ * skuMetaCache is how this stays cheap enough to run every minute: loadSkuMeta
+ * walks the store's whole catalogue, which is a nightly-sized cost. The caller
+ * keeps the serialized map on the connection and hands it back.
+ */
+export async function runLiveDayRefresh(supabase, connection, {
+  days, batchId, skuMetaCache = null, locationContextCache = null,
+} = {}) {
+  const granted = grantedScopes(connection);
+  const missing = scopesMissingForJob(granted, 'incremental_sales');
+  if (missing.length) return { skipped: true, missing };
+
+  const wanted = [...new Set((days || []).filter(Boolean))].sort();
+  if (!wanted.length) return { skipped: true, reason: 'no_days' };
+
+  const syncedAt = new Date().toISOString();
+  const apiVersion = connection.api_version || DEFAULT_API_VERSION;
+  const base = `https://${connection.shop_domain}/admin/api/${apiVersion}`;
+  const headers = {
+    'X-Shopify-Access-Token': connection.access_token,
+    'Content-Type': 'application/json',
+  };
+
+  const locationContext = locationContextCache || await loadLocationContext(supabase, connection, headers, base);
+  const skuMeta = skuMetaCache || await loadSkuMeta(headers, base);
+
+  const built = await rebuildSalesDays(supabase, connection, {
+    dates: wanted, batchId, syncedAt, headers, base, locationContext, skuMeta,
+  });
+
+  return {
+    job_type: 'live_day_refresh',
+    days: wanted,
+    ...built,
+    caches: { skuMeta, locationContext },
+  };
+}
+
+export async function rebuildSalesDays(supabase, connection, {
+  dates, batchId, syncedAt, headers, base, locationContext, skuMeta,
+} = {}) {
+  let rowsUpserted = 0;
+  let daysRebuilt = 0;
+  let ordersUpserted = 0;
+  let orderLinesUpserted = 0;
+  let paymentTerms = addPaymentTermsTally(null, null);
+  let paymentTermsSkipped = null;
+  let paidDates = null;
+  let paidDatesSkipped = null;
+  const skippedTotals = { cancelled_orders: 0, gift_card_lines: 0, no_location_lines: 0, test_orders: 0 };
+  const wanted = [...new Set((dates || []).filter(Boolean))].sort();
+
+  // Rebuild every affected order-date in full: day aggregates can't be patched
+  // incrementally (a refund or edit changes an existing row), so re-fetch all
+  // orders for those dates and replace this shop's rows for them.
+  for (const run of contiguousDateRuns(wanted)) {
+    // Over-fetch one UTC day on each side so shop-local dates are complete.
+    const fetchStart = isoDateOnly(addDays(new Date(`${run.start}T00:00:00Z`), -1));
+    const fetchEnd = isoDateOnly(addDays(new Date(`${run.end}T00:00:00Z`), 1));
+    const orders = await fetchOrdersInWindow(headers, base, fetchStart, fetchEnd);
+
+    const { salesRows, skipped } = ordersToSalesRows({
+      orders,
+      connection,
+      locationMap: locationContext.dbLocationMap,
+      skuMeta,
+      syncedAt,
+      batchId,
+    });
+    for (const key of Object.keys(skippedTotals)) skippedTotals[key] += skipped[key] || 0;
+
+    const keepRows = salesRows.filter((r) =>
+      r.total_orders === 0 || (r.day_date >= run.start && r.day_date <= run.end));
+
+    // Delete-then-insert so removed or edited line items don't leave stale
+    // aggregate rows behind. Scoped to this shop + source + dates, and only
+    // sales rows (total_orders > 0): refund rows on these dates may come from
+    // orders created long ago that this fetch doesn't cover — they're
+    // additive-only (refunds are immutable) and refreshed by hash upsert.
+    const { error: delError } = await supabase
+      .from('sales_by_day')
+      .delete()
+      .eq('company_entity_id', connection.company_entity_id)
+      .eq('shop_domain', connection.shop_domain)
+      .eq('source', SOURCE)
+      .gt('total_orders', 0)
+      .gte('day_date', run.start)
+      .lte('day_date', run.end);
+    if (delError) throw new Error(`sales_by_day rebuild delete failed: ${delError.message}`);
+
+    rowsUpserted += await upsertInChunks(supabase, 'sales_by_day', keepRows, 'row_hash');
+    daysRebuilt += Math.round(
+      (new Date(`${run.end}T00:00:00Z`) - new Date(`${run.start}T00:00:00Z`)) / 86400000,
+    ) + 1;
+
+    const orderFacts = await upsertOrderFacts(supabase, connection, { orders, skuMeta, syncedAt, batchId, shopify: { headers, base } });
+    ordersUpserted += orderFacts.orders_upserted;
+    orderLinesUpserted += orderFacts.order_lines_upserted;
+    paymentTerms = addPaymentTermsTally(paymentTerms, orderFacts.payment_terms);
+    paymentTermsSkipped = paymentTermsSkipped || orderFacts.payment_terms_skipped || null;
+    paidDates = addPaidDatesTally(paidDates, orderFacts.paid_dates);
+    paidDatesSkipped = paidDatesSkipped || orderFacts.paid_dates_skipped || null;
+  }
+
+  return {
+    days_rebuilt: daysRebuilt,
+    sales_rows_upserted: rowsUpserted,
+    orders_upserted: ordersUpserted,
+    order_lines_upserted: orderLinesUpserted,
+    payment_terms: paymentTerms,
+    payment_terms_skipped: paymentTermsSkipped,
+    paid_dates: paidDates,
+    paid_dates_skipped: paidDatesSkipped,
+    rows_skipped: skippedTotals,
+  };
+}
+
 export async function runIncrementalSales(supabase, connection, {
   batchId,
   daysBack = 2,
@@ -2916,67 +3057,16 @@ export async function runIncrementalSales(supabase, connection, {
     pacToday,
   ])].sort();
 
-  let rowsUpserted = 0;
-  let daysRebuilt = 0;
-  let ordersUpserted = 0;
-  let orderLinesUpserted = 0;
-  let paymentTerms = addPaymentTermsTally(null, null);
-  let paymentTermsSkipped = null;
-  let paidDates = null;
-  let paidDatesSkipped = null;
-  const skippedTotals = { cancelled_orders: 0, gift_card_lines: 0, no_location_lines: 0, test_orders: 0 };
-
-  // Rebuild every affected order-date in full: day aggregates can't be patched
-  // incrementally (a refund or edit changes an existing row), so re-fetch all
-  // orders for those dates and replace this shop's rows for them.
-  for (const run of contiguousDateRuns(affectedDates)) {
-    // Over-fetch one UTC day on each side so shop-local dates are complete.
-    const fetchStart = isoDateOnly(addDays(new Date(`${run.start}T00:00:00Z`), -1));
-    const fetchEnd = isoDateOnly(addDays(new Date(`${run.end}T00:00:00Z`), 1));
-    const orders = await fetchOrdersInWindow(headers, base, fetchStart, fetchEnd);
-
-    const { salesRows, skipped } = ordersToSalesRows({
-      orders,
-      connection,
-      locationMap: locationContext.dbLocationMap,
-      skuMeta,
-      syncedAt,
-      batchId,
-    });
-    for (const key of Object.keys(skippedTotals)) skippedTotals[key] += skipped[key] || 0;
-
-    const keepRows = salesRows.filter((r) =>
-      r.total_orders === 0 || (r.day_date >= run.start && r.day_date <= run.end));
-
-    // Delete-then-insert so removed or edited line items don't leave stale
-    // aggregate rows behind. Scoped to this shop + source + dates, and only
-    // sales rows (total_orders > 0): refund rows on these dates may come from
-    // orders created long ago that this fetch doesn't cover — they're
-    // additive-only (refunds are immutable) and refreshed by hash upsert.
-    const { error: delError } = await supabase
-      .from('sales_by_day')
-      .delete()
-      .eq('company_entity_id', connection.company_entity_id)
-      .eq('shop_domain', connection.shop_domain)
-      .eq('source', SOURCE)
-      .gt('total_orders', 0)
-      .gte('day_date', run.start)
-      .lte('day_date', run.end);
-    if (delError) throw new Error(`sales_by_day rebuild delete failed: ${delError.message}`);
-
-    rowsUpserted += await upsertInChunks(supabase, 'sales_by_day', keepRows, 'row_hash');
-    daysRebuilt += Math.round(
-      (new Date(`${run.end}T00:00:00Z`) - new Date(`${run.start}T00:00:00Z`)) / 86400000,
-    ) + 1;
-
-    const orderFacts = await upsertOrderFacts(supabase, connection, { orders, skuMeta, syncedAt, batchId, shopify: { headers, base } });
-    ordersUpserted += orderFacts.orders_upserted;
-    orderLinesUpserted += orderFacts.order_lines_upserted;
-    paymentTerms = addPaymentTermsTally(paymentTerms, orderFacts.payment_terms);
-    paymentTermsSkipped = paymentTermsSkipped || orderFacts.payment_terms_skipped || null;
-    paidDates = addPaidDatesTally(paidDates, orderFacts.paid_dates);
-    paidDatesSkipped = paidDatesSkipped || orderFacts.paid_dates_skipped || null;
-  }
+  const built = await rebuildSalesDays(supabase, connection, {
+    dates: affectedDates, batchId, syncedAt, headers, base, locationContext, skuMeta,
+  });
+  const {
+    sales_rows_upserted: rowsUpserted, days_rebuilt: daysRebuilt,
+    orders_upserted: ordersUpserted, order_lines_upserted: orderLinesUpserted,
+    payment_terms: paymentTerms, payment_terms_skipped: paymentTermsSkipped,
+    paid_dates: paidDates, paid_dates_skipped: paidDatesSkipped,
+    rows_skipped: skippedTotals,
+  } = built;
 
   return {
     job_type: 'incremental_sales',
