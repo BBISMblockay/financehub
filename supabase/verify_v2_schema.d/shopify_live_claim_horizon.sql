@@ -1,3 +1,4 @@
+-- ── Shopify live feed: which days a rebuild may claim (20261214170000) ─────
 -- The live feed claims only days it is FOR. Without this bound a refund on a
 -- Black Friday order queues a 2,500-SKU rebuild inside an edge worker, which
 -- dies on WORKER_RESOURCE_LIMIT and is retried until it burns its attempts,
