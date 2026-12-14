@@ -29,6 +29,10 @@
 //   J  the verify_v2_schema fragment answers ok here, and every statement in it
 //      RUNS -- nothing else in this repo executes a verify fragment before
 //      production does
+//   N  a day is replaced in ONE transaction: the staged rows go in and the
+//      window's old rows go out together, refund rows and other shops and
+//      other days untouched, and the staging is cleared after
+//   O  staging is invisible to a browser and a stale stage is cleaned up
 //
 // Mutations (CI runs each and requires the suite to FAIL):
 //   SHOPIFY_LIVE_DB_MUTATION=settlenow      finishing sets refreshed_at = now(), so a webhook that arrived mid-rebuild is swallowed
@@ -45,6 +49,11 @@
 //   SHOPIFY_LIVE_DB_MUTATION=anyoldclaim    a live rebuild claims a historical day again, and today's sales wait behind a backlog that can only fail
 //   SHOPIFY_LIVE_DB_MUTATION=keepunclaimable a day nothing can claim is kept for ever, so the queue grows a row per historical day ever touched
 //   SHOPIFY_LIVE_DB_MUTATION=pendinganyday  days_pending counts days the live feed has handed to the nightly, so a page reports a backlog that can never drain
+//   SHOPIFY_LIVE_DB_MUTATION=swapkeepsnone   the swap deletes refund rows too, so every refund on a rebuilt day is lost
+//   SHOPIFY_LIVE_DB_MUTATION=swapanyshop     the swap ignores shop and source, so one store's rebuild empties another's day
+//   SHOPIFY_LIVE_DB_MUTATION=swapanyday      the swap ignores the window, so rebuilding today deletes the whole history
+//   SHOPIFY_LIVE_DB_MUTATION=stagestays      the staging is never cleared, so the next rebuild writes the previous one's rows as well
+//   SHOPIFY_LIVE_DB_MUTATION=stagegrant      the staging table keeps Supabase's default grant, so a browser reads another workspace's rows
 //
 // Run: node scripts/tests/shopify-live-refresh-database.test.mjs
 import assert from 'node:assert/strict';
@@ -55,7 +64,8 @@ import { splitSqlStatements } from '../lib/sql-statements.mjs';
 const MUT = process.env.SHOPIFY_LIVE_DB_MUTATION || '';
 const MUTS = ['settlenow', 'nodedupe', 'anyowner', 'syncoffcounts', 'capforever', 'alwayskick',
   'invokerview', 'viewnofilter', 'nomove', 'queuegrant', 'stategrant', 'anyoldclaim',
-  'keepunclaimable', 'pendinganyday'];
+  'keepunclaimable', 'pendinganyday', 'swapkeepsnone', 'swapanyshop', 'swapanyday',
+  'stagestays', 'stagegrant'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -110,6 +120,23 @@ create function public.attach_stamp_company_entity_id_triggers() returns void
 create function public.active_company_id() returns uuid
   language sql stable as $$
     select nullif(current_setting('silo.company', true), '')::uuid $$;
+
+-- sales_by_day as the swap has to find it: these are the columns the sync
+-- writes plus the unique hash the upsert conflicts on. It is NOT created by
+-- the migration under test -- it is older than all of this -- so a column the
+-- swap names and production does not have would fail here exactly as it would
+-- there.
+create table public.sales_by_day (
+  id bigserial primary key,
+  company_entity_id uuid, location_tag text not null default 'online', location_name text,
+  source text not null default 'better_reports', day_date date not null,
+  product_name text, sku text, product_type text, vendor_original text,
+  total_quantity_sold integer, total_orders integer,
+  total_gross_sales numeric, total_discounts numeric, total_refunds numeric,
+  total_net_sales numeric, taxes numeric, shipping numeric, total_sales numeric,
+  shop_domain text, sync_batch_id text, synced_at timestamptz not null default now(),
+  row_hash text);
+create unique index sales_by_day_row_hash_uq on public.sales_by_day (row_hash);
 
 grant select on all tables in schema public to authenticated;
 
@@ -261,6 +288,33 @@ if (MUT === 'anyoldclaim') {
 }
 await db.exec(sql3);
 await db.exec(sql3);
+
+// ---------------------------------------------------------------------------
+let sql4 = await readFile(new URL('../../supabase/migrations/20261214190000_sales_day_atomic_swap.sql', import.meta.url), 'utf8');
+const mutate4 = (find, replace) => {
+  const next = sql4.replace(find, replace);
+  if (next === sql4) throw new Error(`mutation ${MUT} matched nothing; its pattern is stale`);
+  sql4 = next;
+};
+if (MUT === 'swapkeepsnone') {
+  mutate4("     and coalesce(d.total_orders, 0) > 0\n", '');
+}
+if (MUT === 'swapanyshop') {
+  mutate4("     and d.shop_domain = p_shop\n     and d.source = p_source\n", '');
+}
+if (MUT === 'swapanyday') {
+  mutate4("     and d.day_date >= p_start\n     and d.day_date <= p_end;", ';');
+}
+if (MUT === 'stagestays') {
+  mutate4('  delete from public.sales_by_day_rebuild s where s.token = p_token;',
+    '  -- the staging clear, removed');
+}
+if (MUT === 'stagegrant') {
+  mutate4('revoke all on table public.sales_by_day_rebuild from anon, authenticated;',
+    '-- the revoke, removed');
+}
+await db.exec(sql4);
+await db.exec(sql4);
 
 const record = (webhookId, days = [DAY], topic = 'orders/create', shop = SHOP) =>
   one('select public.shopify_webhook_record($1,$2,$3,$4,$5) as out',
@@ -509,11 +563,113 @@ check('I the minute job that drains the queue is scheduled', async () => {
   assert.ok(job, 'the sweep is not scheduled, so a day left dirty is never rebuilt');
 });
 
+// N ── a day is replaced in one transaction ---------------------------------
+const stage = async (token, rows) => {
+  for (const row of rows) {
+    await db.query('insert into public.sales_by_day_rebuild (token, company_entity_id, row) values ($1,$2,$3::jsonb)',
+      [token, A, JSON.stringify(row)]);
+  }
+};
+const salesRow = (over = {}) => ({
+  company_entity_id: A, location_tag: 'online', location_name: 'Online', source: 'shopify_api',
+  day_date: DAY, product_name: 'Tee', sku: 'TEE-1', product_type: 'Apparel', vendor_original: 'BB',
+  total_quantity_sold: 1, total_orders: 1, total_gross_sales: 100, total_discounts: 0,
+  total_refunds: 0, total_net_sales: 100, taxes: 0, shipping: 0, total_sales: 100,
+  shop_domain: SHOP, sync_batch_id: 'b', synced_at: '2026-12-14T06:00:00Z', row_hash: 'h-new',
+  ...over,
+});
+const TOKEN = '44444444-4444-4444-8444-444444444444';
+
+check('N the swap replaces the window and leaves everything else alone', async () => {
+  await db.query('delete from public.sales_by_day');
+  await db.query('delete from public.sales_by_day_rebuild');
+  // What a reader would see half-built: the OLD rows of the day being rebuilt,
+  // a refund row dated inside it, a day outside the window, and another shop.
+  await db.query(`insert into public.sales_by_day
+      (company_entity_id, location_tag, source, day_date, shop_domain, total_orders, total_sales, row_hash)
+    values ($1,'online','shopify_api',$2::date,$3, 4, 87750, 'h-old'),
+           ($1,'online','shopify_api',$2::date,$3, 0, -10, 'h-refund'),
+           ($1,'online','shopify_api',$2::date - 1,$3, 2, 500, 'h-other-day'),
+           ($1,'online','shopify_api',$2::date,'two.myshopify.com', 3, 900, 'h-other-shop'),
+           ($1,'online','better_reports',$2::date,$3, 9, 42, 'h-other-source')`,
+    [A, DAY, SHOP]);
+
+  await stage(TOKEN, [salesRow({ total_sales: 135669 })]);
+  const { out } = await one(
+    'select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date) as out',
+    [TOKEN, A, SHOP, 'shopify_api', DAY, DAY],
+  );
+  assert.equal(out.deleted, 1, 'the day\'s own sales row was not replaced');
+  assert.equal(out.inserted, 1);
+
+  const left = await rows('select row_hash, total_sales from public.sales_by_day order by row_hash');
+  assert.deepEqual(left.map((r) => r.row_hash),
+    ['h-new', 'h-other-day', 'h-other-shop', 'h-other-source', 'h-refund'],
+    'the swap reached past the window it was given');
+  assert.equal(Number(left.find((r) => r.row_hash === 'h-new').total_sales), 135669);
+
+  // Staging is cleared, so the next rebuild cannot write this one's rows too.
+  assert.equal((await one('select count(*)::int as n from public.sales_by_day_rebuild')).n, 0);
+});
+
+check('N a refund row inside the window is refreshed by hash, not duplicated', async () => {
+  await db.query('delete from public.sales_by_day_rebuild');
+  await stage(TOKEN, [salesRow({ row_hash: 'h-refund', total_orders: 0, total_sales: -25 })]);
+  await one('select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date) as out',
+    [TOKEN, A, SHOP, 'shopify_api', DAY, DAY]);
+  const refunds = await rows("select total_sales from public.sales_by_day where row_hash = 'h-refund'");
+  assert.equal(refunds.length, 1, 'the refund row was duplicated');
+  assert.equal(Number(refunds[0].total_sales), -25, 'the refund row was not refreshed');
+});
+
+check('N a day whose orders all went away is emptied, and the window is required', async () => {
+  await db.query('delete from public.sales_by_day_rebuild');
+  const { out } = await one(
+    'select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date) as out',
+    [TOKEN, A, SHOP, 'shopify_api', DAY, DAY],
+  );
+  assert.equal(out.inserted, 0);
+  assert.equal((await one("select count(*)::int as n from public.sales_by_day where row_hash = 'h-new'")).n, 0,
+    'a cancelled day keeps its sales for ever');
+
+  await assert.rejects(
+    db.query('select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date)',
+      [TOKEN, A, SHOP, 'shopify_api', DAY, '2026-12-01']),
+    /window/,
+    'an end before its start was accepted, which deletes nothing and inserts anyway',
+  );
+});
+
+// O ── the staging table ----------------------------------------------------
+check('O staging is invisible to a browser, and a stale stage is cleaned up', async () => {
+  const { relrowsecurity } = await one("select relrowsecurity from pg_class where oid = 'public.sales_by_day_rebuild'::regclass");
+  assert.equal(relrowsecurity, true, 'the staging table has RLS off');
+  for (const role of ['anon', 'authenticated']) {
+    assert.equal(await selectable('sales_by_day_rebuild', role), false, `${role} can read the staging table`);
+    const { ok } = await one(
+      "select has_function_privilege($1, 'public.shopify_commit_sales_day_rebuild(uuid, uuid, text, text, date, date)', 'execute') as ok",
+      [role],
+    );
+    assert.equal(ok, false, `${role} can run the swap, which writes sales_by_day directly`);
+  }
+
+  // A run that died between staging and the swap leaves rows behind.
+  await db.query(`insert into public.sales_by_day_rebuild (token, company_entity_id, row, staged_at)
+    values ($1, $2, '{}'::jsonb, now() - interval '2 days')`,
+  ['55555555-5555-4555-8555-555555555555', A]);
+  await db.query('delete from public.sales_by_day_rebuild where token = $1', [TOKEN]);
+  await one('select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date) as out',
+    [TOKEN, A, SHOP, 'shopify_api', DAY, DAY]);
+  assert.equal((await one('select count(*)::int as n from public.sales_by_day_rebuild')).n, 0,
+    'an abandoned stage is kept for ever');
+});
+
 // J ── the verify fragment --------------------------------------------------
 check('J the verify fragments answer ok, and every statement in them runs', async () => {
   const text = (await Promise.all([
     'shopify_order_webhooks.sql',
     'shopify_live_claim_horizon.sql',
+    'sales_day_atomic_swap.sql',
   ].map((f) => readFile(new URL(`../../supabase/verify_v2_schema.d/${f}`, import.meta.url), 'utf8')))).join('\n');
   const statements = splitSqlStatements(text);
   assert.ok(statements.length >= 1);
