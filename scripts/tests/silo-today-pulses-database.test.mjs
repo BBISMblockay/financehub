@@ -28,10 +28,12 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
 const MIGRATION = new URL('../../supabase/migrations/20261214160000_silo_today_pulses.sql', import.meta.url);
+// The shipped query as it stands: 20261214200000 re-ships it fast.
+const MIGRATION_FAST = new URL('../../supabase/migrations/20261214200000_silo_today_pulses_fast.sql', import.meta.url);
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_today_pulses.sql', import.meta.url);
 
 const MUT = process.env.SILO_TODAY_PULSES_MUTATION || '';
-const MUTS = ['noshape', 'writegrant', 'anycompany', 'nullzero', 'utcday', 'otherco', 'lycalendar', 'importtime', 'cancelled'];
+const MUTS = ['noshape', 'writegrant', 'anycompany', 'nullzero', 'utcday', 'otherco', 'lycalendar', 'importtime', 'cancelled', 'ctejoin'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -50,16 +52,18 @@ function mutate(sql) {
   if (MUT === 'nullzero') swap('t as (select (select net from s, d where s.day_date = d.today) as now_net,',
     't as (select coalesce((select net from s, d where s.day_date = d.today), 0) as now_net,');
   if (MUT === 'utcday') {
-    swap("     and o.shopify_processed_at >= (d.today::timestamp at time zone d.tz)\n     and o.shopify_processed_at < ((d.today + 1)::timestamp at time zone d.tz)",
-      '     and o.shopify_processed_at::date = d.today');
+    swap("     and o.shopify_processed_at >= ((select public.silo_business_today())::timestamp at time zone (select public.silo_business_timezone()))\n     and o.shopify_processed_at < (((select public.silo_business_today()) + 1)::timestamp at time zone (select public.silo_business_timezone()))",
+      '     and o.shopify_processed_at::date = (select public.silo_business_today())');
   }
   if (MUT === 'importtime') {
-    swap("     and o.shopify_processed_at >= (d.today::timestamp at time zone d.tz)\n     and o.shopify_processed_at < ((d.today + 1)::timestamp at time zone d.tz)",
-      "     and o.created_at >= (d.today::timestamp at time zone d.tz)\n     and o.created_at < ((d.today + 1)::timestamp at time zone d.tz)");
+    swap("     and o.shopify_processed_at >= ((select public.silo_business_today())::timestamp at time zone (select public.silo_business_timezone()))\n     and o.shopify_processed_at < (((select public.silo_business_today()) + 1)::timestamp at time zone (select public.silo_business_timezone()))",
+      "     and o.created_at >= ((select public.silo_business_today())::timestamp at time zone (select public.silo_business_timezone()))\n     and o.created_at < (((select public.silo_business_today()) + 1)::timestamp at time zone (select public.silo_business_timezone()))");
   }
   if (MUT === 'cancelled') swap('     and o.cancelled_at is null\n', '');
-  if (MUT === 'otherco') swap('   where x.company_entity_id = {{company}} and x.day_date in', '   where x.day_date in');
-  if (MUT === 'lycalendar') swap('d.today - 364', 'd.today - 365');
+  if (MUT === 'otherco') swap('   where x.company_entity_id = {{company}}\n     and x.day_date in', '   where true\n     and x.day_date in');
+  // The 8.5 s shape that never drew on production: the day joined in from a CTE.
+  if (MUT === 'ctejoin') swap('    from public.sales_by_day x\n   where', '    from public.sales_by_day x cross join d\n   where');
+  if (MUT === 'lycalendar') { swap('d.today - 364', 'd.today - 365'); swap('(select public.silo_business_today()) - 364', '(select public.silo_business_today()) - 365'); }
   return sql;
 }
 
@@ -119,7 +123,8 @@ insert into public.shopify_orders (company_entity_id, shopify_processed_at, canc
   ('${B}', '2026-12-13 20:00:00+00', null, '2026-12-13 20:01:00+00');
 `);
 
-const migrationSql = mutate(await readFile(MIGRATION, 'utf8'));
+// Both files, in order, mutated together: the second re-ships the query.
+const migrationSql = mutate((await readFile(MIGRATION, 'utf8')) + '\n' + (await readFile(MIGRATION_FAST, 'utf8')));
 const pulse = async () => (await one(`select query from public.silo_today_pulses where area_key = 'sales' and company_entity_id is null`)).query;
 const figures = async (company = A) => {
   await db.exec('reset role;');
@@ -200,6 +205,10 @@ test('F  the verify fragment runs, says ok, and reads no row of the table', asyn
   }
   const q = await pulse();
   assert.doesNotMatch(q, /current_date|now\(\)::date/i, "the company's day, never the session's");
+  // 8.5 s as a reader on production, past the API's 8 s cancel: the planner
+  // cannot use a value from a CTE joined into the scan as an index bound.
+  assert.doesNotMatch(q, /from\s+public\.(sales_by_day|shopify_orders)\s+\w+\s+(cross\s+)?join\b/i,
+    'a big table takes its day from a scalar subquery, never a joined CTE');
   assert.doesNotMatch(q, /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i, 'no workspace named in a shipped pulse');
 });
 
@@ -209,4 +218,5 @@ test('G  CI runs this suite and every mutation in it', async () => {
   assert.match(wf, /silo-today-pulses-database\.test\.mjs','utf8'\);const b=s\.split\('const MUTS = \['\)/,
     'the mutation loop reads its names out of this file');
   assert.match(wf, /- 'supabase\/migrations\/20261214160000_silo_today_pulses\.sql'/, 'and runs when the migration changes');
+  assert.match(wf, /- 'supabase\/migrations\/20261214200000_silo_today_pulses_fast\.sql'/, 'and when the re-shipped query changes');
 });

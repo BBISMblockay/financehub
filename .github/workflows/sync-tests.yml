@@ -319,6 +319,7 @@ on:
       - 'supabase/verify_v2_schema.d/silo_area_loops.sql'
       - 'scripts/tests/silo-today-pulses-database.test.mjs'
       - 'supabase/migrations/20261214160000_silo_today_pulses.sql'
+      - 'supabase/migrations/20261214200000_silo_today_pulses_fast.sql'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'
       - 'scripts/tests/shopify-customers-consent-database.test.mjs'

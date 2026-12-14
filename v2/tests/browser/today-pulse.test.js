@@ -14,6 +14,8 @@
  *      shipped one; hostile text is text
  *   5. a re-read that fails keeps the last figures and says so
  *   6. no horizontal overflow at 390
+ *   7. a FIRST read that fails still draws the band, saying so (production:
+ *      the query hit the 8 s API cancel and the band silently never appeared)
  *
  * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS.
  */
@@ -39,6 +41,8 @@ const MUTATIONS = {
   // A failed re-read wipes the figures.
   failwipe: ['/today-canvas.js', '      d.failed = true;\n      d.pending = false;\n      renderPulse();',
     '      d.failed = true;\n      d.pending = false;\n      d.rows = [];\n      renderPulse();'],
+  // A first read that fails draws nothing at all.
+  failhide: ['/today-canvas.js', 'return d && (d.rows.length || d.failed); });', 'return d && d.rows.length; });'],
   // The loop's node does not carry the live figure.
   nofigure: ['/today-canvas.js', '      (out[a] || (out[a] = { checks: 0, failed: 0, pending: 0, left: 0 })).figure = f;', ''],
   // A label rendered as markup.
@@ -113,7 +117,7 @@ const ANSWERS = (args) => {
   }
   if (s.includes('SHIPPED_PULSE')) return [{ sort: 1, label: 'WRONG PULSE', value: 1, format: 'count', note: null, at: null, banner_word: null }];
   if (s.includes('SALES_PULSE')) {
-    if (step === 2) return { __error: { message: 'canceling statement due to statement timeout' } };
+    if (step === 2 || window.__FAILFIRST__) return { __error: { message: 'canceling statement due to statement timeout' } };
     const net = step ? 131183.28 : 130969.28;
     return [
       { sort: 1, label: 'Net sales today', value: net, format: 'usd', note: '15% past all of the same day last year', at: new Date().toISOString(), banner_word: 'net sales' },
@@ -193,6 +197,18 @@ const emit = (page) => page.evaluate((co) => window.__EMIT__('silo_today_events'
     await page.waitForTimeout(200);
     const over = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
     R.ok('no horizontal overflow at 390px', over <= 1, String(over));
+
+    // ── 7: a first read that fails ─────────────────────────────────────
+    R.test('a first read that fails still draws the band and says so', async () => {});
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.evaluate(() => { window.__SALE__ = 0; window.__FAILFIRST__ = 1; });
+    await page.addInitScript(() => { window.__FAILFIRST__ = 1; });
+    await page.reload();
+    await page.waitForFunction(() => { const c = document.querySelector('[data-clock]'); return !!c && /^Read /.test(c.textContent); }, null, { timeout: 15000 });
+    await page.waitForTimeout(400);
+    const band = await page.$('.tc-pulse--stale');
+    R.ok('the band is there, marked stale', !!band);
+    R.eq(band ? (await band.textContent()).trim() : '', 'Could not be read just now.', 'no figures, and no claim of last figures');
   } catch (err) {
     R.ok('suite ran without throwing', false, err && err.stack);
   } finally {
