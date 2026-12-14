@@ -323,6 +323,64 @@ h3.tc-h, .tc-story .tc-h { cursor: default; }
   .tc-hero { width: 104px; height: 104px; }
 }
 
+/* Loops inside loops: an area zoomed into its own loop of stages
+ * (today-stages.js). The stage loop and the stuck records sit side by side;
+ * each record is worked where it is listed. */
+.tc-stage--area .tc-map { display: none; }
+.ts-area { display: flex; flex-direction: column; gap: 12px; min-height: 0; }
+.ts-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.ts-kick { font-size: 11.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--bcn-ink-3); margin-bottom: 6px; }
+.ts-h { margin: 0 0 4px; font: 800 26px/1.15 var(--bcn-font); letter-spacing: -.02em; color: var(--bcn-ink); }
+.ts-why { margin: 0; color: var(--bcn-ink-2); }
+.ts-full { font-size: 12.5px; color: var(--bcn-ink-3); text-decoration: none; border-bottom: 1px dotted var(--bcn-border-strong); white-space: nowrap; }
+.ts-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(280px, 380px); gap: 16px; min-height: 0; }
+.ts-pic { min-width: 0; }
+.ts-loop { width: 100%; height: auto; display: block; }
+.ts-loop--round { max-height: 100%; }
+.ts-track { fill: none; stroke: var(--bcn-border-strong); stroke-width: 2; stroke-dasharray: 2 7; stroke-linecap: round; }
+.ts-flow { fill: none; stroke: var(--bcn-accent); stroke-width: 2.5; stroke-linecap: round; opacity: .45; stroke-dasharray: 14 400; animation: ts-flow 6s linear infinite; }
+@keyframes ts-flow { to { stroke-dashoffset: -414; } }
+.ts-st { cursor: pointer; outline: none; }
+.ts-st .ts-dot { fill: var(--bcn-surface); stroke: var(--bcn-border-strong); stroke-width: 1.5; }
+.ts-st--has .ts-dot { fill: var(--bcn-sunken); stroke: var(--bcn-accent-border); }
+.ts-st--none .ts-dot { fill: none; stroke-dasharray: 3 3; }
+.ts-st--done .ts-dot { fill: var(--bcn-sunken); stroke: var(--bcn-border); }
+.ts-st--sel .ts-dot, .ts-st:focus-visible .ts-dot { stroke: var(--bcn-ink); stroke-width: 2.5; }
+.ts-late { fill: none; stroke: var(--bcn-neg); stroke-width: 4; stroke-linecap: round; }
+.ts-n { font: 600 17px/1 var(--bcn-mono); fill: var(--bcn-ink); text-anchor: middle; dominant-baseline: central; }
+.ts-st--none .ts-n, .ts-st--done .ts-n { fill: var(--bcn-ink-3); font-size: 13px; }
+.ts-l { font: 600 12.5px/1 var(--bcn-font); fill: var(--bcn-ink-2); }
+.ts-s { font: 500 11px/1 var(--bcn-mono); fill: var(--bcn-neg); }
+.ts-s--q { fill: var(--bcn-ink-3); }
+.ts-hub-n { font: 700 30px/1 var(--bcn-mono); fill: var(--bcn-ink); text-anchor: middle; }
+.ts-hub-l { font: 500 12px/1 var(--bcn-font); fill: var(--bcn-ink-3); text-anchor: middle; }
+.ts-token { fill: var(--bcn-pos); }
+.ts-st--moved .ts-dot { animation: ts-moved 1.2s ease-out 2; }
+@keyframes ts-moved { 40% { stroke: var(--bcn-pos); stroke-width: 5; } }
+.ts-list { border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); overflow-y: auto; min-height: 0; }
+.ts-list-h { display: flex; flex-direction: column; gap: 2px; padding: 12px 14px 10px; border-bottom: 1px solid var(--bcn-border); position: sticky; top: 0; background: var(--bcn-surface); }
+.ts-list-h b { font-size: 15px; }
+.ts-item { padding: 11px 14px; border-bottom: 1px solid var(--bcn-border); }
+.ts-item-top { display: flex; justify-content: space-between; gap: 10px; align-items: baseline; }
+.ts-item-top b { font-size: 14px; overflow-wrap: anywhere; }
+.ts-item-v { font-size: 12px; color: var(--bcn-ink-2); white-space: nowrap; }
+.ts-item--late .ts-item-v { color: var(--bcn-neg); }
+.ts-item-d { font-size: 12.5px; color: var(--bcn-ink-2); margin-top: 2px; overflow-wrap: anywhere; }
+.ts-acts { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px; }
+.ts-acts:empty { display: none; }
+.ts-act-state { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; font-size: 12.5px; color: var(--bcn-ink-2); }
+.ts-done { color: var(--bcn-pos); font-family: var(--bcn-mono); font-size: 12px; }
+.ts-fail { color: var(--bcn-neg); }
+.ts-none, .ts-more { padding: 10px 14px; margin: 0; font-size: 12.5px; }
+@media (min-width: 1101px) {
+  .tc-stage--area .tc-stage-head { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .tc-stage--area .ts-area { flex: 1; }
+  .tc-stage--area .ts-body { flex: 1; }
+}
+@media (max-width: 1000px) { .ts-body { grid-template-columns: minmax(0, 1fr); } .ts-list { max-height: none; } }
+@media (max-width: 640px) { .ts-h { font-size: 21px; } }
+@media (prefers-reduced-motion: reduce) { .ts-flow, .ts-st--moved .ts-dot { animation: none; } }
+
 @media (max-width: 1100px) {
   .tc-canvas { grid-template-columns: minmax(0, 1fr); }
   .tc-pane { position: static; max-height: none; }

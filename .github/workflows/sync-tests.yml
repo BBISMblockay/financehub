@@ -307,6 +307,9 @@ on:
       - 'supabase/migrations/*silo_today_*.sql'
       - 'supabase/verify_v2_schema.d/silo_today_*.sql'
       - 'v2/today-canvas.js'
+      - 'scripts/tests/silo-area-loops-database.test.mjs'
+      - 'supabase/migrations/20261214100000_silo_area_loops.sql'
+      - 'supabase/verify_v2_schema.d/silo_area_loops.sql'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'
       - 'scripts/tests/shopify-customers-consent-database.test.mjs'
@@ -3741,6 +3744,26 @@ jobs:
             echo "$m failed the suite, as it must"
           done
 
+      # Today, loops inside loops: per-area stage loops are SQL that runs on
+      # every reader's page, and each draws a business's work as stages.
+      - name: Execute Today area-loop regressions
+        run: |
+          node --test scripts/tests/silo-area-loops-database.test.mjs
+          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/silo-area-loops-database.test.mjs','utf8');const b=s.split('const MUTS = [')[1].split('];')[0];console.log([...b.matchAll(/'([a-z]+)'/g)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
+          for m in $names; do
+            out="$(SILO_AREA_LOOPS_MUTATION="$m" node --test scripts/tests/silo-area-loops-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'could not find its target'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
       - name: Affiliate leak suggestions database (real PostgreSQL)
         run: node scripts/tests/affiliate-leak-suggestions-database.test.mjs
 

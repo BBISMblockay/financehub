@@ -94,7 +94,7 @@ const MUTATIONS = {
   // A story a person left counted as clear.
   leftclear: ['/today-canvas.js', '      else if (e.rows.length) { var d = decisionState(e); if (d && d.holds) w.left++; }', ''],
   // The all-clear line said over a pressed area that is not clear.
-  focusgeneric: ['/today-canvas.js', '    if (S.focus && !shown.length) {', '    if (S.focus && !shown.length && list.length) {'],
+  focusgeneric: ['/today-canvas.js', '    } else if (S.focus && !shown.length) {', '    } else if (S.focus && !shown.length && list.length) {'],
   // ── live (Blake: "not a stale canvas all day") ──
   livenosub: ['/today-canvas.js', '    await refresh();\n    subscribeLive();', '    await refresh();'],
   liveclaimslive: ['/today-canvas.js', "          S.live = status === 'SUBSCRIBED';", '          S.live = true;'],
@@ -129,7 +129,7 @@ const MUTATIONS = {
   // A draft that runs itself: agent without the human.
   skipapprove: ['/today-canvas.js', "        d.state = 'ready';\n        d.action = r.out.action;",
     "        d.state = 'ready';\n        d.action = r.out.action;\n        setTimeout(function () { approve(offer); }, 0);"],
-  nowatch: ['/today-canvas.js', "      await mark(offer.entry, 'watch', (d.action.title || verb(offer.cap)) + ' · ' + offer.rec.key, d.action.id);", ''],
+  nowatch: ['/today-canvas.js', "      await mark(offer.entry, 'watch', (d.action.title || verb(offer.cap)) + ' · ' + (offer.rec.label || offer.rec.key), d.action.id);", ''],
   falseallclear: ['/today-canvas.js', '      } else if (broke && broke === all.length) {', '      } else if (false) {'],
   tieconfirmed: ['/today-canvas.js', "    var ready = entry.rows.filter(function (r) { return !(Number(r.others) > 0) && !!r.readiness_id && !!r.right_label; });",
     "    var ready = entry.rows.filter(function (r) { return !!r.readiness_id && !!r.right_label; });"],

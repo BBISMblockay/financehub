@@ -62,9 +62,11 @@
     db: null, company: null, root: null, functionsUrl: '',
     checks: [], entries: {}, types: {}, caps: [], marks: [], cards: {},
     history: [], drafts: {}, userId: null, anonKey: '', readAt: null, linking: false,
-    areas: [], focus: null, view: null
+    areas: [], focus: null, view: null,
+    loops: {}, loopData: {}, loopSel: {}, loopActs: {}
   };
   var LOOP = function () { return window.SiloTodayLoop || null; };
+  var STAGES = function () { return window.SiloTodayStages || null; };
 
   /* ------------------------------------------------------------------ util */
 
@@ -204,7 +206,8 @@
       S.db.from('silo_today_marks').select('id, check_key, kind, watch_value, note, action_id, created_by, created_at, cleared_at')
         .is('cleared_at', null).order('created_at', { ascending: false }).limit(200),
       S.db.from('silo_board_areas').select('area_key, label, open_href, slot').eq('active', true).order('slot'),
-      S.db.from('silo_today_event_sources').select('table_name, area_key, noun, nouns').eq('active', true)
+      S.db.from('silo_today_event_sources').select('table_name, area_key, noun, nouns').eq('active', true),
+      S.db.from('silo_area_loops').select('area_key, company_entity_id, stages_query, items_query').eq('active', true)
     ]);
     if (res[0].error) throw new Error(res[0].error.message || 'Checks could not be read');
     S.checks = res[0].data || [];
@@ -222,6 +225,15 @@
     // What a live event's table is called; an unknown table is never announced.
     S.sources = {};
     ((res[5] && !res[5].error && res[5].data) || []).forEach(function (r) { if (r && r.table_name) S.sources[r.table_name] = r; });
+    // An area's own loop of stages; a workspace's row overrides the shipped one.
+    // Before the table exists (between a merge and its apply) there are none,
+    // and pressing an area does what it did before.
+    S.loops = {};
+    ((res[6] && !res[6].error && res[6].data) || []).forEach(function (r) {
+      if (!r || !r.area_key) return;
+      var cur = S.loops[r.area_key];
+      if (!cur || (r.company_entity_id && !cur.company_entity_id)) S.loops[r.area_key] = r;
+    });
     try {
       var h = await S.db.rpc('silo_action_history', { p_since: new Date(Date.now() - 7 * 864e5).toISOString(), p_limit: 8 });
       S.history = Array.isArray(h.data) ? h.data : [];
@@ -306,6 +318,7 @@
     rerunAreas(areas);
   }
   async function rerunAreas(areas) {
+    Object.keys(areas).forEach(function (a) { if (S.loopData[a]) runLoop(a); });
     var list = S.checks.filter(function (c) { return areas[c.area_key]; });
     if (!list.length) return;
     // Never on top of a read already running: try again once it is done.
@@ -319,6 +332,185 @@
     } finally {
       S.reading = false;
     }
+  }
+
+  /* ------------------------------------------------- loops inside loops */
+
+  /* An area's own loop: its stages and its stuck records, read as the reader
+   * from the area's silo_area_loops row. A second read of the same loop is
+   * compared with the first, and a stage whose count moved pulses: that is
+   * the work moving, live. */
+  function runLoop(area) {
+    var def = S.loops[area];
+    if (!def || !STAGES()) return null;
+    var prev = S.loopData[area];
+    var d = S.loopData[area] = { model: prev && prev.model, pending: true, failed: false, moved: [], at: null };
+    var q1, q2;
+    try { q1 = fill(def.stages_query); q2 = fill(def.items_query); } catch (e) { d.pending = false; d.failed = true; render(); return null; }
+    return Promise.all([run(q1), run(q2)]).then(function (out) {
+      if (S.loopData[area] !== d) return;            // a newer read took over
+      var m = STAGES().model(out[0], out[1]);
+      d.moved = prev && prev.model ? STAGES().diff(prev.model, m) : [];
+      d.model = m;
+      d.pending = false;
+      d.at = new Date();
+      // A record acted on in place leaves its row once the read shows it moved.
+      Object.keys(S.loopActs).forEach(function (k) {
+        var a = S.loopActs[k];
+        if (a.area === area && a.state === 'done') delete S.loopActs[k];
+      });
+      render();
+    }, function () {
+      if (S.loopData[area] !== d) return;
+      d.pending = false;
+      d.failed = true;
+      render();
+    });
+  }
+
+  function loopEntry(area, item) {
+    return { check: { check_key: 'loop.' + String(area).replace(/[^a-z0-9_.]/g, '_').slice(0, 50), title: areaLabel(area) },
+      rows: [{ watch: item.stage + '|' + item.key }] };
+  }
+
+  /* What can be done to one stuck record, right where it is listed: whatever
+   * silo_action_capabilities can do to its record type's table. The draft and
+   * the approval are the same card path as In motion. */
+  function itemActions(area, item) {
+    var box = el('div', 'ts-acts');
+    if (!item.type || item.key === null) return box;
+    capsFor({ type: item.type, key: item.key }).slice(0, 3).forEach(function (cap, i) {
+      var k = cap.capability + '|' + item.key;
+      var offer = S.loopActs[k];
+      var d = offer && S.drafts[offer.key];
+      if (!d) {
+        var b = el('button', 'bcn-btn' + (i === 0 ? ' bcn-btn--primary' : ''), itemVerb(cap));
+        b.type = 'button';
+        b.addEventListener('click', function () {
+          var o = S.loopActs[k] = { cap: cap, rec: { type: item.type, key: item.key, label: item.title }, entry: loopEntry(area, item),
+            key: 'loop|' + k, area: area, state: 'open' };
+          prepare(o).then(function () { render(); });
+        });
+        box.appendChild(b);
+        return;
+      }
+      var line = el('div', 'ts-act-state');
+      if (d.state === 'preparing' || d.state === 'running') line.appendChild(el('span', 'tc-muted', d.state === 'preparing' ? 'Preparing…' : 'Carrying it out…'));
+      else if (d.state === 'needs') {
+        line.appendChild(el('span', null, (d.needs && d.needs.question) || 'SILO needs one answer'));
+        var opts = (d.needs && (d.needs.choices || d.needs.options)) || [];
+        opts.slice(0, 8).forEach(function (opt) {
+          var lab = typeof opt === 'string' ? opt : (opt.label || opt.value);
+          var val = typeof opt === 'string' ? opt : (opt.value || opt.label);
+          var ob = el('button', 'bcn-btn', lab);
+          ob.type = 'button';
+          ob.addEventListener('click', function () {
+            var inputs = Object.assign({}, d.inputs || {});
+            inputs[(d.needs && (d.needs.key || d.needs.name)) || 'value'] = val;
+            prepare(offer, inputs).then(function () { render(); });
+          });
+          line.appendChild(ob);
+        });
+      } else if (d.state === 'ready') {
+        line.appendChild(el('span', null, d.action.title || verb(cap)));
+        var ab = el('button', 'bcn-btn bcn-btn--primary', 'Approve');
+        ab.type = 'button';
+        ab.addEventListener('click', function () {
+          offer.state = 'running';
+          approve(offer).then(function () { offer.state = d.state === 'done' ? 'done' : 'open'; runLoop(area); });
+        });
+        line.appendChild(ab);
+      } else if (d.state === 'done') line.appendChild(el('span', 'ts-done', 'Done · ' + (d.message || 'reading it again')));
+      else line.appendChild(el('span', 'ts-fail', 'Not done: ' + (d.error || '')));
+      box.appendChild(line);
+    });
+    return box;
+  }
+
+  /* On a record's own row the record is already named: the verb alone. */
+  function itemVerb(cap) {
+    if (cap.record_write) return (cap.record_write.ask || 'Move it') + '…';
+    var v = verb(cap);
+    return v.replace(/ (the|a) [^ ].*$/, '');
+  }
+
+  function loopPanel(area) {
+    var d = S.loopData[area];
+    var wrap = el('section', 'ts-area');
+    wrap.setAttribute('data-loop', area);
+    var bar = el('div', 'tc-story-bar');
+    var back = el('button', 'tc-back', '← The business');
+    back.type = 'button';
+    back.addEventListener('click', function () {
+      S.focus = null;
+      if (LOOP()) LOOP().setFocus(null);
+      openStory(null);
+    });
+    bar.appendChild(back);
+    wrap.appendChild(bar);
+    if (!d || (!d.model && d.pending)) { wrap.appendChild(el('div', 'tc-empty tc-empty--area', 'Reading ' + areaLabel(area) + '…')); return wrap; }
+    if (!d.model) { wrap.appendChild(el('div', 'tc-empty tc-empty--bad', areaLabel(area) + ' could not be read.')); return wrap; }
+    var m = d.model;
+    var head = el('div', 'ts-head');
+    var words = el('div', 'ts-words');
+    words.appendChild(el('div', 'ts-kick bcn-mono', areaLabel(area) + ' · ' + m.total.toLocaleString('en-US') + ' on the loop'));
+    words.appendChild(el('h2', 'ts-h', !m.stages.length ? 'Nothing on ' + areaLabel(area) + '’s loop yet.'
+      : m.stuck ? m.stuck.toLocaleString('en-US') + ' of ' + m.inflight.toLocaleString('en-US') + ' open are past their date'
+      : 'Nothing open is past its date'));
+    if (m.worst && m.worst.late) {
+      words.appendChild(el('p', 'ts-why', m.worst.label + ' holds the most: ' + m.worst.late + ' of its ' + m.worst.n + ' are late.'));
+    }
+    head.appendChild(words);
+    var def = S.areas.filter(function (a) { return a.area_key === area; })[0];
+    if (def && hrefOk(def.open_href)) {
+      var full = el('a', 'ts-full', 'Open full page ↗');
+      full.href = def.open_href;
+      head.appendChild(full);
+    }
+    wrap.appendChild(head);
+    if (m.bad) wrap.appendChild(el('div', 'tc-quiet bcn-mono', m.bad + (m.bad === 1 ? ' row' : ' rows') + ' of this loop could not be drawn.'));
+
+    var sel = S.loopSel[area];
+    if (!sel || !m.stages.some(function (x) { return x.key === sel; })) sel = S.loopSel[area] = m.worst ? m.worst.key : (m.stages[0] && m.stages[0].key);
+    var body = el('div', 'ts-body');
+    var pic = el('div', 'ts-pic');
+    body.appendChild(pic);
+    var drawn = STAGES().draw(pic, m, { selected: sel, vertical: window.innerWidth < 640, round: window.innerWidth > 1000,
+      onPick: function (k) { S.loopSel[area] = k; render(); } });
+    (d.moved || []).forEach(function (mv) {
+      var g = pic.querySelector('[data-stage="' + (window.CSS && CSS.escape ? CSS.escape(mv.key) : mv.key) + '"]');
+      if (g) g.classList.add('ts-st--moved');
+    });
+    // A count that fell at one stage and rose at another: draw the move.
+    var down = (d.moved || []).filter(function (x) { return x.to < x.from; })[0];
+    var up = (d.moved || []).filter(function (x) { return x.to > x.from; })[0];
+    if (down && up) STAGES().fly(drawn, down.key, up.key);
+    d.moved = [];
+
+    var st = m.stages.filter(function (x) { return x.key === sel; })[0];
+    var list = el('div', 'ts-list');
+    if (st) {
+      var lh = el('div', 'ts-list-h');
+      lh.appendChild(el('b', null, st.label + ' · ' + st.n.toLocaleString('en-US')));
+      lh.appendChild(el('span', 'tc-muted', st.done ? 'Finished work' : st.late ? st.late + ' past their date, worst first' : 'Nothing here is late'));
+      list.appendChild(lh);
+      var items = m.items[st.key] || [];
+      if (!items.length) list.appendChild(el('p', 'tc-muted ts-none', st.done || !st.late ? 'Nothing here needs anyone.' : 'None of these can be listed here; the full page has them.'));
+      items.forEach(function (it) {
+        var row = el('div', 'ts-item' + (it.late ? ' ts-item--late' : ''));
+        var top = el('div', 'ts-item-top');
+        top.appendChild(el('b', null, it.title));
+        if (it.value) top.appendChild(el('span', 'ts-item-v bcn-mono', it.value));
+        row.appendChild(top);
+        if (it.detail) row.appendChild(el('div', 'ts-item-d', it.detail));
+        row.appendChild(itemActions(area, it));
+        list.appendChild(row);
+      });
+      if (st.late > items.length && items.length) list.appendChild(el('p', 'tc-muted ts-more', 'The worst ' + items.length + ' of ' + st.late + '.'));
+    }
+    body.appendChild(list);
+    wrap.appendChild(body);
+    return wrap;
   }
 
   async function loadCards() {
@@ -780,7 +972,7 @@
     // HAS run, so a watch that cannot be saved is said separately and never
     // turns the card back into "Not done" -- that would invite a second send.
     try {
-      await mark(offer.entry, 'watch', (d.action.title || verb(offer.cap)) + ' · ' + offer.rec.key, d.action.id);
+      await mark(offer.entry, 'watch', (d.action.title || verb(offer.cap)) + ' · ' + (offer.rec.label || offer.rec.key), d.action.id);
     } catch (e) {
       d.watchError = 'Done, but SILO could not start watching the outcome.';
     }
@@ -998,7 +1190,13 @@
         if (LOOP()) LOOP().setFocus(null);
       }
     }
-    if (S.focus && !shown.length) {
+    var loopArea = S.focus && S.loops[S.focus] && STAGES() && !S.view ? S.focus : null;
+    stage.classList.toggle('tc-stage--area', !!loopArea);
+    if (loopArea) {
+      if (!S.loopData[loopArea]) runLoop(loopArea);
+      head.appendChild(loopPanel(loopArea));
+      if (shown.length) head.appendChild(rail(shown, null));
+    } else if (S.focus && !shown.length) {
       // A pressed area speaks for itself, on a day with no story anywhere too.
       var w = watchByArea()[S.focus] || { checks: 0, failed: 0, pending: 0, left: 0 };
       var name = areaLabel(S.focus);
