@@ -68,3 +68,28 @@ recorded, with no day on it, which is what the comment claimed and the code did
 not; the horizon bounds the future as well, since a skewed `created_at` yields a
 day nothing would ever reconcile; and `pending_more` became `stopped_at_cap`,
 because at one day per run the old field was true after every claim.
+
+## And four from the second cycle
+
+- **A dirty day outside the horizon could never drain.** The claim skips it, so
+  `shopify_finish_live_refresh` is never called for it and `refreshed_at` stays
+  null — and the prune only deleted days that were CLEAN. One refund on a Black
+  Friday order would have left that day dirty for ever: a row per historical day
+  ever touched, and `days_pending` in `shopify_live_freshness_v` — the view a
+  page reads to say "as of N min ago" — permanently reporting a backlog that
+  could never drain. The prune now also deletes a dirty day ten days past the
+  horizon (the row was only ever a note to rebuild; `sales_by_day` is untouched),
+  and `days_pending` counts only days the live feed still owes. Mutations
+  `keepunclaimable`, `pendinganyday`.
+- `LIVE_DAY_HORIZON_DAYS` now means what it says: 2 admits today, yesterday and
+  the day before. It was admitting four days, so raising it to 3 would have
+  silently admitted five. The database's bound stays one day looser on purpose.
+- Check 14 passed `now` twice and the second, hardcoded one won — so the check
+  added in cycle 1 to stop the suite rotting was not using the pinned clock.
+- `docs/agents/edge-functions.md` describes both functions as they now are.
+  CLAUDE.md sends the next session to that file first.
+
+(And the trap documented earlier in the day caught this PR too: 20261214170000
+re-creates the freshness view, so `invokerview` and `viewnofilter` went
+vacuously green until they were applied to that file as well. A migration that
+re-creates something undoes a mutation of it.)

@@ -722,7 +722,7 @@ check('14 a day beyond the live horizon is recorded and not queued', async () =>
   const handle = handlerMod.createOrderWebhookHandler({
     now: PINNED_NOW,
     env: ENV, db, fetchImpl: async () => ({ ok: true, json: async () => ({}) }),
-    waitUntil: () => {}, now: () => Date.parse('2026-12-14T06:00:00Z'),
+    waitUntil: () => {},
   });
   const send = async (createdAt) => {
     const body = JSON.stringify({ id: 99, created_at: createdAt });
@@ -753,8 +753,9 @@ check('14 a day beyond the live horizon is recorded and not queued', async () =>
 });
 
 check('14 the horizon is a bound on days, not on how they are written', () => {
-  const now = Date.parse('2026-12-14T06:00:00Z');
-  assert.deepEqual(lib.daysWithinLiveHorizon(['2026-12-14', '2026-12-13', '2026-12-12', '2026-11-26'], { now }),
+  const now = PINNED_NOW();
+  // A horizon of 2 means today, yesterday and the day before -- no more.
+  assert.deepEqual(lib.daysWithinLiveHorizon(['2026-12-14', '2026-12-13', '2026-12-12', '2026-12-11', '2026-11-26'], { now }),
     ['2026-12-14', '2026-12-13', '2026-12-12']);
   // A shop a day ahead of the server is still inside it; a day further out than
   // that is a skewed clock, and nothing would ever reconcile it.

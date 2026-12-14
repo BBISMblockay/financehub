@@ -213,7 +213,13 @@ export function shopLocalDay(stamp) {
  *
  *  Two days, not one: "today" is the SHOP's local day, which can be either side
  *  of the server's, and yesterday is still being refunded and edited while
- *  people look at it. The ask was same-day sales. */
+ *  people look at it. The ask was same-day sales.
+ *
+ *  The number means what it says: a horizon of 2 admits today, yesterday and the
+ *  day before, and nothing else. The database's claim bound is one day looser
+ *  (current_date - 3) on purpose, because a shop-local day can sit either side
+ *  of the server's date -- so the two layers never disagree about a day that
+ *  this one let through. */
 export const LIVE_DAY_HORIZON_DAYS = 2;
 
 /** The days of `days` a live rebuild should take on, newest-first horizon
@@ -223,7 +229,7 @@ export function daysWithinLiveHorizon(days, { now = Date.now(), horizonDays = LI
   const asked = Array.isArray(days) ? days.filter(Boolean) : [];
   if (!asked.length) return [];
   const floor = new Date(now);
-  floor.setUTCDate(floor.getUTCDate() - (horizonDays + 1));
+  floor.setUTCDate(floor.getUTCDate() - horizonDays);
   const from = floor.toISOString().slice(0, 10);
   // And a bound on the FUTURE, one day out for the shop's own clock. A skewed
   // `created_at` yields a day that is always due and can never be reconciled by
