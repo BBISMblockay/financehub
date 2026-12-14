@@ -874,6 +874,36 @@ export function deserializeSkuMetaCache(raw) {
   return new Map(Object.entries(raw));
 }
 
+/** Keep this store's catalogue where the LIVE path can find it
+ *  (shopify_live_state.sku_meta, 20261214140000).
+ *
+ *  Written by whoever has just built it: the nightly sync, which walks the
+ *  catalogue anyway, and a live rebuild that had to walk it itself. The
+ *  nightly write is what keeps the cold walk rare -- a live run with no cache
+ *  reads every product of the store inside a minute job, and that is the one
+ *  case that can outrun silo_cron_http's own timeout.
+ *
+ *  Never throws and never fails the run that called it: a catalogue that was
+ *  not cached costs one slow rebuild, not a wrong number. */
+export async function cacheLiveSkuMeta(supabase, connection, skuMeta, { now = Date.now() } = {}) {
+  try {
+    const skus = serializeSkuMetaCache(skuMeta);
+    if (!skus || !supabase || !connection?.id || !connection?.company_entity_id) return { written: false };
+    const at = new Date(now).toISOString();
+    const { error } = await supabase.from('shopify_live_state').upsert({
+      connection_id: connection.id,
+      company_entity_id: connection.company_entity_id,
+      sku_meta: skus,
+      sku_meta_at: at,
+      updated_at: at,
+    }, { onConflict: 'connection_id' });
+    if (error) return { written: false, error: error.message };
+    return { written: true, skus: Object.keys(skus).length };
+  } catch (err) {
+    return { written: false, error: String(err?.message ?? err).slice(0, 200) };
+  }
+}
+
 /** Recompute window counts from cursor (accurate after retries / CPU-limit interrupts). */
 export function computeBackfillProgress(state) {
   if (!state?.range_start || !state?.range_end) return state;

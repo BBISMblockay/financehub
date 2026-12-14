@@ -41,3 +41,17 @@ Four more findings from the same review, all on the live path:
   succeeded, and the watchdog then tells every platform admin a working job has
   stopped.
 - The Integrations page reads the freshness view rather than `meta`.
+
+Four findings from this PR's own review, fixed in it:
+
+- Both JS guards above are now pinned by tests with mutations (`anytenant`,
+  `noplan`); they had none, and the three SQL fixes did.
+- The nightly sync writes the live catalogue cache (`cacheLiveSkuMeta`, shared
+  with the live path). `BUDGET_MS` bounds claiming, not a rebuild, so a live run
+  with no cache walks the whole catalogue and can still outrun the 25s caller;
+  warming it nightly makes that at most one run per store.
+- The database test now grants `select` on new public tables by default, as
+  Supabase does, so the `revoke` lines in both migrations are actually tested
+  (mutations `queuegrant`, `stategrant`). The check passed either way before.
+- `retryisnews`'s mutation anchor had gone stale against the handler, which made
+  that mutation vacuous. Re-anchored.

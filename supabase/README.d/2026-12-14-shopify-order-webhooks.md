@@ -13,5 +13,7 @@ the claim was made for, never `now()`** — a webhook that arrived while its day
 was being rebuilt has already pushed `dirty_at` past that, so the day stays
 dirty and is rebuilt again. That one line is the whole concurrency design.
 
-`shopify_live_freshness_v` (security_invoker) is what a page reads to say
-"as of N min ago".
+`shopify_live_freshness_v` is what a page reads to say "as of N min ago". It is
+a DEFINER wrapper carrying its own explicit company filter (20261214140000);
+see that migration's own note for why an invoker view could not be read by a
+browser at all.

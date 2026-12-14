@@ -17,6 +17,7 @@ import {
   runCatalogSync,
   runDraftOrdersSync,
   runIncrementalSales,
+  cacheLiveSkuMeta,
   runInventorySnapshot,
   runPayoutsSync,
   runSessionsSync,
@@ -329,6 +330,12 @@ async function syncConnection(connection) {
         batchId: BATCH_ID,
         daysBack: DAYS_BACK,
       });
+      // The live path reads this same cache (shopify_live_state.sku_meta). The
+      // nightly has just walked the catalogue, so writing it here is what keeps
+      // a minute-long rebuild from walking every product of the store itself.
+      // Never fails the sync: an uncached catalogue costs one slow rebuild.
+      const warmed = await cacheLiveSkuMeta(supabase, connection, result.caches?.skuMeta);
+      if (warmed.error) console.warn(`[warn] ${connection.shop_domain}: live catalogue cache not written: ${warmed.error}`);
       if (result.last_order_sync_at) {
         const meta = { ...(connection.meta || {}), last_order_sync_at: result.last_order_sync_at, last_sales_sync_at: result.last_sales_sync_at };
         const { error: metaErr } = await supabase.from('shopify_connections').update({ meta }).eq('id', connection.id);

@@ -40,6 +40,8 @@
 //   SHOPIFY_LIVE_DB_MUTATION=invokerview    the freshness view goes back to security_invoker, so a browser's read hits the revoked queue table
 //   SHOPIFY_LIVE_DB_MUTATION=viewnofilter   the definer view loses its explicit company filter, so one workspace reads another's stores
 //   SHOPIFY_LIVE_DB_MUTATION=nomove         the backfill moves nothing, so a store silently re-registers its webhooks and re-reads its catalogue
+//   SHOPIFY_LIVE_DB_MUTATION=queuegrant     the queue tables keep Supabase's default grant, so a browser reads the receipt book
+//   SHOPIFY_LIVE_DB_MUTATION=stategrant     shopify_live_state keeps it, so a browser reads the catalogue cache and the stamps
 //
 // Run: node scripts/tests/shopify-live-refresh-database.test.mjs
 import assert from 'node:assert/strict';
@@ -49,7 +51,7 @@ import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
 const MUT = process.env.SHOPIFY_LIVE_DB_MUTATION || '';
 const MUTS = ['settlenow', 'nodedupe', 'anyowner', 'syncoffcounts', 'capforever', 'alwayskick',
-  'invokerview', 'viewnofilter', 'nomove'];
+  'invokerview', 'viewnofilter', 'nomove', 'queuegrant', 'stategrant'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -106,6 +108,12 @@ create function public.active_company_id() returns uuid
     select nullif(current_setting('silo.company', true), '')::uuid $$;
 
 grant select on all tables in schema public to authenticated;
+
+-- Supabase grants select on a NEW public table to anon and authenticated by
+-- default, so a migration that wants a table kept out of the browser has to
+-- REVOKE. Without this the grant check below would pass whether or not the
+-- revoke is there, which is how a load-bearing line goes untested.
+alter default privileges in schema public grant select on tables to anon, authenticated;
 `);
 
 // ---------------------------------------------------------------------------
@@ -142,6 +150,10 @@ if (MUT === 'alwayskick') {
       v_busy := true;
     end if;`, '    -- the busy check, removed');
 }
+if (MUT === 'queuegrant') {
+  mutate('revoke all on table public.shopify_webhook_events from anon, authenticated;',
+         '-- the revoke, removed');
+}
 if (MUT === 'capforever') {
   mutate(`          attempts = case when public.shopify_live_refresh_days.attempts >= 8 then 0
                           else public.shopify_live_refresh_days.attempts end;`,
@@ -176,6 +188,10 @@ if (MUT === 'invokerview') {
 }
 if (MUT === 'viewnofilter') {
   mutate2('   and c.company_entity_id = public.active_company_id();', ';');
+}
+if (MUT === 'stategrant') {
+  mutate2('revoke all on table public.shopify_live_state from anon, authenticated;',
+          '-- the revoke, removed');
 }
 if (MUT === 'nomove') {
   mutate2(" where c.meta ?| array['last_webhook_at', 'last_live_refresh_at', 'order_webhooks', 'live_sku_meta']\non conflict",

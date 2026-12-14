@@ -16,7 +16,7 @@
 // job would walk every product of every store every minute.
 import { timingSafeEqual } from 'node:crypto';
 import {
-  runLiveDayRefresh, serializeSkuMetaCache, deserializeSkuMetaCache,
+  runLiveDayRefresh, deserializeSkuMetaCache, cacheLiveSkuMeta,
 } from './lib/shopify-sync-core.mjs';
 import { ensureShopifyAccessToken } from './lib/shopify-auth-lib.mjs';
 import { orderFactsHeldElsewhere } from './lib/shopify-tenant-guard.mjs';
@@ -45,6 +45,14 @@ export const MAX_DAYS_PER_RUN = 3;
 // outlives the caller is recorded as an error by silo_cron_call_once even
 // though it succeeded, and the watchdog then tells every platform admin that a
 // working job has stopped. Latency costs a minute; a false alarm costs trust.
+//
+// It bounds CLAIMING, not a rebuild: the budget is tested before each day, so
+// the worst case is this plus one day. One day is seconds once the store's
+// catalogue is cached -- which the nightly sync now writes
+// (cacheLiveSkuMeta), so the cold walk that could outrun 25s happens at most
+// once per store, before its first nightly run after this ships. Bounding a
+// rebuild itself would mean abandoning one half-written, which this design
+// refuses: a day settles whole or stays dirty.
 export const BUDGET_MS = 12_000;
 export const LEASE_SECONDS = 180;
 
@@ -172,20 +180,12 @@ export async function refreshOneDay({ db, env, fetchImpl, row, owner, now = () =
       return { day, connection_id: row.connection_id, skipped: result.skipped, reason: result.reason || result.missing };
     }
 
+    // Its own row, not shopify_connections.meta -- the catalogue is large, the
+    // Integrations page downloads meta in full, and the stamps rewrite it on
+    // every delivery (20261214140000). The nightly sync writes this same cache,
+    // so a cold walk here is the exception.
     if (!fresh && result.caches?.skuMeta) {
-      const skus = serializeSkuMetaCache(result.caches.skuMeta);
-      // Its own table, its own row: the catalogue is large, and it used to sit
-      // in shopify_connections.meta -- which the Integrations page downloads in
-      // full and which the stamps rewrite on every delivery (20261214140000).
-      if (skus) {
-        await db.from('shopify_live_state').upsert({
-          connection_id: connection.id,
-          company_entity_id: connection.company_entity_id,
-          sku_meta: skus,
-          sku_meta_at: new Date().toISOString(),
-          updated_at: new Date().toISOString(),
-        }, { onConflict: 'connection_id' });
-      }
+      await cacheLiveSkuMeta(db, connection, result.caches.skuMeta, { now: now() });
     }
 
     const settleError = await settle(true, null);
