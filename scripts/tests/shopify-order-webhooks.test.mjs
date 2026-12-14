@@ -144,6 +144,12 @@ const ENV = {
 };
 const sign = (body, secret = SECRET) => createHmac('sha256', secret).update(body).digest('base64');
 
+// The fixtures carry FIXED dates, and the live-day horizon is measured against
+// a clock -- so every handler in this suite is built with a pinned one. Without
+// it the suite passes today and starts failing three days from now, with
+// nothing having changed (found in review).
+const PINNED_NOW = () => Date.parse('2026-12-14T06:00:00Z');
+
 const checks = [];
 const check = (name, fn) => checks.push([name, fn]);
 
@@ -232,7 +238,7 @@ const ORDER = JSON.stringify({ id: 55, created_at: '2026-12-13T21:40:02-08:00', 
 
 check('2 a forged body is 401 and reaches no database', async () => {
   const db = makeDb();
-  const handle = handlerMod.createOrderWebhookHandler({ env: ENV, db, fetchImpl: async () => ({ ok: true }) });
+  const handle = handlerMod.createOrderWebhookHandler({ now: PINNED_NOW, env: ENV, db, fetchImpl: async () => ({ ok: true }) });
   const res = await handle(post(ORDER, { hmac: sign(ORDER, 'wrong-secret') }));
   assert.equal(res.status, 401);
   assert.equal(db.calls.length, 0, 'an unverified body reached the database');
@@ -240,14 +246,14 @@ check('2 a forged body is 401 and reaches no database', async () => {
 
 check('2 either of SILO\'s app secrets verifies, because either app may have sent it', async () => {
   const db = makeDb();
-  const handle = handlerMod.createOrderWebhookHandler({ env: ENV, db, fetchImpl: async () => ({ ok: true }) });
+  const handle = handlerMod.createOrderWebhookHandler({ now: PINNED_NOW, env: ENV, db, fetchImpl: async () => ({ ok: true }) });
   const res = await handle(post(ORDER, { hmac: sign(ORDER, 'other_secret') }));
   assert.equal(res.status, 200);
 });
 
 check('2 a signed topic SILO does not act on is 200 and does nothing', async () => {
   const db = makeDb();
-  const handle = handlerMod.createOrderWebhookHandler({ env: ENV, db, fetchImpl: async () => ({ ok: true }) });
+  const handle = handlerMod.createOrderWebhookHandler({ now: PINNED_NOW, env: ENV, db, fetchImpl: async () => ({ ok: true }) });
   const res = await handle(post(ORDER, { topic: 'products/update' }));
   assert.equal(res.status, 200);
   assert.equal((await res.json()).ignored, 'topic');
@@ -257,7 +263,7 @@ check('2 a signed topic SILO does not act on is 200 and does nothing', async () 
 check('2 a signed body with no usable date is 200 and does nothing', async () => {
   const db = makeDb();
   const body = JSON.stringify({ id: 7 });
-  const handle = handlerMod.createOrderWebhookHandler({ env: ENV, db, fetchImpl: async () => ({ ok: true }) });
+  const handle = handlerMod.createOrderWebhookHandler({ now: PINNED_NOW, env: ENV, db, fetchImpl: async () => ({ ok: true }) });
   const res = await handle(post(body));
   assert.equal(res.status, 200);
   assert.equal((await res.json()).ignored, 'no_day');
@@ -267,6 +273,7 @@ check('2 a verified delivery records the shop, the topic and the DAY, and no tot
   const db = makeDb();
   let kicked = 0;
   const handle = handlerMod.createOrderWebhookHandler({
+    now: PINNED_NOW,
     env: ENV, db, fetchImpl: async () => { kicked += 1; return { ok: true, status: 200 }; },
     waitUntil: (p) => p,
   });
@@ -287,6 +294,7 @@ check('4 a retried delivery starts no work', async () => {
   const db = makeDb({ rpcResult: { connections: 1, recorded: 0, duplicate: 1 } });
   let kicked = 0;
   const handle = handlerMod.createOrderWebhookHandler({
+    now: PINNED_NOW,
     env: ENV, db, fetchImpl: async () => { kicked += 1; return { ok: true }; }, waitUntil: (p) => p,
   });
   const res = await handle(post(ORDER));
@@ -299,6 +307,7 @@ check('4 a delivery whose day is already being rebuilt starts no second run', as
   const db = makeDb({ rpcResult: { connections: 1, recorded: 1, duplicate: 0, kick: false } });
   let kicked = 0;
   const handle = handlerMod.createOrderWebhookHandler({
+    now: PINNED_NOW,
     env: ENV, db, fetchImpl: async () => { kicked += 1; return { ok: true }; }, waitUntil: (p) => p,
   });
   await handle(post(ORDER));
@@ -309,7 +318,7 @@ check('4 a delivery whose day is already being rebuilt starts no second run', as
 // 5 ── the one retry worth asking for --------------------------------------
 check('5 a recording that failed asks Shopify to send it again', async () => {
   const db = makeDb({ rpcResult: null, rpcError: { message: 'connection refused' } });
-  const handle = handlerMod.createOrderWebhookHandler({ env: ENV, db, fetchImpl: async () => ({ ok: true }) });
+  const handle = handlerMod.createOrderWebhookHandler({ now: PINNED_NOW, env: ENV, db, fetchImpl: async () => ({ ok: true }) });
   const res = await handle(post(ORDER));
   assert.equal(res.status, 500);
 });
@@ -711,6 +720,7 @@ check('14 a day beyond the live horizon is recorded and not queued', async () =>
     from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) }),
   };
   const handle = handlerMod.createOrderWebhookHandler({
+    now: PINNED_NOW,
     env: ENV, db, fetchImpl: async () => ({ ok: true, json: async () => ({}) }),
     waitUntil: () => {}, now: () => Date.parse('2026-12-14T06:00:00Z'),
   });
@@ -730,12 +740,15 @@ check('14 a day beyond the live horizon is recorded and not queued', async () =>
   const old = await send('2026-11-26T10:00:00-08:00');
   assert.equal(old.ignored, 'beyond_live_horizon');
   assert.deepEqual(old.days, ['2026-11-26']);
-  assert.equal(calls.filter((c) => c.name === 'shopify_webhook_record').length, 0,
-    'a Black Friday day was queued for a live rebuild');
+  // Recorded, with no day on it: the receipt is what makes Shopify's retries a
+  // no-op, and the log is where someone looks to see the refund arrived.
+  const oldCall = calls.find((c) => c.name === 'shopify_webhook_record');
+  assert.ok(oldCall, 'the delivery was not recorded at all, so a retry is news again');
+  assert.deepEqual(oldCall.args.p_days, [], 'a Black Friday day was queued for a live rebuild');
 
   const recent = await send('2026-12-13T21:00:00-08:00');
   assert.equal(recent.ok, true);
-  const marked = calls.find((c) => c.name === 'shopify_webhook_record');
+  const marked = calls.filter((c) => c.name === 'shopify_webhook_record')[1];
   assert.deepEqual(marked.args.p_days, ['2026-12-13'], 'yesterday, in the shop\'s own day, was dropped');
 });
 
@@ -743,8 +756,10 @@ check('14 the horizon is a bound on days, not on how they are written', () => {
   const now = Date.parse('2026-12-14T06:00:00Z');
   assert.deepEqual(lib.daysWithinLiveHorizon(['2026-12-14', '2026-12-13', '2026-12-12', '2026-11-26'], { now }),
     ['2026-12-14', '2026-12-13', '2026-12-12']);
-  // A shop a day ahead of the server is still inside it.
+  // A shop a day ahead of the server is still inside it; a day further out than
+  // that is a skewed clock, and nothing would ever reconcile it.
   assert.deepEqual(lib.daysWithinLiveHorizon(['2026-12-15'], { now }), ['2026-12-15']);
+  assert.deepEqual(lib.daysWithinLiveHorizon(['2026-12-16', '2027-03-01'], { now }), []);
   assert.deepEqual(lib.daysWithinLiveHorizon([], { now }), []);
   assert.deepEqual(lib.daysWithinLiveHorizon(null, { now }), []);
 });

@@ -47,3 +47,24 @@ answering `false` is not an error — another sweep holds the day — but it was
 one failure that left no trace anywhere: attempts climbed, `last_error` stayed
 null, the run answered `ok`. That silence is why a lease too short for a heavy
 day went unnoticed for hours.
+
+## The bound is in the claim too (20261214170000)
+
+The webhook refusing to queue a historical day does nothing for the days already
+queued: `shopify_claim_live_refresh` takes the oldest dirty day first, one per
+run, so today's sales would have waited behind a backlog that can only end in a
+killed worker. The claim now takes only `current_date - 3 .. + 1` — the generous
+end of the same rule, because the day strings are the shop's local day. A day
+outside it is never claimed, not deleted and not marked clean: it is an honest
+record that the day is owed to the nightly, and `shopify_webhook_prune` clears it
+once it is no longer dirty. The migration also releases the leases the old
+function left behind, keeping their attempt counts. Mutation `anyoldclaim`.
+
+Four more from this PR's own review, all fixed in it: the suite's fixtures carry
+fixed dates while the new horizon is measured against a clock, so every handler
+in it is now built with a pinned one (without that the suite would have started
+failing three days later with nothing changed); a beyond-horizon delivery IS
+recorded, with no day on it, which is what the comment claimed and the code did
+not; the horizon bounds the future as well, since a skewed `created_at` yields a
+day nothing would ever reconcile; and `pending_more` became `stopped_at_cap`,
+because at one day per run the old field was true after every claim.

@@ -3700,7 +3700,7 @@ jobs:
       - name: Execute Shopify live refresh regressions
         run: |
           node scripts/tests/shopify-live-refresh-database.test.mjs
-          for m in settlenow nodedupe anyowner syncoffcounts capforever alwayskick invokerview viewnofilter nomove queuegrant stategrant; do
+          for m in settlenow nodedupe anyowner syncoffcounts capforever alwayskick invokerview viewnofilter nomove queuegrant stategrant anyoldclaim; do
             if SHOPIFY_LIVE_DB_MUTATION="$m" node scripts/tests/shopify-live-refresh-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

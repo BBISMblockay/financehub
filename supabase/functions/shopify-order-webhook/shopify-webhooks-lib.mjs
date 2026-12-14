@@ -224,8 +224,15 @@ export function daysWithinLiveHorizon(days, { now = Date.now(), horizonDays = LI
   if (!asked.length) return [];
   const floor = new Date(now);
   floor.setUTCDate(floor.getUTCDate() - (horizonDays + 1));
-  const bound = floor.toISOString().slice(0, 10);
-  return asked.filter((day) => String(day) >= bound);
+  const from = floor.toISOString().slice(0, 10);
+  // And a bound on the FUTURE, one day out for the shop's own clock. A skewed
+  // `created_at` yields a day that is always due and can never be reconciled by
+  // anything -- the nightly does not rebuild tomorrow either -- so it would sit
+  // in the queue burning its eight attempts (found in review).
+  const ceiling = new Date(now);
+  ceiling.setUTCDate(ceiling.getUTCDate() + 1);
+  const to = ceiling.toISOString().slice(0, 10);
+  return asked.filter((day) => String(day) >= from && String(day) <= to);
 }
 
 export function affectedDays(topic, payload) {

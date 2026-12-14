@@ -139,7 +139,10 @@ export function createLiveRefreshHandler({
       try { await db.rpc('shopify_webhook_prune', { p_days: 3 }); } catch { /* housekeeping never fails a run */ }
     }
 
-    return json({ ok: true, claimed, days: done, pending_more: claimed >= MAX_DAYS_PER_RUN });
+    // `stopped_at_cap`, not `pending_more`: with one day per run the old field
+    // was true after every single claim, empty queue or not, which is noise in
+    // exactly the field someone reads while watching a backlog drain.
+    return json({ ok: true, claimed, days: done, stopped_at_cap: claimed >= MAX_DAYS_PER_RUN });
   };
 }
 

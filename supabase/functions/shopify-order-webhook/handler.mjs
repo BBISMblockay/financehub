@@ -107,9 +107,10 @@ export function createOrderWebhookHandler({
     // of those inside an edge worker is what killed 99 runs in four hours
     // (WORKER_RESOURCE_LIMIT, 2026-12-14). The nightly sync reconciles those
     // days with hours and a gigabyte to do it in; the live feed is for today.
-    // The receipt is still recorded, so Shopify's retries still dedupe.
+    // The delivery is still RECORDED, with no day on it: the receipt is what
+    // makes Shopify's retries a no-op, and the log is where someone looks to
+    // see that a refund arrived at all.
     const days = daysWithinLiveHorizon(all, { now: now() });
-    if (!days.length) return json({ ok: true, ignored: 'beyond_live_horizon', days: all });
 
     const key = deliveryKey(head, payload);
     if (!key) return json({ ok: true, ignored: 'no_delivery_id' });
@@ -126,6 +127,7 @@ export function createOrderWebhookHandler({
     if (error) return json({ error_code: 'not_recorded', detail: String(error.message || error).slice(0, 200) }, 500);
 
     const result = data && typeof data === 'object' ? data : {};
+    if (!days.length) return json({ ok: true, ignored: 'beyond_live_horizon', days: all, ...result });
     // Only news starts work, and only when nothing is already working. A retry
     // of a delivery SILO already took has changed nothing; a shop with no live
     // connection has nothing to do; and during a drop the rebuild in flight

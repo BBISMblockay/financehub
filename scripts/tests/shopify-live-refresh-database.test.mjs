@@ -42,6 +42,7 @@
 //   SHOPIFY_LIVE_DB_MUTATION=nomove         the backfill moves nothing, so a store silently re-registers its webhooks and re-reads its catalogue
 //   SHOPIFY_LIVE_DB_MUTATION=queuegrant     the queue tables keep Supabase's default grant, so a browser reads the receipt book
 //   SHOPIFY_LIVE_DB_MUTATION=stategrant     shopify_live_state keeps it, so a browser reads the catalogue cache and the stamps
+//   SHOPIFY_LIVE_DB_MUTATION=anyoldclaim    a live rebuild claims a historical day again, and today's sales wait behind a backlog that can only fail
 //
 // Run: node scripts/tests/shopify-live-refresh-database.test.mjs
 import assert from 'node:assert/strict';
@@ -51,7 +52,7 @@ import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
 const MUT = process.env.SHOPIFY_LIVE_DB_MUTATION || '';
 const MUTS = ['settlenow', 'nodedupe', 'anyowner', 'syncoffcounts', 'capforever', 'alwayskick',
-  'invokerview', 'viewnofilter', 'nomove', 'queuegrant', 'stategrant'];
+  'invokerview', 'viewnofilter', 'nomove', 'queuegrant', 'stategrant', 'anyoldclaim'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -227,6 +228,19 @@ if (MUT === 'capforever') {
 }
 await db.exec(sql2);
 await db.exec(sql2);
+
+// ---------------------------------------------------------------------------
+let sql3 = await readFile(new URL('../../supabase/migrations/20261214170000_shopify_live_claim_horizon.sql', import.meta.url), 'utf8');
+const mutate3 = (find, replace) => {
+  const next = sql3.replace(find, replace);
+  if (next === sql3) throw new Error(`mutation ${MUT} matched nothing; its pattern is stale`);
+  sql3 = next;
+};
+if (MUT === 'anyoldclaim') {
+  mutate3('       and d.day_date >= current_date - 3\n       and d.day_date <= current_date + 1\n', '');
+}
+await db.exec(sql3);
+await db.exec(sql3);
 
 const record = (webhookId, days = [DAY], topic = 'orders/create', shop = SHOP) =>
   one('select public.shopify_webhook_record($1,$2,$3,$4,$5) as out',
@@ -476,8 +490,11 @@ check('I the minute job that drains the queue is scheduled', async () => {
 });
 
 // J ── the verify fragment --------------------------------------------------
-check('J the verify fragment answers ok, and every statement in it runs', async () => {
-  const text = await readFile(new URL('../../supabase/verify_v2_schema.d/shopify_order_webhooks.sql', import.meta.url), 'utf8');
+check('J the verify fragments answer ok, and every statement in them runs', async () => {
+  const text = (await Promise.all([
+    'shopify_order_webhooks.sql',
+    'shopify_live_claim_horizon.sql',
+  ].map((f) => readFile(new URL(`../../supabase/verify_v2_schema.d/${f}`, import.meta.url), 'utf8')))).join('\n');
   const statements = splitSqlStatements(text);
   assert.ok(statements.length >= 1);
   let answered = 0;
@@ -491,6 +508,30 @@ check('J the verify fragment answers ok, and every statement in it runs', async 
     }
   }
   assert.ok(answered >= 1, 'the fragment answered nothing');
+});
+
+// M ── which days a live rebuild may CLAIM ----------------------------------
+check('M a day outside the live horizon is never claimed, and today\'s still is', async () => {
+  // The webhook refuses to queue one, but the days already queued would still
+  // be claimed -- oldest dirty first, one per run -- so today's sales would wait
+  // behind a backlog that can only end in WORKER_RESOURCE_LIMIT.
+  await db.query('delete from public.shopify_live_refresh_days');
+  const old = '2026-09-01';
+  const today = new Date().toISOString().slice(0, 10);
+  await db.query(`insert into public.shopify_live_refresh_days
+      (connection_id, day_date, company_entity_id, dirty_at)
+    values ($1, $2::date, $3, now() - interval '2 days'),
+           ($1, $4::date, $3, now())`, [C1, old, A, today]);
+
+  const claimed = await rows(`select * from public.shopify_claim_live_refresh('sweep', 60, 5)`);
+  assert.deepEqual(claimed.map((r) => ymd(r.day_date)), [today],
+    'a historical day was claimed, which is a worker killed and a day that still is not done');
+
+  // Not deleted and not marked clean: it is an honest record that the day is
+  // owed to the nightly, and the prune clears it once it is no longer dirty.
+  const left = await one('select refreshed_at, attempts from public.shopify_live_refresh_days where day_date = $1::date', [old]);
+  assert.equal(left.refreshed_at, null);
+  assert.equal(left.attempts, 0, 'an unclaimable day still burned an attempt');
 });
 
 let failed = 0;
