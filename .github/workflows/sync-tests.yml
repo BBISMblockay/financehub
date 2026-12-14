@@ -4230,7 +4230,7 @@ jobs:
         run: |
           set -u
           node scripts/tests/mfa-required-database.test.mjs
-          for m in no-overdue-check no-allowlist nulldue-blocks any-company not-admin storage-open no-join-stamp reenable-keeps-spent; do
+          for m in no-overdue-check no-allowlist nulldue-blocks any-company not-admin storage-open no-join-stamp reenable-keeps-spent raw-grace-cast; do
             if MFA_REQ_MUTATION="$m" node scripts/tests/mfa-required-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite"; exit 1
             fi

@@ -85,8 +85,15 @@ set search_path = public, pg_temp
 as $$
 begin
   if new.mfa_due_at is null and public.mfa_required_for_company(new.entity_id) then
+    -- meta is DATA, so it can hold anything a person typed. A bad grace value
+    -- must not make joining a workspace fail: a cast that raises here would
+    -- abort the INSERT, which is invite acceptance, onboarding and Team. So
+    -- only digits are read, and anything else falls back to the default.
     new.mfa_due_at := now() + make_interval(days => least(greatest(coalesce(
-      (select (e.meta ->> 'mfa_grace_days')::integer from public.entities e where e.id = new.entity_id),
+      (select (e.meta ->> 'mfa_grace_days')::integer
+         from public.entities e
+        where e.id = new.entity_id
+          and e.meta ->> 'mfa_grace_days' ~ '^[0-9]{1,4}$'),
       14), 0), 90));
   end if;
   return new;

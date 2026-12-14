@@ -23,7 +23,7 @@
 // PostgREST itself is not run.
 //
 // Mutations: MFA_REQ_MUTATION=no-overdue-check | no-allowlist | nulldue-blocks
-//   | no-join-stamp | reenable-keeps-spent
+//   | no-join-stamp | reenable-keeps-spent | raw-grace-cast
 //   | any-company | not-admin | storage-open
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -47,6 +47,7 @@ if (MUT === 'no-allowlist') sql = sql.replace(/  if v_path in \('\/rpc\/mfa_requ
 if (MUT === 'nulldue-blocks') sql = sql.replace('and em.mfa_due_at is not null\n              and em.mfa_due_at <= now()', 'and coalesce(em.mfa_due_at, now()) <= now()');
 if (MUT === 'any-company') sql = sql.replace('               on em.user_id = p.id and em.entity_id = p.active_company_id\n', '               on em.user_id = p.id\n');
 if (MUT === 'not-admin') sql = sql.replace(/  if not public\.is_owner_admin_of_company\(v_entity\) then\n    raise exception 'only an owner or admin of this workspace can change two-step sign-in'\n      using errcode = '42501';\n  end if;\n/, '');
+if (MUT === 'raw-grace-cast') sql = sql.replace("          and e.meta ->> 'mfa_grace_days' ~ '^[0-9]{1,4}$'", '');
 if (MUT === 'no-join-stamp') sql = sql.replace(/drop trigger if exists entity_memberships_stamp_mfa_due_at[\s\S]*?execute function public\.stamp_membership_mfa_due_at\(\);\n/, '');
 if (MUT === 'reenable-keeps-spent') sql = sql.replace("            or (not v_was_on and em.mfa_due_at <= now()));", '            );');
 if (MUT === 'storage-open') sql = sql.replace(/using \(\(select public\.mfa_session_satisfied\(\)\) and not \(select public\.mfa_enrollment_overdue\(\)\)\)\n  with check[\s\S]*?;/, 'using (true) with check (true);');
@@ -315,6 +316,22 @@ await test('someone who JOINS a requiring workspace is given their own deadline'
                  values ('${OPEN_CO}', '${JOINER}', 'member');`);
   assert.equal((await q(`select mfa_due_at from public.entity_memberships
                           where user_id = '${JOINER}' and entity_id = '${OPEN_CO}'`))[0].mfa_due_at, null);
+});
+
+await test('a grace value a person typed wrongly cannot make joining fail', async () => {
+  const BAD_CO = '10000000-0000-0000-0000-000000000008';
+  const JOINER2 = '00000000-0000-0000-0000-0000000000aa';
+  await db.exec(`insert into public.entities (id, title, meta)
+                 values ('${BAD_CO}', 'Typo Co', '{"mfa_required":"on","mfa_grace_days":"fourteen"}'::jsonb);
+                 insert into public.profiles (id, name, email, active_company_id)
+                 values ('${JOINER2}', 'Joiner2', 'j2@example.com', '${BAD_CO}');
+                 insert into public.entity_memberships (entity_id, user_id, role)
+                 values ('${BAD_CO}', '${JOINER2}', 'member');`);
+  const due = (await q(`select mfa_due_at from public.entity_memberships
+                         where user_id = '${JOINER2}'`))[0].mfa_due_at;
+  const days = (Number(new Date(due)) - Date.now()) / 86400000;
+  assert.ok(days > 13 && days <= 14.1,
+    'the default grace is used, and the insert is not aborted by a failed cast');
 });
 
 await test('turning it off and on again is a NEW fortnight, not an instant refusal', async () => {
