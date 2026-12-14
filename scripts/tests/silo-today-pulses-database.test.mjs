@@ -31,7 +31,7 @@ const MIGRATION = new URL('../../supabase/migrations/20261214160000_silo_today_p
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_today_pulses.sql', import.meta.url);
 
 const MUT = process.env.SILO_TODAY_PULSES_MUTATION || '';
-const MUTS = ['noshape', 'writegrant', 'anycompany', 'nullzero', 'utcday', 'otherco', 'lycalendar'];
+const MUTS = ['noshape', 'writegrant', 'anycompany', 'nullzero', 'utcday', 'otherco', 'lycalendar', 'importtime', 'cancelled'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -50,9 +50,14 @@ function mutate(sql) {
   if (MUT === 'nullzero') swap('t as (select (select net from s, d where s.day_date = d.today) as now_net,',
     't as (select coalesce((select net from s, d where s.day_date = d.today), 0) as now_net,');
   if (MUT === 'utcday') {
-    swap("     and o.created_at >= (d.today::timestamp at time zone d.tz)\n     and o.created_at < ((d.today + 1)::timestamp at time zone d.tz)",
-      '     and o.created_at::date = d.today');
+    swap("     and o.shopify_processed_at >= (d.today::timestamp at time zone d.tz)\n     and o.shopify_processed_at < ((d.today + 1)::timestamp at time zone d.tz)",
+      '     and o.shopify_processed_at::date = d.today');
   }
+  if (MUT === 'importtime') {
+    swap("     and o.shopify_processed_at >= (d.today::timestamp at time zone d.tz)\n     and o.shopify_processed_at < ((d.today + 1)::timestamp at time zone d.tz)",
+      "     and o.created_at >= (d.today::timestamp at time zone d.tz)\n     and o.created_at < ((d.today + 1)::timestamp at time zone d.tz)");
+  }
+  if (MUT === 'cancelled') swap('     and o.cancelled_at is null\n', '');
   if (MUT === 'otherco') swap('   where x.company_entity_id = {{company}} and x.day_date in', '   where x.day_date in');
   if (MUT === 'lycalendar') swap('d.today - 364', 'd.today - 365');
   return sql;
@@ -90,7 +95,8 @@ create function public.silo_business_timezone() returns text language sql stable
 create table public.entities (id uuid primary key);
 insert into public.entities (id) values ('${A}'), ('${B}');
 create table public.sales_by_day (company_entity_id uuid, day_date date, location_tag text, total_net_sales numeric, synced_at timestamptz);
-create table public.shopify_orders (company_entity_id uuid, created_at timestamptz);
+create table public.shopify_orders (company_entity_id uuid, shopify_processed_at timestamptz, cancelled_at timestamptz,
+  created_at timestamptz not null default now());
 grant select on all tables in schema public to authenticated;
 
 insert into public.sales_by_day values
@@ -100,13 +106,17 @@ insert into public.sales_by_day values
   ('${A}', '2025-12-14', 'web', 113912.91, now()),   -- the same weekday last year
   ('${A}', '2025-12-13', 'web', 999999.00, now()),   -- the same DATE last year: a Saturday, never the comparison
   ('${B}', '${TODAY}', 'web',  5000000.00, now());
-insert into public.shopify_orders values
-  ('${A}', '2026-12-13 08:30:00+00'),   -- 00:30 Pacific on the 13th: today
-  ('${A}', '2026-12-14 07:30:00+00'),   -- 23:30 Pacific on the 13th: today, though tomorrow in UTC
-  ('${A}', '2026-12-13 07:30:00+00'),   -- 23:30 Pacific on the 12th: yesterday, though today in UTC
-  ('${A}', '2026-12-13 20:00:00+00'),
-  ('${A}', '2026-12-14 06:00:00+00'),   -- 22:00 Pacific on the 13th: today
-  ('${B}', '2026-12-13 20:00:00+00');
+insert into public.shopify_orders (company_entity_id, shopify_processed_at, cancelled_at, created_at) values
+  ('${A}', '2026-12-13 08:30:00+00', null, '2026-12-13 08:31:00+00'),   -- 00:30 Pacific on the 13th: today
+  ('${A}', '2026-12-14 07:30:00+00', null, '2026-12-14 07:31:00+00'),   -- 23:30 Pacific on the 13th: today, though tomorrow in UTC
+  ('${A}', '2026-12-13 07:30:00+00', null, '2026-12-13 07:31:00+00'),   -- 23:30 Pacific on the 12th: yesterday, though today in UTC
+  ('${A}', '2026-12-13 20:00:00+00', null, '2026-12-13 20:01:00+00'),
+  ('${A}', '2026-12-14 06:00:00+00', null, '2026-12-14 06:01:00+00'),   -- 22:00 Pacific on the 13th: today
+  ('${A}', '2026-12-13 21:00:00+00', '2026-12-13 22:00:00+00', '2026-12-13 21:01:00+00'),   -- cancelled: not an order today
+  ('${A}', '2026-11-02 18:00:00+00', null, '2026-12-13 20:30:00+00'),   -- a backfill imported today: November's order
+  ('${A}', '2025-06-01 18:00:00+00', null, '2026-12-13 20:31:00+00'),   -- and last June's, in the same backfill
+  ('${A}', '2026-12-13 19:00:00+00', null, '2026-12-15 03:00:00+00'),   -- today's order, imported late
+  ('${B}', '2026-12-13 20:00:00+00', null, '2026-12-13 20:01:00+00');
 `);
 
 const migrationSql = mutate(await readFile(MIGRATION, 'utf8'));
@@ -159,7 +169,7 @@ test('D  sales: today over every location, in the company\'s own day, against th
   const f = await figures();
   assert.deepEqual(Object.keys(f), ['Net sales today', 'Orders', 'Same day last year', 'Yesterday'], 'four figures, in order');
   assert.equal(Number(f['Net sales today'].value).toFixed(2), '130969.28', 'every location, and none of the other workspace');
-  assert.equal(Number(f.Orders.value), 4, "orders counted in the company's own day, not UTC's");
+  assert.equal(Number(f.Orders.value), 5, "orders by Shopify's own time in the company's day: not UTC's, not when SILO imported them, never a cancelled one");
   assert.equal(Number(f['Same day last year'].value).toFixed(2), '113912.91', 'the same weekday a year back, not the same date');
   assert.equal(f['Same day last year'].note, 'Sun Dec 14, 2025 · whole day', 'and says it is a whole day');
   assert.equal(Number(f.Yesterday.value).toFixed(2), '117378.75');

@@ -10,8 +10,8 @@
 -- press and what it shows is still RLS's.
 --
 -- Shipped: one pulse, 'sales'. Net sales today (sales_by_day, which the Shopify
--- order webhook rebuilds within seconds), orders today (shopify_orders, in
--- the company's own day), the same weekday last year as a WHOLE day and
+-- order webhook rebuilds within seconds), orders today (shopify_orders by
+-- Shopify's processed time, cancelled left out, in the company's own day), the same weekday last year as a WHOLE day and
 -- yesterday as a whole day. Today against last year is said against the
 -- whole of that day, never as a pace, because no hour-by-hour history is
 -- kept for last year. A day with no rows yet reads "Not read yet today",
@@ -63,11 +63,12 @@ s as (
    group by x.day_date
 ),
 o as (
-  select count(*)::numeric as n, max(o.created_at) as at
+  select count(*)::numeric as n, max(o.shopify_processed_at) as at
     from public.shopify_orders o cross join d
    where o.company_entity_id = {{company}}
-     and o.created_at >= (d.today::timestamp at time zone d.tz)
-     and o.created_at < ((d.today + 1)::timestamp at time zone d.tz)
+     and o.cancelled_at is null
+     and o.shopify_processed_at >= (d.today::timestamp at time zone d.tz)
+     and o.shopify_processed_at < ((d.today + 1)::timestamp at time zone d.tz)
 ),
 t as (select (select net from s, d where s.day_date = d.today) as now_net,
              (select at from s, d where s.day_date = d.today) as now_at,
