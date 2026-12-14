@@ -79,6 +79,7 @@
  *   AFFILIATE_UI_MUTATION=lanesendcopy  a connected mailbox is ignored and the card still asks you to copy
  *   AFFILIATE_UI_MUTATION=lanesendundo  an email SILO sent offers an Undo that cannot call it back
  *   AFFILIATE_UI_MUTATION=lanesendmsg   a refused send hides the runner's reason behind a status code
+ *   AFFILIATE_UI_MUTATION=earlyrender a tab pressed before the first read throws
  *   AFFILIATE_UI_MUTATION=laneconnectoff the mailbox strip shows where the workspace has actions off
  *   AFFILIATE_UI_MUTATION=maillapsedhidden a mailbox signed out at the vendor is not shown, so it cannot be signed in again
  *   AFFILIATE_UI_MUTATION=mailfrom      Connect in Studio does not return to Studio
@@ -153,6 +154,8 @@ const assert = require('node:assert/strict');
 const R = createReporter('affiliate-studio');
 
 const MUTATIONS = {
+  // A tab drawn before anything was read throws on the missing data.
+  earlyrender: ['/affiliates/studio.js', '  if (S.d === undefined) return;\n', ''],
   // ── Access: a grant may name one program, a share may name creators ──
   // A grant that ignores the program picked puts the person over every one.
   grantall: ['/affiliates/studio.js', "    const forProgram = $('mgrProgram') ? (val('mgrProgram') || null) : null;", '    const forProgram = null;'],
@@ -5459,6 +5462,27 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         !(await nosup.$('#prospectsBody select.af-addto')) && !(await nosup.$('#afDialogBody select.af-addto')));
       await closeDialog(nosup);
       await nosup.close();
+    }
+
+    // A tab pressed while the first read is still out: the first read is
+    // then replaced by the tab's own, and the page must not draw a tab from
+    // data it never had ("Cannot read properties of undefined (reading
+    // 'batches')", seen on production 2026-12-14).
+    {
+      const early = await suite.open('/v2/affiliates/index.html', tables, {
+        ready: () => !!document.querySelector('#tabs [data-tab="comms"]'),
+        rpc: { can_manage_affiliate_programs: true,
+          // The first read lands at 1.2s, the tab's own at 3s.
+          affiliate_payout_block_suggestions: () => { window.__BLK_N__ = (window.__BLK_N__ || 0) + 1; return { __delay: window.__BLK_N__ === 1 ? 1200 : 3000, rows: [] }; } } });
+      const earlyErrors = [];
+      early.on('pageerror', (e) => earlyErrors.push(e.message));
+      await early.click('#tabs [data-tab="comms"]').catch(() => {});
+      await early.waitForFunction(() => /[a-z]/i.test(document.getElementById('outreachBody')?.textContent || ''), null, { timeout: 8000 }).catch(() => {});
+      await early.waitForTimeout(300);
+      const st = await early.evaluate(() => { const s = document.getElementById('status'); return s && !s.hidden ? s.textContent : ''; });
+      R.ok('a tab pressed before the first read lands shows no error', !/Cannot read|undefined/.test(st) && !earlyErrors.length);
+      R.ok('and that tab draws once its read lands', /[a-z]/i.test(await text(early, '#outreachBody')));
+      await early.close();
     }
 
     R.eq(errors, [], 'no page errors on any affiliate page');
