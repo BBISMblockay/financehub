@@ -315,7 +315,7 @@ on:
       - 'supabase/verify_v2_schema.d/silo_today_*.sql'
       - 'v2/today-canvas.js'
       - 'scripts/tests/silo-area-loops-database.test.mjs'
-      - 'supabase/migrations/20261214100000_silo_area_loops.sql'
+      - 'supabase/migrations/20261214130000_silo_area_loops.sql'
       - 'supabase/verify_v2_schema.d/silo_area_loops.sql'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'

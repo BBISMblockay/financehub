@@ -40,7 +40,7 @@
 -- which cannot move it a stage -- a button that "succeeds" and moves nothing
 -- is worse than none. The full page stays one link away.
 --
--- 20261214100000.
+-- 20261214130000.
 
 create table if not exists public.silo_area_loops (
   id uuid primary key default gen_random_uuid(),
@@ -71,7 +71,7 @@ create unique index if not exists silo_area_loops_one_per_scope
   on public.silo_area_loops (area_key, coalesce(company_entity_id, '00000000-0000-0000-0000-000000000000'::uuid));
 
 comment on table public.silo_area_loops is
-  'Loops inside loops on Today: per business area, stages_query (stage, sort, n, late, done, amount) and items_query (stage, record_type, record_key, title, detail, value_label, late, weight; at most 8 a stage). Both run as the reader through chat_run_readonly_query with {{company}} filled. company_entity_id NULL ships to every workspace; a workspace row overrides it. Written only by migration in this release -- no write policy. 20261214100000.';
+  'Loops inside loops on Today: per business area, stages_query (stage, sort, n, late, done, amount) and items_query (stage, record_type, record_key, title, detail, value_label, late, weight; at most 8 a stage). Both run as the reader through chat_run_readonly_query with {{company}} filled. company_entity_id NULL ships to every workspace; a workspace row overrides it. Written only by migration in this release -- no write policy. 20261214130000.';
 
 alter table public.silo_area_loops enable row level security;
 drop policy if exists silo_area_loops_select on public.silo_area_loops;
