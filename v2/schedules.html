@@ -10,86 +10,82 @@
     .silo-main { min-width: 0; overflow: hidden; }
     .bcn-header { position: sticky; top: 0; z-index: 30;
       background: var(--bcn-surface); border-bottom: 1px solid var(--bcn-border); }
-    .sc-page { flex: 1; min-height: 0; overflow: auto; background: var(--bcn-bg); padding: 16px 20px 64px; }
+    .sc-page { flex: 1; min-height: 0; overflow: auto; background: var(--bcn-bg); padding: 0 0 64px; }
+    .sc-off { color: var(--bcn-neg); }
 
-    .sc-bar { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end;
-      background: var(--bcn-surface); border: 1px solid var(--bcn-border);
-      border-radius: 12px; padding: 12px 14px; margin-bottom: 14px; }
-    .sc-field { display: flex; flex-direction: column; gap: 4px; }
-    .sc-field label { font-family: var(--bcn-mono); font-size: 10px;
-      text-transform: uppercase; letter-spacing: .04em; color: var(--bcn-ink-3); }
-    .sc-field select, .sc-field input { font-size: 12px; min-width: 150px; }
-    .sc-field--wide select { min-width: 300px; }
+    .bcn-kpi-value.sc-kpi-flag { color: var(--bcn-neg); }
 
-    /* The tie-out is the point of the page, so it reads as a verdict rather
-       than another number in a table. */
-    .sc-tie { display: flex; gap: 22px; flex-wrap: wrap; align-items: center;
-      border: 1px solid var(--bcn-border); border-radius: 12px;
-      padding: 12px 16px; margin-bottom: 14px; background: var(--bcn-surface); }
-    .sc-tie--ok  { border-color: var(--bcn-pos-border); background: var(--bcn-pos-soft); }
-    .sc-tie--off { border-color: var(--bcn-neg-border); background: var(--bcn-neg-soft); }
-    .sc-tie-item { display: flex; flex-direction: column; gap: 2px; }
-    .sc-tie-label { font-family: var(--bcn-mono); font-size: 10px;
-      text-transform: uppercase; letter-spacing: .04em; color: var(--bcn-ink-3); }
-    .sc-tie-value { font-family: var(--bcn-mono); font-size: 17px; font-weight: 650; }
-    .sc-tie-note { font-size: 12px; }
+    .sc-sec { background: var(--bcn-surface); border-bottom: 1px solid var(--bcn-border); }
+    .sc-sec-head { display: flex; align-items: center; justify-content: space-between;
+      gap: 12px; padding: 14px 20px 8px; }
+    .sc-sec-title { font-weight: 650; font-size: 14px; }
+    .sc-sec-count { font-family: var(--bcn-mono); font-size: 11px; color: var(--bcn-ink-3); }
+    .sc-sec-actions { display: flex; gap: 8px; align-items: center; }
 
-    .sc-card { background: var(--bcn-surface); border: 1px solid var(--bcn-border);
-      border-radius: 12px; overflow: hidden; margin-bottom: 14px; }
-    .sc-card-head { padding: 10px 14px; border-bottom: 1px solid var(--bcn-border);
-      display: flex; justify-content: space-between; align-items: baseline; gap: 12px; }
-    .sc-title { font-weight: 650; font-size: 14px; }
-    .sc-sub { font-family: var(--bcn-mono); font-size: 11px; color: var(--bcn-ink-3); }
-
-    .sc-scroll { overflow: auto; max-height: 46vh; }
-    .sc-table { width: 100%; min-width: 720px; border-collapse: collapse; font-size: 12px; }
-    .sc-table th { position: sticky; top: 0; z-index: 2; background: var(--bcn-sunken);
+    .sc-scroll { overflow: auto; max-height: 52vh; }
+    table.sc-table { width: 100%; min-width: 720px; border-collapse: collapse; font-size: 12.5px; }
+    table.sc-table th { position: sticky; top: 0; z-index: 2; background: var(--bcn-sunken);
       text-align: left; font-family: var(--bcn-mono); font-size: 10px;
       text-transform: uppercase; letter-spacing: .04em; color: var(--bcn-ink-3);
-      padding: 7px 10px; border-bottom: 1px solid var(--bcn-border); white-space: nowrap; }
-    .sc-table td { padding: 6px 10px; border-bottom: 1px solid var(--bcn-border);
-      vertical-align: top; line-height: 1.45; }
-    .sc-table tbody tr:nth-child(even) td { background: rgba(15,23,42,.015); }
+      padding: 7px 20px; border-bottom: 1px solid var(--bcn-border); white-space: nowrap; }
+    table.sc-table td { padding: 8px 20px; border-bottom: 1px solid var(--bcn-border);
+      vertical-align: middle; line-height: 1.45; }
+    table.sc-table tr:last-child td { border-bottom: 0; }
     .sc-num { text-align: right; font-family: var(--bcn-mono);
       white-space: nowrap; font-variant-numeric: tabular-nums; }
-    .sc-memo { max-width: 340px; overflow-wrap: anywhere;
-      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .sc-empty { padding: 26px; text-align: center; color: var(--bcn-ink-3); font-size: 13px; }
-    .sc-stamped { opacity: .55; }
-    /* needs_reclass is an open action, not a finished row -- it should not read
-       as greyed-out-and-done alongside stamped items. */
+    table.sc-table th.sc-num { text-align: right; }
+    .sc-r { text-align: right; white-space: nowrap; }
+    .sc-who { font-weight: 600; }
+    .sc-dim { color: var(--bcn-ink-3); }
+    .sc-done td { opacity: .55; }
     .sc-action { color: var(--bcn-neg); font-weight: 600; font-size: 11px; }
-    .sc-link {
-      background: none; border: 0; padding: 0 0 0 8px; cursor: pointer;
-      color: var(--bcn-accent); font-size: 11px; text-decoration: underline;
-    }
-    .sc-link:hover { opacity: .75; }
+    .sc-memo { max-width: 360px; overflow-wrap: anywhere;
+      display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .sc-empty { padding: 26px 20px; text-align: center; color: var(--bcn-ink-3); font-size: 13px; }
+    .sc-sel { font-size: 11px; min-width: 185px; }
 
-    .sc-note-row td { background: var(--bcn-sunken); padding: 0 10px 10px 44px; }
+    .sc-pill { display: inline-block; font-family: var(--bcn-mono); font-size: 10px;
+      font-weight: 600; letter-spacing: .03em; padding: 2px 7px; border-radius: 3px;
+      border: 1px solid var(--bcn-border); background: var(--bcn-sunken); color: var(--bcn-ink-3);
+      white-space: nowrap; }
+    .sc-pill--neg { background: var(--bcn-neg-soft); border-color: var(--bcn-neg-border); color: var(--bcn-neg); }
+    .sc-pill--warn { background: transparent; border-color: var(--bcn-warn); color: var(--bcn-warn); }
+
+    .sc-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px;
+      padding: 10px 20px; background: var(--bcn-sunken); border-top: 1px solid var(--bcn-border);
+      font-size: 12px; color: var(--bcn-ink-3); }
+    .sc-foot .sc-num { color: var(--bcn-ink); }
+
+    .sc-link { background: none; border: 0; padding: 0 0 0 6px; cursor: pointer;
+      color: var(--bcn-accent); font-size: 11px; text-decoration: underline; }
+    .sc-link:hover { opacity: .75; }
+    .bcn-btn--sm { font-size: 11.5px; padding: 5px 10px; }
+
+    .sc-note-row td { background: var(--bcn-sunken); padding: 0 20px 10px 44px; }
     .sc-note details { font-size: 11px; }
-    .sc-note summary {
-      cursor: pointer; font-family: var(--bcn-mono); font-size: 10px;
-      text-transform: uppercase; letter-spacing: .04em; color: var(--bcn-ink-3);
-      padding: 6px 0;
-    }
+    .sc-note summary { cursor: pointer; font-family: var(--bcn-mono); font-size: 10px;
+      text-transform: uppercase; letter-spacing: .04em; color: var(--bcn-ink-3); padding: 6px 0; }
     .sc-note summary:hover { color: var(--bcn-ink); }
     /* Notes carry deliberate line breaks (statement figures, evidence, actions),
        so preserve them rather than collapsing to one paragraph. */
-    .sc-note-body {
-      white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55;
+    .sc-note-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55;
       color: var(--bcn-ink-2); border-left: 2px solid var(--bcn-border);
-      padding: 4px 0 4px 10px; margin: 2px 0 4px;
-      max-height: 260px; overflow: auto;
-    }
+      padding: 4px 0 4px 10px; margin: 2px 0 4px; max-height: 260px; overflow: auto; }
 
-    dialog { border: 1px solid var(--bcn-border); border-radius: 14px;
-      padding: 0; max-width: 520px; width: 92vw; }
+    dialog { border: 1px solid var(--bcn-border); border-radius: 14px; padding: 0;
+      max-width: 520px; width: 92vw; }
     .sc-dlg-head { padding: 14px 16px; border-bottom: 1px solid var(--bcn-border); font-weight: 650; }
     .sc-dlg-body { padding: 16px; display: grid; gap: 12px; }
     .sc-dlg-foot { padding: 12px 16px; border-top: 1px solid var(--bcn-border);
       display: flex; justify-content: flex-end; gap: 8px; }
     .sc-preview { font-family: var(--bcn-mono); font-size: 11px;
       background: var(--bcn-sunken); border-radius: 8px; padding: 10px; line-height: 1.6; }
+    .sc-field { display: flex; flex-direction: column; gap: 4px; }
+    .sc-field label { font-family: var(--bcn-mono); font-size: 10px;
+      text-transform: uppercase; letter-spacing: .04em; color: var(--bcn-ink-3); }
+    .sc-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    #dlgNewFields { display: grid; gap: 12px; }
+    #account { font-size: 12px; max-width: 320px; }
   </style>
   <link rel="stylesheet" href="accounting-suite.css?v=1fd0aab8e88a" />
   <link rel="stylesheet" href="beacon-mirrors-unified.css" />
@@ -110,1101 +106,145 @@
       <header class="bcn-header">
         <div class="bcn-header-title">
           <div>Schedules</div>
-          <div class="bcn-header-sub">Track prepaid balances, review transactions and prepare monthly recognition.</div>
+          <div class="bcn-header-sub" id="tieLine">Loading…</div>
         </div>
         <div class="bcn-header-actions">
-          <a class="bcn-btn" href="#scheduleLedger">Review source transactions</a>
+          <select class="bcn-field bcn-field--mono" id="account" aria-label="Balance sheet account"></select>
+          <button class="bcn-btn" id="btnAll">All transactions</button>
         </div>
       </header>
 
+      <div class="bcn-kpi-band">
+        <div class="bcn-kpi">
+          <div class="bcn-kpi-label">Not on a schedule</div>
+          <div class="bcn-kpi-value" id="kpiUnschedValue">—</div>
+          <div class="bcn-kpi-delta" id="kpiUnschedSub"></div>
+        </div>
+        <div class="bcn-kpi">
+          <div class="bcn-kpi-label">Months behind</div>
+          <div class="bcn-kpi-value" id="kpiBehindValue">—</div>
+          <div class="bcn-kpi-delta" id="kpiBehindSub"></div>
+        </div>
+        <div class="bcn-kpi">
+          <div class="bcn-kpi-label" id="kpiMonthLabel">To post</div>
+          <div class="bcn-kpi-value" id="kpiMonthValue">—</div>
+          <div class="bcn-kpi-delta" id="kpiMonthSub"></div>
+        </div>
+      </div>
+
+      <div class="bcn-status" id="status" hidden></div>
+
       <div class="sc-page">
-        <div class="bcn-status" id="status" hidden></div>
-
-        <div class="as-section-heading"><h2>Choose an account and period</h2><p>Review its balance, then organize the source transactions into schedules.</p></div>
-        <div class="sc-bar">
-          <div class="sc-field sc-field--wide">
-            <label for="account">Balance sheet account</label>
-            <select class="bcn-field bcn-field--mono" id="account"></select>
-          </div>
-          <div class="sc-field">
-            <label for="from">From</label>
-            <input class="bcn-field" id="from" type="date" />
-          </div>
-          <div class="sc-field">
-            <label for="to">To</label>
-            <input class="bcn-field" id="to" type="date" />
-          </div>
-          <button class="bcn-btn bcn-btn--primary" id="btnFetch">Fetch transactions</button>
-        </div>
-
-        <div class="sc-tie" id="tie" role="region" aria-label="Account balance breakdown">
-          <div class="sc-tie-item">
-            <div class="sc-tie-label">QuickBooks balance</div>
-            <div class="sc-tie-value" id="tieLedger">—</div>
-          </div>
-          <div class="sc-tie-item">
-            <div class="sc-tie-label">In schedules</div>
-            <div class="sc-tie-value" id="tieStamped">—</div>
-          </div>
-          <div class="sc-tie-item">
-            <div class="sc-tie-label">Excluded</div>
-            <div class="sc-tie-value" id="tieExcluded">—</div>
-          </div>
-          <div class="sc-tie-item">
-            <div class="sc-tie-label">Unreviewed</div>
-            <div class="sc-tie-value" id="tieUnreviewed">—</div>
-          </div>
-          <div class="sc-tie-item">
-            <div class="sc-tie-label">Opening balance</div>
-            <div class="sc-tie-value" id="tieOpening">—</div>
-          </div>
-          <div class="sc-tie-note" id="tieNote">Pick an account and fetch its transactions.</div>
-        </div>
-
-        <div class="sc-tie" id="catchup" hidden>
-          <div class="sc-tie-item" title="Months of service that have ended. A date calculation — not proof that an entry was posted.">
-            <div class="sc-tie-label">Due to date</div>
-            <div class="sc-tie-value" id="cuRecognized">—</div>
-          </div>
-          <div class="sc-tie-item" title="Net credits to this account from posted Schedules amortization entries.">
-            <div class="sc-tie-label">Posted to QuickBooks</div>
-            <div class="sc-tie-value" id="cuPosted">—</div>
-          </div>
-          <div class="sc-tie-item">
-            <div class="sc-tie-label">Due, not posted</div>
-            <div class="sc-tie-value" id="cuBehind">—</div>
-          </div>
-          <div class="sc-tie-item">
-            <div class="sc-tie-label">Balance once due is posted</div>
-            <div class="sc-tie-value" id="cuRemaining">—</div>
-          </div>
-          <div class="sc-tie-note" id="cuNote"></div>
-        </div>
-
-        <div class="sc-card">
-          <div class="sc-card-head">
-            <div>
-              <div class="sc-title">Amortization entry</div>
-              <div class="sc-sub">Review the monthly expense from your prepaid schedules before posting.</div>
-              <details class="as-help"><summary>How this entry works</summary><p>Prepaid items only. Each active item's period is combined into one entry for the selected month: debit its expense account and credit its prepaid asset account.</p></details>
-            </div>
-            <div style="display:flex;gap:8px;align-items:center;">
-              <input class="bcn-field bcn-field--mono" id="amMonth" aria-label="Amortization month" type="month" style="width:130px" />
-              <button class="bcn-btn bcn-btn--dark" id="btnBuildAmort">Review amortization entry</button>
+        <section class="sc-sec" id="secUnscheduled">
+          <div class="sc-sec-head">
+            <div class="sc-sec-title">Not on a schedule</div>
+            <div class="sc-sec-actions">
+              <span class="sc-sec-count" id="unschedCount"></span>
+              <button class="bcn-btn bcn-btn--sm" id="btnExclude" disabled>Set aside…</button>
+              <button class="bcn-btn bcn-btn--primary bcn-btn--sm" id="btnStamp" disabled>Schedule selected…</button>
             </div>
           </div>
-          <div class="sc-scroll" style="max-height:26vh;">
-            <table class="sc-table" id="tblAmort">
-              <tbody><tr><td class="sc-empty">No amortization entries yet.</td></tr></tbody>
+          <div class="sc-scroll" tabindex="0" role="region" aria-label="Payments not on a schedule">
+            <table class="sc-table" id="tblUnscheduled">
+              <tbody><tr><td class="sc-empty">Loading…</td></tr></tbody>
             </table>
           </div>
-        </div>
+          <div id="unschedFoot" hidden></div>
+        </section>
 
-        <div class="sc-card">
-          <div class="sc-card-head">
-            <div>
-              <div class="sc-title">Schedule</div>
-              <div class="sc-sub">Existing schedules and the amounts left to recognize.</div>
-            </div>
-            <div class="sc-sub" id="itemCount"></div>
+        <section class="sc-sec" id="secBehind" hidden>
+          <div class="sc-sec-head">
+            <div class="sc-sec-title">Behind</div>
+            <div class="sc-sec-count" id="behindCount"></div>
           </div>
-          <div class="sc-scroll" tabindex="0" role="region" aria-label="Schedule table">
+          <div class="sc-scroll" tabindex="0" role="region" aria-label="Schedules behind">
+            <table class="sc-table" id="tblBehind">
+              <tbody><tr><td class="sc-empty">—</td></tr></tbody>
+            </table>
+          </div>
+          <div id="behindFoot" hidden></div>
+        </section>
+
+        <section class="sc-sec" id="secItems">
+          <div class="sc-sec-head">
+            <div class="sc-sec-title">Schedules</div>
+            <div class="sc-sec-count" id="itemCount"></div>
+          </div>
+          <div class="sc-scroll" tabindex="0" role="region" aria-label="Schedules">
             <table class="sc-table" id="tblItems">
-              <tbody><tr><td class="sc-empty">Nothing stamped for this account yet.</td></tr></tbody>
+              <tbody><tr><td class="sc-empty">Loading…</td></tr></tbody>
             </table>
           </div>
-        </div>
+        </section>
 
-        <div class="sc-card" id="scheduleLedger">
-          <div class="sc-card-head">
-            <div>
-              <div class="sc-title">Source transactions</div>
-              <div class="sc-sub">Select the transactions for one agreement, then create its schedule.</div>
-            </div>
-            <div class="as-actions"><span class="sc-sub" id="txnCount"></span><button class="bcn-btn" id="btnExclude" disabled>Exclude selected…</button><button class="bcn-btn bcn-btn--primary" id="btnStamp" disabled>Create schedule…</button></div>
+        <section class="sc-sec" id="secAll" hidden>
+          <div class="sc-sec-head">
+            <div class="sc-sec-title">All transactions</div>
           </div>
-          <div class="sc-scroll" tabindex="0" role="region" aria-label="Schedule table">
-            <table class="sc-table" id="tblTxns">
-              <tbody><tr><td class="sc-empty">Click Fetch transactions.</td></tr></tbody>
+          <div class="sc-scroll" tabindex="0" role="region" aria-label="All transactions in this account">
+            <table class="sc-table" id="tblAll">
+              <tbody><tr><td class="sc-empty">—</td></tr></tbody>
             </table>
           </div>
-        </div>
+        </section>
       </div>
     </main>
   </div>
 
   <dialog id="dlg">
     <form method="dialog">
-      <div class="sc-dlg-head">Create schedule item</div>
+      <div class="sc-dlg-head">Schedule these payments</div>
       <div class="sc-dlg-body">
         <div class="sc-preview" id="dlgPreview"></div>
+
         <div class="sc-field">
-          <label for="dlgLabel">Label</label>
-          <input class="bcn-field" id="dlgLabel" placeholder="MLB licensing guarantee 2026-27" />
+          <label for="dlgExisting">Schedule</label>
+          <select class="bcn-field" id="dlgExisting"></select>
         </div>
-        <div class="sc-field">
-          <label for="dlgVendor">Vendor (optional)</label>
-          <input class="bcn-field" id="dlgVendor" />
-        </div>
-        <div style="display:flex;gap:10px;">
-          <div class="sc-field" style="flex:1">
-            <label for="dlgStart">Service starts</label>
-            <input class="bcn-field" id="dlgStart" type="date" />
+
+        <div id="dlgNewFields">
+          <div class="sc-field">
+            <label for="dlgLabel">Label</label>
+            <input class="bcn-field" id="dlgLabel" placeholder="MLB licensing guarantee 2026-27" />
           </div>
-          <div class="sc-field" style="flex:1">
-            <label for="dlgEnd">Service ends</label>
-            <input class="bcn-field" id="dlgEnd" type="date" />
+          <div class="sc-field">
+            <label for="dlgVendor">Vendor (optional)</label>
+            <input class="bcn-field" id="dlgVendor" />
           </div>
+          <div class="sc-row2">
+            <div class="sc-field">
+              <label for="dlgStart">Service starts</label>
+              <input class="bcn-field" id="dlgStart" type="date" />
+            </div>
+            <div class="sc-field">
+              <label for="dlgEnd">Service ends</label>
+              <input class="bcn-field" id="dlgEnd" type="date" />
+            </div>
+          </div>
+          <div class="sc-field">
+            <label for="dlgType">Type</label>
+            <select class="bcn-field" id="dlgType">
+              <option value="prepaid">prepaid</option>
+              <option value="deferred_revenue">deferred_revenue</option>
+              <option value="deferred_cost">deferred_cost</option>
+            </select>
+          </div>
+          <div class="sc-dim" id="dlgSpread"></div>
         </div>
-        <div class="sc-field">
-          <label for="dlgType">Type</label>
-          <select class="bcn-field" id="dlgType">
-            <option value="prepaid" selected>Prepaid</option>
-            <option value="deferred_revenue">Deferred revenue</option>
-            <option value="deferred_cost">Deferred cost</option>
-            <option value="other">Other</option>
-          </select>
-        </div>
+
         <div class="sc-field">
           <label for="dlgRequest">Matching payment request</label>
-          <select class="bcn-field" id="dlgRequest">
-            <option value="">— none / not in Request Manager —</option>
-          </select>
-          <div class="sc-sub" id="dlgRequestNote"></div>
+          <select class="bcn-field" id="dlgRequest"></select>
+          <div class="sc-dim" id="dlgRequestNote"></div>
         </div>
-        <div class="sc-preview" id="dlgSpread">Enter a period to see the monthly spread.</div>
       </div>
       <div class="sc-dlg-foot">
         <button class="bcn-btn" value="cancel">Cancel</button>
-        <button class="bcn-btn bcn-btn--primary" id="dlgSave" value="save">Create item</button>
+        <button class="bcn-btn bcn-btn--primary" id="dlgSave" value="save">Create schedule</button>
       </div>
     </form>
   </dialog>
 
-<script>
-(function () {
-  const cfg = window.__SILO_CONFIG__ || {};
-  const SUPABASE_URL = cfg.SUPABASE_URL || '';
-  const SUPABASE_ANON_KEY = cfg.SUPABASE_ANON_KEY || '';
-  if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
-    document.querySelector('.silo-main').innerHTML =
-      '<div style="padding:48px;text-align:center;font-weight:700">Missing Supabase config</div>';
-    return;
-  }
-
-  const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
-  const FUNCTIONS_URL = SUPABASE_URL.replace('/rest/v1', '') + '/functions/v1';
-
-  let _co = null;
-  let txns = [];          // ledger rows for the chosen account
-  let stampedIds = new Set();
-  let excludedIds = new Set();
-  let excludedInfo = new Map();  // qbo_txn_id -> { reason, note }
-  let ledgerBalance = null;
-  let ledgerLoaded = false;
-  let openingBalance = 0;
-  let expenseAccountOpts = '';  // <option> markup, built once per accounts load
-
-  const el = (id) => document.getElementById(id);
-  const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) =>
-    ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const money = (n) => (n < 0 ? '-' : '') + '$'
-    + Math.abs(Number(n) || 0).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
-  function setStatus(msg, type = 'info', ms = 0) {
-    const s = el('status');
-    s.className = `bcn-status bcn-status--${type}`;
-    s.textContent = msg; s.hidden = false;
-    if (ms) setTimeout(() => { s.hidden = true; }, ms);
-  }
-
-  async function loadAccounts() {
-    let q = sb.from('quickbooks_accounts')
-      .select('qbo_account_id, name, fully_qualified_name, account_type, account_sub_type')
-      .eq('is_active', true)
-      .order('fully_qualified_name');
-    if (_co?.id) q = q.eq('company_entity_id', _co.id);
-    const { data } = await q;
-    const sel = el('account');
-    // Balance sheet accounts only: an amortisation schedule against a P&L
-    // account would have nothing to tie to.
-    const bs = (data || []).filter((a) =>
-      /Asset|Liability|Equity|Receivable|Payable|Bank|Credit Card/i.test(a.account_type || ''));
-    for (const a of bs) {
-      const o = document.createElement('option');
-      o.value = a.qbo_account_id;
-      o.dataset.name = a.fully_qualified_name || a.name;
-      o.textContent = `${a.fully_qualified_name || a.name} · ${a.account_type}`;
-      sel.appendChild(o);
-    }
-    // Prepaid is the starting point, so land there when it exists.
-    const pre = bs.find((a) => /^prepaid(?: expenses?)?$/i.test(a.name));
-    if (pre) sel.value = pre.qbo_account_id;
-
-    // The recognition side of an amortization entry hits a P&L account, never
-    // a balance sheet one -- the opposite filter from the picker above.
-    const exp = (data || []).filter((a) =>
-      /Expense|Cost of Goods Sold/i.test(a.account_type || ''));
-    expenseAccountOpts = exp.map((a) =>
-      `<option value="${esc(a.qbo_account_id)}" data-name="${esc(a.fully_qualified_name || a.name)}">`
-      + `${esc(a.fully_qualified_name || a.name)}</option>`).join('');
-  }
-
-  // Pull the newest stored General Ledger run for this account rather than
-  // re-fetching: report runs are stored precisely so re-rendering is free.
-  async function loadStoredLedger(accountId) {
-    let q = sb.from('quickbooks_report_runs')
-      .select('raw_response, fetched_at, params')
-      .eq('report_name', 'GeneralLedger')
-      .eq('status', 'ok')
-      .order('fetched_at', { ascending: false })
-      .limit(20);
-    if (_co?.id) q = q.eq('company_entity_id', _co.id);
-    const { data } = await q;
-    const run = (data || []).find((r) => String(r.params?.account) === String(accountId));
-    return run || null;
-  }
-
-  // QBO nests GL rows one section deep per account. Flatten to data rows and
-  // keep the transaction id, which is the only stable identity a memo cannot
-  // give us.
-  function parseLedger(payload) {
-    const out = [];
-    let balance = null;
-    let opening = 0;
-    const walk = (node) => {
-      const rows = node?.Rows?.Row ?? node?.Row ?? null;
-      if (!Array.isArray(rows)) return;
-      for (const r of rows) {
-        if (r.ColData) {
-          const c = r.ColData;
-          const label = c[0]?.value || '';
-          const txnId = c[1]?.id || '';
-          // The running balance column carries the account total on the final
-          // row; the beginning-balance row has no transaction id.
-          const amt = Number(String(c[6]?.value ?? '').replace(/[^0-9.-]/g, ''));
-          const bal = Number(String(c[7]?.value ?? '').replace(/[^0-9.-]/g, ''));
-          if (Number.isFinite(bal)) balance = bal;
-          // "Beginning Balance" carries a balance but no transaction. It is
-          // part of the ending balance with nothing to stamp against, so it has
-          // to be a reconciling line of its own or the account can never tie.
-          if (!txnId && /beginning balance/i.test(label) && Number.isFinite(bal)) {
-            opening = bal;
-          }
-          if (txnId) {
-            out.push({
-              qbo_txn_id: txnId,
-              date: label,
-              type: c[1]?.value || '',
-              name: c[3]?.value || '',
-              memo: c[4]?.value || '',
-              amount: Number.isFinite(amt) ? amt : 0,
-            });
-          }
-        }
-        if (r.Rows) walk(r);
-      }
-    };
-    walk(payload);
-    return { rows: out, balance, opening };
-  }
-
-  async function loadStamped() {
-    let q = sb.from('schedule_item_transactions').select('qbo_txn_id');
-    let e = sb.from('schedule_excluded_transactions').select('qbo_txn_id, amount, reason, note');
-    if (_co?.id) { q = q.eq('company_entity_id', _co.id); e = e.eq('company_entity_id', _co.id); }
-    const [st, ex] = await Promise.all([q, e]);
-    stampedIds = new Set((st.data || []).map((r) => r.qbo_txn_id));
-    excludedIds = new Set((ex.data || []).map((r) => r.qbo_txn_id));
-    excludedInfo = new Map((ex.data || []).map((r) => [r.qbo_txn_id, r]));
-  }
-
-  // What has actually reached QuickBooks from this page, as opposed to what
-  // the calendar says is due. schedule_item_balances_v.recognized_to_date is a
-  // pure date calculation (periods whose month has ended), so showing it alone
-  // reads as "recognised" when nothing may have been posted. Net credits to the
-  // prepaid account on POSTED schedules:prepaid entries is the posted side.
-  // null = could not be read, which is shown as unknown rather than as zero.
-  let postedRecognized = null;
-  async function loadPostedRecognition(accountId) {
-    let q = sb.from('journal_adjustment_lines')
-      .select('posting_type, amount, journal_adjustments!journal_adjustment_lines_adjustment_id_fkey!inner(status, source_context)')
-      .eq('qbo_account_id', accountId)
-      .eq('journal_adjustments.status', 'posted')
-      .like('journal_adjustments.source_context', 'schedules:prepaid:%');
-    if (_co?.id) q = q.eq('company_entity_id', _co.id);
-    const { data, error } = await q;
-    if (error) { console.warn('posted amortization load failed', error); return null; }
-    return (data || []).reduce((n, l) =>
-      n + (l.posting_type === 'Credit' ? 1 : -1) * Number(l.amount || 0), 0);
-  }
-
-  async function loadItems(accountId) {
-    let q = sb.from('schedule_item_balances_v')
-      .select('schedule_item_id, label, schedule_type, total_amount, recognized_to_date, remaining_balance, service_start, service_end, months, periods_elapsed')
-      .eq('qbo_account_id', accountId);
-    if (_co?.id) q = q.eq('company_entity_id', _co.id);
-    const { data, error } = await q;
-    if (error) { setStatus('Schedule load failed: ' + error.message, 'neg', 8000); return []; }
-    const items = data || [];
-    if (!items.length) return items;
-
-    // schedule_item_balances_v carries what the tie-out needs, not the
-    // recognition side -- qbo_expense_account_id lives only on schedule_items
-    // itself. A second lean query rather than widening the view: the view is
-    // read from several places and most callers have no use for this field.
-    let eq = sb.from('schedule_items')
-      .select('id, qbo_expense_account_id, qbo_expense_account_name')
-      .in('id', items.map((i) => i.schedule_item_id));
-    const { data: exp } = await eq;
-    const expMap = new Map((exp || []).map((r) => [r.id, r]));
-    for (const i of items) {
-      const e = expMap.get(i.schedule_item_id);
-      i.qbo_expense_account_id = e?.qbo_expense_account_id || '';
-      i.qbo_expense_account_name = e?.qbo_expense_account_name || '';
-    }
-    return items;
-  }
-
-  function renderItems(items) {
-    const t = el('tblItems');
-    if (!items.length) {
-      t.innerHTML = '<tbody><tr><td class="sc-empty">Nothing stamped for this account yet.</td></tr></tbody>';
-      el('itemCount').textContent = '';
-      return 0;
-    }
-    t.innerHTML = `<thead><tr>
-        <th>Item</th><th>Period</th><th class="sc-num">Total</th>
-        <th class="sc-num" title="Months of service that have ended. Whether they were posted is shown above the table.">Due to date</th><th class="sc-num">Remaining</th><th>Progress</th>
-        <th style="min-width:200px">Expense account</th>
-      </tr></thead><tbody>` + items.map((i) => `<tr>
-        <td>${esc(i.label)}<div class="sc-sub">${esc(i.schedule_type)}</div></td>
-        <td class="sc-sub">${esc(i.service_start)} → ${esc(i.service_end)}</td>
-        <td class="sc-num">${money(i.total_amount)}</td>
-        <td class="sc-num">${money(i.recognized_to_date)}</td>
-        <td class="sc-num">${money(i.remaining_balance)}</td>
-        <td class="sc-sub">${i.periods_elapsed}/${i.months} months</td>
-        <td><select class="bcn-field bcn-field--mono" style="font-size:11px;min-width:190px"
-              data-expense-for="${esc(i.schedule_item_id)}">
-            <option value="">— pick, needed to post —</option>
-            ${expenseAccountOpts}
-          </select></td>
-      </tr>`).join('') + '</tbody>';
-    for (const i of items) {
-      const sel = t.querySelector(`[data-expense-for="${CSS.escape(i.schedule_item_id)}"]`);
-      if (sel) sel.value = i.qbo_expense_account_id || '';
-    }
-    el('itemCount').textContent = `${items.length} items`;
-    t.querySelectorAll('[data-expense-for]').forEach((sel) =>
-      sel.addEventListener('change', () => setItemExpenseAccount(sel.dataset.expenseFor, sel)));
-    return items.reduce((s, i) => s + Number(i.remaining_balance || 0), 0);
-  }
-
-  async function setItemExpenseAccount(itemId, sel) {
-    const accountId = sel.value;
-    const name = sel.selectedOptions[0]?.dataset.name || null;
-    const { error } = await sb.from('schedule_items').update({
-      qbo_expense_account_id: accountId || null,
-      qbo_expense_account_name: accountId ? name : null,
-    }).eq('id', itemId);
-    if (error) { setStatus('Could not save expense account: ' + error.message, 'neg', 8000); return; }
-    setStatus(accountId ? 'Expense account saved.' : 'Expense account cleared.', 'pos', 3000);
-  }
-
-  function renderTxns() {
-    const t = el('tblTxns');
-    if (!txns.length) {
-      t.innerHTML = `<tbody><tr><td class="sc-empty">${ledgerLoaded?'No transactions returned for this account in the fetched dates.':'Choose an account and fetch its transactions.'}</td></tr></tbody>`;
-      el('txnCount').textContent = '';
-      return;
-    }
-    t.innerHTML = `<thead><tr>
-        <th style="width:32px"></th><th>Date</th><th>Type</th><th>Name / memo</th>
-        <th class="sc-num">Amount</th><th>Status</th>
-      </tr></thead><tbody>` + txns.map((x, idx) => {
-      const done = stampedIds.has(x.qbo_txn_id);
-      const skipped = excludedIds.has(x.qbo_txn_id);
-      const settled = done || skipped;
-      const info = excludedInfo.get(x.qbo_txn_id);
-
-      // Stamped and excluded both mean "dealt with", but only one of them is
-      // finished. An exclusion of reason needs_reclass is an ACTION for whoever
-      // fixes QuickBooks, so it is not greyed out like a completed row, and it
-      // says what the reason was rather than just "excluded".
-      const needsAction = info && info.reason === 'needs_reclass';
-      let status;
-      if (done) {
-        status = '<span class="sc-sub">stamped</span>';
-      } else if (skipped) {
-        status = `<span class="${needsAction ? 'sc-action' : 'sc-sub'}"
-            title="${esc(info?.note || '')}">${esc(info.reason.replace(/_/g, ' '))}</span>
-          <button class="sc-link" data-include="${esc(x.qbo_txn_id)}">include</button>`;
-      } else {
-        status = '<span class="sc-sub">—</span>';
-      }
-
-      const main = `<tr class="${done ? 'sc-stamped' : ''}">
-        <td>${settled ? '' : `<input type="checkbox" data-txn="${idx}" />`}</td>
-        <td class="sc-sub">${esc(x.date)}</td>
-        <td class="sc-sub">${esc(x.type)}</td>
-        <td>${esc(x.name || '')}<div class="sc-memo sc-sub" title="${esc(x.memo)}">${esc(x.memo)}</div></td>
-        <td class="sc-num">${money(x.amount)}</td>
-        <td>${status}</td>
-      </tr>`;
-
-      // The note IS the finding -- statement figures, fee splits, what still has
-      // to happen. Shown as its own row rather than a tooltip, collapsed by
-      // default so a long one does not bury the table.
-      if (!info?.note) return main;
-      const firstLine = info.note.split('\n').find((l) => l.trim()) || '';
-      return main + `<tr class="sc-note-row"><td colspan="6" class="sc-note">
-          <details>
-            <summary>why — ${esc(firstLine.slice(0, 110))}${firstLine.length > 110 ? '…' : ''}</summary>
-            <div class="sc-note-body">${esc(info.note)}</div>
-          </details>
-        </td></tr>`;
-    }).join('') + '</tbody>';
-
-    const open = txns.filter((x) =>
-      !stampedIds.has(x.qbo_txn_id) && !excludedIds.has(x.qbo_txn_id)).length;
-    el('txnCount').textContent = `${txns.length} transactions · ${open} unreviewed`;
-
-    t.querySelectorAll('[data-include]').forEach((b) =>
-      b.addEventListener('click', () => includeTransaction(b.dataset.include)));
-
-    t.querySelectorAll('[data-txn]').forEach((cb) =>
-      cb.addEventListener('change', () => {
-        const any = !!t.querySelector('[data-txn]:checked');
-        el('btnStamp').disabled = !any;
-        el('btnExclude').disabled = !any;
-      }));
-  }
-
-  // Two separate questions, deliberately not merged into one "difference".
-  //
-  // COVERAGE: has every dollar in this account been accounted for? Opening
-  // balance + stamped + excluded + unreviewed must equal the ledger balance.
-  // This uses GROSS stamped amounts, not remaining.
-  //
-  // CATCH-UP: how much of what is stamped is due (months ended), how much of
-  // that has actually been posted, and the gap. Due and posted are different
-  // facts: "due" is a date calculation, "posted" is read from posted entries.
-  // The gap is not a break -- it is the entry that has not been made yet.
-  function renderTie(items) {
-    const tie = el('tie');
-
-    const stampedGross = txns
-      .filter((x) => stampedIds.has(x.qbo_txn_id))
-      .reduce((n, x) => n + Number(x.amount || 0), 0);
-    const excludedTotal = txns
-      .filter((x) => excludedIds.has(x.qbo_txn_id))
-      .reduce((n, x) => n + Number(x.amount || 0), 0);
-    const unreviewed = txns
-      .filter((x) => !stampedIds.has(x.qbo_txn_id) && !excludedIds.has(x.qbo_txn_id))
-      .reduce((n, x) => n + Number(x.amount || 0), 0);
-
-    el('tieLedger').textContent = ledgerBalance == null ? '—' : money(ledgerBalance);
-    el('tieStamped').textContent = money(stampedGross);
-    el('tieExcluded').textContent = money(excludedTotal);
-    el('tieUnreviewed').textContent = money(unreviewed);
-    el('tieOpening').textContent = money(openingBalance);
-
-    if (ledgerBalance == null) {
-      el('tieNote').textContent = ledgerLoaded ? 'QuickBooks returned no ledger balance for this account in the fetched dates.' : 'Fetch transactions to read the ledger balance.';
-      tie.className = 'sc-tie';
-      el('catchup').hidden = true;
-      return;
-    }
-
-    const covered = openingBalance + stampedGross + excludedTotal + unreviewed;
-    const gap = covered - Number(ledgerBalance);
-    const balances = Math.abs(gap) < 0.005;
-
-    tie.className = 'sc-tie ' + (balances && unreviewed === 0 ? 'sc-tie--ok'
-      : balances ? '' : 'sc-tie--off');
-
-    if (!balances) {
-      el('tieNote').textContent =
-        `Components are ${money(gap)} away from the ledger balance — the fetched date `
-        + 'range probably does not cover every transaction in this account.';
-    } else if (unreviewed !== 0) {
-      el('tieNote').textContent =
-        'Every dollar is accounted for, but some transactions are still unreviewed.';
-    } else {
-      el('tieNote').textContent = 'Every transaction in this account is stamped or excluded.';
-    }
-
-    renderCatchup(items);
-  }
-
-  function renderCatchup(items) {
-    // Catch-up only means anything once something is stamped.
-    const cu = el('catchup');
-    if (!items.length) { cu.hidden = true; return; }
-    cu.hidden = false;
-    // Only prepaid items post from this page (the builder selects
-    // schedule_type = 'prepaid' and "posted" counts schedules:prepaid:*), so
-    // the due / posted / not-posted control is scoped to prepaid items.
-    // Deferred and other types are named separately rather than mixed in,
-    // where they would read as prepaid months someone forgot to post.
-    const prepaid = items.filter((i) => i.schedule_type === 'prepaid');
-    const others = items.filter((i) => i.schedule_type !== 'prepaid');
-    const due = prepaid.reduce((n, i) => n + Number(i.recognized_to_date || 0), 0);
-    const remaining = prepaid.reduce((n, i) => n + Number(i.remaining_balance || 0), 0);
-    const otherDue = others.reduce((n, i) => n + Number(i.recognized_to_date || 0), 0);
-    el('cuRecognized').textContent = money(due);
-    el('cuRemaining').textContent = money(remaining);
-    const scope = others.length
-      ? ` These figures cover prepaid items only. ${others.length} other item${others.length === 1 ? '' : 's'}`
-        + ` (${[...new Set(others.map((i) => i.schedule_type))].join(', ')}) ha${others.length === 1 ? 's' : 've'}`
-        + ` ${money(otherDue)} due by date, which does not post from this page.`
-      : '';
-    if (postedRecognized == null) {
-      el('cuPosted').textContent = '—';
-      el('cuBehind').textContent = '—';
-      cu.className = 'sc-tie sc-tie--off';
-      el('cuNote').textContent = 'Posted amortization could not be read, so this shows what is due '
-        + 'by date only — not whether it reached QuickBooks.' + scope;
-      return;
-    }
-    const behind = due - postedRecognized;
-    el('cuPosted').textContent = money(postedRecognized);
-    el('cuBehind').textContent = money(behind);
-    const settled = Math.abs(behind) < 0.005;
-    cu.className = 'sc-tie' + (settled ? ' sc-tie--ok' : ' sc-tie--off');
-    el('cuNote').textContent = (!prepaid.length
-      ? 'No prepaid items are stamped on this account.'
-      : due < 0.005 && postedRecognized < 0.005
-        ? 'Nothing prepaid is due for recognition yet.'
-        : settled ? 'Everything prepaid that is due to date has been posted.'
-        : behind > 0
-          ? `${money(behind)} is due but not posted, so QuickBooks still holds it as prepaid. `
-            + 'Post the missing months below.'
-          : `${money(-behind)} more has been posted than is due — check for a duplicate month `
-            + 'or an item whose term changed after posting.') + scope;
-  }
-
-
-  async function refresh() {
-    const acct = el('account').value;
-    if (!acct) return;
-    const run = await loadStoredLedger(acct);
-    ledgerLoaded = !!run;
-    if (run) {
-      const parsed = parseLedger(run.raw_response);
-      txns = parsed.rows;
-      ledgerBalance = parsed.balance;
-      openingBalance = parsed.opening || 0;
-    } else {
-      txns = []; ledgerBalance = null; openingBalance = 0;
-    }
-    await loadStamped();
-    const [items, posted] = await Promise.all([loadItems(acct), loadPostedRecognition(acct)]);
-    postedRecognized = posted;
-    renderItems(items);
-    renderTxns();
-    renderTie(items);
-    el('btnStamp').disabled = true;
-    el('btnExclude').disabled = true;
-  }
-
-  async function fetchLedger() {
-    const acct = el('account').value;
-    if (!acct) { setStatus('Pick an account first.', 'info', 3000); return; }
-    el('btnFetch').disabled = true;
-    setStatus('Fetching general ledger from QuickBooks…', 'info');
-    try {
-      const { data: { session } } = await sb.auth.getSession();
-      const res = await fetch(`${FUNCTIONS_URL}/quickbooks-report`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${session.access_token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          report_name: 'GeneralLedger',
-          params: { start_date: el('from').value, end_date: el('to').value, account: acct },
-        }),
-      });
-      const body = await res.json().catch(() => ({}));
-      if (!res.ok) { setStatus('Fetch failed: ' + (body.error || res.status), 'neg', 10000); return; }
-      setStatus(`Loaded ${body.row_count} ledger rows.`, 'pos', 4000);
-      await refresh();
-    } finally {
-      el('btnFetch').disabled = false;
-    }
-  }
-
-  function selectedTxns() {
-    return [...document.querySelectorAll('[data-txn]:checked')]
-      .map((cb) => txns[Number(cb.dataset.txn)]);
-  }
-
-  function monthsBetween(a, b) {
-    if (!a || !b) return 0;
-    const s = new Date(a + 'T00:00:00Z'), e = new Date(b + 'T00:00:00Z');
-    if (e < s) return 0;
-    return (e.getUTCFullYear() - s.getUTCFullYear()) * 12
-      + (e.getUTCMonth() - s.getUTCMonth()) + 1;
-  }
-
-  function updateSpread() {
-    const sel = selectedTxns();
-    const total = sel.reduce((s, x) => s + Number(x.amount || 0), 0);
-    const m = monthsBetween(el('dlgStart').value, el('dlgEnd').value);
-    el('dlgSpread').textContent = m > 0
-      ? `${money(total)} over ${m} month${m === 1 ? '' : 's'} = ${money(total / m)} per month`
-      : 'Enter a service period to see the monthly spread.';
-  }
-
-  // Matching a ledger transaction to a payment request on AMOUNT ALONE is
-  // wrong, and demonstrably so: a $20,000 Universal Studios licensing payment
-  // in the ledger matches a $20,000 employee reimbursement to a colleague for
-  // postage. Same number, unrelated transactions.
-  //
-  // So amount is the necessary condition, and vendor and date decide whether it
-  // is actually the same thing. The result is ranked and PROPOSED -- never
-  // auto-applied -- because a wrong link would attach the wrong invoice as
-  // support for a schedule, which is worse than no invoice at all.
-  const normVendor = (v) => String(v || '').toLowerCase().replace(/[^a-z0-9 ]/g, ' ')
-    .replace(/\b(llc|inc|ltd|lp|l p|co|corp|company|the)\b/g, ' ')
-    .replace(/\s+/g, ' ').trim();
-
-  function vendorScore(ledgerName, memo, vendorName) {
-    const v = normVendor(vendorName);
-    if (!v) return 0;
-    // The ledger's Name column is often blank, in which case the memo carries
-    // the counterparty inside a bank wire string.
-    const hay = normVendor(`${ledgerName || ''} ${memo || ''}`);
-    if (!hay) return 0;
-    if (hay.includes(v) || v.includes(hay)) return 1;
-    const vt = new Set(v.split(' ').filter((w) => w.length > 2));
-    const ht = new Set(hay.split(' ').filter((w) => w.length > 2));
-    if (!vt.size) return 0;
-    let hit = 0;
-    for (const w of vt) if (ht.has(w)) hit++;
-    return hit / vt.size;
-  }
-
-  function dayGap(a, b) {
-    if (!a || !b) return 9999;
-    return Math.abs((new Date(a + 'T00:00:00Z') - new Date(b + 'T00:00:00Z')) / 86400000);
-  }
-
-  async function findRequestMatches(sel) {
-    const total = sel.reduce((n, x) => n + Number(x.amount || 0), 0);
-    const first = sel[0] || {};
-    let q = sb.from('payment_requests')
-      .select('id, vendor_name, amount_due, invoice_number, due_date, workflow_status, file_name, file_url, notes_comments')
-      .gte('amount_due', total - 0.01)
-      .lte('amount_due', total + 0.01)
-      .limit(25);
-    if (_co?.id) q = q.eq('company_entity_id', _co.id);
-    const { data, error } = await q;
-    if (error || !data?.length) return [];
-
-    return data.map((r) => {
-      const vs = vendorScore(first.name, first.memo, r.vendor_name);
-      const gap = Math.min(dayGap(first.date, r.due_date), 9999);
-      // A payment can settle well after the invoice date, so the window is
-      // generous; it only has to separate "same transaction" from "same number".
-      const ds = gap <= 120 ? 1 - (gap / 240) : 0;
-      return { ...r, score: vs * 0.75 + ds * 0.25, vendor_match: vs, day_gap: gap };
-    }).sort((a, b) => b.score - a.score);
-  }
-
-  async function fillRequestOptions(sel) {
-    const box = el('dlgRequest');
-    box.innerHTML = '<option value="">— none / not in Request Manager —</option>';
-    const note = el('dlgRequestNote');
-    const matches = await findRequestMatches(sel);
-
-    if (!matches.length) {
-      note.textContent = 'No payment request with this amount — likely paid via Bill.com or direct wire.';
-      return;
-    }
-
-    for (const m of matches) {
-      const o = document.createElement('option');
-      o.value = m.id;
-      const strength = m.vendor_match >= 0.6 ? 'likely'
-        : m.vendor_match > 0 ? 'weak' : 'amount only';
-      o.textContent = `${m.vendor_name || '(no vendor)'} · ${m.invoice_number || 'no invoice #'}`
-        + ` · ${strength}`;
-      o.dataset.invoice = m.invoice_number || '';
-      o.dataset.vendor = m.vendor_name || '';
-      o.dataset.file = m.file_name || '';
-      o.dataset.notes = m.notes_comments || '';
-      box.appendChild(o);
-    }
-
-    const best = matches[0];
-    if (best.vendor_match >= 0.6) {
-      box.value = best.id;
-      note.textContent = `Vendor and amount both match${best.file_name ? ` · ${best.file_name}` : ''}.`;
-      if (best.vendor_name) el('dlgVendor').value = best.vendor_name;
-      if (best.notes_comments) el('dlgLabel').value = best.notes_comments.slice(0, 80);
-    } else {
-      note.textContent =
-        'Amount matches but the vendor does not — check before linking. Amounts repeat across '
-        + 'unrelated requests.';
-    }
-  }
-
-  async function openStamp() {
-    const sel = selectedTxns();
-    if (!sel.length) return;
-    const total = sel.reduce((s, x) => s + Number(x.amount || 0), 0);
-    el('dlgPreview').innerHTML = sel.map((x) =>
-      `${esc(x.date)} · ${money(x.amount)} · ${esc((x.name || x.memo || '').slice(0, 60))}`).join('<br />')
-      + `<br /><b>Total ${money(total)}</b>`;
-    el('dlgLabel').value = sel[0].name || '';
-    el('dlgVendor').value = sel[0].name || '';
-    el('dlgStart').value = sel[0].date || '';
-    el('dlgEnd').value = '';
-    updateSpread();
-    el('dlg').showModal();
-    await fillRequestOptions(sel);
-  }
-
-  async function saveStamp() {
-    const sel = selectedTxns();
-    const label = el('dlgLabel').value.trim();
-    const start = el('dlgStart').value;
-    const end = el('dlgEnd').value;
-    if (!label || !start || !end) { setStatus('Label and both dates are required.', 'neg', 5000); return; }
-    if (new Date(end) < new Date(start)) { setStatus('End date is before start date.', 'neg', 5000); return; }
-    if (!_co?.id) { setStatus('No active company resolved.', 'neg', 5000); return; }
-
-    const acctSel = el('account');
-    const { data: item, error: itemErr } = await sb.from('schedule_items').insert({
-      company_entity_id: _co.id,
-      schedule_type: el('dlgType').value,
-      label,
-      vendor_name: el('dlgVendor').value.trim() || null,
-      qbo_account_id: acctSel.value,
-      qbo_account_name: acctSel.selectedOptions[0]?.dataset.name || null,
-      service_start: start,
-      service_end: end,
-      payment_request_id: el('dlgRequest').value || null,
-    }).select('id').single();
-
-    if (itemErr) { setStatus('Could not create item: ' + itemErr.message, 'neg', 8000); return; }
-
-    const { error: txnErr } = await sb.from('schedule_item_transactions').insert(
-      sel.map((x) => ({
-        company_entity_id: _co.id,
-        schedule_item_id: item.id,
-        qbo_txn_id: x.qbo_txn_id,
-        qbo_txn_type: x.type,
-        txn_date: x.date,
-        amount: x.amount,
-        memo: x.memo,
-      })));
-
-    if (txnErr) {
-      // The unique index on qbo_txn_id is what stops a payment being counted
-      // twice; say so plainly rather than showing a constraint name.
-      const dupe = /duplicate key|unique/i.test(txnErr.message);
-      setStatus(dupe
-        ? 'One of those transactions is already stamped to another item.'
-        : 'Could not stamp transactions: ' + txnErr.message, 'neg', 9000);
-      await sb.from('schedule_items').delete().eq('id', item.id);
-      return;
-    }
-
-    setStatus(`Stamped ${sel.length} transaction${sel.length === 1 ? '' : 's'} to “${label}”.`, 'pos', 5000);
-    await refresh();
-  }
-
-  async function excludeSelected() {
-    const sel = selectedTxns();
-    if (!sel.length || !_co?.id) return;
-
-    const reason = window.prompt(
-      'Why is this not on the schedule?\n\n'
-      + '  needs_reclass     — it is in the wrong account and should be moved in QuickBooks\n'
-      + '  not_amortizable   — belongs here but is not spread over time\n'
-      + '  immaterial\n'
-      + '  duplicate\n'
-      + '  other',
-      'needs_reclass');
-    if (reason === null) return;
-
-    const allowed = ['needs_reclass', 'not_amortizable', 'immaterial', 'duplicate', 'other'];
-    if (!allowed.includes(reason)) {
-      setStatus(`"${reason}" is not one of: ${allowed.join(', ')}`, 'neg', 7000);
-      return;
-    }
-    const note = window.prompt('Note (optional) — what should happen to it?', '') || null;
-
-    const { error } = await sb.from('schedule_excluded_transactions').insert(
-      sel.map((x) => ({
-        company_entity_id: _co.id,
-        qbo_txn_id: x.qbo_txn_id,
-        qbo_account_id: el('account').value,
-        txn_date: x.date,
-        amount: x.amount,
-        memo: x.memo,
-        reason,
-        note,
-      })));
-
-    if (error) {
-      const dupe = /duplicate key|unique/i.test(error.message);
-      setStatus(dupe
-        ? 'One of those is already excluded.'
-        : 'Could not exclude: ' + error.message, 'neg', 8000);
-      return;
-    }
-    setStatus(`Excluded ${sel.length} transaction${sel.length === 1 ? '' : 's'} as ${reason}.`,
-      'pos', 5000);
-    await refresh();
-  }
-
-  async function includeTransaction(txnId) {
-    const info = excludedInfo.get(txnId);
-    const why = info?.reason ? info.reason.replace(/_/g, ' ') : 'excluded';
-    if (!window.confirm(
-      `Put this transaction back in the pool?\n\n`
-      + `It is currently excluded as "${why}". Including it clears that decision `
-      + `and the note recorded with it, and the transaction returns to unreviewed `
-      + `so it can be stamped or excluded again.`)) return;
-
-    const { error } = await sb.from('schedule_excluded_transactions')
-      .delete().eq('qbo_txn_id', txnId);
-    if (error) { setStatus('Could not include: ' + error.message, 'neg', 8000); return; }
-    setStatus('Transaction returned to unreviewed.', 'pos', 4000);
-    await refresh();
-  }
-
-  // Amortization posting -- the piece the migration deliberately deferred
-  // ("Nothing here posts to QuickBooks. Generated periods are a proposal a
-  // human reads; quickbooks_journal_postings exists for when that changes.").
-  // Scoped to schedule_type = 'prepaid' only: the migration's own comment
-  // notes deferred_revenue/deferred_cost share the arithmetic but flip sign
-  // for asset vs liability, and nobody has asked for those yet -- guessing
-  // the sign on an unasked-for type is a good way to post a backwards entry.
-  //
-  // One line per item (debit expense, credit the prepaid asset) rather than
-  // netting same-account items into one line: a reviewer approving the
-  // composer's review step should see which item produced which dollar, not
-  // a pre-summed number they have to trust.
-  function lastFullMonth() {
-    const now = new Date();
-    const d = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1));
-    return d.toISOString().slice(0, 7);
-  }
-
-  function monthEndDate(monthStr) {
-    const [y, m] = monthStr.split('-').map(Number);
-    return new Date(Date.UTC(y, m, 0)).toISOString().slice(0, 10);
-  }
-
-  async function buildAmortLines(monthStr) {
-    let q = sb.from('schedule_item_amortization_v')
-      .select('schedule_item_id, label, qbo_account_id, qbo_expense_account_id, period_amount')
-      .eq('schedule_type', 'prepaid')
-      .eq('period_start', `${monthStr}-01`)
-      .neq('status', 'closed');
-    if (_co?.id) q = q.eq('company_entity_id', _co.id);
-    const { data, error } = await q;
-    if (error) throw new Error(error.message);
-
-    const lines = [];
-    const unmapped = [];
-    for (const r of (data || [])) {
-      const amt = Number(r.period_amount || 0);
-      if (amt <= 0.004) continue;
-      if (!r.qbo_expense_account_id) { unmapped.push(r.label); continue; }
-      const desc = `${r.label} — ${monthStr}`;
-      lines.push({ accountId: r.qbo_expense_account_id, postingType: 'Debit', amount: amt, description: desc });
-      lines.push({ accountId: r.qbo_account_id, postingType: 'Credit', amount: amt, description: desc });
-    }
-    return { lines, unmapped };
-  }
-
-  function openAmortComposer(prefill, adjustmentId, context) {
-    if (!window.SiloJE) { setStatus('Journal composer failed to load.', 'neg', 8000); return; }
-    if (!_co?.id) { setStatus('No active company — sign in again.', 'neg', 8000); return; }
-    window.SiloJE.open({
-      db: sb,
-      companyId: _co.id,
-      context: context || 'schedules:prepaid',
-      accountingSource: 'prepaid_amortization',
-      accountingSourceRef: context?.split(':').at(-1) || null,
-      prefill,
-      adjustmentId,
-      onStaged: loadAmortAdjustments,
-      onPosted: async (out) => {
-        setStatus(`Posted amortization entry ${out.doc_number || out.qbo_journal_entry_id}.`, 'pos', 8000);
-        await loadAmortAdjustments();
-        await refresh(); // the Posted / Due, not posted figures move with it
-      },
-    });
-  }
-
-  async function buildAndPostAmortization() {
-    const monthStr = el('amMonth').value;
-    if (!monthStr) { setStatus('Pick a month first.', 'info', 3000); return; }
-    if (!_co?.id) { setStatus('No active company resolved.', 'neg', 5000); return; }
-
-    const context = `schedules:prepaid:${monthStr}`;
-
-    // journal_adjustments.source_context is deliberately free text (no schema
-    // key), so re-posting the same month is not stopped by the database the
-    // way a card batch's double-post is -- it would double the recognised
-    // expense in QuickBooks. Checked here instead: reuse a staged draft
-    // rather than duplicate it, and refuse outright once a month is posted.
-    const { data: existing } = await sb.from('journal_adjustments')
-      .select('id, status')
-      .eq('company_entity_id', _co.id)
-      .eq('source_context', context)
-      .in('status', ['draft', 'approved', 'posted'])
-      .order('created_at', { ascending: false })
-      .limit(1);
-
-    if (existing?.length) {
-      const ex = existing[0];
-      if (ex.status === 'posted') {
-        setStatus(`${monthStr} amortization is already posted. Void it first if it needs to change.`,
-          'info', 9000);
-        return;
-      }
-      setStatus(`${monthStr} already has a staged entry — reopening it instead of building a duplicate.`,
-        'info', 6000);
-      openAmortComposer(null, ex.id, context);
-      return;
-    }
-
-    let lines, unmapped;
-    try {
-      ({ lines, unmapped } = await buildAmortLines(monthStr));
-    } catch (e) {
-      setStatus('Could not read the schedule: ' + e.message, 'neg', 9000);
-      return;
-    }
-
-    if (unmapped.length) {
-      setStatus(`${unmapped.length} item(s) have no expense account mapped, so nothing was built: `
-        + unmapped.join(', '), 'neg', 15000);
-      return;
-    }
-    if (!lines.length) {
-      setStatus(`Nothing to recognise for ${monthStr} — no active prepaid item has a period in that month.`,
-        'info', 8000);
-      return;
-    }
-
-    openAmortComposer({
-      entryDate: monthEndDate(monthStr),
-      memo: `Prepaid amortization — ${monthStr}`,
-      lines,
-    }, null, context);
-  }
-
-  async function voidAmortAdjustment(id) {
-    const reason = window.prompt(
-      'Why is this being voided? (Recorded against the posting.)\n\n'
-      + 'Void only after the entry has actually been deleted in QuickBooks — '
-      + 'this changes what SILO believes, not what QuickBooks holds.');
-    if (reason === null) return;
-    const { data, error } = await sb.rpc('void_journal_adjustment',
-      { p_adjustment_id: id, p_reason: reason });
-    if (error) { setStatus(`Void failed: ${error.message}`, 'neg', 12000); return; }
-    setStatus(`Voided entry ${data?.doc_number || data?.qbo_journal_entry_id || ''}. `
-      + 'Back to approved, and can be posted again.', 'pos', 10000);
-    await loadAmortAdjustments();
-    await refresh();
-  }
-
-  async function loadAmortAdjustments() {
-    let q = sb.from('journal_adjustments_v')
-      .select('*')
-      .like('source_context', 'schedules:prepaid:%')
-      .in('status', ['draft', 'approved', 'posted'])
-      .order('entry_date', { ascending: false })
-      .limit(25);
-    if (_co?.id) q = q.eq('company_entity_id', _co.id);
-    const { data, error } = await q;
-    if (error) { console.warn('amortization adjustments load failed', error); return; }
-
-    const rows = data || [];
-    const t = el('tblAmort');
-    if (!rows.length) {
-      t.innerHTML = '<tbody><tr><td class="sc-empty">No amortization entries yet.</td></tr></tbody>';
-      return;
-    }
-    t.innerHTML = `<thead><tr>
-        <th>Month</th><th>Memo</th><th class="sc-num">Amount</th><th>Status</th><th></th>
-      </tr></thead><tbody>` + rows.map((a) => {
-      const month = (a.source_context || '').split(':')[2] || esc(a.entry_date || '').slice(0, 7);
-      const action = a.status === 'posted'
-        ? `<button class="sc-link" data-void="${esc(a.id)}">void</button>`
-        : `<button class="sc-link" data-open="${esc(a.id)}">open</button>`;
-      return `<tr>
-        <td class="sc-sub">${esc(month)}</td>
-        <td>${esc(a.memo)}</td>
-        <td class="sc-num">${money(a.debits)}</td>
-        <td class="sc-sub">${esc(a.qbo_doc_number || a.status)}</td>
-        <td>${action}</td>
-      </tr>`;
-    }).join('') + '</tbody>';
-  }
-
-  (async function boot() {
-    const sess = await sb.auth.getSession();
-    if (!sess?.data?.session) {
-      window.location.href = '/pages/login.html?next='
-        + encodeURIComponent(location.pathname + location.search);
-      return;
-    }
-    const user = sess.data.session.user;
-    _co = await cfg.ensureActiveCompany?.(sb) || null;
-
-    if (window.SiloChrome) {
-      window.SiloChrome.mount({
-        appEl: '#silo-app', active: 'finance/schedules',
-        user: { email: user?.email || '', role: 'admin' },
-        crumbs: ['Accounting', 'Schedules'], supabaseClient: sb,
-      });
-    }
-
-    const now = new Date();
-    el('from').value = `${now.getUTCFullYear()}-01-01`;
-    el('to').value = now.toISOString().slice(0, 10);
-    el('amMonth').value = lastFullMonth();
-
-    await loadAccounts();
-    await refresh();
-    await loadAmortAdjustments();
-
-    el('account').addEventListener('change', refresh);
-    el('btnFetch').addEventListener('click', fetchLedger);
-    el('btnStamp').addEventListener('click', openStamp);
-    el('btnExclude').addEventListener('click', excludeSelected);
-    el('btnBuildAmort').addEventListener('click', buildAndPostAmortization);
-    el('tblAmort').addEventListener('click', (e) => {
-      const o = e.target.closest('[data-open]');
-      if (o) { openAmortComposer(null, o.dataset.open); return; }
-      const v = e.target.closest('[data-void]');
-      if (v) voidAmortAdjustment(v.dataset.void);
-    });
-    el('dlgRequest').addEventListener('change', (e) => {
-      const o = e.target.selectedOptions[0];
-      el('dlgRequestNote').textContent = o && o.value
-        ? `Linked to ${o.dataset.vendor || 'request'}`
-          + (o.dataset.file ? ` · ${o.dataset.file}` : '')
-        : 'No request linked.';
-      if (o && o.value && o.dataset.vendor) el('dlgVendor').value = o.dataset.vendor;
-    });
-    el('dlgStart').addEventListener('change', updateSpread);
-    el('dlgEnd').addEventListener('change', updateSpread);
-    el('dlg').addEventListener('close', () => {
-      if (el('dlg').returnValue === 'save') saveStamp();
-    });
-  })().catch((e) => {
-    console.error(e);
-    setStatus(`Unexpected error: ${e?.message || e}`, 'neg');
-  });
-})();
-</script>
+  <script src="schedules.js?v=1"></script>
 </body>
 </html>
