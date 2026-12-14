@@ -203,6 +203,9 @@ h3.tc-h, .tc-story .tc-h { cursor: default; }
 .tc-area-g--blind .tc-area-ring { fill: none; stroke: var(--bcn-ink-3); stroke-dasharray: 2 5; stroke-opacity: .7; }
 .tc-area-g--blind .tc-area-t--sm { fill: var(--bcn-ink-3); }
 @keyframes tc-breathe { 50% { stroke-opacity: .25; } }
+.tc-area-g--ping .tc-area-ring { animation: tc-ping 1.2s ease-out 2; }
+@keyframes tc-ping { 0% { stroke: var(--bcn-accent); stroke-width: 6; } 100% { stroke-width: 1.5; } }
+.tc-banner--live .tc-banner-tag { color: var(--bcn-accent); }
 .tc-side-state { font-size: 13px; color: var(--bcn-ink-2); margin: 4px 0 10px; }
 .tc-side-state--blind { color: var(--bcn-ink-3); }
 .tc-node--neg { fill: var(--bcn-neg); }
@@ -338,4 +341,5 @@ h3.tc-h, .tc-story .tc-h { cursor: default; }
   .tc-story, .tc-card, .tc-banner, .tc-wire { animation: none; }
   .tc-area-g, .tc-area-ring { transition: none; }
   .tc-area-g--reading .tc-area-ring { animation: none; }
+  .tc-area-g--ping .tc-area-ring { animation: none; }
 }

@@ -95,6 +95,14 @@ const MUTATIONS = {
   leftclear: ['/today-canvas.js', '      else if (e.rows.length) { var d = decisionState(e); if (d && d.holds) w.left++; }', ''],
   // The all-clear line said over a pressed area that is not clear.
   focusgeneric: ['/today-canvas.js', '    if (S.focus && !shown.length) {', '    if (S.focus && !shown.length && list.length) {'],
+  // ── live (Blake: "not a stale canvas all day") ──
+  livenosub: ['/today-canvas.js', '    await refresh();\n    subscribeLive();', '    await refresh();'],
+  liveclaimslive: ['/today-canvas.js', "          S.live = status === 'SUBSCRIBED';", '          S.live = true;'],
+  liveanycompany: ['/today-canvas.js', "          filter: 'company_entity_id=eq.' + S.company.id }", '          }',
+    '    if (!ev || String(ev.company_entity_id) !== String(S.company.id)) return;', '    if (!ev) return;'],
+  liveunknown: ['/today-canvas.js', '    if (!src || !(n > 0)) return;', "    if (!(n > 0)) return; src = src || { noun: ev.table_name, nouns: ev.table_name, area_key: null };"],
+  livelost: ['/today-canvas.js', '    cur.n += n;', '    cur.n = n;'],
+  liverunall: ['/today-canvas.js', '    var list = S.checks.filter(function (c) { return areas[c.area_key]; });', '    var list = S.checks.slice();'],
   calmzoomends: ['/today-canvas.js', '      if (!shown.length && !pending && !isArea(S.focus)) {', '      if (!shown.length && !pending) {'],
   // A hand-off whose record has no card drawn as an unnamed line.
   wirenolabel: ['/today-loop.js', '      var name = L.nameOf(w.rec) || w.rec.key;', '      var name = L.nameOf(w.rec);'],
@@ -281,6 +289,10 @@ const TABLES = {
   silo_action_capabilities: CAPS,
   silo_today_marks: MARKS,
   silo_board_areas: AREAS,
+  silo_today_event_sources: [
+    { table_name: 'payment_requests', area_key: 'ap', noun: 'payment request', nouns: 'payment requests', active: true },
+    { table_name: 'shopify_orders', area_key: 'sales', noun: 'order', nouns: 'orders', active: true },
+  ],
 };
 
 const EDGE = {
@@ -476,6 +488,41 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     const seen = await page.evaluate(() => localStorage.getItem('silo.today.canvas.seen.v1') || '');
     R.ok('what it remembers between visits is a digest, never the answer', seen.length > 0 && !seen.includes('457263') && !seen.includes('18.5'), seen.slice(0, 120));
 
+    // ── 10d: live ──────────────────────────────────────────────────────
+    R.test('what happens in SILO crosses the canvas as it happens', async () => {});
+    await page.waitForFunction(() => / · live$/.test(document.querySelector('[data-clock]').textContent));
+    const sub = await page.evaluate(() => (window.__CHANNELS__ || []).map((c) => c.subs.map((x) => x.filter))[0][0]);
+    R.eq(sub.table, 'silo_today_events', 'it listens to the events table');
+    R.eq(sub.filter, `company_entity_id=eq.${CO.id}`, 'and only to its own workspace');
+    const billsBefore = (await queries(page)).filter((q) => q.includes("BILLS")).length;
+    const runwayBefore = (await queries(page)).filter((q) => q.includes('RUNWAY')).length;
+    await page.evaluate((co) => {
+      const ev = (t, op, n, person) => window.__EMIT__('silo_today_events',
+        { company_entity_id: co, table_name: t, area_key: null, op, row_count: n, by_person: person });
+      ev('payment_requests', 'update', 3, false);
+      ev('payment_requests', 'update', 4, false);                     // same burst: one banner
+      ev('payment_requests', 'insert', 1, true);
+      ev('not_a_source', 'insert', 9, false);                          // never announced
+      window.__EMIT__('silo_today_events', { company_entity_id: '99999999-9999-9999-9999-999999999999',
+        table_name: 'payment_requests', op: 'insert', row_count: 5, by_person: false });
+    }, CO.id);
+    R.ok('the area it touched pulses on the loop', await page.locator('[data-area="ap"].tc-area-g--ping').count() === 1);
+    await page.waitForFunction(() => document.querySelectorAll('.tc-banner--live').length >= 2);
+    await page.waitForTimeout(400);
+    const live = await page.$$eval('.tc-banner--live', (ns) => ns.map((n) => n.textContent));
+    R.eq(live.length, 2, 'one banner per table and writer, the burst coalesced: ' + JSON.stringify(live));
+    R.ok('a sync burst is counted whole and named by its area', live.some((t) => t.includes('Money owed') && t.includes('A sync updated 7 payment requests')), JSON.stringify(live));
+    R.ok('a person\'s write reads as theirs', live.some((t) => t.includes('1 payment request added')), JSON.stringify(live));
+    R.ok('nothing from another workspace or an unknown table', !live.some((t) => /\b5\b|9/.test(t)), JSON.stringify(live));
+    await page.waitForFunction((n) => (window.__QUERIES__ || []).filter((x) => x.table === 'rpc:chat_run_readonly_query'
+      && String(x.args.query).includes('BILLS')).length > n, billsBefore);
+    R.eq((await queries(page)).filter((q) => q.includes('RUNWAY')).length, runwayBefore, 'only the touched area\'s checks re-read');
+    await page.click('.tc-banner--live:has-text("A sync updated")');
+    await page.waitForFunction(() => !document.querySelector('.tc-map-back').hidden);
+    R.has(await text(page, '.tc-map-side'), 'Money owed loop', 'pressing a live banner zooms to its area');
+    await page.click('.tc-map-back');
+    await page.evaluate(() => document.querySelectorAll('.tc-banner').forEach((b) => b.remove()));
+
     // ── 6: In motion ───────────────────────────────────────────────────
     R.test('SILO offers what the records allow, and nothing runs without a press', async () => {});
     const offers = await page.$$eval('.tc-card--offer p', (ns) => ns.map((n) => n.textContent));
@@ -598,6 +645,12 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     R.eq(badKinds, 'ap:unread,launches:unread,marketing:unread,purchasing:blind,sales:unread,stock:unread',
       'a watched area whose checks failed reads not read, never clear');
     await bad.close();
+    R.test('a channel that never comes up never claims to be live', async () => {});
+    const down = await suite.open('/v2/today.html', TABLES, { cachedCompany: CO, ready: READY,
+      rpc: { chat_run_readonly_query: () => [] }, realtimeStatus: 'CHANNEL_ERROR' });
+    await down.waitForTimeout(300);
+    R.ok('the clock does not say live', !/live/.test(await text(down, '[data-clock]')), await text(down, '[data-clock]'));
+    await down.close();
 
     // ── 10b: every story small ─────────────────────────────────────────
     R.test('when every story is small, the loop still draws and the quiet line names them', async () => {});
