@@ -197,6 +197,7 @@ h3.tc-h, .tc-story .tc-h { cursor: default; }
 .tc-area-v--sm { font: 500 14px var(--bcn-mono); fill: var(--bcn-ink-3); }
 .tc-area-g--small .tc-area-ring { stroke: var(--bcn-warn); stroke-opacity: .6; }
 .tc-area-g--clear .tc-area-ring { fill: var(--bcn-surface); stroke: var(--bcn-pos); stroke-opacity: .55; }
+.tc-area-g--left .tc-area-ring { fill: var(--bcn-surface); stroke: var(--bcn-ink-3); }
 .tc-area-g--reading .tc-area-ring { fill: var(--bcn-surface); stroke: var(--bcn-ink-3); animation: tc-breathe 1.6s ease-in-out infinite; }
 .tc-area-g--unread .tc-area-ring { fill: var(--bcn-surface); stroke: var(--bcn-warn); stroke-dasharray: 4 4; }
 .tc-area-g--blind .tc-area-ring { fill: none; stroke: var(--bcn-ink-3); stroke-dasharray: 2 5; stroke-opacity: .7; }
@@ -233,6 +234,7 @@ h3.tc-h, .tc-story .tc-h { cursor: default; }
 .tc-dot--warn { background: var(--bcn-warn); }
 .tc-dot--clear { background: transparent; box-shadow: inset 0 0 0 2px var(--bcn-pos); }
 .tc-dot--small { background: var(--bcn-warn); opacity: .6; }
+.tc-dot--left { background: transparent; box-shadow: inset 0 0 0 2px var(--bcn-ink-3); }
 .tc-dot--reading { background: transparent; box-shadow: inset 0 0 0 2px var(--bcn-ink-3); }
 .tc-dot--unread { background: transparent; box-shadow: inset 0 0 0 2px var(--bcn-warn); }
 .tc-dot--blind { background: transparent; box-shadow: inset 0 0 0 1px var(--bcn-ink-3); opacity: .7; }

@@ -294,16 +294,19 @@
     return a ? String(a.label || k) : 'Other';
   }
   /* What each area's checks did on this read, so an area with no story says
-   * only what is true of it: clear, reading, not read, or watched by nothing. */
+   * only what is true of it: clear, left, reading, not read, or watched by
+   * nothing. */
   function watchByArea() {
     var out = {};
     S.checks.forEach(function (c) {
       if (!isArea(c.area_key)) return;
-      var w = out[c.area_key] || (out[c.area_key] = { checks: 0, failed: 0, pending: 0 });
+      var w = out[c.area_key] || (out[c.area_key] = { checks: 0, failed: 0, pending: 0, left: 0 });
       var e = S.entries[c.check_key];
       w.checks++;
       if (!e || e.pending) w.pending++;
       else if (e.failed || e.broken) w.failed++;
+      // It raised something and a person left it: not the same as clear.
+      else if (e.rows.length) { var d = decisionState(e); if (d && d.holds) w.left++; }
     });
     return out;
   }
@@ -913,7 +916,16 @@
         if (LOOP()) LOOP().setFocus(null);
       }
     }
-    if (!list.length) {
+    if (S.focus && !shown.length) {
+      // A pressed area speaks for itself, on a day with no story anywhere too.
+      var w = watchByArea()[S.focus] || { checks: 0, failed: 0, pending: 0, left: 0 };
+      var name = areaLabel(S.focus);
+      head.appendChild(el('div', 'tc-empty tc-empty--area', w.pending || !isArea(S.focus) ? 'Reading this loop…'
+        : !w.checks ? 'Nothing watches ' + name + ' yet.'
+        : w.failed ? name + ' could not be read.'
+        : w.left ? 'What ' + name + ' raised has been left, and has not moved since.'
+        : 'Nothing in ' + name + ' needs you right now.'));
+    } else if (!list.length) {
       if (pending) {
         head.appendChild(el('div', 'tc-empty', 'Reading the business…'));
       } else if (broke && broke === all.length) {
@@ -923,13 +935,6 @@
         head.appendChild(el('div', 'tc-empty', quiet ? 'Everything here has been left, and nothing has moved since.'
           : 'Nothing these checks watch needs you right now.'));
       }
-    } else if (!shown.length) {
-      var w = watchByArea()[S.focus] || { checks: 0, failed: 0, pending: 0 };
-      var name = areaLabel(S.focus);
-      head.appendChild(el('div', 'tc-empty tc-empty--area', w.pending || !isArea(S.focus) ? 'Reading this loop…'
-        : !w.checks ? 'Nothing watches ' + name + ' yet.'
-        : w.failed ? name + ' could not be read.'
-        : 'Nothing in ' + name + ' needs you right now.'));
     } else {
       // ONE SCREEN. The stage holds either the business (headline, the row of
       // stories, the loop) or ONE story, morphed in from a press: a story

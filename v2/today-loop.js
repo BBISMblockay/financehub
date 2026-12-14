@@ -10,7 +10,7 @@
  * problem never draws as big as an $80,000 one; an area whose every story is
  * under $2,500 is drawn small and named in one quiet line. Every other area is
  * one small node that says only what its checks proved on this read: clear,
- * reading, not read, or -- no check at all -- not watched yet. A story with no
+ * left (it raised something a person chose to leave), reading, not read, or -- no check at all -- not watched yet. A story with no
  * dollar figure is not "small"; its area is drawn at the smallest story size. A line between two areas is drawn only
  * where two of their stories NAME THE SAME RECORD, so a hand-off between
  * loops is a fact, not a diagram somebody imagined.
@@ -103,7 +103,7 @@
       calm.push({
         key: row.area_key, label: row.label || row.area_key, href: row.open_href || null, slot: row.slot || 0,
         stake: 0, unknown: false, stories: [], best: 1e9, watch: w,
-        kind: !w.checks ? 'blind' : w.pending ? 'reading' : w.failed ? 'unread' : 'clear'
+        kind: !w.checks ? 'blind' : w.pending ? 'reading' : w.failed ? 'unread' : w.left ? 'left' : 'clear'
       });
     });
     calm.sort(function (x, y) { return x.slot - y.slot; });
@@ -195,7 +195,7 @@
     return lab ? String(lab) : a.stories.length + (a.stories.length === 1 ? ' story' : ' stories');
   }
   // What an area with no story worth drawing says of itself, in two words.
-  var STATE = { clear: 'clear', reading: 'reading', unread: 'not read', blind: 'not watched yet' };
+  var STATE = { clear: 'clear', left: 'left', reading: 'reading', unread: 'not read', blind: 'not watched yet' };
   function stateOf(a) {
     if (a.kind === 'story') return reading(a);
     if (a.kind === 'small') return a.stake ? money(a.stake) : reading(a);
@@ -485,6 +485,7 @@
         a.kind === 'blind' ? 'Nothing watches this yet.'
         : a.kind === 'reading' ? 'Reading ' + n + (n === 1 ? ' check' : ' checks') + '…'
         : a.kind === 'unread' ? w.failed + ' of ' + n + (n === 1 ? ' check' : ' checks') + ' could not be read.'
+        : a.kind === 'left' ? w.left + (w.left === 1 ? ' story' : ' stories') + ' left until it moves · ' + n + (n === 1 ? ' check watching' : ' checks watching')
         : 'Nothing here needs you · ' + n + (n === 1 ? ' check watching' : ' checks watching')));
     }
     var ul2 = el('ul', 'tc-side-list');

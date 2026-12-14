@@ -91,6 +91,10 @@ const MUTATIONS = {
   // An area whose checks failed drawn as clear.
   failedclear: ['/today-loop.js', "w.failed ? 'unread' : ", ''],
   // Zooming into an area with no story bounces straight back out.
+  // A story a person left counted as clear.
+  leftclear: ['/today-canvas.js', '      else if (e.rows.length) { var d = decisionState(e); if (d && d.holds) w.left++; }', ''],
+  // The all-clear line said over a pressed area that is not clear.
+  focusgeneric: ['/today-canvas.js', '    if (S.focus && !shown.length) {', '    if (S.focus && !shown.length && list.length) {'],
   calmzoomends: ['/today-canvas.js', '      if (!shown.length && !pending && !isArea(S.focus)) {', '      if (!shown.length && !pending) {'],
   // A hand-off whose record has no card drawn as an unnamed line.
   wirenolabel: ['/today-loop.js', '      var name = L.nameOf(w.rec) || w.rec.key;', '      var name = L.nameOf(w.rec);'],
@@ -400,7 +404,7 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     R.ok('an area whose stories state no dollar figure is still a story', areas.includes('sales:story'), JSON.stringify(areas));
     R.ok('an area holding only $900 is drawn small, not by its stake', areas.includes('launches:small')
       && await page.$eval('[data-area="launches"] .tc-area-ring', (c) => +c.getAttribute('r')) <= 30, JSON.stringify(areas));
-    R.ok('an area whose checks answered with nothing reads clear', areas.includes('ap:clear'), JSON.stringify(areas));
+    R.ok('an area whose only story was left reads left, never clear', areas.includes('ap:left'), JSON.stringify(areas));
     R.ok('an area no check watches is on the loop, as not watched yet', areas.includes('purchasing:blind'), JSON.stringify(areas));
     R.eq(areas.length, 7, 'every area once, and Other');
     R.has(await text(page, '.tc-map-side'), 'Under $2,500: Launches $900', 'the small story is named in the quiet line');
@@ -458,8 +462,8 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     R.eq(await page.getAttribute('.tc-map-side .tc-open', 'href'), '/v2/po-report.html');
     await page.dispatchEvent('[data-area="ap"]', 'click');
     await page.waitForFunction(() => /Money owed loop/.test(document.querySelector('.tc-map-side').textContent));
-    R.has(await text(page, '.tc-map-side'), 'Nothing here needs you · 1 check watching');
-    R.eq(await text(page, '.tc-empty--area'), 'Nothing in Money owed needs you right now.');
+    R.has(await text(page, '.tc-map-side'), '1 story left until it moves · 1 check watching');
+    R.eq(await text(page, '.tc-empty--area'), 'What Money owed raised has been left, and has not moved since.');
     await page.click('.tc-map-back');
     await page.waitForFunction(() => document.querySelector('.tc-map-back').hidden);
 
@@ -613,6 +617,13 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
       && await none.locator('[data-area][data-kind="story"]').count() === 0
       && await none.locator('[data-area][data-kind="clear"]').count() === 5);
     R.eq(await text(none, '.tc-hub-v'), '6 loops · 0 need you');
+    R.test('on a day with no story anywhere, a pressed area still speaks for itself', async () => {});
+    await none.dispatchEvent('[data-area="purchasing"]', 'click');
+    await none.waitForFunction(() => !!document.querySelector('.tc-empty--area'));
+    R.eq(await text(none, '.tc-empty--area'), 'Nothing watches Purchasing and orders yet.');
+    await none.dispatchEvent('[data-area="ap"]', 'click');
+    await none.waitForFunction(() => /Money owed/.test(document.querySelector('.tc-empty--area').textContent));
+    R.eq(await text(none, '.tc-empty--area'), 'Nothing in Money owed needs you right now.', 'and clear is said only of an area that raised nothing');
     await none.close();
     const bare = await suite.open('/v2/today.html', Object.assign({}, TABLES, { silo_board_areas: [] }),
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: () => [] } });
