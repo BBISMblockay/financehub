@@ -197,6 +197,8 @@ const edgeCalls = (page) => page.evaluate(() => (window.__EDGE_CALLS__ || []).le
     R.test('pressing an area with a loop opens its stages', async () => {});
     await press(page, '.tr-ring [data-area="purchasing"]');
     await page.waitForFunction(() => !!document.querySelector('.ts-loop'), null, { timeout: 8000 });
+    // The ring repaints on the next animation frame, after the focus is drawn.
+    await page.waitForFunction(() => !!document.querySelector('.tr-ring .tr-area--on[data-area="purchasing"]'), null, { timeout: 8000 }).catch(() => {});
     R.ok('the area comes into the centre of the ring', await page.locator('[data-area-focus="purchasing"]').count() === 1
       && await page.locator('.tr-ring .tr-area--on[data-area="purchasing"]').count() === 1);
     const stages = await page.$$eval('.ts-st', (ns) => ns.map((n) => n.getAttribute('data-stage')));
