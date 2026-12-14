@@ -33,5 +33,5 @@ their guards (one SELECT only, 300 entries a person, a page of rows at most)
 are real rather than advisory — with an INSERT grant, PostgREST would let
 anyone put a query of their own on the refresh list.
 
-Tests: `scripts/tests/report-result-cache-database.test.mjs` (14 checks, 14
+Tests: `scripts/tests/report-result-cache-database.test.mjs` (14 checks, 16
 mutations), `v3/tests/browser/tile-timeout.test.js` (20 checks).
