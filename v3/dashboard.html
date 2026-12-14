@@ -20,7 +20,7 @@
   BUMP THE VERSION WHENEVER A FILE IN v3/js OR dashboard.css CHANGES.
   It is one find-and-replace across v3/*.html; v3/README.md says so too.
 -->
-  <link rel="stylesheet" href="dashboard.css?v=20261208a" />
+  <link rel="stylesheet" href="dashboard.css?v=20261214a" />
   <link rel="stylesheet" href="../v2/beacon-mirrors-unified.css" />
   <link rel="stylesheet" href="../v2/v2-mobile.css" />
   <script src="../v2/v2-shell.js" defer></script>
@@ -209,7 +209,7 @@
 </div>
 
 <script src="../pages/config.js"></script>
-<script src="../pages/report-date-freeze.js?v=20261208a"></script>
+<script src="../pages/report-date-freeze.js?v=20261214a"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 <script src="https://cdn.jsdelivr.net/npm/echarts@5.5.1/dist/echarts.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/gridstack@10.3.1/dist/gridstack-all.js"></script>
@@ -219,28 +219,28 @@
 <script src="../v2/nav-config.js"></script>
 <script src="../v2/avatar.js"></script>
 <script src="../v2/silo-chrome.js"></script>
-<script src="js/report-params.js?v=20261208a"></script>
-<script src="js/field-semantics.js?v=20261208a"></script>
-<script src="js/metrics.js?v=20261208a"></script>
-<script src="../v2/beacon-chart-theme.js?v=20261208a"></script>
-<script src="js/chart-adapter.js?v=20261208a"></script>
-<script src="js/filter-bar.js?v=20261208a"></script>
-<script src="js/report-catalog.js?v=20261208a"></script>
+<script src="js/report-params.js?v=20261214a"></script>
+<script src="js/field-semantics.js?v=20261214a"></script>
+<script src="js/metrics.js?v=20261214a"></script>
+<script src="../v2/beacon-chart-theme.js?v=20261214a"></script>
+<script src="js/chart-adapter.js?v=20261214a"></script>
+<script src="js/filter-bar.js?v=20261214a"></script>
+<script src="js/report-catalog.js?v=20261214a"></script>
 <!-- The dashboard page does not compose SQL, but it does have to READ a
      saved answer: which of its queries is the answer and which is the
      model looking up column names. isSchemaProbe/defaultQueryIndex live
      in report-builder.js because that is where "what does this SQL mean"
      belongs; duplicating them here is how the two would drift. -->
-<script src="js/report-builder.js?v=20261208a"></script>
-<script src="js/dashboard-renderer.js?v=20261208a"></script>
-<script src="js/dashboard-builder.js?v=20261208a"></script>
-<script src="js/report-library.js?v=20261208a"></script>
-<script src="js/dashboard-copy.js?v=20261208a"></script>
-<script src="js/report-preview.js?v=20261208a"></script>
-<script src="js/report-schedule-plan.js?v=20261208a"></script>
-<script src="js/report-email-schedule.js?v=20261208a"></script>
-<script src="js/report-email-schedule-ui.js?v=20261208a"></script>
-<script src="js/report-email-schedule-mount.js?v=20261208a"></script>
+<script src="js/report-builder.js?v=20261214a"></script>
+<script src="js/dashboard-renderer.js?v=20261214a"></script>
+<script src="js/dashboard-builder.js?v=20261214a"></script>
+<script src="js/report-library.js?v=20261214a"></script>
+<script src="js/dashboard-copy.js?v=20261214a"></script>
+<script src="js/report-preview.js?v=20261214a"></script>
+<script src="js/report-schedule-plan.js?v=20261214a"></script>
+<script src="js/report-email-schedule.js?v=20261214a"></script>
+<script src="js/report-email-schedule-ui.js?v=20261214a"></script>
+<script src="js/report-email-schedule-mount.js?v=20261214a"></script>
 <script>
 (function () {
   'use strict';
@@ -1007,14 +1007,20 @@
     button.disabled = true;
     setStatus('Running queries using the data already in SILO…', 'info');
     try {
-      const { loaded, failed } = await runtime.refresh();
+      const { loaded, failed, warming } = await runtime.refresh();
       markUnsupported();
+      // `warming` is a tile too slow for a signed-in read: it is being
+      // computed, so it is neither loaded nor failed, and a board made only
+      // of those must not be reported as having nothing to run.
+      const preparing = warming ? `${warming} tile${warming === 1 ? '' : 's'} still being computed.` : '';
       if (failed) {
-        setStatus(loaded
+        setStatus([loaded
           ? `Some results could not load (${failed} of ${loaded + failed} tiles). Check the affected tiles below and retry.`
-          : 'Results could not load. Check the affected tiles below and retry.', 'neg');
+          : 'Results could not load. Check the affected tiles below and retry.', preparing].filter(Boolean).join(' '), 'neg');
       } else if (loaded) {
-        setStatus('Queries finished. Source integrations were not synced.', 'pos', 4000);
+        setStatus(['Queries finished. Source integrations were not synced.', preparing].filter(Boolean).join(' '), 'pos', 4000);
+      } else if (warming) {
+        setStatus(preparing, 'info', 4000);
       } else {
         setStatus('There are no data queries to run.', 'info', 4000);
       }
