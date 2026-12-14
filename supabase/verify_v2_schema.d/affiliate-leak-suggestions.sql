@@ -58,6 +58,28 @@ select 'affiliate source daily' as check_name,
        where p.polrelid = to_regclass('public.affiliate_source_day_state')
          and p.polcmd in ('a', 'w', 'd', '*'))
       then 'BROKEN: affiliate_source_day_state has a write policy -- a person could mark a day summarised that never was'
+    -- 20261214110000. Shopify's journeys arrive a day or more after the order,
+    -- so the day the nightly run summarises first has none; without this a day
+    -- whose journeys landed late keeps its zeros and its referring sites are
+    -- silently absent for ever.
+    when not exists (
+      select 1 from pg_attribute a
+       where a.attrelid = to_regclass('public.affiliate_source_day_state')
+         and a.attname = 'provisional' and not a.attisdropped)
+      then 'BROKEN: affiliate_source_day_state.provisional is gone -- a day summarised before its journeys arrived would never be read again. Run 20261214110000'
+    when not exists (
+      select 1 from pg_attribute a
+       where a.attrelid = to_regclass('public.affiliate_source_day_state')
+         and a.attname = 'orders_with_evidence' and not a.attisdropped)
+      then 'BROKEN: affiliate_source_day_state.orders_with_evidence is gone -- a day would be finished by ONE early journey, leaving the rest of its orders uncounted'
+    when (select pg_get_functiondef(p.oid) from pg_proc p
+           where p.oid = to_regprocedure('public.affiliate_summarise_order_sources(uuid, date)'))
+         not like '%v_orders > v_evidence%'
+      then 'BROKEN: a day is finished by its counted touches rather than by whether its journeys arrived -- one early journey, or journeys to the brand''s own store, would end it'
+    when (select pg_get_functiondef(p.oid) from pg_proc p
+           where p.oid = to_regprocedure('public.affiliate_source_days_pending(uuid, integer, integer)'))
+         not like '%h.provisional%'
+      then 'BROKEN: a provisional day is no longer asked for again, so its referring sites stay absent'
     when to_regprocedure('public.affiliate_journey_host(jsonb)') is null
       then 'MISSING: affiliate_journey_host -- the one place a journey visit becomes a host'
     else 'ok'
