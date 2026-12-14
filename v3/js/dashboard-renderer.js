@@ -154,6 +154,11 @@
         same parameterised report still share a fetch while a slicer change
         naturally misses the cache instead of needing manual invalidation. */
     let dataCache = new Map();
+    /** RESOLVED sql -> in-flight promise, so two tiles sharing a report share
+        the fetch instead of racing it. Dropped as each one settles. */
+    let inflight = new Map();
+    /** widget id -> timer id, for a tile waiting on its first computed result. */
+    const warmTimers = new Map();
     /** widget id -> { sql, rows, hasMore, loading }. Tracks pagination state
         for TABLE widgets only -- see the file header for why charts don't
         page. `rows` here is the full accumulated set across every page
@@ -355,18 +360,113 @@
         costs nothing extra and shares its cache entry the same way it
         always has. Later pages get their own key -- they are a different
         query result, not a variant of the first page. */
-    async function fetchQuery(sql, offset) {
-      const key = offset ? `${sql} offset=${offset}` : sql;
-      if (dataCache.has(key)) return dataCache.get(key);
-      let entry;
+    /** A read the database cancelled for taking too long, in any of the
+        spellings it reaches the browser in. */
+    const RAN_OUT_OF_TIME = /57014|statement timeout|canceling statement/i;
+
+    /** The plain read every tile starts with: one signed-in query, 8 seconds. */
+    async function runDirect(sql, offset) {
+      const t0 = Date.now();
       try {
         const { data, error } = await sb.rpc('chat_run_readonly_query', { query: sql, p_offset: offset || 0 });
-        entry = error ? { error: error.message } : { rows: Array.isArray(data) ? data : [] };
+        if (error) return { error: error.message };
+        return { rows: Array.isArray(data) ? data : [], ms: Date.now() - t0 };
       } catch (err) {
-        entry = { error: err.message || String(err) };
+        return { error: err.message || String(err) };
       }
-      dataCache.set(key, entry);
-      return entry;
+    }
+
+    /** The last result SILO holds for THIS reader and this exact query, or
+        null. One indexed row: no report SQL runs. */
+    async function readRemembered(sql, offset) {
+      try {
+        const { data, error } = await sb.rpc('silo_report_result_get', { p_sql: sql, p_offset: offset || 0 });
+        if (error || !data || !data.state || data.state === 'none') return null;
+        return data;
+      } catch (err) {
+        return null;
+      }
+    }
+
+    const keptEntry = (m) => ({
+      rows: Array.isArray(m.rows) ? m.rows : [], computedAt: m.computed_at || null, kept: true,
+    });
+
+    /**
+     * One tile's rows.
+     *
+     * A report whose honest work takes longer than the 8 s every signed-in
+     * read is cancelled at cannot be fixed by running it again, so a timeout
+     * is not an error state here -- it is the moment to draw what was
+     * computed last and let the database recompute it on its own clock
+     * (silo_report_cache_tick, 20261214210000). Three outcomes:
+     *
+     *   rows                   the live read landed
+     *   rows + computedAt      it did not; these are the last computed rows
+     *   warming                it did not, and there are none yet
+     *
+     * onInterim is called with kept rows while the live read is still
+     * running, so a board that HAS numbers paints them at once instead of
+     * holding a skeleton for the full eight seconds.
+     */
+    async function runQuery(sql, offset, onInterim) {
+      const kept = readRemembered(sql, offset);
+      let live = null;
+      kept.then((m) => {
+        if (live || !m || !Array.isArray(m.rows) || !m.rows.length) return;
+        if (onInterim) onInterim(Object.assign(keptEntry(m), { refreshing: true }));
+      }).catch(() => {});
+
+      live = await runDirect(sql, offset);
+
+      if (!live.error) {
+        // Keep what is held current for free. The RPC updates an entry that
+        // already exists and never creates one, so a report that has always
+        // been fast stays out of the refresh list entirely.
+        const m = await kept.catch(() => null);
+        if (m) {
+          sb.rpc('silo_report_result_save', {
+            p_sql: sql, p_offset: offset || 0, p_rows: live.rows, p_ms: live.ms || null,
+          }).then(() => {}, () => {});
+        }
+        return { rows: live.rows };
+      }
+      if (!RAN_OUT_OF_TIME.test(String(live.error))) return { error: live.error };
+
+      // Out of time. Record the query so the refresh picks it up; the same
+      // call answers with whatever is already held.
+      let m = null;
+      try {
+        const { data } = await sb.rpc('silo_report_result_note_timeout', {
+          p_sql: sql, p_offset: offset || 0, p_error: String(live.error),
+        });
+        if (data && data.state && data.state !== 'none') m = data;
+      } catch (err) { /* what is held is an improvement, never the gate */ }
+      if (!m) m = await kept.catch(() => null);
+
+      if (m && Array.isArray(m.rows) && m.rows.length) return keptEntry(m);
+      return { warming: true };
+    }
+
+    async function fetchQuery(sql, offset, onInterim) {
+      const key = offset ? `${sql}\u0000offset=${offset}` : sql;
+      if (dataCache.has(key)) return dataCache.get(key);
+      // Five tiles on one report ran the same 15-second query five times
+      // over, because the entry was only written after the await. The
+      // in-flight promise is shared from the first caller instead.
+      if (inflight.has(key)) return inflight.get(key);
+      const p = runQuery(sql, offset, onInterim).then((entry) => {
+        inflight.delete(key);
+        // A tile still being prepared is not an answer to cache: the next
+        // poll has to ask again.
+        if (!entry.warming) dataCache.set(key, entry);
+        return entry;
+      }, (err) => {
+        inflight.delete(key);
+        return { error: err.message || String(err) };
+      });
+      inflight.set(key, p);
+      return p;
     }
 
     /**
@@ -410,21 +510,28 @@
         body.innerHTML = `<div class="dw-empty dw-empty--warn">${esc(state.notice)}</div>`;
         return;
       }
+      // A query too slow for a signed-in read is not an error any more: it
+      // is being computed, and the tile says so. There is nothing for a
+      // reader to do and nothing to explain, so there is no Retry here --
+      // loadWidget polls, and the numbers arrive.
+      if (state.warming) {
+        body.innerHTML = `<div class="dw-empty" role="status" aria-live="polite">
+            <strong>Preparing\u2026</strong>
+            <span class="dw-empty-hint">Numbers in about a minute.</span>
+          </div>`;
+        return;
+      }
       if (state.error) {
         // Naming the likely cause matters: a saved report's SQL can stop
         // working because the schema moved under it, and "column does not
         // exist" on its own reads like a bug in the dashboard.
         //
-        // Retry is offered because a real share of these are a 30s timeout
-        // or a dropped connection, and re-running is exactly what a person
-        // does next. It bypasses the cache, so it is a genuine retry rather
-        // than a redraw of the failure.
-        const timedOut = /timeout|canceling statement/i.test(String(state.error));
+        // Retry is offered because a share of these are a dropped
+        // connection, and re-running is exactly what a person does next. It
+        // bypasses the cache, so it is a genuine retry rather than a redraw
+        // of the failure.
         body.innerHTML = `<div class="dw-empty dw-empty--error">
-            <strong>${timedOut ? 'This query ran out of time.' : 'Query failed.'}</strong> ${esc(state.error)}
-            <span class="dw-empty-hint">${timedOut
-              ? 'A report query is stopped at 8 seconds \u2014 the limit on every signed-in read. Narrowing the date range is the quick fix; a report that needs a long range should read a daily rollup, as the sales reports now do.'
-              : "The saved report's SQL may no longer match the schema."}</span>
+            <strong>Query failed.</strong> ${esc(state.error)}
             <button type="button" class="bcn-btn bcn-btn--ghost dw-retry" data-act="retry">Retry</button>
           </div>`;
         return;
@@ -607,6 +714,20 @@
         foot.textContent = (foot.textContent ? foot.textContent + ' · ' : '')
           + `Source query hit the ${PAGE_CAP}-row cap — aggregate in the report itself for a complete picture.`;
       }
+      // Rows that were computed earlier say when, on whatever visual drew
+      // them. A number with no age is the thing a cache must never be.
+      if (state.computedAt) {
+        const when = new Date(state.computedAt);
+        const stamp = isNaN(when.getTime()) ? null
+          : when.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+        if (stamp) {
+          const note = `Computed ${stamp}${state.refreshing ? ' \u00b7 refreshing' : ''}`;
+          // A table's footer may already hold the Load more control, which
+          // textContent would delete.
+          if (foot.firstElementChild) foot.insertAdjacentHTML('beforeend', `<div>${esc(note)}</div>`);
+          else foot.textContent = note + (foot.textContent ? ` \u00b7 ${foot.textContent}` : '');
+        }
+      }
       if (resizeObserver) resizeObserver.observe(body);
     }
 
@@ -665,7 +786,10 @@
         return 'failed';
       }
       renderBody(widget, { loading: true });
-      const [entry] = await Promise.all([fetchQuery(resolved.sql, 0), catalogIndexPromise]);
+      // Rows computed earlier are drawn the moment they arrive, without
+      // waiting out the live read behind them.
+      const interim = (state) => renderBody(widget, state);
+      const [entry] = await Promise.all([fetchQuery(resolved.sql, 0, interim), catalogIndexPromise]);
       // Every fresh load starts pagination over at page 1 -- a stale
       // "load more" from a previous slicer value or refresh would otherwise
       // point at an offset that no longer matches this query.
@@ -681,7 +805,46 @@
         });
       }
       renderBody(widget, entry);
+      // Nothing to show yet: the refresh job computes it within the minute,
+      // so the tile waits for it rather than making the reader press Retry
+      // on something a retry cannot fix.
+      if (entry.warming) {
+        scheduleWarmPoll(widget);
+        return 'warming';
+      }
+      clearWarmPoll(widget.id);
       return entry.error ? 'failed' : 'loaded';
+    }
+
+    /** How long a tile keeps waiting for its first computed result: the
+        refresh runs every minute, so a few minutes covers a queue of them
+        without polling forever at a board nobody is watching. */
+    const WARM_POLL_MS = 12000;
+    const WARM_POLL_TRIES = 15;
+
+    function clearWarmPoll(id) {
+      const t = warmTimers.get(id);
+      if (t) { if (t.timer) clearTimeout(t.timer); warmTimers.delete(id); }
+    }
+
+    function scheduleWarmPoll(widget) {
+      const prev = warmTimers.get(widget.id);
+      const tries = (prev ? prev.tries : 0) + 1;
+      clearWarmPoll(widget.id);
+      if (tries > WARM_POLL_TRIES || typeof setTimeout !== 'function') return;
+      const timer = setTimeout(() => {
+        // The count stays: clearing it here would restart the budget on
+        // every poll and leave a board polling an unanswerable query for as
+        // long as it was left open.
+        warmTimers.set(widget.id, { timer: null, tries });
+        // Ask again from scratch: the point of the poll is that the stored
+        // result may have appeared since.
+        const r = resolveSql(widget);
+        if (r.sql) dataCache.delete(r.sql);
+        const w = widgets.find((x) => x.id === widget.id);
+        if (w) loadWidget(w);
+      }, WARM_POLL_MS);
+      warmTimers.set(widget.id, { timer, tries });
     }
 
     /**
@@ -898,14 +1061,16 @@
         // RESOLVED sql -- deleting the stored sql would leave the resolved
         // entry cached and make "refresh" a no-op on any parameterised tile.
         const r = resolveSql(w);
-        if (r.sql) dataCache.delete(r.sql);
+        if (r.sql) { dataCache.delete(r.sql); inflight.delete(r.sql); }
       }
+      clearWarmPoll(id);
       return loadWidget(w);
     }
 
     /** Re-run every distinct query against live data. */
     async function refresh() {
       dataCache = new Map();
+      inflight = new Map();
       // A tile's query error is rendered in place, not thrown. Count those
       // outcomes too so a resolved refresh is not mistaken for a clean run.
       const results = await Promise.allSettled(widgets.map(loadWidget));

@@ -1,0 +1,34 @@
+-- ── Remembered dashboard results (20261214210000) ──
+-- A result here was computed under ONE person's RLS, so the three properties
+-- worth checking on production are: the table is private to its requester, the
+-- refresh is nobody's to call, and the refresh is still SECURITY INVOKER --
+-- Postgres refuses `set role` inside a security-definer function, so a tick
+-- that became one would read every report as its owner instead of as the
+-- person, and serve rows RLS refused. Catalogs only: a plain table reference
+-- resolves at PLAN time and would abort this file between a merge and its apply.
+select
+  case
+    when to_regclass('public.silo_report_results') is null
+      then 'MISSING: silo_report_results (20261214210000 not applied)'
+    when not (select c.relrowsecurity from pg_class c where c.oid = to_regclass('public.silo_report_results'))
+      then 'CRITICAL: silo_report_results has RLS off -- one reader''s rows would reach another'
+    when has_table_privilege('anon', to_regclass('public.silo_report_results'), 'select')
+      or has_table_privilege('authenticated', to_regclass('public.silo_report_results'), 'delete')
+      then 'BROKEN: silo_report_results grants are wider than anon-none / no-delete'
+    when exists (
+      select 1 from pg_policy p
+       where p.polrelid = to_regclass('public.silo_report_results')
+         and coalesce(pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)) !~ 'requested_by')
+      then 'CRITICAL: a policy on silo_report_results does not test requested_by'
+    when to_regprocedure('public.silo_report_cache_tick(integer, integer)') is null
+      then 'MISSING: silo_report_cache_tick (20261214210000 not applied)'
+    when (select p.prosecdef from pg_proc p where p.oid = to_regprocedure('public.silo_report_cache_tick(integer, integer)'))
+      then 'CRITICAL: silo_report_cache_tick is SECURITY DEFINER -- it cannot impersonate and would read every report as its owner'
+    when has_function_privilege('authenticated', to_regprocedure('public.silo_report_cache_tick(integer, integer)'), 'execute')
+      then 'BROKEN: authenticated can run the dashboard refresh'
+    when to_regprocedure('public.silo_report_result_get(text, integer)') is null
+      or to_regprocedure('public.silo_report_result_note_timeout(text, integer, text)') is null
+      or to_regprocedure('public.silo_report_result_save(text, integer, jsonb, integer)') is null
+      then 'MISSING: a silo_report_result_* function (20261214210000 not applied)'
+    else 'ok'
+  end as silo_report_results;
