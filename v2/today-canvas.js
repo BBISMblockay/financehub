@@ -1093,7 +1093,7 @@
     var prev = S.hand[key];
     var h = S.hand[key] = { pending: true, failed: false, row: prev && prev.row };
     var q;
-    try { q = fill(def.query); } catch (e) { h.pending = false; h.failed = true; return null; }
+    try { q = fill(def.query); } catch (e) { h.pending = false; h.failed = true; h.row = null; return null; }
     return run(q).then(function (rows) {
       if (S.hand[key] !== h) return;
       var r = rows && rows[0];
@@ -1105,6 +1105,7 @@
       if (S.hand[key] !== h) return;
       h.pending = false;
       h.failed = true;
+      h.row = null;
       render();
     });
   }
@@ -1442,7 +1443,9 @@
     box.appendChild(ctx(st.state === 'break' ? 'neg' : st.state === 'weak' ? 'warn' : 'quiet',
       nameOf(def.from_area) + ' → ' + nameOf(def.to_area) + ' · '
       + (st.state === 'break' ? 'broken hand-off' : st.state === 'weak' ? 'weak hand-off' : st.state === 'flow' ? 'flowing' : 'not read')));
-    var r = h && h.row;
+    // A read that failed says so: an older answer and its fix are never
+    // shown as current. A re-read still running keeps the last answer.
+    var r = h && !h.failed ? h.row : null;
     box.appendChild(headline(r ? r.headline : h && h.failed ? 'This hand-off could not be read.' : 'Reading this hand-off…', null));
     // The from-area's own loop is where the stuck records are.
     if (S.loops[def.from_area] && STAGES() && st.state !== 'flow') {

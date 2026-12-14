@@ -119,6 +119,9 @@ const MUTATIONS = {
   noreread: ['/today-canvas.js', "    delete S.cards[offer.rec.type + '|' + offer.rec.key];\n    await refresh();\n  }", "  }"],
   nochoices: ['/today-canvas.js', "      if (!r.ok && r.out && Array.isArray(r.out.choices) && r.out.choices.length) {", "      if (false) {"],
   // A typed question with an & in it cut short on the way to Ask SILO.
+  // A failed re-read of an open break still showed the old answer and its fix.
+  stalefix: ['/today-canvas.js', 'var r = h && !h.failed ? h.row : null;', 'var r = h && h.row;',
+    '      h.failed = true;\n      h.row = null;\n      render();', '      h.failed = true;\n      render();'],
   cmdraw: ['/today-canvas.js', "encodeURIComponent(String(q).slice(0, 500))", 'String(q)'],
 };
 const MUT = process.env.TODAY_CANVAS_MUTATION || '';
@@ -195,6 +198,7 @@ const IMG = 'https://cdn.example.com/backpack.jpg';
 const ANSWERS = (args) => {
   const s = String((args && args.query) || '');
   // The cycle's hand-offs (silo_area_handoffs).
+  if (s.includes('HO_BREAK') && window.__HO_FAIL__) return { __error: { message: 'canceling statement due to statement timeout' } };
   if (s.includes('HO_BREAK')) return [{ state: 'break', label: '13 launches, nothing linked', n: 13, open_href: '/v2/launch-calendar.html',
     headline: '13 launches in the next 60 days have nothing linked to buy or sell.' }];
   if (s.includes('HO_FLOW')) return [{ state: 'flow', label: null, n: 0, open_href: '/v2/po-report.html', headline: 'Every open purchase order is inside its expected date.' }];
@@ -471,6 +475,15 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     R.eq(await page.getAttribute('[data-head] [data-primary]', 'href'), '/v2/launch-calendar.html', 'the page that owns the fix');
     R.has(await text(page, '[data-head] .tc-gain'), '13 stuck here');
     R.ok('the ring marks it', await page.locator('.tr-gap--on[data-gap="launches>purchasing"]').count() === 1);
+
+    R.test('a re-read that fails while a break is open never shows the old fix as current', async () => {});
+    await page.evaluate(() => { window.__HO_FAIL__ = true; return window.SiloToday.refresh(); });
+    await page.waitForFunction(() => /could not be read/.test((document.querySelector('[data-head] .tc-headline') || {}).textContent || ''), null, { timeout: 8000 });
+    R.eq(await page.locator('[data-gap-focus="launches>purchasing"] [data-primary]').count(), 0, 'no press for a fix nobody just measured');
+    R.eq(await page.locator('[data-gap-focus="launches>purchasing"] .tc-gain').count(), 0, 'and no stuck count');
+    R.has(await text(page, '[data-head] .tc-ctx'), 'not read');
+    await page.evaluate(() => { window.__HO_FAIL__ = false; return window.SiloToday.refresh(); });
+    await page.waitForFunction(() => !!document.querySelector('[data-gap-focus="launches>purchasing"] [data-primary]'), null, { timeout: 8000 });
     await page.click('[data-breaks]');
     await page.waitForFunction(() => !!document.querySelector('[data-gap-focus="cost>close"]'));
     R.has(await text(page, '[data-head] .tc-ctx'), 'cost → close', 'the break off the ring is reached from the count, named by its keys');
