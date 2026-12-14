@@ -22,6 +22,7 @@
  *   SHOPIFY_WEBHOOK_MUTATION=retryisnews   a retried delivery starts a rebuild
  *   SHOPIFY_WEBHOOK_MUTATION=stampanyway   a refused topic still counts as registered
  *   SHOPIFY_WEBHOOK_MUTATION=anycaller     the live refresh stops checking who is calling it
+ *   SHOPIFY_WEBHOOK_MUTATION=anyoldday     a live rebuild touches a day Shopify will not answer for in full
  *
  * No network, no database. Run: node scripts/tests/shopify-order-webhooks.test.mjs */
 import assert from 'node:assert/strict';
@@ -33,7 +34,7 @@ import { dirname, join } from 'node:path';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MUT = process.env.SHOPIFY_WEBHOOK_MUTATION || '';
-const MUTS = ['anysignature', 'utcday', 'retryisnews', 'stampanyway', 'anycaller'];
+const MUTS = ['anysignature', 'utcday', 'retryisnews', 'stampanyway', 'anycaller', 'anyoldday'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 // The lib and the handler are loaded from a temp copy, so a mutation can be
@@ -43,6 +44,7 @@ let libSrc = read('scripts/lib/shopify-webhooks-lib.mjs');
 let handlerSrc = read('supabase/functions/shopify-order-webhook/handler.mjs');
 let authSrc = read('scripts/lib/shopify-auth-lib.mjs');
 let liveSrc = read('supabase/functions/shopify-live-refresh/handler.mjs');
+let coreMutation = (src) => src;
 const swap = (which, from, to) => {
   const src = which === 'lib' ? libSrc : which === 'handler' ? handlerSrc : authSrc;
   assert.ok(src.includes(from), `mutation anchor missing: ${from.slice(0, 60)}`);
@@ -62,6 +64,13 @@ if (MUT === 'utcday') {
 if (MUT === 'retryisnews') {
   swap('handler', "if (Number(result.recorded || 0) > 0) waitUntil(kickLiveRefresh({ env, fetchImpl }));",
     'waitUntil(kickLiveRefresh({ env, fetchImpl }));');
+}
+if (MUT === 'anyoldday') {
+  coreMutation = (src) => {
+    const from = "  const wanted = asked.filter((day) => windowFullyReadable(connection, day, new Date(now)));";
+    assert.ok(src.includes(from), 'mutation anchor missing: the readable-day filter');
+    return src.replace(from, '  const wanted = asked;');
+  };
 }
 if (MUT === 'anycaller') {
   liveSrc = (() => {
@@ -433,6 +442,56 @@ check('8 a day whose connection has gone is settled as failed, never left claime
   assert.equal(settled[0].p_ok, false);
   assert.equal(settled[0].p_day, '2026-12-13');
   assert.equal(settled[0].p_owner, 'runner');
+});
+
+// 9 ── which days a live rebuild may touch ----------------------------------
+const coreDir = join(dir, 'core');
+mkdirSync(coreDir, { recursive: true });
+for (const f of ['shopify-sync-core', 'shopify-scopes', 'shopify-order-fact-keys']) {
+  writeFileSync(join(coreDir, `${f}.mjs`), f === 'shopify-sync-core'
+    ? coreMutation(read('scripts/lib/shopify-sync-core.mjs'))
+    : read(`scripts/lib/${f}.mjs`));
+}
+const core = await import(pathToFileURL(join(coreDir, 'shopify-sync-core.mjs')).href);
+
+check('9 a day Shopify will not answer for in full is never rebuilt', async () => {
+  // No read_all_orders: Shopify answers 200 with only the last 60 days and no
+  // error, so rebuilding an older day would delete complete sales and write
+  // back a fraction. The refusal happens BEFORE anything is fetched -- the
+  // fake database and fetch below would both throw if it did not.
+  const capped = {
+    id: 'c1', shop_domain: 'one.myshopify.com', access_token: 't',
+    company_entity_id: 'a', scopes_granted: ['read_orders', 'read_products', 'read_inventory', 'read_locations'],
+    meta: {},
+  };
+  const explode = () => { throw new Error('nothing may be read before the day is judged'); };
+  const out = await core.runLiveDayRefresh({ from: explode, rpc: explode }, capped, {
+    days: ['2026-09-01'], batchId: 'b', now: Date.parse('2026-12-14T06:00:00Z'),
+  });
+  assert.equal(out.skipped, true);
+  assert.equal(out.reason, 'unreadable_window');
+  assert.deepEqual(out.unreadable, ['2026-09-01']);
+});
+
+check('9 the same store\'s recent days are rebuilt as normal, and read_all_orders lifts the bound', async () => {
+  const capped = {
+    id: 'c1', shop_domain: 'one.myshopify.com', access_token: 't',
+    company_entity_id: 'a', scopes_granted: ['read_orders', 'read_products', 'read_inventory', 'read_locations'],
+    meta: {},
+  };
+  let reached = 0;
+  const stop = () => { reached += 1; throw new Error('stop here: the day was accepted'); };
+  await assert.rejects(() => core.runLiveDayRefresh({ from: stop, rpc: stop }, capped, {
+    days: ['2026-12-13'], batchId: 'b', now: Date.parse('2026-12-14T06:00:00Z'),
+  }), /stop here/);
+  assert.ok(reached > 0, 'yesterday was refused, and the live feed would do nothing at all');
+
+  reached = 0;
+  const full = { ...capped, scopes_granted: [...capped.scopes_granted, 'read_all_orders'] };
+  await assert.rejects(() => core.runLiveDayRefresh({ from: stop, rpc: stop }, full, {
+    days: ['2026-09-01'], batchId: 'b', now: Date.parse('2026-12-14T06:00:00Z'),
+  }), /stop here/);
+  assert.ok(reached > 0, 'a store that CAN read its whole history was still refused');
 });
 
 let failed = 0;

@@ -2881,14 +2881,33 @@ export async function syncVariantUnitCosts(supabase, connection, {
  * keeps the serialized map on the connection and hands it back.
  */
 export async function runLiveDayRefresh(supabase, connection, {
-  days, batchId, skuMetaCache = null, locationContextCache = null,
+  days, batchId, skuMetaCache = null, locationContextCache = null, now = Date.now(),
 } = {}) {
   const granted = grantedScopes(connection);
   const missing = scopesMissingForJob(granted, 'incremental_sales');
   if (missing.length) return { skipped: true, missing };
 
-  const wanted = [...new Set((days || []).filter(Boolean))].sort();
-  if (!wanted.length) return { skipped: true, reason: 'no_days' };
+  const asked = [...new Set((days || []).filter(Boolean))].sort();
+  if (!asked.length) return { skipped: true, reason: 'no_days' };
+
+  // ONLY DAYS SHOPIFY WILL ANSWER FOR IN FULL.
+  //
+  // A rebuild deletes the day's rows and writes back what Shopify returned.
+  // Without read_all_orders Shopify answers 200 with only the last 60 days of
+  // orders and no error at all, so rebuilding an older day REPLACES complete
+  // sales with a fraction or with nothing -- the same trap the history import
+  // hit, which is why windowFullyReadable exists and why the history purge is
+  // gated on it (20261010, scripts/tests/shopify-history-preserves-sales.test.mjs).
+  //
+  // The nightly run is safe by its own shape: its dates come from orders the
+  // API actually returned, plus Pacific yesterday and today. A webhook names
+  // the day from the ORDER, and an edit, a fulfilment or a tag on a months-old
+  // order names a months-old day. So the live path has to ask the question the
+  // history path asks, and a day it cannot fully read is left to the nightly
+  // run rather than rebuilt from half an answer.
+  const wanted = asked.filter((day) => windowFullyReadable(connection, day, new Date(now)));
+  const unreadable = asked.filter((day) => !wanted.includes(day));
+  if (!wanted.length) return { skipped: true, reason: 'unreadable_window', unreadable };
 
   const syncedAt = new Date().toISOString();
   const apiVersion = connection.api_version || DEFAULT_API_VERSION;
@@ -2908,6 +2927,7 @@ export async function runLiveDayRefresh(supabase, connection, {
   return {
     job_type: 'live_day_refresh',
     days: wanted,
+    ...(unreadable.length ? { unreadable } : {}),
     ...built,
     caches: { skuMeta, locationContext },
   };
