@@ -31,6 +31,15 @@
  *   creditsaspayments  amortization credits are offered as payments to schedule
  *   sumasbalance   the balance is the lines read back, ignoring what came before
  *   silentcarry    the headline counts carried-in money its own caption denies
+ *   newestonly     the double-post guard reads only the newest row for a month
+ *   postedskips    a month that is posted but still owed is skipped for ever
+ *   otherschedules the month builds every prepaid schedule, not the owed ones
+ *   nopaging       the ledger read is not paged, so credits are truncated away
+ *   hollowtie      a tie verdict is printed where it is true by construction
+ *   labelprefix    one label claims a longer label's credits
+ *   aggregateperitem  an account-wide figure is printed as each schedule's own
+ *   deferredbehind a non-prepaid schedule is offered a post button
+ *   lateractivity  the carried-in figure subtracts activity after the balance
  */
 'use strict';
 
@@ -55,8 +64,32 @@ const MUTATIONS = {
     '      const blocked = !i.qbo_expense_account_id;',
     '      const blocked = false;'],
   repostposted: [JS,
-    "    if (existing?.length && existing[0].status === 'posted') {",
+    '    const posted = forMonth.some((e) => e.status === \'posted\');',
+    '    const posted = false;'],
+  newestonly: [JS,
+    '    const posted = forMonth.some((e) => e.status === \'posted\');',
+    "    const posted = forMonth.slice().sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0]?.status === 'posted';"],
+  postedskips: [JS,
+    '      if (!owing.length) {',
+    '      if (true) {'],
+  otherschedules: [JS,
+    "      .in('schedule_item_id', [...wanted])",
+    "      .neq('schedule_item_id', '')"],
+  nopaging: [JS,
+    '        .range(from, from + PAGE - 1);',
+    '        .range(0, 1);'],
+  hollowtie: [JS,
+    "    if (ledgerSource === 'mirror') {",
     '    if (false) {'],
+  labelprefix: [JS,
+    "    return rest === '' || /^[—–-]/.test(rest);",
+    '    return true;'],
+  aggregateperitem: [JS,
+    '        i.postedAmount = null;',
+    '        i.postedAmount = agg == null ? 0 : agg;'],
+  deferredbehind: [JS,
+    "      const owed = i.schedule_type === 'prepaid'\n        ? due.filter((p) => !settled.has(monthOf(p.period_start)))\n        : [];",
+    '      const owed = due.filter((p) => !settled.has(monthOf(p.period_start)));'],
   owedwithoutledger: [JS,
     '        i.owed = [];\n        i.owedAmount = 0;',
     '        i.owedAmount = i.owed.reduce((n, p) => n + p.amount, 0);'],
@@ -64,8 +97,11 @@ const MUTATIONS = {
     '      .filter(isPayment)\n      .filter((x) => !stampedIds.has(x.qbo_txn_id)',
     '      .filter((x) => !stampedIds.has(x.qbo_txn_id)'],
   sumasbalance: [JS,
-    '      ledgerBalance = stated == null ? lines : stated;\n      openingBalance = stated == null ? 0 : stated - lines;',
-    '      ledgerBalance = lines;\n      openingBalance = 0;'],
+    '        ledgerBalance = stated.ending + since;',
+    '        ledgerBalance = lines;'],
+  lateractivity: [JS,
+    '        const upTo = stated.asOf',
+    '        const upTo = false && stated.asOf'],
   silentcarry: [JS,
     "      ? plural(unscheduled.length, 'payment') + (carried ? ' + carried in' : '')",
     "      ? plural(unscheduled.length, 'payment')"],
@@ -103,9 +139,18 @@ const BEHIND_ITEM = 'item-behind';
 const CLEAN_ITEM = 'item-clean';
 const UNMAPPED_ITEM = 'item-unmapped';
 
+const LABELS = {
+  'item-behind': 'Guarantee A',
+  'item-clean': 'Guarantee B',
+  'item-unmapped': 'Guarantee C',
+  'item-late': 'Guarantee D',
+  'item-nomonth': 'Guarantee E',
+};
+
 const periods = (itemId, months, amount) => months.map((m, idx) => ({
   schedule_item_id: itemId,
   company_entity_id: 'test-company',
+  label: LABELS[itemId] || itemId,
   schedule_type: 'prepaid',
   period_start: `${m}-01`,
   period_end: `${m}-28`,
@@ -199,7 +244,7 @@ const FIXTURES = () => ({
   // the lines read back, because the account existed before the months SILO
   // mirrors -- which is the case the page has to get right.
   quickbooks_ledger_mirror_periods: [{ id: 'per-1', company_entity_id: 'test-company', period_start: '2026-11-01', period_end: '2026-11-30' }],
-  quickbooks_ledger_mirror_balances: [{ id: 1, company_entity_id: 'test-company', period_id: 'per-1', qbo_account_id: PREPAID, account_name: 'Prepaid', ending: 385949.85, activity: 0, quickbooks_ledger_mirror_periods: { period_start: '2026-11-01' } }],
+  quickbooks_ledger_mirror_balances: [{ id: 1, company_entity_id: 'test-company', period_id: 'per-1', qbo_account_id: PREPAID, account_name: 'Prepaid', ending: 385949.85, activity: 0, quickbooks_ledger_mirror_periods: { period_start: '2026-11-01', period_end: '2026-11-30', read_through: '2026-11-30' } }],
   journal_adjustments: [],
   journal_adjustment_lines: [],
   quickbooks_report_runs: [],
@@ -291,11 +336,30 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
 
       await check('what the mirrored months do not explain is carried in, not lost', async () => {
         const line = await text(page, '#tieLine');
-        // QuickBooks says 385,949.85; the lines read back explain 285,949.85.
-        if (!/\$385,949\.85/.test(line)) throw new Error('the stated balance is not shown: ' + line);
-        if (!/ties to QuickBooks/.test(line)) throw new Error('the account did not tie: ' + line);
+        // 385,949.85 was struck at 2026-11-30; the December credit that
+        // followed is activity the balance does not include.
+        if (!/\$384,949\.85/.test(line)) throw new Error('the balance is not carried forward: ' + line);
         const foot = await page.$eval('#unschedFoot', (n) => n.textContent);
-        if (!/\$100,000\.00/.test(foot)) throw new Error('carried-in balance missing: ' + foot);
+        if (!/Carried in/.test(foot)) throw new Error('carried-in balance missing: ' + foot);
+        // Struck at the period's end, so the December credit that followed it
+        // is activity the balance never counted and must not be subtracted.
+        const st = await page.evaluate(() => {
+          const el = document.getElementById('unschedFoot');
+          const m = el.textContent.match(/Carried in[^$]*\$([\d,]+\.\d\d)/);
+          return m ? Number(m[1].replace(/,/g, '')) : null;
+        });
+        r.eq(st, 99000);
+      });
+
+      await check('no tie verdict is printed where it would be true by construction', async () => {
+        // Carried-in is DEFINED as the part of the stated balance the lines do
+        // not explain, so "components vs balance" is zero whatever the data
+        // says. A verdict here would always read "ties to QuickBooks".
+        const line = await text(page, '#tieLine');
+        if (/ties to QuickBooks|unaccounted for/.test(line)) {
+          throw new Error('a verdict that cannot fail was printed: ' + line);
+        }
+        if (!/read to 2026-11-30/.test(line)) throw new Error('the balance is not dated: ' + line);
       });
 
       await check('the unscheduled headline and its caption describe the same money', async () => {
@@ -371,20 +435,68 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
         if (!/1 of 8/.test(s)) throw new Error('position in the queue not shown: ' + s);
       });
 
-      await check('a month already posted is skipped, not built again', async () => {
-        await page.evaluate(() => { window.__JE_OPENS__ = []; });
+      await check('a month posted before a schedule existed is caught up, not abandoned', async () => {
+        // The owed set is per schedule; the month's entry is one entry for the
+        // company. A schedule added later with a backdated start owes months
+        // whose entry was made before it existed. Skipping on "the month is
+        // posted" left those months on the Behind list with no way to clear
+        // them, for ever.
         await page.evaluate(() => {
+          window.__JE_OPENS__ = [];
           window.__FIXTURE_TABLES__.journal_adjustments = [
-            { id: 'ja-1', company_entity_id: 'test-company', source_context: 'schedules:prepaid:2026-01', status: 'posted' },
+            { id: 'ja-1', company_entity_id: 'test-company', source_context: 'schedules:prepaid:2026-01', status: 'posted', created_at: '2026-02-01T00:00:00Z' },
           ];
         });
         await page.click('#tblBehind [data-post="' + BEHIND_ITEM + '"]');
         await page.waitForFunction(() => (window.__JE_OPENS__ || []).length > 0);
-        const ctx = await page.evaluate(() => window.__JE_OPENS__.map((o) => o.context));
-        if (ctx.includes('schedules:prepaid:2026-01')) {
-          throw new Error('a month already posted was built again');
+        const first = await page.evaluate(() => window.__JE_OPENS__[0]);
+        if (first.context === 'schedules:prepaid:2026-01') {
+          throw new Error('the catch-up reused the posted entry\u2019s own context');
         }
-        r.eq(ctx[0], 'schedules:prepaid:2026-02');
+        r.eq(first.context, 'schedules:prepaid:2026-01:catch-up-1');
+        r.eq(first.adjustmentId, null);
+        // Only the schedule that still owes the month, not every prepaid
+        // schedule in the company.
+        const labels = [...new Set(first.prefill.lines.map((l) => l.description.split('\u2014')[0].trim()))];
+        r.eq(labels, ['Guarantee A']);
+        // One month of one schedule: not every period of it, and not every
+        // prepaid schedule in the company.
+        r.eq(first.prefill.lines.length, 2);
+        r.eq(first.prefill.lines.reduce((n, l) => n + l.amount, 0), 5000);
+      });
+
+      await check('a staged draft does not hide a month that is already posted', async () => {
+        // Ordering by created_at and reading one row returned the LATER draft,
+        // so the posted branch was skipped and the month posted a second time.
+        await page.evaluate(() => {
+          window.__JE_OPENS__ = [];
+          window.__FIXTURE_TABLES__.journal_adjustments = [
+            { id: 'ja-1', company_entity_id: 'test-company', source_context: 'schedules:prepaid:2026-01', status: 'posted', created_at: '2026-02-01T00:00:00Z' },
+            { id: 'ja-2', company_entity_id: 'test-company', source_context: 'schedules:prepaid:2026-01', status: 'draft', created_at: '2026-12-01T00:00:00Z' },
+          ];
+        });
+        await page.click('#tblBehind [data-post="' + BEHIND_ITEM + '"]');
+        await page.waitForFunction(() => (window.__JE_OPENS__ || []).length > 0);
+        const first = await page.evaluate(() => window.__JE_OPENS__[0]);
+        if (first.context === 'schedules:prepaid:2026-01') {
+          throw new Error('a posted month was built again under its own context');
+        }
+        if (first.adjustmentId) throw new Error('the catch-up reopened the staged draft');
+      });
+
+      await check('a posted month nothing still owes is skipped', async () => {
+        await page.evaluate(() => {
+          window.__JE_OPENS__ = [];
+          window.__FIXTURE_TABLES__.journal_adjustments = [];
+        });
+        // Guarantee C owes Oct and Nov but has no expense account, so pressing
+        // Guarantee A must never build a month only C owes.
+        await page.click('#tblBehind [data-post="' + BEHIND_ITEM + '"]');
+        await page.waitForFunction(() => (window.__JE_OPENS__ || []).length > 0);
+        const ctx = await page.evaluate(() => window.__JE_OPENS__.map((o) => o.context));
+        if (ctx.includes('schedules:prepaid:2026-10')) {
+          throw new Error('a month only another schedule owes was built');
+        }
       });
 
       // --- the page no longer explains itself ------------------------------
@@ -398,7 +510,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       await check('the tie-out is one line, not five tiles', async () => {
         const line = await text(page, '#tieLine');
         if (!/Prepaid/.test(line)) throw new Error('account not named: ' + line);
-        if (!/ties to QuickBooks|unaccounted/.test(line)) throw new Error('no verdict: ' + line);
+        if (!/\$384,949\.85/.test(line)) throw new Error('no balance: ' + line);
         const tiles = await page.$$eval('.bcn-kpi', (ns) => ns.length);
         r.eq(tiles, 3);
       });
@@ -420,6 +532,81 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       await p2.close();
     });
 
+    // --- two schedules sharing a month --------------------------------------
+    await check('the month built is the pressed schedule\u2019s, not everyone\u2019s', async () => {
+      // Another schedule with a period in the same month, already posted.
+      // Without the schedule filter its line rides along in the entry and the
+      // month is amortized twice.
+      const f = FIXTURES();
+      f.schedule_items.push({ id: 'item-shares', company_entity_id: 'test-company', qbo_account_id: PREPAID, qbo_expense_account_id: EXPENSE, qbo_expense_account_name: 'Licensing expense', vendor_name: null, label: 'Guarantee F' });
+      f.schedule_item_balances_v.push({ schedule_item_id: 'item-shares', company_entity_id: 'test-company', qbo_account_id: PREPAID, label: 'Guarantee F', schedule_type: 'prepaid', total_amount: 3000, recognized_to_date: 3000, remaining_balance: 0, service_start: '2026-01-01', service_end: '2026-01-31', months: 1, periods_elapsed: 1 });
+      f.schedule_item_amortization_v.push(...periods('item-shares', ['2026-01'], 3000));
+      f.silo_books_ledger_v.push(credit('2026-01-31', 'Guarantee F', '2026-01', 3000));
+      const p6 = await suite.open('/v2/schedules.html', f, {
+        ready: () => !!document.querySelector('#tblBehind tbody'),
+        rpc: { can_manage_journal_entries: () => true },
+      });
+      await p6.evaluate(() => {
+        window.__JE_OPENS__ = [];
+        window.SiloJE = window.SiloJE || {};
+        window.SiloJE.open = (o) => { window.__JE_OPENS__.push(o); };
+      });
+      await p6.click('#tblBehind [data-post="item-behind"]');
+      await p6.waitForFunction(() => (window.__JE_OPENS__ || []).length > 0);
+      const lines = await p6.evaluate(() => window.__JE_OPENS__[0].prefill.lines);
+      const labels = [...new Set(lines.map((l) => l.description.split('\u2014')[0].trim()))];
+      r.eq(labels, ['Guarantee A']);
+      r.eq(lines.length, 2);
+      await p6.close();
+    });
+
+    // --- a schedule whose label is a prefix of another's --------------------
+    await check('a schedule does not claim another schedule\u2019s entries by prefix', async () => {
+      // "Guarantee A" starts "Guarantee AB". Matching on startsWith alone made
+      // every AB amortization settle A's month too, so A read as caught up and
+      // its months were never posted.
+      const f = FIXTURES();
+      f.silo_books_ledger_v.push(
+        credit('2026-05-31', 'Guarantee AB', '2026-05', 4000),
+        credit('2026-06-30', 'Guarantee AB', '2026-06', 4000),
+      );
+      const p4 = await suite.open('/v2/schedules.html', f, {
+        ready: () => !!document.querySelector('#tblBehind tbody'),
+        rpc: { can_manage_journal_entries: () => true },
+      });
+      const owed = await p4.evaluate(() => window.__siloSchedules._state()
+        .items.find((i) => i.schedule_item_id === 'item-behind').owed.map((o) => o.month));
+      for (const m of ['2026-05', '2026-06']) {
+        if (!owed.includes(m)) throw new Error(m + ' was claimed by another schedule: ' + owed.join(', '));
+      }
+      await p4.close();
+    });
+
+    // --- a schedule this page cannot post -----------------------------------
+    await check('a schedule this page cannot post is not offered for posting', async () => {
+      // buildAmortLines selects schedule_type 'prepaid'. A deferred-revenue
+      // schedule listed as behind got a "Post N months" button that built no
+      // lines, emptied the queue and said nothing -- a button that silently
+      // does nothing, every press.
+      const f = FIXTURES();
+      f.schedule_items.push({ id: 'item-deferred', company_entity_id: 'test-company', qbo_account_id: PREPAID, qbo_expense_account_id: EXPENSE, qbo_expense_account_name: 'Licensing expense', vendor_name: null, label: 'Deferred revenue A' });
+      f.schedule_item_balances_v.push({ schedule_item_id: 'item-deferred', company_entity_id: 'test-company', qbo_account_id: PREPAID, label: 'Deferred revenue A', schedule_type: 'deferred_revenue', total_amount: 9000, recognized_to_date: 3000, remaining_balance: 6000, service_start: '2026-09-01', service_end: '2027-02-28', months: 6, periods_elapsed: 3 });
+      f.schedule_item_amortization_v.push(...periods('item-deferred', ['2026-09', '2026-10', '2026-11'], 1500)
+        .map((x) => ({ ...x, schedule_type: 'deferred_revenue' })));
+      const p5 = await suite.open('/v2/schedules.html', f, {
+        ready: () => !!document.querySelector('#tblBehind tbody'),
+        rpc: { can_manage_journal_entries: () => true },
+      });
+      const rows = await p5.$$eval('#tblBehind tbody tr', (ns) => ns.map((n) => n.textContent));
+      if (rows.some((t) => /Deferred revenue A/.test(t))) {
+        throw new Error('a schedule this page cannot post was offered for posting');
+      }
+      // and it is still visible as a schedule, just not as work
+      const all = await p5.$eval('#tblItems', (n) => n.textContent);
+      if (!/Deferred revenue A/.test(all)) throw new Error('the schedule vanished entirely');
+      await p5.close();
+    });
+
     // --- the ledger cannot be read ------------------------------------------
     await check('an unreadable ledger offers nothing for posting', async () => {
       const p3 = await suite.open('/v2/schedules.html', FIXTURES(), {
@@ -432,6 +619,17 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       r.eq(owed, 0);
       const s = await p3.$eval('#status', (n) => n.textContent);
       if (!/could not be read/i.test(s)) throw new Error('the page did not say the ledger was unreadable: ' + s);
+      // Without the ledger the only posted figure available is the WHOLE
+      // ACCOUNT's credits. Printed per row it reads as each schedule's own
+      // history -- five schedules each claiming the account's total. Unknown
+      // is the honest value and renders as a dash.
+      const posted = await p3.$$eval('#tblItems tbody tr', (rows) => rows
+        .map((tr) => tr.cells[tr.cells.length - 2].textContent.trim()));
+      if (!posted.length) throw new Error('no schedule rows rendered');
+      const invented = posted.filter((t) => t !== '\u2014');
+      if (invented.length) {
+        throw new Error('an account-wide figure was printed per schedule: ' + invented.join(', '));
+      }
       await p3.close();
     });
   } finally {

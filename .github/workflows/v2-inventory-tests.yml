@@ -441,7 +441,7 @@ jobs:
       - name: Those guards, removed, must break it
         run: |
           set -u
-          for m in datedriven strictmonth nodatefallback onebigentry postunmapped repostposted owedwithoutledger dropunmatched creditsaspayments sumasbalance silentcarry; do
+          for m in datedriven strictmonth nodatefallback onebigentry postunmapped repostposted newestonly postedskips otherschedules nopaging hollowtie labelprefix aggregateperitem deferredbehind owedwithoutledger creditsaspayments sumasbalance lateractivity silentcarry dropunmatched; do
             out="$(SCHEDULES_MUTATION="$m" node v2/tests/browser/schedules-workflow.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

@@ -42,6 +42,8 @@
   let openingBalance = 0;
   let expenseAccountOpts = '';
   let postedUnattributed = null; // credits that matched no schedule label
+  let statedAsOf = null;         // the day QuickBooks' stated balance was struck
+  let accountPostedAggregate = null;  // account-wide posted credits, when per-schedule is unknown
   let showAllTxns = false;
 
   // A line whose own memo says it was an accrual is not a schedule candidate:
@@ -104,9 +106,15 @@
   // A period counts as owed once its month has ended, in the company's own
   // reckoning: amortising a month that has not finished books an expense
   // before it was incurred.
+  // Anchored to the COMPANY's today, the way every other finance page here
+  // reads it. On UTC, between late afternoon Pacific and midnight on the last
+  // day of a month, the month still running was offered as owed and an entry
+  // dated to its month end would have been built before it had ended.
+  let businessToday = null;
+
   function lastEndedMonth() {
-    const now = new Date();
-    return new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1))
+    const d = businessToday ? new Date(businessToday + 'T00:00:00Z') : new Date();
+    return new Date(Date.UTC(d.getUTCFullYear(), d.getUTCMonth(), 1))
       .toISOString().slice(0, 7);  // this month's start; periods BEFORE it have ended
   }
 
@@ -157,6 +165,7 @@
       const o = document.createElement('option');
       o.value = a.qbo_account_id;
       o.dataset.name = a.fully_qualified_name || a.name;
+      o.dataset.accountType = a.account_type || '';
       const n = counts.get(a.qbo_account_id) || 0;
       o.textContent = (a.fully_qualified_name || a.name) + (n ? ` · ${plural(n, 'schedule')}` : '');
       sel.appendChild(o);
@@ -180,16 +189,36 @@
   // QuickBooks' own ledger for this account, kept current by the nightly
   // read-back. This is what lets the page load without anyone fetching a
   // report first.
+  // PAGED, and the paging is load-bearing rather than tidiness. PostgREST caps
+  // a response, and an account's whole life easily passes that cap -- the
+  // picker offers Bank and Credit Card accounts too. A truncated read drops
+  // credits, dropped credits read as months never posted, and the catch-up
+  // then posts months QuickBooks already holds: the exact fault this page was
+  // rebuilt to prevent. A short page means the end; anything else keeps going.
+  const PAGE = 1000;
+
   async function loadMirrorLedger(accountId) {
-    let q = sb.from('silo_books_ledger_v')
-      .select('entry_date, transaction_ref, transaction_type, counterparty, memo, description, document_number, signed_amount')
-      .eq('qbo_account_id', accountId)
-      .order('entry_date');
-    if (_co?.id) q = q.eq('company_entity_id', _co.id);
-    const { data, error } = await q;
-    if (error) { console.warn('books ledger read failed', error); return null; }
-    if (!data) return null;
-    return data
+    const rows = [];
+    for (let from = 0; ; from += PAGE) {
+      let q = sb.from('silo_books_ledger_v')
+        .select('entry_date, transaction_ref, transaction_type, counterparty, memo, description, document_number, signed_amount')
+        .eq('qbo_account_id', accountId)
+        .order('entry_date')
+        .range(from, from + PAGE - 1);
+      if (_co?.id) q = q.eq('company_entity_id', _co.id);
+      const { data, error } = await q;
+      if (error) { console.warn('books ledger read failed', error); return null; }
+      if (!data) return from === 0 ? null : rows;
+      rows.push(...data);
+      if (data.length < PAGE) break;
+      // A page that is full every time would spin for ever on a view that
+      // ignores range; stop at a size no real account reaches and say so.
+      if (rows.length >= 50 * PAGE) {
+        console.warn('books ledger read stopped at', rows.length, 'rows');
+        return null;
+      }
+    }
+    return rows
       .filter((r) => r.transaction_ref)
       .map((r) => ({
         qbo_txn_id: String(r.transaction_ref),
@@ -207,7 +236,7 @@
   // Returns null when there is none, which is shown as unknown.
   async function loadMirrorBalance(accountId) {
     let q = sb.from('quickbooks_ledger_mirror_balances')
-      .select('ending, period_id, quickbooks_ledger_mirror_periods!inner(period_start)')
+      .select('ending, period_id, quickbooks_ledger_mirror_periods!inner(period_start, period_end, read_through)')
       .eq('qbo_account_id', accountId)
       .order('quickbooks_ledger_mirror_periods(period_start)', { ascending: false })
       .limit(1);
@@ -215,7 +244,12 @@
     const { data, error } = await q;
     if (error || !data?.length) return null;
     const v = Number(data[0].ending);
-    return Number.isFinite(v) ? v : null;
+    if (!Number.isFinite(v)) return null;
+    const per = data[0].quickbooks_ledger_mirror_periods || {};
+    // WHEN the balance was struck, not just what it was. Everything after that
+    // day is activity the balance does not include, and subtracting it would
+    // report a prepayment made since as NEGATIVE money carried in.
+    return { ending: v, asOf: per.read_through || per.period_end || null };
   }
 
   // Fallback for a workspace with no read-back (or a user who cannot read it):
@@ -355,22 +389,38 @@
   // period it settled. Credits that match no schedule are counted separately
   // and surfaced, never silently dropped -- an unattributed credit is the
   // difference between "eight months owed" and "someone already did it".
+  // The amortization builder writes `<label> — <month>`, so a line belongs to a
+  // schedule when its text is that label followed by the separator or nothing
+  // else at all. A longer label that merely starts the same is a different
+  // schedule.
+  function ownsLine(text, label) {
+    const s = String(text || '').trim();
+    if (!s.startsWith(label)) return false;
+    const rest = s.slice(label.length).trim();
+    return rest === '' || /^[—–-]/.test(rest);
+  }
+
   function computeOwed(periods) {
     const cutoff = lastEndedMonth();
-    const credits = txns.filter((x) => Number(x.amount) < 0);
+    const credits = txns.filter((x) => inflow(x) < 0);
     const claimed = new Set();
 
     for (const i of items) {
-      const mine = credits.filter((x) =>
-        String(x.description || '').startsWith(i.label)
-        || String(x.memo || '').startsWith(i.label));
+      const label = String(i.label || '').trim();
+      // startsWith(label) alone let "Guarantee A" claim every credit belonging
+      // to "Guarantee A extension", reporting months as settled that were never
+      // posted for it -- and a blank label claimed every credit in the account.
+      // The builder writes `<label> — <month>`, so the label has to end where
+      // the separator begins.
+      const mine = label ? credits.filter((x) =>
+        ownsLine(x.description, label) || ownsLine(x.memo, label)) : [];
       const settled = new Set();
       let settledAmount = 0;
       for (const c of mine) {
         claimed.add(c);
-        settledAmount += -Number(c.amount || 0);
-        const m = monthFromDescription(c.description, i.label)
-          || monthFromDescription(c.memo, i.label)
+        settledAmount += -inflow(c);
+        const m = monthFromDescription(c.description, label)
+          || monthFromDescription(c.memo, label)
           // No readable month on the line: the month it is dated in is the
           // closest honest answer, and amortization is always dated to a
           // month end.
@@ -383,7 +433,9 @@
         .filter((p) => monthOf(p.period_start) < cutoff)
         .filter((p) => Number(p.period_amount || 0) > 0.004);
 
-      const owed = due.filter((p) => !settled.has(monthOf(p.period_start)));
+      const owed = i.schedule_type === 'prepaid'
+        ? due.filter((p) => !settled.has(monthOf(p.period_start)))
+        : [];
       i.owed = owed.map((p) => ({ month: monthOf(p.period_start), amount: Number(p.period_amount) }));
       i.owedAmount = i.owed.reduce((n, p) => n + p.amount, 0);
       i.postedAmount = settledAmount;
@@ -400,7 +452,7 @@
 
     postedUnattributed = credits
       .filter((c) => !claimed.has(c))
-      .reduce((n, c) => n + -Number(c.amount || 0), 0);
+      .reduce((n, c) => n + -inflow(c), 0);
   }
 
   /* ----------------------------------------------------------------- render */
@@ -453,13 +505,21 @@
   // which is both nonsense and an invitation to schedule the same money twice.
   // Credits that belong to no schedule are not dropped: they are summed into
   // postedUnattributed and reported under the table.
-  const isPayment = (x) => Number(x.amount) > 0;
+  // Signed by the account's NATURAL SIDE, not by assuming positive. The picker
+  // admits Liability and Equity accounts and the dialog offers deferred
+  // revenue, where money arriving is a CREDIT: assuming debit-natural left
+  // those accounts with an always-empty "Not on a schedule" list and reported
+  // every receipt as a credit matching no schedule.
+  const DEBIT_NATURAL = /Asset|Receivable|Bank/i;
+  let accountSign = 1;
+  const isPayment = (x) => Number(x.amount) * accountSign > 0;
+  const inflow = (x) => Number(x.amount) * accountSign;
 
   function renderUnscheduled() {
     const rows = txns
       .filter(isPayment)
       .filter((x) => !stampedIds.has(x.qbo_txn_id) && !excludedIds.has(x.qbo_txn_id))
-      .sort((a, b) => Number(b.amount) - Number(a.amount));
+      .sort((a, b) => inflow(b) - inflow(a));
     const t = el('tblUnscheduled');
 
     if (!rows.length) {
@@ -539,6 +599,10 @@
   }
 
   function renderBehind() {
+    // Nothing this page cannot post is owed -- computeOwed returns no months
+    // for a schedule type buildAmortLines does not select. A deferred schedule
+    // listed here got a "Post N months" button that built no lines, emptied the
+    // queue and said nothing: a button that silently does nothing, every press.
     const behind = items.filter((i) => (i.owed?.length || 0) > 0);
     const sec = el('secBehind');
     const t = el('tblBehind');
@@ -569,7 +633,7 @@
         <td>${monthRanges(i.owed.map((p) => p.month))
           .map((r) => `<span class="sc-pill sc-pill--neg">${esc(r)}</span>`).join(' ')}</td>
         <td class="sc-num">${money(i.owedAmount)}</td>
-        <td class="sc-num">${money(left)}</td>
+        <td class="sc-num">${i.postedAmount == null ? '—' : money(left)}</td>
         <td class="sc-r">${blocked
           ? `<button class="bcn-btn bcn-btn--sm" data-map="${esc(i.schedule_item_id)}">Pick expense account</button>`
           : `<button class="bcn-btn bcn-btn--dark bcn-btn--sm" data-post="${esc(i.schedule_item_id)}">`
@@ -591,7 +655,11 @@
     t.querySelectorAll('[data-post]').forEach((b) =>
       b.addEventListener('click', () => startCatchUp([b.dataset.post])));
     t.querySelectorAll('[data-map]').forEach((b) =>
-      b.addEventListener('click', () => { showAllTxns = true; renderAll(); el('secItems').scrollIntoView({ behavior: 'smooth' }); }));
+      b.addEventListener('click', () => {
+        const sel = document.querySelector(`[data-expense-for="${CSS.escape(b.dataset.map)}"]`);
+        (sel || el('secItems')).scrollIntoView({ behavior: 'smooth', block: 'center' });
+        if (sel) sel.focus();
+      }));
     const all = el('btnPostAll');
     if (all) all.addEventListener('click', () => startCatchUp(behind.map((i) => i.schedule_item_id)));
   }
@@ -612,8 +680,9 @@
           ? `<div class="sc-dim">${esc(i.vendor_name)}</div>` : ''}</td>
         <td class="sc-dim">${esc(monthLabel(monthOf(i.service_start)))} – ${esc(monthLabel(monthOf(i.service_end)))} · ${i.months} mo</td>
         <td class="sc-num">${money(i.total_amount)}</td>
-        <td class="sc-num">${money(i.postedAmount || 0)}</td>
-        <td class="sc-num">${money(Number(i.total_amount || 0) - (i.postedAmount || 0))}</td>
+        <td class="sc-num">${i.postedAmount == null ? '—' : money(i.postedAmount)}</td>
+        <td class="sc-num">${i.postedAmount == null ? '—'
+          : money(Number(i.total_amount || 0) - i.postedAmount)}</td>
         <td><select class="bcn-field bcn-field--mono sc-sel"
               data-expense-for="${esc(i.schedule_item_id)}">
             <option value="">— pick, needed to post —</option>
@@ -696,8 +765,23 @@
     const open = txns.filter((x) =>
       !stampedIds.has(x.qbo_txn_id) && !excludedIds.has(x.qbo_txn_id))
       .reduce((n, x) => n + Number(x.amount || 0), 0);
-    const gap = (openingBalance + scheduledGross + excludedTotal + open) - Number(ledgerBalance);
     const name = el('account').selectedOptions[0]?.dataset.name || 'Account';
+
+    // NO TIE VERDICT ON THE MIRROR PATH, deliberately. There, what was carried
+    // in is DEFINED as the part of QuickBooks' own balance the lines do not
+    // explain, so components minus balance is zero by construction: the page
+    // would print "ties to QuickBooks" whatever the data said, which is worse
+    // than printing nothing. QuickBooks' figure is stated, and dated, instead.
+    // The stored-report path does have an independent balance to compare with,
+    // because the report carries its own ending balance, so it keeps the check.
+    if (ledgerSource === 'mirror') {
+      line.textContent = `${name} · ${money(ledgerBalance)} on the balance sheet`
+        + (statedAsOf ? ` · QuickBooks, read to ${statedAsOf}` : '');
+      line.className = 'bcn-header-sub';
+      return;
+    }
+
+    const gap = (openingBalance + scheduledGross + excludedTotal + open) - Number(ledgerBalance);
     line.textContent = `${name} · ${money(ledgerBalance)} on the balance sheet · `
       + (Math.abs(gap) < 0.005 ? 'ties to QuickBooks' : `${money(gap)} unaccounted for`);
     line.className = 'bcn-header-sub' + (Math.abs(gap) < 0.005 ? '' : ' sc-off');
@@ -721,6 +805,7 @@
   // the count visible so nobody loses their place.
   let queue = [];
   let queueDone = 0;
+  let queueItems = new Map();   // month -> the schedule ids that owe it
 
   function startCatchUp(itemIds) {
     const wanted = new Set(itemIds);
@@ -731,8 +816,12 @@
         setStatus(`“${i.label}” has no expense account, so nothing was built. Pick one below.`, 'neg', 9000);
         return;
       }
-      for (const p of (i.owed || [])) months.set(p.month, true);
+      for (const p of (i.owed || [])) {
+        if (!months.has(p.month)) months.set(p.month, []);
+        months.get(p.month).push(i.schedule_item_id);
+      }
     }
+    queueItems = months;
     queue = [...months.keys()].sort();
     queueDone = 0;
     if (!queue.length) { setStatus('Nothing owed on those schedules.', 'info', 4000); return; }
@@ -749,11 +838,21 @@
     await buildMonth(monthStr, queue.length, queueDone);
   }
 
-  async function buildAmortLines(monthStr) {
+  // ONLY THE SCHEDULES THAT OWE THIS MONTH, and only the ones the press was
+  // about. Filtering by month alone built lines for every prepaid schedule in
+  // the company, other accounts included: the composer's total then did not
+  // match the button that opened it, a schedule that had already posted the
+  // month was posted again, and one unmapped schedule on an account this page
+  // is not even showing aborted the whole queue naming something the user
+  // could not find.
+  async function buildAmortLines(monthStr, itemIds) {
+    const wanted = new Set(itemIds || []);
+    if (!wanted.size) return { lines: [], unmapped: [] };
     let q = sb.from('schedule_item_amortization_v')
       .select('schedule_item_id, label, qbo_account_id, qbo_expense_account_id, period_amount')
       .eq('schedule_type', 'prepaid')
       .eq('period_start', `${monthStr}-01`)
+      .in('schedule_item_id', [...wanted])
       .neq('status', 'closed');
     if (_co?.id) q = q.eq('company_entity_id', _co.id);
     const { data, error } = await q;
@@ -774,29 +873,52 @@
 
   async function buildMonth(monthStr, remaining, done) {
     if (!_co?.id) { setStatus('No active company resolved.', 'neg', 5000); return; }
-    const context = `schedules:prepaid:${monthStr}`;
+    const base = `schedules:prepaid:${monthStr}`;
 
     // journal_adjustments.source_context is free text, so re-posting a month is
     // not stopped by the database the way a card batch's double-post is -- it
-    // would double the recognised expense in QuickBooks. Checked here: reuse a
-    // staged draft rather than duplicate it, and skip a month already posted.
+    // would double the recognised expense in QuickBooks. Checked here, over
+    // EVERY row for the month rather than the newest one: ordering by
+    // created_at and reading one row meant a month that was posted and later
+    // had a draft staged returned the draft, and was posted a second time.
     const { data: existing } = await sb.from('journal_adjustments')
-      .select('id, status')
+      .select('id, status, source_context, created_at')
       .eq('company_entity_id', _co.id)
-      .eq('source_context', context)
-      .in('status', ['draft', 'approved', 'posted'])
-      .order('created_at', { ascending: false })
-      .limit(1);
+      .like('source_context', `${base}%`)
+      .in('status', ['draft', 'approved', 'posted']);
 
-    if (existing?.length && existing[0].status === 'posted') {
-      setStatus(`${monthLabel(monthStr)} is already posted — skipped.`, 'info', 6000);
-      queue = queue.filter((m) => m !== monthStr);
-      return nextInQueue();
+    // `like` with a trailing % also matches a longer month string, so the rows
+    // are narrowed here to this month's own context and its catch-ups.
+    const forMonth = (existing || []).filter((e) =>
+      e.source_context === base || String(e.source_context || '').startsWith(`${base}:`));
+    const posted = forMonth.some((e) => e.status === 'posted');
+
+    // The owed set is per schedule, read from the credits QuickBooks holds, but
+    // the month's entry is one entry for the company. So a month CAN be posted
+    // and still owe a schedule: a schedule created later with a backdated
+    // service start owes months whose entry was made before it existed.
+    // Skipping on "the month is posted" made those months unpostable for ever
+    // -- Behind showed them and nothing could clear them. What is built instead
+    // is a top-up carrying only the schedules that still owe, under a context
+    // of its own so the first entry is never mistaken for it.
+    const owing = queueItems.get(monthStr) || [];
+    let context = base;
+    if (posted) {
+      if (!owing.length) {
+        queue = queue.filter((m) => m !== monthStr);
+        return nextInQueue();
+      }
+      context = `${base}:catch-up-${forMonth.filter((e) => e.status === 'posted').length}`;
+      if (forMonth.some((e) => e.source_context === context && e.status === 'posted')) {
+        setStatus(`${monthLabel(monthStr)} already has a posted catch-up — skipped.`, 'info', 7000);
+        queue = queue.filter((m) => m !== monthStr);
+        return nextInQueue();
+      }
     }
 
     let lines, unmapped;
     try {
-      ({ lines, unmapped } = await buildAmortLines(monthStr));
+      ({ lines, unmapped } = await buildAmortLines(monthStr, owing));
     } catch (e) {
       setStatus('Could not read the schedule: ' + e.message, 'neg', 9000);
       queue = [];
@@ -813,13 +935,14 @@
       return nextInQueue();
     }
 
+    const stagedId = forMonth.find((e) => e.status !== 'posted')?.id || null;
     const total = remaining + done;
     const label = total > 1 ? ` (${done + 1} of ${total})` : '';
     openAmortComposer({
       entryDate: monthEndDate(monthStr),
       memo: `Prepaid amortization — ${monthStr}`,
       lines,
-    }, existing?.length ? existing[0].id : null, context, monthStr, label);
+    }, context === base ? stagedId : null, context, monthStr, label);
   }
 
   function openAmortComposer(prefill, adjustmentId, context, monthStr, counter) {
@@ -975,8 +1098,17 @@
     if (best.vendor_match >= 0.6) {
       box.value = best.id;
       note.textContent = `Vendor and amount both match${best.file_name ? ` · ${best.file_name}` : ''}.`;
-      if (best.vendor_name) el('dlgVendor').value = best.vendor_name;
-      if (best.notes_comments) el('dlgLabel').value = best.notes_comments.slice(0, 80);
+      // This lands AFTER the dialog opened, so only fill what is still as the
+      // dialog left it; overwriting what someone typed while the match query
+      // was in flight loses their work without a word.
+      const vendorEl = el('dlgVendor');
+      const labelEl = el('dlgLabel');
+      if (best.vendor_name && vendorEl.value === vendorEl.dataset.prefill) {
+        vendorEl.value = best.vendor_name;
+      }
+      if (best.notes_comments && labelEl.value === labelEl.dataset.prefill) {
+        labelEl.value = best.notes_comments.slice(0, 80);
+      }
     } else {
       note.textContent = 'Amount matches but the vendor does not — check before linking.';
     }
@@ -990,7 +1122,9 @@
       `${esc(x.date)} · ${money(x.amount)} · ${esc((x.name || x.memo || '').slice(0, 60))}`).join('<br />')
       + `<br /><b>Total ${money(total)}</b>`;
     el('dlgLabel').value = stampSel[0].name || '';
+    el('dlgLabel').dataset.prefill = el('dlgLabel').value;
     el('dlgVendor').value = stampSel[0].name || '';
+    el('dlgVendor').dataset.prefill = el('dlgVendor').value;
     el('dlgStart').value = stampSel[0].date || '';
     el('dlgEnd').value = '';
     el('dlgExisting').innerHTML = '<option value="">— new schedule —</option>'
@@ -1042,6 +1176,19 @@
       }).select('id').single();
       if (itemErr) { setStatus('Could not create schedule: ' + itemErr.message, 'neg', 8000); return; }
       itemId = item.id;
+    }
+
+    // Attaching to a schedule that already exists used to discard the payment
+    // request picked in this dialog, silently. It is only written where the
+    // schedule has none, so an existing link is never overwritten.
+    const picked = el('dlgRequest').value;
+    if (existingId && picked) {
+      const { data: cur } = await sb.from('schedule_items')
+        .select('payment_request_id').eq('id', existingId).maybeSingle();
+      if (cur && !cur.payment_request_id) {
+        await sb.from('schedule_items')
+          .update({ payment_request_id: picked }).eq('id', existingId);
+      }
     }
 
     const { error: txnErr } = await sb.from('schedule_item_transactions').insert(
@@ -1136,6 +1283,9 @@
     if (!acct) { el('tieLine').textContent = 'No balance sheet accounts in this workspace.'; return; }
 
     el('secBehind').hidden = true;
+    const opt = el('account').selectedOptions[0];
+    accountSign = DEBIT_NATURAL.test(opt?.dataset.accountType || '') ? 1 : -1;
+
     const mirror = await loadMirrorLedger(acct);
     if (mirror && mirror.length) {
       txns = mirror;
@@ -1144,11 +1294,26 @@
       const stated = await loadMirrorBalance(acct);
       // The months read back are not necessarily the account's whole life, so
       // the balance comes from QuickBooks' own statement of it where there is
-      // one, and whatever those lines do not explain is what was carried in.
-      // Falling back to the sum of lines would quietly report an account as
-      // smaller than it is -- on a prepaid account, as nothing left to settle.
-      ledgerBalance = stated == null ? lines : stated;
-      openingBalance = stated == null ? 0 : stated - lines;
+      // one: summing only the mirrored lines reports an account as smaller
+      // than it is, which on a prepaid account reads as nothing left to settle.
+      //
+      // What was carried in is the part of that balance the lines UP TO THE DAY
+      // IT WAS STRUCK do not explain. Comparing it with every line, including
+      // days after that, subtracts activity the balance never counted.
+      if (stated == null) {
+        ledgerBalance = lines;
+        openingBalance = 0;
+        statedAsOf = null;
+      } else {
+        const upTo = stated.asOf
+          ? mirror.filter((x) => String(x.date) <= String(stated.asOf))
+            .reduce((n, x) => n + Number(x.amount || 0), 0)
+          : lines;
+        const since = lines - upTo;
+        openingBalance = stated.ending - upTo;
+        ledgerBalance = stated.ending + since;
+        statedAsOf = stated.asOf;
+      }
     } else {
       const run = await loadStoredLedger(acct);
       if (run) {
@@ -1159,6 +1324,7 @@
         ledgerSource = 'report_run';
       } else {
         txns = []; ledgerBalance = mirror ? 0 : null; openingBalance = 0;
+        statedAsOf = null;
         ledgerSource = mirror ? 'mirror' : null;
       }
     }
@@ -1176,8 +1342,13 @@
       for (const i of items) {
         i.owed = [];
         i.owedAmount = 0;
-        i.postedAmount = agg == null ? 0 : agg;
+        // The aggregate is the WHOLE ACCOUNT's posted credits. Printing it on
+        // each schedule's row would show five schedules each claiming the
+        // account's total -- the invented per-schedule answer this branch
+        // exists to avoid. Unknown is the honest value, and renders as a dash.
+        i.postedAmount = null;
       }
+      accountPostedAggregate = agg;
       setStatus('QuickBooks’ ledger for this account could not be read, so months behind '
         + 'cannot be shown. Nothing is offered for posting until it can.', 'neg', 12000);
     }
@@ -1198,9 +1369,12 @@
       appEl: '#silo-app',
       active: 'finance/schedules',
       user: { email: prof?.email || session.user.email, role: prof?.role },
-      crumbs: [{ label: 'Finance' }, { label: 'Schedules' }],
+      crumbs: ['Finance', 'Schedules'],
       supabaseClient: sb,
     });
+
+    const { data: today } = await sb.rpc('silo_business_today');
+    if (typeof today === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(today)) businessToday = today;
 
     const n = await loadAccounts();
     if (!n) { el('tieLine').textContent = 'No balance sheet accounts in this workspace.'; return; }
