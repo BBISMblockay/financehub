@@ -32,6 +32,8 @@
 //      missing three times)
 //   L  a backfill is resumable: a day that did not finish is pending again and
 //      nothing already committed went back with it
+//   M  20261214110000: a day summarised before Shopify's journeys arrived is
+//      provisional and stays pending until they land; a quiet day is done
 //   K  the production verify_v2_schema.d fragment predicates read clean
 //
 // Mutations (CI runs each and requires the suite to FAIL):
@@ -48,6 +50,8 @@
 //   LEAK_DB_MUTATION=recheckdropped  the most recent days are never re-read
 //   LEAK_DB_MUTATION=wholewindow a call does the whole window, not one day
 //   LEAK_DB_MUTATION=noguards    the migration drops the affiliate sweeps
+//   LEAK_DB_MUTATION=noprovisional  a day with no journeys counts as finished
+//   LEAK_DB_MUTATION=provisionalnotpending  a provisional day is never re-read
 
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -267,9 +271,17 @@ const STORE_AFFILIATE = 2 + 40;
 
 // ── The migration, applied twice ────────────────────────────────────────────
 let sql = await readFile(new URL('../../supabase/migrations/20261214080000_affiliate_leak_suggestions.sql', import.meta.url), 'utf8');
+let sql2 = await readFile(new URL('../../supabase/migrations/20261214110000_affiliate_source_provisional_days.sql', import.meta.url), 'utf8');
+// 20261214110000 RECREATES the summariser and the pending function, so a guard
+// removed from 20261214080000 alone is restored by the one after it and the
+// mutation proves nothing (the trap in /mutation-harness-later-migration-restores.md).
+// Every mutation therefore edits both texts wherever the pattern appears.
 const mutate = (from, to) => {
-  assert.ok(sql.includes(from), `mutation ${MUT}: pattern not found`);
-  sql = sql.split(from).join(to);
+  const inFirst = sql.includes(from);
+  const inSecond = sql2.includes(from);
+  assert.ok(inFirst || inSecond, `mutation ${MUT}: pattern not found in either migration`);
+  if (inFirst) sql = sql.split(from).join(to);
+  if (inSecond) sql2 = sql2.split(from).join(to);
 };
 switch (MUT) {
   case '': break;
@@ -316,6 +328,7 @@ switch (MUT) {
     // The most recent days stop being asked for again, so an order that
     // arrives after its own day was summarised is never counted.
     mutate('   where h.day is null or w.d > v_today - v_recheck', '   where h.day is null');
+    mutate('      or w.d > v_today - v_recheck     -- recent enough to still change\n', '');
     break;
   case 'wholewindow':
     // One call does the whole window again: the fault review cycle 1 found.
@@ -324,6 +337,14 @@ switch (MUT) {
       `  delete from public.affiliate_source_daily
    where company_entity_id = p_company and day > v_day - 90;`);
     break;
+  case 'noprovisional':
+    // A day with orders and no journeys counts as finished, so it keeps its
+    // zeros however late Shopify's journeys arrive.
+    mutate('(v_orders > 0 and v_touches = 0), now())', 'false, now())');
+    break;
+  case 'provisionalnotpending':
+    mutate('      or h.provisional                 -- summarised before its journeys arrived\n', '');
+    break;
   case 'noguards':
     mutate('select public.attach_affiliate_same_company_twins();\n', '');
     mutate('select public.attach_affiliate_program_scope_triggers();\n', '');
@@ -331,7 +352,9 @@ switch (MUT) {
   default: throw new Error(`unknown mutation ${MUT}`);
 }
 await db.exec(sql);
-await db.exec(sql);   // apply_all_post_merge.sql re-runs every migration
+await db.exec(sql);    // apply_all_post_merge.sql re-runs every migration
+await db.exec(sql2);
+await db.exec(sql2);
 
 await db.exec(`
 insert into public.affiliate_payout_blocks (company_entity_id, kind, pattern, match_mode, active)
@@ -589,6 +612,48 @@ await test('L  a backfill is resumable: one day is one committed result', async 
   assert.ok(future);
   await q(`select public.affiliate_summarise_order_sources('${CO}', '${day}'::date)`);
   await db.exec(`select set_config('test.role', '', false)`);
+});
+
+await test('M  a day summarised before its journeys arrived is asked for again', async () => {
+  // Shopify's customerJourneySummary arrives a day or more after the order:
+  // measured on Baseballism 2026-12-14, yesterday's 1,723 orders had none at
+  // all. So a day is summarised first with no journeys, and must not count as
+  // finished -- its referring sites are UNKNOWN, not absent.
+  const day = (await q(`select (public.affiliate_company_today($1) - 40)::text as d`, [CO]))[0].d;
+  await db.query(
+    `insert into public.shopify_orders (company_entity_id, connection_id, shop_domain, order_id,
+       source_name, currency, subtotal_price, discount_codes, shopify_created_at)
+     values ($1, $2, $3, 'late-1', 'web', 'USD', 100, '[]'::jsonb, ($4::date + time '12:00') at time zone 'America/Los_Angeles')`,
+    [CO, CONN, SHOP, day]);
+  await db.exec(`select set_config('test.role', 'service_role', false)`);
+  const first = (await q(`select public.affiliate_summarise_order_sources('${CO}', '${day}'::date) as j`))[0].j;
+  assert.equal(first.orders, 1);
+  assert.equal(first.touches, 0);
+  assert.equal(first.provisional, true, 'orders but no journey visit: the evidence is not in yet');
+  let pend = await q(`select day::text as day, provisional from public.affiliate_source_days_pending('${CO}', 90, 3)`);
+  assert.ok(pend.some((d) => d.day === day && d.provisional), 'so it is still asked for, far outside the 3-day window');
+
+  // Its journeys land. The next sweep of that day finishes it.
+  await db.query(
+    `insert into public.shopify_attribution_orders (company_entity_id, connection_id, order_id, evidence)
+     values ($1, $2, 'late-1', $3::jsonb)`,
+    [CO, CONN, JSON.stringify(journey([
+      visit('vl1', '2026-11-01T10:00:00Z', ref('google.com')),
+      visit('vl2', '2026-11-01T11:00:00Z', ref('couponfarm.example'))]))]);
+  const second = (await q(`select public.affiliate_summarise_order_sources('${CO}', '${day}'::date) as j`))[0].j;
+  assert.equal(second.touches, 2);
+  assert.equal(second.provisional, false);
+  pend = await q(`select day::text as day from public.affiliate_source_days_pending('${CO}', 90, 3)`);
+  assert.ok(!pend.some((d) => d.day === day), 'and it is done');
+
+  // A day with no orders at all is done the first time, or a quiet store
+  // would be re-read for ever.
+  const quiet = (await q(`select (public.affiliate_company_today($1) - 41)::text as d`, [CO]))[0].d;
+  const q0 = (await q(`select public.affiliate_summarise_order_sources('${CO}', '${quiet}'::date) as j`))[0].j;
+  assert.deepEqual([q0.orders, q0.provisional], [0, false]);
+  await db.exec(`select set_config('test.role', '', false)`);
+  pend = await q(`select day::text as day from public.affiliate_source_days_pending('${CO}', 90, 3)`);
+  assert.ok(!pend.some((d) => d.day === quiet));
 });
 
 await test('K  the production verify fragment reads clean here', async () => {
