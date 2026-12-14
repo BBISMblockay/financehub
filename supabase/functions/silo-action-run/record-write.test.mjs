@@ -12,7 +12,7 @@
 //      the only way an unknown becomes done.
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createHandler, resolveSearchTool, resolveWriteTool, classifyCallFailure } from './handler.mjs';
+import { createHandler, resolveSearchTool, resolveWriteTool, classifyCallFailure, savesDraftOnly } from './handler.mjs';
 import { pickRecordProof } from './mcp-client.mjs';
 import { buildToolArguments, newMarker, withMarker, WRITE_SHAPES } from './action-registry.mjs';
 
@@ -582,6 +582,34 @@ test('a real choice travels with the labels, so the page can offer buttons', () 
   assert.equal(out.ok, false);
   assert.equal(out.ambiguous, true);
   assert.deepEqual(out.choices, ['Mail A', 'Mail B']);
+});
+
+// Live, 2026-12-14: a mailbox allowing create_draft (first) and send_message
+// sent an outreach email through create_draft, which saved a draft and was
+// then refused as unconfirmed.
+test('a sending shape never takes a tool that only saves a draft', () => {
+  const props = { to: { type: 'array', items: { type: 'string' } }, subject: { type: 'string' }, body: { type: 'string' } };
+  const mailbox = {
+    id: CONNECTION,
+    label: 'Mail',
+    tool_allowlist: ['create_draft', 'forward', 'send_message'],
+    write_allowlist: ['create_draft', 'forward', 'send_message'],
+    tools: [
+      { name: 'create_draft', annotations: { title: 'Create draft email' }, input_schema: { type: 'object', properties: props } },
+      { name: 'forward', annotations: { title: 'Forward email' }, input_schema: { type: 'object', properties: { ...props, messageId: { type: 'string' } }, required: ['messageId'] } },
+      { name: 'send_message', annotations: { title: 'Send email message' }, input_schema: { type: 'object', properties: props } },
+    ],
+  };
+  for (const shape of [WRITE_SHAPES.message]) {
+    const out = resolveWriteTool([mailbox], { shape });
+    assert.equal(out.ok, true);
+    assert.equal(out.tool, 'send_message', 'the send, not the draft and not a forward that needs a message id');
+  }
+  const draftOnly = { ...mailbox, tool_allowlist: ['create_draft'], write_allowlist: ['create_draft'] };
+  const none = resolveWriteTool([draftOnly], { shape: WRITE_SHAPES.message });
+  assert.equal(none.ok, false, 'a mailbox that can only save drafts cannot send');
+  // A record shape is not a send: a tracker's "draft" tool stays usable there.
+  assert.equal(savesDraftOnly({ name: 'send_draft' }), false, 'sending a draft is a send');
 });
 
 test('pickRecordProof requires the marker where there is one', () => {
