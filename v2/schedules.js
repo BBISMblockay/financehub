@@ -457,7 +457,12 @@
     const s = String(text || '').trim();
     if (!s.startsWith(label)) return false;
     const rest = s.slice(label.length).trim();
-    return rest === '' || /^[—–-]/.test(rest);
+    // The builder's own format and nothing else. Accepting any remainder that
+    // begins with a dash let "Guarantee A" claim "Guarantee A - Extended —
+    // 2026-05", settling May for a schedule nobody had posted. A credit this
+    // does not claim is not lost: it is counted and shown as matching no
+    // schedule, which is a question a person can answer.
+    return rest === '' || /^[—–-]\s*\d{4}-\d{1,3}$/.test(rest);
   }
 
   function computeOwed(periods) {
@@ -946,11 +951,26 @@
     // EVERY row for the month rather than the newest one: ordering by
     // created_at and reading one row meant a month that was posted and later
     // had a draft staged returned the draft, and was posted a second time.
-    const { data: existing } = await sb.from('journal_adjustments')
+    const { data: existing, error: existingErr } = await sb.from('journal_adjustments')
       .select('id, status, source_context, created_at')
       .eq('company_entity_id', _co.id)
       .like('source_context', `${base}%`)
       .in('status', ['draft', 'approved', 'posted']);
+
+    // A read that failed is not a month with no entry. Discarding the error
+    // left `existing` undefined, which read as "nothing posted" and offered a
+    // duplicate of an entry QuickBooks already holds. Stop the queue instead:
+    // this guard is the only thing standing between a timeout and double
+    // expense, because source_context is free text and no database constraint
+    // catches it.
+    if (existingErr) {
+      console.warn('posted-month check failed', existingErr);
+      queue = [];
+      queueItems = new Map();
+      setStatus('Whether ' + monthLabel(monthStr) + ' has already been posted could not be '
+        + 'checked, so nothing was opened. Try again in a moment.', 'neg', 12000);
+      return;
+    }
 
     // `like` with a trailing % also matches a longer month string, so the rows
     // are narrowed here to this month's own context and its catch-ups.

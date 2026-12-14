@@ -441,7 +441,7 @@ jobs:
       - name: Those guards, removed, must break it
         run: |
           set -u
-          for m in datedriven strictmonth nodatefallback onebigentry postunmapped repostposted newestonly postedskips otherschedules nopaging hollowtie labelprefix aggregateperitem deferredbehind owedwithoutledger creditsaspayments sumasbalance lateractivity silentcarry dropunmatched emptyisnotposted catchupref; do
+          for m in datedriven strictmonth nodatefallback onebigentry postunmapped repostposted newestonly postedskips otherschedules nopaging hollowtie labelprefix aggregateperitem deferredbehind owedwithoutledger creditsaspayments sumasbalance lateractivity silentcarry dropunmatched emptyisnotposted catchupref looselabel blindposted; do
             out="$(SILO_TEST_SUITE_TIMEOUT_MS=180000 SCHEDULES_MUTATION="$m" timeout 300 node v2/tests/browser/schedules-workflow.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

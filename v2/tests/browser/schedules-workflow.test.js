@@ -42,6 +42,8 @@
  *   lateractivity  the carried-in figure subtracts activity after the balance
  *   emptyisnotposted  an empty read-back is read as proof nothing was posted
  *   catchupref     a catch-up entry is staged under a ref naming no period
+ *   looselabel     a label claims a longer label's credit by its dash alone
+ *   blindposted    a failed posted-month check is read as "nothing posted"
  */
 'use strict';
 
@@ -84,8 +86,14 @@ const MUTATIONS = {
     "    if (ledgerSource === 'mirror') {",
     '    if (false) {'],
   labelprefix: [JS,
-    "    return rest === '' || /^[—–-]/.test(rest);",
+    "    return rest === '' || /^[—–-]\\s*\\d{4}-\\d{1,3}$/.test(rest);",
     '    return true;'],
+  looselabel: [JS,
+    "    return rest === '' || /^[—–-]\\s*\\d{4}-\\d{1,3}$/.test(rest);",
+    "    return rest === '' || /^[—–-]/.test(rest);"],
+  blindposted: [JS,
+    '    if (existingErr) {',
+    '    if (false && existingErr) {'],
   aggregateperitem: [JS,
     '        i.postedAmount = null;',
     '        i.postedAmount = agg == null ? 0 : agg;'],
@@ -546,6 +554,32 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       await p2.close();
     });
 
+    // --- the posted-month check cannot be made ------------------------------
+    await check('a failed posted-month check opens nothing', async () => {
+      // source_context is free text, so no database constraint stops a month
+      // being posted twice. This read is the only guard, and a discarded error
+      // read as "nothing posted" -- the one failure mode that doubles an
+      // expense in QuickBooks.
+      const p8 = await suite.open('/v2/schedules.html', FIXTURES(), {
+        ready: () => !!document.querySelector('#tblBehind tbody'),
+        rpc: { can_manage_journal_entries: () => true },
+        broken: ['journal_adjustments'],
+      });
+      await p8.evaluate(() => {
+        window.__JE_OPENS__ = [];
+        window.SiloJE = window.SiloJE || {};
+        window.SiloJE.open = (o) => { window.__JE_OPENS__.push(o); };
+      });
+      await p8.click('#tblBehind [data-post="' + BEHIND_ITEM + '"]');
+      await p8.waitForFunction(() => !document.getElementById('status').hidden);
+      r.eq(await p8.evaluate(() => (window.__JE_OPENS__ || []).length), 0);
+      const st = await p8.$eval('#status', (n) => n.textContent);
+      if (!/already been posted could not be checked/i.test(st)) {
+        throw new Error('the page did not say the check failed: ' + st);
+      }
+      await p8.close();
+    });
+
     // --- the read-back holds no line for this account -----------------------
     await check('an empty read-back offers nothing, and states QuickBooks\u2019 balance', async () => {
       // A read-back that covers other months, or lines with no transaction_ref,
@@ -603,7 +637,9 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       const f = FIXTURES();
       f.silo_books_ledger_v.push(
         credit('2026-05-31', 'Guarantee AB', '2026-05', 4000),
-        credit('2026-06-30', 'Guarantee AB', '2026-06', 4000),
+        // Not a prefix of the label but of the whole line: the separator is
+        // there, so a dash test alone accepts it.
+        credit('2026-06-30', 'Guarantee A - Extended', '2026-06', 4000),
       );
       const p4 = await suite.open('/v2/schedules.html', f, {
         ready: () => !!document.querySelector('#tblBehind tbody'),

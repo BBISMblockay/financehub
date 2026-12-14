@@ -31,7 +31,7 @@
   (voiding already lives on the Books register, which is its proper home).
 - A payment can now be attached to a schedule that already exists, not only to a new one — a second
   instalment of one agreement no longer has to become a second schedule.
-- New `v2/tests/browser/schedules-workflow.test.js`: 57 checks and 22 mutations
+- New `v2/tests/browser/schedules-workflow.test.js`: 62 checks and 24 mutations
   (`SCHEDULES_MUTATION=…`), run by the Browser matrix and by a new gated "Prepaid schedule guards"
   job. The mutations re-introduce, one at a time, reading the date figure as posted, posting a
   month QuickBooks already holds, posting one entry for many months, offering a schedule with no
