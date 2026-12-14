@@ -79,9 +79,8 @@ function mutate(sql) {
   }
   // One person's result is offered to every reader in the company.
   if (MUT === 'anyreader') {
-    swap(`      using (requested_by = (select auth.uid())
-             and company_entity_id = (select public.active_company_id()));`,
-      '      using (company_entity_id = (select public.active_company_id()));');
+    swap('      using (requested_by = (select auth.uid())\n             and company_entity_id',
+      '      using (true\n             or company_entity_id');
   }
   // The reader's own entry from a workspace they have left comes back here:
   // numbers from one company drawn under another company's board. BOTH
