@@ -28,6 +28,17 @@
 //      missing the run row that proves it; and with no long window active the
 //      retention falls back to the 30 days it always was
 //   H  every function this adds is revoked from the browser roles
+//   I  a job whose work is plain SQL is wrapped so that it RECORDS its run --
+//      the fault that reported two working jobs as stopped, twice a day, for
+//      six days
+//   J  such a job's failure is recorded with its sqlstate instead of raising
+//      into a log nothing reads, and the tick still ends cleanly
+//   K  a job whose body does its own bookkeeping is left alone, and stays left
+//      alone when its own migration re-applies
+//   L  one ongoing failure is ONE bell item, however many ticks and days it
+//      lasts; a new stall after a recovery is a new item
+//   M  a job that was working all along, with no run row, is given the run
+//      pg_cron already recorded
 //
 // Mutations (CI runs each and requires the suite to FAIL):
 //   SILO_CRON_DB_MUTATION=nosecretcheck   a missing secret still calls out
@@ -40,6 +51,11 @@
 //   SILO_CRON_DB_MUTATION=selfblind       the watchdog stops recording its own run
 //   SILO_CRON_DB_MUTATION=selfjudge       the watchdog judges its own lateness again
 //   SILO_CRON_DB_MUTATION=opengate        the functions keep their default grants
+//   SILO_CRON_DB_MUTATION=nowrap          a plain-SQL job is scheduled raw, recording nothing
+//   SILO_CRON_DB_MUTATION=wrapselfrecorder a job that records itself is wrapped as well
+//   SILO_CRON_DB_MUTATION=sqlerrorisok    a SQL job that raised is recorded as a good run
+//   SILO_CRON_DB_MUTATION=datekey         the bell keys on today's date again
+//   SILO_CRON_DB_MUTATION=nobackfill      a working job with no run row stays overdue
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
@@ -102,6 +118,33 @@ const MUTATIONS = {
     'revoke all on function public.silo_cron_call(text, jsonb) from public, anon, authenticated;',
     '',
   ],
+  nowrap: [
+    "    v_command := format('select public.silo_cron_run_sql(%L, %L);', p_job_key, p_command);",
+    '    null;',
+  ],
+  wrapselfrecorder: [
+    '  select j.records_itself into v_records\n    from public.silo_cron_jobs j where j.job_key = p_job_key;',
+    '  v_records := false;',
+  ],
+  sqlerrorisok: [
+    `  exception when others then
+    perform public.silo_cron_run_finish(
+      v_run, 'error', 0,
+      jsonb_build_object('sqlstate', sqlstate, 'message', left(coalesce(sqlerrm, ''), 500))
+    );
+    return jsonb_build_object('outcome', 'error', 'sqlstate', sqlstate);`,
+    `  exception when others then
+    null;`,
+  ],
+  datekey: [
+    `             'cron_overdue:' || r_job.job_key || ':' ||
+               coalesce(to_char(r_job.last_good at time zone 'UTC', 'YYYYMMDDHH24MISS'), 'never')`,
+    "             'cron_overdue:' || r_job.job_key || ':' || (now() at time zone 'UTC')::date::text",
+  ],
+  nobackfill: [
+    "           and r.status = 'succeeded'",
+    "           and r.status = 'no such status'",
+  ],
 };
 assert.ok(MUT === '' || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
 
@@ -120,15 +163,33 @@ const watchdogSqlSecond = await readFile('supabase/migrations/20261205040000_cro
 // mutation aimed at an earlier file would be silently overwritten by a later
 // one, and the guard it is meant to test would go untested.
 let watchdogSql = await readFile('supabase/migrations/20261205140000_silo_cron_prune_keeps_the_longest_window.sql', 'utf8');
+// 20261214050000 is the FOURTH and last definition of the watchdog, and the
+// one that redefines silo_cron_define. A job whose work is plain SQL recorded
+// no run at all before it, which made the watchdog report two working jobs as
+// stopped every day.
+let recordSql = await readFile('supabase/migrations/20261214050000_cron_jobs_record_their_own_runs.sql', 'utf8');
 
 const WATCHDOG_MUTATIONS = new Set([
   'skippedisdead', 'nonever', 'noprune', 'selfblind', 'selfjudge', 'flatprune',
 ]);
+const RECORD_MUTATIONS = new Set([
+  'nowrap', 'wrapselfrecorder', 'sqlerrorisok', 'datekey', 'nobackfill',
+]);
 for (const [name, [from]] of Object.entries(MUTATIONS)) {
-  if (WATCHDOG_MUTATIONS.has(name)) {
+  if (RECORD_MUTATIONS.has(name)) {
     assert.ok(
-      watchdogSql.includes(from),
-      `mutation ${name} no longer matches 20261205140000, the LAST definition of the watchdog: fix its pattern, or the guard it tests is untested`,
+      recordSql.includes(from),
+      `mutation ${name} no longer matches 20261214050000: fix its pattern, or the guard it tests is untested`,
+    );
+    continue;
+  }
+  if (WATCHDOG_MUTATIONS.has(name)) {
+    // Aimed at the LAST definition of the watchdog, which since 20261214050000
+    // is that file: a mutation that bit an earlier copy would be silently
+    // overwritten by the later one and the guard it tests would go untested.
+    assert.ok(
+      recordSql.includes(from),
+      `mutation ${name} no longer matches 20261214050000, the LAST definition of the watchdog: fix its pattern, or the guard it tests is untested`,
     );
     continue;
   }
@@ -138,8 +199,11 @@ for (const [name, [from]] of Object.entries(MUTATIONS)) {
   );
 }
 if (MUTATIONS[MUT]) {
-  if (WATCHDOG_MUTATIONS.has(MUT)) watchdogSql = watchdogSql.replace(MUTATIONS[MUT][0], MUTATIONS[MUT][1]);
-  else foundations = foundations.replace(MUTATIONS[MUT][0], MUTATIONS[MUT][1]);
+  if (WATCHDOG_MUTATIONS.has(MUT) || RECORD_MUTATIONS.has(MUT)) {
+    recordSql = recordSql.replace(MUTATIONS[MUT][0], MUTATIONS[MUT][1]);
+  } else {
+    foundations = foundations.replace(MUTATIONS[MUT][0], MUTATIONS[MUT][1]);
+  }
 }
 
 const db = new PGlite();
@@ -169,6 +233,19 @@ await db.exec(`
     returning jobid into v_id;
     return v_id;
   end $$;
+
+  -- pg_cron's own log. The backfill in 20261214050000 reads it, and it is the
+  -- evidence that the two jobs reported as stopped had in fact succeeded every
+  -- day: five and six consecutive 'succeeded' ticks with ZERO silo_cron_runs
+  -- rows between them.
+  create table cron.job_run_details (
+    runid bigserial primary key,
+    jobid bigint not null,
+    status text not null,
+    return_message text,
+    start_time timestamptz,
+    end_time timestamptz
+  );
 
   create schema if not exists extensions;
   create type extensions.http_header as (field text, value text);
@@ -251,6 +328,7 @@ for (let pass = 0; pass < 2; pass += 1) {
   await db.exec(watchdogSqlFirst);
   await db.exec(watchdogSqlSecond);
   await db.exec(watchdogSql);
+  await db.exec(recordSql);
 }
 
 const one = async (sql, params = []) => (await db.query(sql, params)).rows[0];
@@ -275,12 +353,13 @@ const test = async (name, fn) => { await fn(); n += 1; console.log(`ok ${n} - ${
 await test('a job is defined once in both places, however often the migration re-runs', async () => {
   const jobs = await all('select job_key, schedule, overdue_minutes from public.silo_cron_jobs order by job_key');
   const cron = await all('select jobname, schedule from cron.job order by jobname');
-  // Nine jobs from phase 1, nine from phase 2, plus the watchdog itself.
+  // Nine jobs from phase 1, nine from phase 2, the watchdog itself, and the two
+  // plain-SQL refresh jobs 20261214050000 redefines so that they record a run.
   // deployment-drift-check deliberately stayed on GitHub's clock: it is the one
   // production run of verify_v2_schema.sql, which is what witnesses the
   // watchdog's silence from outside pg_cron.
-  assert.equal(jobs.length, 19);
-  assert.equal(cron.length, 19);
+  assert.equal(jobs.length, 21);
+  assert.equal(cron.length, 21);
   assert.ok(!jobs.some((j) => j.job_key === 'silo_deployment_drift'),
     'the witness must not be scheduled by the thing it witnesses');
 
@@ -512,6 +591,167 @@ await test('the watchdog never reports itself as the silent job', async () => {
   assert.equal(own.self, 'true');
 });
 
+
+// ── I ───────────────────────────────────────────────────────────────────────
+await test('a job whose work is plain SQL is wrapped so that it records its run', async () => {
+  await db.exec(`
+    create table if not exists public.test_touched (at timestamptz default now());
+    create or replace function public.test_touch() returns void
+      language sql as $fn$ insert into public.test_touched default values $fn$;
+    delete from public.test_touched;
+  `);
+  await db.query(
+    "select public.silo_cron_define('test_sql_job', 'A job whose work is SQL', '0 3 * * *', 'select public.test_touch();', 1560)",
+  );
+
+  // THE FIX. Before this, the cron entry held the raw SQL, nothing wrote a
+  // silo_cron_runs row, and silo_cron_watchdog -- which judges a job by that
+  // row and nothing else -- reported the job as stopped every single day while
+  // it succeeded every single day.
+  const entry = await one("select command from cron.job where jobname = 'test_sql_job'");
+  assert.match(entry.command, /silo_cron_run_sql/,
+    'a plain-SQL command must be wrapped, or the job can never say it ran');
+  assert.match(entry.command, /test_touch/, 'and the work itself must survive the wrapping');
+
+  await db.exec(entry.command);
+  assert.equal((await one('select count(*)::int as n from public.test_touched')).n, 1,
+    'the wrapping must still do the work');
+  const run = await one("select outcome, steps, detail from public.silo_cron_runs where job_key = 'test_sql_job' order by started_at desc limit 1");
+  assert.equal(run.outcome, 'ok');
+  assert.equal(run.steps, 1);
+  assert.match(run.detail.sql, /test_touch/);
+
+  // And the two real jobs this was found through.
+  for (const key of ['product_price_ref_refresh', 'product_cost_cache_refresh']) {
+    const c = await one('select command from cron.job where jobname = $1', [key]);
+    assert.match(c.command, /silo_cron_run_sql/, `${key} must record its runs`);
+  }
+});
+
+// ── J ───────────────────────────────────────────────────────────────────────
+await test("a SQL job that fails is recorded with its sqlstate, and the tick still ends", async () => {
+  await db.exec(`
+    create or replace function public.test_explode() returns void
+      language plpgsql as $fn$ begin raise exception 'no' using errcode = '22012'; end $fn$;
+  `);
+  await db.query(
+    "select public.silo_cron_define('test_bad_job', 'A job whose SQL raises', '0 4 * * *', 'select public.test_explode();', 60)",
+  );
+  const entry = await one("select command from cron.job where jobname = 'test_bad_job'");
+
+  // Must not raise out of the tick: the run row is the report, and pg_cron's
+  // own log and this one then agree.
+  await db.exec(entry.command);
+
+  const run = await one("select outcome, steps, detail from public.silo_cron_runs where job_key = 'test_bad_job' order by started_at desc limit 1");
+  assert.equal(run.outcome, 'error', 'a job that raised is not a good run');
+  assert.equal(run.steps, 0);
+  assert.equal(run.detail.sqlstate, '22012',
+    "the sqlstate is the whole point: before this a SQL job's failure raised into cron.job_run_details, which nothing reads and no bell watches");
+
+  // An error is not a good run, so the job is late once its window passes --
+  // which is the behaviour a false alarm had been drowning.
+  await db.exec("update public.silo_cron_runs set started_at = now() - interval '3 hours', finished_at = now() - interval '3 hours' where job_key = 'test_bad_job'");
+  await db.exec("update public.silo_cron_jobs set created_at = now() where job_key <> 'test_bad_job'");
+  await db.exec("update public.silo_cron_jobs set created_at = now() - interval '3 hours' where job_key = 'test_bad_job'");
+  const res = (await one('select public.silo_cron_watchdog() as r')).r;
+  assert.ok(res.late.some((x) => x.job_key === 'test_bad_job'));
+  await db.exec("delete from public.silo_cron_jobs where job_key in ('test_bad_job', 'test_sql_job')");
+});
+
+// ── K ───────────────────────────────────────────────────────────────────────
+await test('a job that does its own bookkeeping is left alone, and stays left alone', async () => {
+  const own = await one("select command from cron.job where jobname = 'silo_cron_watchdog'");
+  assert.equal(own.command, 'select public.silo_cron_watchdog();',
+    'wrapping a job that records itself puts an always-ok row around the one it writes, and the watchdog reads the wrong one');
+  assert.equal(
+    (await one("select records_itself from public.silo_cron_jobs where job_key = 'silo_cron_watchdog'")).records_itself,
+    true,
+  );
+
+  // Its own migration calls the FIVE-argument define, which knows nothing about
+  // the flag. Re-applying that file must not clear it.
+  await db.query(
+    "select public.silo_cron_define('silo_cron_watchdog', 'Reports a scheduled job that stopped running', '7 * * * *', 'select public.silo_cron_watchdog();', 180)",
+  );
+  assert.equal(
+    (await one("select records_itself from public.silo_cron_jobs where job_key = 'silo_cron_watchdog'")).records_itself,
+    true,
+    'the flag is sticky, or a re-apply wraps the watchdog and it starts reading its own wrapper',
+  );
+  assert.equal(
+    (await one("select command from cron.job where jobname = 'silo_cron_watchdog'")).command,
+    'select public.silo_cron_watchdog();',
+  );
+});
+
+// ── L ───────────────────────────────────────────────────────────────────────
+await test('one ongoing failure is one bell item, however long it lasts', async () => {
+  await db.exec(`
+    delete from public.silo_notifications;
+    delete from public.silo_cron_runs;
+    update public.silo_cron_jobs set created_at = now();
+    update public.silo_cron_jobs set created_at = now() - interval '10 days' where job_key = 'silo_klaviyo_sync';
+    insert into public.silo_cron_runs (job_key, started_at, finished_at, outcome)
+    values ('silo_klaviyo_sync', now() - interval '6 days', now() - interval '6 days', 'ok');
+  `);
+
+  const count = async () => (await one("select count(*)::int as n from public.silo_notifications where title like '%silo_klaviyo_sync%'")).n;
+
+  // Six ticks, standing in for six days of an outage: the stall has not moved,
+  // so neither has the event key, and every later tick collapses onto the first
+  // item. This is what Blake was seeing -- two jobs x two admins x every day.
+  for (let i = 0; i < 6; i += 1) {
+    await db.query('select public.silo_cron_watchdog()');
+    await db.exec("delete from public.silo_cron_runs where job_key = 'silo_cron_watchdog'");
+  }
+  assert.equal(await count(), 2, 'one item per platform admin, not one per tick');
+
+  // A good run moves the stall, so a LATER outage is a new item -- the one
+  // repeat worth making.
+  await db.exec(`
+    insert into public.silo_cron_runs (job_key, started_at, finished_at, outcome)
+    values ('silo_klaviyo_sync', now() - interval '2 days', now() - interval '2 days', 'ok');
+  `);
+  await db.query('select public.silo_cron_watchdog()');
+  assert.equal(await count(), 4, 'a fresh stall after a recovery is news again');
+});
+
+// ── M ───────────────────────────────────────────────────────────────────────
+await test('a job that was working all along is given the run pg_cron recorded', async () => {
+  await db.exec(`
+    delete from public.silo_notifications;
+    delete from public.silo_cron_runs;
+    delete from cron.job_run_details;
+    update public.silo_cron_jobs set created_at = now() - interval '10 days';
+    insert into cron.job_run_details (jobid, status, start_time, end_time)
+    select c.jobid, 'succeeded', now() - interval '19 hours', now() - interval '19 hours'
+      from cron.job c where c.jobname = 'product_cost_cache_refresh';
+  `);
+
+  // Re-applying the migration is what apply_all_post_merge does anyway.
+  await db.exec(recordSql);
+
+  const run = await one("select outcome, detail, finished_at from public.silo_cron_runs where job_key = 'product_cost_cache_refresh'");
+  assert.ok(run, "pg_cron's record of a successful tick must become the run row that was never written");
+  assert.equal(run.outcome, 'ok');
+  assert.equal(run.detail.backfilled, true);
+
+  // ...so the job is not reported one last time for six days of work it did.
+  const res = (await one('select public.silo_cron_watchdog() as r')).r;
+  assert.ok(!res.late.some((x) => x.job_key === 'product_cost_cache_refresh'),
+    'a job whose last success pg_cron recorded 19 hours ago is inside its 26-hour window');
+  assert.ok(res.late.some((x) => x.job_key === 'product_price_ref_refresh'),
+    'and a job with no evidence at all is still reported');
+
+  // Idempotent: a second apply adds nothing.
+  await db.exec(recordSql);
+  assert.equal(
+    (await one("select count(*)::int as n from public.silo_cron_runs where job_key = 'product_cost_cache_refresh' and (detail->>'backfilled')::boolean")).n,
+    1,
+  );
+});
+
 // ── H ───────────────────────────────────────────────────────────────────────
 await test('nothing this adds is callable from a browser role', async () => {
   const fns = [
@@ -523,6 +763,9 @@ await test('nothing this adds is callable from a browser role', async () => {
     'silo_cron_run_finish(uuid, text, integer, jsonb)',
     'silo_cron_watchdog()',
     'silo_cron_define(text, text, text, text, integer)',
+    // Executes its argument as the definer. Only pg_cron, which already ran
+    // that same SQL as the same role, may reach it.
+    'silo_cron_run_sql(text, text)',
   ];
   for (const sig of fns) {
     for (const role of ['anon', 'authenticated']) {
