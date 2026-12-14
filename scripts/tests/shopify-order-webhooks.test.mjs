@@ -23,6 +23,10 @@
  *   SHOPIFY_WEBHOOK_MUTATION=stampanyway   a refused topic still counts as registered
  *   SHOPIFY_WEBHOOK_MUTATION=anycaller     the live refresh stops checking who is calling it
  *   SHOPIFY_WEBHOOK_MUTATION=anyoldday     a live rebuild touches a day Shopify will not answer for in full
+ *   SHOPIFY_WEBHOOK_MUTATION=anytenant    the live path stops asking whether another company holds this store's orders
+ *   SHOPIFY_WEBHOOK_MUTATION=noplan       a live rebuild builds rows without asking which kind of store this is
+ *   SHOPIFY_WEBHOOK_MUTATION=statefail    a failed read of the live-state row reads as a store that was never registered
+ *   SHOPIFY_WEBHOOK_MUTATION=nowarm       the nightly sync stops warming the live catalogue cache
  *
  * No network, no database. Run: node scripts/tests/shopify-order-webhooks.test.mjs */
 import assert from 'node:assert/strict';
@@ -34,7 +38,8 @@ import { dirname, join } from 'node:path';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MUT = process.env.SHOPIFY_WEBHOOK_MUTATION || '';
-const MUTS = ['anysignature', 'utcday', 'retryisnews', 'stampanyway', 'anycaller', 'anyoldday'];
+const MUTS = ['anysignature', 'utcday', 'retryisnews', 'stampanyway', 'anycaller', 'anyoldday',
+  'anytenant', 'noplan', 'statefail', 'nowarm'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 // The lib and the handler are loaded from a temp copy, so a mutation can be
@@ -62,8 +67,8 @@ if (MUT === 'utcday') {
     '  return /^\\d{4}-\\d{2}-\\d{2}/.test(s) ? new Date(s).toISOString().slice(0, 10) : null;');
 }
 if (MUT === 'retryisnews') {
-  swap('handler', "if (Number(result.recorded || 0) > 0) waitUntil(kickLiveRefresh({ env, fetchImpl }));",
-    'waitUntil(kickLiveRefresh({ env, fetchImpl }));');
+  swap('handler', "    if (Number(result.recorded || 0) > 0 && result.kick !== false) {\n      waitUntil(kickLiveRefresh({ env, fetchImpl }));\n    }",
+    '    waitUntil(kickLiveRefresh({ env, fetchImpl }));');
 }
 if (MUT === 'anyoldday') {
   coreMutation = (src) => {
@@ -78,6 +83,29 @@ if (MUT === 'anycaller') {
     assert.ok(liveSrc.includes(from), 'mutation anchor missing: the live refresh auth check');
     return liveSrc.replace(from, '    // the caller check, removed');
   })();
+}
+if (MUT === 'statefail') {
+  swap('lib', "    if (stateErr) return { skipped: 'state_unreadable', error: stateErr.message };",
+    '    // the failed-read check, removed');
+}
+if (MUT === 'nowarm') {
+  coreMutation = (src) => {
+    const from = '  await cacheLiveSkuMeta(supabase, connection, skuMeta);';
+    assert.ok(src.includes(from), 'mutation anchor missing: the nightly catalogue warm-up');
+    return src.replace(from, '  // the nightly warm-up, removed');
+  };
+}
+if (MUT === 'anytenant') {
+  const from = "    if (held?.blocked) throw new Error(`order facts for this store are held by another workspace: ${held.reason || 'blocked'}`);";
+  assert.ok(liveSrc.includes(from), 'mutation anchor missing: the live path tenant guard');
+  liveSrc = liveSrc.replace(from, '    // the tenant guard, removed');
+}
+if (MUT === 'noplan') {
+  coreMutation = (src) => {
+    const from = '  // usual path.\n  await ensureShopPlan(supabase, connection);';
+    assert.ok(src.includes(from), 'mutation anchor missing: ensureShopPlan on the live path');
+    return src.replace(from, '  // the shop-plan read, removed');
+  };
 }
 if (MUT === 'stampanyway') {
   swap('lib', "export function allTopicsLive(result, topics = ORDER_WEBHOOK_TOPICS) {\n  if (!result) return false;",
@@ -119,7 +147,7 @@ check('1 the live refresh carries the NODE sync core, byte for byte', () => {
   // of the same code; the moment this copy is a different implementation,
   // that claim is gone and nothing would report it. (node:crypto runs in this
   // runtime -- on-deck-prepare has imported it in production since September.)
-  for (const f of ['shopify-sync-core', 'shopify-auth-lib', 'shopify-scopes', 'shopify-order-fact-keys']) {
+  for (const f of ['shopify-sync-core', 'shopify-auth-lib', 'shopify-scopes', 'shopify-order-fact-keys', 'shopify-tenant-guard']) {
     assert.ok(readFileSync(join(ROOT, `supabase/functions/shopify-live-refresh/lib/${f}.mjs`))
       .equals(readFileSync(join(ROOT, `scripts/lib/${f}.mjs`))),
     `supabase/functions/shopify-live-refresh/lib/${f}.mjs has drifted from scripts/lib/${f}.mjs`);
@@ -304,11 +332,12 @@ check('6 a partly failed registration is not stamped, so the next run tries agai
   const updates = [];
   const supabase = {
     from: () => ({
-      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { meta: { keep: 1 } } }) }) }),
-      update: (patch) => ({ eq: async () => { updates.push(patch); return { error: null }; } }),
+      // shopify_live_state: no row yet, so registration is due.
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }),
+      upsert: async (patch) => { updates.push(patch); return { error: null }; },
     }),
   };
-  const connection = { id: 'c1', shop_domain: 'one.myshopify.com', access_token: 't', is_active: true, sync_enabled: true, scopes_granted: ['read_orders'], meta: { keep: 1 } };
+  const connection = { id: 'c1', company_entity_id: 'a', shop_domain: 'one.myshopify.com', access_token: 't', is_active: true, sync_enabled: true, scopes_granted: ['read_orders'], meta: {} };
   const refuseOne = async (_url, opts) => {
     const topic = JSON.parse(opts.body).variables.topic;
     return { ok: true, json: async () => ({ data: { webhookSubscriptionCreate: {
@@ -324,10 +353,12 @@ check('6 a partly failed registration is not stamped, so the next run tries agai
   const good = await lib.ensureOrderWebhooks(supabase, connection, { env: ENV, fetchImpl: allOk });
   assert.equal(good.registered, true);
   assert.equal(updates.length, 1);
-  // Merged against the row as it stands, not against the snapshot this run opened with.
-  assert.equal(updates[0].meta.keep, 1);
-  assert.equal(updates[0].meta.order_webhooks.address,
+  // Its own row in shopify_live_state, not the connection's meta: the stamps
+  // are written on every delivery and the connection's jsonb is not the place.
+  assert.equal(updates[0].connection_id, 'c1');
+  assert.equal(updates[0].webhooks_address,
     'https://project.supabase.co/functions/v1/shopify-order-webhook');
+  assert.ok(updates[0].webhooks_registered_at);
 });
 
 // 7 ── when it is due ------------------------------------------------------
@@ -335,6 +366,9 @@ check('7 registration is due when never done and again after a week, never for a
   const base = { is_active: true, sync_enabled: true, scopes_granted: ['read_orders'], meta: {} };
   const now = Date.parse('2026-12-14T00:00:00Z');
   assert.equal(lib.needsRegistration(base, { now }), true);
+  assert.equal(lib.needsRegistration(base, { now, registeredAt: '2026-12-13T00:00:00Z' }), false);
+  // A connection stamped by #1682 and not yet moved into shopify_live_state
+  // must not re-register on every run either.
   const fresh = { ...base, meta: { order_webhooks: { registered_at: '2026-12-13T00:00:00Z' } } };
   assert.equal(lib.needsRegistration(fresh, { now }), false);
   const stale = { ...base, meta: { order_webhooks: { registered_at: '2026-12-01T00:00:00Z' } } };
@@ -359,7 +393,7 @@ check('7 the address is derived from the project, never guessed', () => {
 // 8 ── the live refresh, where a claimed day must never be left claimed -----
 const liveDir = join(dir, 'live');
 mkdirSync(join(liveDir, 'lib'), { recursive: true });
-for (const f of ['shopify-sync-core', 'shopify-auth-lib', 'shopify-scopes', 'shopify-order-fact-keys']) {
+for (const f of ['shopify-sync-core', 'shopify-auth-lib', 'shopify-scopes', 'shopify-order-fact-keys', 'shopify-tenant-guard']) {
   writeFileSync(join(liveDir, 'lib', `${f}.mjs`), read(`scripts/lib/${f}.mjs`));
 }
 writeFileSync(join(liveDir, 'handler.mjs'), liveSrc);
@@ -477,7 +511,10 @@ check('9 the same store\'s recent days are rebuilt as normal, and read_all_order
   const capped = {
     id: 'c1', shop_domain: 'one.myshopify.com', access_token: 't',
     company_entity_id: 'a', scopes_granted: ['read_orders', 'read_products', 'read_inventory', 'read_locations'],
-    meta: {},
+    // A stored, fresh shop plan, so the accepted day goes straight on to the
+    // read this check is about and asks Shopify nothing (check 11 is where the
+    // plan read itself is pinned).
+    meta: { shop_plan: { partner_development: false, read_at: new Date().toISOString() } },
   };
   let reached = 0;
   const stop = () => { reached += 1; throw new Error('stop here: the day was accepted'); };
@@ -492,6 +529,134 @@ check('9 the same store\'s recent days are rebuilt as normal, and read_all_order
     days: ['2026-09-01'], batchId: 'b', now: Date.parse('2026-12-14T06:00:00Z'),
   }), /stop here/);
   assert.ok(reached > 0, 'a store that CAN read its whole history was still refused');
+});
+
+// 10 ── one store, two companies, on the live path too ----------------------
+check('10 a store whose order facts another workspace holds is refused, and the day is settled failed', async () => {
+  // Every other order-fact writer asks this; the live path is the one that
+  // fans ONE delivery out to every live connection to the shop, so it has more
+  // reason to ask. The fetch below throws if it ever gets as far as Shopify.
+  const connection = {
+    id: 'c1', shop_domain: 'one.myshopify.com', access_token: 't', auth_method: 'oauth',
+    company_entity_id: 'a', meta: {},
+    scopes_granted: ['read_orders', 'read_all_orders', 'read_products', 'read_inventory', 'read_locations'],
+  };
+  const settled = [];
+  const db = {
+    rpc: async (name, args) => {
+      if (name === 'shopify_finish_live_refresh') { settled.push(args); return { data: true, error: null }; }
+      if (name === 'shopify_order_facts_keyed_by_company') return { data: false, error: null };
+      return { data: null, error: null };
+    },
+    from: (table) => {
+      if (table === 'shopify_connections') {
+        return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: connection, error: null }) }) }) };
+      }
+      if (table === 'shopify_orders') {
+        return { select: () => ({ eq: () => ({ limit: async () => ({ data: [{ company_entity_id: 'another-company' }], error: null }) }) }) };
+      }
+      throw new Error(`nothing else may be read once the store is held elsewhere: ${table}`);
+    },
+  };
+  const out = await liveMod.refreshOneDay({
+    db, env: {}, fetchImpl: async () => { throw new Error('Shopify must not be called at all'); },
+    row: { connection_id: 'c1', day_date: '2026-12-13', company_entity_id: 'a' }, owner: 'runner',
+  });
+  assert.match(String(out.error), /held by another workspace/);
+  assert.equal(settled.length, 1, 'the day was left claimed for its whole lease');
+  assert.equal(settled[0].p_ok, false);
+});
+
+// 11 ── which KIND of store, before any row is built ------------------------
+check('11 a live rebuild asks which kind of store this is before it reads an order', async () => {
+  // On a Shopify development store every order is a test order, and
+  // ordersToSalesRows decides whether to keep them from meta.shop_plan. A
+  // rebuild that has not read the plan treats a dev store as a real one:
+  // it deletes the day's rows and inserts none.
+  const connection = {
+    id: 'c1', shop_domain: 'one.myshopify.com', access_token: 't',
+    company_entity_id: 'a', meta: {},
+    scopes_granted: ['read_orders', 'read_all_orders', 'read_products', 'read_inventory', 'read_locations'],
+  };
+  const asked = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    asked.push({ url: String(url), body: String(init?.body || '') });
+    throw new Error('stop here');
+  };
+  try {
+    await core.runLiveDayRefresh({
+      from: () => { throw new Error('a row was touched before the store was judged'); },
+      rpc: async () => ({ data: null, error: null }),
+    }, connection, { days: ['2026-12-13'], batchId: 'b', now: Date.parse('2026-12-14T06:00:00Z') });
+  } catch { /* the fake Shopify always throws; what was ASKED is the check */ } finally {
+    globalThis.fetch = realFetch;
+  }
+  assert.ok(asked.length, 'nothing was asked of Shopify at all');
+  assert.match(asked[0].body, /partnerDevelopment/,
+    'the first thing asked of Shopify was not which kind of store this is');
+});
+
+check('11 the catalogue cache is written to the live-state row, by whoever built it', async () => {
+  const writes = [];
+  const db = { from: (table) => ({ upsert: async (row, opts) => { writes.push({ table, row, opts }); return { error: null }; } }) };
+  const connection = { id: 'c1', company_entity_id: 'a' };
+  const skuMeta = new Map([['TEE-1', { product_title: 'Tee' }]]);
+  const out = await core.cacheLiveSkuMeta(db, connection, skuMeta, { now: Date.parse('2026-12-14T05:00:00Z') });
+  assert.equal(out.written, true);
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].table, 'shopify_live_state', 'the catalogue is back in the connection\'s own row');
+  assert.equal(writes[0].opts.onConflict, 'connection_id');
+  assert.ok(writes[0].row.sku_meta['TEE-1']);
+  assert.equal(writes[0].row.sku_meta_at, '2026-12-14T05:00:00.000Z');
+
+  // Nothing to write, and a failure that cannot fail the run that called it.
+  assert.equal((await core.cacheLiveSkuMeta(db, connection, null)).written, false);
+  const broken = { from: () => ({ upsert: async () => ({ error: { message: 'nope' } }) }) };
+  const bad = await core.cacheLiveSkuMeta(broken, connection, skuMeta);
+  assert.equal(bad.written, false);
+  assert.match(bad.error, /nope/);
+});
+
+check('7 a live-state row that cannot be read is not a store with no stamp', async () => {
+  // Treating a failed read as "never registered" would re-register all four
+  // topics on every run, silently, for as long as the read keeps failing.
+  const calls = [];
+  const supabase = {
+    from: () => ({
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: { message: 'relation does not exist' } }) }) }),
+      upsert: async () => ({ error: null }),
+    }),
+  };
+  const connection = { id: 'c1', company_entity_id: 'a', shop_domain: 'one.myshopify.com', access_token: 't', is_active: true, sync_enabled: true, scopes_granted: ['read_orders'], meta: {} };
+  const out = await lib.ensureOrderWebhooks(supabase, connection, {
+    env: ENV, fetchImpl: async (url) => { calls.push(String(url)); throw new Error('Shopify must not be asked'); },
+  });
+  assert.equal(out.skipped, 'state_unreadable');
+  assert.match(String(out.error), /relation does not exist/);
+  assert.equal(calls.length, 0, 'the store re-registered every topic off a failed read');
+});
+
+check('7 a store that can never register costs no query at all', async () => {
+  let queried = 0;
+  const supabase = { from: () => { queried += 1; return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) }; } };
+  const paused = { id: 'c1', company_entity_id: 'a', shop_domain: 'one.myshopify.com', is_active: true, sync_enabled: false, scopes_granted: ['read_orders'], meta: {} };
+  const out = await lib.ensureOrderWebhooks(supabase, paused, { env: ENV, fetchImpl: async () => { throw new Error('no'); } });
+  assert.equal(out.skipped, 'not_due');
+  assert.equal(queried, 0);
+});
+
+// 12 ── the nightly warms the cache the live path reads --------------------
+check('12 the nightly sales run writes the catalogue cache the live path reads', () => {
+  // There is no harness that drives runIncrementalSales end to end, so this is
+  // a shape check on its body: the call it lost once already (it was written in
+  // the caller, off a `caches` key runIncrementalSales does not return, so it
+  // wrote nothing at all, every night, for every store).
+  const src = coreMutation(read('scripts/lib/shopify-sync-core.mjs'));
+  const body = src.slice(src.indexOf('export async function runIncrementalSales'));
+  const end = body.indexOf('\nexport ', 1);
+  assert.match(end > 0 ? body.slice(0, end) : body, /await cacheLiveSkuMeta\(supabase, connection, skuMeta\);/,
+    'the nightly no longer warms shopify_live_state.sku_meta, so every live rebuild walks the catalogue');
 });
 
 let failed = 0;

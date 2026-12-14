@@ -860,13 +860,13 @@ jobs:
 
       # Today's sales, live (20261214100000): what a Shopify order webhook is
       # allowed to say, and what a delivery costs. Mutations:
-      # SHOPIFY_WEBHOOK_MUTATION=anysignature | utcday | retryisnews | stampanyway | anycaller | anyoldday
+      # SHOPIFY_WEBHOOK_MUTATION=anysignature | utcday | retryisnews | stampanyway | anycaller | anyoldday | anytenant | noplan | statefail | nowarm
       - name: Shopify order webhooks (signature, the day, retries, registration)
         run: node scripts/tests/shopify-order-webhooks.test.mjs
       - name: The order-webhook guards, removed, must break it
         run: |
           set -u
-          for m in anysignature utcday retryisnews stampanyway anycaller anyoldday; do
+          for m in anysignature utcday retryisnews stampanyway anycaller anyoldday anytenant noplan statefail nowarm; do
             if SHOPIFY_WEBHOOK_MUTATION="$m" node scripts/tests/shopify-order-webhooks.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
@@ -3673,6 +3673,19 @@ jobs:
         run: node scripts/tests/affiliate-leak-suggestions-database.test.mjs
 
 
+      # The verify fragment is EXECUTED here, because nothing else in this repo
+      # runs one before production does.
+      - name: Execute Shopify live refresh regressions
+        run: |
+          node scripts/tests/shopify-live-refresh-database.test.mjs
+          for m in settlenow nodedupe anyowner syncoffcounts capforever alwayskick invokerview viewnofilter nomove queuegrant stategrant; do
+            if SHOPIFY_LIVE_DB_MUTATION="$m" node scripts/tests/shopify-live-refresh-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
   suite-board-database:
     name: Board regressions
     needs: scope
@@ -4347,18 +4360,6 @@ jobs:
       # that matters is F -- a webhook that lands WHILE its day is being
       # rebuilt must survive that rebuild's own success, or today's number
       # stays short until the nightly run with nothing anywhere to show for it.
-      # The verify fragment is EXECUTED here, because nothing else in this repo
-      # runs one before production does.
-      - name: Execute Shopify live refresh regressions
-        run: |
-          node scripts/tests/shopify-live-refresh-database.test.mjs
-          for m in settlenow nodedupe anyowner syncoffcounts capforever alwayskick; do
-            if SHOPIFY_LIVE_DB_MUTATION="$m" node scripts/tests/shopify-live-refresh-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
 
   reconcile-end-to-end:
     name: Integration reconcile (end to end)

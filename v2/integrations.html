@@ -1675,6 +1675,19 @@
       return { state, ...SiloEnrolment.describeState(state) };
     }
 
+    /** The live feed's stamps. A workspace whose database has not had
+     *  20261214140000 applied has no view to read, which is a blank column and
+     *  never an error on the page. */
+    async function loadLiveFreshness() {
+      try {
+        const { data, error } = await db
+          .from('shopify_live_freshness_v')
+          .select('connection_id, last_webhook_at, last_live_refresh_at, webhooks_registered_at, days_pending');
+        if (error) { _liveFreshness = new Map(); return; }
+        _liveFreshness = new Map((data || []).map((r) => [r.connection_id, r]));
+      } catch { _liveFreshness = new Map(); }
+    }
+
     async function loadConnections() {
       const query = (cols) => {
         let q = db.from('shopify_connections').select(cols).order('created_at');
@@ -1684,6 +1697,7 @@
       let { data, error } = await query(SHOPIFY_CONNECTION_COLUMNS);
       if (isPreMigration(error)) ({ data, error } = await query(SHOPIFY_BASE_COLUMNS.join(',')));
       if (error) { setStatus('Failed to load connections: ' + error.message, 'neg'); return; }
+      await loadLiveFreshness();
       await loadEnrolmentEvidence(data || []);
       renderConnections(data || []);
       syncBackfillPolling(data || []);
@@ -1851,14 +1865,16 @@
       return data;
     }
 
-    /** Live order webhooks, in the row that already names the store
-     *  (20261214100000). meta carries all three stamps, so this costs no new
-     *  query: registered, when a webhook last arrived, and when the live
-     *  rebuild it caused last finished. */
+    /** Live order webhooks, in the row that already names the store. Read from
+     *  shopify_live_freshness_v (20261214140000) -- the stamps used to sit in
+     *  the connection's own meta, which the live feed rewrote on every
+     *  delivery. _liveFreshness is loaded alongside the connections; a store
+     *  with no row there simply shows nothing. */
+    let _liveFreshness = new Map();
     function liveHtml(row) {
-      const meta = row?.meta && typeof row.meta === 'object' ? row.meta : {};
-      if (!meta.order_webhooks?.registered_at) return '';
-      const last = Date.parse(meta.last_live_refresh_at || meta.last_webhook_at || '');
+      const live = _liveFreshness.get(row.id);
+      if (!live?.webhooks_registered_at) return '';
+      const last = Date.parse(live.last_live_refresh_at || live.last_webhook_at || '');
       if (!Number.isFinite(last)) return '<div class="int-store-live">Live · waiting</div>';
       const mins = Math.max(0, Math.round((Date.now() - last) / 60000));
       const when = mins < 1 ? 'just now' : mins < 60 ? `${mins} min ago`
