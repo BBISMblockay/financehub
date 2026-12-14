@@ -34,7 +34,11 @@ test('home and shared config retain their explicit baselines', () => {
     // Deliberately changed 2026-12-04: loginUrl()/gotoLogin(), so a signed-out
     // visitor is sent to login carrying the page they asked for. 32 pages
     // redirected to a bare /pages/login.html and lost the deep link.
-    'pages/config.js': 'bb76b663ff427d0a488ec09f158b4ff2460cb9c220d8c9eeb06036ad531171f3',
+    // Deliberately changed 2026-12-14: twoStepUrl() and the two-step gate, one
+    // fetch wrapper installed here for every page, so a member whose workspace
+    // requires two-step is sent to /v2/two-step.html instead of watching the
+    // page fail. The server is what refuses them (20261214210000).
+    'pages/config.js': '87f7a22f964e80b170a42ce679ea67527a7b17e824fb284d53a3f6dc1156e089',
   };
   for (const [file, hash] of Object.entries(unchanged)) {
     const bytes = readFileSync(new URL('../' + file, import.meta.url));

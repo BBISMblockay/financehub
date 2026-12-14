@@ -1,0 +1,236 @@
+<!doctype html>
+<!-- beacon.css defines every --bcn-* token under :root[data-theme] only, so a
+     chrome-less page states its theme or an un-fallback-guarded bcn-* class
+     renders invisible. -->
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Silo — Two-step sign-in</title>
+  <link rel="stylesheet" href="beacon.css" />
+  <link rel="stylesheet" href="silo-brand.css" />
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+  <script src="../pages/config.js"></script>
+  <script src="../pages/mfa.js"></script>
+  <style>
+    .ts-wrap { min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      background: var(--bcn-canvas, #f4f5f7); padding: 24px; box-sizing: border-box; }
+    .ts-card { width: 100%; max-width: 460px; background: var(--bcn-surface, #fff);
+      border: 1px solid var(--bcn-border, #e2e5ea); border-radius: 14px; padding: 32px 28px;
+      box-shadow: 0 8px 28px rgba(2,6,23,.07); }
+    .ts-logo { width: 40px; height: 40px; background: var(--bcn-band, #0f1117); border-radius: 10px;
+      display: flex; align-items: center; justify-content: center; color: #fff; font-weight: 700;
+      font-size: 18px; margin-bottom: 20px; }
+    .ts-title { font-size: 19px; font-weight: 600; color: var(--bcn-ink, #0f172a); margin: 0 0 6px; }
+    .ts-line { font-size: 14px; color: var(--bcn-ink-2, #475569); margin: 0 0 18px; }
+    .ts-countdown { display: flex; align-items: baseline; justify-content: space-between; gap: 12px;
+      border: 1px solid var(--bcn-accent-border, #c7d2fe); background: var(--bcn-accent-soft, #eef2ff);
+      border-radius: 10px; padding: 12px 14px; margin-bottom: 18px; }
+    .ts-countdown b { font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 20px;
+      color: var(--bcn-accent, #4f46e5); }
+    .ts-countdown--due { border-color: var(--bcn-neg-border, #fecaca);
+      background: var(--bcn-neg-soft, #fef2f2); }
+    .ts-countdown--due b { color: var(--bcn-neg, #dc2626); }
+    .ts-setup { display: flex; gap: 16px; align-items: flex-start; margin-bottom: 16px; }
+    .ts-qr { width: 148px; height: 148px; flex: 0 0 auto; border: 1px solid var(--bcn-border, #e2e5ea);
+      border-radius: 10px; background: #fff; }
+    .ts-secret { font-family: 'IBM Plex Mono', ui-monospace, monospace; font-size: 12px;
+      color: var(--bcn-ink-3, #64748b); word-break: break-all; }
+    .ts-actions { display: flex; flex-direction: column; gap: 10px; }
+    .ts-sub { font-size: 13px; color: var(--bcn-ink-3, #64748b); }
+    .ts-switch { margin-top: 18px; border-top: 1px solid var(--bcn-border, #e2e5ea); padding-top: 14px; }
+    .ts-switch select { width: 100%; }
+    .ts-hide { display: none; }
+  </style>
+</head>
+<body>
+  <div class="ts-wrap">
+    <div class="ts-card">
+      <div class="ts-logo">S</div>
+      <h1 class="ts-title" id="title">Two-step sign-in</h1>
+      <p class="ts-line" id="line">Checking…</p>
+
+      <div class="bcn-status" id="status" role="status" aria-live="polite" hidden></div>
+
+      <div class="ts-countdown ts-hide" id="countdown">
+        <span>Time left</span><b id="countdownValue">—</b>
+      </div>
+
+      <div class="ts-hide" id="setup">
+        <div class="ts-setup">
+          <img class="ts-qr" id="qr" alt="Scan this with your authenticator app" />
+          <div>
+            <div class="ts-sub">Scan it, or enter this key by hand:</div>
+            <div class="ts-secret" id="secret"></div>
+          </div>
+        </div>
+        <label class="ts-sub" for="code">6-digit code from your authenticator</label>
+        <input class="bcn-field" id="code" type="text" inputmode="numeric" autocomplete="one-time-code"
+          maxlength="9" placeholder="000000" style="width:100%;margin:6px 0 14px" />
+      </div>
+
+      <div class="ts-actions">
+        <button class="bcn-btn bcn-btn--dark" id="btnStart">Set up now</button>
+        <button class="bcn-btn bcn-btn--primary ts-hide" id="btnConfirm">Turn on and continue</button>
+        <button class="bcn-btn bcn-btn--ghost ts-hide" id="btnLater">Remind me tomorrow</button>
+        <a class="bcn-btn bcn-btn--ghost ts-hide" id="btnContinue" href="/v2/finance.html">Continue to SILO</a>
+      </div>
+
+      <div class="ts-switch ts-hide" id="switchWrap">
+        <label class="ts-sub" for="switchCo">Another workspace</label>
+        <select class="bcn-field" id="switchCo" style="margin-top:6px"></select>
+      </div>
+    </div>
+  </div>
+
+<script>
+(async function () {
+  'use strict';
+  const cfg = window.__SILO_CONFIG__ || {};
+  const el = (id) => document.getElementById(id);
+  const show = (node, on) => node.classList.toggle('ts-hide', !on);
+  let statusTimer = null;
+  function setStatus(msg, type, ms) {
+    const s = el('status');
+    s.textContent = msg || '';
+    s.className = 'bcn-status' + (type ? ' bcn-status--' + type : '');
+    s.hidden = !msg;
+    if (statusTimer) clearTimeout(statusTimer);
+    if (msg && ms) statusTimer = setTimeout(() => { s.hidden = true; }, ms);
+  }
+
+  if (!cfg.SUPABASE_URL || !cfg.SUPABASE_ANON_KEY) {
+    el('line').textContent = 'Missing Supabase config';
+    return;
+  }
+  // No gate on this page: it IS the way out of the gate, and a loop here would
+  // leave the person nowhere to go.
+  const db = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY,
+    { auth: { persistSession: true, autoRefreshToken: true, storageKey: 'sb-silo-auth' } });
+  if (window.__SILO_MFA_GATE__) window.__SILO_MFA_GATE__.off();
+
+  const { data: { session } } = await db.auth.getSession();
+  if (!session) { cfg.gotoLogin('/v2/two-step.html'); return; }
+
+  // Where to send them once they are through. A same-origin path only, so this
+  // cannot become an open redirect.
+  const params = new URLSearchParams(location.search);
+  const raw = params.get('next') || '';
+  const next = /^\/[^/\\]/.test(raw) ? raw : '/v2/finance.html';
+  el('btnContinue').setAttribute('href', next);
+
+  let pendingFactorId = null;
+
+  async function readStatus() {
+    const { data, error } = await db.rpc('mfa_requirement_status');
+    if (error) return null;
+    return data || null;
+  }
+
+  function paint(st) {
+    const days = st && st.days_left;
+    const overdue = !!(st && st.overdue);
+    const required = !!(st && st.required);
+    const workspace = (st && st.workspace) || 'this workspace';
+
+    if (st && st.has_factor) {
+      el('title').textContent = 'Two-step sign-in is on';
+      el('line').textContent = 'Nothing else to do.';
+      show(el('countdown'), false);
+      show(el('setup'), false);
+      show(el('btnStart'), false);
+      show(el('btnConfirm'), false);
+      show(el('btnLater'), false);
+      show(el('btnContinue'), true);
+      return;
+    }
+
+    if (!required) {
+      el('title').textContent = 'Two-step sign-in';
+      el('line').textContent = 'Optional in ' + workspace + '. It takes a minute to turn on.';
+      show(el('countdown'), false);
+      show(el('btnContinue'), true);
+      return;
+    }
+
+    el('title').textContent = overdue ? 'Two-step sign-in required' : 'Add two-step sign-in';
+    el('line').textContent = overdue
+      ? 'Finish this to open ' + workspace + '.'
+      : workspace + ' requires it from ' + fmtDue(st.due_at) + '.';
+    el('countdown').classList.toggle('ts-countdown--due', overdue);
+    el('countdownValue').textContent = overdue
+      ? 'Due now'
+      : (days === 1 ? '1 day' : (days == null ? '—' : days + ' days'));
+    show(el('countdown'), true);
+    show(el('btnLater'), !overdue);
+    show(el('btnContinue'), false);
+  }
+
+  function fmtDue(iso) {
+    if (!iso) return 'today';
+    try {
+      return new Date(iso).toLocaleDateString(undefined, { month: 'long', day: 'numeric' });
+    } catch (_) { return 'soon'; }
+  }
+
+  async function paintSwitch(st) {
+    if (!st || !st.overdue) return;
+    const { data, error } = await db.rpc('mfa_switchable_companies');
+    const others = (data || []).filter((row) => !row.requires_two_step);
+    if (error || !others.length) return;
+    const sel = el('switchCo');
+    sel.innerHTML = '<option value="">Stay here</option>'
+      + others.map((row) => `<option value="${row.id}">${row.title || 'Workspace'}</option>`).join('');
+    show(el('switchWrap'), true);
+    sel.addEventListener('change', async () => {
+      if (!sel.value) return;
+      const { error: switchErr } = await db.rpc('set_active_company', { p_entity_id: sel.value });
+      if (switchErr) { setStatus('Could not switch workspace.', 'error', 6000); return; }
+      cfg.setActiveCompany(null);
+      window.location.href = '/v2/finance.html';
+    });
+  }
+
+  el('btnStart').addEventListener('click', async () => {
+    el('btnStart').disabled = true;
+    try {
+      const en = await window.SiloMfa.startEnrollment(db);
+      pendingFactorId = en.factorId;
+      el('qr').setAttribute('src', en.qrCode || '');
+      el('secret').textContent = en.secret || '';
+      show(el('setup'), true);
+      show(el('btnStart'), false);
+      show(el('btnConfirm'), true);
+      el('code').focus();
+    } catch (e) {
+      setStatus(e.message || 'Could not start setup.', 'error', 8000);
+      el('btnStart').disabled = false;
+    }
+  });
+
+  el('btnConfirm').addEventListener('click', async () => {
+    el('btnConfirm').disabled = true;
+    try {
+      await window.SiloMfa.confirmEnrollment(db, pendingFactorId, el('code').value);
+      setStatus('Two-step sign-in is on.', 'success');
+      window.location.href = next;
+    } catch (e) {
+      setStatus(e.message || 'That code did not work.', 'error', 8000);
+      el('btnConfirm').disabled = false;
+    }
+  });
+
+  el('btnLater').addEventListener('click', () => { window.location.href = next; });
+
+  const st = await readStatus();
+  if (!st) {
+    el('title').textContent = 'Two-step sign-in';
+    el('line').textContent = 'Could not read this workspace. Reload to try again.';
+    return;
+  }
+  paint(st);
+  paintSwitch(st);
+})();
+</script>
+</body>
+</html>
