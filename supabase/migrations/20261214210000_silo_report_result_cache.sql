@@ -46,8 +46,9 @@
 -- person's answer, not the workspace's. So it is stored under requested_by, the
 -- only reader who can ever read it back is that same person in that same
 -- company, and the refresh runs AS THEM -- role authenticated with their own
--- JWT claims -- never as the job's owner. Tests B, E and the `anyreader`,
--- `ownerrls` and `otherco` mutations pin all three.
+-- JWT claims -- never as the job's owner, and never for a workspace they have
+-- since left. Tests B, E and the `anyreader`, `ownerrls`, `othercompany` and
+-- `anycompanyrefresh` mutations pin all four.
 --
 -- WHY THE REFRESH IMPERSONATES RATHER THAN READING AS postgres. Running the
 -- report as the job's owner would return rows RLS would have refused, and they
@@ -96,7 +97,11 @@ create table if not exists public.silo_report_results (
   constraint silo_report_results_status_check
     check (status in ('wanted', 'ok', 'failed')),
   constraint silo_report_results_offset_check check (p_offset >= 0),
-  constraint silo_report_results_key unique (requested_by, sql_hash, p_offset)
+  -- The company is IN the key: the same person can run the same resolved SQL
+  -- in two workspaces (a report copied at onboarding), and without it the
+  -- second one collides with a row stamped for the first -- which the UPDATE
+  -- policy then refuses, leaving that tile preparing for ever.
+  constraint silo_report_results_key unique (requested_by, company_entity_id, sql_hash, p_offset)
 );
 
 create index if not exists silo_report_results_due_idx
@@ -251,6 +256,9 @@ begin
          last_error     = left(coalesce(p_error, ''), 500),
          query_sql      = excluded.query_sql,
          status         = case when r.result_rows is null then 'wanted' else r.status end,
+         -- Somebody is looking at this board right now, so a query the
+         -- refresh gave up on after five tries is worth trying again.
+         attempts       = 0,
          updated_at     = now();
 
   return public.silo_report_result_get(p_sql, v_off);
@@ -280,8 +288,11 @@ declare
   v_co  uuid    := public.active_company_id();
   v_off integer := greatest(coalesce(p_offset, 0), 0);
 begin
+  -- The runner's own page cap: a caller cannot store more than a page of
+  -- rows against an entry just because this path takes them as an argument.
   if p_sql is null or v_co is null or auth.uid() is null
-     or p_rows is null or jsonb_typeof(p_rows) <> 'array' then
+     or p_rows is null or jsonb_typeof(p_rows) <> 'array'
+     or jsonb_array_length(p_rows) > 1000 then
     return;
   end if;
 
@@ -325,7 +336,7 @@ grant execute on function public.silo_report_result_save(text, integer, jsonb, i
 -- impersonate anybody either.
 create or replace function public.silo_report_cache_tick(
   p_limit           integer default 4,
-  p_budget_seconds  integer default 70
+  p_budget_seconds  integer default 45
 )
 returns jsonb
 language plpgsql
@@ -337,26 +348,55 @@ declare
   v_t0      timestamptz;
   j         record;
   v_rows    jsonb;
+  v_held    jsonb;
   v_err     text;
+  v_skip    boolean;
+  v_skipped integer := 0;
   v_ok      integer := 0;
   v_failed  integer := 0;
   v_res     jsonb;
 begin
   -- Switched off in the manifest: the same answer every other job gives.
   if v_run is null then return jsonb_build_object('skipped', 'inactive'); end if;
+
+  -- One tick at a time. pg_cron has no overlap protection and this job runs
+  -- every minute against a budget that may reach it, so without this the next
+  -- tick reads the same rows from its own snapshot, waits on the claim, and
+  -- then runs the same 15-second query a second time. The lock is
+  -- transaction-scoped, so it is released however this ends.
+  if not pg_try_advisory_xact_lock(hashtext('silo_report_cache_tick')::bigint) then
+    perform public.silo_cron_run_finish(v_run, 'skipped', 0,
+      jsonb_build_object('skipped', 'a tick is already running'));
+    return jsonb_build_object('skipped', 'running');
+  end if;
+
   for j in
-    select r.id, r.requested_by, r.query_sql, r.p_offset
-      from public.silo_report_results r
-     where r.last_wanted_at > now() - interval '14 days'
-       and (r.computed_at is null or r.computed_at < now() - interval '10 minutes')
-       and (r.last_direct_ok_at is null or r.last_direct_ok_at < now() - interval '1 day')
-       and (r.refresh_started_at is null or r.refresh_started_at < now() - interval '5 minutes')
-     -- Never computed first, then whoever asked most recently: a board somebody
-     -- is looking at now beats one nobody has opened since Tuesday.
-     order by (r.computed_at is not null), r.last_wanted_at desc
+    -- ONE entry per person per tick, then the global priority: never computed
+    -- first, and among those whoever asked most recently -- a board somebody
+    -- is looking at now beats one nobody has opened since Tuesday. The
+    -- per-person step is what stops one account with 300 remembered queries
+    -- from taking every slot there is.
+    with due as (
+      select distinct on (r.requested_by)
+             r.id, r.requested_by, r.company_entity_id, r.query_sql, r.p_offset, r.computed_at, r.last_wanted_at
+        from public.silo_report_results r
+       where r.last_wanted_at > now() - interval '14 days'
+         and (r.computed_at is null or r.computed_at < now() - interval '10 minutes')
+         and (r.last_direct_ok_at is null or r.last_direct_ok_at < now() - interval '1 day')
+         and (r.refresh_started_at is null or r.refresh_started_at < now() - interval '5 minutes')
+         -- A query that has never once produced rows is tried five times and
+         -- then left alone: it is broken, not slow, and retrying it every
+         -- minute for ever would hold a slot and keep the watchdog red. A
+         -- reader opening that board again resets the count (note_timeout).
+         and (r.computed_at is not null or r.attempts < 5)
+       order by r.requested_by, (r.computed_at is not null), r.last_wanted_at desc
+    )
+    select d.id, d.requested_by, d.company_entity_id, d.query_sql, d.p_offset
+      from due d
+     order by (d.computed_at is not null), d.last_wanted_at desc
      limit greatest(coalesce(p_limit, 4), 1)
   loop
-    exit when clock_timestamp() > v_started + make_interval(secs => greatest(coalesce(p_budget_seconds, 70), 5));
+    exit when clock_timestamp() > v_started + make_interval(secs => greatest(coalesce(p_budget_seconds, 45), 5));
 
     -- Claimed in the OUTER transaction, so a sub-transaction that fails -- and
     -- a statement timeout that fires inside one -- still leaves the attempt
@@ -368,7 +408,9 @@ begin
      where id = j.id;
 
     v_rows := null;
+    v_held := null;
     v_err  := null;
+    v_skip := false;
     v_t0   := clock_timestamp();
 
     begin
@@ -376,18 +418,41 @@ begin
       perform set_config('request.jwt.claims',
         json_build_object('sub', j.requested_by, 'role', 'authenticated')::text, true);
 
-      v_rows := public.chat_run_readonly_query(j.query_sql, j.p_offset)::jsonb;
+      -- The entry belongs to ONE workspace, and RLS answers for whichever one
+      -- that person is in NOW. Someone who switched workspace since the tile
+      -- timed out would otherwise have the other workspace's rows written
+      -- into this entry and drawn under this board's filters. Skipped, not
+      -- failed: it is due again the moment they switch back.
+      if public.active_company_id() is distinct from j.company_entity_id then
+        raise exception using errcode = 'P0001', message = '__silo_report_cache_skip__';
+      end if;
+
+      v_held := public.chat_run_readonly_query(j.query_sql, j.p_offset)::jsonb;
 
       -- The whole point: this aborts the sub-transaction, which restores `role`,
       -- the claims and `transaction_read_only` and undoes anything the report's
-      -- SQL managed to write. v_rows is a plpgsql variable and survives it.
+      -- SQL managed to write. v_held is a plpgsql variable and survives it.
       raise exception using errcode = 'P0001', message = '__silo_report_cache_done__';
     exception when others then
-      if sqlerrm is distinct from '__silo_report_cache_done__' then
-        v_err  := left(coalesce(sqlerrm, 'failed'), 500);
-        v_rows := null;
+      v_rows := null;
+      if sqlerrm = '__silo_report_cache_done__' then
+        v_rows := v_held;
+      elsif sqlerrm = '__silo_report_cache_skip__' then
+        v_skip := true;
+      else
+        v_err := left(coalesce(sqlerrm, 'failed'), 500);
       end if;
     end;
+
+    if v_skip then
+      update public.silo_report_results
+         set refresh_started_at = null,
+             attempts           = greatest(attempts - 1, 0),
+             updated_at         = now()
+       where id = j.id;
+      v_skipped := v_skipped + 1;
+      continue;
+    end if;
 
     if v_rows is not null then
       update public.silo_report_results
@@ -421,6 +486,7 @@ begin
   v_res := jsonb_build_object(
     'computed', v_ok,
     'failed',   v_failed,
+    'skipped',  v_skipped,
     'ms',       (extract(epoch from (clock_timestamp() - v_started)) * 1000)::integer
   );
 

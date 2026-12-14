@@ -388,9 +388,19 @@
       }
     }
 
-    const keptEntry = (m) => ({
-      rows: Array.isArray(m.rows) ? m.rows : [], computedAt: m.computed_at || null, kept: true,
-    });
+    /** What a stored entry means for the tile. Its STATE decides, never the
+        number of rows: a slow query that honestly returns nothing is an
+        answer ("No rows matched"), and an entry the refresh could not run at
+        all is a failure the reader should see -- reading either of those as
+        "still preparing" leaves the tile saying so for ever. */
+    function keptEntry(m) {
+      if (!m || !m.state || m.state === 'none') return null;
+      if (m.state === 'ok' && Array.isArray(m.rows)) {
+        return { rows: m.rows, computedAt: m.computed_at || null, kept: true };
+      }
+      if (m.state === 'failed' && m.error) return { error: m.error };
+      return null;   // 'wanted': asked for, not computed yet
+    }
 
     /**
      * One tile's rows.
@@ -413,8 +423,10 @@
       const kept = readRemembered(sql, offset);
       let live = null;
       kept.then((m) => {
-        if (live || !m || !Array.isArray(m.rows) || !m.rows.length) return;
-        if (onInterim) onInterim(Object.assign(keptEntry(m), { refreshing: true }));
+        if (live) return;
+        const e = m && keptEntry(m);
+        if (!e || !e.rows || !e.rows.length) return;
+        if (onInterim) onInterim(Object.assign({}, e, { refreshing: true }));
       }).catch(() => {});
 
       live = await runDirect(sql, offset);
@@ -444,7 +456,8 @@
       } catch (err) { /* what is held is an improvement, never the gate */ }
       if (!m) m = await kept.catch(() => null);
 
-      if (m && Array.isArray(m.rows) && m.rows.length) return keptEntry(m);
+      const e = m && keptEntry(m);
+      if (e) return e;
       return { warming: true };
     }
 
@@ -518,6 +531,7 @@
         body.innerHTML = `<div class="dw-empty" role="status" aria-live="polite">
             <strong>Preparing\u2026</strong>
             <span class="dw-empty-hint">Numbers in about a minute.</span>
+            ${state.waitedOut ? '<button type="button" class="bcn-btn bcn-btn--ghost dw-retry" data-act="retry">Check again</button>' : ''}
           </div>`;
         return;
       }
@@ -785,6 +799,10 @@
         renderBody(widget, { notice: resolved.error });
         return 'failed';
       }
+      // Dropped BEFORE anything is drawn: an interim draw of rows computed
+      // earlier would otherwise offer "Load next 1000 rows" from the
+      // previous query, which fetches at an offset into a different result.
+      pageState.delete(widget.id);
       renderBody(widget, { loading: true });
       // Rows computed earlier are drawn the moment they arrive, without
       // waiting out the live read behind them.
@@ -809,7 +827,9 @@
       // so the tile waits for it rather than making the reader press Retry
       // on something a retry cannot fix.
       if (entry.warming) {
-        scheduleWarmPoll(widget);
+        // Once the poll budget is spent the tile stops asking on its own and
+        // offers the press instead, rather than polling an open board for ever.
+        if (!scheduleWarmPoll(widget)) renderBody(widget, { warming: true, waitedOut: true });
         return 'warming';
       }
       clearWarmPoll(widget.id);
@@ -831,7 +851,7 @@
       const prev = warmTimers.get(widget.id);
       const tries = (prev ? prev.tries : 0) + 1;
       clearWarmPoll(widget.id);
-      if (tries > WARM_POLL_TRIES || typeof setTimeout !== 'function') return;
+      if (tries > WARM_POLL_TRIES || typeof setTimeout !== 'function') return false;
       const timer = setTimeout(() => {
         // The count stays: clearing it here would restart the budget on
         // every poll and leave a board polling an unanswerable query for as
@@ -845,6 +865,7 @@
         if (w) loadWidget(w);
       }, WARM_POLL_MS);
       warmTimers.set(widget.id, { timer, tries });
+      return true;
     }
 
     /**
@@ -861,7 +882,9 @@
       renderBody(widget, { rows: page.rows });
       const entry = await fetchQuery(page.sql, page.rows.length);
       page.loading = false;
-      if (entry.error) {
+      // A page that ran out of time is not "that was everything": dropping
+      // the button there would show a part of the table as the whole of it.
+      if (entry.error || entry.warming || !Array.isArray(entry.rows)) {
         // Keep what is already shown; the button just goes back to its
         // normal state so the reader can retry rather than losing the page.
         renderBody(widget, { rows: page.rows });
@@ -1077,6 +1100,10 @@
       return {
         loaded: results.filter((r) => r.status === 'fulfilled' && r.value === 'loaded').length,
         failed: results.filter((r) => r.status === 'rejected' || r.value === 'failed').length,
+        // Neither loaded nor failed: being computed, and the tile says so.
+        // Counted so "no data queries to run" cannot be the answer to a
+        // board that just ran several.
+        warming: results.filter((r) => r.status === 'fulfilled' && r.value === 'warming').length,
       };
     }
 

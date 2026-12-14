@@ -43,7 +43,8 @@ const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_report_results.sq
 
 const MUT = process.env.SILO_REPORT_CACHE_MUTATION || '';
 const MUTS = ['ownerrls', 'anyreader', 'othercompany', 'nosentinel', 'savecreates',
-  'losesrows', 'ignoresdirect', 'nocap', 'keepsclaim'];
+  'losesrows', 'ignoresdirect', 'nocap', 'keepsclaim', 'anycompanyrefresh', 'companyoutofkey',
+  'retriesforever', 'onepersontakesall', 'savesanysize', 'nolock'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -61,10 +62,14 @@ function mutate(sql) {
              and company_entity_id = (select public.active_company_id()));`,
       '      using (company_entity_id = (select public.active_company_id()));');
   }
-  // The reader's own entry from another workspace comes back here.
+  // The reader's own entry from a workspace they have left comes back here:
+  // numbers from one company drawn under another company's board. BOTH
+  // guards go: the policy's company test and the functions' own. They are
+  // belt and braces over the same property, so removing one alone is
+  // invisible -- which is the point of keeping both.
   if (MUT === 'othercompany') {
-    swap('   where r.requested_by      = auth.uid()\n     and r.company_entity_id = v_co\n     and r.sql_hash          = md5(p_sql)\n     and r.p_offset          = v_off\n  returning r.* into v;',
-      '   where r.requested_by      = auth.uid()\n     and r.sql_hash          = md5(p_sql)\n     and r.p_offset          = v_off\n  returning r.* into v;');
+    swap('     and r.company_entity_id = v_co\n', '');
+    swap('and company_entity_id = (select public.active_company_id())', '');
   }
   // Nothing unwinds the impersonation: the write that follows is attempted as
   // the reader, inside a read-only transaction.
@@ -99,6 +104,31 @@ function mutate(sql) {
   if (MUT === 'nocap') swap('   where v_mine < 300\n', '');
   // The claim is never released, so one slow report blocks its own next run.
   if (MUT === 'keepsclaim') swap('             refresh_started_at = null,\n', '');
+  // The refresh recomputes an entry under whichever workspace the person is
+  // in NOW, and writes those rows into the other workspace's entry.
+  if (MUT === 'anycompanyrefresh') {
+    swap(`      if public.active_company_id() is distinct from j.company_entity_id then
+        raise exception using errcode = 'P0001', message = '__silo_report_cache_skip__';
+      end if;\n\n`, '');
+  }
+  // One person, one query, two workspaces: the second collides with the first.
+  if (MUT === 'companyoutofkey') {
+    swap('unique (requested_by, company_entity_id, sql_hash, p_offset)', 'unique (requested_by, sql_hash, p_offset)');
+  }
+  // A query that can never produce rows is retried every minute for ever.
+  if (MUT === 'retriesforever') swap('         and (r.computed_at is not null or r.attempts < 5)\n', '');
+  // One account's backlog takes every slot there is.
+  if (MUT === 'onepersontakesall') swap('      select distinct on (r.requested_by)\n', '      select\n');
+  // Two ticks may run at once, and the claim cannot stop them.
+  if (MUT === 'nolock') {
+    swap(`  if not pg_try_advisory_xact_lock(hashtext('silo_report_cache_tick')::bigint) then
+    perform public.silo_cron_run_finish(v_run, 'skipped', 0,
+      jsonb_build_object('skipped', 'a tick is already running'));
+    return jsonb_build_object('skipped', 'running');
+  end if;\n`, '');
+  }
+  // save() takes any number of rows, past the page the runner would return.
+  if (MUT === 'savesanysize') swap("     or jsonb_array_length(p_rows) > 1000 then", '     then');
   return sql;
 }
 
@@ -289,6 +319,10 @@ test('D  save keeps a held result current and never creates one', async () => {
     'a query that has always been fast must not join the refresh list');
 
   await as(UA, A);
+  const tooMany = JSON.stringify(Array.from({ length: 1001 }, (_, i) => ({ label: 'n' + i })));
+  await db.query(`select public.silo_report_result_save($1, 0, $2::jsonb, 42)`, [SQL, tooMany]);
+  assert.notEqual((await get()).row_count, 1001, 'never more than the page the runner itself would return');
+
   await db.query(`select public.silo_report_result_save($1, 0, $2::jsonb, 42)`,
     [SQL, JSON.stringify([{ label: 'fresh' }])]);
   const held = await get();
@@ -365,6 +399,87 @@ test('F  a report that writes is undone, and a failed refresh keeps the rows it 
   assert.match(row.last_error, /no_such_column/);
   const run = await one(`select outcome from public.silo_cron_runs order by started_at desc limit 1`);
   assert.equal(run.outcome, 'error', 'a refresh that could not run says so where the watchdog reads');
+});
+
+test('G1 the refresh never computes an entry for a workspace the person has left', async () => {
+  await asOwner();
+  await db.exec(`delete from public.silo_report_results`);
+  await as(UA, A); await noteTimeout();
+  // They switch workspace before the refresh gets to it.
+  await asOwner();
+  await db.query(`update public.profiles set active_company_id = $1 where id = $2`, [B, UA]);
+  const res = await tick();
+  assert.equal(res.computed, 0);
+  assert.equal(res.skipped, 1, 'skipped, not failed: it is due again the moment they switch back');
+  let row = await one(`select result_rows, status, refresh_started_at from public.silo_report_results`);
+  assert.equal(row.result_rows, null, "never the other workspace's rows under this board's filters");
+  assert.equal(row.refresh_started_at, null, 'and the claim is released, so it is not stuck for five minutes');
+
+  await db.query(`update public.profiles set active_company_id = $1 where id = $2`, [A, UA]);
+  assert.equal((await tick()).computed, 1, 'and back in that workspace it is computed');
+  row = await one(`select result_rows from public.silo_report_results`);
+  assert.deepEqual(row.result_rows, [{ label: 'alpha' }, { label: 'alpha2' }]);
+});
+
+test('G2 one person, one query, two workspaces: two entries, neither blocking the other', async () => {
+  await asOwner();
+  await db.exec(`delete from public.silo_report_results`);
+  await as(UA, A); await noteTimeout();
+  await asOwner();
+  await db.query(`update public.profiles set active_company_id = $1 where id = $2`, [B, UA]);
+  await as(UA, B);
+  assert.equal((await noteTimeout()).state, 'wanted', 'the second workspace is remembered too');
+  await asOwner();
+  assert.equal((await rows(`select 1 from public.silo_report_results`)).length, 2);
+  await tick();
+  await as(UA, B);
+  assert.deepEqual((await get()).rows, [{ label: 'bravo' }]);
+  await asOwner();
+  await db.query(`update public.profiles set active_company_id = $1 where id = $2`, [A, UA]);
+});
+
+test('G3 a query that can never work is tried five times, not for ever', async () => {
+  await asOwner();
+  await db.exec(`delete from public.silo_report_results`);
+  await as(UA, A);
+  await noteTimeout('select no_such_column from widget_rows');
+  for (let i = 0; i < 7; i++) await tick();
+  const row = await one(`select attempts, status, last_error from public.silo_report_results`);
+  assert.equal(row.attempts, 5, 'it stops holding a slot and stops keeping the watchdog red');
+  assert.equal(row.status, 'failed');
+  assert.match(row.last_error, /no_such_column/);
+  // A reader opening that board again is worth another five.
+  await as(UA, A);
+  await noteTimeout('select no_such_column from widget_rows');
+  await asOwner();
+  assert.equal((await one(`select attempts from public.silo_report_results`)).attempts, 0);
+});
+
+test('G4 one account\'s backlog cannot take every slot', async () => {
+  await asOwner();
+  await db.exec(`delete from public.silo_report_results`);
+  await as(UA, A);
+  for (let i = 0; i < 4; i++) await noteTimeout(`select label, ${i} as n from widget_rows`);
+  await as(UB, B);
+  await noteTimeout();
+  const res = await tick();
+  assert.equal(res.computed, 2, 'one entry per person per tick, so the other workspace is served too');
+  await asOwner();
+  assert.equal((await rows(`select 1 from public.silo_report_results where requested_by = $1 and computed_at is not null`, [UB])).length, 1);
+});
+
+test('G5 a second tick does not run while one is running', async () => {
+  await asOwner();
+  // PGlite is one connection, so two ticks cannot be run at once here. What
+  // is checked is the guard itself: the job fires every minute against a
+  // budget that can reach it, and the claim alone cannot stop an overlapping
+  // tick (it is invisible until the first one commits). Mutation `nolock`
+  // removes this and fails here.
+  const def = (await one(`select pg_get_functiondef(to_regprocedure('public.silo_report_cache_tick(integer, integer)')) as d`)).d;
+  assert.match(def, /pg_try_advisory_xact_lock/, 'the tick takes a lock before it does any work');
+  const before = def.indexOf('pg_try_advisory_xact_lock');
+  assert.ok(before > 0 && before < def.indexOf('for j in'), 'and takes it before choosing the work');
+  assert.match(def, /'skipped', 'a tick is already running'/, 'and records the tick it skipped');
 });
 
 test('G  nobody has opened it in a month: the entry goes', async () => {

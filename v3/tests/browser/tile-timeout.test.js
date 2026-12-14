@@ -176,6 +176,33 @@ const SLOW_SQL = 'select product_title, net_sales, units from sales';   // R1's 
   ok('7  a report that has always been fast never joins the refresh list',
     !calls.some((c) => c.startsWith('save:') || c.startsWith('note:')), JSON.stringify(calls));
 
+  // ── A held result of zero rows is an ANSWER, not "still preparing" ──
+  await install({ slow: true, slowMs: 200, held: {
+    state: 'ok', rows: [], row_count: 0, computed_at: COMPUTED_AT, error: null,
+  } });
+  await page.reload();
+  await page.waitForFunction(() => window.__siloDashboard, { timeout: 10000 });
+  await page.waitForFunction(
+    () => /No rows matched|Preparing/.test(document.querySelector('[data-widget-id="W1"] [data-role="body"]').textContent),
+    null, { timeout: 10000 });
+  body = await tileText('W1');
+  ok('8  a slow report that honestly returns nothing says so, not "Preparing" for ever',
+    /No rows matched/.test(body), body);
+
+  // ── A refresh that could not run reaches the reader ──────────────────
+  await install({ slow: true, slowMs: 200, held: {
+    state: 'failed', rows: null, row_count: null, computed_at: null,
+    error: 'column "no_such" does not exist',
+  } });
+  await page.reload();
+  await page.waitForFunction(() => window.__siloDashboard, { timeout: 10000 });
+  await page.waitForFunction(
+    () => /Query failed|Preparing/.test(document.querySelector('[data-widget-id="W1"] [data-role="body"]').textContent),
+    null, { timeout: 10000 });
+  body = await tileText('W1');
+  ok('9  a report the refresh could not run says why, instead of preparing for ever',
+    /Query failed/.test(body) && /no_such/.test(body), body);
+
   const pageErrors = errors.filter((e) => !/favicon/i.test(String(e)));
   ok('no page errors', pageErrors.length === 0, JSON.stringify(pageErrors));
 

@@ -15,11 +15,21 @@ select
     when has_table_privilege('anon', to_regclass('public.silo_report_results'), 'select')
       or has_table_privilege('authenticated', to_regclass('public.silo_report_results'), 'delete')
       then 'BROKEN: silo_report_results grants are wider than anon-none / no-delete'
+    -- BOTH expressions, separately: a USING that still tests requested_by
+    -- would hide a WITH CHECK that stopped doing so, which is how a reader
+    -- would be able to re-stamp their own entry onto somebody else.
     when exists (
       select 1 from pg_policy p
        where p.polrelid = to_regclass('public.silo_report_results')
-         and coalesce(pg_get_expr(p.polqual, p.polrelid), pg_get_expr(p.polwithcheck, p.polrelid)) !~ 'requested_by')
+         and (coalesce(pg_get_expr(p.polqual, p.polrelid), '') !~ 'requested_by')
+         and (coalesce(pg_get_expr(p.polwithcheck, p.polrelid), '') !~ 'requested_by'))
       then 'CRITICAL: a policy on silo_report_results does not test requested_by'
+    when exists (
+      select 1 from pg_policy p
+       where p.polrelid = to_regclass('public.silo_report_results')
+         and p.polwithcheck is not null
+         and pg_get_expr(p.polwithcheck, p.polrelid) !~ 'requested_by')
+      then 'CRITICAL: a silo_report_results write policy accepts a row it does not test requested_by on'
     when to_regprocedure('public.silo_report_cache_tick(integer, integer)') is null
       then 'MISSING: silo_report_cache_tick (20261214210000 not applied)'
     when (select p.prosecdef from pg_proc p where p.oid = to_regprocedure('public.silo_report_cache_tick(integer, integer)'))
