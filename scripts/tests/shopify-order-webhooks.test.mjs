@@ -28,6 +28,8 @@
  *   SHOPIFY_WEBHOOK_MUTATION=statefail    a failed read of the live-state row reads as a store that was never registered
  *   SHOPIFY_WEBHOOK_MUTATION=nowarm       the nightly sync stops warming the live catalogue cache
  *   SHOPIFY_WEBHOOK_MUTATION=shortlease   the lease is shorter than a worker's own wall clock, so a slow rebuild loses its day
+ *   SHOPIFY_WEBHOOK_MUTATION=anyoldmark   a refund on a Black Friday order queues that day for a live rebuild again
+ *   SHOPIFY_WEBHOOK_MUTATION=quietlease   a lost lease goes unreported, which is how a lease too short stays invisible
  *
  * No network, no database. Run: node scripts/tests/shopify-order-webhooks.test.mjs */
 import assert from 'node:assert/strict';
@@ -40,7 +42,7 @@ import { dirname, join } from 'node:path';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MUT = process.env.SHOPIFY_WEBHOOK_MUTATION || '';
 const MUTS = ['anysignature', 'utcday', 'retryisnews', 'stampanyway', 'anycaller', 'anyoldday',
-  'anytenant', 'noplan', 'statefail', 'nowarm', 'shortlease'];
+  'anytenant', 'noplan', 'statefail', 'nowarm', 'shortlease', 'anyoldmark', 'quietlease'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 // The lib and the handler are loaded from a temp copy, so a mutation can be
@@ -95,6 +97,14 @@ if (MUT === 'nowarm') {
     assert.ok(src.includes(from), 'mutation anchor missing: the nightly catalogue warm-up');
     return src.replace(from, '  // the nightly warm-up, removed');
   };
+}
+if (MUT === 'anyoldmark') {
+  swap('handler', '    const days = daysWithinLiveHorizon(all, { now: now() });', '    const days = all;');
+}
+if (MUT === 'quietlease') {
+  const from = '    if (!settleError && data === false) leaseLost = true;';
+  assert.ok(liveSrc.includes(from), 'mutation anchor missing: the lost-lease report');
+  liveSrc = liveSrc.replace(from, '    // the lost-lease report, removed');
 }
 if (MUT === 'shortlease') {
   const from = 'export const LEASE_SECONDS = 420;';
@@ -689,6 +699,83 @@ check('13 a lease outlives the longest run a worker can have', async () => {
   }));
   const claim = claims.find((c) => c.name === 'shopify_claim_live_refresh');
   assert.equal(claim.args.p_lease_seconds, liveMod.LEASE_SECONDS);
+});
+
+// 14 ── how far back a LIVE rebuild goes ------------------------------------
+check('14 a day beyond the live horizon is recorded and not queued', async () => {
+  // Rebuilding a heavy historical day inside an edge worker is what killed 99
+  // of 240 runs in four hours. The nightly reconciles those days instead.
+  const calls = [];
+  const db = {
+    rpc: async (name, args) => { calls.push({ name, args }); return { data: { connections: 1, recorded: 1, days_marked: 1, kick: true }, error: null }; },
+    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) }),
+  };
+  const handle = handlerMod.createOrderWebhookHandler({
+    env: ENV, db, fetchImpl: async () => ({ ok: true, json: async () => ({}) }),
+    waitUntil: () => {}, now: () => Date.parse('2026-12-14T06:00:00Z'),
+  });
+  const send = async (createdAt) => {
+    const body = JSON.stringify({ id: 99, created_at: createdAt });
+    const res = await handle(new Request('https://fn/shopify-order-webhook', {
+      method: 'POST',
+      headers: {
+        'X-Shopify-Shop-Domain': 'one.myshopify.com', 'X-Shopify-Topic': 'orders/updated',
+        'X-Shopify-Webhook-Id': `wh-${createdAt}`, 'X-Shopify-Hmac-Sha256': sign(body),
+      },
+      body,
+    }));
+    return res.json();
+  };
+
+  const old = await send('2026-11-26T10:00:00-08:00');
+  assert.equal(old.ignored, 'beyond_live_horizon');
+  assert.deepEqual(old.days, ['2026-11-26']);
+  assert.equal(calls.filter((c) => c.name === 'shopify_webhook_record').length, 0,
+    'a Black Friday day was queued for a live rebuild');
+
+  const recent = await send('2026-12-13T21:00:00-08:00');
+  assert.equal(recent.ok, true);
+  const marked = calls.find((c) => c.name === 'shopify_webhook_record');
+  assert.deepEqual(marked.args.p_days, ['2026-12-13'], 'yesterday, in the shop\'s own day, was dropped');
+});
+
+check('14 the horizon is a bound on days, not on how they are written', () => {
+  const now = Date.parse('2026-12-14T06:00:00Z');
+  assert.deepEqual(lib.daysWithinLiveHorizon(['2026-12-14', '2026-12-13', '2026-12-12', '2026-11-26'], { now }),
+    ['2026-12-14', '2026-12-13', '2026-12-12']);
+  // A shop a day ahead of the server is still inside it.
+  assert.deepEqual(lib.daysWithinLiveHorizon(['2026-12-15'], { now }), ['2026-12-15']);
+  assert.deepEqual(lib.daysWithinLiveHorizon([], { now }), []);
+  assert.deepEqual(lib.daysWithinLiveHorizon(null, { now }), []);
+});
+
+// 15 ── a lost lease is the one failure that left no trace -------------------
+check('15 a run that lost its lease says so', async () => {
+  const connection = {
+    id: 'c1', shop_domain: 'one.myshopify.com', access_token: 't', auth_method: 'oauth',
+    company_entity_id: 'a', meta: { shop_plan: { partner_development: false, read_at: new Date().toISOString() } },
+    scopes_granted: ['read_orders', 'read_all_orders', 'read_products', 'read_inventory', 'read_locations'],
+  };
+  const db = {
+    // false is the RPC saying "you do not hold this lease any more" -- not an error.
+    rpc: async (name) => (name === 'shopify_finish_live_refresh'
+      ? { data: false, error: null }
+      : { data: null, error: null }),
+    from: (table) => {
+      if (table === 'shopify_connections') {
+        return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: connection, error: null }) }) }) };
+      }
+      if (table === 'shopify_orders') {
+        return { select: () => ({ eq: () => ({ limit: async () => ({ data: [], error: null }) }) }) };
+      }
+      return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) };
+    },
+  };
+  const out = await liveMod.refreshOneDay({
+    db, env: {}, fetchImpl: async () => { throw new Error('Shopify is not reachable in this check'); },
+    row: { connection_id: 'c1', day_date: '2026-12-13', company_entity_id: 'a' }, owner: 'runner',
+  });
+  assert.equal(out.lease_lost, true, 'a stolen lease is still invisible: attempts climb and nothing says why');
 });
 
 let failed = 0;

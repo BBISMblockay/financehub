@@ -40,7 +40,12 @@ export const SKU_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 /** How many days one invocation may rebuild, and how long it may spend. A
  *  function has a wall clock; the queue has the minute job behind it, so
  *  stopping early costs latency and never work. */
-export const MAX_DAYS_PER_RUN = 3;
+// ONE day per run since 2026-12-14: three days of a busy store in one worker
+// is how a run reaches WORKER_RESOURCE_LIMIT, and a killed run settles nothing.
+// Throughput does not depend on this number -- every delivery kicks a run of its
+// own, and the minute job is behind that -- so one day per worker costs
+// latency only when a store has a real backlog.
+export const MAX_DAYS_PER_RUN = 1;
 // Comfortably inside silo_cron_http's own 25s curl timeout: a run that
 // outlives the caller is recorded as an error by silo_cron_call_once even
 // though it succeeded, and the watchdog then tells every platform admin that a
@@ -142,10 +147,17 @@ export function createLiveRefreshHandler({
  *  out its whole lease before anything looked at it again. */
 export async function refreshOneDay({ db, env, fetchImpl, row, owner, now = () => Date.now() }) {
   const day = String(row.day_date).slice(0, 10);
+  // The RPC answers FALSE when this run no longer holds the lease, which is not
+  // an error: another sweep took the day and will settle it. But it is the one
+  // thing that leaves no trace anywhere -- attempts climb, last_error stays
+  // null, the run answers ok -- and that silence is why a lease too short for a
+  // heavy day went unnoticed in production for hours. So it is reported.
+  let leaseLost = false;
   const settle = async (ok, error) => {
-    const { error: settleError } = await db.rpc('shopify_finish_live_refresh', {
+    const { data, error: settleError } = await db.rpc('shopify_finish_live_refresh', {
       p_connection: row.connection_id, p_day: day, p_owner: owner, p_ok: ok, p_error: error || null,
     });
+    if (!settleError && data === false) leaseLost = true;
     return settleError ? String(settleError.message || settleError).slice(0, 200) : null;
   };
 
@@ -195,7 +207,10 @@ export async function refreshOneDay({ db, env, fetchImpl, row, owner, now = () =
       // Nothing to do and nothing wrong: settle it clean rather than leave a
       // day that will be claimed again every minute for ever.
       await settle(true, null);
-      return { day, connection_id: row.connection_id, skipped: result.skipped, reason: result.reason || result.missing };
+      return {
+        day, connection_id: row.connection_id, skipped: result.skipped,
+        reason: result.reason || result.missing, ...(leaseLost ? { lease_lost: true } : {}),
+      };
     }
 
     // Its own row, not shopify_connections.meta -- the catalogue is large, the
@@ -213,10 +228,11 @@ export async function refreshOneDay({ db, env, fetchImpl, row, owner, now = () =
       sales_rows_upserted: result.sales_rows_upserted,
       orders_upserted: result.orders_upserted,
       ...(settleError ? { settle_error: settleError } : {}),
+      ...(leaseLost ? { lease_lost: true } : {}),
     };
   } catch (err) {
     const message = String(err?.message ?? err).slice(0, 300);
     await settle(false, message);
-    return { day, connection_id: row.connection_id, error: message };
+    return { day, connection_id: row.connection_id, error: message, ...(leaseLost ? { lease_lost: true } : {}) };
   }
 }

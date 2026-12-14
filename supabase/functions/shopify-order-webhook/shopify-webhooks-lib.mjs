@@ -198,6 +198,36 @@ export function shopLocalDay(stamp) {
  * orders/updated that a refund also fires, so nothing is lost by not knowing
  * the order's date here -- and nothing is invented.
  */
+/** How far back a LIVE rebuild goes. Beyond this the nightly sync is the one
+ *  that reconciles, and it is better at it: a rebuild runs in a GitHub runner
+ *  with hours and a gigabyte, not in an edge worker.
+ *
+ *  Production, hours after the live feed shipped (2026-12-14): 99 of 240 runs
+ *  in four hours died with WORKER_RESOURCE_LIMIT ("not having enough compute
+ *  resources"), while the queue was 42 days deep and almost all of it
+ *  HISTORICAL -- a refund or an edit on a Black Friday order marks a 2,500-SKU
+ *  day dirty, and rebuilding one of those inside an edge worker is the heaviest
+ *  thing this function ever attempts. Nothing was wrong with the numbers (a
+ *  killed run settles nothing and the nightly reconciles), but days that could
+ *  not be done kept being retried, each burning its eight attempts.
+ *
+ *  Two days, not one: "today" is the SHOP's local day, which can be either side
+ *  of the server's, and yesterday is still being refunded and edited while
+ *  people look at it. The ask was same-day sales. */
+export const LIVE_DAY_HORIZON_DAYS = 2;
+
+/** The days of `days` a live rebuild should take on, newest-first horizon
+ *  applied. Day strings are shop-local; `now` is the server's clock, so the
+ *  bound is deliberately generous by a day at each end. */
+export function daysWithinLiveHorizon(days, { now = Date.now(), horizonDays = LIVE_DAY_HORIZON_DAYS } = {}) {
+  const asked = Array.isArray(days) ? days.filter(Boolean) : [];
+  if (!asked.length) return [];
+  const floor = new Date(now);
+  floor.setUTCDate(floor.getUTCDate() - (horizonDays + 1));
+  const bound = floor.toISOString().slice(0, 10);
+  return asked.filter((day) => String(day) >= bound);
+}
+
 export function affectedDays(topic, payload) {
   const t = String(topic || '').trim().toLowerCase();
   if (!ACTED_ON.has(t)) return [];

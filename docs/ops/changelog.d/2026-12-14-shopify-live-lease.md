@@ -1,4 +1,4 @@
-## 2026-12-14 — a live rebuild's lease outlives its own run
+## 2026-12-14 — the live feed stops trying to rebuild Black Friday
 
 `shopify-live-refresh` leased a day for 180 seconds. Production, within three
 hours of the feature going live, showed that this is shorter than a heavy day's
@@ -19,3 +19,31 @@ gets, so a lease can expire only when the run holding it is genuinely dead. The
 cost is bounded by the same fact: a day whose run died waits at most seven
 minutes for the minute job instead of three. Mutation `shortlease` puts 180 back
 and fails the suite.
+
+## And the reason those days were in the queue at all
+
+Reading `silo_cron_runs` for the same hours: **99 of 240 runs died with
+`WORKER_RESOURCE_LIMIT`** ("not having enough compute resources"), while the
+queue stood 42 days deep and almost all of it historical. A refund or an edit on
+a Black Friday order marks a 2,500-SKU day dirty, and rebuilding one of those
+inside an edge worker is the heaviest thing this function ever attempts — the
+worker is killed, the day settles nothing, and it is retried until it burns all
+eight attempts.
+
+So the live feed now has a horizon: `daysWithinLiveHorizon`, two days, applied in
+`shopify-order-webhook` before anything is queued. The delivery is still recorded
+(Shopify's retries still dedupe) and the response says
+`ignored: 'beyond_live_horizon'`. Older days are the nightly sync's work, and it
+is better equipped for them: hours and a gigabyte in a GitHub runner, not an edge
+worker. Blake asked for same-day sales; two days is that, plus a day for the
+shop's own clock. Mutation `anyoldmark`.
+
+`MAX_DAYS_PER_RUN` is 1 for the same reason: three days of a busy store in one
+worker is how a run reaches that limit. Throughput does not depend on it — every
+delivery kicks a run of its own, with the minute job behind that.
+
+And a lost lease is now reported (`lease_lost`, mutation `quietlease`). The RPC
+answering `false` is not an error — another sweep holds the day — but it was the
+one failure that left no trace anywhere: attempts climbed, `last_error` stayed
+null, the run answered `ok`. That silence is why a lease too short for a heavy
+day went unnoticed for hours.
