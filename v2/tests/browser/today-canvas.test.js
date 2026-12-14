@@ -59,8 +59,8 @@ const MUTATIONS = {
   wireimagined: ['/today-loop.js', '          if (list[p].area === list[q].area) continue;', '          if (false) continue;',
     "          var k = r.type + '|' + r.key;", "          var k = 'any';"],
   // Areas rebuilt each read: nothing can travel, it all reappears.
-  reattach: ['/today-loop.js', '    var keep = {};\n    m.drawn.forEach(function (a) { keep[a.key] = true; });',
-    '    var keep = {};\n    while (L.layerA.firstChild) L.layerA.removeChild(L.layerA.firstChild);\n    m.drawn.forEach(function (a) { keep[a.key] = true; });'],
+  reattach: ['/today-loop.js', '    var keep = {};\n    m.all.forEach(function (a) { keep[a.key] = true; });',
+    '    var keep = {};\n    while (L.layerA.firstChild) L.layerA.removeChild(L.layerA.firstChild);\n    m.all.forEach(function (a) { keep[a.key] = true; });'],
   stalespot: ['/today-loop.js', 'g.__born = false; g.style.transform = g.__to;', "g.__born = false; g.style.transform = 'translate(500px,280px)';"],
   nofocusfilter: ['/today-canvas.js', '      shown = list.filter(function (e) { return areaOf(e) === S.focus; });',
     '      shown = list;'],
@@ -82,13 +82,22 @@ const MUTATIONS = {
   // A banner that cannot bring its story into view.
   bannernoopen: ['/today-loop.js', '    if (L.onOpen) { L.onOpen(checkKey); return; }', ''],
   // Every story small: the loop hidden and the quiet line with it.
-  quiethidden: ['/today-loop.js', '    L.host.hidden = !m.drawn.length && !m.quiet.length;', '    L.host.hidden = !m.drawn.length;'],
+  quiethidden: ['/today-loop.js', '    L.host.hidden = !m.all.length;', '    L.host.hidden = !m.drawn.length;'],
+  // ── the whole business (Blake: "biz has more than 4 loops") ──
+  // Only areas with a story drawn: the loop shrinks back to what is wrong.
+  calmhidden: ['/today-loop.js', '    m.all.forEach(function (a) {\n      var g = areaNode(a);', '    m.drawn.concat(m.quiet).forEach(function (a) {\n      var g = areaNode(a);'],
+  // An area nothing watches drawn as clear.
+  blindclear: ['/today-loop.js', "kind: !w.checks ? 'blind' : ", 'kind: '],
+  // An area whose checks failed drawn as clear.
+  failedclear: ['/today-loop.js', "w.failed ? 'unread' : ", ''],
+  // Zooming into an area with no story bounces straight back out.
+  calmzoomends: ['/today-canvas.js', '      if (!shown.length && !pending && !isArea(S.focus)) {', '      if (!shown.length && !pending) {'],
   // A hand-off whose record has no card drawn as an unnamed line.
   wirenolabel: ['/today-loop.js', '      var name = L.nameOf(w.rec) || w.rec.key;', '      var name = L.nameOf(w.rec);'],
   // The loop's own display rule beating [hidden]: an empty box on the page.
   hiddenbeaten: ['/today-canvas.css', '.tc-map[hidden], .tc-map-stage[hidden] { display: none; }', ''],
   // A partial read ends the zoom before the loop's own story has landed.
-  focuspartial: ['/today-canvas.js', '      if (!shown.length && !pending) {', '      if (!shown.length) {'],
+  focuspartial: ['/today-canvas.js', '      if (!shown.length && !pending && !isArea(S.focus)) {', '      if (!shown.length && !isArea(S.focus)) {'],
   // The page ends the zoom but the loop is left zoomed in.
   focusdesync: ['/today-canvas.js', '        if (LOOP()) LOOP().setFocus(null);', ''],
   // An open story swapped out for the business while a re-read lands.
@@ -166,13 +175,15 @@ const CHECKS = [
   { check_key: 'launch.tiny', area_key: 'launches', title: 'Launch extras', slot: 95, origin: 'silo', active: true, query: q('TINY') },
 ];
 // Ops has no area row, so it is filed under Other; Launches holds only a
-// $900 story, so it is named in the quiet line and not drawn.
+// $900 story, so it is drawn small and named in the quiet line.
 const AREAS = [
   { area_key: 'stock', label: 'Stock and inventory', slot: 20, open_href: '/v2/inventory-overview.html', active: true },
   { area_key: 'marketing', label: 'Marketing and ads', slot: 50, open_href: '/v2/marketing-overview.html', active: true },
   { area_key: 'sales', label: 'Sales and orders', slot: 40, open_href: '/v2/bi-sales-overview.html', active: true },
   { area_key: 'ap', label: 'Money owed', slot: 70, open_href: '/v2/request_manager.html', active: true },
   { area_key: 'launches', label: 'Launches', slot: 10, open_href: 'https://evil.example/', active: true },
+  // No check is filed here: on the loop, it reads as not watched yet.
+  { area_key: 'purchasing', label: 'Purchasing and orders', slot: 30, open_href: '/v2/po-report.html', active: true },
 ];
 const TYPES = [
   { record_type: 'product', company_entity_id: null, label: 'Product', target_table: null, active: true,
@@ -383,12 +394,16 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     await home(page);
 
     // ── 10: the business loop ──────────────────────────────────────────
-    R.test('the loop draws only what checks answered, sized by stake', async () => {});
-    const areas = await page.$$eval('[data-area]:not([data-leaving])', (ns) => ns.map((n) => n.getAttribute('data-area')));
-    R.ok('stock, marketing and Other are on the loop', ['stock', 'marketing', '_other'].every((k) => areas.includes(k)), JSON.stringify(areas));
-    R.ok('an area whose stories state no dollar figure is still drawn', areas.includes('sales'), JSON.stringify(areas));
-    R.ok('an area holding only $900 is not drawn', !areas.includes('launches'), JSON.stringify(areas));
-    R.has(await text(page, '.tc-map-side'), 'Small and not drawn: Launches $900', 'it is named in the quiet line instead');
+    R.test('the loop draws the whole business, stories sized by stake', async () => {});
+    const areas = await page.$$eval('[data-area]:not([data-leaving])', (ns) => ns.map((n) => n.getAttribute('data-area') + ':' + n.getAttribute('data-kind')));
+    R.ok('stock, marketing and Other are stories on the loop', ['stock:story', 'marketing:story', '_other:story'].every((k) => areas.includes(k)), JSON.stringify(areas));
+    R.ok('an area whose stories state no dollar figure is still a story', areas.includes('sales:story'), JSON.stringify(areas));
+    R.ok('an area holding only $900 is drawn small, not by its stake', areas.includes('launches:small')
+      && await page.$eval('[data-area="launches"] .tc-area-ring', (c) => +c.getAttribute('r')) <= 30, JSON.stringify(areas));
+    R.ok('an area whose checks answered with nothing reads clear', areas.includes('ap:clear'), JSON.stringify(areas));
+    R.ok('an area no check watches is on the loop, as not watched yet', areas.includes('purchasing:blind'), JSON.stringify(areas));
+    R.eq(areas.length, 7, 'every area once, and Other');
+    R.has(await text(page, '.tc-map-side'), 'Under $2,500: Launches $900', 'the small story is named in the quiet line');
     const radii = await page.evaluate(() => ({
       stock: +document.querySelector('[data-area="stock"] .tc-area-ring').getAttribute('r'),
       sales: +document.querySelector('[data-area="sales"] .tc-area-ring').getAttribute('r') }));
@@ -396,7 +411,7 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     R.eq(await page.locator('.tc-wire').count(), 2, 'two hand-offs: the two records drawn areas share, and no more');
     R.has(await text(page, '.tc-map-wires'), "O'Brien-K3", 'labelled with the record it is');
     R.has(await text(page, '.tc-map-wires'), 'Only here', 'a record with no card is labelled with its own key');
-    R.eq(await text(page, '.tc-hub-v'), '4 loops · 2 shared records');
+    R.eq(await text(page, '.tc-hub-v'), '7 loops · 5 need you · 2 shared records');
     await page.waitForTimeout(900);
     const spot = await page.$eval('[data-area="stock"]', (g) => g.style.transform);
     R.ok('the heaviest area has left the hub for its place on the loop', !/500px,\s*280px/.test(spot), spot);
@@ -434,6 +449,19 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     R.ok('not pinned at the hub by the first read', !/500px,\s*280px/.test(born), born);
     await page.evaluate(() => window.SiloTodayLoop.focus(null));
     await page.waitForFunction(() => !document.querySelector('[data-area="zz1"]:not([data-leaving])'));
+
+    R.test('an area with nothing in it zooms and says what is true of it', async () => {});
+    await page.dispatchEvent('[data-area="purchasing"]', 'click');
+    await page.waitForFunction(() => !document.querySelector('.tc-map-back').hidden);
+    R.has(await text(page, '.tc-map-side'), 'Nothing watches this yet.');
+    R.eq(await text(page, '.tc-empty--area'), 'Nothing watches Purchasing and orders yet.', 'the page says the same, and holds');
+    R.eq(await page.getAttribute('.tc-map-side .tc-open', 'href'), '/v2/po-report.html');
+    await page.dispatchEvent('[data-area="ap"]', 'click');
+    await page.waitForFunction(() => /Money owed loop/.test(document.querySelector('.tc-map-side').textContent));
+    R.has(await text(page, '.tc-map-side'), 'Nothing here needs you · 1 check watching');
+    R.eq(await text(page, '.tc-empty--area'), 'Nothing in Money owed needs you right now.');
+    await page.click('.tc-map-back');
+    await page.waitForFunction(() => document.querySelector('.tc-map-back').hidden);
 
     R.test('a story\'s dot on the loop brings that story into view', async () => {});
     await page.dispatchEvent('[data-area="marketing"] [data-check="marketing.depth"]', 'click');
@@ -562,23 +590,34 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     R.has(await text(bad, '.tc-empty'), 'None of the checks could be read');
     await bad.waitForTimeout(1600);
     R.eq(await bad.locator('.tc-banner--gone').count(), 0, 'a check that failed is never announced as gone quiet');
+    const badKinds = await bad.$$eval('[data-area]:not([data-leaving])', (ns) => ns.map((n) => n.getAttribute('data-area') + ':' + n.getAttribute('data-kind')).sort().join(','));
+    R.eq(badKinds, 'ap:unread,launches:unread,marketing:unread,purchasing:blind,sales:unread,stock:unread',
+      'a watched area whose checks failed reads not read, never clear');
     await bad.close();
 
     // ── 10b: every story small ─────────────────────────────────────────
-    R.test('when every story is small, the quiet line still names them', async () => {});
+    R.test('when every story is small, the loop still draws and the quiet line names them', async () => {});
     const TINY_ONLY = (args) => (String(args.query).includes('TINY')
       ? [{ headline: 'Two launch extras have no listing.', stake_usd: 900, stake_label: '$900', watch: '2', records: [],
         as_of: null, open_href: null, forecast: null }] : []);
     const small = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: TINY_ONLY } });
-    R.ok('the loop picture is left out', await small.locator('.tc-map-stage').isHidden());
-    R.has(await text(small, '.tc-map-side'), 'Small and not drawn: Launches $900', 'the small story is still named');
+    R.ok('the loop is drawn', await small.locator('.tc-map-stage').isVisible());
+    R.eq(await small.getAttribute('[data-area="launches"]', 'data-kind'), 'small', 'the small story drawn small');
+    R.has(await text(small, '.tc-map-side'), 'Under $2,500: Launches $900', 'the small story is still named');
     R.ok('and the line is on screen', await small.locator('.tc-side-quiet').isVisible());
     await small.close();
     const none = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: () => [] } });
-    R.ok('with no story at all, no empty loop box is left on the page', await none.locator('.tc-map').isHidden());
+    R.ok('with no story at all, the whole business is still drawn', await none.locator('.tc-map-stage').isVisible()
+      && await none.locator('[data-area][data-kind="story"]').count() === 0
+      && await none.locator('[data-area][data-kind="clear"]').count() === 5);
+    R.eq(await text(none, '.tc-hub-v'), '6 loops · 0 need you');
     await none.close();
+    const bare = await suite.open('/v2/today.html', Object.assign({}, TABLES, { silo_board_areas: [] }),
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: () => [] } });
+    R.ok('with no areas and no story, no empty loop box is left on the page', await bare.locator('.tc-map').isHidden());
+    await bare.close();
 
     // ── 10c: the zoom survives a read that lands out of order ──────────
     R.test('a zoom holds while a re-read lands, and ends on page and loop together', async () => {});
@@ -587,9 +626,9 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
       const q = String(args.query);
       const base = { as_of: null, open_href: null, stake_label: null, forecast: null, records: [], label: 'a', value: 1 };
       if (q.includes('RUNWAY')) return [Object.assign({}, base, { headline: 'Stock leads.', stake_usd: 81967, watch: 'r' })];
-      if (q.includes('DEPTH')) {
+      if (q.includes('ODD')) {
         window.__ND = (window.__ND || 0) + 1;
-        const rows = [Object.assign({}, base, { headline: 'Marketing story.', stake_usd: 5000, watch: 'd' + window.__ND })];
+        const rows = [Object.assign({}, base, { headline: 'Other story.', stake_usd: 5000, watch: 'd' + window.__ND })];
         if (window.__ND === 1) return rows;
         return { __delay: 900, rows: window.__QUIET__ ? [] : rows };
       }
@@ -597,28 +636,33 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     };
     const oo = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: OOO } });
-    await oo.dispatchEvent('[data-area="marketing"]', 'click');
-    await oo.waitForFunction(() => document.querySelector('.tc-headline') && document.querySelector('.tc-headline').textContent === 'Marketing story.');
+    await oo.dispatchEvent('[data-area="_other"]', 'click');
+    await oo.waitForFunction(() => document.querySelector('.tc-headline') && document.querySelector('.tc-headline').textContent === 'Other story.');
     await oo.evaluate(() => { window.__RR__ = window.SiloToday.refresh(); });
     await oo.waitForTimeout(300);
     R.ok('mid-read, the zoomed page never falls back to another loop\'s lead',
       !(await oo.locator('.tc-headline:has-text("Stock leads.")').count()));
     await oo.evaluate(() => window.__RR__);
-    R.eq(await text(oo, '.tc-headline'), 'Marketing story.', 'once its story lands, the loop still leads');
+    R.eq(await text(oo, '.tc-headline'), 'Other story.', 'once its story lands, the loop still leads');
     R.ok('and the loop is still zoomed in', await oo.locator('.tc-map-back').isVisible());
     R.test('an open story stays on screen while its check re-reads last', async () => {});
-    await oo.click('.tc-chip[data-open="marketing.depth"]');
-    await oo.waitForFunction(() => !!document.querySelector('.tc-story[data-check="marketing.depth"]'));
+    await oo.click('.tc-chip[data-open="odd.shape"]');
+    await oo.waitForFunction(() => !!document.querySelector('.tc-story[data-check="odd.shape"]'));
     await oo.evaluate(() => { window.__RR2__ = window.SiloToday.refresh(); });
     await oo.waitForTimeout(300);
-    R.ok('mid-read the open story is still the stage', await oo.locator('.tc-stage--story .tc-story[data-check="marketing.depth"]').count() === 1);
+    R.ok('mid-read the open story is still the stage', await oo.locator('.tc-stage--story .tc-story[data-check="odd.shape"]').count() === 1);
     await oo.evaluate(() => window.__RR2__);
-    R.ok('and still is once its answer lands', await oo.locator('.tc-stage--story .tc-story[data-check="marketing.depth"]').count() === 1);
+    R.ok('and still is once its answer lands', await oo.locator('.tc-stage--story .tc-story[data-check="odd.shape"]').count() === 1);
     await oo.click('.tc-back');
     await oo.evaluate(() => { window.__QUIET__ = true; return window.SiloToday.refresh(); });
     R.eq(await text(oo, '.tc-headline'), 'Stock leads.', 'a complete read without the loop\'s story ends the zoom on the page');
     R.ok('and on the loop, together', await oo.locator('.tc-map-back').isHidden());
     R.has(await text(oo, '.tc-map-side'), 'On the business now');
+    R.test('an area of the business stays zoomed when its story goes quiet', async () => {});
+    await oo.dispatchEvent('[data-area="marketing"]', 'click');
+    await oo.waitForFunction(() => !!document.querySelector('.tc-empty--area'));
+    R.eq(await text(oo, '.tc-empty--area'), 'Nothing in Marketing and ads needs you right now.');
+    R.ok('the loop holds the zoom', await oo.locator('.tc-map-back').isVisible());
     await oo.close();
 
     // ── 8: listing match ───────────────────────────────────────────────

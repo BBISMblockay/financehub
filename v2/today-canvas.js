@@ -288,6 +288,25 @@
     var k = e.check.area_key;
     return k && S.areas.some(function (a) { return a.area_key === k; }) ? k : '_other';
   }
+  function isArea(k) { return !!k && S.areas.some(function (a) { return a.area_key === k; }); }
+  function areaLabel(k) {
+    var a = S.areas.filter(function (x) { return x.area_key === k; })[0];
+    return a ? String(a.label || k) : 'Other';
+  }
+  /* What each area's checks did on this read, so an area with no story says
+   * only what is true of it: clear, reading, not read, or watched by nothing. */
+  function watchByArea() {
+    var out = {};
+    S.checks.forEach(function (c) {
+      if (!isArea(c.area_key)) return;
+      var w = out[c.area_key] || (out[c.area_key] = { checks: 0, failed: 0, pending: 0 });
+      var e = S.entries[c.check_key];
+      w.checks++;
+      if (!e || e.pending) w.pending++;
+      else if (e.failed || e.broken) w.failed++;
+    });
+    return out;
+  }
   function live() {
     return ranked().filter(function (e) { var d = decisionState(e); return !(d && d.holds); });
   }
@@ -886,7 +905,9 @@
     var shown = list;
     if (S.focus) {
       shown = list.filter(function (e) { return areaOf(e) === S.focus; });
-      if (!shown.length && !pending) {
+      // An area of the business stays zoomable with nothing in it: only a
+      // story's area that is not one (Other) ends the zoom when it empties.
+      if (!shown.length && !pending && !isArea(S.focus)) {
         S.focus = null;
         shown = list;
         if (LOOP()) LOOP().setFocus(null);
@@ -903,7 +924,12 @@
           : 'Nothing these checks watch needs you right now.'));
       }
     } else if (!shown.length) {
-      head.appendChild(el('div', 'tc-empty', 'Reading this loop…'));
+      var w = watchByArea()[S.focus] || { checks: 0, failed: 0, pending: 0 };
+      var name = areaLabel(S.focus);
+      head.appendChild(el('div', 'tc-empty tc-empty--area', w.pending || !isArea(S.focus) ? 'Reading this loop…'
+        : !w.checks ? 'Nothing watches ' + name + ' yet.'
+        : w.failed ? name + ' could not be read.'
+        : 'Nothing in ' + name + ' needs you right now.'));
     } else {
       // ONE SCREEN. The stage holds either the business (headline, the row of
       // stories, the loop) or ONE story, morphed in from a press: a story
@@ -950,7 +976,7 @@
       }
     }
     if (LOOP() && mapHost) {
-      LOOP().draw(list.map(function (e) { return { check: e.check, rows: e.rows, records: recordsOf(e.rows[0]) }; }), S.areas);
+      LOOP().draw(list.map(function (e) { return { check: e.check, rows: e.rows, records: recordsOf(e.rows[0]) }; }), S.areas, watchByArea());
     }
     if (quiet) rest.appendChild(el('div', 'tc-quiet bcn-mono', quiet + (quiet === 1 ? ' story is' : ' stories are') + ' left until it moves.'));
     if (broke) rest.appendChild(el('div', 'tc-quiet bcn-mono', broke + (broke === 1 ? ' check' : ' checks') + ' could not be read and ' + (broke === 1 ? 'is' : 'are') + ' not on this page.'));
