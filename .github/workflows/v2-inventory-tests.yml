@@ -664,7 +664,12 @@ jobs:
       - name: Those guards, removed, must break it
         run: |
           set -u
-          for m in no-autotest autotest-enrols retest-forever; do
+          # Read out of the suite, never listed here: a hardcoded list runs
+          # every mutation except the ones a review just asked for.
+          names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/integrations-new-install-usable.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  '([a-z-]+)':/gm)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
+          for m in $names; do
             out="$(NEW_INSTALL_MUTATION="$m" node v2/tests/browser/integrations-new-install-usable.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

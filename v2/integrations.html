@@ -2334,6 +2334,11 @@
         document.getElementById('shop-client-secret').value = '';
         closeAddForm();
         setStatus(`✓ ${data.shop_domain} connected — testing it now.`, 'pos', 6000);
+        // This path tests the store itself, two lines down, and that press
+        // IS the person's -- it enrols. Hold the id first so the auto-test
+        // inside loadConnections() does not run a second, concurrent test of
+        // the same store.
+        _autoTested.add(data.connection_id);
         await loadConnections();
         await retest(data.connection_id);
       } catch (err) {
@@ -2386,7 +2391,13 @@
           ? {
               last_tested_at: new Date().toISOString(),
               last_test_status: 'ok',
-              last_test_success: true,
+              // last_test_success LATCHES, and `neverSynced` above reads it:
+              // writing it from the auto-test would spend the store's one
+              // first connect on a press nobody made, so a later Re-test
+              // could never enrol it. Only a person's press writes it.
+              // The row's controls and the Connected count both read
+              // last_test_status, so the row is fully usable without it.
+              ...(enrol ? { last_test_success: true } : {}),
               shop_name: data.shop?.name,
               shop_currency: data.shop?.currency,
               ...scopeFields,

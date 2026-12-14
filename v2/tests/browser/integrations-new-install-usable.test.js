@@ -34,6 +34,13 @@ const MUTATIONS = {
   // The guard stops looking at what the test wrote, so an unreachable store
   // is tested again on every redraw.
   'retest-forever': [["&& !row.last_test_status && !row.last_tested_at", '&& !row.last_test_status_never']],
+  // The per-load guard goes, so the test the page runs re-enters through
+  // retest()'s own loadConnections() and the store is tested over and over.
+  'no-dedupe': [['        && !_autoTested.has(row.id));', '));']],
+  // The auto-test latches last_test_success, which is what `neverSynced`
+  // reads -- so the store's one first connect is spent by a press nobody
+  // made and no later Re-test can enrol it.
+  'autotest-latches': [["...(enrol ? { last_test_success: true } : {}),", 'last_test_success: true,']],
 };
 const MUT = process.env.NEW_INSTALL_MUTATION || '';
 assert.ok(!MUT || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
@@ -48,6 +55,7 @@ const transform = (rel, source) => {
 
 const CO = 'test-company';
 const CONN = 'conn-just-installed';
+const CONN2 = 'conn-unreachable';
 
 /** Exactly what the app install leaves behind: active, never tested. */
 const justInstalled = {
@@ -107,8 +115,10 @@ const updates = () => (window.__QUERIES__ || [])
     const called = await page.evaluate(
       () => (window.__EDGE_CALLS__ || []).filter((c) => c.name === 'test-shopify-connection'),
     );
-    R.eq(called.length >= 1, true,
-      `a store that was just installed tests itself (${called.length} calls to test-shopify-connection)`);
+    // EXACTLY one: retest() ends by calling loadConnections(), which runs the
+    // auto-test again, so without the per-load guard this is a loop.
+    R.eq(called.length, 1,
+      `a store that was just installed tests itself, once (${called.length} calls to test-shopify-connection)`);
     R.eq(called[0] && called[0].body && called[0].body.connection_id, CONN,
       'and it tests the connection that was just made');
 
@@ -121,6 +131,12 @@ const updates = () => (window.__QUERIES__ || [])
     const enabledSync = saved.some((p) => p && p.sync_enabled === true);
     R.eq(enabledSync, false,
       `the auto-test does not switch the nightly sync on (writes: ${JSON.stringify(saved)})`);
+    // last_test_success LATCHES and is what marks a store's first connect as
+    // spent. The auto-test must leave it alone, or a person's later Re-test
+    // can no longer enrol the store.
+    const latched = saved.some((p) => p && 'last_test_success' in p);
+    R.eq(latched, false,
+      `and does not spend the store's first connect (writes: ${JSON.stringify(saved)})`);
     const kicked = await page.evaluate(
       () => (window.__EDGE_CALLS__ || []).filter((c) => /sync-run|bootstrap-wake/.test(c.name)).map((c) => c.name),
     );
@@ -153,6 +169,22 @@ const updates = () => (window.__QUERIES__ || [])
     await tested.close();
 
     // ── A store that cannot be reached is tested ONCE, not on every redraw.
+    const failing = { status: 200, body: { ok: false, error: 'Invalid API key or access token' } };
+    const unreachable = await suite.open('/v2/integrations.html', {
+      shopify_connections: [{ ...justInstalled, id: CONN2 }],
+    }, { ready, rpc: { is_admin_user: true }, edge: { 'test-shopify-connection': failing } });
+    const tries = await unreachable.evaluate(async () => {
+      await new Promise((r) => setTimeout(r, 4000));
+      return (window.__EDGE_CALLS__ || []).filter((c) => c.name === 'test-shopify-connection').length;
+    });
+    R.eq(tries, 1, `a store that cannot be reached is tested once, not on every redraw (${tries} calls)`);
+    const failWrites = await unreachable.evaluate(updates);
+    R.eq(failWrites.some((p) => p && p.last_test_status === 'error'), true,
+      `the failure is recorded, so the next load does not test it again (writes: ${JSON.stringify(failWrites)})`);
+    R.eq(failWrites.some((p) => p && p.sync_enabled === true), false,
+      'and a failed test enrols nothing');
+    await unreachable.close();
+
     R.summary();
     if (R.fail) process.exitCode = 1;
   } finally {
