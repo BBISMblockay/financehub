@@ -3980,7 +3980,13 @@ function renderOutreach() {
     const snd = S.sender;
     const sendable = canMail(snd);
     const progress = S.amRun ? `<div class="af-mailbox" id="amProgress"><div class="af-mailbox-row"><span>Sending <strong>${num(S.amRun.sent + S.amRun.failed + S.amRun.unknown)} of ${num(S.amRun.total)}</strong>${S.amRun.failed ? ` · ${num(S.amRun.failed)} did not send` : ''}${S.amRun.unknown ? ` · ${num(S.amRun.unknown)} not confirmed` : ''}</span>${pill('Sending', 'warn')}<span class="af-mailbox-acts">${btn('Stop', 'am-stop')}</span></div></div>` : '';
-    const rest = !S.amRun && amPending.length ? `<div class="af-mailbox" id="amRest"><div class="af-mailbox-row"><span><strong>${num(amPending.length)}</strong> not sent yet from an earlier send</span>${pill('Waiting', 'warn')}<span class="af-mailbox-acts">${btn('Discard', 'am-discard', {}, 'ghost', { confirm: true, confirmText: 'Click again: they will not be sent' })}${sendable ? btn(`Send the rest ${num(amPending.length)}`, 'am-rest', {}, 'primary') : ''}</span></div></div>` : '';
+    // Which mailbox the rest go from is asked again, never assumed: the
+    // first press's choice was not kept, and with two mailboxes a silent
+    // default would send from one nobody picked.
+    const restFrom = (snd?.senders || []).length > 1
+      ? `<select class="bcn-field" id="amRestFrom" aria-label="Send from"><option value="">Send from…</option>${snd.senders.map((m) => `<option value="${esc(m.connection_id || '')}">${esc(m.label)}</option>`).join('')}</select>`
+      : '';
+    const rest = !S.amRun && amPending.length ? `<div class="af-mailbox" id="amRest"><div class="af-mailbox-row"><span><strong>${num(amPending.length)}</strong> not sent yet from an earlier send</span>${pill('Waiting', 'warn')}<span class="af-mailbox-acts">${sendable ? restFrom : ''}${btn('Discard', 'am-discard', {}, 'ghost', { confirm: true, confirmText: 'Click again: they will not be sent' })}${sendable ? btn(`Send the rest ${num(amPending.length)}`, 'am-rest', {}, 'primary') : ''}</span></div></div>` : '';
     const compose = S.amCompose && !S.amRun ? amComposer(sendable) : '';
     const active = amList.filter((a) => a.status === 'active');
     const head = MANAGE ? `<div class="af-ctl">${S.amSel.size ? `<span class="af-mono">${num(S.amSel.size)} selected</span>` : ''}${active.length ? btn(`All ${num(active.length)} active`, 'am-pick-active') : ''}${S.amSel.size ? btn('Clear', 'am-pick-none') : ''}<span class="af-ctl-gap"></span>${S.amSel.size ? btn(`Email ${num(S.amSel.size)} ›`, 'am-compose', {}, 'primary') : ''}</div>` : '';
@@ -5374,7 +5380,7 @@ function renderPayoutsTab({ quiet = false } = {}) {
 // button never appears on a rail that is in fact connected.
 // Actions that can change stored state and then fail. The page re-reads after
 // one, so the buttons describe the database and not what was true before.
-const RELOAD_AFTER_FAILURE = new Set(['pp-send', 'pp-send-all', 'pp-refresh', 'lane-send']);
+const RELOAD_AFTER_FAILURE = new Set(['pp-send', 'pp-send-all', 'pp-refresh', 'lane-send', 'am-send', 'am-rest']);
 
 function payConnLive(conn) {
   return Boolean(conn && conn.is_active !== false && conn.credentials_set);
@@ -7424,6 +7430,10 @@ const A = {
     if (!plan.go.length) throw new Error('Nobody selected can be emailed.');
     if (plan.go.length > AM_CAP) throw new Error(`One send reaches at most ${num(AM_CAP)} people.`);
     if (!canMail(S.sender)) throw new Error('Connect your mailbox first.');
+    // Rows already waiting are sent or discarded first: a second press must
+    // never queue the same people twice.
+    const waiting = (S.d.affMessages || []).filter((m) => m.state === 'queued' && m.created_by === me.id).length;
+    if (waiting) throw new Error(`${num(waiting)} from an earlier send are still waiting: send or discard them first.`);
     const conn = amFrom();
     const group = amUuid();
     const rows = plan.go.map(({ a, to, subject, body }) => ({
@@ -7431,7 +7441,15 @@ const A = {
       recipient_email: to, subject, body, created_by: me.id,
     }));
     // Queued first, all of them: a closed tab then leaves Send the rest.
-    for (let i = 0; i < rows.length; i += 200) must(await db.from('affiliate_messages').insert(rows.slice(i, i + 200)));
+    // A batch that fails takes the batches before it back out, so nothing
+    // of this press is left queued and a retry starts clean. If even that
+    // fails, the reload after the error shows them as Send the rest.
+    try {
+      for (let i = 0; i < rows.length; i += 200) must(await db.from('affiliate_messages').insert(rows.slice(i, i + 200)));
+    } catch (e) {
+      try { must(await db.from('affiliate_messages').delete().eq('send_group', group).eq('state', 'queued').eq('company_entity_id', CO)); } catch { /* shown as Send the rest */ }
+      throw e;
+    }
     S.amCompose = false; S.amDraft = null; S.amSel.clear();
     return amRunQueue(rows.map((r) => r.id), conn);
   },
@@ -7439,7 +7457,10 @@ const A = {
     const ids = (S.d.affMessages || []).filter((m) => m.state === 'queued' && m.created_by === me.id).map((m) => m.id).reverse();
     if (!ids.length) return 'Nothing is waiting.';
     if (!canMail(S.sender)) throw new Error('Connect your mailbox first.');
-    return amRunQueue(ids, amFrom());
+    const many = (S.sender?.senders || []).length > 1;
+    const conn = many ? val('amRestFrom') : amFrom();
+    if (many && !conn) throw new Error('Choose which mailbox the rest go from.');
+    return amRunQueue(ids, conn);
   },
   'am-stop': () => { if (S.amRun) S.amRun.stop = true; return null; },
   'am-discard': async () => {

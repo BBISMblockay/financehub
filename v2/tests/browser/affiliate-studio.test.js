@@ -161,6 +161,12 @@ const MUTATIONS = {
   amnorest: ['/affiliates/studio.js', "    const rest = !S.amRun && amPending.length ?", "    const rest = false ?"],
   amnoemail: ['/affiliates/studio.js', "${d.affMessages !== null ? btn(`Email ${num(S.affSel.size)}`, 'aff-email') : ''}", "${''}"],
   amconn: ['/affiliates/studio.js', "target: id, inputs: conn ? { connection_id: conn } : {} });", "target: id, inputs: {} });"],
+  // Send the rest with two mailboxes falls back to the first one silently.
+  amrestdefault: ['/affiliates/studio.js', "    const conn = many ? val('amRestFrom') : amFrom();", "    const conn = amFrom();"],
+  // A failed batch leaves the earlier batches queued beside the retry's.
+  amnocleanup: ['/affiliates/studio.js', "      try { must(await db.from('affiliate_messages').delete().eq('send_group', group).eq('state', 'queued').eq('company_entity_id', CO)); } catch { /* shown as Send the rest */ }\n", ""],
+  // A second press queues the same people again while the first still waits.
+  amdupqueue: ['/affiliates/studio.js', "    if (waiting) throw new Error(`${num(waiting)} from an earlier send are still waiting: send or discard them first.`);\n", ""],
   // A tab drawn before anything was read throws on the missing data.
   earlyrender: ['/affiliates/studio.js', '  if (S.d === undefined) return;\n', ''],
   // ── Access: a grant may name one program, a share may name creators ──
@@ -5537,6 +5543,55 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await left.waitForFunction(() => /not sent yet/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
       R.has(await left.evaluate(() => document.getElementById('status')?.textContent || ''), 'not enabled', 'a refusal stops the run and says why');
       await left.close();
+
+      const Q1 = { id: 'q1', company_entity_id: CO, program_id: PROG, affiliate_id: AFF, send_group: 'g0', recipient_email: 'pat@creator.invalid', subject: 's', body: 'b', state: 'queued', created_by: 'test-user', created_at: now };
+      const draftCalls = (pg) => pg.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-action-run' && c.body?.mode === 'draft').map((c) => c.body));
+      const stText = (pg) => pg.evaluate(() => document.getElementById('status')?.textContent || '');
+
+      // Two mailboxes: the rest go from the one chosen now, never a default.
+      const TWO = { status: 200, body: { ok: true, via: 'Gmail A', connection_id: 'conn-a', choices: null, blocked: null, senders: [{ connection_id: 'conn-a', label: 'Gmail A' }, { connection_id: 'conn-b', label: 'Gmail B' }] } };
+      const two = await openAm([TWO, card(3), done(3)], { ...amTables, affiliate_messages: [Q1] });
+      R.ok('with two mailboxes, Send the rest asks which one', !!(await two.$('#amRest #amRestFrom')));
+      await two.click('#amRest [data-act="am-rest"]');
+      await two.waitForFunction(() => /Choose which mailbox/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+      R.ok('and sends nothing until one is chosen', /Choose which mailbox/.test(await stText(two)) && (await draftCalls(two)).length === 0);
+      await two.waitForSelector('#amRest #amRestFrom', { timeout: 5000 }).catch(() => {});
+      await two.selectOption('#amRest #amRestFrom', 'conn-b').catch(() => {});
+      await two.click('#amRest [data-act="am-rest"]');
+      await two.waitForFunction(() => /Sent 1 of 1/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 8000 }).catch(() => {});
+      R.ok('the rest go from the mailbox chosen', (await draftCalls(two)).map((b) => b.inputs?.connection_id).join() === 'conn-b');
+      await two.close();
+
+      // Rows still waiting: a new send is refused rather than queue them twice.
+      const compose = async (pg) => {
+        await pg.click('#outreachBody [data-act="am-pick-active"]');
+        await pg.click('#outreachBody [data-act="am-compose"]');
+        await pg.waitForSelector('#amCompose', { timeout: 5000 });
+        await pg.selectOption('#amTpl', 't1');
+        await pg.waitForSelector('#amCompose [data-act="am-send"]', { timeout: 3000 }).catch(() => {});
+      };
+      const dup = await openAm([SENDER], { ...amTables, affiliate_messages: [Q1] });
+      await compose(dup);
+      await dup.click('#amCompose [data-act="am-send"]').catch(() => {});
+      await dup.waitForFunction(() => /still waiting/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+      R.ok('a new send waits for the earlier one to be sent or discarded', /still waiting/.test(await stText(dup))
+        && !(await dup.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_messages' && q._op === 'insert'))));
+      await dup.close();
+
+      // A queue write that fails takes this press's rows back out.
+      const fw = await openAm([SENDER]);
+      await compose(fw);
+      await fw.evaluate(() => { window.__FAIL_WRITES__ = [{ table: 'affiliate_messages', code: '57014', times: 1 }]; });
+      await fw.click('#amCompose [data-act="am-send"]').catch(() => {});
+      await fw.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_messages' && q._op === 'delete'), null, { timeout: 5000 }).catch(() => {});
+      const fwq = await fw.evaluate(() => {
+        const ins = window.__QUERIES__.find((q) => q.table === 'affiliate_messages' && q._op === 'insert');
+        const del = window.__QUERIES__.find((q) => q.table === 'affiliate_messages' && q._op === 'delete');
+        return { group: (Array.isArray(ins?.rows) ? ins.rows[0] : ins?.rows)?.send_group, del: del?.filters || [] };
+      });
+      R.ok('a failed queue write removes what that press queued', !!fwq.group && fwq.del.some((f) => f.col === 'send_group' && f.val === fwq.group) && fwq.del.some((f) => f.col === 'state' && f.val === 'queued'));
+      R.ok('and sends nothing', (await draftCalls(fw)).length === 0);
+      await fw.close();
 
       // People: Email sits beside Pause and Resume.
       const ppl = await suite.open('/v2/affiliates/index.html', amTables, { ready, rpc: ctRpc, edge: { 'silo-action-run': [SENDER] } });
