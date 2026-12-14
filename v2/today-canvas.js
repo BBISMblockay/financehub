@@ -416,7 +416,9 @@
     var host = S.root && S.root.querySelector('[data-pulse]');
     if (!host) return;
     host.textContent = '';
-    var areas = pulseOrder().filter(function (a) { var d = S.pulseData[a]; return d && d.rows.length; });
+    // A first read that failed still draws its band, saying so: a band that
+    // silently never appears reads as a feature that is not there.
+    var areas = pulseOrder().filter(function (a) { var d = S.pulseData[a]; return d && (d.rows.length || d.failed); });
     host.hidden = !areas.length;
     areas.forEach(function (area) {
       var d = S.pulseData[area];
@@ -439,7 +441,7 @@
         if (note) f.appendChild(el('div', 'tc-fig-n', note));
         band.appendChild(f);
       });
-      if (d.failed) band.appendChild(el('div', 'tc-fig-n tc-fig-n--bad', 'Could not be read just now; these are the last figures read.'));
+      if (d.failed) band.appendChild(el('div', 'tc-fig-n tc-fig-n--bad', d.rows.length ? 'Could not be read just now; these are the last figures read.' : 'Could not be read just now.'));
       host.appendChild(band);
     });
     fit();
