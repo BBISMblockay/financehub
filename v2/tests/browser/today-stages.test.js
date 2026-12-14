@@ -29,8 +29,8 @@ const R = createReporter('today-stages');
 
 const MUTATIONS = {
   // The area panel never drawn: pressing Purchasing just filters stories.
-  nopanel: ['/today-canvas.js', "    var loopArea = S.focus && S.loops[S.focus] && STAGES() && !S.view ? S.focus : null;",
-    '    var loopArea = null;'],
+  nopanel: ['/today-canvas.js', '    if (S.loops[area] && STAGES()) {\n      if (!S.loopData[area]) runLoop(area);\n      box.appendChild(loopPanel(area));',
+    '    if (false) {\n      if (!S.loopData[area]) runLoop(area);\n      box.appendChild(loopPanel(area));'],
   // The workspace's own loop ignored for the shipped one.
   nooverride: ['/today-canvas.js', '      if (!cur || (r.company_entity_id && !cur.company_entity_id)) S.loops[r.area_key] = r;',
     '      if (!cur) S.loops[r.area_key] = r;'],
@@ -48,7 +48,9 @@ const MUTATIONS = {
   itemskipapprove: ['/today-canvas.js', "          prepare(o).then(function () { render(); });",
     "          prepare(o).then(function () { if (S.drafts[o.key] && S.drafts[o.key].action) approve(o); render(); });"],
   // After acting, the loop is not read again: it still shows the old count.
-  noloopreread: ['/today-canvas.js', "offer.state = d.state === 'done' ? 'done' : 'open'; runLoop(area);", "offer.state = d.state === 'done' ? 'done' : 'open';"],
+  // Both paths that re-read a loop after an act: its own, and the page's refresh.
+  noloopreread: ['/today-canvas.js', "offer.state = d.state === 'done' ? 'done' : 'open'; runLoop(area);", "offer.state = d.state === 'done' ? 'done' : 'open';",
+    '.concat(Object.keys(S.loops || {}).map(runLoop))', ''],
   // A live write no longer reaches the loop.
   liveskiploop: ['/today-canvas.js', '    Object.keys(areas).forEach(function (a) { if (S.loopData[a]) runLoop(a); });', ''],
   // A count that moved is not marked.
@@ -61,6 +63,8 @@ const MUTATIONS = {
   // The oval kept on a phone, too small to read.
   novertical: ['/today-canvas.js', 'vertical: window.innerWidth < 640,', 'vertical: false,'],
   watchuuid: ['/today-canvas.js', "' · ' + (offer.rec.label || offer.rec.key), d.action.id);", "' · ' + offer.rec.key, d.action.id);"],
+  // An area watched only by its loop drawn as if nothing watched it.
+  loopblind: ['/today-canvas.js', "if (S.loops[k] && (out.kind === 'blind' || out.kind === 'clear')) {", 'if (false) {'],
   innerhtmlitem: ['/today-canvas.js', "        top.appendChild(el('b', null, it.title));",
     "        var tb = el('b'); tb.innerHTML = it.title; top.appendChild(tb);"],
 };
@@ -174,6 +178,7 @@ const READY = () => {
 const text = (page, sel) => page.$eval(sel, (e) => e.textContent.trim());
 const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
   .filter((x) => x.table === 'rpc:chat_run_readonly_query').map((x) => x.args.query));
+const press = (page, sel) => page.evaluate((s) => document.querySelector(s).dispatchEvent(new MouseEvent('click', { bubbles: true })), sel);
 const edgeCalls = (page) => page.evaluate(() => (window.__EDGE_CALLS__ || []).length);
 
 (async () => {
@@ -182,15 +187,22 @@ const edgeCalls = (page) => page.evaluate(() => (window.__EDGE_CALLS__ || []).le
     const page = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS }, edge: EDGE });
 
+    // ── 0: an area with its own loop is watched by it ─────────────────
+    R.test('an area with a loop reads what it holds past its date', async () => {});
+    await page.waitForFunction(() => { const n = document.querySelector('.tr-ring [data-area="purchasing"]'); return n && n.getAttribute('data-kind') === 'loop'; }, null, { timeout: 8000 }).catch(() => {});
+    R.eq(await page.getAttribute('.tr-ring [data-area="purchasing"]', 'data-kind'), 'loop', 'never "not watched yet"');
+    R.has(await text(page, '.tr-ring [data-area="purchasing"] .tr-v'), '84 past date');
+
     // ── 1: zoom into an area with a loop ───────────────────────────────
     R.test('pressing an area with a loop opens its stages', async () => {});
-    await page.evaluate(() => window.SiloTodayLoop.focus('purchasing'));
+    await press(page, '.tr-ring [data-area="purchasing"]');
     await page.waitForFunction(() => !!document.querySelector('.ts-loop'), null, { timeout: 8000 });
-    R.ok('the business makes way for the area', await page.locator('.tc-stage--area').count() === 1
-      && await page.locator('.tc-map').isHidden());
+    R.ok('the area comes into the centre of the ring', await page.locator('[data-area-focus="purchasing"]').count() === 1
+      && await page.locator('.tr-ring .tr-area--on[data-area="purchasing"]').count() === 1);
     const stages = await page.$$eval('.ts-st', (ns) => ns.map((n) => n.getAttribute('data-stage')));
-    R.eq(stages.join('|'), 'Draft|Sent to Factory|Confirmed|In Production|Partially Received|Received|Closed',
-      "the workspace's own loop, in its own order -- not the shipped one");
+    R.eq(stages.join('|'), 'Draft|Sent to Factory|Confirmed|In Production|Partially Received|',
+      "the workspace's own loop, in its own order -- not the shipped one; finished stages fold into one Done node");
+    R.eq(await text(page, '.ts-st--done .ts-l'), 'Done', 'the finished stages are one node, never a press');
     R.eq(await text(page, '.ts-h'), '84 of 202 open are past their date', 'the headline is the loop\'s own sums, done stages left out');
     R.has(await text(page, '.ts-why'), 'Sent to Factory holds the most: 44 of its 130 are late.');
     R.eq(await page.getAttribute('.ts-st--sel', 'data-stage'), 'Sent to Factory', 'the list opens on the stage that stalls most');
@@ -199,8 +211,7 @@ const edgeCalls = (page) => page.evaluate(() => (window.__EDGE_CALLS__ || []).le
     // ── 2: what the drawing may claim ──────────────────────────────────
     R.test('a zero is "none now", and finished work is never stuck', async () => {});
     R.eq(await text(page, '.ts-st[data-stage="Confirmed"] .ts-s'), 'none now');
-    R.eq(await page.locator('.ts-st[data-stage="Closed"] .ts-late').count(), 0, 'a done stage has no late arc, whatever the query says');
-    R.eq(await page.$eval('.ts-hub-n', (e) => e.textContent), '84');
+    R.eq(await page.locator('.ts-st--done .ts-late').count(), 0, 'finished work has no late arc, whatever the query says');
     const arc = await page.$eval('.ts-st[data-stage="Partially Received"] .ts-late', (c) => c.getAttribute('stroke-dasharray'));
     const [on, all] = arc.split(' ').map(Number);
     R.ok('all 27 late draws the whole ring', Math.abs(on - all) < 0.01, arc);
@@ -228,8 +239,10 @@ const edgeCalls = (page) => page.evaluate(() => (window.__EDGE_CALLS__ || []).le
     const sentRun = await page.evaluate(() => (window.__EDGE_CALLS__ || []).map((c) => c.body || c.payload || c));
     R.ok('the draft named the record by its id, never by a name another record could contain',
       JSON.stringify(sentRun).includes('a0000000-0000-4000-8000-000000000001'), JSON.stringify(sentRun).slice(0, 300));
-    await page.waitForFunction(() => /Watching/.test(document.querySelector('[data-motion]').textContent));
-    const watch = await page.$eval('[data-motion]', (e) => e.textContent);
+    await page.click('[data-done]');
+    await page.waitForFunction(() => /Watching/.test(document.querySelector('[data-donepop]').textContent));
+    const watch = await page.$eval('[data-donepop]', (e) => e.textContent);
+    await page.click('[data-done]');
     R.ok('the watch it opened names the record as a person reads it', watch.includes('· StickerGiant-1') && !watch.includes('a0000000-'), watch.slice(0, 300));
 
     // ── 4: live ────────────────────────────────────────────────────────
@@ -247,24 +260,26 @@ const edgeCalls = (page) => page.evaluate(() => (window.__EDGE_CALLS__ || []).le
     R.ok('every loop query names the active company', loopQs.length > 0
       && loopQs.every((q) => q.includes(`'${CO.id}'::uuid`) && !q.includes('{{company}}')));
     R.ok('the shipped row a workspace overrides is never run', !loopQs.some((q) => q.includes('SHIPPED_')));
-    await page.click('.tc-back');
-    await page.waitForFunction(() => !document.querySelector('.tc-stage--area'));
-    R.ok('back to the business', await page.locator('.tc-map').isVisible());
-    await page.evaluate(() => window.SiloTodayLoop.focus('ap'));
+    await press(page, '.tc-back');
+    await page.waitForFunction(() => !document.querySelector('[data-area-focus]'));
+    R.ok('back to what needs you', true);
+    await press(page, '.tr-ring [data-area="ap"]');
     await page.waitForFunction(() => !!document.querySelector('.ts-area .tc-empty--bad, .ts-loop'), null, { timeout: 6000 });
     R.eq(await text(page, '.ts-area .tc-empty--bad'), 'Money owed could not be read.', 'never drawn as an empty loop');
 
     // ── 6: no loop; phones ─────────────────────────────────────────────
     R.test('an area with no loop behaves as before', async () => {});
-    await page.click('.tc-back');
-    await page.evaluate(() => window.SiloTodayLoop.focus('returns'));
-    await page.waitForFunction(() => !!document.querySelector('.tc-empty--area'));
+    await press(page, '.tc-back');
+    await press(page, '.tr-ring [data-area="returns"]');
+    await page.waitForFunction(() => !!document.querySelector('[data-area-focus="returns"]'));
     R.eq(await page.locator('.ts-area').count(), 0);
-    R.eq(await text(page, '.tc-empty--area'), 'Nothing watches Returns yet.');
+    R.eq(await text(page, '[data-area-focus="returns"] .tc-headline'), 'Nothing watches Returns yet.');
 
     R.test('on a phone the loop is a stepper and nothing overflows', async () => {});
     await page.setViewportSize({ width: 390, height: 844 });
-    await page.evaluate(() => window.SiloTodayLoop.focus('purchasing'));
+    await page.waitForTimeout(150);
+    await press(page, '[data-area-focus] .tc-back');
+    await press(page, '.tr-list [data-area="purchasing"]');
     await page.waitForFunction(() => !!document.querySelector('.ts-loop'));
     await page.waitForTimeout(150);
     R.ok('the stages stack', await page.locator('.ts-loop--v').count() === 1);

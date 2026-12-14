@@ -196,7 +196,7 @@ jobs:
           area margin       '^(v2/product-margin\.html|v2/tests/browser/product-margin)'
           area underwriting '^v2/underwriting/'
           area demand       '^(v2/(inventory|demand-plan|buy-plan)\.(html|js|css)|v2/tests/(browser/inventory-(demand|buy)-plan|unit/(demand|buy)-plan)\.)'
-          area board        '^(v2/today(-board|-circuit|-canvas|-loop|-stages)?\.(html|js|css)|v2/tests/(browser|unit)/today-(board|circuit|canvas|stages|pulse)\.)'
+          area board        '^(v2/today(-board|-circuit|-canvas|-loop|-ring|-stages)?\.(html|js|css)|v2/tests/(browser|unit)/today-(board|circuit|canvas|stages|pulse)\.)'
 
   unit:
     name: Unit

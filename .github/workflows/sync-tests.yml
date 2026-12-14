@@ -321,7 +321,7 @@ on:
       - 'supabase/migrations/20261214160000_silo_today_pulses.sql'
       - 'supabase/migrations/20261214200000_silo_today_pulses_fast.sql'
       - 'scripts/tests/silo-area-handoffs-database.test.mjs'
-      - 'supabase/migrations/20261214210000_silo_today_cycle.sql'
+      - 'supabase/migrations/20261214235000_silo_today_cycle.sql'
       - 'supabase/verify_v2_schema.d/silo_area_handoffs.sql'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'

@@ -154,9 +154,9 @@ const emit = (page) => page.evaluate((co) => window.__EMIT__('silo_today_events'
     const notes = await page.$$eval('.tc-fig-n', (ns) => ns.map((n) => n.textContent));
     R.eq(notes[0], '15% past all of the same day last year', 'the note as the query wrote it');
     R.eq(notes[1], 'updated just now', 'a moving figure with no note says how fresh it is');
-    await page.waitForFunction(() => !!document.querySelector('[data-area="sales"] .tc-area-v--sm'), null, { timeout: 6000 });
-    R.eq(await page.$eval('[data-area="sales"] .tc-area-v--sm', (e) => e.textContent), '$130,969', 'the Sales node carries the live figure');
-    R.eq(await page.getAttribute('[data-area="sales"]', 'data-kind'), 'live', 'and reads as watched, not "not watched yet"');
+    await page.waitForFunction(() => !!document.querySelector('.tr-ring [data-area="sales"] .tr-v'), null, { timeout: 6000 });
+    R.eq(await page.$eval('.tr-ring [data-area="sales"] .tr-v', (e) => e.textContent), '$130,969', 'the Sales node carries the live figure');
+    R.eq(await page.getAttribute('.tr-ring [data-area="sales"]', 'data-kind'), 'live', 'and reads as watched, not "not watched yet"');
 
     // ── 2: first read is not news ──────────────────────────────────────
     R.test('opening the page announces nothing', async () => {});
@@ -174,7 +174,7 @@ const emit = (page) => page.evaluate((co) => window.__EMIT__('silo_today_events'
     const bs = await banners(page);
     R.ok('one banner says what moved', bs.some((t) => t.includes('+$214 net sales · +3 orders')), bs.join(' || '));
     R.ok('not the generic sync banner as well', !bs.some((t) => /A sync brought in/.test(t)), bs.join(' || '));
-    R.eq(await page.$eval('[data-area="sales"] .tc-area-v--sm', (e) => e.textContent), '$131,183', 'the node moved with it');
+    R.eq(await page.$eval('.tr-ring [data-area="sales"] .tr-v', (e) => e.textContent), '$131,183', 'the node moved with it');
 
     // ── 4: scope ───────────────────────────────────────────────────────
     R.test('pulse queries are scoped to the company', async () => {});

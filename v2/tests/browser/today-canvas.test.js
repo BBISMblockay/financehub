@@ -1,31 +1,30 @@
 /* /v2/today.html — the canvas, with the real page and the real renderer.
  *
- * Blake, 2026-12-13: "Be generative", "just cause silo has status on item etc
- * doesn't make it the Bible for reality", "Just want agent and human working
- * together moving things forward". So what this suite holds is that nothing
- * on the page is written story by story, and that nothing moves without a
- * press:
+ * Blake, 2026-12-14: "my goal is keep the business gaps and breaks known where
+ * to connect and fill a loop essentially" -- and, on the mockup that answered
+ * it, "ship it" (https://claude.ai/artifact/DKMKumnmXYUKBfRELj99pZ). What this
+ * suite holds:
  *
- *   1. the lead is the biggest stake in dollars; a check with no stake ranks
- *      after every check with one
- *   2. the picture comes from the SHAPE of the answer; an answer of no known
- *      shape is still drawn, as a table
- *   3. a record a story names gets its card from its type's own query, with
- *      the keys quoted safely; a status a record CLAIMS is drawn as a claim
+ *   1. ONE focus: the biggest stake leads; ←/→ walk the rest in rank order;
+ *      the page is one screen and the press under the focus is never cut off
+ *   2. the picture comes from the SHAPE of the answer, unknown shapes as a table
+ *   3. a record a story names gets its card from its type's own query; a status
+ *      a record CLAIMS is drawn as a claim
  *   4. a check that broke its contract, failed, or came back truncated is
- *      COUNTED, never silently dropped, and a page that read nothing never
- *      says nothing needs you
- *   5. "Leave it" quiets a story only while its watch value holds; once it
- *      moves the story comes back saying so
- *   6. In motion: SILO offers what the records' own capabilities allow,
- *      prepares a draft on a press, asks when it needs an answer, runs only on
- *      Approve, then watches the outcome
- *   7. every query reaches the database scoped to the active company, hostile
- *      text renders as text, links are SILO's own pages, images are https
- *   8. the launch listing match keeps its two rules: ties are never confirmed,
- *      and a press capped at N says N
- *   9. no horizontal overflow at 390px, and the canvas is indented like the
- *      page title
+ *      COUNTED, and a page that read nothing never says nothing needs you
+ *   5. "Leave it" quiets a story only while its watch value holds
+ *   6. SILO offers what the records' capabilities allow, drafts on a press,
+ *      asks when it needs an answer, runs only on the second press, then
+ *      watches the outcome
+ *   7. every query is scoped, hostile text is text, links are SILO's own
+ *   8. the listing match never confirms a tie and says how many
+ *   9. layout: indented like the title, no overflow at 390px, a list there
+ *  10. THE CYCLE: every area in slot order; a hand-off is drawn only as its
+ *      declared query measured it (flow / weak / break), an undeclared pair is
+ *      a plain line, a failed or nonsense answer is "not read"; every break is
+ *      counted, even one between areas this workspace does not draw
+ *  11. live: what happens in SILO crosses the canvas, re-reading only what it
+ *      touched
  *
  * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS.
  */
@@ -37,65 +36,46 @@ const { createReporter } = require('../lib/assert');
 const R = createReporter('today-canvas');
 
 const MUTATIONS = {
-  // Ranked by slot alone: the lead stops being what is most at stake.
   norank: ['/today-canvas.js', '      if (sa !== null && sb !== null && sa !== sb) return sb - sa;\n      if (sa !== null && sb === null) return -1;\n      if (sa === null && sb !== null) return 1;\n', ''],
   noscope: ['/today-canvas.js', "return String(query).split('{{company}}').join(companyLiteral());",
     'companyLiteral(); return String(query);'],
-  // A record's name is typed by a person; unquoted it is SQL.
   keysraw: ['/today-canvas.js', `.split("'").join("''")`, ''],
   drawanyway: ['/today-canvas.js', '        if (!keeps(rows)) { entry.broken = true; return; }', ''],
-  silentbroken: ['/today-canvas.js', "    if (broke) rest.appendChild(el('div', 'tc-quiet bcn-mono', broke + (broke === 1 ? ' check' : ' checks') + ' could not be read",
-    "    if (false) rest.appendChild(el('div', 'tc-quiet bcn-mono', broke + (broke === 1 ? ' check' : ' checks') + ' could not be read"],
-  // ── the business loop and the banners (PR 2) ──
-  // Small problems drawn as big as large ones.
-  smalldrawn: ['/today-loop.js', 'var drawn = all.filter(function (a) { return a.unknown || a.stake >= SMALL; });', 'var drawn = all;'],
-  // A story with no dollar figure called small, so its area vanishes.
-  unknownsmall: ['/today-loop.js', 'var drawn = all.filter(function (a) { return a.unknown || a.stake >= SMALL; });',
-    'var drawn = all.filter(function (a) { return a.stake >= SMALL; });',
-    'var quiet = all.filter(function (a) { return !(a.unknown || a.stake >= SMALL); });',
-    'var quiet = all.filter(function (a) { return !(a.stake >= SMALL); });'],
-  nowire: ['/today-loop.js', '          wires.push({ a: list[p], b: list[q], rec: list[p].rec });', ''],
-  // A hand-off drawn between any two areas, whether or not they share a record.
-  wireimagined: ['/today-loop.js', '          if (list[p].area === list[q].area) continue;', '          if (false) continue;',
-    "          var k = r.type + '|' + r.key;", "          var k = 'any';"],
-  // Areas rebuilt each read: nothing can travel, it all reappears.
-  reattach: ['/today-loop.js', '    var keep = {};\n    m.all.forEach(function (a) { keep[a.key] = true; });',
-    '    var keep = {};\n    while (L.layerA.firstChild) L.layerA.removeChild(L.layerA.firstChild);\n    m.all.forEach(function (a) { keep[a.key] = true; });'],
-  stalespot: ['/today-loop.js', 'g.__born = false; g.style.transform = g.__to;', "g.__born = false; g.style.transform = 'translate(500px,280px)';"],
-  nofocusfilter: ['/today-canvas.js', '      shown = list.filter(function (e) { return areaOf(e) === S.focus; });',
-    '      shown = list;'],
-  nobanner: ['/today-loop.js', '    if (!B.host || !result.events.length) return;', '    return;'],
-  // A check that failed announced as having gone quiet.
-  failgone: ['/today-loop.js', '        if (k in now || failedKeys[k]) return;', '        if (k in now) return;'],
-  // The answer itself remembered in the browser, readable after sign-out.
-  // Zoomed into a loop, but another loop's story still leads the page.
-  focuslead: ['/today-canvas.js', '        var lead = shown[0];', '        var lead = list[0];'],
-  // ── one screen (Blake: "not a scrolling page … things morph into view") ──
-  // The canvas allowed to run past the window: the page scrolls again.
-  scrollpage: ['/today-canvas.css', '  .tc-stage > .tc-map { flex: 1; min-height: 0; margin: 0; grid-template-rows: minmax(0, 1fr) auto; }', '',
-    '  .tc-map-svg { aspect-ratio: auto; height: 100%; }', ''],
-  // Every story stacked below the business again.
-  allstories: ['/today-canvas.js', '        head.appendChild(rail(shown, null));',
-    "        head.appendChild(rail(shown, null)); shown.forEach(function (e) { rest.appendChild(story(e, false)); });"],
-  // A story's dot on the loop does nothing.
-  dotnoopen: ['/today-loop.js', "      if (dot && L.onOpen) { L.onOpen(dot.getAttribute('data-check')); return; }", ''],
-  // A banner that cannot bring its story into view.
-  bannernoopen: ['/today-loop.js', '    if (L.onOpen) { L.onOpen(checkKey); return; }', ''],
-  // Every story small: the loop hidden and the quiet line with it.
-  quiethidden: ['/today-loop.js', '    L.host.hidden = !m.all.length;', '    L.host.hidden = !m.drawn.length;'],
-  // ── the whole business (Blake: "biz has more than 4 loops") ──
-  // Only areas with a story drawn: the loop shrinks back to what is wrong.
-  calmhidden: ['/today-loop.js', '    m.all.forEach(function (a) {\n      var g = areaNode(a);', '    m.drawn.concat(m.quiet).forEach(function (a) {\n      var g = areaNode(a);'],
-  // An area nothing watches drawn as clear.
-  blindclear: ['/today-loop.js', "kind: !w.checks ? (w.figure ? 'live' : 'blind') : ", 'kind: '],
-  // An area whose checks failed drawn as clear.
-  failedclear: ['/today-loop.js', "w.failed ? 'unread' : ", ''],
-  // Zooming into an area with no story bounces straight back out.
-  // A story a person left counted as clear.
+  silentbroken: ['/today-canvas.js', "    if (broke && broke < all.length) foot.appendChild(", "    if (false) foot.appendChild("],
+  quietline: ['/today-canvas.js', "    if (left) foot.appendChild(", "    if (false) foot.appendChild("],
+  // ── the cycle ──
+  smalldrawn: ['/today-canvas.js', '        var small = !a.unknown && a.stake < SMALL;', '        var small = false;'],
+  // A story with no figure counted as $0, so its area is drawn small.
+  nullzero: ['/today-canvas.js', "      var st = e.rows[0].stake_usd === null || e.rows[0].stake_usd === undefined || e.rows[0].stake_usd === '' ? null : num(e.rows[0].stake_usd);",
+    '      var st = num(e.rows[0].stake_usd);'],
+  blindclear: ['/today-canvas.js', "        out.kind = !ww.checks ? (ww.figure ? 'live' : 'blind') : ", '        out.kind = '],
+  failedclear: ['/today-canvas.js', "ww.failed ? 'unread' : ww.left", 'ww.left'],
   leftclear: ['/today-canvas.js', '      else if (e.rows.length) { var d = decisionState(e); if (d && d.holds) w.left++; }', ''],
-  // The all-clear line said over a pressed area that is not clear.
-  focusgeneric: ['/today-canvas.js', '    } else if (S.focus && !shown.length) {', '    } else if (S.focus && !shown.length && list.length) {'],
-  // ── live (Blake: "not a stale canvas all day") ──
+  // A pair nobody measured drawn as flowing.
+  handimagined: ['/today-canvas.js', "    if (!S.handoffs[key]) return { state: 'none' };", "    if (!S.handoffs[key]) return { state: 'flow' };"],
+  // A hand-off that could not be read drawn as flowing.
+  handfailflow: ['/today-canvas.js', "    if (h.failed || !h.row) return { state: 'unread' };", "    if (h.failed || !h.row) return { state: 'flow' };"],
+  // A state no one defined trusted as it came.
+  handanystate: ['/today-canvas.js', "      if (!r || ['flow', 'weak', 'break'].indexOf(String(r.state)) < 0) { h.failed = true; h.row = null; }",
+    '      if (!r) { h.failed = true; h.row = null; }'],
+  // A break between areas this workspace does not draw goes uncounted.
+  offringdropped: ['/today-canvas.js', "      .filter(function (x) { return x.s.state === 'break' || x.s.state === 'weak'; })",
+    "      .filter(function (x) { return isArea(S.handoffs[x.key].from_area) && isArea(S.handoffs[x.key].to_area) && (x.s.state === 'break' || x.s.state === 'weak'); })"],
+  handrerunall: ['/today-canvas.js', '      if (areas[d.from_area] || areas[d.to_area]) runHandoff(k);', '      runHandoff(k);'],
+  // A break drawn as an ordinary line: the gap is not on the ring.
+  ringnogap: ['/today-ring.js', "      if (h.state === 'break') {", '      if (false) {'],
+  // The ring never turns to what is in focus.
+  ringnoturn: ['/today-ring.js', '      R.target += d;', ''],
+  // The ring drawn in whatever order the rows arrived.
+  ringorder: ['/today-canvas.js', '      .sort(function (a, b) { return (a.slot || 0) - (b.slot || 0); });', ';'],
+  // On a phone, the breaks are not in the list.
+  listnobreak: ['/today-ring.js', "      if (h.state === 'break' || h.state === 'weak') {", '      if (false) {'],
+  // ── one screen ──
+  noheight: ['/today-canvas.js', "    wrap.style.height = Math.max(600, window.innerHeight - top) + 'px';", "    wrap.style.height = '';"],
+  focusclip: ['/today-canvas.css', '.tc-focus .tc-sheet, .tc-focus .ts-area { min-height: 0; overflow-y: auto; scrollbar-width: thin; flex: 0 1 auto; }', ''],
+  flushleft: ['/today-canvas.css', '  padding: 0 clamp(16px, 3vw, 40px);', '  padding: 0;'],
+  nokeys: ['/today-canvas.js', "      if (ev.key === 'ArrowRight' && S.mode === 'story') step(1);", ''],
+  // ── live ──
   livenosub: ['/today-canvas.js', '    await refresh();\n    subscribeLive();', '    await refresh();'],
   liveclaimslive: ['/today-canvas.js', "          S.live = status === 'SUBSCRIBED';", '          S.live = true;'],
   liveanycompany: ['/today-canvas.js', "          filter: 'company_entity_id=eq.' + S.company.id }", '          }',
@@ -103,44 +83,43 @@ const MUTATIONS = {
   liveunknown: ['/today-canvas.js', '    if (!src || !(n > 0)) return;', "    if (!(n > 0)) return; src = src || { noun: ev.table_name, nouns: ev.table_name, area_key: null };"],
   livelost: ['/today-canvas.js', '    cur.n += n;', '    cur.n = n;'],
   liverunall: ['/today-canvas.js', '    var list = S.checks.filter(function (c) { return areas[c.area_key]; });', '    var list = S.checks.slice();'],
-  calmzoomends: ['/today-canvas.js', '      if (!shown.length && !pending && !isArea(S.focus)) {', '      if (!shown.length && !pending) {'],
-  // A hand-off whose record has no card drawn as an unnamed line.
-  wirenolabel: ['/today-loop.js', '      var name = L.nameOf(w.rec) || w.rec.key;', '      var name = L.nameOf(w.rec);'],
-  // The loop's own display rule beating [hidden]: an empty box on the page.
-  hiddenbeaten: ['/today-canvas.css', '.tc-map[hidden], .tc-map-stage[hidden] { display: none; }', ''],
-  // A partial read ends the zoom before the loop's own story has landed.
-  focuspartial: ['/today-canvas.js', '      if (!shown.length && !pending && !isArea(S.focus)) {', '      if (!shown.length && !isArea(S.focus)) {'],
-  // The page ends the zoom but the loop is left zoomed in.
-  focusdesync: ['/today-canvas.js', '        if (LOOP()) LOOP().setFocus(null);', ''],
-  // An open story swapped out for the business while a re-read lands.
-  storyflicker: ['/today-canvas.js', "    if (S.view && pending && stage.classList.contains('tc-stage--story')", "    if (false && S.view && pending && stage.classList.contains('tc-stage--story')"],
+  livenoping: ['/today-canvas.js', '    if (RING()) RING().ping(cur.area);', ''],
+  // An open story swapped out while its check re-reads.
+  storyflicker: ['/today-canvas.js', "    var hold = S.mode === 'story' && S.cur && pending", "    var hold = false && S.mode === 'story' && S.cur && pending"],
+  // ── banners ──
+  nobanner: ['/today-loop.js', '    if (!B.host || !result.events.length) return;', '    return;'],
+  failgone: ['/today-loop.js', '        if (k in now || failedKeys[k]) return;', '        if (k in now) return;'],
+  bannernoopen: ['/today-loop.js', '      b.addEventListener(\'click\', function (ev) { if (ev.target !== x) { if (B.onReveal) B.onReveal(e.s.check.check_key); out(); } });',
+    "      b.addEventListener('click', function (ev) { if (ev.target !== x) { out(); } });"],
   seenraw: ['/today-loop.js', '    stories.forEach(function (s) { now[s.check.check_key] = digest(s.rows[0].watch); });',
     '    stories.forEach(function (s) { now[s.check.check_key] = String(s.rows[0].watch); });'],
+  // ── safety ──
   fullpage: ['/today-canvas.js', "    if (r.data.length >= 1000) throw new Error('Check returned a full page');", ''],
-  innerhtml: ['/today-canvas.js', "    if (!lead) art.appendChild(el('h3', 'tc-h', row.headline));",
-    "    if (!lead) { var hh = el('h3', 'tc-h'); hh.innerHTML = row.headline; art.appendChild(hh); }"],
+  innerhtml: ['/today-canvas.js', "    var h = el('h2', 'tc-headline', text);", "    var h = el('h2', 'tc-headline'); h.innerHTML = text;"],
   imgloose: ['/today-canvas.js', "typeof c.image_url === 'string' && IMG_OK.test(c.image_url)", "typeof c.image_url === 'string'"],
-  // A status is a claim. Drawn like a fact, it is the "Bible for reality".
   claimsolid: ['/today-canvas.js', "x.tone === 'claim' || ", ''],
   decisionforever: ['/today-canvas.js', '    return { mark: m, holds: m.watch_value === now };', '    return { mark: m, holds: true };'],
-  noreopen: ['/today-canvas.js', "    if (d && !d.holds) art.appendChild(el('div', 'tc-reopened',", "    if (false) art.appendChild(el('div', 'tc-reopened',"],
+  noreopen: ['/today-canvas.js', "    if (d && !d.holds) box.appendChild(el('div', 'tc-reopened',", "    if (false) box.appendChild(el('div', 'tc-reopened',"],
   hrefloose: ['/today-canvas.js', "    return typeof href === 'string' && HREF_OK.test(href) && href.indexOf('..') < 0;",
     "    return typeof href === 'string';"],
-  // A draft that runs itself: agent without the human.
+  // ── nothing moves without a press ──
   skipapprove: ['/today-canvas.js', "        d.state = 'ready';\n        d.action = r.out.action;",
     "        d.state = 'ready';\n        d.action = r.out.action;\n        setTimeout(function () { approve(offer); }, 0);"],
+  autodraft: ['/today-canvas.js', '      if (offer) {\n        all.forEach(function (o, i) {',
+    '      if (offer) {\n        if (!S.drafts[offer.key]) setTimeout(function () { pick(offer); }, 0);\n        all.forEach(function (o, i) {'],
   nowatch: ['/today-canvas.js', "      await mark(offer.entry, 'watch', (d.action.title || verb(offer.cap)) + ' · ' + (offer.rec.label || offer.rec.key), d.action.id);", ''],
-  falseallclear: ['/today-canvas.js', '      } else if (broke && broke === all.length) {', '      } else if (false) {'],
+  falseallclear: ['/today-canvas.js', "        : broke && broke === all.length ? 'None of the checks", "        : false ? 'None of the checks"],
   tieconfirmed: ['/today-canvas.js', "    var ready = entry.rows.filter(function (r) { return !(Number(r.others) > 0) && !!r.readiness_id && !!r.right_label; });",
     "    var ready = entry.rows.filter(function (r) { return !!r.readiness_id && !!r.right_label; });"],
   capsaysall: ['/today-canvas.js', "        : ready.length > MATCH_CAP ? 'Confirm the first ' + MATCH_CAP : 'Confirm all ' + ready.length);",
     "        : 'Confirm all ' + ready.length);"],
-  nohero: ['/today-canvas.js', "        if (hero) {\n          var hi = el('img', 'tc-hero');", "        if (false) {\n          var hi = el('img', 'tc-hero');"],
+  nohero: ['/today-canvas.js', "    if (hero) {\n      var hi = el('img', 'tc-hero');", "    if (false) {\n      var hi = el('img', 'tc-hero');"],
   watchfailsaction: ['/today-canvas.js', "      d.watchError = 'Done, but SILO could not start watching the outcome.';",
     "      d.state = 'failed'; d.error = 'watch'; d.watchError = 'x';"],
   noreread: ['/today-canvas.js', "    delete S.cards[offer.rec.type + '|' + offer.rec.key];\n    await refresh();\n  }", "  }"],
   nochoices: ['/today-canvas.js', "      if (!r.ok && r.out && Array.isArray(r.out.choices) && r.out.choices.length) {", "      if (false) {"],
-  flushleft: ['/today-canvas.css', '  padding: 18px clamp(18px, 3.4vw, 46px) 90px;', '  padding: 18px 0 90px;'],
+  // A typed question with an & in it cut short on the way to Ask SILO.
+  cmdraw: ['/today-canvas.js', "encodeURIComponent(String(q).slice(0, 500))", 'String(q)'],
 };
 const MUT = process.env.TODAY_CANVAS_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -186,16 +165,17 @@ const CHECKS = [
   { check_key: 'bad.full', area_key: 'ops', title: 'Full', slot: 90, origin: 'silo', active: true, query: q('FULLPAGE') },
   { check_key: 'launch.tiny', area_key: 'launches', title: 'Launch extras', slot: 95, origin: 'silo', active: true, query: q('TINY') },
 ];
-// Ops has no area row, so it is filed under Other; Launches holds only a
-// $900 story, so it is drawn small and named in the quiet line.
+// Ops has no area row, so it is filed under Other and is not on the ring;
+// Launches holds only a $900 story, so it is drawn small. The areas arrive
+// out of slot order on purpose: the ring orders them itself.
 const AREAS = [
-  { area_key: 'stock', label: 'Stock and inventory', slot: 20, open_href: '/v2/inventory-overview.html', active: true },
+  { area_key: 'stock', label: 'Stock and inventory', slot: 30, open_href: '/v2/inventory-overview.html', active: true },
   { area_key: 'marketing', label: 'Marketing and ads', slot: 50, open_href: '/v2/marketing-overview.html', active: true },
   { area_key: 'sales', label: 'Sales and orders', slot: 40, open_href: '/v2/bi-sales-overview.html', active: true },
   { area_key: 'ap', label: 'Money owed', slot: 70, open_href: '/v2/request_manager.html', active: true },
   { area_key: 'launches', label: 'Launches', slot: 10, open_href: 'https://evil.example/', active: true },
   // No check is filed here: on the loop, it reads as not watched yet.
-  { area_key: 'purchasing', label: 'Purchasing and orders', slot: 30, open_href: '/v2/po-report.html', active: true },
+  { area_key: 'purchasing', label: 'Purchasing and orders', slot: 20, open_href: '/v2/po-report.html', active: true },
 ];
 const TYPES = [
   { record_type: 'product', company_entity_id: null, label: 'Product', target_table: null, active: true,
@@ -214,6 +194,16 @@ const IMG = 'https://cdn.example.com/backpack.jpg';
 // every value they return is written inline.
 const ANSWERS = (args) => {
   const s = String((args && args.query) || '');
+  // The cycle's hand-offs (silo_area_handoffs).
+  if (s.includes('HO_BREAK')) return [{ state: 'break', label: '13 launches, nothing linked', n: 13, open_href: '/v2/launch-calendar.html',
+    headline: '13 launches in the next 60 days have nothing linked to buy or sell.' }];
+  if (s.includes('HO_FLOW')) return [{ state: 'flow', label: null, n: 0, open_href: '/v2/po-report.html', headline: 'Every open purchase order is inside its expected date.' }];
+  if (s.includes('HO_NONSENSE')) return [{ state: 'probably fine', label: 'looks fine', n: 0, open_href: null, headline: 'x' }];
+  if (s.includes('HO_ERR')) return { __error: { message: 'relation does not exist' } };
+  if (s.includes('HO_WEAK')) return [{ state: 'weak', label: 'cash not stated', n: 1, open_href: '/v2/transactions.html',
+    headline: 'A connected balance mirrors its own pending rows, so cash cannot be stated beside the bills today.' }];
+  if (s.includes('HO_OFF')) return [{ state: 'break', label: 'cost on 2 of 9', n: 7, open_href: '/v2/product-margin.html',
+    headline: 'Unit cost is set on 2 of 9 products, so margin cannot close for the rest.' }];
   const head = (o) => Object.assign({ stake_usd: null, stake_label: null, forecast: null, as_of: new Date().toISOString(),
     records: [], watch: 'w', open_href: null }, o);
   if (s.includes('RUNWAY')) {
@@ -289,6 +279,11 @@ const TABLES = {
   silo_action_capabilities: CAPS,
   silo_today_marks: MARKS,
   silo_board_areas: AREAS,
+  silo_area_handoffs: [
+    ['launches', 'purchasing', 'HO_BREAK'], ['purchasing', 'stock', 'HO_FLOW'], ['stock', 'sales', 'HO_NONSENSE'],
+    ['sales', 'marketing', 'HO_ERR'], ['marketing', 'ap', 'HO_WEAK'], ['cost', 'close', 'HO_OFF'],
+  ].map(([f, t, m]) => ({ from_area: f, to_area: t, company_entity_id: null, active: true,
+    query: `select '${m}' as m from t where company_entity_id = {{company}}` })),
   silo_today_event_sources: [
     { table_name: 'payment_requests', area_key: 'ap', noun: 'payment request', nouns: 'payment requests', active: true },
     { table_name: 'shopify_orders', area_key: 'sales', noun: 'order', nouns: 'orders', active: true },
@@ -309,67 +304,96 @@ const READY = () => {
   return !!c && /^Read /.test(c.textContent) && !document.querySelector('.tc-live--busy');
 };
 const text = (page, sel) => page.$eval(sel, (e) => e.textContent.trim());
-const order = (page) => page.$$eval('.tc-rail .tc-chip', (ns) => ns.map((n) => n.dataset.open));
-// One screen: a story is brought into the stage by its own button.
-const openS = async (page, key) => {
-  await page.click('.tc-chip[data-open="' + key + '"]');
-  await page.waitForFunction((k) => !!document.querySelector('.tc-story[data-check="' + k + '"]'), key);
+const focusKey = (page) => page.evaluate(() => {
+  const n = document.querySelector('[data-head] [data-check]');
+  return n ? n.getAttribute('data-check') : null;
+});
+// The canvas re-draws as reads land; a press is dispatched, not aimed.
+const press = (page, sel) => page.evaluate((s) => document.querySelector(s).dispatchEvent(new MouseEvent('click', { bubbles: true })), sel);
+// A press that changes the focus lands after the view cross-over: wait for it.
+const moved = (page, from) => page.waitForFunction((k) => {
+  const n = document.querySelector('[data-head] [data-check]');
+  return (n ? n.getAttribute('data-check') : null) !== k;
+}, from, { timeout: 3000 });
+const next = async (page) => { const k = await focusKey(page); await page.click('.tc-nav [aria-label="Next"]'); await moved(page, k); };
+const key = async (page, name) => { const k = await focusKey(page); await page.keyboard.press(name); await moved(page, k); };
+// The order the focus walks: press → until it comes round again.
+const walk = async (page) => {
+  const seen = [await focusKey(page)];
+  for (let i = 0; i < 12; i++) {
+    if (!(await page.locator('.tc-nav [aria-label="Next"]').count())) break;
+    await next(page);
+    const k = await focusKey(page);
+    if (k === seen[0]) break;
+    seen.push(k);
+  }
+  return seen;
 };
-const home = async (page) => {
-  if (await page.locator('.tc-back').count()) await page.click('.tc-back');
-  await page.waitForFunction(() => !document.querySelector('.tc-stage--story'));
+// Bring one story into the focus the way a person would: → until it is there.
+const openS = async (page, key) => {
+  if (await page.locator('.tc-back').count()) {
+    await press(page, '.tc-back');
+    await page.waitForFunction(() => !!document.querySelector('[data-head] [data-check]'));
+  }
+  for (let i = 0; i < 12 && (await focusKey(page)) !== key; i++) await next(page);
+  if ((await focusKey(page)) !== key) throw new Error('could not bring ' + key + ' into focus');
 };
 const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
   .filter((x) => x.table === 'rpc:chat_run_readonly_query').map((x) => x.args.query));
+const kinds = (page) => page.$$eval('.tr-ring [data-area]', (ns) => ns.map((n) => n.getAttribute('data-area') + ':' + n.getAttribute('data-kind')));
+const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.getAttribute('class') || '').replace('tr-seg ', '')));
 
 (async () => {
   const suite = await startSuite({ viewport: { width: 1440, height: 900 }, transform });
   try {
     const page = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS }, edge: EDGE });
-    await page.waitForFunction(() => !!document.querySelector('.tc-rec-img'), null, { timeout: 8000 }).catch(() => {});
+    await page.waitForFunction(() => !!document.querySelector('.tc-hero, .tc-rec-img'), null, { timeout: 8000 }).catch(() => {});
 
-    // ── 1: biggest stake leads ─────────────────────────────────────────
-    R.test('the lead is the biggest stake, and a check with none ranks after', async () => {});
-    const ord = await order(page);
-    R.eq(ord[0], 'stock.runway', 'the biggest stake in dollars leads');
-    R.eq(ord[1], 'marketing.depth', 'the next stake is next, ahead of a lower slot with no stake');
-    R.ok('a check with no stake comes after every check that has one', ord.indexOf('sales.pace') > ord.indexOf('marketing.depth'));
-    R.eq(await text(page, '.tc-headline'), 'Taylor Backpack has 43 left and runs out in 3 days.', 'its headline is the page headline');
-    R.eq(await page.getAttribute('.tc-headline', 'data-open'), 'stock.runway', 'the headline opens its own story');
-    // The mockup's top: the headline with the picture of what it names beside
-    // it, said once -- the lead card below carries the evidence, not a copy.
-    R.eq(await page.getAttribute('.tc-top .tc-hero', 'src'), 'https://cdn.example.com/backpack.jpg',
-      'the lead names a product SILO has a picture of, so the picture sits beside the headline');
-    R.eq(await page.locator('.tc-story').count(), 0, 'one screen: no story is stacked below the business');
-    const fits = await page.evaluate(() => document.scrollingElement.scrollHeight - window.innerHeight);
-    R.ok('the business fits the window: nothing to scroll', fits <= 1, String(fits));
-    // A short window: the loop gives up height, the page never scrolls.
-    await page.setViewportSize({ width: 1440, height: 640 });
-    await page.waitForTimeout(150);
-    const fitsShort = await page.evaluate(() => document.scrollingElement.scrollHeight - window.innerHeight);
-    R.ok('a 640px-tall window still has nothing to scroll', fitsShort <= 1, String(fitsShort));
-    // And nothing is simply cut off below the window instead.
-    const lowest = await page.evaluate(() => Math.max(...['.tc-map', '.tc-map-svg', '.tc-stage-rest', '.tc-pane']
-      .map((q) => document.querySelector(q)).filter(Boolean).map((n) => n.getBoundingClientRect().bottom)));
-    R.ok('the loop and everything under it end inside the window', lowest <= 641, String(lowest));
+    // ── 1: one focus ───────────────────────────────────────────────────
+    R.test('the biggest stake leads, and ←/→ walk the rest in rank order', async () => {});
+    R.eq(await focusKey(page), 'stock.runway', 'the biggest stake in dollars is the focus');
+    R.eq(await text(page, '[data-head] .tc-headline'), 'Taylor Backpack has 43 left and runs out in 3 days. If nothing changes it is out by Dec 16.',
+      'its headline, with what happens if nothing changes said after it');
+    R.eq(await page.getAttribute('[data-head] .tc-hero', 'src'), IMG, 'the product it names is pictured beside it');
+    const ord = await walk(page);
+    R.eq(ord[1], 'marketing.depth', 'the next stake is next');
+    R.ok('a check with no stake comes after every check that has one',
+      ord.indexOf('sales.pace') > ord.indexOf('launch.tiny') && ord.indexOf('odd.shape') > ord.indexOf('launch.tiny'), JSON.stringify(ord));
+    R.ok('a story left and unmoved is not walked to', !ord.includes('money.bills'), JSON.stringify(ord));
+    R.has(await text(page, '.tc-nav'), '1 of 5 need you');
+    await key(page, 'ArrowRight');
+    R.eq(await focusKey(page), 'marketing.depth', 'the arrow keys walk it too');
+    await key(page, 'ArrowLeft');
+    R.eq(await focusKey(page), 'stock.runway');
+
+    R.test('one screen: nothing to scroll, nothing cut off', async () => {});
+    for (const h of [900, 640]) {
+      await page.setViewportSize({ width: 1440, height: h });
+      await page.waitForTimeout(200);
+      const m = await page.evaluate(() => {
+        const r = (s) => document.querySelector(s).getBoundingClientRect();
+        return { scroll: document.scrollingElement.scrollHeight - window.innerHeight, field: r('.tc-field').height,
+          cmd: r('.tc-cmd').bottom, pri: r('[data-head] [data-primary]').bottom, focus: r('.tc-focus').bottom, win: window.innerHeight };
+      });
+      R.ok(`${h}px tall: nothing to scroll`, m.scroll <= 1, JSON.stringify(m));
+      R.ok(`${h}px tall: the field has the room the window leaves`, m.field > 300, JSON.stringify(m));
+      R.ok(`${h}px tall: the command bar is in the window`, m.cmd <= m.win + 1, JSON.stringify(m));
+      R.ok(`${h}px tall: the press under the focus is never cut off`, m.pri <= m.focus + 1, JSON.stringify(m));
+    }
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.waitForTimeout(100);
+    await page.waitForTimeout(150);
 
     // ── 2: picture by shape ────────────────────────────────────────────
     R.test('the picture comes from the shape of the answer', async () => {});
     await openS(page, 'marketing.depth');
-    R.ok('depth drawn as two lines', await page.locator('[data-check="marketing.depth"] svg.tc-viz polyline').count() === 2);
-    R.eq(await page.locator('[data-check="marketing.depth"] .tc-open').count(), 0, 'another site never becomes a link');
-    R.ok('one story at a time: the business makes way for it', await page.locator('.tc-story').count() === 1
-      && await page.locator('.tc-map').isHidden());
+    R.ok('depth drawn as two lines', await page.locator('[data-head] svg.tc-viz polyline').count() === 2);
+    R.eq(await page.locator('[data-head] a[href^="https://evil"]').count(), 0, 'another site never becomes a link');
     await openS(page, 'odd.shape');
-    R.ok('an unknown shape is still drawn, as a table', await page.locator('[data-check="odd.shape"] table.tc-table').count() === 1);
-    R.has(await text(page, '[data-check="odd.shape"] .tc-h'), '<img', 'a hostile headline reads as the text it is');
+    R.ok('an unknown shape is still drawn, as a table', await page.locator('[data-head] table.tc-table').count() === 1);
+    R.has(await text(page, '[data-head] .tc-headline'), '<img', 'a hostile headline reads as the text it is');
     await openS(page, 'stock.runway');
-    R.ok('runway drawn as a picture', await page.locator('[data-check="stock.runway"] svg.tc-viz .tc-drain').count() === 1);
-    const fitsStory = await page.evaluate(() => document.scrollingElement.scrollHeight - window.innerHeight);
-    R.ok('a story fits the window too', fitsStory <= 1, String(fitsStory));
+    R.ok('runway drawn as a picture', await page.locator('[data-head] svg.tc-viz .tc-drain').count() === 1);
 
     // ── 3: record cards ────────────────────────────────────────────────
     R.test('a record a story names gets its own card', async () => {});
@@ -378,314 +402,313 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     const poQ = cardQs.find((s) => s.includes('CARD_PO')) || '';
     R.has(poQ, "array['O''Brien-K3']::text[]", "a record's name is quoted, its own quote doubled");
     R.ok('the placeholder is gone', !poQ.includes('{{keys}}') && !poQ.includes('{{company}}'));
-    R.eq(await page.getAttribute('[data-check="stock.runway"] .tc-rec-img', 'src'), IMG, 'the product photo is drawn');
-    R.eq(await page.locator('.tc-rec-img[src^="javascript"]').count(), 0, 'a non-https image never becomes an image');
-    R.ok('a card with no usable picture has a glyph instead', await page.locator('[data-check="stock.runway"] .tc-rec-glyph').count() >= 1);
-    R.has(await text(page, '[data-check="stock.runway"] .tc-fact--claim'), 'says Shipped',
-      'a status the record claims is drawn as a claim, not a fact');
+    R.eq(await page.getAttribute('[data-head] .tc-rec-img', 'src'), IMG, 'the product photo is drawn');
+    R.eq(await page.locator('img[src^="javascript"]').count(), 0, 'a non-https image never becomes an image');
+    R.ok('a card with no usable picture has a glyph instead', await page.locator('[data-head] .tc-rec-glyph').count() >= 1);
+    R.has(await text(page, '[data-head] .tc-fact--claim'), 'says Shipped', 'a status the record claims is drawn as a claim, not a fact');
 
-    // ── 4: counted, not dropped ────────────────────────────────────────
+    // ── 4: counted ─────────────────────────────────────────────────────
     R.test('a broken, failed or truncated check is counted', async () => {});
     const quiet = (await page.$$eval('.tc-quiet', (ns) => ns.map((n) => n.textContent))).join(' | ');
     R.has(quiet, '3 checks could not be read', 'contract broken + query failed + full page = 3');
-    R.ok('a truncated answer is never drawn', await page.locator('[data-check="bad.full"]').count() === 0);
+    R.ok('a truncated answer is never walked to', !ord.includes('bad.full'));
     R.has(await text(page, '[data-clock]'), '3 could not be read');
 
     // ── 5: decisions ───────────────────────────────────────────────────
     R.test('a decision quiets a story only while its watch holds', async () => {});
-    R.eq(await page.locator('[data-open="money.bills"]').count(), 0, 'left, and nothing moved: quiet');
     R.has(quiet, '1 story is left until it moves');
     await openS(page, 'sales.pace');
-    R.has(await text(page, '[data-check="sales.pace"] .tc-reopened'), 'Reopened', 'left, but it moved: back, saying so');
-    R.eq(await page.locator('[data-check="sales.pace"] .tc-open').count(), 0, 'a path that climbs out of /v2/ never becomes a link');
+    R.has(await text(page, '[data-head] .tc-reopened'), 'Reopened', 'left, but it moved: back, saying so');
+    R.eq(await page.locator('[data-head] a[href*="secret"]').count(), 0, 'a path that climbs out of /v2/ never becomes a link');
     await openS(page, 'stock.runway');
 
     // ── 7: scope, text, links ──────────────────────────────────────────
     R.test('every query is scoped, hostile text is text, links are our own', async () => {});
     const all = await queries(page);
     R.ok('every query names the active company', all.length > 0 && all.every((s) => s.includes(`'${CO.id}'::uuid`) && !s.includes('{{company}}')));
-    R.ok('a hostile headline renders as text', await page.evaluate(() => !window.__PWNED__
-      && !document.querySelector('.tc-story img[onerror]')));
-    R.eq(await page.getAttribute('[data-check="stock.runway"] .tc-open', 'href'), '/v2/inventory.html?q=Taylor', 'our own page links');
-    await home(page);
+    R.ok('the hand-offs are read as the reader, through the same engine', ['HO_BREAK', 'HO_WEAK', 'HO_OFF'].every((m) => all.some((s) => s.includes(m))));
+    R.ok('a hostile headline renders as text', await page.evaluate(() => !window.__PWNED__ && !document.querySelector('img[onerror]')));
+    R.eq(await page.locator('[data-head] a[href="/v2/inventory.html?q=Taylor"]').count(), 1, 'its own page is one press away');
 
-    // ── 10: the business loop ──────────────────────────────────────────
-    R.test('the loop draws the whole business, stories sized by stake', async () => {});
-    const areas = await page.$$eval('[data-area]:not([data-leaving])', (ns) => ns.map((n) => n.getAttribute('data-area') + ':' + n.getAttribute('data-kind')));
-    R.ok('stock, marketing and Other are stories on the loop', ['stock:story', 'marketing:story', '_other:story'].every((k) => areas.includes(k)), JSON.stringify(areas));
-    R.ok('an area whose stories state no dollar figure is still a story', areas.includes('sales:story'), JSON.stringify(areas));
-    R.ok('an area holding only $900 is drawn small, not by its stake', areas.includes('launches:small')
-      && await page.$eval('[data-area="launches"] .tc-area-ring', (c) => +c.getAttribute('r')) <= 30, JSON.stringify(areas));
-    R.ok('an area whose only story was left reads left, never clear', areas.includes('ap:left'), JSON.stringify(areas));
-    R.ok('an area no check watches is on the loop, as not watched yet', areas.includes('purchasing:blind'), JSON.stringify(areas));
-    R.eq(areas.length, 7, 'every area once, and Other');
-    R.has(await text(page, '.tc-map-side'), 'Under $2,500: Launches $900', 'the small story is named in the quiet line');
-    const radii = await page.evaluate(() => ({
-      stock: +document.querySelector('[data-area="stock"] .tc-area-ring').getAttribute('r'),
-      sales: +document.querySelector('[data-area="sales"] .tc-area-ring').getAttribute('r') }));
-    R.ok('the biggest stake draws biggest', radii.stock > radii.sales, JSON.stringify(radii));
-    R.eq(await page.locator('.tc-wire').count(), 2, 'two hand-offs: the two records drawn areas share, and no more');
-    R.has(await text(page, '.tc-map-wires'), "O'Brien-K3", 'labelled with the record it is');
-    R.has(await text(page, '.tc-map-wires'), 'Only here', 'a record with no card is labelled with its own key');
-    R.eq(await text(page, '.tc-hub-v'), '7 loops · 5 need you · 2 shared records');
-    await page.waitForTimeout(900);
-    const spot = await page.$eval('[data-area="stock"]', (g) => g.style.transform);
-    R.ok('the heaviest area has left the hub for its place on the loop', !/500px,\s*280px/.test(spot), spot);
-    const before = await page.$('[data-area="stock"]');
-    // A focus change redraws the whole page; the loop must keep its nodes.
-    await page.evaluate(() => window.SiloTodayLoop.focus(null));
-    await page.waitForTimeout(100);
-    R.ok('an area kept between draws is the same node, so it can travel',
-      await before.evaluate((g) => g.isConnected && !g.getAttribute('data-leaving')));
-
-    R.test('tapping an area zooms into its loop and filters the stories', async () => {});
-    await page.dispatchEvent('[data-area="marketing"]', 'click');
-    await page.waitForFunction(() => !document.querySelector('.tc-map-back').hidden);
-    R.ok('only the zoomed area\'s stories are on the page',
-      await page.locator('.tc-chip[data-open="odd.shape"]').count() === 0
-      && await page.locator('.tc-chip[data-open="marketing.depth"]').count() === 1);
-    R.has(await text(page, '.tc-map-side'), 'Marketing and ads loop');
-    R.eq(await text(page, '.tc-headline'), 'Discounts ran 18.5% of gross this week against 15.6% last year.',
-      'zoomed in, the loop\'s own biggest story leads the page');
-    R.eq(await page.locator('.tc-chip[data-open="stock.runway"]').count(), 0, 'and another loop\'s story is not offered as its lead');
-    R.eq(await page.getAttribute('.tc-map-side .tc-open', 'href'), '/v2/marketing-overview.html', 'it opens the page that owns the area');
-    await page.click('.tc-map-back');
-    await page.waitForFunction(() => document.querySelector('.tc-map-back').hidden);
-    R.ok('the whole business comes back', await page.locator('.tc-chip[data-open="odd.shape"]').count() === 1);
-    R.test('an area born mid-read lands where the LAST read put it', async () => {});
-    await page.evaluate(() => {
-      const L = window.SiloTodayLoop;
-      const mk = (k, a, st) => ({ check: { check_key: k, area_key: a, title: k }, rows: [{ stake_usd: st, headline: 'h', watch: 'w' }], records: [] });
-      const areas = [{ area_key: 'zz1', label: 'Zed one', slot: 1 }, { area_key: 'zz2', label: 'Zed two', slot: 2 }];
-      L.draw([mk('x1', 'zz1', 9000)], areas);                       // alone: the hub
-      L.draw([mk('x1', 'zz1', 9000), mk('x2', 'zz2', 5000)], areas); // two: its place
+    // ── 10: the cycle ──────────────────────────────────────────────────
+    R.test('the ring is the whole business, in the order work moves through it', async () => {});
+    const k = await kinds(page);
+    R.eq(k.map((x) => x.split(':')[0]).join(' '), 'launches purchasing stock sales marketing ap', 'slot order, whatever order the rows came in');
+    R.ok('stories, sized by stake', ['stock:story', 'marketing:story', 'sales:story'].every((x) => k.includes(x)), JSON.stringify(k));
+    R.ok('an area holding only $900 is drawn small', k.includes('launches:small'), JSON.stringify(k));
+    R.ok('an area whose only story was left reads left, never clear', k.includes('ap:left'), JSON.stringify(k));
+    R.ok('an area no check watches says so', k.includes('purchasing:blind'), JSON.stringify(k));
+    R.has(await text(page, '.tr-ring [data-area="purchasing"]'), 'not watched yet');
+    R.eq(await page.locator('.tr-ring [data-area="_other"]').count(), 0, 'a story filed under no area is in the walk, not on the ring');
+    const rr = await page.evaluate(() => ({ stock: +document.querySelector('.tr-ring [data-area="stock"] .tr-dot').getAttribute('r'),
+      sales: +document.querySelector('.tr-ring [data-area="sales"] .tr-dot').getAttribute('r') }));
+    R.ok('the biggest stake draws biggest', rr.stock > rr.sales, JSON.stringify(rr));
+    await page.waitForTimeout(700);
+    const top = await page.evaluate(() => {
+      const ys = [...document.querySelectorAll('.tr-ring [data-area] .tr-dot')].map((c) => [c.closest('[data-area]').getAttribute('data-area'), +c.getAttribute('cy')]);
+      ys.sort((a, b) => a[1] - b[1]);
+      return ys[0][0];
     });
-    await page.waitForTimeout(200);
-    const born = await page.$eval('[data-area="zz1"]', (g) => g.style.transform);
-    R.ok('not pinned at the hub by the first read', !/500px,\s*280px/.test(born), born);
-    await page.evaluate(() => window.SiloTodayLoop.focus(null));
-    await page.waitForFunction(() => !document.querySelector('[data-area="zz1"]:not([data-leaving])'));
+    R.eq(top, 'stock', 'the area in focus has turned to the top');
+    R.ok('and is marked', await page.locator('.tr-ring .tr-area--on[data-area="stock"]').count() === 1);
 
-    R.test('an area with nothing in it zooms and says what is true of it', async () => {});
-    await page.dispatchEvent('[data-area="purchasing"]', 'click');
-    await page.waitForFunction(() => !document.querySelector('.tc-map-back').hidden);
-    R.has(await text(page, '.tc-map-side'), 'Nothing watches this yet.');
-    R.eq(await text(page, '.tc-empty--area'), 'Nothing watches Purchasing and orders yet.', 'the page says the same, and holds');
-    R.eq(await page.getAttribute('.tc-map-side .tc-open', 'href'), '/v2/po-report.html');
-    await page.dispatchEvent('[data-area="ap"]', 'click');
-    await page.waitForFunction(() => /Money owed loop/.test(document.querySelector('.tc-map-side').textContent));
-    R.has(await text(page, '.tc-map-side'), '1 story left until it moves · 1 check watching');
-    R.eq(await text(page, '.tc-empty--area'), 'What Money owed raised has been left, and has not moved since.');
-    await page.click('.tc-map-back');
-    await page.waitForFunction(() => document.querySelector('.tc-map-back').hidden);
+    R.test('a hand-off is drawn only as its declared query measured it', async () => {});
+    const sg = await segs(page);
+    R.eq(sg.filter((c) => /tr-seg--break/.test(c)).length, 2, 'the break is a real gap: two halves either side of its marker');
+    R.eq(await text(page, '.tr-gap[data-gap="launches>purchasing"]'), '13 launches, nothing linked');
+    R.eq(sg.filter((c) => /tr-seg--flow/.test(c)).length, 1, 'only the hand-off measured as flowing moves');
+    R.eq(sg.filter((c) => /tr-seg--weak/.test(c)).length, 1, 'the weak one is amber');
+    R.has(await text(page, '.tr-weak[data-gap="marketing>ap"]'), 'cash not stated');
+    R.eq(sg.filter((c) => /tr-seg--unread/.test(c)).length, 2, 'a failed read and a state nobody defined are both "not read"');
+    R.eq(sg.filter((c) => /tr-seg--none/.test(c)).length, 1, 'a pair nobody declared is a plain line, never flowing');
+    R.eq(await text(page, '[data-breaks]'), '2 breaks in the loop', 'every break counted, one between areas this workspace does not draw too');
 
-    R.test('a story\'s dot on the loop brings that story into view', async () => {});
-    await page.dispatchEvent('[data-area="marketing"] [data-check="marketing.depth"]', 'click');
-    await page.waitForFunction(() => !!document.querySelector('.tc-story[data-check="marketing.depth"]'));
-    R.ok('the story morphs into the stage, the loop makes way', await page.locator('.tc-map').isHidden());
-    await home(page);
+    R.test('pressing a break brings it into the centre', async () => {});
+    await press(page, '.tr-gap[data-gap="launches>purchasing"]');
+    await page.waitForFunction(() => !!document.querySelector('[data-gap-focus="launches>purchasing"]'));
+    R.has(await text(page, '[data-head] .tc-ctx'), 'Launches → Purchasing and orders · broken hand-off');
+    R.eq(await text(page, '[data-head] .tc-headline'), '13 launches in the next 60 days have nothing linked to buy or sell.');
+    R.eq(await page.getAttribute('[data-head] [data-primary]', 'href'), '/v2/launch-calendar.html', 'the page that owns the fix');
+    R.has(await text(page, '[data-head] .tc-gain'), '13 stuck here');
+    R.ok('the ring marks it', await page.locator('.tr-gap--on[data-gap="launches>purchasing"]').count() === 1);
+    await page.click('[data-breaks]');
+    await page.waitForFunction(() => !!document.querySelector('[data-gap-focus="cost>close"]'));
+    R.has(await text(page, '[data-head] .tc-ctx'), 'cost → close', 'the break off the ring is reached from the count, named by its keys');
+    await page.keyboard.press('Escape');
+    await page.waitForFunction(() => !document.querySelector('[data-gap-focus]'));
+    R.eq(await focusKey(page), 'stock.runway', 'Escape is back to what needs you');
+
+    R.test('pressing an area says what is true of it', async () => {});
+    await press(page, '.tr-ring [data-area="purchasing"]');
+    await page.waitForFunction(() => !!document.querySelector('[data-area-focus="purchasing"]'));
+    R.eq(await text(page, '[data-head] .tc-headline'), 'Nothing watches Purchasing and orders yet.');
+    R.has(await text(page, '[data-head] [data-primary]'), 'Ask SILO to watch Purchasing and orders');
+    await press(page, '.tr-ring [data-area="ap"]');
+    await page.waitForFunction(() => !!document.querySelector('[data-area-focus="ap"]'));
+    R.eq(await text(page, '[data-head] .tc-headline'), 'What Money owed raised has been left, and has not moved since.');
+    await press(page, '.tr-ring [data-area="marketing"]');
+    await page.waitForFunction(() => document.querySelector('[data-head] [data-check="marketing.depth"]'));
+    R.ok('an area with a story brings its story into the centre', true);
+    await openS(page, 'stock.runway');
     R.eq(await page.locator('.tc-banner').count(), 0, 'a first visit announces nothing');
     const seen = await page.evaluate(() => localStorage.getItem('silo.today.canvas.seen.v1') || '');
     R.ok('what it remembers between visits is a digest, never the answer', seen.length > 0 && !seen.includes('457263') && !seen.includes('18.5'), seen.slice(0, 120));
 
-    // ── 10d: live ──────────────────────────────────────────────────────
+    // ── 11: live ───────────────────────────────────────────────────────
     R.test('what happens in SILO crosses the canvas as it happens', async () => {});
     await page.waitForFunction(() => / · live$/.test(document.querySelector('[data-clock]').textContent));
     const sub = await page.evaluate(() => (window.__CHANNELS__ || []).map((c) => c.subs.map((x) => x.filter))[0][0]);
     R.eq(sub.table, 'silo_today_events', 'it listens to the events table');
     R.eq(sub.filter, `company_entity_id=eq.${CO.id}`, 'and only to its own workspace');
-    const billsBefore = (await queries(page)).filter((q) => q.includes("BILLS")).length;
-    const runwayBefore = (await queries(page)).filter((q) => q.includes('RUNWAY')).length;
+    const count = async (m) => (await queries(page)).filter((q) => q.includes(m)).length;
+    const before = { bills: await count('BILLS'), runway: await count('RUNWAY'), weak: await count('HO_WEAK'), brk: await count('HO_BREAK') };
     await page.evaluate((co) => {
       const ev = (t, op, n, person) => window.__EMIT__('silo_today_events',
         { company_entity_id: co, table_name: t, area_key: null, op, row_count: n, by_person: person });
       ev('payment_requests', 'update', 3, false);
-      ev('payment_requests', 'update', 4, false);                     // same burst: one banner
+      ev('payment_requests', 'update', 4, false);
       ev('payment_requests', 'insert', 1, true);
-      ev('not_a_source', 'insert', 9, false);                          // never announced
+      ev('not_a_source', 'insert', 9, false);
       window.__EMIT__('silo_today_events', { company_entity_id: '99999999-9999-9999-9999-999999999999',
         table_name: 'payment_requests', op: 'insert', row_count: 5, by_person: false });
     }, CO.id);
-    R.ok('the area it touched pulses on the loop', await page.locator('[data-area="ap"].tc-area-g--ping').count() === 1);
+    R.ok('the area it touched pulses on the ring', await page.locator('.tr-ring [data-area="ap"].tr-area--ping').count() === 1);
     await page.waitForFunction(() => document.querySelectorAll('.tc-banner--live').length >= 2);
     await page.waitForTimeout(400);
     const live = await page.$$eval('.tc-banner--live', (ns) => ns.map((n) => n.textContent));
-    R.eq(live.length, 2, 'one banner per table and writer, the burst coalesced: ' + JSON.stringify(live));
+    R.eq(live.length, 2, 'one banner per table and writer: ' + JSON.stringify(live));
     R.ok('a sync burst is counted whole and named by its area', live.some((t) => t.includes('Money owed') && t.includes('A sync updated 7 payment requests')), JSON.stringify(live));
     R.ok('a person\'s write reads as theirs', live.some((t) => t.includes('1 payment request added')), JSON.stringify(live));
     R.ok('nothing from another workspace or an unknown table', !live.some((t) => /\b5\b|9/.test(t)), JSON.stringify(live));
     await page.waitForFunction((n) => (window.__QUERIES__ || []).filter((x) => x.table === 'rpc:chat_run_readonly_query'
-      && String(x.args.query).includes('BILLS')).length > n, billsBefore);
-    R.eq((await queries(page)).filter((q) => q.includes('RUNWAY')).length, runwayBefore, 'only the touched area\'s checks re-read');
+      && String(x.args.query).includes('BILLS')).length > n, before.bills);
+    await page.waitForTimeout(300);
+    R.eq(await count('RUNWAY'), before.runway, 'only the touched area\'s checks re-read');
+    R.ok('the hand-off into the touched area re-reads', await count('HO_WEAK') > before.weak);
+    R.eq(await count('HO_BREAK'), before.brk, 'and no other');
+    R.has(await text(page, '[data-now]'), '1 payment request added', 'the line under the field says what just happened');
     await page.click('.tc-banner--live:has-text("A sync updated")');
-    await page.waitForFunction(() => !document.querySelector('.tc-map-back').hidden);
-    R.has(await text(page, '.tc-map-side'), 'Money owed loop', 'pressing a live banner zooms to its area');
-    await page.click('.tc-map-back');
+    await page.waitForFunction(() => !!document.querySelector('[data-area-focus="ap"]'));
+    R.ok('pressing a live banner brings its area into the centre', true);
+    await page.keyboard.press('Escape');
     await page.evaluate(() => document.querySelectorAll('.tc-banner').forEach((b) => b.remove()));
 
-    // ── 6: In motion ───────────────────────────────────────────────────
+    // ── 6: SILO and the person ─────────────────────────────────────────
     R.test('SILO offers what the records allow, and nothing runs without a press', async () => {});
-    const offers = await page.$$eval('.tc-card--offer p', (ns) => ns.map((n) => n.textContent));
-    R.ok('an offer for each capability on the PO the lead names', offers.includes("Move the purchase order · O'Brien-K3")
-      && offers.includes("Send the purchase order · O'Brien-K3"), JSON.stringify(offers));
-    R.ok('nothing for a table no record here lives on', !offers.some((o) => /task/.test(o)));
+    await openS(page, 'stock.runway');
+    R.eq(await text(page, '[data-head] [data-primary]'), "Move the purchase order · O'Brien-K3", 'the first thing the PO\'s capabilities allow');
+    R.eq(await page.locator('[data-head] .tc-row .tc-gh:has-text("Send the purchase order · O\'Brien-K3")').count(), 1, 'and the other, beside it');
+    R.eq(await page.locator('[data-head] .tc-row :text("task")').count(), 0, 'nothing for a table no record here lives on');
     R.eq(await page.evaluate(() => (window.__EDGE_CALLS__ || []).length), 0, 'nothing called before a press');
-    await page.click('.tc-card--offer:has-text("Move the purchase order") button');
-    await page.waitForFunction(() => !!document.querySelector('.tc-choices button'));
+    await page.click('[data-head] [data-primary]');
+    await page.waitForFunction(() => !!document.querySelector('[data-head] .tc-choices button'));
     let calls = await page.evaluate(() => window.__EDGE_CALLS__);
-    R.eq(calls[0].body.mode, 'draft', 'Prepare asks for a DRAFT');
+    R.eq(calls[0].body.mode, 'draft', 'the press asks for a DRAFT');
     R.eq(calls[0].body.capability, 'set_po_status');
     R.eq(calls[0].body.target, "O'Brien-K3", 'about the record the story named');
     R.eq(calls[0].headers.apikey, 'fake-anon-key', 'carrying the project key the gateway needs');
-    await page.click('.tc-choices button:has-text("Received")');
-    await page.waitForFunction(() => !!document.querySelector('.tc-card--ready .bcn-btn--primary'));
+    await page.click('[data-head] .tc-choices button:has-text("Received")');
+    await page.waitForFunction(() => /Approve/.test((document.querySelector('[data-head] [data-primary]') || {}).textContent || ''));
     calls = await page.evaluate(() => window.__EDGE_CALLS__);
     R.eq(JSON.stringify(calls[1].body.inputs), '{"value":"Received"}', 'the answer goes back with the draft');
     await page.waitForTimeout(300);
-    R.eq(await page.evaluate(() => window.__EDGE_CALLS__.length), 2, 'a prepared card waits for Approve');
-    R.has(await text(page, '.tc-card--ready'), 'Nothing changes until you press');
-    await page.click('.tc-card--ready .bcn-btn--primary');
-    await page.waitForFunction(() => !!document.querySelector('.tc-card--done'));
+    R.eq(await page.evaluate(() => window.__EDGE_CALLS__.length), 2, 'a draft waits for its second press');
+    R.ok('the draft is shown in full before that press', await page.locator('[data-head] .tc-sheet--draft').count() === 1);
+    await page.click('[data-head] [data-primary]');
+    await page.waitForFunction(() => !!document.querySelector('[data-head] .tc-done-state'));
     calls = await page.evaluate(() => window.__EDGE_CALLS__);
-    R.eq(calls[2].body.action_id, 'act-1', 'Approve runs that card and nothing else');
+    R.eq(calls[2].body.action_id, 'act-1', 'the second press runs that card and nothing else');
     const watch = await page.evaluate(() => (window.__QUERIES__ || [])
       .filter((x) => x.table === 'silo_today_marks' && x._op === 'insert').map((x) => x.rows));
     R.eq(watch.length, 1, 'once done, SILO watches the outcome');
     R.eq(watch[0].kind, 'watch');
     R.eq(watch[0].watch_value, '43', 'against the value the story read when it acted');
-    await page.waitForFunction(() => /it has moved/.test(document.querySelector('[data-motion]').textContent));
-    R.has(await text(page, '[data-motion]'), 'Watching · it has moved', 'the outcome is READ after the action, not assumed');
-    await openS(page, 'stock.runway');
-    R.has(await text(page, '[data-check="stock.runway"] .tc-rec:nth-child(2)'), 'says Received',
-      'and the card of the record acted on is read again');
+    await page.click('[data-done]');
+    await page.waitForFunction(() => /it has moved/.test(document.querySelector('[data-donepop]').textContent));
+    R.has(await text(page, '[data-donepop]'), 'Watching · it has moved', 'the outcome is READ after the action, not assumed');
+    await page.click('[data-done]');
+    R.ok('and the card of the record acted on is read again',
+      (await queries(page)).filter((s) => s.includes('CARD_PO')).length >= 2);
+
     R.test('a check that moved on a re-read slides in a banner', async () => {});
     await page.waitForFunction(() => !!document.querySelector('.tc-banner--moved'), null, { timeout: 4000 }).catch(() => {});
     R.has(await text(page, '.tc-banners'), 'Taylor Backpack has 43 left', 'the banner carries the new headline');
-    R.has(await text(page, '[data-check="stock.runway"] .tc-story-head'), 'Moved', 'and the story is tagged');
-    R.has(await text(page, '.tc-chip[data-open="stock.runway"]'), 'Moved', 'and so is its button');
-    await home(page);
+    R.has(await text(page, '[data-head] .tc-ctx'), 'Moved', 'and the story is tagged');
+    await openS(page, 'marketing.depth');
     await page.click('.tc-banner--moved');
-    await page.waitForFunction(() => !!document.querySelector('.tc-story[data-check="stock.runway"]'));
-    R.ok('pressing the banner brings its story into view', true);
+    await page.waitForFunction(() => document.querySelector('[data-head] [data-check="stock.runway"]'));
+    R.ok('pressing the banner brings its story into the centre', true);
 
     R.test('"Leave it" remembers the decision and the story goes quiet', async () => {});
     await openS(page, 'marketing.depth');
-    await page.click('[data-check="marketing.depth"] .tc-leave');
-    await page.waitForFunction(() => !document.querySelector('[data-check="marketing.depth"]'));
+    await page.click('[data-head] .tc-row .tc-gh:has-text("Leave it")');
+    await page.waitForFunction(() => !document.querySelector('[data-head] [data-check="marketing.depth"]'));
     const dec = await page.evaluate(() => (window.__QUERIES__ || [])
       .filter((x) => x.table === 'silo_today_marks' && x._op === 'insert').map((x) => x.rows).pop());
     R.eq(dec.kind, 'decision');
     R.eq(dec.watch_value, '18.5', 'held against the value it was left at');
     R.eq(dec.company_entity_id, CO.id);
+    await page.click('[data-done]');
     R.ok('only your own decision offers to bring it back',
-      await page.locator('.tc-card--decided:has-text("by a teammate") button').count() === 0
-      && await page.locator('.tc-card--decided:has-text("by you") button').count() >= 1);
+      await page.locator('.tc-pop-i:has-text("by a teammate") button').count() === 0
+      && await page.locator('.tc-pop-i:has-text("by you") button').count() >= 1);
+    await page.click('[data-done]');
+
+    // ── 9: layout ──────────────────────────────────────────────────────
+    R.test('indented like the page title', async () => {});
+    const lefts = await page.evaluate(() => ({
+      title: document.querySelector('.bcn-header-title').getBoundingClientRect().left,
+      bar: document.querySelector('.tc-bar-top').getBoundingClientRect().left,
+    }));
+    R.ok('the top line starts no further left than the title', lefts.bar >= lefts.title - 1, JSON.stringify(lefts));
+
+    R.test('the command bar takes the question to Ask SILO, whole', async () => {});
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k');
+    R.ok('Ctrl/⌘ K puts the cursor in it', await page.evaluate(() => document.activeElement && document.activeElement.closest('.tc-cmd') !== null));
+    await page.keyboard.type('sales & returns this week');
+    // Ask SILO tidies its own address once it has the question, so read the
+    // address the press asked for, not the one the page ends on.
+    const [req] = await Promise.all([page.waitForRequest((r) => /silo-chat\.html/.test(r.url()), { timeout: 5000 }).catch(() => null),
+      page.keyboard.press('Enter')]);
+    R.has(req ? req.url() : '', '/v2/silo-chat.html?q=sales%20%26%20returns%20this%20week', 'the whole question, encoded');
+    await page.close();
 
     // ── 6b: the action ran, so it stays done ──────────────────────────
     R.test('a watch that cannot be saved never turns a done action into "Not done"', async () => {});
     const wf = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS }, edge: {
         'silo-action-run': [
+          { body: { ok: true, action: { id: 'act-9', title: 'Send the PO', to: 'orders@factory.example', subject: 'PO 318',
+            body: 'Hi team,\n\nCan you send tracking today?', via: 'Gmail · ops', po_name: 'PO 318' } } },
+          { body: { ok: true, status: 'done', message: 'Sent' } },
+        ] } });
+    await wf.click('[data-head] .tc-row .tc-gh:has-text("Send the purchase order")');
+    await wf.waitForFunction(() => !!document.querySelector('[data-head] .tc-sheet--draft'));
+    R.has(await text(wf, '[data-head] .tc-sheet--draft'), 'orders@factory.example', 'the email is shown: to whom');
+    R.has(await text(wf, '[data-head] .tc-sheet--draft'), 'Can you send tracking today?', 'and what it says');
+    R.eq(await text(wf, '[data-head] [data-primary]'), 'Send from Gmail · ops↵', 'the press says where it sends from');
+    await wf.click('[data-head] [data-primary]');
+    await wf.waitForFunction(() => !!document.querySelector('[data-head] .tc-done-state'));
+    R.eq(await wf.locator('[data-head] .tc-reopened--bad').count(), 0, 'no "Not done" for an action that ran');
+    R.has(await text(wf, '[data-head] .tc-done-state'), 'Sent', 'it says it is done');
+    await wf.close();
+    const wf2 = await suite.open('/v2/today.html', TABLES,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS }, edge: {
+        'silo-action-run': [
           { body: { ok: true, action: { id: 'act-9', title: 'Send the PO' } } },
           { body: { ok: true, status: 'done', message: 'Sent' } },
         ] } });
-    await wf.evaluate(() => { window.__FAIL_WRITES__ = [{ table: 'silo_today_marks', code: '57014', times: 1 }]; });
-    await wf.click('.tc-card--offer:has-text("Send the purchase order") button');
-    await wf.waitForFunction(() => !!document.querySelector('.tc-card--ready .bcn-btn--primary'));
-    await wf.click('.tc-card--ready .bcn-btn--primary');
-    await wf.waitForFunction(() => !!document.querySelector('.tc-card--done'));
-    R.eq(await wf.locator('.tc-card--failed').count(), 0, 'no "Not done" for an action that ran');
-    R.has(await text(wf, '.tc-card--done'), 'could not start watching', 'the watch failure is said on its own');
-    await wf.close();
+    await wf2.evaluate(() => { window.__FAIL_WRITES__ = [{ table: 'silo_today_marks', code: '57014', times: 1 }]; });
+    await wf2.click('[data-head] .tc-row .tc-gh:has-text("Send the purchase order")');
+    await wf2.waitForFunction(() => /Approve/.test((document.querySelector('[data-head] [data-primary]') || {}).textContent || ''));
+    await wf2.click('[data-head] [data-primary]');
+    await wf2.waitForFunction(() => !!document.querySelector('[data-head] .tc-done-state'));
+    R.eq(await wf2.locator('[data-head] .tc-reopened--bad').count(), 0, 'a failed watch never reads as "Not done"');
+    R.has(await text(wf2, '[data-head] .tc-done-state'), 'could not start watching', 'the watch failure is said on its own');
+    await wf2.close();
 
-    R.test('two mailboxes: Prepare offers the choice and sends it back', async () => {});
+    R.test('two mailboxes: the press offers the choice and sends it back', async () => {});
     const mb = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS }, edge: {
         'silo-action-run': [
           { status: 409, body: { error: 'Two mailboxes can send this. Which one?', choices: ['Gmail · ops', 'Outlook · buying'] } },
           { body: { ok: true, action: { id: 'act-7', title: 'Send the PO' } } },
         ] } });
-    await mb.click('.tc-card--offer:has-text("Send the purchase order") button');
-    await mb.waitForFunction(() => document.querySelectorAll('.tc-choices button').length === 2);
-    R.has(await text(mb, '.tc-card--ready'), 'Which one?', 'the refusal reads as the question it is');
-    await mb.click('.tc-choices button:has-text("Outlook · buying")');
-    await mb.waitForFunction(() => !!document.querySelector('.tc-card--ready .bcn-btn--primary'));
+    await mb.click('[data-head] .tc-row .tc-gh:has-text("Send the purchase order")');
+    await mb.waitForFunction(() => document.querySelectorAll('[data-head] .tc-choices button').length === 2);
+    R.has(await text(mb, '[data-head] .tc-sheet'), 'Which one?', 'the refusal reads as the question it is');
+    await mb.click('[data-head] .tc-choices button:has-text("Outlook · buying")');
+    await mb.waitForFunction(() => /Approve/.test((document.querySelector('[data-head] [data-primary]') || {}).textContent || ''));
     const mbCalls = await mb.evaluate(() => window.__EDGE_CALLS__);
     R.eq(mbCalls[1].body.inputs.connection, 'Outlook · buying', 'the mailbox chosen goes back as the connection');
+    R.eq(mbCalls[1].body.capability, 'send_po_email', 'for the card that was pressed, not the first one offered');
     await mb.close();
 
-    // ── 9: layout ──────────────────────────────────────────────────────
-    R.test('indented like the page title', async () => {});
-    const lefts = await page.evaluate(() => ({
-      title: document.querySelector('.bcn-header-title').getBoundingClientRect().left,
-      head: document.querySelector('.tc-headline').getBoundingClientRect().left,
-    }));
-    R.ok('the headline starts no further left than the title', lefts.head >= lefts.title - 1, JSON.stringify(lefts));
-    await page.close();
-
-    R.test('no overflow at 390px', async () => {});
-    const phone = await suite.context.newPage();
-    await phone.setViewportSize({ width: 390, height: 900 });
-    await phone.close();
+    R.test('at 390px: the cycle is a list with its breaks, and nothing overflows', async () => {});
     const narrow = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS } });
     await narrow.setViewportSize({ width: 390, height: 900 });
-    await narrow.waitForTimeout(200);
+    await narrow.waitForTimeout(300);
     R.ok('no horizontal overflow', await narrow.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+    R.ok('the ring gives way to the list', await narrow.locator('.tr-ring').isHidden() && await narrow.locator('.tr-list').isVisible());
+    const items = await narrow.$$eval('.tr-list > li > button', (ns) => ns.map((n) => n.getAttribute('data-area') || ('gap:' + n.getAttribute('data-gap'))));
+    R.eq(items.slice(0, 3).join(' '), 'launches gap:launches>purchasing purchasing', 'the break sits between the two areas it breaks');
     await narrow.close();
 
     // ── 4b: nothing readable is not an all-clear ───────────────────────
     R.test('a page that read nothing never says nothing needs you', async () => {});
     const bad = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ALL_BAD } });
-    R.has(await text(bad, '.tc-empty'), 'None of the checks could be read');
+    R.has(await text(bad, '[data-head]'), 'None of the checks could be read');
     await bad.waitForTimeout(1600);
     R.eq(await bad.locator('.tc-banner--gone').count(), 0, 'a check that failed is never announced as gone quiet');
-    const badKinds = await bad.$$eval('[data-area]:not([data-leaving])', (ns) => ns.map((n) => n.getAttribute('data-area') + ':' + n.getAttribute('data-kind')).sort().join(','));
-    R.eq(badKinds, 'ap:unread,launches:unread,marketing:unread,purchasing:blind,sales:unread,stock:unread',
+    R.eq((await kinds(bad)).sort().join(','), 'ap:unread,launches:unread,marketing:unread,purchasing:blind,sales:unread,stock:unread',
       'a watched area whose checks failed reads not read, never clear');
+    R.ok('no hand-off it could not read is drawn as flowing or broken', (await segs(bad)).every((c) => /unread|none/.test(c)), JSON.stringify(await segs(bad)));
+    R.ok('and no break is counted', await bad.locator('[data-breaks]').isHidden());
     await bad.close();
     R.test('a channel that never comes up never claims to be live', async () => {});
     const down = await suite.open('/v2/today.html', TABLES, { cachedCompany: CO, ready: READY,
       rpc: { chat_run_readonly_query: () => [] }, realtimeStatus: 'CHANNEL_ERROR' });
     await down.waitForTimeout(300);
     R.ok('the clock does not say live', !/live/.test(await text(down, '[data-clock]')), await text(down, '[data-clock]'));
+    R.ok('nor the line under the field', !/live/.test(await text(down, '[data-now]')), await text(down, '[data-now]'));
     await down.close();
 
-    // ── 10b: every story small ─────────────────────────────────────────
-    R.test('when every story is small, the loop still draws and the quiet line names them', async () => {});
-    const TINY_ONLY = (args) => (String(args.query).includes('TINY')
-      ? [{ headline: 'Two launch extras have no listing.', stake_usd: 900, stake_label: '$900', watch: '2', records: [],
-        as_of: null, open_href: null, forecast: null }] : []);
-    const small = await suite.open('/v2/today.html', TABLES,
-      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: TINY_ONLY } });
-    R.ok('the loop is drawn', await small.locator('.tc-map-stage').isVisible());
-    R.eq(await small.getAttribute('[data-area="launches"]', 'data-kind'), 'small', 'the small story drawn small');
-    R.has(await text(small, '.tc-map-side'), 'Under $2,500: Launches $900', 'the small story is still named');
-    R.ok('and the line is on screen', await small.locator('.tc-side-quiet').isVisible());
-    await small.close();
+    R.test('with no story at all, the whole business is still drawn', async () => {});
     const none = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: () => [] } });
-    R.ok('with no story at all, the whole business is still drawn', await none.locator('.tc-map-stage').isVisible()
-      && await none.locator('[data-area][data-kind="story"]').count() === 0
-      && await none.locator('[data-area][data-kind="clear"]').count() === 5);
-    R.eq(await text(none, '.tc-hub-v'), '6 loops · 0 need you');
-    R.test('on a day with no story anywhere, a pressed area still speaks for itself', async () => {});
-    await none.dispatchEvent('[data-area="purchasing"]', 'click');
-    await none.waitForFunction(() => !!document.querySelector('.tc-empty--area'));
-    R.eq(await text(none, '.tc-empty--area'), 'Nothing watches Purchasing and orders yet.');
-    await none.dispatchEvent('[data-area="ap"]', 'click');
-    await none.waitForFunction(() => /Money owed/.test(document.querySelector('.tc-empty--area').textContent));
-    R.eq(await text(none, '.tc-empty--area'), 'Nothing in Money owed needs you right now.', 'and clear is said only of an area that raised nothing');
+    R.eq((await kinds(none)).filter((x) => /:clear$/.test(x)).length, 5, 'every watched area clear, the unwatched one not');
+    R.eq(await text(none, '[data-head] .tc-headline'), 'Nothing these checks watch needs you right now.');
+    R.has(await text(none, '[data-now]'), 'Watching 5 of 6 areas', 'and how much of the business is watched is said');
     await none.close();
     const bare = await suite.open('/v2/today.html', Object.assign({}, TABLES, { silo_board_areas: [] }),
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: () => [] } });
-    R.ok('with no areas and no story, no empty loop box is left on the page', await bare.locator('.tc-map').isHidden());
+    R.eq(await bare.locator('.tr-ring *').count(), 0, 'with no areas, no empty ring is drawn');
     await bare.close();
 
-    // ── 10c: the zoom survives a read that lands out of order ──────────
-    R.test('a zoom holds while a re-read lands, and ends on page and loop together', async () => {});
-    // Serialised into the page: every value is inline.
+    // ── 10c: an open story holds while its check re-reads ──────────────
+    R.test('an open story stays in the centre while its check re-reads last', async () => {});
     const OOO = (args) => {
       const q = String(args.query);
       const base = { as_of: null, open_href: null, stake_label: null, forecast: null, records: [], label: 'a', value: 1 };
@@ -700,38 +723,18 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     };
     const oo = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: OOO } });
-    await oo.dispatchEvent('[data-area="_other"]', 'click');
-    await oo.waitForFunction(() => document.querySelector('.tc-headline') && document.querySelector('.tc-headline').textContent === 'Other story.');
+    await openS(oo, 'odd.shape');
     await oo.evaluate(() => { window.__RR__ = window.SiloToday.refresh(); });
     await oo.waitForTimeout(300);
-    R.ok('mid-read, the zoomed page never falls back to another loop\'s lead',
-      !(await oo.locator('.tc-headline:has-text("Stock leads.")').count()));
+    R.eq(await focusKey(oo), 'odd.shape', 'mid-read the open story is still the focus');
     await oo.evaluate(() => window.__RR__);
-    R.eq(await text(oo, '.tc-headline'), 'Other story.', 'once its story lands, the loop still leads');
-    R.ok('and the loop is still zoomed in', await oo.locator('.tc-map-back').isVisible());
-    R.test('an open story stays on screen while its check re-reads last', async () => {});
-    await oo.click('.tc-chip[data-open="odd.shape"]');
-    await oo.waitForFunction(() => !!document.querySelector('.tc-story[data-check="odd.shape"]'));
-    await oo.evaluate(() => { window.__RR2__ = window.SiloToday.refresh(); });
-    await oo.waitForTimeout(300);
-    R.ok('mid-read the open story is still the stage', await oo.locator('.tc-stage--story .tc-story[data-check="odd.shape"]').count() === 1);
-    await oo.evaluate(() => window.__RR2__);
-    R.ok('and still is once its answer lands', await oo.locator('.tc-stage--story .tc-story[data-check="odd.shape"]').count() === 1);
-    await oo.click('.tc-back');
+    R.eq(await focusKey(oo), 'odd.shape', 'and still is once its answer lands');
     await oo.evaluate(() => { window.__QUIET__ = true; return window.SiloToday.refresh(); });
-    R.eq(await text(oo, '.tc-headline'), 'Stock leads.', 'a complete read without the loop\'s story ends the zoom on the page');
-    R.ok('and on the loop, together', await oo.locator('.tc-map-back').isHidden());
-    R.has(await text(oo, '.tc-map-side'), 'On the business now');
-    R.test('an area of the business stays zoomed when its story goes quiet', async () => {});
-    await oo.dispatchEvent('[data-area="marketing"]', 'click');
-    await oo.waitForFunction(() => !!document.querySelector('.tc-empty--area'));
-    R.eq(await text(oo, '.tc-empty--area'), 'Nothing in Marketing and ads needs you right now.');
-    R.ok('the loop holds the zoom', await oo.locator('.tc-map-back').isVisible());
+    R.eq(await focusKey(oo), 'stock.runway', 'a complete read without it hands the centre to the lead');
     await oo.close();
 
     // ── 8: listing match ───────────────────────────────────────────────
     R.test('the listing match never confirms a tie, and says how many', async () => {});
-    // Serialised into the page, so the counts are literals in each.
     const MATCH3 = (args) => {
       if (!String(args.query).includes('MATCH')) return [];
       return [0, 1, 2].map((i) => ({
@@ -752,7 +755,7 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     };
     const tie = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: MATCH3, silo_confirm_launch_listings: (a) => a.p_pairs.length } });
-    await openS(tie, 'launch.match');
+    R.eq(await focusKey(tie), 'launch.match');
     R.eq(await text(tie, '.tc-match-act button'), 'Confirm this listing', 'two ties of three leave one to confirm');
     await tie.click('.tc-match-act button');
     await tie.waitForFunction(() => (window.__QUERIES__ || []).some((x) => x.table === 'rpc:silo_confirm_launch_listings'));
@@ -761,7 +764,6 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     await tie.close();
     const many = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: MATCH51 } });
-    await openS(many, 'launch.match');
     R.eq(await text(many, '.tc-match-act button'), 'Confirm the first 50', 'a press that links 50 of 51 never says "all"');
     await many.close();
   } catch (err) {

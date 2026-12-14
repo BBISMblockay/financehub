@@ -1,0 +1,254 @@
+/* /v2/today.html — the business as a cycle, drawn round the whole field.
+ *
+ * Blake, 2026-12-14: "my goal is keep the business gaps and breaks known where
+ * to connect and fill a loop essentially". Mockup he signed off ("ship it"):
+ * https://claude.ai/artifact/DKMKumnmXYUKBfRELj99pZ
+ *
+ * Every area of silo_board_areas sits on one faint ellipse, in slot order --
+ * the order work moves through a business -- so each neighbouring pair is a
+ * HAND-OFF. A hand-off is drawn only as what its declared query
+ * (silo_area_handoffs) measured on this read:
+ *   flow   moving dashes
+ *   weak   amber, with its few words outside the ring
+ *   break  a real GAP in the ring with a (+) marker and its words in red
+ * A pair nobody declared a query for is a plain thin line, never "flowing";
+ * one still reading is faint; one that could not be read is dotted grey. An
+ * area with no check says "not watched yet": nothing here claims a watcher is
+ * being written for it.
+ *
+ * The thing in focus (an area or a hand-off) turns to the top of the ring, so
+ * the ring follows the centre of the page rather than the other way round.
+ * Below 761px the ring is a list in the same order with the breaks between.
+ *
+ * Pure presentation: it takes a model from today-canvas.js and reads nothing.
+ * Every word drawn comes from a table row, so it is set as text, never markup.
+ */
+(function () {
+  'use strict';
+
+  var NS = 'http://www.w3.org/2000/svg';
+  var R = { host: null, svg: null, list: null, model: null, rot: 0, target: 0, raf: 0, ping: {}, opts: {} };
+
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+  }
+  function sv(tag, attrs, text) {
+    var e = document.createElementNS(NS, tag);
+    Object.keys(attrs || {}).forEach(function (k) { if (attrs[k] !== null && attrs[k] !== undefined) e.setAttribute(k, attrs[k]); });
+    if (text !== undefined && text !== null) e.textContent = String(text);
+    return e;
+  }
+  /* "Purchasing and orders" -> "Purchasing": the ring has room for the noun. */
+  function shortLabel(s) {
+    s = String(s || '');
+    var cut = s.split(/\s+and\s+/i)[0];
+    return cut.length > 22 ? cut.slice(0, 21) + '…' : cut;
+  }
+
+  function clip(t, n) { t = String(t); return t.length > n ? t.slice(0, n - 1) + '…' : t; }
+
+  function mount(host, opts) {
+    R.host = host;
+    R.opts = opts || {};
+    host.textContent = '';
+    R.svg = sv('svg', { 'class': 'tr-ring', 'aria-hidden': 'false', role: 'group', 'aria-label': 'The business, in order' });
+    R.list = el('ol', 'tr-list');
+    R.list.setAttribute('aria-label', 'The business, in order');
+    host.appendChild(R.svg);
+    host.appendChild(R.list);
+    // One listener each, on the containers: the ring is redrawn while it
+    // turns, and a node pressed mid-turn must still answer.
+    function press(ev) {
+      var g = ev.target.closest && ev.target.closest('[data-gap],[data-area]');
+      if (!g) return;
+      if (g.hasAttribute('data-gap')) { if (R.opts.onGap) R.opts.onGap(g.getAttribute('data-gap')); }
+      else if (R.opts.onArea) R.opts.onArea(g.getAttribute('data-area'));
+    }
+    R.svg.addEventListener('click', press);
+    R.list.addEventListener('click', press);
+    R.svg.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); press(ev); } });
+    if (window.ResizeObserver) new ResizeObserver(function () { paint(); }).observe(host);
+  }
+
+  /* model = { areas: [{ key, label, kind, value, r, tone }], segs: { 'a>b': { state, label } },
+   *           focus: { type: 'area'|'gap', key } | null } */
+  function draw(model) {
+    R.model = model;
+    var n = model.areas.length;
+    var j = -1;
+    if (model.focus && model.focus.type === 'area') {
+      model.areas.forEach(function (a, i) { if (a.key === model.focus.key) j = i; });
+    } else if (model.focus && model.focus.type === 'gap') {
+      model.areas.forEach(function (a, i) { if (segKey(i) === model.focus.key) j = i + 0.5; });
+    }
+    if (j >= 0 && n) {
+      var want = j * 2 * Math.PI / n;
+      // The short way round.
+      var d = ((want - R.target) % (2 * Math.PI) + 3 * Math.PI) % (2 * Math.PI) - Math.PI;
+      R.target += d;
+    }
+    paintList();
+    turn();
+  }
+  function turn() {
+    cancelAnimationFrame(R.raf);
+    var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (calm || Math.abs(R.target - R.rot) < 0.002) { R.rot = R.target; paint(); return; }
+    var step = function () {
+      var d = R.target - R.rot;
+      if (Math.abs(d) < 0.002) { R.rot = R.target; paint(); return; }
+      R.rot += d * 0.14;
+      paint();
+      R.raf = requestAnimationFrame(step);
+    };
+    R.raf = requestAnimationFrame(step);
+  }
+  function segKey(i) {
+    var a = R.model.areas, n = a.length;
+    return a[i].key + '>' + a[(i + 1) % n].key;
+  }
+  function segOf(i) {
+    return R.model.segs[segKey(i)] || { state: 'none' };
+  }
+
+  function geo() {
+    var w = R.host.clientWidth, h = R.host.clientHeight;
+    // Room is kept outside the ring for the longest side label, and above
+    // and below it for one line of text, so nothing is clipped at the edge.
+    return { w: w, h: h, cx: w / 2, cy: h / 2, rx: Math.max(120, Math.min(w * 0.36, w / 2 - 215, 540)), ry: Math.max(100, Math.min(h / 2 - 34, 330)) };
+  }
+  function pt(g, t, dx, dy) { return [g.cx + (g.rx + (dx || 0)) * Math.cos(t), g.cy + (g.ry + (dy || 0)) * Math.sin(t)]; }
+  function arc(g, a0, a1) {
+    var d = '', k, steps = 20;
+    for (k = 0; k <= steps; k++) {
+      var p = pt(g, a0 + (a1 - a0) * k / steps);
+      d += (k ? 'L' : 'M') + p[0].toFixed(1) + ',' + p[1].toFixed(1);
+    }
+    return d;
+  }
+  function anchor(t) { var c = Math.cos(t); return Math.abs(c) < 0.12 ? 'middle' : c > 0 ? 'start' : 'end'; }
+
+  /* An area's label sits outside the ring. A hand-off's label sits outside
+   * on the sides, but INSIDE at the top and bottom, where area labels run
+   * sideways along the ring and would cross it. */
+  function gapLabelAt(g, m) {
+    if (Math.abs(Math.sin(m)) > 0.85) {
+      var p = pt(g, m, -24, -24), c = Math.cos(m);
+      return [p[0], p[1] + (Math.sin(m) < 0 ? 6 : -2), Math.abs(c) < 0.2 ? 'middle' : c > 0 ? 'end' : 'start'];
+    }
+    var q = pt(g, m, 26, 22);
+    return [q[0], q[1], anchor(m)];
+  }
+
+  function paint() {
+    if (!R.model || !R.svg) return;
+    var g = geo();
+    var s = R.svg;
+    while (s.firstChild) s.removeChild(s.firstChild);
+    if (g.w < 40 || g.h < 40) return;
+    s.setAttribute('viewBox', '0 0 ' + Math.round(g.w) + ' ' + Math.round(g.h));
+    // The caller sizes what sits inside the ring to the ring itself.
+    var gk = g.w + 'x' + g.h;
+    if (gk !== R.gk && R.opts.onGeo) { R.gk = gk; R.opts.onGeo({ rx: g.rx, ry: g.ry }); }
+    var A = R.model.areas, n = A.length;
+    if (n < 2) return;
+    var st = 2 * Math.PI / n, pad = Math.min(0.06, st * 0.22);
+    var fk = R.model.focus || {};
+    var segs = sv('g', { 'class': 'tr-segs' });
+    var nodes = sv('g', { 'class': 'tr-nodes' });
+    s.appendChild(segs);
+    s.appendChild(nodes);
+
+    A.forEach(function (a, i) {
+      var h = segOf(i);
+      var a0 = -Math.PI / 2 + i * st - R.rot + pad, a1 = a0 + st - 2 * pad, m = (a0 + a1) / 2;
+      var key = segKey(i);
+      if (h.state === 'break') {
+        var on = fk.type === 'gap' && fk.key === key;
+        var gp = sv('g', { 'class': 'tr-gap' + (on ? ' tr-gap--on' : ''), 'data-gap': key, tabindex: '0', role: 'button',
+          'aria-label': (h.label || 'Broken hand-off') + ': ' + shortLabel(a.label) + ' to ' + shortLabel(A[(i + 1) % n].label) });
+        gp.appendChild(sv('path', { d: arc(g, a0, m - 0.06), 'class': 'tr-seg tr-seg--break' }));
+        gp.appendChild(sv('path', { d: arc(g, m + 0.06, a1), 'class': 'tr-seg tr-seg--break' }));
+        var c = pt(g, m), lp = gapLabelAt(g, m);
+        gp.appendChild(sv('circle', { cx: c[0], cy: c[1], r: on ? 13 : 10, 'class': 'tr-plus' }));
+        gp.appendChild(sv('path', { d: 'M' + (c[0] - 4) + ',' + c[1] + 'h8M' + c[0] + ',' + (c[1] - 4) + 'v8', 'class': 'tr-plus-x' }));
+        if (h.label) gp.appendChild(sv('text', { x: lp[0], y: lp[1] + 4, 'class': 'tr-gap-t', style: 'text-anchor:' + lp[2] }, h.label));
+        segs.appendChild(gp);
+        return;
+      }
+      var cls = 'tr-seg tr-seg--' + h.state;
+      if (h.state === 'weak') {
+        var on2 = fk.type === 'gap' && fk.key === key;
+        var gw = sv('g', { 'class': 'tr-weak' + (on2 ? ' tr-gap--on' : ''), 'data-gap': key, tabindex: '0', role: 'button',
+          'aria-label': (h.label || 'Weak hand-off') + ': ' + shortLabel(a.label) + ' to ' + shortLabel(A[(i + 1) % n].label) });
+        gw.appendChild(sv('path', { d: arc(g, a0, a1), 'class': cls }));
+        var wp = gapLabelAt(g, m);
+        if (h.label) gw.appendChild(sv('text', { x: wp[0], y: wp[1] + 4, 'class': 'tr-weak-t', style: 'text-anchor:' + wp[2] }, h.label));
+        segs.appendChild(gw);
+        return;
+      }
+      segs.appendChild(sv('path', { d: arc(g, a0, a1), 'class': cls }));
+    });
+
+    A.forEach(function (a, i) {
+      var t = -Math.PI / 2 + i * st - R.rot;
+      var p = pt(g, t), anc = anchor(t);
+      var on = fk.type === 'area' && fk.key === a.key;
+      var r = a.r || 5;
+      var node = sv('g', { 'class': 'tr-area tr-area--' + a.kind + (a.tone ? ' tr-tone--' + a.tone : '') + (on ? ' tr-area--on' : '')
+        + (R.ping[a.key] && R.ping[a.key] > Date.now() ? ' tr-area--ping' : ''),
+        'data-area': a.key, 'data-kind': a.kind, tabindex: '0', role: 'button',
+        'aria-label': a.label + (a.value ? ': ' + a.value : '') });
+      if (on) node.appendChild(sv('circle', { cx: p[0], cy: p[1], r: r + 9, 'class': 'tr-halo' }));
+      node.appendChild(sv('circle', { cx: p[0], cy: p[1], r: r, 'class': 'tr-dot' }));
+      var lx = p[0] + Math.cos(t) * 16 + (anc === 'start' ? r : anc === 'end' ? -r : 0);
+      var ly = p[1] + Math.sin(t) * 14 + (anc === 'middle' ? (p[1] < g.cy ? -(r + 4) : r + 14) : 4);
+      var tx = sv('text', { x: lx, y: ly, 'class': 'tr-label', style: 'text-anchor:' + anc });
+      tx.appendChild(sv('tspan', { 'class': 'tr-name' }, shortLabel(a.label)));
+      if (a.value) tx.appendChild(sv('tspan', { 'class': 'tr-v', dx: '6' }, clip(a.value, 20)));
+      node.appendChild(tx);
+      nodes.appendChild(node);
+    });
+  }
+
+  /* The same cycle as a list, for a narrow screen. */
+  function paintList() {
+    var L = R.list, A = R.model.areas, n = A.length;
+    L.textContent = '';
+    A.forEach(function (a, i) {
+      var li = el('li', 'tr-li');
+      var b = el('button', 'tr-row tr-area--' + a.kind + (a.tone ? ' tr-tone--' + a.tone : ''));
+      b.type = 'button';
+      b.setAttribute('data-area', a.key);
+      b.appendChild(el('i', 'tr-row-dot'));
+      b.appendChild(el('span', 'tr-row-l', shortLabel(a.label)));
+      if (a.value) b.appendChild(el('span', 'tr-row-v bcn-mono', a.value));
+      li.appendChild(b);
+      L.appendChild(li);
+      if (n < 2) return;
+      var h = segOf(i);
+      if (h.state === 'break' || h.state === 'weak') {
+        var hl = el('li', 'tr-li');
+        var hb = el('button', 'tr-hand tr-hand--' + h.state, (h.state === 'break' ? '+ ' : '') + (h.label || 'hand-off'));
+        hb.type = 'button';
+        hb.setAttribute('data-gap', segKey(i));
+        hl.appendChild(hb);
+        L.appendChild(hl);
+      }
+    });
+  }
+
+  /* A live write in an area: its node pulses where it stands. */
+  function ping(key) {
+    if (!key) return;
+    R.ping[key] = Date.now() + 2400;
+    paint();
+    setTimeout(paint, 2450);
+  }
+
+  window.SiloTodayRing = { mount: mount, draw: draw, ping: ping, shortLabel: shortLabel,
+    _state: function () { return { rot: R.rot, target: R.target }; } };
+})();
