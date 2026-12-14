@@ -18,11 +18,13 @@
 -- that distinguishes a coupon site from a real referrer would never fire for
 -- it.
 --
--- A window guess is the wrong instrument. The summariser already knows: it
--- counted the orders of that day and the journey touches of that day. A day
--- that has orders and NO touches at all is PROVISIONAL -- the evidence is not
--- in yet -- and stays pending until it is, however long that takes. A day
--- with no orders is simply done, and so is a day with touches.
+-- A window guess is the wrong instrument. The question the summariser can
+-- answer for itself is whether the EVIDENCE arrived: how many of the day's
+-- orders have an attribution row at all. A day some of whose orders have none
+-- is PROVISIONAL, and stays pending until the rest land, however many nights
+-- that takes. A day with no orders is simply done, and so is a day Shopify has
+-- answered for in full -- even when every journey in it is empty or points at
+-- the brand's own store, because that is an answer and not a gap.
 
 alter table public.affiliate_source_day_state
   add column if not exists orders integer not null default 0,
@@ -30,29 +32,47 @@ alter table public.affiliate_source_day_state
   add column if not exists touches integer not null default 0,
   add column if not exists provisional boolean not null default false;
 
--- Days 20261214080000 already recorded get their counts from what it wrote,
--- and a day that has orders and no touches is queued once by marking it
--- provisional: this migration cannot know how many of its orders had evidence,
--- and the alternative -- leaving the flag false -- would freeze exactly the
--- zeros it exists to correct.
-with d as (
-  select company_entity_id, day,
-         coalesce(sum(orders) filter (where kind = 'channel'), 0)::int as orders,
-         coalesce(sum(touches), 0)::int as touches
+-- Days 20261214080000 already recorded are judged by the same question the
+-- summariser now asks, read from the same two tables: how many of the day's
+-- orders have an attribution row. Counting the touches it wrote instead would
+-- call a day with one journey among a thousand orders finished (review cycle 2
+-- of #1680), and once it fell out of the recheck window the other 999 would
+-- never be read.
+with st as (
+  select s.company_entity_id, s.day,
+         public.affiliate_company_timezone(s.company_entity_id) as tz
+    from public.affiliate_source_day_state s
+   where s.orders = 0 and s.touches = 0 and not s.provisional
+),
+cnt as (
+  select st.company_entity_id, st.day,
+         count(distinct so.order_id)::int as orders,
+         count(distinct ao.order_id)::int as orders_with_evidence
+    from st
+    join public.shopify_orders so
+      on so.company_entity_id = st.company_entity_id
+     and (so.shopify_created_at at time zone st.tz)::date = st.day
+    left join public.shopify_attribution_orders ao
+      on ao.company_entity_id = so.company_entity_id and ao.order_id = so.order_id
+   group by 1, 2
+),
+t as (
+  select company_entity_id, day, coalesce(sum(touches), 0)::int as touches
     from public.affiliate_source_daily
    group by 1, 2
 )
-update public.affiliate_source_day_state st
-   set orders = d.orders,
-       touches = d.touches,
-       orders_with_evidence = case when d.touches > 0 then d.orders else 0 end,
-       provisional = (d.orders > 0 and d.touches = 0)
-  from d
- where d.company_entity_id = st.company_entity_id and d.day = st.day
-   and st.orders = 0 and st.touches = 0 and not st.provisional;
+update public.affiliate_source_day_state s
+   set orders = c.orders,
+       orders_with_evidence = c.orders_with_evidence,
+       touches = coalesce(t.touches, 0),
+       provisional = (c.orders > c.orders_with_evidence)
+  from cnt c
+       left join t on t.company_entity_id = c.company_entity_id and t.day = c.day
+ where c.company_entity_id = s.company_entity_id and c.day = s.day
+   and s.orders = 0 and s.touches = 0 and not s.provisional;
 
 comment on column public.affiliate_source_day_state.provisional is
-  'True when some of the day''s orders have no attribution row yet, which means Shopify''s customerJourneySummary has not arrived for them. Judged on whether the EVIDENCE arrived, not on whether it yielded a countable site: an empty journey and a journey to the brand''s own store are both answers. A provisional day stays pending until the rest of its evidence lands, up to the staleness cap in affiliate_source_days_pending.';
+  'True when some of the day''s orders have no attribution row yet, which means Shopify''s customerJourneySummary has not arrived for them. Judged on whether the EVIDENCE arrived, not on whether it yielded a countable site: an empty journey and a journey to the brand''s own store are both answers. A provisional day stays pending until the rest of its evidence lands, however many nights that takes, for as long as the backfill window reaches it.';
 comment on column public.affiliate_source_day_state.orders_with_evidence is
   'How many of the day''s orders have an attribution row. Equal to orders once Shopify has answered for all of them, which is what ends a provisional day.';
 
@@ -242,8 +262,7 @@ drop function if exists public.affiliate_source_days_pending(uuid, integer, inte
 create or replace function public.affiliate_source_days_pending(
   p_company uuid,
   p_days integer default 90,
-  p_recheck integer default 3,
-  p_stale integer default 14
+  p_recheck integer default 3
 )
 returns table (day date, already_summarised boolean, provisional boolean)
 language plpgsql
@@ -255,10 +274,6 @@ declare
   v_today   date;
   v_days    integer := least(greatest(coalesce(p_days, 90), 1), 365);
   v_recheck integer := least(greatest(coalesce(p_recheck, 3), 0), v_days);
-  -- A stop-loss, and only that: an order whose evidence never arrives at all
-  -- would otherwise keep its day pending every night for the whole window. The
-  -- measured lag on a live store is one to two and a half days.
-  v_stale   integer := least(greatest(coalesce(p_stale, 14), 1), v_days);
 begin
   if p_company is null then
     raise exception 'affiliate_source_days_pending: a company is required';
@@ -282,17 +297,17 @@ begin
   select w.d, (h.day is not null), coalesce(h.provisional, false)
     from want w left join have h on h.day = w.d
    where h.day is null                                        -- never summarised
-      or (h.provisional and w.d > v_today - v_stale)          -- still waiting on its journeys
+      or h.provisional                                        -- still waiting on its journeys
       or w.d > v_today - v_recheck                            -- recent enough to still change
    order by w.d desc;
 end;
 $$;
 
-comment on function public.affiliate_source_days_pending(uuid, integer, integer, integer) is
-  'The days the nightly run should summarise for this company, newest first: every day with nothing written for it, every day still waiting on its journeys (provisional, up to p_stale days old), and the most recent few days whatever is written for them, because an order can arrive or be refunded after its own day was summarised. already_summarised and provisional say which is which, so a caller with a time budget can spend it on the days that have nothing first.';
+comment on function public.affiliate_source_days_pending(uuid, integer, integer) is
+  'The days the nightly run should summarise for this company, newest first: every day with nothing written for it, every day still waiting on its journeys (provisional), and the most recent few days whatever is written for them, because an order can arrive or be refunded after its own day was summarised. A provisional day stays in the list for as long as p_days reaches it, however late Shopify answers; the caller''s wall-clock budget, not a staleness window, is what bounds the work. already_summarised and provisional say which is which, so a caller with a time budget can spend it on the days that have nothing first.';
 
-revoke execute on function public.affiliate_source_days_pending(uuid, integer, integer, integer) from public, anon;
-grant execute on function public.affiliate_source_days_pending(uuid, integer, integer, integer) to authenticated, service_role;
+revoke execute on function public.affiliate_source_days_pending(uuid, integer, integer) from public, anon;
+grant execute on function public.affiliate_source_days_pending(uuid, integer, integer) to authenticated, service_role;
 
 select public.attach_stamp_company_entity_id_triggers();
 select public.attach_affiliate_same_company_twins();

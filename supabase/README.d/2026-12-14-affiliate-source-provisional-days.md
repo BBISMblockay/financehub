@@ -11,9 +11,20 @@ whose journeys landed on the fourth day would keep its zeros for ever — right
 channel counts, silently absent referring sites, and no journey-position
 signal, which is the one that tells a coupon site from a real referrer.
 
-`affiliate_source_day_state` now carries `orders`, `touches` and
-`provisional`. A day with orders and not one journey visit is provisional and
-stays pending until its journeys land, however many nights that takes. A day
-with no orders is done; so is a day with touches. The window guess stays only
-for what it is good at: re-reading recent days in case an order arrives or is
-refunded after its own day was summarised.
+`affiliate_source_day_state` now carries `orders`, `orders_with_evidence`,
+`touches` and `provisional`. The question is whether the EVIDENCE arrived — how
+many of the day's orders have a `shopify_attribution_orders` row — not whether
+it yielded a countable site. A day short of answers is provisional and stays
+pending until the rest arrive, however many nights that takes, for as long as
+the backfill window reaches it; the caller's wall-clock budget is what bounds
+the work. A day with no orders is done, and so is a day Shopify has answered
+for in full, even when every journey in it is empty or points at the brand's
+own store. The window guess stays only for what it is good at: re-reading
+recent days in case an order arrives or is refunded after its own day was
+summarised.
+
+Two cases the touch count got wrong, both from review: one journey among a
+thousand orders would have ended the day, leaving the other 999 uncounted; and
+a day whose journeys all point at the brand's own store filters down to zero
+touches with nothing actually missing. Days `20261214080000` had already
+recorded are backfilled by counting their attribution rows the same way.

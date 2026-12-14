@@ -40,12 +40,12 @@ select 'affiliate source daily' as check_name,
            where p.oid = to_regprocedure('public.affiliate_summarise_order_sources(uuid, date)'))
          not like '%delete from public.affiliate_source_daily%'
       then 'BROKEN: the summariser no longer replaces a day, so a second run would double its counts'
-    when to_regprocedure('public.affiliate_source_days_pending(uuid, integer, integer, integer)') is null
+    when to_regprocedure('public.affiliate_source_days_pending(uuid, integer, integer)') is null
       then 'MISSING: affiliate_source_days_pending -- the nightly run has no list of days to ask for'
-    when has_function_privilege('anon', to_regprocedure('public.affiliate_source_days_pending(uuid, integer, integer, integer)'), 'execute')
+    when has_function_privilege('anon', to_regprocedure('public.affiliate_source_days_pending(uuid, integer, integer)'), 'execute')
       then 'CRITICAL: anon may read which days of a store have been summarised'
     when (select pg_get_functiondef(p.oid) from pg_proc p
-           where p.oid = to_regprocedure('public.affiliate_source_days_pending(uuid, integer, integer, integer)'))
+           where p.oid = to_regprocedure('public.affiliate_source_days_pending(uuid, integer, integer)'))
          not like '%v_recheck%'
       then 'BROKEN: the most recent days are no longer re-read, so an order arriving after its own day was summarised is never counted'
     when to_regclass('public.affiliate_source_day_state') is null
@@ -77,7 +77,7 @@ select 'affiliate source daily' as check_name,
          not like '%v_orders > v_evidence%'
       then 'BROKEN: a day is finished by its counted touches rather than by whether its journeys arrived -- one early journey, or journeys to the brand''s own store, would end it'
     when (select pg_get_functiondef(p.oid) from pg_proc p
-           where p.oid = to_regprocedure('public.affiliate_source_days_pending(uuid, integer, integer, integer)'))
+           where p.oid = to_regprocedure('public.affiliate_source_days_pending(uuid, integer, integer)'))
          not like '%h.provisional%'
       then 'BROKEN: a provisional day is no longer asked for again, so its referring sites stay absent'
     when to_regprocedure('public.affiliate_journey_host(jsonb)') is null

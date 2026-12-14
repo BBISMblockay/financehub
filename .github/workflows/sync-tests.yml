@@ -2464,7 +2464,7 @@ jobs:
       - name: The leak suggestion guards, removed, must break them
         run: |
           set -u
-          for m in nofloor firstloose noown nodismiss norule lastany hostloose opengate anonexec nodelete recheckdropped wholewindow noguards noprovisional provisionalnotpending touchesnotevidence nobackfill; do
+          for m in nofloor firstloose noown nodismiss norule lastany hostloose opengate anonexec nodelete recheckdropped wholewindow noguards noprovisional provisionalnotpending touchesnotevidence nobackfill backfillassumes; do
             if LEAK_DB_MUTATION="$m" node scripts/tests/affiliate-leak-suggestions-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
@@ -3736,6 +3736,9 @@ jobs:
             echo "$m failed the suite, as it must"
           done
 
+      - name: Affiliate leak suggestions database (real PostgreSQL)
+        run: node scripts/tests/affiliate-leak-suggestions-database.test.mjs
+
   finance-database-4:
     name: Finance database regressions (4/4)
     needs: scope
@@ -4166,9 +4169,6 @@ jobs:
       # 20261214050000: which sources SILO suggests a rule for. The subject is
       # what it leaves alone -- the brand's own domain, a site a person
       # dismissed, one a rule already covers -- so it runs on real journeys.
-      - name: Affiliate leak suggestions database (real PostgreSQL)
-        run: node scripts/tests/affiliate-leak-suggestions-database.test.mjs
-
       - name: Notification bell database (real PostgreSQL)
         run: node scripts/tests/notification-bell-database.test.mjs
 
