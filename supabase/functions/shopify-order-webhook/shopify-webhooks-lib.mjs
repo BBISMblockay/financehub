@@ -114,8 +114,14 @@ export function allTopicsLive(result, topics = ORDER_WEBHOOK_TOPICS) {
   return topics.every((t) => result[t] === 'created' || result[t] === 'already');
 }
 
-/** Should this connection's order webhooks be (re-)registered now? */
-export function needsRegistration(connection, { now = Date.now(), ttlMs = REGISTRATION_TTL_MS } = {}) {
+/** Should this connection's order webhooks be (re-)registered now?
+ *  `registeredAt` is shopify_live_state.webhooks_registered_at (20261214140000);
+ *  it used to live in the connection's own meta, which is also why a stamp
+ *  under meta.order_webhooks is still accepted -- a connection written by
+ *  #1682 and not yet migrated must not re-register on every run. */
+export function needsRegistration(connection, {
+  now = Date.now(), ttlMs = REGISTRATION_TTL_MS, registeredAt = null,
+} = {}) {
   if (!connection || connection.is_active !== true) return false;
   if (connection.sync_enabled === false) return false;
   const granted = Array.isArray(connection.scopes_granted) ? connection.scopes_granted : [];
@@ -123,7 +129,7 @@ export function needsRegistration(connection, { now = Date.now(), ttlMs = REGIST
   // connection without read_orders -- it is syncing orders, which is proof.
   if (granted.length && !granted.includes(ORDER_WEBHOOK_SCOPE)) return false;
   const meta = connection.meta && typeof connection.meta === 'object' ? connection.meta : {};
-  const stamp = Date.parse(meta.order_webhooks?.registered_at || '');
+  const stamp = Date.parse(registeredAt || meta.order_webhooks?.registered_at || '');
   if (!Number.isFinite(stamp)) return true;
   return now - stamp > ttlMs;
 }
@@ -209,14 +215,16 @@ export function affectedDays(topic, payload) {
 }
 
 /**
- * Make sure this store's order webhooks are registered, and record it on the
- * connection when every topic is subscribed.
+ * Make sure this store's order webhooks are registered, and record it in
+ * shopify_live_state when every topic is subscribed.
  *
- * Called from the nightly sync and from the Integrations sync path, which is
- * what makes it self-healing: Shopify drops a store's subscriptions when the
- * app is reinstalled, and nothing tells SILO that it did. Registration is
- * re-checked once a week (REGISTRATION_TTL_MS) and after any failure, because
- * the stamp is only written when every topic came back subscribed.
+ * Called from the nightly sync (scripts/shopify-sync.mjs), which is what makes
+ * it self-healing: Shopify drops a store's subscriptions when the app is
+ * reinstalled, and nothing tells SILO that it did. Registration is re-checked
+ * once a week (REGISTRATION_TTL_MS) and after any failure, because the stamp is
+ * only written when every topic came back subscribed. A newly connected store
+ * does not wait for the next night: the first sync runs immediately
+ * (integration-bootstrap) and goes through this same path.
  *
  * Never throws and never fails a sync: a store whose webhooks could not be
  * registered simply stays as current as its nightly run, which is where every
@@ -226,7 +234,14 @@ export async function ensureOrderWebhooks(supabase, connection, {
   env = {}, fetchImpl = fetch, now = Date.now(), apiVersion = null,
 } = {}) {
   try {
-    if (!needsRegistration(connection, { now })) return { skipped: 'not_due' };
+    const { data: state } = await supabase
+      .from('shopify_live_state')
+      .select('webhooks_registered_at')
+      .eq('connection_id', connection.id)
+      .maybeSingle();
+    if (!needsRegistration(connection, { now, registeredAt: state?.webhooks_registered_at || null })) {
+      return { skipped: 'not_due' };
+    }
     const callbackUrl = orderWebhookUrl({
       supabaseUrl: env.SUPABASE_URL, override: env.SHOPIFY_ORDER_WEBHOOK_URL,
     });
@@ -241,17 +256,18 @@ export async function ensureOrderWebhooks(supabase, connection, {
     });
     if (!allTopicsLive(result)) return { registered: false, topics: result, address: callbackUrl };
 
-    // Read-modify-write against the row as it stands NOW: a sync writing meta
-    // from the snapshot it opened with is how a stamp gets lost.
-    const { data: live } = await supabase
-      .from('shopify_connections').select('meta').eq('id', connection.id).maybeSingle();
-    const base = live?.meta && typeof live.meta === 'object' ? live.meta : {};
     const stamp = registrationStamp({ callbackUrl, at: new Date(now) });
-    const merged = { ...base, order_webhooks: stamp };
     const { error } = await supabase
-      .from('shopify_connections').update({ meta: merged }).eq('id', connection.id);
+      .from('shopify_live_state')
+      .upsert({
+        connection_id: connection.id,
+        company_entity_id: connection.company_entity_id,
+        webhooks_registered_at: stamp.registered_at,
+        webhooks_address: stamp.address,
+        webhooks_topics: stamp.topics,
+        updated_at: new Date(now).toISOString(),
+      }, { onConflict: 'connection_id' });
     if (error) return { registered: true, stamped: false, topics: result, error: error.message };
-    if (connection.meta && typeof connection.meta === 'object') connection.meta.order_webhooks = stamp;
     return { registered: true, stamped: true, topics: result, address: callbackUrl };
   } catch (err) {
     return { registered: false, error: String(err?.message ?? err).slice(0, 200) };

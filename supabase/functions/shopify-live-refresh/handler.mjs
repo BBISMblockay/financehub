@@ -16,9 +16,10 @@
 // job would walk every product of every store every minute.
 import { timingSafeEqual } from 'node:crypto';
 import {
-  runLiveDayRefresh, serializeSkuMetaCache, deserializeSkuMetaCache, readMeta,
+  runLiveDayRefresh, serializeSkuMetaCache, deserializeSkuMetaCache,
 } from './lib/shopify-sync-core.mjs';
 import { ensureShopifyAccessToken } from './lib/shopify-auth-lib.mjs';
+import { orderFactsHeldElsewhere } from './lib/shopify-tenant-guard.mjs';
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), {
   status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
@@ -40,7 +41,11 @@ export const SKU_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
  *  function has a wall clock; the queue has the minute job behind it, so
  *  stopping early costs latency and never work. */
 export const MAX_DAYS_PER_RUN = 3;
-export const BUDGET_MS = 20_000;
+// Comfortably inside silo_cron_http's own 25s curl timeout: a run that
+// outlives the caller is recorded as an error by silo_cron_call_once even
+// though it succeeded, and the watchdog then tells every platform admin that a
+// working job has stopped. Latency costs a minute; a false alarm costs trust.
+export const BUDGET_MS = 12_000;
 export const LEASE_SECONDS = 180;
 
 export function createLiveRefreshHandler({
@@ -136,15 +141,28 @@ export async function refreshOneDay({ db, env, fetchImpl, row, owner, now = () =
     // other sync entry point calls it.
     await ensureShopifyAccessToken(db, connection, { env, fetchImpl });
 
-    const meta = readMeta(connection);
-    const cache = meta.live_sku_meta && typeof meta.live_sku_meta === 'object' ? meta.live_sku_meta : null;
-    const cachedAt = Date.parse(cache?.at || '');
-    const fresh = Number.isFinite(cachedAt) && now() - cachedAt < SKU_CACHE_TTL_MS;
+    // ONE STORE, TWO COMPANIES. Every other order-fact writer asks this first
+    // (scripts/shopify-sync.mjs, shopify-sync-run) because shopify_orders and
+    // shopify_order_lines were once unique WITHOUT company_entity_id, so an
+    // upsert MOVES another tenant's rows rather than adding to them. The live
+    // path has more reason to ask, not less: one delivery is deliberately
+    // fanned out to every live connection to that shop. Fails closed.
+    const held = await orderFactsHeldElsewhere(db, connection);
+    if (held?.blocked) throw new Error(`order facts for this store are held by another workspace: ${held.reason || 'blocked'}`);
+
+    const { data: state } = await db
+      .from('shopify_live_state')
+      .select('sku_meta, sku_meta_at')
+      .eq('connection_id', connection.id)
+      .maybeSingle();
+    const cachedAt = Date.parse(state?.sku_meta_at || '');
+    const fresh = Number.isFinite(cachedAt) && now() - cachedAt < SKU_CACHE_TTL_MS && !!state?.sku_meta;
 
     const result = await runLiveDayRefresh(db, connection, {
       batchId: `live-${day}-${Date.now()}`,
       days: [day],
-      skuMetaCache: fresh ? deserializeSkuMetaCache(cache.skus) : null,
+      skuMetaCache: fresh ? deserializeSkuMetaCache(state.sku_meta) : null,
+      now: now(),
     });
 
     if (result.skipped) {
@@ -156,11 +174,17 @@ export async function refreshOneDay({ db, env, fetchImpl, row, owner, now = () =
 
     if (!fresh && result.caches?.skuMeta) {
       const skus = serializeSkuMetaCache(result.caches.skuMeta);
+      // Its own table, its own row: the catalogue is large, and it used to sit
+      // in shopify_connections.meta -- which the Integrations page downloads in
+      // full and which the stamps rewrite on every delivery (20261214140000).
       if (skus) {
-        // Merge rather than replace: the nightly sync writes this same column.
-        const { data: live } = await db.from('shopify_connections').select('meta').eq('id', connection.id).maybeSingle();
-        const merged = { ...(live?.meta && typeof live.meta === 'object' ? live.meta : {}), live_sku_meta: { at: new Date().toISOString(), skus } };
-        await db.from('shopify_connections').update({ meta: merged }).eq('id', connection.id);
+        await db.from('shopify_live_state').upsert({
+          connection_id: connection.id,
+          company_entity_id: connection.company_entity_id,
+          sku_meta: skus,
+          sku_meta_at: new Date().toISOString(),
+          updated_at: new Date().toISOString(),
+        }, { onConflict: 'connection_id' });
       }
     }
 

@@ -97,6 +97,8 @@ await test('every copy of the lib is identical', () => {
     'supabase/functions/affiliate-invite/shopify-auth-lib.mjs',
     'supabase/functions/shopify-install-claim/shopify-auth-lib.mjs',
     'supabase/functions/shopify-billing-webhook/shopify-auth-lib.mjs',
+    'supabase/functions/shopify-order-webhook/shopify-auth-lib.mjs',
+    'supabase/functions/shopify-live-refresh/lib/shopify-auth-lib.mjs',
   ]) assert.equal(read(p), canon, `${p} has drifted from scripts/lib/shopify-auth-lib.mjs`);
 });
 

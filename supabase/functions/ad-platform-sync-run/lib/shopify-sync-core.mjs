@@ -2909,6 +2909,17 @@ export async function runLiveDayRefresh(supabase, connection, {
   const unreadable = asked.filter((day) => !wanted.includes(day));
   if (!wanted.length) return { skipped: true, reason: 'unreadable_window', unreadable };
 
+  // WHICH KIND OF STORE THIS IS, before any row is built. ordersToSalesRows
+  // decides whether to keep test orders from connection.meta.shop_plan, and on
+  // a Shopify DEVELOPMENT store every order is a test order. Without this the
+  // live path could read a connection whose plan has not been stored yet --
+  // ensureShopPlan deliberately does not persist it while a history backfill is
+  // running -- treat a dev store as a real one, delete the day's rows and
+  // insert none. runIncrementalSales has always called it; the live path has
+  // the same reason to (20261214140000). TTL-cached, so it costs nothing on the
+  // usual path.
+  await ensureShopPlan(supabase, connection);
+
   const syncedAt = new Date().toISOString();
   const apiVersion = connection.api_version || DEFAULT_API_VERSION;
   const base = `https://${connection.shop_domain}/admin/api/${apiVersion}`;

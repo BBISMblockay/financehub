@@ -21,7 +21,11 @@
 //   G  a day that has failed its way to the attempt cap stops being claimed,
 //      and a NEW event gives it another chance
 //   H  pruning clears old receipts and finished days, and keeps a dirty one
-//   I  the freshness view is security_invoker and reads the connection's stamps
+//   I  the freshness view is a DEFINER wrapper carrying its own tenant filter,
+//      and reads its stamps from the live-state row
+//   K  the live feed's stamps land in shopify_live_state, and 20261214140000
+//      MOVES what #1682 left in the connection's meta rather than copying it
+//   L  a browser may read the freshness view, and sees only its own workspace
 //   J  the verify_v2_schema fragment answers ok here, and every statement in it
 //      RUNS -- nothing else in this repo executes a verify fragment before
 //      production does
@@ -33,6 +37,9 @@
 //   SHOPIFY_LIVE_DB_MUTATION=syncoffcounts  recording ignores sync_enabled, so a paused store queues work for ever
 //   SHOPIFY_LIVE_DB_MUTATION=capforever     a new event no longer resets the attempt cap, so a day that once failed is dead for good
 //   SHOPIFY_LIVE_DB_MUTATION=alwayskick     every delivery asks for a rebuild, so a drop of 400 orders becomes 400 calls that can claim nothing
+//   SHOPIFY_LIVE_DB_MUTATION=invokerview    the freshness view goes back to security_invoker, so a browser's read hits the revoked queue table
+//   SHOPIFY_LIVE_DB_MUTATION=viewnofilter   the definer view loses its explicit company filter, so one workspace reads another's stores
+//   SHOPIFY_LIVE_DB_MUTATION=nomove         the backfill moves nothing, so a store silently re-registers its webhooks and re-reads its catalogue
 //
 // Run: node scripts/tests/shopify-live-refresh-database.test.mjs
 import assert from 'node:assert/strict';
@@ -41,7 +48,8 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
 const MUT = process.env.SHOPIFY_LIVE_DB_MUTATION || '';
-const MUTS = ['settlenow', 'nodedupe', 'anyowner', 'syncoffcounts', 'capforever', 'alwayskick'];
+const MUTS = ['settlenow', 'nodedupe', 'anyowner', 'syncoffcounts', 'capforever', 'alwayskick',
+  'invokerview', 'viewnofilter', 'nomove'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const db = new PGlite();
@@ -93,6 +101,9 @@ create function public.silo_cron_define(text, text, text, text, integer) returns
   end $$;
 create function public.attach_stamp_company_entity_id_triggers() returns void
   language plpgsql as $$ begin return; end $$;
+create function public.active_company_id() returns uuid
+  language sql stable as $$
+    select nullif(current_setting('silo.company', true), '')::uuid $$;
 
 grant select on all tables in schema public to authenticated;
 `);
@@ -140,6 +151,67 @@ if (MUT === 'capforever') {
 await db.exec(sql);
 await db.exec(sql);
 
+// ---------------------------------------------------------------------------
+// What #1682 left in the connection's meta, so the move in 20261214140000 has
+// something to move.
+await db.query(`update public.shopify_connections
+   set meta = jsonb_build_object(
+     'last_sales_sync_at', '2026-12-14T02:00:00Z',
+     'last_webhook_at', '2026-12-14T05:00:00Z',
+     'live_sku_meta', jsonb_build_object('at', '2026-12-14T04:00:00Z',
+        'skus', jsonb_build_object('TEE-1', jsonb_build_object('product_title', 'Tee'))),
+     'order_webhooks', jsonb_build_object('registered_at', '2026-12-10T00:00:00Z',
+        'address', 'https://p/functions/v1/shopify-order-webhook',
+        'topics', jsonb_build_array('ORDERS_CREATE')))
+ where id = $1`, [C1]);
+
+let sql2 = await readFile(new URL('../../supabase/migrations/20261214140000_shopify_live_state.sql', import.meta.url), 'utf8');
+const mutate2 = (find, replace) => {
+  const next = sql2.replace(find, replace);
+  if (next === sql2) throw new Error(`mutation ${MUT} matched nothing; its pattern is stale`);
+  sql2 = next;
+};
+if (MUT === 'invokerview') {
+  mutate2('with (security_invoker = false) as', 'with (security_invoker = true) as');
+}
+if (MUT === 'viewnofilter') {
+  mutate2('   and c.company_entity_id = public.active_company_id();', ';');
+}
+if (MUT === 'nomove') {
+  mutate2(" where c.meta ?| array['last_webhook_at', 'last_live_refresh_at', 'order_webhooks', 'live_sku_meta']\non conflict",
+    ' where false\non conflict');
+}
+
+// 20261214140000 RE-CREATES both functions, so a mutation of either has to be
+// made in this file too or the second migration quietly undoes it and the
+// suite goes green on the unmutated code.
+if (MUT === 'settlenow') {
+  mutate2('refreshed_at     = case when p_ok then coalesce(d.claim_dirty_at, d.dirty_at) else d.refreshed_at end,',
+          'refreshed_at     = case when p_ok then now() else d.refreshed_at end,');
+}
+if (MUT === 'anyowner') {
+  mutate2("     and d.claimed_by = btrim(coalesce(p_owner, ''))\n  returning", '     and true\n  returning');
+}
+if (MUT === 'syncoffcounts') {
+  mutate2('       and coalesce(c.sync_enabled, false) is true\n  loop', '       and true\n  loop');
+}
+if (MUT === 'alwayskick') {
+  mutate2(`    if exists (select 1 from public.shopify_live_refresh_days d
+                where d.connection_id = r_conn.id
+                  and d.day_date = any (v_days)
+                  and d.claim_expires_at > now())
+    then
+      v_busy := true;
+    end if;`, '    -- the busy check, removed');
+}
+if (MUT === 'capforever') {
+  mutate2(`          attempts = case when public.shopify_live_refresh_days.attempts >= 8 then 0
+                          else public.shopify_live_refresh_days.attempts end;`,
+  '          attempts = public.shopify_live_refresh_days.attempts;');
+}
+await db.exec(sql2);
+await db.exec(sql2);
+
 const record = (webhookId, days = [DAY], topic = 'orders/create', shop = SHOP) =>
   one('select public.shopify_webhook_record($1,$2,$3,$4,$5) as out',
     [shop, topic, webhookId, new Date().toISOString(), days]);
@@ -152,6 +224,11 @@ const dueDays = () => rows(`select connection_id, day_date, attempts from public
 
 const checks = [];
 const check = (name, fn) => checks.push([name, fn]);
+
+const selectable = async (relation, role = 'authenticated') => {
+  const { ok } = await one('select has_table_privilege($1, $2, \'select\') as ok', [role, `public.${relation}`]);
+  return ok;
+};
 
 // A ── the shape ------------------------------------------------------------
 check('A tables have RLS and no browser grant, and the retry index is unique', async () => {
@@ -192,8 +269,10 @@ check('B a delivery marks the day for every LIVE connection to that shop and no 
   const due = await dueDays();
   assert.deepEqual(due.map((d) => d.connection_id).sort(), [C1, C2].sort());
   assert.equal(ymd(due[0].day_date), DAY);
-  const stamped = await rows(`select id from public.shopify_connections where meta ? 'last_webhook_at' order by id`);
-  assert.deepEqual(stamped.map((r) => r.id).sort(), [C1, C2].sort());
+  const stamped = await rows('select connection_id from public.shopify_live_state where last_webhook_at is not null order by connection_id');
+  assert.deepEqual(stamped.map((r) => r.connection_id).sort(), [C1, C2].sort());
+  const inMeta = await rows(`select id from public.shopify_connections where meta ? 'last_webhook_at'`);
+  assert.equal(inMeta.length, 0, 'the stamp is still rewriting the connection\'s jsonb on every delivery');
 });
 
 check('B a shop nobody has connected is recorded as nothing, not as an error', async () => {
@@ -253,13 +332,13 @@ check('E settling as the wrong owner clears nothing', async () => {
   assert.equal(due.length, 2, 'a day was settled by a runner that did not hold it');
 });
 
-check('E settling well clears the day and stamps the connection', async () => {
+check('E settling well clears the day and stamps the live-state row', async () => {
   const { out } = await finish(C1, DAY, 'runner-three', true);
   assert.equal(out, true);
   const due = await dueDays();
   assert.deepEqual(due.map((d) => d.connection_id), [C2]);
-  const { meta } = await one('select meta from public.shopify_connections where id = $1', [C1]);
-  assert.ok(meta.last_live_refresh_at, 'the connection was not stamped');
+  const state = await one('select last_live_refresh_at from public.shopify_live_state where connection_id = $1', [C1]);
+  assert.ok(state.last_live_refresh_at, 'the live-state row was not stamped');
 });
 
 check('E a failure leaves the day due, with its reason', async () => {
@@ -322,24 +401,57 @@ check('H pruning clears old receipts and finished days, and keeps a dirty one', 
 });
 
 // I ── what a page reads ----------------------------------------------------
-check('I the freshness view is security_invoker and reads the connection\'s own stamps', async () => {
+check('I the freshness view is a definer wrapper with its own tenant filter', async () => {
   const { opts } = await one(`select c.reloptions::text as opts from pg_class c
      where c.oid = 'public.shopify_live_freshness_v'::regclass`);
-  assert.match(String(opts), /security_invoker=true/);
-  await db.query(`update public.shopify_connections
-     set meta = coalesce(meta,'{}'::jsonb) || jsonb_build_object(
-       'last_webhook_at', '2026-12-14T05:00:00Z',
-       'last_live_refresh_at', '2026-12-14T05:01:00Z',
-       'last_sales_sync_at', '2026-12-14T02:00:00Z',
-       'order_webhooks', jsonb_build_object('registered_at', '2026-12-10T00:00:00Z'))
-     where id = $1`, [C1]);
+  // days_pending counts shopify_live_refresh_days, which no browser may read,
+  // so an invoker view raises "permission denied" on any select naming it.
+  assert.match(String(opts), /security_invoker=false/);
+  const { def } = await one(`select pg_get_viewdef('public.shopify_live_freshness_v'::regclass) as def`);
+  assert.match(def, /active_company_id/, 'a definer view with no company filter has no tenant boundary at all');
+});
+
+check('I the freshness view reads the live-state stamps, not the connection\'s meta', async () => {
+  await db.query(`insert into public.shopify_live_state
+      (connection_id, company_entity_id, last_webhook_at, last_live_refresh_at, webhooks_registered_at)
+    values ($1, $2, '2026-12-14T05:00:00Z', '2026-12-14T05:01:00Z', '2026-12-10T00:00:00Z')
+    on conflict (connection_id) do update
+      set last_webhook_at = excluded.last_webhook_at,
+          last_live_refresh_at = excluded.last_live_refresh_at,
+          webhooks_registered_at = excluded.webhooks_registered_at`, [C1, A]);
+  await db.query(`select set_config('silo.company', $1, false)`, [A]);
   const row = await one('select * from public.shopify_live_freshness_v where connection_id = $1', [C1]);
   assert.ok(row.last_webhook_at);
   assert.ok(row.last_live_refresh_at);
   assert.ok(row.webhooks_registered_at);
+  assert.ok(row.last_sales_sync_at, 'the nightly watermark is still read from the connection itself');
   assert.equal(Number(row.days_pending), 0);
   const gone = await rows('select 1 from public.shopify_live_freshness_v where connection_id = $1', [C4]);
   assert.equal(gone.length, 0, 'a removed connection is still offered as live');
+});
+
+// L ── the tenant boundary of a definer view is its own where clause ---------
+check('L the freshness view shows a workspace only its own stores', async () => {
+  await db.query(`select set_config('silo.company', $1, false)`, [B]);
+  const mine = await rows('select connection_id from public.shopify_live_freshness_v order by connection_id');
+  assert.deepEqual(mine.map((r) => r.connection_id), [C2], 'a workspace can read another workspace\'s stores');
+  assert.equal(await selectable('shopify_live_freshness_v'), true, 'no browser can read the view at all');
+  assert.equal(await selectable('shopify_live_state'), false, 'the live-state row, catalogue and all, is open to the browser');
+  await db.query(`select set_config('silo.company', $1, false)`, [A]);
+});
+
+// K ── the move out of meta -------------------------------------------------
+check('K the migration MOVED what #1682 left in meta, rather than copying it', async () => {
+  const state = await one(`select webhooks_registered_at, webhooks_address, webhooks_topics,
+      sku_meta, sku_meta_at from public.shopify_live_state where connection_id = $1`, [C1]);
+  assert.ok(state.webhooks_registered_at, 'the registration was not carried over, so the store re-registers');
+  assert.match(String(state.webhooks_address), /shopify-order-webhook/);
+  assert.deepEqual(state.webhooks_topics, ['ORDERS_CREATE']);
+  assert.ok(state.sku_meta && state.sku_meta['TEE-1'], 'the catalogue cache was not carried over');
+  assert.ok(state.sku_meta_at);
+  const { meta } = await one('select meta from public.shopify_connections where id = $1', [C1]);
+  assert.deepEqual(Object.keys(meta).sort(), ['last_sales_sync_at'],
+    'the live feed is still carrying its state, catalogue and all, in the connection\'s jsonb');
 });
 
 check('I the minute job that drains the queue is scheduled', async () => {

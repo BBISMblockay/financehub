@@ -119,7 +119,7 @@ check('1 the live refresh carries the NODE sync core, byte for byte', () => {
   // of the same code; the moment this copy is a different implementation,
   // that claim is gone and nothing would report it. (node:crypto runs in this
   // runtime -- on-deck-prepare has imported it in production since September.)
-  for (const f of ['shopify-sync-core', 'shopify-auth-lib', 'shopify-scopes', 'shopify-order-fact-keys']) {
+  for (const f of ['shopify-sync-core', 'shopify-auth-lib', 'shopify-scopes', 'shopify-order-fact-keys', 'shopify-tenant-guard']) {
     assert.ok(readFileSync(join(ROOT, `supabase/functions/shopify-live-refresh/lib/${f}.mjs`))
       .equals(readFileSync(join(ROOT, `scripts/lib/${f}.mjs`))),
     `supabase/functions/shopify-live-refresh/lib/${f}.mjs has drifted from scripts/lib/${f}.mjs`);
@@ -304,11 +304,12 @@ check('6 a partly failed registration is not stamped, so the next run tries agai
   const updates = [];
   const supabase = {
     from: () => ({
-      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { meta: { keep: 1 } } }) }) }),
-      update: (patch) => ({ eq: async () => { updates.push(patch); return { error: null }; } }),
+      // shopify_live_state: no row yet, so registration is due.
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }),
+      upsert: async (patch) => { updates.push(patch); return { error: null }; },
     }),
   };
-  const connection = { id: 'c1', shop_domain: 'one.myshopify.com', access_token: 't', is_active: true, sync_enabled: true, scopes_granted: ['read_orders'], meta: { keep: 1 } };
+  const connection = { id: 'c1', company_entity_id: 'a', shop_domain: 'one.myshopify.com', access_token: 't', is_active: true, sync_enabled: true, scopes_granted: ['read_orders'], meta: {} };
   const refuseOne = async (_url, opts) => {
     const topic = JSON.parse(opts.body).variables.topic;
     return { ok: true, json: async () => ({ data: { webhookSubscriptionCreate: {
@@ -324,10 +325,12 @@ check('6 a partly failed registration is not stamped, so the next run tries agai
   const good = await lib.ensureOrderWebhooks(supabase, connection, { env: ENV, fetchImpl: allOk });
   assert.equal(good.registered, true);
   assert.equal(updates.length, 1);
-  // Merged against the row as it stands, not against the snapshot this run opened with.
-  assert.equal(updates[0].meta.keep, 1);
-  assert.equal(updates[0].meta.order_webhooks.address,
+  // Its own row in shopify_live_state, not the connection's meta: the stamps
+  // are written on every delivery and the connection's jsonb is not the place.
+  assert.equal(updates[0].connection_id, 'c1');
+  assert.equal(updates[0].webhooks_address,
     'https://project.supabase.co/functions/v1/shopify-order-webhook');
+  assert.ok(updates[0].webhooks_registered_at);
 });
 
 // 7 ── when it is due ------------------------------------------------------
@@ -335,6 +338,9 @@ check('7 registration is due when never done and again after a week, never for a
   const base = { is_active: true, sync_enabled: true, scopes_granted: ['read_orders'], meta: {} };
   const now = Date.parse('2026-12-14T00:00:00Z');
   assert.equal(lib.needsRegistration(base, { now }), true);
+  assert.equal(lib.needsRegistration(base, { now, registeredAt: '2026-12-13T00:00:00Z' }), false);
+  // A connection stamped by #1682 and not yet moved into shopify_live_state
+  // must not re-register on every run either.
   const fresh = { ...base, meta: { order_webhooks: { registered_at: '2026-12-13T00:00:00Z' } } };
   assert.equal(lib.needsRegistration(fresh, { now }), false);
   const stale = { ...base, meta: { order_webhooks: { registered_at: '2026-12-01T00:00:00Z' } } };
@@ -359,7 +365,7 @@ check('7 the address is derived from the project, never guessed', () => {
 // 8 ── the live refresh, where a claimed day must never be left claimed -----
 const liveDir = join(dir, 'live');
 mkdirSync(join(liveDir, 'lib'), { recursive: true });
-for (const f of ['shopify-sync-core', 'shopify-auth-lib', 'shopify-scopes', 'shopify-order-fact-keys']) {
+for (const f of ['shopify-sync-core', 'shopify-auth-lib', 'shopify-scopes', 'shopify-order-fact-keys', 'shopify-tenant-guard']) {
   writeFileSync(join(liveDir, 'lib', `${f}.mjs`), read(`scripts/lib/${f}.mjs`));
 }
 writeFileSync(join(liveDir, 'handler.mjs'), liveSrc);
