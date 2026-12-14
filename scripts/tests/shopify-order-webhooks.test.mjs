@@ -27,6 +27,9 @@
  *   SHOPIFY_WEBHOOK_MUTATION=noplan       a live rebuild builds rows without asking which kind of store this is
  *   SHOPIFY_WEBHOOK_MUTATION=statefail    a failed read of the live-state row reads as a store that was never registered
  *   SHOPIFY_WEBHOOK_MUTATION=nowarm       the nightly sync stops warming the live catalogue cache
+ *   SHOPIFY_WEBHOOK_MUTATION=shortlease   the lease is shorter than a worker's own wall clock, so a slow rebuild loses its day
+ *   SHOPIFY_WEBHOOK_MUTATION=anyoldmark   a refund on a Black Friday order queues that day for a live rebuild again
+ *   SHOPIFY_WEBHOOK_MUTATION=quietlease   a lost lease goes unreported, which is how a lease too short stays invisible
  *
  * No network, no database. Run: node scripts/tests/shopify-order-webhooks.test.mjs */
 import assert from 'node:assert/strict';
@@ -39,7 +42,7 @@ import { dirname, join } from 'node:path';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MUT = process.env.SHOPIFY_WEBHOOK_MUTATION || '';
 const MUTS = ['anysignature', 'utcday', 'retryisnews', 'stampanyway', 'anycaller', 'anyoldday',
-  'anytenant', 'noplan', 'statefail', 'nowarm'];
+  'anytenant', 'noplan', 'statefail', 'nowarm', 'shortlease', 'anyoldmark', 'quietlease'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 // The lib and the handler are loaded from a temp copy, so a mutation can be
@@ -95,6 +98,19 @@ if (MUT === 'nowarm') {
     return src.replace(from, '  // the nightly warm-up, removed');
   };
 }
+if (MUT === 'anyoldmark') {
+  swap('handler', '    const days = daysWithinLiveHorizon(all, { now: now() });', '    const days = all;');
+}
+if (MUT === 'quietlease') {
+  const from = '    if (!settleError && data === false) leaseLost = true;';
+  assert.ok(liveSrc.includes(from), 'mutation anchor missing: the lost-lease report');
+  liveSrc = liveSrc.replace(from, '    // the lost-lease report, removed');
+}
+if (MUT === 'shortlease') {
+  const from = 'export const LEASE_SECONDS = 420;';
+  assert.ok(liveSrc.includes(from), 'mutation anchor missing: the lease');
+  liveSrc = liveSrc.replace(from, 'export const LEASE_SECONDS = 180;');
+}
 if (MUT === 'anytenant') {
   const from = "    if (held?.blocked) throw new Error(`order facts for this store are held by another workspace: ${held.reason || 'blocked'}`);";
   assert.ok(liveSrc.includes(from), 'mutation anchor missing: the live path tenant guard');
@@ -127,6 +143,12 @@ const ENV = {
   SUPABASE_URL: 'https://project.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service-key',
 };
 const sign = (body, secret = SECRET) => createHmac('sha256', secret).update(body).digest('base64');
+
+// The fixtures carry FIXED dates, and the live-day horizon is measured against
+// a clock -- so every handler in this suite is built with a pinned one. Without
+// it the suite passes today and starts failing three days from now, with
+// nothing having changed (found in review).
+const PINNED_NOW = () => Date.parse('2026-12-14T06:00:00Z');
 
 const checks = [];
 const check = (name, fn) => checks.push([name, fn]);
@@ -216,7 +238,7 @@ const ORDER = JSON.stringify({ id: 55, created_at: '2026-12-13T21:40:02-08:00', 
 
 check('2 a forged body is 401 and reaches no database', async () => {
   const db = makeDb();
-  const handle = handlerMod.createOrderWebhookHandler({ env: ENV, db, fetchImpl: async () => ({ ok: true }) });
+  const handle = handlerMod.createOrderWebhookHandler({ now: PINNED_NOW, env: ENV, db, fetchImpl: async () => ({ ok: true }) });
   const res = await handle(post(ORDER, { hmac: sign(ORDER, 'wrong-secret') }));
   assert.equal(res.status, 401);
   assert.equal(db.calls.length, 0, 'an unverified body reached the database');
@@ -224,14 +246,14 @@ check('2 a forged body is 401 and reaches no database', async () => {
 
 check('2 either of SILO\'s app secrets verifies, because either app may have sent it', async () => {
   const db = makeDb();
-  const handle = handlerMod.createOrderWebhookHandler({ env: ENV, db, fetchImpl: async () => ({ ok: true }) });
+  const handle = handlerMod.createOrderWebhookHandler({ now: PINNED_NOW, env: ENV, db, fetchImpl: async () => ({ ok: true }) });
   const res = await handle(post(ORDER, { hmac: sign(ORDER, 'other_secret') }));
   assert.equal(res.status, 200);
 });
 
 check('2 a signed topic SILO does not act on is 200 and does nothing', async () => {
   const db = makeDb();
-  const handle = handlerMod.createOrderWebhookHandler({ env: ENV, db, fetchImpl: async () => ({ ok: true }) });
+  const handle = handlerMod.createOrderWebhookHandler({ now: PINNED_NOW, env: ENV, db, fetchImpl: async () => ({ ok: true }) });
   const res = await handle(post(ORDER, { topic: 'products/update' }));
   assert.equal(res.status, 200);
   assert.equal((await res.json()).ignored, 'topic');
@@ -241,7 +263,7 @@ check('2 a signed topic SILO does not act on is 200 and does nothing', async () 
 check('2 a signed body with no usable date is 200 and does nothing', async () => {
   const db = makeDb();
   const body = JSON.stringify({ id: 7 });
-  const handle = handlerMod.createOrderWebhookHandler({ env: ENV, db, fetchImpl: async () => ({ ok: true }) });
+  const handle = handlerMod.createOrderWebhookHandler({ now: PINNED_NOW, env: ENV, db, fetchImpl: async () => ({ ok: true }) });
   const res = await handle(post(body));
   assert.equal(res.status, 200);
   assert.equal((await res.json()).ignored, 'no_day');
@@ -251,6 +273,7 @@ check('2 a verified delivery records the shop, the topic and the DAY, and no tot
   const db = makeDb();
   let kicked = 0;
   const handle = handlerMod.createOrderWebhookHandler({
+    now: PINNED_NOW,
     env: ENV, db, fetchImpl: async () => { kicked += 1; return { ok: true, status: 200 }; },
     waitUntil: (p) => p,
   });
@@ -271,6 +294,7 @@ check('4 a retried delivery starts no work', async () => {
   const db = makeDb({ rpcResult: { connections: 1, recorded: 0, duplicate: 1 } });
   let kicked = 0;
   const handle = handlerMod.createOrderWebhookHandler({
+    now: PINNED_NOW,
     env: ENV, db, fetchImpl: async () => { kicked += 1; return { ok: true }; }, waitUntil: (p) => p,
   });
   const res = await handle(post(ORDER));
@@ -283,6 +307,7 @@ check('4 a delivery whose day is already being rebuilt starts no second run', as
   const db = makeDb({ rpcResult: { connections: 1, recorded: 1, duplicate: 0, kick: false } });
   let kicked = 0;
   const handle = handlerMod.createOrderWebhookHandler({
+    now: PINNED_NOW,
     env: ENV, db, fetchImpl: async () => { kicked += 1; return { ok: true }; }, waitUntil: (p) => p,
   });
   await handle(post(ORDER));
@@ -293,7 +318,7 @@ check('4 a delivery whose day is already being rebuilt starts no second run', as
 // 5 ── the one retry worth asking for --------------------------------------
 check('5 a recording that failed asks Shopify to send it again', async () => {
   const db = makeDb({ rpcResult: null, rpcError: { message: 'connection refused' } });
-  const handle = handlerMod.createOrderWebhookHandler({ env: ENV, db, fetchImpl: async () => ({ ok: true }) });
+  const handle = handlerMod.createOrderWebhookHandler({ now: PINNED_NOW, env: ENV, db, fetchImpl: async () => ({ ok: true }) });
   const res = await handle(post(ORDER));
   assert.equal(res.status, 500);
 });
@@ -657,6 +682,116 @@ check('12 the nightly sales run writes the catalogue cache the live path reads',
   const end = body.indexOf('\nexport ', 1);
   assert.match(end > 0 ? body.slice(0, end) : body, /await cacheLiveSkuMeta\(supabase, connection, skuMeta\);/,
     'the nightly no longer warms shopify_live_state.sku_meta, so every live rebuild walks the catalogue');
+});
+
+// 13 ── the lease says "still alive", not "should be quick" ----------------
+check('13 a lease outlives the longest run a worker can have', async () => {
+  // At 180s it did not, and production showed the cost: a 2,500-row day's
+  // rebuild outran its lease, another sweep re-claimed the day mid-rebuild, and
+  // the first run's settle then found a different owner and cleared nothing --
+  // the guard working as designed. attempts climbed with no error until the day
+  // parked at the cap and stopped refreshing live.
+  const WORKER_WALL_CLOCK_MS = 400_000;
+  assert.ok(liveMod.LEASE_SECONDS * 1000 > WORKER_WALL_CLOCK_MS,
+    `a lease of ${liveMod.LEASE_SECONDS}s can expire while its run is still working, `
+    + 'which costs that run its day');
+
+  // And the claim is actually made for that long.
+  const claims = [];
+  const handle = liveMod.createLiveRefreshHandler({
+    env: { SUPABASE_SERVICE_ROLE_KEY: 'service-key' },
+    createDb: () => ({ rpc: async (name, args) => { claims.push({ name, args }); return { data: [], error: null }; } }),
+    now: () => Date.parse('2026-12-14T05:40:00Z'),
+  });
+  await handle(new Request('https://fn/shopify-live-refresh', {
+    method: 'POST', headers: { Authorization: 'Bearer service-key' },
+  }));
+  const claim = claims.find((c) => c.name === 'shopify_claim_live_refresh');
+  assert.equal(claim.args.p_lease_seconds, liveMod.LEASE_SECONDS);
+});
+
+// 14 ── how far back a LIVE rebuild goes ------------------------------------
+check('14 a day beyond the live horizon is recorded and not queued', async () => {
+  // Rebuilding a heavy historical day inside an edge worker is what killed 99
+  // of 240 runs in four hours. The nightly reconciles those days instead.
+  const calls = [];
+  const db = {
+    rpc: async (name, args) => { calls.push({ name, args }); return { data: { connections: 1, recorded: 1, days_marked: 1, kick: true }, error: null }; },
+    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) }),
+  };
+  const handle = handlerMod.createOrderWebhookHandler({
+    now: PINNED_NOW,
+    env: ENV, db, fetchImpl: async () => ({ ok: true, json: async () => ({}) }),
+    waitUntil: () => {},
+  });
+  const send = async (createdAt) => {
+    const body = JSON.stringify({ id: 99, created_at: createdAt });
+    const res = await handle(new Request('https://fn/shopify-order-webhook', {
+      method: 'POST',
+      headers: {
+        'X-Shopify-Shop-Domain': 'one.myshopify.com', 'X-Shopify-Topic': 'orders/updated',
+        'X-Shopify-Webhook-Id': `wh-${createdAt}`, 'X-Shopify-Hmac-Sha256': sign(body),
+      },
+      body,
+    }));
+    return res.json();
+  };
+
+  const old = await send('2026-11-26T10:00:00-08:00');
+  assert.equal(old.ignored, 'beyond_live_horizon');
+  assert.deepEqual(old.days, ['2026-11-26']);
+  // Recorded, with no day on it: the receipt is what makes Shopify's retries a
+  // no-op, and the log is where someone looks to see the refund arrived.
+  const oldCall = calls.find((c) => c.name === 'shopify_webhook_record');
+  assert.ok(oldCall, 'the delivery was not recorded at all, so a retry is news again');
+  assert.deepEqual(oldCall.args.p_days, [], 'a Black Friday day was queued for a live rebuild');
+
+  const recent = await send('2026-12-13T21:00:00-08:00');
+  assert.equal(recent.ok, true);
+  const marked = calls.filter((c) => c.name === 'shopify_webhook_record')[1];
+  assert.deepEqual(marked.args.p_days, ['2026-12-13'], 'yesterday, in the shop\'s own day, was dropped');
+});
+
+check('14 the horizon is a bound on days, not on how they are written', () => {
+  const now = PINNED_NOW();
+  // A horizon of 2 means today, yesterday and the day before -- no more.
+  assert.deepEqual(lib.daysWithinLiveHorizon(['2026-12-14', '2026-12-13', '2026-12-12', '2026-12-11', '2026-11-26'], { now }),
+    ['2026-12-14', '2026-12-13', '2026-12-12']);
+  // A shop a day ahead of the server is still inside it; a day further out than
+  // that is a skewed clock, and nothing would ever reconcile it.
+  assert.deepEqual(lib.daysWithinLiveHorizon(['2026-12-15'], { now }), ['2026-12-15']);
+  assert.deepEqual(lib.daysWithinLiveHorizon(['2026-12-16', '2027-03-01'], { now }), []);
+  assert.deepEqual(lib.daysWithinLiveHorizon([], { now }), []);
+  assert.deepEqual(lib.daysWithinLiveHorizon(null, { now }), []);
+});
+
+// 15 ── a lost lease is the one failure that left no trace -------------------
+check('15 a run that lost its lease says so', async () => {
+  const connection = {
+    id: 'c1', shop_domain: 'one.myshopify.com', access_token: 't', auth_method: 'oauth',
+    company_entity_id: 'a', meta: { shop_plan: { partner_development: false, read_at: new Date().toISOString() } },
+    scopes_granted: ['read_orders', 'read_all_orders', 'read_products', 'read_inventory', 'read_locations'],
+  };
+  const db = {
+    // false is the RPC saying "you do not hold this lease any more" -- not an error.
+    rpc: async (name) => (name === 'shopify_finish_live_refresh'
+      ? { data: false, error: null }
+      : { data: null, error: null }),
+    from: (table) => {
+      if (table === 'shopify_connections') {
+        return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: connection, error: null }) }) }) };
+      }
+      if (table === 'shopify_orders') {
+        return { select: () => ({ eq: () => ({ limit: async () => ({ data: [], error: null }) }) }) };
+      }
+      return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) };
+    },
+  };
+  const out = await liveMod.refreshOneDay({
+    db, env: {}, fetchImpl: async () => { throw new Error('Shopify is not reachable in this check'); },
+    row: { connection_id: 'c1', day_date: '2026-12-13', company_entity_id: 'a' }, owner: 'runner',
+  });
+  assert.equal(out.lease_lost, true, 'a stolen lease is still invisible: attempts climb and nothing says why');
 });
 
 let failed = 0;

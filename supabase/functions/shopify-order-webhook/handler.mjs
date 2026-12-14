@@ -21,7 +21,9 @@
 // The handler takes its collaborators as arguments so node can execute it
 // (scripts/tests/shopify-order-webhooks.test.mjs); index.ts wires the real ones.
 import { allAppSecrets, verifyWebhookHmac, normalizeShopDomain } from './shopify-auth-lib.mjs';
-import { webhookHeaders, isOrderTopic, affectedDays } from './shopify-webhooks-lib.mjs';
+import {
+  webhookHeaders, isOrderTopic, affectedDays, daysWithinLiveHorizon,
+} from './shopify-webhooks-lib.mjs';
 
 /** Run work that must not delay the response. */
 function defaultWaitUntil(promise) {
@@ -73,7 +75,7 @@ async function storeAppSecrets(db, shop) {
 }
 
 export function createOrderWebhookHandler({
-  env = {}, db, fetchImpl = fetch, waitUntil = defaultWaitUntil,
+  env = {}, db, fetchImpl = fetch, waitUntil = defaultWaitUntil, now = () => Date.now(),
 } = {}) {
   return async function handle(req) {
     if (req.method === 'OPTIONS') return new Response(null, { status: 204 });
@@ -99,8 +101,16 @@ export function createOrderWebhookHandler({
     let payload;
     try { payload = JSON.parse(raw); } catch { return json({ ok: true, ignored: 'unreadable_body' }); }
 
-    const days = affectedDays(head.topic, payload);
-    if (!days.length) return json({ ok: true, ignored: 'no_day' });
+    const all = affectedDays(head.topic, payload);
+    if (!all.length) return json({ ok: true, ignored: 'no_day' });
+    // A refund or an edit on an old order names an OLD day, and rebuilding one
+    // of those inside an edge worker is what killed 99 runs in four hours
+    // (WORKER_RESOURCE_LIMIT, 2026-12-14). The nightly sync reconciles those
+    // days with hours and a gigabyte to do it in; the live feed is for today.
+    // The delivery is still RECORDED, with no day on it: the receipt is what
+    // makes Shopify's retries a no-op, and the log is where someone looks to
+    // see that a refund arrived at all.
+    const days = daysWithinLiveHorizon(all, { now: now() });
 
     const key = deliveryKey(head, payload);
     if (!key) return json({ ok: true, ignored: 'no_delivery_id' });
@@ -117,6 +127,7 @@ export function createOrderWebhookHandler({
     if (error) return json({ error_code: 'not_recorded', detail: String(error.message || error).slice(0, 200) }, 500);
 
     const result = data && typeof data === 'object' ? data : {};
+    if (!days.length) return json({ ok: true, ignored: 'beyond_live_horizon', days: all, ...result });
     // Only news starts work, and only when nothing is already working. A retry
     // of a delivery SILO already took has changed nothing; a shop with no live
     // connection has nothing to do; and during a drop the rebuild in flight

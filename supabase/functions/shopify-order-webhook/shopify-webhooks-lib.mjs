@@ -198,6 +198,49 @@ export function shopLocalDay(stamp) {
  * orders/updated that a refund also fires, so nothing is lost by not knowing
  * the order's date here -- and nothing is invented.
  */
+/** How far back a LIVE rebuild goes. Beyond this the nightly sync is the one
+ *  that reconciles, and it is better at it: a rebuild runs in a GitHub runner
+ *  with hours and a gigabyte, not in an edge worker.
+ *
+ *  Production, hours after the live feed shipped (2026-12-14): 99 of 240 runs
+ *  in four hours died with WORKER_RESOURCE_LIMIT ("not having enough compute
+ *  resources"), while the queue was 42 days deep and almost all of it
+ *  HISTORICAL -- a refund or an edit on a Black Friday order marks a 2,500-SKU
+ *  day dirty, and rebuilding one of those inside an edge worker is the heaviest
+ *  thing this function ever attempts. Nothing was wrong with the numbers (a
+ *  killed run settles nothing and the nightly reconciles), but days that could
+ *  not be done kept being retried, each burning its eight attempts.
+ *
+ *  Two days, not one: "today" is the SHOP's local day, which can be either side
+ *  of the server's, and yesterday is still being refunded and edited while
+ *  people look at it. The ask was same-day sales.
+ *
+ *  The number means what it says: a horizon of 2 admits today, yesterday and the
+ *  day before, and nothing else. The database's claim bound is one day looser
+ *  (current_date - 3) on purpose, because a shop-local day can sit either side
+ *  of the server's date -- so the two layers never disagree about a day that
+ *  this one let through. */
+export const LIVE_DAY_HORIZON_DAYS = 2;
+
+/** The days of `days` a live rebuild should take on, newest-first horizon
+ *  applied. Day strings are shop-local; `now` is the server's clock, so the
+ *  bound is deliberately generous by a day at each end. */
+export function daysWithinLiveHorizon(days, { now = Date.now(), horizonDays = LIVE_DAY_HORIZON_DAYS } = {}) {
+  const asked = Array.isArray(days) ? days.filter(Boolean) : [];
+  if (!asked.length) return [];
+  const floor = new Date(now);
+  floor.setUTCDate(floor.getUTCDate() - horizonDays);
+  const from = floor.toISOString().slice(0, 10);
+  // And a bound on the FUTURE, one day out for the shop's own clock. A skewed
+  // `created_at` yields a day that is always due and can never be reconciled by
+  // anything -- the nightly does not rebuild tomorrow either -- so it would sit
+  // in the queue burning its eight attempts (found in review).
+  const ceiling = new Date(now);
+  ceiling.setUTCDate(ceiling.getUTCDate() + 1);
+  const to = ceiling.toISOString().slice(0, 10);
+  return asked.filter((day) => String(day) >= from && String(day) <= to);
+}
+
 export function affectedDays(topic, payload) {
   const t = String(topic || '').trim().toLowerCase();
   if (!ACTED_ON.has(t)) return [];

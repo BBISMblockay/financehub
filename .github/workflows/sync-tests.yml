@@ -862,13 +862,13 @@ jobs:
 
       # Today's sales, live (20261214100000): what a Shopify order webhook is
       # allowed to say, and what a delivery costs. Mutations:
-      # SHOPIFY_WEBHOOK_MUTATION=anysignature | utcday | retryisnews | stampanyway | anycaller | anyoldday | anytenant | noplan | statefail | nowarm
+      # SHOPIFY_WEBHOOK_MUTATION=anysignature | utcday | retryisnews | stampanyway | anycaller | anyoldday | anytenant | noplan | statefail | nowarm | shortlease | anyoldmark | quietlease
       - name: Shopify order webhooks (signature, the day, retries, registration)
         run: node scripts/tests/shopify-order-webhooks.test.mjs
       - name: The order-webhook guards, removed, must break it
         run: |
           set -u
-          for m in anysignature utcday retryisnews stampanyway anycaller anyoldday anytenant noplan statefail nowarm; do
+          for m in anysignature utcday retryisnews stampanyway anycaller anyoldday anytenant noplan statefail nowarm shortlease anyoldmark quietlease; do
             if SHOPIFY_WEBHOOK_MUTATION="$m" node scripts/tests/shopify-order-webhooks.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
@@ -3700,7 +3700,7 @@ jobs:
       - name: Execute Shopify live refresh regressions
         run: |
           node scripts/tests/shopify-live-refresh-database.test.mjs
-          for m in settlenow nodedupe anyowner syncoffcounts capforever alwayskick invokerview viewnofilter nomove queuegrant stategrant; do
+          for m in settlenow nodedupe anyowner syncoffcounts capforever alwayskick invokerview viewnofilter nomove queuegrant stategrant anyoldclaim keepunclaimable pendinganyday; do
             if SHOPIFY_LIVE_DB_MUTATION="$m" node scripts/tests/shopify-live-refresh-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
