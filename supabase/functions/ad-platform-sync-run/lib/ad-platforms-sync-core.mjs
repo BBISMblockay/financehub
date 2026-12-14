@@ -3225,6 +3225,58 @@ export async function fetchSnapchatAdsRows(connection, window, {
   return { rows, warning: warnings.length ? warnings.join('; ') : null };
 }
 
+/** Write a refreshed token back to the connection, and refuse to lose a
+ * ROTATED refresh token quietly.
+ *
+ * The two kinds of credential here fail differently, which is why this is not
+ * one fire-and-forget update:
+ *
+ *   * The ACCESS token is minted fresh by every run. A failed write costs the
+ *     next run one extra refresh call and nothing else, so it is logged and
+ *     the sync carries on -- failing the whole import over it would be worse
+ *     than the fault.
+ *   * A ROTATED REFRESH token is the connection's only durable credential, and
+ *     Snapchat may replace it on any refresh. If Snap has rotated it and the
+ *     write is lost, the row keeps a token Snap may no longer honour: this run
+ *     finishes happily on the access token it already holds, reports success,
+ *     and the NEXT run cannot refresh at all -- the customer is asked to
+ *     reconnect for a fault nobody recorded. So the write is retried, and if
+ *     it still cannot be confirmed the error is thrown: the caller marks this
+ *     connection's sync failed, which is the honest state.
+ *
+ * Never writes a null over a stored refresh token; Google, Meta, TikTok and
+ * Amazon rotate nothing and take the first path only.
+ */
+export async function saveRefreshedToken(supabase, connectionId, {
+  accessToken, expiresAt, rotatedRefreshToken = null, tries = 3, pauseMs = 250, sleep = null,
+} = {}) {
+  const wait = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  let lastError = null;
+  for (let attempt = 1; attempt <= tries; attempt += 1) {
+    const { error } = await supabase
+      .from('ad_platform_connections')
+      .update({
+        access_token: accessToken,
+        token_expires_at: expiresAt,
+        ...(rotatedRefreshToken ? { refresh_token: rotatedRefreshToken } : {}),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', connectionId);
+    if (!error) return { saved: true, attempts: attempt };
+    lastError = error;
+    // Only a rotation is worth waiting for; an access-token write that failed
+    // once is not worth three round trips on a nightly.
+    if (!rotatedRefreshToken) break;
+    if (attempt < tries) await wait(pauseMs * attempt);
+  }
+  const message = lastError?.message || String(lastError);
+  if (rotatedRefreshToken) {
+    throw new Error(`Could not save the rotated refresh token: ${message}`);
+  }
+  console.error(`[warn] could not save the refreshed access token: ${message}`);
+  return { saved: false, attempts: tries, error: message };
+}
+
 // ── Orchestration entry ─────────────────────────────────────────────────────
 
 export const PLATFORM_SOURCES = {

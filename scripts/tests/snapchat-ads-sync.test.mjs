@@ -24,6 +24,9 @@
 //   SNAPCHAT_SYNC_MUTATION=dstnoon    the day's offset is sampled at noon UTC
 //   SNAPCHAT_SYNC_MUTATION=fieldany   ANY stats error drops the conversion fields
 //   SNAPCHAT_SYNC_MUTATION=keeprich   rows read under the rich set survive a fall
+//   SNAPCHAT_SYNC_MUTATION=losttoken  a failed rotated-token write is swallowed
+//   SNAPCHAT_SYNC_MUTATION=noretry    a rotated-token write is never retried
+//   SNAPCHAT_SYNC_MUTATION=nullover   a null refresh token overwrites the stored one
 //
 // Run: node --test scripts/tests/snapchat-ads-sync.test.mjs
 import test from 'node:test';
@@ -63,6 +66,15 @@ async function loadCore() {
     'if (fieldSetIndex + 1 < SNAPCHAT_FIELD_SETS.length) {',
   );
   if (MUT === 'keeprich') sub('          rows.length = chunkFrom;\n', '');
+  if (MUT === 'losttoken') sub(
+    '    throw new Error(`Could not save the rotated refresh token: ${message}`);',
+    '    return { saved: false, attempts: tries, error: message };',
+  );
+  if (MUT === 'noretry') sub('    if (!rotatedRefreshToken) break;', '    break;');
+  if (MUT === 'nullover') sub(
+    '        ...(rotatedRefreshToken ? { refresh_token: rotatedRefreshToken } : {}),',
+    '        refresh_token: rotatedRefreshToken,',
+  );
   if (MUT === 'quietfall') sub("          warnings.push('conversion metrics not available for this ad account,'", "          if (false) warnings.push('conversion metrics not available for this ad account,'");
   if (MUT === 'swipes') sub('            clicks: m.swipes,', '            clicks: m.clicks,');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'snapchat-ads-sync-'));
@@ -74,6 +86,7 @@ async function loadCore() {
 const {
   fetchSnapchatAdsRows, snapchatDayBoundary, snapchatMicros,
   refreshSnapchatAccessToken, SNAPCHAT_FIELD_SETS, snapchatFieldRefusal,
+  saveRefreshedToken,
 } = await loadCore();
 
 const conn = (over = {}) => ({
@@ -397,6 +410,69 @@ await test('a fall mid-chunk discards the pages already read with the rich set',
     assert.equal(r.conversions, undefined, 'a rich row survived the fall and will be overwritten by a zero');
   }
   assert.ok(base.length >= 1);
+});
+
+/** A Supabase stub whose update() fails `failures` times, then succeeds. */
+function fakeDb(failures = 0) {
+  const writes = [];
+  let seen = 0;
+  return {
+    writes,
+    from: () => ({
+      update(patch) {
+        writes.push(patch);
+        return {
+          eq: async () => {
+            seen += 1;
+            return seen <= failures ? { error: { message: 'could not reach the database' } } : { error: null };
+          },
+        };
+      },
+    }),
+  };
+}
+
+await test('a rotated refresh token that cannot be stored fails the run, after retries', async () => {
+  // The quiet version of this fault is the expensive one: the run holds a
+  // fresh access token, so it finishes and reports success, while the row
+  // keeps a refresh token Snap may no longer honour. Nothing is wrong until
+  // the NEXT run cannot refresh at all and the customer is told to reconnect.
+  const db = fakeDb(99);
+  await assert.rejects(
+    () => saveRefreshedToken(db, 'conn-1', {
+      accessToken: 'fresh', expiresAt: 'later', rotatedRefreshToken: 'rotated', pauseMs: 0,
+    }),
+    /rotated refresh token/i,
+  );
+  assert.equal(db.writes.length, 3, 'a rotation is worth retrying');
+  assert.equal(db.writes[0].refresh_token, 'rotated');
+
+  // And it settles as soon as one write lands.
+  const flaky = fakeDb(1);
+  const out = await saveRefreshedToken(flaky, 'conn-1', {
+    accessToken: 'fresh', expiresAt: 'later', rotatedRefreshToken: 'rotated', pauseMs: 0,
+  });
+  assert.deepEqual(out, { saved: true, attempts: 2 });
+});
+
+await test('a failed ACCESS-token write is logged, not fatal, and never nulls the refresh token', async () => {
+  // Every run mints its own access token, so losing this write costs one
+  // extra refresh call -- failing a whole import over it would be worse than
+  // the fault. The stored refresh token must be left exactly as it was: Snap
+  // did not rotate it, and writing a null would destroy the connection.
+  const db = fakeDb(99);
+  const errs = [];
+  const realError = console.error;
+  console.error = (m) => errs.push(String(m));
+  try {
+    const out = await saveRefreshedToken(db, 'conn-1', {
+      accessToken: 'fresh', expiresAt: 'later', pauseMs: 0,
+    });
+    assert.equal(out.saved, false);
+  } finally { console.error = realError; }
+  assert.equal(db.writes.length, 1, 'an access-token write is not worth three round trips');
+  assert.ok(!('refresh_token' in db.writes[0]), 'a null must never be written over the stored refresh token');
+  assert.match(errs.join(' '), /refreshed access token/i);
 });
 
 await test('the token refresh hands back a rotated refresh token, and never a null one', async () => {

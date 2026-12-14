@@ -394,6 +394,49 @@ async function testTiktokAds(conn: Record<string, unknown>) {
 /** Snapchat's token refresh. Snap MAY rotate the refresh token, so the new
  * one is handed back for the caller to store; the stored one still stands
  * when Snap sends none. */
+/** Store Snapchat's refreshed tokens, and refuse to lose a ROTATED refresh
+ * token quietly.
+ *
+ * The two credentials fail differently. The access token lasts an hour and
+ * every caller mints its own, so a lost write costs one extra refresh. The
+ * REFRESH token is the connection's only durable credential and Snap may
+ * replace it on any refresh: if that write is lost, this test still passes on
+ * the access token it already holds and reports a healthy connection, while
+ * the row keeps a token Snap may no longer honour -- and the next nightly
+ * cannot refresh at all. So a rotation is retried, and if it cannot be
+ * confirmed the error is thrown: the catch below records this test as failed,
+ * which is the state the person needs to see.
+ *
+ * Mirrors saveRefreshedToken in scripts/lib/ad-platforms-sync-core.mjs, which
+ * this function cannot import (it is a Deno function with its own tree).
+ */
+async function saveSnapchatTokens(
+  service: ReturnType<typeof createClient>,
+  connectionId: string,
+  fresh: { access_token: string; expires_at: string; refresh_token?: string | null },
+  tries = 3,
+) {
+  const rotated = fresh.refresh_token || null;
+  let lastError: { message?: string } | null = null;
+  for (let attempt = 1; attempt <= tries; attempt += 1) {
+    const { error } = await service.from('ad_platform_connections').update({
+      access_token: fresh.access_token,
+      token_expires_at: fresh.expires_at,
+      // Never a null over a stored refresh token: that would destroy the
+      // connection's only durable credential.
+      ...(rotated ? { refresh_token: rotated } : {}),
+      updated_at: new Date().toISOString(),
+    }).eq('id', connectionId);
+    if (!error) return;
+    lastError = error;
+    if (!rotated) break;
+    if (attempt < tries) await new Promise((r) => setTimeout(r, 250 * attempt));
+  }
+  const message = lastError?.message ?? String(lastError);
+  if (rotated) throw new Error(`Could not save the rotated Snapchat refresh token: ${message}`);
+  console.error(`[warn] could not save the refreshed Snapchat access token: ${message}`);
+}
+
 async function refreshSnapchatToken(refreshToken: string) {
   const clientId = Deno.env.get('SNAPCHAT_CLIENT_ID') ?? '';
   const clientSecret = Deno.env.get('SNAPCHAT_CLIENT_SECRET') ?? '';
@@ -574,12 +617,7 @@ Deno.serve(async (req) => {
       // row makes every later read of it a lie. A ROTATED refresh token is
       // written too, and only when Snap sent one -- overwriting it with a null
       // would destroy the connection's only durable credential.
-      await service.from('ad_platform_connections').update({
-        access_token: fresh.access_token,
-        token_expires_at: fresh.expires_at,
-        ...(fresh.refresh_token ? { refresh_token: fresh.refresh_token } : {}),
-        updated_at: new Date().toISOString(),
-      }).eq('id', conn.id);
+      await saveSnapchatTokens(service, String(conn.id), fresh);
       result = await testSnapchatAds(probe, fresh.access_token);
     } else {
       throw new Error(`Unknown platform: ${conn.platform}`);

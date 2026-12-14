@@ -15,7 +15,7 @@ import { assertMetaBootstrapComplete } from './lib/meta-bootstrap-result.mjs';
 import { createClient } from '@supabase/supabase-js';
 import { withAdSyncLease } from './lib/ad-sync-lease.mjs';
 import { clientSideReason, makeFinishJob, runConnections } from './lib/ad-sync-client-errors.mjs';
-import { runConnectionSync, runMetaAdLevelSync, runMetaOrganicSync, fetchMetaJsonOrThrow, syncOutcome, META_API_VERSION } from './lib/ad-platforms-sync-core.mjs';
+import { runConnectionSync, runMetaAdLevelSync, runMetaOrganicSync, fetchMetaJsonOrThrow, syncOutcome, saveRefreshedToken, META_API_VERSION } from './lib/ad-platforms-sync-core.mjs';
 import { archiveCreativeImages, scrubError } from './lib/creative-image-archive.mjs';
 import { runSearchConsoleSync, SEARCH_CONSOLE_JOB_TYPE } from './lib/search-console-sync-core.mjs';
 import { planMetaHistory, metaHistoryComplete, metaAfterHistory, metaAdLevelDaysBack } from './lib/meta-history-backfill.mjs';
@@ -286,17 +286,8 @@ async function syncConnection(connection) {
       // alone when it is not. Never overwrite it with a null: that would
       // destroy the only durable credential the connection has and the next
       // run would ask the customer to reconnect for no reason.
-      onTokenRefresh: async (accessToken, expiresAt, rotatedRefreshToken = null) => {
-        await supabase
-          .from('ad_platform_connections')
-          .update({
-            access_token: accessToken,
-            token_expires_at: expiresAt,
-            ...(rotatedRefreshToken ? { refresh_token: rotatedRefreshToken } : {}),
-            updated_at: new Date().toISOString(),
-          })
-          .eq('id', connection.id);
-      },
+      onTokenRefresh: (accessToken, expiresAt, rotatedRefreshToken = null) =>
+        saveRefreshedToken(supabase, connection.id, { accessToken, expiresAt, rotatedRefreshToken }),
       // Snapchat only: the ad account's timezone, when the fetcher had to ask
       // Snap for it because the row carried none. Written once, so the next
       // run aligns its day boundaries without the extra lookup.

@@ -397,6 +397,32 @@ await test('every platform this function runs can name its own account', () => {
   }
 });
 
+await test('no path writes a refreshed token without checking that the write landed', () => {
+  // Three callers refresh a token: the manual Sync now (this handler), the
+  // nightly orchestrator, and the connection test. Each used its own inline
+  // update, and two of them ignored the returned `error` -- so a rotated
+  // Snapchat refresh token could be lost while the run reported success,
+  // leaving the row with a credential Snap may no longer honour and the next
+  // run unable to refresh. Each now goes through a checked writer, and this
+  // guard is what keeps the fourth caller from repeating it.
+  const checked = [
+    // file, the call that must carry the write, what must NOT sit beside it
+    ['supabase/functions/ad-platform-sync-run/handler.mjs', /check\(await service\.from\('ad_platform_connections'\)/],
+    ['scripts/ad-platforms-sync.mjs', /saveRefreshedToken\(supabase, connection\.id/],
+    ['supabase/functions/test-ad-platform-connection/index.ts', /saveSnapchatTokens\(service, String\(conn\.id\)/],
+  ];
+  for (const [file, must] of checked) {
+    assert.match(read(file), must, `${file} no longer writes its refreshed token through a checked path`);
+  }
+  // And the two writers both refuse to lose a ROTATION quietly.
+  assert.match(read('scripts/lib/ad-platforms-sync-core.mjs'),
+    /throw new Error\(`Could not save the rotated refresh token/,
+    'saveRefreshedToken no longer fails the run when a rotated refresh token cannot be stored');
+  assert.match(read('supabase/functions/test-ad-platform-connection/index.ts'),
+    /throw new Error\(`Could not save the rotated Snapchat refresh token/,
+    'the connection test no longer fails when a rotated refresh token cannot be stored');
+});
+
 await test('a refusal that says "click Reconnect" names a row that HAS one', () => {
   // The button is rendered for Google and Meta only. A refusal that tells
   // somebody to press it on a Snapchat or TikTok row sends them looking for a

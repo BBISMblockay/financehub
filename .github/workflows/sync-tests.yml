@@ -1673,7 +1673,7 @@ jobs:
         run: |
           set -u
           node --test scripts/tests/snapchat-ads-sync.test.mjs
-          for m in micros valuemicros chunk gap endexclusive paging utcday quietfall swipes dstnoon fieldany keeprich; do
+          for m in micros valuemicros chunk gap endexclusive paging utcday quietfall swipes dstnoon fieldany keeprich losttoken noretry nullover; do
             if SNAPCHAT_SYNC_MUTATION="$m" node --test scripts/tests/snapchat-ads-sync.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi
