@@ -1,6 +1,7 @@
--- Reconnect flags (20261214220000): the two expiry views, the daily watch and
--- its cron entry. Catalogs only -- a plain reference to a table resolves at
--- PLAN time, which would abort the whole file between a merge and its apply.
+-- ── Reconnect flags before a grant dies (20261214220000) ──
+-- The two expiry views, the daily watch and its cron entry. Catalogs only: a
+-- plain reference to a table resolves at PLAN time, which would abort the whole
+-- file between a merge and its apply.
 with v as (
   select c.relname, c.reloptions::text as opts, pg_get_viewdef(c.oid) as def
     from pg_class c join pg_namespace n on n.oid = c.relnamespace
