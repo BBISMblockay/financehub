@@ -149,6 +149,7 @@
   function mount(host, opts) {
     L.host = host;
     L.onFocus = opts.onFocus;
+    L.onOpen = opts.onOpen || null;
     L.nameOf = opts.nameOf || function () { return null; };
     host.textContent = '';
     host.className = 'tc-map';
@@ -176,6 +177,9 @@
     L.side = el('div', 'tc-map-side');
     host.appendChild(L.side);
     L.svgEl.addEventListener('click', function (e) {
+      // A story's own dot opens that story; anywhere else on an area zooms.
+      var dot = e.target.closest && e.target.closest('[data-check]');
+      if (dot && L.onOpen) { L.onOpen(dot.getAttribute('data-check')); return; }
       var g = e.target.closest && e.target.closest('[data-area]');
       if (g) focus(g.getAttribute('data-area'));
     });
@@ -199,7 +203,7 @@
     g.appendChild(svg('circle', { class: 'tc-area-inner', r: a.r * 0.62 }));
     a.stories.forEach(function (it, i) {
       var p = inner(a, i);
-      var c = svg('circle', { class: 'tc-node tc-node--' + tone(it.stake, it.rank), cx: p[0].toFixed(1), cy: p[1].toFixed(1), r: nodeR(it.stake).toFixed(1) });
+      var c = svg('circle', { 'data-check': it.s.check.check_key, class: 'tc-node tc-node--' + tone(it.stake, it.rank), cx: p[0].toFixed(1), cy: p[1].toFixed(1), r: nodeR(it.stake).toFixed(1) });
       var t = svg('title', {});
       t.textContent = it.s.check.title;
       c.appendChild(t);
@@ -340,6 +344,10 @@
   function side(m, a) {
     L.side.textContent = '';
     L.side.classList.toggle('tc-map-side--whole', !a);
+    // The whole business is already on the loop and the row of stories; the
+    // side has something of its own to say only when zoomed or when a small
+    // area is named.
+    L.side.hidden = !a && !m.quiet.length;
     if (!a) {
       L.side.appendChild(el('h3', 'tc-side-h', 'On the business now'));
       var ul = el('ul', 'tc-side-list');
@@ -382,6 +390,7 @@
   function uniq(xs) { return xs.filter(function (x, i) { return xs.indexOf(x) === i; }); }
 
   function reveal(checkKey) {
+    if (L.onOpen) { L.onOpen(checkKey); return; }
     var node = document.querySelector('.tc-story[data-check="' + CSS.escape(checkKey) + '"]');
     if (!node) return;
     node.scrollIntoView({ behavior: 'smooth', block: 'center' });

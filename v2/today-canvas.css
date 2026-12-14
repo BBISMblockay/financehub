@@ -31,9 +31,12 @@
   border-radius: var(--bcn-radius); border: 1px solid var(--bcn-border); background: var(--bcn-surface);
 }
 .tc-headline {
-  font-size: clamp(24px, 2.6vw, 36px); line-height: 1.14; letter-spacing: -.02em;
-  font-weight: 700; color: var(--bcn-ink); margin: 0 0 8px; max-width: 920px;
+  font-size: clamp(22px, 2.2vw, 32px); line-height: 1.14; letter-spacing: -.02em;
+  font-weight: 700; color: var(--bcn-ink); margin: 0 0 6px; max-width: 920px;
+  display: block; appearance: none; border: 0; background: none; padding: 0; text-align: left; font-family: inherit; cursor: pointer;
 }
+.tc-headline:hover { color: var(--bcn-accent); }
+h3.tc-h, .tc-story .tc-h { cursor: default; }
 .tc-trade { margin: 0; color: var(--bcn-ink-2); font-size: 15px; max-width: 760px; }
 
 .tc-stories { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
@@ -254,6 +257,50 @@
 .tc-banner-t { font-size: 12px; font-weight: 700; color: var(--bcn-ink-2); margin-top: 2px; }
 .tc-banner-h { font-size: 13.5px; color: var(--bcn-ink); line-height: 1.35; }
 
+/* The row of stories: one press each. */
+.tc-rail { display: flex; flex-wrap: wrap; gap: 8px; margin: 0 0 14px; }
+.tc-chip {
+  display: inline-flex; align-items: center; gap: 8px; appearance: none; cursor: pointer; max-width: 100%;
+  background: var(--bcn-surface); border: 1px solid var(--bcn-border); border-radius: 999px;
+  padding: 7px 12px; font: 600 13px var(--bcn-font); color: var(--bcn-ink); min-height: 36px;
+  transition: border-color .2s, background .2s;
+}
+.tc-chip:hover { border-color: var(--bcn-border-strong); }
+.tc-chip--on { background: var(--bcn-sunken); border-color: var(--bcn-accent); }
+.tc-chip-t { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tc-chip-v { font-size: 11.5px; font-weight: 500; color: var(--bcn-ink-2); white-space: nowrap; }
+.tc-story-bar { display: flex; align-items: flex-start; gap: 12px; flex-wrap: wrap; }
+.tc-story-bar .tc-rail { flex: 1; min-width: 0; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+.tc-map-side--whole .tc-side-h, .tc-map-side--whole .tc-side-list { display: none; }
+.tc-map-side[hidden] { display: none; }
+.tc-back {
+  appearance: none; cursor: pointer; border: 1px solid var(--bcn-border); background: var(--bcn-surface); color: var(--bcn-ink);
+  border-radius: 999px; padding: 8px 12px; font: 600 13px/1 var(--bcn-font); min-height: 36px; flex: none;
+}
+.tc-stories--one { grid-template-columns: minmax(0, 1fr); }
+.tc-stage--story .tc-map { display: none; }
+.tc-stage-rest .tc-quiet { margin-top: 8px; }
+::view-transition-old(root), ::view-transition-new(root) { animation-duration: .32s; }
+
+/* ONE SCREEN on a wide window: the canvas is exactly the window below the
+ * header (height set by fit()), the loop takes what the headline leaves, and
+ * a story that is taller than the stage scrolls inside its own card. */
+@media (min-width: 1101px) {
+  .tc-wrap { display: flex; flex-direction: column; padding-bottom: 14px; box-sizing: border-box; overflow: hidden; }
+  .tc-canvas { flex: 1; min-height: 0; align-items: stretch; }
+  .tc-stage { display: flex; flex-direction: column; min-height: 0; overflow: hidden; }
+  .tc-stage-head { flex: none; }
+  .tc-stage--story .tc-stage-head { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+  .tc-stage--story .tc-stories--one { flex: 1; min-height: 0; overflow-y: auto; padding: 2px; }
+  .tc-stage > .tc-map { flex: 1; min-height: 0; margin: 0; grid-template-rows: minmax(0, 1fr) auto; }
+  .tc-map-stage { min-height: 0; height: 100%; }
+  .tc-map-svg { aspect-ratio: auto; height: 100%; }
+  .tc-stage-rest { flex: none; }
+  .tc-pane { position: static; max-height: 100%; }
+  .tc-top { margin-bottom: 12px; }
+  .tc-hero { width: 104px; height: 104px; }
+}
+
 @media (max-width: 1100px) {
   .tc-canvas { grid-template-columns: minmax(0, 1fr); }
   .tc-pane { position: static; max-height: none; }
@@ -266,7 +313,6 @@
   .tc-map { grid-template-columns: minmax(0, 1fr); }
   .tc-map-stage { display: none; }
   .tc-map-list { display: block; }
-  .tc-map-side--whole .tc-side-h, .tc-map-side--whole .tc-side-list { display: none; }
   .tc-banners { right: 12px; left: 12px; width: auto; bottom: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {

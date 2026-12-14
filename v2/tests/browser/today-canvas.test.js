@@ -69,8 +69,18 @@ const MUTATIONS = {
   failgone: ['/today-loop.js', '        if (k in now || failedKeys[k]) return;', '        if (k in now) return;'],
   // The answer itself remembered in the browser, readable after sign-out.
   // Zoomed into a loop, but another loop's story still leads the page.
-  focuslead: ['/today-canvas.js', '      var lead = shown[0];', '      var lead = list[0];',
-    '      var others = shown.slice(1);', '      var others = list.slice(1).filter(function (e) { return !S.focus || areaOf(e) === S.focus; });'],
+  focuslead: ['/today-canvas.js', '        var lead = shown[0];', '        var lead = list[0];'],
+  // ── one screen (Blake: "not a scrolling page … things morph into view") ──
+  // The canvas allowed to run past the window: the page scrolls again.
+  scrollpage: ['/today-canvas.css', '  .tc-stage > .tc-map { flex: 1; min-height: 0; margin: 0; grid-template-rows: minmax(0, 1fr) auto; }', '',
+    '  .tc-map-svg { aspect-ratio: auto; height: 100%; }', ''],
+  // Every story stacked below the business again.
+  allstories: ['/today-canvas.js', '        head.appendChild(rail(shown, null));',
+    "        head.appendChild(rail(shown, null)); shown.forEach(function (e) { rest.appendChild(story(e, false)); });"],
+  // A story's dot on the loop does nothing.
+  dotnoopen: ['/today-loop.js', "      if (dot && L.onOpen) { L.onOpen(dot.getAttribute('data-check')); return; }", ''],
+  // A banner that cannot bring its story into view.
+  bannernoopen: ['/today-loop.js', '    if (L.onOpen) { L.onOpen(checkKey); return; }', ''],
   // Every story small: the loop hidden and the quiet line with it.
   quiethidden: ['/today-loop.js', '    L.host.hidden = !m.drawn.length && !m.quiet.length;', '    L.host.hidden = !m.drawn.length;'],
   // A hand-off whose record has no card drawn as an unnamed line.
@@ -81,6 +91,8 @@ const MUTATIONS = {
   focuspartial: ['/today-canvas.js', '      if (!shown.length && !pending) {', '      if (!shown.length) {'],
   // The page ends the zoom but the loop is left zoomed in.
   focusdesync: ['/today-canvas.js', '        if (LOOP()) LOOP().setFocus(null);', ''],
+  // An open story swapped out for the business while a re-read lands.
+  storyflicker: ['/today-canvas.js', "    if (S.view && pending && stage.classList.contains('tc-stage--story')", "    if (false && S.view && pending && stage.classList.contains('tc-stage--story')"],
   seenraw: ['/today-loop.js', '    stories.forEach(function (s) { now[s.check.check_key] = digest(s.rows[0].watch); });',
     '    stories.forEach(function (s) { now[s.check.check_key] = String(s.rows[0].watch); });'],
   fullpage: ['/today-canvas.js', "    if (r.data.length >= 1000) throw new Error('Check returned a full page');", ''],
@@ -102,8 +114,7 @@ const MUTATIONS = {
     "    var ready = entry.rows.filter(function (r) { return !!r.readiness_id && !!r.right_label; });"],
   capsaysall: ['/today-canvas.js', "        : ready.length > MATCH_CAP ? 'Confirm the first ' + MATCH_CAP : 'Confirm all ' + ready.length);",
     "        : 'Confirm all ' + ready.length);"],
-  nohero: ['/today-canvas.js', "      if (hero) {\n        var hi = el('img', 'tc-hero');", "      if (false) {\n        var hi = el('img', 'tc-hero');"],
-  leadtwice: ['/today-canvas.js', "    if (!lead) art.appendChild(el('h3', 'tc-h', row.headline));", "    art.appendChild(el('h3', 'tc-h', row.headline));"],
+  nohero: ['/today-canvas.js', "        if (hero) {\n          var hi = el('img', 'tc-hero');", "        if (false) {\n          var hi = el('img', 'tc-hero');"],
   watchfailsaction: ['/today-canvas.js', "      d.watchError = 'Done, but SILO could not start watching the outcome.';",
     "      d.state = 'failed'; d.error = 'watch'; d.watchError = 'x';"],
   noreread: ['/today-canvas.js', "    delete S.cards[offer.rec.type + '|' + offer.rec.key];\n    await refresh();\n  }", "  }"],
@@ -271,12 +282,21 @@ const READY = () => {
   return !!c && /^Read /.test(c.textContent) && !document.querySelector('.tc-live--busy');
 };
 const text = (page, sel) => page.$eval(sel, (e) => e.textContent.trim());
-const order = (page) => page.$$eval('.tc-story', (ns) => ns.map((n) => n.dataset.check));
+const order = (page) => page.$$eval('.tc-rail .tc-chip', (ns) => ns.map((n) => n.dataset.open));
+// One screen: a story is brought into the stage by its own button.
+const openS = async (page, key) => {
+  await page.click('.tc-chip[data-open="' + key + '"]');
+  await page.waitForFunction((k) => !!document.querySelector('.tc-story[data-check="' + k + '"]'), key);
+};
+const home = async (page) => {
+  if (await page.locator('.tc-back').count()) await page.click('.tc-back');
+  await page.waitForFunction(() => !document.querySelector('.tc-stage--story'));
+};
 const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
   .filter((x) => x.table === 'rpc:chat_run_readonly_query').map((x) => x.args.query));
 
 (async () => {
-  const suite = await startSuite({ viewport: { width: 1440, height: 1000 }, transform });
+  const suite = await startSuite({ viewport: { width: 1440, height: 900 }, transform });
   try {
     const page = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS }, edge: EDGE });
@@ -289,18 +309,40 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     R.eq(ord[1], 'marketing.depth', 'the next stake is next, ahead of a lower slot with no stake');
     R.ok('a check with no stake comes after every check that has one', ord.indexOf('sales.pace') > ord.indexOf('marketing.depth'));
     R.eq(await text(page, '.tc-headline'), 'Taylor Backpack has 43 left and runs out in 3 days.', 'its headline is the page headline');
-    R.has(await text(page, '.tc-story--lead'), 'Most at stake');
+    R.eq(await page.getAttribute('.tc-headline', 'data-open'), 'stock.runway', 'the headline opens its own story');
     // The mockup's top: the headline with the picture of what it names beside
     // it, said once -- the lead card below carries the evidence, not a copy.
     R.eq(await page.getAttribute('.tc-top .tc-hero', 'src'), 'https://cdn.example.com/backpack.jpg',
       'the lead names a product SILO has a picture of, so the picture sits beside the headline');
-    R.eq(await page.locator('.tc-story--lead .tc-h').count(), 0, 'the lead headline is said once, at the top');
+    R.eq(await page.locator('.tc-story').count(), 0, 'one screen: no story is stacked below the business');
+    const fits = await page.evaluate(() => document.scrollingElement.scrollHeight - window.innerHeight);
+    R.ok('the business fits the window: nothing to scroll', fits <= 1, String(fits));
+    // A short window: the loop gives up height, the page never scrolls.
+    await page.setViewportSize({ width: 1440, height: 640 });
+    await page.waitForTimeout(150);
+    const fitsShort = await page.evaluate(() => document.scrollingElement.scrollHeight - window.innerHeight);
+    R.ok('a 640px-tall window still has nothing to scroll', fitsShort <= 1, String(fitsShort));
+    // And nothing is simply cut off below the window instead.
+    const lowest = await page.evaluate(() => Math.max(...['.tc-map', '.tc-map-svg', '.tc-stage-rest', '.tc-pane']
+      .map((q) => document.querySelector(q)).filter(Boolean).map((n) => n.getBoundingClientRect().bottom)));
+    R.ok('the loop and everything under it end inside the window', lowest <= 641, String(lowest));
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(100);
 
     // ── 2: picture by shape ────────────────────────────────────────────
     R.test('the picture comes from the shape of the answer', async () => {});
-    R.ok('runway drawn as a picture', await page.locator('[data-check="stock.runway"] svg.tc-viz .tc-drain').count() === 1);
+    await openS(page, 'marketing.depth');
     R.ok('depth drawn as two lines', await page.locator('[data-check="marketing.depth"] svg.tc-viz polyline').count() === 2);
+    R.eq(await page.locator('[data-check="marketing.depth"] .tc-open').count(), 0, 'another site never becomes a link');
+    R.ok('one story at a time: the business makes way for it', await page.locator('.tc-story').count() === 1
+      && await page.locator('.tc-map').isHidden());
+    await openS(page, 'odd.shape');
     R.ok('an unknown shape is still drawn, as a table', await page.locator('[data-check="odd.shape"] table.tc-table').count() === 1);
+    R.has(await text(page, '[data-check="odd.shape"] .tc-h'), '<img', 'a hostile headline reads as the text it is');
+    await openS(page, 'stock.runway');
+    R.ok('runway drawn as a picture', await page.locator('[data-check="stock.runway"] svg.tc-viz .tc-drain').count() === 1);
+    const fitsStory = await page.evaluate(() => document.scrollingElement.scrollHeight - window.innerHeight);
+    R.ok('a story fits the window too', fitsStory <= 1, String(fitsStory));
 
     // ── 3: record cards ────────────────────────────────────────────────
     R.test('a record a story names gets its own card', async () => {});
@@ -324,9 +366,12 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
 
     // ── 5: decisions ───────────────────────────────────────────────────
     R.test('a decision quiets a story only while its watch holds', async () => {});
-    R.eq(await page.locator('[data-check="money.bills"]').count(), 0, 'left, and nothing moved: quiet');
+    R.eq(await page.locator('[data-open="money.bills"]').count(), 0, 'left, and nothing moved: quiet');
     R.has(quiet, '1 story is left until it moves');
+    await openS(page, 'sales.pace');
     R.has(await text(page, '[data-check="sales.pace"] .tc-reopened'), 'Reopened', 'left, but it moved: back, saying so');
+    R.eq(await page.locator('[data-check="sales.pace"] .tc-open').count(), 0, 'a path that climbs out of /v2/ never becomes a link');
+    await openS(page, 'stock.runway');
 
     // ── 7: scope, text, links ──────────────────────────────────────────
     R.test('every query is scoped, hostile text is text, links are our own', async () => {});
@@ -334,10 +379,8 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     R.ok('every query names the active company', all.length > 0 && all.every((s) => s.includes(`'${CO.id}'::uuid`) && !s.includes('{{company}}')));
     R.ok('a hostile headline renders as text', await page.evaluate(() => !window.__PWNED__
       && !document.querySelector('.tc-story img[onerror]')));
-    R.has(await text(page, '[data-check="odd.shape"] .tc-h'), '<img', 'and reads as the text it is');
     R.eq(await page.getAttribute('[data-check="stock.runway"] .tc-open', 'href'), '/v2/inventory.html?q=Taylor', 'our own page links');
-    R.eq(await page.locator('[data-check="marketing.depth"] .tc-open').count(), 0, 'another site never becomes a link');
-    R.eq(await page.locator('[data-check="sales.pace"] .tc-open').count(), 0, 'nor a path that climbs out of /v2/');
+    await home(page);
 
     // ── 10: the business loop ──────────────────────────────────────────
     R.test('the loop draws only what checks answered, sized by stake', async () => {});
@@ -368,16 +411,35 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     await page.dispatchEvent('[data-area="marketing"]', 'click');
     await page.waitForFunction(() => !document.querySelector('.tc-map-back').hidden);
     R.ok('only the zoomed area\'s stories are on the page',
-      await page.locator('[data-check="odd.shape"]').count() === 0
-      && await page.locator('.tc-stage-head [data-check="marketing.depth"]').count() === 1);
+      await page.locator('.tc-chip[data-open="odd.shape"]').count() === 0
+      && await page.locator('.tc-chip[data-open="marketing.depth"]').count() === 1);
     R.has(await text(page, '.tc-map-side'), 'Marketing and ads loop');
     R.eq(await text(page, '.tc-headline'), 'Discounts ran 18.5% of gross this week against 15.6% last year.',
       'zoomed in, the loop\'s own biggest story leads the page');
-    R.eq(await page.locator('[data-check="stock.runway"]').count(), 0, 'and another loop\'s story is not shown as its lead');
+    R.eq(await page.locator('.tc-chip[data-open="stock.runway"]').count(), 0, 'and another loop\'s story is not offered as its lead');
     R.eq(await page.getAttribute('.tc-map-side .tc-open', 'href'), '/v2/marketing-overview.html', 'it opens the page that owns the area');
     await page.click('.tc-map-back');
     await page.waitForFunction(() => document.querySelector('.tc-map-back').hidden);
-    R.ok('the whole business comes back', await page.locator('.tc-stage-rest [data-check="odd.shape"]').count() === 1);
+    R.ok('the whole business comes back', await page.locator('.tc-chip[data-open="odd.shape"]').count() === 1);
+    R.test('an area born mid-read lands where the LAST read put it', async () => {});
+    await page.evaluate(() => {
+      const L = window.SiloTodayLoop;
+      const mk = (k, a, st) => ({ check: { check_key: k, area_key: a, title: k }, rows: [{ stake_usd: st, headline: 'h', watch: 'w' }], records: [] });
+      const areas = [{ area_key: 'zz1', label: 'Zed one', slot: 1 }, { area_key: 'zz2', label: 'Zed two', slot: 2 }];
+      L.draw([mk('x1', 'zz1', 9000)], areas);                       // alone: the hub
+      L.draw([mk('x1', 'zz1', 9000), mk('x2', 'zz2', 5000)], areas); // two: its place
+    });
+    await page.waitForTimeout(200);
+    const born = await page.$eval('[data-area="zz1"]', (g) => g.style.transform);
+    R.ok('not pinned at the hub by the first read', !/500px,\s*280px/.test(born), born);
+    await page.evaluate(() => window.SiloTodayLoop.focus(null));
+    await page.waitForFunction(() => !document.querySelector('[data-area="zz1"]:not([data-leaving])'));
+
+    R.test('a story\'s dot on the loop brings that story into view', async () => {});
+    await page.dispatchEvent('[data-area="marketing"] [data-check="marketing.depth"]', 'click');
+    await page.waitForFunction(() => !!document.querySelector('.tc-story[data-check="marketing.depth"]'));
+    R.ok('the story morphs into the stage, the loop makes way', await page.locator('.tc-map').isHidden());
+    await home(page);
     R.eq(await page.locator('.tc-banner').count(), 0, 'a first visit announces nothing');
     const seen = await page.evaluate(() => localStorage.getItem('silo.today.canvas.seen.v1') || '');
     R.ok('what it remembers between visits is a digest, never the answer', seen.length > 0 && !seen.includes('457263') && !seen.includes('18.5'), seen.slice(0, 120));
@@ -414,14 +476,21 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     R.eq(watch[0].watch_value, '43', 'against the value the story read when it acted');
     await page.waitForFunction(() => /it has moved/.test(document.querySelector('[data-motion]').textContent));
     R.has(await text(page, '[data-motion]'), 'Watching · it has moved', 'the outcome is READ after the action, not assumed');
+    await openS(page, 'stock.runway');
     R.has(await text(page, '[data-check="stock.runway"] .tc-rec:nth-child(2)'), 'says Received',
       'and the card of the record acted on is read again');
     R.test('a check that moved on a re-read slides in a banner', async () => {});
     await page.waitForFunction(() => !!document.querySelector('.tc-banner--moved'), null, { timeout: 4000 }).catch(() => {});
     R.has(await text(page, '.tc-banners'), 'Taylor Backpack has 43 left', 'the banner carries the new headline');
     R.has(await text(page, '[data-check="stock.runway"] .tc-story-head'), 'Moved', 'and the story is tagged');
+    R.has(await text(page, '.tc-chip[data-open="stock.runway"]'), 'Moved', 'and so is its button');
+    await home(page);
+    await page.click('.tc-banner--moved');
+    await page.waitForFunction(() => !!document.querySelector('.tc-story[data-check="stock.runway"]'));
+    R.ok('pressing the banner brings its story into view', true);
 
     R.test('"Leave it" remembers the decision and the story goes quiet', async () => {});
+    await openS(page, 'marketing.depth');
     await page.click('[data-check="marketing.depth"] .tc-leave');
     await page.waitForFunction(() => !document.querySelector('[data-check="marketing.depth"]'));
     const dec = await page.evaluate(() => (window.__QUERIES__ || [])
@@ -537,6 +606,15 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     await oo.evaluate(() => window.__RR__);
     R.eq(await text(oo, '.tc-headline'), 'Marketing story.', 'once its story lands, the loop still leads');
     R.ok('and the loop is still zoomed in', await oo.locator('.tc-map-back').isVisible());
+    R.test('an open story stays on screen while its check re-reads last', async () => {});
+    await oo.click('.tc-chip[data-open="marketing.depth"]');
+    await oo.waitForFunction(() => !!document.querySelector('.tc-story[data-check="marketing.depth"]'));
+    await oo.evaluate(() => { window.__RR2__ = window.SiloToday.refresh(); });
+    await oo.waitForTimeout(300);
+    R.ok('mid-read the open story is still the stage', await oo.locator('.tc-stage--story .tc-story[data-check="marketing.depth"]').count() === 1);
+    await oo.evaluate(() => window.__RR2__);
+    R.ok('and still is once its answer lands', await oo.locator('.tc-stage--story .tc-story[data-check="marketing.depth"]').count() === 1);
+    await oo.click('.tc-back');
     await oo.evaluate(() => { window.__QUIET__ = true; return window.SiloToday.refresh(); });
     R.eq(await text(oo, '.tc-headline'), 'Stock leads.', 'a complete read without the loop\'s story ends the zoom on the page');
     R.ok('and on the loop, together', await oo.locator('.tc-map-back').isHidden());
@@ -566,6 +644,7 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     };
     const tie = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: MATCH3, silo_confirm_launch_listings: (a) => a.p_pairs.length } });
+    await openS(tie, 'launch.match');
     R.eq(await text(tie, '.tc-match-act button'), 'Confirm this listing', 'two ties of three leave one to confirm');
     await tie.click('.tc-match-act button');
     await tie.waitForFunction(() => (window.__QUERIES__ || []).some((x) => x.table === 'rpc:silo_confirm_launch_listings'));
@@ -574,6 +653,7 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     await tie.close();
     const many = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: MATCH51 } });
+    await openS(many, 'launch.match');
     R.eq(await text(many, '.tc-match-act button'), 'Confirm the first 50', 'a press that links 50 of 51 never says "all"');
     await many.close();
   } catch (err) {
