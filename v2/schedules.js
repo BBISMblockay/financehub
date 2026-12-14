@@ -39,6 +39,12 @@
   let items = [];                // schedules on this account, with .owed
   let ledgerBalance = null;      // account balance per the ledger source
   let ledgerSource = null;       // 'mirror' | 'report_run' | null
+  // Whether there are LINES to judge a month by. A read-back can succeed, state
+  // the account's balance, and hold no line for it -- months outside what has
+  // been read back, or lines with no transaction_ref. The balance is then worth
+  // showing and the lines are not evidence of anything, which are two different
+  // questions and were one flag.
+  let ledgerEvidence = false;
   let openingBalance = 0;
   let expenseAccountOpts = '';
   let postedUnattributed = null; // credits that matched no schedule label
@@ -203,7 +209,13 @@
       let q = sb.from('silo_books_ledger_v')
         .select('entry_date, transaction_ref, transaction_type, counterparty, memo, description, document_number, signed_amount')
         .eq('qbo_account_id', accountId)
+        // entry_date alone is NOT unique, and Postgres gives no stable order
+        // within a tie. Across a page boundary a tied row can come back twice
+        // or not at all -- and a dropped amortization credit reads as a month
+        // that never reached QuickBooks, which is the fault paging exists to
+        // prevent.
         .order('entry_date')
+        .order('transaction_ref')
         .range(from, from + PAGE - 1);
       if (_co?.id) q = q.eq('company_entity_id', _co.id);
       const { data, error } = await q;
@@ -242,7 +254,14 @@
       .limit(1);
     if (_co?.id) q = q.eq('company_entity_id', _co.id);
     const { data, error } = await q;
-    if (error || !data?.length) return null;
+    // A failed read and "no balance recorded" are different answers, and the
+    // caller falls back to summing the lines, which understates the account.
+    // Say which it was.
+    if (error) { console.warn('mirror balance read failed', error); return { failed: true }; }
+    if (!data?.length) return null;
+    // Explicitly nullable. Coercing a NULL to 0 states "$0.00 on the balance
+    // sheet" as QuickBooks' own figure and drives carried-in negative.
+    if (data[0].ending == null) return null;
     const v = Number(data[0].ending);
     if (!Number.isFinite(v)) return null;
     const per = data[0].quickbooks_ledger_mirror_periods || {};
@@ -309,14 +328,50 @@
     return { rows: out, balance, opening };
   }
 
+  // Every read on this page that can outgrow one response is paged. PostgREST
+  // caps a response whatever the caller asks for, and a truncated read here is
+  // silent and wrong in a specific direction: payments already on a schedule
+  // come back as "Not on a schedule", and months already posted come back as
+  // owed.
+  async function readAllPages(build, label) {
+    const rows = [];
+    for (let from = 0; ; from += PAGE) {
+      const { data, error } = await build().range(from, from + PAGE - 1);
+      if (error) { console.warn(label + ' read failed', error); return null; }
+      if (!data) break;
+      rows.push(...data);
+      if (data.length < PAGE) break;
+      if (rows.length >= 50 * PAGE) {
+        console.warn(label + ' read stopped at', rows.length, 'rows');
+        return null;
+      }
+    }
+    return rows;
+  }
+
   async function loadStamped() {
-    let q = sb.from('schedule_item_transactions').select('qbo_txn_id, schedule_item_id');
-    let e = sb.from('schedule_excluded_transactions').select('qbo_txn_id, amount, reason, note');
-    if (_co?.id) { q = q.eq('company_entity_id', _co.id); e = e.eq('company_entity_id', _co.id); }
-    const [st, ex] = await Promise.all([q, e]);
-    stampedIds = new Set((st.data || []).map((r) => String(r.qbo_txn_id)));
-    excludedIds = new Set((ex.data || []).map((r) => String(r.qbo_txn_id)));
-    excludedInfo = new Map((ex.data || []).map((r) => [String(r.qbo_txn_id), r]));
+    const [st, ex] = await Promise.all([
+      readAllPages(() => {
+        let q = sb.from('schedule_item_transactions')
+          .select('qbo_txn_id, schedule_item_id').order('qbo_txn_id');
+        if (_co?.id) q = q.eq('company_entity_id', _co.id);
+        return q;
+      }, 'scheduled transactions'),
+      readAllPages(() => {
+        let e = sb.from('schedule_excluded_transactions')
+          .select('qbo_txn_id, amount, reason, note').order('qbo_txn_id');
+        if (_co?.id) e = e.eq('company_entity_id', _co.id);
+        return e;
+      }, 'set-aside transactions'),
+    ]);
+    if (st == null || ex == null) {
+      setStatus('Which payments are already on a schedule could not be read, '
+        + 'so nothing is offered for scheduling.', 'neg', 10000);
+    }
+    stampedIds = new Set((st || []).map((r) => String(r.qbo_txn_id)));
+    excludedIds = new Set((ex || []).map((r) => String(r.qbo_txn_id)));
+    excludedInfo = new Map((ex || []).map((r) => [String(r.qbo_txn_id), r]));
+    return st != null && ex != null;
   }
 
   async function loadItems(accountId) {
@@ -349,13 +404,18 @@
   // worked out without a query per schedule.
   async function loadPeriods(itemIds) {
     if (!itemIds.length) return new Map();
-    let q = sb.from('schedule_item_amortization_v')
-      .select('schedule_item_id, period_start, period_end, period_amount, status')
-      .in('schedule_item_id', itemIds)
-      .order('period_start');
-    if (_co?.id) q = q.eq('company_entity_id', _co.id);
-    const { data, error } = await q;
-    if (error) { console.warn('period load failed', error); return new Map(); }
+    const data = await readAllPages(() => {
+      let q = sb.from('schedule_item_amortization_v')
+        .select('schedule_item_id, period_start, period_end, period_amount, status')
+        .in('schedule_item_id', itemIds)
+        .order('schedule_item_id')
+        .order('period_start');
+      if (_co?.id) q = q.eq('company_entity_id', _co.id);
+      return q;
+    }, 'schedule periods');
+    // A short read drops months, and a dropped month is one nothing will ever
+    // offer to post. Unreadable is the honest answer.
+    if (data == null) return null;
     const byItem = new Map();
     for (const r of (data || [])) {
       if (!byItem.has(r.schedule_item_id)) byItem.set(r.schedule_item_id, []);
@@ -443,7 +503,11 @@
       // Settled months and settled dollars disagreeing means a month was part
       // paid, posted twice, or posted at an amount the schedule does not carry.
       // Say so rather than paper over it.
-      const expected = due
+      // Every settled period, not only the ones already due: a month posted
+      // EARLY is correct bookkeeping, and counting its credit against only the
+      // due months raised "check" on a schedule nobody had mishandled.
+      const expected = (periods.get(i.schedule_item_id) || [])
+        .filter((p) => p.status !== 'closed')
         .filter((p) => settled.has(monthOf(p.period_start)))
         .reduce((n, p) => n + Number(p.period_amount || 0), 0);
       i.amountMismatch = Math.abs(expected - settledAmount) > 0.005
@@ -676,7 +740,8 @@
         <th class="sc-num">In QuickBooks</th><th class="sc-num">Remaining</th>
         <th style="min-width:190px">Expense account</th>
       </tr></thead><tbody>` + items.map((i) => `<tr>
-        <td class="sc-who">${esc(i.label)}${i.vendor_name
+        <td class="sc-who">${esc(i.label)}${i.amountMismatch
+          ? ` <span class="sc-pill sc-pill--warn" title="Posted amounts do not match the schedule by ${esc(money(i.amountMismatch))}">check</span>` : ''}${i.vendor_name
           ? `<div class="sc-dim">${esc(i.vendor_name)}</div>` : ''}</td>
         <td class="sc-dim">${esc(monthLabel(monthOf(i.service_start)))} – ${esc(monthLabel(monthOf(i.service_end)))} · ${i.months} mo</td>
         <td class="sc-num">${money(i.total_amount)}</td>
@@ -935,7 +1000,17 @@
       return nextInQueue();
     }
 
+    // je-composer loads the STORED draft when given an adjustmentId and ignores
+    // the lines just built. Reusing a draft raised for one schedule while
+    // catching up another would have the person approve an entry missing the
+    // schedule they pressed, and still be counted as that month posted. So a
+    // staged draft is reused only when it is this same context's own, and the
+    // page says what is being reopened.
     const stagedId = forMonth.find((e) => e.status !== 'posted')?.id || null;
+    if (stagedId && context === base) {
+      setStatus(`${monthLabel(monthStr)} already has an entry waiting — `
+        + 'opening it as it was saved.', 'info', 8000);
+    }
     const total = remaining + done;
     const label = total > 1 ? ` (${done + 1} of ${total})` : '';
     openAmortComposer({
@@ -955,7 +1030,13 @@
       companyId: _co.id,
       context: context || 'schedules:prepaid',
       accountingSource: 'prepaid_amortization',
-      accountingSourceRef: context?.split(':').at(-1) || null,
+      // The PERIOD, always. uq_journal_adjustments_active_source is unique on
+      // (company, accounting_source, accounting_source_ref) over live entries,
+      // so it exists to stop one period being staged twice. Passing the context
+      // tail made a catch-up entry claim the ref `catch-up-1`, which identifies
+      // no period and collides across unrelated months: the second month of a
+      // "Post all" failed to stage, naming a ref nobody can find.
+      accountingSourceRef: monthStr || null,
       prefill,
       adjustmentId,
       onPosted: async () => {
@@ -1290,6 +1371,7 @@
     if (mirror && mirror.length) {
       txns = mirror;
       ledgerSource = 'mirror';
+      ledgerEvidence = true;
       const lines = mirror.reduce((n, x) => n + Number(x.amount || 0), 0);
       const stated = await loadMirrorBalance(acct);
       // The months read back are not necessarily the account's whole life, so
@@ -1300,7 +1382,13 @@
       // What was carried in is the part of that balance the lines UP TO THE DAY
       // IT WAS STRUCK do not explain. Comparing it with every line, including
       // days after that, subtracts activity the balance never counted.
-      if (stated == null) {
+      if (stated?.failed) {
+        ledgerBalance = lines;
+        openingBalance = 0;
+        statedAsOf = null;
+        setStatus('QuickBooks’ stated balance for this account could not be read, '
+          + 'so anything paid before the months read back is not counted here.', 'warn', 10000);
+      } else if (stated == null) {
         ledgerBalance = lines;
         openingBalance = 0;
         statedAsOf = null;
@@ -1322,22 +1410,50 @@
         ledgerBalance = parsed.balance;
         openingBalance = parsed.opening || 0;
         ledgerSource = 'report_run';
+        ledgerEvidence = true;
+      } else if (mirror) {
+        // The read-back succeeded and holds no line for this account. That is
+        // not evidence that nothing was posted: the month may be outside what
+        // has been read back, or the lines may carry no transaction_ref. So the
+        // balance still comes from QuickBooks' own statement of it where there
+        // is one, and where there is none the ledger counts as unreadable
+        // rather than as empty -- reading it as empty offered every ended month
+        // of every schedule for posting against an account holding real money.
+        const stated = await loadMirrorBalance(acct);
+        if (stated == null || stated.failed) {
+          txns = []; ledgerBalance = null; openingBalance = 0;
+          statedAsOf = null; ledgerSource = null;
+        } else {
+          txns = []; ledgerBalance = stated.ending; openingBalance = stated.ending;
+          statedAsOf = stated.asOf; ledgerSource = 'mirror';
+          // Deliberately NOT evidence: see ledgerEvidence.
+        }
       } else {
-        txns = []; ledgerBalance = mirror ? 0 : null; openingBalance = 0;
+        txns = []; ledgerBalance = null; openingBalance = 0;
         statedAsOf = null;
-        ledgerSource = mirror ? 'mirror' : null;
+        ledgerSource = null;
       }
     }
 
-    await loadStamped();
+    const stampedOk = await loadStamped();
     items = await loadItems(acct);
     const periods = await loadPeriods(items.map((i) => i.schedule_item_id));
-    computeOwed(periods);
+    if (periods == null) {
+      // Months could not be read, so which months are owed is unknown. The
+      // ledger is treated as unreadable, which is the branch that offers
+      // nothing for posting rather than offering everything.
+      ledgerSource = null;
+      ledgerEvidence = false;
+      setStatus('The schedules’ own months could not be read, so nothing is '
+        + 'offered for posting.', 'neg', 10000);
+    }
+    computeOwed(periods || new Map());
+    if (!stampedOk) { txns = []; }
 
     // Without a readable ledger there is no per-schedule evidence, so posted is
     // unknown rather than zero -- reporting zero would offer every month of
     // every schedule for posting again.
-    if (!ledgerSource) {
+    if (!ledgerEvidence) {
       const agg = await loadPostedAggregate(acct);
       for (const i of items) {
         i.owed = [];
@@ -1349,8 +1465,15 @@
         i.postedAmount = null;
       }
       accountPostedAggregate = agg;
-      setStatus('QuickBooks’ ledger for this account could not be read, so months behind '
-        + 'cannot be shown. Nothing is offered for posting until it can.', 'neg', 12000);
+      // Two different situations, and the wrong message in either makes a
+      // person chase the wrong thing: the ledger would not read, or it read
+      // and holds no line for this account.
+      setStatus(ledgerSource === 'mirror'
+        ? 'QuickBooks holds no ledger line for this account in the months read back, '
+          + 'so months behind cannot be shown and nothing is offered for posting.'
+        : 'QuickBooks’ ledger for this account could not be read, so months behind '
+          + 'cannot be shown. Nothing is offered for posting until it can.',
+      'neg', 12000);
     }
 
     renderAll();

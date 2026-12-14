@@ -441,10 +441,20 @@ jobs:
       - name: Those guards, removed, must break it
         run: |
           set -u
-          for m in datedriven strictmonth nodatefallback onebigentry postunmapped repostposted newestonly postedskips otherschedules nopaging hollowtie labelprefix aggregateperitem deferredbehind owedwithoutledger creditsaspayments sumasbalance lateractivity silentcarry dropunmatched; do
-            out="$(SCHEDULES_MUTATION="$m" node v2/tests/browser/schedules-workflow.test.js 2>&1)" && rc=0 || rc=$?
+          for m in datedriven strictmonth nodatefallback onebigentry postunmapped repostposted newestonly postedskips otherschedules nopaging hollowtie labelprefix aggregateperitem deferredbehind owedwithoutledger creditsaspayments sumasbalance lateractivity silentcarry dropunmatched emptyisnotposted catchupref; do
+            out="$(SILO_TEST_SUITE_TIMEOUT_MS=180000 SCHEDULES_MUTATION="$m" timeout 300 node v2/tests/browser/schedules-workflow.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            # Exit 3 is the suite refusing to run the mutation at all: a name
+            # that is not in the table, or a pattern that no longer matches.
+            # Both are non-zero, so without this check the loop reads a dead
+            # mutation as a working guard.
+            if [ "$rc" = 3 ]; then
+              echo "::error::mutation $m did not run -- unknown name, or its pattern no longer matches the source. Fix it; do not leave it dead."; exit 1
+            fi
+            if [ "$rc" = 124 ]; then
+              echo "::error::mutation $m timed out"; exit 1
             fi
             if printf '%s' "$out" | grep -q 'pattern missing'; then
               echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1

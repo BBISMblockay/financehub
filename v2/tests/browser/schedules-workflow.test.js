@@ -40,6 +40,8 @@
  *   aggregateperitem  an account-wide figure is printed as each schedule's own
  *   deferredbehind a non-prepaid schedule is offered a post button
  *   lateractivity  the carried-in figure subtracts activity after the balance
+ *   emptyisnotposted  an empty read-back is read as proof nothing was posted
+ *   catchupref     a catch-up entry is staged under a ref naming no period
  */
 'use strict';
 
@@ -105,6 +107,12 @@ const MUTATIONS = {
   silentcarry: [JS,
     "      ? plural(unscheduled.length, 'payment') + (carried ? ' + carried in' : '')",
     "      ? plural(unscheduled.length, 'payment')"],
+  emptyisnotposted: [JS,
+    '      } else if (mirror) {',
+    '      } else if (false) {'],
+  catchupref: [JS,
+    '      accountingSourceRef: monthStr || null,',
+    "      accountingSourceRef: context?.split(':').at(-1) || null,"],
   dropunmatched: [JS,
     '    postedUnattributed = credits',
     '    postedUnattributed = 0 * 0 + [] .length; const _unused = credits'],
@@ -455,6 +463,12 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
         }
         r.eq(first.context, 'schedules:prepaid:2026-01:catch-up-1');
         r.eq(first.adjustmentId, null);
+        // uq_journal_adjustments_active_source is unique per
+        // (company, source, ref) over live entries. A ref of `catch-up-1`
+        // names no period and collides with the next month's catch-up, so the
+        // second month of a "Post all" could not be staged at all.
+        r.eq(first.accountingSourceRef, '2026-01');
+        r.eq(first.accountingSource, 'prepaid_amortization');
         // Only the schedule that still owes the month, not every prepaid
         // schedule in the company.
         const labels = [...new Set(first.prefill.lines.map((l) => l.description.split('\u2014')[0].trim()))];
@@ -530,6 +544,27 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       r.eq(await p2.$eval('#secBehind', (n) => n.hidden), true);
       r.eq(await p2.$eval('#kpiBehindValue', (n) => n.textContent.trim()), '$0');
       await p2.close();
+    });
+
+    // --- the read-back holds no line for this account -----------------------
+    await check('an empty read-back offers nothing, and states QuickBooks\u2019 balance', async () => {
+      // A read-back that covers other months, or lines with no transaction_ref,
+      // leaves this account with no readable line. That is not evidence the
+      // months were never posted: reading it that way offered every ended month
+      // of every schedule against an account holding real money.
+      const f = FIXTURES();
+      f.silo_books_ledger_v = [];
+      const p7 = await suite.open('/v2/schedules.html', f, {
+        ready: () => !!document.querySelector('#tblItems tbody'),
+        rpc: { can_manage_journal_entries: () => true },
+      });
+      const owed = await p7.evaluate(() => window.__siloSchedules._state()
+        .items.reduce((n, i) => n + (i.owed ? i.owed.length : 0), 0));
+      r.eq(owed, 0);
+      r.eq(await p7.$$eval('#tblBehind [data-post]', (ns) => ns.length), 0);
+      const line = await p7.$eval('#tieLine', (n) => n.textContent);
+      if (!/\$385,949\.85/.test(line)) throw new Error('QuickBooks\u2019 balance is not stated: ' + line);
+      await p7.close();
     });
 
     // --- two schedules sharing a month --------------------------------------
