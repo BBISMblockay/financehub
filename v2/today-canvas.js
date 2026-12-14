@@ -61,8 +61,10 @@
   var S = {
     db: null, company: null, root: null, functionsUrl: '',
     checks: [], entries: {}, types: {}, caps: [], marks: [], cards: {},
-    history: [], drafts: {}, userId: null, anonKey: '', readAt: null, linking: false
+    history: [], drafts: {}, userId: null, anonKey: '', readAt: null, linking: false,
+    areas: [], focus: null
   };
+  var LOOP = function () { return window.SiloTodayLoop || null; };
 
   /* ------------------------------------------------------------------ util */
 
@@ -200,7 +202,8 @@
       S.db.from('silo_record_types').select('record_type, company_entity_id, label, target_table, card_query').eq('active', true),
       S.db.from('silo_action_capabilities').select('capability, noun, target_table, record_write, active').eq('active', true),
       S.db.from('silo_today_marks').select('id, check_key, kind, watch_value, note, action_id, created_by, created_at, cleared_at')
-        .is('cleared_at', null).order('created_at', { ascending: false }).limit(200)
+        .is('cleared_at', null).order('created_at', { ascending: false }).limit(200),
+      S.db.from('silo_board_areas').select('area_key, label, open_href, slot').eq('active', true).order('slot')
     ]);
     if (res[0].error) throw new Error(res[0].error.message || 'Checks could not be read');
     S.checks = res[0].data || [];
@@ -212,6 +215,9 @@
     });
     S.caps = (res[2].data || []).filter(function (c) { return c && c.target_table; });
     S.marks = res[3].data || [];
+    // The areas only name and place the loop; without them every story is
+    // still drawn, filed under Other.
+    S.areas = res[4] && !res[4].error ? (res[4].data || []) : [];
     try {
       var h = await S.db.rpc('silo_action_history', { p_since: new Date(Date.now() - 7 * 864e5).toISOString(), p_limit: 8 });
       S.history = Array.isArray(h.data) ? h.data : [];
@@ -277,6 +283,10 @@
       if (sa === null && sb !== null) return 1;
       return (a.check.slot || 0) - (b.check.slot || 0);
     });
+  }
+  function areaOf(e) {
+    var k = e.check.area_key;
+    return k && S.areas.some(function (a) { return a.area_key === k; }) ? k : '_other';
   }
   function live() {
     return ranked().filter(function (e) { var d = decisionState(e); return !(d && d.holds); });
@@ -499,6 +509,10 @@
 
     var head = el('header', 'tc-story-head');
     head.appendChild(el('span', 'tc-area', entry.check.title));
+    if (LOOP() && LOOP().isMoved(entry.check.check_key)) {
+      art.classList.add('tc-story--moved');
+      head.appendChild(el('span', 'tc-moved bcn-mono', 'Moved'));
+    }
     if (row.stake_label) head.appendChild(el('span', 'tc-stake bcn-mono', row.stake_label));
     art.appendChild(head);
 
@@ -847,21 +861,40 @@
         + (broke ? ' · ' + broke + ' could not be read' : '');
       clock.parentNode.classList.toggle('tc-live--busy', pending > 0);
     }
-    stage.textContent = '';
+    var head = stage.querySelector('[data-head]');
+    var mapHost = stage.querySelector('[data-map]');
+    var rest = stage.querySelector('[data-rest]');
+    head.textContent = '';
+    rest.textContent = '';
     var list = live();
     var quiet = ranked().length - list.length;
+    // Zoomed into one loop, the page is that loop: its biggest story leads.
+    // While a read is still landing the loop's story may not be in yet, so
+    // the zoom holds; only a COMPLETE read without it ends the zoom, on the
+    // page and on the loop together.
+    var shown = list;
+    if (S.focus) {
+      shown = list.filter(function (e) { return areaOf(e) === S.focus; });
+      if (!shown.length && !pending) {
+        S.focus = null;
+        shown = list;
+        if (LOOP()) LOOP().setFocus(null);
+      }
+    }
     if (!list.length) {
       if (pending) {
-        stage.appendChild(el('div', 'tc-empty', 'Reading the business…'));
+        head.appendChild(el('div', 'tc-empty', 'Reading the business…'));
       } else if (broke && broke === all.length) {
         // A page that could read nothing never says nothing needs you.
-        stage.appendChild(el('div', 'tc-empty tc-empty--bad', 'None of the checks could be read, so this page cannot say what needs you.'));
+        head.appendChild(el('div', 'tc-empty tc-empty--bad', 'None of the checks could be read, so this page cannot say what needs you.'));
       } else {
-        stage.appendChild(el('div', 'tc-empty', quiet ? 'Everything here has been left, and nothing has moved since.'
+        head.appendChild(el('div', 'tc-empty', quiet ? 'Everything here has been left, and nothing has moved since.'
           : 'Nothing these checks watch needs you right now.'));
       }
+    } else if (!shown.length) {
+      head.appendChild(el('div', 'tc-empty', 'Reading this loop…'));
     } else {
-      var lead = list[0];
+      var lead = shown[0];
       var top = el('section', 'tc-top');
       var words = el('div', 'tc-top-words');
       words.appendChild(el('h2', 'tc-headline', lead.rows[0].headline));
@@ -877,13 +910,25 @@
         hi.referrerPolicy = 'no-referrer';
         top.appendChild(hi);
       }
-      stage.appendChild(top);
-      var grid = el('div', 'tc-stories');
-      list.forEach(function (e, i) { grid.appendChild(story(e, i === 0)); });
-      stage.appendChild(grid);
+      head.appendChild(top);
+      var g1 = el('div', 'tc-stories');
+      g1.appendChild(story(lead, true));
+      head.appendChild(g1);
+      // The rest: every live story, or only the zoomed area's.
+      var others = shown.slice(1);
+      if (others.length) {
+        var g2 = el('div', 'tc-stories');
+        others.forEach(function (e) { g2.appendChild(story(e, false)); });
+        rest.appendChild(g2);
+      } else if (S.focus) {
+        rest.appendChild(el('div', 'tc-quiet bcn-mono', 'This is the loop\'s only story.'));
+      }
     }
-    if (quiet) stage.appendChild(el('div', 'tc-quiet bcn-mono', quiet + (quiet === 1 ? ' story is' : ' stories are') + ' left until it moves.'));
-    if (broke) stage.appendChild(el('div', 'tc-quiet bcn-mono', broke + (broke === 1 ? ' check' : ' checks') + ' could not be read and ' + (broke === 1 ? 'is' : 'are') + ' not on this page.'));
+    if (LOOP() && mapHost) {
+      LOOP().draw(list.map(function (e) { return { check: e.check, rows: e.rows, records: recordsOf(e.rows[0]) }; }), S.areas);
+    }
+    if (quiet) rest.appendChild(el('div', 'tc-quiet bcn-mono', quiet + (quiet === 1 ? ' story is' : ' stories are') + ' left until it moves.'));
+    if (broke) rest.appendChild(el('div', 'tc-quiet bcn-mono', broke + (broke === 1 ? ' check' : ' checks') + ' could not be read and ' + (broke === 1 ? 'is' : 'are') + ' not on this page.'));
     renderMotion();
   }
 
@@ -900,12 +945,47 @@
     var canvas = el('div', 'tc-canvas');
     var stage = el('main', 'tc-stage');
     stage.setAttribute('data-stage', '');
+    ['head', 'map', 'rest'].forEach(function (k) {
+      var d = el('div', 'tc-stage-' + k);
+      d.setAttribute('data-' + k, '');
+      stage.appendChild(d);
+    });
     var pane = el('aside', 'tc-pane');
     pane.setAttribute('data-motion', '');
     pane.setAttribute('aria-live', 'polite');
     canvas.appendChild(stage);
     canvas.appendChild(pane);
     root.appendChild(canvas);
+    var banners = el('div');
+    root.appendChild(banners);
+    if (LOOP()) {
+      LOOP().mount(stage.querySelector('[data-map]'), {
+        onFocus: function (key) { S.focus = key; render(); },
+        // The card's name once it is read; the loop falls back to the
+        // record's own key until then, or for good when it cannot be read.
+        nameOf: function (rec) { var c = S.cards[rec.type + '|' + rec.key]; return c && c.name ? c.name : null; }
+      });
+      LOOP().bannersMount(banners, S.company && S.company.id);
+    }
+  }
+
+  /* What changed since the last read: every check that answered (a story left
+   * until it moves still answered), and the ones that failed, which are never
+   * announced as having gone quiet. */
+  function announce() {
+    if (!LOOP()) return;
+    var answered = [], failed = {};
+    S.checks.forEach(function (c) {
+      var e = S.entries[c.check_key];
+      if (!e || e.pending) return;
+      if (e.failed || e.broken) failed[c.check_key] = true;
+      else if (e.rows.length) answered.push({ check: e.check, rows: e.rows });
+    });
+    var result = LOOP().observe(answered, failed);
+    LOOP().show(result, function (key) {
+      var c = S.checks.filter(function (x) { return x.check_key === key; })[0];
+      return c ? c.title : null;
+    });
   }
 
   async function refresh() {
@@ -913,6 +993,7 @@
     S.reading = true;
     try {
       await runChecks();
+      announce();
       render();
       await loadCards();
     } finally {
@@ -948,5 +1029,5 @@
     }, 5 * 60 * 1000);
   }
 
-  window.SiloToday = { boot: boot, _shapeOf: shapeOf, _keysLiteral: keysLiteral };
+  window.SiloToday = { boot: boot, refresh: function () { return refresh(); }, _shapeOf: shapeOf, _keysLiteral: keysLiteral };
 })();

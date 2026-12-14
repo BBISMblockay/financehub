@@ -594,6 +594,12 @@ window.__QUERIES__ = [];
               // and a page that only handles the happy path should be caught.
               var r = rows();
               if (r && !Array.isArray(r) && r.__error) return Promise.resolve({ data: null, error: r.__error }).then(res, rej);
+              // { __delay: ms, rows: [...] } answers late, to model one query
+              // landing after the others (an out-of-order read).
+              if (r && !Array.isArray(r) && typeof r.__delay === 'number') {
+                var late = r.rows || [];
+                return new Promise(function (ok) { setTimeout(function () { ok({ data: late, error: null }); }, r.__delay); }).then(res, rej);
+              }
               return Promise.resolve({ data: r, error: null }).then(res, rej);
             }
           };
