@@ -26,11 +26,35 @@
 
 alter table public.affiliate_source_day_state
   add column if not exists orders integer not null default 0,
+  add column if not exists orders_with_evidence integer not null default 0,
   add column if not exists touches integer not null default 0,
   add column if not exists provisional boolean not null default false;
 
+-- Days 20261214080000 already recorded get their counts from what it wrote,
+-- and a day that has orders and no touches is queued once by marking it
+-- provisional: this migration cannot know how many of its orders had evidence,
+-- and the alternative -- leaving the flag false -- would freeze exactly the
+-- zeros it exists to correct.
+with d as (
+  select company_entity_id, day,
+         coalesce(sum(orders) filter (where kind = 'channel'), 0)::int as orders,
+         coalesce(sum(touches), 0)::int as touches
+    from public.affiliate_source_daily
+   group by 1, 2
+)
+update public.affiliate_source_day_state st
+   set orders = d.orders,
+       touches = d.touches,
+       orders_with_evidence = case when d.touches > 0 then d.orders else 0 end,
+       provisional = (d.orders > 0 and d.touches = 0)
+  from d
+ where d.company_entity_id = st.company_entity_id and d.day = st.day
+   and st.orders = 0 and st.touches = 0 and not st.provisional;
+
 comment on column public.affiliate_source_day_state.provisional is
-  'True when the day had orders but not one journey visit, which means Shopify''s customerJourneySummary had not arrived for any of them yet. A provisional day stays pending until its journeys land, however many nights that takes: without it the day keeps the zeros it was first summarised with, and its referring sites never appear.';
+  'True when some of the day''s orders have no attribution row yet, which means Shopify''s customerJourneySummary has not arrived for them. Judged on whether the EVIDENCE arrived, not on whether it yielded a countable site: an empty journey and a journey to the brand''s own store are both answers. A provisional day stays pending until the rest of its evidence lands, up to the staleness cap in affiliate_source_days_pending.';
+comment on column public.affiliate_source_day_state.orders_with_evidence is
+  'How many of the day''s orders have an attribution row. Equal to orders once Shopify has answered for all of them, which is what ends a provisional day.';
 
 create or replace function public.affiliate_summarise_order_sources(
   p_company uuid,
@@ -45,10 +69,11 @@ declare
   v_tz      text;
   v_today   date;
   v_day     date;
-  v_rows    integer := 0;
-  v_total   integer := 0;
-  v_orders  integer := 0;
-  v_touches integer := 0;
+  v_rows     integer := 0;
+  v_total    integer := 0;
+  v_orders   integer := 0;
+  v_evidence integer := 0;
+  v_touches  integer := 0;
 begin
   if p_company is null then
     raise exception 'affiliate_summarise_order_sources: a company is required';
@@ -166,21 +191,41 @@ begin
     from public.affiliate_source_daily d
    where d.company_entity_id = p_company and d.day = v_day;
 
-  -- The day is done, even if it held nothing worth a row -- unless it held
-  -- orders and not one journey visit, which means Shopify's journeys have not
-  -- arrived yet and this day's referring sites are not absent but UNKNOWN.
+  -- Whether the EVIDENCE arrived, which is not the same question as whether
+  -- it yielded a countable site. Two cases the touch count gets wrong, both
+  -- raised by review cycle 1:
+  --   * part of a day arrives early. One journey among a thousand orders would
+  --     end the day, and the other 999 would never be counted.
+  --   * a day whose journeys all point at the brand's own store is filtered
+  --     down to zero touches, and would be re-read every night for 90 days
+  --     although nothing is missing.
+  -- An attribution row IS the evidence: the journey inside it may be empty,
+  -- and often is (121 of JON10's Shop App orders had no visits at all), but
+  -- that is Shopify's answer, not a gap in it.
+  select count(*)::int
+    into v_evidence
+    from public.shopify_orders so
+    join public.shopify_attribution_orders ao
+      on ao.company_entity_id = so.company_entity_id and ao.order_id = so.order_id
+   where so.company_entity_id = p_company
+     and (so.shopify_created_at at time zone v_tz)::date = v_day;
+
+  -- The day is done, even if it held nothing worth a row -- unless some of its
+  -- orders have no journey answer yet, in which case this day's referring
+  -- sites are not absent but UNKNOWN.
   insert into public.affiliate_source_day_state (
-    company_entity_id, day, rows_written, orders, touches, provisional, computed_at)
-       values (p_company, v_day, v_total, v_orders, v_touches, (v_orders > 0 and v_touches = 0), now())
+    company_entity_id, day, rows_written, orders, orders_with_evidence, touches, provisional, computed_at)
+       values (p_company, v_day, v_total, v_orders, v_evidence, v_touches, (v_orders > v_evidence), now())
   on conflict (company_entity_id, day)
     do update set rows_written = excluded.rows_written, orders = excluded.orders,
+                  orders_with_evidence = excluded.orders_with_evidence,
                   touches = excluded.touches, provisional = excluded.provisional,
                   computed_at = excluded.computed_at;
 
   return jsonb_build_object('company_entity_id', p_company, 'day', v_day,
                             'timezone', v_tz, 'rows_written', v_total,
-                            'orders', v_orders, 'touches', v_touches,
-                            'provisional', (v_orders > 0 and v_touches = 0));
+                            'orders', v_orders, 'orders_with_evidence', v_evidence,
+                            'touches', v_touches, 'provisional', (v_orders > v_evidence));
 end;
 $$;
 
@@ -193,10 +238,12 @@ grant execute on function public.affiliate_summarise_order_sources(uuid, date) t
 -- Which days the nightly run should ask for, newest first. Dropped rather
 -- than replaced: a set-returning function cannot gain a column in place.
 drop function if exists public.affiliate_source_days_pending(uuid, integer, integer);
+drop function if exists public.affiliate_source_days_pending(uuid, integer, integer, integer);
 create or replace function public.affiliate_source_days_pending(
   p_company uuid,
   p_days integer default 90,
-  p_recheck integer default 3
+  p_recheck integer default 3,
+  p_stale integer default 14
 )
 returns table (day date, already_summarised boolean, provisional boolean)
 language plpgsql
@@ -208,6 +255,10 @@ declare
   v_today   date;
   v_days    integer := least(greatest(coalesce(p_days, 90), 1), 365);
   v_recheck integer := least(greatest(coalesce(p_recheck, 3), 0), v_days);
+  -- A stop-loss, and only that: an order whose evidence never arrives at all
+  -- would otherwise keep its day pending every night for the whole window. The
+  -- measured lag on a live store is one to two and a half days.
+  v_stale   integer := least(greatest(coalesce(p_stale, 14), 1), v_days);
 begin
   if p_company is null then
     raise exception 'affiliate_source_days_pending: a company is required';
@@ -230,18 +281,18 @@ begin
   )
   select w.d, (h.day is not null), coalesce(h.provisional, false)
     from want w left join have h on h.day = w.d
-   where h.day is null                -- never summarised
-      or h.provisional                 -- summarised before its journeys arrived
-      or w.d > v_today - v_recheck     -- recent enough to still change
+   where h.day is null                                        -- never summarised
+      or (h.provisional and w.d > v_today - v_stale)          -- still waiting on its journeys
+      or w.d > v_today - v_recheck                            -- recent enough to still change
    order by w.d desc;
 end;
 $$;
 
-comment on function public.affiliate_source_days_pending(uuid, integer, integer) is
-  'The days the nightly run should summarise for this company, newest first: every day with nothing written for it, every day summarised before its journeys arrived (provisional), and the most recent few days whatever is written for them, because an order can arrive or be refunded after its own day was summarised. already_summarised and provisional say which is which, so a caller with a time budget can spend it on the days that have nothing first.';
+comment on function public.affiliate_source_days_pending(uuid, integer, integer, integer) is
+  'The days the nightly run should summarise for this company, newest first: every day with nothing written for it, every day still waiting on its journeys (provisional, up to p_stale days old), and the most recent few days whatever is written for them, because an order can arrive or be refunded after its own day was summarised. already_summarised and provisional say which is which, so a caller with a time budget can spend it on the days that have nothing first.';
 
-revoke execute on function public.affiliate_source_days_pending(uuid, integer, integer) from public, anon;
-grant execute on function public.affiliate_source_days_pending(uuid, integer, integer) to authenticated, service_role;
+revoke execute on function public.affiliate_source_days_pending(uuid, integer, integer, integer) from public, anon;
+grant execute on function public.affiliate_source_days_pending(uuid, integer, integer, integer) to authenticated, service_role;
 
 select public.attach_stamp_company_entity_id_triggers();
 select public.attach_affiliate_same_company_twins();

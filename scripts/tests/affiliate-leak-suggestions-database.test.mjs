@@ -32,8 +32,9 @@
 //      missing three times)
 //   L  a backfill is resumable: a day that did not finish is pending again and
 //      nothing already committed went back with it
-//   M  20261214110000: a day summarised before Shopify's journeys arrived is
-//      provisional and stays pending until they land; a quiet day is done
+//   M  20261214110000: a day is finished when its journeys ARRIVED, not when
+//      they counted -- part of a day, an own-store journey, a quiet day, the
+//      staleness stop-loss, and the backfill of a day recorded before it
 //   K  the production verify_v2_schema.d fragment predicates read clean
 //
 // Mutations (CI runs each and requires the suite to FAIL):
@@ -52,6 +53,8 @@
 //   LEAK_DB_MUTATION=noguards    the migration drops the affiliate sweeps
 //   LEAK_DB_MUTATION=noprovisional  a day with no journeys counts as finished
 //   LEAK_DB_MUTATION=provisionalnotpending  a provisional day is never re-read
+//   LEAK_DB_MUTATION=touchesnotevidence  one early journey finishes the day
+//   LEAK_DB_MUTATION=nobackfill  a day recorded before the columns keeps its zeros
 
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -340,10 +343,19 @@ switch (MUT) {
   case 'noprovisional':
     // A day with orders and no journeys counts as finished, so it keeps its
     // zeros however late Shopify's journeys arrive.
-    mutate('(v_orders > 0 and v_touches = 0), now())', 'false, now())');
+    mutate('(v_orders > v_evidence), now())', 'false, now())');
+    break;
+  case 'touchesnotevidence':
+    // The fault review cycle 1 of #1680 found: one journey among a thousand
+    // orders ends the day, and the other 999 are never counted.
+    mutate('(v_orders > v_evidence), now())', '(v_orders > 0 and v_touches = 0), now())');
+    mutate("'provisional', (v_orders > v_evidence));", "'provisional', (v_orders > 0 and v_touches = 0));");
+    break;
+  case 'nobackfill':
+    mutate('   and st.orders = 0 and st.touches = 0 and not st.provisional;', '   and false;');
     break;
   case 'provisionalnotpending':
-    mutate('      or h.provisional                 -- summarised before its journeys arrived\n', '');
+    mutate('      or (h.provisional and w.d > v_today - v_stale)          -- still waiting on its journeys\n', '');
     break;
   case 'noguards':
     mutate('select public.attach_affiliate_same_company_twins();\n', '');
@@ -353,8 +365,30 @@ switch (MUT) {
 }
 await db.exec(sql);
 await db.exec(sql);    // apply_all_post_merge.sql re-runs every migration
+
+// A day 20261214080000 had already recorded, with orders and no journeys: the
+// state the follow-up has to correct rather than freeze.
+const LEGACY_DAY = (await q(`select (public.affiliate_company_today('${CO}') - 10)::text d`))[0].d;
+await db.query(
+  `insert into public.affiliate_source_daily (company_entity_id, day, kind, value, orders, orders_with_code, orders_with_affiliate_code)
+   values ($1, $2::date, 'channel', 'Online Store', 7, 1, 0)`, [CO, LEGACY_DAY]);
+await db.query(
+  `insert into public.affiliate_source_day_state (company_entity_id, day, rows_written)
+   values ($1, $2::date, 1)`, [CO, LEGACY_DAY]);
+
 await db.exec(sql2);
 await db.exec(sql2);
+
+// What the backfill made of that day, read before the nightly loop below
+// summarises it again.
+const legacyAfterBackfill = (await q(
+  `select orders, touches, provisional from public.affiliate_source_day_state
+    where company_entity_id = $1 and day = $2::date`, [CO, LEGACY_DAY]))[0];
+await db.exec(`select set_config('test.role', 'service_role', false)`);
+const legacyPending = (await q(
+  `select day::text as day from public.affiliate_source_days_pending('${CO}', 90, 3, 14)`,
+)).some((d) => d.day === LEGACY_DAY);
+await db.exec(`select set_config('test.role', '', false)`);
 
 await db.exec(`
 insert into public.affiliate_payout_blocks (company_entity_id, kind, pattern, match_mode, active)
@@ -368,7 +402,7 @@ insert into public.affiliate_payout_block_dismissals (company_entity_id, kind, p
 // ONE call per day. A loop inside the function would share one statement
 // timeout and roll back every day it had written (review cycle 1 of #1677).
 await db.exec(`select set_config('test.role', 'service_role', false)`);
-const pendingFirst = await q(`select day::text as day, already_summarised from public.affiliate_source_days_pending('${CO}', 90, 3)`);
+const pendingFirst = await q(`select day::text as day, already_summarised from public.affiliate_source_days_pending('${CO}', 90, 3, 14)`);
 let firstRun = null;
 for (const d of pendingFirst) {
   firstRun = (await q(`select public.affiliate_summarise_order_sources('${CO}', '${d.day}'::date) as j`))[0].j;
@@ -381,7 +415,7 @@ const daily = async (kind, value) => (await q(
 
 await test('A  the summariser counts a day, channel and site', async () => {
   assert.equal(pendingFirst.length, 90, 'a company with nothing summarised yet is asked for the whole window');
-  assert.ok(pendingFirst.every((d) => d.already_summarised === false));
+  assert.ok(pendingFirst.filter((d) => d.day !== LEGACY_DAY).every((d) => d.already_summarised === false));
   assert.ok(pendingFirst[0].day > pendingFirst[1].day, 'newest first, so a run that cannot finish still has today right');
   assert.ok(firstRun && firstRun.day, 'each call answers for the one day it wrote');
 
@@ -518,7 +552,7 @@ await test('G  the evidence floors hold', async () => {
 await test('H  the gates', async () => {
   // anon can reach neither function.
   for (const f of ['affiliate_summarise_order_sources(uuid, date)',
-    'affiliate_source_days_pending(uuid, integer, integer)',
+    'affiliate_source_days_pending(uuid, integer, integer, integer)',
     'affiliate_company_today(uuid)',
     'affiliate_payout_block_suggestions(integer, integer)']) {
     const r = await q(`select has_function_privilege('anon', 'public.${f}', 'execute') p`);
@@ -532,7 +566,7 @@ await test('H  the gates', async () => {
   catch (e) { blocked = /not permitted/.test(e.message); }
   assert.ok(blocked, 'another company summarised this one');
   let listed = false;
-  try { await q(`select * from public.affiliate_source_days_pending('${CO}', 90, 3)`); }
+  try { await q(`select * from public.affiliate_source_days_pending('${CO}', 90, 3, 14)`); }
   catch (e) { listed = /not permitted/.test(e.message); }
   assert.ok(listed, 'another company read which of this one\'s days are pending');
 
@@ -573,7 +607,7 @@ await test('I  a re-run writes the same numbers', async () => {
   const before = await q(`select kind, value, orders, touches, first_touches, late_last_touches
                             from public.affiliate_source_daily order by kind, value`);
   await db.exec(`select set_config('test.role', 'service_role', false)`);
-  const again = await q(`select day::text as day from public.affiliate_source_days_pending('${CO}', 90, 3)`);
+  const again = await q(`select day::text as day from public.affiliate_source_days_pending('${CO}', 90, 3, 14)`);
   assert.equal(again.length, 3, 'once a window is written, only the days that can still change are asked for again');
   const quiet = await q(`select count(*)::int n from public.affiliate_source_day_state where company_entity_id = $1`, [CO]);
   assert.equal(quiet[0].n, 90, 'a day that held nothing is still recorded as done, or the backfill would never finish');
@@ -600,7 +634,7 @@ await test('L  a backfill is resumable: one day is one committed result', async 
   // again, and every day already committed is untouched.
   await db.query(`delete from public.affiliate_source_day_state where company_entity_id = $1 and day = $2::date`, [CO, day]);
   await db.exec(`select set_config('test.role', 'service_role', false)`);
-  const pend = await q(`select day::text as day from public.affiliate_source_days_pending('${CO}', 90, 3)`);
+  const pend = await q(`select day::text as day from public.affiliate_source_days_pending('${CO}', 90, 3, 14)`);
   assert.ok(pend.some((d) => d.day === day), 'the day that did not finish is asked for again');
   const after = (await q(`select sum(orders)::int n from public.affiliate_source_daily where company_entity_id = $1`, [CO]))[0].n;
   assert.equal(after, before, 'and nothing already written was rolled back with it');
@@ -614,46 +648,82 @@ await test('L  a backfill is resumable: one day is one committed result', async 
   await db.exec(`select set_config('test.role', '', false)`);
 });
 
-await test('M  a day summarised before its journeys arrived is asked for again', async () => {
+await test('M  a day is finished when its journeys ARRIVED, not when they counted', async () => {
   // Shopify's customerJourneySummary arrives a day or more after the order:
   // measured on Baseballism 2026-12-14, yesterday's 1,723 orders had none at
   // all. So a day is summarised first with no journeys, and must not count as
   // finished -- its referring sites are UNKNOWN, not absent.
-  const day = (await q(`select (public.affiliate_company_today($1) - 40)::text as d`, [CO]))[0].d;
-  await db.query(
-    `insert into public.shopify_orders (company_entity_id, connection_id, shop_domain, order_id,
-       source_name, currency, subtotal_price, discount_codes, shopify_created_at)
-     values ($1, $2, $3, 'late-1', 'web', 'USD', 100, '[]'::jsonb, ($4::date + time '12:00') at time zone 'America/Los_Angeles')`,
-    [CO, CONN, SHOP, day]);
+  const mk = async (day, n, withEvidence, visits) => {
+    for (let i = 1; i <= n; i += 1) {
+      const id = `${day}-${i}`;
+      await db.query(
+        `insert into public.shopify_orders (company_entity_id, connection_id, shop_domain, order_id,
+           source_name, currency, subtotal_price, discount_codes, shopify_created_at)
+         values ($1, $2, $3, $4, 'web', 'USD', 100, '[]'::jsonb, ($5::date + time '12:00') at time zone 'America/Los_Angeles')`,
+        [CO, CONN, SHOP, id, day]);
+      if (i <= withEvidence) {
+        await db.query(
+          `insert into public.shopify_attribution_orders (company_entity_id, connection_id, order_id, evidence)
+           values ($1, $2, $3, $4::jsonb)`,
+          [CO, CONN, id, JSON.stringify(journey(visits))]);
+      }
+    }
+  };
+  const dayOf = async (back) => (await q(`select (public.affiliate_company_today($1) - ${back})::text as d`, [CO]))[0].d;
+  const summarise = async (day) => (await q(`select public.affiliate_summarise_order_sources('${CO}', '${day}'::date) as j`))[0].j;
+  const pending = async () => q(`select day::text as day, provisional from public.affiliate_source_days_pending('${CO}', 90, 3, 14)`);
   await db.exec(`select set_config('test.role', 'service_role', false)`);
-  const first = (await q(`select public.affiliate_summarise_order_sources('${CO}', '${day}'::date) as j`))[0].j;
-  assert.equal(first.orders, 1);
-  assert.equal(first.touches, 0);
-  assert.equal(first.provisional, true, 'orders but no journey visit: the evidence is not in yet');
-  let pend = await q(`select day::text as day, provisional from public.affiliate_source_days_pending('${CO}', 90, 3)`);
-  assert.ok(pend.some((d) => d.day === day && d.provisional), 'so it is still asked for, far outside the 3-day window');
 
-  // Its journeys land. The next sweep of that day finishes it.
-  await db.query(
-    `insert into public.shopify_attribution_orders (company_entity_id, connection_id, order_id, evidence)
-     values ($1, $2, 'late-1', $3::jsonb)`,
-    [CO, CONN, JSON.stringify(journey([
-      visit('vl1', '2026-11-01T10:00:00Z', ref('google.com')),
-      visit('vl2', '2026-11-01T11:00:00Z', ref('couponfarm.example'))]))]);
-  const second = (await q(`select public.affiliate_summarise_order_sources('${CO}', '${day}'::date) as j`))[0].j;
-  assert.equal(second.touches, 2);
-  assert.equal(second.provisional, false);
-  pend = await q(`select day::text as day from public.affiliate_source_days_pending('${CO}', 90, 3)`);
-  assert.ok(!pend.some((d) => d.day === day), 'and it is done');
+  // 1. No evidence at all: provisional, and still asked for well outside the
+  //    three-day window.
+  const d1 = await dayOf(5);
+  await mk(d1, 2, 0, null);
+  let r = await summarise(d1);
+  assert.deepEqual([r.orders, r.orders_with_evidence, r.provisional], [2, 0, true]);
+  assert.ok((await pending()).some((d) => d.day === d1 && d.provisional));
 
-  // A day with no orders at all is done the first time, or a quiet store
-  // would be re-read for ever.
-  const quiet = (await q(`select (public.affiliate_company_today($1) - 41)::text as d`, [CO]))[0].d;
-  const q0 = (await q(`select public.affiliate_summarise_order_sources('${CO}', '${quiet}'::date) as j`))[0].j;
-  assert.deepEqual([q0.orders, q0.provisional], [0, false]);
+  // 2. PART of the day arrives. One journey among many must not end the day,
+  //    or the rest are never counted (review cycle 1 of #1680).
+  const d2 = await dayOf(6);
+  await mk(d2, 4, 1, [visit('p1', '2026-11-01T10:00:00Z', ref('google.com')),
+    visit('p2', '2026-11-01T11:00:00Z', ref('couponfarm.example'))]);
+  r = await summarise(d2);
+  assert.deepEqual([r.orders, r.orders_with_evidence, r.touches > 0, r.provisional], [4, 1, true, true],
+    'a counted touch is not the same as the evidence being in');
+  assert.ok((await pending()).some((d) => d.day === d2));
+
+  // 3. Every order answered: done, even where the answer yields no site at
+  //    all -- a journey to the brand's own store is an answer, not a gap.
+  const d3 = await dayOf(7);
+  await mk(d3, 3, 3, [visit('o1', '2026-11-01T10:00:00Z', ref(SHOP))]);
+  r = await summarise(d3);
+  assert.deepEqual([r.orders, r.orders_with_evidence, r.touches, r.provisional], [3, 3, 0, false],
+    'own-store journeys filter down to no touches, and the day is still finished');
+  assert.ok(!(await pending()).some((d) => d.day === d3), 'so it is not re-read every night for 90 days');
+
+  // 4. A day with no orders is done the first time, or a quiet store would be
+  //    re-read for ever.
+  const d4 = await dayOf(8);
+  r = await summarise(d4);
+  assert.deepEqual([r.orders, r.provisional], [0, false]);
+  assert.ok(!(await pending()).some((d) => d.day === d4));
+
+  // 5. The stop-loss: evidence that never arrives does not keep a day pending
+  //    for the whole window.
+  const d5 = await dayOf(40);
+  await mk(d5, 2, 0, null);
+  r = await summarise(d5);
+  assert.equal(r.provisional, true);
+  assert.ok(!(await pending()).some((d) => d.day === d5), 'past the staleness cap it stops being asked for');
+  assert.ok((await q(`select day::text as day from public.affiliate_source_days_pending('${CO}', 90, 3, 60)`))
+    .some((d) => d.day === d5), 'and a caller that wants to wait longer still can');
+
+  // 6. The day 20261214080000 recorded before these columns existed: the
+  //    backfill has to queue it, not freeze its zeros.
+  assert.deepEqual([legacyAfterBackfill.orders, legacyAfterBackfill.touches, legacyAfterBackfill.provisional],
+    [7, 0, true], 'an older day with orders and no touches is queued once');
+  assert.ok(legacyPending, 'and asked for again, instead of keeping the zeros for ever');
   await db.exec(`select set_config('test.role', '', false)`);
-  pend = await q(`select day::text as day from public.affiliate_source_days_pending('${CO}', 90, 3)`);
-  assert.ok(!pend.some((d) => d.day === quiet));
 });
 
 await test('K  the production verify fragment reads clean here', async () => {
