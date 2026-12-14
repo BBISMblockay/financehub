@@ -52,6 +52,7 @@ on:
       - 'supabase/migrations/*security_audit_db_hardening.sql'
       - 'supabase/migrations/*integration_bootstrap_jobs.sql'
       - 'supabase/migrations/*mfa_enforcement.sql'
+      - 'supabase/migrations/*connection_expiry_flags.sql'
       - 'supabase/migrations/*developer_api_integration_access.sql'
       # PR1's half, and the copies of the gate it vendors: a change to only a
       # vendored copy would otherwise leave integration-gate.test.mjs unrun,
@@ -4217,6 +4218,18 @@ jobs:
           node scripts/tests/mfa-enforcement-database.test.mjs
           for m in any-factor ignore-aal no-storage-check no-headers; do
             if MFA_DB_MUTATION="$m" node scripts/tests/mfa-enforcement-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite"; exit 1
+            fi
+          done
+      # Reconnect flags (20261214220000): the expiry views answer the right
+      # tenant, carry no token value, and the daily watch bells a workspace's
+      # admins once per connection per threshold.
+      - name: Reconnect flags before a grant dies -- migration
+        run: |
+          set -u
+          node scripts/tests/connection-expiry-database.test.mjs
+          for m in access-token-flags no-company-filter platform-open no-threshold-key member-bells negative-days no-grant-generation; do
+            if CONN_EXPIRY_MUTATION="$m" node scripts/tests/connection-expiry-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite"; exit 1
             fi
           done
