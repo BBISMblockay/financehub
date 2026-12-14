@@ -63,7 +63,8 @@
     checks: [], entries: {}, types: {}, caps: [], marks: [], cards: {},
     history: [], drafts: {}, userId: null, anonKey: '', readAt: null, linking: false,
     areas: [], focus: null, view: null,
-    loops: {}, loopData: {}, loopSel: {}, loopActs: {}
+    loops: {}, loopData: {}, loopSel: {}, loopActs: {},
+    pulses: {}, pulseData: {}
   };
   var LOOP = function () { return window.SiloTodayLoop || null; };
   var STAGES = function () { return window.SiloTodayStages || null; };
@@ -207,7 +208,8 @@
         .is('cleared_at', null).order('created_at', { ascending: false }).limit(200),
       S.db.from('silo_board_areas').select('area_key, label, open_href, slot').eq('active', true).order('slot'),
       S.db.from('silo_today_event_sources').select('table_name, area_key, noun, nouns').eq('active', true),
-      S.db.from('silo_area_loops').select('area_key, company_entity_id, stages_query, items_query').eq('active', true)
+      S.db.from('silo_area_loops').select('area_key, company_entity_id, stages_query, items_query').eq('active', true),
+      S.db.from('silo_today_pulses').select('area_key, company_entity_id, query, slot').eq('active', true).order('slot')
     ]);
     if (res[0].error) throw new Error(res[0].error.message || 'Checks could not be read');
     S.checks = res[0].data || [];
@@ -233,6 +235,14 @@
       if (!r || !r.area_key) return;
       var cur = S.loops[r.area_key];
       if (!cur || (r.company_entity_id && !cur.company_entity_id)) S.loops[r.area_key] = r;
+    });
+    // Live figures (today's sales); a workspace's row overrides the shipped
+    // one. None before the table exists: the band is simply not drawn.
+    S.pulses = {};
+    ((res[7] && !res[7].error && res[7].data) || []).forEach(function (r) {
+      if (!r || !r.area_key) return;
+      var cur = S.pulses[r.area_key];
+      if (!cur || (r.company_entity_id && !cur.company_entity_id)) S.pulses[r.area_key] = r;
     });
     try {
       var h = await S.db.rpc('silo_action_history', { p_since: new Date(Date.now() - 7 * 864e5).toISOString(), p_limit: 8 });
@@ -310,6 +320,9 @@
     Object.keys(q).forEach(function (k) {
       var b = q[k];
       areas[b.area] = true;
+      // An area with live figures announces what moved in them instead
+      // ("+3 orders · +$214 net sales"), once its pulse has re-read.
+      if (S.pulses[b.area]) return;
       if (LOOP() && LOOP().showLive) {
         LOOP().showLive({ title: isArea(b.area) ? areaLabel(b.area) : 'SILO', text: liveText(b),
           go: isArea(b.area) ? function () { LOOP().focus(b.area); } : null });
@@ -319,6 +332,7 @@
   }
   async function rerunAreas(areas) {
     Object.keys(areas).forEach(function (a) { if (S.loopData[a]) runLoop(a); });
+    Object.keys(areas).forEach(function (a) { if (S.pulses[a]) runPulse(a, true); });
     var list = S.checks.filter(function (c) { return areas[c.area_key]; });
     if (!list.length) return;
     // Never on top of a read already running: try again once it is done.
@@ -332,6 +346,103 @@
     } finally {
       S.reading = false;
     }
+  }
+
+  /* ------------------------------------------------------- live figures */
+
+  /* A pulse is a declared SELECT whose rows are figures (label, value,
+   * format, note, at, banner_word). It re-reads when a live event lands in
+   * its area; a figure that moved ticks in place, and with a banner_word the
+   * move is announced. The first read announces nothing: a page opening is
+   * not news. A read that fails keeps the last figures and says so. */
+  function pulseOrder() {
+    return Object.keys(S.pulses).sort(function (a, b) { return (S.pulses[a].slot || 0) - (S.pulses[b].slot || 0); });
+  }
+  // num(null) is 0: a figure nobody read must never become one.
+  function fig(v) { return v === null || v === undefined || v === '' ? null : num(v); }
+  function fmtFigure(v, format) {
+    var n = fig(v);
+    if (n === null) return '—';
+    return format === 'usd' ? money(n) : Math.round(n).toLocaleString('en-US');
+  }
+  function fmtDelta(d, format) {
+    var sign = d > 0 ? '+' : '−', a = Math.abs(d);
+    return sign + (format === 'usd' ? '$' + Math.round(a).toLocaleString('en-US') : Math.round(a).toLocaleString('en-US'));
+  }
+  function runPulse(area, announceIt) {
+    var def = S.pulses[area];
+    if (!def) return null;
+    var prev = S.pulseData[area];
+    var q;
+    try { q = fill(def.query); } catch (e) { return null; }
+    var d = { rows: prev ? prev.rows : [], ticks: {}, failed: false, pending: !prev };
+    S.pulseData[area] = d;
+    return run(q).then(function (rows) {
+      if (S.pulseData[area] !== d) return;
+      rows = (rows || []).filter(function (r) { return r && r.label; });
+      var was = {};
+      ((prev && prev.rows) || []).forEach(function (r) { was[r.label] = r; });
+      var said = [];
+      rows.forEach(function (r) {
+        var o = was[r.label], a = fig(r.value), b = o ? fig(o.value) : null;
+        if (!o || a === null || b === null || Math.abs(a - b) < 0.5) return;
+        d.ticks[r.label] = fmtDelta(a - b, r.format);
+        if (r.banner_word) said.push(d.ticks[r.label] + ' ' + r.banner_word);
+      });
+      d.rows = rows;
+      d.pending = false;
+      d.at = new Date();
+      if (announceIt && prev && said.length && LOOP() && LOOP().showLive) {
+        LOOP().showLive({ title: isArea(area) ? areaLabel(area) : 'SILO', text: said.join(' · '),
+          go: isArea(area) ? function () { LOOP().focus(area); } : null });
+      }
+      renderPulse();
+      if (LOOP()) render();
+    }, function () {
+      if (S.pulseData[area] !== d) return;
+      d.failed = true;
+      d.pending = false;
+      renderPulse();
+    });
+  }
+  function runPulses() { return Promise.all(pulseOrder().map(function (a) { return runPulse(a, false); })); }
+  // The figure an area's node carries on the loop: its pulse's first row.
+  function figureOf(area) {
+    var d = S.pulseData[area];
+    var r = d && !d.failed && d.rows[0];
+    return r && fig(r.value) !== null ? fmtFigure(r.value, r.format) : null;
+  }
+  function renderPulse() {
+    var host = S.root && S.root.querySelector('[data-pulse]');
+    if (!host) return;
+    host.textContent = '';
+    var areas = pulseOrder().filter(function (a) { var d = S.pulseData[a]; return d && d.rows.length; });
+    host.hidden = !areas.length;
+    areas.forEach(function (area) {
+      var d = S.pulseData[area];
+      var band = el('section', 'tc-pulse' + (d.failed ? ' tc-pulse--stale' : ''));
+      band.setAttribute('data-pulse-area', area);
+      band.setAttribute('aria-label', isArea(area) ? areaLabel(area) : area);
+      d.rows.forEach(function (r) {
+        var f = el('div', 'tc-fig');
+        f.appendChild(el('div', 'tc-fig-l bcn-mono', r.label));
+        var v = el('div', 'tc-fig-v bcn-mono', fmtFigure(r.value, r.format));
+        var t = d.ticks[r.label];
+        if (t) {
+          v.appendChild(el('span', 'tc-tick bcn-mono' + (t.charAt(0) === '+' ? '' : ' tc-tick--neg'), t));
+          f.classList.add('tc-fig--moved');
+        }
+        f.appendChild(v);
+        var note = r.note ? String(r.note) : '';
+        // How fresh a moving figure is, where its note leaves room for it.
+        if (r.at && r.banner_word && !note) note = 'updated ' + ago(r.at);
+        if (note) f.appendChild(el('div', 'tc-fig-n', note));
+        band.appendChild(f);
+      });
+      if (d.failed) band.appendChild(el('div', 'tc-fig-n tc-fig-n--bad', 'Could not be read just now; these are the last figures read.'));
+      host.appendChild(band);
+    });
+    fit();
   }
 
   /* ------------------------------------------------- loops inside loops */
@@ -573,6 +684,11 @@
       else if (e.failed || e.broken) w.failed++;
       // It raised something and a person left it: not the same as clear.
       else if (e.rows.length) { var d = decisionState(e); if (d && d.holds) w.left++; }
+    });
+    Object.keys(S.pulses).forEach(function (a) {
+      var f = isArea(a) ? figureOf(a) : null;
+      if (!f) return;
+      (out[a] || (out[a] = { checks: 0, failed: 0, pending: 0, left: 0 })).figure = f;
     });
     return out;
   }
@@ -1201,7 +1317,8 @@
       var w = watchByArea()[S.focus] || { checks: 0, failed: 0, pending: 0, left: 0 };
       var name = areaLabel(S.focus);
       head.appendChild(el('div', 'tc-empty tc-empty--area', w.pending || !isArea(S.focus) ? 'Reading this loop…'
-        : !w.checks ? 'Nothing watches ' + name + ' yet.'
+        : !w.checks && !w.figure ? 'Nothing watches ' + name + ' yet.'
+        : !w.checks ? 'Nothing in ' + name + ' needs you right now.'
         : w.failed ? name + ' could not be read.'
         : w.left ? 'What ' + name + ' raised has been left, and has not moved since.'
         : 'Nothing in ' + name + ' needs you right now.'));
@@ -1318,6 +1435,10 @@
     liveEl.appendChild(c);
     bar.appendChild(liveEl);
     root.appendChild(bar);
+    var pulse = el('div', 'tc-pulses');
+    pulse.setAttribute('data-pulse', '');
+    pulse.hidden = true;
+    root.appendChild(pulse);
     var canvas = el('div', 'tc-canvas');
     var stage = el('main', 'tc-stage');
     stage.setAttribute('data-stage', '');
@@ -1369,7 +1490,7 @@
     if (S.reading) return;
     S.reading = true;
     try {
-      await runChecks();
+      await Promise.all([runChecks(), runPulses()]);
       announce();
       render();
       await loadCards();

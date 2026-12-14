@@ -20,6 +20,35 @@
 .tc-live--busy i { background: var(--bcn-accent); animation: tc-pulse 1.1s ease-in-out infinite; }
 @keyframes tc-pulse { 50% { opacity: .25; } }
 
+/* Live figures (silo_today_pulses): numbers that tick in place as orders land */
+.tc-pulses { flex: none; margin-bottom: 16px; }
+.tc-pulses[hidden] { display: none; }
+.tc-pulse {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  background: var(--bcn-surface); border: 1px solid var(--bcn-border); border-radius: 14px; overflow: hidden;
+}
+.tc-pulse + .tc-pulse { margin-top: 10px; }
+.tc-fig { padding: 12px 16px; border-right: 1px solid var(--bcn-border); min-width: 0; }
+.tc-fig:last-of-type { border-right: 0; }
+.tc-fig-l { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--bcn-ink-3); }
+.tc-fig-v { font-size: 24px; font-weight: 600; color: var(--bcn-ink); margin-top: 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tc-fig:first-child .tc-fig-v { font-size: 28px; }
+.tc-fig-n { font-size: 12px; color: var(--bcn-ink-3); margin-top: 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tc-fig-n--bad { grid-column: 1 / -1; padding: 0 16px 10px; color: var(--bcn-neg); }
+.tc-tick {
+  font-size: 12px; font-weight: 600; padding: 2px 7px; border-radius: 6px;
+  color: var(--bcn-pos); background: var(--bcn-pos-soft); animation: tc-tick-in .5s ease-out;
+}
+.tc-tick--neg { color: var(--bcn-neg); background: var(--bcn-neg-soft); }
+.tc-fig--moved .tc-fig-v { animation: tc-fig-flash 1.4s ease-out; }
+.tc-pulse--stale .tc-fig-v { color: var(--bcn-ink-3); }
+@keyframes tc-tick-in { from { transform: translateY(6px); opacity: 0; } }
+@keyframes tc-fig-flash { 0% { color: var(--bcn-pos); } 100% { color: var(--bcn-ink); } }
+.tc-area-g--live .tc-area-ring { fill: var(--bcn-pos-soft); stroke: var(--bcn-pos); }
+.tc-area-g--live .tc-area-v--sm { fill: var(--bcn-pos); font-weight: 600; }
+@media (prefers-reduced-motion: reduce) { .tc-tick, .tc-fig--moved .tc-fig-v { animation: none; } }
+@media (max-width: 640px) { .tc-fig-n { white-space: normal; } .tc-fig { padding: 10px 12px; } }
+
 /* Canvas: the stage, and In motion beside it */
 .tc-canvas { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 26px; align-items: start; }
 .tc-stage { min-width: 0; }

@@ -317,6 +317,8 @@ on:
       - 'scripts/tests/silo-area-loops-database.test.mjs'
       - 'supabase/migrations/20261214130000_silo_area_loops.sql'
       - 'supabase/verify_v2_schema.d/silo_area_loops.sql'
+      - 'scripts/tests/silo-today-pulses-database.test.mjs'
+      - 'supabase/migrations/20261214160000_silo_today_pulses.sql'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'
       - 'scripts/tests/shopify-customers-consent-database.test.mjs'
@@ -3105,6 +3107,26 @@ jobs:
           done
       - name: Affiliate payout blocks database (real PostgreSQL)
         run: node scripts/tests/affiliate-payout-blocks-database.test.mjs
+      # Today, live figures: a pulse is SQL that runs on every reader's page
+      # and re-runs each time an order lands; its numbers are acted on.
+      - name: Execute Today live-figure regressions
+        run: |
+          node --test scripts/tests/silo-today-pulses-database.test.mjs
+          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/silo-today-pulses-database.test.mjs','utf8');const b=s.split('const MUTS = [')[1].split('];')[0];console.log([...b.matchAll(/'([a-z]+)'/g)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
+          for m in $names; do
+            out="$(SILO_TODAY_PULSES_MUTATION="$m" node --test scripts/tests/silo-today-pulses-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'could not find its target'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
 
 
   finance-database-3:

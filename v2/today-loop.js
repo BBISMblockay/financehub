@@ -103,7 +103,8 @@
       calm.push({
         key: row.area_key, label: row.label || row.area_key, href: row.open_href || null, slot: row.slot || 0,
         stake: 0, unknown: false, stories: [], best: 1e9, watch: w,
-        kind: !w.checks ? 'blind' : w.pending ? 'reading' : w.failed ? 'unread' : w.left ? 'left' : 'clear'
+        // An area with a live figure is watched, by its figure, even with no check.
+        kind: !w.checks ? (w.figure ? 'live' : 'blind') : w.pending ? 'reading' : w.failed ? 'unread' : w.left ? 'left' : 'clear'
       });
     });
     calm.sort(function (x, y) { return x.slot - y.slot; });
@@ -195,10 +196,12 @@
     return lab ? String(lab) : a.stories.length + (a.stories.length === 1 ? ' story' : ' stories');
   }
   // What an area with no story worth drawing says of itself, in two words.
-  var STATE = { clear: 'clear', left: 'left', reading: 'reading', unread: 'not read', blind: 'not watched yet' };
+  var STATE = { live: 'live', clear: 'clear', left: 'left', reading: 'reading', unread: 'not read', blind: 'not watched yet' };
   function stateOf(a) {
     if (a.kind === 'story') return reading(a);
     if (a.kind === 'small') return a.stake ? money(a.stake) : reading(a);
+    // A live figure (today's sales) says more than "clear".
+    if (a.watch && a.watch.figure && a.kind !== 'reading' && a.kind !== 'unread') return a.watch.figure;
     return STATE[a.kind];
   }
   function clip(t, n) { t = String(t); return t.length > n ? t.slice(0, n - 1) + '…' : t; }
@@ -300,7 +303,7 @@
         n1.textContent = nm;
       }
       g.appendChild(n1);
-      if (a.kind === 'small') {
+      if (a.kind === 'small' || (a.watch && a.watch.figure)) {
         var n2 = svg('text', { class: 'tc-area-v tc-area-v--sm', x: lx.toFixed(1), y: (ly + 18).toFixed(1), 'text-anchor': anchor });
         n2.textContent = clip(stateOf(a), 14);
         g.appendChild(n2);
