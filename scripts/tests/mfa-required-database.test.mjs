@@ -11,7 +11,10 @@
 //     nothing else does
 //   - storage.objects refuses the same blocked session
 //   - the requirement is per ACTIVE workspace: switching to a lax one passes
-//   - turning the flag on dates every current member in the same call
+//   - turning the flag on dates every current member in the same call, someone
+//     who JOINS later gets their own deadline, and an off -> on transition
+//     re-dates a deadline that ran out while it was off (but a live countdown
+//     is left alone)
 //   - the writes are owner_admin-only, and the status RPCs take no arguments
 //   - the verify fragment reads MISSING / ok / CRITICAL correctly
 //
@@ -20,6 +23,7 @@
 // PostgREST itself is not run.
 //
 // Mutations: MFA_REQ_MUTATION=no-overdue-check | no-allowlist | nulldue-blocks
+//   | no-join-stamp | reenable-keeps-spent
 //   | any-company | not-admin | storage-open
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -43,6 +47,8 @@ if (MUT === 'no-allowlist') sql = sql.replace(/  if v_path in \('\/rpc\/mfa_requ
 if (MUT === 'nulldue-blocks') sql = sql.replace('and em.mfa_due_at is not null\n              and em.mfa_due_at <= now()', 'and coalesce(em.mfa_due_at, now()) <= now()');
 if (MUT === 'any-company') sql = sql.replace('               on em.user_id = p.id and em.entity_id = p.active_company_id\n', '               on em.user_id = p.id\n');
 if (MUT === 'not-admin') sql = sql.replace(/  if not public\.is_owner_admin_of_company\(v_entity\) then\n    raise exception 'only an owner or admin of this workspace can change two-step sign-in'\n      using errcode = '42501';\n  end if;\n/, '');
+if (MUT === 'no-join-stamp') sql = sql.replace(/drop trigger if exists entity_memberships_stamp_mfa_due_at[\s\S]*?execute function public\.stamp_membership_mfa_due_at\(\);\n/, '');
+if (MUT === 'reenable-keeps-spent') sql = sql.replace("            or (not v_was_on and em.mfa_due_at <= now()));", '            );');
 if (MUT === 'storage-open') sql = sql.replace(/using \(\(select public\.mfa_session_satisfied\(\)\) and not \(select public\.mfa_enrollment_overdue\(\)\)\)\n  with check[\s\S]*?;/, 'using (true) with check (true);');
 
 const verifyFragment = await readFile(new URL('../../supabase/verify_v2_schema.d/mfa_required_per_workspace.sql', import.meta.url), 'utf8');
@@ -287,6 +293,53 @@ await test('the status RPCs take no arguments, and anon cannot write the require
   for (const fn of ['public.set_workspace_mfa_requirement(boolean, integer)', 'public.extend_member_mfa_deadline(uuid, integer)']) {
     assert.equal((await q(`select has_function_privilege('anon', $1, 'execute') as v`, [fn]))[0].v, false, fn);
   }
+});
+
+await test('someone who JOINS a requiring workspace is given their own deadline', async () => {
+  await requireOn(14);
+  const JOINER = '00000000-0000-0000-0000-0000000000a9';
+  await db.exec(`insert into public.profiles (id, name, email, active_company_id)
+                 values ('${JOINER}', 'Joiner', 'joiner@example.com', '${STRICT}');
+                 insert into public.entity_memberships (entity_id, user_id, role)
+                 values ('${STRICT}', '${JOINER}', 'member');`);
+  const due = (await q(`select mfa_due_at from public.entity_memberships
+                         where user_id = '${JOINER}'`))[0].mfa_due_at;
+  assert.ok(due, 'a NULL deadline would read as not due for ever');
+  const days = (Number(new Date(due)) - Date.now()) / 86400000;
+  assert.ok(days > 13 && days <= 14.1, `the workspace's own grace, from today, not ${days}`);
+
+  // And a workspace that requires nothing still leaves the column alone.
+  const OPEN_CO = '10000000-0000-0000-0000-000000000009';
+  await db.exec(`insert into public.entities (id, title) values ('${OPEN_CO}', 'Open Co');
+                 insert into public.entity_memberships (entity_id, user_id, role)
+                 values ('${OPEN_CO}', '${JOINER}', 'member');`);
+  assert.equal((await q(`select mfa_due_at from public.entity_memberships
+                          where user_id = '${JOINER}' and entity_id = '${OPEN_CO}'`))[0].mfa_due_at, null);
+});
+
+await test('turning it off and on again is a NEW fortnight, not an instant refusal', async () => {
+  // A deadline that ran out while the requirement was off.
+  await db.exec(`update public.entity_memberships set mfa_due_at = now() - interval '5 days'
+                  where entity_id = '${STRICT}';`);
+  await as(session(OWNER), () => db.query('select public.set_workspace_mfa_requirement(false)'),
+    '/rpc/set_workspace_mfa_requirement');
+  await requireOn(14);
+
+  const spent = await q(`select count(*)::int n from public.entity_memberships
+                          where entity_id = '${STRICT}' and mfa_due_at <= now()`);
+  assert.equal(spent[0].n, 0,
+    'nobody is refused on the press that says they have fourteen days');
+  assert.equal(await refusal(session(PLAIN)), null);
+});
+
+await test('but pressing on while it is already on does not hand out another fortnight', async () => {
+  await db.exec(`update public.entity_memberships set mfa_due_at = now() + interval '2 days'
+                  where entity_id = '${STRICT}';`);
+  await requireOn(14);
+  const left = (await q(`select min(mfa_due_at) m from public.entity_memberships
+                          where entity_id = '${STRICT}'`))[0].m;
+  const days = (Number(new Date(left)) - Date.now()) / 86400000;
+  assert.ok(days < 3, `a live countdown stays live, not reset to ${days} days`);
 });
 
 await test('verify: ok applied; CRITICAL when the hook, the allowlist or storage loses it', async () => {

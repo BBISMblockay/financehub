@@ -67,6 +67,42 @@ revoke all on function public.mfa_required_for_company(uuid) from public;
 revoke all on function public.mfa_required_for_company(uuid) from anon;
 grant execute on function public.mfa_required_for_company(uuid) to authenticated, service_role;
 
+-- Somebody who JOINS a workspace that already requires two-step. Their
+-- membership row is written by invite acceptance, by onboarding and by Team --
+-- several paths, none of which know about this column -- and a NULL deadline
+-- reads as not due, so without this they could work in a requiring workspace
+-- for ever without enrolling. One BEFORE INSERT trigger on the one table every
+-- path writes is the whole answer, and it gives them the SAME grace the
+-- workspace chose rather than the deadline the first wave got.
+--
+-- It never overrides a date the caller supplied, and a workspace that does not
+-- require two-step leaves the column NULL, exactly as before.
+create or replace function public.stamp_membership_mfa_due_at()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, pg_temp
+as $$
+begin
+  if new.mfa_due_at is null and public.mfa_required_for_company(new.entity_id) then
+    new.mfa_due_at := now() + make_interval(days => least(greatest(coalesce(
+      (select (e.meta ->> 'mfa_grace_days')::integer from public.entities e where e.id = new.entity_id),
+      14), 0), 90));
+  end if;
+  return new;
+end;
+$$;
+
+comment on function public.stamp_membership_mfa_due_at() is
+  'Gives a new membership in a workspace that requires two-step its own deadline, the workspace''s own grace from today. 20261214210000.';
+
+revoke all on function public.stamp_membership_mfa_due_at() from public, anon, authenticated;
+
+drop trigger if exists entity_memberships_stamp_mfa_due_at on public.entity_memberships;
+create trigger entity_memberships_stamp_mfa_due_at
+  before insert on public.entity_memberships
+  for each row execute function public.stamp_membership_mfa_due_at();
+
 -- The new half of the gate: a signed-in user with NO verified factor whose
 -- ACTIVE workspace requires one and whose own deadline has passed.
 --
@@ -238,8 +274,12 @@ create policy mfa_session_required on storage.objects
 -- The flag and every member's deadline are written in ONE call, so there is no
 -- window in which a workspace requires two-step and a member has no deadline.
 -- Turning it OFF leaves the deadlines in place but mfa_enrollment_overdue()
--- stops reading them, so flipping back on does not restart anyone's clock
--- unless p_grace_days is given again.
+-- stops reading them. Turning it back ON is a NEW grace period, though: a date
+-- that has already passed while the requirement was off would otherwise refuse
+-- that member on the spot, while the press that did it says fourteen days. So
+-- an off -> on transition re-dates every deadline already in the past, and
+-- leaves a live countdown alone -- pressing on while it is already on must not
+-- hand everybody another fortnight.
 create or replace function public.set_workspace_mfa_requirement(
   p_on boolean,
   p_grace_days integer default 14)
@@ -251,6 +291,7 @@ as $$
 declare
   v_entity uuid := public.active_company_id();
   v_days integer := least(greatest(coalesce(p_grace_days, 14), 0), 90);
+  v_was_on boolean;
   v_due timestamptz;
   v_members integer := 0;
 begin
@@ -261,6 +302,8 @@ begin
     raise exception 'only an owner or admin of this workspace can change two-step sign-in'
       using errcode = '42501';
   end if;
+
+  v_was_on := coalesce(public.mfa_required_for_company(v_entity), false);
 
   update public.entities
      set meta = coalesce(meta, '{}'::jsonb)
@@ -273,7 +316,9 @@ begin
     update public.entity_memberships em
        set mfa_due_at = v_due
      where em.entity_id = v_entity
-       and em.mfa_due_at is null;
+       and (em.mfa_due_at is null
+            -- Only on the way back on, and only a date that is already spent.
+            or (not v_was_on and em.mfa_due_at <= now()));
     get diagnostics v_members = row_count;
   end if;
 
@@ -286,7 +331,7 @@ end;
 $$;
 
 comment on function public.set_workspace_mfa_requirement(boolean, integer) is
-  'Turns two-step sign-in on or off for the caller''s ACTIVE workspace, owner_admin only, and dates every member who has no deadline yet in the same call. 20261214210000.';
+  'Turns two-step sign-in on or off for the caller''s ACTIVE workspace, owner_admin only. In the same call it dates every member who has no deadline, and on an off -> on transition re-dates any deadline already in the past. 20261214210000.';
 
 revoke all on function public.set_workspace_mfa_requirement(boolean, integer) from public;
 revoke all on function public.set_workspace_mfa_requirement(boolean, integer) from anon;

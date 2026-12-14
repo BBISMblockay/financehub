@@ -29,3 +29,14 @@ other gate judges the active company.
   sends a 403 carrying `mfa_enrollment_required` there, and fails soft.
 - `v2/settings-team.html` — a Two-step card (on/off counts, the requirement
   toggle, one "Remind the N" press) and a Two-step column, owner only.
+
+**Review cycle 1 found two gaps in the first version of this, both fixed here:**
+
+- A member who JOINED a workspace after the flag was on got a NULL deadline,
+  which reads as not due for ever. A `before insert` trigger on
+  `entity_memberships` now gives them the workspace's own grace from the day
+  they join, and `verify_v2_schema` reports CRITICAL if that trigger goes away.
+- Turning the requirement off and on again left spent deadlines in place, so
+  members without a factor were refused on the spot while the press that did it
+  said fourteen days. An off → on transition now re-dates any deadline already
+  in the past, and leaves a live countdown alone.

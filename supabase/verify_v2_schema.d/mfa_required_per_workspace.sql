@@ -35,6 +35,14 @@ select
     when pg_get_functiondef(to_regprocedure('public.set_workspace_mfa_requirement(boolean, integer)')) !~ 'is_owner_admin_of_company'
       or pg_get_functiondef(to_regprocedure('public.extend_member_mfa_deadline(uuid, integer)')) !~ 'is_owner_admin_of_company'
       then 'CRITICAL: a two-step write is no longer owner_admin-gated -- any member could require it or move a deadline'
+    -- Without this trigger a member who JOINS after the flag is on gets a NULL
+    -- deadline, which reads as not due for ever.
+    when not exists (
+      select 1 from pg_trigger t
+       where t.tgrelid = 'public.entity_memberships'::regclass
+         and t.tgname = 'entity_memberships_stamp_mfa_due_at'
+         and not t.tgisinternal)
+      then 'CRITICAL: a new membership is no longer given a two-step deadline -- joining after the flag is on bypasses it'
     when has_function_privilege('anon', to_regprocedure('public.set_workspace_mfa_requirement(boolean, integer)'), 'execute')
       or has_function_privilege('anon', to_regprocedure('public.extend_member_mfa_deadline(uuid, integer)'), 'execute')
       then 'CRITICAL: anon can change a workspace''s two-step requirement'
