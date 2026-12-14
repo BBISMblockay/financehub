@@ -11,7 +11,8 @@
 //   - no token VALUE is selectable through either view
 //   - the watch bells every admin of that workspace and no member, once per
 //     connection per threshold -- a second run the same day adds nothing
-//   - a second crossing (30 -> 14) does bell again
+//   - a second crossing (30 -> 14) does bell again, and so does a RENEWED grant
+//     on the same connection row -- the key carries the end date
 //   - the verify fragment reads MISSING / ok / CRITICAL correctly
 //
 // Stand-ins: auth.uid(), active_company_id(), is_platform_admin(), silo_notify
@@ -20,6 +21,7 @@
 //
 // Mutations: CONN_EXPIRY_MUTATION=access-token-flags | no-company-filter
 //   | platform-open | no-threshold-key | member-bells | negative-days
+//   | no-grant-generation
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
@@ -48,7 +50,10 @@ if (MUT === 'platform-open') {
   sql = sql.replace(' where public.is_platform_admin();', ';');
 }
 if (MUT === 'no-threshold-key') {
-  sql = sql.replace("'conn_expiry:' || r_con.connection_id::text || ':' || v_mark::text", "'conn_expiry:' || r_con.connection_id::text");
+  sql = sql.replace("             || ':' || v_mark::text", '');
+}
+if (MUT === 'no-grant-generation') {
+  sql = sql.replace("             || ':' || (r_con.reconnect_at at time zone 'UTC')::date::text\n", '');
 }
 if (MUT === 'member-bells') {
   sql = sql.replace("         and em.role in ('owner_admin', 'admin')\n", '');
@@ -297,6 +302,34 @@ await test('but the NEXT threshold does bell again', async () => {
                          where title like 'QuickBooks%' and target_user_id = '${ADMIN_A}' order by event_key`);
   assert.deepEqual(keys.map((k) => k.event_key.split(':').pop()).sort(), ['14', '30'],
     'thirty days told once, fourteen told once, and nothing in between');
+});
+
+await test('a RENEWED grant is warned again, on the same connection row', async () => {
+  // The first grant has already bustled through its thresholds above. A
+  // reconnect updates the SAME row with a new expiry -- which is what Meta,
+  // QuickBooks and Shopify reconnects all do.
+  const before = (await q(`select count(*)::int n from public.silo_notifications
+                            where title like 'QuickBooks%' and target_user_id = '${ADMIN_A}'`))[0].n;
+  await db.exec(`update public.quickbooks_connections
+                    set refresh_token_expires_at = now() + interval '29 days'
+                  where realm_id = '91-QBO';`);
+  await q('select public.silo_connection_expiry_watch()');
+  const after = await q(`select event_key from public.silo_notifications
+                          where title like 'QuickBooks%' and target_user_id = '${ADMIN_A}'
+                          order by event_key`);
+  assert.ok(after.length > before,
+    'the new grant gets its own 30-day warning, not the old grant\'s silence');
+  const gen = new Date(Date.now() + 29 * 86400000).toISOString().slice(0, 10);
+  assert.ok(after.some((r) => r.event_key.split(':')[2] === gen),
+    'the key carries the end date, so this grant has keys of its own');
+  assert.ok(new Set(after.map((r) => r.event_key.split(':')[2])).size > 1,
+    'and never shares them with the grant it replaced');
+
+  // And the new grant still bells only once per threshold.
+  const n1 = (await q('select count(*)::int n from public.silo_notifications'))[0].n;
+  await q('select public.silo_connection_expiry_watch()');
+  assert.equal((await q('select count(*)::int n from public.silo_notifications'))[0].n, n1,
+    'a rerun inside the same threshold of the same grant adds nothing');
 });
 
 await test('anon can neither run the watch nor read either view', async () => {

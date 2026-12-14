@@ -41,6 +41,10 @@ select 'Reconnect flags before a grant dies' as check_name,
            then 'CRITICAL: an expiry view selects a token value'
          when exists (select 1 from f where def not like '%conn_expiry:%')
            then 'CRITICAL: the watch lost its per-threshold event key -- it will bell every day'
+         -- Without the end date in the key, a RENEWED connection reuses the old
+         -- grant's keys and its warnings are swallowed.
+         when exists (select 1 from f where def not like '%reconnect_at at time zone%')
+           then 'CRITICAL: the event key no longer carries the grant''s end date -- a renewed connection is never warned again'
          when has_function_privilege('anon', 'public.silo_connection_expiry_watch()', 'execute')
            then 'CRITICAL: anon can run the expiry watch'
          when not exists (

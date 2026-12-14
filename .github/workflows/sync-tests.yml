@@ -4228,7 +4228,7 @@ jobs:
         run: |
           set -u
           node scripts/tests/connection-expiry-database.test.mjs
-          for m in access-token-flags no-company-filter platform-open no-threshold-key member-bells negative-days; do
+          for m in access-token-flags no-company-filter platform-open no-threshold-key member-bells negative-days no-grant-generation; do
             if CONN_EXPIRY_MUTATION="$m" node scripts/tests/connection-expiry-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite"; exit 1
             fi

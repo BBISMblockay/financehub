@@ -32,3 +32,10 @@ person has to sign in again.
 
 `silo_mcp_connections` is deliberately absent: a refused MCP call already marks
 that row and the Ask SILO connector list already offers Sign in.
+
+**Review cycle 1 and 2 found one gap, fixed here:** a connection is renewed IN
+PLACE — a Meta reconnect, and a QuickBooks or Shopify re-grant, update the same
+row with a new expiry. Keyed on the connection and threshold alone, the second
+grant's 30 / 14 / 3-day bells collided with the first grant's and were swallowed
+for ever, so nobody was warned a second time. The event key now carries the end
+date too, and `verify_v2_schema` reports CRITICAL if it stops doing so.

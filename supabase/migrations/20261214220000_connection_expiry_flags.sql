@@ -146,10 +146,18 @@ grant select on public.silo_connection_expiry_all_v to authenticated, service_ro
 revoke all on public.silo_connection_expiry_all_v from anon;
 
 -- ── The daily watch ─────────────────────────────────────────────────────────
--- One bell per connection per threshold, EVER -- not per day. The event key
--- carries the threshold, and silo_notify collapses a repeat, so a grant that
--- sits at 29 days for a day does not bell twice and a person who has already
--- been told at 30 hears again only at 14.
+-- One bell per connection per threshold per GRANT -- not per day, and not once
+-- for the life of the row. The event key carries the threshold and the end date
+-- itself, and silo_notify collapses a repeat, so a grant that sits at 29 days
+-- for a day does not bell twice and a person told at 30 hears again only at 14.
+--
+-- The end date is in the key because a connection is RENEWED IN PLACE: a Meta
+-- reconnect, and a QuickBooks or Shopify re-grant, update the same row with a
+-- new expiry. Keyed on the connection alone, the second grant's 30/14/3-day
+-- bells would collide with the first grant's and be swallowed, and nobody would
+-- be warned a second time -- which is exactly the case this feature exists for.
+-- Day resolution: a date that moves is a new grant and deserves its own
+-- countdown, and a bell can repeat only when that date has genuinely changed.
 --
 -- It reads the tables directly rather than through the views above, because
 -- both views answer for the CALLER's workspace (or for a platform admin), and
@@ -225,7 +233,9 @@ begin
            r_adm.user_id,
            case when v_mark <= 3 then 'warn' else 'info' end,
            null,
-           'conn_expiry:' || r_con.connection_id::text || ':' || v_mark::text
+           'conn_expiry:' || r_con.connection_id::text
+             || ':' || (r_con.reconnect_at at time zone 'UTC')::date::text
+             || ':' || v_mark::text
          ) is not null
       then
         v_sent := v_sent + 1;
