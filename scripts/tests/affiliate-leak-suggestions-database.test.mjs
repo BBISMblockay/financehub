@@ -53,6 +53,8 @@
 //   LEAK_DB_MUTATION=noguards    the migration drops the affiliate sweeps
 //   LEAK_DB_MUTATION=noprovisional  a day with no journeys counts as finished
 //   LEAK_DB_MUTATION=provisionalnotpending  a provisional day is never re-read
+//   LEAK_DB_MUTATION=anontables  anon keeps its default rights on a new table
+//   LEAK_DB_MUTATION=pacifictwice  the Pacific fallback is written a second time
 //   LEAK_DB_MUTATION=touchesnotevidence  one early journey finishes the day
 //   LEAK_DB_MUTATION=nobackfill  a day recorded before the columns keeps its zeros
 //   LEAK_DB_MUTATION=backfillassumes  one early journey finishes an older day
@@ -79,12 +81,19 @@ async function refused(sql) { try { await db.exec(sql); return false; } catch { 
 await db.exec(`
 create role anon; create role authenticated; create role service_role;
 alter default privileges in schema public grant execute on functions to anon, authenticated;
+-- Supabase grants anon and authenticated EVERY right on a table created in
+-- public. Reproduced here because a migration that forgets to take them off
+-- ships an exposed table, which is exactly what 20261214080000 and
+-- 20261214110000 did (drift checks #438, #439, #355).
+alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
 create schema auth;
 create function auth.uid() returns uuid language sql as $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
 create function auth.role() returns text language sql as $$ select coalesce(nullif(current_setting('test.role', true), ''), 'authenticated') $$;
 create function public.active_company_id() returns uuid language sql as $$ select nullif(current_setting('test.company', true), '')::uuid $$;
 create function public.can_manage_affiliate_programs() returns boolean language sql as $$ select coalesce(current_setting('test.manage', true), 'yes') = 'yes' $$;
-create function public.silo_business_today() returns date language sql stable as $$ select (now() at time zone '${TZ}')::date $$;
+-- The ONE place the Pacific fallback is written, as on production (verify #236).
+create function public.silo_company_timezone(p_company_entity_id uuid) returns text language sql stable as $$ select '${TZ}'::text $$;
+create function public.silo_business_today() returns date language sql stable as $$ select (now() at time zone public.silo_company_timezone(null))::date $$;
 create function public.attach_stamp_company_entity_id_triggers() returns void language sql as $$ select null::void $$;
 create function public.attach_affiliate_same_company_twins() returns void language sql as $$ select null::void $$;
 create function public.attach_affiliate_program_scope_triggers() returns void language sql as $$ select null::void $$;
@@ -276,16 +285,22 @@ const STORE_AFFILIATE = 2 + 40;
 // ── The migration, applied twice ────────────────────────────────────────────
 let sql = await readFile(new URL('../../supabase/migrations/20261214080000_affiliate_leak_suggestions.sql', import.meta.url), 'utf8');
 let sql2 = await readFile(new URL('../../supabase/migrations/20261214110000_affiliate_source_provisional_days.sql', import.meta.url), 'utf8');
+let sql3 = await readFile(new URL('../../supabase/migrations/20261214120000_affiliate_source_tables_revoke_anon.sql', import.meta.url), 'utf8');
 // 20261214110000 RECREATES the summariser and the pending function, so a guard
 // removed from 20261214080000 alone is restored by the one after it and the
 // mutation proves nothing (the trap in /mutation-harness-later-migration-restores.md).
 // Every mutation therefore edits both texts wherever the pattern appears.
 const mutate = (from, to) => {
-  const inFirst = sql.includes(from);
-  const inSecond = sql2.includes(from);
-  assert.ok(inFirst || inSecond, `mutation ${MUT}: pattern not found in either migration`);
-  if (inFirst) sql = sql.split(from).join(to);
-  if (inSecond) sql2 = sql2.split(from).join(to);
+  const found = [sql, sql2, sql3].some((t) => t.includes(from));
+  // "could not find its target" is the wording every mutation loop in
+  // sync-tests.yml greps for: a mutation whose pattern has drifted out of the
+  // migration still makes the suite exit non-zero, so without this the loop
+  // reads a DEAD mutation as a guard proved. noown, lastany and
+  // recheckdropped were all dead for exactly that reason.
+  assert.ok(found, `mutation ${MUT}: could not find its target in any of the three migrations`);
+  if (sql.includes(from)) sql = sql.split(from).join(to);
+  if (sql2.includes(from)) sql2 = sql2.split(from).join(to);
+  if (sql3.includes(from)) sql3 = sql3.split(from).join(to);
 };
 switch (MUT) {
   case '': break;
@@ -296,7 +311,7 @@ switch (MUT) {
     mutate('l.first_touch_share <= 0.10', 'l.first_touch_share <= 0.80');
     break;
   case 'noown':
-    mutate("         and not exists (select 1 from own w where v.host = w.host or v.host like ('%.' || w.host))\n", '');
+    mutate("       and not exists (select 1 from own w where v.host = w.host or v.host like ('%.' || w.host))\n", '');
     break;
   case 'nodismiss':
     mutate(`   and not exists (
@@ -311,8 +326,8 @@ switch (MUT) {
       where false and r.active and r.kind = n.kind`);
     break;
   case 'lastany':
-    mutate('             count(distinct v.order_id) filter (where v.pos = v.n)::int as orders,',
-      '             count(distinct v.order_id)::int as orders,');
+    mutate('           count(distinct v.order_id) filter (where v.pos = v.n)::int as orders,',
+      '           count(distinct v.order_id)::int as orders,');
     break;
   case 'hostloose':
     mutate("   where h <> '' and position('.' in h) > 0 and position(' ' in h) = 0",
@@ -331,8 +346,9 @@ switch (MUT) {
   case 'recheckdropped':
     // The most recent days stop being asked for again, so an order that
     // arrives after its own day was summarised is never counted.
-    mutate('   where h.day is null or w.d > v_today - v_recheck', '   where h.day is null');
-    mutate('      or w.d > v_today - v_recheck     -- recent enough to still change\n', '');
+    // Written as the one substring both migrations share: 20261214110000
+    // reformatted the predicate onto its own commented lines.
+    mutate('or w.d > v_today - v_recheck', 'or false');
     break;
   case 'wholewindow':
     // One call does the whole window again: the fault review cycle 1 found.
@@ -358,6 +374,14 @@ switch (MUT) {
   case 'backfillassumes':
     mutate('       provisional = (c.orders > c.orders_with_evidence)',
       '       provisional = (c.orders > 0 and coalesce(t.touches, 0) = 0)');
+    break;
+  case 'anontables':
+    mutate('revoke all on public.affiliate_source_daily from anon, authenticated;\n', '');
+    break;
+  case 'pacifictwice':
+    mutate('  select public.silo_company_timezone(p_company)\n',
+      "  select coalesce((select nullif(btrim(cs.business_timezone), '') from public.company_settings cs\n"
+      + "    where cs.company_entity_id = p_company), 'America/Los_Angeles')\n");
     break;
   case 'provisionalnotpending':
     mutate('      or h.provisional                                        -- still waiting on its journeys\n', '');
@@ -403,6 +427,8 @@ await db.query(
 
 await db.exec(sql2);
 await db.exec(sql2);
+await db.exec(sql3);
+await db.exec(sql3);
 
 // What the backfill made of that day, read before the nightly loop below
 // summarises it again.
@@ -757,6 +783,36 @@ await test('M  a day is finished when its journeys ARRIVED, not when they counte
   [7, 1, 1, true], 'a partly answered older day is queued, not read as finished');
   assert.ok(legacyPending, 'and asked for again, instead of keeping its zeros for ever');
   await db.exec(`select set_config('test.role', '', false)`);
+});
+
+await test('N  anon holds nothing on the new tables, and Pacific is written once', async () => {
+  // affiliate_payout_blocks is 20261213060000's, which this suite does not
+  // apply: its own suite proves it, and on production it is already clean.
+  for (const t of ['affiliate_source_daily', 'affiliate_source_day_state',
+    'affiliate_payout_block_dismissals']) {
+    for (const priv of ['select', 'insert', 'update', 'delete']) {
+      const r = await q(`select has_table_privilege('anon', 'public.${t}', $1) p`, [priv]);
+      assert.equal(r[0].p, false, `anon has ${priv} on ${t} -- Supabase's default grants were never taken off`);
+    }
+    const a = await q(`select has_table_privilege('authenticated', 'public.${t}', 'select') p`);
+    assert.equal(a[0].p, true, `a signed-in person cannot read ${t} at all`);
+    if (t !== 'affiliate_payout_block_dismissals') {
+      const w = await q(`select has_table_privilege('authenticated', 'public.${t}', 'insert') p`);
+      assert.equal(w[0].p, false, `${t} is written by the nightly run alone, but authenticated may insert`);
+    }
+  }
+  // RLS is still the boundary, and it is what actually kept the rows shut.
+  for (const t of ['affiliate_source_daily', 'affiliate_source_day_state', 'affiliate_payout_block_dismissals']) {
+    const r = await q(`select relrowsecurity p from pg_class where oid = to_regclass('public.${t}')`);
+    assert.equal(r[0].p, true, `${t} has row level security off`);
+  }
+  const pacific = await q(`select string_agg(p.proname, ', ' order by p.proname) n
+                             from pg_proc p join pg_namespace ns on ns.oid = p.pronamespace
+                            where ns.nspname = 'public' and p.prokind = 'f'
+                              and p.proname <> 'silo_company_timezone'
+                              and p.prosrc like '%America/Los_Angeles%'`);
+  assert.equal(pacific[0].n, null,
+    `${pacific[0].n} writes the Pacific fallback a second time; it belongs to silo_company_timezone alone (verify #236)`);
 });
 
 await test('K  the production verify fragment reads clean here', async () => {
