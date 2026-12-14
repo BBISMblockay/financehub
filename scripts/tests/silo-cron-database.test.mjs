@@ -39,6 +39,11 @@
 //      lasts; a new stall after a recovery is a new item
 //   M  a job that was working all along, with no run row, is given the run
 //      pg_cron already recorded
+//   N  a job carrying its own timeout_ms gets that many milliseconds on the
+//      wire, a job carrying none gets the 25s every job always had, and a
+//      stepping job that calls silo_cron_call itself gets 25s per step
+//   O  whatever reaches the setting, the worker is held no longer than 120s
+//      and no less than 5s
 //
 // Mutations (CI runs each and requires the suite to FAIL):
 //   SILO_CRON_DB_MUTATION=nosecretcheck   a missing secret still calls out
@@ -56,6 +61,9 @@
 //   SILO_CRON_DB_MUTATION=sqlerrorisok    a SQL job that raised is recorded as a good run
 //   SILO_CRON_DB_MUTATION=datekey         the bell keys on today's date again
 //   SILO_CRON_DB_MUTATION=nobackfill      a working job with no run row stays overdue
+//   SILO_CRON_DB_MUTATION=notimeout       a job's own timeout is never published
+//   SILO_CRON_DB_MUTATION=ignoretimeout   the HTTP seam ignores it and caps at 25s
+//   SILO_CRON_DB_MUTATION=noclamp         the seam trusts the setting unclamped
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
@@ -145,6 +153,21 @@ const MUTATIONS = {
     "           and r.status = 'succeeded'",
     "           and r.status = 'no such status'",
   ],
+  // 20261214180000. Both halves have to be there: the manifest value is
+  // useless unless call_once publishes it and the seam reads it, and either
+  // half going quietly restores the 25s cap and the false 'error' rows.
+  notimeout: [
+    "  perform set_config('silo.cron_timeout_ms', coalesce(v_timeout, 25000)::text, true);",
+    '  null;',
+  ],
+  ignoretimeout: [
+    "    v_timeout := coalesce(nullif(current_setting('silo.cron_timeout_ms', true), '')::integer, 25000);",
+    '    v_timeout := 25000;',
+  ],
+  noclamp: [
+    '  v_timeout := least(greatest(v_timeout, 5000), 120000);',
+    '',
+  ],
 };
 assert.ok(MUT === '' || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
 
@@ -168,6 +191,11 @@ let watchdogSql = await readFile('supabase/migrations/20261205140000_silo_cron_p
 // no run at all before it, which made the watchdog report two working jobs as
 // stopped every day.
 let recordSql = await readFile('supabase/migrations/20261214050000_cron_jobs_record_their_own_runs.sql', 'utf8');
+// 20261214180000 re-creates silo_cron_http AND silo_cron_call_once, so it is
+// the LAST definition of both: a mutation aimed at the copy in 20261205020000
+// is silently overwritten by this file and tests nothing. okanystatus is
+// applied to both for that reason.
+let timeoutSql = await readFile('supabase/migrations/20261214180000_cron_timeout_per_job.sql', 'utf8');
 
 const WATCHDOG_MUTATIONS = new Set([
   'skippedisdead', 'nonever', 'noprune', 'selfblind', 'selfjudge', 'flatprune',
@@ -175,7 +203,25 @@ const WATCHDOG_MUTATIONS = new Set([
 const RECORD_MUTATIONS = new Set([
   'nowrap', 'wrapselfrecorder', 'sqlerrorisok', 'datekey', 'nobackfill',
 ]);
+const TIMEOUT_MUTATIONS = new Set(['notimeout', 'ignoretimeout', 'noclamp']);
+// Re-created by 20261214180000, so the mutation has to bite THAT file as well
+// as the foundations, or the later definition puts the original back.
+const BOTH_MUTATIONS = new Set(['okanystatus']);
 for (const [name, [from]] of Object.entries(MUTATIONS)) {
+  if (TIMEOUT_MUTATIONS.has(name)) {
+    assert.ok(
+      timeoutSql.includes(from),
+      `mutation ${name} no longer matches 20261214180000: fix its pattern, or the guard it tests is untested`,
+    );
+    continue;
+  }
+  if (BOTH_MUTATIONS.has(name)) {
+    assert.ok(
+      foundations.includes(from) && timeoutSql.includes(from),
+      `mutation ${name} must match BOTH 20261205020000 and 20261214180000, which re-creates the same function`,
+    );
+    continue;
+  }
   if (RECORD_MUTATIONS.has(name)) {
     assert.ok(
       recordSql.includes(from),
@@ -201,6 +247,11 @@ for (const [name, [from]] of Object.entries(MUTATIONS)) {
 if (MUTATIONS[MUT]) {
   if (WATCHDOG_MUTATIONS.has(MUT) || RECORD_MUTATIONS.has(MUT)) {
     recordSql = recordSql.replace(MUTATIONS[MUT][0], MUTATIONS[MUT][1]);
+  } else if (TIMEOUT_MUTATIONS.has(MUT)) {
+    timeoutSql = timeoutSql.replace(MUTATIONS[MUT][0], MUTATIONS[MUT][1]);
+  } else if (BOTH_MUTATIONS.has(MUT)) {
+    foundations = foundations.replace(MUTATIONS[MUT][0], MUTATIONS[MUT][1]);
+    timeoutSql = timeoutSql.replace(MUTATIONS[MUT][0], MUTATIONS[MUT][1]);
   } else {
     foundations = foundations.replace(MUTATIONS[MUT][0], MUTATIONS[MUT][1]);
   }
@@ -257,8 +308,17 @@ await db.exec(`
   );
   create or replace function extensions.http_header(p_field text, p_value text)
   returns extensions.http_header language sql immutable as $$ select (p_field, p_value)::extensions.http_header $$;
+  -- Records what the seam asked for. The real one sets a curl option; what
+  -- matters here is the NUMBER, which is the whole subject of test N and O.
+  create table public.test_curlopts (
+    id bigserial primary key, opt text not null, value text not null
+  );
   create or replace function extensions.http_set_curlopt(p_opt text, p_value text)
-  returns boolean language sql as $$ select true $$;
+  returns boolean language plpgsql as $$
+  begin
+    insert into public.test_curlopts (opt, value) values (p_opt, p_value);
+    return true;
+  end $$;
 
   -- Every call the migration makes is recorded here, and the answer is
   -- whatever a test has queued. This is the ONLY stub in the subject.
@@ -329,12 +389,13 @@ for (let pass = 0; pass < 2; pass += 1) {
   await db.exec(watchdogSqlSecond);
   await db.exec(watchdogSql);
   await db.exec(recordSql);
+  await db.exec(timeoutSql);
 }
 
 const one = async (sql, params = []) => (await db.query(sql, params)).rows[0];
 const all = async (sql, params = []) => (await db.query(sql, params)).rows;
 const resetHttp = async (status = 204, content = '{}') => {
-  await db.exec('delete from public.test_http_calls; delete from public.test_http_next;');
+  await db.exec('delete from public.test_http_calls; delete from public.test_http_next; delete from public.test_curlopts;');
   await db.query('insert into public.test_http_next (status, content) values ($1, $2)', [status, content]);
 };
 const secrets = async (on = true) => {
@@ -782,6 +843,86 @@ await test('nothing this adds is callable from a browser role', async () => {
     );
     assert.equal(r.can, false, `authenticated must not insert into ${t}`);
     assert.equal((await one(`select relrowsecurity from pg_class where oid = 'public.${t}'::regclass`)).relrowsecurity, true);
+  }
+});
+
+// ── N ───────────────────────────────────────────────────────────────────────
+await test("a job's own timeout reaches the wire; every other job keeps 25s", async () => {
+  await secrets();
+
+  // A job carrying nothing gets the cap every job always had.
+  await resetHttp(200, '{"ok":true}');
+  await db.query("select public.silo_cron_call_once('silo_klaviyo_sync', 'silo-cron-dispatch', '{\"job\":\"klaviyo_sync\"}'::jsonb)");
+  assert.equal(
+    (await one("select value from public.test_curlopts where opt = 'CURLOPT_TIMEOUT_MS' order by id desc limit 1")).value,
+    '25000',
+  );
+
+  // The same job, given its own limit in the manifest -- an UPDATE, no deploy.
+  await db.exec("update public.silo_cron_jobs set timeout_ms = 60000 where job_key = 'silo_klaviyo_sync'");
+  await resetHttp(200, '{"ok":true}');
+  await db.query("select public.silo_cron_call_once('silo_klaviyo_sync', 'silo-cron-dispatch', '{\"job\":\"klaviyo_sync\"}'::jsonb)");
+  assert.equal(
+    (await one("select value from public.test_curlopts where opt = 'CURLOPT_TIMEOUT_MS' order by id desc limit 1")).value,
+    '60000',
+    "the job's own limit must be what the seam sets",
+  );
+  // ...and the run is still recorded the ordinary way.
+  assert.equal(
+    (await one("select outcome from public.silo_cron_runs where job_key = 'silo_klaviyo_sync' order by started_at desc limit 1")).outcome,
+    'ok',
+  );
+
+  // A different job in the same database is unaffected: the value is published
+  // per call, not stored on the session.
+  await resetHttp(200, '{"ok":true}');
+  await db.query("select public.silo_cron_call_once('silo_report_email_sync', 'silo-cron-dispatch', '{\"job\":\"report_email_sync\"}'::jsonb)");
+  assert.equal(
+    (await one("select value from public.test_curlopts where opt = 'CURLOPT_TIMEOUT_MS' order by id desc limit 1")).value,
+    '25000',
+    'one job must not inherit another job\'s limit',
+  );
+
+  // A stepping job calls silo_cron_call itself, publishing nothing, and keeps
+  // 25s per step -- which is the point: that cap is what stops a hung endpoint
+  // holding the worker through a loop.
+  await resetHttp(200, '{"ok":true}');
+  await db.query("select public.silo_cron_call('silo-cron-dispatch', '{}'::jsonb)");
+  assert.equal(
+    (await one("select value from public.test_curlopts where opt = 'CURLOPT_TIMEOUT_MS' order by id desc limit 1")).value,
+    '25000',
+  );
+
+  await db.exec("update public.silo_cron_jobs set timeout_ms = null where job_key = 'silo_klaviyo_sync'");
+});
+
+// ── O ───────────────────────────────────────────────────────────────────────
+await test('the seam clamps whatever it is handed, and the manifest refuses the rest', async () => {
+  await secrets();
+
+  // The column is the first guard: a typo'd hour is rejected outright.
+  await assert.rejects(
+    db.exec("update public.silo_cron_jobs set timeout_ms = 3600000 where job_key = 'silo_klaviyo_sync'"),
+    /timeout_ms/,
+  );
+  await assert.rejects(
+    db.exec("update public.silo_cron_jobs set timeout_ms = 10 where job_key = 'silo_klaviyo_sync'"),
+    /timeout_ms/,
+  );
+
+  // ...and the seam clamps anyway, because it must be safe whatever reaches
+  // the setting -- a definer function cannot trust its own session.
+  for (const [set, expected] of [['999999999', '120000'], ['1', '5000'], ['not-a-number', '25000'], ['', '25000']]) {
+    await resetHttp(200, '{"ok":true}');
+    await db.exec('begin');
+    await db.query('select set_config($1, $2, true)', ['silo.cron_timeout_ms', set]);
+    await db.query("select public.silo_cron_http('https://project.supabase.co/functions/v1/x', '{}'::jsonb, '{}'::jsonb)");
+    await db.exec('commit');
+    assert.equal(
+      (await one("select value from public.test_curlopts where opt = 'CURLOPT_TIMEOUT_MS' order by id desc limit 1")).value,
+      expected,
+      `setting ${JSON.stringify(set)} must reach the wire as ${expected}`,
+    );
   }
 });
 

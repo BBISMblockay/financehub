@@ -46,16 +46,17 @@ export const SKU_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 // own, and the minute job is behind that -- so one day per worker costs
 // latency only when a store has a real backlog.
 export const MAX_DAYS_PER_RUN = 1;
-// Comfortably inside silo_cron_http's own 25s curl timeout: a run that
-// outlives the caller is recorded as an error by silo_cron_call_once even
+// Comfortably inside the 60s this job's caller waits
+// (silo_cron_jobs.timeout_ms, 20261214180000; 25s for every other job): a run
+// that outlives the caller is recorded as an error by silo_cron_call_once even
 // though it succeeded, and the watchdog then tells every platform admin that a
 // working job has stopped. Latency costs a minute; a false alarm costs trust.
 //
 // It bounds CLAIMING, not a rebuild: the budget is tested before each day, so
 // the worst case is this plus one day. One day is seconds once the store's
 // catalogue is cached -- which the nightly sync now writes
-// (cacheLiveSkuMeta), so the cold walk that could outrun 25s happens at most
-// once per store, before its first nightly run after this ships. Bounding a
+// (cacheLiveSkuMeta), so the cold walk that could outrun the caller happens at
+// most once per store, before its first nightly run after this ships. Bounding a
 // rebuild itself would mean abandoning one half-written, which this design
 // refuses: a day settles whole or stays dirty.
 export const BUDGET_MS = 12_000;
