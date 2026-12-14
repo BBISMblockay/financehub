@@ -39,10 +39,21 @@ select
       then 'CRITICAL: shopify_finish_live_refresh no longer settles against the claim''s dirty stamp -- a webhook arriving mid-rebuild is lost'
     when to_regclass('public.shopify_live_freshness_v') is null
       then 'MISSING: shopify_live_freshness_v'
-    when not exists (select 1 from pg_class c
-                      where c.oid = to_regclass('public.shopify_live_freshness_v')
-                        and c.reloptions::text like '%security_invoker=true%')
-      then 'BROKEN: shopify_live_freshness_v is not security_invoker -- it would cross tenants'
+    when to_regclass('public.shopify_live_state') is null
+      then 'MISSING: shopify_live_state (20261214140000 not applied)'
+    when has_table_privilege('authenticated', to_regclass('public.shopify_live_state'), 'select')
+      or has_table_privilege('anon', to_regclass('public.shopify_live_state'), 'select')
+      then 'BROKEN: a browser can read shopify_live_state -- it is service role only'
+    -- The view is a DEFINER wrapper (days_pending counts a service-role-only
+    -- table, so an invoker view raises permission denied on any select naming
+    -- it). That makes the explicit company filter the tenant boundary here, and
+    -- losing it would show one workspace another's stores.
+    when exists (select 1 from pg_class c
+                  where c.oid = to_regclass('public.shopify_live_freshness_v')
+                    and c.reloptions::text like '%security_invoker=true%')
+      then 'BROKEN: shopify_live_freshness_v is security_invoker again -- its days_pending count raises permission denied for a browser'
+    when pg_get_viewdef(to_regclass('public.shopify_live_freshness_v')) not like '%active_company_id()%'
+      then 'CRITICAL: shopify_live_freshness_v is a definer wrapper with no company filter -- it would show one workspace another''s stores'
     when not exists (select 1 from public.silo_cron_jobs j
                       where j.job_key = 'shopify_live_refresh' and j.is_active)
       then 'BROKEN: the minute job that drains the Shopify live queue is not scheduled'

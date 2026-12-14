@@ -874,6 +874,36 @@ export function deserializeSkuMetaCache(raw) {
   return new Map(Object.entries(raw));
 }
 
+/** Keep this store's catalogue where the LIVE path can find it
+ *  (shopify_live_state.sku_meta, 20261214140000).
+ *
+ *  Written by whoever has just built it: the nightly sync, which walks the
+ *  catalogue anyway, and a live rebuild that had to walk it itself. The
+ *  nightly write is what keeps the cold walk rare -- a live run with no cache
+ *  reads every product of the store inside a minute job, and that is the one
+ *  case that can outrun silo_cron_http's own timeout.
+ *
+ *  Never throws and never fails the run that called it: a catalogue that was
+ *  not cached costs one slow rebuild, not a wrong number. */
+export async function cacheLiveSkuMeta(supabase, connection, skuMeta, { now = Date.now() } = {}) {
+  try {
+    const skus = serializeSkuMetaCache(skuMeta);
+    if (!skus || !supabase || !connection?.id || !connection?.company_entity_id) return { written: false };
+    const at = new Date(now).toISOString();
+    const { error } = await supabase.from('shopify_live_state').upsert({
+      connection_id: connection.id,
+      company_entity_id: connection.company_entity_id,
+      sku_meta: skus,
+      sku_meta_at: at,
+      updated_at: at,
+    }, { onConflict: 'connection_id' });
+    if (error) return { written: false, error: error.message };
+    return { written: true, skus: Object.keys(skus).length };
+  } catch (err) {
+    return { written: false, error: String(err?.message ?? err).slice(0, 200) };
+  }
+}
+
 /** Recompute window counts from cursor (accurate after retries / CPU-limit interrupts). */
 export function computeBackfillProgress(state) {
   if (!state?.range_start || !state?.range_end) return state;
@@ -2909,6 +2939,17 @@ export async function runLiveDayRefresh(supabase, connection, {
   const unreadable = asked.filter((day) => !wanted.includes(day));
   if (!wanted.length) return { skipped: true, reason: 'unreadable_window', unreadable };
 
+  // WHICH KIND OF STORE THIS IS, before any row is built. ordersToSalesRows
+  // decides whether to keep test orders from connection.meta.shop_plan, and on
+  // a Shopify DEVELOPMENT store every order is a test order. Without this the
+  // live path could read a connection whose plan has not been stored yet --
+  // ensureShopPlan deliberately does not persist it while a history backfill is
+  // running -- treat a dev store as a real one, delete the day's rows and
+  // insert none. runIncrementalSales has always called it; the live path has
+  // the same reason to (20261214140000). TTL-cached, so it costs nothing on the
+  // usual path.
+  await ensureShopPlan(supabase, connection);
+
   const syncedAt = new Date().toISOString();
   const apiVersion = connection.api_version || DEFAULT_API_VERSION;
   const base = `https://${connection.shop_domain}/admin/api/${apiVersion}`;
@@ -3087,6 +3128,14 @@ export async function runIncrementalSales(supabase, connection, {
     paid_dates: paidDates, paid_dates_skipped: paidDatesSkipped,
     rows_skipped: skippedTotals,
   } = built;
+
+  // The live path reads this same catalogue (shopify_live_state.sku_meta,
+  // 20261214140000). The nightly has just walked it, so writing it HERE is what
+  // keeps a minute-long live rebuild from walking every product of the store
+  // itself -- the one case that can outrun silo_cron_http's 25s timeout. It is
+  // written inside this function, not returned to the caller, because the
+  // caller stores its result in sync_jobs.result. Never fails the sync.
+  await cacheLiveSkuMeta(supabase, connection, skuMeta);
 
   return {
     job_type: 'incremental_sales',
