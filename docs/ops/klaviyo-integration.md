@@ -286,8 +286,8 @@ to attach before they go.
 **Three things must be true before that URL completes a grant**: `KLAVIYO_CLIENT_ID`
 and `KLAVIYO_CLIENT_SECRET` set as Supabase secrets, both OAuth functions
 deployed, and `SILO_APP_URL` set to the customer domain -- the callback defaults
-to `https://bbismblockay.github.io/financehub`, so without it a customer who
-approves lands on the GitHub Pages URL rather than on get-silo.com.
+to `https://get-silo.com`, so without it a customer who approves lands on SILO's
+own domain rather than on the one they started from.
 
 ## Still unverified
 

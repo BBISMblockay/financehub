@@ -6,7 +6,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 const CALLBACK_URL =
   'https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/quickbooks-oauth-callback';
 const SILO_APP_URL =
-  Deno.env.get('SILO_APP_URL') ?? 'https://bbismblockay.github.io/financehub';
+  Deno.env.get('SILO_APP_URL') ?? 'https://get-silo.com';
 
 // Intuit publishes its OAuth endpoints in a discovery document. Reading them
 // from there rather than hardcoding means an endpoint move is picked up instead

@@ -17,7 +17,7 @@
 import { ConnectError, CALLBACK_URL, expiryFrom, requestToken } from './mcp-oauth-lib.mjs';
 import { listTools } from './mcp-client.mjs';
 
-export const DEFAULT_APP_URL = 'https://bbismblockay.github.io/financehub';
+export const DEFAULT_APP_URL = 'https://get-silo.com';
 
 /** The two pages the module is mounted on. The state row carries a KEY, which
  *  this maps; nothing from the query string reaches a URL. An unknown or
