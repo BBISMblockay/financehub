@@ -1,0 +1,377 @@
+// 20261214100000_shopify_order_webhooks.sql on real PostgreSQL (PGlite),
+// applied TWICE the way apply_all_post_merge.sql re-runs a file.
+//
+// WHY THIS FILE EXISTS. Everything this migration gets wrong is silent. A
+// delivery counted twice costs a wasted rebuild and nobody notices. A delivery
+// counted ONCE TOO FEW -- the webhook that lands while its own day is being
+// rebuilt -- leaves today's sales short by that order until the nightly run,
+// and the page looks exactly as healthy as it did before. There is no error,
+// no red check and no row out of place: the number is just smaller than the
+// truth, which is the one thing this whole feature exists to prevent.
+//
+// What this proves:
+//   A  the file APPLIES, twice; both tables have RLS and neither is readable
+//      by a browser; the retry index is there
+//   B  one delivery marks the day for EVERY live connection to that shop, and
+//      for none that is inactive, has sync off, or belongs to another shop
+//   C  a retried delivery records nothing and moves no day
+//   D  a claim leases the day: a second caller gets nothing while it is held
+//   E  settling well clears the day; settling as the wrong owner clears nothing
+//   F  a webhook that arrives MID-REBUILD survives that rebuild's own success
+//   G  a day that has failed its way to the attempt cap stops being claimed,
+//      and a NEW event gives it another chance
+//   H  pruning clears old receipts and finished days, and keeps a dirty one
+//   I  the freshness view is security_invoker and reads the connection's stamps
+//   J  the verify_v2_schema fragment answers ok here, and every statement in it
+//      RUNS -- nothing else in this repo executes a verify fragment before
+//      production does
+//
+// Mutations (CI runs each and requires the suite to FAIL):
+//   SHOPIFY_LIVE_DB_MUTATION=settlenow      finishing sets refreshed_at = now(), so a webhook that arrived mid-rebuild is swallowed
+//   SHOPIFY_LIVE_DB_MUTATION=nodedupe       the unique index goes, so Shopify's retries each count as news
+//   SHOPIFY_LIVE_DB_MUTATION=anyowner       finish ignores the lease, so an expired run can mark a day clean under the live one
+//   SHOPIFY_LIVE_DB_MUTATION=syncoffcounts  recording ignores sync_enabled, so a paused store queues work for ever
+//   SHOPIFY_LIVE_DB_MUTATION=capforever     a new event no longer resets the attempt cap, so a day that once failed is dead for good
+//   SHOPIFY_LIVE_DB_MUTATION=alwayskick     every delivery asks for a rebuild, so a drop of 400 orders becomes 400 calls that can claim nothing
+//
+// Run: node scripts/tests/shopify-live-refresh-database.test.mjs
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
+import { splitSqlStatements } from '../lib/sql-statements.mjs';
+
+const MUT = process.env.SHOPIFY_LIVE_DB_MUTATION || '';
+const MUTS = ['settlenow', 'nodedupe', 'anyowner', 'syncoffcounts', 'capforever', 'alwayskick'];
+if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
+
+const db = new PGlite();
+const A = '11111111-1111-1111-1111-111111111111';
+const B = '22222222-2222-2222-2222-222222222222';
+const C1 = 'cccccccc-0000-4000-8000-000000000001'; // shop one, workspace A
+const C2 = 'cccccccc-0000-4000-8000-000000000002'; // shop one, workspace B (same store, two tenants)
+const C3 = 'cccccccc-0000-4000-8000-000000000003'; // shop one, workspace A, sync OFF
+const C4 = 'cccccccc-0000-4000-8000-000000000004'; // shop one, workspace A, inactive
+const C5 = 'cccccccc-0000-4000-8000-000000000005'; // another shop entirely
+const SHOP = 'one.myshopify.com';
+const DAY = '2026-12-13';
+
+const rows = async (sql, params = []) => (await db.query(sql, params)).rows;
+const one = async (sql, params = []) => (await rows(sql, params))[0];
+const ymd = (v) => (v instanceof Date
+  ? new Date(v.getTime() - v.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
+  : String(v || '').slice(0, 10));
+
+// ---------------------------------------------------------------------------
+// Only what the migration is entitled to assume exists.
+await db.exec(`
+create role anon;
+create role authenticated;
+create role service_role bypassrls;
+alter default privileges in schema public grant execute on functions to anon, authenticated;
+
+create table public.entities (id uuid primary key);
+insert into public.entities (id) values ('${A}'), ('${B}');
+
+create table public.shopify_connections (
+  id uuid primary key, company_entity_id uuid not null references public.entities(id),
+  shop_domain text, is_active boolean, sync_enabled boolean, meta jsonb default '{}'::jsonb);
+insert into public.shopify_connections (id, company_entity_id, shop_domain, is_active, sync_enabled) values
+  ('${C1}', '${A}', '${SHOP}', true,  true),
+  ('${C2}', '${B}', '${SHOP}', true,  true),
+  ('${C3}', '${A}', '${SHOP}', true,  false),
+  ('${C4}', '${A}', '${SHOP}', false, true),
+  ('${C5}', '${A}', 'two.myshopify.com', true, true);
+
+create table public.silo_cron_jobs (
+  job_key text primary key, purpose text, schedule text, overdue_minutes integer,
+  is_active boolean not null default true, created_at timestamptz default now(),
+  updated_at timestamptz default now());
+create function public.silo_cron_define(text, text, text, text, integer) returns void
+  language plpgsql as $$ begin
+    insert into public.silo_cron_jobs (job_key, purpose, schedule, overdue_minutes)
+    values ($1, $2, $3, $5) on conflict (job_key) do update set purpose = excluded.purpose;
+  end $$;
+create function public.attach_stamp_company_entity_id_triggers() returns void
+  language plpgsql as $$ begin return; end $$;
+
+grant select on all tables in schema public to authenticated;
+`);
+
+// ---------------------------------------------------------------------------
+let sql = await readFile(new URL('../../supabase/migrations/20261214100000_shopify_order_webhooks.sql', import.meta.url), 'utf8');
+
+// A mutation whose pattern no longer matches edits nothing and the suite goes
+// vacuously green, which is the failure mode this repo has been bitten by.
+const mutate = (find, replace) => {
+  const next = sql.replace(find, replace);
+  if (next === sql) throw new Error(`mutation ${MUT} matched nothing; its pattern is stale`);
+  sql = next;
+};
+
+if (MUT === 'settlenow') {
+  mutate('refreshed_at     = case when p_ok then coalesce(d.claim_dirty_at, d.dirty_at) else d.refreshed_at end,',
+         'refreshed_at     = case when p_ok then now() else d.refreshed_at end,');
+}
+if (MUT === 'nodedupe') {
+  mutate("create unique index if not exists shopify_webhook_events_once\n  on public.shopify_webhook_events (connection_id, webhook_id);",
+         "create index if not exists shopify_webhook_events_once\n  on public.shopify_webhook_events (connection_id, webhook_id);");
+}
+if (MUT === 'anyowner') {
+  mutate("     and d.claimed_by = btrim(coalesce(p_owner, ''));", '     and true;');
+}
+if (MUT === 'syncoffcounts') {
+  mutate('       and coalesce(c.sync_enabled, false) is true\n  loop', '       and true\n  loop');
+}
+if (MUT === 'alwayskick') {
+  mutate(`    if exists (select 1 from public.shopify_live_refresh_days d
+                where d.connection_id = r_conn.id
+                  and d.day_date = any (v_days)
+                  and d.claim_expires_at > now())
+    then
+      v_busy := true;
+    end if;`, '    -- the busy check, removed');
+}
+if (MUT === 'capforever') {
+  mutate(`          attempts = case when public.shopify_live_refresh_days.attempts >= 8 then 0
+                          else public.shopify_live_refresh_days.attempts end;`,
+  '          attempts = public.shopify_live_refresh_days.attempts;');
+}
+
+await db.exec(sql);
+await db.exec(sql);
+
+const record = (webhookId, days = [DAY], topic = 'orders/create', shop = SHOP) =>
+  one('select public.shopify_webhook_record($1,$2,$3,$4,$5) as out',
+    [shop, topic, webhookId, new Date().toISOString(), days]);
+const claim = (owner, limit = 5, lease = 120) =>
+  rows('select * from public.shopify_claim_live_refresh($1,$2,$3)', [owner, lease, limit]);
+const finish = (conn, day, owner, ok, err = null) =>
+  one('select public.shopify_finish_live_refresh($1,$2,$3,$4,$5) as out', [conn, day, owner, ok, err]);
+const dueDays = () => rows(`select connection_id, day_date, attempts from public.shopify_live_refresh_days
+   where refreshed_at is null or dirty_at > refreshed_at order by connection_id, day_date`);
+
+const checks = [];
+const check = (name, fn) => checks.push([name, fn]);
+
+// A ── the shape ------------------------------------------------------------
+check('A tables have RLS and no browser grant, and the retry index is unique', async () => {
+  const rls = await rows(`select c.relname, c.relrowsecurity from pg_class c
+     where c.relname in ('shopify_webhook_events','shopify_live_refresh_days')`);
+  assert.equal(rls.length, 2);
+  for (const r of rls) assert.equal(r.relrowsecurity, true, `${r.relname} has RLS off`);
+  for (const t of ['shopify_webhook_events', 'shopify_live_refresh_days']) {
+    for (const role of ['authenticated', 'anon']) {
+      const { ok } = await one('select has_table_privilege($1, $2, \'select\') as ok', [role, `public.${t}`]);
+      assert.equal(ok, false, `${role} can read ${t}`);
+    }
+  }
+  const idx = await rows(`select i.indisunique, pg_get_indexdef(i.indexrelid) as def from pg_index i
+     where i.indrelid = 'public.shopify_webhook_events'::regclass and i.indisunique
+       and pg_get_indexdef(i.indexrelid) like '%webhook_id%'`);
+  assert.equal(idx.length, 1, 'no unique index on (connection_id, webhook_id)');
+});
+
+check('A the three functions are out of the browser\'s reach', async () => {
+  for (const sig of ['public.shopify_webhook_record(text, text, text, timestamptz, date[])',
+    'public.shopify_claim_live_refresh(text, integer, integer)',
+    'public.shopify_finish_live_refresh(uuid, date, text, boolean, text)']) {
+    const { exists } = await one('select to_regprocedure($1) is not null as exists', [sig]);
+    assert.equal(exists, true, `${sig} is missing`);
+    for (const role of ['authenticated', 'anon']) {
+      const { ok } = await one('select has_function_privilege($1,$2,\'execute\') as ok', [role, sig]);
+      assert.equal(ok, false, `${role} can execute ${sig}`);
+    }
+  }
+});
+
+// B ── one delivery, every live connection ----------------------------------
+check('B a delivery marks the day for every LIVE connection to that shop and no other', async () => {
+  const { out } = await record('delivery-1');
+  assert.equal(Number(out.connections), 2, 'the paused, the inactive or another shop\'s connection was counted');
+  assert.equal(Number(out.recorded), 2);
+  const due = await dueDays();
+  assert.deepEqual(due.map((d) => d.connection_id).sort(), [C1, C2].sort());
+  assert.equal(ymd(due[0].day_date), DAY);
+  const stamped = await rows(`select id from public.shopify_connections where meta ? 'last_webhook_at' order by id`);
+  assert.deepEqual(stamped.map((r) => r.id).sort(), [C1, C2].sort());
+});
+
+check('B a shop nobody has connected is recorded as nothing, not as an error', async () => {
+  const { out } = await record('delivery-stranger', [DAY], 'orders/create', 'nobody.myshopify.com');
+  assert.equal(Number(out.connections), 0);
+  assert.equal(Number(out.recorded), 0);
+});
+
+// C ── Shopify retries ------------------------------------------------------
+check('C a retried delivery records nothing and moves no day', async () => {
+  const before = await one('select dirty_at from public.shopify_live_refresh_days where connection_id = $1', [C1]);
+  const { out } = await record('delivery-1');
+  assert.equal(Number(out.recorded), 0, 'a retried delivery counted as news');
+  assert.equal(Number(out.duplicate), 2);
+  const after = await one('select dirty_at from public.shopify_live_refresh_days where connection_id = $1', [C1]);
+  assert.equal(String(after.dirty_at), String(before.dirty_at), 'a retry moved the dirty stamp');
+  const { n } = await one('select count(*)::int as n from public.shopify_webhook_events where webhook_id = $1', ['delivery-1']);
+  assert.equal(n, 2, 'a retried delivery was written again');
+});
+
+check('C a delivery while that day is already being rebuilt asks for no second rebuild', async () => {
+  // Nothing claimed: this is the delivery that should start a rebuild.
+  const first = await record('delivery-kick-1', [DAY]);
+  assert.equal(first.out.kick, true);
+  // Now one is in flight, holding the lease...
+  const held = await claim('runner-kick');
+  assert.ok(held.length >= 1);
+  // ...and the next order of the same drop arrives. It is news -- the day
+  // stays dirty and will be rebuilt again -- but it must not ask for a second
+  // run that can only claim nothing.
+  const second = await record('delivery-kick-2', [DAY]);
+  assert.ok(Number(second.out.recorded) >= 1, 'the second order was not recorded');
+  assert.equal(second.out.kick, false, 'a drop of 400 orders would become 400 calls that can claim nothing');
+  // Clean up: give the days back for the checks that follow.
+  await db.query('update public.shopify_live_refresh_days set claim_expires_at = null, claimed_by = null, claim_dirty_at = null');
+});
+
+// D ── the lease ------------------------------------------------------------
+check('D a claim leases the day, and a second caller gets nothing while it is held', async () => {
+  const mine = await claim('runner-one');
+  assert.equal(mine.length, 2);
+  const theirs = await claim('runner-two');
+  assert.equal(theirs.length, 0, 'a leased day was handed to a second runner');
+});
+
+check('D an expired lease is claimable again', async () => {
+  await db.query('update public.shopify_live_refresh_days set claim_expires_at = now() - interval \'1 minute\'');
+  const again = await claim('runner-three');
+  assert.equal(again.length, 2);
+});
+
+// E ── settling -------------------------------------------------------------
+check('E settling as the wrong owner clears nothing', async () => {
+  const { out } = await finish(C1, DAY, 'somebody-else', true);
+  assert.equal(out, false);
+  const due = await dueDays();
+  assert.equal(due.length, 2, 'a day was settled by a runner that did not hold it');
+});
+
+check('E settling well clears the day and stamps the connection', async () => {
+  const { out } = await finish(C1, DAY, 'runner-three', true);
+  assert.equal(out, true);
+  const due = await dueDays();
+  assert.deepEqual(due.map((d) => d.connection_id), [C2]);
+  const { meta } = await one('select meta from public.shopify_connections where id = $1', [C1]);
+  assert.ok(meta.last_live_refresh_at, 'the connection was not stamped');
+});
+
+check('E a failure leaves the day due, with its reason', async () => {
+  // C2's day is still leased to runner-three, which claimed both and settled
+  // only C1 -- so this is that same runner reporting its second day failed.
+  const { out } = await finish(C2, DAY, 'runner-three', false, 'Shopify said 429');
+  assert.equal(out, true);
+  const row = await one('select last_error, attempts, claimed_by from public.shopify_live_refresh_days where connection_id = $1', [C2]);
+  assert.match(row.last_error, /429/);
+  assert.equal(row.claimed_by, null);
+  const due = await dueDays();
+  assert.ok(due.some((d) => d.connection_id === C2), 'a failed day stopped being due');
+});
+
+// F ── the race this whole design is about ----------------------------------
+check('F a webhook that arrives mid-rebuild survives that rebuild\'s own success', async () => {
+  // The day is claimed...
+  const held = await claim('runner-five', 5);
+  assert.ok(held.length >= 1);
+  const target = held[0];
+  const day = ymd(target.day_date);
+  // ...and while it is being rebuilt, a NEW order for the same day arrives.
+  const { out } = await record('delivery-mid-rebuild', [day]);
+  assert.ok(Number(out.recorded) >= 1);
+  // The rebuild then finishes, successfully, with what it fetched BEFORE that
+  // order existed.
+  const { out: settled } = await finish(target.connection_id, day, 'runner-five', true);
+  assert.equal(settled, true);
+  const due = await dueDays();
+  assert.ok(due.some((d) => d.connection_id === target.connection_id && ymd(d.day_date) === day),
+    'the order that arrived mid-rebuild was swallowed by that rebuild -- today\'s sales would stay short until the nightly run');
+});
+
+// G ── the attempt cap ------------------------------------------------------
+check('G a day at the attempt cap stops being claimed, and a new event revives it', async () => {
+  await db.exec(`delete from public.shopify_live_refresh_days;
+                 delete from public.shopify_webhook_events;`);
+  await record('delivery-cap');
+  await db.query('update public.shopify_live_refresh_days set attempts = 8, claim_expires_at = null');
+  assert.equal((await claim('runner-six')).length, 0, 'a day past the cap was claimed again');
+  const { out } = await record('delivery-cap-2');
+  assert.ok(Number(out.recorded) >= 1);
+  assert.ok((await claim('runner-seven')).length >= 1, 'a new event did not revive a capped day');
+});
+
+// H ── housekeeping ---------------------------------------------------------
+check('H pruning clears old receipts and finished days, and keeps a dirty one', async () => {
+  await db.exec(`delete from public.shopify_live_refresh_days;
+                 delete from public.shopify_webhook_events;`);
+  await record('delivery-old');
+  await db.exec(`update public.shopify_webhook_events set received_at = now() - interval '10 days';`);
+  // One day finished a fortnight ago, one still dirty.
+  await db.query(`update public.shopify_live_refresh_days
+                     set refreshed_at = now() - interval '14 days', dirty_at = now() - interval '14 days'
+                   where connection_id = $1`, [C1]);
+  const { out } = await one('select public.shopify_webhook_prune(3) as out');
+  assert.equal(Number(out), 2, 'the old receipts were not pruned');
+  const left = await rows('select connection_id from public.shopify_live_refresh_days');
+  assert.deepEqual(left.map((r) => r.connection_id), [C2], 'pruning took a day that still needed doing');
+});
+
+// I ── what a page reads ----------------------------------------------------
+check('I the freshness view is security_invoker and reads the connection\'s own stamps', async () => {
+  const { opts } = await one(`select c.reloptions::text as opts from pg_class c
+     where c.oid = 'public.shopify_live_freshness_v'::regclass`);
+  assert.match(String(opts), /security_invoker=true/);
+  await db.query(`update public.shopify_connections
+     set meta = coalesce(meta,'{}'::jsonb) || jsonb_build_object(
+       'last_webhook_at', '2026-12-14T05:00:00Z',
+       'last_live_refresh_at', '2026-12-14T05:01:00Z',
+       'last_sales_sync_at', '2026-12-14T02:00:00Z',
+       'order_webhooks', jsonb_build_object('registered_at', '2026-12-10T00:00:00Z'))
+     where id = $1`, [C1]);
+  const row = await one('select * from public.shopify_live_freshness_v where connection_id = $1', [C1]);
+  assert.ok(row.last_webhook_at);
+  assert.ok(row.last_live_refresh_at);
+  assert.ok(row.webhooks_registered_at);
+  assert.equal(Number(row.days_pending), 0);
+  const gone = await rows('select 1 from public.shopify_live_freshness_v where connection_id = $1', [C4]);
+  assert.equal(gone.length, 0, 'a removed connection is still offered as live');
+});
+
+check('I the minute job that drains the queue is scheduled', async () => {
+  const job = await one(`select * from public.silo_cron_jobs where job_key = 'shopify_live_refresh'`);
+  assert.ok(job, 'the sweep is not scheduled, so a day left dirty is never rebuilt');
+});
+
+// J ── the verify fragment --------------------------------------------------
+check('J the verify fragment answers ok, and every statement in it runs', async () => {
+  const text = await readFile(new URL('../../supabase/verify_v2_schema.d/shopify_order_webhooks.sql', import.meta.url), 'utf8');
+  const statements = splitSqlStatements(text);
+  assert.ok(statements.length >= 1);
+  let answered = 0;
+  for (const statement of statements) {
+    const result = await db.query(statement.text);
+    for (const row of result.rows || []) {
+      for (const value of Object.values(row)) {
+        answered += 1;
+        assert.equal(value, 'ok', `verify fragment answered ${value}`);
+      }
+    }
+  }
+  assert.ok(answered >= 1, 'the fragment answered nothing');
+});
+
+let failed = 0;
+for (const [name, fn] of checks) {
+  try { await fn(); console.log(`ok   ${name}`); } catch (err) {
+    failed += 1;
+    console.error(`FAIL ${name}\n     ${String(err?.message ?? err)}`);
+  }
+}
+await db.close();
+if (failed) { console.error(`\n${failed} of ${checks.length} checks failed.`); process.exit(1); }
+console.log(`\n${checks.length} checks passed.`);

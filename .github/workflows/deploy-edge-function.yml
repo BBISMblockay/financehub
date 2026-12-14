@@ -114,7 +114,18 @@ jobs:
           #     a signed-in admin created is the authorization.
           #   amazon-oauth-callback -- Login with Amazon redirects the browser
           #     here; same single-use state nonce as the others above.
-          NO_JWT_FUNCTIONS="silo-chat-prompt-warm silo-cron-dispatch shopify-compliance-webhook plaid-scheduled-sync card-coding-prepare-scheduled quickbooks-ledger-mirror-scheduled affiliate-payouts-scheduled onboarding-interest tiktok-oauth-callback shopify-app-install meta-oauth-callback klaviyo-oauth-callback amazon-oauth-callback mcp-oauth-callback mcp po-document shopify-billing-webhook"
+          #   shopify-live-refresh -- the DATABASE's minute job calls it, and
+          #     silo_cron_call() sends x-silo-cron-key with no Authorization
+          #     header at all, so the gateway would refuse the clock before the
+          #     handler ran. The handler takes that key or the service-role key
+          #     and nothing else (20261214100000).
+          #   shopify-order-webhook -- Shopify delivers a store's order webhooks
+          #     here with no JWT; its X-Shopify-Hmac-Sha256 over the raw body is
+          #     verified against SILO's app secrets (and, failing those, the
+          #     store's own app secret) before the body is read at all, and the
+          #     body is only ever allowed to name a DAY to rebuild, never a
+          #     number (20261214100000).
+          NO_JWT_FUNCTIONS="shopify-order-webhook shopify-live-refresh silo-chat-prompt-warm silo-cron-dispatch shopify-compliance-webhook plaid-scheduled-sync card-coding-prepare-scheduled quickbooks-ledger-mirror-scheduled affiliate-payouts-scheduled onboarding-interest tiktok-oauth-callback shopify-app-install meta-oauth-callback klaviyo-oauth-callback amazon-oauth-callback mcp-oauth-callback mcp po-document shopify-billing-webhook"
           if [ "$FN" = "all" ]; then
             supabase functions deploy --project-ref "$PROJECT_REF" --yes
             # A plain deploy applies the default verify_jwt, which would leave

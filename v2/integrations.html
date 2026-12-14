@@ -268,6 +268,7 @@
     /* store name cell */
     .int-store-name { font-weight: 600; color: var(--bcn-ink); font-size: 13px; }
     .int-store-domain { font-size: 11px; font-family: 'IBM Plex Mono', monospace; color: var(--bcn-ink-3); margin-top: 1px; }
+    .int-store-live { font-family: 'IBM Plex Mono', monospace; font-size: 10px; color: var(--bcn-pos); letter-spacing: .02em; }
 
     /* pill (mirrors bcn-pill but scoped here so existing bcn-pill usage
        elsewhere in the app is untouched) */
@@ -1850,6 +1851,21 @@
       return data;
     }
 
+    /** Live order webhooks, in the row that already names the store
+     *  (20261214100000). meta carries all three stamps, so this costs no new
+     *  query: registered, when a webhook last arrived, and when the live
+     *  rebuild it caused last finished. */
+    function liveHtml(row) {
+      const meta = row?.meta && typeof row.meta === 'object' ? row.meta : {};
+      if (!meta.order_webhooks?.registered_at) return '';
+      const last = Date.parse(meta.last_live_refresh_at || meta.last_webhook_at || '');
+      if (!Number.isFinite(last)) return '<div class="int-store-live">Live · waiting</div>';
+      const mins = Math.max(0, Math.round((Date.now() - last) / 60000));
+      const when = mins < 1 ? 'just now' : mins < 60 ? `${mins} min ago`
+        : mins < 1440 ? `${Math.round(mins / 60)} h ago` : `${Math.round(mins / 1440)} d ago`;
+      return `<div class="int-store-live">Live · ${escHtml(when)}</div>`;
+    }
+
     function lastImportHtml(row) {
       const bf = row?.meta?.history_backfill;
       const mode = backfillMode(row);
@@ -1970,6 +1986,7 @@
           <td>
             <div class="int-store-name">${row.shop_name ? escHtml(row.shop_name) : escHtml(row.shop_domain)}</div>
             <div class="int-store-domain">${escHtml(row.shop_domain)}</div>
+            ${liveHtml(row)}
           </td>
           <td>
             ${testedOk ? `<label class="int-nightly-toggle">
