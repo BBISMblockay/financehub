@@ -91,6 +91,8 @@ const MUTATIONS = {
   focuspartial: ['/today-canvas.js', '      if (!shown.length && !pending) {', '      if (!shown.length) {'],
   // The page ends the zoom but the loop is left zoomed in.
   focusdesync: ['/today-canvas.js', '        if (LOOP()) LOOP().setFocus(null);', ''],
+  // An open story swapped out for the business while a re-read lands.
+  storyflicker: ['/today-canvas.js', "    if (S.view && pending && stage.classList.contains('tc-stage--story')", "    if (false && S.view && pending && stage.classList.contains('tc-stage--story')"],
   seenraw: ['/today-loop.js', '    stories.forEach(function (s) { now[s.check.check_key] = digest(s.rows[0].watch); });',
     '    stories.forEach(function (s) { now[s.check.check_key] = String(s.rows[0].watch); });'],
   fullpage: ['/today-canvas.js', "    if (r.data.length >= 1000) throw new Error('Check returned a full page');", ''],
@@ -604,6 +606,15 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     await oo.evaluate(() => window.__RR__);
     R.eq(await text(oo, '.tc-headline'), 'Marketing story.', 'once its story lands, the loop still leads');
     R.ok('and the loop is still zoomed in', await oo.locator('.tc-map-back').isVisible());
+    R.test('an open story stays on screen while its check re-reads last', async () => {});
+    await oo.click('.tc-chip[data-open="marketing.depth"]');
+    await oo.waitForFunction(() => !!document.querySelector('.tc-story[data-check="marketing.depth"]'));
+    await oo.evaluate(() => { window.__RR2__ = window.SiloToday.refresh(); });
+    await oo.waitForTimeout(300);
+    R.ok('mid-read the open story is still the stage', await oo.locator('.tc-stage--story .tc-story[data-check="marketing.depth"]').count() === 1);
+    await oo.evaluate(() => window.__RR2__);
+    R.ok('and still is once its answer lands', await oo.locator('.tc-stage--story .tc-story[data-check="marketing.depth"]').count() === 1);
+    await oo.click('.tc-back');
     await oo.evaluate(() => { window.__QUIET__ = true; return window.SiloToday.refresh(); });
     R.eq(await text(oo, '.tc-headline'), 'Stock leads.', 'a complete read without the loop\'s story ends the zoom on the page');
     R.ok('and on the loop, together', await oo.locator('.tc-map-back').isHidden());

@@ -864,10 +864,20 @@
     var head = stage.querySelector('[data-head]');
     var mapHost = stage.querySelector('[data-map]');
     var rest = stage.querySelector('[data-rest]');
+    var list = live();
+    // A story someone has open stays on screen while a re-read lands: until
+    // its own check answers, absence proves nothing, so the stage is left
+    // exactly as it was (scroll position included).
+    if (S.view && pending && stage.classList.contains('tc-stage--story')
+        && !list.some(function (e) { return e.check.check_key === S.view; })) {
+      renderMotion();
+      return;
+    }
+    var scroller = stage.querySelector('.tc-stories--one');
+    var keepScroll = scroller && S.view && scroller.getAttribute('data-for') === S.view ? scroller.scrollTop : 0;
     head.textContent = '';
     rest.textContent = '';
     stage.classList.remove('tc-stage--story');
-    var list = live();
     var quiet = ranked().length - list.length;
     // Zoomed into one loop, the page is that loop: its biggest story leads.
     // While a read is still landing the loop's story may not be in yet, so
@@ -910,8 +920,10 @@
         bar.appendChild(rail(shown, open.check.check_key));
         head.appendChild(bar);
         var one = el('div', 'tc-stories tc-stories--one');
+        one.setAttribute('data-for', open.check.check_key);
         one.appendChild(story(open, false));
         head.appendChild(one);
+        if (keepScroll) one.scrollTop = keepScroll;
       } else {
         var lead = shown[0];
         var top = el('section', 'tc-top');
