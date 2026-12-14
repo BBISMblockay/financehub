@@ -1,4 +1,4 @@
-## 20261214220000_bootstrap_dispatch_any_ad_platform
+## 20261214250000_bootstrap_dispatch_any_ad_platform
 
 `reserve_bootstrap_dispatch(uuid)` no longer names the ad platforms. The row's
 own `ad_platform_connections.platform = integration_bootstrap_jobs.integration`

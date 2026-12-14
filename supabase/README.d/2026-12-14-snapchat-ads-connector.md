@@ -1,4 +1,4 @@
-## Snapchat Ads (20261214210000)
+## Snapchat Ads (20261214240000)
 
 `ad_platform_connections` gains `snapchat_ad_account_id` (Snap's ad account
 UUID) and `snapchat_timezone` (the account's IANA zone). The zone is a column

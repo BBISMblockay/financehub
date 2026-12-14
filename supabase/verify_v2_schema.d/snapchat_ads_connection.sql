@@ -1,4 +1,4 @@
--- ── Snapchat Ads connection (20261214210000) ──
+-- ── Snapchat Ads connection (20261214240000) ──
 -- Reads catalogs only: a plain table reference resolves at PLAN time and would
 -- abort this file between a merge and its apply.
 --
@@ -14,11 +14,11 @@ select
     when not exists (select 1 from information_schema.columns
                       where table_schema = 'public' and table_name = 'ad_platform_connections'
                         and column_name = 'snapchat_ad_account_id')
-      then 'MISSING: ad_platform_connections.snapchat_ad_account_id (20261214210000 not applied)'
+      then 'MISSING: ad_platform_connections.snapchat_ad_account_id (20261214240000 not applied)'
     when not exists (select 1 from information_schema.columns
                       where table_schema = 'public' and table_name = 'ad_platform_connections'
                         and column_name = 'snapchat_timezone')
-      then 'MISSING: ad_platform_connections.snapchat_timezone (20261214210000 not applied)'
+      then 'MISSING: ad_platform_connections.snapchat_timezone (20261214240000 not applied)'
     when not has_column_privilege('authenticated', 'public.ad_platform_connections', 'snapchat_ad_account_id', 'select')
       then 'CRITICAL: snapchat_ad_account_id is not granted to authenticated -- every ad card on /v2/integrations.html goes blank'
     when not has_column_privilege('authenticated', 'public.ad_platform_connections', 'snapchat_timezone', 'select')

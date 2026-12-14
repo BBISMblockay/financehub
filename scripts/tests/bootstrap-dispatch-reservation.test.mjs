@@ -72,7 +72,7 @@ alter default privileges in schema public grant execute on functions to anon, au
 `);
 
 // 20261204143000 generalised the function from Meta to every integration and
-// 20261214220000 replaced its hardcoded list of ad platforms with the join
+// 20261214250000 replaced its hardcoded list of ad platforms with the join
 // that was always doing the work. Both are applied, in order, because what
 // production runs is the LAST definition -- and the mutations below are
 // applied to that last one for the same reason.
@@ -86,7 +86,7 @@ base = base.replace(/alter table public\.integration_bootstrap_jobs[\s\S]*?;\n/,
 base = base.replace(/comment on column[\s\S]*?;\n/, '');
 
 let migration = await readFile(
-  new URL('../../supabase/migrations/20261214220000_bootstrap_dispatch_any_ad_platform.sql', import.meta.url),
+  new URL('../../supabase/migrations/20261214250000_bootstrap_dispatch_any_ad_platform.sql', import.meta.url),
   'utf8',
 );
 // Applied to BOTH files. The later one is the definition production runs, so

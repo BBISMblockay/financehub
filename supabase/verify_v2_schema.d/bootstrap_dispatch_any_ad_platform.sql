@@ -1,4 +1,4 @@
--- ── Bootstrap dispatch reserves for every ad platform (20261214220000) ──
+-- ── Bootstrap dispatch reserves for every ad platform (20261214250000) ──
 -- Catalog only: a plain table reference resolves at PLAN time and would abort
 -- this file between a merge and its apply.
 --
@@ -17,6 +17,6 @@ select
       then 'CRITICAL: reserve_bootstrap_dispatch no longer matches a connection by its own platform'
     when pg_get_functiondef('public.reserve_bootstrap_dispatch(uuid)'::regprocedure)
          like '%j.integration in (%'
-      then 'CRITICAL: reserve_bootstrap_dispatch names ad platforms in a list again; a new platform cannot start its first import (20261214220000 undone)'
+      then 'CRITICAL: reserve_bootstrap_dispatch names ad platforms in a list again; a new platform cannot start its first import (20261214250000 undone)'
     else 'ok: reserve_bootstrap_dispatch reserves for any ad platform by its connection row'
   end as reserve_bootstrap_dispatch_any_platform;

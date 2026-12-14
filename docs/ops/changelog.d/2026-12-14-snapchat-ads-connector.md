@@ -19,7 +19,7 @@ Overview, the Explorer and Attribution with no new report or page.
   no conversion source refuses the purchase fields: spend still imports and the
   partial import is reported rather than passed off as complete.
 - `ad_platform_connections.snapchat_ad_account_id` and `snapchat_timezone`
-  (migration `20261214210000`), both **granted to `authenticated` in the same
+  (migration `20261214240000`), both **granted to `authenticated` in the same
   migration** — see the 2026-12-01 Amazon incident.
 - Sync now, the nightly, and the first-connect bootstrap all carry Snapchat; a
   connection is SKIPPED, never failed, while `SNAPCHAT_CLIENT_ID` /

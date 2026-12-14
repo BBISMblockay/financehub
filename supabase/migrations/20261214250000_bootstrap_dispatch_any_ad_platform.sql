@@ -6,7 +6,7 @@
 --   j.integration in ('google_ads','ga4','meta_ads','tiktok_ads',
 --                     'amazon_ads','search_console')
 --
--- Snapchat Ads (20261214210000) added a sixth ad platform to
+-- Snapchat Ads (20261214240000) added a sixth ad platform to
 -- integration_bootstrap_jobs.integration and to ad_platform_connections.platform
 -- but could not add itself to that list, because the list lives inside a
 -- function body in an earlier migration. The effect is silent and is exactly

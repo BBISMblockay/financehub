@@ -12,7 +12,7 @@
 // every organization this grant reaches and the ad accounts under each. Each
 // account carries its own TIMEZONE, which is the value the nightly sync needs
 // to align a day-granularity stats request (see snapchat_timezone in
-// 20261214210000); it is collected here so the picker can store it with the
+// 20261214240000); it is collected here so the picker can store it with the
 // account rather than discovering it on the first sync.
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 

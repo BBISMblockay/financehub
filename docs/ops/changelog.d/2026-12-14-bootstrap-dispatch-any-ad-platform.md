@@ -12,7 +12,7 @@ The list was never load-bearing. The clause's real test is the join that
 follows it, `c.platform = j.integration`; a row in `ad_platform_connections`
 whose own platform column equals the integration **is** an ad platform, and no
 other integration can collide because `'shopify'`, `'redo'` and `'klaviyo'` are
-not values that column accepts. Migration `20261214220000` drops the list and
+not values that column accepts. Migration `20261214250000` drops the list and
 keeps every other condition — same table, same `is_active` + `sync_enabled`
 requirement, same two-minute throttle, same Meta-only lease. The next ad
 platform needs nothing here.
