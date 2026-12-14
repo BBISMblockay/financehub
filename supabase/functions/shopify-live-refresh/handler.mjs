@@ -54,7 +54,25 @@ export const MAX_DAYS_PER_RUN = 3;
 // rebuild itself would mean abandoning one half-written, which this design
 // refuses: a day settles whole or stays dirty.
 export const BUDGET_MS = 12_000;
-export const LEASE_SECONDS = 180;
+// A LEASE IS "THIS RUN IS STILL ALIVE", so it has to outlive the longest run a
+// worker can have, not the longest rebuild anyone expects.
+//
+// At 180s it did not, and production showed exactly what that costs
+// (2026-12-14): a Black Friday day on Baseballism is 2,500+ SKU rows, its
+// rebuild outran the lease, another sweep re-claimed the day while the first
+// run was still working, and the first run's settle then found a different
+// owner and cleared nothing -- which is the guard working as designed, since a
+// run whose lease was taken must not mark a day clean. The day's `attempts`
+// climbed with NO last_error (nothing failed), and after eight of those it
+// parked at the cap. Measured: 3 expired leases and 2 days at the cap at one
+// moment. No number was ever wrong -- the rows are written whole and the
+// nightly reconciles -- but those days stopped refreshing live.
+//
+// 420s is past the 400s wall clock a Supabase worker gets, so a lease can now
+// expire only when the run holding it is genuinely dead. The cost of the longer
+// lease is bounded by that same fact: a day whose run died waits at most seven
+// minutes for the minute job, instead of three.
+export const LEASE_SECONDS = 420;
 
 export function createLiveRefreshHandler({
   env = {}, createDb, fetchImpl = fetch, verifyServiceToken = async () => false,

@@ -27,6 +27,7 @@
  *   SHOPIFY_WEBHOOK_MUTATION=noplan       a live rebuild builds rows without asking which kind of store this is
  *   SHOPIFY_WEBHOOK_MUTATION=statefail    a failed read of the live-state row reads as a store that was never registered
  *   SHOPIFY_WEBHOOK_MUTATION=nowarm       the nightly sync stops warming the live catalogue cache
+ *   SHOPIFY_WEBHOOK_MUTATION=shortlease   the lease is shorter than a worker's own wall clock, so a slow rebuild loses its day
  *
  * No network, no database. Run: node scripts/tests/shopify-order-webhooks.test.mjs */
 import assert from 'node:assert/strict';
@@ -39,7 +40,7 @@ import { dirname, join } from 'node:path';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MUT = process.env.SHOPIFY_WEBHOOK_MUTATION || '';
 const MUTS = ['anysignature', 'utcday', 'retryisnews', 'stampanyway', 'anycaller', 'anyoldday',
-  'anytenant', 'noplan', 'statefail', 'nowarm'];
+  'anytenant', 'noplan', 'statefail', 'nowarm', 'shortlease'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 // The lib and the handler are loaded from a temp copy, so a mutation can be
@@ -94,6 +95,11 @@ if (MUT === 'nowarm') {
     assert.ok(src.includes(from), 'mutation anchor missing: the nightly catalogue warm-up');
     return src.replace(from, '  // the nightly warm-up, removed');
   };
+}
+if (MUT === 'shortlease') {
+  const from = 'export const LEASE_SECONDS = 420;';
+  assert.ok(liveSrc.includes(from), 'mutation anchor missing: the lease');
+  liveSrc = liveSrc.replace(from, 'export const LEASE_SECONDS = 180;');
 }
 if (MUT === 'anytenant') {
   const from = "    if (held?.blocked) throw new Error(`order facts for this store are held by another workspace: ${held.reason || 'blocked'}`);";
@@ -657,6 +663,32 @@ check('12 the nightly sales run writes the catalogue cache the live path reads',
   const end = body.indexOf('\nexport ', 1);
   assert.match(end > 0 ? body.slice(0, end) : body, /await cacheLiveSkuMeta\(supabase, connection, skuMeta\);/,
     'the nightly no longer warms shopify_live_state.sku_meta, so every live rebuild walks the catalogue');
+});
+
+// 13 ── the lease says "still alive", not "should be quick" ----------------
+check('13 a lease outlives the longest run a worker can have', async () => {
+  // At 180s it did not, and production showed the cost: a 2,500-row day's
+  // rebuild outran its lease, another sweep re-claimed the day mid-rebuild, and
+  // the first run's settle then found a different owner and cleared nothing --
+  // the guard working as designed. attempts climbed with no error until the day
+  // parked at the cap and stopped refreshing live.
+  const WORKER_WALL_CLOCK_MS = 400_000;
+  assert.ok(liveMod.LEASE_SECONDS * 1000 > WORKER_WALL_CLOCK_MS,
+    `a lease of ${liveMod.LEASE_SECONDS}s can expire while its run is still working, `
+    + 'which costs that run its day');
+
+  // And the claim is actually made for that long.
+  const claims = [];
+  const handle = liveMod.createLiveRefreshHandler({
+    env: { SUPABASE_SERVICE_ROLE_KEY: 'service-key' },
+    createDb: () => ({ rpc: async (name, args) => { claims.push({ name, args }); return { data: [], error: null }; } }),
+    now: () => Date.parse('2026-12-14T05:40:00Z'),
+  });
+  await handle(new Request('https://fn/shopify-live-refresh', {
+    method: 'POST', headers: { Authorization: 'Bearer service-key' },
+  }));
+  const claim = claims.find((c) => c.name === 'shopify_claim_live_refresh');
+  assert.equal(claim.args.p_lease_seconds, liveMod.LEASE_SECONDS);
 });
 
 let failed = 0;
