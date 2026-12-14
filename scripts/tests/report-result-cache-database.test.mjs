@@ -44,7 +44,8 @@ const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_report_results.sq
 const MUT = process.env.SILO_REPORT_CACHE_MUTATION || '';
 const MUTS = ['ownerrls', 'anyreader', 'othercompany', 'nosentinel', 'savecreates',
   'losesrows', 'ignoresdirect', 'nocap', 'keepsclaim', 'anycompanyrefresh', 'companyoutofkey',
-  'onepersontakesall', 'savesanysize', 'nolock', 'clientwrites', 'failsforever'];
+  'onepersontakesall', 'savesanysize', 'nolock', 'clientwrites', 'failsforever',
+  'nofingerprint', 'timeoutkeepsrows', 'fingerprintnotstamped', 'policyignoresrole'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -55,6 +56,26 @@ function mutate(sql) {
   // The refresh reads as the job's owner instead of as the person.
   if (MUT === 'ownerrls') {
     swap("      perform set_config('role', 'authenticated', true);\n", '');
+  }
+  // get() hands back rows computed under authority the reader has since lost.
+  if (MUT === 'nofingerprint') {
+    swap('  if v.auth_fingerprint is distinct from v_fp then', '  if false then');
+  }
+  // The timeout path -- the one a slow board actually calls -- keeps them.
+  if (MUT === 'timeoutkeepsrows') {
+    swap(`         result_rows    = case when r.auth_fingerprint is distinct from v_fp
+                               then null else r.result_rows end,`,
+      '         result_rows    = r.result_rows,');
+  }
+  // A refreshed result is stored without saying what it was computed under.
+  if (MUT === 'fingerprintnotstamped') {
+    swap('             auth_fingerprint   = v_fp,\n', '');
+  }
+  // The table itself stops checking, so a direct PostgREST read gets the
+  // rows the get function refuses.
+  if (MUT === 'policyignoresrole') {
+    swap('             and auth_fingerprint is not distinct from (select public.silo_report_auth_fingerprint())',
+      '             and true');
   }
   // One person's result is offered to every reader in the company.
   if (MUT === 'anyreader') {
@@ -176,8 +197,16 @@ create role service_role;
 create schema auth;
 grant usage on schema auth to anon, authenticated, service_role;
 grant usage on schema public to anon, authenticated, service_role;
-create table public.profiles (id uuid primary key, active_company_id uuid);
-insert into public.profiles values ('${UA}', '${A}'), ('${UB}', '${B}');
+-- The four columns every gate in this schema judges, because the migration
+-- hashes them into auth_fingerprint: a held result belongs to the authority it
+-- was computed under, not only to the person.
+create table public.profiles (id uuid primary key, active_company_id uuid,
+  role text, department text, is_active boolean not null default true);
+insert into public.profiles (id, active_company_id, role)
+  values ('${UA}', '${A}', 'admin'), ('${UB}', '${B}', 'admin');
+create table public.entity_memberships (user_id uuid, entity_id uuid, role text);
+insert into public.entity_memberships values
+  ('${UA}', '${A}', 'admin'), ('${UA}', '${B}', 'admin'), ('${UB}', '${B}', 'admin');
 -- Supabase's own: the identity is in request.jwt.claims, not in the session.
 create function auth.uid() returns uuid language sql stable as
   $$ select (nullif(current_setting('request.jwt.claims', true), '')::jsonb ->> 'sub')::uuid $$;
@@ -227,6 +256,24 @@ create policy widget_rows_own on public.widget_rows for select to authenticated
   using (company_entity_id = (select public.active_company_id()));
 grant select on public.widget_rows to authenticated;
 insert into public.widget_rows values ('${A}', 'alpha'), ('${A}', 'alpha2'), ('${B}', 'bravo');
+
+-- A table only an admin of the company may read, which is what a downgrade
+-- changes. Its policy is the shape SILO's money and people tables use.
+create table public.payroll_rows (company_entity_id uuid, label text);
+alter table public.payroll_rows enable row level security;
+-- Through a definer gate, the way every money and people policy in SILO
+-- reaches the membership row.
+create function public.fixture_is_company_admin() returns boolean language sql stable security definer as $$
+  select exists (select 1 from public.entity_memberships em
+                   join public.profiles p on p.id = em.user_id
+                  where em.user_id = auth.uid() and em.entity_id = p.active_company_id
+                    and em.role in ('owner_admin', 'admin'));
+$$;
+create policy payroll_rows_admin on public.payroll_rows for select to authenticated
+  using (company_entity_id = (select public.active_company_id())
+         and (select public.fixture_is_company_admin()));
+grant select on public.payroll_rows to authenticated;
+insert into public.payroll_rows values ('${A}', 'secret-pay'), ('${B}', 'other-pay');
 create table public.scratch (note text);
 grant select, insert on public.scratch to authenticated;
 `);
@@ -529,6 +576,60 @@ test('G  nobody has opened it in a month: the entry goes', async () => {
   await db.exec(`update public.silo_report_results set last_wanted_at = now() - interval '31 days'`);
   await tick();
   assert.equal((await rows(`select 1 from public.silo_report_results`)).length, 0);
+});
+
+test('J  a reader demoted inside the same company loses the rows their old role could see', async () => {
+  await asOwner();
+  await db.exec(`delete from public.silo_report_results`);
+  // A report over a table only an admin of this company may read.
+  const PAY = 'select label from payroll_rows order by label';
+  await as(UA, A); await noteTimeout(PAY);
+  assert.equal((await tick()).computed, 1);
+  await as(UA, A);
+  const held = await get(PAY);
+  assert.equal(held.state, 'ok');
+  assert.deepEqual(held.rows, [{ label: 'secret-pay' }]);
+
+  // Same person, same workspace, less authority.
+  await asOwner();
+  await db.query(`update public.entity_memberships set role = 'member' where user_id = $1 and entity_id = $2`, [UA, A]);
+
+  // The timeout path first, because that is the call a slow board makes and
+  // its answer is what the tile draws.
+  await as(UA, A);
+  assert.equal((await noteTimeout(PAY)).state, 'wanted',
+    'a held result is not an answer to anything this reader can ask now');
+  await asOwner();
+  assert.equal((await one(`select result_rows from public.silo_report_results`)).result_rows, null,
+    'the rows are dropped, not merely hidden');
+
+  // And get() on its own, against a stamp from before the downgrade.
+  await db.exec(`update public.silo_report_results
+                    set result_rows = '[{"label":"secret-pay"}]'::jsonb, row_count = 1,
+                        computed_at = now(), status = 'ok', auth_fingerprint = 'from-when-they-were-admin'`);
+  await as(UA, A);
+  assert.equal((await get(PAY)).state, 'none');
+
+  // The table is held to it too: the policy, not only the function.
+  await asOwner();
+  await db.exec(`update public.silo_report_results
+                    set result_rows = '[{"label":"secret-pay"}]'::jsonb, status = 'ok',
+                        auth_fingerprint = 'from-when-they-were-admin'`);
+  await as(UA, A);
+  assert.equal((await rows(`select 1 from public.silo_report_results`)).length, 0,
+    'a direct PostgREST read must not return rows computed under a role the reader no longer holds');
+
+  // And the entry is recomputed as whoever they are today.
+  await asOwner();
+  await db.exec(`update public.silo_report_results
+                    set result_rows = null, row_count = null, computed_at = null, status = 'wanted',
+                        attempts = 0, auth_fingerprint = null, last_wanted_at = now()`);
+  assert.equal((await tick()).computed, 1);
+  await as(UA, A);
+  assert.deepEqual((await get(PAY)).rows, [], 'a member sees none of it');
+
+  await asOwner();
+  await db.query(`update public.entity_memberships set role = 'admin' where user_id = $1 and entity_id = $2`, [UA, A]);
 });
 
 test('H  the verify fragment runs, says ok, and reads no row of the table', async () => {

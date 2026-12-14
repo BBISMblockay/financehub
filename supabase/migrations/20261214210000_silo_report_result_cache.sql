@@ -65,6 +65,23 @@
 -- plpgsql variable, which a sub-transaction abort does not touch. It is also
 -- the backstop against a report whose SQL writes: anything it did is undone.
 --
+-- WHY A HELD RESULT IS TIED TO THE READER'S PERMISSIONS, NOT ONLY TO THEM.
+-- Being the same person in the same workspace is not the same authority it was:
+-- SILO's gates read entity_memberships.role for the active company and, with no
+-- membership, the global profiles.role / department / is_active. An admin
+-- downgraded to member is still requested_by and still in that company, so
+-- without more than identity the board would draw rows computed under the
+-- authority they used to have -- immediately, before the live read has re-asked
+-- the source tables, and for as long as that read keeps timing out. So every
+-- entry carries auth_fingerprint, a hash of exactly those four inputs
+-- (silo_report_auth_fingerprint()), stamped whenever rows are written and
+-- checked whenever they are read -- in the SELECT policy as well as in the get
+-- function. A reader whose fingerprint has moved is told there is nothing
+-- remembered, the held rows are dropped in the same statement, and the entry
+-- goes back on the refresh list to be recomputed under what they can see now.
+-- Mutations `nofingerprint`, `fingerprintnotstamped` and `policyignoresrole`
+-- pin all three halves.
+--
 -- Nothing here is specific to any company, dashboard or report.
 
 -- ---------------------------------------------------------------------------
@@ -95,6 +112,9 @@ create table if not exists public.silo_report_results (
   last_direct_ok_at  timestamptz,
   attempts           integer not null default 0,
   refresh_started_at timestamptz,
+  -- The authority the rows were computed under; see the header. Null only
+  -- for an entry that has never held rows.
+  auth_fingerprint   text,
   created_at         timestamptz not null default now(),
   updated_at         timestamptz not null default now(),
   constraint silo_report_results_status_check
@@ -107,10 +127,55 @@ create table if not exists public.silo_report_results (
   constraint silo_report_results_key unique (requested_by, company_entity_id, sql_hash, p_offset)
 );
 
+-- A replay over a table an earlier run of this file created.
+alter table public.silo_report_results
+  add column if not exists auth_fingerprint text;
+
 create index if not exists silo_report_results_due_idx
   on public.silo_report_results (last_wanted_at desc);
 
 alter table public.silo_report_results enable row level security;
+
+-- The authority the caller holds right now, as one opaque value. Takes no
+-- argument and reads nobody but auth.uid() in the caller's own active company,
+-- on purpose: a function that took a user id and returned a hash of their role
+-- would let any signed-in caller discover anyone's role by hashing the handful
+-- of values a role can have.
+--
+-- The four inputs are what every gate in this schema judges -- the membership
+-- role for the active company and, with no membership row, the global
+-- profiles.role, department and is_active (department alone carries
+-- journal-entry authority). Null means "cannot be established", which never
+-- matches a stamped entry, so a reader with no profile row is shown nothing
+-- remembered rather than everything.
+create or replace function public.silo_report_auth_fingerprint()
+returns text
+language sql
+stable
+security definer
+set search_path = public
+as $$
+  select md5(
+           coalesce(em.role, '-') || '|' ||
+           coalesce(p.role::text, '-') || '|' ||
+           coalesce(p.department, '-') || '|' ||
+           coalesce(p.is_active, true)::text
+         )
+    from public.profiles p
+    left join public.entity_memberships em
+      on em.user_id = p.id and em.entity_id = p.active_company_id
+   where p.id = auth.uid()
+     and p.active_company_id is not null;
+$$;
+
+revoke all on function public.silo_report_auth_fingerprint() from public, anon;
+grant execute on function public.silo_report_auth_fingerprint() to authenticated;
+
+comment on function public.silo_report_auth_fingerprint() is
+  'A hash of the calling user''s policy-relevant authority in their active '
+  'company: membership role, and the global role / department / is_active the '
+  'gates fall back to. Changes when a reader is promoted or demoted, which is '
+  'what retires the dashboard results computed under the old one.';
 
 -- One person, one company, their own rows -- for every command. A result
 -- computed under one reader's RLS is never offered to another reader, and the
@@ -123,7 +188,11 @@ begin
     create policy silo_report_results_own_select on public.silo_report_results
       for select to authenticated
       using (requested_by = (select auth.uid())
-             and company_entity_id = (select public.active_company_id()));
+             and company_entity_id = (select public.active_company_id())
+             -- Same person, same workspace, same authority. A direct
+             -- PostgREST read of this table is held to it too, not only the
+             -- get function.
+             and auth_fingerprint is not distinct from (select public.silo_report_auth_fingerprint()));
   end if;
   if not exists (select 1 from pg_policy where polrelid = 'public.silo_report_results'::regclass
                    and polname = 'silo_report_results_own_insert') then
@@ -188,6 +257,7 @@ as $$
 declare
   v    public.silo_report_results%rowtype;
   v_co uuid    := public.active_company_id();
+  v_fp text    := public.silo_report_auth_fingerprint();
   -- A local, not the argument: plpgsql would read a bare `p_offset` in a
   -- statement over this table as the COLUMN of that name and refuse it as
   -- ambiguous.
@@ -207,6 +277,25 @@ begin
   returning r.* into v;
 
   if not found then
+    return jsonb_build_object('state', 'none');
+  end if;
+
+  -- The rows were computed under authority this reader no longer holds (or
+  -- holds more of): they are not an answer to anything they can ask now. They
+  -- go in the same statement, and the entry stays on the refresh list so the
+  -- tick recomputes it as whoever this person is today.
+  if v.auth_fingerprint is distinct from v_fp then
+    update public.silo_report_results r
+       set result_rows      = null,
+           row_count        = null,
+           computed_at      = null,
+           duration_ms      = null,
+           status           = 'wanted',
+           last_error       = null,
+           attempts         = 0,
+           auth_fingerprint = v_fp,
+           updated_at       = now()
+     where r.id = v.id;
     return jsonb_build_object('state', 'none');
   end if;
 
@@ -238,6 +327,7 @@ as $$
 declare
   v_co      uuid    := public.active_company_id();
   v_off     integer := greatest(coalesce(p_offset, 0), 0);
+  v_fp      text    := public.silo_report_auth_fingerprint();
   v_trimmed text;
   v_mine    integer;
 begin
@@ -263,7 +353,20 @@ begin
      set last_wanted_at = now(),
          last_error     = left(coalesce(p_error, ''), 500),
          query_sql      = p_sql,
-         status         = case when r.result_rows is null then 'wanted' else r.status end,
+         -- Rows computed under authority this reader no longer holds are
+         -- dropped here as well, not only in get(): this is the call a board
+         -- makes when the live read times out, and it is the one whose answer
+         -- the tile draws.
+         result_rows    = case when r.auth_fingerprint is distinct from v_fp
+                               then null else r.result_rows end,
+         row_count      = case when r.auth_fingerprint is distinct from v_fp
+                               then null else r.row_count end,
+         computed_at    = case when r.auth_fingerprint is distinct from v_fp
+                               then null else r.computed_at end,
+         auth_fingerprint = v_fp,
+         status         = case when r.result_rows is null
+                                 or r.auth_fingerprint is distinct from v_fp
+                               then 'wanted' else r.status end,
          -- Somebody is looking at this board right now, so a query the
          -- refresh gave up on after five tries is worth trying again.
          attempts       = 0,
@@ -280,8 +383,10 @@ begin
 
     if v_mine < 300 then
       insert into public.silo_report_results
-        (company_entity_id, requested_by, sql_hash, p_offset, query_sql, status, last_error)
-      values (v_co, auth.uid(), md5(p_sql), v_off, p_sql, 'wanted', left(coalesce(p_error, ''), 500))
+        (company_entity_id, requested_by, sql_hash, p_offset, query_sql, status, last_error,
+         auth_fingerprint)
+      values (v_co, auth.uid(), md5(p_sql), v_off, p_sql, 'wanted', left(coalesce(p_error, ''), 500),
+              v_fp)
       on conflict on constraint silo_report_results_key do nothing;
     end if;
   end if;
@@ -312,6 +417,7 @@ as $$
 declare
   v_co  uuid    := public.active_company_id();
   v_off integer := greatest(coalesce(p_offset, 0), 0);
+  v_fp  text    := public.silo_report_auth_fingerprint();
 begin
   -- The runner's own page cap: a caller cannot store more than a page of
   -- rows against an entry just because this path takes them as an argument.
@@ -328,6 +434,7 @@ begin
          duration_ms       = greatest(coalesce(p_ms, 0), 0),
          status            = 'ok',
          last_error        = null,
+         auth_fingerprint  = v_fp,
          last_direct_ok_at = now(),
          updated_at        = now()
    where r.requested_by      = auth.uid()
@@ -374,6 +481,8 @@ declare
   j         record;
   v_rows    jsonb;
   v_held    jsonb;
+  v_fp      text;
+  v_fp_held text;
   v_err     text;
   v_skip    boolean;
   v_skipped integer := 0;
@@ -443,8 +552,10 @@ begin
            updated_at         = now()
      where id = j.id;
 
-    v_rows := null;
-    v_held := null;
+    v_rows    := null;
+    v_held    := null;
+    v_fp      := null;
+    v_fp_held := null;
     v_err  := null;
     v_skip := false;
     v_t0   := clock_timestamp();
@@ -463,6 +574,11 @@ begin
         raise exception using errcode = 'P0001', message = '__silo_report_cache_skip__';
       end if;
 
+      -- Read while impersonating, like the rows themselves: this is the
+      -- authority the rows about to be stored were computed under, and a
+      -- reader whose authority has moved since must not be served them.
+      v_fp_held := public.silo_report_auth_fingerprint();
+
       v_held := public.chat_run_readonly_query(j.query_sql, j.p_offset)::jsonb;
 
       -- The whole point: this aborts the sub-transaction, which restores `role`,
@@ -473,6 +589,7 @@ begin
       v_rows := null;
       if sqlerrm = '__silo_report_cache_done__' then
         v_rows := v_held;
+        v_fp   := v_fp_held;
       elsif sqlerrm = '__silo_report_cache_skip__' then
         v_skip := true;
       else
@@ -498,6 +615,7 @@ begin
              duration_ms        = (extract(epoch from (clock_timestamp() - v_t0)) * 1000)::integer,
              status             = 'ok',
              last_error         = null,
+             auth_fingerprint   = v_fp,
              attempts           = 0,
              refresh_started_at = null,
              updated_at         = now()

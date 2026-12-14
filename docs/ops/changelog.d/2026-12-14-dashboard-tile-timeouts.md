@@ -20,6 +20,12 @@ and no date range changed that.
   default `statement_timeout` of 2 minutes instead of the reader's 8 seconds —
   that is the whole tick's ceiling, so it stops starting reports after 45
   seconds and leaves the rest for the next minute.
+- A held result carries `auth_fingerprint`, a hash of the reader's
+  policy-relevant authority (membership role for the company, and the global
+  role / department / is_active the gates fall back to). It is checked by the
+  read policy and by every one of the functions, so a reader demoted inside the
+  same workspace does not keep the rows their old role could see: they are
+  dropped and the entry is recomputed as whoever that person is now.
 - A read that succeeds stores its rows too, so the held result stays current
   and a report that becomes fast again drops off the refresh a day later.
 - Two tiles on one report now share one in-flight query. That board was running
@@ -33,5 +39,5 @@ their guards (one SELECT only, 300 entries a person, a page of rows at most)
 are real rather than advisory — with an INSERT grant, PostgREST would let
 anyone put a query of their own on the refresh list.
 
-Tests: `scripts/tests/report-result-cache-database.test.mjs` (14 checks, 16
+Tests: `scripts/tests/report-result-cache-database.test.mjs` (15 checks, 20
 mutations), `v3/tests/browser/tile-timeout.test.js` (20 checks).

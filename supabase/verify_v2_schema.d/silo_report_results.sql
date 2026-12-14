@@ -36,6 +36,22 @@ select
          and p.polwithcheck is not null
          and pg_get_expr(p.polwithcheck, p.polrelid) !~ 'requested_by')
       then 'CRITICAL: a silo_report_results write policy accepts a row it does not test requested_by on'
+    -- A held result is tied to the authority it was computed under, not only
+    -- to the person: a policy that stopped testing auth_fingerprint would show
+    -- a demoted reader the rows they could see before.
+    when not exists (
+      select 1 from pg_attribute a
+       where a.attrelid = to_regclass('public.silo_report_results')
+         and a.attname = 'auth_fingerprint' and a.attnum > 0 and not a.attisdropped)
+      then 'MISSING: silo_report_results.auth_fingerprint (20261214210000 not applied)'
+    when to_regprocedure('public.silo_report_auth_fingerprint()') is null
+      then 'MISSING: silo_report_auth_fingerprint (20261214210000 not applied)'
+    when not exists (
+      select 1 from pg_policy p
+       where p.polrelid = to_regclass('public.silo_report_results')
+         and p.polcmd in ('r', '*')
+         and coalesce(pg_get_expr(p.polqual, p.polrelid), '') ~ 'auth_fingerprint')
+      then 'CRITICAL: no read policy on silo_report_results checks auth_fingerprint -- a demoted reader keeps the rows computed under their old role'
     when to_regprocedure('public.silo_report_cache_tick(integer, integer)') is null
       then 'MISSING: silo_report_cache_tick (20261214210000 not applied)'
     when (select p.prosecdef from pg_proc p where p.oid = to_regprocedure('public.silo_report_cache_tick(integer, integer)'))
