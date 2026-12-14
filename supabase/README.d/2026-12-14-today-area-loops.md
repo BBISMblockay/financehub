@@ -11,5 +11,7 @@ Shipped rows (company NULL): `purchasing` (the company's `po_status_options`),
 evidence from `launch_stock_readiness_v`, not by status). A workspace row of
 the same `area_key` overrides the shipped one. No write policy.
 
-Also adds the `bill` record type (`payment_requests` by invoice number), so
-`set_payment_request_state` is offered on a stuck bill.
+An item's `record_key` is the row's id, never a name (the action resolver matches names with
+ILIKE, and invoice numbers repeat). Launch items carry no record type: their stage is evidence
+and the only launch write sets a status, which cannot move them. Also adds the `bill` record
+type (`payment_requests`, keyed by id).

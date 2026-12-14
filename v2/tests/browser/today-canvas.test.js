@@ -129,7 +129,7 @@ const MUTATIONS = {
   // A draft that runs itself: agent without the human.
   skipapprove: ['/today-canvas.js', "        d.state = 'ready';\n        d.action = r.out.action;",
     "        d.state = 'ready';\n        d.action = r.out.action;\n        setTimeout(function () { approve(offer); }, 0);"],
-  nowatch: ['/today-canvas.js', "      await mark(offer.entry, 'watch', (d.action.title || verb(offer.cap)) + ' · ' + offer.rec.key, d.action.id);", ''],
+  nowatch: ['/today-canvas.js', "      await mark(offer.entry, 'watch', (d.action.title || verb(offer.cap)) + ' · ' + (offer.rec.label || offer.rec.key), d.action.id);", ''],
   falseallclear: ['/today-canvas.js', '      } else if (broke && broke === all.length) {', '      } else if (false) {'],
   tieconfirmed: ['/today-canvas.js', "    var ready = entry.rows.filter(function (r) { return !(Number(r.others) > 0) && !!r.readiness_id && !!r.right_label; });",
     "    var ready = entry.rows.filter(function (r) { return !!r.readiness_id && !!r.right_label; });"],

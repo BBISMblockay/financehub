@@ -36,7 +36,7 @@ const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_area_loops.sql', 
 
 const MUT = process.env.SILO_AREA_LOOPS_MUTATION || '';
 const MUTS = ['noshape', 'writegrant', 'anycompany', 'nomatchless', 'lateanystep', 'latecompleted',
-  'bystatus', 'nocap'];
+  'bystatus', 'nocap', 'invoicekey', 'ponamekey', 'launchacts'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -67,6 +67,12 @@ function mutate(sql) {
       "  select case when selling then 4 when matched then 3 when linked then 2 else 1 end as k, launch_date from l where false\n  union all select 4, c.launch_date from public.launch_calendar c where c.company_entity_id = {{company}} and c.status = 'live'");
   }
   if (MUT === 'nocap') swap(' where x.rn <= 8\n order by x.stage, x.rn\n$q$),\n(\'ap\'', ' order by x.stage, x.rn\n$q$),\n(\'ap\'');
+  if (MUT === 'invoicekey') swap("select x.stage, 'bill' as record_type, x.id::text as record_key,",
+    "select x.stage, 'bill' as record_type, nullif(btrim(x.invoice_number), '') as record_key,");
+  if (MUT === 'ponamekey') swap("select x.stage, 'po' as record_type, x.id::text as record_key, x.po_name as title,",
+    "select x.stage, 'po' as record_type, x.po_name as record_key, x.po_name as title,");
+  if (MUT === 'launchacts') swap("select x.stage, null::text as record_type, null::text as record_key, x.title as title,",
+    "select x.stage, 'launch' as record_type, x.title as record_key, x.title as title,");
   return sql;
 }
 
@@ -146,6 +152,8 @@ insert into public.payment_requests (company_entity_id, vendor_name, invoice_num
   ('${A}', 'Asks', 'INV-3', 50, '2026-10-01', 'needs_info', false, now() - interval '60 days'),
   ('${A}', 'Paid Co', 'INV-4', 700, '2026-10-01', 'paid', true, now() - interval '90 days'),
   ('${A}', 'Odd', 'INV-5', 10, '2026-10-01', '', false, now() - interval '1 day'),
+  ('${A}', 'Ten', 'INV-10', 20, '2026-11-15', 'needs_info', false, now() - interval '30 days'),  -- INV-1 is a prefix of it
+  ('${A}', 'Twin', 'INV-1', 30, '2026-11-20', 'needs_info', false, now() - interval '30 days'),  -- the same number twice
   ('${B}', 'B vendor', 'B-INV', 99999, '2026-01-01', 'new', false, now());
 
 insert into public.launch_calendar (id, company_entity_id, title, launch_date, status) values
@@ -236,7 +244,9 @@ test('D  purchasing draws the company\'s own steps and counts every PO once', as
 
   const it = await itemsOf('purchasing');
   const sent = it.filter((x) => x.stage === 'Sent');
-  assert.equal(sent.map((x) => x.record_key).join(','), 'S-2,S-1', 'worst first; the unnamed PO cannot be acted on, so it is not listed');
+  assert.equal(sent.map((x) => x.title).join(','), 'S-2,S-1', 'worst first; the unnamed PO is not listed');
+  const poIds = Object.fromEntries((await rows(`select po_name, id::text from public.po_headers where company_entity_id = '${A}' and po_name is not null`)).map((r) => [r.po_name, r.id]));
+  assert.equal(sent[0].record_key, poIds['S-2'], 'acted on by its id, never by a name another PO could contain');
   assert.equal(sent[0].record_type, 'po');
   assert.match(sent[0].value_label, /^73 days late$/);
   assert.match(sent[1].detail, /^Acme Mill · due Dec 1$/);
@@ -245,7 +255,7 @@ test('D  purchasing draws the company\'s own steps and counts every PO once', as
   assert.ok(!it.some((x) => x.stage === 'Draft'), 'a closed step lists nothing');
   const b = await stagesOf('purchasing', B);
   assert.equal(b.map((s) => s.stage).join('|'), 'Placed', "B's loop is B's steps");
-  assert.ok(!(await itemsOf('purchasing')).some((x) => x.record_key === 'B-1'), "B's PO never reaches A");
+  assert.ok(!(await itemsOf('purchasing')).some((x) => x.title === 'B-1'), "B's PO never reaches A");
 });
 
 test('E  money owed: the states in use, completed last, late only when still owed', async () => {
@@ -260,16 +270,21 @@ test('E  money owed: the states in use, completed last, late only when still owe
   assert.equal(by.paid.late, 0, 'a completed request is never late, however old its due date');
   assert.equal(by.paid.done, true);
   assert.equal(Number(by.new.amount), 5900, 'a request with no amount adds nothing, and says so on its row');
-  assert.equal(st.reduce((t, s) => t + s.n, 0), 6, "B's request is not in A's loop");
+  assert.equal(st.reduce((t, s) => t + s.n, 0), 8, "B's request is not in A's loop");
 
   const it = await itemsOf('ap');
   const neu = it.filter((x) => x.stage === 'new');
   assert.equal(neu[0].title, 'Big Vendor', 'largest amount first');
   assert.equal(neu[0].record_type, 'bill');
-  assert.equal(neu[0].record_key, 'INV-1');
-  const bare = neu.find((x) => x.record_key === null);
+  const ids = Object.fromEntries((await rows(`select coalesce(invoice_number, '-') || '|' || coalesce(vendor_name, '-') as k, id::text from public.payment_requests where company_entity_id = '${A}'`)).map((r) => [r.k, r.id]));
+  assert.equal(neu[0].record_key, ids['INV-1|Big Vendor'],
+    'acted on by its id: the resolver matches a name with ILIKE, so "INV-1" would also find "INV-10"');
+  const asks = it.filter((x) => x.stage === 'needs_info');
+  assert.equal(new Set(asks.map((x) => x.record_key)).size, asks.length, 'two bills sharing an invoice number are two records');
+  assert.ok(asks.some((x) => x.record_key === ids['INV-1|Twin']) && asks.some((x) => x.record_key === ids['INV-10|Ten']));
+  const bare = neu.find((x) => x.title === 'No vendor named');
   assert.ok(bare, 'a request with no invoice number is still listed');
-  assert.equal(bare.record_type, null, '... with no record to act on, since the card finds a bill by its invoice number');
+  assert.equal(bare.record_key, ids['-|-'], '... and still acted on, by its id');
   assert.match(bare.detail, /no amount stated · no invoice number/);
   assert.equal(bare.title, 'No vendor named');
   assert.ok(!it.some((x) => x.title === 'Later'), 'not yet due is not stuck');
@@ -289,10 +304,12 @@ test('F  launches are placed by evidence, never by what the status says', async 
   assert.equal(by.Selling.late, 0);
   assert.equal(st.reduce((t, s) => t + s.n, 0), 4, 'archived, out-of-window and other-workspace launches are not drawn');
   const it = await itemsOf('launches');
-  const nothing = it.find((x) => x.record_key === 'Nothing Here');
+  const nothing = it.find((x) => x.title === 'Nothing Here');
   assert.equal(nothing.stage, 'Nothing linked');
+  assert.ok(it.every((x) => x.record_type === null && x.record_key === null),
+    'no launch item offers an action: its stage is evidence, and the only launch write sets a status that cannot move it');
   assert.match(nothing.detail, /no products linked/);
-  const linked = it.find((x) => x.record_key === 'Linked Only');
+  const linked = it.find((x) => x.title === 'Linked Only');
   assert.match(linked.detail, /1 product, 0 matched to stock/, 'one product, not "1 products"');
   assert.match(linked.value_label, /^in 7 days$/);
 });
@@ -301,11 +318,14 @@ test('G  the bill card answers with the columns a card reads', async () => {
   await db.exec('reset role;');
   const t = await one(`select * from public.silo_record_types where record_type = 'bill'`);
   assert.equal(t.target_table, 'payment_requests', 'set_payment_request_state acts on this table');
-  const q = fill(t.card_query, A).split('{{keys}}').join(`array['INV-1','INV-3','B-INV']::text[]`);
+  const all = await rows(`select id::text, invoice_number, company_entity_id::text as co from public.payment_requests`);
+  const pick = (inv, co) => all.find((r) => r.invoice_number === inv && r.co === co).id;
+  const keys = [pick('INV-3', A), pick('B-INV', B), all.find((r) => r.invoice_number === 'INV-1' && r.co === A).id];
+  const q = fill(t.card_query, A).split('{{keys}}').join(`array['${keys.join("','")}']::text[]`);
   const out = await rows(q);
-  assert.equal(out.map((r) => r.key).sort().join(','), 'INV-1,INV-3', "B's bill is not in A's cards");
+  assert.equal(out.length, 2, "B's bill is not in A's cards");
   for (const col of ['key', 'name', 'image_url', 'facts', 'as_of', 'open_href']) assert.ok(col in out[0], `bill card answers with ${col}`);
-  const inv1 = out.find((r) => r.key === 'INV-1');
+  const inv1 = out.find((r) => r.key === keys[2]);
   assert.ok(inv1.facts.some((f) => f.text === '12 days past due' && f.tone === 'neg'));
   assert.ok(inv1.facts.some((f) => f.tone === 'claim' && /^Reads new$/.test(f.text)), 'the state is shown as a claim');
   assert.match(inv1.open_href, /^\/v2\/[a-z_-]+\.html$/);

@@ -60,6 +60,7 @@ const MUTATIONS = {
   keylessacts: ['/today-canvas.js', '    if (!item.type || item.key === null) return box;', '    if (!item.type) return box;'],
   // The oval kept on a phone, too small to read.
   novertical: ['/today-canvas.js', 'vertical: window.innerWidth < 640,', 'vertical: false,'],
+  watchuuid: ['/today-canvas.js', "' · ' + (offer.rec.label || offer.rec.key), d.action.id);", "' · ' + offer.rec.key, d.action.id);"],
   innerhtmlitem: ['/today-canvas.js', "        top.appendChild(el('b', null, it.title));",
     "        var tb = el('b'); tb.innerHTML = it.title; top.appendChild(tb);"],
 };
@@ -149,8 +150,8 @@ const ANSWERS = (args) => {
   }
   if (s.includes('PO_ITEMS')) {
     return [
-      { stage: 'Sent to Factory', record_type: 'po', record_key: 'StickerGiant-1', title: 'StickerGiant-1', detail: 'StickerGiant · due Jul 10', value_label: '156 days late', late: true, weight: 156 },
-      { stage: 'Sent to Factory', record_type: 'po', record_key: "O'Brien-7", title: "O'Brien-7", detail: 'Healong · due Sep 4', value_label: '100 days late', late: true, weight: 100 },
+      { stage: 'Sent to Factory', record_type: 'po', record_key: 'a0000000-0000-4000-8000-000000000001', title: 'StickerGiant-1', detail: 'StickerGiant · due Jul 10', value_label: '156 days late', late: true, weight: 156 },
+      { stage: 'Sent to Factory', record_type: 'po', record_key: 'a0000000-0000-4000-8000-000000000002', title: "O'Brien-7", detail: 'Healong · due Sep 4', value_label: '100 days late', late: true, weight: 100 },
       { stage: 'Sent to Factory', record_type: 'po', record_key: null, title: '<img src=x onerror="window.__PWNED__=1">', detail: 'no name', value_label: '9 days late', late: true, weight: 9 },
     ];
   }
@@ -224,6 +225,12 @@ const edgeCalls = (page) => page.evaluate(() => (window.__EDGE_CALLS__ || []).le
     R.eq(await edgeCalls(page), callsBefore + 2, 'Approve ran the card once');
     R.ok('the loop read again after the act', (await queries(page)).filter((q) => q.includes('PO_STAGES')).length > loopReads);
     R.ok('the stage that gained it is marked as moved', await page.locator('.ts-st[data-stage="In Production"].ts-st--moved').count() === 1);
+    const sentRun = await page.evaluate(() => (window.__EDGE_CALLS__ || []).map((c) => c.body || c.payload || c));
+    R.ok('the draft named the record by its id, never by a name another record could contain',
+      JSON.stringify(sentRun).includes('a0000000-0000-4000-8000-000000000001'), JSON.stringify(sentRun).slice(0, 300));
+    await page.waitForFunction(() => /Watching/.test(document.querySelector('[data-motion]').textContent));
+    const watch = await page.$eval('[data-motion]', (e) => e.textContent);
+    R.ok('the watch it opened names the record as a person reads it', watch.includes('· StickerGiant-1') && !watch.includes('a0000000-'), watch.slice(0, 300));
 
     // ── 4: live ────────────────────────────────────────────────────────
     R.test('a live write in the area reads its loop again', async () => {});

@@ -29,11 +29,16 @@
 --               linked -> stock matched -> selling, read from
 --               launch_stock_readiness_v. A status is a claim.
 --
--- ACTIONS. An item names a record type; whatever silo_action_capabilities can
--- do to that type's target_table is offered on the existing card path
--- (silo-action-run draft, then approve). This file adds the 'bill' record
--- type (payment_requests by invoice number, set_payment_request_state's
--- find_by) so a stuck bill can be moved on the canvas.
+-- ACTIONS. An item names a record type and its record_key is the row's ID --
+-- never a name: silo-action-run resolves a name with ILIKE '%name%', so
+-- "INV-1" would also find "INV-10", and two bills may share an invoice
+-- number. Whatever silo_action_capabilities can do to the type's target_table
+-- is offered on the existing card path (draft, then approve). This file adds
+-- the 'bill' record type (payment_requests, keyed by id).
+-- A launch item names NO record type: its stage is evidence (linked, matched,
+-- selling) and the only launch write SILO has sets launch_calendar.status,
+-- which cannot move it a stage -- a button that "succeeds" and moves nothing
+-- is worse than none. The full page stays one link away.
 --
 -- 20261214100000.
 
@@ -113,7 +118,7 @@ o as (
    order by lower(btrim(so.name)), so.sort_order
 ),
 x as (
-  select o.name as stage, p.po_name, p.expected_arrival_date as eta, f.factory_name,
+  select o.name as stage, p.id, p.po_name, p.expected_arrival_date as eta, f.factory_name,
          row_number() over (partition by o.name order by p.expected_arrival_date, p.po_name) as rn
     from public.po_headers p
     join o on lower(btrim(o.name)) = lower(btrim(coalesce(p.status, '')))
@@ -123,7 +128,7 @@ x as (
      and o.is_open and p.expected_arrival_date < d.today
      and nullif(btrim(p.po_name), '') is not null
 )
-select x.stage, 'po' as record_type, x.po_name as record_key, x.po_name as title,
+select x.stage, 'po' as record_type, x.id::text as record_key, x.po_name as title,
        concat_ws(' · ', coalesce(nullif(btrim(x.factory_name), ''), 'No factory on the PO'), 'due ' || to_char(x.eta, 'Mon FMDD')) as detail,
        public.silo_day_count(d.today - x.eta) || ' late' as value_label,
        true as late, (d.today - x.eta)::numeric as weight
@@ -151,7 +156,7 @@ select r.s as stage,
 $q$, $q$
 with d as (select (select public.silo_business_today()) as today),
 x as (
-  select coalesce(nullif(btrim(p.workflow_status), ''), 'No state') as stage, p.invoice_number, p.vendor_name, p.amount_due, p.due_date,
+  select coalesce(nullif(btrim(p.workflow_status), ''), 'No state') as stage, p.id, p.invoice_number, p.vendor_name, p.amount_due, p.due_date,
          row_number() over (partition by coalesce(nullif(btrim(p.workflow_status), ''), 'No state')
                             order by coalesce(p.amount_due, 0) desc, p.due_date) as rn
     from public.payment_requests p cross join d
@@ -159,8 +164,7 @@ x as (
      and not coalesce(p.completed, false)
      and p.due_date < d.today
 )
-select x.stage, case when nullif(btrim(x.invoice_number), '') is null then null else 'bill' end as record_type,
-       nullif(btrim(x.invoice_number), '') as record_key,
+select x.stage, 'bill' as record_type, x.id::text as record_key,
        coalesce(nullif(btrim(x.vendor_name), ''), 'No vendor named') as title,
        concat_ws(' · ', case when x.amount_due is null then 'no amount stated' else to_char(x.amount_due, 'FM$999,999,990') end,
                  coalesce('invoice ' || nullif(btrim(x.invoice_number), ''), 'no invoice number')) as detail,
@@ -210,7 +214,7 @@ x as (
                                  order by abs(l.launch_date - (select today from d)), l.title) as rn
     from l
 )
-select x.stage, 'launch' as record_type, x.title as record_key, x.title as title,
+select x.stage, null::text as record_type, null::text as record_key, x.title as title,
        concat_ws(' · ', to_char(x.launch_date, 'Mon FMDD'),
                  case when x.products = 0 then 'no products linked' else x.products || case when x.products = 1 then ' product, ' else ' products, ' end || x.matched || ' matched to stock' end) as detail,
        case when x.launch_date < d.today then public.silo_day_count(d.today - x.launch_date) || ' in'
@@ -231,17 +235,16 @@ insert into public.silo_record_types (record_type, company_entity_id, label, tar
 with k as (select distinct unnest({{keys}}) as key),
 d as (select (select public.silo_business_today()) as today),
 r as (
-  select distinct on (btrim(p.invoice_number)) btrim(p.invoice_number) as key, p.vendor_name, p.amount_due, p.due_date,
+  select p.id::text as key, p.invoice_number, p.vendor_name, p.amount_due, p.due_date,
          p.workflow_status, coalesce(p.completed, false) as completed, p.updated_at
     from public.payment_requests p
-   where p.company_entity_id = {{company}} and btrim(p.invoice_number) in (select key from k)
-   order by btrim(p.invoice_number), p.updated_at desc
+   where p.company_entity_id = {{company}} and p.id::text in (select key from k)
 )
-select r.key, coalesce(nullif(btrim(r.vendor_name), ''), r.key) as name, null::text as image_url,
+select r.key, coalesce(nullif(btrim(r.vendor_name), ''), nullif(btrim(r.invoice_number), ''), 'Bill') as name, null::text as image_url,
        jsonb_build_array(
          jsonb_build_object('text', case when r.amount_due is null then 'No amount stated' else to_char(r.amount_due, 'FM$999,999,990') end,
                             'tone', case when r.amount_due is null then 'claim' else '' end),
-         jsonb_build_object('text', 'Invoice ' || r.key, 'tone', ''),
+         jsonb_build_object('text', coalesce('Invoice ' || nullif(btrim(r.invoice_number), ''), 'No invoice number'), 'tone', ''),
          jsonb_build_object('text', case when r.due_date is null then 'No due date'
                                          when r.completed then 'Completed'
                                          when r.due_date < d.today then public.silo_day_count(d.today - r.due_date) || ' past due'

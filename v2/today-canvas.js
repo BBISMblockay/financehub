@@ -387,7 +387,7 @@
         var b = el('button', 'bcn-btn' + (i === 0 ? ' bcn-btn--primary' : ''), itemVerb(cap));
         b.type = 'button';
         b.addEventListener('click', function () {
-          var o = S.loopActs[k] = { cap: cap, rec: { type: item.type, key: item.key }, entry: loopEntry(area, item),
+          var o = S.loopActs[k] = { cap: cap, rec: { type: item.type, key: item.key, label: item.title }, entry: loopEntry(area, item),
             key: 'loop|' + k, area: area, state: 'open' };
           prepare(o).then(function () { render(); });
         });
@@ -972,7 +972,7 @@
     // HAS run, so a watch that cannot be saved is said separately and never
     // turns the card back into "Not done" -- that would invite a second send.
     try {
-      await mark(offer.entry, 'watch', (d.action.title || verb(offer.cap)) + ' · ' + offer.rec.key, d.action.id);
+      await mark(offer.entry, 'watch', (d.action.title || verb(offer.cap)) + ' · ' + (offer.rec.label || offer.rec.key), d.action.id);
     } catch (e) {
       d.watchError = 'Done, but SILO could not start watching the outcome.';
     }
