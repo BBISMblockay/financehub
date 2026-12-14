@@ -4,13 +4,14 @@
  * stuff that doesn't matter big either" and "Morphing by importance. Activity
  * banners sliding in out". Plan: https://claude.ai/artifact/KGw7Ss4qPf71kYx4jNqhzr
  *
- * NOTHING HERE IS DRAWN THAT A CHECK DID NOT ANSWER. An area is on the loop
- * only because a live story is filed under it (silo_today_checks.area_key ->
- * silo_board_areas). Its size is the square root of the dollars its stories
- * say are at stake, so a $2,600 problem never draws as big as an $80,000 one,
- * and an area whose every story is under $2,500 is not drawn at all -- it is
- * named in one quiet line. A story with no dollar figure is not "small"; its
- * area is drawn at the smallest size. A line between two areas is drawn only
+ * THE WHOLE BUSINESS, EVERY TIME. Every silo_board_areas row is on the loop.
+ * An area a live story is filed under (silo_today_checks.area_key) is sized
+ * by the square root of the dollars its stories say are at stake, so a $2,600
+ * problem never draws as big as an $80,000 one; an area whose every story is
+ * under $2,500 is drawn small and named in one quiet line. Every other area is
+ * one small node that says only what its checks proved on this read: clear,
+ * left (it raised something a person chose to leave), reading, not read, or -- no check at all -- not watched yet. A story with no
+ * dollar figure is not "small"; its area is drawn at the smallest story size. A line between two areas is drawn only
  * where two of their stories NAME THE SAME RECORD, so a hand-off between
  * loops is a fact, not a diagram somebody imagined.
  *
@@ -33,7 +34,8 @@
   var NS = 'http://www.w3.org/2000/svg';
   var VB = [0, 0, 1000, 560];
   var CX = 500, CY = 280, RX = 350, RY = 190;
-  var SMALL = 2500;              // below this, an area is named, not drawn
+  var SMALL = 2500;              // below this, an area's story is drawn small
+  var SMALL_R = 30, CALM_R = 22, BLIND_R = 20, GAP = 12;
   var SEEN_KEY = 'silo.today.canvas.seen.v1';
   var BANNER_MS = 9000;
   var BANNER_MAX = 3;
@@ -59,9 +61,14 @@
 
   /* ------------------------------------------------------------ the model */
 
-  /* Areas from the live stories. `stories` is today-canvas's ranked live
-   * list: [{ check, rows, records }]. `areas` is silo_board_areas rows. */
-  function model(stories, areas) {
+  /* Every area of the business, and the live stories in it. `stories` is
+   * today-canvas's ranked live list: [{ check, rows, records }]. `areas` is
+   * silo_board_areas rows. `watch` says, per area_key, what its checks did on
+   * this read: { checks, failed, pending }. An area with no story is still on
+   * the loop, small, saying only what is TRUE of it: clear, still reading,
+   * could not be read, or not watched by anything yet. */
+  function model(stories, areas, watch) {
+    watch = watch || {};
     var meta = {};
     (areas || []).forEach(function (a) { if (a && a.area_key) meta[a.area_key] = a; });
     var by = {};
@@ -85,18 +92,35 @@
     var quiet = all.filter(function (a) { return !(a.unknown || a.stake >= SMALL); });
     drawn.sort(function (x, y) { return (y.stake - x.stake) || (x.best - y.best) || (x.slot - y.slot); });
     quiet.sort(function (x, y) { return x.slot - y.slot; });
+    drawn.forEach(function (a) { a.kind = 'story'; });
+    quiet.forEach(function (a) { a.kind = 'small'; });
 
-    // Places on the business loop, by weight: the heaviest at the top left,
-    // then clockwise. Ranking moves, so places move.
-    var n = drawn.length;
-    var maxStake = drawn.reduce(function (m, a) { return Math.max(m, a.stake); }, 0);
-    drawn.forEach(function (a, i) {
-      var ang = -Math.PI * 0.75 + i * 2 * Math.PI / Math.max(n, 1);
-      a.x = n === 1 ? CX : CX + RX * Math.cos(ang);
-      a.y = n === 1 ? CY : CY + RY * Math.sin(ang);
-      // Square root of stake, so area on the page is proportional to dollars.
-      a.r = maxStake > 0 && a.stake > 0 ? 48 + 54 * Math.sqrt(a.stake / maxStake) : 48;
+    // The rest of the business: every area no live story is filed under.
+    var calm = [];
+    (areas || []).forEach(function (row) {
+      if (!row || !row.area_key || by[row.area_key]) return;
+      var w = watch[row.area_key] || { checks: 0, failed: 0, pending: 0 };
+      calm.push({
+        key: row.area_key, label: row.label || row.area_key, href: row.open_href || null, slot: row.slot || 0,
+        stake: 0, unknown: false, stories: [], best: 1e9, watch: w,
+        kind: !w.checks ? 'blind' : w.pending ? 'reading' : w.failed ? 'unread' : w.left ? 'left' : 'clear'
+      });
     });
+    calm.sort(function (x, y) { return x.slot - y.slot; });
+
+    // Square root of stake, so area on the page is proportional to dollars.
+    // Anything without a story worth drawing is one small fixed size.
+    var maxStake = drawn.reduce(function (m, a) { return Math.max(m, a.stake); }, 0);
+    drawn.forEach(function (a) { a.r = maxStake > 0 && a.stake > 0 ? 48 + 54 * Math.sqrt(a.stake / maxStake) : 48; });
+    quiet.forEach(function (a) { a.r = SMALL_R; });
+    calm.forEach(function (a) { a.r = a.kind === 'blind' ? BLIND_R : CALM_R; });
+
+    // Places on the business loop: the heaviest story at the top left, then
+    // clockwise by weight, then every other area in its own order. Each takes
+    // a stretch of the ring as wide as it is, so fourteen areas fit without
+    // touching; if the stories alone would crowd it, they shrink together.
+    var all2 = drawn.concat(quiet).concat(calm);
+    place(all2, drawn);
 
     // Hand-offs: two stories in DIFFERENT drawn areas naming the same record.
     var where = {};
@@ -121,7 +145,46 @@
         }
       }
     });
-    return { drawn: drawn, quiet: quiet, wires: wires };
+    return { drawn: drawn, quiet: quiet, calm: calm, all: all2, wires: wires };
+  }
+
+  // Ellipse arc length, sampled once: angle for a distance along the ring.
+  var ARC = (function () {
+    var N = 720, a0 = -Math.PI * 0.75, pts = [0], px = CX + RX * Math.cos(a0), py = CY + RY * Math.sin(a0);
+    for (var i = 1; i <= N; i++) {
+      var t = a0 + i * 2 * Math.PI / N, x = CX + RX * Math.cos(t), y = CY + RY * Math.sin(t);
+      pts.push(pts[i - 1] + Math.hypot(x - px, y - py));
+      px = x; py = y;
+    }
+    return { a0: a0, n: N, len: pts[N], at: function (d) {
+      d = ((d % pts[N]) + pts[N]) % pts[N];
+      var lo = 0, hi = N;
+      while (hi - lo > 1) { var mid = (lo + hi) >> 1; if (pts[mid] <= d) lo = mid; else hi = mid; }
+      var f = (d - pts[lo]) / Math.max(pts[hi] - pts[lo], 1e-9);
+      return a0 + (lo + f) * 2 * Math.PI / N;
+    } };
+  })();
+
+  function place(list, big) {
+    var n = list.length;
+    if (!n) return;
+    if (n === 1) { list[0].x = CX; list[0].y = CY; list[0].ang = Math.PI / 2; return; }
+    var room = ARC.len - n * GAP;
+    var fixed = 0, grow = 0;
+    list.forEach(function (a) { if (big.indexOf(a) >= 0) grow += 2 * a.r; else fixed += 2 * a.r; });
+    if (grow && fixed + grow > room) {
+      var k = Math.max(0.4, (room - fixed) / grow);
+      big.forEach(function (a) { a.r = Math.max(SMALL_R, a.r * k); });
+    }
+    var used = list.reduce(function (s, a) { return s + 2 * a.r; }, 0);
+    var gap = Math.max(0, (ARC.len - used) / n);
+    var d = 0;
+    list.forEach(function (a) {
+      var ang = a.ang = ARC.at(d + a.r);
+      a.x = CX + RX * Math.cos(ang);
+      a.y = CY + RY * Math.sin(ang);
+      d += 2 * a.r + gap;
+    });
   }
 
   /* What an area reads as: its dollars at stake, or, where its stories state
@@ -130,6 +193,13 @@
     if (a.stake) return money(a.stake) + ' at stake';
     var lab = a.stories.map(function (it) { return it.s.rows[0].stake_label; }).filter(Boolean)[0];
     return lab ? String(lab) : a.stories.length + (a.stories.length === 1 ? ' story' : ' stories');
+  }
+  // What an area with no story worth drawing says of itself, in two words.
+  var STATE = { clear: 'clear', left: 'left', reading: 'reading', unread: 'not read', blind: 'not watched yet' };
+  function stateOf(a) {
+    if (a.kind === 'story') return reading(a);
+    if (a.kind === 'small') return a.stake ? money(a.stake) : reading(a);
+    return STATE[a.kind];
   }
   function clip(t, n) { t = String(t); return t.length > n ? t.slice(0, n - 1) + '…' : t; }
 
@@ -170,7 +240,7 @@
     L.back.hidden = true;
     L.back.addEventListener('click', function () { focus(null); });
     stageBox.appendChild(L.back);
-    stageBox.appendChild(el('div', 'tc-map-legend bcn-mono', 'size = what is at stake'));
+    stageBox.appendChild(el('div', 'tc-map-legend bcn-mono', 'size = what is at stake · ○ clear · ◌ not watched yet'));
     host.appendChild(stageBox);
     L.list = el('div', 'tc-map-list');
     host.appendChild(L.list);
@@ -196,10 +266,48 @@
       g.style.opacity = '0';
       L.layerA.appendChild(g);
     }
-    g.setAttribute('aria-label', a.label + (a.stake ? ', ' + money(a.stake) + ' at stake' : ''));
-    g.setAttribute('class', 'tc-area-g tc-area-g--' + tone(a.unknown && !a.stake ? null : a.stake, a.rankOf));
+    g.setAttribute('aria-label', a.label + ', ' + (a.kind === 'story' ? reading(a) : stateOf(a)));
+    g.setAttribute('data-kind', a.kind);
+    g.setAttribute('class', 'tc-area-g tc-area-g--' + a.kind + ' tc-area-g--' + (a.kind === 'story'
+      ? tone(a.unknown && !a.stake ? null : a.stake, a.rankOf) : a.kind));
     while (g.firstChild) g.removeChild(g.firstChild);
-    g.appendChild(svg('circle', { class: 'tc-area-ring', r: a.r }));
+    g.appendChild(svg('circle', { class: 'tc-area-ring', r: a.r.toFixed(1) }));
+    if (a.kind !== 'story') {
+      // Small: a dot for each story it holds, the name under it, never inside.
+      a.stories.forEach(function (it, i) {
+        var c = svg('circle', { 'data-check': it.s.check.check_key, class: 'tc-node tc-node--quiet',
+          cx: ((i - (a.stories.length - 1) / 2) * 12).toFixed(1), cy: 0, r: 5 });
+        var tt = svg('title', {});
+        tt.textContent = it.s.check.title;
+        c.appendChild(tt);
+        g.appendChild(c);
+      });
+      // Outside the ring, away from the hub, so the name never crosses it.
+      var cx = Math.cos(a.ang), cy = Math.sin(a.ang);
+      var anchor = cx > 0.4 ? 'start' : cx < -0.4 ? 'end' : 'middle';
+      var lx = anchor === 'middle' ? 0 : (cx > 0 ? 1 : -1) * (a.r + 8);
+      var ly = anchor !== 'middle' ? 6 : cy > 0 ? a.r + 20 : -a.r - (a.kind === 'small' ? 26 : 9);
+      var n1 = svg('text', { class: 'tc-area-t tc-area-t--sm', x: lx.toFixed(1), y: ly.toFixed(1), 'text-anchor': anchor });
+      var nm = String(a.label).split(' and ')[0], sp = nm.indexOf(' ');
+      if (anchor !== 'middle' && nm.length > 10 && sp > 0) {
+        // Beside the ring there is room for a short line, not a long one.
+        [nm.slice(0, sp), nm.slice(sp + 1)].forEach(function (part, i) {
+          var ts = svg('tspan', { x: lx.toFixed(1), dy: i ? '19' : '-3' });
+          ts.textContent = part;
+          n1.appendChild(ts);
+        });
+      } else {
+        n1.textContent = nm;
+      }
+      g.appendChild(n1);
+      if (a.kind === 'small') {
+        var n2 = svg('text', { class: 'tc-area-v tc-area-v--sm', x: lx.toFixed(1), y: (ly + 18).toFixed(1), 'text-anchor': anchor });
+        n2.textContent = clip(stateOf(a), 14);
+        g.appendChild(n2);
+      }
+      placeNode(g, a, fresh);
+      return g;
+    }
     g.appendChild(svg('circle', { class: 'tc-area-inner', r: a.r * 0.62 }));
     a.stories.forEach(function (it, i) {
       var p = inner(a, i);
@@ -216,6 +324,11 @@
     var t2 = svg('text', { class: 'tc-area-v', y: 20, 'text-anchor': 'middle' });
     t2.textContent = clip(reading(a), 22);
     g.appendChild(t2);
+    placeNode(g, a, fresh);
+    return g;
+  }
+
+  function placeNode(g, a, fresh) {
     // Next frame, so a new node transitions from the hub rather than appearing.
     // The rAF reads the LATEST target: several reads can land before it fires,
     // and a stale closure would pin the area where it was first placed.
@@ -226,28 +339,27 @@
     } else if (!g.__born) {
       g.style.transform = g.__to;
     }
-    return g;
   }
 
-  function draw(stories, areas) {
+  function draw(stories, areas, watch) {
     if (!L.host) return;
-    var m = model(stories, areas);
+    var m = model(stories, areas, watch);
     m.drawn.forEach(function (a, i) { a.rankOf = i; });
     L.last = m;
-    // The quiet line is part of the answer: a workspace whose every story is
-    // small still sees them named, only the picture is left out.
-    L.host.hidden = !m.drawn.length && !m.quiet.length;
-    L.stageBox.hidden = !m.drawn.length;
+    // The whole business is drawn every time, a quiet day included: what is
+    // clear and what nothing watches yet are part of the answer.
+    L.host.hidden = !m.all.length;
+    L.stageBox.hidden = !m.all.length;
     // Areas that left the loop fade out where they stand, then go.
     var keep = {};
-    m.drawn.forEach(function (a) { keep[a.key] = true; });
+    m.all.forEach(function (a) { keep[a.key] = true; });
     Array.prototype.slice.call(L.layerA.querySelectorAll('[data-area]')).forEach(function (g) {
       if (keep[g.getAttribute('data-area')] || g.getAttribute('data-leaving')) return;
       g.setAttribute('data-leaving', '1');
       g.style.opacity = '0';
       setTimeout(function () { if (g.parentNode && g.getAttribute('data-leaving')) g.parentNode.removeChild(g); }, 600);
     });
-    m.drawn.forEach(function (a) {
+    m.all.forEach(function (a) {
       var g = areaNode(a);
       g.removeAttribute('data-leaving');
     });
@@ -271,19 +383,20 @@
     h1.textContent = 'The business';
     L.hub.appendChild(h1);
     var h2 = svg('text', { class: 'tc-hub-v', x: CX, y: CY + 16, 'text-anchor': 'middle' });
-    h2.textContent = m.drawn.length + (m.drawn.length === 1 ? ' loop' : ' loops') + (m.wires.length ? ' · ' + m.wires.length + (m.wires.length === 1 ? ' shared record' : ' shared records') : '');
+    var need = m.drawn.length + m.quiet.length;
+    h2.textContent = m.all.length + (m.all.length === 1 ? ' loop' : ' loops') + ' · ' + need + ' need you' + (m.wires.length ? ' · ' + m.wires.length + (m.wires.length === 1 ? ' shared record' : ' shared records') : '');
     L.hub.appendChild(h2);
 
     // The phone draws the same areas as a list; the loop's text would be
     // unreadably small at that width.
     L.list.textContent = '';
-    m.drawn.forEach(function (a) {
-      var b = el('button', 'tc-map-row' + (L.focus === a.key ? ' tc-map-row--on' : ''));
+    m.all.forEach(function (a) {
+      var b = el('button', 'tc-map-row tc-map-row--' + a.kind + (L.focus === a.key ? ' tc-map-row--on' : ''));
       b.type = 'button';
       b.setAttribute('aria-pressed', L.focus === a.key ? 'true' : 'false');
-      b.appendChild(el('span', 'tc-dot tc-dot--' + tone(a.unknown && !a.stake ? null : a.stake, a.rankOf)));
+      b.appendChild(el('span', 'tc-dot tc-dot--' + (a.kind === 'story' ? tone(a.unknown && !a.stake ? null : a.stake, a.rankOf) : a.kind)));
       b.appendChild(el('span', 'tc-map-row-l', a.label));
-      b.appendChild(el('span', 'tc-map-row-v bcn-mono', a.stake ? money(a.stake) : clip(reading(a), 22)));
+      b.appendChild(el('span', 'tc-map-row-v bcn-mono', a.kind === 'story' && a.stake ? money(a.stake) : clip(stateOf(a), 22)));
       b.addEventListener('click', function () { focus(L.focus === a.key ? null : a.key); });
       L.list.appendChild(b);
     });
@@ -320,7 +433,7 @@
   function applyFocus(animate) {
     var m = L.last;
     if (!m) return;
-    var a = L.focus ? m.drawn.filter(function (x) { return x.key === L.focus; })[0] : null;
+    var a = L.focus ? m.all.filter(function (x) { return x.key === L.focus; })[0] : null;
     Array.prototype.slice.call(L.layerA.querySelectorAll('[data-area]')).forEach(function (g) {
       g.classList.toggle('tc-area-g--dim', !!a && g.getAttribute('data-area') !== a.key);
     });
@@ -328,11 +441,12 @@
     L.hub.classList.toggle('tc-map-hub--dim', !!a);
     L.back.hidden = !L.focus;
     Array.prototype.slice.call(L.list.querySelectorAll('.tc-map-row')).forEach(function (b, i) {
-      var on = !!a && m.drawn[i] && m.drawn[i].key === a.key;
+      var on = !!a && m.all[i] && m.all[i].key === a.key;
       b.classList.toggle('tc-map-row--on', on);
       b.setAttribute('aria-pressed', on ? 'true' : 'false');
     });
-    if (a) {
+    // A small area is not magnified: it stays in place, the rest dimmed.
+    if (a && a.kind === 'story') {
       var r = a.r * 2.4;
       zoomTo([a.x - r * 1.6, a.y - r, r * 3.2, r * 2], animate);
     } else {
@@ -360,11 +474,20 @@
       });
       L.side.appendChild(ul);
       if (m.quiet.length) {
-        L.side.appendChild(el('div', 'tc-side-quiet', 'Small and not drawn: ' + m.quiet.map(function (q) { return q.label + ' ' + money(q.stake); }).join(' · ')));
+        L.side.appendChild(el('div', 'tc-side-quiet', 'Under $' + SMALL.toLocaleString('en-US') + ': ' + m.quiet.map(function (q) { return q.label + ' ' + money(q.stake); }).join(' · ')));
       }
       return;
     }
     L.side.appendChild(el('h3', 'tc-side-h', a.label + ' loop'));
+    if (!a.stories.length) {
+      var w = a.watch, n = w.checks;
+      L.side.appendChild(el('div', 'tc-side-state tc-side-state--' + a.kind,
+        a.kind === 'blind' ? 'Nothing watches this yet.'
+        : a.kind === 'reading' ? 'Reading ' + n + (n === 1 ? ' check' : ' checks') + '…'
+        : a.kind === 'unread' ? w.failed + ' of ' + n + (n === 1 ? ' check' : ' checks') + ' could not be read.'
+        : a.kind === 'left' ? w.left + (w.left === 1 ? ' story' : ' stories') + ' left until it moves · ' + n + (n === 1 ? ' check watching' : ' checks watching')
+        : 'Nothing here needs you · ' + n + (n === 1 ? ' check watching' : ' checks watching')));
+    }
     var ul2 = el('ul', 'tc-side-list');
     a.stories.forEach(function (it) {
       var li = el('li', 'tc-side-story');
@@ -376,7 +499,7 @@
       li.appendChild(el('b', 'bcn-mono', it.stake !== null ? money(it.stake) : clip(it.s.rows[0].stake_label || '', 24)));
       ul2.appendChild(li);
     });
-    L.side.appendChild(ul2);
+    if (a.stories.length) L.side.appendChild(ul2);
     var cross = m.wires.filter(function (w) { return w.a.area === a || w.b.area === a; });
     if (cross.length) {
       L.side.appendChild(el('div', 'tc-side-quiet', 'Shares a record with ' + uniq(cross.map(function (w) { return (w.a.area === a ? w.b.area : w.a.area).label; })).join(', ')));
@@ -524,6 +647,10 @@
   window.SiloTodayLoop = {
     mount: mount, draw: draw, focus: focus, setFocus: setFocus, current: function () { return L.focus; },
     bannersMount: bannersMount, observe: observe, show: show, isMoved: isMoved,
+    stateOf: function (key) {
+      var a = L.last ? L.last.all.filter(function (x) { return x.key === key; })[0] : null;
+      return a ? { kind: a.kind, label: a.label } : null;
+    },
     _model: model, _digest: digest
   };
 })();
