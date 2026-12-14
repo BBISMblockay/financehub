@@ -351,7 +351,18 @@ export function computeHistoryRange(now, historyDays) {
 const TRANSIENT_DB_ERROR = /statement timeout|lock timeout|canceling statement|deadlock detected|connection/i;
 
 export async function upsertInChunks(supabase, table, rows, onConflict, chunkSize = 500) {
+  return writeInChunks(supabase, table, rows, { onConflict, chunkSize });
+}
+
+/** The same chunking and transient-error retry, for a plain insert: staging a
+ *  rebuild's rows has no conflict target and wants none. */
+export async function insertInChunks(supabase, table, rows, chunkSize = 500) {
+  return writeInChunks(supabase, table, rows, { chunkSize });
+}
+
+async function writeInChunks(supabase, table, rows, { onConflict = null, chunkSize = 500 } = {}) {
   if (!rows.length) return 0;
+  const verb = onConflict ? 'upsert' : 'insert';
 
   for (const group of chunk(rows, chunkSize)) {
     let lastMessage = null;
@@ -360,14 +371,16 @@ export async function upsertInChunks(supabase, table, rows, onConflict, chunkSiz
       const pieces = attempt < 2 ? [group] : chunk(group, Math.ceil(group.length / 2));
       lastMessage = null;
       for (const piece of pieces) {
-        const { error } = await supabase.from(table).upsert(piece, { onConflict });
+        const { error } = onConflict
+          ? await supabase.from(table).upsert(piece, { onConflict })
+          : await supabase.from(table).insert(piece);
         if (error) { lastMessage = error.message; break; }
       }
       if (!lastMessage) { done = true; break; }
       if (!TRANSIENT_DB_ERROR.test(lastMessage)) break;
       await sleep(2000 * (attempt + 1));
     }
-    if (!done) throw new Error(`${table} upsert failed: ${lastMessage}`);
+    if (!done) throw new Error(`${table} ${verb} failed: ${lastMessage}`);
   }
 
   return rows.length;
@@ -2974,6 +2987,55 @@ export async function runLiveDayRefresh(supabase, connection, {
   };
 }
 
+/**
+ * Replace one contiguous window of a shop's sales days in a single
+ * transaction: stage the rows, then one call swaps them in.
+ *
+ * Staging rather than handing the rows to the function in one payload because
+ * a rebuild covers a RUN of days and one busy day alone reaches 3,147 rows.
+ * The staging table is service-role only and no reader looks at it, so a
+ * half-written stage shows nobody anything; the swap is the only visible step.
+ *
+ * `syncedAt` is the stamp of the fetch these rows came from. The swap leaves
+ * alone any day that already holds rows from a NEWER fetch, so two rebuilds of
+ * one day may finish in either order.
+ *
+ * Returns how many rows were staged for the swap.
+ */
+export async function swapSalesDayRows(supabase, connection, {
+  rows = [], start, end, syncedAt = null, token = crypto.randomUUID(),
+} = {}) {
+  const staged = (rows || []).filter(Boolean);
+
+  if (staged.length) {
+    const envelopes = staged.map((row) => ({
+      token,
+      company_entity_id: connection.company_entity_id,
+      row,
+    }));
+    await insertInChunks(supabase, 'sales_by_day_rebuild', envelopes);
+  }
+
+  // Called even with nothing staged: a day whose orders were all cancelled
+  // becomes an EMPTY day, and the delete is what makes it one.
+  const { error } = await supabase.rpc('shopify_commit_sales_day_rebuild', {
+    p_token: token,
+    p_company: connection.company_entity_id,
+    p_shop: connection.shop_domain,
+    p_source: SOURCE,
+    p_start: start,
+    p_end: end,
+    // The stamp of THIS fetch. A day already holding rows from a newer fetch
+    // is left alone: two rebuilds of one day can finish in either order, and a
+    // slower older one must not write its pre-cancellation rows back over a
+    // faster newer one (review cycle 2 of #1692).
+    p_synced_at: syncedAt,
+  });
+  if (error) throw new Error(`sales_by_day rebuild swap failed: ${error.message}`);
+
+  return staged.length;
+}
+
 export async function rebuildSalesDays(supabase, connection, {
   dates, batchId, syncedAt, headers, base, locationContext, skuMeta,
 } = {}) {
@@ -3010,23 +3072,23 @@ export async function rebuildSalesDays(supabase, connection, {
     const keepRows = salesRows.filter((r) =>
       r.total_orders === 0 || (r.day_date >= run.start && r.day_date <= run.end));
 
-    // Delete-then-insert so removed or edited line items don't leave stale
-    // aggregate rows behind. Scoped to this shop + source + dates, and only
-    // sales rows (total_orders > 0): refund rows on these dates may come from
-    // orders created long ago that this fetch doesn't cover — they're
-    // additive-only (refunds are immutable) and refreshed by hash upsert.
-    const { error: delError } = await supabase
-      .from('sales_by_day')
-      .delete()
-      .eq('company_entity_id', connection.company_entity_id)
-      .eq('shop_domain', connection.shop_domain)
-      .eq('source', SOURCE)
-      .gt('total_orders', 0)
-      .gte('day_date', run.start)
-      .lte('day_date', run.end);
-    if (delError) throw new Error(`sales_by_day rebuild delete failed: ${delError.message}`);
-
-    rowsUpserted += await upsertInChunks(supabase, 'sales_by_day', keepRows, 'row_hash');
+    // Replace-in-one-transaction. The rows are staged where no reader looks,
+    // and then shopify_commit_sales_day_rebuild deletes this window's rows and
+    // inserts the staged ones in a SINGLE transaction (20261214190000).
+    //
+    // It used to delete through PostgREST and then upsert in chunks of 500,
+    // each its own transaction, so between the two the day was visibly
+    // incomplete: on 2026-12-14 Dec 13 was read at $87,750 against a real
+    // $135,669, which is what put a false "-$48k" on the page. The rebuild was
+    // never wrong -- only what a reader could see halfway through it.
+    //
+    // The scope is unchanged: this shop, this source, these dates, and only
+    // sales rows (total_orders > 0). Refund rows on these dates may come from
+    // orders created long ago that this fetch doesn't cover -- they're
+    // additive-only (refunds are immutable) and refreshed by hash instead.
+    rowsUpserted += await swapSalesDayRows(supabase, connection, {
+      rows: keepRows, start: run.start, end: run.end, syncedAt,
+    });
     daysRebuilt += Math.round(
       (new Date(`${run.end}T00:00:00Z`) - new Date(`${run.start}T00:00:00Z`)) / 86400000,
     ) + 1;

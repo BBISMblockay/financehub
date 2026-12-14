@@ -863,13 +863,13 @@ jobs:
 
       # Today's sales, live (20261214100000): what a Shopify order webhook is
       # allowed to say, and what a delivery costs. Mutations:
-      # SHOPIFY_WEBHOOK_MUTATION=anysignature | utcday | retryisnews | stampanyway | anycaller | anyoldday | anytenant | noplan | statefail | nowarm | shortlease | anyoldmark | quietlease
+      # SHOPIFY_WEBHOOK_MUTATION=anysignature | utcday | retryisnews | stampanyway | anycaller | anyoldday | anytenant | noplan | statefail | nowarm | shortlease | anyoldmark | quietlease | clientdelete | noswap
       - name: Shopify order webhooks (signature, the day, retries, registration)
         run: node scripts/tests/shopify-order-webhooks.test.mjs
       - name: The order-webhook guards, removed, must break it
         run: |
           set -u
-          for m in anysignature utcday retryisnews stampanyway anycaller anyoldday anytenant noplan statefail nowarm shortlease anyoldmark quietlease; do
+          for m in anysignature utcday retryisnews stampanyway anycaller anyoldday anytenant noplan statefail nowarm shortlease anyoldmark quietlease clientdelete noswap; do
             if SHOPIFY_WEBHOOK_MUTATION="$m" node scripts/tests/shopify-order-webhooks.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
@@ -1925,6 +1925,27 @@ jobs:
       # the shared per-company advisory lock, measured, not argued.
       - name: Interleave two sessions against the workspace membership functions
         run: node scripts/tests/workspace-settings-concurrency.test.mjs
+
+      # One day, two rebuilds. The swap in 20261214190000 is atomic, and
+      # atomic alone still let the LATER rebuild leave a row it never built:
+      # its delete began before the earlier swap committed, so its snapshot
+      # never held the earlier run's rows. A line cancelled between the two
+      # fetches then stayed sold for ever. Reproduced here against the
+      # unlocked function; PGlite, being one connection, cannot reach it.
+      - name: Interleave two rebuilds of the same sales day
+        run: |
+          node scripts/tests/sales-day-swap-concurrency.test.mjs
+          set -- "swap-lock-removed:never produced" "stale-overwrites:back over the corrected day"
+          for pair in "$@"; do
+            m="${pair%%:*}"; want="${pair#*:}"
+            if SALES_SWAP_MUTATION="$m" node scripts/tests/sales-day-swap-concurrency.test.mjs > /tmp/sales-swap-race.log 2>&1; then
+              cat /tmp/sales-swap-race.log
+              echo "::error::the swap survived mutation $m -- the race it prevents is untested"
+              exit 1
+            fi
+            grep -q "$want" /tmp/sales-swap-race.log || { cat /tmp/sales-swap-race.log; echo "::error::$m failed for the wrong reason"; exit 1; }
+            echo "$m failed the race suite, as it must"
+          done
 
       # A concurrency test that cannot fail is the most expensive kind of
       # reassurance: the interleaving still happens, the guards are simply not
@@ -3701,7 +3722,7 @@ jobs:
       - name: Execute Shopify live refresh regressions
         run: |
           node scripts/tests/shopify-live-refresh-database.test.mjs
-          for m in settlenow nodedupe anyowner syncoffcounts capforever alwayskick invokerview viewnofilter nomove queuegrant stategrant anyoldclaim keepunclaimable pendinganyday; do
+          for m in settlenow nodedupe anyowner syncoffcounts capforever alwayskick invokerview viewnofilter nomove queuegrant stategrant anyoldclaim keepunclaimable pendinganyday swapkeepsnone swapanyshop swapanyday stagestays stagegrant staleoverwrites; do
             if SHOPIFY_LIVE_DB_MUTATION="$m" node scripts/tests/shopify-live-refresh-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

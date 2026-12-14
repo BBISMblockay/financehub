@@ -42,7 +42,8 @@ import { dirname, join } from 'node:path';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MUT = process.env.SHOPIFY_WEBHOOK_MUTATION || '';
 const MUTS = ['anysignature', 'utcday', 'retryisnews', 'stampanyway', 'anycaller', 'anyoldday',
-  'anytenant', 'noplan', 'statefail', 'nowarm', 'shortlease', 'anyoldmark', 'quietlease'];
+  'anytenant', 'noplan', 'statefail', 'nowarm', 'shortlease', 'anyoldmark', 'quietlease',
+  'clientdelete', 'noswap'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 // The lib and the handler are loaded from a temp copy, so a mutation can be
@@ -96,6 +97,31 @@ if (MUT === 'nowarm') {
     const from = '  await cacheLiveSkuMeta(supabase, connection, skuMeta);';
     assert.ok(src.includes(from), 'mutation anchor missing: the nightly catalogue warm-up');
     return src.replace(from, '  // the nightly warm-up, removed');
+  };
+}
+if (MUT === 'clientdelete') {
+  // The fault itself: delete through PostgREST, then upsert in chunks. Each is
+  // its own transaction, so the day is visibly half-built in between.
+  coreMutation = (src) => {
+    const from = `    rowsUpserted += await swapSalesDayRows(supabase, connection, {
+      rows: keepRows, start: run.start, end: run.end,
+    });`;
+    assert.ok(src.includes(from), 'mutation anchor missing: the atomic swap');
+    return src.replace(from, `    await supabase.from('sales_by_day').delete()
+      .eq('company_entity_id', connection.company_entity_id)
+      .eq('shop_domain', connection.shop_domain)
+      .eq('source', SOURCE).gt('total_orders', 0)
+      .gte('day_date', run.start).lte('day_date', run.end);
+    rowsUpserted += await upsertInChunks(supabase, 'sales_by_day', keepRows, 'row_hash');`);
+  };
+}
+if (MUT === 'noswap') {
+  // Staged and never swapped in: the day keeps its OLD rows for ever and
+  // nothing says so, because staging succeeded.
+  coreMutation = (src) => {
+    const from = "  const { error } = await supabase.rpc('shopify_commit_sales_day_rebuild', {";
+    assert.ok(src.includes(from), 'mutation anchor missing: the swap call');
+    return src.replace(from, "  const { error } = await Promise.resolve({ error: null }) && { error: null };\n  if (false) await supabase.rpc('shopify_commit_sales_day_rebuild', {");
   };
 }
 if (MUT === 'anyoldmark') {
@@ -792,6 +818,139 @@ check('15 a run that lost its lease says so', async () => {
     row: { connection_id: 'c1', day_date: '2026-12-13', company_entity_id: 'a' }, owner: 'runner',
   });
   assert.equal(out.lease_lost, true, 'a stolen lease is still invisible: attempts climb and nothing says why');
+});
+
+// 16 ── a day is replaced in ONE transaction --------------------------------
+check('16 a rebuild stages its rows and swaps them in; it never deletes the day itself', async () => {
+  // The fault this check exists for: delete-then-upsert-in-chunks through
+  // PostgREST is several transactions, so between them the day is genuinely
+  // incomplete to every reader. Dec 13 was read at $87,750 against a real
+  // $135,669 on 2026-12-14, which is what put a false "-$48k" on the page.
+  const connection = {
+    id: 'c1', shop_domain: 'one.myshopify.com', access_token: 't', company_entity_id: 'a',
+    scopes_granted: ['read_orders', 'read_all_orders', 'read_products', 'read_inventory', 'read_locations'],
+    meta: { shop_plan: { partner_development: false, read_at: new Date().toISOString() } },
+  };
+  const staged = [];
+  const rpcs = [];
+  const forbidden = [];
+  const db = {
+    rpc: async (name, args) => { rpcs.push({ name, args }); return { data: {}, error: null }; },
+    from: (table) => ({
+      insert: async (payload) => { staged.push({ table, payload }); return { error: null }; },
+      upsert: async (payload) => { staged.push({ table, payload, upsert: true }); return { error: null }; },
+      delete: () => {
+        forbidden.push(table);
+        const chain = new Proxy({}, { get: () => () => chain });
+        return chain;
+      },
+    }),
+  };
+  const rows = [
+    { row_hash: 'h1', day_date: '2026-12-13', total_orders: 1, total_sales: 100 },
+    { row_hash: 'h2', day_date: '2026-12-13', total_orders: 0, total_sales: -10 },
+  ];
+  const written = await core.swapSalesDayRows(db, connection, {
+    rows, start: '2026-12-13', end: '2026-12-13', syncedAt: '2026-12-14T06:00:00Z',
+    token: '00000000-0000-4000-8000-000000000001',
+  });
+
+  assert.equal(written, 2);
+  assert.deepEqual(forbidden, [], 'the client deleted the day itself, so a reader can still see it half-built');
+  assert.equal(staged.length, 1, 'the rows were not staged in one write');
+  assert.equal(staged[0].table, 'sales_by_day_rebuild');
+  assert.ok(!staged[0].upsert, 'staging has no conflict target and wants none');
+  assert.equal(staged[0].payload.length, 2);
+  assert.equal(staged[0].payload[0].token, '00000000-0000-4000-8000-000000000001');
+  assert.deepEqual(staged[0].payload[0].row, rows[0], 'the row goes to the database as the client built it');
+
+  assert.equal(rpcs.length, 1, 'nothing swapped the staged rows in');
+  assert.equal(rpcs[0].name, 'shopify_commit_sales_day_rebuild');
+  assert.deepEqual(rpcs[0].args, {
+    p_token: '00000000-0000-4000-8000-000000000001',
+    p_company: 'a',
+    p_shop: 'one.myshopify.com',
+    p_source: 'shopify_api',
+    p_start: '2026-12-13',
+    p_end: '2026-12-13',
+    // The fetch these rows came from: a day already rebuilt from a NEWER fetch
+    // must be left alone, however the two runs are ordered.
+    p_synced_at: '2026-12-14T06:00:00Z',
+  });
+});
+
+check('16 a day whose orders all went away is still emptied, and a failed swap is loud', async () => {
+  const connection = { id: 'c1', shop_domain: 'one.myshopify.com', company_entity_id: 'a' };
+  const rpcs = [];
+  const db = {
+    rpc: async (name, args) => { rpcs.push(args); return { data: {}, error: null }; },
+    from: () => { throw new Error('nothing may be written when there is nothing to stage'); },
+  };
+  const written = await core.swapSalesDayRows(db, connection, { rows: [], start: '2026-12-13', end: '2026-12-13' });
+  assert.equal(written, 0);
+  assert.equal(rpcs.length, 1,
+    'with nothing to stage the swap was skipped, so a day whose orders were all cancelled keeps its old rows for ever');
+
+  const broken = {
+    rpc: async () => ({ data: null, error: { message: 'deadlock detected' } }),
+    from: () => ({ insert: async () => ({ error: null }) }),
+  };
+  await assert.rejects(
+    () => core.swapSalesDayRows(broken, connection, { rows: [{ row_hash: 'h' }], start: '2026-12-13', end: '2026-12-13' }),
+    /rebuild swap failed: deadlock detected/,
+    'a swap that failed was reported as a rebuilt day',
+  );
+});
+
+check('16 the rebuild itself goes through the swap, with nothing deleted on the way', async () => {
+  // End to end through rebuildSalesDays, with Shopify answering "no orders" --
+  // which is still a rebuild: the window's rows must go, and they must go in
+  // the same transaction as whatever replaces them.
+  const connection = {
+    id: 'c1', shop_domain: 'one.myshopify.com', access_token: 't', company_entity_id: 'a',
+    scopes_granted: ['read_orders', 'read_all_orders', 'read_products', 'read_inventory', 'read_locations'],
+    meta: { shop_plan: { partner_development: false, read_at: new Date().toISOString() } },
+  };
+  const deletes = [];
+  const rpcs = [];
+  const db = {
+    rpc: async (name, args) => { rpcs.push({ name, args }); return { data: {}, error: null }; },
+    from: (table) => ({
+      insert: async () => ({ error: null }),
+      upsert: async () => ({ error: null }),
+      select: () => ({ eq: () => ({ eq: () => ({ limit: async () => ({ data: [], error: null }) }) }) }),
+      delete: () => {
+        deletes.push(table);
+        const chain = new Proxy({}, { get: () => () => chain });
+        return chain;
+      },
+    }),
+  };
+  const syncedAt = new Date().toISOString();
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => new Response(JSON.stringify({ orders: [] }), {
+    status: 200, headers: { 'content-type': 'application/json' },
+  });
+  let out;
+  try {
+    out = await core.rebuildSalesDays(db, connection, {
+      dates: ['2026-12-13'], batchId: 'b', syncedAt,
+      headers: {}, base: 'https://one.myshopify.com/admin/api/2026-10',
+      locationContext: { dbLocationMap: new Map() }, skuMeta: new Map(),
+    });
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+
+  assert.equal(out.days_rebuilt, 1);
+  assert.deepEqual(deletes.filter((t) => t === 'sales_by_day'), [],
+    'the rebuild deleted the day through PostgREST, so a reader can see it emptied before it is refilled');
+  const swaps = rpcs.filter((r) => r.name === 'shopify_commit_sales_day_rebuild');
+  assert.equal(swaps.length, 1, 'the window was never swapped');
+  assert.equal(swaps[0].args.p_start, '2026-12-13');
+  assert.equal(swaps[0].args.p_end, '2026-12-13');
+  assert.equal(swaps[0].args.p_synced_at, syncedAt,
+    'the swap was not told which fetch it is carrying, so a slower older run can overwrite a newer day');
 });
 
 let failed = 0;
