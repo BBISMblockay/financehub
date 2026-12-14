@@ -391,6 +391,19 @@ export const CAPABILITY_REGISTRY = {
     inputs: [],
   },
 
+  // An email to an affiliate already in the program, written once in Studio
+  // and filled in per person there. The row holds the message as it is sent;
+  // nothing is minted or attached.
+  send_affiliate_message: {
+    capability: 'send_affiliate_message',
+    noun: 'email to an affiliate',
+    verb: 'Send',
+    needs_write_tool: true,
+    shape: WRITE_SHAPES.message,
+    target: { table: 'affiliate_messages' },
+    inputs: [],
+  },
+
   // The second kind of write, and the test of whether any of this is generic:
   // a SILO task pushed into whatever tracker the workspace connected. There is
   // no vendor here and no workflow of its own -- it declares a shape, a target

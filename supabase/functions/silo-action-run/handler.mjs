@@ -419,6 +419,11 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
           action, caller, admin, fetchImpl, now, userId: identity.user.id,
         }), { caller, actionId: action.id });
       }
+      if (action.capability === 'send_affiliate_message') {
+        return await reportIfFailed(await sendAffiliateMessage({
+          action, caller, admin, fetchImpl, now, userId: identity.user.id,
+        }), { caller, actionId: action.id });
+      }
       // A change to one of SILO's OWN records. No connected system, no
       // credential: the database function does the update under this person's
       // own token, against the column the capability declares, and settles the
@@ -770,6 +775,7 @@ async function draftAction(options) {
   if (!capability) throw new Refusal('SILO has nothing it can prepare for that yet.', 400);
   if (capability.capability === 'create_tracker_issue') return draftTrackerIssue({ ...options, capability });
   if (capability.capability === 'send_affiliate_outreach') return draftOutreachEmail({ ...options, capability });
+  if (capability.capability === 'send_affiliate_message') return draftAffiliateMessage({ ...options, capability });
   if (capability.capability !== 'send_po_email') {
     throw new Refusal('SILO has nothing it can prepare for that yet.', 400);
   }
@@ -820,7 +826,7 @@ async function redraftAction({ actionId, caller, admin, userId, now }) {
   });
 }
 
-const CODE_CAPABILITIES = new Set(['send_po_email', 'create_tracker_issue', 'file_invoice_as_payment_request', 'send_affiliate_outreach']);
+const CODE_CAPABILITIES = new Set(['send_po_email', 'create_tracker_issue', 'file_invoice_as_payment_request', 'send_affiliate_outreach', 'send_affiliate_message']);
 
 /** The capability row, read as the CALLER so a workspace that cannot see the
  *  contract gets nothing. Null where the name is not a capability at all. */
@@ -1599,6 +1605,111 @@ async function draftPoEmail({ capability, targetRef, inputs, saveInputs, note, c
 // The card carries the {signup_link} placeholder; the runner fills it.
 export const SIGNUP_LINK = '{signup_link}';
 
+/**
+ * The mailbox a Studio send goes out from. The exact one Studio showed, by
+ * id: a label can name two. A mailbox signed out at its vendor is never sent
+ * from (review of #1668).
+ */
+async function pickMailbox(caller, inputs) {
+  const connections = await readConnections(caller);
+  const wantId = String(inputs?.connection_id || '').trim();
+  let pool = connections.filter((c) => !c.needs_reauth);
+  if (wantId) {
+    const exact = connections.find((c) => c.id === wantId);
+    if (!exact) throw new Refusal('That mailbox is no longer connected here. Reload and pick again.', 409);
+    if (exact.needs_reauth) throw new Refusal(`${exact.label} needs you to sign in again before SILO can send from it.`, 409);
+    pool = [exact];
+  }
+  const sending = resolveWriteTool(pool, { label: wantId ? undefined : inputs?.connection, shape: WRITE_SHAPES.message });
+  if (!sending.ok) throw new Refusal(`${sending.reason}.`, 409, sending.choices);
+  return sending;
+}
+
+/**
+ * EMAIL TO AN AFFILIATE ALREADY IN THE PROGRAM (20261214230000). The row was
+ * queued in Studio, as the person, to the address SILO holds for that
+ * affiliate; this puts the exact send in front of them as a card.
+ */
+async function draftAffiliateMessage({ capability, targetRef, inputs, note, caller, userId }) {
+  if (!/^[0-9a-f-]{36}$/i.test(targetRef || '')) throw new Refusal('Say which message.', 400);
+  const { data: msg, error } = await caller
+    .from('affiliate_messages')
+    .select('id,company_entity_id,program_id,affiliate_id,state,recipient_email,subject,body')
+    .eq('id', targetRef)
+    .maybeSingle();
+  if (error || !msg) throw new Refusal('That message is not available in this workspace.', 404);
+  if (!['queued', 'failed'].includes(msg.state)) {
+    throw new Refusal(msg.state === 'unknown' || msg.state === 'sending'
+      ? 'SILO cannot tell whether that one went out, so it will not send it again. Check your sent mail.'
+      : `That message is already ${msg.state}.`, 409);
+  }
+  const unknownSend = await findUnknownAttempt({ caller, capability: capability.capability, targetId: msg.id });
+  if (unknownSend) return unknownAttemptReply(unknownSend, { what: msg.recipient_email });
+
+  const sending = await pickMailbox(caller, inputs);
+  const draft = {
+    to: String(msg.recipient_email || '').trim().toLowerCase(),
+    subject: String(msg.subject || '').trim(),
+    body: String(msg.body || ''),
+    sender: String(sending.connection.sender_address || '').trim().toLowerCase(),
+  };
+  if (!draft.to || !draft.subject || !draft.body.trim()) throw new Refusal('That message has no address, subject or wording.', 422);
+  if (toolTakesSender(sending.schema) && !draft.sender) {
+    throw new Refusal(`${sending.connection.label} needs a sending address. Set it in Ask SILO, then send again.`, 409);
+  }
+  const built = buildToolArguments({
+    schema: sending.schema,
+    draft,
+    shape: WRITE_SHAPES.message,
+    purpose: 'Writing to an affiliate of a program, on behalf of the business that connected this account.',
+    defaults: (sending.connection.tool_defaults || {})[sending.tool] || null,
+  });
+  if (!built.ok) throw new Refusal(`${built.reason}.`, 422);
+  const check = checkRecipients(built.arguments, { to: draft.to, cc: [], body: draft.body });
+  if (!check.ok) throw new Refusal(`${check.reason}. Nothing was proposed.`, 422);
+
+  await caller.rpc('silo_action_expire_stale');
+  const title = `Email ${draft.to}`;
+  const { data: proposed, error: proposeError } = await caller
+    .from('silo_action_requests')
+    .insert({
+      company_entity_id: msg.company_entity_id,
+      capability: capability.capability,
+      title,
+      detail: {
+        tool_name: sending.tool,
+        arguments: built.arguments,
+        to: draft.to,
+        subject: draft.subject,
+        connection_label: sending.connection.label,
+        note,
+        built_by: 'silo',
+      },
+      target_table: 'affiliate_messages',
+      target_id: msg.id,
+      connection_id: sending.connection.id,
+      requested_by: userId,
+    })
+    .select('id,expires_at')
+    .maybeSingle();
+  if (proposeError || !proposed) {
+    throw new Refusal(`That could not be put in front of you -- ${proposeError?.message || 'SILO refused the proposal'}. Nothing was proposed.`, 409);
+  }
+  return reply({
+    ok: true,
+    action: {
+      id: proposed.id,
+      capability: capability.capability,
+      title,
+      to: draft.to,
+      subject: draft.subject,
+      body: draft.body,
+      via: sending.connection.label,
+      expires_at: proposed.expires_at ?? null,
+    },
+  });
+}
+
 async function draftOutreachEmail({ capability, targetRef, inputs, note, caller, userId }) {
   if (!/^[0-9a-f-]{36}$/i.test(targetRef || '')) throw new Refusal('Say which outreach message.', 400);
   const { data: msg, error } = await caller
@@ -1618,19 +1729,7 @@ async function draftOutreachEmail({ capability, targetRef, inputs, note, caller,
   const unknownSend = await findUnknownAttempt({ caller, capability: capability.capability, targetId: msg.id });
   if (unknownSend) return unknownAttemptReply(unknownSend, { what: msg.recipient_email });
 
-  // The exact mailbox Studio showed, by id: a label can name two. A mailbox
-  // signed out at its vendor is never sent from (review of #1668).
-  const connections = await readConnections(caller);
-  const wantId = String(inputs?.connection_id || '').trim();
-  let pool = connections.filter((c) => !c.needs_reauth);
-  if (wantId) {
-    const exact = connections.find((c) => c.id === wantId);
-    if (!exact) throw new Refusal('That mailbox is no longer connected here. Reload and pick again.', 409);
-    if (exact.needs_reauth) throw new Refusal(`${exact.label} needs you to sign in again before SILO can send from it.`, 409);
-    pool = [exact];
-  }
-  const sending = resolveWriteTool(pool, { label: wantId ? undefined : inputs?.connection, shape: WRITE_SHAPES.message });
-  if (!sending.ok) throw new Refusal(`${sending.reason}.`, 409, sending.choices);
+  const sending = await pickMailbox(caller, inputs);
 
   const body = String(msg.body || '');
   const draft = {
@@ -2964,6 +3063,116 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
 // mailbox is called; then, only on its own message id, the message is marked
 // sent. A send that certainly did not happen hands the link back. One whose
 // outcome is unknown keeps it: the email may be in their inbox with that link.
+/**
+ * Sends one queued email to an affiliate from the approver's own mailbox.
+ * The row is claimed as the PERSON (address re-checked, held as 'sending'),
+ * the approved arguments are checked against the row, and the row is settled
+ * sent only with the mailbox's proof; a certain failure leaves it to try
+ * again, an unconfirmed one never.
+ */
+async function sendAffiliateMessage({ action, caller, admin, fetchImpl, now, userId }) {
+  const detail = action.detail || {};
+  const toolName = String(detail.tool_name || '').trim();
+  const args = detail.arguments;
+  if (!toolName || !args || typeof args !== 'object') {
+    throw new Refusal('That action is missing the tool and arguments it was approved with.', 422);
+  }
+  const { connection, token: sendToken } = await loadWriteConnection({
+    action, admin, fetchImpl, now, userId, toolName,
+  });
+  const idempotencyKey = `action:${action.id}`;
+  const { data: started, error: runError } = await admin.rpc('silo_action_run_start', {
+    p_company: action.company_entity_id,
+    p_action_id: action.id,
+    p_connection_id: connection.id,
+    p_tool_name: toolName,
+    p_idempotency_key: idempotencyKey,
+  });
+  if (runError || !started?.run_id) throw new Refusal('That action could not be started. Nothing was sent.', 500);
+  if (started.acquired === false) {
+    const settled = started.outcome && started.outcome !== 'running';
+    return reply({
+      ok: false,
+      status: settled ? 'done_elsewhere' : 'in_flight',
+      action_id: action.id,
+      outcome: settled ? started.outcome : 'in_flight',
+      message: settled
+        ? 'This email was already attempted. SILO did not send it again.'
+        : 'This email is already being sent, so SILO did not send a second one.',
+    }, 409);
+  }
+  const runId = started.run_id;
+  const settleRun = (outcome, extra = {}) => admin.rpc('silo_action_run_settle', {
+    p_run_id: runId, p_outcome: outcome, p_evidence: extra.evidence ?? null, p_error: extra.error ?? null,
+    p_result: extra.result ?? null, p_as_of: now().toISOString(),
+  });
+  const settleRow = async (outcome, { evidence = null, error = null } = {}) => {
+    const { error: rowError } = await caller.rpc('silo_action_affiliate_message_settle', {
+      p_action_id: action.id, p_outcome: outcome, p_evidence: evidence, p_sent_via: connection.label, p_error: error,
+    });
+    return !rowError;
+  };
+
+  const { data: claim, error: claimError } = await caller.rpc('silo_action_affiliate_message_claim', { p_action_id: action.id });
+  if (claimError || !claim?.to) {
+    const why = String(claimError?.message || 'the message is no longer waiting').replace(/^[a-z_]+: /, '');
+    await settleRun('error', { error: why });
+    return reply({ ok: false, status: 'failed', action_id: action.id, outcome: 'error', message: `Nothing was sent: ${why}.` }, 422);
+  }
+  // What was approved must still be what the row says, to the row's address.
+  const check = checkRecipients(args, { to: claim.to, cc: [], body: String(claim.body || '') });
+  if (!check.ok) {
+    await settleRow('failed', { error: check.reason });
+    await settleRun('error', { error: check.reason });
+    return reply({ ok: false, status: 'failed', action_id: action.id, outcome: 'error', message: `Nothing was sent: ${check.reason}.` }, 422);
+  }
+
+  let outcome;
+  try {
+    outcome = await callTool({
+      admin, connectionId: connection.id, fetchImpl,
+      url: connection.server_url, token: credentialFor(connection, sendToken),
+      toolName, args, requestId: idempotencyKey, timeoutMs: 25000,
+    });
+  } catch (error) {
+    const verdict = classifyCallFailure(error);
+    const message = error instanceof McpError ? error.message : `the send failed: ${String(error?.message || error)}`;
+    if (verdict.phase === 'connect' && (error?.status === 401 || error?.status === 403)) {
+      await markNeedsReauth({ admin, connection, reason: message, now });
+    }
+    await settleRow(verdict.certain ? 'failed' : 'unknown', { error: message });
+    await settleRun(verdict.outcome, { error: verdict.certain ? message : `not confirmed either way: ${message}` });
+    return reply({
+      ok: false,
+      status: verdict.certain ? 'failed' : 'unknown',
+      action_id: action.id,
+      outcome: verdict.outcome,
+      message: verdict.certain
+        ? `Nothing was sent: ${message}.`
+        : `${connection.label} did not confirm, so SILO cannot say whether it went out. Check your sent mail before trying again.`,
+    }, 502);
+  }
+
+  const proof = outcome.proof || { ok: false, reason: 'the server returned nothing SILO could read as proof' };
+  if (!proof.ok) {
+    await settleRow('unknown', { error: `not confirmed as sent: ${proof.reason}` });
+    await settleRun('error', { error: `not confirmed as sent: ${proof.reason}`, result: { via: connection.label, tool: toolName } });
+    return reply({
+      ok: false, status: 'failed', action_id: action.id, outcome: 'unconfirmed',
+      message: `${connection.label} did not confirm a send. Check your sent mail before trying again.`,
+    }, 502);
+  }
+  if (!(await settleRow('sent', { evidence: proof.messageId }))) {
+    await settleRun('error', { evidence: proof.messageId, error: 'sent, but SILO could not record it' });
+    return reply({
+      ok: false, status: 'failed', action_id: action.id, outcome: 'sent_not_recorded', evidence: proof.messageId,
+      message: `The email was sent (${proof.messageId}) but SILO could not record it. Do not send it again.`,
+    }, 502);
+  }
+  await settleRun('ok', { evidence: proof.messageId, result: { via: connection.label, tool: toolName } });
+  return reply({ ok: true, status: 'done', action_id: action.id, evidence: proof.messageId, via: connection.label });
+}
+
 async function sendOutreachEmail({ action, caller, admin, fetchImpl, now, userId }) {
   const detail = action.detail || {};
   const toolName = String(detail.tool_name || '').trim();
