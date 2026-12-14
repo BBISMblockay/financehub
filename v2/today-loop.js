@@ -153,7 +153,7 @@
     host.textContent = '';
     host.className = 'tc-map';
     host.hidden = true;
-    var stageBox = el('div', 'tc-map-stage');
+    var stageBox = L.stageBox = el('div', 'tc-map-stage');
     L.svgEl = svg('svg', { viewBox: VB.join(' '), role: 'img', 'aria-label': 'The business as loops within one loop', class: 'tc-map-svg' });
     L.ring = svg('ellipse', { cx: CX, cy: CY, rx: RX, ry: RY, class: 'tc-map-ring' });
     L.svgEl.appendChild(L.ring);
@@ -230,7 +230,10 @@
     var m = model(stories, areas);
     m.drawn.forEach(function (a, i) { a.rankOf = i; });
     L.last = m;
-    L.host.hidden = !m.drawn.length;
+    // The quiet line is part of the answer: a workspace whose every story is
+    // small still sees them named, only the picture is left out.
+    L.host.hidden = !m.drawn.length && !m.quiet.length;
+    L.stageBox.hidden = !m.drawn.length;
     // Areas that left the loop fade out where they stand, then go.
     var keep = {};
     m.drawn.forEach(function (a) { keep[a.key] = true; });
@@ -251,7 +254,7 @@
       var ax = w.a.area.x + pa[0], ay = w.a.area.y + pa[1], bx = w.b.area.x + pb[0], by = w.b.area.y + pb[1];
       var mx = (ax + bx) / 2, my = (ay + by) / 2, cx = mx + (mx - CX) * -0.3, cy = my + (my - CY) * -0.3;
       L.layerX.appendChild(svg('path', { class: 'tc-wire', d: 'M' + ax.toFixed(1) + ' ' + ay.toFixed(1) + ' Q' + cx.toFixed(1) + ' ' + cy.toFixed(1) + ' ' + bx.toFixed(1) + ' ' + by.toFixed(1) }));
-      var name = L.nameOf(w.rec);
+      var name = L.nameOf(w.rec) || w.rec.key;
       if (name) {
         var t = svg('text', { class: 'tc-wire-t', x: ((ax + 2 * cx + bx) / 4).toFixed(1), y: ((ay + 2 * cy + by) / 4).toFixed(1), 'text-anchor': 'middle' });
         t.textContent = String(name).length > 28 ? String(name).slice(0, 27) + '…' : String(name);

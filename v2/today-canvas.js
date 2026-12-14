@@ -868,6 +868,9 @@
     rest.textContent = '';
     var list = live();
     var quiet = ranked().length - list.length;
+    // Zoomed into one loop, the page is that loop: its biggest story leads.
+    var shown = S.focus ? list.filter(function (e) { return areaOf(e) === S.focus; }) : list;
+    if (!shown.length) shown = list;
     if (!list.length) {
       if (pending) {
         head.appendChild(el('div', 'tc-empty', 'Reading the business…'));
@@ -879,7 +882,7 @@
           : 'Nothing these checks watch needs you right now.'));
       }
     } else {
-      var lead = list[0];
+      var lead = shown[0];
       var top = el('section', 'tc-top');
       var words = el('div', 'tc-top-words');
       words.appendChild(el('h2', 'tc-headline', lead.rows[0].headline));
@@ -900,13 +903,13 @@
       g1.appendChild(story(lead, true));
       head.appendChild(g1);
       // The rest: every live story, or only the zoomed area's.
-      var others = list.slice(1).filter(function (e) { return !S.focus || areaOf(e) === S.focus; });
+      var others = shown.slice(1);
       if (others.length) {
         var g2 = el('div', 'tc-stories');
         others.forEach(function (e) { g2.appendChild(story(e, false)); });
         rest.appendChild(g2);
       } else if (S.focus) {
-        rest.appendChild(el('div', 'tc-quiet bcn-mono', 'The lead is this loop\'s only story.'));
+        rest.appendChild(el('div', 'tc-quiet bcn-mono', 'This is the loop\'s only story.'));
       }
     }
     if (LOOP() && mapHost) {
@@ -946,6 +949,8 @@
     if (LOOP()) {
       LOOP().mount(stage.querySelector('[data-map]'), {
         onFocus: function (key) { S.focus = key; render(); },
+        // The card's name once it is read; the loop falls back to the
+        // record's own key until then, or for good when it cannot be read.
         nameOf: function (rec) { var c = S.cards[rec.type + '|' + rec.key]; return c && c.name ? c.name : null; }
       });
       LOOP().bannersMount(banners, S.company && S.company.id);

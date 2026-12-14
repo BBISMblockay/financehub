@@ -62,12 +62,21 @@ const MUTATIONS = {
   reattach: ['/today-loop.js', '    var keep = {};\n    m.drawn.forEach(function (a) { keep[a.key] = true; });',
     '    var keep = {};\n    while (L.layerA.firstChild) L.layerA.removeChild(L.layerA.firstChild);\n    m.drawn.forEach(function (a) { keep[a.key] = true; });'],
   stalespot: ['/today-loop.js', 'g.__born = false; g.style.transform = g.__to;', "g.__born = false; g.style.transform = 'translate(500px,280px)';"],
-  nofocusfilter: ['/today-canvas.js', "      var others = list.slice(1).filter(function (e) { return !S.focus || areaOf(e) === S.focus; });",
-    '      var others = list.slice(1);'],
+  nofocusfilter: ['/today-canvas.js', '    var shown = S.focus ? list.filter(function (e) { return areaOf(e) === S.focus; }) : list;',
+    '    var shown = list;'],
   nobanner: ['/today-loop.js', '    if (!B.host || !result.events.length) return;', '    return;'],
   // A check that failed announced as having gone quiet.
   failgone: ['/today-loop.js', '        if (k in now || failedKeys[k]) return;', '        if (k in now) return;'],
   // The answer itself remembered in the browser, readable after sign-out.
+  // Zoomed into a loop, but another loop's story still leads the page.
+  focuslead: ['/today-canvas.js', '      var lead = shown[0];', '      var lead = list[0];',
+    '      var others = shown.slice(1);', '      var others = list.slice(1).filter(function (e) { return !S.focus || areaOf(e) === S.focus; });'],
+  // Every story small: the loop hidden and the quiet line with it.
+  quiethidden: ['/today-loop.js', '    L.host.hidden = !m.drawn.length && !m.quiet.length;', '    L.host.hidden = !m.drawn.length;'],
+  // A hand-off whose record has no card drawn as an unnamed line.
+  wirenolabel: ['/today-loop.js', '      var name = L.nameOf(w.rec) || w.rec.key;', '      var name = L.nameOf(w.rec);'],
+  // The loop's own display rule beating [hidden]: an empty box on the page.
+  hiddenbeaten: ['/today-canvas.css', '.tc-map[hidden], .tc-map-stage[hidden] { display: none; }', ''],
   seenraw: ['/today-loop.js', '    stories.forEach(function (s) { now[s.check.check_key] = digest(s.rows[0].watch); });',
     '    stories.forEach(function (s) { now[s.check.check_key] = String(s.rows[0].watch); });'],
   fullpage: ['/today-canvas.js', "    if (r.data.length >= 1000) throw new Error('Check returned a full page');", ''],
@@ -183,6 +192,7 @@ const ANSWERS = (args) => {
   if (s.includes('DEPTH')) {
     return [0, 1, 2].map((i) => head({
       headline: 'Discounts ran 18.5% of gross this week against 15.6% last year.',
+      records: [{ type: 'vendor', key: 'Only here' }],
       stake_usd: 75442, stake_label: '$75,442 over 30 days', watch: '18.5', open_href: 'https://evil.example/x',
       day: '2026-12-0' + (i + 1), pct: 18 + i, last_year_pct: 15,
     }));
@@ -336,9 +346,10 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
       stock: +document.querySelector('[data-area="stock"] .tc-area-ring').getAttribute('r'),
       sales: +document.querySelector('[data-area="sales"] .tc-area-ring').getAttribute('r') }));
     R.ok('the biggest stake draws biggest', radii.stock > radii.sales, JSON.stringify(radii));
-    R.eq(await page.locator('.tc-wire').count(), 1, 'one hand-off: the only record two areas share');
+    R.eq(await page.locator('.tc-wire').count(), 2, 'two hand-offs: the two records drawn areas share, and no more');
     R.has(await text(page, '.tc-map-wires'), "O'Brien-K3", 'labelled with the record it is');
-    R.eq(await text(page, '.tc-hub-v'), '4 loops · 1 shared record');
+    R.has(await text(page, '.tc-map-wires'), 'Only here', 'a record with no card is labelled with its own key');
+    R.eq(await text(page, '.tc-hub-v'), '4 loops · 2 shared records');
     await page.waitForTimeout(900);
     const spot = await page.$eval('[data-area="stock"]', (g) => g.style.transform);
     R.ok('the heaviest area has left the hub for its place on the loop', !/500px,\s*280px/.test(spot), spot);
@@ -352,10 +363,13 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     R.test('tapping an area zooms into its loop and filters the stories', async () => {});
     await page.dispatchEvent('[data-area="marketing"]', 'click');
     await page.waitForFunction(() => !document.querySelector('.tc-map-back').hidden);
-    R.ok('only the zoomed area\'s stories stay below the lead',
-      await page.locator('.tc-stage-rest [data-check="odd.shape"]').count() === 0
-      && await page.locator('.tc-stage-rest [data-check="marketing.depth"]').count() === 1);
+    R.ok('only the zoomed area\'s stories are on the page',
+      await page.locator('[data-check="odd.shape"]').count() === 0
+      && await page.locator('.tc-stage-head [data-check="marketing.depth"]').count() === 1);
     R.has(await text(page, '.tc-map-side'), 'Marketing and ads loop');
+    R.eq(await text(page, '.tc-headline'), 'Discounts ran 18.5% of gross this week against 15.6% last year.',
+      'zoomed in, the loop\'s own biggest story leads the page');
+    R.eq(await page.locator('[data-check="stock.runway"]').count(), 0, 'and another loop\'s story is not shown as its lead');
     R.eq(await page.getAttribute('.tc-map-side .tc-open', 'href'), '/v2/marketing-overview.html', 'it opens the page that owns the area');
     await page.click('.tc-map-back');
     await page.waitForFunction(() => document.querySelector('.tc-map-back').hidden);
@@ -476,6 +490,22 @@ const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
     await bad.waitForTimeout(1600);
     R.eq(await bad.locator('.tc-banner--gone').count(), 0, 'a check that failed is never announced as gone quiet');
     await bad.close();
+
+    // ── 10b: every story small ─────────────────────────────────────────
+    R.test('when every story is small, the quiet line still names them', async () => {});
+    const TINY_ONLY = (args) => (String(args.query).includes('TINY')
+      ? [{ headline: 'Two launch extras have no listing.', stake_usd: 900, stake_label: '$900', watch: '2', records: [],
+        as_of: null, open_href: null, forecast: null }] : []);
+    const small = await suite.open('/v2/today.html', TABLES,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: TINY_ONLY } });
+    R.ok('the loop picture is left out', await small.locator('.tc-map-stage').isHidden());
+    R.has(await text(small, '.tc-map-side'), 'Small and not drawn: Launches $900', 'the small story is still named');
+    R.ok('and the line is on screen', await small.locator('.tc-side-quiet').isVisible());
+    await small.close();
+    const none = await suite.open('/v2/today.html', TABLES,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: () => [] } });
+    R.ok('with no story at all, no empty loop box is left on the page', await none.locator('.tc-map').isHidden());
+    await none.close();
 
     // ── 8: listing match ───────────────────────────────────────────────
     R.test('the listing match never confirms a tie, and says how many', async () => {});

@@ -175,6 +175,8 @@
   border-radius: var(--bcn-radius); box-shadow: var(--bcn-shadow); overflow: hidden;
 }
 .tc-map-stage { position: relative; min-width: 0; }
+/* .tc-map sets display, which beats the hidden attribute's own rule. */
+.tc-map[hidden], .tc-map-stage[hidden] { display: none; }
 .tc-map-svg { display: block; width: 100%; height: auto; aspect-ratio: 1000 / 560; }
 .tc-map-ring { fill: none; stroke: var(--bcn-border); stroke-width: 22; opacity: .6; }
 .tc-area-g { cursor: pointer; transition: transform .7s cubic-bezier(.2, .8, .2, 1), opacity .45s; outline: none; }
@@ -264,7 +266,7 @@
   .tc-map { grid-template-columns: minmax(0, 1fr); }
   .tc-map-stage { display: none; }
   .tc-map-list { display: block; }
-  .tc-map-side--whole { display: none; }
+  .tc-map-side--whole .tc-side-h, .tc-map-side--whole .tc-side-list { display: none; }
   .tc-banners { right: 12px; left: 12px; width: auto; bottom: 12px; }
 }
 @media (prefers-reduced-motion: reduce) {
