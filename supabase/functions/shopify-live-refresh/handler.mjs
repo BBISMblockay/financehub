@@ -1,0 +1,180 @@
+// Drains the queue of Shopify days that order webhooks marked dirty.
+//
+// Called twice over: by the database's own minute job (silo_cron_define
+// 'shopify_live_refresh', which is the GUARANTEE) and by shopify-order-webhook
+// off its response path (which is what makes the usual case seconds). Both are
+// the service role; both go through the same claim, so two callers at the same
+// moment take different days rather than the same day twice.
+//
+// WHAT A REBUILD IS. runLiveDayRefresh -> rebuildSalesDays: exactly the code
+// the nightly sync runs, re-fetching those days from Shopify in full and
+// replacing this shop's rows for them. Nothing here computes a total.
+//
+// WHAT IT COSTS. A claimed day is one orders fetch plus the upserts. The
+// store's catalogue (loadSkuMeta) is the expensive read, so it is cached on
+// the connection and reused until it is a day old -- without that, a minute
+// job would walk every product of every store every minute.
+import { timingSafeEqual } from 'node:crypto';
+import {
+  runLiveDayRefresh, serializeSkuMetaCache, deserializeSkuMetaCache, readMeta,
+} from './lib/shopify-sync-core.mjs';
+import { ensureShopifyAccessToken } from './lib/shopify-auth-lib.mjs';
+
+const json = (body, status = 200) => new Response(JSON.stringify(body), {
+  status, headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+});
+
+/** The role a bearer JWT CLAIMS. Unverified on its own -- only ever used to
+ *  decide whether to ask the auth server to verify the token. */
+function claimedRole(token) {
+  try {
+    const part = token.split('.')[1]; if (!part) return null;
+    return JSON.parse(atob(part.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(part.length / 4) * 4, '='))).role ?? null;
+  } catch { return null; }
+}
+
+/** How long a cached catalogue is reused before it is read again. */
+export const SKU_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** How many days one invocation may rebuild, and how long it may spend. A
+ *  function has a wall clock; the queue has the minute job behind it, so
+ *  stopping early costs latency and never work. */
+export const MAX_DAYS_PER_RUN = 3;
+export const BUDGET_MS = 20_000;
+export const LEASE_SECONDS = 180;
+
+export function createLiveRefreshHandler({
+  env = {}, createDb, fetchImpl = fetch, verifyServiceToken = async () => false,
+  now = () => Date.now(), owner = () => crypto.randomUUID(),
+} = {}) {
+  return async function handle(req) {
+    if (req.method === 'OPTIONS') return new Response(null, { status: 204 });
+    if (req.method !== 'POST') return json({ error: 'method_not_allowed' }, 405);
+
+    // TWO callers, two credentials, and nothing else gets in.
+    //
+    //   the database's minute job -- x-silo-cron-key, because silo_cron_call()
+    //     sends that header and NO Authorization at all (which is also why
+    //     this function is in NO_JWT_FUNCTIONS: the gateway would refuse the
+    //     clock before the handler ever ran)
+    //   the webhook's kick -- the service-role key, judged the way every other
+    //     scheduled function judges it: the exact key, or a token that CLAIMS
+    //     service_role and that the auth server then confirms
+    //
+    // A member's own JWT passes the gateway and must not pass this.
+    const cronKey = env.SILO_CRON_KEY || '';
+    const serviceKey = env.SUPABASE_SERVICE_ROLE_KEY || '';
+    const sameSecret = (a, b) => {
+      const x = String(a ?? '');
+      const y = String(b ?? '');
+      if (!x || !y) return false;
+      const enc = new TextEncoder();
+      const left = enc.encode(x);
+      const right = enc.encode(y);
+      return left.length === right.length && timingSafeEqual(left, right);
+    };
+    const provided = req.headers.get('authorization') || '';
+    const token = provided.startsWith('Bearer ') ? provided.slice(7) : '';
+    const byCron = !!cronKey && sameSecret(req.headers.get('x-silo-cron-key'), cronKey);
+    const byService = !!serviceKey && (sameSecret(provided, `Bearer ${serviceKey}`)
+      || (claimedRole(token) === 'service_role' && await verifyServiceToken(token).catch(() => false)));
+    if (!byCron && !byService) return json({ error: 'unauthorized' }, 401);
+
+    const db = createDb();
+    const startedAt = now();
+    const me = owner();
+    const done = [];
+    let claimed = 0;
+
+    while (now() - startedAt < BUDGET_MS && claimed < MAX_DAYS_PER_RUN) {
+      const { data, error } = await db.rpc('shopify_claim_live_refresh', {
+        p_owner: me, p_lease_seconds: LEASE_SECONDS, p_limit: 1,
+      });
+      if (error) return json({ error: 'claim_failed', detail: String(error.message || error).slice(0, 200) }, 503);
+      const row = Array.isArray(data) ? data[0] : data;
+      if (!row) break;
+      claimed += 1;
+      done.push(await refreshOneDay({ db, env, fetchImpl, row, owner: me, now }));
+    }
+
+    // Housekeeping, once an hour rather than once a minute: the delivery log
+    // is a receipt book, not a record anybody reads.
+    if (new Date(startedAt).getUTCMinutes() === 7) {
+      try { await db.rpc('shopify_webhook_prune', { p_days: 3 }); } catch { /* housekeeping never fails a run */ }
+    }
+
+    return json({ ok: true, claimed, days: done, pending_more: claimed >= MAX_DAYS_PER_RUN });
+  };
+}
+
+/** One claimed day. Every exit settles the claim: a day left claimed would sit
+ *  out its whole lease before anything looked at it again. */
+export async function refreshOneDay({ db, env, fetchImpl, row, owner, now = () => Date.now() }) {
+  const day = String(row.day_date).slice(0, 10);
+  const settle = async (ok, error) => {
+    const { error: settleError } = await db.rpc('shopify_finish_live_refresh', {
+      p_connection: row.connection_id, p_day: day, p_owner: owner, p_ok: ok, p_error: error || null,
+    });
+    return settleError ? String(settleError.message || settleError).slice(0, 200) : null;
+  };
+
+  let connection;
+  try {
+    const { data, error } = await db
+      .from('shopify_connections')
+      .select('*')
+      .eq('id', row.connection_id)
+      .maybeSingle();
+    if (error) throw new Error(`connection read failed: ${error.message}`);
+    if (!data) throw new Error('connection is gone');
+    connection = data;
+
+    // A token that has to be minted is minted here, exactly as every other
+    // sync entry point does it: a connection whose credentials have expired
+    // must fail the day, not sync it unauthenticated.
+    // Mutates `connection` in place with the fresh token, exactly as every
+    // other sync entry point calls it.
+    await ensureShopifyAccessToken(db, connection, { env, fetchImpl });
+
+    const meta = readMeta(connection);
+    const cache = meta.live_sku_meta && typeof meta.live_sku_meta === 'object' ? meta.live_sku_meta : null;
+    const cachedAt = Date.parse(cache?.at || '');
+    const fresh = Number.isFinite(cachedAt) && now() - cachedAt < SKU_CACHE_TTL_MS;
+
+    const result = await runLiveDayRefresh(db, connection, {
+      batchId: `live-${day}-${Date.now()}`,
+      days: [day],
+      skuMetaCache: fresh ? deserializeSkuMetaCache(cache.skus) : null,
+    });
+
+    if (result.skipped) {
+      // Nothing to do and nothing wrong: settle it clean rather than leave a
+      // day that will be claimed again every minute for ever.
+      await settle(true, null);
+      return { day, connection_id: row.connection_id, skipped: result.skipped, reason: result.reason || result.missing };
+    }
+
+    if (!fresh && result.caches?.skuMeta) {
+      const skus = serializeSkuMetaCache(result.caches.skuMeta);
+      if (skus) {
+        // Merge rather than replace: the nightly sync writes this same column.
+        const { data: live } = await db.from('shopify_connections').select('meta').eq('id', connection.id).maybeSingle();
+        const merged = { ...(live?.meta && typeof live.meta === 'object' ? live.meta : {}), live_sku_meta: { at: new Date().toISOString(), skus } };
+        await db.from('shopify_connections').update({ meta: merged }).eq('id', connection.id);
+      }
+    }
+
+    const settleError = await settle(true, null);
+    return {
+      day,
+      connection_id: row.connection_id,
+      sales_rows_upserted: result.sales_rows_upserted,
+      orders_upserted: result.orders_upserted,
+      ...(settleError ? { settle_error: settleError } : {}),
+    };
+  } catch (err) {
+    const message = String(err?.message ?? err).slice(0, 300);
+    await settle(false, message);
+    return { day, connection_id: row.connection_id, error: message };
+  }
+}

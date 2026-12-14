@@ -1,0 +1,446 @@
+/* Shopify ORDER webhooks: the shared rules (scripts/lib/shopify-webhooks-lib.mjs)
+ * and the public function that receives a delivery.
+ *
+ * Proven:
+ *   1. Every copy of the lib is byte-identical (each edge function deploys its
+ *      own directory, so a copy that drifts is a function with other rules).
+ *   2. A bad signature is 401 and reaches no database. Everything else that is
+ *      SIGNED is 200 -- Shopify retries anything else for days and eventually
+ *      deletes the subscription.
+ *   3. The body names a DAY and nothing else: the shop's own offset date, never
+ *      a total, never a shifted UTC date.
+ *   4. A retried delivery starts no work.
+ *   5. A recording that failed is the one case that asks Shopify to retry.
+ *   6. Registration: "already been taken" is subscribed; anything refused is
+ *      NOT recorded as registered, so the next run tries again.
+ *   7. needsRegistration: due when never registered, due again after a week,
+ *      never for a paused store or one without read_orders.
+ *
+ * Mutations (each must make this file FAIL):
+ *   SHOPIFY_WEBHOOK_MUTATION=anysignature  the HMAC check always passes
+ *   SHOPIFY_WEBHOOK_MUTATION=utcday        the day is taken in UTC, not the shop's own offset
+ *   SHOPIFY_WEBHOOK_MUTATION=retryisnews   a retried delivery starts a rebuild
+ *   SHOPIFY_WEBHOOK_MUTATION=stampanyway   a refused topic still counts as registered
+ *   SHOPIFY_WEBHOOK_MUTATION=anycaller     the live refresh stops checking who is calling it
+ *
+ * No network, no database. Run: node scripts/tests/shopify-order-webhooks.test.mjs */
+import assert from 'node:assert/strict';
+import { createHmac } from 'node:crypto';
+import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { dirname, join } from 'node:path';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const MUT = process.env.SHOPIFY_WEBHOOK_MUTATION || '';
+const MUTS = ['anysignature', 'utcday', 'retryisnews', 'stampanyway', 'anycaller'];
+if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
+
+// The lib and the handler are loaded from a temp copy, so a mutation can be
+// applied to the real source without touching the working tree.
+const read = (rel) => readFileSync(join(ROOT, rel), 'utf8');
+let libSrc = read('scripts/lib/shopify-webhooks-lib.mjs');
+let handlerSrc = read('supabase/functions/shopify-order-webhook/handler.mjs');
+let authSrc = read('scripts/lib/shopify-auth-lib.mjs');
+let liveSrc = read('supabase/functions/shopify-live-refresh/handler.mjs');
+const swap = (which, from, to) => {
+  const src = which === 'lib' ? libSrc : which === 'handler' ? handlerSrc : authSrc;
+  assert.ok(src.includes(from), `mutation anchor missing: ${from.slice(0, 60)}`);
+  const next = src.replace(from, to);
+  if (which === 'lib') libSrc = next; else if (which === 'handler') handlerSrc = next; else authSrc = next;
+};
+if (MUT === 'anysignature') {
+  swap('auth', 'export async function verifyWebhookHmac(rawBody, header, secrets) {',
+    'export async function verifyWebhookHmac(rawBody, header, secrets) {\n  return true;');
+}
+if (MUT === 'utcday') {
+  // The shop's own offset thrown away: a 9pm order in a UTC-08:00 store moves
+  // to the next day, and that day's sales are rebuilt instead of today's.
+  swap('lib', "  return /^\\d{4}-\\d{2}-\\d{2}/.test(s) ? s.slice(0, 10) : null;",
+    '  return /^\\d{4}-\\d{2}-\\d{2}/.test(s) ? new Date(s).toISOString().slice(0, 10) : null;');
+}
+if (MUT === 'retryisnews') {
+  swap('handler', "if (Number(result.recorded || 0) > 0) waitUntil(kickLiveRefresh({ env, fetchImpl }));",
+    'waitUntil(kickLiveRefresh({ env, fetchImpl }));');
+}
+if (MUT === 'anycaller') {
+  liveSrc = (() => {
+    const from = "    if (!byCron && !byService) return json({ error: 'unauthorized' }, 401);";
+    assert.ok(liveSrc.includes(from), 'mutation anchor missing: the live refresh auth check');
+    return liveSrc.replace(from, '    // the caller check, removed');
+  })();
+}
+if (MUT === 'stampanyway') {
+  swap('lib', "export function allTopicsLive(result, topics = ORDER_WEBHOOK_TOPICS) {\n  if (!result) return false;",
+    'export function allTopicsLive(result, topics = ORDER_WEBHOOK_TOPICS) {\n  return true;\n  // eslint-disable-next-line no-unreachable\n  if (!result) return false;');
+}
+
+const dir = mkdtempSync(join(tmpdir(), 'shopify-order-webhooks-'));
+process.on('exit', () => rmSync(dir, { recursive: true, force: true }));
+writeFileSync(join(dir, 'shopify-webhooks-lib.mjs'), libSrc);
+writeFileSync(join(dir, 'shopify-auth-lib.mjs'), authSrc);
+writeFileSync(join(dir, 'handler.mjs'), handlerSrc);
+const lib = await import(pathToFileURL(join(dir, 'shopify-webhooks-lib.mjs')).href);
+const handlerMod = await import(pathToFileURL(join(dir, 'handler.mjs')).href);
+
+const SECRET = 'shpss_test_secret';
+const ENV = {
+  SHOPIFY_PUBLIC_CLIENT_ID: 'pub', SHOPIFY_PUBLIC_CLIENT_SECRET: SECRET,
+  SHOPIFY_CLIENT_ID: 'leg', SHOPIFY_CLIENT_SECRET: 'other_secret',
+  SUPABASE_URL: 'https://project.supabase.co', SUPABASE_SERVICE_ROLE_KEY: 'service-key',
+};
+const sign = (body, secret = SECRET) => createHmac('sha256', secret).update(body).digest('base64');
+
+const checks = [];
+const check = (name, fn) => checks.push([name, fn]);
+
+// 1 ── the copies ----------------------------------------------------------
+check('1 every copy of the webhook lib is byte-identical', () => {
+  const original = readFileSync(join(ROOT, 'scripts/lib/shopify-webhooks-lib.mjs'));
+  const copies = ['supabase/functions/shopify-order-webhook/shopify-webhooks-lib.mjs'];
+  for (const copy of copies) {
+    assert.ok(readFileSync(join(ROOT, copy)).equals(original),
+      `${copy} has drifted from scripts/lib/shopify-webhooks-lib.mjs`);
+  }
+});
+
+check('1 the live refresh carries the NODE sync core, byte for byte', () => {
+  // Not shopify-sync-run's Web-Crypto variant of the same file. The whole
+  // claim of this feature is that a live number and a nightly number come out
+  // of the same code; the moment this copy is a different implementation,
+  // that claim is gone and nothing would report it. (node:crypto runs in this
+  // runtime -- on-deck-prepare has imported it in production since September.)
+  for (const f of ['shopify-sync-core', 'shopify-auth-lib', 'shopify-scopes', 'shopify-order-fact-keys']) {
+    assert.ok(readFileSync(join(ROOT, `supabase/functions/shopify-live-refresh/lib/${f}.mjs`))
+      .equals(readFileSync(join(ROOT, `scripts/lib/${f}.mjs`))),
+    `supabase/functions/shopify-live-refresh/lib/${f}.mjs has drifted from scripts/lib/${f}.mjs`);
+  }
+});
+
+// 3 ── what the body is allowed to say -------------------------------------
+check('3 the day is the SHOP\'s own date, taken from its offset-carrying stamp', () => {
+  // 21:40 on the 13th in a UTC-08:00 shop is 05:40 on the 14th in UTC. The
+  // sales row belongs to the 13th, because that is the day the store had.
+  const day = lib.shopLocalDay('2026-12-13T21:40:02-08:00');
+  assert.equal(day, '2026-12-13');
+  assert.equal(lib.shopLocalDay(''), null);
+  assert.equal(lib.shopLocalDay('not a date'), null);
+});
+
+check('3 an order names its own day, and every refund on it names the refund\'s day', () => {
+  const days = lib.affectedDays('orders/updated', {
+    id: 1, created_at: '2026-11-02T10:00:00-07:00',
+    refunds: [{ processed_at: '2026-12-13T09:00:00-08:00' }],
+  });
+  assert.deepEqual(days, ['2026-11-02', '2026-12-13']);
+});
+
+check('3 a refund delivery names the day it was processed', () => {
+  assert.deepEqual(lib.affectedDays('refunds/create',
+    { order_id: 9, processed_at: '2026-12-13T09:00:00-08:00', created_at: '2026-12-14T01:00:00-08:00' }),
+  ['2026-12-13']);
+});
+
+check('3 a topic SILO does not act on names no day at all', () => {
+  assert.deepEqual(lib.affectedDays('products/update', { created_at: '2026-12-13T00:00:00-08:00' }), []);
+  assert.equal(lib.isOrderTopic('orders/paid'), false);
+  assert.equal(lib.isOrderTopic('ORDERS/CREATE'), true);
+});
+
+// 2 ── the signature -------------------------------------------------------
+const makeDb = ({ rpcResult = { connections: 1, recorded: 1, duplicate: 0 }, rpcError = null } = {}) => {
+  const calls = [];
+  return {
+    calls,
+    rpc: async (name, args) => { calls.push({ name, args }); return { data: rpcResult, error: rpcError }; },
+    // Generic enough to answer whatever shape the handler asks for: the point
+    // of these checks is what reaches the database, not how it is spelled.
+    from: (table) => {
+      const answer = { data: table === 'shopify_connections' ? [] : [], error: null };
+      const chain = { select: () => chain, eq: () => chain, in: () => chain, then: (f) => Promise.resolve(answer).then(f) };
+      return chain;
+    },
+  };
+};
+const post = (body, { hmac, topic = 'orders/create', shop = 'one.myshopify.com', deliveryId = 'd-1' } = {}) =>
+  new Request('https://fn/shopify-order-webhook', {
+    method: 'POST',
+    headers: {
+      'X-Shopify-Hmac-Sha256': hmac ?? sign(body),
+      'X-Shopify-Topic': topic,
+      'X-Shopify-Shop-Domain': shop,
+      'X-Shopify-Webhook-Id': deliveryId,
+      'X-Shopify-Triggered-At': '2026-12-14T05:40:02Z',
+    },
+    body,
+  });
+
+const ORDER = JSON.stringify({ id: 55, created_at: '2026-12-13T21:40:02-08:00', total_price: '120.00' });
+
+check('2 a forged body is 401 and reaches no database', async () => {
+  const db = makeDb();
+  const handle = handlerMod.createOrderWebhookHandler({ env: ENV, db, fetchImpl: async () => ({ ok: true }) });
+  const res = await handle(post(ORDER, { hmac: sign(ORDER, 'wrong-secret') }));
+  assert.equal(res.status, 401);
+  assert.equal(db.calls.length, 0, 'an unverified body reached the database');
+});
+
+check('2 either of SILO\'s app secrets verifies, because either app may have sent it', async () => {
+  const db = makeDb();
+  const handle = handlerMod.createOrderWebhookHandler({ env: ENV, db, fetchImpl: async () => ({ ok: true }) });
+  const res = await handle(post(ORDER, { hmac: sign(ORDER, 'other_secret') }));
+  assert.equal(res.status, 200);
+});
+
+check('2 a signed topic SILO does not act on is 200 and does nothing', async () => {
+  const db = makeDb();
+  const handle = handlerMod.createOrderWebhookHandler({ env: ENV, db, fetchImpl: async () => ({ ok: true }) });
+  const res = await handle(post(ORDER, { topic: 'products/update' }));
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).ignored, 'topic');
+  assert.equal(db.calls.length, 0);
+});
+
+check('2 a signed body with no usable date is 200 and does nothing', async () => {
+  const db = makeDb();
+  const body = JSON.stringify({ id: 7 });
+  const handle = handlerMod.createOrderWebhookHandler({ env: ENV, db, fetchImpl: async () => ({ ok: true }) });
+  const res = await handle(post(body));
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).ignored, 'no_day');
+});
+
+check('2 a verified delivery records the shop, the topic and the DAY, and no total', async () => {
+  const db = makeDb();
+  let kicked = 0;
+  const handle = handlerMod.createOrderWebhookHandler({
+    env: ENV, db, fetchImpl: async () => { kicked += 1; return { ok: true, status: 200 }; },
+    waitUntil: (p) => p,
+  });
+  const res = await handle(post(ORDER));
+  assert.equal(res.status, 200);
+  const [call] = db.calls;
+  assert.equal(call.name, 'shopify_webhook_record');
+  assert.deepEqual(call.args.p_days, ['2026-12-13']);
+  assert.equal(call.args.p_shop, 'one.myshopify.com');
+  assert.equal(call.args.p_topic, 'orders/create');
+  assert.equal(JSON.stringify(call.args).includes('120.00'), false, 'a total from the body was passed on');
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(kicked, 1, 'the live refresh was not asked to run');
+});
+
+// 4 ── retries -------------------------------------------------------------
+check('4 a retried delivery starts no work', async () => {
+  const db = makeDb({ rpcResult: { connections: 1, recorded: 0, duplicate: 1 } });
+  let kicked = 0;
+  const handle = handlerMod.createOrderWebhookHandler({
+    env: ENV, db, fetchImpl: async () => { kicked += 1; return { ok: true }; }, waitUntil: (p) => p,
+  });
+  const res = await handle(post(ORDER));
+  assert.equal(res.status, 200);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(kicked, 0, 'a delivery SILO had already taken started another rebuild');
+});
+
+check('4 a delivery whose day is already being rebuilt starts no second run', async () => {
+  const db = makeDb({ rpcResult: { connections: 1, recorded: 1, duplicate: 0, kick: false } });
+  let kicked = 0;
+  const handle = handlerMod.createOrderWebhookHandler({
+    env: ENV, db, fetchImpl: async () => { kicked += 1; return { ok: true }; }, waitUntil: (p) => p,
+  });
+  await handle(post(ORDER));
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(kicked, 0, 'a delivery during a rebuild asked for another one');
+});
+
+// 5 ── the one retry worth asking for --------------------------------------
+check('5 a recording that failed asks Shopify to send it again', async () => {
+  const db = makeDb({ rpcResult: null, rpcError: { message: 'connection refused' } });
+  const handle = handlerMod.createOrderWebhookHandler({ env: ENV, db, fetchImpl: async () => ({ ok: true }) });
+  const res = await handle(post(ORDER));
+  assert.equal(res.status, 500);
+});
+
+check('5 a delivery with no id of its own still has something idempotent to key on', () => {
+  const key = handlerMod.deliveryKey({ topic: 'orders/updated', deliveryId: '' },
+    { id: 55, updated_at: '2026-12-13T22:00:00-08:00' });
+  assert.equal(key, 'orders/updated:55:2026-12-13T22:00:00-08:00');
+  assert.equal(handlerMod.deliveryKey({ topic: 'orders/updated', deliveryId: 'given' }, {}), 'given');
+});
+
+// 6 ── registration --------------------------------------------------------
+check('6 "already been taken" is subscribed; anything refused is not registered', async () => {
+  const answers = {
+    ORDERS_CREATE: { data: { webhookSubscriptionCreate: { webhookSubscription: { id: 'gid://1' }, userErrors: [] } } },
+    ORDERS_UPDATED: { data: { webhookSubscriptionCreate: { webhookSubscription: null, userErrors: [{ message: 'Address for this topic has already been taken' }] } } },
+    ORDERS_CANCELLED: { data: { webhookSubscriptionCreate: { webhookSubscription: null, userErrors: [{ message: 'Something else' }] } } },
+    REFUNDS_CREATE: { data: { webhookSubscriptionCreate: { webhookSubscription: { id: 'gid://2' }, userErrors: [] } } },
+  };
+  const result = await lib.registerWebhookTopics({
+    shop: 'one.myshopify.com', accessToken: 't', apiVersion: '2025-01',
+    callbackUrl: 'https://project.supabase.co/functions/v1/shopify-order-webhook',
+    fetchImpl: async (_url, opts) => {
+      const topic = JSON.parse(opts.body).variables.topic;
+      return { ok: true, json: async () => answers[topic] };
+    },
+  });
+  assert.equal(result.ORDERS_CREATE, 'created');
+  assert.equal(result.ORDERS_UPDATED, 'already');
+  assert.equal(result.ORDERS_CANCELLED, 'refused');
+  assert.equal(lib.allTopicsLive(result), false, 'a refused topic was counted as live');
+  assert.equal(lib.allTopicsLive({ ...result, ORDERS_CANCELLED: 'already' }), true);
+});
+
+check('6 a partly failed registration is not stamped, so the next run tries again', async () => {
+  const updates = [];
+  const supabase = {
+    from: () => ({
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: { meta: { keep: 1 } } }) }) }),
+      update: (patch) => ({ eq: async () => { updates.push(patch); return { error: null }; } }),
+    }),
+  };
+  const connection = { id: 'c1', shop_domain: 'one.myshopify.com', access_token: 't', is_active: true, sync_enabled: true, scopes_granted: ['read_orders'], meta: { keep: 1 } };
+  const refuseOne = async (_url, opts) => {
+    const topic = JSON.parse(opts.body).variables.topic;
+    return { ok: true, json: async () => ({ data: { webhookSubscriptionCreate: {
+      webhookSubscription: topic === 'REFUNDS_CREATE' ? null : { id: 'gid://x' },
+      userErrors: topic === 'REFUNDS_CREATE' ? [{ message: 'Refused' }] : [],
+    } } }) };
+  };
+  const out = await lib.ensureOrderWebhooks(supabase, connection, { env: ENV, fetchImpl: refuseOne });
+  assert.equal(out.registered, false);
+  assert.equal(updates.length, 0, 'a partial registration was stamped on the connection');
+
+  const allOk = async () => ({ ok: true, json: async () => ({ data: { webhookSubscriptionCreate: { webhookSubscription: { id: 'gid://x' }, userErrors: [] } } }) });
+  const good = await lib.ensureOrderWebhooks(supabase, connection, { env: ENV, fetchImpl: allOk });
+  assert.equal(good.registered, true);
+  assert.equal(updates.length, 1);
+  // Merged against the row as it stands, not against the snapshot this run opened with.
+  assert.equal(updates[0].meta.keep, 1);
+  assert.equal(updates[0].meta.order_webhooks.address,
+    'https://project.supabase.co/functions/v1/shopify-order-webhook');
+});
+
+// 7 ── when it is due ------------------------------------------------------
+check('7 registration is due when never done and again after a week, never for a paused store', () => {
+  const base = { is_active: true, sync_enabled: true, scopes_granted: ['read_orders'], meta: {} };
+  const now = Date.parse('2026-12-14T00:00:00Z');
+  assert.equal(lib.needsRegistration(base, { now }), true);
+  const fresh = { ...base, meta: { order_webhooks: { registered_at: '2026-12-13T00:00:00Z' } } };
+  assert.equal(lib.needsRegistration(fresh, { now }), false);
+  const stale = { ...base, meta: { order_webhooks: { registered_at: '2026-12-01T00:00:00Z' } } };
+  assert.equal(lib.needsRegistration(stale, { now }), true, 'Shopify drops subscriptions on reinstall; a stamp is not proof for ever');
+  assert.equal(lib.needsRegistration({ ...base, sync_enabled: false }, { now }), false);
+  assert.equal(lib.needsRegistration({ ...base, is_active: false }, { now }), false);
+  assert.equal(lib.needsRegistration({ ...base, scopes_granted: ['read_products'] }, { now }), false);
+  // A connection recorded before SILO stored scopes is syncing orders already.
+  assert.equal(lib.needsRegistration({ ...base, scopes_granted: [] }, { now }), true);
+});
+
+check('7 the address is derived from the project, never guessed', () => {
+  assert.equal(lib.orderWebhookUrl({ supabaseUrl: 'https://p.supabase.co/' }),
+    'https://p.supabase.co/functions/v1/shopify-order-webhook');
+  assert.equal(lib.orderWebhookUrl({ functionUrl: 'https://p.supabase.co/functions/v1/shopify-app-install' }),
+    'https://p.supabase.co/functions/v1/shopify-order-webhook');
+  assert.equal(lib.orderWebhookUrl({ supabaseUrl: 'https://p.supabase.co', override: 'https://elsewhere/hook' }),
+    'https://elsewhere/hook');
+  assert.equal(lib.orderWebhookUrl({}), null);
+});
+
+// 8 ── the live refresh, where a claimed day must never be left claimed -----
+const liveDir = join(dir, 'live');
+mkdirSync(join(liveDir, 'lib'), { recursive: true });
+for (const f of ['shopify-sync-core', 'shopify-auth-lib', 'shopify-scopes', 'shopify-order-fact-keys']) {
+  writeFileSync(join(liveDir, 'lib', `${f}.mjs`), read(`scripts/lib/${f}.mjs`));
+}
+writeFileSync(join(liveDir, 'handler.mjs'), liveSrc);
+const liveMod = await import(pathToFileURL(join(liveDir, 'handler.mjs')).href);
+
+check('8 the live refresh takes the clock\'s key or the service key, and nothing else', async () => {
+  const env = { SUPABASE_SERVICE_ROLE_KEY: 'service-key', SILO_CRON_KEY: 'cron-key' };
+  const refuse = liveMod.createLiveRefreshHandler({
+    env, createDb: () => { throw new Error('the database must not be reached'); },
+  });
+  const ask = (handle, headers) => handle(new Request('https://fn/shopify-live-refresh', { method: 'POST', headers }));
+
+  // A member's own JWT passes the gateway (this function is public, because
+  // the database's clock sends no Authorization at all) and must not pass here.
+  assert.equal((await ask(refuse, { Authorization: 'Bearer a-members-own-token' })).status, 401);
+  assert.equal((await ask(refuse, { 'x-silo-cron-key': 'not-the-cron-key' })).status, 401);
+  assert.equal((await ask(refuse, {})).status, 401);
+
+  let reached = 0;
+  const allow = liveMod.createLiveRefreshHandler({
+    env,
+    createDb: () => ({ rpc: async () => { reached += 1; return { data: [], error: null }; } }),
+    now: () => Date.parse('2026-12-14T05:40:00Z'),
+  });
+  // The database's minute job: silo_cron_call sends this header and no bearer.
+  assert.equal((await ask(allow, { 'x-silo-cron-key': 'cron-key' })).status, 200);
+  // The webhook's kick.
+  assert.equal((await ask(allow, { Authorization: 'Bearer service-key' })).status, 200);
+  assert.equal(reached, 2);
+});
+
+check('8 nothing due is a clean no-op', async () => {
+  const calls = [];
+  const handle = liveMod.createLiveRefreshHandler({
+    env: { SUPABASE_SERVICE_ROLE_KEY: 'service-key' },
+    createDb: () => ({ rpc: async (name, args) => { calls.push(name); return { data: [], error: null }; } }),
+    // Pinned, because housekeeping runs on one minute of the hour.
+    now: () => Date.parse('2026-12-14T05:40:00Z'),
+  });
+  const res = await handle(new Request('https://fn/shopify-live-refresh', {
+    method: 'POST', headers: { Authorization: 'Bearer service-key' },
+  }));
+  assert.equal(res.status, 200);
+  const body = await res.json();
+  assert.equal(body.claimed, 0);
+  assert.deepEqual(calls, ['shopify_claim_live_refresh']);
+});
+
+check('8 the receipt book is pruned once an hour, not once a minute', async () => {
+  const seen = (minute) => {
+    const calls = [];
+    const handle = liveMod.createLiveRefreshHandler({
+      env: { SUPABASE_SERVICE_ROLE_KEY: 'service-key' },
+      createDb: () => ({ rpc: async (name) => { calls.push(name); return { data: [], error: null }; } }),
+      now: () => Date.parse(`2026-12-14T05:${minute}:00Z`),
+    });
+    return handle(new Request('https://fn/shopify-live-refresh', {
+      method: 'POST', headers: { Authorization: 'Bearer service-key' },
+    })).then(() => calls);
+  };
+  assert.equal((await seen('40')).includes('shopify_webhook_prune'), false);
+  assert.equal((await seen('07')).includes('shopify_webhook_prune'), true);
+});
+
+check('8 a day whose connection has gone is settled as failed, never left claimed', async () => {
+  const settled = [];
+  const db = {
+    rpc: async (name, args) => {
+      if (name === 'shopify_finish_live_refresh') { settled.push(args); return { data: true, error: null }; }
+      return { data: true, error: null };
+    },
+    from: () => ({ select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) }),
+  };
+  const out = await liveMod.refreshOneDay({
+    db, env: {}, fetchImpl: async () => ({ ok: true }),
+    row: { connection_id: 'c1', day_date: '2026-12-13', company_entity_id: 'a' }, owner: 'runner',
+  });
+  assert.match(out.error, /gone/);
+  assert.equal(settled.length, 1, 'a claimed day was abandoned, so it sits out its whole lease');
+  assert.equal(settled[0].p_ok, false);
+  assert.equal(settled[0].p_day, '2026-12-13');
+  assert.equal(settled[0].p_owner, 'runner');
+});
+
+let failed = 0;
+for (const [name, fn] of checks) {
+  try { await fn(); console.log(`ok   ${name}`); } catch (err) {
+    failed += 1;
+    console.error(`FAIL ${name}\n     ${String(err?.message ?? err)}`);
+  }
+}
+if (failed) { console.error(`\n${failed} of ${checks.length} checks failed.`); process.exit(1); }
+console.log(`\n${checks.length} checks passed.`);

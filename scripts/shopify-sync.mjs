@@ -10,6 +10,7 @@ import { buildSyncPlan, runOutcomeReport, shouldRecordSkippedJob } from './lib/s
 import { runCustomersSync } from './lib/shopify-customers-core.mjs';
 import { runCommissions, CHAINED_LOOKBACK_DAYS } from './lib/affiliate-commissions-core.mjs';
 import { orderFactsHeldElsewhere } from './lib/shopify-tenant-guard.mjs';
+import { ensureOrderWebhooks } from './lib/shopify-webhooks-lib.mjs';
 import { landingPagesProgress, landingPagesCoverage } from './lib/sync-reporting.mjs';
 import {
   DEFAULT_CHUNK_DAYS,
@@ -274,6 +275,18 @@ async function syncConnection(connection) {
 
   // Before anything runs, say what will not run and why.
   await reportSkippedStages(connection);
+
+  // Order webhooks, so this store's sales move during the day and not only
+  // here (20261214100000). Self-healing and off the critical path: Shopify
+  // drops a store's subscriptions on reinstall and tells nobody, so this is
+  // re-checked weekly, and a failure to register leaves the store exactly
+  // where every store was before webhooks existed -- as current as this run.
+  const webhooks = await ensureOrderWebhooks(supabase, connection, { env: process.env });
+  if (webhooks.registered === false && webhooks.topics) {
+    console.log(`[warn] ${connection.shop_domain} order webhooks not registered: ${JSON.stringify(webhooks.topics)}`);
+  } else if (webhooks.registered) {
+    console.log(`[ok] ${connection.shop_domain} order webhooks registered at ${webhooks.address}`);
+  }
 
   if (stageEnabled('history_import')) {
     const days = HISTORY_DAYS || connection.history_days_default || 90;
