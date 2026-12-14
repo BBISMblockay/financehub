@@ -147,5 +147,11 @@ for (const forbidden of ['tool-shell', 'silo-chrome', 'supabase-js', 'alert(', '
 console.log('legacy retirement: sales-verification URL is a bare stub to the v2 page');
 
 const guide = fs.readFileSync(path.join(root, 'v2/launch-calendar-guide.html'), 'utf8');
-assert.ok(guide.includes('href="https://github.com/BBISMblockay/financehub/blob/main/CLAUDE.md"'), 'architecture link names authoritative guide');
+// The guide used to link CLAUDE.md and docs/README.md on github.com. Those URLs 404 for
+// anyone who is not a collaborator, so the guide names the repository paths as text only
+// and links nothing outside the app.
+assert.ok(!/github\.com\/BBISMblockay/i.test(guide),
+  'the launch calendar guide must not link repository files on github.com');
+assert.ok(guide.includes('<code>docs/README.md</code>'),
+  'the guide still names the ops docs index as a repository path');
 console.log('legacy retirement: archived route definitions and both current nav profiles verified');

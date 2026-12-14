@@ -19,7 +19,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
 const CLIENT_ID = Deno.env.get('KLAVIYO_CLIENT_ID') ?? '';
 const CLIENT_SECRET = Deno.env.get('KLAVIYO_CLIENT_SECRET') ?? '';
-const SILO_APP_URL = Deno.env.get('SILO_APP_URL') ?? 'https://bbismblockay.github.io/financehub';
+const SILO_APP_URL = Deno.env.get('SILO_APP_URL') ?? 'https://get-silo.com';
 const CALLBACK_URL = 'https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/klaviyo-oauth-callback';
 const TOKEN_URL = 'https://a.klaviyo.com/oauth/token';
 
