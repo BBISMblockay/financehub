@@ -852,7 +852,7 @@ async function loadProgramData() {
     blocks: db.from('affiliate_payout_blocks').select('*').eq('company_entity_id', CO).order('created_at', { ascending: true }),
     blockCandidates: by('affiliate_payout_block_candidates_v'),
     blockEffect: db.from('affiliate_payout_block_effect_v').select('*').eq('company_entity_id', CO),
-    // What SILO would suggest a rule for (20261214050000), and what a person
+    // What SILO would suggest a rule for (20261214080000), and what a person
     // already judged. Read with the window on screen, so "Last 90 days" is a
     // different question rather than a wider filter over the same answer.
     blockSuggest: db.rpc('affiliate_payout_block_suggestions', { p_days: S.blockDays || 30, p_min_orders: 20 }),
@@ -897,7 +897,7 @@ async function loadProgramData() {
     if (r.error && keys[i] === 'blocks') { d.blocks = null; return; }
     if (r.error && keys[i] === 'blockCandidates') { d.blockCandidates = []; return; }
     if (r.error && keys[i] === 'blockEffect') { d.blockEffect = []; return; }
-    // Before 20261214050000 there is nothing to suggest from, and the panel
+    // Before 20261214080000 there is nothing to suggest from, and the panel
     // simply has no Suggested section.
     if (r.error && keys[i] === 'blockSuggest') { d.blockSuggest = []; return; }
     if (r.error && keys[i] === 'blockDismissals') { d.blockDismissals = []; return; }

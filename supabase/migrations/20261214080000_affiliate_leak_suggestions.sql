@@ -1,4 +1,4 @@
--- 20261214050000 -- SILO suggests which of a brand's own channels and
+-- 20261214080000 -- SILO suggests which of a brand's own channels and
 -- referring sites look like affiliate code leaks.
 --
 -- Blake 2026-12-14: "On aff block can you suggest from known sites" /
@@ -117,6 +117,32 @@ create policy affiliate_source_daily_select on public.affiliate_source_daily
 -- No write policy: the nightly run writes it with the service role, which RLS
 -- does not apply to. Nothing a person presses writes a count.
 
+-- Which days have been summarised, whatever they held. A day with no orders
+-- writes no counts, so without this the backfill would ask for every quiet
+-- day again every night and never finish. This table IS the backfill cursor.
+create table if not exists public.affiliate_source_day_state (
+  company_entity_id uuid not null references public.entities(id) on delete cascade,
+  day               date not null,
+  rows_written      integer not null default 0,
+  computed_at       timestamptz not null default now(),
+  primary key (company_entity_id, day)
+);
+
+alter table public.affiliate_source_day_state enable row level security;
+
+drop policy if exists affiliate_source_day_state_select on public.affiliate_source_day_state;
+create policy affiliate_source_day_state_select on public.affiliate_source_day_state
+  for select to authenticated
+  using (company_entity_id = public.active_company_id());
+-- No write policy, for the same reason as affiliate_source_daily: the nightly
+-- run writes it with the service role.
+
+grant select on public.affiliate_source_day_state to authenticated;
+grant all on public.affiliate_source_day_state to service_role;
+
+comment on table public.affiliate_source_day_state is
+  'One row per day this company''s order sources have been summarised, written even when the day held nothing. It is the backfill cursor: affiliate_source_days_pending asks for the days missing from here, so a 90-day first backfill resumes across nights instead of starting again.';
+
 -- One place that turns a journey visit into a host, so the summariser and
 -- anything after it read a referrer the same way. A value that is not shaped
 -- like a host is dropped rather than suggested: Shopify writes "direct",
@@ -147,9 +173,48 @@ grant execute on function public.affiliate_journey_host(jsonb) to authenticated,
 
 -- ── 3. The summariser ───────────────────────────────────────────────────────
 
+-- A company's own business day. silo_business_today() is this company's day
+-- only when there IS an active company; the nightly run has none, so the
+-- timezone is read from the company named in the argument.
+create or replace function public.affiliate_company_timezone(p_company uuid)
+returns text
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select coalesce(
+    (select nullif(btrim(cs.business_timezone), '') from public.company_settings cs
+      where cs.company_entity_id = p_company),
+    'America/Los_Angeles')
+$$;
+
+create or replace function public.affiliate_company_today(p_company uuid)
+returns date
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select (now() at time zone public.affiliate_company_timezone(p_company))::date
+$$;
+
+revoke execute on function public.affiliate_company_timezone(uuid) from public, anon;
+revoke execute on function public.affiliate_company_today(uuid) from public, anon;
+grant execute on function public.affiliate_company_timezone(uuid) to authenticated, service_role;
+grant execute on function public.affiliate_company_today(uuid) to authenticated, service_role;
+
+-- ONE DAY PER CALL, and the caller loops. Review cycle 1 of #1677 was right
+-- that a loop INSIDE the function does not restart the statement timeout:
+-- PostgREST sees one outer statement whatever the function does inside it, so
+-- a 90-day first backfill would roll back every day it had already written
+-- the moment it ran out of time. One day is one statement, one timeout and one
+-- committed result, which is also what makes a backfill resumable: the days
+-- already in affiliate_source_daily ARE the cursor
+-- (affiliate_source_days_pending below reads them).
 create or replace function public.affiliate_summarise_order_sources(
   p_company uuid,
-  p_days integer default 3
+  p_day date default null
 )
 returns jsonb
 language plpgsql
@@ -159,7 +224,6 @@ as $$
 declare
   v_tz    text;
   v_today date;
-  v_days  integer := least(greatest(coalesce(p_days, 3), 1), 90);
   v_day   date;
   v_rows  integer := 0;
   v_total integer := 0;
@@ -177,124 +241,175 @@ begin
       using errcode = '42501';
   end if;
 
-  select coalesce(cs.business_timezone, 'America/Los_Angeles') into v_tz
-    from public.company_settings cs where cs.company_entity_id = p_company;
-  v_tz := coalesce(v_tz, 'America/Los_Angeles');
-  v_today := (now() at time zone v_tz)::date;
-
-  -- A company with nothing summarised yet gets the whole window the page can
-  -- ask for, so the first run after this migration is not an empty panel.
-  if not exists (select 1 from public.affiliate_source_daily where company_entity_id = p_company) then
-    v_days := greatest(v_days, 90);
+  v_today := public.affiliate_company_today(p_company);
+  v_tz := public.affiliate_company_timezone(p_company);
+  v_day := coalesce(p_day, v_today);
+  if v_day > v_today then
+    raise exception 'affiliate_summarise_order_sources: % is not a day this company has had yet', v_day
+      using errcode = '22007';
   end if;
 
-  -- DAY BY DAY, deliberately. Each day is a few thousand orders and the
-  -- journey unnest stays inside one statement timeout; ninety days in one
-  -- statement does not. Each day is replaced whole, so a re-run writes the
-  -- same numbers and a late-arriving order is picked up by the next sweep of
-  -- its own day.
-  for v_day in select generate_series(v_today - v_days + 1, v_today, interval '1 day')::date loop
-    delete from public.affiliate_source_daily
-     where company_entity_id = p_company and day = v_day;
+  -- The day is replaced whole, so a re-run writes the same numbers and a
+  -- late-arriving order is picked up by the next sweep of its own day.
+  delete from public.affiliate_source_daily
+   where company_entity_id = p_company and day = v_day;
 
-    with ord as (
-      select so.order_id,
-             coalesce(nullif(btrim(m.display_name), ''), nullif(btrim(so.source_name), ''), 'Unknown') as channel,
-             (jsonb_typeof(so.discount_codes) = 'array' and jsonb_array_length(so.discount_codes) > 0) as has_code,
-             exists (
-               select 1 from jsonb_array_elements_text(case when jsonb_typeof(so.discount_codes) = 'array'
-                                                            then so.discount_codes else '[]'::jsonb end) d
-                join public.affiliate_codes ac
-                  on ac.company_entity_id = p_company and lower(btrim(ac.code)) = lower(btrim(d))
-             ) as has_affiliate_code,
-             ao.evidence
-        from public.shopify_orders so
-        left join public.shopify_channel_map m
-          on m.company_entity_id = so.company_entity_id and m.source_name = so.source_name
-        left join public.shopify_attribution_orders ao
-          on ao.company_entity_id = so.company_entity_id and ao.order_id = so.order_id
-       where so.company_entity_id = p_company
-         and (so.shopify_created_at at time zone v_tz)::date = v_day
-    ),
-    -- The brand's own addresses never suggest anything: a visit from its own
-    -- store or its programs' store_url is the shopper coming back, and it is
-    -- read from the company's own records rather than written down here.
-    own as (
-      select lower(btrim(h)) as host from (
-        select regexp_replace(lower(sc.shop_domain), '^https?://(www\.)?', '') as h
-          from public.shopify_connections sc where sc.company_entity_id = p_company
-        union
-        select split_part(regexp_replace(lower(ap.store_url), '^https?://(www\.)?', ''), '/', 1)
-          from public.affiliate_programs ap
-         where ap.company_entity_id = p_company and coalesce(ap.store_url, '') <> ''
-      ) s where coalesce(btrim(h), '') <> ''
-    ),
-    -- Every visit of every journey, with its position, so first touch and
-    -- late-last touch are counted from the same pass.
-    visit as (
-      select o.order_id,
-             jsonb_array_length(o.evidence->'order'->'customerJourneySummary'->'moments'->'nodes') as n,
-             row_number() over (partition by o.order_id
-                                order by (x->>'occurredAt'), (x->>'id')) as pos,
-             public.affiliate_journey_host(x) as host
-        from ord o,
-             lateral jsonb_array_elements(o.evidence->'order'->'customerJourneySummary'->'moments'->'nodes') x
-       where jsonb_typeof(o.evidence->'order'->'customerJourneySummary'->'moments'->'nodes') = 'array'
-    ),
-    -- An order belongs to the source of its LAST visit, which is what the
-    -- rules judge by default (last click decides, Blake 2026-12-13).
-    last_host as (
-      select v.order_id, v.host
-        from visit v
-       where v.pos = v.n and v.host is not null
-    ),
-    chan as (
-      select 'channel'::text as kind, o.channel as value,
-             count(*)::int as orders,
-             count(*) filter (where o.has_code)::int as orders_with_code,
-             count(*) filter (where o.has_affiliate_code)::int as orders_with_affiliate_code,
-             count(*) filter (where coalesce(o.evidence->'order'->'customerJourneySummary'->'lastVisit', 'null'::jsonb) = 'null'::jsonb)::int as no_journey_orders,
-             0 as touches, 0 as first_touches, 0 as late_last_touches
-        from ord o
-       group by 2
-    ),
-    site as (
-      select 'referrer_host'::text as kind, v.host as value,
-             count(distinct v.order_id) filter (where v.pos = v.n)::int as orders,
-             count(distinct v.order_id) filter (where v.pos = v.n and o.has_code)::int as orders_with_code,
-             count(distinct v.order_id) filter (where v.pos = v.n and o.has_affiliate_code)::int as orders_with_affiliate_code,
-             0 as no_journey_orders,
-             count(*)::int as touches,
-             count(*) filter (where v.pos = 1)::int as first_touches,
-             count(*) filter (where v.pos = v.n and v.n > 1)::int as late_last_touches
-        from visit v join ord o on o.order_id = v.order_id
-       where v.host is not null
-         and not exists (select 1 from own w where v.host = w.host or v.host like ('%.' || w.host))
-       group by 2
-    )
-    insert into public.affiliate_source_daily (
-      company_entity_id, day, kind, value, orders, orders_with_code,
-      orders_with_affiliate_code, no_journey_orders, touches, first_touches, late_last_touches)
-    select p_company, v_day, s.kind, left(s.value, 200), s.orders, s.orders_with_code,
-           s.orders_with_affiliate_code, s.no_journey_orders, s.touches, s.first_touches, s.late_last_touches
-      from (select * from chan union all select * from site) s
-     where coalesce(btrim(s.value), '') <> ''
-       and (s.orders > 0 or s.touches > 0);
+  with ord as (
+    select so.order_id,
+           coalesce(nullif(btrim(m.display_name), ''), nullif(btrim(so.source_name), ''), 'Unknown') as channel,
+           (jsonb_typeof(so.discount_codes) = 'array' and jsonb_array_length(so.discount_codes) > 0) as has_code,
+           exists (
+             select 1 from jsonb_array_elements_text(case when jsonb_typeof(so.discount_codes) = 'array'
+                                                          then so.discount_codes else '[]'::jsonb end) d
+              join public.affiliate_codes ac
+                on ac.company_entity_id = p_company and lower(btrim(ac.code)) = lower(btrim(d))
+           ) as has_affiliate_code,
+           ao.evidence
+      from public.shopify_orders so
+      left join public.shopify_channel_map m
+        on m.company_entity_id = so.company_entity_id and m.source_name = so.source_name
+      left join public.shopify_attribution_orders ao
+        on ao.company_entity_id = so.company_entity_id and ao.order_id = so.order_id
+     where so.company_entity_id = p_company
+       and (so.shopify_created_at at time zone v_tz)::date = v_day
+  ),
+  -- The brand's own addresses never suggest anything: a visit from its own
+  -- store or its programs' store_url is the shopper coming back, and it is
+  -- read from the company's own records rather than written down here.
+  own as (
+    select lower(btrim(h)) as host from (
+      select regexp_replace(lower(sc.shop_domain), '^https?://(www\.)?', '') as h
+        from public.shopify_connections sc where sc.company_entity_id = p_company
+      union
+      select split_part(regexp_replace(lower(ap.store_url), '^https?://(www\.)?', ''), '/', 1)
+        from public.affiliate_programs ap
+       where ap.company_entity_id = p_company and coalesce(ap.store_url, '') <> ''
+    ) s where coalesce(btrim(h), '') <> ''
+  ),
+  -- Every visit of every journey, with its position, so first touch and
+  -- late-last touch are counted from the same pass.
+  visit as (
+    select o.order_id,
+           jsonb_array_length(o.evidence->'order'->'customerJourneySummary'->'moments'->'nodes') as n,
+           row_number() over (partition by o.order_id
+                              order by (x->>'occurredAt'), (x->>'id')) as pos,
+           public.affiliate_journey_host(x) as host
+      from ord o,
+           lateral jsonb_array_elements(o.evidence->'order'->'customerJourneySummary'->'moments'->'nodes') x
+     where jsonb_typeof(o.evidence->'order'->'customerJourneySummary'->'moments'->'nodes') = 'array'
+  ),
+  -- An order belongs to the source of its LAST visit, which is what the
+  -- rules judge by default (last click decides, Blake 2026-12-13).
+  last_host as (
+    select v.order_id, v.host
+      from visit v
+     where v.pos = v.n and v.host is not null
+  ),
+  chan as (
+    select 'channel'::text as kind, o.channel as value,
+           count(*)::int as orders,
+           count(*) filter (where o.has_code)::int as orders_with_code,
+           count(*) filter (where o.has_affiliate_code)::int as orders_with_affiliate_code,
+           count(*) filter (where coalesce(o.evidence->'order'->'customerJourneySummary'->'lastVisit', 'null'::jsonb) = 'null'::jsonb)::int as no_journey_orders,
+           0 as touches, 0 as first_touches, 0 as late_last_touches
+      from ord o
+     group by 2
+  ),
+  site as (
+    select 'referrer_host'::text as kind, v.host as value,
+           count(distinct v.order_id) filter (where v.pos = v.n)::int as orders,
+           count(distinct v.order_id) filter (where v.pos = v.n and o.has_code)::int as orders_with_code,
+           count(distinct v.order_id) filter (where v.pos = v.n and o.has_affiliate_code)::int as orders_with_affiliate_code,
+           0 as no_journey_orders,
+           count(*)::int as touches,
+           count(*) filter (where v.pos = 1)::int as first_touches,
+           count(*) filter (where v.pos = v.n and v.n > 1)::int as late_last_touches
+      from visit v join ord o on o.order_id = v.order_id
+     where v.host is not null
+       and not exists (select 1 from own w where v.host = w.host or v.host like ('%.' || w.host))
+     group by 2
+  )
+  insert into public.affiliate_source_daily (
+    company_entity_id, day, kind, value, orders, orders_with_code,
+    orders_with_affiliate_code, no_journey_orders, touches, first_touches, late_last_touches)
+  select p_company, v_day, s.kind, left(s.value, 200), s.orders, s.orders_with_code,
+         s.orders_with_affiliate_code, s.no_journey_orders, s.touches, s.first_touches, s.late_last_touches
+    from (select * from chan union all select * from site) s
+   where coalesce(btrim(s.value), '') <> ''
+     and (s.orders > 0 or s.touches > 0);
 
-    get diagnostics v_rows = row_count;
-    v_total := v_total + v_rows;
-  end loop;
+  get diagnostics v_rows = row_count;
+  v_total := v_total + v_rows;
 
-  return jsonb_build_object('company_entity_id', p_company, 'days', v_days,
-                            'through', v_today, 'rows_written', v_total);
+  -- The day is done, even if it held nothing worth a row.
+  insert into public.affiliate_source_day_state (company_entity_id, day, rows_written, computed_at)
+       values (p_company, v_day, v_total, now())
+  on conflict (company_entity_id, day)
+    do update set rows_written = excluded.rows_written, computed_at = excluded.computed_at;
+
+  return jsonb_build_object('company_entity_id', p_company, 'day', v_day,
+                           'timezone', v_tz, 'rows_written', v_total);
 end;
 $$;
 
-comment on function public.affiliate_summarise_order_sources(uuid, integer) is
-  'Summarises a company''s sales channels and referring sites, one day at a time, into affiliate_source_daily. Counts only -- no customer, no order, no money. Called by the nightly affiliate run with the service role for the last few days; a company with nothing summarised yet gets 90 days on its first call. A re-run writes the same numbers.';
+comment on function public.affiliate_summarise_order_sources(uuid, date) is
+  'Summarises ONE day of a company''s sales channels and referring sites into affiliate_source_daily, in that company''s own business timezone. Counts only -- no customer, no order, no money. One day per call on purpose: a loop inside the function would share one statement timeout and roll back every day it had written. The nightly affiliate run calls it once per day that affiliate_source_days_pending names. A re-run writes the same numbers.';
 
-revoke execute on function public.affiliate_summarise_order_sources(uuid, integer) from public, anon;
-grant execute on function public.affiliate_summarise_order_sources(uuid, integer) to authenticated, service_role;
+revoke execute on function public.affiliate_summarise_order_sources(uuid, date) from public, anon;
+grant execute on function public.affiliate_summarise_order_sources(uuid, date) to authenticated, service_role;
+
+-- Which days the nightly run should ask for, newest first. It is declared
+-- here rather than worked out by the caller because two things decide it and
+-- both belong to the data: the company's own business day, and the fact that
+-- the most recent days must be re-read however complete they look (an order
+-- can arrive, or be refunded, after its own day has been summarised).
+create or replace function public.affiliate_source_days_pending(
+  p_company uuid,
+  p_days integer default 90,
+  p_recheck integer default 3
+)
+returns table (day date, already_summarised boolean)
+language plpgsql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+declare
+  v_today   date;
+  v_days    integer := least(greatest(coalesce(p_days, 90), 1), 365);
+  v_recheck integer := least(greatest(coalesce(p_recheck, 3), 0), v_days);
+begin
+  if p_company is null then
+    raise exception 'affiliate_source_days_pending: a company is required';
+  end if;
+  if coalesce(auth.role()::text, '') <> 'service_role'
+     and (p_company is distinct from public.active_company_id()
+          or not public.can_manage_affiliate_programs()) then
+    raise exception 'affiliate_source_days_pending: not permitted for this company'
+      using errcode = '42501';
+  end if;
+  v_today := public.affiliate_company_today(p_company);
+
+  return query
+  with want as (
+    select generate_series(v_today - v_days + 1, v_today, interval '1 day')::date as d
+  ),
+  have as (
+    select s.day from public.affiliate_source_day_state s
+     where s.company_entity_id = p_company and s.day > v_today - v_days
+  )
+  select w.d, (h.day is not null)
+    from want w left join have h on h.day = w.d
+   where h.day is null or w.d > v_today - v_recheck
+   order by w.d desc;
+end;
+$$;
+
+comment on function public.affiliate_source_days_pending(uuid, integer, integer) is
+  'The days the nightly run should summarise for this company, newest first: every day in the window with nothing written for it, plus the most recent few days whatever is written for them, because an order can arrive or be refunded after its own day was summarised. already_summarised says which is which, so a caller with a time budget can spend it on the empty days first.';
+
+revoke execute on function public.affiliate_source_days_pending(uuid, integer, integer) from public, anon;
+grant execute on function public.affiliate_source_days_pending(uuid, integer, integer) to authenticated, service_role;
 
 -- ── 4. What the page asks for ───────────────────────────────────────────────
 --

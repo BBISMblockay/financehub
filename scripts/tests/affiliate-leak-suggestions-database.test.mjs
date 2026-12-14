@@ -1,6 +1,6 @@
 // scripts/tests/affiliate-leak-suggestions-database.test.mjs
 //
-// 20261214050000 on real PostgreSQL (PGlite), applied TWICE the way
+// 20261214080000 on real PostgreSQL (PGlite), applied TWICE the way
 // apply_all_post_merge.sql re-runs it.
 //
 // The subject is a SUGGESTION, so the thing to prove is not that a number is
@@ -30,6 +30,8 @@
 //   I  a re-run writes the same numbers
 //   J  the migration still calls both affiliate sweeps (the guards that went
 //      missing three times)
+//   L  a backfill is resumable: a day that did not finish is pending again and
+//      nothing already committed went back with it
 //   K  the production verify_v2_schema.d fragment predicates read clean
 //
 // Mutations (CI runs each and requires the suite to FAIL):
@@ -43,6 +45,8 @@
 //   LEAK_DB_MUTATION=opengate    the summariser is callable for any company
 //   LEAK_DB_MUTATION=anonexec    anon keeps EXECUTE
 //   LEAK_DB_MUTATION=nodelete    a day is added to instead of replaced
+//   LEAK_DB_MUTATION=recheckdropped  the most recent days are never re-read
+//   LEAK_DB_MUTATION=wholewindow a call does the whole window, not one day
 //   LEAK_DB_MUTATION=noguards    the migration drops the affiliate sweeps
 
 import assert from 'node:assert/strict';
@@ -262,7 +266,7 @@ const STORE_CODED = 140 + 60;
 const STORE_AFFILIATE = 2 + 40;
 
 // ── The migration, applied twice ────────────────────────────────────────────
-let sql = await readFile(new URL('../../supabase/migrations/20261214050000_affiliate_leak_suggestions.sql', import.meta.url), 'utf8');
+let sql = await readFile(new URL('../../supabase/migrations/20261214080000_affiliate_leak_suggestions.sql', import.meta.url), 'utf8');
 const mutate = (from, to) => {
   assert.ok(sql.includes(from), `mutation ${MUT}: pattern not found`);
   sql = sql.split(from).join(to);
@@ -305,8 +309,20 @@ switch (MUT) {
     mutate('revoke execute on function public.affiliate_payout_block_suggestions(integer, integer) from public, anon;', '');
     break;
   case 'nodelete':
-    mutate(`    delete from public.affiliate_source_daily
-     where company_entity_id = p_company and day = v_day;`, '');
+    mutate(`  delete from public.affiliate_source_daily
+   where company_entity_id = p_company and day = v_day;`, '');
+    break;
+  case 'recheckdropped':
+    // The most recent days stop being asked for again, so an order that
+    // arrives after its own day was summarised is never counted.
+    mutate('   where h.day is null or w.d > v_today - v_recheck', '   where h.day is null');
+    break;
+  case 'wholewindow':
+    // One call does the whole window again: the fault review cycle 1 found.
+    mutate(`  delete from public.affiliate_source_daily
+   where company_entity_id = p_company and day = v_day;`,
+      `  delete from public.affiliate_source_daily
+   where company_entity_id = p_company and day > v_day - 90;`);
     break;
   case 'noguards':
     mutate('select public.attach_affiliate_same_company_twins();\n', '');
@@ -325,8 +341,15 @@ insert into public.affiliate_payout_block_dismissals (company_entity_id, kind, p
 `);
 
 // ── The nightly run ─────────────────────────────────────────────────────────
+// The nightly run, as the caller does it: ask which days are pending, then
+// ONE call per day. A loop inside the function would share one statement
+// timeout and roll back every day it had written (review cycle 1 of #1677).
 await db.exec(`select set_config('test.role', 'service_role', false)`);
-const firstRun = (await q(`select public.affiliate_summarise_order_sources('${CO}', 3) as j`))[0].j;
+const pendingFirst = await q(`select day::text as day, already_summarised from public.affiliate_source_days_pending('${CO}', 90, 3)`);
+let firstRun = null;
+for (const d of pendingFirst) {
+  firstRun = (await q(`select public.affiliate_summarise_order_sources('${CO}', '${d.day}'::date) as j`))[0].j;
+}
 await db.exec(`select set_config('test.role', '', false)`);
 
 const daily = async (kind, value) => (await q(
@@ -334,8 +357,10 @@ const daily = async (kind, value) => (await q(
   [CO, kind, value]))[0] || null;
 
 await test('A  the summariser counts a day, channel and site', async () => {
-  assert.equal(firstRun.rows_written > 0, true);
-  assert.equal(firstRun.days, 90, 'a company with nothing summarised yet gets the whole window');
+  assert.equal(pendingFirst.length, 90, 'a company with nothing summarised yet is asked for the whole window');
+  assert.ok(pendingFirst.every((d) => d.already_summarised === false));
+  assert.ok(pendingFirst[0].day > pendingFirst[1].day, 'newest first, so a run that cannot finish still has today right');
+  assert.ok(firstRun && firstRun.day, 'each call answers for the one day it wrote');
 
   const shop = await daily('channel', 'Shop App');
   assert.equal(shop.orders, SHOP_ORDERS);
@@ -469,7 +494,9 @@ await test('G  the evidence floors hold', async () => {
 
 await test('H  the gates', async () => {
   // anon can reach neither function.
-  for (const f of ['affiliate_summarise_order_sources(uuid, integer)',
+  for (const f of ['affiliate_summarise_order_sources(uuid, date)',
+    'affiliate_source_days_pending(uuid, integer, integer)',
+    'affiliate_company_today(uuid)',
     'affiliate_payout_block_suggestions(integer, integer)']) {
     const r = await q(`select has_function_privilege('anon', 'public.${f}', 'execute') p`);
     assert.equal(r[0].p, false, `anon has EXECUTE on ${f}`);
@@ -478,13 +505,17 @@ await test('H  the gates', async () => {
   // A manager of another company cannot summarise this one.
   await db.exec(`select set_config('test.company', '${CO_B}', false)`);
   let blocked = false;
-  try { await q(`select public.affiliate_summarise_order_sources('${CO}', 3)`); }
+  try { await q(`select public.affiliate_summarise_order_sources('${CO}', null)`); }
   catch (e) { blocked = /not permitted/.test(e.message); }
   assert.ok(blocked, 'another company summarised this one');
+  let listed = false;
+  try { await q(`select * from public.affiliate_source_days_pending('${CO}', 90, 3)`); }
+  catch (e) { listed = /not permitted/.test(e.message); }
+  assert.ok(listed, 'another company read which of this one\'s days are pending');
 
   await db.exec(`select set_config('test.company', '${CO}', false); select set_config('test.manage', 'no', false)`);
   let gated = false;
-  try { await q(`select public.affiliate_summarise_order_sources('${CO}', 3)`); }
+  try { await q(`select public.affiliate_summarise_order_sources('${CO}', null)`); }
   catch (e) { gated = /not permitted/.test(e.message); }
   assert.ok(gated, 'a non-manager summarised the store');
   await db.exec(`select set_config('test.manage', 'yes', false)`);
@@ -519,7 +550,11 @@ await test('I  a re-run writes the same numbers', async () => {
   const before = await q(`select kind, value, orders, touches, first_touches, late_last_touches
                             from public.affiliate_source_daily order by kind, value`);
   await db.exec(`select set_config('test.role', 'service_role', false)`);
-  await q(`select public.affiliate_summarise_order_sources('${CO}', 3)`);
+  const again = await q(`select day::text as day from public.affiliate_source_days_pending('${CO}', 90, 3)`);
+  assert.equal(again.length, 3, 'once a window is written, only the days that can still change are asked for again');
+  const quiet = await q(`select count(*)::int n from public.affiliate_source_day_state where company_entity_id = $1`, [CO]);
+  assert.equal(quiet[0].n, 90, 'a day that held nothing is still recorded as done, or the backfill would never finish');
+  for (const d of again) await q(`select public.affiliate_summarise_order_sources('${CO}', '${d.day}'::date)`);
   await db.exec(`select set_config('test.role', '', false)`);
   const after = await q(`select kind, value, orders, touches, first_touches, late_last_touches
                            from public.affiliate_source_daily order by kind, value`);
@@ -527,12 +562,33 @@ await test('I  a re-run writes the same numbers', async () => {
 });
 
 await test('J  the migration still calls both affiliate sweeps', async () => {
-  const text = await readFile(new URL('../../supabase/migrations/20261214050000_affiliate_leak_suggestions.sql', import.meta.url), 'utf8');
+  const text = await readFile(new URL('../../supabase/migrations/20261214080000_affiliate_leak_suggestions.sql', import.meta.url), 'utf8');
   for (const sweep of ['attach_stamp_company_entity_id_triggers', 'attach_affiliate_same_company_twins',
     'attach_affiliate_program_scope_triggers']) {
     assert.ok(sql.includes(`select public.${sweep}();`), `the applied migration dropped ${sweep}`);
     assert.ok(text.includes(`select public.${sweep}();`), `the migration on disk dropped ${sweep}`);
   }
+});
+
+await test('L  a backfill is resumable: one day is one committed result', async () => {
+  const day = pendingFirst[1].day;
+  const before = (await q(`select sum(orders)::int n from public.affiliate_source_daily where company_entity_id = $1`, [CO]))[0].n;
+  // What a failed day leaves behind: the day is not recorded, so it is pending
+  // again, and every day already committed is untouched.
+  await db.query(`delete from public.affiliate_source_day_state where company_entity_id = $1 and day = $2::date`, [CO, day]);
+  await db.exec(`select set_config('test.role', 'service_role', false)`);
+  const pend = await q(`select day::text as day from public.affiliate_source_days_pending('${CO}', 90, 3)`);
+  assert.ok(pend.some((d) => d.day === day), 'the day that did not finish is asked for again');
+  const after = (await q(`select sum(orders)::int n from public.affiliate_source_daily where company_entity_id = $1`, [CO]))[0].n;
+  assert.equal(after, before, 'and nothing already written was rolled back with it');
+
+  // A day the company has not had yet is refused rather than written empty.
+  let future = false;
+  try { await q(`select public.affiliate_summarise_order_sources('${CO}', (public.affiliate_company_today('${CO}') + 1))`); }
+  catch (e) { future = /not a day this company has had yet/.test(e.message); }
+  assert.ok(future);
+  await q(`select public.affiliate_summarise_order_sources('${CO}', '${day}'::date)`);
+  await db.exec(`select set_config('test.role', '', false)`);
 });
 
 await test('K  the production verify fragment reads clean here', async () => {

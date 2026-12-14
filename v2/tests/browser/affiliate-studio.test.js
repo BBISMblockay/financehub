@@ -3326,7 +3326,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('every source copied from SILO\u2019s list arrives switched off',
       Array.isArray(seeded) && seeded.length === 2 && seeded.every((r) => r.active === false));
 
-    // ── Suggested (20261214050000) ────────────────────────────────────────
+    // ── Suggested (20261214080000) ────────────────────────────────────────
     // What SILO thinks may be leaking, from the whole store's traffic. Each
     // row has to carry the measured reason it is there, because the press
     // beside it writes a rule.

@@ -2463,7 +2463,7 @@ jobs:
       - name: The leak suggestion guards, removed, must break them
         run: |
           set -u
-          for m in nofloor firstloose noown nodismiss norule lastany hostloose opengate anonexec nodelete noguards; do
+          for m in nofloor firstloose noown nodismiss norule lastany hostloose opengate anonexec nodelete recheckdropped wholewindow noguards; do
             if LEAK_DB_MUTATION="$m" node scripts/tests/affiliate-leak-suggestions-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

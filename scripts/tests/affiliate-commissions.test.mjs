@@ -137,9 +137,10 @@ function fake({ fail = null, seedFail = null, refreshFail = null, matchFail = nu
       if (refreshFail === 'missing' && name === 'affiliate_refresh_credited_orders') return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.affiliate_refresh_credited_orders(p_program) in the schema cache' } };
       if (refreshFail === 'boom' && name === 'affiliate_refresh_credited_orders') return { data: null, error: { code: 'P0001', message: 'refresh boom' } };
       if (name === 'affiliate_refresh_credited_orders') return { data: { orders_changed: 1, entries_reduced: 1, net_amount_cents: -300 }, error: null };
-      if (summaryFail === 'missing' && name === 'affiliate_summarise_order_sources') return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.affiliate_summarise_order_sources(p_company, p_days) in the schema cache' } };
+      if (summaryFail === 'missing' && name === 'affiliate_source_days_pending') return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.affiliate_source_days_pending(p_company, p_days, p_recheck) in the schema cache' } };
+      if (name === 'affiliate_source_days_pending') return { data: [{ day: '2026-12-13', already_summarised: false }, { day: '2026-12-12', already_summarised: false }, { day: '2026-12-11', already_summarised: true }], error: null };
       if (summaryFail === 'boom' && name === 'affiliate_summarise_order_sources') return { data: null, error: { code: 'P0001', message: 'summary boom' } };
-      if (name === 'affiliate_summarise_order_sources') return { data: { company_entity_id: args.p_company, days: 3, rows_written: 12 }, error: null };
+      if (name === 'affiliate_summarise_order_sources') return { data: { company_entity_id: args.p_company, day: args.p_day, rows_written: 4 }, error: null };
       // A statement timeout on the first (widest) window, the realistic way a
       // busy store's week fails. Halves succeed.
       if (slowWindow && name === 'refresh_company_customer_profiles') {
@@ -163,7 +164,7 @@ await test('each active program: match orders, then accrue, over the last 45 day
   // The past-customer badge is asserted on its own below; the money steps are
   // what this order is about.
   const rpcs = sb.log.filter((x) => x.rpc && !/customer/.test(x.rpc));
-  assert.deepEqual(rpcs.map((x) => `${x.rpc}:${x.args.p_program ?? x.args.p_company}`), ['affiliate_resolve_attributions:p1', 'affiliate_apply_payout_blocks:p1', 'affiliate_accrue_commissions:p1', 'affiliate_refresh_credited_orders:p1', 'affiliate_summarise_order_sources:c1', 'affiliate_seed_sweep:p1', 'affiliate_resolve_attributions:p2', 'affiliate_apply_payout_blocks:p2', 'affiliate_accrue_commissions:p2', 'affiliate_refresh_credited_orders:p2', 'affiliate_summarise_order_sources:c2', 'affiliate_seed_sweep:p2'], 'payout blocks sit between resolve and accrual -- resolve writes the earning basis, blocks turn a matched order into a known zero, accrual appends the reversal -- then credited orders of any age are re-read and seeding is swept');
+  assert.deepEqual(rpcs.map((x) => `${x.rpc}:${x.args.p_program ?? x.args.p_company}`), ['affiliate_resolve_attributions:p1', 'affiliate_apply_payout_blocks:p1', 'affiliate_accrue_commissions:p1', 'affiliate_refresh_credited_orders:p1', 'affiliate_source_days_pending:c1', 'affiliate_summarise_order_sources:c1', 'affiliate_summarise_order_sources:c1', 'affiliate_summarise_order_sources:c1', 'affiliate_seed_sweep:p1', 'affiliate_resolve_attributions:p2', 'affiliate_apply_payout_blocks:p2', 'affiliate_accrue_commissions:p2', 'affiliate_refresh_credited_orders:p2', 'affiliate_source_days_pending:c2', 'affiliate_summarise_order_sources:c2', 'affiliate_summarise_order_sources:c2', 'affiliate_summarise_order_sources:c2', 'affiliate_seed_sweep:p2'], 'payout blocks sit between resolve and accrual -- resolve writes the earning basis, blocks turn a matched order into a known zero, accrual appends the reversal -- then credited orders of any age are re-read and seeding is swept');
   assert.equal(rpcs[0].args.p_from, '2026-09-26');
   assert.equal(rpcs[0].args.p_to, '2026-11-11', 'through tomorrow UTC, so every zone\'s today is in');
   assert.equal(rpcs[2].args.p_period, undefined, 'new lines go to the open period that contains each order');
@@ -311,11 +312,27 @@ await test('source summary: once per company, nightly only, and its failure neve
   // program; the summary reads a whole store, so it is per company.
   const sb = fake();
   await runCommissions({ supabase: sb, now: () => NOW });
+  const lists = sb.log.filter((x) => x.rpc === 'affiliate_source_days_pending');
+  assert.deepEqual(lists.map((x) => x.args.p_company), ['c1', 'c2'], 'the list of days is asked for once per company, not per program');
+  // ONE CALL PER DAY. A loop inside the function would share one statement
+  // timeout, so a first 90-day backfill that ran out of time would roll back
+  // every day it had already written (review cycle 1 of #1677).
   const calls = sb.log.filter((x) => x.rpc === 'affiliate_summarise_order_sources');
-  assert.deepEqual(calls.map((x) => x.args.p_company), ['c1', 'c2']);
-  assert.deepEqual(calls.map((x) => x.args.p_days), [3, 3], 'the nightly run tops up recent days; the function widens its own first run');
+  assert.deepEqual(calls.filter((x) => x.args.p_company === 'c1').map((x) => x.args.p_day),
+    ['2026-12-13', '2026-12-12', '2026-12-11'], 'newest first, one day each');
   const rec = sb.log.filter((x) => x.insert === 'sync_jobs').map((x) => x.row.result.source_summary);
-  assert.equal(rec[0].rows_written, 12);
+  assert.deepEqual([rec[0].days_pending, rec[0].days_summarised, rec[0].rows_written], [3, 3, 12]);
+
+  // The wall-clock budget stops the run between days, never inside one, and
+  // what it did not reach is simply pending again tomorrow.
+  let t = 0;
+  const budget = fake();
+  const sbudget = await runCommissions({ supabase: budget, now: () => new Date(NOW.getTime() + (t += 120000)) });
+  assert.equal(sbudget.failed, 0);
+  const few = budget.log.filter((x) => x.rpc === 'affiliate_summarise_order_sources' && x.args.p_company === 'c1');
+  assert.ok(few.length < 3 && few.length >= 1, `a slow night stops partway, not nowhere: ${few.length} days`);
+  const partial = budget.log.filter((x) => x.insert === 'sync_jobs')[0].row.result.source_summary;
+  assert.equal(partial.days_remaining, 3 - few.length, 'and says how many days are still owed');
 
   // A chained sync run must not read a whole store's journeys.
   const chained = fake();
@@ -335,6 +352,9 @@ await test('source summary: once per company, nightly only, and its failure neve
   const jobs = bad.log.filter((x) => x.insert === 'sync_jobs');
   assert.ok(jobs.every((x) => x.row.status === 'success'));
   assert.equal(jobs[0].row.result.source_summary.error, 'summary boom');
+  assert.equal(jobs[0].row.result.source_summary.failed_day, '2026-12-13');
+  assert.equal(bad.log.filter((x) => x.rpc === 'affiliate_summarise_order_sources' && x.args.p_company === 'c1').length, 1,
+    'the first failing day stops that company rather than spending the whole budget on the same fault');
   assert.ok(bad.log.some((x) => x.rpc === 'affiliate_accrue_commissions'), 'accrual ran anyway');
 });
 
