@@ -608,9 +608,27 @@
     }
   }
 
+  /* Something just happened in SILO: the area it touched, what happened. */
+  function showLive(e) {
+    if (!B.host) return;
+    banner({ kind: 'live', title: e.title, text: e.text, go: e.go }, false, null);
+  }
+
+  /* The area a live event touched pulses where it stands on the loop. */
+  function ping(key) {
+    if (!L.layerA || !key) return;
+    var g = L.layerA.querySelector('[data-area="' + CSS.escape(key) + '"]');
+    if (!g) return;
+    g.classList.remove('tc-area-g--ping');
+    void g.getBoundingClientRect();
+    g.classList.add('tc-area-g--ping');
+    clearTimeout(g.__ping);
+    g.__ping = setTimeout(function () { g.classList.remove('tc-area-g--ping'); }, 2400);
+  }
+
   function banner(e, since, titleOf) {
     var b = el('div', 'tc-banner tc-banner--' + e.kind);
-    var tag = e.kind === 'moved' ? 'Moved' : e.kind === 'new' ? 'New' : e.kind === 'gone' ? 'Quiet now' : 'And';
+    var tag = e.kind === 'moved' ? 'Moved' : e.kind === 'new' ? 'New' : e.kind === 'gone' ? 'Quiet now' : e.kind === 'live' ? 'Just now' : 'And';
     var top = el('div', 'tc-banner-top');
     top.appendChild(el('span', 'tc-banner-tag bcn-mono', tag + (since && e.kind !== 'more' ? ' since you last looked' : '')));
     var x = el('button', 'tc-banner-x', '×');
@@ -618,7 +636,14 @@
     x.setAttribute('aria-label', 'Dismiss');
     top.appendChild(x);
     b.appendChild(top);
-    if (e.kind === 'more') {
+    if (e.kind === 'live') {
+      b.appendChild(el('div', 'tc-banner-t', e.title));
+      b.appendChild(el('div', 'tc-banner-h', e.text));
+      if (e.go) {
+        b.classList.add('tc-banner--go');
+        b.addEventListener('click', function (ev) { if (ev.target !== x) { e.go(); out(); } });
+      }
+    } else if (e.kind === 'more') {
       b.appendChild(el('div', 'tc-banner-h', e.n + ' more ' + (e.n === 1 ? 'story' : 'stories') + ' changed'));
     } else if (e.kind === 'gone') {
       b.appendChild(el('div', 'tc-banner-t', titleOf(e.key) || 'A check'));
@@ -646,7 +671,7 @@
 
   window.SiloTodayLoop = {
     mount: mount, draw: draw, focus: focus, setFocus: setFocus, current: function () { return L.focus; },
-    bannersMount: bannersMount, observe: observe, show: show, isMoved: isMoved,
+    bannersMount: bannersMount, observe: observe, show: show, isMoved: isMoved, showLive: showLive, ping: ping,
     stateOf: function (key) {
       var a = L.last ? L.last.all.filter(function (x) { return x.key === key; })[0] : null;
       return a ? { kind: a.kind, label: a.label } : null;

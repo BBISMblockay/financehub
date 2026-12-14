@@ -559,6 +559,39 @@ window.__QUERIES__ = [];
             return Promise.resolve({ data: {}, error: null });
           }
         },
+        // Realtime: a page's subscriptions are recorded, and a suite plays an
+        // event into them with window.__EMIT__(table, row). Set
+        // window.__REALTIME_STATUS__ ('CHANNEL_ERROR', 'TIMED_OUT') before the
+        // page subscribes to model a channel that never comes up.
+        channel: function (name) {
+          var subs = [];
+          var ch = {
+            name: name,
+            on: function (type, filter, cb) { subs.push({ type: type, filter: filter || {}, cb: cb }); return ch; },
+            subscribe: function (cb) {
+              (window.__CHANNELS__ = window.__CHANNELS__ || []).push({ name: name, subs: subs });
+              var st = window.__REALTIME_STATUS__ || 'SUBSCRIBED';
+              if (cb) setTimeout(function () { cb(st); }, 0);
+              return ch;
+            },
+            unsubscribe: function () { subs.length = 0; return Promise.resolve('ok'); }
+          };
+          window.__EMIT__ = function (table, row) {
+            (window.__CHANNELS__ || []).forEach(function (c) {
+              c.subs.forEach(function (sb) {
+                var f = sb.filter;
+                if (f.table && f.table !== table) return;
+                if (f.filter) {
+                  var m = /^(\w+)=eq\.(.*)$/.exec(f.filter);
+                  if (m && String(row[m[1]]) !== m[2]) return;
+                }
+                sb.cb({ schema: 'public', table: table, eventType: 'INSERT', new: row, old: {} });
+              });
+            });
+          };
+          return ch;
+        },
+        removeChannel: function (ch) { if (ch && ch.unsubscribe) ch.unsubscribe(); return Promise.resolve('ok'); },
         // RPCs are CHAINED like table queries on some pages
         // (bi-product-search does sb.rpc(...).range(...)), so this returns
         // the same thenable builder rather than a bare promise.
@@ -827,7 +860,8 @@ async function startSuite(options = {}) {
     Object.entries((opts && opts.rpc) || {}).forEach(([k, v]) => { rpcSrc[k] = String(v); });
     // Re-runs on every navigation of this page, reload included, so the
     // company fixtures below survive a reload the way real server state does.
-    await page.addInitScript(({ t, rpc, broken, failOnce, missingColumns, cachedCompany, serverCompany, ensureGate, gateTables, edge, signedOut }) => {
+    await page.addInitScript(({ t, rpc, broken, failOnce, missingColumns, cachedCompany, serverCompany, ensureGate, gateTables, edge, signedOut, realtimeStatus }) => {
+      if (realtimeStatus) window.__REALTIME_STATUS__ = realtimeStatus;
       if (signedOut) window.__FIXTURE_NO_SESSION__ = signedOut;
       window.__FIXTURE_TABLE_GATES__ = {};
       window.__TABLE_RELEASERS__ = {};
@@ -895,6 +929,8 @@ async function startSuite(options = {}) {
       ensureGate: !!(opts && opts.ensureGate),
       gateTables: (opts && opts.gateTables) || [],
       signedOut: (opts && opts.signedOut) || false,
+      // A Realtime channel that never comes up: 'CHANNEL_ERROR' or 'TIMED_OUT'.
+      realtimeStatus: (opts && opts.realtimeStatus) || null,
     });
     await page.goto(`${base}${path}`, { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(ready, { timeout: 20000 });

@@ -203,7 +203,8 @@
       S.db.from('silo_action_capabilities').select('capability, noun, target_table, record_write, active').eq('active', true),
       S.db.from('silo_today_marks').select('id, check_key, kind, watch_value, note, action_id, created_by, created_at, cleared_at')
         .is('cleared_at', null).order('created_at', { ascending: false }).limit(200),
-      S.db.from('silo_board_areas').select('area_key, label, open_href, slot').eq('active', true).order('slot')
+      S.db.from('silo_board_areas').select('area_key, label, open_href, slot').eq('active', true).order('slot'),
+      S.db.from('silo_today_event_sources').select('table_name, area_key, noun, nouns').eq('active', true)
     ]);
     if (res[0].error) throw new Error(res[0].error.message || 'Checks could not be read');
     S.checks = res[0].data || [];
@@ -218,6 +219,9 @@
     // The areas only name and place the loop; without them every story is
     // still drawn, filed under Other.
     S.areas = res[4] && !res[4].error ? (res[4].data || []) : [];
+    // What a live event's table is called; an unknown table is never announced.
+    S.sources = {};
+    ((res[5] && !res[5].error && res[5].data) || []).forEach(function (r) { if (r && r.table_name) S.sources[r.table_name] = r; });
     try {
       var h = await S.db.rpc('silo_action_history', { p_since: new Date(Date.now() - 7 * 864e5).toISOString(), p_limit: 8 });
       S.history = Array.isArray(h.data) ? h.data : [];
@@ -227,7 +231,10 @@
   function runChecks() {
     S.entries = {};
     S.readAt = new Date();
-    return Promise.all(S.checks.map(function (check) {
+    return Promise.all(S.checks.map(runOne));
+  }
+  function runOne(check) {
+    {
       var entry = { check: check, rows: [], pending: true, failed: false, broken: false, shape: null };
       S.entries[check.check_key] = entry;
       var q;
@@ -244,7 +251,74 @@
         entry.failed = true;
         render();
       });
-    }));
+    }
+  }
+
+  /* ------------------------------------------------------------------ live */
+
+  /* SILO writes land here as they happen (silo_today_events, one content-free
+   * row per write statement on a watched table). Each burst becomes ONE banner
+   * per table and writer, the area's node pulses, and only that area's checks
+   * re-read: as the reader, so what the page then shows is still RLS's. */
+  var LIVE_MS = 1500;
+  function subscribeLive() {
+    if (!S.db || typeof S.db.channel !== 'function' || !S.company) return;
+    try {
+      S.channel = S.db.channel('silo-today-' + S.company.id)
+        .on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'silo_today_events',
+          filter: 'company_entity_id=eq.' + S.company.id }, function (msg) { onEvent(msg && msg.new); })
+        .subscribe(function (status) {
+          S.live = status === 'SUBSCRIBED';
+          renderClock();
+        });
+    } catch (e) { S.live = false; }
+  }
+  function onEvent(ev) {
+    if (!ev || String(ev.company_entity_id) !== String(S.company.id)) return;
+    var src = S.sources[ev.table_name];
+    var n = Number(ev.row_count);
+    if (!src || !(n > 0)) return;
+    var k = ev.table_name + '|' + ev.op + '|' + (ev.by_person ? 1 : 0);
+    var q = S.liveQ || (S.liveQ = {});
+    var cur = q[k] || (q[k] = { src: src, op: ev.op, person: !!ev.by_person, n: 0, area: ev.area_key || src.area_key });
+    cur.n += n;
+    if (LOOP() && LOOP().ping) LOOP().ping(cur.area);
+    clearTimeout(S.liveT);
+    S.liveT = setTimeout(flushLive, LIVE_MS);
+  }
+  function liveText(b) {
+    var n = b.n.toLocaleString('en-US'), what = b.n === 1 ? b.src.noun : b.src.nouns;
+    if (b.person) return n + ' ' + what + (b.op === 'insert' ? ' added' : ' updated');
+    return b.op === 'insert' ? 'A sync brought in ' + n + ' ' + what : 'A sync updated ' + n + ' ' + what;
+  }
+  function flushLive() {
+    var q = S.liveQ || {};
+    S.liveQ = {};
+    var areas = {};
+    Object.keys(q).forEach(function (k) {
+      var b = q[k];
+      areas[b.area] = true;
+      if (LOOP() && LOOP().showLive) {
+        LOOP().showLive({ title: isArea(b.area) ? areaLabel(b.area) : 'SILO', text: liveText(b),
+          go: isArea(b.area) ? function () { LOOP().focus(b.area); } : null });
+      }
+    });
+    rerunAreas(areas);
+  }
+  async function rerunAreas(areas) {
+    var list = S.checks.filter(function (c) { return areas[c.area_key]; });
+    if (!list.length) return;
+    // Never on top of a read already running: try again once it is done.
+    if (S.reading) { setTimeout(function () { rerunAreas(areas); }, 1000); return; }
+    S.reading = true;
+    try {
+      await Promise.all(list.map(runOne));
+      announce();
+      render();
+      await loadCards();
+    } finally {
+      S.reading = false;
+    }
   }
 
   async function loadCards() {
@@ -870,19 +944,27 @@
     setTimeout(function () { s.hidden = true; }, 4000);
   }
 
-  function render() {
-    if (!S.root) return;
-    var stage = S.root.querySelector('[data-stage]');
-    var clock = S.root.querySelector('[data-clock]');
+  function renderClock() {
+    var clock = S.root && S.root.querySelector('[data-clock]');
+    if (!clock) return;
     var all = S.checks.map(function (c) { return S.entries[c.check_key]; }).filter(Boolean);
     var pending = all.filter(function (e) { return e.pending; }).length;
     var broke = all.filter(function (e) { return e.failed || e.broken; }).length;
-    if (clock) {
-      clock.textContent = (pending ? 'Reading ' + (all.length - pending) + ' of ' + all.length + ' checks'
+    clock.textContent = (pending ? 'Reading ' + (all.length - pending) + ' of ' + all.length + ' checks'
         : 'Read ' + (S.readAt ? S.readAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '') + ' · ' + all.length + ' checks')
-        + (broke ? ' · ' + broke + ' could not be read' : '');
-      clock.parentNode.classList.toggle('tc-live--busy', pending > 0);
-    }
+      + (broke ? ' · ' + broke + ' could not be read' : '')
+      + (S.live ? ' · live' : '');
+    clock.parentNode.classList.toggle('tc-live--busy', pending > 0);
+    clock.parentNode.classList.toggle('tc-live--on', !!S.live);
+  }
+
+  function render() {
+    if (!S.root) return;
+    var stage = S.root.querySelector('[data-stage]');
+    var all = S.checks.map(function (c) { return S.entries[c.check_key]; }).filter(Boolean);
+    var pending = all.filter(function (e) { return e.pending; }).length;
+    var broke = all.filter(function (e) { return e.failed || e.broken; }).length;
+    renderClock();
     var head = stage.querySelector('[data-head]');
     var mapHost = stage.querySelector('[data-map]');
     var rest = stage.querySelector('[data-rest]');
@@ -1119,6 +1201,7 @@
     }
     render();
     await refresh();
+    subscribeLive();
     // Outcomes arrive later than the press (a ship date, a status someone
     // else changes), so the page reads again every five minutes -- never
     // while the tab is hidden, and never on top of a read already running.
