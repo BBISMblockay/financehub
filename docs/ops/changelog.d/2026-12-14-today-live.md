@@ -1,6 +1,6 @@
 ## 2026-12-14 — Today, live
 
-- New `silo_today_event_sources` / `silo_today_events` (20261214050000): statement triggers on ten
+- New `silo_today_event_sources` / `silo_today_events` (20261214070000): statement triggers on ten
   watched tables write one content-free event per company per write, published to Realtime.
 - `/v2/today.html` subscribes: each event slides in as a live banner naming the area and what
   changed ("Money owed · 3 payment requests updated", "Sales · a sync brought in 812 orders"), the

@@ -28,7 +28,7 @@
 -- A NO-OP UPDATE IS NOT AN EVENT. Syncs upsert rows that did not change; an
 -- update counts only rows whose content differs (bookkeeping stamps aside).
 --
--- 20261214050000.
+-- 20261214070000.
 
 -- ---------------------------------------------------------------- sources
 create table if not exists public.silo_today_event_sources (
@@ -44,7 +44,7 @@ create table if not exists public.silo_today_event_sources (
 );
 
 comment on table public.silo_today_event_sources is
-  'Tables whose writes Today shows live: table, business area (silo_board_areas.area_key), what to call one row and many. Written only by migration; attach triggers with silo_today_attach_event_triggers(). 20261214050000.';
+  'Tables whose writes Today shows live: table, business area (silo_board_areas.area_key), what to call one row and many. Written only by migration; attach triggers with silo_today_attach_event_triggers(). 20261214070000.';
 
 alter table public.silo_today_event_sources enable row level security;
 drop policy if exists silo_today_event_sources_select on public.silo_today_event_sources;
@@ -86,7 +86,7 @@ create index if not exists silo_today_events_company_at
   on public.silo_today_events (company_entity_id, created_at desc);
 
 comment on table public.silo_today_events is
-  'One row per company per write statement on a watched table (silo_today_event_sources): table, insert|update, how many rows changed, and whether a signed-in person or a sync wrote it. No record content by design. Written only by the trigger; published to Realtime; read scoped to the active company. Kept 3 days. 20261214050000.';
+  'One row per company per write statement on a watched table (silo_today_event_sources): table, insert|update, how many rows changed, and whether a signed-in person or a sync wrote it. No record content by design. Written only by the trigger; published to Realtime; read scoped to the active company. Kept 3 days. 20261214070000.';
 
 alter table public.silo_today_events enable row level security;
 drop policy if exists silo_today_events_select on public.silo_today_events;
@@ -150,7 +150,7 @@ end
 $$;
 
 comment on function public.silo_today_record_event() is
-  'Statement trigger on every watched table: one silo_today_events row per company written, counting changed rows only on update. Never raises: an event must not fail the write that caused it. 20261214050000.';
+  'Statement trigger on every watched table: one silo_today_events row per company written, counting changed rows only on update. Never raises: an event must not fail the write that caused it. 20261214070000.';
 
 revoke all on function public.silo_today_record_event() from public;
 revoke all on function public.silo_today_record_event() from anon;

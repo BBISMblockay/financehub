@@ -1,4 +1,4 @@
-// 20261214050000_silo_today_events.sql on real PostgreSQL (PGlite), applied
+// 20261214070000_silo_today_events.sql on real PostgreSQL (PGlite), applied
 // twice, the way apply_all_post_merge.sql replays every file.
 //
 // WHY THIS FILE EXISTS. The migration puts a trigger on SYNC tables (orders,
@@ -19,7 +19,7 @@ import test from 'node:test';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
-const MIGRATION = new URL('../../supabase/migrations/20261214050000_silo_today_events.sql', import.meta.url);
+const MIGRATION = new URL('../../supabase/migrations/20261214070000_silo_today_events.sql', import.meta.url);
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_today_events.sql', import.meta.url);
 
 const MUT = process.env.SILO_TODAY_EVENTS_MUTATION || '';

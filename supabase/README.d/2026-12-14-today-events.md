@@ -1,4 +1,4 @@
-## Today, live (20261214050000)
+## Today, live (20261214070000)
 
 - `silo_today_event_sources` — which tables Today shows live, as data: table, business area
   (`silo_board_areas.area_key`), and what to call one row and many. Ten ship. Adding one is a

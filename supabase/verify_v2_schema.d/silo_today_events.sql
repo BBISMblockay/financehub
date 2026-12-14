@@ -1,4 +1,4 @@
--- ── Today, live: event sources and events (20261214050000) ──
+-- ── Today, live: event sources and events (20261214070000) ──
 -- An event row is visible to the whole workspace, so it must carry no record
 -- content and only the trigger may write it. Reads catalogs only: a plain
 -- table reference resolves at PLAN time and would abort this file between a
@@ -7,7 +7,7 @@ select
   case
     when to_regclass('public.silo_today_event_sources') is null
       or to_regclass('public.silo_today_events') is null
-      then 'MISSING: Today event tables (20261214050000 not applied)'
+      then 'MISSING: Today event tables (20261214070000 not applied)'
     when exists (select 1 from pg_class c
                   where c.oid in (to_regclass('public.silo_today_event_sources'), to_regclass('public.silo_today_events'))
                     and not c.relrowsecurity)
