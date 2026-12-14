@@ -82,6 +82,7 @@ export async function runCommissions({ supabase, now = () => new Date(), deliver
     .sort((a, b) => Number(EARNING_PROGRAM_STATUSES.includes(b.status)) - Number(EARNING_PROGRAM_STATUSES.includes(a.status)));
 
   const lookupDone = new Set();               // companies whose customer lookup this run refreshed
+  const summarised = new Set();               // companies whose order sources this run summarised
   const to = dayOffset(now(), -1);            // tomorrow (UTC) covers every zone's today
   const from = dayOffset(now(), lookbackDays);
   for (const p of swept) {
@@ -139,6 +140,28 @@ export async function runCommissions({ supabase, now = () => new Date(), deliver
         } else if (rr.data) {
           result.credited_refresh = rr.data;
           summary.entries_reduced += Number(rr.data.entries_reduced) || 0;
+        }
+      }
+      // The order-source summary the payout block SUGGESTIONS read
+      // (20261214050000). Once per company per run, nightly only: it reads the
+      // whole store's journeys day by day, which is far too heavy for the
+      // chained run that fires on every sync, and it feeds a panel rather than
+      // a payout. Its failure is recorded and changes nothing else on the run
+      // -- a missing suggestion must never cost a commission. Before the
+      // migration is applied the function does not exist, which is not a
+      // failure.
+      if (source === 'nightly' && !summarised.has(p.company_entity_id)) {
+        summarised.add(p.company_entity_id);
+        const rs = await supabase.rpc('affiliate_summarise_order_sources', { p_company: p.company_entity_id, p_days: 3 });
+        if (rs.error) {
+          const missing = rs.error.code === 'PGRST202'
+            || (/affiliate_summarise_order_sources/.test(rs.error.message || '') && /not find|does not exist/i.test(rs.error.message || ''));
+          if (!missing) {
+            result.source_summary = { error: rs.error.message };
+            log(`[affiliate-commissions] ${p.company_entity_id} source summary failed (commissions unaffected): ${rs.error.message}`);
+          }
+        } else if (rs.data) {
+          result.source_summary = rs.data;
         }
       }
       // Product seeding (20261113093000): seed purchases, progress, the

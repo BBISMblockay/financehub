@@ -19,6 +19,9 @@
  *   AFFILIATE_UI_MUTATION=blocksnoapply  a rule is switched on and the ledger is left until tonight
  *   AFFILIATE_UI_MUTATION=blockspaidlabel commission already paid out reads as not paid
  *   AFFILIATE_UI_MUTATION=blocksloudfail a workspace without the migration is told something failed
+ *   AFFILIATE_UI_MUTATION=suggestalwayson a suggestion writes a rule already switched on
+ *   AFFILIATE_UI_MUTATION=suggestnowhy   a suggestion is offered with no evidence behind it
+ *   AFFILIATE_UI_MUTATION=suggestloudfail  a workspace without the suggestions is told something failed
  *   AFFILIATE_UI_MUTATION=endnoshopify ending an affiliate leaves their code working in Shopify
  *   AFFILIATE_UI_MUTATION=endretry    a retry after a half-done ending never reaches Shopify
  *   AFFILIATE_UI_MUTATION=poststate   a post dialog offers decisions the server refuses for that state
@@ -404,6 +407,9 @@ const MUTATIONS = {
   blocksnoapply: ['/affiliates/studio.js', "    const a = await db.rpc('affiliate_accrue_commissions', { p_program: id, p_from: from, p_to: to });\n    if (a.error) failed += 1;\n", ''],
   blockspaidlabel: ['/affiliates/studio-core.js', "  if (row?.blocked_rule_id && b?.earns) return { label: 'Approved before this rule', earns: true };\n", ''],
   blocksloudfail: ['/affiliates/studio.js', "    if (r.error && keys[i] === 'blocks') { d.blocks = null; return; }\n", ''],
+  suggestalwayson: ['/affiliates/studio-core.js', "  active: false,\n});", "  active: true,\n});"],
+  suggestnowhy: ['/affiliates/studio-core.js', "  if (r.includes('affiliate_code_lift')) {", "  if (false) {"],
+  suggestloudfail: ['/affiliates/studio.js', "    if (r.error && keys[i] === 'blockSuggest') { d.blockSuggest = []; return; }\n", ''],
   seedloudfail: ['/affiliates/studio.js', "    if (r.error && keys[i] === 'seeds') { d.seeds = null; return; }\n", ''],
   claimany: ['/affiliates/portal.html', '    const item = (FEED?.items || []).find((x) => x.id === id);', '    const item = (FEED?.items || [])[0];'],
   launchpushui: ['/affiliates/portal.html', "${copyBtn(i.link, 'Copy my link', 'ghost')}</div></div>`;", "${copyBtn(i.link, 'Copy my link', 'ghost')}</div>${(i.push || []).map((p) => esc(p.title)).join(', ')}</div>`;"],
@@ -3250,6 +3256,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       affiliate_payout_block_candidates_v: [
         { company_entity_id: CO, program_id: PROG, kind: 'referrer_host', value: 'simplycodes.com', orders: 4, orders_blocked: 0, base_cents: 24000, first_order_day: DAY_A2, last_order_day: DAY_A1, blocked: false },
         { company_entity_id: CO, program_id: PROG, kind: 'channel', value: 'shop app', orders: 3, orders_blocked: 3, base_cents: 0, first_order_day: DAY_A2, last_order_day: DAY_A1, blocked: true }],
+      affiliate_payout_block_dismissals: [
+        { id: 'dis1', company_entity_id: CO, kind: 'referrer_host', pattern: 'auth.govx.com', note: null, created_at: now }],
       silo_coupon_source_catalog: [
         { slug: 'honey', label: 'Honey', kind: 'referrer_host', pattern: 'joinhoney.com', match_mode: 'suffix', note: null, active: true },
         { slug: 'rakuten', label: 'Rakuten', kind: 'referrer_host', pattern: 'rakuten.com', match_mode: 'suffix', note: null, active: true }],
@@ -3279,7 +3287,18 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true, // RPC fixtures cross into the page as SOURCE, so a plain object becomes
         // "[object Object]" and the page throws: a function is the shape here.
         affiliate_apply_payout_blocks: () => ({ orders_blocked: 2, orders_released: 0 }),
-        affiliate_accrue_commissions: () => ({ entries_reduced: 2 }) } });
+        affiliate_accrue_commissions: () => ({ entries_reduced: 2 }),
+        affiliate_payout_block_suggestions: () => ([
+          { kind: 'channel', value: 'Shop Appz', confidence: 'likely', orders: 100, orders_with_code: 60, orders_with_affiliate_code: 40,
+            no_journey_orders: 100, code_rate: 0.6, affiliate_code_rate: 0.4, code_lift: 3.8, affiliate_code_lift: 12.2,
+            first_touch_share: null, late_last_share: null, store_code_rate: 0.156, store_affiliate_code_rate: 0.0328,
+            share_of_store_orders: 0.078, first_day: '2026-11-15', last_day: '2026-12-13', on_silo_list: false,
+            reasons: ['affiliate_code_lift', 'discount_code_lift'] },
+          { kind: 'referrer_host', value: 'movarodeal.com', confidence: 'possible', orders: 26, orders_with_code: 12, orders_with_affiliate_code: 0,
+            no_journey_orders: 0, code_rate: 0.46, affiliate_code_rate: 0, code_lift: 2.9, affiliate_code_lift: null,
+            first_touch_share: 0, late_last_share: 0.44, store_code_rate: 0.156, store_affiliate_code_rate: 0.0328,
+            share_of_store_orders: 0.02, first_day: '2026-11-20', last_day: '2026-12-13', on_silo_list: false,
+            reasons: ['journey_position'] }]) } });
     blk.on('pageerror', (e) => errors.push(e.message));
     await toBlocks(blk);
     await blk.waitForFunction(() => /Payout blocks/.test(document.getElementById('programBody')?.textContent || ''), null, { timeout: 5000 });
@@ -3306,7 +3325,53 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     const seeded = await blk.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_payout_blocks' && q._op === 'insert').pop().rows);
     R.ok('every source copied from SILO\u2019s list arrives switched off',
       Array.isArray(seeded) && seeded.length === 2 && seeded.every((r) => r.active === false));
+
+    // ── Suggested (20261214050000) ────────────────────────────────────────
+    // What SILO thinks may be leaking, from the whole store's traffic. Each
+    // row has to carry the measured reason it is there, because the press
+    // beside it writes a rule.
+    R.has(btext, 'Suggested', 'the panel says how many sources SILO would write a rule for');
+    R.has(btext, 'movarodeal.com', 'a site that only ever arrives last is suggested');
+    R.has(btext, 'Likely', 'two signals read as likely');
+    R.has(btext, 'Possible', 'and one reads as possible');
+    R.has(btext, '40 orders on an affiliate code', 'the affiliate-code evidence is the measured count');
+    R.has(btext, '3% store-wide', 'against this brand\u2019s own baseline, not a threshold');
+    R.has(btext, 'arrives last on 44% of its visits', 'the journey position is said in full');
+    R.has(btext, 'auth.govx.com', 'what a person judged is never invisible');
+    R.has(btext, 'Suggest again', 'and the judgement can be taken back');
+    // The press adds a rule SWITCHED OFF, whatever the evidence.
+    await blk.click('#programBody [data-act="block-add-suggest"][data-v="movarodeal.com"]');
+    await blk.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_payout_blocks' && q._op === 'insert'
+      && [].concat(q.rows || []).some((r) => r.pattern === 'movarodeal.com')), null, { timeout: 5000 });
+    const sug = await blk.evaluate(() => [].concat(window.__QUERIES__.filter((q) => q.table === 'affiliate_payout_blocks' && q._op === 'insert').pop().rows)
+      .find((r) => r.pattern === 'movarodeal.com'));
+    R.ok('a suggestion becomes a rule that is OFF, matching the site and its subdomains on the last click',
+      sug && sug.active === false && sug.kind === 'referrer_host' && sug.match_mode === 'suffix' && sug.touch === 'last');
+    R.ok('and switching a rule on is still a separate press',
+      !(await blk.evaluate(() => window.__QUERIES__.some((q) => q.table === 'rpc:affiliate_apply_payout_blocks' && q.args && q.args.__fromSuggest))));
+    // "Not a leak" records the judgement and blocks nothing.
+    await blk.click('#programBody [data-act="block-dismiss"][data-v="movarodeal.com"]');
+    await blk.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_payout_block_dismissals' && q._op === 'insert'), null, { timeout: 5000 });
+    const dism = await blk.evaluate(() => [].concat(window.__QUERIES__.filter((q) => q.table === 'affiliate_payout_block_dismissals' && q._op === 'insert').pop().rows)[0]);
+    R.ok('"Not a leak" is remembered against the source and nothing else',
+      dism && dism.pattern === 'movarodeal.com' && dism.kind === 'referrer_host' && !('active' in dism));
     await blk.close();
+
+    // A workspace whose database is behind sees the rules and no Suggested
+    // section -- and is told nothing failed.
+    const blkNoSug = await suite.open('/v2/affiliates/index.html', blockTables,
+      { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true,
+        affiliate_payout_block_suggestions: () => ({ __error: { code: 'PGRST202', message: 'Could not find the function' } }) } });
+    blkNoSug.on('pageerror', (e) => errors.push(e.message));
+    await toBlocks(blkNoSug);
+    await blkNoSug.waitForFunction(() => /Payout blocks/.test(document.getElementById('programBody')?.textContent || ''), null, { timeout: 5000 });
+    const nosug = await text(blkNoSug, '#programBody');
+    R.not(nosug, 'Add rule (off)', 'no suggestions before the migration');
+    R.not(nosug, 'could not be read', 'and the panel does not complain about it');
+    R.not(await text(blkNoSug, '#status'), 'did not load',
+      'a workspace without the suggestions is not told that something failed to load');
+    R.has(nosug, 'Shop App', 'the rules themselves are unaffected');
+    await blkNoSug.close();
 
     // Records: a blocked order says which source, and an order whose
     // commission was already PAID before the rule existed does not read as
@@ -3329,7 +3394,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await blkMember.click('#tabs [data-tab="program"]');
     await blkMember.waitForFunction(() => /Payout blocks/.test(document.getElementById('programBody')?.textContent || ''), null, { timeout: 5000 });
     R.ok('a member is offered no press that would stop paying somebody',
-      await blkMember.evaluate(() => !document.querySelector('#programBody [data-act="block-toggle"], #programBody [data-act="block-add"], #programBody [data-act="block-seed"], #programBody [data-act="block-remove"]')));
+      await blkMember.evaluate(() => !document.querySelector('#programBody [data-act="block-toggle"], #programBody [data-act="block-add"], #programBody [data-act="block-seed"], #programBody [data-act="block-remove"], #programBody [data-act="block-add-suggest"], #programBody [data-act="block-dismiss"], #programBody [data-act="block-undismiss"]')));
     await blkMember.close();
 
     // ── Product seeding, the brand's side ─────────────────────────────────

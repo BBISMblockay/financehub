@@ -1,0 +1,91 @@
+-- ── Affiliate leak suggestions (20261214050000) ─────────────────────────────
+-- A suggestion costs nothing when it is wrong about a coupon site and a great
+-- deal when it is wrong about a person: the counts behind it are a whole
+-- store's traffic, so each predicate below is a way that could become
+-- readable, writable or cross-company.
+select 'affiliate source daily' as check_name,
+  case
+    when to_regclass('public.affiliate_source_daily') is null
+      then 'MISSING: affiliate_source_daily (20261214050000 not applied)'
+    when not (select c.relrowsecurity from pg_class c
+               where c.oid = to_regclass('public.affiliate_source_daily'))
+      then 'CRITICAL: affiliate_source_daily has row level security off -- one workspace could read another store''s traffic'
+    when has_table_privilege('anon', to_regclass('public.affiliate_source_daily'), 'select')
+      then 'CRITICAL: anon may read affiliate_source_daily'
+    when not exists (
+      select 1 from pg_policy p
+       where p.polrelid = to_regclass('public.affiliate_source_daily')
+         and p.polcmd = 'r'
+         and pg_get_expr(p.polqual, p.polrelid) ilike '%active_company_id()%')
+      then 'CRITICAL: affiliate_source_daily is not scoped to the active company on read'
+    when exists (
+      select 1 from pg_policy p
+       where p.polrelid = to_regclass('public.affiliate_source_daily')
+         and p.polcmd in ('a', 'w', 'd', '*'))
+      then 'BROKEN: affiliate_source_daily has a write policy -- a person could type the evidence a suggestion rests on'
+    when has_table_privilege('authenticated', to_regclass('public.affiliate_source_daily'), 'insert')
+      then 'BROKEN: authenticated may insert into affiliate_source_daily -- only the nightly run writes counts'
+    when to_regprocedure('public.affiliate_summarise_order_sources(uuid, integer)') is null
+      then 'MISSING: affiliate_summarise_order_sources (20261214050000 not applied)'
+    when not (select p.prosecdef from pg_proc p
+               where p.oid = to_regprocedure('public.affiliate_summarise_order_sources(uuid, integer)'))
+      then 'BROKEN: affiliate_summarise_order_sources is not SECURITY DEFINER, so the nightly run cannot write the summary'
+    when has_function_privilege('anon', to_regprocedure('public.affiliate_summarise_order_sources(uuid, integer)'), 'execute')
+      then 'CRITICAL: anon may run a whole store''s journeys through the summariser'
+    when (select pg_get_functiondef(p.oid) from pg_proc p
+           where p.oid = to_regprocedure('public.affiliate_summarise_order_sources(uuid, integer)'))
+         not like '%can_manage_affiliate_programs()%'
+      then 'CRITICAL: the summariser no longer holds a caller to their own company and the program-money gate'
+    when (select pg_get_functiondef(p.oid) from pg_proc p
+           where p.oid = to_regprocedure('public.affiliate_summarise_order_sources(uuid, integer)'))
+         not like '%delete from public.affiliate_source_daily%'
+      then 'BROKEN: the summariser no longer replaces a day, so a second run would double its counts'
+    when to_regprocedure('public.affiliate_journey_host(jsonb)') is null
+      then 'MISSING: affiliate_journey_host -- the one place a journey visit becomes a host'
+    else 'ok'
+  end as status;
+
+-- What the panel reads, and what a person has already judged.
+select 'affiliate payout block suggestions' as check_name,
+  case
+    when to_regprocedure('public.affiliate_payout_block_suggestions(integer, integer)') is null
+      then 'MISSING: affiliate_payout_block_suggestions (20261214050000 not applied)'
+    when (select p.prosecdef from pg_proc p
+           where p.oid = to_regprocedure('public.affiliate_payout_block_suggestions(integer, integer)'))
+      then 'CRITICAL: affiliate_payout_block_suggestions is SECURITY DEFINER -- RLS no longer answers for the caller, so it would suggest from every workspace''s traffic'
+    when has_function_privilege('anon', to_regprocedure('public.affiliate_payout_block_suggestions(integer, integer)'), 'execute')
+      then 'CRITICAL: anon may read which of a brand''s channels carry its affiliate codes'
+    when (select pg_get_functiondef(p.oid) from pg_proc p
+           where p.oid = to_regprocedure('public.affiliate_payout_block_suggestions(integer, integer)'))
+         not like '%affiliate_payout_block_dismissals%'
+      then 'BROKEN: a dismissed source is suggested again -- "not a leak" stopped meaning anything'
+    when (select pg_get_functiondef(p.oid) from pg_proc p
+           where p.oid = to_regprocedure('public.affiliate_payout_block_suggestions(integer, integer)'))
+         not like '%affiliate_payout_blocks%'
+      then 'BROKEN: a source an active rule already covers is suggested again'
+    when to_regclass('public.affiliate_payout_block_dismissals') is null
+      then 'MISSING: affiliate_payout_block_dismissals'
+    when not (select c.relrowsecurity from pg_class c
+               where c.oid = to_regclass('public.affiliate_payout_block_dismissals'))
+      then 'BROKEN: affiliate_payout_block_dismissals has row level security off'
+    when has_table_privilege('anon', to_regclass('public.affiliate_payout_block_dismissals'), 'select')
+      then 'BROKEN: anon may read affiliate_payout_block_dismissals'
+    when not exists (
+      select 1 from pg_policy p
+       where p.polrelid = to_regclass('public.affiliate_payout_block_dismissals')
+         and p.polcmd = 'r'
+         and pg_get_expr(p.polqual, p.polrelid) ilike '%active_company_id()%')
+      then 'CRITICAL: affiliate_payout_block_dismissals is not scoped to the active company on read'
+    when not exists (
+      select 1 from pg_policy p
+       where p.polrelid = to_regclass('public.affiliate_payout_block_dismissals')
+         and p.polcmd in ('a', 'w', 'd', '*')
+         and pg_get_expr(p.polqual, p.polrelid) ilike '%can_manage_affiliate_programs()%')
+      then 'BROKEN: who may judge a source "not a leak" is no longer the program-money gate'
+    when not exists (
+      select 1 from pg_index i join pg_class ic on ic.oid = i.indexrelid
+       where i.indrelid = to_regclass('public.affiliate_payout_block_dismissals') and i.indisunique
+         and ic.relname = 'affiliate_payout_block_dismissals_identity')
+      then 'BROKEN: affiliate_payout_block_dismissals_identity is gone -- one source could be dismissed twice'
+    else 'ok'
+  end as status;

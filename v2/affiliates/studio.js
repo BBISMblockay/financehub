@@ -18,6 +18,7 @@ import {
   researchPhase, discoveryRunLine, fmtElapsed, RESEARCH_STALE_MS, prospectIsNew, newFoundCount,
   postPlatform, postStats, compactCount, clockDuration, POST_SORTS, sortPosts, offerOpen, postNeedsStats, parseSiloPeople, askSources,
   attributionVerdict, BLOCK_KINDS, BLOCK_KIND_LABEL, BLOCK_MATCH_MODES, blockWhere,
+  suggestionWhy, suggestionRule,
 } from './studio-core.js';
 
 const $ = (id) => document.getElementById(id);
@@ -851,6 +852,12 @@ async function loadProgramData() {
     blocks: db.from('affiliate_payout_blocks').select('*').eq('company_entity_id', CO).order('created_at', { ascending: true }),
     blockCandidates: by('affiliate_payout_block_candidates_v'),
     blockEffect: db.from('affiliate_payout_block_effect_v').select('*').eq('company_entity_id', CO),
+    // What SILO would suggest a rule for (20261214050000), and what a person
+    // already judged. Read with the window on screen, so "Last 90 days" is a
+    // different question rather than a wider filter over the same answer.
+    blockSuggest: db.rpc('affiliate_payout_block_suggestions', { p_days: S.blockDays || 30, p_min_orders: 20 }),
+    blockDismissals: db.from('affiliate_payout_block_dismissals').select('*').eq('company_entity_id', CO)
+      .order('created_at', { ascending: false }),
     // The Friday auto-pay log (20261203080000). Fail-soft: before the
     // migration there is no table, and Money simply has no auto-pay card.
     autopayRuns: by('affiliate_autopay_runs').order('ran_for_date', { ascending: false }).limit(60),
@@ -890,6 +897,10 @@ async function loadProgramData() {
     if (r.error && keys[i] === 'blocks') { d.blocks = null; return; }
     if (r.error && keys[i] === 'blockCandidates') { d.blockCandidates = []; return; }
     if (r.error && keys[i] === 'blockEffect') { d.blockEffect = []; return; }
+    // Before 20261214050000 there is nothing to suggest from, and the panel
+    // simply has no Suggested section.
+    if (r.error && keys[i] === 'blockSuggest') { d.blockSuggest = []; return; }
+    if (r.error && keys[i] === 'blockDismissals') { d.blockDismissals = []; return; }
     if (r.error) failed.push(`${keys[i]}: ${r.error.message}`);
   });
   // Could not read the whole list: nobody is offered to another program
@@ -2894,8 +2905,10 @@ function blocksCard(p) {
   const held = on.reduce((n, r) => n + Number(effect[r.id]?.orders_held || 0), 0);
   const notCredited = on.reduce((n, r) => n + Number(effect[r.id]?.revenue_not_credited_cents || 0), 0);
   const reversed = on.reduce((n, r) => n + Number(effect[r.id]?.commission_reversed_cents || 0), 0);
+  const suggestions = (S.d.blockSuggest || []);
   const kpis = `<div class="af-blk-kpis">${[
     ['Rules on', num(on.length)],
+    ['Suggested', num(suggestions.length)],
     ['Orders held', num(held)],
     ['Commission not paid', formatMoney(reversed, cur)],
     ['Revenue not credited', formatMoney(notCredited, cur)],
@@ -2933,8 +2946,29 @@ function blocksCard(p) {
     ${input('blkFrom', 'type="date" aria-label="From"')}
     ${btn('Add', 'block-add', {}, 'primary')}
   </div>` : '';
+  // What SILO thinks is leaking, from the whole store's traffic rather than
+  // from the orders a rule already pays on. Each row carries the measured
+  // reason it is here, because a press adds a rule and a rule is money.
+  const days = S.blockDays || 30;
+  const sugRows = suggestions.length ? `<div class="af-blk-head"><h4>Suggested</h4><span class="af-sub">Last ${days} days</span>${MANAGE ? btn(days === 30 ? 'Last 90 days' : 'Last 30 days', 'blocks-window', { d: days === 30 ? 90 : 30 }, 'surface') : ''}</div>${table([
+    { left: true, h: 'Source', f: (c) => `<span class="af-mono">${esc(c.value)}</span>${suggestionWhy(c).map((w) => `<div class="af-sub">${esc(w)}</div>`).join('')}` },
+    { left: true, h: 'Where', f: (c) => esc(BLOCK_KIND_LABEL[c.kind] || c.kind) },
+    { left: true, h: 'Reads like', f: (c) => pill(c.confidence === 'likely' ? 'Likely' : 'Possible', c.confidence === 'likely' ? 'neg' : 'accent') },
+    { num: true, h: 'Orders', f: (c) => num(c.orders) },
+    { num: true, h: 'On a code', f: (c) => num(c.orders_with_affiliate_code) },
+    { h: '', f: (c) => `<div class="af-rowacts">${MANAGE ? `${btn('Add rule (off)', 'block-add-suggest', { kind: c.kind, v: c.value }, 'surface')}${btn('Not a leak', 'block-dismiss', { kind: c.kind, v: c.value }, 'surface')}` : ''}</div>` },
+  ], suggestions.slice(0, S.blocksAll ? 100 : 10), '')}${suggestions.length > 10 && !S.blocksAll ? `<div class="af-row">${btn('Show all', 'blocks-all')}</div>` : ''}` : '';
+  // A dismissal is never invisible: the list says what was judged and takes
+  // the judgement back in one press.
+  const dis2 = S.d.blockDismissals || [];
+  const disRows = dis2.length ? `<div class="af-blk-head"><h4>Not a leak</h4><span class="af-sub">${num(dis2.length)}</span></div>${table([
+    { left: true, h: 'Source', f: (x) => `<span class="af-mono">${esc(x.pattern)}</span>` },
+    { left: true, h: 'Where', f: (x) => esc(BLOCK_KIND_LABEL[x.kind] || x.kind) },
+    { left: true, h: 'Judged', f: (x) => fmtDate(x.created_at) },
+    { h: '', f: (x) => `<div class="af-rowacts">${MANAGE ? btn('Suggest again', 'block-undismiss', { id: x.id }, 'surface') : ''}</div>` },
+  ], dis2.slice(0, S.blocksAll ? 100 : 5), '')}` : '';
   const acts = MANAGE ? `<div class="af-row">${btn('Use SILO\u2019s coupon list', 'block-seed')}${btn('Apply now', 'block-apply', {}, 'primary')}${seen.length >= 8 && !S.blocksAll ? btn('More sources', 'blocks-all') : ''}</div>` : '';
-  return card('Payout blocks', `${kpis}${ruleRows}${add}${seenRows}${acts}`, '', '', '');
+  return card('Payout blocks', `${kpis}${ruleRows}${sugRows}${add}${seenRows}${disRows}${acts}`, '', '', '');
 }
 
 // Applying the rules is the same function the nightly run calls, over the same
@@ -6200,6 +6234,35 @@ const A = {
     must(await db.from('affiliate_payout_blocks').insert(rows).select('id'));
     await loadAllData(); render();
     return `${rows.length} sources added, all off. Switch on the ones that matter.`;
+  },
+  // A suggestion becomes a rule SWITCHED OFF, whatever the evidence: SILO
+  // never stops paying a rep because of something it worked out by itself.
+  'block-add-suggest': async ({ kind, v }) => {
+    const r = suggestionRule({ kind, value: v });
+    if (!r.pattern) return 'That suggestion has nothing to match on.';
+    must(await db.from('affiliate_payout_blocks').insert({
+      company_entity_id: CO, ...r, label: r.pattern, created_by: me.id,
+    }).select('id').single());
+    await loadAllData(); render();
+    return `${v} added as a rule, off. Switch it on to hold its orders.`;
+  },
+  // "Not a leak". It suppresses the suggestion and nothing else.
+  'block-dismiss': async ({ kind, v }) => {
+    must(await db.from('affiliate_payout_block_dismissals').insert({
+      company_entity_id: CO, kind, pattern: v, created_by: me.id,
+    }).select('id').single());
+    await loadAllData(); render();
+    return `${v} will not be suggested again.`;
+  },
+  'block-undismiss': async ({ id }) => {
+    must(await db.from('affiliate_payout_block_dismissals').delete().eq('id', id));
+    await loadAllData(); render();
+    return 'Back in the suggestions.';
+  },
+  'blocks-window': async ({ d }) => {
+    S.blockDays = Number(d) === 90 ? 90 : 30;
+    await loadAllData(); render();
+    return null;
   },
   'block-apply': async () => applyBlocks('Rules applied.'),
   'share-all': () => { S.shareAll = true; renderShare(); return null; },

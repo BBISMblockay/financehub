@@ -93,7 +93,7 @@ async function test(name, fn) {
   catch (e) { console.error(`FAILED: ${name}\n`, e); process.exit(1); }
 }
 
-function fake({ fail = null, seedFail = null, refreshFail = null, matchFail = null, programs = null, slowWindow = null, blockFail = null } = {}) {
+function fake({ fail = null, seedFail = null, refreshFail = null, matchFail = null, programs = null, slowWindow = null, blockFail = null, summaryFail = null } = {}) {
   const log = [];
   return {
     log,
@@ -137,6 +137,9 @@ function fake({ fail = null, seedFail = null, refreshFail = null, matchFail = nu
       if (refreshFail === 'missing' && name === 'affiliate_refresh_credited_orders') return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.affiliate_refresh_credited_orders(p_program) in the schema cache' } };
       if (refreshFail === 'boom' && name === 'affiliate_refresh_credited_orders') return { data: null, error: { code: 'P0001', message: 'refresh boom' } };
       if (name === 'affiliate_refresh_credited_orders') return { data: { orders_changed: 1, entries_reduced: 1, net_amount_cents: -300 }, error: null };
+      if (summaryFail === 'missing' && name === 'affiliate_summarise_order_sources') return { data: null, error: { code: 'PGRST202', message: 'Could not find the function public.affiliate_summarise_order_sources(p_company, p_days) in the schema cache' } };
+      if (summaryFail === 'boom' && name === 'affiliate_summarise_order_sources') return { data: null, error: { code: 'P0001', message: 'summary boom' } };
+      if (name === 'affiliate_summarise_order_sources') return { data: { company_entity_id: args.p_company, days: 3, rows_written: 12 }, error: null };
       // A statement timeout on the first (widest) window, the realistic way a
       // busy store's week fails. Halves succeed.
       if (slowWindow && name === 'refresh_company_customer_profiles') {
@@ -160,7 +163,7 @@ await test('each active program: match orders, then accrue, over the last 45 day
   // The past-customer badge is asserted on its own below; the money steps are
   // what this order is about.
   const rpcs = sb.log.filter((x) => x.rpc && !/customer/.test(x.rpc));
-  assert.deepEqual(rpcs.map((x) => `${x.rpc}:${x.args.p_program}`), ['affiliate_resolve_attributions:p1', 'affiliate_apply_payout_blocks:p1', 'affiliate_accrue_commissions:p1', 'affiliate_refresh_credited_orders:p1', 'affiliate_seed_sweep:p1', 'affiliate_resolve_attributions:p2', 'affiliate_apply_payout_blocks:p2', 'affiliate_accrue_commissions:p2', 'affiliate_refresh_credited_orders:p2', 'affiliate_seed_sweep:p2'], 'payout blocks sit between resolve and accrual -- resolve writes the earning basis, blocks turn a matched order into a known zero, accrual appends the reversal -- then credited orders of any age are re-read and seeding is swept');
+  assert.deepEqual(rpcs.map((x) => `${x.rpc}:${x.args.p_program ?? x.args.p_company}`), ['affiliate_resolve_attributions:p1', 'affiliate_apply_payout_blocks:p1', 'affiliate_accrue_commissions:p1', 'affiliate_refresh_credited_orders:p1', 'affiliate_summarise_order_sources:c1', 'affiliate_seed_sweep:p1', 'affiliate_resolve_attributions:p2', 'affiliate_apply_payout_blocks:p2', 'affiliate_accrue_commissions:p2', 'affiliate_refresh_credited_orders:p2', 'affiliate_summarise_order_sources:c2', 'affiliate_seed_sweep:p2'], 'payout blocks sit between resolve and accrual -- resolve writes the earning basis, blocks turn a matched order into a known zero, accrual appends the reversal -- then credited orders of any age are re-read and seeding is swept');
   assert.equal(rpcs[0].args.p_from, '2026-09-26');
   assert.equal(rpcs[0].args.p_to, '2026-11-11', 'through tomorrow UTC, so every zone\'s today is in');
   assert.equal(rpcs[2].args.p_period, undefined, 'new lines go to the open period that contains each order');
@@ -302,6 +305,38 @@ await test('the workflow runs nightly, uses the service key, and has no concurre
   assert.ok(!/^concurrency:/m.test(y));
 });
 
+
+await test('source summary: once per company, nightly only, and its failure never touches the money', async () => {
+  // Two programs in c1 and one in c2 would be three calls if it were per
+  // program; the summary reads a whole store, so it is per company.
+  const sb = fake();
+  await runCommissions({ supabase: sb, now: () => NOW });
+  const calls = sb.log.filter((x) => x.rpc === 'affiliate_summarise_order_sources');
+  assert.deepEqual(calls.map((x) => x.args.p_company), ['c1', 'c2']);
+  assert.deepEqual(calls.map((x) => x.args.p_days), [3, 3], 'the nightly run tops up recent days; the function widens its own first run');
+  const rec = sb.log.filter((x) => x.insert === 'sync_jobs').map((x) => x.row.result.source_summary);
+  assert.equal(rec[0].rows_written, 12);
+
+  // A chained sync run must not read a whole store's journeys.
+  const chained = fake();
+  await runCommissions({ supabase: chained, now: () => NOW, source: 'sync', lookbackDays: 3 });
+  assert.ok(!chained.log.some((x) => x.rpc === 'affiliate_summarise_order_sources'), 'not on a chained run');
+
+  // Before the migration it is simply absent, and a real error is recorded
+  // without failing the run: a missing suggestion must never cost a commission.
+  const gone = fake({ summaryFail: 'missing' });
+  const sg = await runCommissions({ supabase: gone, now: () => NOW });
+  assert.equal(sg.failed, 0);
+  assert.ok(gone.log.filter((x) => x.insert === 'sync_jobs').every((x) => !('source_summary' in x.row.result)));
+
+  const bad = fake({ summaryFail: 'boom' });
+  const sbd = await runCommissions({ supabase: bad, now: () => NOW });
+  assert.equal(sbd.failed, 0, 'the commissions still stand');
+  const jobs = bad.log.filter((x) => x.insert === 'sync_jobs');
+  assert.ok(jobs.every((x) => x.row.status === 'success'));
+  assert.equal(jobs[0].row.result.source_summary.error, 'summary boom');
+  assert.ok(bad.log.some((x) => x.rpc === 'affiliate_accrue_commissions'), 'accrual ran anyway');
+});
 
 await test('payout blocks: before the migration the step is simply absent; a real error stops the program rather than paying it', async () => {
   // Before 20261213060000 the function does not exist. That is a run with no
