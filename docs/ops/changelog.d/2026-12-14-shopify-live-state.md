@@ -55,3 +55,19 @@ Four findings from this PR's own review, fixed in it:
   (mutations `queuegrant`, `stategrant`). The check passed either way before.
 - `retryisnews`'s mutation anchor had gone stale against the handler, which made
   that mutation vacuous. Re-anchored.
+
+And three from review cycle 2:
+
+- The nightly warm-up wrote NOTHING. It was called in `scripts/shopify-sync.mjs`
+  off `result.caches?.skuMeta`, and `runIncrementalSales` returns no `caches`
+  key — so `cacheLiveSkuMeta` returned `{ written: false }` silently, every
+  night, for every store, while being the stated reason `BUDGET_MS` could drop
+  to 12s. The call now lives inside `runIncrementalSales`, beside the catalogue
+  it has just built, and mutation `nowarm` fails if it leaves.
+- `queuegrant` and `stategrant` were in the suite but not in the CI loop, so
+  deleting either `revoke` line would still have gone green.
+- A FAILED read of the live-state row read as a store that was never
+  registered, which would re-register all four topics on every run for as long
+  as the read kept failing. It now reports `state_unreadable` and does nothing
+  (mutation `statefail`), and the cheap gates — inactive, paused, no
+  `read_orders` — run before the query rather than after it.

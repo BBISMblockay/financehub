@@ -25,6 +25,8 @@
  *   SHOPIFY_WEBHOOK_MUTATION=anyoldday     a live rebuild touches a day Shopify will not answer for in full
  *   SHOPIFY_WEBHOOK_MUTATION=anytenant    the live path stops asking whether another company holds this store's orders
  *   SHOPIFY_WEBHOOK_MUTATION=noplan       a live rebuild builds rows without asking which kind of store this is
+ *   SHOPIFY_WEBHOOK_MUTATION=statefail    a failed read of the live-state row reads as a store that was never registered
+ *   SHOPIFY_WEBHOOK_MUTATION=nowarm       the nightly sync stops warming the live catalogue cache
  *
  * No network, no database. Run: node scripts/tests/shopify-order-webhooks.test.mjs */
 import assert from 'node:assert/strict';
@@ -37,7 +39,7 @@ import { dirname, join } from 'node:path';
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const MUT = process.env.SHOPIFY_WEBHOOK_MUTATION || '';
 const MUTS = ['anysignature', 'utcday', 'retryisnews', 'stampanyway', 'anycaller', 'anyoldday',
-  'anytenant', 'noplan'];
+  'anytenant', 'noplan', 'statefail', 'nowarm'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 // The lib and the handler are loaded from a temp copy, so a mutation can be
@@ -81,6 +83,17 @@ if (MUT === 'anycaller') {
     assert.ok(liveSrc.includes(from), 'mutation anchor missing: the live refresh auth check');
     return liveSrc.replace(from, '    // the caller check, removed');
   })();
+}
+if (MUT === 'statefail') {
+  swap('lib', "    if (stateErr) return { skipped: 'state_unreadable', error: stateErr.message };",
+    '    // the failed-read check, removed');
+}
+if (MUT === 'nowarm') {
+  coreMutation = (src) => {
+    const from = '  await cacheLiveSkuMeta(supabase, connection, skuMeta);';
+    assert.ok(src.includes(from), 'mutation anchor missing: the nightly catalogue warm-up');
+    return src.replace(from, '  // the nightly warm-up, removed');
+  };
 }
 if (MUT === 'anytenant') {
   const from = "    if (held?.blocked) throw new Error(`order facts for this store are held by another workspace: ${held.reason || 'blocked'}`);";
@@ -603,6 +616,47 @@ check('11 the catalogue cache is written to the live-state row, by whoever built
   const bad = await core.cacheLiveSkuMeta(broken, connection, skuMeta);
   assert.equal(bad.written, false);
   assert.match(bad.error, /nope/);
+});
+
+check('7 a live-state row that cannot be read is not a store with no stamp', async () => {
+  // Treating a failed read as "never registered" would re-register all four
+  // topics on every run, silently, for as long as the read keeps failing.
+  const calls = [];
+  const supabase = {
+    from: () => ({
+      select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: { message: 'relation does not exist' } }) }) }),
+      upsert: async () => ({ error: null }),
+    }),
+  };
+  const connection = { id: 'c1', company_entity_id: 'a', shop_domain: 'one.myshopify.com', access_token: 't', is_active: true, sync_enabled: true, scopes_granted: ['read_orders'], meta: {} };
+  const out = await lib.ensureOrderWebhooks(supabase, connection, {
+    env: ENV, fetchImpl: async (url) => { calls.push(String(url)); throw new Error('Shopify must not be asked'); },
+  });
+  assert.equal(out.skipped, 'state_unreadable');
+  assert.match(String(out.error), /relation does not exist/);
+  assert.equal(calls.length, 0, 'the store re-registered every topic off a failed read');
+});
+
+check('7 a store that can never register costs no query at all', async () => {
+  let queried = 0;
+  const supabase = { from: () => { queried += 1; return { select: () => ({ eq: () => ({ maybeSingle: async () => ({ data: null, error: null }) }) }) }; } };
+  const paused = { id: 'c1', company_entity_id: 'a', shop_domain: 'one.myshopify.com', is_active: true, sync_enabled: false, scopes_granted: ['read_orders'], meta: {} };
+  const out = await lib.ensureOrderWebhooks(supabase, paused, { env: ENV, fetchImpl: async () => { throw new Error('no'); } });
+  assert.equal(out.skipped, 'not_due');
+  assert.equal(queried, 0);
+});
+
+// 12 ── the nightly warms the cache the live path reads --------------------
+check('12 the nightly sales run writes the catalogue cache the live path reads', () => {
+  // There is no harness that drives runIncrementalSales end to end, so this is
+  // a shape check on its body: the call it lost once already (it was written in
+  // the caller, off a `caches` key runIncrementalSales does not return, so it
+  // wrote nothing at all, every night, for every store).
+  const src = coreMutation(read('scripts/lib/shopify-sync-core.mjs'));
+  const body = src.slice(src.indexOf('export async function runIncrementalSales'));
+  const end = body.indexOf('\nexport ', 1);
+  assert.match(end > 0 ? body.slice(0, end) : body, /await cacheLiveSkuMeta\(supabase, connection, skuMeta\);/,
+    'the nightly no longer warms shopify_live_state.sku_meta, so every live rebuild walks the catalogue');
 });
 
 let failed = 0;

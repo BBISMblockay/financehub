@@ -3129,6 +3129,14 @@ export async function runIncrementalSales(supabase, connection, {
     rows_skipped: skippedTotals,
   } = built;
 
+  // The live path reads this same catalogue (shopify_live_state.sku_meta,
+  // 20261214140000). The nightly has just walked it, so writing it HERE is what
+  // keeps a minute-long live rebuild from walking every product of the store
+  // itself -- the one case that can outrun silo_cron_http's 25s timeout. It is
+  // written inside this function, not returned to the caller, because the
+  // caller stores its result in sync_jobs.result. Never fails the sync.
+  await cacheLiveSkuMeta(supabase, connection, skuMeta);
+
   return {
     job_type: 'incremental_sales',
     window_since: sinceISO.slice(0, 10),

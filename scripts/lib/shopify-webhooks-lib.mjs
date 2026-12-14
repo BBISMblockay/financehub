@@ -119,15 +119,20 @@ export function allTopicsLive(result, topics = ORDER_WEBHOOK_TOPICS) {
  *  it used to live in the connection's own meta, which is also why a stamp
  *  under meta.order_webhooks is still accepted -- a connection written by
  *  #1682 and not yet migrated must not re-register on every run. */
-export function needsRegistration(connection, {
-  now = Date.now(), ttlMs = REGISTRATION_TTL_MS, registeredAt = null,
-} = {}) {
+export function registrationEligible(connection) {
   if (!connection || connection.is_active !== true) return false;
   if (connection.sync_enabled === false) return false;
   const granted = Array.isArray(connection.scopes_granted) ? connection.scopes_granted : [];
   // An empty scope list is a connection made before SILO recorded scopes, not a
   // connection without read_orders -- it is syncing orders, which is proof.
   if (granted.length && !granted.includes(ORDER_WEBHOOK_SCOPE)) return false;
+  return true;
+}
+
+export function needsRegistration(connection, {
+  now = Date.now(), ttlMs = REGISTRATION_TTL_MS, registeredAt = null,
+} = {}) {
+  if (!registrationEligible(connection)) return false;
   const meta = connection.meta && typeof connection.meta === 'object' ? connection.meta : {};
   const stamp = Date.parse(registeredAt || meta.order_webhooks?.registered_at || '');
   if (!Number.isFinite(stamp)) return true;
@@ -234,11 +239,19 @@ export async function ensureOrderWebhooks(supabase, connection, {
   env = {}, fetchImpl = fetch, now = Date.now(), apiVersion = null,
 } = {}) {
   try {
-    const { data: state } = await supabase
+    // The cheap gates first -- inactive, paused, no read_orders -- so a store
+    // that can never register costs no query at all.
+    if (!registrationEligible(connection)) return { skipped: 'not_due' };
+    const { data: state, error: stateErr } = await supabase
       .from('shopify_live_state')
       .select('webhooks_registered_at')
       .eq('connection_id', connection.id)
       .maybeSingle();
+    // A read that FAILED is not a store with no stamp. Treating it as one would
+    // re-register all four topics on every run, silently, for as long as the
+    // read keeps failing -- so say so and do nothing this time. The next run
+    // tries again, and the store stays as current as its nightly sync.
+    if (stateErr) return { skipped: 'state_unreadable', error: stateErr.message };
     if (!needsRegistration(connection, { now, registeredAt: state?.webhooks_registered_at || null })) {
       return { skipped: 'not_due' };
     }
