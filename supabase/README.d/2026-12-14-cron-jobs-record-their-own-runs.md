@@ -22,3 +22,29 @@ had in fact succeeded every single day; `cron.job_run_details` proves it.
 - The watchdog's `event_key` carries the STALL (`last_good`, or `never`) instead
   of today's date, so one ongoing failure is one bell item until the job runs
   well again — and a new stall after a recovery is a new item.
+
+### Defining a new scheduled job after this
+
+- **Work is an edge-function call**: `silo_cron_define(key, purpose, schedule,
+  'select public.silo_cron_call_once(...);', overdue)` — unchanged.
+- **Work is plain SQL**: define it with the SQL as the command. It is wrapped
+  for you; nothing to remember.
+- **The body does its own `silo_cron_run_start`/`_finish`** (only
+  `silo_cron_watchdog` and `silo_routines_due` today): set the flag in the SAME
+  migration, and set it **before** the define, or the wrap has already been
+  written to `cron.job`:
+
+  ```sql
+  insert into public.silo_cron_jobs (job_key, purpose, schedule, overdue_minutes, records_itself)
+  values ('<key>', '<purpose>', '<schedule>', <minutes>, true)
+  on conflict (job_key) do update set records_itself = true;
+  select public.silo_cron_define('<key>', '<purpose>', '<schedule>', 'select public.<fn>();', <minutes>);
+  ```
+
+  Getting the order wrong is loud, not silent: `verify_v2_schema.d/silo_cron_run_recording.sql`
+  reports BROKEN for a self-recording job whose command is wrapped.
+
+Where a SQL job's failure now lives: `silo_cron_runs.detail.sqlstate`, **not**
+`cron.job_run_details` — the wrapper catches the error so the run row survives
+(pg_cron runs each job in its own transaction, so re-raising would roll the row
+back), which means pg_cron records the tick as `succeeded` either way.

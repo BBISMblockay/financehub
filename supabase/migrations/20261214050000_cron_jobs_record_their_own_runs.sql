@@ -77,9 +77,12 @@ update public.silo_cron_jobs
 -- that starts failing is reported by the watchdog within its own window,
 -- instead of raising into a log nothing reads.
 --
--- A failure is caught, not re-raised: the job's own work rolls back with the
--- subtransaction, the run row survives (it was inserted before the block), and
--- the tick ends cleanly so pg_cron's own log and this one agree.
+-- A failure is caught, not re-raised, and it HAS to be: pg_cron runs each job in
+-- its own transaction, so re-raising would roll back the run row and the finish
+-- update along with the work and leave nothing to report. The cost is that
+-- pg_cron's own log now records the tick as `succeeded` where a raw command
+-- would have been `failed` -- so from here on, silo_cron_runs is where a SQL
+-- job's failure is, and cron.job_run_details is not.
 create or replace function public.silo_cron_run_sql(p_job_key text, p_sql text)
 returns jsonb
 language plpgsql
