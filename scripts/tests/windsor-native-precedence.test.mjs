@@ -93,6 +93,49 @@ await test('a failed read throws rather than guessing "not native"', async () =>
   await assert.rejects(() => supersededByNative({ supabase, dsId: 'tiktok', companyId: CO }), /timeout/);
 });
 
+await test('every ad platform SILO syncs natively is covered, under every slug Windsor could use', async () => {
+  // The fault this catches is silent and only visible in a chart: Windsor
+  // auto-places an ad-like connector into marketing_kpis_daily under
+  // adPlatformName(slug), so a platform missing from the map above gets two
+  // row sets for the same days -- different account_id, so different
+  // row_hash, so they coexist -- and every spend and ROAS figure doubles.
+  // A new connector lands in PLATFORM_SOURCES, which is why the list is read
+  // from there rather than written out again here.
+  const ads = await import('../lib/ad-platforms-sync-core.mjs');
+  const { adPlatformName, DIRECT_SYNC_SOURCES } = await import('../../supabase/functions/windsor-broker/windsor-lib.mjs');
+  // A new connector lands in PLATFORM_SOURCES, which is why the list is read
+  // from there rather than written out again here. ga4 is not an ad platform
+  // and writes no marketing_kpis_daily spend.
+  const platforms = Object.keys(ads.PLATFORM_SOURCES).filter((p) => p !== 'ga4');
+  // Two platforms are shielded the OTHER way: Windsor calls them by a name of
+  // its own and that name is in DIRECT_SYNC_SOURCES, so isAdLike never places
+  // them in marketing_kpis_daily and they need no entry in the map. Named
+  // here, with the slug asserted, so the exemption cannot rot into a silent
+  // hole if DIRECT_SYNC_SOURCES is ever trimmed.
+  const SHIELDED_BY_DIRECT = { google_ads: 'google_ads', meta_ads: 'facebook' };
+  let checked = 0;
+  for (const platform of platforms) {
+    const direct = SHIELDED_BY_DIRECT[platform];
+    if (direct) {
+      assert.ok(DIRECT_SYNC_SOURCES.includes(direct),
+        `${platform} is exempt here because Windsor's "${direct}" is a direct-sync source, and it no longer is`);
+      continue;
+    }
+    // Keyed by WINDSOR's slug, not by SILO's platform, so every slug that
+    // RESOLVES to this platform has to be covered -- `snapchat` and
+    // `snapchat_ads` both become `snapchat_ads`.
+    for (const slug of [platform, platform.replace(/_ads$/, '')]) {
+      if (adPlatformName(slug) !== platform) continue;
+      checked += 1;
+      assert.equal(NATIVE_CONNECTION_TABLES[slug]?.match?.platform, platform,
+        `Windsor slug "${slug}" resolves to ${platform}, which SILO syncs natively, but that slug is not in NATIVE_CONNECTION_TABLES -- a company running both would get two row sets for the same days and every spend and ROAS figure would double`);
+    }
+  }
+  // If the derivation above ever stops producing slugs, the loop passes by
+  // doing nothing, which is the one way this guard could go quiet.
+  assert.ok(checked >= 4, `only ${checked} slug(s) were checked; the platform list or adPlatformName changed shape`);
+});
+
 await test('the map stays data: every entry names a table, and any filter is plain columns', () => {
   for (const [dsId, entry] of Object.entries(NATIVE_CONNECTION_TABLES)) {
     assert.equal(typeof entry.table, 'string', `${dsId} names no table`);

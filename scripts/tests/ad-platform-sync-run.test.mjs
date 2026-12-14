@@ -397,6 +397,22 @@ await test('every platform this function runs can name its own account', () => {
   }
 });
 
+await test('a refusal that says "click Reconnect" names a row that HAS one', () => {
+  // The button is rendered for Google and Meta only. A refusal that tells
+  // somebody to press it on a Snapchat or TikTok row sends them looking for a
+  // control that is not there, and the real remedy goes unsaid.
+  const page = read('v2/integrations.html');
+  const src = read('supabase/functions/ad-platform-sync-run/handler.mjs');
+  // Which platforms the page actually renders Reconnect for, read from the
+  // page rather than restated here.
+  const rendersReconnect = [...page.matchAll(/\$\{([^}]*?)\s*\?\s*`<button[^`]*?reconnectAdConnection/g)]
+    .map((m) => m[1]).join(' ');
+  assert.match(rendersReconnect, /GOOGLE_PLATFORMS/, 'the page no longer renders Reconnect the way this check reads it');
+  for (const m of src.matchAll(/conn\.platform === '([a-z0-9_]+)'[^}]*?error: '([^']*Reconnect[^']*)'/g)) {
+    assert.fail(`${m[1]}'s refusal says "${m[2]}" but Integrations renders no Reconnect button for it`);
+  }
+});
+
 await test('every account field Integrations READS is in the column list it SELECTS', () => {
   // The page selects ad_platform_connections by an explicit column list,
   // because the table grants SELECT per column. A platform whose account field

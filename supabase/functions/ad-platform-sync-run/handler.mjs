@@ -88,9 +88,13 @@ export function planSyncRun(conn) {
     return { ok: false, status: 409, error: 'No Google authorization stored. Click Reconnect on this row.' };
   }
   // Snapchat's access token lasts an hour, so the REFRESH token is the
-  // credential that matters here, exactly as it is for Google.
+  // credential that matters here, exactly as it is for Google. The remedy is
+  // NOT "click Reconnect": Integrations renders that button for Google and
+  // Meta only, and snapchat-oauth-callback inserts a new row rather than
+  // renewing one, so the instruction has to name a path that exists -- the
+  // same one TikTok's refusal names.
   if (conn.platform === 'snapchat_ads' && !conn.refresh_token) {
-    return { ok: false, status: 409, error: 'No Snapchat authorization stored. Click Reconnect on this row.' };
+    return { ok: false, status: 409, error: 'No Snapchat authorization stored. Remove this connection and connect Snapchat again on this card.' };
   }
   if (conn.platform === 'meta_ads' && !conn.access_token) {
     return { ok: false, status: 409, error: 'No Meta token stored. Click Replace token on this row.' };

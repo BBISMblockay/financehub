@@ -29,6 +29,15 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.BOOTSTRAP_DISPATCH_MUTATION || '';
+
+// The integrations are READ from the plans, so a new provider cannot be added
+// to the queue without this suite demanding that it can also start.
+const { BOOTSTRAP_PLANS } = await import('../lib/integration-bootstrap-core.mjs');
+// Which of them live in ad_platform_connections: everything that is not one of
+// the three with a table of its own. Stated as the complement so a new ad
+// platform needs no edit here either.
+const OWN_TABLE = ['shopify', 'redo', 'klaviyo'];
+const AD_INTEGRATIONS = Object.keys(BOOTSTRAP_PLANS).filter((k) => !OWN_TABLE.includes(k));
 const db = new PGlite();
 
 const CO = '11111111-1111-4111-8111-111111111111';
@@ -62,31 +71,52 @@ create table ad_sync_leases (
 alter default privileges in schema public grant execute on functions to anon, authenticated;
 `);
 
-let migration = await readFile(
+// 20261204143000 generalised the function from Meta to every integration and
+// 20261214220000 replaced its hardcoded list of ad platforms with the join
+// that was always doing the work. Both are applied, in order, because what
+// production runs is the LAST definition -- and the mutations below are
+// applied to that last one for the same reason.
+let base = await readFile(
   new URL('../../supabase/migrations/20261204143000_bootstrap_progress_and_any_provider_dispatch.sql', import.meta.url),
   'utf8',
 );
 // The progress column belongs to the real table, which this harness stubs
 // without it; the reservation is what is under test here.
-migration = migration.replace(/alter table public\.integration_bootstrap_jobs[\s\S]*?;\n/, '');
-migration = migration.replace(/comment on column[\s\S]*?;\n/, '');
-if (MUT === 'anyjob') {
-  migration = migration.replace(/\s+and \(\n\s+-- Shopify[\s\S]*?\n       \)\n/, '\n');
+base = base.replace(/alter table public\.integration_bootstrap_jobs[\s\S]*?;\n/, '');
+base = base.replace(/comment on column[\s\S]*?;\n/, '');
+
+let migration = await readFile(
+  new URL('../../supabase/migrations/20261214220000_bootstrap_dispatch_any_ad_platform.sql', import.meta.url),
+  'utf8',
+);
+// Applied to BOTH files. The later one is the definition production runs, so
+// a body mutation has to reach it; but a revoke in the earlier one still
+// stands on its own, so `grant` has to reach both or the mutation proves
+// nothing.
+function mutate(sql) {
+  if (MUT === 'anyjob') {
+    sql = sql.replace(/\s+and \(\n\s+-- Shopify[\s\S]*?\n       \)\n/, '\n');
+  }
+  if (MUT === 'throttle') {
+    sql = sql.replace(
+      /and \(j\.dispatch_requested_at is null\n\s+or j\.dispatch_requested_at < now\(\) - interval '2 minutes'\)/,
+      '',
+    );
+  }
+  if (MUT === 'syncoff') sql = sql.replaceAll('and c.sync_enabled = true', '');
+  if (MUT === 'grant') {
+    sql = sql.replace(
+      'revoke all on function public.reserve_bootstrap_dispatch(uuid) from authenticated;', '',
+    );
+  }
+  return sql;
 }
-if (MUT === 'throttle') {
-  migration = migration.replace(
-    /and \(j\.dispatch_requested_at is null\n\s+or j\.dispatch_requested_at < now\(\) - interval '2 minutes'\)/,
-    '',
-  );
-}
-if (MUT === 'syncoff') migration = migration.replaceAll('and c.sync_enabled = true', '');
-if (MUT === 'grant') {
-  migration = migration.replace(
-    'revoke all on function public.reserve_bootstrap_dispatch(uuid) from authenticated;', '',
-  );
-}
+base = mutate(base);
+migration = mutate(migration);
 
 // Twice: a migration that is not idempotent breaks apply_all_post_merge.sql.
+await db.exec(base);
+await db.exec(base);
 await db.exec(migration);
 await db.exec(migration);
 
@@ -116,7 +146,7 @@ async function seed() {
     [CO, shop],
   )).rows[0].id;
   let n = 0;
-  for (const platform of ['google_ads', 'ga4', 'meta_ads', 'tiktok_ads', 'amazon_ads', 'search_console']) {
+  for (const platform of AD_INTEGRATIONS) {
     n += 1;
     const id = `4444444${n}-4444-4444-8444-444444444444`;
     await db.query('insert into ad_platform_connections values ($1,$2,$3,true,true)', [id, CO, platform]);
@@ -138,12 +168,19 @@ async function seed() {
 
 await test('every integration SILO queues can start its first import now', async () => {
   const jobs = await seed();
-  // The whole point of the change: before it, eight of these nine reserved
-  // nothing and waited for a cron.
+  // The whole point of the change: before it, eight of these reserved nothing
+  // and waited for a cron.
   for (const [integration, id] of Object.entries(jobs)) {
     assert.equal(await reserve(id), true, `${integration} must be able to reserve a dispatch`);
   }
-  assert.equal(Object.keys(jobs).length, 9, 'one per plan in BOOTSTRAP_PLANS');
+  // Derived, never a number written here. A hardcoded 9 is what let Snapchat
+  // be queued with no way to reserve: the plan was added, the count was not
+  // re-checked, and this suite stayed green while the connect silently waited
+  // for the */15 cron.
+  assert.deepEqual(
+    Object.keys(jobs).sort(), Object.keys(BOOTSTRAP_PLANS).sort(),
+    'every integration with a bootstrap plan must be seeded and reservable here',
+  );
 });
 
 await test('a second request inside two minutes reserves nothing', async () => {
@@ -229,6 +266,34 @@ await test('Meta still answers on exactly its old terms, lease included', async 
 
 await test('a nonexistent job reserves nothing and raises nothing', async () => {
   assert.equal(await reserve('99999999-9999-4999-8999-999999999999'), false);
+});
+
+await test('the verify fragment runs here, and catches a reappearing platform list', async () => {
+  const { readSharedText } = await import('../lib/shared-file-fragments.mjs');
+  const composed = readSharedText('verify');
+  assert.ok(composed.includes('reserve_bootstrap_dispatch no longer matches a connection by its own platform'),
+    'the new fragment has to be reachable through the composed verify text');
+
+  const fragment = await readFile(
+    new URL('../../supabase/verify_v2_schema.d/bootstrap_dispatch_any_ad_platform.sql', import.meta.url),
+    'utf8',
+  );
+  // Executed, not just read: a verify fragment that does not parse aborts the
+  // whole file between a merge and its apply.
+  const ok = await db.query(fragment);
+  assert.match(Object.values(ok.rows[0])[0], /^ok: /, 'the fragment should pass against the applied function');
+
+  // And it is not a check that always says ok. The previous definition --
+  // 20261204143000, read from disk at the top of this file -- is exactly the
+  // regression it looks for, so re-applying it must turn the answer CRITICAL.
+  // Restored immediately: every later assertion here reads the real one.
+  await db.exec(base);
+  const listed = await db.query(fragment);
+  assert.match(Object.values(listed.rows[0])[0], /^CRITICAL: /,
+    'the fragment passed with a platform list in the function body');
+  await db.exec(migration);
+  const back = await db.query(fragment);
+  assert.match(Object.values(back.rows[0])[0], /^ok: /);
 });
 
 await test('the function is not callable by a browser', async () => {

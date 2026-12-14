@@ -244,7 +244,7 @@ export const BOOTSTRAP_PLANS = {
   // deep, and no number here can widen it.
   amazon_ads: adStages('amazon_ads'),
   // Snapchat holds full history, so adsDaysBack is really how deep this goes
-  // (fetchSnapchatAdsRows chunks the window into Snap's 31-day per-request
+  // (fetchSnapchatAdsRows chunks the window under Snap's per-request
   // cap rather than clamping it, unlike Amazon above).
   snapchat_ads: adStages('snapchat_ads'),
   search_console: SEARCH_CONSOLE_STAGES,

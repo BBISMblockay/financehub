@@ -21,6 +21,9 @@
 //   SNAPCHAT_SYNC_MUTATION=utcday      day boundaries are taken as UTC
 //   SNAPCHAT_SYNC_MUTATION=quietfall   a refused field set is not reported
 //   SNAPCHAT_SYNC_MUTATION=swipes      clicks are read from a field Snap does not send
+//   SNAPCHAT_SYNC_MUTATION=dstnoon    the day's offset is sampled at noon UTC
+//   SNAPCHAT_SYNC_MUTATION=fieldany   ANY stats error drops the conversion fields
+//   SNAPCHAT_SYNC_MUTATION=keeprich   rows read under the rich set survive a fall
 //
 // Run: node --test scripts/tests/snapchat-ads-sync.test.mjs
 import test from 'node:test';
@@ -40,14 +43,26 @@ async function loadCore() {
   };
   if (MUT === 'micros') sub('  return Number.isFinite(n) ? n / 1e6 : 0;', '  return Number.isFinite(n) ? n : 0;');
   if (MUT === 'valuemicros') sub('conversionValue: snapchatMicros(m.conversion_purchases_value),', 'conversionValue: m.conversion_purchases_value,');
-  if (MUT === 'chunk') sub('export const SNAPCHAT_DAY_CHUNK_DAYS = 31;', 'export const SNAPCHAT_DAY_CHUNK_DAYS = 400;');
+  if (MUT === 'chunk') sub('export const SNAPCHAT_DAY_CHUNK_DAYS = 30;', 'export const SNAPCHAT_DAY_CHUNK_DAYS = 400;');
   if (MUT === 'gap') sub('    s = new Date(lastDay.getTime() + 86400000);', '    s = new Date(lastDay.getTime() + 2 * 86400000);');
   // end_time is EXCLUSIVE. Taking it as inclusive drops the last day of every
   // chunk -- a mutation, not a hang, unlike moving the chunk cursor backwards
   // (which never terminates and is why that one is not here).
   if (MUT === 'endexclusive') sub('const endTime = snapchatDayBoundary(isoDateOnly(addDays(lastDay, 1)), timeZone);', 'const endTime = snapchatDayBoundary(isoDateOnly(lastDay), timeZone);');
   if (MUT === 'paging') sub("      url = data?.paging?.next_link || null;", '      url = null;');
-  if (MUT === 'utcday') sub("    : '+00:00';", "    : '+00:00';\n  return `${day}T00:00:00+00:00`;");
+  if (MUT === 'utcday') sub("  const sign = offset < 0 ? '-' : '+';", "  return `${day}T00:00:00+00:00`;\n  const sign = offset < 0 ? '-' : '+';");
+  // The fault the two-pass solve exists to prevent: one sample, taken at an
+  // arbitrary hour of the date, which is the wrong side of a transition.
+  if (MUT === 'dstnoon') sub(
+    '  let offset = zoneOffsetMinutes(new Date(utcMidnight), timeZone);\n'
+    + '  offset = zoneOffsetMinutes(new Date(utcMidnight - offset * 60000), timeZone);',
+    '  const offset = zoneOffsetMinutes(new Date(utcMidnight + 12 * 3600000), timeZone);',
+  );
+  if (MUT === 'fieldany') sub(
+    'if (fieldSetIndex + 1 < SNAPCHAT_FIELD_SETS.length && snapchatFieldRefusal(err)) {',
+    'if (fieldSetIndex + 1 < SNAPCHAT_FIELD_SETS.length) {',
+  );
+  if (MUT === 'keeprich') sub('          rows.length = chunkFrom;\n', '');
   if (MUT === 'quietfall') sub("          warnings.push('conversion metrics not available for this ad account,'", "          if (false) warnings.push('conversion metrics not available for this ad account,'");
   if (MUT === 'swipes') sub('            clicks: m.swipes,', '            clicks: m.clicks,');
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'snapchat-ads-sync-'));
@@ -58,7 +73,7 @@ async function loadCore() {
 }
 const {
   fetchSnapchatAdsRows, snapchatDayBoundary, snapchatMicros,
-  refreshSnapchatAccessToken, SNAPCHAT_FIELD_SETS,
+  refreshSnapchatAccessToken, SNAPCHAT_FIELD_SETS, snapchatFieldRefusal,
 } = await loadCore();
 
 const conn = (over = {}) => ({
@@ -287,6 +302,101 @@ await test('a connection with no ad account chosen, or no token, fails loudly', 
     () => fetchSnapchatAdsRows(conn({ access_token: null }), { startDate: '2026-12-01', endDate: '2026-12-01' }),
     /access token/i,
   );
+});
+
+await test('the offset is the one in force at LOCAL MIDNIGHT, on a transition date too', async () => {
+  // Four real transitions. The old noon-UTC sample got every one of them
+  // wrong, and a wrong bound either is refused by Snap or silently shifts the
+  // window by a day -- about four nightlies a year, per US account.
+  // US: clocks go forward 2026-03-08 and back 2026-11-01, both at 2am local,
+  // so MIDNIGHT on each of those dates is still on the OLD offset.
+  assert.equal(snapchatDayBoundary('2026-03-08', 'America/Los_Angeles'), '2026-03-08T00:00:00-08:00');
+  assert.equal(snapchatDayBoundary('2026-11-01', 'America/Los_Angeles'), '2026-11-01T00:00:00-07:00');
+  // London goes forward at 1am on 2026-03-29; Sydney goes forward at 2am on
+  // 2026-10-04. Midnight is before both.
+  assert.equal(snapchatDayBoundary('2026-03-29', 'Europe/London'), '2026-03-29T00:00:00+00:00');
+  assert.equal(snapchatDayBoundary('2026-10-04', 'Australia/Sydney'), '2026-10-04T00:00:00+10:00');
+  // And the day AFTER each transition carries the new offset, so this is not
+  // a check that simply never moves.
+  assert.equal(snapchatDayBoundary('2026-03-09', 'America/Los_Angeles'), '2026-03-09T00:00:00-07:00');
+  assert.equal(snapchatDayBoundary('2026-11-02', 'America/Los_Angeles'), '2026-11-02T00:00:00-08:00');
+});
+
+await test('only a refusal OF THE CONVERSION FIELDS drops them', () => {
+  const e = (m) => new Error(m);
+  assert.equal(snapchatFieldRefusal(e('Snapchat stats \u2192 400: field conversion_purchases is not available')), true);
+  // Everything else is a real failure. Treating one as a field refusal writes
+  // this account's conversions as zero for the rest of the run.
+  assert.equal(snapchatFieldRefusal(e('Snapchat stats \u2192 503: upstream')), false);
+  assert.equal(snapchatFieldRefusal(e('Snapchat stats \u2192 500: oops')), false);
+  assert.equal(snapchatFieldRefusal(e('Snapchat stats \u2192 429: slow down')), false);
+  assert.equal(snapchatFieldRefusal(e('Snapchat stats \u2192 401: conversion_purchases unauthorized')), false);
+  assert.equal(snapchatFieldRefusal(e('Snapchat stats \u2192 403: conversion_purchases forbidden')), false);
+  assert.equal(snapchatFieldRefusal(e('Snapchat stats: non-JSON response: <html>')), false);
+  assert.equal(snapchatFieldRefusal(e('Snapchat stats \u2192 400: bad start_time')), false);
+});
+
+await test('a transient stats error is thrown, not answered by importing zero conversions', async () => {
+  // The expensive version of this fault: a 503 on page two of a chunk used to
+  // record "conversion metrics not available", drop to the narrow set for
+  // EVERY remaining chunk, and upsert zeros over purchase figures already
+  // stored -- reporting success the whole way.
+  let served = 0;
+  const inner = fakeSnap({ statsPages: { '2026-12-01': 3 } });
+  const good = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    if (String(url).includes('/stats')) {
+      served += 1;
+      if (served === 2) {
+        return { ok: false, status: 503, text: async () => 'upstream unavailable', json: async () => ({}) };
+      }
+    }
+    return good(url, opts);
+  };
+  await assert.rejects(
+    () => fetchSnapchatAdsRows(conn(), { startDate: '2026-12-01', endDate: '2026-12-01' }, { pauseMs: 0 }),
+    /503/,
+  );
+  assert.ok(inner.length >= 1);
+});
+
+await test('a fall mid-chunk discards the pages already read with the rich set', async () => {
+  // Snap refuses the rich set only from page two here, which is the shape
+  // that matters: page one is already in `rows` carrying real purchases, and
+  // the narrow re-read reports the same days with none. The upsert keeps the
+  // LAST row for a conflict key (dedupeOnConflictKey), so leaving the rich
+  // rows in place hands the database the zeros anyway -- and a reader cannot
+  // tell. One field set per chunk, or none.
+  let statsSeen = 0;
+  const base = fakeSnap({ statsPages: { '2026-12-01': 2 } });
+  const good = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    const u = new URL(String(url));
+    if (u.pathname.endsWith('/stats') && u.searchParams.get('fields').includes('conversion_purchases')) {
+      statsSeen += 1;
+      if (statsSeen > 1) {
+        return {
+          ok: false,
+          status: 400,
+          text: async () => 'field conversion_purchases is not available',
+          json: async () => ({}),
+        };
+      }
+    }
+    return good(url, opts);
+  };
+  const { rows, warning } = await fetchSnapchatAdsRows(
+    conn(), { startDate: '2026-12-01', endDate: '2026-12-01' }, { pauseMs: 0 },
+  );
+  assert.match(String(warning), /conversion metrics not available/i);
+  // Two pages, read once each under the narrow set. NOT three, and not one
+  // rich row left over beside them.
+  assert.equal(rows.length, 2, 'the chunk should hold exactly its pages, read under one field set');
+  for (const r of rows) {
+    assert.equal(r.spend, 25.5);
+    assert.equal(r.conversions, undefined, 'a rich row survived the fall and will be overwritten by a zero');
+  }
+  assert.ok(base.length >= 1);
 });
 
 await test('the token refresh hands back a rotated refresh token, and never a null one', async () => {

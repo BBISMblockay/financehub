@@ -2910,8 +2910,16 @@ export async function writeMetaCustomConversions(supabase, connection, rawRows, 
 export const SNAPCHAT_API_BASE = 'https://adsapi.snapchat.com/v1';
 export const SNAPCHAT_TOKEN_URL = 'https://accounts.snapchat.com/login/oauth2/access_token';
 
-/** Snap's documented cap on a synchronous DAY-granularity stats request. */
-export const SNAPCHAT_DAY_CHUNK_DAYS = 31;
+/** Days per stats request. Snap documents the cap on a DAY-granularity
+ * request as "within 31 days", and `end_time` is EXCLUSIVE -- so a chunk of 31
+ * sends end_time exactly 31 days after start_time and sits on the boundary,
+ * passing or failing on whether Snap's own check reads `<= 31 days` or
+ * `< 31 days`. Which it is cannot be read off the documentation, and getting
+ * it wrong fails a first import outright rather than degrading, so the chunk
+ * stays one day under the cap: 30 is safe under either reading. The cost is
+ * one extra request per month of history (25 instead of 24 for two years),
+ * which is nothing against the 20/second the app is allowed. */
+export const SNAPCHAT_DAY_CHUNK_DAYS = 30;
 
 /** The metrics asked for, richest first.
  *
@@ -2927,31 +2935,83 @@ export const SNAPCHAT_FIELD_SETS = Object.freeze([
   'impressions,swipes,spend',
 ]);
 
+/** Is this error Snap REFUSING THE CONVERSION FIELDS, and nothing else?
+ *
+ * The fallback below drops to a field set without purchases, which is only
+ * ever the right answer to one question. Without this test ANY stats error
+ * took the fall: one 503 on page two, a token that aged out mid-import, a
+ * non-JSON body. And because the fall is sticky for the rest of the run, every
+ * remaining row would then be written with the `not null default 0` conversion
+ * columns at zero, UPSERTING OVER the real purchase figures already stored for
+ * that window -- a single transient 503 zeroing a month of Snapchat ROAS and
+ * reporting success. fetchWithRetry retries 429s and network faults and
+ * nothing else, so those errors do reach here.
+ *
+ * Discriminated by message, the way isMetaUnknownFieldError does it for Meta's
+ * own field fallback in this file: a 4xx that is not an auth or rate refusal
+ * AND names one of the conversion fields.
+ */
+export function snapchatFieldRefusal(err) {
+  const msg = String(err?.message || err || '');
+  const status = Number(/\u2192\s*(\d{3})\b/.exec(msg)?.[1] || 0);
+  if (status < 400 || status >= 500) return false;
+  // 401/403 mean reconnect and 429 means slow down. Neither is answered by
+  // asking for fewer metrics, and treating one as such hides a dead
+  // connection behind a cheerful "imported without purchases".
+  if (status === 401 || status === 403 || status === 429) return false;
+  return /conversion_purchases/i.test(msg);
+}
+
 /** Micro-currency to currency. Snap sends an integer where 1e6 is one unit. */
 export function snapchatMicros(v) {
   const n = Number(v);
   return Number.isFinite(n) ? n / 1e6 : 0;
 }
 
+/** The zone's UTC offset in MINUTES at the instant `at`. */
+function zoneOffsetMinutes(at, timeZone) {
+  // en-CA gives YYYY-MM-DD and a 24-hour clock, so the wall clock parses back
+  // as a plain timestamp. Reading that AS IF it were UTC and subtracting the
+  // real instant is the offset -- the only way Intl exposes it for an
+  // arbitrary moment.
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(at).map((x) => [x.type, x.value]));
+  const asUtc = Date.UTC(
+    Number(p.year), Number(p.month) - 1, Number(p.day),
+    Number(p.hour), Number(p.minute), Number(p.second),
+  );
+  return Math.round((asUtc - at.getTime()) / 60000);
+}
+
 /** `YYYY-MM-DDT00:00:00±HH:MM` -- midnight on `date` in `timeZone`.
  *
- * Fact 3 above. The offset is computed for THAT date, so a window spanning a
- * daylight-saving change gets the right offset on each side of it instead of
- * one offset applied to the whole range.
+ * Fact 3 above, and the offset has to be the one in force AT THAT LOCAL
+ * MIDNIGHT, not the one in force at some arbitrary hour of that date. Sampling
+ * it at noon UTC is wrong on every transition date: for America/Los_Angeles,
+ * noon UTC on 2026-03-08 is already PDT, so noon's -07:00 written against
+ * 00:00 names 23:00 on the 7th, and the window silently covers the wrong days.
+ * Verified against real zone data, not reasoned about -- the transition dates
+ * are in the tests.
+ *
+ * So the instant is SOLVED for, the standard two-pass way: guess with the
+ * offset at UTC midnight, correct with the offset at the guessed instant. The
+ * second pass is what lands on the right side of a transition, and a third
+ * would change nothing, because a zone shifts at most once in a day.
  */
 export function snapchatDayBoundary(date, timeZone) {
   const day = String(date).slice(0, 10);
-  const at = new Date(`${day}T12:00:00Z`);
-  const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone, timeZoneName: 'longOffset',
-  }).formatToParts(at);
-  const name = parts.find((p) => p.type === 'timeZoneName')?.value || 'GMT+00:00';
-  // Intl spells it GMT-08:00, GMT+5:30 or bare GMT (for UTC itself).
-  const m = /GMT([+-])(\d{1,2})(?::(\d{2}))?/.exec(name);
-  const offset = m
-    ? `${m[1]}${String(m[2]).padStart(2, '0')}:${m[3] ?? '00'}`
-    : '+00:00';
-  return `${day}T00:00:00${offset}`;
+  const utcMidnight = Date.parse(`${day}T00:00:00Z`);
+  let offset = zoneOffsetMinutes(new Date(utcMidnight), timeZone);
+  offset = zoneOffsetMinutes(new Date(utcMidnight - offset * 60000), timeZone);
+  const sign = offset < 0 ? '-' : '+';
+  const abs = Math.abs(offset);
+  const hh = String(Math.floor(abs / 60)).padStart(2, '0');
+  const mm = String(abs % 60).padStart(2, '0');
+  return `${day}T00:00:00${sign}${hh}:${mm}`;
 }
 
 /** Exchange a stored refresh token for an access token (sixty minutes). */
@@ -3017,7 +3077,7 @@ export async function fetchSnapchatCampaignNames(accessToken, adAccountId, { max
   return names;
 }
 
-/** Snapchat daily campaign rows: chunked by 31 days, paged, micros converted.
+/** Snapchat daily campaign rows: chunked, paged, micros converted.
  *
  * Returns `{ rows, warning }` rather than bare rows, because a conversion
  * field set Snap refused is a PARTIAL import that must be distinguishable
@@ -3083,6 +3143,10 @@ export async function fetchSnapchatAdsRows(connection, window, {
       }).toString();
 
     let url = statsUrl(SNAPCHAT_FIELD_SETS[fieldSetIndex]);
+    // Where this chunk's rows begin, so a fall can throw away the pages read
+    // under the richer set before the same days are read again without
+    // purchases. See the truncate below.
+    const chunkFrom = rows.length;
 
     while (url) {
       let data;
@@ -3093,15 +3157,23 @@ export async function fetchSnapchatAdsRows(connection, window, {
       } catch (err) {
         // Only the conversion fields are optional, and only the FIRST set has
         // them: a refusal on the narrow set is a real failure and is thrown.
-        if (fieldSetIndex + 1 < SNAPCHAT_FIELD_SETS.length) {
+        // And ONLY a refusal OF THOSE FIELDS is answered by asking for fewer
+        // of them -- see snapchatFieldRefusal. Anything else (a 500, a token
+        // that aged out mid-import, a non-JSON body) is thrown, because
+        // falling would write this account's conversions as zero for the rest
+        // of the run and upsert those zeros over figures already stored.
+        if (fieldSetIndex + 1 < SNAPCHAT_FIELD_SETS.length && snapchatFieldRefusal(err)) {
           warnings.push('conversion metrics not available for this ad account,'
             + ' spend and delivery imported without purchases'
             + ` (${String(err.message || err).slice(0, 160)})`);
           fieldSetIndex += 1;
-          // Back to page 1 of this chunk. Pages already read under the rich
-          // set pushed their rows, and re-reading them under the narrow set
-          // produces the same row identity (company/platform/account/campaign/
-          // day), so the upsert settles on one row per day either way.
+          // Back to page 1 of this chunk -- and the pages already read under
+          // the RICH set are dropped first. They carry real purchase figures
+          // for days the narrow re-read will report again without any, and
+          // dedupeOnConflictKey keeps the LAST row for a conflict key, so
+          // leaving them in hands the upsert the zeros. Dropping them means
+          // the whole chunk is stored from one field set, consistently.
+          rows.length = chunkFrom;
           url = statsUrl(SNAPCHAT_FIELD_SETS[fieldSetIndex]);
           continue;
         }
