@@ -414,12 +414,15 @@
   async function loadExpiring() {
     const card = el('cardExpiring');
     if (!card) return;
-    const { data, error } = await db
-      .from('silo_connection_expiry_all_v')
-      .select('connection_id,company_title,provider,account_label,reconnect_at,days_left,state')
-      .in('state', ['due', 'expired'])
-      .order('reconnect_at');
-    if (error || !data || !data.length) { card.hidden = true; return; }
+    let data = null;
+    try {
+      ({ data } = await db
+        .from('silo_connection_expiry_all_v')
+        .select('connection_id,company_title,provider,account_label,reconnect_at,days_left,state')
+        .in('state', ['due', 'expired'])
+        .order('reconnect_at'));
+    } catch (_) { data = null; }
+    if (!data || !data.length) { card.hidden = true; return; }
 
     el('expiringCount').textContent = `${data.length} inside 30 days`;
     const box = el('tblExpiring');

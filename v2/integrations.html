@@ -4792,12 +4792,15 @@
     async function loadReconnects() {
       const card = document.getElementById('reconnectCard');
       if (!card) return;
-      const { data, error } = await db
-        .from('silo_connection_expiry_v')
-        .select('connection_id,provider_label,account_label,reconnect_at,days_left,state')
-        .in('state', ['due', 'expired'])
-        .order('reconnect_at');
-      if (error || !data || !data.length) { card.hidden = true; return; }
+      let data = null;
+      try {
+        ({ data } = await db
+          .from('silo_connection_expiry_v')
+          .select('connection_id,provider_label,account_label,reconnect_at,days_left,state')
+          .in('state', ['due', 'expired'])
+          .order('reconnect_at'));
+      } catch (_) { data = null; }
+      if (!data || !data.length) { card.hidden = true; return; }
 
       const expired = data.filter((r) => r.state === 'expired').length;
       card.classList.toggle('int-reconnect--expired', expired > 0);
