@@ -3103,6 +3103,9 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+      - name: Affiliate payout blocks database (real PostgreSQL)
+        run: node scripts/tests/affiliate-payout-blocks-database.test.mjs
+
 
   finance-database-3:
     name: Finance database regressions (3/4)
@@ -3666,6 +3669,9 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+      - name: Affiliate leak suggestions database (real PostgreSQL)
+        run: node scripts/tests/affiliate-leak-suggestions-database.test.mjs
+
 
       # The verify fragment is EXECUTED here, because nothing else in this repo
       # runs one before production does.
@@ -3800,9 +3806,6 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
-      - name: Affiliate leak suggestions database (real PostgreSQL)
-        run: node scripts/tests/affiliate-leak-suggestions-database.test.mjs
-
   finance-database-4:
     name: Finance database regressions (4/4)
     needs: scope
@@ -4227,9 +4230,6 @@ jobs:
       # 20261213060000 on real PostgreSQL with the REAL accrual behind it:
       # whether a coupon-site order stops paying is arithmetic between two
       # migrations and a CHECK constraint, which no mock can see.
-      - name: Affiliate payout blocks database (real PostgreSQL)
-        run: node scripts/tests/affiliate-payout-blocks-database.test.mjs
-
       # 20261214050000: which sources SILO suggests a rule for. The subject is
       # what it leaves alone -- the brand's own domain, a site a person
       # dismissed, one a rule already covers -- so it runs on real journeys.
