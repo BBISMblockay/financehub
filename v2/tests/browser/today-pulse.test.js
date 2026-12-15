@@ -170,6 +170,8 @@ const emit = (page) => page.evaluate((co) => window.__EMIT__('silo_today_events'
     await page.waitForFunction(() => !!document.querySelector('.tc-tick'), null, { timeout: 8000 });
     R.eq((await figs(page)).slice(0, 2).join('|'), '$131,183|2,159', 'the figures moved where they stand');
     R.eq((await page.$$eval('.tc-tick', (ns) => ns.map((n) => n.textContent))).join('|'), '+$214|+3', 'each moved figure ticks by its own change');
+    R.eq((await page.$$eval('.tc-fig-n', (ns) => ns.map((n) => n.textContent)))[0], '15% past all of the same day last year',
+      'the comparison note stays beside a tick');
     await page.waitForFunction(() => /\+\$214 net sales/.test(document.body.textContent), null, { timeout: 4000 });
     const bs = await banners(page);
     R.ok('one banner says what moved', bs.some((t) => t.includes('+$214 net sales · +3 orders')), bs.join(' || '));
