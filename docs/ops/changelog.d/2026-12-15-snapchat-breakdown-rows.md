@@ -29,7 +29,27 @@ count of nothing and a promise about pages with nothing on them is exactly how
 a broken import passes for an account with no spend. Zero rows now says so, and
 says the two things it can mean. `zero-is-success` pins it.
 
-`.bcn-status--warn` had no rule at all, though six pages already pass `warn` to
-`setStatus` (Integrations, Inventory, Launch Calendar, Today, WoW Report), so
-every one of those notices rendered as the bare bar. It uses `--bcn-warn`, the
-token the pills and dots already use. No new variable.
+`.bcn-status--warn` had no rule at all, though thirteen files already pass
+`warn` to `setStatus` — Integrations, Inventory, Launch Calendar, Today, Today
+board, WoW Report, Marketing Ops, Onboarding, PO Report, Ask SILO, Connect AI,
+the Windsor test page and the Shopify install script — so every one of those
+notices rendered as the bare bar. It uses `--bcn-warn`, the token the pills and
+dots already use. No new variable.
+
+**Review found two more routes to the same silent zero, and both are fixed
+here.** Snap sends its own verdict WITH HTTP 200: `request_status` for the
+request and `sub_request_status` per entry, neither of which
+`fetchJsonOrThrow` can throw on. Unread, a refused request parsed as an answer
+with no days in it. Both are now thrown, so a refusal names itself. And the
+account-level fallback was keyed on a breakdown KEY being present rather than
+on days being in it, so a breakdown answering with entities that carry no
+`timeseries` would have skipped the account's own series and yielded nothing
+again. `okstatus` and `shapeonly` pin them.
+
+**The card says it too, not only the toast.** The toast lives fifteen seconds
+and only on the manual Sync now, while the run Blake's data actually arrives by
+is the nightly — which stamped `last_sync { ok: true }` with no warning. Zero
+rows now rides out on `syncOutcome` from both paths, as a WARNING and not an
+error, because an account with no delivery really does return nothing: the card
+says which two things it can be and a retry stays on offer. Platform-agnostic,
+because nothing about zero rows is Snapchat's. `zero-not-noted` pins it.

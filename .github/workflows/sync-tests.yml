@@ -1710,7 +1710,7 @@ jobs:
         run: |
           set -u
           node --test scripts/tests/snapchat-ads-sync.test.mjs
-          for m in micros valuemicros chunk gap endexclusive paging utcday quietfall swipes dstnoon fieldany keeprich losttoken noretry nullover; do
+          for m in micros valuemicros chunk gap endexclusive paging utcday quietfall swipes dstnoon fieldany keeprich losttoken noretry nullover flatonly okstatus shapeonly; do
             if SNAPCHAT_SYNC_MUTATION="$m" node --test scripts/tests/snapchat-ads-sync.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi
@@ -1737,7 +1737,7 @@ jobs:
           for m in no-rls-check no-account-check no-clamp job-not-failed \
                    unchecked-token unchecked-meta unchecked-job-success silent-unrecorded \
                    no-act-prefix google-env-for-meta no-fail-stamp stale-success \
-                   unclassified-failure; do
+                   unclassified-failure zero-not-noted; do
             if AD_SYNC_RUN_MUTATION="$m" node scripts/tests/ad-platform-sync-run.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi

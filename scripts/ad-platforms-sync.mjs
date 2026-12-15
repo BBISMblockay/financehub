@@ -397,7 +397,12 @@ async function syncConnection(connection) {
       // metrics it refuses. Both still write real spend, so the run IS a
       // success -- and without this the only record of what is missing from
       // those numbers is a log line nobody reads.
-      last_sync: syncOutcome({ at: result.synced_at, ok: true, warning: result.warning || null }),
+      last_sync: syncOutcome({
+        at: result.synced_at, ok: true, warning: result.warning || null,
+        // So a nightly that wrote nothing is on the card too, not only in the
+        // manual Sync now's toast.
+        rowsWritten: result.kpi_rows_upserted,
+      }),
       // A connection that just synced is not blocked, whatever it was last
       // run. Cleared here rather than on reconnect so recovery needs no
       // action at all -- and so the freshness alarm can never be quietened

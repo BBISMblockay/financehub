@@ -372,6 +372,19 @@ const CARD_OF = Object.fromEntries(Object.entries(CARDS).flatMap(([c, ps]) => ps
     R.not(zeroStatus, 'They now show on the Marketing pages',
       'a run that wrote nothing must not promise rows on a page');
     R.eq(zeroClass.includes('bcn-status--pos'), false, 'and it is not drawn as a success');
+    R.eq(zeroClass.includes('bcn-status--warn'), true,
+      'it is drawn as a caution, which is the variant beacon.css now has a rule for');
+    // And the variant has to be STYLED, not just named: `warn` had no rule at
+    // all, so thirteen files' cautions rendered as the bare bar. Computed, not
+    // grepped, because only the browser says whether the rule reached it.
+    const warnPainted = await zero.evaluate(() => {
+      const el = document.getElementById('status');
+      const cs = getComputedStyle(el);
+      const bg = cs.backgroundColor;
+      return { bg, transparent: bg === 'transparent' || /rgba\(0,\s*0,\s*0,\s*0\)/.test(bg) };
+    });
+    R.eq(warnPainted.transparent, false,
+      `bcn-status--warn has no rule, so a caution renders as the bare bar (background ${warnPainted.bg})`);
     await zero.close();
 
     // A failure the client owns: retrying cannot fix it, so it is not offered.

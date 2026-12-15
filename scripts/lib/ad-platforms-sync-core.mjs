@@ -3180,7 +3180,33 @@ export async function fetchSnapchatAdsRows(connection, window, {
         throw err;
       }
 
+      // SNAP SAYS "ERROR" WITH HTTP 200.
+      //
+      // `request_status` and the per-entry `sub_request_status` are Snap's own
+      // verdict on the request, and they are not the HTTP code:
+      // fetchJsonOrThrow has nothing to throw on. Left unread, a refused
+      // request parsed as an answer with no days in it and the orchestrator
+      // stamped the connection `ok: true` with no warning -- the same silent
+      // zero this function was just fixed for, by a second route. A refusal is
+      // thrown, so it reaches the sync as a failure that names itself, and a
+      // refusal of the conversion fields still falls to the narrower set
+      // through the catch above.
+      const requestStatus = String(data?.request_status ?? '').toUpperCase();
+      if (requestStatus && requestStatus !== 'SUCCESS') {
+        // "200" on purpose: this IS the HTTP code Snap sent, and the field
+        // fallback only answers a 4xx, so a refusal arriving this way fails
+        // the sync loudly with Snap's own wording rather than being guessed at
+        // as a conversion-field refusal we have never actually seen.
+        throw new Error(`Snapchat stats \u2192 200: request_status ${requestStatus}`
+          + `${data?.debug_message ? ` ${data.debug_message}` : ''}`);
+      }
+
       for (const entry of data?.timeseries_stats ?? []) {
+        const subStatus = String(entry?.sub_request_status ?? '').toUpperCase();
+        if (subStatus && subStatus !== 'SUCCESS') {
+          throw new Error(`Snapchat stats \u2192 200: sub_request_status ${subStatus}`
+            + `${entry?.debug_message ? ` ${entry.debug_message}` : ''}`);
+        }
         const stat = entry?.timeseries_stat ?? {};
         // WHERE THE DAYS ARE WHEN A BREAKDOWN IS ASKED FOR.
         //
@@ -3197,8 +3223,12 @@ export async function fetchSnapchatAdsRows(connection, window, {
         //
         // Both shapes are read, because the breakdown is a PARAMETER: a future
         // caller asking without one gets the account's own `timeseries`, and
-        // the entity id is then the account's. Any breakdown key is walked, not
-        // `campaign` alone, so asking by ad squad needs no change here.
+        // the entity id is then the account's. Any breakdown key is walked
+        // rather than `campaign` alone, so a different breakdown still yields
+        // its days -- but the entity id is written to `campaign_id` and looked
+        // up in the campaign-name map, so asking by ad squad would store squad
+        // ids under that name. The request asks for `campaign`; anything else
+        // needs that column decided first.
         const series = [];
         const breakdowns = stat.breakdown_stats;
         if (breakdowns && typeof breakdowns === 'object') {
@@ -3208,7 +3238,14 @@ export async function fetchSnapchatAdsRows(connection, window, {
             }
           }
         }
-        if (!series.length) series.push({ id: stat.id, points: stat.timeseries });
+        // Keyed on POINTS, not on whether a breakdown key was present: a
+        // breakdown that answers with entities carrying no `timeseries` would
+        // otherwise count as "the breakdown shape was found", skip the
+        // account's own series, and yield nothing -- the same invisible
+        // failure, one level down.
+        if (!series.some((x) => (x.points?.length ?? 0) > 0)) {
+          series.push({ id: stat.id, points: stat.timeseries });
+        }
 
         for (const { id: entityId, points } of series) {
         const campaignId = entityId == null ? null : String(entityId);
@@ -3659,8 +3696,25 @@ export async function runMetaCreativeBackfill(supabase, connection, {
  * error text can quote the request it refused, and that request carries the
  * access token.
  */
-export function syncOutcome({ at, ok, error = null, clientBlock = null, warning = null }) {
+export function syncOutcome({ at, ok, error = null, clientBlock = null, warning = null, rowsWritten = null }) {
   const stamp = { at, ok: !!ok };
+  /* A SUCCESSFUL RUN THAT WROTE NOTHING SAYS SO ON THE CARD.
+   *
+   * This is not a failure -- the run reached the vendor and was told nothing --
+   * but a healthy card over an account with real spend is how a broken import
+   * stays invisible: no error, no warning, no "Needs attention", and the only
+   * other signal is a toast that lasts fifteen seconds and only on the manual
+   * Sync now. Snapchat imported a live account as zero rows for a day that way
+   * (2026-12-15). It is stamped as a WARNING, not an error, because an account
+   * with no delivery in the window really does return nothing: the card says
+   * which two things it can be, and a retry stays on offer.
+   *
+   * Platform-agnostic on purpose. Nothing about zero rows is Snapchat's. */
+  if (ok && rowsWritten != null && Number(rowsWritten) === 0) {
+    const zero = 'no daily rows were returned for this window — either no delivery in those days,'
+      + ' or an import that needs looking at';
+    warning = warning ? `${warning}; ${zero}` : zero;
+  }
   // A run can SUCCEED and still have imported less than it was asked for: an
   // Amazon ad product that failed, a Snapchat account that refuses conversion
   // metrics. marketing_kpis_daily cannot carry that distinction -- conversions
