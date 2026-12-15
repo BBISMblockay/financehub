@@ -82,6 +82,8 @@ const MUTATIONS = {
   // platformLaunched -- and that is exactly how a gate rots unnoticed before
   // the next connector needs it. This mutation guts it; the static check
   // below is what notices.
+  'zero-is-success': [['          const n = Number(data.kpi_rows_upserted || 0);\n          if (n > 0) {',
+                      '          const n = Number(data.kpi_rows_upserted || 0);\n          if (true) {']],
   'launch-gate-dead': [['      if (!UNLAUNCHED_PLATFORMS.includes(platform)) return true;\n      const beta = co?.meta?.beta_integrations;\n      return Array.isArray(beta) && beta.includes(platform);',
                         '      return true;']],
   // A partial import that renders nothing is the whole fault: real spend with
@@ -333,6 +335,44 @@ const CARD_OF = Object.fromEntries(Object.entries(CARDS).flatMap(([c, ps]) => ps
     R.not(await retry.evaluate(htmlOf, 'tiktok_ads'), 'Last sync failed',
       'a retry that works clears the warning without a page reload');
     await retry.close();
+
+    /* A RUN THAT WROTE NOTHING MUST NOT READ AS A FINISHED IMPORT.
+     *
+     * The run succeeded -- it reached the vendor and was told nothing -- so
+     * this is not the failure line. But "✓ synced: 0 daily rows ... They now
+     * show on the Marketing pages" is a tick, a count of nothing and a promise
+     * about pages with nothing on them, which is exactly how a broken import
+     * passes for an account with no spend. It did, on live Snapchat data. */
+    const zero = await suite.open('/v2/integrations.html', {
+      ad_platform_connections: [
+        adRow({
+          id: 'z1', platform: 'tiktok_ads', display_name: 'Acme Supply Co',
+          tiktok_advertiser_id: '7012345678901234567', sync_enabled: true,
+        }),
+      ],
+    }, { ready, rpc: { is_admin_user: true } });
+    await zero.route('**/functions/v1/ad-platform-sync-run', async (route) => {
+      await route.fulfill({
+        status: 200, contentType: 'application/json',
+        body: JSON.stringify({ ok: true, platform: 'tiktok_ads', kpi_rows_upserted: 0, window: { startDate: '2026-10-11', endDate: '2026-11-10' } }),
+      });
+    });
+    // Sync now sits inside the row's Manage panel, which starts hidden.
+    await zero.locator('#tiktok_ads-connections-list button', { hasText: 'Manage' }).first().click();
+    await zero.locator('#conn-detail-z1 button', { hasText: 'Sync now' }).click();
+    await zero.waitForFunction(
+      () => (document.getElementById('status')?.textContent || '').includes('no daily rows'),
+      null, { timeout: 8000 },
+    ).catch(() => {});
+    const zeroStatus = await zero.evaluate(() => document.getElementById('status')?.textContent || '');
+    const zeroClass = await zero.evaluate(() => document.getElementById('status')?.className || '');
+    R.has(zeroStatus, 'no daily rows', 'a zero-row run says it brought nothing back');
+    R.has(zeroStatus, 'nothing changed on the Marketing pages');
+    R.not(zeroStatus, '✓', 'nothing was imported, so there is no tick');
+    R.not(zeroStatus, 'They now show on the Marketing pages',
+      'a run that wrote nothing must not promise rows on a page');
+    R.eq(zeroClass.includes('bcn-status--pos'), false, 'and it is not drawn as a success');
+    await zero.close();
 
     // A failure the client owns: retrying cannot fix it, so it is not offered.
     const blocked = {

@@ -3182,8 +3182,37 @@ export async function fetchSnapchatAdsRows(connection, window, {
 
       for (const entry of data?.timeseries_stats ?? []) {
         const stat = entry?.timeseries_stat ?? {};
-        const campaignId = stat.id == null ? null : String(stat.id);
-        for (const point of stat.timeseries ?? []) {
+        // WHERE THE DAYS ARE WHEN A BREAKDOWN IS ASKED FOR.
+        //
+        // `breakdown=campaign` does NOT put each campaign in its own
+        // `timeseries_stats` entry. Snap answers with ONE entry for the ad
+        // ACCOUNT whose `timeseries_stat` carries no `timeseries` of its own,
+        // and hangs the per-campaign series off
+        // `timeseries_stat.breakdown_stats.campaign[]`, each with its own `id`
+        // and `timeseries` (developers.snap.com, Measurement). Reading
+        // `stat.timeseries` alone therefore found nothing on every page while
+        // `request_status` said SUCCESS -- a live account imported as zero
+        // rows and reported as a finished sync, which is what Blake saw on
+        // 2026-12-15 against real Snapchat spend.
+        //
+        // Both shapes are read, because the breakdown is a PARAMETER: a future
+        // caller asking without one gets the account's own `timeseries`, and
+        // the entity id is then the account's. Any breakdown key is walked, not
+        // `campaign` alone, so asking by ad squad needs no change here.
+        const series = [];
+        const breakdowns = stat.breakdown_stats;
+        if (breakdowns && typeof breakdowns === 'object') {
+          for (const group of Object.values(breakdowns)) {
+            for (const item of Array.isArray(group) ? group : []) {
+              series.push({ id: item?.id, points: item?.timeseries });
+            }
+          }
+        }
+        if (!series.length) series.push({ id: stat.id, points: stat.timeseries });
+
+        for (const { id: entityId, points } of series) {
+        const campaignId = entityId == null ? null : String(entityId);
+        for (const point of points ?? []) {
           const m = point?.stats ?? {};
           rows.push({
             accountId: String(adAccountId),
@@ -3211,6 +3240,7 @@ export async function fetchSnapchatAdsRows(connection, window, {
             conversions: m.conversion_purchases,
             conversionValue: snapchatMicros(m.conversion_purchases_value),
           });
+        }
         }
       }
 
