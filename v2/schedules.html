@@ -10,38 +10,99 @@
     .silo-main { min-width: 0; overflow: hidden; }
     .bcn-header { position: sticky; top: 0; z-index: 30;
       background: var(--bcn-surface); border-bottom: 1px solid var(--bcn-border); }
-    .sc-page { flex: 1; min-height: 0; overflow: auto; background: var(--bcn-bg); padding: 0 0 64px; }
     .sc-off { color: var(--bcn-neg); }
-
     .bcn-kpi-value.sc-kpi-flag { color: var(--bcn-neg); }
 
-    .sc-sec { background: var(--bcn-surface); border-bottom: 1px solid var(--bcn-border); }
-    .sc-sec-head { display: flex; align-items: center; justify-content: space-between;
-      gap: 12px; padding: 14px 20px 8px; }
-    .sc-sec-title { font-weight: 650; font-size: 14px; }
+    .sc-page {
+      flex: 1; min-height: 0; overflow: auto;
+      padding: 20px 24px 48px; display: flex; flex-direction: column; gap: 18px;
+      background: var(--bcn-bg);
+    }
+    .sc-sec {
+      background: var(--bcn-surface); border: 1px solid var(--bcn-border);
+      border-radius: 8px; overflow: hidden;
+    }
+    .sc-sec--focus { border-color: var(--bcn-accent); box-shadow: 0 0 0 1px var(--bcn-accent-soft); }
+    .sc-sec--compact .sc-scroll { max-height: 38vh; }
+    .sc-sec-head {
+      display: flex; align-items: flex-start; justify-content: space-between;
+      gap: 14px; flex-wrap: wrap;
+      padding: 14px 18px; border-bottom: 1px solid var(--bcn-border);
+      background: linear-gradient(180deg, var(--bcn-sunken) 0%, var(--bcn-surface) 100%);
+    }
+    .sc-sec-lead { flex: 1; min-width: 200px; }
+    .sc-sec-title { font-weight: 650; font-size: 15px; letter-spacing: -.02em; }
+    .sc-sec-sub { font-size: 12px; line-height: 1.45; color: var(--bcn-ink-2); margin-top: 4px; max-width: 52ch; }
     .sc-sec-count { font-family: var(--bcn-mono); font-size: 11px; color: var(--bcn-ink-3); }
-    .sc-sec-actions { display: flex; gap: 8px; align-items: center; }
+    .sc-sec-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
 
-    .sc-scroll { overflow: auto; max-height: 52vh; }
-    table.sc-table { width: 100%; min-width: 720px; border-collapse: collapse; font-size: 12.5px; }
+    .sc-scroll { overflow: auto; max-height: min(56vh, 640px); }
+    .sc-hint { font-size: 11px; color: var(--bcn-ink-3); }
+
+    /* Payment queue — cards, not a spreadsheet */
+    .sc-queue { display: flex; flex-direction: column; gap: 0; padding: 6px; }
+    .sc-pay {
+      display: grid; grid-template-columns: auto 1fr auto; gap: 12px 14px;
+      align-items: start; padding: 12px 14px; border-radius: 6px;
+      border: 1px solid transparent;
+    }
+    .sc-pay:hover { background: var(--bcn-accent-soft); border-color: var(--bcn-border); }
+    .sc-pay:has([data-txn]:checked) { background: var(--bcn-accent-soft); border-color: var(--bcn-accent); }
+    .sc-pay-check { padding-top: 2px; }
+    .sc-pay-check input { margin: 0; accent-color: var(--bcn-accent); }
+    .sc-pay-body { min-width: 0; }
+    .sc-pay-top { display: flex; justify-content: space-between; gap: 12px; align-items: baseline; }
+    .sc-pay-who { font-weight: 600; font-size: 13px; }
+    .sc-pay-amt { font-family: var(--bcn-mono); font-size: 14px; font-weight: 650;
+      font-variant-numeric: tabular-nums; white-space: nowrap; }
+    .sc-pay-meta { font-size: 11px; color: var(--bcn-ink-3); margin-top: 2px; }
+    .sc-pay-memo { font-size: 12px; color: var(--bcn-ink-2); margin-top: 6px; line-height: 1.45;
+      overflow-wrap: anywhere;
+      display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+    .sc-pay-act { display: flex; align-items: flex-start; padding-top: 2px; }
+
+    /* Catch-up — one card per schedule */
+    .sc-catch-grid { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px 14px; }
+    .sc-catch {
+      border: 1px solid var(--bcn-border); border-radius: 8px; padding: 14px 16px;
+      display: grid; gap: 10px; background: var(--bcn-surface);
+    }
+    .sc-catch--blocked { border-color: var(--bcn-warn); background: var(--bcn-warn-soft, rgba(234,179,8,.06)); }
+    .sc-catch-head { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+    .sc-catch-title { font-weight: 650; font-size: 14px; }
+    .sc-catch-amt { font-family: var(--bcn-mono); font-size: 15px; font-weight: 650; white-space: nowrap; }
+    .sc-catch-months { display: flex; flex-wrap: wrap; gap: 6px; }
+    .sc-catch-foot { display: flex; justify-content: space-between; align-items: center; gap: 10px;
+      flex-wrap: wrap; font-size: 11px; color: var(--bcn-ink-3); }
+
+    .sc-cta {
+      border: 0; background: none; padding: 0; cursor: pointer;
+      font-size: 12px; font-weight: 600; color: var(--bcn-accent); text-decoration: underline;
+      text-underline-offset: 2px; white-space: nowrap;
+    }
+    .sc-cta:hover { opacity: .8; }
+    .sc-cta--muted { color: var(--bcn-ink-2); font-weight: 500; }
+
+    table.sc-table { width: 100%; min-width: 680px; border-collapse: collapse; font-size: 13px; }
     table.sc-table th { position: sticky; top: 0; z-index: 2; background: var(--bcn-sunken);
       text-align: left; font-family: var(--bcn-mono); font-size: 10px;
       text-transform: uppercase; letter-spacing: .04em; color: var(--bcn-ink-3);
-      padding: 7px 20px; border-bottom: 1px solid var(--bcn-border); white-space: nowrap; }
-    table.sc-table td { padding: 8px 20px; border-bottom: 1px solid var(--bcn-border);
+      padding: 9px 16px; border-bottom: 1px solid var(--bcn-border); white-space: nowrap; }
+    table.sc-table td { padding: 10px 16px; border-bottom: 1px solid var(--bcn-border);
       vertical-align: middle; line-height: 1.45; }
     table.sc-table tr:last-child td { border-bottom: 0; }
+    table.sc-table tbody tr:hover td { background: var(--bcn-accent-soft); }
     .sc-num { text-align: right; font-family: var(--bcn-mono);
       white-space: nowrap; font-variant-numeric: tabular-nums; }
     table.sc-table th.sc-num { text-align: right; }
-    .sc-r { text-align: right; white-space: nowrap; }
     .sc-who { font-weight: 600; }
     .sc-dim { color: var(--bcn-ink-3); }
+    .sc-done td { opacity: .68; }
     .sc-action { color: var(--bcn-neg); font-weight: 600; font-size: 11px; }
     .sc-memo { max-width: 360px; overflow-wrap: anywhere;
       display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .sc-empty { padding: 26px 20px; text-align: center; color: var(--bcn-ink-3); font-size: 13px; }
-    .sc-sel { font-size: 11px; min-width: 185px; }
+    .sc-empty { padding: 28px 20px; text-align: center; color: var(--bcn-ink-3); font-size: 13px; }
+    .sc-sel { font-size: 12px; min-width: 185px; }
 
     .sc-pill { display: inline-block; font-family: var(--bcn-mono); font-size: 10px;
       font-weight: 600; letter-spacing: .03em; padding: 2px 7px; border-radius: 3px;
@@ -51,32 +112,35 @@
     .sc-pill--warn { background: transparent; border-color: var(--bcn-warn); color: var(--bcn-warn); }
 
     .sc-foot { display: flex; justify-content: space-between; align-items: center; gap: 12px;
-      padding: 10px 20px; background: var(--bcn-sunken); border-top: 1px solid var(--bcn-border);
+      padding: 10px 16px; background: var(--bcn-sunken); border-top: 1px solid var(--bcn-border);
       font-size: 12px; color: var(--bcn-ink-3); }
-    .sc-foot .sc-num { color: var(--bcn-ink); }
+    .sc-foot .sc-num { color: var(--bcn-ink); font-family: var(--bcn-mono); }
 
-    .sc-link { background: none; border: 0; padding: 0 0 0 6px; cursor: pointer;
-      color: var(--bcn-accent); font-size: 11px; text-decoration: underline; }
+    .sc-link { background: none; border: 0; padding: 0; cursor: pointer;
+      color: var(--bcn-accent); font-size: 12px; text-decoration: underline; }
     .sc-link:hover { opacity: .75; }
-    .bcn-btn--sm { font-size: 11.5px; padding: 5px 10px; }
-    .sc-hint { font-size: 11px; color: var(--bcn-ink-3); font-weight: 400; }
-    .sc-done td { opacity: .68; }
-    .sc-howto { margin: 0; padding: 10px 20px 0; background: var(--bcn-bg); border-bottom: 1px solid var(--bcn-border); }
-    .sc-howto[open] { padding-bottom: 12px; }
-    .sc-howto ol { margin: 8px 0 0 1.1rem; padding: 0; color: var(--bcn-ink-2); font-size: 12px; line-height: 1.55; }
-    .sc-howto li { margin: 0 0 6px; max-width: 72ch; }
-    .sc-howto li strong { color: var(--bcn-ink); font-weight: 600; }
+    .bcn-btn--sm { font-size: 12px; padding: 6px 11px; }
 
-    .sc-note-row td { background: var(--bcn-sunken); padding: 0 20px 10px 44px; }
-    .sc-note details { font-size: 11px; }
+    .sc-howto-wrap { position: relative; }
+    .sc-howto-wrap > summary {
+      list-style: none; cursor: pointer; font-size: 12px; color: var(--bcn-ink-2);
+      padding: 6px 10px; border-radius: 6px; border: 1px solid var(--bcn-border);
+    }
+    .sc-howto-wrap > summary::-webkit-details-marker { display: none; }
+    .sc-howto-wrap > summary:hover { background: var(--bcn-sunken); color: var(--bcn-ink); }
+    .sc-howto-panel {
+      position: absolute; right: 0; top: calc(100% + 6px); z-index: 40;
+      width: min(420px, calc(100vw - 48px)); padding: 14px 16px;
+      background: var(--bcn-surface); border: 1px solid var(--bcn-border);
+      border-radius: 8px; box-shadow: 0 12px 40px rgba(15,23,42,.12);
+    }
+    .sc-howto-panel ol { margin: 0; padding-left: 1.15rem; font-size: 12px; line-height: 1.55; color: var(--bcn-ink-2); }
+    .sc-howto-panel li { margin-bottom: 8px; }
+    .sc-howto-panel li strong { color: var(--bcn-ink); }
+
+    .sc-note-row td { background: var(--bcn-sunken); padding: 0 16px 10px 44px; }
     .sc-note summary { cursor: pointer; font-family: var(--bcn-mono); font-size: 10px;
       text-transform: uppercase; letter-spacing: .04em; color: var(--bcn-ink-3); padding: 6px 0; }
-    .sc-note summary:hover { color: var(--bcn-ink); }
-    /* Notes carry deliberate line breaks (statement figures, evidence, actions),
-       so preserve them rather than collapsing to one paragraph. */
-    .sc-note-body { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.55;
-      color: var(--bcn-ink-2); border-left: 2px solid var(--bcn-border);
-      padding: 4px 0 4px 10px; margin: 2px 0 4px; max-height: 260px; overflow: auto; }
 
     dialog { border: 1px solid var(--bcn-border); border-radius: 14px; padding: 0;
       max-width: 520px; width: 92vw; }
@@ -91,7 +155,15 @@
       text-transform: uppercase; letter-spacing: .04em; color: var(--bcn-ink-3); }
     .sc-row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     #dlgNewFields { display: grid; gap: 12px; }
-    #account { font-size: 12px; max-width: 320px; }
+    #account { font-size: 12px; max-width: min(320px, 42vw); }
+
+    @media (max-width: 760px) {
+      .sc-page { padding: 12px 12px 32px; gap: 14px; }
+      .sc-pay { grid-template-columns: auto 1fr; }
+      .sc-pay-act { grid-column: 2; justify-self: start; }
+      .sc-sec-actions { width: 100%; justify-content: flex-start; }
+      .sc-howto-panel { left: 0; right: auto; }
+    }
   </style>
   <link rel="stylesheet" href="accounting-suite.css?v=1fd0aab8e88a" />
   <link rel="stylesheet" href="beacon-mirrors-unified.css" />
@@ -116,7 +188,18 @@
         </div>
         <div class="bcn-header-actions">
           <select class="bcn-field bcn-field--mono" id="account" aria-label="Balance sheet account"></select>
-          <button class="bcn-btn" id="btnAll">All transactions</button>
+          <details class="sc-howto-wrap" id="scHowto">
+            <summary>How to use</summary>
+            <div class="sc-howto-panel">
+              <ol>
+                <li><strong>Pick the account</strong> — subtitle shows QuickBooks balance and tie-out.</li>
+                <li><strong>Payments queue</strong> — schedule, set aside, or reverse accruals.</li>
+                <li><strong>Behind</strong> — post missing months (one entry per month in the composer).</li>
+                <li><strong>Schedules register</strong> — set expense accounts before posting.</li>
+              </ol>
+            </div>
+          </details>
+          <button class="bcn-btn bcn-btn--ghost" type="button" id="btnAll">All transactions</button>
         </div>
       </header>
 
@@ -138,23 +221,15 @@
         </div>
       </div>
 
-      <details class="as-help sc-howto" id="scHowto">
-        <summary>How to use this page</summary>
-        <ol>
-          <li><strong>Account</strong> — Choose the prepaid (or other balance-sheet) account in the header. The subtitle is QuickBooks’ balance and whether SILO’s pieces tie to it.</li>
-          <li><strong>Not on a schedule</strong> — Put each payment on a schedule (<em>Set up schedule</em> or select rows → <em>Schedule selected…</em>), or <em>Set aside…</em> if it should not amortize. Accrual reversals can use <em>Reverse it</em>.</li>
-          <li><strong>Behind</strong> — Months QuickBooks has not received yet. <em>Post N months</em> queues one amortization entry per month; approve each in the journal composer. Pick an <strong>expense account</strong> on the schedule first if posting is blocked.</li>
-          <li><strong>Schedules</strong> — Every prepaid item needs an expense account before posting. <em>In QuickBooks</em> is what has actually posted, not calendar math alone.</li>
-          <li><strong>All transactions</strong> (optional) — Full ledger for the account, including scheduled and set-aside rows.</li>
-        </ol>
-      </details>
-
       <div class="bcn-status" id="status" hidden></div>
 
       <div class="sc-page">
-        <section class="sc-sec" id="secUnscheduled">
+        <section class="sc-sec sc-sec--focus" id="secUnscheduled">
           <div class="sc-sec-head">
-            <div class="sc-sec-title">Not on a schedule</div>
+            <div class="sc-sec-lead">
+              <div class="sc-sec-title">Payments to schedule</div>
+              <p class="sc-sec-sub">Each card is money in the account without a schedule. Select several or use the action on one row.</p>
+            </div>
             <div class="sc-sec-actions">
               <span class="sc-sec-count" id="unschedCount"></span>
               <span class="sc-hint" id="unschedActionHint" hidden>Select payments below.</span>
@@ -163,29 +238,31 @@
             </div>
           </div>
           <div class="sc-scroll" tabindex="0" role="region" aria-label="Payments not on a schedule">
-            <table class="sc-table" id="tblUnscheduled">
-              <tbody><tr><td class="sc-empty">Loading…</td></tr></tbody>
-            </table>
+            <div id="tblUnscheduled" class="sc-queue" role="list"></div>
           </div>
           <div id="unschedFoot" hidden></div>
         </section>
 
         <section class="sc-sec" id="secBehind" hidden>
           <div class="sc-sec-head">
-            <div class="sc-sec-title">Behind</div>
+            <div class="sc-sec-lead">
+              <div class="sc-sec-title">Catch up posting</div>
+              <p class="sc-sec-sub">Months owed but not in QuickBooks yet. Each button builds one month at a time.</p>
+            </div>
             <div class="sc-sec-count" id="behindCount"></div>
           </div>
           <div class="sc-scroll" tabindex="0" role="region" aria-label="Schedules behind">
-            <table class="sc-table" id="tblBehind">
-              <tbody><tr><td class="sc-empty">—</td></tr></tbody>
-            </table>
+            <div id="tblBehind" class="sc-catch-grid"></div>
           </div>
           <div id="behindFoot" hidden></div>
         </section>
 
-        <section class="sc-sec" id="secItems">
+        <section class="sc-sec sc-sec--compact" id="secItems">
           <div class="sc-sec-head">
-            <div class="sc-sec-title">Schedules</div>
+            <div class="sc-sec-lead">
+              <div class="sc-sec-title">Schedules on this account</div>
+              <p class="sc-sec-sub">Register of active items. Expense account is required before amortization can post.</p>
+            </div>
             <div class="sc-sec-count" id="itemCount"></div>
           </div>
           <div class="sc-scroll" tabindex="0" role="region" aria-label="Schedules">
@@ -195,9 +272,12 @@
           </div>
         </section>
 
-        <section class="sc-sec" id="secAll" hidden>
+        <section class="sc-sec sc-sec--compact" id="secAll" hidden>
           <div class="sc-sec-head">
-            <div class="sc-sec-title">All transactions</div>
+            <div class="sc-sec-lead">
+              <div class="sc-sec-title">All transactions</div>
+              <p class="sc-sec-sub">Audit view — every line in the ledger, including scheduled and set-aside.</p>
+            </div>
           </div>
           <div class="sc-scroll" tabindex="0" role="region" aria-label="All transactions in this account">
             <table class="sc-table" id="tblAll">
@@ -241,12 +321,10 @@
       <div class="sc-dlg-head">Schedule these payments</div>
       <div class="sc-dlg-body">
         <div class="sc-preview" id="dlgPreview"></div>
-
         <div class="sc-field">
           <label for="dlgExisting">Schedule</label>
           <select class="bcn-field" id="dlgExisting"></select>
         </div>
-
         <div id="dlgNewFields">
           <div class="sc-field">
             <label for="dlgLabel">Label</label>
@@ -276,7 +354,6 @@
           </div>
           <div class="sc-dim" id="dlgSpread"></div>
         </div>
-
         <div class="sc-field">
           <label for="dlgRequest">Matching payment request</label>
           <select class="bcn-field" id="dlgRequest"></select>
@@ -290,6 +367,6 @@
     </form>
   </dialog>
 
-  <script src="schedules.js?v=699ca10c96cf"></script>
+  <script src="schedules.js?v=cb7ff906bca6"></script>
 </body>
 </html>
