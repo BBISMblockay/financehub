@@ -2863,6 +2863,420 @@ export async function writeMetaCustomConversions(supabase, connection, rawRows, 
   return report;
 }
 
+// ── Snapchat Ads ────────────────────────────────────────────────────────────
+//
+// Snap's Marketing API is synchronous like TikTok's and token-refreshed like
+// Google's and Amazon's: an access token lasts sixty minutes, so a fresh one
+// is minted from the stored refresh token on every run.
+//
+// FOUR FACTS BELOW ARE SNAP'S, and none of them is visible from the call
+// site. All four come from Snap's own Ads API reference (developers.snap.com,
+// read 2026-12-14):
+//
+//   1. MONEY COMES BACK IN MICRO-CURRENCY. `spend` and
+//      `conversion_purchases_value` are integers where 1,000,000 is one unit
+//      of the ad account's currency. Storing them unconverted would report a
+//      $1,000 day as a billion dollars -- it would not look like a rounding
+//      error, it would look like a working connector with numbers nobody can
+//      explain. Every other platform here reports currency directly (Google's
+//      cost_micros is the one other exception, and it is divided at the same
+//      place), so the division belongs in the fetcher, once.
+//   2. A DAY-GRANULARITY REQUEST MUST FALL INSIDE 31 DAYS. That is the
+//      documented cap on the synchronous stats resources (HOUR is 7 days).
+//      The nightly asks for 30 and so never meets it, but the first-connect
+//      bootstrap asks for BOOTSTRAP_DEFAULTS.adsDaysBack (730) -- that
+//      request would come back as a Snap error and import nothing, which is
+//      exactly how TikTok's card sat empty before chunking (see
+//      fetchTiktokAdsRows). The 31 days is a limit on each RANGE, not on how
+//      far back Snap will go.
+//   3. start_time MUST BE MIDNIGHT IN THE AD ACCOUNT'S OWN TIMEZONE. Snap
+//      refuses a DAY request whose bounds are not aligned to that day
+//      boundary, and "midnight UTC" is not it for any account outside UTC.
+//      So the offset is computed for the ad account's zone on each boundary
+//      date -- which is also why the zone is a column on the connection and
+//      not a key in `meta`: the sync needs it to make a single call. A row
+//      that predates the picker writing it is self-healed by asking Snap for
+//      the ad account, rather than guessing a zone and silently fetching the
+//      wrong days.
+//   4. STATS CARRY IDS, NEVER NAMES. The campaign name is on the campaign
+//      object, so it is fetched separately and joined. A failed name lookup
+//      is NOT a failed sync: the numbers are real and the campaign is still
+//      identified by its id, the same rule TikTok's advertiser names follow.
+//
+// Rate limits are 20 requests/second per app and 10 per access token, so the
+// chunk loop paces itself; a nightly's handful of requests is never near it,
+// but a 730-day first import is 24 chunks plus paging.
+
+export const SNAPCHAT_API_BASE = 'https://adsapi.snapchat.com/v1';
+export const SNAPCHAT_TOKEN_URL = 'https://accounts.snapchat.com/login/oauth2/access_token';
+
+/** Days per stats request. Snap documents the cap on a DAY-granularity
+ * request as "within 31 days", and `end_time` is EXCLUSIVE -- so a chunk of 31
+ * sends end_time exactly 31 days after start_time and sits on the boundary,
+ * passing or failing on whether Snap's own check reads `<= 31 days` or
+ * `< 31 days`. Which it is cannot be read off the documentation, and getting
+ * it wrong fails a first import outright rather than degrading, so the chunk
+ * stays one day under the cap: 30 is safe under either reading. The cost is
+ * one extra request per month of history (25 instead of 24 for two years),
+ * which is nothing against the 20/second the app is allowed. */
+export const SNAPCHAT_DAY_CHUNK_DAYS = 30;
+
+/** The metrics asked for, richest first.
+ *
+ * Snap serves conversion metrics only where the account has a configured
+ * conversion source (a Snap Pixel or an app). An account without one answers
+ * the conversion fields with an error rather than with zeroes, which would
+ * take SPEND down with it -- and spend is the number SILO cannot do without.
+ * So the richer set is tried first and the narrower one is the fallback, with
+ * the fall recorded as a warning rather than passed off as a complete import.
+ */
+export const SNAPCHAT_FIELD_SETS = Object.freeze([
+  'impressions,swipes,spend,conversion_purchases,conversion_purchases_value',
+  'impressions,swipes,spend',
+]);
+
+/** Is this error Snap REFUSING THE CONVERSION FIELDS, and nothing else?
+ *
+ * The fallback below drops to a field set without purchases, which is only
+ * ever the right answer to one question. Without this test ANY stats error
+ * took the fall: one 503 on page two, a token that aged out mid-import, a
+ * non-JSON body. And because the fall is sticky for the rest of the run, every
+ * remaining row would then be written with the `not null default 0` conversion
+ * columns at zero, UPSERTING OVER the real purchase figures already stored for
+ * that window -- a single transient 503 zeroing a month of Snapchat ROAS and
+ * reporting success. fetchWithRetry retries 429s and network faults and
+ * nothing else, so those errors do reach here.
+ *
+ * Discriminated by message, the way isMetaUnknownFieldError does it for Meta's
+ * own field fallback in this file: a 4xx that is not an auth or rate refusal
+ * AND names one of the conversion fields.
+ */
+export function snapchatFieldRefusal(err) {
+  const msg = String(err?.message || err || '');
+  const status = Number(/\u2192\s*(\d{3})\b/.exec(msg)?.[1] || 0);
+  if (status < 400 || status >= 500) return false;
+  // 401/403 mean reconnect and 429 means slow down. Neither is answered by
+  // asking for fewer metrics, and treating one as such hides a dead
+  // connection behind a cheerful "imported without purchases".
+  if (status === 401 || status === 403 || status === 429) return false;
+  return /conversion_purchases/i.test(msg);
+}
+
+/** Micro-currency to currency. Snap sends an integer where 1e6 is one unit. */
+export function snapchatMicros(v) {
+  const n = Number(v);
+  return Number.isFinite(n) ? n / 1e6 : 0;
+}
+
+/** The zone's UTC offset in MINUTES at the instant `at`. */
+function zoneOffsetMinutes(at, timeZone) {
+  // en-CA gives YYYY-MM-DD and a 24-hour clock, so the wall clock parses back
+  // as a plain timestamp. Reading that AS IF it were UTC and subtracting the
+  // real instant is the offset -- the only way Intl exposes it for an
+  // arbitrary moment.
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hourCycle: 'h23',
+  }).formatToParts(at).map((x) => [x.type, x.value]));
+  const asUtc = Date.UTC(
+    Number(p.year), Number(p.month) - 1, Number(p.day),
+    Number(p.hour), Number(p.minute), Number(p.second),
+  );
+  return Math.round((asUtc - at.getTime()) / 60000);
+}
+
+/** `YYYY-MM-DDT00:00:00±HH:MM` -- midnight on `date` in `timeZone`.
+ *
+ * Fact 3 above, and the offset has to be the one in force AT THAT LOCAL
+ * MIDNIGHT, not the one in force at some arbitrary hour of that date. Sampling
+ * it at noon UTC is wrong on every transition date: for America/Los_Angeles,
+ * noon UTC on 2026-03-08 is already PDT, so noon's -07:00 written against
+ * 00:00 names 23:00 on the 7th, and the window silently covers the wrong days.
+ * Verified against real zone data, not reasoned about -- the transition dates
+ * are in the tests.
+ *
+ * So the instant is SOLVED for, the standard two-pass way: guess with the
+ * offset at UTC midnight, correct with the offset at the guessed instant. The
+ * second pass is what lands on the right side of a transition, and a third
+ * would change nothing, because a zone shifts at most once in a day.
+ */
+export function snapchatDayBoundary(date, timeZone) {
+  const day = String(date).slice(0, 10);
+  const utcMidnight = Date.parse(`${day}T00:00:00Z`);
+  let offset = zoneOffsetMinutes(new Date(utcMidnight), timeZone);
+  offset = zoneOffsetMinutes(new Date(utcMidnight - offset * 60000), timeZone);
+  const sign = offset < 0 ? '-' : '+';
+  const abs = Math.abs(offset);
+  const hh = String(Math.floor(abs / 60)).padStart(2, '0');
+  const mm = String(abs % 60).padStart(2, '0');
+  return `${day}T00:00:00${sign}${hh}:${mm}`;
+}
+
+/** Exchange a stored refresh token for an access token (sixty minutes). */
+export async function refreshSnapchatAccessToken(env, refreshToken) {
+  if (!env?.SNAPCHAT_CLIENT_ID || !env?.SNAPCHAT_CLIENT_SECRET) {
+    throw new Error('SNAPCHAT_CLIENT_ID / SNAPCHAT_CLIENT_SECRET not set');
+  }
+  const data = await fetchJsonOrThrow(SNAPCHAT_TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: new URLSearchParams({
+      grant_type: 'refresh_token',
+      refresh_token: refreshToken,
+      client_id: env.SNAPCHAT_CLIENT_ID,
+      client_secret: env.SNAPCHAT_CLIENT_SECRET,
+    }).toString(),
+  }, 'Snapchat token refresh');
+  if (!data.access_token) throw new Error('Snapchat token refresh: no access_token in response');
+  return {
+    accessToken: data.access_token,
+    expiresAt: new Date(Date.now() + (Number(data.expires_in) || 3600) * 1000).toISOString(),
+    // Snap MAY rotate the refresh token on a refresh. When it sends a new one
+    // the old one is not guaranteed to keep working, so it is handed back for
+    // the caller to persist; when it sends none the stored one still stands.
+    refreshToken: data.refresh_token || null,
+  };
+}
+
+/** The ad account's own record -- used for its timezone (fact 3). */
+export async function fetchSnapchatAdAccount(accessToken, adAccountId) {
+  const data = await fetchJsonOrThrow(
+    `${SNAPCHAT_API_BASE}/adaccounts/${encodeURIComponent(adAccountId)}`,
+    { headers: { Authorization: `Bearer ${accessToken}` } },
+    'Snapchat ad account',
+  );
+  const row = (data?.adaccounts ?? [])[0]?.adaccount ?? null;
+  return row;
+}
+
+/** id → name for every campaign in the account, or null if Snap refused.
+ *
+ * Fact 4: a name is a label, never the measurement, so this returns null
+ * instead of throwing and the rows keep their campaign ids.
+ */
+export async function fetchSnapchatCampaignNames(accessToken, adAccountId, { maxPages = 100 } = {}) {
+  const names = new Map();
+  let url = `${SNAPCHAT_API_BASE}/adaccounts/${encodeURIComponent(adAccountId)}/campaigns?limit=200`;
+  try {
+    for (let page = 0; url && page < maxPages; page++) {
+      const data = await fetchJsonOrThrow(
+        url, { headers: { Authorization: `Bearer ${accessToken}` } }, 'Snapchat campaigns',
+      );
+      for (const entry of data?.campaigns ?? []) {
+        const c = entry?.campaign ?? {};
+        if (c.id) names.set(String(c.id), c.name == null ? null : String(c.name));
+      }
+      url = data?.paging?.next_link || null;
+    }
+  } catch (err) {
+    console.warn(`[warn] Snapchat campaign names not read, rows keep their ids: ${err.message || err}`);
+    return null;
+  }
+  return names;
+}
+
+/** Snapchat daily campaign rows: chunked, paged, micros converted.
+ *
+ * Returns `{ rows, warning }` rather than bare rows, because a conversion
+ * field set Snap refused is a PARTIAL import that must be distinguishable
+ * from a complete one -- the same shape fetchAmazonAdsRows uses, and for the
+ * same reason.
+ */
+export async function fetchSnapchatAdsRows(connection, window, {
+  chunkDays = SNAPCHAT_DAY_CHUNK_DAYS, pauseMs = 120, onTimezoneResolved = null,
+} = {}) {
+  const token = connection.access_token;
+  if (!token) throw new Error('No access token stored on connection');
+  const adAccountId = connection.snapchat_ad_account_id;
+  if (!adAccountId) throw new Error('snapchat_ad_account_id not configured on connection');
+
+  // Fact 3. The column is the cache; asking Snap is the self-heal for a row
+  // written before the picker stored it.
+  let timeZone = connection.snapchat_timezone || null;
+  if (!timeZone) {
+    const account = await fetchSnapchatAdAccount(token, adAccountId);
+    timeZone = account?.timezone || null;
+    if (!timeZone) {
+      throw new Error('Snapchat ad account reports no timezone — a DAY request cannot be aligned without it');
+    }
+    // Write it back, so this is a heal and not an extra request on every run
+    // for the rest of the connection's life. A caller that cannot persist
+    // passes no callback and simply pays the lookup.
+    if (onTimezoneResolved) await onTimezoneResolved(timeZone);
+  }
+
+  const names = await fetchSnapchatCampaignNames(token, adAccountId);
+  const rows = [];
+  const warnings = [];
+  // Which field set is in force. Once Snap has refused the conversion fields
+  // for this account it refuses them for every chunk, so the fall is sticky:
+  // re-asking 24 times during a first import would cost 24 refusals to learn
+  // the same thing.
+  let fieldSetIndex = 0;
+  const endAll = new Date(`${window.endDate}T00:00:00Z`);
+
+  for (let s = new Date(`${window.startDate}T00:00:00Z`); s <= endAll;) {
+    // Snap's end_time is EXCLUSIVE, so a chunk covering N days ends on the
+    // boundary of day N+1. The inclusive last day is one less, which is what
+    // the next chunk starts after.
+    const lastDay = new Date(Math.min(s.getTime() + (chunkDays - 1) * 86400000, endAll.getTime()));
+    const startTime = snapchatDayBoundary(isoDateOnly(s), timeZone);
+    const endTime = snapchatDayBoundary(isoDateOnly(addDays(lastDay, 1)), timeZone);
+
+    // Built from the parameters, never patched as text: after a refusal the
+    // chunk restarts from its FIRST page with the narrower field set, rather
+    // than rewriting `fields=` inside whatever URL was in hand. That URL may
+    // be a `paging.next_link` SNAP built, with its own escaping, where a
+    // string replace would silently no-op -- the same rich request would be
+    // retried, its second refusal would find no set left, and a recoverable
+    // partial import would become a hard sync failure.
+    const statsUrl = (fieldSet) => `${SNAPCHAT_API_BASE}/adaccounts/${encodeURIComponent(adAccountId)}/stats?`
+      + new URLSearchParams({
+        granularity: 'DAY',
+        breakdown: 'campaign',
+        fields: fieldSet,
+        start_time: startTime,
+        end_time: endTime,
+        limit: '200',
+      }).toString();
+
+    let url = statsUrl(SNAPCHAT_FIELD_SETS[fieldSetIndex]);
+    // Where this chunk's rows begin, so a fall can throw away the pages read
+    // under the richer set before the same days are read again without
+    // purchases. See the truncate below.
+    const chunkFrom = rows.length;
+
+    while (url) {
+      let data;
+      try {
+        data = await fetchJsonOrThrow(
+          url, { headers: { Authorization: `Bearer ${token}` } }, 'Snapchat stats',
+        );
+      } catch (err) {
+        // Only the conversion fields are optional, and only the FIRST set has
+        // them: a refusal on the narrow set is a real failure and is thrown.
+        // And ONLY a refusal OF THOSE FIELDS is answered by asking for fewer
+        // of them -- see snapchatFieldRefusal. Anything else (a 500, a token
+        // that aged out mid-import, a non-JSON body) is thrown, because
+        // falling would write this account's conversions as zero for the rest
+        // of the run and upsert those zeros over figures already stored.
+        if (fieldSetIndex + 1 < SNAPCHAT_FIELD_SETS.length && snapchatFieldRefusal(err)) {
+          warnings.push('conversion metrics not available for this ad account,'
+            + ' spend and delivery imported without purchases'
+            + ` (${String(err.message || err).slice(0, 160)})`);
+          fieldSetIndex += 1;
+          // Back to page 1 of this chunk -- and the pages already read under
+          // the RICH set are dropped first. They carry real purchase figures
+          // for days the narrow re-read will report again without any, and
+          // dedupeOnConflictKey keeps the LAST row for a conflict key, so
+          // leaving them in hands the upsert the zeros. Dropping them means
+          // the whole chunk is stored from one field set, consistently.
+          rows.length = chunkFrom;
+          url = statsUrl(SNAPCHAT_FIELD_SETS[fieldSetIndex]);
+          continue;
+        }
+        throw err;
+      }
+
+      for (const entry of data?.timeseries_stats ?? []) {
+        const stat = entry?.timeseries_stat ?? {};
+        const campaignId = stat.id == null ? null : String(stat.id);
+        for (const point of stat.timeseries ?? []) {
+          const m = point?.stats ?? {};
+          rows.push({
+            accountId: String(adAccountId),
+            accountName: connection.display_name ?? null,
+            // start_time already carries the account's own offset, so its
+            // date portion IS the account's business day. Reading it as a
+            // Date and formatting in UTC would shift a Pacific day back one.
+            day: String(point?.start_time ?? '').slice(0, 10),
+            campaignId,
+            campaignName: names?.get(campaignId) ?? null,
+            impressions: m.impressions,
+            // A swipe up IS Snap's click: it is the metric Snap's own
+            // reporting labels Swipe Ups and the one every CPC here is built
+            // on. There is no separate `clicks` field on this resource.
+            clicks: m.swipes,
+            spend: snapchatMicros(m.spend),
+            // When the conversion fields were never asked for these are
+             // absent, and marketing_kpis_daily.conversions is `not null
+            // default 0` -- so the row stores 0 and a reader cannot tell
+            // "Snap refused to report purchases" from "this account converted
+            // nothing". The column cannot carry that distinction, so the
+            // WARNING must: it rides out on the sync result and the
+            // orchestrator stamps it on the connection as
+            // meta.last_sync.warning, which is what Integrations renders.
+            conversions: m.conversion_purchases,
+            conversionValue: snapchatMicros(m.conversion_purchases_value),
+          });
+        }
+      }
+
+      url = data?.paging?.next_link || null;
+      if (url && pauseMs) await sleep(pauseMs);
+    }
+
+    s = new Date(lastDay.getTime() + 86400000);
+    if (s <= endAll && pauseMs) await sleep(pauseMs);
+  }
+
+  return { rows, warning: warnings.length ? warnings.join('; ') : null };
+}
+
+/** Write a refreshed token back to the connection, and refuse to lose a
+ * ROTATED refresh token quietly.
+ *
+ * The two kinds of credential here fail differently, which is why this is not
+ * one fire-and-forget update:
+ *
+ *   * The ACCESS token is minted fresh by every run. A failed write costs the
+ *     next run one extra refresh call and nothing else, so it is logged and
+ *     the sync carries on -- failing the whole import over it would be worse
+ *     than the fault.
+ *   * A ROTATED REFRESH token is the connection's only durable credential, and
+ *     Snapchat may replace it on any refresh. If Snap has rotated it and the
+ *     write is lost, the row keeps a token Snap may no longer honour: this run
+ *     finishes happily on the access token it already holds, reports success,
+ *     and the NEXT run cannot refresh at all -- the customer is asked to
+ *     reconnect for a fault nobody recorded. So the write is retried, and if
+ *     it still cannot be confirmed the error is thrown: the caller marks this
+ *     connection's sync failed, which is the honest state.
+ *
+ * Never writes a null over a stored refresh token; Google, Meta, TikTok and
+ * Amazon rotate nothing and take the first path only.
+ */
+export async function saveRefreshedToken(supabase, connectionId, {
+  accessToken, expiresAt, rotatedRefreshToken = null, tries = 3, pauseMs = 250, sleep = null,
+} = {}) {
+  const wait = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
+  let lastError = null;
+  for (let attempt = 1; attempt <= tries; attempt += 1) {
+    const { error } = await supabase
+      .from('ad_platform_connections')
+      .update({
+        access_token: accessToken,
+        token_expires_at: expiresAt,
+        ...(rotatedRefreshToken ? { refresh_token: rotatedRefreshToken } : {}),
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', connectionId);
+    if (!error) return { saved: true, attempts: attempt };
+    lastError = error;
+    // Only a rotation is worth waiting for; an access-token write that failed
+    // once is not worth three round trips on a nightly.
+    if (!rotatedRefreshToken) break;
+    if (attempt < tries) await wait(pauseMs * attempt);
+  }
+  const message = lastError?.message || String(lastError);
+  if (rotatedRefreshToken) {
+    throw new Error(`Could not save the rotated refresh token: ${message}`);
+  }
+  console.error(`[warn] could not save the refreshed access token: ${message}`);
+  return { saved: false, attempts: tries, error: message };
+}
+
 // ── Orchestration entry ─────────────────────────────────────────────────────
 
 export const PLATFORM_SOURCES = {
@@ -2871,16 +3285,21 @@ export const PLATFORM_SOURCES = {
   tiktok_ads: 'tiktok_ads_api',
   ga4: 'ga4_api',
   amazon_ads: 'amazon_ads_api',
+  snapchat_ads: 'snapchat_ads_api',
 };
 
-/** Sync one connection. `env` carries the GOOGLE_* and AMAZON_ADS_* secrets;
- * `onTokenRefresh` lets the orchestrator persist a rotated access token back
- * to the row (Google and Amazon both mint a short-lived one per run). */
+/** Sync one connection. `env` carries the GOOGLE_*, AMAZON_ADS_* and
+ * SNAPCHAT_* secrets; `onTokenRefresh` lets the orchestrator persist a
+ * rotated access token back to the row (Google, Amazon and Snapchat all mint
+ * a short-lived one per run). Snapchat may also hand back a ROTATED REFRESH
+ * token, which arrives as the third argument and must be stored or the next
+ * run has no durable credential. */
 export async function runConnectionSync(supabase, env, connection, {
   batchId,
   now = new Date(),
   daysBackOverride = null,
   onTokenRefresh = null,
+  onTimezoneResolved = null,
   signal,
 } = {}) {
   const window = computeWindow(now, daysBackOverride ?? connection.days_back ?? 30);
@@ -2889,6 +3308,7 @@ export async function runConnectionSync(supabase, env, connection, {
 
   let raw;
   let amazonWarning = null;
+  let snapchatWarning = null;
   if (platform === 'google_ads' || platform === 'ga4') {
     if (!connection.refresh_token) throw new Error('No refresh token — reconnect via OAuth');
     const { accessToken, expiresAt } = await refreshGoogleAccessToken(env, connection.refresh_token);
@@ -2917,6 +3337,21 @@ export async function runConnectionSync(supabase, env, connection, {
       const stillBuilding = `still building at Amazon, will land on the next run: ${amazon.pending.join('; ')}`;
       amazonWarning = amazonWarning ? `${amazonWarning}; ${stillBuilding}` : stillBuilding;
     }
+  } else if (platform === 'snapchat_ads') {
+    if (!connection.refresh_token) throw new Error('No refresh token — reconnect via OAuth');
+    const refreshed = await refreshSnapchatAccessToken(env, connection.refresh_token);
+    if (onTokenRefresh) {
+      await onTokenRefresh(refreshed.accessToken, refreshed.expiresAt, refreshed.refreshToken);
+    }
+    // Snapchat answers with the rows AND what it could not read, so a field
+    // set it refused rides out on the sync's report rather than being thrown
+    // away -- a partial import must be distinguishable from a complete one.
+    const snap = await fetchSnapchatAdsRows(
+      { ...connection, access_token: refreshed.accessToken }, window,
+      { onTimezoneResolved },
+    );
+    raw = snap.rows;
+    if (snap.warning) snapchatWarning = snap.warning;
   } else {
     throw new Error(`Unknown platform: ${platform}`);
   }
@@ -2947,7 +3382,7 @@ export async function runConnectionSync(supabase, env, connection, {
     platform,
     window,
     custom_conversions: customConversions,
-    ...(amazonWarning ? { warning: amazonWarning } : {}),
+    ...(amazonWarning || snapchatWarning ? { warning: amazonWarning || snapchatWarning } : {}),
     rows_fetched: raw.length,
     kpi_rows_upserted: upserted,
     synced_at: syncedAt,
@@ -3194,8 +3629,16 @@ export async function runMetaCreativeBackfill(supabase, connection, {
  * error text can quote the request it refused, and that request carries the
  * access token.
  */
-export function syncOutcome({ at, ok, error = null, clientBlock = null }) {
+export function syncOutcome({ at, ok, error = null, clientBlock = null, warning = null }) {
   const stamp = { at, ok: !!ok };
+  // A run can SUCCEED and still have imported less than it was asked for: an
+  // Amazon ad product that failed, a Snapchat account that refuses conversion
+  // metrics. marketing_kpis_daily cannot carry that distinction -- conversions
+  // is `not null default 0`, so a refused purchase column stores a zero
+  // indistinguishable from a real one -- so the warning is stamped here, where
+  // Integrations renders it beside the row. Scrubbed like an error, because it
+  // quotes the provider.
+  if (warning) stamp.warning = scrubSyncError(warning);
   if (!ok) {
     stamp.error = scrubSyncError(error);
     // The client's to fix (their account cancelled, access revoked), so the

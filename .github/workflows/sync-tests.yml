@@ -342,6 +342,8 @@ on:
       - 'supabase/functions/amazon-oauth-start/**'
       - 'supabase/functions/tiktok-oauth-callback/**'
       - 'supabase/functions/amazon-oauth-callback/**'
+      - 'supabase/functions/snapchat-oauth-start/**'
+      - 'supabase/functions/snapchat-oauth-callback/**'
       # Meta Ads OAuth (meta-oauth.test.mjs).
       - 'scripts/lib/meta-oauth-lib.mjs'
       - 'supabase/functions/meta-oauth-start/**'
@@ -1664,6 +1666,20 @@ jobs:
           node --test scripts/tests/amazon-ads-sync.test.mjs
           for m in lookback chunk serial valuemetric duplicate allfail pending; do
             if AMAZON_SYNC_MUTATION="$m" node --test scripts/tests/amazon-ads-sync.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+          done
+
+      # Snapchat reports MONEY IN MICRO-CURRENCY (1e6 = one unit), caps a
+      # day-granularity request at 31 days, and takes day boundaries in the ad
+      # account's OWN timezone -- each of which lets the connector look like it
+      # works while reporting numbers nobody can explain.
+      - name: Snapchat ads reporting fetch
+        run: |
+          set -u
+          node --test scripts/tests/snapchat-ads-sync.test.mjs
+          for m in micros valuemicros chunk gap endexclusive paging utcday quietfall swipes dstnoon fieldany keeprich losttoken noretry nullover; do
+            if SNAPCHAT_SYNC_MUTATION="$m" node --test scripts/tests/snapchat-ads-sync.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi
           done

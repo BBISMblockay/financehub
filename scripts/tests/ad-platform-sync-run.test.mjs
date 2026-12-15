@@ -26,7 +26,7 @@ const MUTATIONS = {
   'no-account-check': ['if (!conn[ACCOUNT_FIELD[conn.platform]]) {', 'if (false) {'],
   'no-clamp': ['Math.min(days, MAX_DAYS_BACK)', 'days'],
   'job-not-failed': ["update({ status: 'error',", "update({ status: 'running',"],
-  'unchecked-token': ["check(await service.from('ad_platform_connections')\n            .update({ access_token", "(await service.from('ad_platform_connections')\n            .update({ access_token"],
+  'unchecked-token': ["check(await service.from('ad_platform_connections')\n            .update({\n              access_token", "(await service.from('ad_platform_connections')\n            .update({\n              access_token"],
   'unchecked-meta': ["check(await service.from('ad_platform_connections')\n        .update({\n          meta:", "(await service.from('ad_platform_connections')\n        .update({\n          meta:"],
   'unchecked-job-success': ["check(await service.from('sync_jobs')\n        .update({ status: 'success'", "(await service.from('sync_jobs')\n        .update({ status: 'success'"],
   'silent-unrecorded': ["const unrecorded = res?.error", "const unrecorded = false"],
@@ -40,7 +40,7 @@ const MUTATIONS = {
   // A manual failure stores no client_block, so the card offers a Retry for
   // an account only its owner can fix.
   'unclassified-failure': ['const clientBlock = clientSideReason?.(message) ?? null;', 'const clientBlock = null;'],
-  'stale-success': ['            last_sync: syncOutcome({ at: result.synced_at, ok: true }),\n', ''],
+  'stale-success': ['            last_sync: syncOutcome({ at: result.synced_at, ok: true, warning: result.warning || null }),\n', ''],
 };
 assert.ok(mutation === '' || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 
@@ -208,7 +208,7 @@ await test('no or bad token is 401', async () => {
 
 await test('refusals name what to do, and record no job', async () => {
   const cases = [
-    [adsConn({ platform: 'search_console' }), 400, /Google Ads, GA4, Meta Ads and TikTok Ads/],
+    [adsConn({ platform: 'search_console' }), 400, /Google Ads, GA4, Meta Ads, TikTok Ads and Snapchat Ads/],
     [adsConn({ platform: 'tiktok_ads', refresh_token: null, access_token: null }), 409, /Connect TikTok again/],
     [adsConn({ platform: 'tiktok_ads', refresh_token: null, access_token: 'tt', tiktok_advertiser_id: null }), 409,
       /Choose a TikTok advertiser/],
@@ -275,7 +275,7 @@ await test('a Google refusal marks the job failed and says why', async () => {
 
 await test('a failed write never answers ok, and never leaves the job silently running', async () => {
   const cases = [
-    ['refreshed token', (t, p) => t === 'ad_platform_connections' && 'access_token' in p, /refreshed Google token/, 502],
+    ['refreshed token', (t, p) => t === 'ad_platform_connections' && 'access_token' in p, /refreshed token/, 502],
     ['last sync time', (t, p) => t === 'ad_platform_connections' && 'meta' in p, /Synced 2 rows, but Could not record the sync time/, 500],
     ['job success', (t, p) => t === 'sync_jobs' && p.status === 'success', /Synced 2 rows, but Could not record the sync job as finished/, 500],
   ];
@@ -379,9 +379,95 @@ await test('Meta: a refusal marks the job failed and says why', async () => {
   assert.equal(db.tables.sync_jobs[0].status, 'error');
 });
 
+await test('every platform this function runs can name its own account', () => {
+  // The refusal reads `Choose a ${ACCOUNT_NOUN[platform]} on this row first`,
+  // so a platform in SYNC_RUN_PLATFORMS with no noun answers "Choose a
+  // undefined on this row first" -- shown to the customer verbatim, because
+  // Integrations renders Sync now on every such row whether or not an account
+  // is chosen.
+  // The two maps are module-private, so they are read from the source.
+  const src = read('supabase/functions/ad-platform-sync-run/handler.mjs');
+  const nouns = [...src.matchAll(/const ACCOUNT_NOUN = \{([\s\S]*?)\};/g)]
+    .flatMap((m) => [...m[1].matchAll(/([a-z0-9_]+):\s*'/g)].map((x) => x[1]));
+  const accountFields = [...src.matchAll(/const ACCOUNT_FIELD = \{([\s\S]*?)\};/g)]
+    .flatMap((m) => [...m[1].matchAll(/([a-z0-9_]+):\s*'/g)].map((x) => x[1]));
+  for (const p of H.SYNC_RUN_PLATFORMS) {
+    assert.ok(accountFields.includes(p), `${p} runs here but ACCOUNT_FIELD cannot name its account column`);
+    assert.ok(nouns.includes(p), `${p} runs here but ACCOUNT_NOUN cannot name its account, so the refusal says "Choose a undefined"`);
+  }
+});
+
+await test('no path writes a refreshed token without checking that the write landed', () => {
+  // Three callers refresh a token: the manual Sync now (this handler), the
+  // nightly orchestrator, and the connection test. Each used its own inline
+  // update, and two of them ignored the returned `error` -- so a rotated
+  // Snapchat refresh token could be lost while the run reported success,
+  // leaving the row with a credential Snap may no longer honour and the next
+  // run unable to refresh. Each now goes through a checked writer, and this
+  // guard is what keeps the fourth caller from repeating it.
+  const checked = [
+    // file, the call that must carry the write, what must NOT sit beside it
+    ['supabase/functions/ad-platform-sync-run/handler.mjs', /check\(await service\.from\('ad_platform_connections'\)/],
+    ['scripts/ad-platforms-sync.mjs', /saveRefreshedToken\(supabase, connection\.id/],
+    ['supabase/functions/test-ad-platform-connection/index.ts', /saveSnapchatTokens\(service, String\(conn\.id\)/],
+  ];
+  for (const [file, must] of checked) {
+    assert.match(read(file), must, `${file} no longer writes its refreshed token through a checked path`);
+  }
+  // And the two writers both refuse to lose a ROTATION quietly.
+  assert.match(read('scripts/lib/ad-platforms-sync-core.mjs'),
+    /throw new Error\(`Could not save the rotated refresh token/,
+    'saveRefreshedToken no longer fails the run when a rotated refresh token cannot be stored');
+  assert.match(read('supabase/functions/test-ad-platform-connection/index.ts'),
+    /throw new Error\(`Could not save the rotated Snapchat refresh token/,
+    'the connection test no longer fails when a rotated refresh token cannot be stored');
+});
+
+await test('a refusal that says "click Reconnect" names a row that HAS one', () => {
+  // The button is rendered for Google and Meta only. A refusal that tells
+  // somebody to press it on a Snapchat or TikTok row sends them looking for a
+  // control that is not there, and the real remedy goes unsaid.
+  const page = read('v2/integrations.html');
+  const src = read('supabase/functions/ad-platform-sync-run/handler.mjs');
+  // Which platforms the page actually renders Reconnect for, read from the
+  // page rather than restated here.
+  const rendersReconnect = [...page.matchAll(/\$\{([^}]*?)\s*\?\s*`<button[^`]*?reconnectAdConnection/g)]
+    .map((m) => m[1]).join(' ');
+  assert.match(rendersReconnect, /GOOGLE_PLATFORMS/, 'the page no longer renders Reconnect the way this check reads it');
+  for (const m of src.matchAll(/conn\.platform === '([a-z0-9_]+)'[^}]*?error: '([^']*Reconnect[^']*)'/g)) {
+    assert.fail(`${m[1]}'s refusal says "${m[2]}" but Integrations renders no Reconnect button for it`);
+  }
+});
+
+await test('every account field Integrations READS is in the column list it SELECTS', () => {
+  // The page selects ad_platform_connections by an explicit column list,
+  // because the table grants SELECT per column. A platform whose account field
+  // is in AD_ACCOUNT_FIELD but NOT in AD_ACCOUNT_COLUMNS is the quietest bug
+  // this page can have: no error, no degraded read, just `undefined` -- so a
+  // connection that IS chosen and IS syncing renders forever as "nothing syncs
+  // until you choose", its button says Choose instead of Change, and accepting
+  // that prompt overwrites a working account id. Caught here rather than in a
+  // browser suite because a mock answers whatever columns it likes.
+  const page = read('v2/integrations.html');
+  const columns = page.match(/const AD_ACCOUNT_COLUMNS = '([^']*)'/)[1]
+    .split(',').map((c) => c.trim()).filter(Boolean);
+  const fields = [...page.matchAll(/const AD_ACCOUNT_FIELD = \{([\s\S]*?)\};/g)]
+    .flatMap((m) => [...m[1].matchAll(/:\s*'([a-z0-9_]+)'/g)].map((x) => x[1]));
+  assert.ok(fields.length >= 6, `expected the account-field map, found ${fields.length} entries`);
+  for (const f of fields) {
+    assert.ok(columns.includes(f),
+      `${f} is read from a connection row but is not in AD_ACCOUNT_COLUMNS, so it is never selected`);
+  }
+  // The picker writes these too, and a written column that is never read back
+  // leaves the page showing the pre-save state.
+  for (const f of ['snapchat_timezone', 'amazon_region']) {
+    assert.ok(columns.includes(f), `${f} is written by the account picker but never selected back`);
+  }
+});
+
 await test('Integrations offers Sync now on every platform this function runs, calling this function', () => {
   const page = read('v2/integrations.html');
-  assert.match(page, /const SYNC_NOW_PLATFORMS = \['google_ads', 'ga4', 'meta_ads', 'tiktok_ads'\];/);
+  assert.match(page, /const SYNC_NOW_PLATFORMS = \['google_ads', 'ga4', 'meta_ads', 'tiktok_ads', 'snapchat_ads'\];/);
   assert.match(page, /SYNC_NOW_PLATFORMS\.includes\(row\.platform\) \? `<button[^`]*syncAdConnection\('\$\{row\.id\}', this\)/);
   assert.match(page, /\$\{FUNCTIONS_URL\}\/ad-platform-sync-run`/);
   // The page's list and the function's must stay equal: a platform offered

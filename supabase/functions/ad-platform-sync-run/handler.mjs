@@ -40,17 +40,18 @@
 // SYNC_NOW_PLATFORMS). Offering the button and having it fail would be worse
 // than not offering it.
 
-export const SYNC_RUN_PLATFORMS = ['google_ads', 'ga4', 'meta_ads', 'tiktok_ads'];
+export const SYNC_RUN_PLATFORMS = ['google_ads', 'ga4', 'meta_ads', 'tiktok_ads', 'snapchat_ads'];
 export const JOB_TYPES = {
   google_ads: 'google_ads_kpis', ga4: 'ga4_kpis', meta_ads: 'meta_ads_kpis', tiktok_ads: 'tiktok_ads_kpis',
+  snapchat_ads: 'snapchat_ads_kpis',
 };
 const ACCOUNT_FIELD = {
   google_ads: 'google_customer_id', ga4: 'ga4_property_id', meta_ads: 'meta_ad_account_id',
-  tiktok_ads: 'tiktok_advertiser_id',
+  tiktok_ads: 'tiktok_advertiser_id', snapchat_ads: 'snapchat_ad_account_id',
 };
 const ACCOUNT_NOUN = {
   google_ads: 'Google Ads account', ga4: 'GA4 property', meta_ads: 'Meta ad account',
-  tiktok_ads: 'TikTok advertiser',
+  tiktok_ads: 'TikTok advertiser', snapchat_ads: 'Snapchat ad account',
 };
 const GOOGLE_PLATFORMS = ['google_ads', 'ga4'];
 
@@ -80,11 +81,20 @@ const json = (body, status = 200) => new Response(JSON.stringify(body), {
 export function planSyncRun(conn) {
   if (!conn) return { ok: false, status: 404, error: 'Connection not found' };
   if (!SYNC_RUN_PLATFORMS.includes(conn.platform)) {
-    return { ok: false, status: 400, error: 'Sync now is available for Google Ads, GA4, Meta Ads and TikTok Ads connections' };
+    return { ok: false, status: 400, error: 'Sync now is available for Google Ads, GA4, Meta Ads, TikTok Ads and Snapchat Ads connections' };
   }
   if (conn.is_active !== true) return { ok: false, status: 409, error: 'This connection is inactive' };
   if (GOOGLE_PLATFORMS.includes(conn.platform) && !conn.refresh_token) {
     return { ok: false, status: 409, error: 'No Google authorization stored. Click Reconnect on this row.' };
+  }
+  // Snapchat's access token lasts an hour, so the REFRESH token is the
+  // credential that matters here, exactly as it is for Google. The remedy is
+  // NOT "click Reconnect": Integrations renders that button for Google and
+  // Meta only, and snapchat-oauth-callback inserts a new row rather than
+  // renewing one, so the instruction has to name a path that exists -- the
+  // same one TikTok's refusal names.
+  if (conn.platform === 'snapchat_ads' && !conn.refresh_token) {
+    return { ok: false, status: 409, error: 'No Snapchat authorization stored. Remove this connection and connect Snapchat again on this card.' };
   }
   if (conn.platform === 'meta_ads' && !conn.access_token) {
     return { ok: false, status: 409, error: 'No Meta token stored. Click Replace token on this row.' };
@@ -108,6 +118,10 @@ export function planSyncRun(conn) {
  * @param deps.service        service-role Supabase client
  * @param deps.userClientFor  (authHeader) => Supabase client carrying the caller's JWT
  * @param deps.googleEnv      { GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, GOOGLE_ADS_DEVELOPER_TOKEN }
+ * @param deps.snapchatEnv    { SNAPCHAT_CLIENT_ID, SNAPCHAT_CLIENT_SECRET } -- a separate
+ *   object, not more keys on googleEnv, so the Google guard below keeps
+ *   meaning exactly what it says and a missing Snapchat client is reported
+ *   as a Snapchat problem.
  * @param deps.runConnectionSync  the shared sync core's function
  * @param deps.syncOutcome    the shared sync core's meta.last_sync builder
  * @param deps.clientSideReason  the shared allowlist of failures the CLIENT owns
@@ -135,7 +149,7 @@ export function abortableSyncClient(client, signal) {
 }
 
 export function createHandler({
-  service, userClientFor, googleEnv, runConnectionSync, syncOutcome, clientSideReason, withAdSyncLease, now = () => new Date(),
+  service, userClientFor, googleEnv, snapchatEnv = {}, runConnectionSync, syncOutcome, clientSideReason, withAdSyncLease, now = () => new Date(),
 }) {
   return async function handle(req) {
     if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
@@ -170,6 +184,12 @@ export function createHandler({
       return json({ ok: false, error: 'Google sync is not configured on the server' }, 503);
     }
 
+    // Same shape as the Google guard above: without the Snap OAuth client
+    // there is nothing to refresh the hour-long token with, and saying so
+    // beats a raw token error that reads as Snapchat refusing the account.
+    if (conn.platform === 'snapchat_ads' && (!snapchatEnv.SNAPCHAT_CLIENT_ID || !snapchatEnv.SNAPCHAT_CLIENT_SECRET)) {
+      return json({ ok: false, error: 'Snapchat sign-in is not set up for this deployment yet' }, 503);
+    }
     if (conn.platform === 'meta_ads' && !withAdSyncLease) return json({ ok: false, error: 'Sync locking is not configured' }, 503);
     try {
       const leaseRunner = conn.platform === 'meta_ads' ? withAdSyncLease : ({ run }) => run();
@@ -236,15 +256,33 @@ export function createHandler({
       const syncConn = conn.platform === 'meta_ads'
         ? { ...conn, meta_ad_account_id: metaAccountId(conn.meta_ad_account_id) }
         : conn;
-      result = await runConnectionSync(service, googleEnv, syncConn, {
+      result = await runConnectionSync(service, { ...googleEnv, ...snapchatEnv }, syncConn, {
         batchId: `manual-${job.id}`,
         signal: controller.signal,
         daysBackOverride: plan.daysBack,
         now: now(),
-        onTokenRefresh: async (accessToken, expiresAt) => {
+        // The third argument is Snapchat's ROTATED refresh token. Snap may
+        // replace it on a refresh and the old one is then not guaranteed to
+        // work, so it is written when present and the stored one is left
+        // alone when it is not -- never overwritten with a null, which would
+        // destroy the only durable credential the connection has.
+        onTokenRefresh: async (accessToken, expiresAt, rotatedRefreshToken = null) => {
           check(await service.from('ad_platform_connections')
-            .update({ access_token: accessToken, token_expires_at: expiresAt, updated_at: now().toISOString() })
-            .eq('id', conn.id), 'Could not save the refreshed Google token');
+            .update({
+              access_token: accessToken,
+              token_expires_at: expiresAt,
+              ...(rotatedRefreshToken ? { refresh_token: rotatedRefreshToken } : {}),
+              updated_at: now().toISOString(),
+            })
+            .eq('id', conn.id), 'Could not save the refreshed token');
+        },
+        // Snapchat only: the ad account's timezone, when the fetcher had to
+        // ask Snap for it because the row carried none. Written once, so the
+        // next run aligns its day boundaries without the extra lookup.
+        onTimezoneResolved: async (timeZone) => {
+          check(await service.from('ad_platform_connections')
+            .update({ snapchat_timezone: timeZone, updated_at: now().toISOString() })
+            .eq('id', conn.id), 'Could not save the Snapchat ad account timezone');
         },
       });
     } catch (err) {
@@ -273,7 +311,10 @@ export function createHandler({
             last_sync_at: result.synced_at,
             // Clears a failure the page is still showing: this attempt
             // succeeded, so the card must stop saying the feed is broken.
-            last_sync: syncOutcome({ at: result.synced_at, ok: true }),
+            // Carries a PARTIAL import's warning, same as the nightly's: a run
+            // that wrote real spend but could not read every metric is a
+            // success whose shortfall must still be on the record.
+            last_sync: syncOutcome({ at: result.synced_at, ok: true, warning: result.warning || null }),
           },
           updated_at: now().toISOString(),
         })
