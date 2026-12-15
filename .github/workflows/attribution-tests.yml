@@ -8,6 +8,9 @@ on:
       - 'v2/*attribution*'
       - 'v2/tests/browser/*attribution*'
       - 'supabase/migrations/*attribution*'
+      - 'supabase/migrations/*order_lines_product_type_index*'
+      - 'supabase/verify_v2_schema.d/order_lines_product_type_index.sql'
+      - 'v2/tests/unit/marketing-suite-ux.test.js'
       - '.github/workflows/*attribution*'
   workflow_dispatch:
 permissions:
@@ -40,6 +43,11 @@ jobs:
       - run: node --test scripts/tests/silo-attribution-access.test.mjs scripts/tests/nav-profile.test.mjs
       - run: node scripts/tests/silo-period-compare.test.mjs
       - run: node scripts/tests/silo-attribution-product-scope.test.mjs
+      # The product filter's real SQL against real tables: the one guard that would have
+      # caught a control offering a category no order line carries.
+      - run: node scripts/tests/silo-attribution-product-scope-database.test.mjs
+      # Ran in no workflow until 2026-12-15, though it pins this page's product-scope shape.
+      - run: node v2/tests/unit/marketing-suite-ux.test.js
       # Each mutation breaks one guarantee of the Overview tab's journey map and must fail the
       # suite that claims it. The map is read-only arithmetic over journeys the page already
       # decoded, so a wrong cut of it is silent -- a picture that is merely plausible.
@@ -264,16 +272,79 @@ jobs:
           #
           # The category list read during the load, which cost a 2.6M-row scan per load.
           run probeinload v2/silo-attribution-report.js \
-            "s@      loading('Matching journeys and ad spend…');@      loading('Matching journeys and ad spend…');if(listProductTypes){try{fillCategoryOptions(await listProductTypes()||[]);}catch{}}@" \
+            "s@      loading('Matching journeys and ad spend…');@      loading('Matching journeys and ad spend…');if(listProductTypes){try{fillCategoryOptions(await listProductTypes({connectionId:args.connectionId})||[]);}catch{}}@" \
             v2/tests/browser/silo-attribution-overview.test.js
-          # Read again on every open instead of once.
+          # Switching store keeps the old store's category: the report filters to nothing and
+          # the chip still names a word the new store's lines may not carry.
+          run storekeepscategory v2/silo-attribution-report.js \
+            "s@    sel.value='all';fillCategoryOptions(\[\]);@@" \
+            v2/tests/unit/marketing-suite-ux.test.js
+          # Read again on every open instead of once per store.
           run probereadseverytime v2/silo-attribution-report.js \
-            's@if(!listProductTypes||typesLoaded)return;@if(!listProductTypes)return;@' \
+            's@if(!listProductTypes||!connectionId||typesFor===connectionId)return;@if(!listProductTypes||!connectionId)return;@' \
             v2/tests/browser/silo-attribution-overview.test.js
-          # The list taken from the order lines (2.6M rows, 8.4s) rather than the catalogue.
-          run typesfromorderlines v2/silo-attribution-product-scope.js \
-            's@from public.products_master@from public.shopify_order_lines@' \
+          # ---- A control's options must come from the data it filters (2026-12-15) ---------
+          # The list taken from the catalogue again: products_master says "T-Shirt", every one
+          # of the 345,549 lines that sells one says "T-Shirts", so the control offers a value
+          # that cannot match and costs 2.5s-8s to say so.
+          run typesfromcatalogue v2/silo-attribution-product-scope.js \
+            's@min(l.product_type) from public.shopify_order_lines@min(l.product_type) from public.products_master@g' \
             v2/tests/browser/silo-attribution-overview.test.js
+          # The walk repeating a type forever instead of stepping past it.
+          run looseindexrepeat v2/silo-attribution-product-scope.js \
+            's@l.product_type > walk.product_type@l.product_type >= walk.product_type@' \
+            scripts/tests/silo-attribution-product-scope.test.mjs
+          # The list read for the company rather than the chosen store: one store's categories
+          # offered while the report is about the other.
+          run typesallstores v2/silo-attribution-product-scope.js \
+            "s@where \${scope} and l.product_type@where l.company_entity_id='\${companyId}'::uuid and l.product_type@g" \
+            scripts/tests/silo-attribution-product-scope-database.test.mjs
+          # A category read period-first again -- one index probe per order in the range, which
+          # is the 8s timeout Blake photographed on 2026-12-15.
+          run categoryperiodfirst v2/silo-attribution-product-scope.js \
+            's@  if (!cat) {@  if (true) {@' \
+            scripts/tests/silo-attribution-product-scope.test.mjs
+          # ---- Review cycle 1 on #1737 -----------------------------------------------------
+          # The range gate dropped for anything carrying a category: with a title riding along,
+          # the title is checked once per order the category left, so a broad category over a
+          # year reaches the 8s ceiling instead of being refused.
+          run gatedropsontitle v2/silo-attribution-product-scope.js \
+            's@  const gated = Boolean(q);@  const gated = false;@' \
+            scripts/tests/silo-attribution-product-scope.test.mjs
+          # A category that matched NOTHING told the person to "narrow the search": array_agg
+          # over no rows is NULL, the same shape as an answer too big to carry.
+          run emptyastoomany v2/silo-attribution-product-scope.js \
+            's@  if (matched === 0) return { active: true, matched: 0, orderIds: new Set(), hits: \[\] };@@' \
+            scripts/tests/silo-attribution-product-scope-database.test.mjs
+          # A padded type offered as an option: it comes back trimmed and matches nothing --
+          # the same fault as the catalogue's wording, from the other end.
+          run paddedoption v2/silo-attribution-product-scope.js \
+            's@where product_type is not null and product_type = btrim(product_type) and product_type@where product_type is not null and product_type@' \
+            scripts/tests/silo-attribution-product-scope-database.test.mjs
+          # ---- Review cycle 2 on #1737 -----------------------------------------------------
+          # The padding guard narrowed to btrim's whitespace: trim() also strips a tab, a
+          # no-break space and a BOM, so a type padded with one is offered and matches nothing.
+          run btrimonly v2/silo-attribution-product-scope.js \
+            's@  and product_type !~ .*@  and product_type = btrim(product_type)@' \
+            scripts/tests/silo-attribution-product-scope-database.test.mjs
+          # The gate taken off the LINES cte: a refused range still scans the whole category
+          # (345,549 index entries for one type) before the query can answer too_wide.
+          run scanbeforerefusal v2/silo-attribution-product-scope.js \
+            "s@    and \${categoryPredicate}\${gated ? \`@    and \${categoryPredicate}\${false ? \`@" \
+            scripts/tests/silo-attribution-product-scope.test.mjs
+          # A category list that arrives after the store changed, drawn anyway.
+          run stalelist v2/silo-attribution-report.js \
+            "s@      if((\$('store')?.value||'')!==connectionId)return;@@" \
+            v2/tests/unit/marketing-suite-ux.test.js
+          # A type list still full at the last page, offered as if it were the whole list.
+          run partialtypelist v2/silo-attribution-product-scope.js \
+            "s@  throw Error('Too many product categories to list');@  return [...new Set(types)].sort();@" \
+            scripts/tests/silo-attribution-product-scope.test.mjs
+          # The sample title taken from ANY line of a matched order, so the Product column
+          # names a product the filter never matched.
+          run titlefromanyline v2/silo-attribution-product-scope.js \
+            "s@          where \${scope} and l.order_id = c.order_id\${categoryPredicate ? \` and \${categoryPredicate}\` : ''}\${titlePredicate ? \` and \${titlePredicate}\` : ''}) as title@          where \${scope} and l.order_id = c.order_id) as title@" \
+            scripts/tests/silo-attribution-product-scope-database.test.mjs
           # The match handed a list of order ids again: one query becomes one per 400 orders.
           run matchbyorderidlist v2/silo-attribution-product-scope.js \
             "s@  select distinct (jsonb_array_elements(d.ledger) ->> 'order_id') as order_id@  select unnest(array['1','2']::text[]) as order_id@" \
@@ -309,13 +380,13 @@ jobs:
           # measured in the same statement and gates the join; these restore the timeout, the
           # silence, and the lie that a skipped join found nothing.
           run nogate v2/silo-attribution-product-scope.js \
-            's@    and (select n from size) <= ${MAX_PERIOD_ORDERS}@@' \
+            "s@\${gated ? \`@\${false ? \`@" \
             scripts/tests/silo-attribution-product-scope.test.mjs
           run unboundedcapture v2/silo-attribution-product-scope.js \
             's@order by order_id limit ${MAX_SCOPED_ORDERS + 1}@order by order_id@' \
             scripts/tests/silo-attribution-product-scope.test.mjs
           run wideasnomatch v2/silo-attribution-product-scope.js \
-            's@  if (periodOrders > MAX_PERIOD_ORDERS) {@  if (false) {@' \
+            's@  if (row.too_wide === true) {@  if (false) {@' \
             v2/tests/browser/silo-attribution-overview.test.js
           run widenotsurfaced v2/silo-attribution-report.js \
             's@            if(matched.tooWide){@            if(false){@' \

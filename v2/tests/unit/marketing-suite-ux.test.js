@@ -146,11 +146,45 @@ r.test('Category list is the control\'s own data, and the match takes a period',
   if (!/addEventListener\('pointerdown',ensureProductTypes\)/.test(report)) {
     throw new Error('the category list must be read when the control is opened');
   }
-  if (!scope.includes('export function productTypesQuery(companyId)')) {
-    throw new Error('productTypesQuery takes the company alone');
+  if (!scope.includes('export function productTypesQuery(companyId, connectionId)')) {
+    throw new Error('productTypesQuery takes the company AND the store whose lines it reads');
   }
-  if (!/from public\.products_master/.test(scope) || /distinct[\s\S]{0,200}shopify_order_lines/.test(scope)) {
-    throw new Error('the category list comes from the catalogue, not a scan of the order lines');
+  // 2026-12-15: it used to come from products_master, which on Blake's store offers "T-Shirt"
+  // while every line that sells one says "T-Shirts" -- a control that cannot match, and 2.5s
+  // to 8s spent finding that out. It comes from the lines, as a loose index scan, never a
+  // distinct over them (2.6M rows, 8.4s).
+  const types = scope.slice(scope.indexOf('export function productTypesQuery'), scope.indexOf('export function matchingOrdersQuery'));
+  if (!/from public\.shopify_order_lines/.test(types) || /products_master/.test(types)) {
+    throw new Error('the category list comes from the order lines the filter matches');
+  }
+  if (!/with recursive walk/.test(types) || /select distinct/.test(types)) {
+    throw new Error('the category list is a loose index scan, not a distinct over every line');
+  }
+  // A category belongs to the store whose lines it was read from, so switching store drops the
+  // list AND the choice -- the page reloads at once, and a word the new store's lines may not
+  // carry would filter the report to nothing (review cycle 1).
+  if (!/\$\('store'\)\.addEventListener\('change',\(\)=>\{\s*typesFor=null/.test(report)) {
+    throw new Error('switching store must drop the category list it read for the old one');
+  }
+  if (!/sel\.value='all';fillCategoryOptions\(\[\]\);/.test(report)) {
+    throw new Error('switching store must drop the chosen category too');
+  }
+  // The list read is the slow one on this page and the store can change while it is in flight.
+  // Answering with the store it was ASKED for puts one store's categories in front of another
+  // store's report -- the unmatchable option again, from the other side (review cycle 2).
+  if (!/if\(\(\$\('store'\)\?\.value\|\|''\)!==connectionId\)return;/.test(report)) {
+    throw new Error('a category list that arrives after the store changed must be dropped');
+  }
+  // Static files deploy on merge before the migration applies, and the module imports carry no
+  // cache-buster, so a new page can pair with a cached older report.js that calls this hook
+  // with no argument. It must still name a store rather than throwing into a silent catch.
+  if (!/listProductTypes:args=>withCompany\(\(\)=>loadProductTypes\(db,company\.id,args\?\.connectionId\|\|/.test(page)) {
+    throw new Error('listProductTypes must tolerate a caller that passes no store');
+  }
+  // A match that found nothing is not a match that found too many: both come back with no id
+  // array, so the COUNT decides (review cycle 1).
+  if (!/if \(matched === 0\) return \{ active: true/.test(scope)) {
+    throw new Error('an empty product match must not be reported as "too many"');
   }
   // The match reads the period inside the query; a list of order ids is what made it 172 calls.
   if (/matchProducts\(\{[^}]*orderIds/.test(report) || /loadProductMatches\([^)]*orderIds/.test(page)) {
