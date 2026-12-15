@@ -138,6 +138,17 @@ jobs:
           # A CANCEL carries SQLSTATE 57014; recognising only the wording misses it whenever the
           # gateway rewrites the message.
           run codeonlymessage v2/silo-attribution-pool.js "s@e?.code==='57014'||@@"
+          # A runner already in a backoff must ask the window before trying again: no new item is
+          # dequeued after a failure, but a sleeping runner would otherwise wake and fire a fresh
+          # statement at a database that has already failed the report. (#1741 review cycle 1.)
+          run ignorestop v2/silo-attribution-pool.js 's@      if(stop?.())throw e;@@'
+          # And the window has to offer that answer in the first place.
+          run nostoparg v2/silo-attribution-pool.js 's@work(items\[i\],i,()=>failure!==null)@work(items[i],i)@'
+          # Attempts per REQUEST with no budget for the READ: a 31-day report where every day
+          # cancels becomes 93 cancelled statements and three deadlines of spinner instead of one.
+          # (#1741 review cycle 2.)
+          run nobudget v2/silo-attribution-pool.js 's@      if(budget&&!budget.take())throw e;@@'
+          run endlessbudget v2/silo-attribution-pool.js 's@if(left<=0)return false; left-=1; return true;@return true;@'
           exit $fail
 
       # "What to check next" reads as advice, so every rule that holds it back is worth more than
@@ -174,6 +185,7 @@ jobs:
           sed -i 's@  if(company._staleReconcile)assertCompany(null);@@' v2/silo-attribution-page.js
           if node --test scripts/tests/silo-attribution-access.test.mjs >/tmp/mutation.log 2>&1; then echo "MUTATION staleasks PASSED"; fail=1; else echo "mutation staleasks caught"; fi
           cp /tmp/orig.js v2/silo-attribution-page.js
+          exit $fail
 
       # The retry only helps where the reads actually go through it, and a batch that is too big
       # is what put one statement at the cap in the first place.
@@ -198,7 +210,15 @@ jobs:
           run matchnoretry v2/silo-attribution-product-scope.js \
             's@await retrying(@await (async f=>f())(@' \
             'node scripts/tests/silo-attribution-product-scope.test.mjs'
-          exit $fail
+          # Two retries on the match: its cancel can be deterministic, and each extra attempt is
+          # another deadline the person waits through before the page says the filter failed.
+          run matchretriestwice v2/silo-attribution-product-scope.js 's@{ attempts: 2 }@{ attempts: 3 }@' \
+            'node scripts/tests/silo-attribution-product-scope.test.mjs'
+          # The pooled reads back outside the window's stop hook.
+          run journeysignorestop v2/silo-attribution-overview.js 's@,{stop:stopped,budget}@@' \
+            'node --test scripts/tests/silo-attribution-overview.test.mjs'
+          run dayignorestop v2/silo-attribution-report.js 's@,{stop:stopped,budget}@@' \
+            'node scripts/tests/silo-attribution-report.test.mjs'
           exit $fail
 
   # The two browser suites over the page itself. They existed and NO workflow ran

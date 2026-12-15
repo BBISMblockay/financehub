@@ -332,3 +332,21 @@ test('a batch that is wrong, not cancelled, still fails at once',async()=>{
   await assert.rejects(loadJourneyRecords(db,company,store,orders),e=>e.code==='42501');
   assert.equal(seen,1,'a refusal is not repeated');
 });
+
+test('a batch waiting in a backoff stops once another batch has failed the read',async()=>{
+  const {row,record}=fixture(),calls=[];
+  const orders=Array.from({length:2000},(_,i)=>({...row,order_id:String(400000+i)}));
+  const db=journeyDb(orders.map(o=>({...record,order_id:o.order_id})),calls);
+  const asked=[];
+  db.rpc=(name,args)=>{
+    const first=/\'400000\'/.test(args.query);
+    asked.push(first?'A':'B');
+    return Promise.resolve(first
+      ? {data:null,error:{message:'permission denied'}}                                  // fails the read
+      : {data:null,error:{code:'57014',message:'canceling statement due to statement timeout'}});
+  };
+  await assert.rejects(loadJourneyRecords(db,company,store,orders),e=>/permission denied/.test(e.message));
+  // Batch B cancelled, so it sleeps -- and must then ask the window, which has already failed on
+  // A, rather than firing two more statements at a database that has given up. (#1741 cycle 1.)
+  assert.equal(asked.filter(x=>x==='B').length,1,'the cancelled batch asks once');
+});

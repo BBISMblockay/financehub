@@ -262,12 +262,18 @@ export function scopeReport(report, orderIdSet, hits = []) {
 
 async function readOneRow(db, query) {
   // Cancelled, not wrong: the match is one statement near 1.7s on the largest category measured,
-  // which is inside the 8s cap until the database is busy. retrying() repeats only a CANCEL.
+  // which finishes until the database is busy. retrying() repeats only a CANCEL.
+  //
+  // ONE retry here, not two. The category shape carries no range gate -- `too_wide` is only
+  // measured on the title-only shape -- so a category over a long enough range cancels every
+  // time, deterministically, and every extra attempt is another 8 seconds the person waits
+  // before the page can say "Product filter failed - showing the full period."
+  // (#1741 review cycle 1.)
   const data = await retrying(async () => {
     const { data: d, error } = await db.rpc('chat_run_readonly_query', { query, p_offset: 0 });
     if (error) throw error;
     return d;
-  });
+  }, { attempts: 2 });
   if (!Array.isArray(data) || !data.length) throw Error('Unexpected product-scope result');
   return data[0] || {};
 }

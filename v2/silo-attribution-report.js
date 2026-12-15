@@ -1,4 +1,4 @@
-import {inFlight,retrying} from './silo-attribution-pool.js';
+import {inFlight,retrying,retryBudget} from './silo-attribution-pool.js';
 import {classify,journeyVisits} from './silo-attribution-model.js';
 import {trendChart,platformMark} from './silo-attribution-visuals.js';
 export {platformMark};
@@ -116,15 +116,17 @@ export async function loadRows(db,companyId,connectionId,start,end,windowDays,on
   if(controls.length!==expected)throw Error('Some days have not been backfilled. No full-period report is available yet.');
   // One request per day, four in flight. Not a wide burst: a wide burst of concurrent report RPCs
   // is what made the WoW report cancel its own queries.
-  const loadDay=async day=>{
+  // One budget for the whole period, not one per day -- see retryBudget().
+  const budget=retryBudget();
+  const loadDay=async (day,stopped)=>{
     if(!/^\d{4}-\d{2}-\d{2}$/.test(day))throw Error('Unexpected snapshot day');
     // A cancelled day is retried, not fatal -- see retrying() in silo-attribution-pool.js. One
-    // day out of 31 meeting the 8s cap used to lose the whole report.
+    // day out of 31 meeting its statement timeout used to lose the whole report.
     const data=await retrying(async()=>{
       const {data:d,error}=await db.rpc('chat_run_readonly_query',{query:dayLedgerQuery(companyId,connectionId,day,windowDays),p_offset:0});
       if(error)throw error;
       return d;
-    });
+    },{stop:stopped,budget});
     if(!Array.isArray(data))throw Error('Unexpected reporting result');
     // A full page of CHUNKS is the engine's cap, which would be a silently truncated day.
     if(data.length>=1000)throw Error('Report row limit reached; choose a smaller period');
@@ -139,7 +141,7 @@ export async function loadRows(db,companyId,connectionId,start,end,windowDays,on
   };
   const rows=[];
   try{onProgress?.(0,controls.length);}catch{/* a broken signal never fails a report */}
-  const parts=await inFlight(controls,4,c=>loadDay(c.day),onProgress);
+  const parts=await inFlight(controls,4,(c,_i,stopped)=>loadDay(c.day,stopped),onProgress);
   for(const part of parts)rows.push(...part);
   return summarize(rows,controls,windowDays);
 }

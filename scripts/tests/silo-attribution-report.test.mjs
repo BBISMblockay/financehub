@@ -141,7 +141,23 @@ console.log('Attribution report: one chunked request per day, the engine cap and
   };
   await assert.rejects(loadRows(refused,tenant,store,'2026-09-01','2026-09-01',30),e=>e.code==='42501');
   assert.equal(refused.n,1,'asked once');
-  console.log('Attribution report: a cancelled day retries, a refused one does not');
+  // A day waiting in a backoff must ask the window before trying again: another day has already
+  // failed the report, and firing more statements at a database that has given up only overlaps
+  // the person's retry. (#1741 review cycle 1.)
+  const asked=[];
+  const twoDays={
+    rpc(name,args){
+      const day=args.query.match(/day='(\d{4}-\d{2}-\d{2})'/)[1];
+      asked.push(day);
+      return Promise.resolve(day==='2026-09-01'
+        ? {data:null,error:{message:'permission denied'}}
+        : {data:null,error:{code:'57014',message:'canceling statement due to statement timeout'}});
+    },
+    from(){const chain={select(){return chain;},eq(){return chain;},gte(){return chain;},lte(){return chain;},order(){return chain;},then(resolve){resolve({data:threeDays.slice(0,2),error:null});}};return chain;}
+  };
+  await assert.rejects(loadRows(twoDays,tenant,store,'2026-09-01','2026-09-02',30),e=>/permission denied/.test(e.message));
+  assert.equal(asked.filter(d=>d==='2026-09-02').length,1,'the cancelled day asks once');
+  console.log('Attribution report: a cancelled day retries, a refused one does not, and a backoff stops');
 }
 // THE PLAN IS THE POINT. Under RLS the policy's `(select active_company_id())` becomes a One-Time
 // Filter, and a node beneath one cannot be parameterised -- so joining shopify_attribution_orders

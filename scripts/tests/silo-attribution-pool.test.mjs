@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inFlight,retrying,isCancelled,RETRY_ATTEMPTS} from '../../v2/silo-attribution-pool.js';
+import {inFlight,retrying,isCancelled,retryBudget,RETRY_ATTEMPTS,RETRY_BUDGET} from '../../v2/silo-attribution-pool.js';
 
 // Hand-controlled requests: each one reports when it starts and finishes only when released.
 function controlled(n){
@@ -145,4 +145,64 @@ test('the wait carries jitter, because six runners that time out together would 
   await once(()=>1,high);
   assert.deepEqual(low,[150],'half the base at the bottom of the jitter');
   assert.deepEqual(high,[450],'and one and a half times it at the top');
+});
+
+test('a runner waiting in a backoff gives up once the window has failed elsewhere', async()=>{
+  const waits=[];
+  let calls=0,failed=false;
+  await assert.rejects(retrying(async()=>{
+    calls+=1;throw {code:'57014',message:'canceling statement due to statement timeout'};
+  },{sleep:async ms=>{waits.push(ms);failed=true;},random:()=>0.5,stop:()=>failed}),
+    e=>e.code==='57014');
+  // Without the stop hook this would have made all three attempts, firing two more statements at
+  // a database that has already failed the report. (#1741 review cycle 1.)
+  assert.equal(calls,1,'one attempt, then the window says stop');
+  assert.equal(waits.length,1);
+});
+
+test('inFlight tells each request whether the window has already failed', async()=>{
+  const seen=[];
+  const work=async(item,i,stopped)=>{
+    seen.push([i,stopped()]);
+    if(i===0)throw Error('refused');
+    await new Promise(r=>setTimeout(r,5));
+    return item;
+  };
+  await assert.rejects(inFlight([0,1,2,3],2,work),/refused/);
+  assert.deepEqual(seen[0],[0,false],'nothing has failed when the first one starts');
+  // Item 1 was already in flight; whatever it asks after item 0 fails must be answered true.
+  const stoppedAfter=[];
+  const work2=async(item,i,stopped)=>{
+    if(i===0)throw Error('refused');
+    await new Promise(r=>setTimeout(r,10));
+    stoppedAfter.push(stopped());
+    return item;
+  };
+  await assert.rejects(inFlight([0,1],2,work2),/refused/);
+  assert.deepEqual(stoppedAfter,[true]);
+});
+
+test('the retry budget is spent by the READ, not by each request in it',async()=>{
+  const budget=retryBudget(2);
+  const asks=[];
+  const once=async(tag)=>{
+    try{
+      await retrying(async()=>{asks.push(tag);throw {code:'57014'};},
+        {budget,sleep:async()=>{},random:()=>0.5});
+    }catch{/* every attempt cancels, which is the point */}
+  };
+  await once('a');await once('b');await once('c');
+  // Two retries exist for the whole read. 'a' takes both, 'b' and 'c' get one attempt each and
+  // no retry -- rather than three attempts apiece against a database refusing everything.
+  assert.deepEqual(asks,['a','a','a','b','c']);
+  assert.equal(RETRY_BUDGET,6,'six, one per request the journeys window holds in flight');
+});
+
+test('a budget still lets a single straggler have its second go',async()=>{
+  const budget=retryBudget();
+  let calls=0;
+  const got=await retrying(async()=>{calls+=1;if(calls===1)throw {code:'57014'};return 'rows';},
+    {budget,sleep:async()=>{},random:()=>0.5});
+  assert.equal(got,'rows');
+  assert.equal(calls,2);
 });
