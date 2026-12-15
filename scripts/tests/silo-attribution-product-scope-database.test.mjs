@@ -224,13 +224,24 @@ await test('the verify fragment notices the index, and notices it missing', asyn
   assert.equal((await one(VERIFY)).shopify_order_lines_product_type_index, 'ok');
 });
 
-await test('both migrations are idempotent, in either order', async () => {
+await test('re-applying them in version order lands on the newest declared state', async () => {
   await db.exec(MIGRATION);
   await db.exec(MIGRATION_TITLE);
   await db.exec(MIGRATION);
   await db.exec(MIGRATION_TITLE);
   // MIGRATION recreates the index MIGRATION_TITLE drops, so the end state has to be the one
   // the newest migration declares -- run them in version order, which is what the applier does.
+  assert.equal((await one(VERIFY)).shopify_order_lines_product_type_index, 'ok');
+});
+
+await test('re-applying the older migration ALONE is the one state verify calls broken', async () => {
+  // auto-apply-migrations.yml names a file in its job summary when an apply fails, so somebody
+  // re-running 20261215190000 by itself is the realistic recovery mistake: it brings the
+  // superseded index back beside the new one. Verify says so by name, and re-applying the
+  // newer file -- which is what the header tells them to do -- is the whole fix.
+  await db.exec(MIGRATION);
+  assert.match((await one(VERIFY)).shopify_order_lines_product_type_index, /^BROKEN: /);
+  await db.exec(MIGRATION_TITLE);
   assert.equal((await one(VERIFY)).shopify_order_lines_product_type_index, 'ok');
 });
 

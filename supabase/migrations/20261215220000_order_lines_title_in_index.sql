@@ -22,8 +22,11 @@
 -- 16,272 probes, ~83,000 buffers, which is nearly all of the 8.7 seconds.
 --
 -- With `title` carried in the index the whole filter is ONE index-only scan with the
--- title as a filter on the index tuple and no heap access at all, so the per-order
--- probe disappears and the query can ask for the category and the title together.
+-- title as a filter on the index tuple, so the per-order probe disappears and the
+-- query can ask for the category and the title together. "Index only" holds while the
+-- pages are all-visible: this table is delete-then-reinsert churned for every touched
+-- order on every sync, so straight after one the scan does take heap fetches for the
+-- lines just written, and settles back to zero once autovacuum has been round.
 -- Verified before building, with hypopg, under RLS as `authenticated`:
 --
 --     Index Only Scan using <hypothetical> on shopify_order_lines l
@@ -37,7 +40,20 @@
 -- rather than joining it; keeping both would cost 179 MB and a second write on every
 -- synced line for nothing.
 --
--- Idempotent, and no data is touched: an index is built, an index is dropped.
+-- `title` is plain `text`. An INCLUDE column still has to fit the index tuple (8191
+-- bytes), so this was checked first: the longest title on production is 176 bytes and
+-- nothing is over 1 kB, against a Shopify product title limit of 255 characters.
+--
+-- Idempotent, and no data is touched: an index is built, an index is dropped. Both run
+-- in the applier's single transaction, so a failure rolls the whole thing back and
+-- leaves the old index in place. `statement_timeout = 0` because the build reads 2,833
+-- MB; the ShareLock it holds blocks WRITES to shopify_order_lines until it commits, so
+-- apply this outside the Shopify sync window (it runs from 08:00 UTC).
+--
+-- 20261215190000 must not be re-applied on its own after this: it would recreate the
+-- superseded index, which verify_v2_schema.d/order_lines_product_type_index.sql then
+-- reports as BROKEN. Re-apply this file instead; it is idempotent.
+set statement_timeout = 0;
 
 create index if not exists shopify_order_lines_co_conn_type_order_title_idx
   on public.shopify_order_lines (company_entity_id, connection_id, product_type, order_id)
