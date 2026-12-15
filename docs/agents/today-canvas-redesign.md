@@ -1,96 +1,84 @@
 # Today canvas — Beacon morph redesign (agent brief)
 
-**Status:** design target agreed; implementation not started on `main` as of 2026-12-15.  
+**Status:** design target updated 2026-12-15 (no iframe work pane).  
 **Live page:** `v2/today.html` → `today-canvas.js`, `today-loop.js`, `today-stages.js`, `today-canvas.css`.  
 **Visual mockup (interactive):** `v2/tests/fixtures/today-redesign-mockup.html` (open via static server under `v2/`).
 
 ## User outcome
 
-**Today is the operating station** — one unified canvas where the morning read, the business loop, stories, and
-**the rest of SILO appear as needed**. You are not building “another dashboard”; you are giving people a single place
-to see what matters and **do the work** (Prepare / Approve / Leave) without treating the other ~90 v2 tools as a
-separate universe.
+**Today is the operating station** — one unified **generative canvas** where checks, record cards, evidence shapes,
+and **Prepare / Approve / Leave** do the work. The other ~90 v2 tools are not copied and not iframed into Today; they
+remain full apps for deep edits. The canvas grows from **declared data** (`silo_today_checks`, `silo_record_types`,
+`silo_action_capabilities`, marks, pulses) — the same model as the file header in `today-canvas.js`.
 
-Keep the **product model** (stake-ranked checks, one-screen morph, area zoom, story open, pulses, In motion, Ask).
-Checks and areas already declare **`open_href`** (validated `/v2/...html` only — see `HREF_OK` in `today-canvas.js`).
-Change the **treatment** so the station reads like Beacon ops (Schedules, projections), not an orbit poster.
+Keep stake-ranked read, one-screen morph, business loop, area zoom, story open, In motion, Ask. Change **treatment** to
+Beacon ops layout, not an orbit poster.
 
-### SILO inside the canvas (not a tab strip)
+## Generative canvas (not iframe hosting)
 
 | Layer | What it is |
 |-------|------------|
-| **Read** | Checks + shapes (`chat_run_readonly_query`) — evidence tables, record cards, stakes |
-| **Orient** | Loop locator + area zoom (`today-loop.js`, `today-stages.js`) |
-| **Act** | `silo-action-run` drafts / approvals (unchanged) |
-| **Work** | When a check or area names `open_href`, the **full v2 page docks in the station** (work pane), not only a top-level navigation |
+| **Read** | Check SELECTs → headline, stake, forecast, `records[]`, shape columns → `bcn-table` / SVG viz / record tiles |
+| **Orient** | Loop locator + area zoom (`today-loop.js`, `today-stages.js`, inner stages list) |
+| **Act** | **Prepare** → `silo-action-run` draft card in-page; **Approve** runs it; **Leave** → marks; loop/stage actions where listed |
+| **Deep tool** | `open_href` when present: **pop out** (`target=_blank`) or plain navigation — **not** an in-canvas iframe work pane |
 
-**Work pane pattern (target):**
+**“90 pages of SILO inside”** means: anything a check can name (records, capabilities, follow-up queries, area loops)
+surfaces **on the canvas** as the declarations expand — not that every HTML page is embedded. New capability = new
+check / record type / action row, not a new iframe target.
 
-1. User opens story or taps **Open in {pageName} →** (already rendered from `open_href` + `pageName()` via `SiloNav`).
-2. Stage morphs to **work** state: chip rail + slim context header stay; story evidence can collapse; **center pane =
-   same-origin iframe** with `?embed=1` (see `pages/embed.js`, `tool-shell.js` `embedSrc()`).
-3. **Pop out** opens the href in a full tab; **back** returns to story or business morph — still no `bcn-tabs`, no route
-   change on `today.html` itself.
-4. Pages that lack `embed.js` in `<head>` should gain it when they are common `open_href` targets (incremental; do not
-   fork page logic).
+### Explicit non-goals
 
-Do **not** duplicate Schedules, PO builder, JE composer, etc. inside Today — **host** them. RLS stays on the embedded
-page’s own Supabase session (same tab, same auth).
+- **No `S.workHref` / `tc-stage--work` iframe dock** — do not treat `pages/embed.js` + `tool-shell` as the station pattern.
+- **No `bcn-tabs`** for morph navigation.
+- Do not rebuild Schedules, PO builder, JE composer UI inside Today; link out when the declared action cannot be done from capabilities.
 
 ## Non‑negotiables
 
-1. **Unified morphing UI** — one stage surface reflows between rest, story open, and area zoom. **No `bcn-tabs`**
-   for navigation and no route changes between states.
+1. **Unified morphing UI** — one stage reflows: rest · story · area zoom (and future **generative deepen** states that
+   still render from check/action data, e.g. expanded draft review — not a foreign page).
 2. **Beacon only** — `bcn-header`, `bcn-kpi-band`, `bcn-filter-bar`, `bcn-card`, `bcn-table`, `bcn-btn`, `bcn-pill`.
-   No new CSS variables, no `alert()`.
-3. **Preserve behavior** — same data paths (`chat_run_readonly_query`, `silo_today_*`, action capabilities/history).
-   Re-read `today-canvas.js` `render()` / `openStory()` / `S.focus` / `tc-stage--story` / `tc-stage--area` before
-   restructuring DOM.
-4. **RLS unchanged** — frontend-only unless Blake approves a migration in session.
-5. **Separate from Schedules** — do not mix with open Schedules PRs.
+3. **Preserve behavior** — `chat_run_readonly_query`, `silo_today_*`, action history; read `render()` / `go()` / `prepare()` before DOM moves.
+4. **RLS unchanged** — frontend unless Blake approves a migration in session.
+5. **Separate from Schedules** PRs.
 
-## Morph model (match mockup + existing JS)
+## Morph model
 
-| State | DOM / classes (today) | Target visual |
-|-------|------------------------|---------------|
-| **Rest** | Headline (`tc-top`), chip `tc-rail`, full `tc-map` | KPI band for pulses; filter meta; **one** main `bcn-card` stage: lead copy + record tiles + loop locator foot (thin ellipse, one stressed node, calm dots). In motion stays right column. |
-| **Story** | `tc-stage--story`, `tc-back` + `tc-rail`, `tc-stories--one`; map hidden today | Same card: lead block collapses; **back pill + horizontal chip rail** (existing `tc-chip`, not tabs); story body + evidence table grows; loop **shrinks** to wayfinding strip (prefer morph over `display:none` if layout allows). |
-| **Area zoom** | `tc-stage--area`, `loopPanel()` + inner stages | Loop region cross-fades to inner loop SVG (`today-stages.js`); **← All areas** on loop (`tc-map-back` pattern); lead/rail still in stage head. |
-| **Work** | Today: `location.href = open_href` on buttons | **Work pane** inside the morph card: iframe `open_href` + `embed=1`; header shows `pageName(href)` + Pop out / Back to story. In motion + Ask bar remain. |
+| State | Target visual |
+|-------|----------------|
+| **Rest** | KPI band; filter meta; one morph card: lead + record tiles + loop locator foot; In motion column |
+| **Story** | Back pill + chip rail; evidence + actions in card; loop shrinks to wayfinding strip |
+| **Area zoom** | Inner loop + stuck-record list in same card (`loopPanel` / stages) |
+| **Generative deepen** (optional UX) | Morph expands **draft card / action preview / richer record panel** in the stage — all from `prepare()` and card queries, still on `today.html` |
 
-Use **`::view-transition-old/new(root)`** where already wired; respect `prefers-reduced-motion`.
+Use **`::view-transition-old/new`** where wired; respect `prefers-reduced-motion`.
 
 ## Remove or demote
 
-- Full-size orbit poster: thick ring, animated dashed wires, hub typography, map legend chrome.
-- `tc-pulse` custom grid → **`bcn-kpi-band`** (values in ink; deltas pos/neg).
-- 32px headline-as-button competing with cards → lead inside card; headline still opens story (button or clear hit target).
-- Triple ranking (headline + chips + huge nodes all shouting) → **one loud lead**; loop is locator only at rest.
-- Fixed bottom-right `tc-banners` clutter → prefer **sticky Ask bar** (`bcn-field` + Send) for prompts; keep banners only if product requires.
+- Orbit poster chrome (thick ring, animated wires, hub poster type).
+- `tc-pulse` tiles → `bcn-kpi-band` (notes + deltas both visible).
+- Triple ranking (headline + chips + huge nodes).
+- **Iframe work pane** (if landed on a branch, remove in favor of generative + pop-out links).
 
-## Files (expected touch)
+## Files
 
 | File | Role |
 |------|------|
-| `v2/today.html` | Shell: optional KPI/filter placement if moved out of canvas JS |
-| `v2/today-canvas.css` | Most layout/morph CSS; demote `tc-map` ornament |
-| `v2/today-canvas.js` | Stage DOM structure, mount points `[data-stage]`, keep state machine |
-| `v2/today-loop.js` | Simpler SVG / node sizes if needed |
-| `v2/today-stages.js` | Area zoom visuals |
-| `v2/tests/browser/*today*` | Update selectors; add morph smoke if cheap |
+| `v2/today-canvas.js` | Stage morph, shapes, records, prepare/approve, links |
+| `v2/today-canvas.css` | Beacon morph layout |
+| `v2/today-loop.js`, `v2/today-stages.js` | Locator + area loops |
+| `v2/tests/browser/*today*` | Workflows |
 
 ## Verification
 
-- `node v2/tests/browser/accounting-specialist-design.test.js` (Today inventory if listed).
-- Any `today` workflow tests in `v2/tests/browser/`.
-- Manual: rest → open story from headline → back → click Stock on loop → area zoom → back.
+- `today-canvas.test.js`, `today-pulse.test.js`, `today-stages.test.js`
+- Manual: story → Prepare shows draft on canvas → Approve; `open_href` opens new tab, does not iframe
 
 ## Working method
 
-Follow `docs/agents/working-method.md` preflight (call sites, partial failure, tests) before large DOM moves.
-Use `/steward` when opening the implementation PR.
+`docs/agents/working-method.md` preflight; `/steward` for PRs.
 
-## Mockup states
+## Mockup
 
-The fixture HTML exposes `data-state="rest|story|focus|work"` for design review only. Production should add a work
-state (e.g. `S.workHref`) alongside `S.view` / `S.focus`, not a mock toolbar.
+Fixture `data-state` previews are visual only. **Work** preview in the HTML fixture should show **generative action /
+draft on canvas**, not an iframe placeholder.

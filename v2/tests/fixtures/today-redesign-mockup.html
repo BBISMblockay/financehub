@@ -146,7 +146,7 @@
     <button type="button" data-state="rest" aria-pressed="true">Business at rest</button>
     <button type="button" data-state="story" aria-pressed="false">Story open</button>
     <button type="button" data-state="focus" aria-pressed="false">Area zoom</button>
-    <button type="button" data-state="work" aria-pressed="false">SILO work pane</button>
+    <button type="button" data-state="work" aria-pressed="false">Prepare (generative)</button>
   </div>
   <div class="td-shell">
     <header class="bcn-header" style="display:flex;align-items:flex-start;justify-content:space-between;padding:16px 18px;flex-wrap:wrap;gap:12px;">
@@ -209,19 +209,21 @@
               </table>
             </div>
             <div class="td-work-pane">
-              <div class="td-work-head">
+              <motion class="td-work-head">
                 <button type="button" class="td-back" data-goto="story">← Story</button>
-                <h3>PO report · <span class="bcn-card-meta">embedded v2 page</span></h3>
-                <button type="button" class="bcn-btn bcn-btn--ghost bcn-btn--sm">Pop out ↗</button>
-              </div>
-              <div class="td-work-frame">
-                <div class="td-work-chrome">iframe <span class="bcn-mono">/v2/po-report.html?embed=1&…</span> — full SILO tool, sidebar stripped via <span class="bcn-mono">pages/embed.js</span></div>
-                <div class="td-work-placeholder">
-                  <div>
-                    <p style="margin:0 0 8px;color:var(--bcn-ink-2);font-weight:600;">The rest of SILO docks here</p>
-                    <p style="margin:0;max-width:42ch;">Schedules, PO builder, journals — whatever <span class="bcn-mono">open_href</span> names. One station; no new copies of those pages.</p>
-                  </div>
+                <h3>Prepared · <span class="bcn-card-meta">silo-action-run draft on canvas</span></h3>
+              </motion>
+              <div class="td-work-frame" style="padding:14px;">
+                <p style="margin:0 0 10px;font-size:13px;color:var(--bcn-ink-2);">Nudge vendor on PO Cincor-K3 — receipt still missing.</p>
+                <div class="td-rec-row" style="margin-bottom:12px;">
+                  <div class="td-rec"><b>Email vendor</b><span class="bcn-mono">draft from capability</span></div>
                 </div>
+                <p style="margin:0 0 12px;font-size:12px;color:var(--bcn-ink-3);">Data + actions are <strong>generated</strong> from checks, record cards, and capabilities — not an iframe of <span class="bcn-mono">po-report.html</span>.</p>
+                <Label style="display:flex;gap:8px;flex-wrap:wrap;">
+                  <button type="button" class="bcn-btn bcn-btn--primary">Approve</button>
+                  <button type="button" class="bcn-btn">Edit draft</button>
+                  <button type="button" class="bcn-btn bcn-btn--ghost">Open PO report ↗</button>
+                </Label>
               </div>
             </div>
           </div>
