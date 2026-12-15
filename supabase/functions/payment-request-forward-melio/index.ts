@@ -295,6 +295,7 @@ Deno.serve(async (req: Request) => {
         const why: Record<string, string> = {
           closed: 'Not forwarded: this request is closed',
           forwarded: 'Already forwarded',
+          unapproved: 'Not forwarded: approve it for payment first',
           taken: 'Already forwarded, or being forwarded by someone else',
           missing: 'Payment request not found',
         };
