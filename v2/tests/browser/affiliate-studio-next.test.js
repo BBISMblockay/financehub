@@ -162,6 +162,10 @@ const assert = require('node:assert/strict');
 const R = createReporter('affiliate-studio-next');
 
 const MUTATIONS = {
+  blockfailok: ['/affiliates/studio-next.js', "  if (failed) throw new Error(", "  if (false) throw new Error("],
+  blockapplynone: ['/affiliates/studio-next.js', "    : applyBlocks('No rule is on, so nothing is held.", "    : (async (x) => x)('No rule is on, so nothing is held."],
+  blockapplysays: ['/affiliates/studio-next.js', "  'block-apply': async () => ((S.d?.blocks || []).some((x) => x.active)", "  'block-apply': async () => (true"],
+  blockbtnstate: ['/affiliates/studio-next.js', "btn(r.active ? 'Turn off' : 'Turn on', 'block-toggle'", "btn(r.active ? 'On' : 'Off', 'block-toggle'"],
   nextarmearly: ['/affiliates/studio-next.js', "  if (out.url) {\n    // The sign-in's return page", "  try { sessionStorage.setItem('silo.affiliates.next', '1'); } catch { /* x */ }\n  if (out.url) {\n    // The sign-in's return page"],
   nextnoreturn: ['/affiliates/index.html', "location.replace('studio-next.html' + location.search + location.hash)", 'void 0'],
   plnosort: ['/affiliates/studio-next.js', '  const s = S.plSort; const f = s && PL_SORT[s.k];', '  const s = S.plSort; const f = null;'],
@@ -3384,6 +3388,41 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.not(behindText, 'Payout blocks', 'no payout blocks card before the migration');
     R.not(behindText, 'could not be read', 'and the rest of Setup is not disturbed by it');
     await blkBehind.close();
+    // Every rule off: Apply says so instead of "applied", and runs nothing
+    // (Blake 2026-12-15 pressed Apply on 37 rules that were all off).
+    const blkOff = await suite.open('/v2/affiliates/studio-next.html', { ...blockTables, affiliate_payout_blocks: blockTables.affiliate_payout_blocks.map((r) => ({ ...r, active: false })) },
+      { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true,
+        affiliate_apply_payout_blocks: () => ({ orders_blocked: 0, orders_released: 1 }), affiliate_accrue_commissions: () => ({ entries_reduced: 0 }) } });
+    blkOff.on('pageerror', (e) => errors.push(e.message));
+    await toBlocks(blkOff);
+    await blkOff.waitForSelector('#programBody [data-act="block-apply"]', { timeout: 5000 });
+    R.ok('a rule that is off reads Off, and its button says Turn on', await blkOff.evaluate(() => {
+      const b = document.querySelector('#programBody [data-act="block-toggle"]');
+      return !!b && b.textContent.trim() === 'Turn on' && /Off/.test(b.closest('.af-rowacts')?.textContent || '');
+    }));
+    await blkOff.click('#programBody [data-act="block-apply"]');
+    await blkOff.waitForFunction(() => /No rule is on/.test(document.body.textContent), null, { timeout: 5000 }).catch(() => {});
+    // It still runs the pass: that is what releases orders an earlier rule
+    // held, and the retry after a switch-off whose pass failed (review #1730).
+    await blkOff.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'rpc:affiliate_accrue_commissions'), null, { timeout: 5000 }).catch(() => {});
+    R.ok('Apply with every rule off says no rule is on, and still runs the pass that releases held orders', await blkOff.evaluate(() => /No rule is on/.test(document.body.textContent)
+      && window.__QUERIES__.some((q) => q.table === 'rpc:affiliate_apply_payout_blocks') && window.__QUERIES__.some((q) => q.table === 'rpc:affiliate_accrue_commissions')));
+    await blkOff.close();
+    // The same retry when the pass fails: a red line and Apply again, never
+    // "nothing is held" (review of #1730, cycle 2).
+    const blkFail = await suite.open('/v2/affiliates/studio-next.html', { ...blockTables, affiliate_payout_blocks: blockTables.affiliate_payout_blocks.map((r) => ({ ...r, active: false })) },
+      { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true,
+        affiliate_apply_payout_blocks: () => ({ __error: { message: 'boom', code: 'P0001' } }), affiliate_accrue_commissions: () => ({ entries_reduced: 0 }) } });
+    blkFail.on('pageerror', (e) => errors.push(e.message));
+    await toBlocks(blkFail);
+    await blkFail.waitForSelector('#programBody [data-act="block-apply"]', { timeout: 5000 });
+    await blkFail.click('#programBody [data-act="block-apply"]');
+    await blkFail.waitForFunction(() => /could not be applied/.test(document.body.textContent), null, { timeout: 5000 }).catch(() => {});
+    R.ok('a failed pass says it could not be applied, in red, and never that nothing is held', await blkFail.evaluate(() => {
+      const st = document.getElementById('status');
+      return /could not be applied/.test(st?.textContent || '') && /neg/.test(st?.className || '') && !/nothing is held/.test(document.body.textContent);
+    }));
+    await blkFail.close();
 
     const blk = await suite.open('/v2/affiliates/studio-next.html', blockTables,
       { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true, // RPC fixtures cross into the page as SOURCE, so a plain object becomes
