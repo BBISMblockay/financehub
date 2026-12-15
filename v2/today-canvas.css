@@ -433,3 +433,20 @@
 }
 .tr-logo-ring { fill: var(--bcn-surface); stroke: var(--bcn-border); stroke-width: 1; }
 .tr-logo { pointer-events: none; }
+/* The trade-off reads as a quieter second line, not a continuation of the
+ * headline; and the evidence keeps a floor of height, so a long sentence
+ * never squeezes it to a sliver. */
+.tc-focus .tc-trade { display: block; font-size: 15px; line-height: 1.4; letter-spacing: 0; margin-top: 6px; }
+.tc-focus .tc-headline--long { font-size: clamp(18px, 1.45vw, 21px); }
+.tc-focus .tc-headline { margin-bottom: 12px; }
+.tc-focus .tc-sheet { min-height: 172px; }
+/* MOCK: the ring is a map band on top; the work sits below it, full width. */
+@media (min-width: 761px) {
+  .tc-field { display: grid; grid-template-rows: minmax(240px, 42%) minmax(0, 1fr); gap: 6px; }
+  .tc-ringhost { position: relative; inset: auto; }
+  .tc-focus { position: relative; left: auto; top: auto; transform: none; width: auto !important; max-height: none !important;
+    padding: 18px 22px; border-top: 1px solid var(--bcn-border); overflow: hidden; }
+  .tc-focus > * { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); column-gap: 32px; align-content: start; height: 100%; }
+  .tc-focus > * > * { grid-column: 1; }
+  .tc-focus > * > .tc-sheet, .tc-focus > * > .ts-area { grid-column: 2; grid-row: 1 / span 8; align-self: stretch; max-height: 100%; }
+}

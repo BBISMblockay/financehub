@@ -135,7 +135,9 @@
    * on the sides, but INSIDE at the top and bottom, where area labels run
    * sideways along the ring and would cross it. */
   function gapLabelAt(g, m) {
-    if (Math.abs(Math.sin(m)) > 0.85) {
+    // A flat ring (a band across the top of the page) crowds its top and
+    // bottom sooner, so labels go inside over more of the arc.
+    if (Math.abs(Math.sin(m)) > (g.ry / g.rx < 0.5 ? 0.45 : 0.85)) {
       var p = pt(g, m, -24, -24), c = Math.cos(m);
       return [p[0], p[1] + (Math.sin(m) < 0 ? 6 : -2), Math.abs(c) < 0.2 ? 'middle' : c > 0 ? 'end' : 'start'];
     }

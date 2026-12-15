@@ -1231,6 +1231,8 @@
   }
   function headline(text, trade) {
     var h = el('h2', 'tc-headline', text);
+    // A long sentence steps down a size, so the evidence under it keeps room.
+    if (String(text || '').length > 90) h.classList.add('tc-headline--long');
     if (trade) { h.appendChild(document.createTextNode(' ')); h.appendChild(el('span', 'tc-trade', trade)); }
     return h;
   }
@@ -1763,7 +1765,7 @@
         onGeo: function (g) {
           var f = root.querySelector('.tc-focus');
           if (!f || window.innerWidth <= 760) { if (f) { f.style.width = ''; f.style.maxHeight = ''; } return; }
-          f.style.width = Math.round(Math.min(640, g.rx * 1.34)) + 'px';
+          f.style.width = Math.round(Math.min(720, g.rx * 1.36)) + 'px';
           f.style.maxHeight = Math.round(Math.max(260, g.ry * 1.34)) + 'px';
         }
       });
