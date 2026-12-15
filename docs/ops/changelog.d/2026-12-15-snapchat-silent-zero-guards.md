@@ -44,3 +44,18 @@ was rewritten by the same change that added it to the CI gate, and the loop
 reads any non-zero exit as "the guard is tested", so a vacuous mutation looks
 exactly like a working one. The run-handler suite has checked all of its
 patterns since #1224; this is the same loop.
+
+**Review cycle 2.** Search Console's zero now counts its SITE rows too — a day
+with a site total and no page or query rows is a day Google attributed nothing,
+a measured fact, so summing only the detail cuts would have stamped a permanent
+false "imported nothing" on a property whose attribution is zero. A conversion-
+field refusal that Snap delivers as HTTP 200 falls to the narrower field set
+rather than failing the account outright, since `snapchatFieldRefusal` answers a
+4xx only and can never see that shape (`ok200hard`). The chunk is pushed one row
+at a time rather than spread as call arguments, because the case this split
+exists for — more than 200 campaigns over 30 days — is where a spread becomes a
+`RangeError`. The card heading reads "Last sync imported nothing." for a
+zero-row run instead of understating it as a shortfall (`zero-head`). And the
+workflow's mutation list is now asserted against the suite's own, because the
+two were duplicated with nothing holding them together — which is the same hole
+as a vacuous mutation, one level out.

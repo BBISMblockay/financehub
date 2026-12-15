@@ -219,14 +219,23 @@ async function syncConnection(connection) {
         ...(connection.meta || {}),
         last_sync_at: result.synced_at,
         // Search Console's grain is site/page/query, not campaign, so its
-        // "wrote nothing" is the sum of its two row counts -- but it is the
-        // same silent zero, and leaving it out would have made the stamp
+        // "wrote nothing" is the sum of its row counts -- but it is the same
+        // silent zero, and leaving it out would have made the stamp
         // platform-agnostic everywhere except the one path that does not
         // share runConnectionSync.
+        //
+        // SITE rows are counted too, and they are the ones that decide it: a
+        // day with a site total and no page or query rows is a day Google
+        // attributed nothing to any page or query -- a measured fact, which
+        // search-console-sync-core documents -- so summing only the detail
+        // cuts would stamp a permanent false "imported nothing" on a property
+        // whose attribution happens to be zero.
         last_sync: syncOutcome({
           at: result.synced_at,
           ok: true,
-          rowsWritten: (result.page_rows_upserted || 0) + (result.query_rows_upserted || 0),
+          rowsWritten: (result.site_rows_upserted || 0)
+            + (result.page_rows_upserted || 0)
+            + (result.query_rows_upserted || 0),
         }),
         client_side_block: null,
       };

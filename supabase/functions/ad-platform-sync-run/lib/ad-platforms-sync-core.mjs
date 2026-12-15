@@ -3143,9 +3143,6 @@ export async function fetchSnapchatAdsRows(connection, window, {
       }).toString();
 
     let url = statsUrl(SNAPCHAT_FIELD_SETS[fieldSetIndex]);
-    // Where this chunk's rows begin, so a fall can throw away the pages read
-    // under the richer set before the same days are read again without
-    // purchases. See the truncate below.
     // The breakdown's rows and the ad account's own rows are kept APART for
     // the whole chunk and only one set is kept, because the fallback below is
     // decided per PAGE while the answer is paged (limit 200). An account with
@@ -3211,13 +3208,38 @@ export async function fetchSnapchatAdsRows(connection, window, {
         // fallback only answers a 4xx, so a refusal arriving this way fails
         // the sync loudly with Snap's own wording rather than being guessed at
         // as a conversion-field refusal we have never actually seen.
+        const why = String(data?.debug_message ?? '');
+        // A conversion-field refusal delivered THIS way still falls to the
+        // narrower set rather than failing the account outright. The 4xx shape
+        // is the only one we have seen, and snapchatFieldRefusal cannot answer
+        // a 200 -- so without this, the first account Snap answers that way
+        // would go from importing spend and delivery without purchases to
+        // importing nothing at all.
+        if (fieldSetIndex + 1 < SNAPCHAT_FIELD_SETS.length
+          && /conversion_purchases/.test(why)) {
+          warnings.push('conversion metrics not available for this ad account,'
+            + ' spend and delivery imported without purchases'
+            + ` (${why.slice(0, 160)})`);
+          fieldSetIndex += 1;
+          fromBreakdown.length = 0;
+          fromAccount.length = 0;
+          url = statsUrl(SNAPCHAT_FIELD_SETS[fieldSetIndex]);
+          continue;
+        }
         throw new Error(`Snapchat stats \u2192 200: request_status ${requestStatus}`
-          + `${data?.debug_message ? ` ${data.debug_message}` : ''}`);
+          + `${why ? ` ${why}` : ''}`);
       }
 
       for (const entry of data?.timeseries_stats ?? []) {
         const subStatus = String(entry?.sub_request_status ?? '').toUpperCase();
         if (subStatus && subStatus !== 'SUCCESS') {
+          // Thrown, not warned, and that discards the chunks already read:
+          // this function returns `rows` only after the last chunk, so a
+          // refusal on the last chunk of a long import costs the whole import.
+          // That is the deliberate side the whole fix is on -- a partial
+          // import that reports success is the fault being closed here, and
+          // the nightly tries again -- but it is the reason to prefer a short
+          // window when re-running by hand after one.
           throw new Error(`Snapchat stats \u2192 200: sub_request_status ${subStatus}`
             + `${entry?.debug_message ? ` ${entry.debug_message}` : ''}`);
         }
@@ -3301,7 +3323,11 @@ export async function fetchSnapchatAdsRows(connection, window, {
       if (url && pauseMs) await sleep(pauseMs);
     }
 
-    rows.push(...(fromBreakdown.length ? fromBreakdown : fromAccount));
+    // One at a time, not a spread: this split exists for accounts with more
+    // than 200 campaigns, and 30 days of a few thousand campaigns is 10^5+
+    // entries in one sink -- which as call arguments is a RangeError and a
+    // failed sync. The code this replaced pushed per row for the same reason.
+    for (const r of (fromBreakdown.length ? fromBreakdown : fromAccount)) rows.push(r);
 
     s = new Date(lastDay.getTime() + 86400000);
     if (s <= endAll && pauseMs) await sleep(pauseMs);

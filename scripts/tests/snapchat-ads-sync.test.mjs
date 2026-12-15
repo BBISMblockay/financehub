@@ -27,6 +27,7 @@
 //   SNAPCHAT_SYNC_MUTATION=losttoken  a failed rotated-token write is swallowed
 //   SNAPCHAT_SYNC_MUTATION=noretry    a rotated-token write is never retried
 //   SNAPCHAT_SYNC_MUTATION=nullover   a null refresh token overwrites the stored one
+//   SNAPCHAT_SYNC_MUTATION=ok200hard a 200-delivered field refusal fails instead of falling
 //   SNAPCHAT_SYNC_MUTATION=pagefall  the account series is taken per page, not per chunk
 //   SNAPCHAT_SYNC_MUTATION=flatonly   only the account's own timeseries is read, so a
 //                                     breakdown request finds no days at all
@@ -53,7 +54,7 @@ const libUrl = new URL('../lib/ad-platforms-sync-core.mjs', import.meta.url);
 const MUTATIONS = [
   'micros', 'valuemicros', 'chunk', 'gap', 'endexclusive', 'paging', 'utcday',
   'quietfall', 'swipes', 'dstnoon', 'fieldany', 'keeprich', 'losttoken',
-  'noretry', 'nullover', 'flatonly', 'okstatus', 'shapeonly', 'pagefall',
+  'noretry', 'nullover', 'flatonly', 'okstatus', 'shapeonly', 'pagefall', 'ok200hard',
 ];
 
 function mutate(src, mut) {
@@ -96,8 +97,14 @@ function mutate(src, mut) {
   // whose tail page has no campaign days then adds the ad account's own
   // totals beside page 1's real per-campaign rows for the same days.
   if (mut === 'pagefall') sub(
-    '    rows.push(...(fromBreakdown.length ? fromBreakdown : fromAccount));',
-    '    rows.push(...fromBreakdown, ...fromAccount);');
+    '    for (const r of (fromBreakdown.length ? fromBreakdown : fromAccount)) rows.push(r);',
+    '    for (const r of [...fromBreakdown, ...fromAccount]) rows.push(r);');
+  // A conversion-field refusal delivered as HTTP 200 fails the account
+  // outright instead of falling to the narrower set.
+  if (mut === 'ok200hard') sub(
+    '        if (fieldSetIndex + 1 < SNAPCHAT_FIELD_SETS.length\n'
+    + "          && /conversion_purchases/.test(why)) {",
+    '        if (false) {');
   if (mut === 'shapeonly') sub(
     '        if (!series.some((x) => (x.points?.length ?? 0) > 0)) {',
     '        if (!series.length) {');
@@ -157,6 +164,7 @@ function fakeSnap({
   // account stat carries its own: page 1 has the real per-campaign rows, so
   // the account series must not be taken on the strength of the tail page.
   emptyBreakdownTail = false,
+  refuseAs200 = false,
 } = {}) {
   const calls = [];
   globalThis.fetch = async (url, opts = {}) => {
@@ -177,7 +185,13 @@ function fakeSnap({
       const page = Number(u.searchParams.get('__page') || 1);
       calls.push({ kind: 'stats', fields, start, end: u.searchParams.get('end_time'), page, auth });
       if (refuseConversions && fields.includes('conversion_purchases')) {
-        return text({ request_status: 'ERROR', debug_message: 'field conversion_purchases is not available' }, 400);
+        // Snap's observed shape is a 4xx; `refuseAs200` is the shape it could
+        // also arrive in, since Snap sends request_status WITH HTTP 200
+        // elsewhere. Both must fall to the narrower field set.
+        return text(
+          { request_status: 'ERROR', debug_message: 'field conversion_purchases is not available' },
+          refuseAs200 ? 200 : 400,
+        );
       }
       const day = start.slice(0, 10);
       const pages = statsPages[day] ?? 1;
@@ -674,4 +688,36 @@ await test('a tail page with no campaign days does not add the account\'s own ro
     'the ad account id must not appear as a campaign beside the real campaigns');
   assert.equal(rows.filter((r) => r.day === '2026-12-01').length, 1,
     'one row for that day, not the campaign row plus the account total');
+});
+
+await test("every mutation in this file is in the CI gate's list, and nothing else is", async () => {
+  // The two lists were duplicated with nothing asserting they match, which is
+  // the same shape of hole this suite's all-patterns loop closes: a mutation
+  // added here and missing from the workflow looks tested and is not. The
+  // workflow is the gate, so the workflow is read.
+  const wf = fs.readFileSync(
+    new URL('../../.github/workflows/sync-tests.yml', import.meta.url), 'utf8',
+  );
+  const line = wf.split('\n')
+    .find((l) => l.trim().startsWith('for m in') && l.includes('micros'));
+  assert.ok(line, "the workflow's Snapchat mutation loop was not found");
+  const inCi = line.slice(line.indexOf('for m in') + 'for m in'.length)
+    .split(';')[0].trim().split(/\s+/);
+  assert.deepEqual([...inCi].sort(), [...MUTATIONS].sort(),
+    'the workflow loop and this file\'s MUTATIONS must name the same mutations');
+});
+
+await test('a conversion-field refusal sent with HTTP 200 falls to the narrower set, not to failure', async () => {
+  // request_status is checked after the catch, so snapchatFieldRefusal -- which
+  // answers a 4xx only -- can never see a refusal Snap delivers as 200. Without
+  // the explicit fall, the first account answered that way would go from
+  // importing spend and delivery without purchases to importing nothing.
+  fakeSnap({ refuseConversions: true, refuseAs200: true });
+  const { rows, warning } = await fetchSnapchatAdsRows(
+    conn(), { startDate: '2026-12-01', endDate: '2026-12-01' }, { pauseMs: 0 },
+  );
+  assert.ok(rows.length > 0, 'spend and delivery must still be imported');
+  assert.equal(rows[0].conversions, undefined,
+    'the narrow field set reports no purchases at all, which the warning explains');
+  assert.match(String(warning), /conversion metrics not available/);
 });
