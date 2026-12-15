@@ -65,7 +65,8 @@
     ap: 'M3 13h5l1 3h6l1-3h5M3 13 5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
     cost: 'M3 12V4h8l9 9-8 8zM7.5 7.5h.01',
     close: 'M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2zM8 3v18',
-    team: 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1'
+    team: 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1',
+    _ask: 'M21 12a8 8 0 0 1-12 7l-5 1 1-4a8 8 0 1 1 16-4z'
   };
   var DOT = 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z';
   function iconFor(k) { return Object.prototype.hasOwnProperty.call(ICONS, k) ? ICONS[k] : DOT; }
@@ -77,7 +78,7 @@
     host.textContent = '';
     R.svg = sv('svg', { 'class': 'tr-ring', 'aria-hidden': 'false', role: 'group', 'aria-label': 'The business, in order' });
     R.list = el('ol', 'tr-list');
-    R.list.setAttribute('aria-label', 'The business, in order');
+    R.list.setAttribute('aria-label', 'The business, what needs you first');
     host.appendChild(R.svg);
     host.appendChild(R.list);
     // One listener each, on the containers: the ring is redrawn while it
@@ -274,16 +275,39 @@
       tx.appendChild(sv('tspan', { 'class': 'tr-name' }, shortLabel(a.label)));
       // An unwatched or still-reading area says so by its ring, not words.
       if (a.value && a.kind !== 'blind' && a.kind !== 'reading') tx.appendChild(sv('tspan', { 'class': 'tr-v', dx: '6' }, clip(a.value, 20)));
+      // Something this person kept on Today is filed here.
+      if (a.kept) tx.appendChild(sv('tspan', { 'class': 'tr-kept', dx: '6' }, '◆'));
       node.appendChild(tx);
       nodes.appendChild(node);
     });
   }
 
-  /* The same cycle as a list, for a narrow screen. */
+  /* For a narrow screen: the areas as one strip, what needs someone first
+   * (broken hand-offs, then the heaviest stories, then loops and the rest);
+   * areas nothing watches yet fold into one count at the end. */
+  var RANK = { story: 1, loop: 2, unread: 3, small: 4, left: 5, live: 6, clear: 7, reading: 8 };
   function paintList() {
     var L = R.list, A = R.model.areas, n = A.length;
     L.textContent = '';
-    A.forEach(function (a, i) {
+    var breaks = [];
+    if (n > 1) A.forEach(function (a, i) {
+      var h = segOf(i);
+      if (h.state === 'break' || h.state === 'weak') breaks.push({ i: i, h: h });
+    });
+    breaks.sort(function (x, y) { return (x.h.state === 'break' ? 0 : 1) - (y.h.state === 'break' ? 0 : 1); });
+    breaks.forEach(function (b) {
+      var hl = el('li', 'tr-li');
+      var hb = el('button', 'tr-hand tr-hand--' + b.h.state, (b.h.state === 'break' ? '+ ' : '') + (b.h.label || 'hand-off'));
+      hb.type = 'button';
+      hb.setAttribute('data-gap', segKey(b.i));
+      hl.appendChild(hb);
+      L.appendChild(hl);
+    });
+    var shown = A.filter(function (a) { return a.kind !== 'blind' || a.kept; }).slice().sort(function (x, y) {
+      var rx = x.tone === 'neg' ? 0 : RANK[x.kind] || 9, ry = y.tone === 'neg' ? 0 : RANK[y.kind] || 9;
+      return rx - ry || (y.r || 0) - (x.r || 0);
+    });
+    shown.forEach(function (a) {
       var li = el('li', 'tr-li');
       var b = el('button', 'tr-row tr-area--' + a.kind + (a.tone ? ' tr-tone--' + a.tone : ''));
       b.type = 'button';
@@ -291,19 +315,16 @@
       b.appendChild(el('i', 'tr-row-dot'));
       b.appendChild(el('span', 'tr-row-l', shortLabel(a.label)));
       if (a.value) b.appendChild(el('span', 'tr-row-v bcn-mono', a.value));
+      if (a.kept) b.appendChild(el('span', 'tr-row-k', '◆'));
       li.appendChild(b);
       L.appendChild(li);
-      if (n < 2) return;
-      var h = segOf(i);
-      if (h.state === 'break' || h.state === 'weak') {
-        var hl = el('li', 'tr-li');
-        var hb = el('button', 'tr-hand tr-hand--' + h.state, (h.state === 'break' ? '+ ' : '') + (h.label || 'hand-off'));
-        hb.type = 'button';
-        hb.setAttribute('data-gap', segKey(i));
-        hl.appendChild(hb);
-        L.appendChild(hl);
-      }
     });
+    var blind = A.length - A.filter(function (a) { return a.kind !== 'blind' || a.kept; }).length;
+    if (blind) {
+      var bl = el('li', 'tr-li');
+      bl.appendChild(el('span', 'tr-row tr-row--n bcn-mono', '+' + blind + ' not watched yet'));
+      L.appendChild(bl);
+    }
   }
 
   /* A live write in an area: its node pulses where it stands. */
@@ -314,6 +335,6 @@
     setTimeout(paint, 2450);
   }
 
-  window.SiloTodayRing = { mount: mount, draw: draw, ping: ping, shortLabel: shortLabel,
+  window.SiloTodayRing = { mount: mount, draw: draw, ping: ping, shortLabel: shortLabel, iconFor: iconFor,
     _state: function () { return { rot: R.rot, target: R.target }; } };
 })();

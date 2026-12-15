@@ -1,0 +1,412 @@
+/* /v2/today.html — a question typed on Today is answered ON Today.
+ *
+ * Blake, 2026-12-15: "ask silo needs to generate answer and canvas reporting
+ * here not go to ask silo"; "It's not about linking to it, it's about bringing
+ * generative and actions and data to this page"; "if can't post to meta in
+ * user toolings don't offer something maybe offer to send to someone or make
+ * report to save". Mockup: https://claude.ai/artifact/TrXe3oJE974cvrxFNAFQy6
+ *
+ * What this suite holds:
+ *   1. the question goes to Ask SILO's own engine (silo-chat, async, this
+ *      company) and the answer is drawn HERE: its first sentence leads, the
+ *      areas it read light up, and nothing navigates
+ *   2. the picture is the last statement that RAN CLEAN, re-run as the reader;
+ *      a statement that failed is never drawn
+ *   3. with no card from the engine there is no Approve: the answer can be
+ *      kept, emailed every Monday, pinned, or sent to someone
+ *   4. Keep saves ONE private saved report and one kept row filed under the
+ *      area it read; Pin and Every Monday reuse that report; Monday mails
+ *      the asker at 7:00
+ *   5. a card the engine drafted is shown in full and runs only on a press,
+ *      by its id
+ *   6. a refusal says the engine's own words, and offers Ask again only when
+ *      asking again can work
+ *   7. a long answer collected by its request id (202 pending)
+ *   8. a question about an open list narrows THAT list to the records its
+ *      answer names, never on a guess, and clears with ×
+ *   9. ⌘K lists what Today can act on and works it here; typed words with no
+ *      match ask SILO
+ *  10. a kept answer comes back on the next visit: re-read as the reader,
+ *      marked on its area, opened in place, and can be taken off
+ *  11. at 390px nothing overflows and the press spans the screen
+ *
+ * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS.
+ */
+'use strict';
+
+const { startSuite } = require('../lib/harness');
+const { createReporter } = require('../lib/assert');
+
+const R = createReporter('today-ask');
+
+const MUTATIONS = {
+  // The picture drawn from the last statement whether it ran or not.
+  trustall: ['/today-ask.js', "    return res.queries[res.good[res.good.length - 1]] || null;", "    return res.queries[res.queries.length - 1] || null;"],
+  // The question sent without asking for deferred delivery.
+  noasync: ['/today-ask.js', "body: JSON.stringify({ history: history, request_id: requestId, async: true,", "body: JSON.stringify({ history: history, request_id: requestId,"],
+  // A kept answer saved where the whole company reads it.
+  keepshared: ['/today-canvas.js', "      visibility: 'private', source: 'ask_silo'", "      visibility: 'company', source: 'ask_silo'"],
+  // Each press saves the report again.
+  savetwice: ['/today-canvas.js', "    if (a.saved.reportId) return a.saved.reportId;\n", ''],
+  // A kept answer filed under no area.
+  noarea: ['/today-canvas.js', "    var area = a.lit[0] || (", "    var area = null || ("],
+  // Every Monday mailed to every admin instead of the asker.
+  monadmins: ['/today-canvas.js', "recipients: [{ kind: 'profile', id: S.userId }]", "recipients: [{ kind: 'workspace_admins' }]"],
+  // A list narrowed when only SOME of the answer's values are its records.
+  narrowguess: ['/today-canvas.js', "vals.every(function (v) { return ids[String(v)]; })", "vals.some(function (v) { return ids[String(v)]; })"],
+  // An action offered with no card behind it.
+  fakeapprove: ['/today-canvas.js', "    acts.slice(0, 1).forEach(function (act) {", "    (acts.length ? acts : [{ id: 'none', title: 'Publish' }]).slice(0, 1).forEach(function (act) {"],
+  // Ask again offered when asking again cannot work.
+  retryalways: ['/today-ask.js', "      retryable: !ok && data.retryable !== false && !data.credit_exhausted", "      retryable: !ok"],
+  // The pending answer never collected.
+  nocollect: ['/today-ask.js', "    if (res.status === 202 && data && data.pending) {", "    if (false) {"],
+  // Kept answers not read back on a visit.
+  nokept: ['/today-canvas.js', "      try { await loadKept(); } catch (e) { S.kept = []; }", ''],
+  // The ring never says an answer is kept there.
+  nomark: ['/today-ring.js', "      if (a.kept) tx.appendChild(sv('tspan', { 'class': 'tr-kept', dx: '6' }, '◆'));", ''],
+  // A 25th keep written, then never shown.
+  nocapcheck: ['/today-canvas.js', "    if (S.kept.length >= KEPT_MAX) throw", "    if (false) throw"],
+  // A kept row whose report holds no query hidden, so it can never come off.
+  // Only the newest 24 loaded, so a row past the cap (a two-tab race) can never come off.
+  loadcap: ['/today-canvas.js', ".order('created_at', { ascending: false }); // every own row", ".order('created_at', { ascending: false }).limit(KEPT_MAX); // every own row"],
+  hidebare: ['/today-canvas.js', "    S.kept = r.data.map(function (k) {", "    S.kept = r.data.filter(function (k) { return sqlOf[k.report_id]; }).map(function (k) {"],
+};
+const MUT = process.env.TODAY_ASK_MUTATION || '';
+if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
+const stale = (name, rel) => {
+  console.error(`mutation ${name}: pattern missing in ${rel} -- the mutation is stale, not caught`);
+  process.exit(3);
+};
+const transform = (rel, source) => {
+  if (!MUT) {
+    for (const [name, spec] of Object.entries(MUTATIONS)) {
+      if (rel.endsWith(spec[0]) && !source.includes(spec[1])) stale(name, rel);
+    }
+    return source;
+  }
+  const [file, from, to] = MUTATIONS[MUT];
+  if (!rel.endsWith(file)) return source;
+  if (!source.includes(from)) stale(MUT, rel);
+  return source.split(from).join(to);
+};
+
+const USER = 'test-user';
+const CO = { id: '11111111-1111-1111-1111-111111111111', title: 'Acme', entity_key: 'acme' };
+
+const BASE = () => ({
+  profiles: [{ id: USER, name: 'Jenny Okafor', email: 'test@example.com', role: 'admin', is_active: true, active_company_id: CO.id }],
+  entity_memberships: [{ user_id: USER, entity_id: CO.id, role: 'admin' }],
+  silo_today_checks: [
+    { check_key: 'money.bills_due', area_key: 'ap', title: 'Bills falling due', slot: 50, origin: 'shipped', active: true,
+      query: `select 'BILLDAYS' as m from t where company_entity_id = {{company}}`,
+      drill_by: 'day', drill_query: `select 'DRILL' as m, {{key}} as k from t where company_entity_id = {{company}}` },
+  ],
+  silo_board_areas: [
+    { area_key: 'sales', label: 'Sales', slot: 70, open_href: '/v2/sales.html', active: true },
+    { area_key: 'marketing', label: 'Marketing', slot: 50, open_href: '/v2/ads.html', active: true },
+    { area_key: 'ap', label: 'Money owed', slot: 110, open_href: '/v2/request_manager.html', active: true },
+  ],
+  silo_today_event_sources: [
+    { table_name: 'shopify_orders', area_key: 'sales', noun: 'order', nouns: 'orders', active: true },
+    { table_name: 'payment_requests', area_key: 'ap', noun: 'payment request', nouns: 'payment requests', active: true },
+  ],
+  company_settings: [{ company_entity_id: CO.id, logo_url: null }],
+  silo_today_kept: [],
+  silo_chat_saved_reports: [],
+  silo_chat_responses: [],
+  report_email_schedules: [],
+  supported_business_timezones: [],
+});
+
+// Serialised into the page: closes over nothing.
+const ANSWERS = (args) => {
+  const s = String((args && args.query) || '');
+  if (s.includes('BILLDAYS')) {
+    return ['2026-12-15', '2026-12-16'].map((d, i) => ({ headline: '$144,256 of bills fall due in the next two weeks.', stake_usd: 144256,
+      stake_label: '$144,256 in 14 days', forecast: null, as_of: new Date().toISOString(), records: [], watch: 'w',
+      open_href: '/v2/request_manager.html', day: d, amount: [50000, 94256][i] }));
+  }
+  if (s.includes('DRILL')) {
+    const row = (id, inv, amt) => ({ record_id: id, label: 'MTAR LLC', detail: inv, day: '2026-12-16', amount: amt,
+      status: 'not confirmed', status_tone: 'un', status_at: null, can: [], batch: [], noun: 'bills', noun_one: 'bill' });
+    return [row('b1', '19523700', 1000), row('b2', '19523709', 39684.32), row('b3', '19523744', 22902.39),
+      row('b4', '19523742', 21923.79), row('b5', '19523748', 9745.63)];
+  }
+  if (s.includes('WEEKSALES')) {
+    return [['2026-12-08', 73327, 82859], ['2026-12-09', 64796, 96481], ['2026-12-10', 79289, 84850], ['2026-12-11', 70173, 86260],
+      ['2026-12-12', 120291, 96970], ['2026-12-13', 137634, 107004], ['2026-12-14', 50705, 92359]]
+      .map((r) => ({ day: r[0], net_sales: r[1], net_sales_ly: r[2] }));
+  }
+  if (s.includes('SCHEDULED')) return [{ record_id: 'b2' }, { record_id: 'b4' }];
+  if (s.includes('HALFMATCH')) return [{ record_id: 'b2' }, { record_id: 'zz-not-in-list' }];
+  if (s.includes('MONDAYTOTAL')) return [{ orders: 925, net_sales: 50705, orders_ly: 1304 }];
+  return [];
+};
+
+const RPC = { chat_run_readonly_query: ANSWERS, silo_business_timezone: () => 'America/Los_Angeles' };
+
+const SALES_ANSWER = {
+  answer: 'Sales were $596,215 this week, 8% under last year. The weekend beat it; Monday fell to $50,705.\n\n'
+    + '| day | net |\n|---|---|\n| Mon | 50705 |\n\nFive of seven days were **below** last year.',
+  queries_run: ['select day, net_sales, net_sales_ly from public.shopify_orders where WEEKSALES',
+    'select broken from public.shopify_orders where BROKEN'],
+  successful_query_indices: [0],
+};
+
+const READY = () => {
+  const c = document.querySelector('[data-clock]');
+  return !!c && /^Read /.test(c.textContent) && !document.querySelector('.tc-live--busy');
+};
+const text = (page, sel) => page.$eval(sel, (e) => e.textContent.trim());
+const press = (page, sel) => page.evaluate((s) => document.querySelector(s).dispatchEvent(new MouseEvent('click', { bubbles: true })), sel);
+const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms || 6000 });
+const inserts = (page, table) => page.evaluate((t) => (window.__QUERIES__ || []).filter((q) => q.table === t && q._op === 'insert').map((q) => q.rows), table);
+const askIt = async (page, q) => {
+  await page.focus('.tc-cmd input');
+  await page.fill('.tc-cmd input', q);
+  await page.keyboard.press('Enter');
+};
+const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
+  // let a View Transition and the phone drawer settle, so the shot is the state, not the morph
+  await page.evaluate(() => document.getElementById('silo-app')?.classList.remove('silo-nav-open')).catch(() => {});
+  await page.waitForTimeout(1600);
+  await page.screenshot({ path: require('path').join(process.env.TODAY_ASK_SHOTS, `ask-${name}.png`) }); } };
+
+(async () => {
+  const suite = await startSuite({ viewport: { width: 1440, height: 900 }, transform });
+  try {
+    // ── 1-4: an answer drawn here, and kept ───────────────────────────
+    const page = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC,
+      edge: { 'silo-chat': { body: SALES_ANSWER } } });
+    const navs = [];
+    page.on('request', (r) => { if (r.isNavigationRequest() && r.frame() === page.mainFrame()) navs.push(r.url()); });
+    await askIt(page, 'how did sales do this week vs last year?');
+    await until(page, () => !!document.querySelector('[data-ask="done"] svg.tc-viz'));
+
+    R.test('the question goes to Ask SILO\'s own engine, and the answer is drawn here', async () => {});
+    const call = await page.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-chat')[0]);
+    R.eq(call.body.history[call.body.history.length - 1].content, 'how did sales do this week vs last year?', 'the whole question');
+    R.eq(call.body.async, true, 'deferred delivery, like Ask SILO');
+    R.eq(call.body.company_entity_id, CO.id, 'for this company');
+    R.ok('with the asker\'s own token', /^Bearer /.test(String(call.headers.Authorization || '')));
+    R.eq(navs.length, 0, 'nothing navigates');
+    R.eq(await page.$eval('[data-ask] .tc-headline', (e) => e.firstChild.textContent), 'Sales were $596,215 this week, 8% under last year.', 'the first sentence leads');
+    R.has(await text(page, '[data-ask] .tc-scope'), 'Sales', 'the area it read is named');
+    R.has(await text(page, '[data-ask] .tc-more'), 'Five of seven days were below last year.', 'the rest is there, as plain words');
+    R.ok('never as HTML: no markdown table, no bold tag', await page.evaluate(() => !document.querySelector('[data-ask] table:not(.tc-drill-t), [data-ask] strong')));
+
+    R.test('the picture is the last statement that ran clean, re-run as the reader', async () => {});
+    const reads = await page.evaluate(() => (window.__QUERIES__ || []).filter((q) => q.table === 'rpc:chat_run_readonly_query').map((q) => q.args.query));
+    R.ok('the clean one was re-run', reads.some((q) => q.includes('WEEKSALES')));
+    R.ok('the one that failed was never run here', !reads.some((q) => q.includes('BROKEN')));
+    R.eq(await page.locator('[data-ask] svg.tc-viz rect.tc-shadow').count(), 7, 'last year drawn as the shadow of each day');
+    R.eq(await page.locator('[data-ask] svg.tc-viz rect.tc-pos').count(), 2, 'the two days above last year');
+    R.eq(await page.locator('[data-ask] svg.tc-viz rect.tc-neg').count(), 5, 'the five below it');
+    await shot(page, 'report');
+
+    R.test('with no card from the engine, no Approve: keep it, Monday, pin, send', async () => {});
+    R.eq(await page.locator('[data-ask] .tc-sheet--draft').count(), 0, 'no draft');
+    R.eq(await text(page, '[data-ask] [data-primary]'), 'Keep on Today', 'keeping is the press');
+    R.ok('Every Monday, Pin and Send beside it', await page.locator('[data-ask] [data-monday]').count() === 1
+      && await page.locator('[data-ask] [data-pin]').count() === 1 && await page.locator('[data-ask] [data-send]').count() === 1);
+    R.ok('and nothing claims to publish', !/Approve|Publish/.test(await text(page, '[data-ask] .tc-row')));
+
+    R.test('Keep saves one private report and a kept row under the area it read', async () => {});
+    await press(page, '[data-ask] [data-keep]');
+    await until(page, () => /On Today/.test(document.querySelector('[data-ask] [data-keep]').textContent));
+    let reps = await inserts(page, 'silo_chat_saved_reports');
+    R.eq(reps.length, 1, 'one report');
+    R.eq(reps[0].visibility, 'private', 'private to the asker');
+    R.eq(reps[0].source, 'ask_silo');
+    R.eq(JSON.stringify(reps[0].queries_run), JSON.stringify([SALES_ANSWER.queries_run[0]]), 'the statement the picture is drawn from');
+    const kept = await inserts(page, 'silo_today_kept');
+    R.eq(kept.length, 1, 'one kept row');
+    R.eq(kept[0].area_key, 'sales', 'filed under the area it read');
+    R.eq(kept[0].report_id, 'fixture-inserted-id', 'pointing at that report');
+    R.ok('the ring marks Sales ◆', await page.waitForFunction(() => !!document.querySelector('[data-area="sales"] .tr-kept'), null, { timeout: 3000 }).then(() => true, () => false));
+
+    R.test('Pin and Every Monday reuse that report; Monday mails the asker at 7', async () => {});
+    await press(page, '[data-ask] [data-pin]');
+    await until(page, () => /In Reports/.test(document.querySelector('[data-ask] [data-pin]').textContent));
+    await press(page, '[data-ask] [data-monday]');
+    await until(page, () => /✓ Every Monday/.test(document.querySelector('[data-ask] [data-monday]').textContent));
+    reps = await inserts(page, 'silo_chat_saved_reports');
+    R.eq(reps.length, 1, 'still one report');
+    const sch = await inserts(page, 'report_email_schedules');
+    R.eq(sch.length, 1, 'one schedule');
+    R.eq(sch[0].cadence_preset, 'monday_0700');
+    R.eq(sch[0].target_kind, 'report');
+    R.eq(sch[0].report_id, 'fixture-inserted-id');
+    R.eq(JSON.stringify(sch[0].recipients), JSON.stringify([{ kind: 'profile', id: USER }]), 'to the asker only');
+    R.eq(sch[0].created_by, USER);
+
+    R.test('Send to someone puts the ask in the bar, not a page', async () => {});
+    await press(page, '[data-ask] [data-send]');
+    R.eq(await page.$eval('.tc-cmd input', (e) => e.value), 'Email this answer to ');
+
+    // ── 9: ⌘K ─────────────────────────────────────────────────────────
+    R.test('⌘K lists what Today can act on, and works it here', async () => {});
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => { document.activeElement && document.activeElement.blur(); });
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k');
+    await until(page, () => !document.querySelector('[data-pal]').hidden);
+    const tags = await page.$$eval('[data-pal] .tc-pal-k', (ns) => ns.map((n) => n.textContent));
+    R.ok('the story that needs you', tags.includes('needs you'), JSON.stringify(tags));
+    R.ok('and what was kept', tags.includes('kept'), JSON.stringify(tags));
+    await shot(page, 'palette');
+    await page.keyboard.type('bills');
+    await page.keyboard.press('Enter');
+    await until(page, () => document.querySelector('[data-pal]').hidden && !!document.querySelector('[data-head] [data-check="money.bills_due"]'));
+    R.ok('choosing the story opens it here', true);
+    await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k');
+    await page.keyboard.type('zebra question');
+    R.eq(await page.$eval('[data-pal] .tc-pal-i:last-child .tc-pal-k', (e) => e.textContent), 'answer', 'words that match nothing are a question');
+    await page.close();
+
+    // ── 5: a card the engine drafted ───────────────────────────────────
+    R.test('a card the engine drafted is shown in full, and runs only on a press', async () => {});
+    const cardP = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC, edge: {
+      'silo-chat': { body: { answer: 'I drafted the email to Brett. It goes from your Gmail when you press send.',
+        queries_run: [], successful_query_indices: [],
+        proposed_actions: [{ id: 'act-7', title: 'Email the report', to: 'brett@example.com', subject: 'Sales this week',
+          body: 'Hi Brett,\n\nSales were $596,215.', via: 'Gmail · ops' }] } },
+      'silo-action-run': { body: { ok: true, status: 'done', message: 'Sent' } } } });
+    await askIt(cardP, 'email this to brett');
+    await until(cardP, () => !!document.querySelector('[data-ask="done"] .tc-sheet--draft'));
+    R.has(await text(cardP, '[data-ask] .tc-sheet--draft'), 'brett@example.com', 'to whom, in full');
+    R.eq((await text(cardP, '[data-ask] [data-primary]')).replace('↵', ''), 'Send from Gmail · ops', 'the press says what it does');
+    R.eq(await cardP.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-action-run').length), 0, 'nothing ran yet');
+    R.eq(await cardP.locator('[data-ask] [data-keep]').count(), 0, 'an answer with no picture offers nothing to keep');
+    await press(cardP, '[data-ask] [data-primary]');
+    await until(cardP, () => /✓ Sent/.test((document.querySelector('[data-ask] .tc-done-state') || {}).textContent || ''));
+    const run = await cardP.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-action-run'));
+    R.eq(run.length, 1, 'one run');
+    R.eq(run[0].body.action_id, 'act-7', 'that card, by its id');
+    await cardP.close();
+
+    // ── 6: refusals ────────────────────────────────────────────────────
+    R.test('a refusal says why, and offers Ask again only when it can work', async () => {});
+    const broke = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC, edge: {
+      'silo-chat': [{ status: 402, body: { error: 'Your workspace is out of AI credit.', credit_exhausted: true } },
+        { status: 503, body: { error: 'The AI service is busy.', provider_busy: true } }] } });
+    await askIt(broke, 'anything');
+    await until(broke, () => !!document.querySelector('[data-ask="failed"]'));
+    R.has(await text(broke, '[data-ask] .tc-headline'), 'Your workspace is out of AI credit.', 'in the engine\'s words');
+    R.eq(await broke.locator('[data-ask] [data-primary]').count(), 0, 'no Ask again: credit has to be added first');
+    await askIt(broke, 'anything');
+    await until(broke, () => /busy/.test((document.querySelector('[data-ask="failed"] .tc-headline') || {}).textContent || ''));
+    R.eq(await text(broke, '[data-ask] [data-primary]'), 'Ask again', 'busy can be asked again');
+    await broke.close();
+
+    // ── 7: a long answer, collected ────────────────────────────────────
+    R.test('a long answer is collected by its request id', async () => {});
+    const slow = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC,
+      edge: { 'silo-chat': { status: 202, body: { pending: true } } } });
+    await askIt(slow, 'how was monday?');
+    await until(slow, () => !!document.querySelector('[data-ask="reading"]'));
+    R.has(await text(slow, '[data-ask] .tc-headline'), 'SILO is reading the business', 'reading, said');
+    const rid = await slow.evaluate(() => window.__EDGE_CALLS__[0].body.request_id);
+    await slow.evaluate((id) => {
+      window.__FIXTURE_TABLES__.silo_chat_responses.push({ request_id: id, http_status: 200, response: {
+        answer: 'Monday was $50,705 from 925 orders. Last year it was 1,304.',
+        queries_run: ['select 1 from public.shopify_orders where MONDAYTOTAL'], successful_query_indices: [0] } });
+    }, rid);
+    await until(slow, () => !!document.querySelector('[data-ask="done"]'), null, 9000);
+    R.eq(await slow.$eval('[data-ask] .tc-headline', (e) => e.firstChild.textContent), 'Monday was $50,705 from 925 orders.', 'the collected answer');
+    R.eq(await slow.locator('[data-ask] .tc-fig-tile').count(), 3, 'one row of numbers is drawn as figures');
+    R.has(await text(slow, '[data-ask] .tc-figs'), '$50,705', 'money reads as money');
+    await slow.close();
+
+    // ── 8: a question about an open list narrows it ────────────────────
+    R.test('a question about an open list narrows that list, never on a guess', async () => {});
+    const dr = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC, edge: {
+      'silo-chat': [
+        { body: { answer: 'Two of the five are already scheduled.', queries_run: ['select record_id from public.payment_requests where SCHEDULED'], successful_query_indices: [0] } },
+        { body: { answer: 'One of them is.', queries_run: ['select record_id from public.payment_requests where HALFMATCH'], successful_query_indices: [0] } },
+      ] } });
+    await until(dr, () => !!document.querySelector('[data-head] svg.tc-viz rect.tc-part'));
+    await press(dr, '[data-head] rect.tc-part[data-part="2026-12-16"]');
+    await until(dr, () => document.querySelectorAll('[data-drill] tbody tr').length === 5);
+    await askIt(dr, 'which are already scheduled?');
+    await until(dr, () => document.querySelectorAll('[data-drill] tbody tr').length === 2);
+    const sent = await dr.evaluate(() => window.__EDGE_CALLS__[0].body.history.slice(-1)[0].content);
+    R.ok('the question carries the list it is about', /About: .*id b2/.test(sent), sent);
+    R.has(await text(dr, '[data-drill] .tc-asked'), 'Two of the five are already scheduled.', 'the answer sits on the list');
+    R.has(await text(dr, '[data-drill] .tc-asked'), 'showing the 2 it names');
+    R.eq((await dr.$$eval('[data-drill] tbody tr', (ns) => ns.map((n) => n.getAttribute('data-record')))).join(','), 'b2,b4', 'exactly those');
+    await shot(dr, 'narrow');
+    await press(dr, '[data-asked-clear]');
+    await until(dr, () => document.querySelectorAll('[data-drill] tbody tr').length === 5);
+    R.ok('× gives the whole list back', true);
+    await askIt(dr, 'which one?');
+    await until(dr, () => /One of them is/.test((document.querySelector('[data-drill] .tc-asked') || {}).textContent || ''));
+    R.eq(await dr.locator('[data-drill] tbody tr').count(), 5, 'an answer naming something not on the list narrows nothing');
+    await dr.close();
+
+    // ── 10: kept, on the next visit ────────────────────────────────────
+    R.test('a kept answer comes back: re-read as the reader, marked, opened here, taken off', async () => {});
+    const t2 = BASE();
+    t2.silo_today_kept = [{ id: 'k1', report_id: 'r1', area_key: 'sales', title: 'Sales this week vs last year', created_at: '2026-12-15T09:00:00Z', created_by: USER, company_entity_id: CO.id }];
+    t2.silo_chat_saved_reports = [{ id: 'r1', queries_run: ['select day, net_sales, net_sales_ly from public.shopify_orders where WEEKSALES'] }];
+    const back = await suite.open('/v2/today.html', t2, { cachedCompany: CO, ready: READY, rpc: RPC });
+    await until(back, () => !!document.querySelector('[data-area="sales"] .tr-kept'));
+    R.ok('the ring marks its area', true);
+    const reread = await back.evaluate(() => (window.__QUERIES__ || []).some((q) => q.table === 'rpc:chat_run_readonly_query' && String(q.args.query).includes('WEEKSALES')));
+    R.ok('its statement re-read as the reader', reread);
+    await back.evaluate(() => document.querySelector('[data-area="sales"]').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await until(back, () => !!document.querySelector('[data-open-kept="k1"]'));
+    await press(back, '[data-open-kept="k1"]');
+    await until(back, () => !!document.querySelector('[data-kept="k1"] svg.tc-viz'));
+    R.has(await text(back, '[data-kept] .tc-headline'), 'Sales this week vs last year');
+    await press(back, '[data-unkeep]');
+    await until(back, () => !document.querySelector('[data-area="sales"] .tr-kept'));
+    const del = await back.evaluate(() => (window.__QUERIES__ || []).filter((q) => q.table === 'silo_today_kept' && q._op === 'delete').length);
+    R.eq(del, 1, 'taken off with one delete');
+    await back.close();
+
+    // ── 10b: the 24 cap, and a kept row with nothing to re-read ────────
+    R.test('a full Today shows all it holds (two tabs can race past 24), refuses another keep plainly; a row with no query still shows and comes off', async () => {});
+    const t3 = BASE();
+    t3.silo_today_kept = Array.from({ length: 25 }, (_, i) => ({ id: 'f' + i, report_id: i === 0 ? 'rnone' : 'r1', area_key: 'sales',
+      title: 'Kept ' + i, created_at: i === 24 ? '2026-12-01T00:00:00Z' : '2026-12-15T0' + (i % 10) + ':00:00Z', created_by: USER, company_entity_id: CO.id }));
+    t3.silo_chat_saved_reports = [{ id: 'r1', queries_run: ['select day, net_sales, net_sales_ly from public.shopify_orders where WEEKSALES'] },
+      { id: 'rnone', queries_run: [] }];
+    const full = await suite.open('/v2/today.html', t3, { cachedCompany: CO, ready: READY, rpc: RPC,
+      edge: { 'silo-chat': { body: SALES_ANSWER } } });
+    await until(full, () => !!document.querySelector('[data-area="sales"] .tr-kept'));
+    await full.evaluate(() => document.querySelector('[data-area="sales"]').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await until(full, () => !!document.querySelector('[data-open-kept="f0"]'));
+    R.ok('the row whose report holds no query is listed', true);
+    R.ok('a row past the cap is listed too', await full.evaluate(() => !!document.querySelector('[data-open-kept="f24"]')));
+    await askIt(full, 'how did sales do this week vs last year?');
+    await until(full, () => !!document.querySelector('[data-ask="done"] [data-keep]'));
+    await press(full, '[data-ask] [data-keep]');
+    await until(full, () => /Take one off first/.test((document.getElementById('status') || {}).textContent || ''));
+    const ins = await full.evaluate(() => (window.__QUERIES__ || []).filter((q) => (q.table === 'silo_today_kept' || q.table === 'silo_chat_saved_reports') && q._op === 'insert').length);
+    R.eq(ins, 0, 'refused before anything is written');
+    await full.close();
+
+    // ── 11: phone ──────────────────────────────────────────────────────
+    R.test('at 390px: the answer fits, the press spans the screen', async () => {});
+    const ph = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC,
+      edge: { 'silo-chat': { body: SALES_ANSWER } } });
+    await ph.setViewportSize({ width: 390, height: 844 });
+    await askIt(ph, 'how did sales do this week vs last year?');
+    await until(ph, () => !!document.querySelector('[data-ask="done"] svg.tc-viz'));
+    R.ok('no horizontal overflow', await ph.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+    const w = await ph.evaluate(() => {
+      const p = document.querySelector('[data-ask] [data-primary]').getBoundingClientRect();
+      const f = document.querySelector('[data-ask]').getBoundingClientRect();
+      return { p: p.width, f: f.width };
+    });
+    R.ok('the press spans the work', w.p >= w.f - 2, JSON.stringify(w));
+    await shot(ph, 'phone');
+    await ph.close();
+  } catch (e) {
+    R.ok('suite ran without throwing', false, String((e && e.stack) || e));
+  } finally {
+    await suite.close();
+  }
+  const { fail } = R.summary();
+  process.exit(fail ? 1 : 0);
+})();
