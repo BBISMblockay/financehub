@@ -280,7 +280,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
     let page;
     try {
       page = await suite.open('/v2/schedules.html', FIXTURES(), {
-        ready: () => !!document.querySelector('#tblUnscheduled thead'),
+        ready: () => !!document.querySelector('#tblUnscheduled .sc-pay'),
         rpc: { can_manage_journal_entries: () => true, silo_business_today: () => '2026-12-14' },
       });
       r.ok('Schedules opens with no account or date to choose', true);
@@ -319,7 +319,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       });
 
       await check('the behind table names the owed months as ranges', async () => {
-        const row = await text(page, '#tblBehind tbody tr');
+        const row = await text(page, '#tblBehind .sc-catch');
         if (!/Jan 2026 – Jul 2026/.test(row)) throw new Error('consecutive months not collapsed: ' + row);
         if (!/Nov 2026/.test(row)) throw new Error('November missing from owed months: ' + row);
       });
@@ -334,7 +334,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
 
       // --- unscheduled payments --------------------------------------------
       await check('payments with no schedule are the top of the page', async () => {
-        const rows = await page.$$eval('#tblUnscheduled tbody tr', (ns) => ns.map((n) => n.textContent));
+        const rows = await page.$$eval('#tblUnscheduled .sc-pay', (ns) => ns.map((n) => n.textContent));
         if (!rows.some((t) => /BIG LICENSOR/.test(t))) throw new Error('unscheduled payment missing');
         if (rows.some((t) => /Licensor A/.test(t) && /30,000/.test(t))) {
           throw new Error('a payment already on a schedule was listed as unscheduled');
@@ -342,7 +342,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       });
 
       await check('a credit that settles a schedule is not offered as a payment', async () => {
-        const rows = await page.$$eval('#tblUnscheduled tbody tr', (ns) => ns.map((n) => n.textContent));
+        const rows = await page.$$eval('#tblUnscheduled .sc-pay', (ns) => ns.map((n) => n.textContent));
         const credits = rows.filter((t) => /Guarantee [A-E] — 2026/.test(t));
         if (credits.length) {
           throw new Error(credits.length + ' amortization credits were listed as payments to schedule');
@@ -387,7 +387,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       });
 
       await check('a memo that says accrual offers a reversal, not a schedule', async () => {
-        const row = await page.$$eval('#tblUnscheduled tbody tr', (ns) =>
+        const row = await page.$$eval('#tblUnscheduled .sc-pay', (ns) =>
           ns.map((n) => n.outerHTML).find((h) => /accrue into September/.test(h)));
         if (!/data-reverse=/.test(row)) throw new Error('no reversal offered on an accrual line');
         if (/data-one=/.test(row)) throw new Error('an accrual line offered "set up schedule"');
@@ -417,7 +417,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       // --- posting ----------------------------------------------------------
       await check('a schedule with no expense account cannot be posted', async () => {
         const html = await page.$eval('#tblBehind', (n) => n.innerHTML);
-        const rows = html.split('<tr').filter((h) => /Guarantee C/.test(h));
+        const rows = html.split('<article').filter((h) => /Guarantee C/.test(h));
         if (!rows.length) throw new Error('the unmapped schedule is not shown as behind');
         if (!/data-map=/.test(rows[0])) throw new Error('no "pick expense account" offered');
         if (/data-post=/.test(rows[0])) throw new Error('a schedule with no expense account offered a post button');
@@ -546,7 +546,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       f.schedule_item_amortization_v = [];
       f.schedule_item_transactions = [];
       const p2 = await suite.open('/v2/schedules.html', f, {
-        ready: () => !!document.querySelector('#tblUnscheduled thead'),
+        ready: () => !!document.querySelector('#tblUnscheduled .sc-pay'),
         rpc: { can_manage_journal_entries: () => true },
       });
       r.eq(await p2.$eval('#secBehind', (n) => n.hidden), true);
@@ -561,7 +561,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       // read as "nothing posted" -- the one failure mode that doubles an
       // expense in QuickBooks.
       const p8 = await suite.open('/v2/schedules.html', FIXTURES(), {
-        ready: () => !!document.querySelector('#tblBehind tbody'),
+        ready: () => !!document.querySelector('#tblBehind .sc-catch'),
         rpc: { can_manage_journal_entries: () => true },
         broken: ['journal_adjustments'],
       });
@@ -612,7 +612,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       f.schedule_item_amortization_v.push(...periods('item-shares', ['2026-01'], 3000));
       f.silo_books_ledger_v.push(credit('2026-01-31', 'Guarantee F', '2026-01', 3000));
       const p6 = await suite.open('/v2/schedules.html', f, {
-        ready: () => !!document.querySelector('#tblBehind tbody'),
+        ready: () => !!document.querySelector('#tblBehind .sc-catch'),
         rpc: { can_manage_journal_entries: () => true },
       });
       await p6.evaluate(() => {
@@ -642,7 +642,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
         credit('2026-06-30', 'Guarantee A - Extended', '2026-06', 4000),
       );
       const p4 = await suite.open('/v2/schedules.html', f, {
-        ready: () => !!document.querySelector('#tblBehind tbody'),
+        ready: () => !!document.querySelector('#tblBehind .sc-catch'),
         rpc: { can_manage_journal_entries: () => true },
       });
       const owed = await p4.evaluate(() => window.__siloSchedules._state()
@@ -665,10 +665,10 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       f.schedule_item_amortization_v.push(...periods('item-deferred', ['2026-09', '2026-10', '2026-11'], 1500)
         .map((x) => ({ ...x, schedule_type: 'deferred_revenue' })));
       const p5 = await suite.open('/v2/schedules.html', f, {
-        ready: () => !!document.querySelector('#tblBehind tbody'),
+        ready: () => !!document.querySelector('#tblBehind .sc-catch'),
         rpc: { can_manage_journal_entries: () => true },
       });
-      const rows = await p5.$$eval('#tblBehind tbody tr', (ns) => ns.map((n) => n.textContent));
+      const rows = await p5.$$eval('#tblBehind .sc-catch', (ns) => ns.map((n) => n.textContent));
       if (rows.some((t) => /Deferred revenue A/.test(t))) {
         throw new Error('a schedule this page cannot post was offered for posting');
       }

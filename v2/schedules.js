@@ -584,6 +584,15 @@
   const isPayment = (x) => Number(x.amount) * accountSign > 0;
   const inflow = (x) => Number(x.amount) * accountSign;
 
+  function morphSections() {
+    const open = txns.filter(isPayment)
+      .filter((x) => !stampedIds.has(x.qbo_txn_id) && !excludedIds.has(x.qbo_txn_id)).length;
+    const behindN = items.filter((i) => (i.owed?.length || 0) > 0).length;
+    el('secUnscheduled').classList.toggle('sc-sec--focus', open > 0);
+    el('secBehind').classList.toggle('sc-sec--focus', behindN > 0 && open === 0);
+    el('secItems').classList.toggle('sc-sec--compact', open === 0 && behindN === 0);
+  }
+
   function renderUnscheduled() {
     const rows = txns
       .filter(isPayment)
@@ -592,41 +601,42 @@
     const t = el('tblUnscheduled');
 
     if (!rows.length) {
-      t.innerHTML = '<tbody><tr><td class="sc-empty">'
-        + (ledgerSource ? 'Every payment in this account is on a schedule.'
-          : 'No ledger for this account yet.')
-        + '</td></tr></tbody>';
+      t.className = 'sc-queue';
+      t.innerHTML = `<div class="sc-empty">${
+        ledgerSource ? 'Every payment in this account is on a schedule.'
+          : 'No ledger for this account yet.'}</div>`;
       el('unschedCount').textContent = '';
       el('btnStamp').disabled = true;
       el('btnExclude').disabled = true;
       syncUnschedActionHint();
       renderUnschedFoot(rows);
+      morphSections();
       return;
     }
 
-    t.innerHTML = `<thead><tr>
-        <th style="width:30px"></th><th>Paid</th><th>Who</th><th>What it was</th>
-        <th class="sc-num">Amount</th><th style="width:1%"></th>
-      </tr></thead><tbody>` + rows.map((x) => {
+    t.className = 'sc-queue';
+    t.innerHTML = rows.map((x) => {
       const idx = txns.indexOf(x);
-      // A line whose own memo says it was an accrual to reverse is not a
-      // schedule candidate, and offering "set up schedule" on it is how it
-      // stays in prepaid for months. The words are a workspace setting, so
-      // no company's vocabulary is in code.
       const accrual = ACCRUAL_WORDS.length
         && ACCRUAL_WORDS.some((w) => (x.memo || '').toLowerCase().includes(w));
       const action = accrual
-        ? `<button class="bcn-btn bcn-btn--sm" data-reverse="${idx}">Reverse it</button>`
-        : `<button class="bcn-btn bcn-btn--primary bcn-btn--sm" data-one="${idx}">Set up schedule</button>`;
-      return `<tr>
-        <td><input type="checkbox" data-txn="${idx}" /></td>
-        <td class="sc-num sc-dim">${esc(x.date)}</td>
-        <td class="sc-who">${esc(x.name || x.type || '—')}${accrual ? ' <span class="sc-pill sc-pill--warn">reverse?</span>' : ''}</td>
-        <td class="sc-dim sc-memo" title="${esc(x.memo)}">${esc(x.memo || x.doc || '')}</td>
-        <td class="sc-num">${money(x.amount)}</td>
-        <td class="sc-r">${action}</td>
-      </tr>`;
-    }).join('') + '</tbody>';
+        ? `<button type="button" class="sc-cta sc-cta--muted" data-reverse="${idx}">Reverse</button>`
+        : `<button type="button" class="sc-cta" data-one="${idx}">Schedule</button>`;
+      const memo = x.memo || x.doc || '';
+      return `<article class="sc-pay" role="listitem">
+        <label class="sc-pay-check"><input type="checkbox" data-txn="${idx}" aria-label="Select payment" /></label>
+        <div class="sc-pay-body">
+          <div class="sc-pay-top">
+            <span class="sc-pay-who">${esc(x.name || x.type || '—')}${
+              accrual ? ' <span class="sc-pill sc-pill--warn">reverse?</span>' : ''}</span>
+            <span class="sc-pay-amt">${money(x.amount)}</span>
+          </div>
+          <div class="sc-pay-meta">Paid ${esc(x.date)}${x.type ? ` · ${esc(x.type)}` : ''}</div>
+          ${memo ? `<div class="sc-pay-memo" title="${esc(memo)}">${esc(memo)}</div>` : ''}
+        </div>
+        <div class="sc-pay-act">${action}</div>
+      </article>`;
+    }).join('');
 
     el('unschedCount').textContent = `${plural(rows.length, 'payment')} · `
       + money(rows.reduce((n, x) => n + Number(x.amount || 0), 0));
@@ -646,6 +656,7 @@
     el('btnExclude').disabled = true;
     syncUnschedActionHint();
     renderUnschedFoot(rows);
+    morphSections();
   }
 
   function renderUnschedFoot(rows) {
@@ -681,10 +692,11 @@
 
     if (!behind.length) {
       sec.hidden = items.length === 0;
-      t.innerHTML = '<tbody><tr><td class="sc-empty">'
-        + 'Every month these schedules owe has reached QuickBooks.</td></tr></tbody>';
+      t.className = 'sc-catch-grid';
+      t.innerHTML = '<div class="sc-empty">Every month these schedules owe has reached QuickBooks.</div>';
       el('behindCount').textContent = '';
       el('behindFoot').hidden = true;
+      morphSections();
       return;
     }
     sec.hidden = false;
@@ -692,26 +704,28 @@
     const totalMonths = behind.reduce((n, i) => n + i.owed.length, 0);
     const totalAmount = behind.reduce((n, i) => n + i.owedAmount, 0);
 
-    t.innerHTML = `<thead><tr>
-        <th>Schedule</th><th>Months owed</th>
-        <th class="sc-num">Not in QuickBooks</th><th class="sc-num">Left after</th>
-        <th style="width:1%"></th>
-      </tr></thead><tbody>` + behind.map((i) => {
+    t.className = 'sc-catch-grid';
+    t.innerHTML = behind.map((i) => {
       const left = Number(i.total_amount || 0) - i.postedAmount - i.owedAmount;
       const blocked = !i.qbo_expense_account_id;
-      return `<tr>
-        <td class="sc-who">${esc(i.label)}${i.amountMismatch
-          ? ` <span class="sc-pill sc-pill--warn" title="Posted amounts do not match the schedule by ${esc(money(i.amountMismatch))}">check</span>` : ''}</td>
-        <td>${monthRanges(i.owed.map((p) => p.month))
-          .map((r) => `<span class="sc-pill sc-pill--neg">${esc(r)}</span>`).join(' ')}</td>
-        <td class="sc-num">${money(i.owedAmount)}</td>
-        <td class="sc-num">${i.postedAmount == null ? '—' : money(left)}</td>
-        <td class="sc-r">${blocked
-          ? `<button class="bcn-btn bcn-btn--sm" data-map="${esc(i.schedule_item_id)}">Pick expense account</button>`
-          : `<button class="bcn-btn bcn-btn--dark bcn-btn--sm" data-post="${esc(i.schedule_item_id)}">`
-            + `Post ${plural(i.owed.length, 'month')}</button>`}</td>
-      </tr>`;
-    }).join('') + '</tbody>';
+      return `<article class="sc-catch${blocked ? ' sc-catch--blocked' : ''}">
+        <div class="sc-catch-head">
+          <div class="sc-catch-title">${esc(i.label)}${i.amountMismatch
+            ? ` <span class="sc-pill sc-pill--warn" title="Posted amounts do not match the schedule by ${esc(money(i.amountMismatch))}">check</span>` : ''}</div>
+          <span class="sc-catch-amt sc-num">${money(i.owedAmount)}</span>
+        </div>
+        <div class="sc-catch-months">${monthRanges(i.owed.map((p) => p.month))
+          .map((r) => `<span class="sc-pill sc-pill--neg">${esc(r)}</span>`).join(' ')}</div>
+        <div class="sc-catch-foot">
+          <span>${i.postedAmount == null ? 'Nothing posted yet'
+            : `${money(left)} left on schedule after posting owed months`}</span>
+          ${blocked
+            ? `<button type="button" class="bcn-btn bcn-btn--sm" data-map="${esc(i.schedule_item_id)}">Pick expense account</button>`
+            : `<button type="button" class="bcn-btn bcn-btn--dark bcn-btn--sm" data-post="${esc(i.schedule_item_id)}">`
+              + `Post ${plural(i.owed.length, 'month')}</button>`}
+        </div>
+      </article>`;
+    }).join('');
 
     el('behindCount').textContent = `${plural(totalMonths, 'month')} · ${money(totalAmount)}`;
 
@@ -734,6 +748,7 @@
       }));
     const all = el('btnPostAll');
     if (all) all.addEventListener('click', () => startCatchUp(behind.map((i) => i.schedule_item_id)));
+    morphSections();
   }
 
   function renderItems() {
@@ -867,6 +882,7 @@
     renderItems();
     renderAllTxns();
     renderTie();
+    morphSections();
   }
 
   /* ------------------------------------------------------------- catch-up */
