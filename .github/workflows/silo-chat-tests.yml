@@ -359,7 +359,7 @@ jobs:
       - name: The send-keeps-draft guards, removed, must break it
         run: |
           set -u
-          for m in noskip noflag noreset repairused; do
+          for m in noskip noflag noreset; do
             if OUTREACH_CLOSE_MUTATION="$m" node scripts/tests/outreach-send-keeps-draft-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

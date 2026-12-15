@@ -3,9 +3,7 @@
 // 20261214235000 on real PostgreSQL (PGlite): the membership the sign-up mint
 // creates for an outreach message no longer closes THAT message as "already
 // an affiliate" (live 2026-12-14: a SILO outreach email vanished as Joined
-// before the mailbox was called), while every other close still happens; and
-// the one draft the bug closed is reopened only when nothing was sent and the
-// link was never used.
+// before the mailbox was called), while every other close still happens.
 //
 // The migration runs verbatim, twice (the post-merge rebuild re-runs it). The
 // tables are a fixture with the live columns the two functions touch.
@@ -14,7 +12,6 @@
 //   OUTREACH_CLOSE_MUTATION=noskip      the close rule ignores the mint's prospect
 //   OUTREACH_CLOSE_MUTATION=noflag      the mint never says which prospect
 //   OUTREACH_CLOSE_MUTATION=noreset     the mint leaves its flag set
-//   OUTREACH_CLOSE_MUTATION=repairused  the repair reopens a draft whose link was used
 //
 // Run:  (cd scripts/tests/finance-db && npm install) && node scripts/tests/outreach-send-keeps-draft-database.test.mjs
 process.on('unhandledRejection', (e) => { console.error('\nFAILED:', e?.message || e); process.exit(1); });
@@ -35,7 +32,6 @@ const P1 = '20000000-0000-0000-0000-000000000001';
 const P2 = '20000000-0000-0000-0000-000000000002';
 const X = (n) => `30000000-0000-0000-0000-0000000000${String(n).padStart(2, '0')}`; // prospects
 const D = (n) => `40000000-0000-0000-0000-0000000000${String(n).padStart(2, '0')}`; // drafts
-const T = (n) => `50000000-0000-0000-0000-0000000000${String(n).padStart(2, '0')}`; // tokens
 
 await db.exec(`
 create role anon; create role authenticated;
@@ -73,20 +69,6 @@ end $$;
 create trigger affiliate_outreach_close_when_joined_trg after insert or update of status, contact_email, from_prospect_id
   on affiliates for each row execute function affiliate_outreach_close_when_joined();
 
--- What the bug left on production: closed while being sent, link unused.
-insert into affiliate_prospects(id, company_entity_id, program_id, display_name, contact_email, status)
-  values ('${X(9)}', '${CO}', '${P1}', 'Hit', 'hit@x.invalid', 'invited'),
-         ('${X(8)}', '${CO}', '${P1}', 'Used', 'used@x.invalid', 'invited');
-insert into affiliates(company_entity_id, program_id, contact_email, status, from_prospect_id)
-  values ('${CO}', '${P1}', 'other@x.invalid', 'invited', null);
-insert into affiliate_access_tokens(id, company_entity_id, first_used_at) values ('${T(9)}', '${CO}', null), ('${T(8)}', '${CO}', now());
-insert into affiliate_outreach_drafts(id, company_entity_id, program_id, prospect_id, channel, recipient_email, state, outcome_note, token_id, updated_at)
-  values ('${D(9)}', '${CO}', '${P1}', '${X(9)}', 'email', 'hit@x.invalid', 'signed_up', 'closed: already an affiliate of this brand', '${T(9)}', now()),
-         ('${D(8)}', '${CO}', '${P1}', '${X(8)}', 'email', 'used@x.invalid', 'signed_up', 'closed: already an affiliate of this brand', '${T(8)}', now());
-alter table affiliates disable trigger affiliate_outreach_close_when_joined_trg;
-insert into affiliates(company_entity_id, program_id, contact_email, status, from_prospect_id)
-  values ('${CO}', '${P1}', 'hit@x.invalid', 'invited', '${X(9)}'), ('${CO}', '${P1}', 'used@x.invalid', 'invited', '${X(8)}');
-alter table affiliates enable trigger affiliate_outreach_close_when_joined_trg;
 `);
 
 let sql = await readFile(new URL('../../supabase/migrations/20261214235000_outreach_send_keeps_its_draft.sql', import.meta.url), 'utf8');
@@ -94,7 +76,6 @@ const MUTS = {
   noskip: ["     and (v_minting is null or d.prospect_id::text <> v_minting)\n", ''],
   noflag: ["  perform set_config('silo.outreach_minting_prospect', v_p.id::text, true);\n", ''],
   noreset: ["  perform set_config('silo.outreach_minting_prospect', '', true);\n", ''],
-  repairused: ["     and t.first_used_at is null and t.revoked_at is null\n", "     and t.revoked_at is null\n"],
 };
 if (MUT) {
   const m = MUTS[MUT];
@@ -106,24 +87,7 @@ await db.exec(sql);
 
 const one = async (q, p = []) => (await db.query(q, p)).rows[0];
 
-await check('the repair reopens the draft the bug closed and revokes its unused link', async () => {
-  const d = await one(`select state, token_id, outcome_note from affiliate_outreach_drafts where id = $1`, [D(9)]);
-  assert.deepEqual([d.state, d.token_id, d.outcome_note], ['approved', null, null]);
-  const t = await one(`select revoked_at from affiliate_access_tokens where id = $1`, [T(9)]);
-  assert.ok(t.revoked_at, 'the old link can no longer be used');
-});
-
-await check('a draft whose link was already used stays closed', async () => {
-  const d = await one(`select state from affiliate_outreach_drafts where id = $1`, [D(8)]);
-  assert.equal(d.state, 'signed_up');
-});
-
 await db.exec(sql); // the post-merge rebuild runs it again
-
-await check('applying twice changes nothing more', async () => {
-  const d = await one(`select state from affiliate_outreach_drafts where id = $1`, [D(9)]);
-  assert.equal(d.state, 'approved');
-});
 
 // Fresh people for the rule itself.
 await db.exec(`

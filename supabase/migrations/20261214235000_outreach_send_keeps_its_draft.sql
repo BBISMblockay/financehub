@@ -18,10 +18,9 @@
 -- unchanged -- the same person's drafts in other programs, a membership made
 -- by hand, a join, an import.
 --
--- Repair: the one draft this closed on production (no message sent, link
--- never used) is reopened as approved with its unused link revoked, so it can
--- be sent again. The repair matches only that exact signature, so on a
--- database without such a row it changes nothing.
+-- No data is repaired here: the one draft this closed on production is a
+-- single row, reopened separately with its owner's go, so this migration stays
+-- a rule change and touches no company's records.
 
 
 -- ── 1. The close rule skips the prospect the mint is working for ──────────
@@ -170,33 +169,3 @@ end;
 $$;
 
 revoke all on function public.affiliate_outreach_mint_signup(uuid, uuid, uuid, text, uuid) from public, anon, authenticated;
-
--- ── 3. Repair what it closed: a message never sent, a link never used ────
--- Exactly the signature of this bug: closed by the rule, an email that was
--- never marked sent, whose membership came from this very prospect and is
--- still only 'invited' with terms never accepted, and whose link was never
--- opened.
-with hit as (
-  select d.id, d.token_id
-    from public.affiliate_outreach_drafts d
-    join public.affiliates a
-      on a.company_entity_id = d.company_entity_id and a.from_prospect_id = d.prospect_id
-    join public.affiliate_access_tokens t
-      on t.id = d.token_id and t.company_entity_id = d.company_entity_id
-   where d.state = 'signed_up'
-     and d.outcome_note = 'closed: already an affiliate of this brand'
-     and d.channel = 'email'
-     and d.sent_marked_at is null and d.sent_evidence is null
-     and a.status = 'invited' and a.terms_accepted_at is null
-     and t.first_used_at is null and t.revoked_at is null
-     and d.updated_at >= timestamptz '2026-12-12 00:00:00+00'
-), revoked as (
-  update public.affiliate_access_tokens t
-     set revoked_at = now()
-    from hit where t.id = hit.token_id
-  returning t.id
-)
-update public.affiliate_outreach_drafts d
-   set state = 'approved', token_id = null, outcome_note = null, updated_at = now()
-  from hit where d.id = hit.id;
-
