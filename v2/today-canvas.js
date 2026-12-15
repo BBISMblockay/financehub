@@ -62,12 +62,14 @@
     db: null, company: null, root: null, functionsUrl: '',
     checks: [], entries: {}, types: {}, caps: [], marks: [], cards: {},
     history: [], drafts: {}, userId: null, anonKey: '', readAt: null, linking: false,
-    areas: [], focus: null, view: null,
-    loops: {}, loopData: {}, loopSel: {}, loopActs: {},
+    areas: [], focus: null, mode: 'story', cur: null, gap: null, lastId: null, lastLive: null,
+    handoffs: {}, hand: {}, pick: {},
+    loops: {}, loopData: {}, loopSel: {}, loopActs: {}, loopMoved: {},
     pulses: {}, pulseData: {}
   };
   var LOOP = function () { return window.SiloTodayLoop || null; };
   var STAGES = function () { return window.SiloTodayStages || null; };
+  var RING = function () { return window.SiloTodayRing || null; };
 
   /* ------------------------------------------------------------------ util */
 
@@ -209,7 +211,11 @@
       S.db.from('silo_board_areas').select('area_key, label, open_href, slot').eq('active', true).order('slot'),
       S.db.from('silo_today_event_sources').select('table_name, area_key, noun, nouns').eq('active', true),
       S.db.from('silo_area_loops').select('area_key, company_entity_id, stages_query, items_query').eq('active', true),
-      S.db.from('silo_today_pulses').select('area_key, company_entity_id, query, slot').eq('active', true).order('slot')
+      S.db.from('silo_today_pulses').select('area_key, company_entity_id, query, slot').eq('active', true).order('slot'),
+      S.db.from('silo_area_handoffs').select('from_area, to_area, company_entity_id, query').eq('active', true),
+      S.company && S.company.id
+        ? S.db.from('company_settings').select('logo_url').eq('company_entity_id', S.company.id).maybeSingle()
+        : Promise.resolve({ data: null })
     ]);
     if (res[0].error) throw new Error(res[0].error.message || 'Checks could not be read');
     S.checks = res[0].data || [];
@@ -223,7 +229,8 @@
     S.marks = res[3].data || [];
     // The areas only name and place the loop; without them every story is
     // still drawn, filed under Other.
-    S.areas = res[4] && !res[4].error ? (res[4].data || []) : [];
+    S.areas = (res[4] && !res[4].error ? (res[4].data || []) : []).slice()
+      .sort(function (a, b) { return (a.slot || 0) - (b.slot || 0); });
     // What a live event's table is called; an unknown table is never announced.
     S.sources = {};
     ((res[5] && !res[5].error && res[5].data) || []).forEach(function (r) { if (r && r.table_name) S.sources[r.table_name] = r; });
@@ -244,6 +251,20 @@
       var cur = S.pulses[r.area_key];
       if (!cur || (r.company_entity_id && !cur.company_entity_id)) S.pulses[r.area_key] = r;
     });
+    // The cycle's hand-offs; a workspace's row overrides the shipped one. None
+    // before the table exists: every pair is then a plain line.
+    S.handoffs = {};
+    S.hand = {};
+    ((res[8] && !res[8].error && res[8].data) || []).forEach(function (r) {
+      if (!r || !r.from_area || !r.to_area) return;
+      var k = r.from_area + '>' + r.to_area;
+      var cur = S.handoffs[k];
+      if (!cur || (r.company_entity_id && !cur.company_entity_id)) S.handoffs[k] = r;
+    });
+    // The workspace's own logo (Workspace Settings) marks where its cycle
+    // starts. Only an https address is drawn.
+    var lg = res[9] && !res[9].error && res[9].data && res[9].data.logo_url;
+    S.logo = typeof lg === 'string' && /^https:\/\/[^\s"'<>]+$/.test(lg) ? lg : null;
     try {
       var h = await S.db.rpc('silo_action_history', { p_since: new Date(Date.now() - 7 * 864e5).toISOString(), p_limit: 8 });
       S.history = Array.isArray(h.data) ? h.data : [];
@@ -304,7 +325,7 @@
     var q = S.liveQ || (S.liveQ = {});
     var cur = q[k] || (q[k] = { src: src, op: ev.op, person: !!ev.by_person, n: 0, area: ev.area_key || src.area_key });
     cur.n += n;
-    if (LOOP() && LOOP().ping) LOOP().ping(cur.area);
+    if (RING()) RING().ping(cur.area);
     clearTimeout(S.liveT);
     S.liveT = setTimeout(flushLive, LIVE_MS);
   }
@@ -320,12 +341,13 @@
     Object.keys(q).forEach(function (k) {
       var b = q[k];
       areas[b.area] = true;
+      S.lastLive = { text: liveText(b), at: Date.now() };
       // An area with live figures announces what moved in them instead
       // ("+3 orders · +$214 net sales"), once its pulse has re-read.
       if (S.pulses[b.area]) return;
       if (LOOP() && LOOP().showLive) {
         LOOP().showLive({ title: isArea(b.area) ? areaLabel(b.area) : 'SILO', text: liveText(b),
-          go: isArea(b.area) ? function () { LOOP().focus(b.area); } : null });
+          go: isArea(b.area) ? function () { go('area', b.area); } : null });
       }
     });
     rerunAreas(areas);
@@ -333,6 +355,11 @@
   async function rerunAreas(areas) {
     Object.keys(areas).forEach(function (a) { if (S.loopData[a]) runLoop(a); });
     Object.keys(areas).forEach(function (a) { if (S.pulses[a]) runPulse(a, true); });
+    Object.keys(S.handoffs).forEach(function (k) {
+      var d = S.handoffs[k];
+      if (areas[d.from_area] || areas[d.to_area]) runHandoff(k);
+    });
+    renderClock();
     var list = S.checks.filter(function (c) { return areas[c.area_key]; });
     if (!list.length) return;
     // Never on top of a read already running: try again once it is done.
@@ -392,12 +419,13 @@
       d.rows = rows;
       d.pending = false;
       d.at = new Date();
+      if (announceIt && prev && said.length) S.lastLive = { text: (isArea(area) ? areaLabel(area) + ': ' : '') + said.join(' · '), at: Date.now() };
       if (announceIt && prev && said.length && LOOP() && LOOP().showLive) {
         LOOP().showLive({ title: isArea(area) ? areaLabel(area) : 'SILO', text: said.join(' · '),
-          go: isArea(area) ? function () { LOOP().focus(area); } : null });
+          go: isArea(area) ? function () { go('area', area); } : null });
       }
       renderPulse();
-      if (LOOP()) render();
+      render();
     }, function () {
       if (S.pulseData[area] !== d) return;
       d.failed = true;
@@ -464,6 +492,8 @@
       if (S.loopData[area] !== d) return;            // a newer read took over
       var m = STAGES().model(out[0], out[1]);
       d.moved = prev && prev.model ? STAGES().diff(prev.model, m) : [];
+      // A move stays marked for a few seconds, whatever re-reads follow it.
+      if (d.moved.length) S.loopMoved[area] = { list: d.moved, until: Date.now() + 6000 };
       d.model = m;
       d.pending = false;
       d.at = new Date();
@@ -551,16 +581,6 @@
     var d = S.loopData[area];
     var wrap = el('section', 'ts-area');
     wrap.setAttribute('data-loop', area);
-    var bar = el('div', 'tc-story-bar');
-    var back = el('button', 'tc-back', '← The business');
-    back.type = 'button';
-    back.addEventListener('click', function () {
-      S.focus = null;
-      if (LOOP()) LOOP().setFocus(null);
-      openStory(null);
-    });
-    bar.appendChild(back);
-    wrap.appendChild(bar);
     if (!d || (!d.model && d.pending)) { wrap.appendChild(el('div', 'tc-empty tc-empty--area', 'Reading ' + areaLabel(area) + '…')); return wrap; }
     if (!d.model) { wrap.appendChild(el('div', 'tc-empty tc-empty--bad', areaLabel(area) + ' could not be read.')); return wrap; }
     var m = d.model;
@@ -588,9 +608,10 @@
     var body = el('div', 'ts-body');
     var pic = el('div', 'ts-pic');
     body.appendChild(pic);
-    var drawn = STAGES().draw(pic, m, { selected: sel, vertical: window.innerWidth < 640, round: window.innerWidth > 1000,
+    var drawn = STAGES().draw(pic, m, { selected: sel, vertical: window.innerWidth < 640, strip: true,
       onPick: function (k) { S.loopSel[area] = k; render(); } });
-    (d.moved || []).forEach(function (mv) {
+    var lm = S.loopMoved[area];
+    (lm && lm.until > Date.now() ? lm.list : []).forEach(function (mv) {
       var g = pic.querySelector('[data-stage="' + (window.CSS && CSS.escape ? CSS.escape(mv.key) : mv.key) + '"]');
       if (g) g.classList.add('ts-st--moved');
     });
@@ -667,6 +688,9 @@
     var k = e.check.area_key;
     return k && S.areas.some(function (a) { return a.area_key === k; }) ? k : '_other';
   }
+  /* An area's name, or -- for a hand-off naming an area this workspace does
+   * not draw -- its own key, never "Other". */
+  function nameOf(k) { return isArea(k) ? areaLabel(k) : String(k); }
   function isArea(k) { return !!k && S.areas.some(function (a) { return a.area_key === k; }); }
   function areaLabel(k) {
     var a = S.areas.filter(function (x) { return x.area_key === k; })[0];
@@ -904,67 +928,7 @@
     return box;
   }
 
-  /* ---------------------------------------------------------------- stories */
-
-  function story(entry, lead) {
-    var row = entry.rows[0];
-    var art = el('article', 'tc-story' + (lead ? ' tc-story--lead' : ''));
-    art.setAttribute('data-check', entry.check.check_key);
-    var stake = num(row.stake_usd);
-    if (stake !== null && stake > 0) art.classList.add('tc-story--stake');
-
-    var head = el('header', 'tc-story-head');
-    head.appendChild(el('span', 'tc-area', entry.check.title));
-    if (LOOP() && LOOP().isMoved(entry.check.check_key)) {
-      art.classList.add('tc-story--moved');
-      head.appendChild(el('span', 'tc-moved bcn-mono', 'Moved'));
-    }
-    if (row.stake_label) head.appendChild(el('span', 'tc-stake bcn-mono', row.stake_label));
-    art.appendChild(head);
-
-    var d = decisionState(entry);
-    if (d && !d.holds) art.appendChild(el('div', 'tc-reopened', 'Reopened: this has moved since it was left on ' + dayLabel(d.mark.created_at) + '.'));
-
-    // The lead's headline and forecast are the page's own, drawn above it.
-    if (!lead) art.appendChild(el('h3', 'tc-h', row.headline));
-
-    var recs = recordsOf(row);
-    if (recs.length) {
-      var rl = el('div', 'tc-recs');
-      recs.slice(0, 3).forEach(function (r) { rl.appendChild(card(r)); });
-      art.appendChild(rl);
-    }
-
-    if (row.forecast && !lead) {
-      var fc = el('div', 'tc-forecast');
-      fc.appendChild(el('b', null, 'Ahead'));
-      fc.appendChild(el('span', null, row.forecast));
-      art.appendChild(fc);
-    }
-
-    W = lead && window.innerWidth > 760 ? 640 : 380;
-    var pic = (DRAW[entry.shape] || DRAW.table)(entry.rows);
-    if (pic) art.appendChild(pic);
-
-    var foot = el('footer', 'tc-foot');
-    var left = el('span', 'tc-foot-l');
-    if (lead) left.appendChild(el('span', 'tc-most', 'Most at stake'));
-    if (row.as_of) left.appendChild(el('span', 'tc-fresh bcn-mono', 'read ' + ago(row.as_of)));
-    var leave = el('button', 'bcn-btn tc-leave', 'Leave it');
-    leave.type = 'button';
-    leave.addEventListener('click', function () { decide(entry, leave); });
-    left.appendChild(leave);
-    foot.appendChild(left);
-    if (hrefOk(row.open_href)) {
-      var a = el('a', 'tc-open', 'Open in ' + pageName(row.open_href) + ' →');
-      a.href = row.open_href;
-      foot.appendChild(a);
-    }
-    art.appendChild(foot);
-
-    if (entry.shape === 'match') art.appendChild(matchAction(entry));
-    return art;
-  }
+  /* ---------------------------------------------------------- the launch match */
 
   /* The launch listing match, carried over from the old board with its two
    * review rules: a tie is never confirmed, and a press capped at N says N. */
@@ -996,26 +960,12 @@
     return wrap;
   }
 
-  /* ------------------------------------------------------------ In motion */
+  /* ------------------------------------------------------------- actions */
 
   function capsFor(rec) {
     var t = S.types[rec.type];
     if (!t || !t.target_table) return [];
     return S.caps.filter(function (c) { return c.target_table === t.target_table; });
-  }
-  function offers() {
-    var out = [], seen = {};
-    live().slice(0, 4).forEach(function (e) {
-      recordsOf(e.rows[0]).forEach(function (rec) {
-        capsFor(rec).forEach(function (c) {
-          var k = c.capability + '|' + rec.key;
-          if (seen[k]) return;
-          seen[k] = true;
-          out.push({ cap: c, rec: rec, entry: e, key: k });
-        });
-      });
-    });
-    return out.slice(0, 6);
   }
   function verb(cap) {
     var noun = cap.noun || 'record';
@@ -1041,7 +991,7 @@
 
   async function prepare(offer, inputs) {
     var d = S.drafts[offer.key] = { state: 'preparing' };
-    renderMotion();
+    render();
     try {
       var r = await callRun({ mode: 'draft', capability: offer.cap.capability, target: offer.rec.key, inputs: inputs || {} });
       // A refusal that IS a choice (two mailboxes can send this) carries the
@@ -1050,7 +1000,7 @@
         d.state = 'needs';
         d.inputs = inputs || {};
         d.needs = { key: 'connection', question: r.out.error || 'Which connection should SILO use?', choices: r.out.choices };
-        renderMotion();
+        render();
         return;
       }
       if (!r.ok) throw new Error((r.out && r.out.error) || ('SILO answered ' + r.status));
@@ -1066,14 +1016,14 @@
       d.state = 'failed';
       d.error = String((e && e.message) || e);
     }
-    renderMotion();
+    render();
   }
 
   async function approve(offer) {
     var d = S.drafts[offer.key];
     if (!d || !d.action) return;
     d.state = 'running';
-    renderMotion();
+    render();
     try {
       var r = await callRun({ action_id: d.action.id });
       if (!r.ok) throw new Error((r.out && (r.out.message || r.out.error)) || ('SILO answered ' + r.status));
@@ -1082,10 +1032,10 @@
     } catch (e) {
       d.state = 'failed';
       d.error = String((e && e.message) || e);
-      renderMotion();
+      render();
       return;
     }
-    renderMotion();
+    render();
     // Done is not the end: the story it was about is now watched. The action
     // HAS run, so a watch that cannot be saved is said separately and never
     // turns the card back into "Not done" -- that would invite a second send.
@@ -1139,108 +1089,426 @@
     render();
   }
 
-  function motionCard(cls, stateText, body, small) {
-    var c = el('div', 'tc-card ' + cls);
-    var st = el('div', 'tc-card-st');
-    st.appendChild(el('i'));
-    st.appendChild(el('span', null, stateText));
-    c.appendChild(st);
-    if (body) c.appendChild(el('p', null, body));
-    if (small) c.appendChild(el('small', 'bcn-mono', small));
-    return c;
+  /* ---------------------------------------------------- the cycle's hand-offs */
+
+  /* A hand-off is a declared SELECT (silo_area_handoffs) between two
+   * neighbouring areas, run as the reader. Its one row is drawn on the ring;
+   * nothing else decides whether the business is broken there. */
+  function runHandoff(key) {
+    var def = S.handoffs[key];
+    if (!def) return null;
+    var prev = S.hand[key];
+    var h = S.hand[key] = { pending: true, failed: false, row: prev && prev.row };
+    var q;
+    try { q = fill(def.query); } catch (e) { h.pending = false; h.failed = true; h.row = null; return null; }
+    return run(q).then(function (rows) {
+      if (S.hand[key] !== h) return;
+      var r = rows && rows[0];
+      h.pending = false;
+      if (!r || ['flow', 'weak', 'break'].indexOf(String(r.state)) < 0) { h.failed = true; h.row = null; }
+      else h.row = r;
+      render();
+    }, function () {
+      if (S.hand[key] !== h) return;
+      h.pending = false;
+      h.failed = true;
+      h.row = null;
+      render();
+    });
+  }
+  function runHandoffs() { return Promise.all(Object.keys(S.handoffs).map(runHandoff)); }
+  function handState(key) {
+    var h = S.hand[key];
+    if (!S.handoffs[key]) return { state: 'none' };
+    if (!h || (h.pending && !h.row)) return { state: 'pending' };
+    if (h.failed || !h.row) return { state: 'unread' };
+    return { state: String(h.row.state), label: h.row.label ? String(h.row.label) : null };
+  }
+  /* Every declared hand-off that is not flowing, breaks first, in cycle
+   * order. A pair that is not drawn as neighbours (an area switched off)
+   * is still in this list, so a break is never hidden by the drawing. */
+  function trouble() {
+    var order = {};
+    S.areas.forEach(function (a, i) { order[a.area_key] = i; });
+    return Object.keys(S.handoffs).map(function (k) { return { key: k, s: handState(k) }; })
+      .filter(function (x) { return x.s.state === 'break' || x.s.state === 'weak'; })
+      .sort(function (a, b) {
+        if (a.s.state !== b.s.state) return a.s.state === 'break' ? -1 : 1;
+        return (order[S.handoffs[a.key].from_area] || 0) - (order[S.handoffs[b.key].from_area] || 0);
+      });
   }
 
-  function renderMotion() {
-    var pane = S.root && S.root.querySelector('[data-motion]');
-    if (!pane) return;
-    pane.textContent = '';
-    var h = el('h2', 'tc-pane-h');
-    h.appendChild(el('span', null, 'In motion'));
-    h.appendChild(el('span', 'tc-pane-sub', 'SILO and you'));
-    pane.appendChild(h);
+  /* ------------------------------------------------------------- the ring */
 
-    var list = offers();
-    list.forEach(function (o) {
-      var d = S.drafts[o.key];
-      var what = verb(o.cap) + ' · ' + o.rec.key;
-      if (!d) {
-        var c = motionCard('tc-card--offer', 'SILO can', what, o.entry.check.title);
-        var b = el('button', 'bcn-btn', 'Prepare');
-        b.type = 'button';
-        b.addEventListener('click', function () { prepare(o); });
-        c.appendChild(b);
-        pane.appendChild(c);
-      } else if (d.state === 'preparing' || d.state === 'running') {
-        pane.appendChild(motionCard('tc-card--busy', d.state === 'preparing' ? 'Preparing…' : 'Carrying it out…', what));
-      } else if (d.state === 'needs') {
-        var n = motionCard('tc-card--ready', 'SILO needs one answer', (d.needs && d.needs.question) || what);
-        var opts = (d.needs && (d.needs.choices || d.needs.options)) || [];
-        var row = el('div', 'tc-choices');
-        opts.slice(0, 8).forEach(function (opt) {
-          var label = typeof opt === 'string' ? opt : (opt.label || opt.value);
-          var value = typeof opt === 'string' ? opt : (opt.value || opt.label);
-          var ob = el('button', 'bcn-btn', label);
-          ob.type = 'button';
-          ob.addEventListener('click', function () {
-            // Earlier answers ride along, so a second question does not
-            // throw the first answer away.
-            var inputs = Object.assign({}, d.inputs || {});
-            inputs[(d.needs && (d.needs.key || d.needs.name)) || 'value'] = value;
-            prepare(o, inputs);
-          });
-          row.appendChild(ob);
-        });
-        if (!opts.length) row.appendChild(el('span', 'tc-muted', 'Answer it in Ask SILO.'));
-        n.appendChild(row);
-        pane.appendChild(n);
-      } else if (d.state === 'ready') {
-        var r = motionCard('tc-card--ready', 'Ready for you', d.action.title || what, 'Nothing changes until you press');
-        var ab = el('button', 'bcn-btn bcn-btn--primary', 'Approve');
-        ab.type = 'button';
-        ab.addEventListener('click', function () { approve(o); });
-        r.appendChild(ab);
-        pane.appendChild(r);
-      } else if (d.state === 'done') {
-        pane.appendChild(motionCard('tc-card--done', d.watchError ? 'Done' : 'Done · watching the outcome',
-          d.message || (d.action && d.action.title) || what, d.watchError || null));
-      } else {
-        pane.appendChild(motionCard('tc-card--failed', 'Not done', d.error || what));
-      }
+  var SMALL = 2500;
+  function ringModel() {
+    var w = watchByArea();
+    var list = live();
+    var by = {};
+    list.forEach(function (e, rank) {
+      var k = areaOf(e);
+      if (k === '_other') return;
+      var a = by[k] || (by[k] = { stake: 0, unknown: false, top: e, rank: rank });
+      // Number(null) is 0: a story with no figure is unknown, never $0.
+      var st = e.rows[0].stake_usd === null || e.rows[0].stake_usd === undefined || e.rows[0].stake_usd === '' ? null : num(e.rows[0].stake_usd);
+      if (st === null) a.unknown = true; else a.stake += Math.max(0, st);
     });
+    var max = Object.keys(by).reduce(function (m, k) { return Math.max(m, by[k].stake); }, 0);
+    var lead = list[0] ? areaOf(list[0]) : null;
+    var areas = S.areas.map(function (row) {
+      var k = row.area_key, a = by[k], ww = w[k] || { checks: 0, failed: 0, pending: 0, left: 0 };
+      var out = { key: k, label: row.label || k };
+      if (a) {
+        var small = !a.unknown && a.stake < SMALL;
+        out.kind = small ? 'small' : 'story';
+        out.tone = k === lead ? 'neg' : 'warn';
+        out.value = a.top.rows[0].stake_label ? String(a.top.rows[0].stake_label) : a.stake ? money(a.stake) : null;
+        out.r = small ? 5 : max > 0 && a.stake > 0 ? 6 + 9 * Math.sqrt(a.stake / max) : 7;
+      } else {
+        out.kind = !ww.checks ? (ww.figure ? 'live' : 'blind') : ww.pending ? 'reading' : ww.failed ? 'unread' : ww.left ? 'left' : 'clear';
+        out.value = ww.figure && out.kind !== 'reading' && out.kind !== 'unread' ? ww.figure
+          : { blind: 'not watched yet', reading: 'reading', unread: 'not read', left: 'left', clear: null, live: null }[out.kind];
+        out.r = out.kind === 'blind' ? 5 : 4.5;
+        // An area with a declared loop of its own is watched by that loop:
+        // what it holds past its date is its reading.
+        var ld = S.loops[k] && S.loopData[k];
+        if (S.loops[k] && (out.kind === 'blind' || out.kind === 'clear')) {
+          if (ld && ld.model && ld.model.stuck > 0) {
+            out.kind = 'loop'; out.tone = 'warn';
+            out.value = ld.model.stuck.toLocaleString('en-US') + ' past date';
+          } else if (ld && ld.model) { out.kind = 'clear'; out.value = null; }
+          else if (out.kind === 'blind') {
+            out.kind = !ld || ld.pending ? 'reading' : 'unread';
+            out.value = out.kind === 'reading' ? 'reading' : 'not read';
+          }
+        }
+      }
+      return out;
+    });
+    var segs = {};
+    areas.forEach(function (a, i) {
+      var k = a.key + '>' + areas[(i + 1) % areas.length].key;
+      segs[k] = handState(k);
+    });
+    var focus = S.mode === 'gap' && S.gap ? { type: 'gap', key: S.gap }
+      : S.mode === 'area' && S.focus ? { type: 'area', key: S.focus }
+      : S.mode === 'story' && current() ? { type: 'area', key: areaOf(current()) } : null;
+    return { areas: areas, segs: segs, focus: focus, logo: S.logo || null, name: (S.company && (S.company.title || S.company.name)) || '' };
+  }
 
-    // Watches: an action carried out, and whether its story has moved since.
-    S.marks.filter(function (m) { return m.kind === 'watch' && !m.cleared_at; }).slice(0, 4).forEach(function (m) {
+  /* ------------------------------------------------------------- the focus */
+
+  function current() {
+    var list = live();
+    if (!list.length) return null;
+    var hit = S.cur ? list.filter(function (e) { return e.check.check_key === S.cur; })[0] : null;
+    return hit || list[0];
+  }
+  function offersFor(entry) {
+    var out = [], seen = {};
+    recordsOf(entry.rows[0]).forEach(function (rec) {
+      capsFor(rec).forEach(function (c) {
+        var k = c.capability + '|' + rec.key;
+        if (seen[k]) return;
+        seen[k] = true;
+        out.push({ cap: c, rec: rec, entry: entry, key: k });
+      });
+    });
+    return out.slice(0, 3);
+  }
+
+  function back() {
+    var b = el('button', 'tc-back', '← Today');
+    b.type = 'button';
+    b.addEventListener('click', function () { go('story', null); });
+    return b;
+  }
+  function ctx(tone, words) {
+    var c = el('div', 'tc-ctx');
+    c.appendChild(el('i', 'tc-ctx-dot tc-ctx-dot--' + tone));
+    c.appendChild(el('span', null, words));
+    return c;
+  }
+  function headline(text, trade) {
+    var h = el('h2', 'tc-headline', text);
+    if (trade) { h.appendChild(document.createTextNode(' ')); h.appendChild(el('span', 'tc-trade', trade)); }
+    return h;
+  }
+  function primary(label, fn, href) {
+    var b = href ? el('a', 'bcn-btn tc-pri', label) : el('button', 'bcn-btn tc-pri', label);
+    if (href) b.href = href; else { b.type = 'button'; b.addEventListener('click', fn); }
+    b.setAttribute('data-primary', '');
+    return b;
+  }
+  function ghost(label, fn, href) {
+    var b = href ? el('a', 'bcn-btn tc-gh', label) : el('button', 'bcn-btn tc-gh', label);
+    if (href) b.href = href; else { b.type = 'button'; b.addEventListener('click', fn); }
+    return b;
+  }
+
+  /* What a prepared card will do, shown in full before anyone presses. */
+  function draftSheet(a) {
+    var sh = el('div', 'tc-sheet tc-sheet--draft');
+    var hd = el('div', 'tc-sheet-hd');
+    var l = el('span');
+    if (a.to) { l.appendChild(document.createTextNode('To ')); l.appendChild(el('b', null, a.to)); }
+    else if (a.kind === 'record_write') { l.appendChild(document.createTextNode('Set to ')); l.appendChild(el('b', null, a.value_label || a.value)); }
+    else l.appendChild(el('b', null, a.what || a.title || ''));
+    hd.appendChild(l);
+    hd.appendChild(el('span', null, a.subject || (a.via ? 'via ' + a.via : '')));
+    sh.appendChild(hd);
+    if (a.cc && String(a.cc).trim()) sh.appendChild(el('div', 'tc-sheet-meta bcn-mono', 'cc ' + a.cc));
+    if (typeof a.body === 'string' && a.body.trim()) {
+      a.body.split(/\n{2,}/).slice(0, 8).forEach(function (p) { sh.appendChild(el('p', null, p)); });
+    }
+    if (Array.isArray(a.records) && a.records.length) {
+      var t = el('div', 'tc-sheet-rows');
+      a.records.slice(0, 8).forEach(function (r) {
+        var row = el('div', 'tc-sheet-row');
+        row.appendChild(el('b', null, r.record));
+        row.appendChild(el('span', 'bcn-mono', (r.now || '—') + ' → ' + (a.value_label || a.value)));
+        t.appendChild(row);
+      });
+      if (a.records.length > 8) t.appendChild(el('div', 'tc-muted', 'and ' + (a.records.length - 8) + ' more'));
+      sh.appendChild(t);
+    }
+    if (a.arguments && typeof a.arguments === 'object') {
+      var g = el('div', 'tc-sheet-rows');
+      Object.keys(a.arguments).slice(0, 8).forEach(function (k) {
+        var v = a.arguments[k];
+        var row = el('div', 'tc-sheet-row');
+        row.appendChild(el('b', null, k.replace(/_/g, ' ')));
+        row.appendChild(el('span', null, typeof v === 'string' ? v : JSON.stringify(v)));
+        g.appendChild(row);
+      });
+      sh.appendChild(g);
+    }
+    if (a.po_name) sh.appendChild(el('div', 'tc-sheet-meta bcn-mono', a.po_name + ' · attached as a PDF'));
+    return sh;
+  }
+
+  function focusStory(entry, list) {
+    var row = entry.rows[0];
+    var box = el('div', 'tc-focus-story');
+    box.setAttribute('data-check', entry.check.check_key);
+    var k = areaOf(entry);
+    var words = (k === '_other' ? '' : areaLabel(k) + ' · ') + entry.check.title;
+    var c = ctx(list[0] === entry ? 'neg' : 'warn', words);
+    if (LOOP() && LOOP().isMoved(entry.check.check_key)) c.appendChild(el('span', 'tc-moved bcn-mono', 'Moved'));
+    box.appendChild(c);
+    var d = decisionState(entry);
+    if (d && !d.holds) box.appendChild(el('div', 'tc-reopened', 'Reopened: this has moved since it was left on ' + dayLabel(d.mark.created_at) + '.'));
+    var top = el('div', 'tc-focus-top');
+    top.appendChild(headline(row.headline, row.forecast || null));
+    var hero = recordsOf(row).map(function (r) { return S.cards[r.type + '|' + r.key]; })
+      .filter(function (x) { return x && typeof x.image_url === 'string' && IMG_OK.test(x.image_url); })[0];
+    if (hero) {
+      var hi = el('img', 'tc-hero');
+      hi.src = hero.image_url;
+      hi.alt = String(hero.name || '');
+      hi.referrerPolicy = 'no-referrer';
+      top.appendChild(hi);
+    }
+    box.appendChild(top);
+
+    // The press SILO offers is the first thing the records' own capabilities
+    // allow; once one is pressed, that one is the story's card.
+    var all = offersFor(entry);
+    var picked = all.filter(function (o) { return o.key === S.pick[entry.check.check_key]; })[0];
+    var offer = picked || all[0] || null;
+    var dr = offer ? S.drafts[offer.key] : null;
+    var pick = function (o, inputs) { S.pick[entry.check.check_key] = o.key; prepare(o, inputs); };
+    var actions = el('div', 'tc-row');
+    if (dr && dr.state === 'ready') {
+      box.appendChild(draftSheet(dr.action));
+      var lab = dr.action.to && dr.action.via ? 'Send from ' + dr.action.via : 'Approve';
+      var p = primary(lab, function () { approve(offer).then(render); });
+      p.appendChild(el('kbd', null, '↵'));
+      actions.appendChild(p);
+    } else if (dr && (dr.state === 'preparing' || dr.state === 'running')) {
+      var sh = el('div', 'tc-sheet tc-sheet--busy');
+      sh.appendChild(el('span', 'tc-spin'));
+      sh.appendChild(el('span', 'tc-shimmer', dr.state === 'preparing' ? 'SILO is drafting ' + verb(offer.cap).toLowerCase() + '…' : 'Carrying it out…'));
+      box.appendChild(sh);
+    } else if (dr && dr.state === 'needs') {
+      var q = el('div', 'tc-sheet');
+      q.appendChild(el('p', null, (dr.needs && dr.needs.question) || 'SILO needs one answer.'));
+      var opts = (dr.needs && (dr.needs.choices || dr.needs.options)) || [];
+      var ch = el('div', 'tc-choices');
+      opts.slice(0, 8).forEach(function (opt) {
+        var label = typeof opt === 'string' ? opt : (opt.label || opt.value);
+        var value = typeof opt === 'string' ? opt : (opt.value || opt.label);
+        var ob = el('button', 'bcn-btn', label);
+        ob.type = 'button';
+        ob.addEventListener('click', function () {
+          var inputs = Object.assign({}, dr.inputs || {});
+          inputs[(dr.needs && (dr.needs.key || dr.needs.name)) || 'value'] = value;
+          pick(offer, inputs);
+        });
+        ch.appendChild(ob);
+      });
+      if (!opts.length) ch.appendChild(el('span', 'tc-muted', 'Answer it in Ask SILO.'));
+      q.appendChild(ch);
+      box.appendChild(q);
+    } else if (dr && dr.state === 'done') {
+      box.appendChild(el('div', 'tc-done-state', '✓ ' + (dr.message || 'Done.') + (dr.watchError ? ' ' + dr.watchError : ' SILO is watching what happens next.')));
+    } else {
+      if (dr && dr.state === 'failed') box.appendChild(el('div', 'tc-reopened tc-reopened--bad', 'Not done: ' + dr.error));
+      // The evidence: the records it names and the picture its rows make.
+      var ev = el('div', 'tc-sheet tc-sheet--story');
+      var recs = recordsOf(row);
+      if (recs.length) {
+        var rl = el('div', 'tc-recs');
+        recs.slice(0, 2).forEach(function (r) { rl.appendChild(card(r)); });
+        ev.appendChild(rl);
+      }
+      W = window.innerWidth > 760 ? 560 : 380;
+      var pic = (DRAW[entry.shape] || DRAW.table)(entry.rows);
+      if (pic) ev.appendChild(pic);
+      if (entry.shape === 'match') ev.appendChild(matchAction(entry));
+      box.appendChild(ev);
+      if (offer) {
+        all.forEach(function (o, i) {
+          var label = verb(o.cap) + ' · ' + (o.rec.label || o.rec.key);
+          actions.appendChild(i === 0 ? primary(label, function () { pick(o); }) : ghost(label, function () { pick(o); }));
+        });
+      } else if (hrefOk(row.open_href)) {
+        actions.appendChild(primary('Open in ' + pageName(row.open_href) + ' →', null, row.open_href));
+      }
+    }
+    var leave = ghost('Leave it', function () { decide(entry, leave); });
+    actions.appendChild(leave);
+    if ((offer || dr) && hrefOk(row.open_href)) actions.appendChild(ghost('Open in ' + pageName(row.open_href) + ' →', null, row.open_href));
+    if (row.stake_label) actions.appendChild(el('span', 'tc-gain bcn-mono', String(row.stake_label)));
+    box.appendChild(actions);
+
+    if (list.length > 1) {
+      var i = list.indexOf(entry);
+      var nav = el('div', 'tc-nav');
+      var pv = ghost('←', function () { step(-1); });
+      pv.setAttribute('aria-label', 'Previous');
+      var nx = ghost('→', function () { step(1); });
+      nx.setAttribute('aria-label', 'Next');
+      nav.appendChild(pv);
+      nav.appendChild(el('span', 'bcn-mono', (i + 1) + ' of ' + list.length + ' need you'));
+      nav.appendChild(nx);
+      box.appendChild(nav);
+    }
+    return box;
+  }
+
+  function focusArea(area) {
+    var box = el('div', 'tc-focus-area');
+    box.setAttribute('data-area-focus', area);
+    box.appendChild(back());
+    if (S.loops[area] && STAGES()) {
+      if (!S.loopData[area]) runLoop(area);
+      box.appendChild(loopPanel(area));
+      return box;
+    }
+    var w = watchByArea()[area] || { checks: 0, failed: 0, pending: 0, left: 0 };
+    var name = areaLabel(area);
+    var mine = live().filter(function (e) { return areaOf(e) === area; });
+    box.appendChild(ctx(mine.length ? 'warn' : w.checks ? 'pos' : 'quiet', name));
+    box.appendChild(headline(w.pending ? 'Reading ' + name + '…'
+      : !w.checks && !w.figure ? 'Nothing watches ' + name + ' yet.'
+      : w.failed ? name + ' could not be read.'
+      : mine.length ? (mine.length === 1 ? 'One thing in ' + name + ' needs you.' : mine.length + ' things in ' + name + ' need you.')
+      : w.left ? 'What ' + name + ' raised has been left, and has not moved since.'
+      : 'Nothing in ' + name + ' needs you right now.', null));
+    if (mine.length) {
+      var sh = el('div', 'tc-sheet tc-sheet--list');
+      mine.forEach(function (e) {
+        var b = el('button', 'tc-sheet-pick');
+        b.type = 'button';
+        b.setAttribute('data-open', e.check.check_key);
+        b.appendChild(el('b', null, e.rows[0].headline));
+        if (e.rows[0].stake_label) b.appendChild(el('span', 'bcn-mono', e.rows[0].stake_label));
+        b.addEventListener('click', function () { go('story', e.check.check_key); });
+        sh.appendChild(b);
+      });
+      box.appendChild(sh);
+    }
+    var def = S.areas.filter(function (a) { return a.area_key === area; })[0];
+    var row = el('div', 'tc-row');
+    if (!w.checks && !w.figure) {
+      var p = primary('Ask SILO to watch ' + name, function () { ask('Watch ' + name + ' for me: what should I know about it every day?'); });
+      row.appendChild(p);
+    }
+    if (def && hrefOk(def.open_href)) row.appendChild(ghost('Open ' + pageName(def.open_href) + ' →', null, def.open_href));
+    box.appendChild(row);
+    return box;
+  }
+
+  function focusGap(key) {
+    var def = S.handoffs[key];
+    var h = S.hand[key];
+    var box = el('div', 'tc-focus-gap');
+    box.setAttribute('data-gap-focus', key);
+    box.appendChild(back());
+    var st = handState(key);
+    box.appendChild(ctx(st.state === 'break' ? 'neg' : st.state === 'weak' ? 'warn' : 'quiet',
+      nameOf(def.from_area) + ' → ' + nameOf(def.to_area) + ' · '
+      + (st.state === 'break' ? 'broken hand-off' : st.state === 'weak' ? 'weak hand-off' : st.state === 'flow' ? 'flowing' : 'not read')));
+    // A read that failed says so: an older answer and its fix are never
+    // shown as current. A re-read still running keeps the last answer.
+    var r = h && !h.failed ? h.row : null;
+    box.appendChild(headline(r ? r.headline : h && h.failed ? 'This hand-off could not be read.' : 'Reading this hand-off…', null));
+    // The from-area's own loop is where the stuck records are.
+    if (S.loops[def.from_area] && STAGES() && st.state !== 'flow') {
+      if (!S.loopData[def.from_area]) runLoop(def.from_area);
+      var lp = loopPanel(def.from_area);
+      lp.classList.add('ts-area--in-gap');
+      box.appendChild(lp);
+    }
+    var row = el('div', 'tc-row');
+    if (r && hrefOk(r.open_href)) row.appendChild(primary('Open ' + pageName(r.open_href) + ' →', null, r.open_href));
+    [def.from_area, def.to_area].forEach(function (a) {
+      if (live().some(function (e) { return areaOf(e) === a; })) row.appendChild(ghost('See ' + areaLabel(a), function () { pressArea(a); }));
+    });
+    if (r && num(r.n) !== null && num(r.n) > 0) row.appendChild(el('span', 'tc-gain bcn-mono', num(r.n).toLocaleString('en-US') + ' stuck here'));
+    box.appendChild(row);
+    return box;
+  }
+
+  /* ------------------------------------------------------- done since */
+
+  function renderDone() {
+    var btn = S.root && S.root.querySelector('[data-done]');
+    var pop = S.root && S.root.querySelector('[data-donepop]');
+    if (!btn || !pop) return;
+    var done = S.history.filter(function (h) { return h.status === 'done'; });
+    var watches = S.marks.filter(function (m) { return m.kind === 'watch' && !m.cleared_at; });
+    var decisions = S.marks.filter(function (m) { return m.kind === 'decision' && !m.cleared_at; });
+    btn.textContent = '';
+    btn.appendChild(el('span', 'tc-done-n', '✓ ' + done.length));
+    btn.appendChild(document.createTextNode(' done this week'));
+    pop.textContent = '';
+    function item(title, small, extra) {
+      var d = el('div', 'tc-pop-i');
+      d.appendChild(el('div', null, title));
+      if (small) d.appendChild(el('small', null, small));
+      if (extra) d.appendChild(extra);
+      pop.appendChild(d);
+    }
+    done.slice(0, 6).forEach(function (h) { item(h.title || h.what || h.capability, ago(h.settled_at || h.approved_at)); });
+    watches.slice(0, 4).forEach(function (m) {
       var e = S.entries[m.check_key];
       var now = e && e.rows && e.rows[0] ? String(e.rows[0].watch) : null;
-      var moved = now !== null && now !== m.watch_value;
       var gone = e && !e.pending && !e.failed && !e.broken && !e.rows.length;
-      var st = gone ? 'Watching · nothing to say now' : moved ? 'Watching · it has moved' : 'Watching · no change yet';
-      pane.appendChild(motionCard('tc-card--watch' + (moved || gone ? ' tc-card--moved' : ''), st, m.note, 'since ' + ago(m.created_at)));
+      item(m.note, (gone ? 'Watching · nothing to say now' : now !== null && now !== m.watch_value ? 'Watching · it has moved' : 'Watching · no change yet') + ' · since ' + ago(m.created_at));
     });
-
-    // Decisions, held or reopened.
-    S.marks.filter(function (m) { return m.kind === 'decision' && !m.cleared_at; }).slice(0, 4).forEach(function (m) {
+    decisions.slice(0, 4).forEach(function (m) {
       var e = S.entries[m.check_key];
       var holds = e && e.rows && e.rows[0] && String(e.rows[0].watch) === m.watch_value;
-      var c = motionCard('tc-card--decided', holds ? 'Left · remembered' : 'Left · it has moved since', m.note,
-        (m.created_by === S.userId ? 'by you' : 'by a teammate') + ' · ' + ago(m.created_at));
+      var extra = null;
       if (m.created_by === S.userId) {
-        var b = el('button', 'bcn-btn', 'Bring it back');
-        b.type = 'button';
-        b.addEventListener('click', function () { reopen(m); });
-        c.appendChild(b);
+        extra = ghost('Bring it back', function () { reopen(m); });
       }
-      pane.appendChild(c);
+      item(m.note, (holds ? 'Left · remembered' : 'Left · it has moved since') + ' · ' + (m.created_by === S.userId ? 'by you' : 'by a teammate'), extra);
     });
-
-    // What was carried out this week, by anyone, from the shared history.
-    S.history.slice(0, 4).forEach(function (h) {
-      pane.appendChild(motionCard('tc-card--past', h.status === 'done' ? 'Done' : String(h.status || ''),
-        h.title || h.what || h.capability, ago(h.settled_at || h.approved_at)));
-    });
-
-    if (!pane.querySelector('.tc-card')) pane.appendChild(el('p', 'tc-muted', 'Nothing in motion yet.'));
-    pane.appendChild(el('div', 'tc-pane-foot bcn-mono', 'Drafts only. Nothing is sent, spent or changed until you press.'));
+    if (!pop.children.length) pop.appendChild(el('div', 'tc-pop-i tc-muted', 'Nothing carried out this week yet.'));
+    pop.appendChild(el('div', 'tc-pop-foot bcn-mono', 'Drafts only. Nothing is sent, spent or changed until someone presses.'));
   }
 
   /* ----------------------------------------------------------------- page */
@@ -1266,207 +1534,254 @@
       + (S.live ? ' · live' : '');
     clock.parentNode.classList.toggle('tc-live--busy', pending > 0);
     clock.parentNode.classList.toggle('tc-live--on', !!S.live);
+    renderNow(pending, all.length);
+  }
+
+  /* The line under the field: what SILO is doing now, or the last thing it
+   * saw happen. Never invented: a read in progress, a live write, or how much
+   * of the business is watched. */
+  function renderNow(pending, total) {
+    var now = S.root && S.root.querySelector('[data-now]');
+    if (!now) return;
+    now.textContent = '';
+    if (pending) {
+      now.appendChild(el('span', 'tc-spin'));
+      now.appendChild(el('span', 'tc-shimmer', 'Reading the business · ' + (total - pending) + ' of ' + total + ' checks in'));
+      return;
+    }
+    if (S.lastLive && Date.now() - S.lastLive.at < 15 * 60 * 1000) {
+      now.appendChild(el('i', 'tc-now-dot'));
+      now.appendChild(el('span', null, S.lastLive.text + ' · ' + new Date(S.lastLive.at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })));
+      return;
+    }
+    var w = watchByArea();
+    var watched = S.areas.filter(function (a) { var x = w[a.area_key]; return (x && (x.checks || x.figure)) || !!S.loops[a.area_key]; }).length;
+    now.appendChild(el('i', 'tc-now-dot' + (S.live ? ' tc-now-dot--on' : '')));
+    now.appendChild(el('span', null, 'Watching ' + watched + ' of ' + S.areas.length + ' areas' + (S.live ? ', live' : '')));
+  }
+
+  function renderBreaks() {
+    var b = S.root && S.root.querySelector('[data-breaks]');
+    if (!b) return;
+    var t = trouble();
+    var breaks = t.filter(function (x) { return x.s.state === 'break'; }).length;
+    b.hidden = !t.length;
+    b.textContent = breaks ? breaks + (breaks === 1 ? ' break' : ' breaks') + ' in the loop'
+      : t.length + (t.length === 1 ? ' weak hand-off' : ' weak hand-offs');
+    b.classList.toggle('tc-breaks--weak', !breaks);
   }
 
   function render() {
     if (!S.root) return;
     var stage = S.root.querySelector('[data-stage]');
+    var head = stage.querySelector('[data-head]');
     var all = S.checks.map(function (c) { return S.entries[c.check_key]; }).filter(Boolean);
     var pending = all.filter(function (e) { return e.pending; }).length;
     var broke = all.filter(function (e) { return e.failed || e.broken; }).length;
     renderClock();
-    var head = stage.querySelector('[data-head]');
-    var mapHost = stage.querySelector('[data-map]');
-    var rest = stage.querySelector('[data-rest]');
+    renderBreaks();
+    renderDone();
     var list = live();
-    // A story someone has open stays on screen while a re-read lands: until
-    // its own check answers, absence proves nothing, so the stage is left
-    // exactly as it was (scroll position included).
-    if (S.view && pending && stage.classList.contains('tc-stage--story')
-        && !list.some(function (e) { return e.check.check_key === S.view; })) {
-      renderMotion();
-      return;
-    }
-    var scroller = stage.querySelector('.tc-stories--one');
-    var keepScroll = scroller && S.view && scroller.getAttribute('data-for') === S.view ? scroller.scrollTop : 0;
-    head.textContent = '';
-    rest.textContent = '';
-    stage.classList.remove('tc-stage--story');
-    var quiet = ranked().length - list.length;
-    // Zoomed into one loop, the page is that loop: its biggest story leads.
-    // While a read is still landing the loop's story may not be in yet, so
-    // the zoom holds; only a COMPLETE read without it ends the zoom, on the
-    // page and on the loop together.
-    var shown = list;
-    if (S.focus) {
-      shown = list.filter(function (e) { return areaOf(e) === S.focus; });
-      // An area of the business stays zoomable with nothing in it: only a
-      // story's area that is not one (Other) ends the zoom when it empties.
-      if (!shown.length && !pending && !isArea(S.focus)) {
-        S.focus = null;
-        shown = list;
-        if (LOOP()) LOOP().setFocus(null);
-      }
-    }
-    var loopArea = S.focus && S.loops[S.focus] && STAGES() && !S.view ? S.focus : null;
-    stage.classList.toggle('tc-stage--area', !!loopArea);
-    if (loopArea) {
-      if (!S.loopData[loopArea]) runLoop(loopArea);
-      head.appendChild(loopPanel(loopArea));
-      if (shown.length) head.appendChild(rail(shown, null));
-    } else if (S.focus && !shown.length) {
-      // A pressed area speaks for itself, on a day with no story anywhere too.
-      var w = watchByArea()[S.focus] || { checks: 0, failed: 0, pending: 0, left: 0 };
-      var name = areaLabel(S.focus);
-      head.appendChild(el('div', 'tc-empty tc-empty--area', w.pending || !isArea(S.focus) ? 'Reading this loop…'
-        : !w.checks && !w.figure ? 'Nothing watches ' + name + ' yet.'
-        : !w.checks ? 'Nothing in ' + name + ' needs you right now.'
-        : w.failed ? name + ' could not be read.'
-        : w.left ? 'What ' + name + ' raised has been left, and has not moved since.'
-        : 'Nothing in ' + name + ' needs you right now.'));
-    } else if (!list.length) {
-      if (pending) {
-        head.appendChild(el('div', 'tc-empty', 'Reading the business…'));
-      } else if (broke && broke === all.length) {
-        // A page that could read nothing never says nothing needs you.
-        head.appendChild(el('div', 'tc-empty tc-empty--bad', 'None of the checks could be read, so this page cannot say what needs you.'));
-      } else {
-        head.appendChild(el('div', 'tc-empty', quiet ? 'Everything here has been left, and nothing has moved since.'
-          : 'Nothing these checks watch needs you right now.'));
-      }
+    if (S.mode === 'gap' && !S.handoffs[S.gap]) S.mode = 'story';
+    if (S.mode === 'area' && !isArea(S.focus)) S.mode = 'story';
+    // A story someone has open stays while a re-read lands: until its own
+    // check answers, absence proves nothing.
+    var hold = S.mode === 'story' && S.cur && pending && !list.some(function (e) { return e.check.check_key === S.cur; });
+    if (RING()) RING().draw(ringModel());
+    if (hold) return;
+
+    var id, node;
+    if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
+    else if (S.mode === 'area') { id = 'area:' + S.focus; node = focusArea(S.focus); }
+    else if (list.length) {
+      var e = current();
+      if (S.cur && e.check.check_key !== S.cur && !pending) S.cur = null;   // left, or gone quiet
+      id = 'story:' + e.check.check_key;
+      node = focusStory(e, list);
     } else {
-      // ONE SCREEN. The stage holds either the business (headline, the row of
-      // stories, the loop) or ONE story, morphed in from a press: a story
-      // button, a dot or area on the loop, a banner. Nothing below the fold.
-      var open = S.view ? list.filter(function (e) { return e.check.check_key === S.view; })[0] : null;
-      if (S.view && !open && !pending) S.view = null;   // left, or gone quiet
-      stage.classList.toggle('tc-stage--story', !!open);
-      if (open) {
-        var back = el('button', 'tc-back', '← The business');
-        back.type = 'button';
-        back.addEventListener('click', function () { openStory(null); });
-        var bar = el('div', 'tc-story-bar');
-        bar.appendChild(back);
-        bar.appendChild(rail(shown, open.check.check_key));
-        head.appendChild(bar);
-        var one = el('div', 'tc-stories tc-stories--one');
-        one.setAttribute('data-for', open.check.check_key);
-        one.appendChild(story(open, false));
-        head.appendChild(one);
-        if (keepScroll) one.scrollTop = keepScroll;
-      } else {
-        var lead = shown[0];
-        var top = el('section', 'tc-top');
-        var words = el('div', 'tc-top-words');
-        var hl = el('button', 'tc-headline', lead.rows[0].headline);
-        hl.type = 'button';
-        hl.setAttribute('data-open', lead.check.check_key);
-        hl.addEventListener('click', function () { openStory(lead.check.check_key); });
-        words.appendChild(hl);
-        if (lead.rows[0].forecast) words.appendChild(el('p', 'tc-trade', lead.rows[0].forecast));
-        top.appendChild(words);
-        // The picture of the first thing the lead names, where SILO has one.
-        var hero = recordsOf(lead.rows[0]).map(function (r) { return S.cards[r.type + '|' + r.key]; })
-          .filter(function (c) { return c && typeof c.image_url === 'string' && IMG_OK.test(c.image_url); })[0];
-        if (hero) {
-          var hi = el('img', 'tc-hero');
-          hi.src = hero.image_url;
-          hi.alt = String(hero.name || '');
-          hi.referrerPolicy = 'no-referrer';
-          top.appendChild(hi);
-        }
-        head.appendChild(top);
-        head.appendChild(rail(shown, null));
+      id = 'empty';
+      node = el('div', 'tc-focus-empty');
+      var quiet = ranked().length - list.length;
+      node.appendChild(headline(pending ? 'Reading the business…'
+        : broke && broke === all.length ? 'None of the checks could be read, so this page cannot say what needs you.'
+        : quiet ? 'Everything here has been left, and nothing has moved since.'
+        : 'Nothing these checks watch needs you right now.', null));
+      if (broke && broke === all.length) node.classList.add('tc-focus-empty--bad');
+      var tr = trouble();
+      if (!pending && tr.length) {
+        var row = el('div', 'tc-row');
+        row.appendChild(primary('See the ' + (tr[0].s.state === 'break' ? 'break' : 'weak hand-off'), function () { go('gap', tr[0].key); }));
+        node.appendChild(row);
       }
     }
-    if (LOOP() && mapHost) {
-      LOOP().draw(list.map(function (e) { return { check: e.check, rows: e.rows, records: recordsOf(e.rows[0]) }; }), S.areas, watchByArea());
-    }
-    if (quiet) rest.appendChild(el('div', 'tc-quiet bcn-mono', quiet + (quiet === 1 ? ' story is' : ' stories are') + ' left until it moves.'));
-    if (broke) rest.appendChild(el('div', 'tc-quiet bcn-mono', broke + (broke === 1 ? ' check' : ' checks') + ' could not be read and ' + (broke === 1 ? 'is' : 'are') + ' not on this page.'));
-    renderMotion();
+    var keepScroll = head.firstChild && head.getAttribute('data-id') === id ? head.scrollTop : 0;
+    head.textContent = '';
+    if (S.lastId !== id) node.classList.add('tc-swap');
+    S.lastId = id;
+    head.setAttribute('data-id', id);
+    head.appendChild(node);
+    if (keepScroll) head.scrollTop = keepScroll;
+    var foot = stage.querySelector('[data-rest]');
+    foot.textContent = '';
+    var left = ranked().length - list.length;
+    if (left) foot.appendChild(el('div', 'tc-quiet bcn-mono', left + (left === 1 ? ' story is' : ' stories are') + ' left until it moves.'));
+    if (broke && broke < all.length) foot.appendChild(el('div', 'tc-quiet bcn-mono', broke + (broke === 1 ? ' check' : ' checks') + ' could not be read and ' + (broke === 1 ? 'is' : 'are') + ' not on this page.'));
   }
 
-  /* Every live story as one press each, biggest stake first. */
-  function rail(entries, current) {
-    var r = el('nav', 'tc-rail');
-    r.setAttribute('aria-label', 'Stories');
-    entries.forEach(function (e, i) {
-      var row = e.rows[0];
-      var b = el('button', 'tc-chip' + (e.check.check_key === current ? ' tc-chip--on' : ''));
-      b.type = 'button';
-      b.setAttribute('data-open', e.check.check_key);
-      b.setAttribute('aria-pressed', e.check.check_key === current ? 'true' : 'false');
-      var stake = num(row.stake_usd);
-      b.appendChild(el('i', 'tc-dot ' + (stake === null ? '' : i === 0 && !S.focus ? 'tc-dot--neg' : 'tc-dot--warn')));
-      b.appendChild(el('span', 'tc-chip-t', e.check.title));
-      if (row.stake_label) b.appendChild(el('span', 'tc-chip-v bcn-mono', row.stake_label));
-      if (LOOP() && LOOP().isMoved(e.check.check_key)) b.appendChild(el('span', 'tc-moved bcn-mono', 'Moved'));
-      b.addEventListener('click', function () { openStory(e.check.check_key); });
-      r.appendChild(b);
-    });
-    return r;
-  }
-
-  /* A press morphs the stage: the old view and the new one cross over, so a
-   * story arrives where the business was rather than the page scrolling. */
-  function openStory(key) {
-    S.view = key;
-    var go = function () { render(); };
+  /* Every press lands here: the centre changes and the ring turns to it. */
+  function go(mode, key) {
+    S.mode = mode;
+    if (mode === 'story') S.cur = key || null;
+    if (mode === 'area') S.focus = key;
+    if (mode === 'gap') S.gap = key;
     var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (document.startViewTransition && !calm) document.startViewTransition(go);
-    else go();
+    if (document.startViewTransition && !calm) {
+      // A press that lands before the last cross-over ends skips it; that is
+      // not an error, the new view simply arrives without the fade.
+      var t = document.startViewTransition(render);
+      if (t && t.ready) t.ready.catch(function () {});
+    } else render();
+  }
+  /* An area with its own loop zooms into it; one with stories brings its
+   * biggest into the centre; one with neither says what is true of it. */
+  function pressArea(k) {
+    if (S.loops[k] && STAGES()) return go('area', k);
+    var mine = live().filter(function (e) { return areaOf(e) === k; });
+    if (mine.length) return go('story', mine[0].check.check_key);
+    go('area', k);
+  }
+  function step(d) {
+    var list = live();
+    if (list.length < 2) return;
+    var i = Math.max(0, list.indexOf(current()));
+    go('story', list[(i + d + list.length) % list.length].check.check_key);
+  }
+  function ask(q) {
+    window.location.href = '/v2/silo-chat.html?q=' + encodeURIComponent(String(q).slice(0, 500));
   }
 
   /* On a wide screen the canvas is exactly the window below the header. */
   function fit() {
     var wrap = S.root && S.root.closest('.tc-wrap');
     if (!wrap) return;
-    if (window.innerWidth <= 1100) { wrap.style.height = ''; return; }
+    if (window.innerWidth <= 760) { wrap.style.height = ''; return; }
     var top = wrap.getBoundingClientRect().top + window.scrollY;
-    wrap.style.height = Math.max(560, window.innerHeight - top) + 'px';
+    wrap.style.height = Math.max(600, window.innerHeight - top) + 'px';
   }
 
   function shell(root) {
     root.textContent = '';
     var bar = el('div', 'tc-bar-top');
+    var left = el('div', 'tc-bar-l');
     var liveEl = el('div', 'tc-live');
     liveEl.appendChild(el('i'));
     var c = el('span', 'bcn-mono');
     c.setAttribute('data-clock', '');
     liveEl.appendChild(c);
-    bar.appendChild(liveEl);
-    root.appendChild(bar);
+    left.appendChild(liveEl);
     var pulse = el('div', 'tc-pulses');
     pulse.setAttribute('data-pulse', '');
     pulse.hidden = true;
-    root.appendChild(pulse);
-    var canvas = el('div', 'tc-canvas');
-    var stage = el('main', 'tc-stage');
-    stage.setAttribute('data-stage', '');
-    ['head', 'map', 'rest'].forEach(function (k) {
-      var d = el('div', 'tc-stage-' + k);
-      d.setAttribute('data-' + k, '');
-      stage.appendChild(d);
+    left.appendChild(pulse);
+    bar.appendChild(left);
+    var right = el('div', 'tc-bar-r');
+    var br = el('button', 'tc-breaks');
+    br.type = 'button';
+    br.hidden = true;
+    br.setAttribute('data-breaks', '');
+    br.addEventListener('click', function () {
+      var t = trouble();
+      if (!t.length) return;
+      var i = S.mode === 'gap' ? t.map(function (x) { return x.key; }).indexOf(S.gap) : -1;
+      go('gap', t[(i + 1) % t.length].key);
     });
-    var pane = el('aside', 'tc-pane');
-    pane.setAttribute('data-motion', '');
-    pane.setAttribute('aria-live', 'polite');
-    canvas.appendChild(stage);
-    canvas.appendChild(pane);
-    root.appendChild(canvas);
+    right.appendChild(br);
+    var db = el('button', 'tc-donebtn');
+    db.type = 'button';
+    db.setAttribute('data-done', '');
+    db.setAttribute('aria-expanded', 'false');
+    var pop = el('div', 'tc-pop');
+    pop.setAttribute('data-donepop', '');
+    pop.hidden = true;
+    db.addEventListener('click', function (ev) {
+      ev.stopPropagation();
+      pop.hidden = !pop.hidden;
+      db.setAttribute('aria-expanded', pop.hidden ? 'false' : 'true');
+    });
+    document.addEventListener('click', function (ev) {
+      if (!pop.hidden && !pop.contains(ev.target)) { pop.hidden = true; db.setAttribute('aria-expanded', 'false'); }
+    });
+    right.appendChild(db);
+    right.appendChild(pop);
+    bar.appendChild(right);
+    root.appendChild(bar);
+
+    var stage = el('div', 'tc-field');
+    stage.setAttribute('data-stage', '');
+    var ring = el('div', 'tc-ringhost');
+    ring.setAttribute('data-ring', '');
+    stage.appendChild(ring);
+    var focus = el('main', 'tc-focus');
+    focus.setAttribute('data-head', '');
+    focus.setAttribute('aria-live', 'polite');
+    stage.appendChild(focus);
+    var rest = el('div', 'tc-field-foot');
+    rest.setAttribute('data-rest', '');
+    stage.appendChild(rest);
+    root.appendChild(stage);
+
+    var bottom = el('div', 'tc-bottom');
+    var now = el('div', 'tc-now');
+    now.setAttribute('data-now', '');
+    bottom.appendChild(now);
+    var form = el('form', 'tc-cmd');
+    form.setAttribute('role', 'search');
+    var input = el('input');
+    input.type = 'text';
+    input.name = 'q';
+    input.placeholder = 'Ask SILO or tell it what to do';
+    input.setAttribute('aria-label', 'Ask SILO');
+    input.autocomplete = 'off';
+    form.appendChild(input);
+    form.appendChild(el('kbd', null, /Mac|iP/.test(navigator.platform || '') ? '⌘K' : 'Ctrl K'));
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var v = input.value.trim();
+      if (v) ask(v);
+    });
+    bottom.appendChild(form);
+    root.appendChild(bottom);
+
     var banners = el('div');
     root.appendChild(banners);
-    if (LOOP()) {
-      LOOP().mount(stage.querySelector('[data-map]'), {
-        onFocus: function (key) { S.focus = key; S.view = null; render(); },
-        onOpen: function (key) { openStory(key); },
-        // The card's name once it is read; the loop falls back to the
-        // record's own key until then, or for good when it cannot be read.
-        nameOf: function (rec) { var c = S.cards[rec.type + '|' + rec.key]; return c && c.name ? c.name : null; }
+    if (RING()) {
+      RING().mount(ring, {
+        onArea: pressArea,
+        onGap: function (k) { go('gap', k); },
+        // The focus is the rectangle that fits inside the ring, so its
+        // corners never sit on an area's label.
+        onGeo: function (g) {
+          var f = root.querySelector('.tc-focus');
+          if (!f || window.innerWidth <= 760) { if (f) { f.style.width = ''; f.style.maxHeight = ''; } return; }
+          f.style.width = Math.round(Math.min(640, g.rx * 1.34)) + 'px';
+          f.style.maxHeight = Math.round(Math.max(260, g.ry * 1.34)) + 'px';
+        }
       });
-      LOOP().bannersMount(banners, S.company && S.company.id);
     }
+    if (LOOP()) LOOP().bannersMount(banners, S.company && S.company.id, function (key) { go('story', key); });
+
+    document.addEventListener('keydown', function (ev) {
+      if ((ev.metaKey || ev.ctrlKey) && String(ev.key).toLowerCase() === 'k') { ev.preventDefault(); input.focus(); return; }
+      var t = ev.target;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      if (ev.key === 'ArrowRight' && S.mode === 'story') step(1);
+      else if (ev.key === 'ArrowLeft' && S.mode === 'story') step(-1);
+      else if (ev.key === 'Escape' && S.mode !== 'story') go('story', null);
+      else if (ev.key === 'Enter' && (t === document.body || !t)) {
+        var p = S.root.querySelector('[data-head] [data-primary]');
+        if (p) { ev.preventDefault(); p.click(); }
+      }
+    });
   }
 
   /* What changed since the last read: every check that answered (a story left
@@ -1492,7 +1807,7 @@
     if (S.reading) return;
     S.reading = true;
     try {
-      await Promise.all([runChecks(), runPulses()]);
+      await Promise.all([runChecks(), runPulses(), runHandoffs()].concat(Object.keys(S.loops || {}).map(runLoop)));
       announce();
       render();
       await loadCards();
@@ -1517,7 +1832,7 @@
     try {
       await loadAll();
     } catch (e) {
-      S.root.querySelector('[data-stage]').appendChild(el('div', 'tc-empty tc-empty--bad', 'Today could not be read: ' + String((e && e.message) || e)));
+      S.root.querySelector('[data-head]').appendChild(el('div', 'tc-focus-empty tc-focus-empty--bad', 'Today could not be read: ' + String((e && e.message) || e)));
       return;
     }
     render();

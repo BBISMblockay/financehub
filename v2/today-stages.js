@@ -68,16 +68,20 @@
     return { stages: stages, items: items, stuck: stuck, inflight: inflight, total: total, worst: worst, bad: bad };
   }
 
-  function radius(s, max, vertical) {
-    if (!s.n) return vertical ? 8 : 11;
+  function radius(s, max, vertical, strip) {
+    if (!s.n) return vertical || strip ? 7 : 11;
     var r = 20 + 30 * Math.sqrt(s.n / Math.max(1, max));
-    return vertical ? Math.min(28, r * 0.6) : r;
+    return strip ? Math.min(17, r * 0.38) : vertical ? Math.min(28, r * 0.6) : r;
   }
   /* Two ovals: a wide one when the drawing has the room, and a rounder one
    * when it shares the stage with the list, so the nodes stay readable. */
   var WIDE = { w: 780, h: 430, cx: 390, cy: 205, rx: 310, ry: 150 };
   var ROUND = { w: 520, h: 440, cx: 260, cy: 220, rx: 140, ry: 140 };
-  function place(i, n, vertical, G) {
+  /* A strip: the same stages in a row, for a drawing that shares a small
+   * stage with other things. Labels alternate above and below. */
+  var STRIP = { step: 64, h: 132, y: 66 };
+  function place(i, n, vertical, G, strip) {
+    if (strip) return { x: 40 + i * STRIP.step, y: STRIP.y };
     if (vertical) return { x: 64, y: 44 + i * 78 };
     var t = Math.PI + (i / n) * Math.PI * 2 + Math.PI / n;
     return { x: G.cx + G.rx * Math.cos(t), y: G.cy + G.ry * Math.sin(t) };
@@ -90,24 +94,38 @@
     opts = opts || {};
     host.textContent = '';
     var vertical = !!opts.vertical;
-    var n = m.stages.length;
+    var strip = !vertical && !!opts.strip;
+    // In a strip the finished stages fold into one "Done" node at the end:
+    // the row is for where work stands, and it has room for few labels.
+    var stages = m.stages;
+    if (strip) {
+      var fin = m.stages.filter(function (x) { return x.done; });
+      stages = m.stages.filter(function (x) { return !x.done; });
+      if (fin.length) stages = stages.concat([{ key: '', label: 'Done', done: true, late: 0,
+        n: fin.reduce(function (t, x) { return t + x.n; }, 0) }]);
+    }
+    var n = stages.length;
     var G = opts.round ? ROUND : WIDE;
     var H = vertical ? 44 + Math.max(0, n - 1) * 78 + 44 : G.h;
-    var s = svg('svg', { viewBox: vertical ? '0 0 340 ' + H : '0 0 ' + G.w + ' ' + G.h,
-      class: 'ts-loop' + (vertical ? ' ts-loop--v' : opts.round ? ' ts-loop--round' : ''),
+    var SW = 80 + Math.max(0, n - 1) * STRIP.step;
+    var s = svg('svg', { viewBox: strip ? '0 0 ' + SW + ' ' + STRIP.h : vertical ? '0 0 340 ' + H : '0 0 ' + G.w + ' ' + G.h,
+      class: 'ts-loop' + (strip ? ' ts-loop--strip' : vertical ? ' ts-loop--v' : opts.round ? ' ts-loop--round' : ''),
       role: 'group', 'aria-label': 'Stages' }, host);
-    if (vertical) svg('line', { x1: 64, y1: 44, x2: 64, y2: H - 44, class: 'ts-track' }, s);
+    if (strip) {
+      svg('line', { x1: 40, y1: STRIP.y, x2: SW - 40, y2: STRIP.y, class: 'ts-track' }, s);
+      svg('line', { x1: 40, y1: STRIP.y, x2: SW - 40, y2: STRIP.y, class: 'ts-flow' }, s);
+    } else if (vertical) svg('line', { x1: 64, y1: 44, x2: 64, y2: H - 44, class: 'ts-track' }, s);
     else {
       svg('ellipse', { cx: G.cx, cy: G.cy, rx: G.rx, ry: G.ry, class: 'ts-track' }, s);
       svg('ellipse', { cx: G.cx, cy: G.cy, rx: G.rx, ry: G.ry, class: 'ts-flow' }, s);
     }
-    var max = Math.max.apply(null, m.stages.map(function (x) { return x.n; }).concat([1]));
+    var max = Math.max.apply(null, stages.map(function (x) { return x.n; }).concat([1]));
     var positions = {};
-    m.stages.forEach(function (st, i) {
-      var p = place(i, n, vertical, G), r = radius(st, max, vertical) * (opts.round && !vertical ? 0.65 : 1);
+    stages.forEach(function (st, i) {
+      var p = place(i, n, vertical, G, strip), r = radius(st, max, vertical, strip) * (opts.round && !vertical && !strip ? 0.65 : 1);
       positions[st.key] = { x: p.x, y: p.y, r: r };
       var cls = 'ts-st ' + (st.done ? 'ts-st--done' : st.n ? 'ts-st--has' : 'ts-st--none') + (st.key === opts.selected ? ' ts-st--sel' : '');
-      var g = svg('g', { class: cls, tabindex: '0', role: 'button', 'data-stage': st.key,
+      var g = svg('g', { class: cls, tabindex: st.key ? '0' : '-1', role: st.key ? 'button' : 'img', 'data-stage': st.key,
         'aria-pressed': st.key === opts.selected ? 'true' : 'false',
         'aria-label': st.label + ', ' + st.n + (st.late ? ', ' + st.late + ' late' : '') }, s);
       svg('circle', { class: 'ts-dot', cx: p.x, cy: p.y, r: r }, g);
@@ -120,10 +138,10 @@
       num.textContent = String(st.n);
       // Labels go outward: beside a node on the sides of the oval, above or
       // below it at the top and bottom, so neighbours do not collide.
-      var side = vertical ? 1 : (p.x < G.cx - G.rx * 0.55 ? -1 : p.x > G.cx + G.rx * 0.55 ? 1 : 0);
-      var below = p.y >= G.cy - 40;
+      var side = vertical ? 1 : strip ? 0 : (p.x < G.cx - G.rx * 0.55 ? -1 : p.x > G.cx + G.rx * 0.55 ? 1 : 0);
+      var below = strip ? i % 2 === 1 : p.y >= G.cy - 40;
       var lx = vertical ? p.x + r + 16 : side ? p.x + side * (r + 9) : p.x;
-      var ly = vertical || side ? p.y - 1 : (below ? p.y + r + 24 : p.y - r - 30);
+      var ly = vertical || side ? p.y - 1 : (below ? p.y + r + (strip ? 16 : 24) : p.y - r - (strip ? 22 : 30));
       var anchor = side > 0 ? 'start' : side < 0 ? 'end' : 'middle';
       var l = svg('text', { class: 'ts-l', x: lx, y: ly, style: 'text-anchor:' + anchor }, g);
       l.textContent = st.label;
@@ -132,11 +150,11 @@
         var t = svg('text', { class: 'ts-s' + (st.late ? '' : ' ts-s--q'), x: lx, y: ly + 15, style: 'text-anchor:' + anchor }, g);
         t.textContent = sub;
       }
-      var pick = function () { if (opts.onPick) opts.onPick(st.key); };
+      var pick = function () { if (opts.onPick && st.key) opts.onPick(st.key); };
       g.addEventListener('click', pick);
       g.addEventListener('keydown', function (e) { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); pick(); } });
     });
-    if (!vertical) {
+    if (!vertical && !strip) {
       var hub = svg('g', { class: 'ts-hub' }, s);
       svg('text', { class: 'ts-hub-n', x: G.cx, y: G.cy - 7 }, hub).textContent = String(m.stuck);
       svg('text', { class: 'ts-hub-l', x: G.cx, y: G.cy + 19 }, hub).textContent = 'stuck of ' + m.inflight + ' open';
