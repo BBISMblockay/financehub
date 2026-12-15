@@ -3224,26 +3224,6 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
-      # Today, a kept answer is a personal row: only its own person reads,
-      # adds and removes it, in the active company.
-      - name: Execute Today kept answer regressions
-        run: |
-          node --test scripts/tests/silo-today-kept-database.test.mjs
-          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/silo-today-kept-database.test.mjs','utf8');const b=s.split('const MUTS = [')[1].split('];')[0];console.log([...b.matchAll(/'([a-z]+)'/g)].map(m=>m[1]).join(' '))")"
-          echo "mutations: $names"
-          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
-          for m in $names; do
-            out="$(SILO_TODAY_KEPT_MUTATION="$m" node --test scripts/tests/silo-today-kept-database.test.mjs 2>&1)" && rc=0 || rc=$?
-            if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            if printf '%s' "$out" | grep -q 'could not find its target'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
       # A remembered dashboard result was computed under ONE person's RLS, and
       # the refresh runs each report as that person. Both are proved here.
       - name: Execute dashboard result cache regressions
@@ -4566,6 +4546,26 @@ jobs:
       # that matters is F -- a webhook that lands WHILE its day is being
       # rebuilt must survive that rebuild's own success, or today's number
       # stays short until the nightly run with nothing anywhere to show for it.
+      # Today, a kept answer is a personal row: only its own person reads,
+      # adds and removes it, in the active company.
+      - name: Execute Today kept answer regressions
+        run: |
+          node --test scripts/tests/silo-today-kept-database.test.mjs
+          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/silo-today-kept-database.test.mjs','utf8');const b=s.split('const MUTS = [')[1].split('];')[0];console.log([...b.matchAll(/'([a-z]+)'/g)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
+          for m in $names; do
+            out="$(SILO_TODAY_KEPT_MUTATION="$m" node --test scripts/tests/silo-today-kept-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'could not find its target'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
 
   reconcile-end-to-end:
     name: Integration reconcile (end to end)
