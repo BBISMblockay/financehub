@@ -168,7 +168,9 @@ const MUTATIONS = {
   blockapplysays: ['/affiliates/studio-next.js', "  'block-apply': async () => ((S.d?.blocks || []).some((x) => x.active)", "  'block-apply': async () => (true"],
   blockbtnstate: ['/affiliates/studio-next.js', "btn(r.active ? 'Turn off' : 'Turn on', 'block-toggle'", "btn(r.active ? 'On' : 'Off', 'block-toggle'"],
   personnoedit: ['/affiliates/studio-next.js', "  if (r.prospect) return btn('Edit', 'prospect-edit', { id: r.prospect.id }, 'ghost');", ''],
-  sentdmnoemail: ['/affiliates/studio-next.js', '      if (sentDm && !open && (await prospectContact', '      if (false && sentDm && !open && (await prospectContact'],
+  queuenewonly: ['/affiliates/studio-next.js', "    if (row.contact_email && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {", "    if (row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase() && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {"],
+  plemaildrops: ['/affiliates/studio-next.js', "    S.affSel = new Set(ids);\n    // aff-email refuses", "    S.affSel = new Set(ids); S.plSel = new Set();\n    // aff-email refuses"],
+  sentdmnoemail: ['/affiliates/studio-next.js', '      if (sentDm && !open && !emailed && (await prospectContact', '      if (false && sentDm && !open && !emailed && (await prospectContact'],
   affemailjoined: ['/affiliates/studio-next.js', "const affEmailEditable = (a) => a.status === 'invited' && !a.terms_accepted_at;", 'const affEmailEditable = () => true;'],
   affeditlost: ['/affiliates/studio-next.js', "    await updateRows('affiliates', { ...row, changed_by: me.id }, { id });\n    S.editAffiliate = null;", '    S.editAffiliate = null;'],
   nextarmearly: ['/affiliates/studio-next.js', "  if (out.url) {\n    // The sign-in's return page", "  try { sessionStorage.setItem('silo.affiliates.next', '1'); } catch { /* x */ }\n  if (out.url) {\n    // The sign-in's return page"],
@@ -4086,9 +4088,21 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         await pe.click('#personPage [data-act="prospect-edit"][data-id="p-dee"]');
         await pe.waitForSelector('#afDialog #epEmail', { timeout: 5000 });
         await pe.fill('#afDialog #epEmail', 'dee@creator.invalid');
+        // The first queue fails; the email is saved anyway, and Save again
+        // queues it (the email no longer looks "new" by then).
+        await pe.evaluate(() => { window.__FAIL_WRITES__ = [{ table: 'affiliate_outreach_drafts', code: 'XX000', times: 1 }]; });
         await pe.click('#afDialog [data-act="prospect-save"]');
-        await pe.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert'), null, { timeout: 5000 }).catch(() => {});
-        const peMade = await pe.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert').pop());
+        await pe.waitForFunction(() => /could not be queued/.test(document.querySelector('#status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+        R.ok('a failed queue says the email was saved and Save again queues it', /Saved, but their email could not be queued/.test(await pe.evaluate(() => document.querySelector('#status')?.textContent || '')));
+        const peTries = await pe.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert').length);
+        if (!(await pe.$('#afDialog [data-act="prospect-save"]'))) {
+          await pe.click('#personPage [data-act="prospect-edit"][data-id="p-dee"]');
+          await pe.waitForSelector('#afDialog #epEmail', { timeout: 5000 });
+        }
+        await pe.fill('#afDialog #epEmail', 'dee@creator.invalid');
+        await pe.click('#afDialog [data-act="prospect-save"]');
+        await pe.waitForFunction((n) => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert').length > n, peTries, { timeout: 5000 }).catch(() => {});
+        const peMade = await pe.evaluate((n) => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert').slice(n).pop(), peTries);
         const peRow = peMade ? (Array.isArray(peMade.rows) ? peMade.rows[0] : peMade.rows) : null;
         R.ok('Edit with a found email on a DM-only person queues an email to them', !!peRow && peRow.channel === 'email' && peRow.recipient_email === 'dee@creator.invalid'
           && await pe.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q._op === 'update' && q.patch?.contact_email === 'dee@creator.invalid')));
@@ -5108,6 +5122,27 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await uni.waitForTimeout(800);
       R.ok('an old, abandoned sign-in does not move anybody off today\'s Studio', /\/affiliates\/index\.html/.test(uni.url()));
       await uni.close();
+      // Email on affiliates from two programs is refused, and the ticks stay.
+      {
+        const AFFB = '88888888-8888-4888-8888-888888888888';
+        const mix = await suite.open('/v2/affiliates/studio-next.html', { ...uniTables, affiliates: [...tables.affiliates,
+          { id: AFFB, company_entity_id: CO, program_id: PROGB, display_name: 'Bea Beta', contact_email: 'bea@creator.invalid', status: 'active', terms_version_accepted: 2, terms_accepted_at: now, created_at: now }] },
+          { landing: 'home', rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+        mix.on('pageerror', (e) => errors.push(e.message));
+        await closeDialog(mix);
+        await mix.click('#tabs [data-tab="people"]');
+        if (await mix.$('#peopleBody [data-act="people-line"]')) await mix.click('#peopleBody [data-act="people-line"]');
+        await mix.waitForSelector('#peopleTable', { timeout: 5000 });
+        for (const n of ['Pat Trails', 'Bea Beta']) {
+          const k = await mix.$eval(`#peopleTable tr:has-text("${n}")`, (tr) => tr.dataset.key);
+          await mix.click(`#peopleTable [data-act="pl-pick"][data-k="${k}"]`);
+        }
+        await mix.click('#peopleBulk [data-act="pl-bulk-email"]');
+        await mix.waitForTimeout(400);
+        R.ok('Email on two programs\' affiliates is refused and keeps the ticks', /one program at a time/.test(await mix.evaluate(() => document.querySelector('#status')?.textContent || ''))
+          && /2 selected/.test(await text(mix, '#peopleBulk')));
+        await mix.close();
+      }
     }
     // Inbound: someone who found the brand and applied waits on Outreach, not in People.
     const inb = await suite.open('/v2/affiliates/studio-next.html', { ...ctTables, affiliate_prospects: [...ctTables.affiliate_prospects,

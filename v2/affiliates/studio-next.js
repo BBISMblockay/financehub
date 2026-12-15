@@ -6781,8 +6781,10 @@ const A = {
   'pl-bulk-email': async () => {
     const ids = plPicked(plVisible(plRows())).filter((r) => r.affiliate).map((r) => r.affiliate.id);
     S.affSel = new Set(ids);
+    // aff-email refuses a mix of programs; the ticks stay until it opens.
+    const out = await A['aff-email']();
     S.plSel = new Set();
-    return A['aff-email']();
+    return out;
   },
   'pl-platform': ({ k }) => { S.plPlatform = k || ''; S.plShow = 0; render(); return null; },
   'pl-email': () => { S.plEmail = !S.plEmail; S.plShow = 0; render(); return null; },
@@ -7643,17 +7645,21 @@ const A = {
     // A DM already went and nothing is waiting: their next message is an
     // email, written and queued the way any first one is (the same path as
     // "Use email" on a sent DM).
+    // Decided from the messages, not from "the email just changed", so a
+    // Save pressed again after a failed queue still queues it.
     let queued = false;
-    const newEmail = row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase();
-    if (newEmail && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {
+    if (row.contact_email && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {
       const ds = (S.d.drafts || []).filter((r) => r.prospect_id === id);
       const sentDm = ds.some((r) => r.state === 'sent' && isDm(r));
       const open = ds.some((r) => ['draft', 'approved'].includes(r.state));
-      if (sentDm && !open && (await prospectContact({ ...x, ...row }))?.channel === 'email') {
+      const emailed = ds.some((r) => !isDm(r));
+      if (sentDm && !open && !emailed && (await prospectContact({ ...x, ...row }))?.channel === 'email') {
         // The message is written from the record as it is NOW, with the email.
         S.d.prospectById[id] = { ...x, ...row };
         S.lastDraftQueued = null;
-        await A['draft-create']({ id });
+        try { await A['draft-create']({ id }); } catch (e) {
+          throw new Error(`Saved, but their email could not be queued (${e.message || e}). Press Save again to queue it.`);
+        }
         queued = !!S.lastDraftQueued;
       }
     }
