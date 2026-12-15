@@ -25,10 +25,11 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
 const MIGRATION = new URL('../../supabase/migrations/20261215023700_silo_today_cycle.sql', import.meta.url);
+const MIGRATION2 = new URL('../../supabase/migrations/20261215050000_silo_today_cash_unseen.sql', import.meta.url);
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_area_handoffs.sql', import.meta.url);
 
 const MUT = process.env.SILO_AREA_HANDOFFS_MUTATION || '';
-const MUTS = ['noshape', 'writegrant', 'anycompany', 'otherlaunch', 'pastlaunch', 'closedpo', 'zerobalance', 'costall', 'costbycount', 'anylate', 'anylaunch', 'reorderall', 'ctejoin'];
+const MUTS = ['noshape', 'writegrant', 'anycompany', 'otherlaunch', 'pastlaunch', 'closedpo', 'zerobalance', 'costall', 'costbycount', 'anylate', 'anylaunch', 'reorderall', 'ctejoin', 'saysconnected'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -118,6 +119,8 @@ grant select on all tables in schema public to authenticated;
 `);
 
 const MIG = mutate(await readFile(MIGRATION, 'utf8'));
+// The cash wording fix; mutation saysconnected leaves it unapplied.
+const MIG2 = MUT === 'saysconnected' ? 'select 1;' : await readFile(MIGRATION2, 'utf8');
 const handoff = async (from) => (await one(`select query from public.silo_area_handoffs where from_area = $1 and company_entity_id is null`, [from])).query;
 const answer = async (from, company = A) => {
   await db.exec('reset role;');
@@ -131,6 +134,8 @@ test('A  the migration applies, twice', async () => {
   await db.exec('reset role;');
   await db.exec(MIG);
   await db.exec(MIG);
+  await db.exec(MIG2);
+  await db.exec(MIG2);
   const n = await rows('select from_area || \'>\' || to_area as k from public.silo_area_handoffs order by 1');
   assert.deepEqual(n.map((r) => r.k), ['cash>ap', 'cost>close', 'launches>purchasing', 'purchasing>stock'], 'a replay re-ships the same four');
 });
@@ -225,7 +230,11 @@ test('E  purchasing -> stock: an OPEN PO past its date breaks it; a closed one n
 
 test('E  cash -> money owed: a balance nobody reported is not stated, never $0', async () => {
   const P1 = 'd0000000-0000-4000-8000-000000000001', P2 = 'd0000000-0000-4000-8000-000000000002';
-  assert.equal((await answer('cash')).label, 'no bank connected', 'no account at all is said, not hidden');
+  // Under RLS, no account the reader can see is NOT "none connected".
+  const none = await answer('cash');
+  assert.equal(none.state, 'weak', 'no balance to read is said, not hidden');
+  assert.equal(none.label, 'cash not stated', 'never "no bank connected": the reader may just not see it');
+  assert.ok(!/connected/i.test(none.headline), none.headline);
   await reset(`insert into public.plaid_accounts values ('${P1}', '${A}', 'depository', 5000), ('${P2}', '${A}', 'depository', null)`);
   const r = await answer('cash');
   assert.equal(r.state, 'weak');

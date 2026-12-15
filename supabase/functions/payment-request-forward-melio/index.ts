@@ -229,7 +229,11 @@ Deno.serve(async (req: Request) => {
       return new Response(JSON.stringify({ error: 'Not authenticated' }), { status: 401, headers: CORS });
     }
 
-    const { payment_request_id } = await req.json();
+    // `once` (Today's batch forward): refuse a bill already forwarded, closed,
+    // or being forwarded, and CLAIM it before sending so two people pressing
+    // the same bill cannot email the inbox twice. Without it the function
+    // behaves as before (Request Manager's deliberate re-send).
+    const { payment_request_id, once } = await req.json();
     if (!payment_request_id) {
       return new Response(JSON.stringify({ error: 'payment_request_id required' }), { status: 400, headers: CORS });
     }
@@ -278,6 +282,27 @@ Deno.serve(async (req: Request) => {
     }
 
     const sender = await resolveSender(pr.company_entity_id, 'finance_ap', null);
+    // Everything that can fail without sending has run; claim last.
+    let claimed = false;
+    if (once === true) {
+      // One guarded step against the LIVE row (locked): a bill closed or
+      // forwarded since the read above is refused here, never sent.
+      const { data: claim, error: claimErr } = await db.rpc('payment_request_claim_forward', {
+        p_id: payment_request_id, p_company: pr.company_entity_id, p_by: userData.user.id,
+      });
+      if (claimErr) throw claimErr;
+      if (claim !== 'claimed') {
+        const why: Record<string, string> = {
+          closed: 'Not forwarded: this request is closed',
+          forwarded: 'Already forwarded',
+          taken: 'Already forwarded, or being forwarded by someone else',
+          missing: 'Payment request not found',
+        };
+        return new Response(JSON.stringify({ error: why[String(claim)] || 'Not forwarded' }), { status: 409, headers: CORS });
+      }
+      claimed = true;
+    }
+
     const emailSent = await sendEmail(sender, 
       destination.email,
       `${vendorName}${pr.invoice_number ? ` — Invoice ${pr.invoice_number}` : ''} — ${money(pr.amount_due)}`,
@@ -295,6 +320,13 @@ Deno.serve(async (req: Request) => {
     );
 
     if (!emailSent) {
+      // The provider refused the send outright: nothing went out, so the claim
+      // is released and the bill can be forwarded again.
+      if (claimed) {
+        const { error: relErr } = await db.from('payment_request_forward_claims').delete()
+          .eq('payment_request_id', payment_request_id).eq('state', 'sending');
+        if (relErr) console.error('[payment-request-forward-melio] release claim', relErr);
+      }
       return new Response(
         JSON.stringify({ error: RESEND_KEY ? 'Email send failed' : 'RESEND_API_KEY not configured' }),
         { status: 502, headers: CORS },
@@ -302,6 +334,13 @@ Deno.serve(async (req: Request) => {
     }
 
     const now = new Date().toISOString();
+    // Sent: marked FIRST, so a failure in the logging below can never make the
+    // bill look unsent and invite a second email.
+    if (claimed) {
+      const { error: sentErr } = await db.from('payment_request_forward_claims')
+        .update({ state: 'sent', sent_at: now }).eq('payment_request_id', payment_request_id);
+      if (sentErr) console.error('[payment-request-forward-melio] mark claim sent', sentErr);
+    }
     // Preserve the historical Melio timestamp for existing reports and
     // clients. BILL sends are represented only by provider-neutral activity.
     if (destination.provider === 'melio') {
