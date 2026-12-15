@@ -669,7 +669,13 @@
         + (_state.team?.detail || ''));
     }
     if (a.invites_deferred) you('Not now — I will invite people later.');
-    else if (at > stepIndex('team')) you(a.team_said || 'Invite sent.');
+    // `team_said` is written ONLY by the panel that actually creates an
+    // invitation, so it is the one thing here that may say one was sent.
+    // Pressing Continue without sending leaves it unset, and the old
+    // fallback put "Invite sent." in the person's own mouth over an
+    // invitation that does not exist -- the one claim a setup whose whole
+    // promise is "ticked only when SILO has verified it" cannot make.
+    else if (at > stepIndex('team')) you(a.team_said || 'Done with teammates for now.');
 
     if (at >= stepIndex('confirm')) {
       say('Are you done connecting apps and inviting teammates for now?');
@@ -692,6 +698,14 @@
         say('I cannot build a first dashboard from verified data yet. ' + (b.text || '')
           + ' You can leave this and come back — your progress is saved.');
       }
+    }
+    if (_session?.status === 'deferred') {
+      // Saving and leaving the thread untouched read as a dead button: same
+      // message, same chips, a toast that is gone in eight seconds. The pause
+      // is a turn of the conversation like any other.
+      you('I will finish this later.');
+      say('Saved. Nothing is marked complete that I have not verified, and everything you did is kept. '
+        + 'Reopen this page any time and it resumes here.');
     }
     if (_session?.status === 'finished') {
       you('Ready to finish.');
@@ -831,8 +845,13 @@
         chip('Not yet', 'ghost', async () => { setStatus('Left open. Nothing is marked complete.', 'info', 5000); });
       } else {
         chip('Check again', 'ghost', async () => { await refresh(); });
-        chip('Finish later', 'ghost', async () => {
-          if (await saveSession({ status: 'deferred' })) setStatus('Saved. Come back to this page and it resumes here.', 'pos', 8000);
+        // Once it IS deferred the button has nothing left to do, and a chip
+        // that repeats its own last turn reads as a broken one.
+        if (_session?.status !== 'deferred') chip('Finish later', 'ghost', async () => {
+          if (await saveSession({ status: 'deferred' })) {
+            await refresh();
+            setStatus('Saved. Come back to this page and it resumes here.', 'pos', 8000);
+          }
         });
       }
       chip('Back', 'ghost', async () => { if (await saveSession({ step: 'confirm' })) await refresh(); });

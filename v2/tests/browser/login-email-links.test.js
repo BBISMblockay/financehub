@@ -142,7 +142,7 @@ const NEXT = '/v2/company-onboarding.html?invite=abc123';
         await page.evaluate(() => document.getElementById('dlgSignup').open));
       await page.fill('#name3', 'Joel');
       await page.fill('#email3', 'joel@example.com');
-      await page.fill('#password3', 'a-long-enough-passphrase');
+      await page.fill('#password3', 'A-long-enough-passphrase-1!');
       await page.click('#btnSignup');
       await settle(page);
       const text = await status(page);
@@ -161,6 +161,11 @@ const NEXT = '/v2/company-onboarding.html?invite=abc123';
       const rules = await page.textContent('#signupPwRules');
       R.ok('the rules are on screen before the first keystroke', /10 characters/.test(rules || ''), rules);
       R.ok('...including the one nobody could guess', /breach/i.test(rules || ''), rules);
+      // And the classes the server demands, which a passphrase alone does not
+      // satisfy: the rules line advertised "a long phrase" while Supabase was
+      // refusing one for want of a capital (found on a live signup, 2026-12-15).
+      R.ok('...and the character classes it will actually be judged on',
+        /capital letter/.test(rules || '') && /symbol/.test(rules || ''), rules);
       await page.fill('#name3', 'Joel');
       await page.fill('#email3', 'joel@example.com');
       await page.fill('#password3', 'secret123');

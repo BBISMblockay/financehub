@@ -892,6 +892,58 @@ const READY = () => {
       });
       await page.close();
     }
+
+    /* ── passing the teammates step is not sending an invitation ───────────
+       The real signup of 2026-12-15 walked out of this step with "Invite
+       sent." in its own transcript over an invitation nobody created: the
+       fallback line spoke for a person who had only pressed Continue. On a
+       page whose whole promise is that a line is ticked only when SILO has
+       verified it, that is the one sentence it cannot put in their mouth. */
+    /* ── pausing is a turn, not a silent save ──────────────────────────────
+       "Finish later" saved and left the thread exactly as it was: same
+       message, same chips, a toast gone in eight seconds. NOTHING is syncing
+       in this workspace, so no background poll comes along to redraw the page
+       -- which is the state a person who connected nothing is actually in,
+       and the state in which the button looked dead. */
+    console.log('\n── finishing later ──');
+    {
+      const page = await open('/v2/onboarding.html', tables({
+        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'dashboard', answers: { apps_deferred: true, tasks_deferred: true, invites_deferred: true, confirm_said: 'Yes, done for now.' }, first_dashboard_id: null }],
+      }), { ready: READY, rpc: rpcs() });
+      await persistSessions(page);
+      await test('finishing later answers in the conversation, with nothing redrawing it', async () => {
+        await page.$$eval('#chips button', (ns) => { const hit = ns.find((x) => x.textContent === 'Finish later'); if (hit) hit.click(); });
+        await page.waitForFunction(() => /I will finish this later\./.test(document.getElementById('thread').textContent), null, { timeout: 4000 });
+        has(await text(page, '#thread'), 'Reopen this page any time and it resumes here');
+      });
+      await test('and the button that has nothing left to do is gone', async () => {
+        const chips = await page.$$eval('#chips button', (ns) => ns.map((n) => n.textContent));
+        truthy(!chips.includes('Finish later'), 'the chip repeats its own last turn: ' + chips.join(','));
+        truthy(chips.includes('Back'), chips.join(','));
+      });
+      await page.close();
+    }
+
+    console.log('\n── Continue on teammates claims nothing ──');
+    {
+      const page = await open('/v2/onboarding.html', tables({
+        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'team', answers: {}, first_dashboard_id: null }],
+      }), { ready: READY, rpc: rpcs() });
+      await persistSessions(page);
+      await test('Continue on the teammates step never says an invite was sent', async () => {
+        await clickChip(page, 'Continue');
+        await page.waitForFunction(() => document.getElementById('stepPill').textContent === 'confirm', null, { timeout: 10000 });
+        const thread = await text(page, '#thread');
+        truthy(!/Invite sent\./.test(thread), 'the transcript claims an invitation nobody created');
+        has(thread, 'Done with teammates for now.');
+      });
+      await test('and the summary does not tick Teammates on the strength of it', async () => {
+        const rows = await page.$$eval('.onb-sum-row', (ns) => ns.map((n) => n.textContent));
+        const team = rows.find((x) => x.includes('Teammates'));
+        truthy(!team.includes('\u2713'), team);
+      });
+      await page.close();
+    }
     {
       /* The workspace is switched -- in ANOTHER TAB -- after this page has
          booted. company-picker's RPC changes the active workspace for the
