@@ -2,7 +2,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
 const APP_ID = Deno.env.get('TIKTOK_APP_ID') ?? '';
 const APP_SECRET = Deno.env.get('TIKTOK_APP_SECRET') ?? '';
-const SILO_APP_URL = Deno.env.get('SILO_APP_URL') ?? 'https://bbismblockay.github.io/financehub';
+const SILO_APP_URL = Deno.env.get('SILO_APP_URL') ?? 'https://get-silo.com';
 
 Deno.serve(async (req) => {
   const url = new URL(req.url);

@@ -52,6 +52,7 @@ on:
       - 'supabase/migrations/*security_audit_db_hardening.sql'
       - 'supabase/migrations/*integration_bootstrap_jobs.sql'
       - 'supabase/migrations/*mfa_enforcement.sql'
+      - 'supabase/migrations/*connection_expiry_flags.sql'
       - 'supabase/migrations/*developer_api_integration_access.sql'
       # PR1's half, and the copies of the gate it vendors: a change to only a
       # vendored copy would otherwise leave integration-gate.test.mjs unrun,
@@ -321,8 +322,12 @@ on:
       - 'supabase/migrations/20261214160000_silo_today_pulses.sql'
       - 'supabase/migrations/20261214200000_silo_today_pulses_fast.sql'
       - 'scripts/tests/silo-area-handoffs-database.test.mjs'
-      - 'supabase/migrations/20261214235000_silo_today_cycle.sql'
+      - 'supabase/migrations/20261215020000_silo_today_cycle.sql'
       - 'supabase/verify_v2_schema.d/silo_area_handoffs.sql'
+      # Remembered dashboard results (report-result-cache-database.test.mjs).
+      - 'scripts/tests/report-result-cache-database.test.mjs'
+      - 'supabase/migrations/20261214210000_silo_report_result_cache.sql'
+      - 'supabase/verify_v2_schema.d/silo_report_results.sql'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'
       - 'scripts/tests/shopify-customers-consent-database.test.mjs'
@@ -3152,6 +3157,26 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+      # A remembered dashboard result was computed under ONE person's RLS, and
+      # the refresh runs each report as that person. Both are proved here.
+      - name: Execute dashboard result cache regressions
+        run: |
+          node --test scripts/tests/report-result-cache-database.test.mjs
+          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/report-result-cache-database.test.mjs','utf8');const b=s.split('const MUTS = [')[1].split('];')[0];console.log([...b.matchAll(/'([a-z]+)'/g)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
+          for m in $names; do
+            out="$(SILO_REPORT_CACHE_MUTATION="$m" node --test scripts/tests/report-result-cache-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'could not find its target'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
 
       # Today, the business cycle: a hand-off is SQL that runs on every
       # reader's page and draws a break in the business when it answers.
@@ -4241,6 +4266,18 @@ jobs:
           node scripts/tests/mfa-enforcement-database.test.mjs
           for m in any-factor ignore-aal no-storage-check no-headers; do
             if MFA_DB_MUTATION="$m" node scripts/tests/mfa-enforcement-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite"; exit 1
+            fi
+          done
+      # Reconnect flags (20261214220000): the expiry views answer the right
+      # tenant, carry no token value, and the daily watch bells a workspace's
+      # admins once per connection per threshold.
+      - name: Reconnect flags before a grant dies -- migration
+        run: |
+          set -u
+          node scripts/tests/connection-expiry-database.test.mjs
+          for m in access-token-flags no-company-filter platform-open no-threshold-key member-bells negative-days no-grant-generation; do
+            if CONN_EXPIRY_MUTATION="$m" node scripts/tests/connection-expiry-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite"; exit 1
             fi
           done

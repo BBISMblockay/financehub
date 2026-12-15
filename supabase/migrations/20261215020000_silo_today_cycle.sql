@@ -28,7 +28,7 @@
 -- RLS, past the API's 8 s cancel). Measured as a reader on Baseballism
 -- 2026-12-14: 22 ms to 0.7 s each.
 --
--- 20261214235000.
+-- 20261215020000.
 
 create table if not exists public.silo_area_handoffs (
   id uuid primary key default gen_random_uuid(),
@@ -53,7 +53,7 @@ create unique index if not exists silo_area_handoffs_one_per_scope
   on public.silo_area_handoffs (from_area, to_area, coalesce(company_entity_id, '00000000-0000-0000-0000-000000000000'::uuid));
 
 comment on table public.silo_area_handoffs is
-  'Today''s business cycle: per pair of neighbouring areas, a declared SELECT returning one row (state flow|weak|break, label, headline, n, open_href). Runs as the reader through chat_run_readonly_query with {{company}} filled. company_entity_id NULL ships to every workspace; a workspace row overrides it. Written only by migration -- no write policy. 20261214235000.';
+  'Today''s business cycle: per pair of neighbouring areas, a declared SELECT returning one row (state flow|weak|break, label, headline, n, open_href). Runs as the reader through chat_run_readonly_query with {{company}} filled. company_entity_id NULL ships to every workspace; a workspace row overrides it. Written only by migration -- no write policy. 20261215020000.';
 
 alter table public.silo_area_handoffs enable row level security;
 drop policy if exists silo_area_handoffs_select on public.silo_area_handoffs;

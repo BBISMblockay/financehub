@@ -1,4 +1,4 @@
-## Today: the business cycle (20261214235000)
+## Today: the business cycle (20261215020000)
 
 `silo_area_handoffs` holds, per pair of neighbouring business areas, one declared SELECT that measures the
 hand-off between them: one row of `state` (`flow` | `weak` | `break`), `label`, `headline`, `n`, `open_href`.

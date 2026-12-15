@@ -1,0 +1,3 @@
+## `affiliate_messages`: email current affiliates from your own mailbox (20261214230000)
+
+One row per affiliate per press of Send, holding the message exactly as it will be sent. Rows are queued by a program manager as themselves, only to an affiliate of that program who is not terminated, and only to `affiliate_message_address(affiliate_id)`: their contact email, else the payout email they gave at onboarding. State moves `queued -> sending -> sent | failed | unknown` only through `silo_action_affiliate_message_claim` / `_settle`, on the caller's own approved `send_affiliate_message` card. `sent` requires the mailbox's proof. There is no update policy. A queued row may be deleted. One press (`send_group`) holds at most 1,500 rows, enforced by trigger.

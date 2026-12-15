@@ -4,7 +4,7 @@ import { acceptReturnOrigin, mayReconnect, parseOrigins, returnUrl } from './goo
 const CLIENT_ID = Deno.env.get('GOOGLE_CLIENT_ID') ?? '';
 const CLIENT_SECRET = Deno.env.get('GOOGLE_CLIENT_SECRET') ?? '';
 const CALLBACK_URL = 'https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/google-oauth-callback';
-const SILO_APP_URL = Deno.env.get('SILO_APP_URL') ?? 'https://bbismblockay.github.io/financehub';
+const SILO_APP_URL = Deno.env.get('SILO_APP_URL') ?? 'https://get-silo.com';
 // Set together with the SILO Google client's keys; see google-oauth-lib.mjs.
 const REDIRECT_ORIGINS = parseOrigins(Deno.env.get('GOOGLE_OAUTH_REDIRECT_ORIGINS'));
 

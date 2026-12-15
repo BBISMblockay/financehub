@@ -18,7 +18,7 @@ import { createClient } from 'https://esm.sh/@supabase/supabase-js@2';
 
 const CLIENT_ID = Deno.env.get('AMAZON_ADS_CLIENT_ID') ?? '';
 const CLIENT_SECRET = Deno.env.get('AMAZON_ADS_CLIENT_SECRET') ?? '';
-const SILO_APP_URL = Deno.env.get('SILO_APP_URL') ?? 'https://bbismblockay.github.io/financehub';
+const SILO_APP_URL = Deno.env.get('SILO_APP_URL') ?? 'https://get-silo.com';
 const CALLBACK_URL = 'https://mkquclffrvlzyecnabyf.supabase.co/functions/v1/amazon-oauth-callback';
 
 // Amazon's LwA token endpoint is not region-specific ("you can create, verify,

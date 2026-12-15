@@ -1,4 +1,4 @@
-// 20261214235000_silo_today_cycle.sql on real PostgreSQL (PGlite), applied
+// 20261215020000_silo_today_cycle.sql on real PostgreSQL (PGlite), applied
 // twice, the way apply_all_post_merge.sql replays every file.
 //
 // WHY THIS FILE EXISTS. silo_area_handoffs holds SQL that runs on everybody's
@@ -24,7 +24,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
-const MIGRATION = new URL('../../supabase/migrations/20261214235000_silo_today_cycle.sql', import.meta.url);
+const MIGRATION = new URL('../../supabase/migrations/20261215020000_silo_today_cycle.sql', import.meta.url);
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_area_handoffs.sql', import.meta.url);
 
 const MUT = process.env.SILO_AREA_HANDOFFS_MUTATION || '';
@@ -282,5 +282,5 @@ test('G  CI runs this suite and every mutation in it', async () => {
   assert.match(wf, /node --test scripts\/tests\/silo-area-handoffs-database\.test\.mjs/);
   assert.match(wf, /silo-area-handoffs-database\.test\.mjs','utf8'\);const b=s\.split\('const MUTS = \['\)/,
     'the mutation loop reads its names out of this file');
-  assert.match(wf, /- 'supabase\/migrations\/20261214235000_silo_today_cycle\.sql'/, 'and runs when the migration changes');
+  assert.match(wf, /- 'supabase\/migrations\/20261215020000_silo_today_cycle\.sql'/, 'and runs when the migration changes');
 });

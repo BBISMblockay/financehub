@@ -861,6 +861,10 @@ async function loadProgramData() {
     // The Friday auto-pay log (20261203080000). Fail-soft: before the
     // migration there is no table, and Money simply has no auto-pay card.
     autopayRuns: by('affiliate_autopay_runs').order('ran_for_date', { ascending: false }).limit(60),
+    // Emails to current affiliates (20261214230000). Fail-soft: before the
+    // migration there is no table, and Outreach has no Affiliates list.
+    affMessages: by('affiliate_messages').order('created_at', { ascending: false }).limit(2000),
+    affTemplates: by('affiliate_message_templates').order('updated_at', { ascending: false }),
     sends: db.from('affiliate_payout_sends')
       // fee_cents, sent_at and settled_at are what let Money say a payment
       // LANDED and what it cost, rather than only that it was sent, and
@@ -893,6 +897,8 @@ async function loadProgramData() {
     // Before 20261203080000 there is no auto-pay log. An empty list is the
     // right answer then, and Money leaves the card out.
     if (r.error && keys[i] === 'autopayRuns') { d.autopayRuns = []; return; }
+    if (r.error && keys[i] === 'affMessages') { d.affMessages = null; return; }
+    if (r.error && keys[i] === 'affTemplates') { d.affTemplates = []; return; }
     // Before 20261213060000 there are no payout block rules, and no card.
     if (r.error && keys[i] === 'blocks') { d.blocks = null; return; }
     if (r.error && keys[i] === 'blockCandidates') { d.blockCandidates = []; return; }
@@ -3481,6 +3487,127 @@ const headPill = (g) => { const r = shownRow(g); return prospectPill(g.suppresse
 
 // ── Outreach ─────────────────────────────────────────────────────────────
 const JUST_SENT_MS = 60000;
+// ── Email current affiliates (20261214230000) ─────────────────────────────
+// Where an affiliate is written to: their contact email, else the PayPal
+// email they gave at onboarding (Blake 2026-12-14: one who joined by DM is
+// emailed there, never DMed). The database's affiliate_message_address() is
+// the same rule, and refuses a row queued to anything else.
+const AM_CAP = 1500;
+// A v4 id; crypto.randomUUID exists only in a secure context.
+const amUuid = () => (crypto.randomUUID ? crypto.randomUUID()
+  : '10000000-1000-4000-8000-100000000000'.replace(/[018]/g, (c) => (c ^ (crypto.getRandomValues(new Uint8Array(1))[0] & (15 >> (c / 4)))).toString(16)));
+const AM_FIELDS = [['{first_name}', 'first name'], ['{code}', 'code'], ['{link}', 'link']];
+function amAddress(a) {
+  const own = String(a?.contact_email || '').trim().toLowerCase();
+  if (own) return { email: own, paypal: false };
+  const pay = String(S.d?.payEmailByAff?.[a?.id] || '').trim().toLowerCase();
+  return pay ? { email: pay, paypal: true } : { email: '', paypal: false };
+}
+// Their fields, and which ones a message uses that this person lacks.
+function amFill(text, a) {
+  const first = String(a.contact_name || a.display_name || '').trim().split(/\s+/)[0] || '';
+  const code = liveCodeOf(a.id);
+  const store = storeOf(progOf(a));
+  const link = store && code ? affiliateLink(store, code, '/') : null;
+  const vals = { '{first_name}': first || null, '{code}': code, '{link}': link };
+  const missing = [];
+  const out = String(text || '').replace(/\{first_name\}|\{code\}|\{link\}/g, (k) => {
+    if (vals[k] == null) { if (!missing.includes(k)) missing.push(k); return ''; }
+    return vals[k];
+  });
+  return { out, missing };
+}
+// Affiliates of the program on screen who can be written to at all.
+const amPeople = () => (S.d?.affiliates || []).filter((a) => a.status !== 'terminated' && (!prog() || a.program_id === prog().id));
+// Who a send goes to, who is left out, and why.
+function amPlan(ids, subject, body) {
+  const byId = Object.fromEntries((S.d?.affiliates || []).map((a) => [a.id, a]));
+  const go = []; const out = [];
+  for (const id of ids) {
+    const a = byId[id];
+    if (!a || a.status === 'terminated') continue;
+    const addr = amAddress(a);
+    if (!addr.email) { out.push([a, 'no email']); continue; }
+    const sub = amFill(subject, a); const bod = amFill(body, a);
+    const missing = [...new Set([...sub.missing, ...bod.missing])];
+    if (missing.length) { out.push([a, `no ${missing.map((k) => AM_FIELDS.find(([f]) => f === k)?.[1] || k).join(' or ')}`]); continue; }
+    go.push({ a, to: addr.email, subject: sub.out.trim(), body: bod.out });
+  }
+  return { go, out };
+}
+// One silo-action-run call that keeps the status: a refused or unconfirmed
+// send answers 4xx/5xx with a body that still says which.
+async function amCall(body) {
+  const { data: { session: s } } = await db.auth.getSession();
+  const res = await fetch(`${cfg.SUPABASE_URL.replace(/\/$/, '')}/functions/v1/silo-action-run`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', apikey: cfg.SUPABASE_ANON_KEY, Authorization: `Bearer ${s?.access_token || ''}` },
+    body: JSON.stringify(body),
+  });
+  const out = await res.json().catch(() => ({}));
+  return { ok: res.ok, out };
+}
+// Send queued rows one at a time, from one mailbox. Stops when asked, or when
+// SILO refuses to raise a card at all (the next would be refused the same way);
+// whatever is left stays queued for Send the rest.
+async function amRunQueue(ids, conn) {
+  S.amRun = { total: ids.length, sent: 0, failed: 0, unknown: 0, stop: false, why: '' };
+  render();
+  for (const id of ids) {
+    if (S.amRun.stop) break;
+    const card = await amCall({ mode: 'draft', capability: 'send_affiliate_message', target: id, inputs: conn ? { connection_id: conn } : {} });
+    if (!card.ok || !card.out?.action?.id) {
+      if (card.out?.status === 'unknown') { S.amRun.unknown += 1; render(); continue; }
+      S.amRun.why = card.out?.error || card.out?.message || 'SILO could not prepare that send.';
+      break;
+    }
+    const run = await amCall({ action_id: card.out.action.id });
+    if (run.out?.status === 'done') S.amRun.sent += 1;
+    else if (run.out?.status === 'unknown' || run.out?.outcome === 'unconfirmed') S.amRun.unknown += 1;
+    else S.amRun.failed += 1;
+    render();
+  }
+  const r = S.amRun; S.amRun = null;
+  const left = r.total - r.sent - r.failed - r.unknown;
+  return [`Sent ${num(r.sent)} of ${num(r.total)}.`,
+    r.failed ? `${num(r.failed)} did not send; they can be sent again.` : '',
+    r.unknown ? `${num(r.unknown)} not confirmed: check your sent mail.` : '',
+    left ? `${num(left)} not sent yet${r.why ? ` (${r.why.replace(/\.$/, '')})` : ''}: Send the rest is on Outreach ▸ Affiliates.` : ''].filter(Boolean).join(' ');
+}
+const amFrom = () => {
+  const snd = S.sender;
+  const picked = val('amFrom');
+  return picked || snd?.senders?.[0]?.connection_id || snd?.connectionId || '';
+};
+
+// The one composer: who, from which mailbox, the message once, and a
+// preview of the first person's copy.
+function amComposer(sendable) {
+  const d = S.d; const snd = S.sender;
+  const dr = S.amDraft || { subject: '', body: '' };
+  const ids = [...(S.amSel || [])];
+  const plan = amPlan(ids, dr.subject, dr.body);
+  const names = plan.go.slice(0, 8).map(({ a }) => `<span class="af-code-pill">${esc(a.display_name || a.contact_email || '—')}</span>`).join('');
+  const from = (snd?.senders || []).length > 1
+    ? `<select class="bcn-field" id="amFrom">${snd.senders.map((m) => `<option value="${esc(m.connection_id || '')}">${esc(m.label)}</option>`).join('')}</select>`
+    : `<span>${esc(snd?.via || snd?.senders?.[0]?.label || 'No mailbox connected')}</span>`;
+  const tpls = d.affTemplates || [];
+  const first = plan.go[0];
+  const preview = first && (dr.subject || dr.body) ? `<div class="af-am-preview"><div class="af-muted">Preview for ${esc(first.a.display_name || first.to)}</div><strong>${esc(first.subject)}</strong><div class="af-am-text">${esc(first.body)}</div></div>` : '';
+  const left = plan.out.length ? `<div class="af-muted" id="amLeftOut">${num(plan.out.length)} left out: ${plan.out.slice(0, 5).map(([a, why]) => `${esc(a.display_name || '—')} (${esc(why)})`).join(', ')}${plan.out.length > 5 ? ', …' : ''}</div>` : '';
+  const over = plan.go.length > AM_CAP ? `<div class="af-muted">One send reaches at most ${num(AM_CAP)} people.</div>` : '';
+  return `<div class="bcn-card af-am" id="amCompose"><div class="bcn-card-header"><h2>Email ${num(plan.go.length)} affiliate${plan.go.length === 1 ? '' : 's'}</h2><span class="bcn-card-meta">one email each, from your mailbox</span></div><div class="bcn-card-body">
+    ${field('To', `<div class="af-row">${names}${plan.go.length > 8 ? `<span class="af-muted">+${num(plan.go.length - 8)} more</span>` : ''}</div>`)}
+    ${field('From', from)}
+    ${tpls.length ? field('Saved messages', `<select class="bcn-field" id="amTpl"><option value="">Start from a saved message…</option>${tpls.map((t) => `<option value="${esc(t.id)}">${esc(t.subject)}</option>`).join('')}</select>`) : ''}
+    ${field('Subject', input('amSubject', `maxlength="300" value="${esc(dr.subject)}"`))}
+    ${field('Message', `<textarea class="bcn-field" id="amBody" rows="8">${esc(dr.body)}</textarea>`)}
+    <div class="af-row">${AM_FIELDS.map(([k, label]) => btn(`+ ${label}`, 'am-field', { k })).join('')}</div>
+    ${preview}${left}${over}
+    <div class="af-row af-am-foot">${btn('Cancel', 'am-cancel')}${dr.subject && dr.body ? btn('Save message', 'am-tpl-save') : ''}${sendable && plan.go.length && plan.go.length <= AM_CAP && dr.subject.trim() && dr.body.trim() ? btn(`Send ${num(plan.go.length)} ›`, 'am-send', {}, 'primary') : ''}</div>
+  </div></div>`;
+}
+
 function renderOutreach() {
   const d = S.d; const p = prog();
   // Undo is offered for a minute. After that the row belongs to Records, like
@@ -3841,6 +3968,40 @@ function renderOutreach() {
     ['Mark as sent', 'q-msg-sent', 'primary', { confirm: true }],
     ['Export as CSV', 'q-msg-export', 'surface', { confirm: true }],
     ['Delete selected', 'q-msg-del', 'ghost', { confirm: true }]] : [];
+  // Your current affiliates: pick, write once, SILO sends each their own.
+  const amRows = d.affMessages || [];
+  const amLast = {};
+  for (const m of amRows) if (m.state === 'sent' && !amLast[m.affiliate_id]) amLast[m.affiliate_id] = m.sent_at;
+  const amList = amPeople();
+  if (!S.amSel) S.amSel = new Set();
+  for (const id of [...S.amSel]) if (!amList.some((a) => a.id === id)) S.amSel.delete(id);
+  const amPending = amRows.filter((m) => m.state === 'queued' && m.created_by === me.id);
+  const amView = () => {
+    const snd = S.sender;
+    const sendable = canMail(snd);
+    const progress = S.amRun ? `<div class="af-mailbox" id="amProgress"><div class="af-mailbox-row"><span>Sending <strong>${num(S.amRun.sent + S.amRun.failed + S.amRun.unknown)} of ${num(S.amRun.total)}</strong>${S.amRun.failed ? ` · ${num(S.amRun.failed)} did not send` : ''}${S.amRun.unknown ? ` · ${num(S.amRun.unknown)} not confirmed` : ''}</span>${pill('Sending', 'warn')}<span class="af-mailbox-acts">${btn('Stop', 'am-stop')}</span></div></div>` : '';
+    // Which mailbox the rest go from is asked again, never assumed: the
+    // first press's choice was not kept, and with two mailboxes a silent
+    // default would send from one nobody picked.
+    // One mailbox: the button names it, so a resume never sends from a
+    // mailbox the person did not see (the first one may have been removed).
+    const amSoleLabel = () => esc(snd?.senders?.[0]?.label || snd?.via || 'your mailbox');
+    const restFrom = (snd?.senders || []).length > 1
+      ? `<select class="bcn-field" id="amRestFrom" aria-label="Send from"><option value="">Send from…</option>${snd.senders.map((m) => `<option value="${esc(m.connection_id || '')}">${esc(m.label)}</option>`).join('')}</select>`
+      : '';
+    const rest = !S.amRun && amPending.length ? `<div class="af-mailbox" id="amRest"><div class="af-mailbox-row"><span><strong>${num(amPending.length)}</strong> not sent yet from an earlier send</span>${pill('Waiting', 'warn')}<span class="af-mailbox-acts">${sendable ? restFrom : ''}${btn('Discard', 'am-discard', {}, 'ghost', { confirm: true, confirmText: 'Click again: they will not be sent' })}${sendable ? btn(`Send the rest ${num(amPending.length)}${restFrom ? '' : ` from ${amSoleLabel()}`}`, 'am-rest', {}, 'primary') : ''}</span></div></div>` : '';
+    const compose = S.amCompose && !S.amRun ? amComposer(sendable) : '';
+    const active = amList.filter((a) => a.status === 'active');
+    const head = MANAGE ? `<div class="af-ctl">${S.amSel.size ? `<span class="af-mono">${num(S.amSel.size)} selected</span>` : ''}${active.length ? btn(`All ${num(active.length)} active`, 'am-pick-active') : ''}${S.amSel.size ? btn('Clear', 'am-pick-none') : ''}<span class="af-ctl-gap"></span>${S.amSel.size ? btn(`Email ${num(S.amSel.size)} ›`, 'am-compose', {}, 'primary') : ''}</div>` : '';
+    const rows = table([
+      ...(MANAGE ? [{ h: '', f: (a) => `<input type="checkbox" class="af-pick" data-act="am-pick" data-id="${esc(a.id)}" aria-label="Select ${esc(a.display_name || 'affiliate')}"${S.amSel.has(a.id) ? ' checked' : ''} />` }] : []),
+      { left: true, h: 'Affiliate', f: (a) => { const ad = amAddress(a); return `${esc(a.display_name || '—')}<div class="af-muted">${ad.email ? `${esc(ad.email)}${ad.paypal ? ' · PayPal email' : ''}` : 'No email'}</div>`; } },
+      { left: true, h: 'Code', f: (a) => esc(liveCodeOf(a.id) || '—') },
+      { left: true, h: 'Status', f: (a) => statusPill(a.status) },
+      { h: 'Last email', f: (a) => (amLast[a.id] ? esc(fmtDate(amLast[a.id])) : '—') },
+    ], amList, 'No affiliates in this program yet.');
+    return surface('Affiliates', `${mailStrip()}${progress}${rest}${compose}${head}${rows}`, `${num(amList.length)} in this program`);
+  };
   // One list at a time, picked from chips. Secondary views (the templates and
   // SILO's own emails) have no chip of their own: they open from the ··· menu
   // and show a chip only while they are the one on screen.
@@ -3848,6 +4009,8 @@ function renderOutreach() {
     // The line is the tab. Applicants are cards in it, so the Applied chip is
     // gone (Blake 2026-12-11: fewer places to hop between).
     ['lane', 'Outreach', lane.length, laneView],
+    // Before 20261214230000 there is no table, so no list (affMessages null).
+    ['affiliates', 'Affiliates', amList.length, amView, d.affMessages === null || !MANAGE],
     // Every list and bulk action Outreach had, exactly as it was: the channel
     // chips, the AI hand-off, Queue to send, Mark as sent, the CSV export and
     // Delete. It opens from the ··· menu, which is where the mockup put it.
@@ -3879,6 +4042,12 @@ function renderOutreach() {
   // Sent, outcomes and export batches live on Records, not here: this
   // registers that Records group and renders nothing on Outreach.
   more('Message history', [
+    d.affMessages && d.affMessages.length ? card('Emails to affiliates', table([
+      { left: true, h: 'Affiliate', f: (m) => `${esc((d.affiliates || []).find((a) => a.id === m.affiliate_id)?.display_name || m.recipient_email)}<div class="af-muted">${esc(m.recipient_email)}</div>` },
+      { left: true, h: 'Subject', f: (m) => esc(m.subject) },
+      { left: true, h: 'State', f: (m) => pill(m.state === 'unknown' ? 'not confirmed' : m.state, m.state === 'sent' ? 'pos' : m.state === 'queued' || m.state === 'sending' ? '' : 'warn') },
+      { h: 'When', f: (m) => esc(fmtTime(m.sent_at || m.created_at)) },
+    ], d.affMessages.slice(0, 50), 'Nothing sent yet.'), `${num(d.affMessages.filter((m) => m.state === 'sent').length)} sent`) : '',
     card('Sent and outcomes', itemList(byState(['sent', 'replied', 'declined', 'bounced', 'signed_up']), (x) => `<article class="af-item af-item--compact" role="listitem"><div class="af-item-body"><div class="af-item-head">${who(x)} ${statusPill(x.state)}</div><div class="af-muted">Marked ${fmtTime(x.sent_marked_at)}${x.sent_via_app ? ` · via ${esc(x.sent_via_app)}` : ''}</div>${x.sent_evidence ? `<div class="af-kv-line">${esc(x.sent_evidence)}</div>` : ''}</div>${MANAGE && x.state === 'sent' ? `<div class="af-item-foot"><div class="af-actions">${btn('Asked to stop', 'draft-optout', { id: x.id }, 'danger', { confirm: true })}</div></div>` : ''}</article>`, 'Nothing sent yet.')),
     card('Export batches', itemList(d.batches, (b) => {
       // No fingerprint means the file was never built: the messages are
@@ -4858,7 +5027,7 @@ function renderAffiliates() {
   const affPick = (a) => (MANAGE ? `<input type="checkbox" class="af-pick" data-act="aff-pick" data-id="${esc(a.id)}" aria-label="Select ${esc(a.display_name || 'affiliate')}"${S.affSel.has(a.id) ? ' checked' : ''} />` : '');
   const allPicked = !!affVisible.length && affVisible.every((a) => S.affSel.has(a.id));
   const affBulk = MANAGE && S.affSel.size
-    ? `<span class="af-mono">${num(S.affSel.size)} selected</span>${canPause ? btn(`Pause ${num(canPause)}`, 'aff-bulk-status', { s: 'paused' }, 'primary') : ''}${canResume ? btn(`Resume ${num(canResume)}`, 'aff-bulk-status', { s: 'active' }, canPause ? 'surface' : 'primary') : ''}${canPause || canResume ? btn('Schedule\u2026', 'aff-schedule') : ''}${btn('Clear', 'aff-select-none')}`
+    ? `<span class="af-mono">${num(S.affSel.size)} selected</span>${canPause ? btn(`Pause ${num(canPause)}`, 'aff-bulk-status', { s: 'paused' }, 'primary') : ''}${canResume ? btn(`Resume ${num(canResume)}`, 'aff-bulk-status', { s: 'active' }, canPause ? 'surface' : 'primary') : ''}${canPause || canResume ? btn('Schedule\u2026', 'aff-schedule') : ''}${d.affMessages !== null ? btn(`Email ${num(S.affSel.size)}`, 'aff-email') : ''}${btn('Clear', 'aff-select-none')}`
     : '';
   const affChips = endedP.length ? [['current', 'Current', currentP.length], ['ended', 'Ended', endedP.length]].map(([f, label, n]) => `<button type="button" class="bcn-btn af-filter-chip${f === (S.affFilter === 'ended' ? 'ended' : 'current') ? ' af-filter-chip--on bcn-btn--primary' : ''}" data-act="aff-filter" data-f="${f}">${label} <span class="af-mono">${num(n)}</span></button>`).join('') : '';
   const affEmpty = S.affFilter === 'ended' ? 'No ended affiliates.' : endedP.length ? 'No current affiliates. Ended ones are under Ended.' : 'No affiliates yet. They appear here when someone you invite opens their signup link.';
@@ -5214,7 +5383,7 @@ function renderPayoutsTab({ quiet = false } = {}) {
 // button never appears on a rail that is in fact connected.
 // Actions that can change stored state and then fail. The page re-reads after
 // one, so the buttons describe the database and not what was true before.
-const RELOAD_AFTER_FAILURE = new Set(['pp-send', 'pp-send-all', 'pp-refresh', 'lane-send']);
+const RELOAD_AFTER_FAILURE = new Set(['pp-send', 'pp-send-all', 'pp-refresh', 'lane-send', 'am-send', 'am-rest']);
 
 function payConnLive(conn) {
   return Boolean(conn && conn.is_active !== false && conn.credentials_set);
@@ -7231,6 +7400,93 @@ const A = {
   },
   'aff-pick': ({ id }) => { if (S.affSel.has(id)) S.affSel.delete(id); else S.affSel.add(id); render(); return null; },
   'aff-select-none': () => { S.affSel.clear(); render(); return null; },
+  // ── Email current affiliates ──
+  'am-pick': ({ id }) => { if (S.amSel.has(id)) S.amSel.delete(id); else S.amSel.add(id); render(); return null; },
+  'am-pick-none': () => { S.amSel.clear(); render(); return null; },
+  // Active only: a paused affiliate's code does not work, so they are not
+  // ticked for them (Blake 2026-12-14), though they can be ticked by hand.
+  'am-pick-active': () => { for (const a of amPeople()) if (a.status === 'active') S.amSel.add(a.id); render(); return null; },
+  'am-compose': () => { S.amCompose = true; S.amDraft = S.amDraft || { subject: '', body: '' }; render(); $('amSubject')?.focus(); return null; },
+  'am-cancel': () => { S.amCompose = false; S.amDraft = null; render(); return null; },
+  'am-field': ({ k }) => {
+    const el = $('amBody');
+    const at = el ? el.selectionStart ?? el.value.length : 0;
+    const body = (S.amDraft?.body ?? '');
+    S.amDraft = { ...(S.amDraft || { subject: '' }), body: `${body.slice(0, at)}${k}${body.slice(at)}` };
+    render();
+    return null;
+  },
+  'am-tpl-save': async () => {
+    const dr = S.amDraft || {};
+    if (!String(dr.subject || '').trim() || !String(dr.body || '').trim()) throw new Error('Write a subject and a message first.');
+    const p = prog();
+    if (!p) throw new Error('Pick a program first.');
+    must(await db.from('affiliate_message_templates').insert({ company_entity_id: CO, program_id: p.id, subject: dr.subject.trim(), body: dr.body, created_by: me.id }));
+    S.d.affTemplates = [{ id: 'new', subject: dr.subject.trim(), body: dr.body }, ...(S.d.affTemplates || [])];
+    setStatus('Saved. It is under Saved messages next time.', 'pos', 4000);
+    render();
+    return null;
+  },
+  'am-send': async () => {
+    const dr = S.amDraft || {};
+    const plan = amPlan([...(S.amSel || [])], dr.subject || '', dr.body || '');
+    if (!plan.go.length) throw new Error('Nobody selected can be emailed.');
+    if (plan.go.length > AM_CAP) throw new Error(`One send reaches at most ${num(AM_CAP)} people.`);
+    if (!canMail(S.sender)) throw new Error('Connect your mailbox first.');
+    // Rows already waiting are sent or discarded first: a second press must
+    // never queue the same people twice.
+    const waiting = (S.d.affMessages || []).filter((m) => m.state === 'queued' && m.created_by === me.id).length;
+    if (waiting) throw new Error(`${num(waiting)} from an earlier send are still waiting: send or discard them first.`);
+    const conn = amFrom();
+    const group = amUuid();
+    const rows = plan.go.map(({ a, to, subject, body }) => ({
+      id: amUuid(), company_entity_id: CO, program_id: a.program_id, affiliate_id: a.id, send_group: group,
+      recipient_email: to, subject, body, created_by: me.id,
+    }));
+    // Queued first, all of them: a closed tab then leaves Send the rest.
+    // A batch that fails takes the batches before it back out, so nothing
+    // of this press is left queued and a retry starts clean. If even that
+    // fails, the reload after the error shows them as Send the rest.
+    try {
+      for (let i = 0; i < rows.length; i += 200) must(await db.from('affiliate_messages').insert(rows.slice(i, i + 200)));
+    } catch (e) {
+      try { must(await db.from('affiliate_messages').delete().eq('send_group', group).eq('state', 'queued').eq('company_entity_id', CO)); } catch { /* shown as Send the rest */ }
+      throw e;
+    }
+    S.amCompose = false; S.amDraft = null; S.amSel.clear();
+    return amRunQueue(rows.map((r) => r.id), conn);
+  },
+  'am-rest': async () => {
+    const ids = (S.d.affMessages || []).filter((m) => m.state === 'queued' && m.created_by === me.id).map((m) => m.id).reverse();
+    if (!ids.length) return 'Nothing is waiting.';
+    if (!canMail(S.sender)) throw new Error('Connect your mailbox first.');
+    const many = (S.sender?.senders || []).length > 1;
+    const conn = many ? val('amRestFrom') : amFrom();
+    if (many && !conn) throw new Error('Choose which mailbox the rest go from.');
+    return amRunQueue(ids, conn);
+  },
+  'am-stop': () => { if (S.amRun) S.amRun.stop = true; return null; },
+  'am-discard': async () => {
+    const ids = (S.d.affMessages || []).filter((m) => m.state === 'queued' && m.created_by === me.id).map((m) => m.id);
+    for (let i = 0; i < ids.length; i += 200) must(await db.from('affiliate_messages').delete().in('id', ids.slice(i, i + 200)).eq('company_entity_id', CO));
+    return `Discarded ${num(ids.length)}. Nothing was sent to them.`;
+  },
+  // From People: the picked affiliates, on Outreach, with the message open.
+  // One program at a time, because a message's code and link are a program's.
+  'aff-email': async () => {
+    const picked = (S.d.affiliates || []).filter((a) => S.affSel.has(a.id) && a.status !== 'terminated');
+    const progs = [...new Set(picked.map((a) => a.program_id))];
+    if (!picked.length) throw new Error('Pick the affiliates to email first.');
+    if (progs.length > 1) throw new Error('Pick affiliates from one program at a time: each email carries that program’s code and link.');
+    S.programId = progs[0]; if ($('programSel')) $('programSel').value = progs[0];
+    S.amSel = new Set(picked.map((a) => a.id));
+    S.amCompose = true; S.amDraft = S.amDraft || { subject: '', body: '' };
+    S.commsTab = 'affiliates';
+    await goTab('comms');
+    render();
+    workflowFocusTab('comms');
+    return null;
+  },
   'aff-select-all': () => {
     const ids = S.affViewIds || [];
     if (ids.every((x) => S.affSel.has(x))) S.affSel.clear(); else for (const x of ids) S.affSel.add(x);
@@ -7948,6 +8204,18 @@ $('btnNewProgram').addEventListener('click', () => A['new-program']());
 // refresh): it is kept per card until it is used.
 document.addEventListener('input', (e) => {
   if (e.target?.id === 'laneEmail') S.laneEmailDraft = { k: e.target.dataset.k, v: e.target.value };
+  if (e.target?.id === 'amSubject' || e.target?.id === 'amBody') {
+    S.amDraft = { subject: $('amSubject')?.value ?? '', body: $('amBody')?.value ?? '' };
+    clearTimeout(amPreviewTimer);
+    amPreviewTimer = setTimeout(() => { const at = document.activeElement?.id; const pos = document.activeElement?.selectionStart; render(); const el = at && $(at); if (el) { el.focus(); try { el.setSelectionRange(pos, pos); } catch { /* select */ } } }, 400);
+  }
+});
+let amPreviewTimer = null;
+// A saved message fills the composer.
+document.addEventListener('change', (e) => {
+  if (e.target?.id !== 'amTpl' || !e.target.value) return;
+  const t = (S.d?.affTemplates || []).find((x) => x.id === e.target.value);
+  if (t) { S.amDraft = { subject: t.subject, body: t.body }; render(); }
 });
 // Typing redraws the tab a beat after the last key; Escape clears it.
 let findTimer = null;

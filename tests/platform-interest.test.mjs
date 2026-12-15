@@ -38,6 +38,7 @@ async function openAdmin(options = {}) {
       const builder = {
         select(columns) { query.columns = columns; return builder; },
         eq(column, value) { query.filters.push([column, value]); return builder; },
+        in(column, values) { query.filters.push([column, values]); return builder; },
         order(column, options) { query.orders.push([column, options]); return builder; },
         update(values) { query.update = values; return builder; },
         async range(start, end) {
