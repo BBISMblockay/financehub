@@ -23,3 +23,17 @@ connector needs it, so the browser suite now checks it as source — against the
 SERVED page, not the file on disk, or a mutation could never reach it — and the
 `launch-gate-dead` mutation proves the check bites. `snap-unlaunched` proves the
 launch itself: put the entry back and a workspace with no opt-in loses the card.
+
+**One defect this change would have caused, found in review and fixed with
+it.** `onboarding_sessions.answers.apps_cursor` is an INDEX into
+`APP_STEPS`, so inserting Snapchat Ads after TikTok shifts every app after it
+down one and the stored cursor lands back on one the person already walked
+past — re-asking it. One live session sat exactly there. `appsWalk()` in
+`v2/onboarding.html` now steps over an app this person has ALREADY ANSWERED as
+well as one that is connected, reading their own words out of `apps_answers`,
+which is keyed by app and so survives any change to the list; the next
+connector costs nobody a repeated question. A stepped-over app they answered
+reads back as the exchange they had, never as "already connected", which SILO
+cannot see and they did not say. `Back` now drops that app's stored answer,
+because going back to an app means re-answering it and the walk would
+otherwise carry them straight forward again.

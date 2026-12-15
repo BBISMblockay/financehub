@@ -542,7 +542,17 @@
   function appsWalk() {
     const from = appCursor();
     let i = from;
-    while (i < APPS.length && appStateOf(APPS[i].key) === 'connected') i++;
+    /* Stepped over for either of two reasons: the app is connected, or this
+       person has ALREADY ANSWERED it.
+       The stored cursor is an INDEX into APP_STEPS, so adding a connector in
+       the middle of that list shifts every app after it by one and the cursor
+       lands back on one the person walked past -- which is exactly what
+       happened when Snapchat Ads was added after TikTok on 2026-12-15. Their
+       own words are stored per KEY (`apps_answers`), so the walk reads those
+       instead of trusting the index, and the next connector costs nobody a
+       repeated question. */
+    while (i < APPS.length
+      && (appStateOf(APPS[i].key) === 'connected' || appSaid(APPS[i].key))) i++;
     return { from, passed: APPS.slice(from, i), current: i < APPS.length ? APPS[i] : null, index: i };
   }
 
@@ -608,7 +618,16 @@
       // Apps that were connected while the person was away, or in one visit to
       // Integrations. Said, not asked.
       for (const app of walk.passed) {
-        say(app.label + ' is already connected' + (appDetailOf(app.key) ? ': ' + appDetailOf(app.key) : '') + '. Nothing to do there.');
+        // An app the person answered reads back as the exchange they had, the
+        // same as one before the cursor -- never as "already connected",
+        // which would be a thing SILO cannot see and they did not say.
+        const said = appSaid(app.key);
+        if (said) {
+          say('Let\u2019s connect ' + app.label + '. ' + app.why);
+          you(said);
+        } else {
+          say(app.label + ' is already connected' + (appDetailOf(app.key) ? ': ' + appDetailOf(app.key) : '') + '. Nothing to do there.');
+        }
         if (app.key === 'shopify') shopifyData();
       }
       if (!done && walk.current) {
@@ -751,7 +770,15 @@
       });
       chip('Back', 'ghost', async () => {
         const back = appCursor() - 1;
-        if (back >= 0) { if (await saveSession({ answers: { apps_cursor: back } })) await refresh(); return; }
+        if (back >= 0) {
+          /* Going back to an app means re-answering it, so its stored answer
+             is dropped -- otherwise the walk, which steps over anything
+             already answered, would carry them straight forward again. */
+          const said = { ...(answers().apps_answers || {}) };
+          delete said[APPS[back].key];
+          if (await saveSession({ answers: { apps_cursor: back, apps_answers: said } })) await refresh();
+          return;
+        }
         if (await saveSession({ step: 'billing' })) await refresh();
       });
     } else if (step === 'tasks') {

@@ -432,6 +432,39 @@ const READY = () => {
     }
 
     {
+      /* A cursor that has been SHIFTED by a new connector joining the list.
+       *
+       * `apps_cursor` is an index, so adding a platform in the middle of
+       * APP_STEPS moves every app after it down one and the stored cursor
+       * points at an app this person already walked past. The walk must read
+       * their own stored words and go forward, never re-ask what they
+       * answered -- and must not claim an app they declined is connected. */
+      const answered = {};
+      for (const step of APP_STEPS.slice(0, cursorOf('tiktok_ads') + 1)) {
+        answered[step.key] = 'We don\u2019t use ' + step.label + '.';
+      }
+      const landedOn = APP_STEPS[cursorOf('tiktok_ads')];
+      const next = APP_STEPS[cursorOf('tiktok_ads') + 1];
+      const page = await open('/v2/onboarding.html', tables({
+        onboarding_sessions: [{
+          id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'apps',
+          // Deliberately BEHIND where they got to, as a list insertion leaves it.
+          answers: { apps_cursor: cursorOf(landedOn.key), apps_answers: answered },
+          first_dashboard_id: null,
+        }],
+      }), { ready: READY, rpc: rpcs() });
+      await persistSessions(page);
+      await test('an app already answered is not asked again when the list shifts under the cursor', async () => {
+        const body = await text(page, '#thread');
+        has(body, 'We don\u2019t use ' + landedOn.label + '.');
+        has(body, 'Let\u2019s connect ' + next.label + '.');
+        truthy(!body.includes(landedOn.label + ' is already connected'),
+          'an app the person declined must never be read back as connected');
+      });
+      await page.close();
+    }
+
+    {
       /* The end of the walk: PayPal, which is connected somewhere else and
          whose real blocker is PayPal's own approval, not SILO. */
       const page = await open('/v2/onboarding.html', tables({
