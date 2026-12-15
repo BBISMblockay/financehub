@@ -63,18 +63,14 @@
 .tc-pop-foot { font-size: 10.5px; color: var(--bcn-ink-3); padding: 8px 11px 4px; }
 
 /* -------------------------------------------------------------- the field */
-.tc-field { position: relative; flex: 1; min-height: 0; }
-.tc-ringhost { position: absolute; inset: 0; }
-.tc-focus {
-  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); z-index: 2;
-  width: min(620px, 54%); max-height: 64%; overflow: hidden;
-  padding: 4px; display: flex; flex-direction: column;
-}
-/* The focus never outgrows the ring: its evidence gives up height and
- * scrolls inside its sheet, so the press under it is always in view. */
-.tc-focus > * { display: flex; flex-direction: column; min-height: 0; }
-.tc-focus .tc-sheet, .tc-focus .ts-area { min-height: 0; overflow-y: auto; scrollbar-width: thin; flex: 0 1 auto; }
-.tc-focus .tc-row, .tc-focus .tc-nav, .tc-focus .tc-ctx, .tc-focus .tc-back, .tc-focus .tc-focus-top { flex: none; }
+.tc-field { position: relative; flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(200px, 44%) minmax(0, 1fr); }
+.tc-ringhost { position: relative; min-height: 0; }
+/* The work sits BELOW the ring, full width: the story's words and its press
+ * on the left, its evidence on the right. The ring is the map, never the desk. */
+.tc-focus { position: relative; z-index: 2; min-height: 0; overflow: hidden; padding: 16px 22px 8px; border-top: 1px solid var(--bcn-border); }
+.tc-focus > * { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.2fr); grid-template-rows: repeat(7, auto) minmax(0, 1fr); column-gap: 32px; height: 100%; min-height: 0; }
+.tc-focus > * > * { grid-column: 1; }
+.tc-focus > * > .tc-sheet, .tc-focus > * > .ts-area { grid-column: 2; grid-row: 1 / -1; align-self: stretch; min-height: 0; max-height: 100%; overflow-y: auto; scrollbar-width: thin; }
 .tc-focus::-webkit-scrollbar { display: none; }
 .tc-field-foot { position: absolute; left: 0; bottom: 0; z-index: 2; }
 .tc-field-foot .tc-quiet { margin: 0; }
@@ -226,7 +222,7 @@
 .tr-tone--warn.tr-area--on .tr-dot { fill: var(--bcn-warn); }
 .tr-tone--neg .tr-v { fill: var(--bcn-neg); }
 .tr-area--small .tr-dot { stroke-opacity: .6; }
-.tr-area--clear .tr-dot, .tr-area--live .tr-dot { fill: var(--bcn-pos); stroke: var(--bcn-pos); stroke-width: 0; }
+.tr-area--clear .tr-dot, .tr-area--live .tr-dot { fill: var(--bcn-pos-soft); stroke: var(--bcn-pos); stroke-width: 1.5; }
 .tr-area--live .tr-v { fill: var(--bcn-pos); font-weight: 600; }
 .tr-area--left .tr-dot { stroke: var(--bcn-ink-3); stroke-width: 1.5; }
 .tr-area--reading .tr-dot { stroke: var(--bcn-ink-3); animation: tr-breathe 1.6s ease-in-out infinite; }
@@ -262,7 +258,9 @@
   .tc-ringhost { position: static; order: 2; }
   .tr-ring { display: none; }
   .tr-list { display: block; margin: 0; padding: 0; border-top: 1px solid var(--bcn-border); }
-  .tc-focus { position: static; transform: none; width: auto; max-height: none; overflow: visible; padding: 8px 0 0; order: 1; }
+  .tc-focus { position: static; transform: none; width: auto; max-height: none; overflow: visible; padding: 8px 0 0; order: 1; border-top: 0; }
+  .tc-focus > * { display: flex; flex-direction: column; height: auto; }
+  .tc-focus > * > .tc-sheet, .tc-focus > * > .ts-area { max-height: none; }
   .tc-field-foot { position: static; order: 3; }
   .tc-headline { font-size: 23px; }
   .tc-gain { margin-left: 0; width: 100%; }
@@ -431,5 +429,26 @@
 @media (min-width: 761px) and (max-height: 760px) {
   .tc-focus .tc-headline { font-size: 20px; }
 }
-.tr-logo-ring { fill: var(--bcn-surface); stroke: var(--bcn-border); stroke-width: 1; }
+.tr-co { font: 700 22px var(--bcn-font); fill: var(--bcn-ink-4); letter-spacing: -.01em; }
+.tr-ic { fill: none; stroke: var(--bcn-ink-3); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.tr-tone--neg .tr-ic { stroke: var(--bcn-neg); }
+.tr-tone--warn .tr-ic, .tr-area--loop .tr-ic, .tr-area--unread .tr-ic { stroke: var(--bcn-warn); }
+.tr-area--clear .tr-ic, .tr-area--live .tr-ic { stroke: var(--bcn-pos); }
+.tr-area--blind .tr-ic, .tr-area--small .tr-ic { stroke: var(--bcn-ink-4); }
+.tr-tone--neg.tr-area--on .tr-ic, .tr-tone--warn.tr-area--on .tr-ic { stroke: var(--bcn-bg); }
 .tr-logo { pointer-events: none; }
+/* The trade-off reads as a quieter second line, not a continuation of the
+ * headline; and the evidence keeps a floor of height, so a long sentence
+ * never squeezes it to a sliver. */
+.tc-focus .tc-trade { display: block; font-size: 15px; line-height: 1.4; letter-spacing: 0; margin-top: 6px; }
+.tc-focus .tc-headline--long { font-size: clamp(18px, 1.45vw, 21px); }
+.tc-focus .tc-headline { margin-bottom: 12px; }
+/* Under the ring the press and its alternatives keep to one line: the
+   alternatives give up width, the press never does. */
+@media (min-width: 761px) {
+  .tc-focus > * > .tc-row { flex-wrap: nowrap; min-width: 0; overflow: hidden; }
+  .tc-focus > * > .tc-row > * { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tc-focus > * > .tc-row > [data-primary] { flex: none; }
+  /* The story's picture has the room under the ring: draw it at size. */
+  .tc-focus .tc-viz { max-height: 300px; }
+}
