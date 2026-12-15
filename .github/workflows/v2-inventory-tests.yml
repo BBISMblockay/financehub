@@ -188,7 +188,7 @@ jobs:
           area shared '^(v2/(silo-chrome|nav-config|v2-shell|avatar|silo-date-range|billing-gate)\.js|v2/[A-Za-z0-9_-]+\.css|pages/(config|mfa)\.js|v2/tests/(lib|run\.js|package)|package(-lock)?\.json|\.github/workflows/v2-inventory-tests\.yml)'
 
           area affiliates   '^(v2/affiliates/|v2/settings-company\.html|v2/tests/browser/affiliate-)'
-          area billing      '^(v2/billing|v2/shopify-install\.html|v2/integrations\.html|v2/tasks\.html|v2/tests/browser/(pay-gate-ui|shopify-install-continue|shopify-plan-return)\.)'
+          area billing      '^(v2/billing|v2/shopify-install\.html|v2/integrations\.html|v2/tasks\.html|v2/tests/browser/(pay-gate-ui|shopify-install-continue|shopify-plan-return|integrations-new-install-usable)\.)'
           area integrations '^(v2/integrations\.html|v2/tests/browser/integrations-)'
           area marketing    '^(v2/(marketing-|ad-studio|launch-calendar)|v2/tests/browser/(marketing-email-sms-vendors|performance-context|drill-launch-links)\.)'
           area bell         '^(v2/(tasks|on-deck|comp-requests|request_manager)\.html|v2/tests/browser/notification-bell\.)'
@@ -643,6 +643,34 @@ jobs:
           set -u
           for m in always-integrations always-billing no-redirect no-link; do
             out="$(SHOPIFY_CONTINUE_MUTATION="$m" node v2/tests/browser/shopify-install-continue.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # A store that was just installed must land on a row a person can act
+      # on. A new connection arrives with last_test_status null and EVERY
+      # control is gated on that field, so the row was a line of dashes with
+      # no hint to press Re-test -- four of the last six installs on
+      # production sat in that state, three of them Shopify's own review
+      # stores, each reported as "the data didn't sync". Testing runs itself;
+      # enrolling the store stays the person's press.
+      - name: A new install lands on a usable row
+        run: node v2/tests/browser/integrations-new-install-usable.test.js
+      - name: Those guards, removed, must break it
+        run: |
+          set -u
+          # Read out of the suite, never listed here: a hardcoded list runs
+          # every mutation except the ones a review just asked for.
+          names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/integrations-new-install-usable.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  '([a-z-]+)':/gm)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
+          for m in $names; do
+            out="$(NEW_INSTALL_MUTATION="$m" node v2/tests/browser/integrations-new-install-usable.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi

@@ -1726,6 +1726,39 @@
       syncBackfillPolling(data || []);
       _summaryState.shopify = data || [];
       updateSummaryBand();
+      autoTestNewConnections(data || []);
+    }
+
+    // ── A store that was just installed tests itself ──────────────────────
+    // A connection created by the Shopify app install arrives with
+    // last_test_status null, and EVERY control on its row is gated on that
+    // field -- so the row rendered with no sync toggle, no history buttons
+    // and no Sync now, only Re-test, and nothing on the page said to press
+    // it. Three of Shopify's own review installs sat in exactly that state
+    // and were reported to us as "the data didn't sync"; they were right.
+    //
+    // The test is a READ of the store, so it needs nobody's consent and runs
+    // itself. Switching sync on is still the person's press: what this makes
+    // visible is the "Start first import" row, which is the only thing that
+    // enrols a store (v2/integration-enrolment.js on why nothing infers
+    // consent).
+    //
+    // Once per row per page load, whatever the outcome: retest() writes
+    // last_test_status 'ok' or 'error', so a store that cannot be reached is
+    // not retried on every poll -- and the id is held BEFORE the await,
+    // because retest() itself calls loadConnections() when it finishes.
+    const _autoTested = new Set();
+    async function autoTestNewConnections(rows) {
+      const untested = (rows || []).filter((row) => row && row.id
+        && row.is_active !== false
+        && !row.last_test_status && !row.last_tested_at
+        && !_autoTested.has(row.id));
+      for (const row of untested) {
+        _autoTested.add(row.id);
+        // One at a time: several stores connected at once would otherwise
+        // open several Admin API calls and several writes of the same page.
+        try { await retest(row.id, { enrol: false }); } catch { /* retest reports its own */ }
+      }
     }
 
     function syncBackfillPolling(rows) {
@@ -2324,6 +2357,11 @@
         document.getElementById('shop-client-secret').value = '';
         closeAddForm();
         setStatus(`✓ ${data.shop_domain} connected — testing it now.`, 'pos', 6000);
+        // This path tests the store itself, two lines down, and that press
+        // IS the person's -- it enrols. Hold the id first so the auto-test
+        // inside loadConnections() does not run a second, concurrent test of
+        // the same store.
+        _autoTested.add(data.connection_id);
         await loadConnections();
         await retest(data.connection_id);
       } catch (err) {
@@ -2336,7 +2374,11 @@
     });
 
     // ── Re-test existing connection ────────────────────────────────
-    async function retest(id) {
+    // enrol:false runs the TEST alone -- no sync switched on, no first
+    // import queued. The auto-test of a store that was just installed uses
+    // it: a read of the store needs nobody's consent, but enrolling it is
+    // still the person's press on "Start first import".
+    async function retest(id, { enrol = true } = {}) {
       const { data: conn, error } = await db
         .from('shopify_connections')
         .select('id, shop_domain, sync_enabled, last_test_success')
@@ -2372,7 +2414,13 @@
           ? {
               last_tested_at: new Date().toISOString(),
               last_test_status: 'ok',
-              last_test_success: true,
+              // last_test_success LATCHES, and `neverSynced` above reads it:
+              // writing it from the auto-test would spend the store's one
+              // first connect on a press nobody made, so a later Re-test
+              // could never enrol it. Only a person's press writes it.
+              // The row's controls and the Connected count both read
+              // last_test_status, so the row is fully usable without it.
+              ...(enrol ? { last_test_success: true } : {}),
               shop_name: data.shop?.name,
               shop_currency: data.shop?.currency,
               ...scopeFields,
@@ -2413,7 +2461,7 @@
           // the first full import on the server. Pressing Test on a store
           // that already syncs changes nothing (see neverSynced above), and
           // the drainer re-checks the same thing against sync_jobs.
-          if (neverSynced) {
+          if (neverSynced && enrol) {
             await firstConnectBootstrap('shopify', id, {
               enableSync: { table: 'shopify_connections' },
               // shopify-sync-run is already deployed and already scoped to
