@@ -422,7 +422,7 @@ await test("v2/integration-bootstrap.js lists exactly the plan's stages, in orde
 
 await test('the Shopify Test button only bootstraps a store that has never synced', () => {
   const html = fs.readFileSync(new URL('../../v2/integrations.html', import.meta.url), 'utf8');
-  const retest = html.slice(html.indexOf('async function retest(id)'));
+  const retest = html.slice(html.indexOf('async function retest('));
   const body = retest.slice(0, retest.indexOf('\n    function '));
   // The same button says "Connect" for a new store and "Re-test" for one
   // that has been syncing for a year. Without this gate, pressing it on an
@@ -433,8 +433,19 @@ await test('the Shopify Test button only bootstraps a store that has never synce
   assert.match(body, /const neverSynced = !conn\.sync_enabled && !conn\.last_test_success;/);
   assert.match(
     body,
-    /if \(neverSynced\) \{\s*\n\s*await firstConnectBootstrap\('shopify'/,
-    'the bootstrap call must be gated on neverSynced',
+    /if \(neverSynced && enrol\) \{\s*\n\s*await firstConnectBootstrap\('shopify'/,
+    'the bootstrap call must be gated on neverSynced AND on the caller asking to enrol',
+  );
+  // A store that was just installed tests ITSELF so its row is not a line of
+  // dashes, but testing is a read: enrolling it stays the person's press on
+  // "Start first import". The auto-test must therefore say enrol: false --
+  // without it, finishing an install would switch the nightly on and queue a
+  // history import nobody asked for, and the install page's own promise
+  // ("sync stays off until you turn it on") would be false.
+  assert.match(
+    html,
+    /await retest\(row\.id, \{ enrol: false \}\)/,
+    'the auto-test of a new install must not enrol the store',
   );
 });
 
@@ -551,7 +562,7 @@ await test('an integration with no plan is refused in the browser too', async ()
 
 await test('connecting a store runs the deployed per-connection sync immediately', () => {
   const html = fs.readFileSync(new URL('../../v2/integrations.html', import.meta.url), 'utf8');
-  const retest = html.slice(html.indexOf('async function retest(id)'));
+  const retest = html.slice(html.indexOf('async function retest('));
   const body = retest.slice(0, retest.indexOf('\n    function '));
   // The 15-minute workflow is late often enough that it cannot be what makes
   // a first connect feel immediate. shopify-sync-run is already deployed and

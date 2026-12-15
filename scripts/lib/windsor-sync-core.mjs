@@ -869,11 +869,28 @@ export const NATIVE_CONNECTION_TABLES = Object.freeze({
   // selects it. `match` is generic: any future native source states the
   // columns that identify its row, and nothing here is per-source logic.
   tiktok: { table: 'ad_platform_connections', match: { platform: 'tiktok_ads' } },
+  // Alias. Windsor's slug for TikTok is `tiktok` (its preview options are
+  // keyed by it), but `tiktok_ads` resolves to the same SILO platform, so if
+  // Windsor ever serves that spelling the rows must still be recognised as
+  // superseded. Listing a slug Windsor does not have costs nothing:
+  // supersededByNative is only ever asked about a source a company linked.
+  tiktok_ads: { table: 'ad_platform_connections', match: { platform: 'tiktok_ads' } },
   // Amazon Ads' native connector (2026-11-20). The key is WINDSOR's connector
   // slug, which for this source happens to match SILO's platform name --
   // verified against connectors.windsor.ai/amazon_ads/fields, since
   // `amazon` is not a connector Windsor has.
   amazon_ads: { table: 'ad_platform_connections', match: { platform: 'amazon_ads' } },
+  amazon: { table: 'ad_platform_connections', match: { platform: 'amazon_ads' } },
+  // Snapchat Ads' native connector (2026-12-14). BOTH spellings are listed on
+  // purpose: adPlatformName turns `snapchat` and `snapchat_ads` alike into the
+  // platform `snapchat_ads`, so whichever slug Windsor's own field list uses,
+  // the auto-placed rows would land in marketing_kpis_daily beside the native
+  // sync's and every spend figure in Marketing Overview, Explorer and
+  // attribution would be counted twice. Listing a slug Windsor does not have
+  // costs nothing -- supersededByNative is only ever asked about a source the
+  // company actually linked.
+  snapchat: { table: 'ad_platform_connections', match: { platform: 'snapchat_ads' } },
+  snapchat_ads: { table: 'ad_platform_connections', match: { platform: 'snapchat_ads' } },
 });
 
 /** Does this company sync this source natively? Throws on a read failure

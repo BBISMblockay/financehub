@@ -12,6 +12,7 @@
  *   meta_ads        act_123               -> act_123
  *   tiktok_ads      advertiser id as-is
  *   amazon_ads      profile id AND its region, which travel together
+ *   snapchat_ads    ad account id AND its timezone, which travel together
  * A Search Console property the account has not verified is listed but not
  * selectable: Google refuses its performance data.
  *
@@ -20,12 +21,12 @@
   const FIELD = {
     google_ads: 'google_customer_id', ga4: 'ga4_property_id', search_console: 'search_console_site_url',
     meta_ads: 'meta_ad_account_id', tiktok_ads: 'tiktok_advertiser_id',
-    amazon_ads: 'amazon_profile_id',
+    amazon_ads: 'amazon_profile_id', snapchat_ads: 'snapchat_ad_account_id',
   };
   const NOUN = {
     google_ads: 'Google Ads account', ga4: 'GA4 property', search_console: 'Search Console property',
     meta_ads: 'Meta ad account', tiktok_ads: 'TikTok advertiser',
-    amazon_ads: 'Amazon advertising account',
+    amazon_ads: 'Amazon advertising account', snapchat_ads: 'Snapchat ad account',
     meta_pages: 'Facebook Page',
   };
   const str = (v) => (v == null ? '' : String(v));
@@ -103,6 +104,29 @@
         };
       }).filter((o) => o.value);
     }
+    // Snapchat's ad account id is a UUID, so the NAME is the only thing a
+    // person can recognise -- and the account's own TIMEZONE rides with it,
+    // for the same reason Amazon's region does above: without it the nightly
+    // cannot align a day-granularity request, and Snap refuses the request
+    // rather than answering with the wrong days. The sync can still self-heal
+    // a missing zone by asking Snap, so a zoneless account is OFFERED, not
+    // disabled -- unlike an Amazon profile with no region, which nothing can
+    // recover.
+    if (platform === 'snapchat_ads') {
+      return (d.snapchat_ad_accounts || []).map((a) => {
+        const id = str(a && a.id);
+        const currency = str(a && a.currency);
+        const zone = str(a && a.timezone);
+        const status = str(a && a.status);
+        return {
+          value: id,
+          timezone: zone,
+          label: str(a && a.name) || id,
+          sub: [currency, zone, status, id].filter(Boolean).join(' · '),
+          disabled: false,
+        };
+      }).filter((o) => o.value);
+    }
     if (platform === 'tiktok_ads') {
       // `advertisers` carries names (/oauth2/advertiser/get/); advertiser_ids
       // is the nameless fallback from the grant itself. Nineteen digits tell
@@ -147,6 +171,18 @@
     if (platform === 'amazon_ads') {
       if (!option.region) return null;
       return { amazon_profile_id: option.value, amazon_region: option.region, sync_enabled: true };
+    }
+    // Snapchat writes the timezone with the ad account, as one choice. A
+    // blank zone is written as null rather than left at whatever the previous
+    // choice stored: a stale zone from another account would have the nightly
+    // ask Snap for the wrong days and get an answer, which is worse than a
+    // null the fetcher knows to resolve.
+    if (platform === 'snapchat_ads') {
+      return {
+        snapchat_ad_account_id: option.value,
+        snapchat_timezone: option.timezone || null,
+        sync_enabled: true,
+      };
     }
     const field = FIELD[platform];
     if (!field) return null;

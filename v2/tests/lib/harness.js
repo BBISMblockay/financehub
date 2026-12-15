@@ -346,6 +346,14 @@ window.__QUERIES__ = [];
           var upd = {
             eq: function (col, val) { q.filters.push({ op: 'eq', col: col, val: val }); return upd; },
             in: function (col, vals) { q.filters.push({ op: 'in', col: col, vals: vals || [] }); return upd; },
+            // .is() and .not() narrow a WRITE as well as a read: an update
+            // that may only land while an import has not moved is
+            // .update(...).eq('id',id).is('meta->>history_backfill', null)
+            // (v2/integration-enrolment.js pinImportState). Missing here,
+            // that read as "query.is is not a function" -- a TypeError that
+            // looks exactly like a page bug.
+            is: function (col, val) { q.filters.push({ op: 'is', col: col, val: val }); return upd; },
+            not: function (col, op, val) { q.filters.push({ op: 'not', col: col, innerOp: op, val: val }); return upd; },
             select: function () { returning = true; return upd; },
             single: function () { return Promise.resolve(uErr ? { data: null, error: uErr } : { data: one, error: null }); },
             maybeSingle: function () { return Promise.resolve(uErr ? { data: null, error: uErr } : { data: one, error: null }); },
@@ -362,7 +370,9 @@ window.__QUERIES__ = [];
         };
         return {
           eq: function (col, val) { q.filters.push({ op: 'eq', col: col, val: val }); return first(); },
-          in: function (col, vals) { q.filters.push({ op: 'in', col: col, vals: vals || [] }); return first(); }
+          in: function (col, vals) { q.filters.push({ op: 'in', col: col, vals: vals || [] }); return first(); },
+          is: function (col, val) { q.filters.push({ op: 'is', col: col, val: val }); return first(); },
+          not: function (col, op, val) { q.filters.push({ op: 'not', col: col, innerOp: op, val: val }); return first(); }
         };
       },
       upsert: function (r) { q._op = 'upsert'; q.rows = r; window.__QUERIES__.push(q); return Promise.resolve({ data: r, error: null }); },

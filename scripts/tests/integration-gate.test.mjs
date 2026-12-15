@@ -123,6 +123,9 @@ const INLINE = [
   // Amazon Ads: the start function inserts the CSRF state row with the
   // service role, so its caller token never reaches PostgREST on its own.
   'amazon-oauth-start',
+  // Snapchat Ads: identical shape -- service-role CSRF state insert after
+  // getUser, so the same two gates run before it.
+  'snapchat-oauth-start',
 ];
 // Injected rather than imported, so a test can drive the handler without
 // minting a token. index.ts wires the real module.

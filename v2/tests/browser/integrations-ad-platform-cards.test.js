@@ -47,12 +47,12 @@ const MUTATIONS = {
   'no-source': [['        const withPlatform = platforms.length > 1;', '        const withPlatform = false;']],
   'silent-choice': [['      const needsChoice = !acctVal && CHOOSE_PROMPT[row.platform]', '      const needsChoice = false']],
   'no-sync-now': [[
-    "    const SYNC_NOW_PLATFORMS = ['google_ads', 'ga4', 'meta_ads', 'tiktok_ads'];",
-    "    const SYNC_NOW_PLATFORMS = ['google_ads', 'ga4', 'meta_ads'];",
+    "    const SYNC_NOW_PLATFORMS = ['google_ads', 'ga4', 'meta_ads', 'tiktok_ads', 'snapchat_ads'];",
+    "    const SYNC_NOW_PLATFORMS = ['google_ads', 'ga4', 'meta_ads', 'snapchat_ads'];",
   ]],
   'sc-sync-now': [[
-    "    const SYNC_NOW_PLATFORMS = ['google_ads', 'ga4', 'meta_ads', 'tiktok_ads'];",
-    "    const SYNC_NOW_PLATFORMS = ['google_ads', 'ga4', 'meta_ads', 'tiktok_ads', 'search_console'];",
+    "    const SYNC_NOW_PLATFORMS = ['google_ads', 'ga4', 'meta_ads', 'tiktok_ads', 'snapchat_ads'];",
+    "    const SYNC_NOW_PLATFORMS = ['google_ads', 'ga4', 'meta_ads', 'tiktok_ads', 'snapchat_ads', 'search_console'];",
   ]],
   'no-failline': [['      const syncFailed = lastSync && lastSync.ok === false;', '      const syncFailed = false;']],
   'no-retry': [['      const canRetrySync = SYNC_NOW_PLATFORMS.includes(row.platform) && !clientBlock;', '      const canRetrySync = false;']],
@@ -71,6 +71,17 @@ const MUTATIONS = {
   // card. Revealing it on a deployment with no LwA client registered offers a
   // Connect button whose only possible outcome is a raw "Failed to fetch".
   'probe-ignored': [['      if (configured) section.hidden = false;', '      section.hidden = false;']],
+  // Snapchat Ads IS in UNLAUNCHED_PLATFORMS, so its card has BOTH gates and
+  // each mutation removes one. snap-launch-ignored shows the card to every
+  // workspace the moment the deployment has a client -- which is exactly what
+  // setting the secret to test the flow would do. snap-probe-ignored offers a
+  // Connect button on a deployment with no OAuth app at all.
+  'snap-launch-ignored': [["      if (!platformLaunched('snapchat_ads', _co)) return;", '      void 0;']],
+  'snap-probe-ignored': [['      if (configured) { section.hidden = false; }', '      section.hidden = false;']],
+  // A partial import that renders nothing is the whole fault: real spend with
+  // silently-zeroed purchases, and the only record a log line.
+  'no-warnline': [['      const syncWarning = lastSync && lastSync.ok !== false ? (lastSync.warning || null) : null;',
+                   '      const syncWarning = null;']],
   'detail-open': [['      const detailRow = `<tr class="int-detail" id="conn-detail-${row.id}" hidden>',
                    '      const detailRow = `<tr class="int-detail" id="conn-detail-${row.id}">']],
 };
@@ -121,6 +132,7 @@ const CARD_OF = Object.fromEntries(Object.entries(CARDS).flatMap(([c, ps]) => ps
       google_customer_id: null, meta_ad_account_id: null, tiktok_advertiser_id: null,
       ga4_property_id: null, search_console_site_url: null,
       amazon_profile_id: null, amazon_region: null,
+      snapchat_ad_account_id: null, snapchat_timezone: null,
       facebook_page_id: null, instagram_business_account_id: null, meta: null, ...over,
     });
     // One connection per platform, each with a name no other row shares, so
@@ -406,6 +418,128 @@ const CARD_OF = Object.fromEntries(Object.entries(CARDS).flatMap(([c, ps]) => ps
     );
     R.has(await live2.evaluate(htmlOf, 'amazon_ads'), 'Baseballism US');
     await live2.close();
+
+    // ── Snapchat Ads is NOT launched: BOTH gates, launch first ───────────
+    // Setting SNAPCHAT_CLIENT_ID is exactly what testing the flow requires, so
+    // a configured deployment alone must NOT reveal the card -- otherwise it
+    // appears for every customer the moment that secret exists. The workspace
+    // has to opt in through its own entities.meta.beta_integrations, which is
+    // company DATA: no name, key or id for it appears in the page.
+    const snapConfigured = { 'snapchat-oauth-start': { status: 200, body: { configured: true } } };
+    const noSnap = { ad_platform_connections: [adRow({ id: 't2', platform: 'tiktok_ads', display_name: 'Acme Supply Co' })] };
+
+    const snapNotOptedIn = await suite.open('/v2/integrations.html', noSnap, {
+      ready, rpc: { is_admin_user: true }, edge: snapConfigured,
+      serverCompany: { id: 'test-company', meta: {} },
+    });
+    await snapNotOptedIn.waitForTimeout(600);
+    R.eq(
+      await snapNotOptedIn.evaluate(() => document.getElementById('snapchat-ads-card')?.hidden),
+      true,
+      'a configured deployment must NOT show Snapchat Ads to a workspace that has not opted in',
+    );
+    await snapNotOptedIn.close();
+
+    const snapOptedIn = await suite.open('/v2/integrations.html', noSnap, {
+      ready, rpc: { is_admin_user: true }, edge: snapConfigured,
+      serverCompany: { id: 'test-company', meta: { beta_integrations: ['snapchat_ads'] } },
+    });
+    await snapOptedIn.waitForFunction(
+      () => document.getElementById('snapchat-ads-card')?.hidden === false,
+      null, { timeout: 8000 },
+    ).catch(() => {});
+    R.eq(
+      await snapOptedIn.evaluate(() => document.getElementById('snapchat-ads-card')?.hidden),
+      false,
+      'an opted-in workspace on a configured deployment sees the Snapchat Ads card',
+    );
+    await snapOptedIn.close();
+
+    const snapUnconfigured = await suite.open('/v2/integrations.html', noSnap, {
+      ready, rpc: { is_admin_user: true },
+      edge: { 'snapchat-oauth-start': { status: 200, body: { configured: false } } },
+      serverCompany: { id: 'test-company', meta: { beta_integrations: ['snapchat_ads'] } },
+    });
+    await snapUnconfigured.waitForTimeout(600);
+    R.eq(
+      await snapUnconfigured.evaluate(() => document.getElementById('snapchat-ads-card')?.hidden),
+      true,
+      'a deployment with no Snapchat OAuth app must NOT offer the card, opt-in or not',
+    );
+    await snapUnconfigured.close();
+
+    // A connection that exists outranks BOTH gates, the same rule Amazon
+    // follows above: a live connection must never be invisible on the page
+    // that manages it.
+    const snapLive = await suite.open('/v2/integrations.html', {
+      ad_platform_connections: [adRow({
+        id: 'sn1', platform: 'snapchat_ads', display_name: 'Acme Snap',
+        snapchat_ad_account_id: 'aa-0001', snapchat_timezone: 'America/Los_Angeles', sync_enabled: true,
+      })],
+    }, {
+      ready: () => !!document.querySelector('#snapchat_ads-connections-list tr'),
+      rpc: { is_admin_user: true },
+      serverCompany: { id: 'test-company', meta: {} },
+    });
+    R.eq(
+      await snapLive.evaluate(() => document.getElementById('snapchat-ads-card')?.hidden),
+      false,
+      'an existing Snapchat connection reveals the card without any opt-in',
+    );
+    R.has(await snapLive.evaluate(htmlOf, 'snapchat_ads'), 'Acme Snap');
+    await snapLive.close();
+
+    // ── A run that succeeded but imported LESS than everything ───────────
+    // marketing_kpis_daily.conversions is `not null default 0`, so a provider
+    // that refused to report purchases is stored as a genuine zero and the
+    // numbers cannot carry the distinction. The warning must be on screen, or
+    // the only record is a log line nobody reads.
+    const partial = await suite.open('/v2/integrations.html', {
+      ad_platform_connections: [adRow({
+        id: 'sn2', platform: 'snapchat_ads', display_name: 'Acme Snap',
+        snapchat_ad_account_id: 'aa-0001', snapchat_timezone: 'America/Los_Angeles', sync_enabled: true,
+        meta: {
+          last_sync: {
+            at: '2026-12-14T09:00:00Z', ok: true,
+            warning: 'conversion metrics not available for this ad account, spend and delivery imported without purchases',
+          },
+        },
+      })],
+    }, {
+      ready: () => !!document.querySelector('#snapchat_ads-connections-list tr'),
+      rpc: { is_admin_user: true },
+      serverCompany: { id: 'test-company', meta: {} },
+    });
+    const partialHtml = await partial.evaluate(htmlOf, 'snapchat_ads');
+    R.has(partialHtml, 'imported less than everything');
+    R.has(partialHtml, 'conversion metrics not available');
+    // And it is NOT dressed up as a failed sync: nothing is broken, and a
+    // "Last sync failed" line would send the customer to reconnect.
+    R.eq(
+      partialHtml.includes('Last sync failed'), false,
+      'a partial import must not be reported as a failed sync',
+    );
+    await partial.close();
+
+    // A clean run says nothing. A standing warning on a healthy connection is
+    // noise that teaches people to ignore the line.
+    const clean = await suite.open('/v2/integrations.html', {
+      ad_platform_connections: [adRow({
+        id: 'sn3', platform: 'snapchat_ads', display_name: 'Acme Snap',
+        snapchat_ad_account_id: 'aa-0001', sync_enabled: true,
+        meta: { last_sync: { at: '2026-12-14T09:00:00Z', ok: true } },
+      })],
+    }, {
+      ready: () => !!document.querySelector('#snapchat_ads-connections-list tr'),
+      rpc: { is_admin_user: true },
+      serverCompany: { id: 'test-company', meta: {} },
+    });
+    R.eq(
+      (await clean.evaluate(htmlOf, 'snapchat_ads')).includes('imported less than everything'),
+      false,
+      'a clean run must show no warning line',
+    );
+    await clean.close();
 
     // ── One unreadable column must not take the whole page down ───────────
     // ad_platform_connections grants SELECT column by column, and Postgres

@@ -43,7 +43,7 @@
     const pctFmt = (v) => (v == null || !isFinite(v)) ? '—' : `${(v * 100).toFixed(2)}%`;
     const xFmt = (v) => (v == null || !isFinite(v)) ? '—' : `${Number(v).toFixed(2)}x`;
 
-    const PLATFORM_LABEL = { google_ads: 'Google Ads', meta_ads: 'Meta Ads', tiktok_ads: 'TikTok Ads', amazon_ads: 'Amazon Ads', ga4: 'GA4' };
+    const PLATFORM_LABEL = { google_ads: 'Google Ads', meta_ads: 'Meta Ads', tiktok_ads: 'TikTok Ads', amazon_ads: 'Amazon Ads', snapchat_ads: 'Snapchat Ads', ga4: 'GA4' };
     // The host already has the brand marks (simple-icons) for its own tables;
     // passing them in keeps one copy per page rather than a second set here.
     const PLATFORM_ICON = opts.platformIcons || {};
