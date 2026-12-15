@@ -1175,10 +1175,10 @@ function ovFloor() {
   return ISO_DAY.test(from) && from < base ? from : base;
 }
 const loadOvAttributions = (p) => loadPaged('affiliate_attributions',
-  'id, affiliate_id, order_id, order_day, basis, gross_subtotal_cents, commissionable_cents, order_currency',
+  'id, program_id, affiliate_id, order_id, order_day, basis, gross_subtotal_cents, commissionable_cents, order_currency',
   ovFloor(), p?.id || null);
 const loadOvLedger = (p) => loadPaged('affiliate_commission_ledger',
-  'id, affiliate_id, order_day, amount_cents, currency', ovFloor(), p?.id || null);
+  'id, program_id, affiliate_id, order_day, amount_cents, currency', ovFloor(), p?.id || null);
 // A custom range that reaches past what is loaded re-reads those two, and
 // only those two.
 async function reloadOvWindow() {

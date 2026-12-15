@@ -129,6 +129,7 @@
  *   AFFILIATE_UI_MUTATION=pressnoline  a press that worked says nothing on the page
  *   AFFILIATE_UI_MUTATION=failnoretry  a press that failed offers no Try again
  *   AFFILIATE_UI_MUTATION=lensnofilter the header switcher narrows nothing
+ *   AFFILIATE_UI_MUTATION=ovnoprog   Overview's sales read drops program_id, so the switcher cannot narrow it
  *   AFFILIATE_UI_MUTATION=applyskip    Send invite on an applicant mints a link without approving them
  *   AFFILIATE_UI_MUTATION=tagnolens    a row's program tag does not set the switcher
  *   AFFILIATE_UI_MUTATION=exportoneprog  Export claims only the program last picked
@@ -640,6 +641,7 @@ const MUTATIONS = {
   dmmarksfirst: ['/affiliates/studio.js', '    (S.dmCopied ||= new Set()).add(id);\n', '    (S.dmCopied ||= new Set()).add(id); await markSentByHand([id]);\n'],
   pressnoline: ['/affiliates/studio.js', '      if (lineTab && stillHere()) S.pressed = { ok: true, msg, undo: S.pressedUndo || null };\n', ''],
   failnoretry: ['/affiliates/studio.js', "${p.act ? btn('Try again'", "${false ? btn('Try again'"],
+  ovnoprog: ['/affiliates/studio.js', "'id, program_id, affiliate_id, order_id, order_day, basis,", "'id, affiliate_id, order_id, order_day, basis,"],
   lensnofilter: ['/affiliates/studio.js', '  if (company && S.lens !== ALL_LENS && full) S.d = lensData(full, S.lens);\n', ''],
   applyskip: ['/affiliates/studio.js', "    if (x && !['approved', 'invited'].includes(x.status)) {\n      const ok = await updateRows(", "    if (false) {\n      const ok = await updateRows("],
   tagnolens: ['/affiliates/studio.js', "  'lens-set': async ({ v }) => { $('programSel').value = v; await setLens(v); return null; },", "  'lens-set': async () => null,"],
@@ -4959,6 +4961,12 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await uni.selectOption('#programSel', '*');
       await uni.waitForFunction(() => document.querySelectorAll('#peopleTable tbody tr[data-key]').length === 4, null, { timeout: 5000 });
       R.ok('All programs shows everyone again', true);
+      // Overview's sales and commission narrow with the switcher too: the
+      // company reads carry program_id, which is what the lens filters on.
+      R.ok('the company reads of sales and commission carry program_id, so the switcher narrows Overview', await uni.evaluate(() => ['affiliate_attributions', 'affiliate_commission_ledger'].every((t) => {
+        const reads = window.__QUERIES__.filter((q) => q.table === t && q._op === 'select' && /order_day/.test(q.columns || ''));
+        return reads.length > 0 && reads.every((q) => /\bprogram_id\b/.test(q.columns));
+      })));
       if (process.env.UNIFY_SHOT) await uni.screenshot({ path: `${process.env.UNIFY_SHOT}/4-people-two-programs.png`, fullPage: true });
       await uni.close();
     }
