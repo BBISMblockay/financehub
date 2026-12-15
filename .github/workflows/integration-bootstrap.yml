@@ -84,6 +84,12 @@ jobs:
       # amazon_ads connection is skipped rather than failed.
       AMAZON_ADS_CLIENT_ID: ${{ secrets.AMAZON_ADS_CLIENT_ID }}
       AMAZON_ADS_CLIENT_SECRET: ${{ secrets.AMAZON_ADS_CLIENT_SECRET }}
+      # Snapchat, for the same reason: the first-connect stage runs
+      # scripts/ad-platforms-sync.mjs, which redeems the connection's refresh
+      # token with this shared OAuth app. Unset, a snapchat_ads connection is
+      # skipped rather than failed.
+      SNAPCHAT_CLIENT_ID: ${{ secrets.SNAPCHAT_CLIENT_ID }}
+      SNAPCHAT_CLIENT_SECRET: ${{ secrets.SNAPCHAT_CLIENT_SECRET }}
       BOOTSTRAP_ONLY_JOB_ID: ${{ github.event.inputs.job_id || '' }}
       BOOTSTRAP_MAX_JOBS: ${{ github.event.inputs.max_jobs || '' }}
       BOOTSTRAP_MAX_ATTEMPTS: ${{ github.event.inputs.max_attempts || '' }}

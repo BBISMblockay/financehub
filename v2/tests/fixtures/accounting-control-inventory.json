@@ -567,7 +567,11 @@
   ],
   "schedules.html": [
     {
-      "id": "btnFetch",
+      "id": "account",
+      "tag": "select"
+    },
+    {
+      "id": "btnAll",
       "tag": "button"
     },
     {
@@ -579,24 +583,8 @@
       "tag": "button"
     },
     {
-      "id": "account",
+      "id": "dlgExisting",
       "tag": "select"
-    },
-    {
-      "id": "from",
-      "tag": "input"
-    },
-    {
-      "id": "to",
-      "tag": "input"
-    },
-    {
-      "id": "amMonth",
-      "tag": "input"
-    },
-    {
-      "id": "btnBuildAmort",
-      "tag": "button"
     },
     {
       "id": "dlgLabel",

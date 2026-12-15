@@ -12,6 +12,13 @@ export const SPEND_SOURCES=[
   {channel:'Meta Ads',table:'marketing_kpis_daily',rows:'kpi',connections:'ads',column:'platform',key:'meta_ads',job:'meta_ads_kpis',kind:'Ad spend',spendColumn:'spend',currencyColumn:null},
   {channel:'Google Ads',table:'marketing_kpis_daily',rows:'kpi',connections:'ads',column:'platform',key:'google_ads',job:'google_ads_kpis',kind:'Ad spend',spendColumn:'spend',currencyColumn:null},
   {channel:'TikTok Ads',table:'marketing_kpis_daily',rows:'kpi',connections:'ads',column:'platform',key:'tiktok_ads',job:'tiktok_ads_kpis',kind:'Ad spend',spendColumn:'spend',currencyColumn:null},
+  // Snapchat belongs in this list and Amazon (below) does not, for the reason
+  // the Amazon note gives: Snap ads send people to the company's own
+  // storefront, so the revenue the model attributes IS the revenue that spend
+  // bought. Snap reports money in micro-currency; the sync divides it before
+  // it ever reaches marketing_kpis_daily, so `spend` here is the same unit
+  // every other row carries.
+  {channel:'Snapchat Ads',table:'marketing_kpis_daily',rows:'kpi',connections:'ads',column:'platform',key:'snapchat_ads',job:'snapchat_ads_kpis',kind:'Ad spend',spendColumn:'spend',currencyColumn:null},
   // Amazon Ads is deliberately absent HERE and arrives another way, below.
   // This list is for platforms whose spend is set beside revenue the
   // storefront model attributed. Amazon ad spend buys placements on Amazon's

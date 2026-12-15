@@ -15,7 +15,7 @@ import { assertMetaBootstrapComplete } from './lib/meta-bootstrap-result.mjs';
 import { createClient } from '@supabase/supabase-js';
 import { withAdSyncLease } from './lib/ad-sync-lease.mjs';
 import { clientSideReason, makeFinishJob, runConnections } from './lib/ad-sync-client-errors.mjs';
-import { runConnectionSync, runMetaAdLevelSync, runMetaOrganicSync, fetchMetaJsonOrThrow, syncOutcome, META_API_VERSION } from './lib/ad-platforms-sync-core.mjs';
+import { runConnectionSync, runMetaAdLevelSync, runMetaOrganicSync, fetchMetaJsonOrThrow, syncOutcome, saveRefreshedToken, META_API_VERSION } from './lib/ad-platforms-sync-core.mjs';
 import { archiveCreativeImages, scrubError } from './lib/creative-image-archive.mjs';
 import { runSearchConsoleSync, SEARCH_CONSOLE_JOB_TYPE } from './lib/search-console-sync-core.mjs';
 import { planMetaHistory, metaHistoryComplete, metaAfterHistory, metaAdLevelDaysBack } from './lib/meta-history-backfill.mjs';
@@ -39,7 +39,15 @@ const AMAZON_ENV = {
   AMAZON_ADS_CLIENT_ID: process.env.AMAZON_ADS_CLIENT_ID || '',
   AMAZON_ADS_CLIENT_SECRET: process.env.AMAZON_ADS_CLIENT_SECRET || '',
 };
-const SYNC_ENV = { ...GOOGLE_ENV, ...AMAZON_ENV };
+// Snapchat's OAuth client, which mints the hour-long Marketing API access
+// token from the refresh token stored on each connection. Without it a
+// snapchat_ads connection is SKIPPED rather than failed, the same rule the
+// Google and Amazon clients follow below.
+const SNAPCHAT_ENV = {
+  SNAPCHAT_CLIENT_ID: process.env.SNAPCHAT_CLIENT_ID || '',
+  SNAPCHAT_CLIENT_SECRET: process.env.SNAPCHAT_CLIENT_SECRET || '',
+};
+const SYNC_ENV = { ...GOOGLE_ENV, ...AMAZON_ENV, ...SNAPCHAT_ENV };
 
 const ONLY_COMPANY_ID = process.env.ADS_ONLY_COMPANY_ID || '';
 const ONLY_PLATFORM = (process.env.ADS_ONLY_PLATFORM || '').toLowerCase();
@@ -78,6 +86,7 @@ const JOB_TYPES = {
   meta_ads: 'meta_ads_kpis',
   tiktok_ads: 'tiktok_ads_kpis',
   amazon_ads: 'amazon_ads_kpis',
+  snapchat_ads: 'snapchat_ads_kpis',
   ga4: 'ga4_kpis',
   search_console: SEARCH_CONSOLE_JOB_TYPE,
 };
@@ -96,6 +105,10 @@ function googleEnvReady() {
 
 function amazonEnvReady() {
   return AMAZON_ENV.AMAZON_ADS_CLIENT_ID && AMAZON_ENV.AMAZON_ADS_CLIENT_SECRET;
+}
+
+function snapchatEnvReady() {
+  return SNAPCHAT_ENV.SNAPCHAT_CLIENT_ID && SNAPCHAT_ENV.SNAPCHAT_CLIENT_SECRET;
 }
 
 async function startJob(connection) {
@@ -171,6 +184,13 @@ async function syncConnection(connection) {
   if (connection.platform === 'amazon_ads' && !amazonEnvReady()) {
     console.log(`[skip] ${label}: AMAZON_ADS_CLIENT_ID/SECRET not set — add the repo secrets to activate`);
     return { connection: label, skipped: 'amazon_env_missing' };
+  }
+
+  // Same shape again: Snap's access token lasts an hour and is minted per run,
+  // so without the OAuth client there is nothing to mint it with.
+  if (connection.platform === 'snapchat_ads' && !snapchatEnvReady()) {
+    console.log(`[skip] ${label}: SNAPCHAT_CLIENT_ID/SECRET not set — add the repo secrets to activate`);
+    return { connection: label, skipped: 'snapchat_env_missing' };
   }
 
   const jobId = await startJob(connection);
@@ -260,10 +280,21 @@ async function syncConnection(connection) {
     const result = await runConnectionSync(supabase, SYNC_ENV, connection, {
       batchId: BATCH_ID,
       daysBackOverride: runDaysBack,
-      onTokenRefresh: async (accessToken, expiresAt) => {
+      // The third argument is Snapchat's ROTATED refresh token. Snap may
+      // replace it on a refresh, and the old one is then not guaranteed to
+      // work -- so it is written when present and the stored one is left
+      // alone when it is not. Never overwrite it with a null: that would
+      // destroy the only durable credential the connection has and the next
+      // run would ask the customer to reconnect for no reason.
+      onTokenRefresh: (accessToken, expiresAt, rotatedRefreshToken = null) =>
+        saveRefreshedToken(supabase, connection.id, { accessToken, expiresAt, rotatedRefreshToken }),
+      // Snapchat only: the ad account's timezone, when the fetcher had to ask
+      // Snap for it because the row carried none. Written once, so the next
+      // run aligns its day boundaries without the extra lookup.
+      onTimezoneResolved: async (timeZone) => {
         await supabase
           .from('ad_platform_connections')
-          .update({ access_token: accessToken, token_expires_at: expiresAt, updated_at: new Date().toISOString() })
+          .update({ snapchat_timezone: timeZone, updated_at: new Date().toISOString() })
           .eq('id', connection.id);
       },
     });
@@ -361,7 +392,12 @@ async function syncConnection(connection) {
       last_sync_at: result.synced_at,
       // What the page shows. last_sync_at alone cannot say a run FAILED, and
       // a failed nightly sync was otherwise invisible to the customer.
-      last_sync: syncOutcome({ at: result.synced_at, ok: true }),
+      // `warning` is how a PARTIAL import stays visible: Amazon reports an ad
+      // product it could not read, Snapchat an account whose conversion
+      // metrics it refuses. Both still write real spend, so the run IS a
+      // success -- and without this the only record of what is missing from
+      // those numbers is a log line nobody reads.
+      last_sync: syncOutcome({ at: result.synced_at, ok: true, warning: result.warning || null }),
       // A connection that just synced is not blocked, whatever it was last
       // run. Cleared here rather than on reconnect so recovery needs no
       // action at all -- and so the freshness alarm can never be quietened

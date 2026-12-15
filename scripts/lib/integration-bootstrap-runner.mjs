@@ -98,6 +98,10 @@ const CONNECTION_SOURCES = {
     table: 'ad_platform_connections', by: 'id', platform: 'tiktok_ads', syncFlag: true,
     select: 'id, is_active, sync_enabled, company_entity_id, platform',
   },
+  snapchat_ads: {
+    table: 'ad_platform_connections', by: 'id', platform: 'snapchat_ads', syncFlag: true,
+    select: 'id, is_active, sync_enabled, company_entity_id, platform',
+  },
   search_console: {
     table: 'ad_platform_connections', by: 'id', platform: 'search_console', syncFlag: true,
     select: 'id, is_active, sync_enabled, company_entity_id, platform',
