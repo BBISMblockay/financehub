@@ -532,18 +532,31 @@
   }
   /* Where the walk actually stands.
    *
-   * The cursor is a FLOOR, not the answer. Somebody who opens Integrations
-   * once and connects Meta, Google and Klaviyo in one sitting should not come
-   * back to three questions about apps that are already connected, so the walk
-   * steps over every connected app from the cursor forward and says so.
-   * Nothing is written to do it: this is read from the connection rows on
-   * every pass, so it is also right when a teammate connected one.
+   * It walks the WHOLE list from the start and stops at the first app that is
+   * neither connected nor already answered. The stored cursor is not a floor,
+   * and this is the second half of the Snapchat lesson: `apps_cursor` is an
+   * INDEX, so inserting a connector in the middle of APP_STEPS moves every app
+   * after it down one. A cursor used as a floor then does two wrong things at
+   * once -- it lands back on an app the person walked past AND it leaves the
+   * inserted app BEHIND the floor, so the step this release exists to offer is
+   * never offered to anyone mid-setup (one live session sat exactly there).
+   *
+   * What the person actually did is stored per KEY: their own words in
+   * `apps_answers`, and the connection itself in that app's own rows, read
+   * fresh every pass so a store connected in another tab or by a teammate
+   * counts. Those two survive any change to the list, and the index survives
+   * nothing, so the index decides nothing. The next connector can be dropped
+   * anywhere in the list and every saved session is still right.
+   *
+   * It follows that an app stepped over as CONNECTED and since disconnected is
+   * asked about again, which is the honest outcome: there is nothing connected
+   * and nothing they said about it.
    */
   function appsWalk() {
-    const from = appCursor();
-    let i = from;
-    while (i < APPS.length && appStateOf(APPS[i].key) === 'connected') i++;
-    return { from, passed: APPS.slice(from, i), current: i < APPS.length ? APPS[i] : null, index: i };
+    let i = 0;
+    while (i < APPS.length
+      && (appStateOf(APPS[i].key) === 'connected' || appSaid(APPS[i].key))) i++;
+    return { from: 0, passed: APPS.slice(0, i), current: i < APPS.length ? APPS[i] : null, index: i };
   }
 
   /** Answer the app the walk is ON, and move past it.
@@ -608,7 +621,16 @@
       // Apps that were connected while the person was away, or in one visit to
       // Integrations. Said, not asked.
       for (const app of walk.passed) {
-        say(app.label + ' is already connected' + (appDetailOf(app.key) ? ': ' + appDetailOf(app.key) : '') + '. Nothing to do there.');
+        // An app the person answered reads back as the exchange they had, the
+        // same as one before the cursor -- never as "already connected",
+        // which would be a thing SILO cannot see and they did not say.
+        const said = appSaid(app.key);
+        if (said) {
+          say('Let\u2019s connect ' + app.label + '. ' + app.why);
+          you(said);
+        } else {
+          say(app.label + ' is already connected' + (appDetailOf(app.key) ? ': ' + appDetailOf(app.key) : '') + '. Nothing to do there.');
+        }
         if (app.key === 'shopify') shopifyData();
       }
       if (!done && walk.current) {
@@ -750,8 +772,25 @@
         if (await saveSession({ step: 'tasks', answers: { apps_deferred: true } })) await refresh();
       });
       chip('Back', 'ghost', async () => {
-        const back = appCursor() - 1;
-        if (back >= 0) { if (await saveSession({ answers: { apps_cursor: back } })) await refresh(); return; }
+        /* Back steps from where the WALK is, never from the stored cursor:
+           the two are not the same number once the walk has stepped over an
+           app that is connected or already answered, and cursor-1 would throw
+           the person back past the question they are looking at. */
+        let back = appsWalk().index - 1;
+        /* Over anything the walk would only step forward over again: a
+           CONNECTED app has nothing to answer, so Back on it would land on
+           the same question -- and clearing its answer would replace their own
+           words with "already connected", which they did not say. */
+        while (back >= 0 && appStateOf(APPS[back].key) === 'connected') back--;
+        if (back >= 0) {
+          /* Going back to an app means re-answering it, so its stored answer
+             is dropped -- otherwise the walk, which steps over anything
+             already answered, would carry them straight forward again. */
+          const said = { ...(answers().apps_answers || {}) };
+          delete said[APPS[back].key];
+          if (await saveSession({ answers: { apps_cursor: back, apps_answers: said } })) await refresh();
+          return;
+        }
         if (await saveSession({ step: 'billing' })) await refresh();
       });
     } else if (step === 'tasks') {

@@ -352,11 +352,25 @@
     { key: 'meta_ads', label: 'Meta Ads', why: 'Facebook and Instagram spend, beside the sales it produced.' },
     { key: 'google_ads', label: 'Google Ads', why: 'Search and Shopping spend, beside the sales it produced.' },
     { key: 'tiktok_ads', label: 'TikTok Ads', why: 'TikTok spend, beside the sales it produced.' },
-    // NOT snapchat_ads, and not amazon_ads before it: this list sends a
-    // workspace to /v2/integrations.html to sign in, and a platform in
-    // UNLAUNCHED_PLATFORMS has no card there unless that workspace opted in.
-    // An onboarding step pointing at a card that is not on the page is worse
-    // than no step. Add it here when it leaves that list.
+    { key: 'snapchat_ads', label: 'Snapchat Ads', why: 'Snapchat spend, beside the sales it produced.' },
+    // The rule this list follows: it sends a workspace to
+    // /v2/integrations.html to sign in, and a platform in
+    // UNLAUNCHED_PLATFORMS has no card there unless that workspace opted in,
+    // so an onboarding step would point at a card that is not on the page --
+    // worse than no step. Snapchat Ads was added 2026-12-15, the day it left
+    // that list. amazon_ads is still absent for a different reason: it is a
+    // marketplace, not a channel every workspace sells on, so it is offered
+    // on Integrations rather than asked for during onboarding.
+    //
+    // One condition Snapchat is the FIRST step here to carry: its card is also
+    // CONFIGURATION-gated (probeSnapchatOauth reveals it only when
+    // snapchat-oauth-start answers configured), where every other marketing
+    // card is always drawn. So this step is honest only while
+    // SNAPCHAT_CLIENT_ID is set on the deployment -- it is, which is what let
+    // the platform launch -- and on a deployment without it, or for as long as
+    // that probe is failing, the step points at a card that is not on the
+    // page. Making the step itself read that probe is the generic fix and is
+    // not built; nothing else in this list needs it yet.
     { key: 'klaviyo', label: 'Klaviyo', why: 'Email and SMS performance, and the audiences behind it.', guide: 'klaviyo' },
     { key: 'ga4', label: 'Google Analytics', why: 'Sessions and behaviour before the order.' },
     { key: 'search_console', label: 'Search Console', why: 'What people searched to reach the site.' },

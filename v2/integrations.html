@@ -3389,12 +3389,16 @@
     // own row, and the next one to be built needs nothing but its key added.
     //
     // Amazon Ads was launched for everybody 2026-12-03 and left the list.
-    // Snapchat Ads took its place on 2026-12-14: the OAuth app is created by
-    // hand in Snap Business Manager and setting SNAPCHAT_CLIENT_ID is exactly
-    // what testing the flow requires, so without this gate the card would
-    // appear for every customer the moment that secret existed. Launching it
-    // for everybody is deleting the entry -- one line.
-    const UNLAUNCHED_PLATFORMS = ['snapchat_ads'];
+    // Snapchat Ads took its place on 2026-12-14 and left it again on
+    // 2026-12-15, on Blake's word once the OAuth app and both secrets were in
+    // place: "lets call snapchat live for all as well and watch data and fix
+    // as it comes in". CONFIGURATION is now the only gate either of them has.
+    //
+    // The list is empty, not deleted: it is how the NEXT connector is built
+    // without showing a half-finished card to every customer the moment its
+    // client-id secret exists, which is exactly what setting that secret to
+    // test the flow would otherwise do.
+    const UNLAUNCHED_PLATFORMS = [];
 
     function platformLaunched(platform, co) {
       if (!UNLAUNCHED_PLATFORMS.includes(platform)) return true;
@@ -4784,7 +4788,8 @@
     // Opting in is the company's own data (entities.meta.beta_integrations),
     // never a name or an id in this file. **Amazon Ads passes this gate now**:
     // it launched 2026-12-03 and is no longer in that list, so CONFIGURATION
-    // is the only gate left for it.
+    // is the only gate left for it. The same is true of Snapchat Ads since
+    // 2026-12-15, and the list is empty -- the gate is kept for the next one.
     //
     // The second is CONFIGURATION, which probeKlaviyoOauth answers the same
     // way: Amazon OAuth needs an LwA client registered for this deployment
@@ -4812,11 +4817,13 @@
       if (configured) section.hidden = false;
     }
 
-    // Same two gates, same order, as probeAmazonOauth above: LAUNCH first
-    // (Snapchat Ads IS in UNLAUNCHED_PLATFORMS, so an un-opted workspace never
-    // sees this card however configured the deployment is), then
-    // CONFIGURATION. renderPlatformCards reveals the card regardless once a
-    // connection exists, so failing closed can never hide a live connection.
+    // Same two gates, same order, as probeAmazonOauth above. Snapchat Ads
+    // passes LAUNCH now (2026-12-15, it is no longer in UNLAUNCHED_PLATFORMS),
+    // so CONFIGURATION is the only gate left -- but the launch check stays,
+    // because it is what puts the next platform behind the list by changing
+    // one array and nothing else. renderPlatformCards reveals the card
+    // regardless once a connection exists, so failing closed can never hide a
+    // live connection.
     async function probeSnapchatOauth() {
       const section = document.getElementById('snapchat-ads-card');
       if (!section) return;
