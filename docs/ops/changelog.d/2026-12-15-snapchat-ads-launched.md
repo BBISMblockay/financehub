@@ -52,3 +52,17 @@ fail.
 Integrations card is CONFIGURATION-gated, so the step is honest only while
 `SNAPCHAT_CLIENT_ID` is set on the deployment. It is set. Having the step read
 that probe itself is the generic fix and nothing else in the list needs it yet.
+
+**The cursor is no longer a floor at all.** Skipping answered apps stopped the
+repeated question but left the other half: a session saved before Snapchat
+existed has the inserted step BEHIND its cursor, so the workspace this release
+exists to offer Snapchat to is never offered it — production held one such
+session, cursor at what was then GA4. `appsWalk()` now reads the whole list
+from the start and stops at the first app that is neither connected nor
+already answered. What the person did is stored per KEY (their own words, and
+the connection in that app's own rows, read fresh every pass); the index
+survives nothing, so it decides nothing, and the next connector can be dropped
+anywhere in the list with every saved session still right. It follows that an
+app stepped over as connected and since disconnected is asked about again,
+which is the honest outcome — there is nothing connected and nothing they said.
+No migration, no one-time normalization, no version key.

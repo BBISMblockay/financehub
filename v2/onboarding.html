@@ -532,28 +532,31 @@
   }
   /* Where the walk actually stands.
    *
-   * The cursor is a FLOOR, not the answer. Somebody who opens Integrations
-   * once and connects Meta, Google and Klaviyo in one sitting should not come
-   * back to three questions about apps that are already connected, so the walk
-   * steps over every connected app from the cursor forward and says so.
-   * Nothing is written to do it: this is read from the connection rows on
-   * every pass, so it is also right when a teammate connected one.
+   * It walks the WHOLE list from the start and stops at the first app that is
+   * neither connected nor already answered. The stored cursor is not a floor,
+   * and this is the second half of the Snapchat lesson: `apps_cursor` is an
+   * INDEX, so inserting a connector in the middle of APP_STEPS moves every app
+   * after it down one. A cursor used as a floor then does two wrong things at
+   * once -- it lands back on an app the person walked past AND it leaves the
+   * inserted app BEHIND the floor, so the step this release exists to offer is
+   * never offered to anyone mid-setup (one live session sat exactly there).
+   *
+   * What the person actually did is stored per KEY: their own words in
+   * `apps_answers`, and the connection itself in that app's own rows, read
+   * fresh every pass so a store connected in another tab or by a teammate
+   * counts. Those two survive any change to the list, and the index survives
+   * nothing, so the index decides nothing. The next connector can be dropped
+   * anywhere in the list and every saved session is still right.
+   *
+   * It follows that an app stepped over as CONNECTED and since disconnected is
+   * asked about again, which is the honest outcome: there is nothing connected
+   * and nothing they said about it.
    */
   function appsWalk() {
-    const from = appCursor();
-    let i = from;
-    /* Stepped over for either of two reasons: the app is connected, or this
-       person has ALREADY ANSWERED it.
-       The stored cursor is an INDEX into APP_STEPS, so adding a connector in
-       the middle of that list shifts every app after it by one and the cursor
-       lands back on one the person walked past -- which is exactly what
-       happened when Snapchat Ads was added after TikTok on 2026-12-15. Their
-       own words are stored per KEY (`apps_answers`), so the walk reads those
-       instead of trusting the index, and the next connector costs nobody a
-       repeated question. */
+    let i = 0;
     while (i < APPS.length
       && (appStateOf(APPS[i].key) === 'connected' || appSaid(APPS[i].key))) i++;
-    return { from, passed: APPS.slice(from, i), current: i < APPS.length ? APPS[i] : null, index: i };
+    return { from: 0, passed: APPS.slice(0, i), current: i < APPS.length ? APPS[i] : null, index: i };
   }
 
   /** Answer the app the walk is ON, and move past it.

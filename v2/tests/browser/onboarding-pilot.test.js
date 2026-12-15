@@ -55,6 +55,16 @@ const APP_STEPS = (() => {
   return win.SiloOnboardingStatus.APP_STEPS;
 })();
 /** The cursor that lands the walk ON this app. */
+/* The walk stops at the first app that is neither connected nor answered, so
+ * "they have reached PayPal" is expressed the way a real session expresses it:
+ * an answer for every app before it. The stored cursor decides nothing. */
+const answeredThrough = (key) => {
+  const said = {};
+  for (const step of APP_STEPS.slice(0, APP_STEPS.findIndex((s) => s.key === key))) {
+    said[step.key] = 'We don\u2019t use ' + step.label + '.';
+  }
+  return said;
+};
 const cursorOf = (key) => {
   const i = APP_STEPS.findIndex((s) => s.key === key);
   if (i < 0) throw new Error(`no app step "${key}" in onboarding-status.js`);
@@ -432,6 +442,40 @@ const READY = () => {
     }
 
     {
+      /* A session saved BEFORE Snapchat Ads joined the list, exactly as
+       * production held one: the cursor sat at what was then GA4's index, the
+       * apps before it were stepped over because they were connected, and the
+       * only stored answer was the one app they spoke about.
+       *
+       * The point of this release is that such a workspace is OFFERED
+       * Snapchat. A cursor used as a floor would leave the inserted step
+       * behind it and never ask -- which is why the walk reads the whole list
+       * and the index decides nothing. */
+      const page = await open('/v2/onboarding.html', tables({
+        shopify_connections: [STORE],
+        ad_platform_connections: [
+          { id: 'ad-1', company_entity_id: CO, platform: 'meta_ads', display_name: 'Pilot Meta', is_active: true },
+          { id: 'ad-2', company_entity_id: CO, platform: 'google_ads', display_name: 'Pilot Google', is_active: true },
+          { id: 'ad-3', company_entity_id: CO, platform: 'tiktok_ads', display_name: 'Pilot TikTok', is_active: true },
+        ],
+        onboarding_sessions: [{
+          id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'apps',
+          // 5 = where GA4 sat before the insertion, i.e. PAST Snapchat's new index.
+          answers: { apps_cursor: 5, apps_answers: { klaviyo: 'We don\u2019t use Klaviyo.' } },
+          first_dashboard_id: null,
+        }],
+      }), { ready: READY, rpc: rpcs() });
+      await persistSessions(page);
+      await test('a session saved before the connector existed is still offered it', async () => {
+        const body = await text(page, '#thread');
+        has(body, 'Let\u2019s connect Snapchat Ads.');
+        truthy(!/Let\u2019s connect Google Ads\./.test(body),
+          'an app connected and walked past must not be asked about again');
+      });
+      await page.close();
+    }
+
+    {
       /* A cursor that has been SHIFTED by a new connector joining the list.
        *
        * `apps_cursor` is an index, so adding a platform in the middle of
@@ -488,7 +532,7 @@ const READY = () => {
           company_entity_id: CO, provider: 'paypal', environment: 'live', is_active: true,
           account_email: 'pay@example.com', payouts_enabled: false, credentials_set: true,
         }],
-        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'apps', answers: { apps_cursor: cursorOf('paypal'), apps_answers: {} }, first_dashboard_id: null }],
+        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'apps', answers: { apps_cursor: cursorOf('paypal'), apps_answers: answeredThrough('paypal') }, first_dashboard_id: null }],
       }), { ready: READY, rpc: rpcs() });
       await persistSessions(page);
       await test('a PayPal connection PayPal has not approved is not reported as ready to pay', async () => {
@@ -509,7 +553,7 @@ const READY = () => {
           company_entity_id: CO, provider: 'paypal', environment: 'live', is_active: false,
           account_email: 'pay@example.com', payouts_enabled: true, credentials_set: true,
         }],
-        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'apps', answers: { apps_cursor: cursorOf('paypal'), apps_answers: {} }, first_dashboard_id: null }],
+        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'apps', answers: { apps_cursor: cursorOf('paypal'), apps_answers: answeredThrough('paypal') }, first_dashboard_id: null }],
       }), { ready: READY, rpc: rpcs() });
       await persistSessions(page);
       await test('saved keys with the connection off are asked about, not called connected', async () => {
@@ -525,7 +569,7 @@ const READY = () => {
       // Not connected: PayPal is set up in Affiliate Studio, so that is where
       // its button goes -- Integrations has no PayPal card to find.
       const page = await open('/v2/onboarding.html', tables({
-        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'apps', answers: { apps_cursor: cursorOf('paypal'), apps_answers: {} }, first_dashboard_id: null }],
+        onboarding_sessions: [{ id: 'sess-1', company_entity_id: CO, user_id: 'test-user', status: 'active', step: 'apps', answers: { apps_cursor: cursorOf('paypal'), apps_answers: answeredThrough('paypal') }, first_dashboard_id: null }],
       }), { ready: READY, rpc: rpcs() });
       await persistSessions(page);
       await test('an unconnected PayPal points at Affiliate Studio, not Integrations', async () => {
