@@ -131,7 +131,7 @@ const MUTATIONS = {
   // An unwatched area spelled out in words beside its dashed ring.
   blindwords: ['/today-ring.js', "a.kind !== 'blind' && a.kind !== 'reading'", "a.kind !== 'reading'"],
   // The logo pushed off the centre.
-  logoaside: ['/today-ring.js', "x: g.cx - lw / 2, y: g.cy - lh / 2", "x: g.cx - lw / 2, y: g.cy - g.ry"],
+  logoaside: ['/today-ring.js', "x: g.cx - bw / 2, y: g.cy - bh / 2", "x: g.cx - bw / 2, y: g.cy - g.ry"],
   // The ring's height kept to a floor taller than the band leaves it.
   ringfloor: ['/today-ring.js', 'ry: Math.max(44, Math.min(h / 2 - 46, 330))', 'ry: Math.max(70, Math.min(h / 2 - 12, 330))'],
   // The work drawn under the ring again, not below it.

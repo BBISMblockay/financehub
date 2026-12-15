@@ -165,7 +165,16 @@
     var span = L[hi] - L[lo] || 1, ta = TAU * (lo + (want - L[lo]) / span) / n;
     return u + BLEND * (ta - f * TAU);
   }
-  function pt(g, t, dx, dy) { var w = warp(g, t); return [g.cx + (g.rx + (dx || 0)) * Math.cos(w), g.cy + (g.ry + (dy || 0)) * Math.sin(w)]; }
+  var aspects = {};
+  function logoAspect(url) {
+    if (aspects[url] !== undefined) return aspects[url];
+    aspects[url] = null;
+    var im = new Image();
+    im.onload = function () { if (im.naturalWidth && im.naturalHeight) { aspects[url] = im.naturalWidth / im.naturalHeight; paint(); } };
+    im.src = url;
+    return null;
+  }
+    function pt(g, t, dx, dy) { var w = warp(g, t); return [g.cx + (g.rx + (dx || 0)) * Math.cos(w), g.cy + (g.ry + (dy || 0)) * Math.sin(w)]; }
   function arc(g, a0, a1) {
     var d = '', k, steps = 20;
     for (k = 0; k <= steps; k++) {
@@ -294,18 +303,17 @@
     if (R.model.logo) {
       // a badge, not a slab: a logo drawn on its own dark ground read as a black box
       var lgp = sv('g', { 'class': 'tr-logo', 'aria-label': (R.model.name || 'Workspace') + ' logo', role: 'img' });
-      // Soft edges (Blake: "not so square"): the logo fades out into the
-      // page instead of ending at a hard rectangle.
-      var cid = 'tr-logo-fade', fid = 'tr-logo-feather', ins = Math.min(10, lh * 0.12);
-      var cp = sv('mask', { id: cid });
-      var ft = sv('filter', { id: fid, x: '-20%', y: '-20%', width: '140%', height: '140%' });
-      ft.appendChild(sv('feGaussianBlur', { stdDeviation: String(Math.max(3, ins * 0.8)) }));
-      cp.appendChild(ft);
-      cp.appendChild(sv('rect', { x: g.cx - lw / 2 + ins, y: g.cy - lh / 2 + ins, width: lw - 2 * ins, height: lh - 2 * ins,
-        rx: (lh - 2 * ins) / 2.4, fill: 'white', filter: 'url(#' + fid + ')' }));
+      // A crisp rounded badge (Blake, 2026-12-15): the box takes the logo's
+      // own shape, so the rounded corners are the logo's corners. Until the
+      // image has been measured the box is the whole space; it repaints once.
+      var ar = logoAspect(R.model.logo), bw = lw, bh = lh;
+      if (ar) { if (lw / lh > ar) bw = lh * ar; else bh = lw / ar; }
+      var cid = 'tr-logo-clip';
+      var cp = sv('clipPath', { id: cid });
+      cp.appendChild(sv('rect', { x: g.cx - bw / 2, y: g.cy - bh / 2, width: bw, height: bh, rx: Math.min(16, bh * 0.22) }));
       lgp.appendChild(cp);
-      lgp.appendChild(sv('image', { href: R.model.logo, x: g.cx - lw / 2, y: g.cy - lh / 2, width: lw, height: lh,
-        preserveAspectRatio: 'xMidYMid meet', mask: 'url(#' + cid + ')' }));
+      lgp.appendChild(sv('image', { href: R.model.logo, x: g.cx - bw / 2, y: g.cy - bh / 2, width: bw, height: bh,
+        preserveAspectRatio: 'xMidYMid meet', 'clip-path': 'url(#' + cid + ')' }));
       nodes.appendChild(lgp);
     } else if (R.model.name) {
       nodes.appendChild(sv('text', { x: g.cx, y: g.cy + 7, 'class': 'tr-co', style: 'text-anchor:middle' }, clip(R.model.name, 28)));
