@@ -570,6 +570,13 @@ async function readConnections(caller) {
 // needs no question. Two mailboxes is a real choice, so it is handed back as
 // a reason rather than resolved by picking the first -- a person says which,
 // and the typed route carries the answer.
+// A tool whose own name or title says it saves a draft, and not that it
+// sends one. Read from what the server publishes, never from a vendor list.
+export function savesDraftOnly(tool) {
+  const words = `${tool?.name || ''} ${tool?.annotations?.title || tool?.title || ''}`.toLowerCase();
+  return /draft/.test(words) && !/send/.test(words);
+}
+
 export function resolveSendingTool(connections, options = {}) {
   return resolveWriteTool(connections, { ...options, shape: WRITE_SHAPES.send });
 }
@@ -587,8 +594,16 @@ export function resolveWriteTool(connections, { label, shape = WRITE_SHAPES.send
     if (label && !String(connection.label || '').toLowerCase().includes(String(label).toLowerCase())) continue;
     for (const name of connection.write_allowlist || []) {
       if (!(connection.tool_allowlist || []).includes(name)) continue;
-      const schema = (connection.tools || []).find(tool => tool?.name === name)?.input_schema || null;
+      const published = (connection.tools || []).find(tool => tool?.name === name) || null;
+      const schema = published?.input_schema || null;
       if (!schema) continue;
+      // A tool that only SAVES a draft takes exactly the same slots as one
+      // that sends, so it fits the shape -- and then "succeeds" with a draft
+      // nobody receives. Live, 2026-12-14: a mailbox allowing create_draft
+      // and send_message took create_draft (first in the list) for an
+      // outreach send, and the send was refused as unconfirmed. A sending
+      // shape never takes a tool whose own name or title says draft.
+      if (shape.tool_noun === 'sending tool' && savesDraftOnly(published)) continue;
       // Does this tool publish what the shape needs? Asked with SILO's own
       // probe draft, so the answer is about the SCHEMA and not about today's
       // content: every required slot gets a non-empty stand-in.
@@ -603,7 +618,7 @@ export function resolveWriteTool(connections, { label, shape = WRITE_SHAPES.send
       // the tool: that is the question the draft asks. A missing slot is.
       const fits = fit.ok || Boolean(fit.needs);
       if (!fits) rejected.push(`${connection.label}/${name}`);
-      candidates.push({ connection, tool: name, schema, fits, why: fit.ok ? null : fit.reason || null });
+      candidates.push({ connection, tool: name, schema, fits, complete: fit.ok, why: fit.ok ? null : fit.reason || null });
     }
   }
   // Fit NARROWS the choice, and where NOTHING fits there is no choice to
@@ -640,7 +655,11 @@ export function resolveWriteTool(connections, { label, shape = WRITE_SHAPES.send
       choices: labels,
     };
   }
-  const { connection, tool, schema } = fitting[0];
+  // One system, several tools that fit: the one SILO can fill completely
+  // wins over one that still needs a question answered (a forward that wants
+  // a message id is not a send), whatever order an admin ticked them in.
+  const best = fitting.find(entry => entry.complete) || fitting[0];
+  const { connection, tool, schema } = best;
   return { ok: true, connection, tool, schema };
 }
 
