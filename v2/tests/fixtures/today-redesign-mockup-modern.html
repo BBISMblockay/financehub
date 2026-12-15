@@ -3,303 +3,202 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Today · modern canvas mock (target)</title>
+  <title>Today · trend-aligned canvas mock</title>
   <link rel="stylesheet" href="../../beacon.css" />
   <link rel="stylesheet" href="../../silo-brand.css" />
   <style>
-    body {
-      margin: 0;
-      background:
-        radial-gradient(90% 60% at 10% 0%, color-mix(in oklab, var(--bcn-accent) 12%, transparent), transparent 50%),
-        radial-gradient(70% 50% at 95% 15%, color-mix(in oklab, var(--bcn-neg) 8%, transparent), transparent 45%),
-        var(--bcn-bg);
-    }
+    /* Trend refs: docs/agents/today-canvas-design-trends.md — calm ops canvas, summary-first, provenance, borders-not-glow */
+    body { margin: 0; background: var(--bcn-bg); }
     .mock-hint {
       font: 500 11px var(--bcn-mono); color: var(--bcn-ink-3);
-      padding: 8px clamp(16px, 3vw, 40px); border-bottom: 1px solid color-mix(in oklab, var(--bcn-border) 70%, transparent);
+      padding: 8px clamp(16px, 3vw, 40px); border-bottom: 1px solid var(--bcn-border);
       display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
     }
     .mock-hint button {
-      appearance: none; cursor: pointer; border: 0; background: color-mix(in oklab, var(--bcn-surface) 80%, transparent);
-      padding: 4px 12px; border-radius: 999px; font: 600 12px var(--bcn-font); color: var(--bcn-ink-2);
-      backdrop-filter: blur(8px);
+      appearance: none; cursor: pointer; border: 1px solid var(--bcn-border); background: var(--bcn-surface);
+      padding: 4px 12px; border-radius: var(--bcn-radius-sm); font: 600 12px var(--bcn-font);
     }
-    .mock-hint button[aria-pressed="true"] {
-      color: var(--bcn-ink); box-shadow: 0 0 0 1px color-mix(in oklab, var(--bcn-accent) 45%, var(--bcn-border));
-      background: var(--bcn-surface);
-    }
+    .mock-hint button[aria-pressed="true"] { border-color: var(--bcn-accent); background: var(--bcn-accent-soft); }
     .tc-shell {
       min-height: calc(100vh - 41px); display: flex; flex-direction: column;
-      padding: 0 clamp(12px, 3vw, 36px) 96px;
+      padding: 0 clamp(16px, 3vw, 40px) 88px;
     }
-    .tc-top {
-      flex: none; display: flex; justify-content: space-between; align-items: flex-end; flex-wrap: wrap;
-      gap: 16px; padding: 20px 4px 14px;
+    /* Tier 1 — status */
+    .tc-tier1 {
+      flex: none; display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap;
+      gap: 12px; padding: 14px 0 10px; border-bottom: 1px solid var(--bcn-border);
     }
-    .tc-top .eyebrow {
-      font: 600 11px var(--bcn-mono); letter-spacing: .14em; text-transform: uppercase;
-      color: color-mix(in oklab, var(--bcn-accent) 70%, var(--bcn-ink-3)); margin: 0 0 6px;
+    .tc-tier1 h1 { font-size: 15px; font-weight: 600; margin: 0; color: var(--bcn-ink); }
+    .tc-tier1 .sub { font-size: 12px; color: var(--bcn-ink-3); font-weight: 500; }
+    .tc-status { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; font-size: 12.5px; color: var(--bcn-ink-3); }
+    .tc-fig-v { font: 600 13px var(--bcn-mono); font-variant-numeric: tabular-nums; color: var(--bcn-ink); }
+    .tc-live i { width: 7px; height: 7px; border-radius: 50%; background: var(--bcn-pos); display: inline-block; margin-right: 4px; }
+    .tc-breaks {
+      appearance: none; cursor: pointer; border: 0; background: none; font: 600 13px var(--bcn-font);
+      color: var(--bcn-neg); display: inline-flex; align-items: center; gap: 6px;
     }
-    .tc-top h1 { font-size: clamp(28px, 4vw, 40px); font-weight: 650; letter-spacing: -.03em; margin: 0; line-height: 1; }
-    .tc-pulsedeck {
-      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+    .tc-breaks::before { content: ''; width: 8px; height: 8px; border-radius: 50%; border: 1.5px dashed var(--bcn-neg); }
+    /* Tier 2 — map */
+    .tc-tier2 {
+      flex: none; min-height: clamp(200px, 38vh, 320px); position: relative;
+      border-bottom: 1px solid var(--bcn-border); background: var(--bcn-bg);
     }
-    .tc-pill {
-      display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px 6px 10px;
-      border-radius: 999px; font-size: 12px; color: var(--bcn-ink-2);
-      background: color-mix(in oklab, var(--bcn-surface) 75%, transparent);
-      border: 1px solid color-mix(in oklab, var(--bcn-border) 80%, transparent);
-      backdrop-filter: blur(10px);
+    .tc-tier2 svg { display: block; width: min(100%, 560px); margin: 0 auto; padding: 12px 16px 8px; }
+    .tc-tier2[data-mode="active"] svg { opacity: .55; transform: scale(0.92); transform-origin: center top; transition: opacity .35s, transform .35s; }
+  [data-mode="active"] .tc-tier2 .tc-map-caption { opacity: .7; }
+    .tc-map-caption {
+      position: absolute; left: 16px; bottom: 8px; font-size: 11px; color: var(--bcn-ink-3);
     }
-    .tc-pill b { font: 600 14px/1 var(--bcn-mono); color: var(--bcn-ink); }
-    .tc-pill--live i {
-      width: 6px; height: 6px; border-radius: 50%; background: var(--bcn-pos);
-      box-shadow: 0 0 12px color-mix(in oklab, var(--bcn-pos) 55%, transparent);
-      animation: beat 2s infinite;
+    /* Tier 3 — work */
+    .tc-tier3 {
+      flex: 1; display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+      gap: 24px; padding: 20px 0 8px; min-height: 280px;
     }
-    @keyframes beat { 70% { box-shadow: 0 0 0 5px transparent; } }
-    .tc-pill--alert { border-color: color-mix(in oklab, var(--bcn-neg) 35%, var(--bcn-border)); color: var(--bcn-neg); }
-    .tc-pill--alert b { color: var(--bcn-neg); }
-    .tc-canvas {
-      flex: 1; min-height: 520px; display: grid;
-      grid-template-rows: minmax(240px, 46vh) minmax(0, 1fr);
-      border-radius: calc(var(--bcn-radius) + 6px); overflow: hidden;
-      background: color-mix(in oklab, var(--bcn-surface) 92%, transparent);
-      box-shadow:
-        0 1px 0 color-mix(in oklab, var(--bcn-ink) 6%, transparent),
-        0 32px 80px -48px color-mix(in oklab, var(--bcn-ink) 22%, transparent);
+    @media (max-width: 820px) { .tc-tier3 { grid-template-columns: 1fr; } }
+    .tc-summary { min-width: 0; }
+    .tc-prov {
+      font: 500 11px var(--bcn-mono); color: var(--bcn-ink-3); margin-bottom: 10px;
     }
-    .tc-ringzone {
-      position: relative; min-height: 0; overflow: hidden; isolation: isolate;
-      background:
-        radial-gradient(ellipse 80% 90% at 50% 110%, color-mix(in oklab, var(--bcn-accent) 14%, var(--bcn-sunken)), transparent 70%),
-        radial-gradient(circle at 50% 50%, color-mix(in oklab, var(--bcn-neg) 6%, transparent), transparent 55%),
-        linear-gradient(180deg, var(--bcn-bg) 0%, color-mix(in oklab, var(--bcn-sunken) 40%, var(--bcn-bg)) 100%);
-    }
-    .tc-ringzone::before {
-      content: ''; position: absolute; inset: 0; opacity: .35; pointer-events: none;
-      background-image: radial-gradient(circle, color-mix(in oklab, var(--bcn-ink-3) 35%, transparent) 1px, transparent 1px);
-      background-size: 22px 22px; mask-image: radial-gradient(ellipse 70% 60% at 50% 55%, #000 20%, transparent 75%);
-    }
-    .tc-ringzone svg {
-      position: absolute; inset: 0; margin: auto; width: min(96%, 620px); height: auto;
-      filter: drop-shadow(0 18px 40px color-mix(in oklab, var(--bcn-ink) 8%, transparent));
-    }
-    .tc-ringzone[data-dim="story"] svg { transform: scale(0.78) translateY(6%); opacity: .55; transition: transform .5s cubic-bezier(.2,.8,.2,1), opacity .4s; }
-    .tc-orbit-spin { transform-origin: 240px 118px; animation: orbit 48s linear infinite; }
-    @keyframes orbit { to { transform: rotate(360deg); } }
-    .tc-node-glow { animation: nodepulse 3s ease-in-out infinite; }
-    @keyframes nodepulse { 50% { opacity: .65; } }
-    .tc-work {
-      position: relative; border-top: 1px solid color-mix(in oklab, var(--bcn-border) 65%, transparent);
-      min-height: 0; display: grid;
-      grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr); gap: clamp(16px, 3vw, 28px);
-      padding: clamp(20px, 3vw, 32px) clamp(18px, 3vw, 28px) 24px;
-      background: linear-gradient(180deg, color-mix(in oklab, var(--bcn-surface) 50%, transparent), var(--bcn-surface));
-    }
-    @media (max-width: 860px) { .tc-work { grid-template-columns: 1fr; } }
-    .tc-statline {
-      display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 18px;
-    }
-    .tc-stat {
-      flex: 1 1 120px; max-width: 160px; padding: 12px 14px; border-radius: var(--bcn-radius);
-      background: var(--bcn-neg-soft); border: 1px solid color-mix(in oklab, var(--bcn-neg) 25%, var(--bcn-border));
-    }
-    .tc-stat .n { font: 600 28px/1 var(--bcn-mono); letter-spacing: -.03em; color: var(--bcn-neg); }
-    .tc-stat .l { font-size: 11px; color: var(--bcn-ink-3); margin-top: 4px; }
+    .tc-prov a { color: var(--bcn-accent); text-decoration: none; }
     .tc-headline {
-      font-size: clamp(24px, 2.8vw, 36px); line-height: 1.12; letter-spacing: -.028em;
-      font-weight: 650; margin: 0 0 12px; text-wrap: balance;
+      font-size: clamp(21px, 2.2vw, 28px); line-height: 1.2; letter-spacing: -.02em;
+      font-weight: 600; margin: 0 0 10px; text-wrap: balance;
     }
-    .tc-headline em {
-      font-style: normal;
-      background: linear-gradient(105deg, var(--bcn-ink), color-mix(in oklab, var(--bcn-accent) 55%, var(--bcn-ink)));
-      -webkit-background-clip: text; background-clip: text; color: transparent;
-    }
-    .tc-headline .hot { color: var(--bcn-neg); background: none; -webkit-text-fill-color: var(--bcn-neg); }
-    .tc-trade { font-size: 14px; line-height: 1.5; color: var(--bcn-ink-2); margin: 0 0 18px; max-width: 46ch; }
-    .tc-row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; }
-    .tc-row .bcn-btn--primary {
-      background: linear-gradient(180deg, var(--bcn-ink), color-mix(in oklab, var(--bcn-ink) 85%, var(--bcn-accent)));
-      border-color: var(--bcn-ink); padding-inline: 18px; min-height: 42px;
-    }
-    .tc-chiprail { display: none; gap: 6px; flex-wrap: wrap; margin-bottom: 16px; }
-    [data-mode="story"] .tc-chiprail { display: flex; }
-    .tc-chip {
-      appearance: none; cursor: pointer; border: 1px solid color-mix(in oklab, var(--bcn-accent) 30%, var(--bcn-border));
-      background: color-mix(in oklab, var(--bcn-accent-soft) 60%, var(--bcn-surface));
-      border-radius: 999px; padding: 7px 14px; font: 600 12px var(--bcn-font);
-    }
-    .tc-chip--on { box-shadow: 0 0 0 2px color-mix(in oklab, var(--bcn-accent) 25%, transparent); }
+    .tc-stake { font-size: 13px; color: var(--bcn-ink-2); margin: 0 0 16px; max-width: 48ch; }
+    .tc-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+    .tc-actions .tc-pri { background: var(--bcn-ink); border-color: var(--bcn-ink); color: var(--bcn-surface); }
     .tc-sheet {
-      align-self: stretch; min-height: 220px; border-radius: calc(var(--bcn-radius) + 2px);
-      padding: 16px 16px 14px; display: flex; flex-direction: column; min-width: 0; position: relative;
-      background: color-mix(in oklab, var(--bcn-surface) 72%, transparent);
-      border: 1px solid color-mix(in oklab, var(--bcn-accent) 18%, var(--bcn-border));
-      backdrop-filter: blur(14px);
-      box-shadow: inset 0 1px 0 color-mix(in oklab, #fff 40%, transparent);
+      background: var(--bcn-surface); border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius);
+      padding: 14px 16px; min-height: 200px; display: flex; flex-direction: column;
     }
     .tc-sheet-hd {
-      font-size: 11px; letter-spacing: .08em; text-transform: uppercase;
-      color: var(--bcn-ink-3); margin-bottom: 12px; display: flex; justify-content: space-between; gap: 8px;
+      display: flex; justify-content: space-between; gap: 8px; font-size: 11px;
+      text-transform: uppercase; letter-spacing: .06em; color: var(--bcn-ink-3); margin-bottom: 12px;
     }
-    .tc-chart { width: 100%; height: 56px; margin-bottom: 14px; }
-    .tc-bill {
-      display: grid; grid-template-columns: 1fr auto; gap: 4px 12px; align-items: center;
-      padding: 10px 12px; border-radius: var(--bcn-radius-sm); margin-bottom: 8px;
-      background: color-mix(in oklab, var(--bcn-bg) 70%, var(--bcn-surface));
-      border: 1px solid var(--bcn-border);
+    .tc-sheet-hd code { font-family: var(--bcn-mono); font-size: 10px; text-transform: none; }
+    table.bcn-table { font-size: 12.5px; }
+    table.bcn-table .bcn-num { font-family: var(--bcn-mono); font-variant-numeric: tabular-nums; }
+    .tc-draft {
+      display: none; margin-top: 12px; padding: 12px; border-radius: var(--bcn-radius-sm);
+      background: var(--bcn-sunken); border: 1px dashed var(--bcn-border-strong);
+      font-size: 13px; color: var(--bcn-ink-2);
     }
-    .tc-bill b { font-size: 13px; }
-    .tc-bill .due { font: 500 11px var(--bcn-mono); color: var(--bcn-warn); grid-column: 1; }
-    .tc-bill .amt { font: 600 15px var(--bcn-mono); color: var(--bcn-ink); }
+    [data-ui="prepare"] .tc-draft { display: block; }
+    .tc-stream {
+      display: none; margin: 0 0 12px; padding: 0; list-style: none; font-size: 12px; color: var(--bcn-ink-3);
+    }
+    [data-ui="prepare"] .tc-stream { display: block; }
+    .tc-stream li { padding: 4px 0; border-bottom: 1px solid var(--bcn-border); }
+    .tc-stream li:last-child { border-bottom: 0; }
     .tc-askdock {
-      position: fixed; left: 50%; bottom: 18px; transform: translateX(-50%);
-      width: min(680px, calc(100vw - 28px)); display: flex; gap: 10px; align-items: center;
-      padding: 4px 6px 4px 16px; border-radius: 999px;
-      background: var(--bcn-band); color: var(--bcn-band-ink);
-      box-shadow: 0 20px 50px -20px color-mix(in oklab, var(--bcn-accent) 35%, #000);
+      position: fixed; left: 50%; bottom: 16px; transform: translateX(-50%);
+      width: min(560px, calc(100vw - 32px)); display: flex; gap: 8px; align-items: center;
+      padding: 10px 14px; border-radius: var(--bcn-radius);
+      background: var(--bcn-surface); border: 1px solid var(--bcn-border);
+      box-shadow: 0 8px 32px -16px color-mix(in oklab, var(--bcn-ink) 18%, transparent);
     }
-    .tc-askdock::before {
-      content: ''; position: absolute; inset: -1px; border-radius: inherit; z-index: -1;
-      background: linear-gradient(120deg, color-mix(in oklab, var(--bcn-accent) 70%, transparent), color-mix(in oklab, var(--bcn-pos) 40%, transparent), transparent 70%);
-      opacity: .85;
-    }
-    .tc-askdock input {
-      flex: 1; border: 0; background: transparent; color: inherit; font-size: 14px; outline: none;
-    }
-    .tc-askdock input::placeholder { color: var(--bcn-band-ink-3); }
-    .tc-askdock .bcn-btn {
-      background: var(--bcn-band-hi); border-color: transparent; color: var(--bcn-band-ink);
-      border-radius: 999px; min-width: 72px;
-    }
-    @media (prefers-reduced-motion: reduce) {
-      .tc-pill--live i, .tc-orbit-spin, .tc-node-glow { animation: none; }
-      .tc-ringzone[data-dim="story"] svg { transition: none; }
-    }
+    .tc-askdock span { font: 600 11px var(--bcn-mono); color: var(--bcn-ink-3); }
+    .tc-askdock input { flex: 1; border: 0; background: transparent; font-size: 14px; outline: none; }
+    @media (prefers-reduced-motion: reduce) { .tc-tier2[data-mode="active"] svg { transition: none; } }
   </style>
 </head>
 <body>
   <div class="mock-hint">
-    <span>TARGET · new-school canvas (still: ring top · work below · generative drill)</span>
-    <button type="button" data-mode="rest" aria-pressed="true">Map</button>
-    <button type="button" data-mode="story" aria-pressed="false">Story + drill</button>
+    <span>Trend-aligned mock · see docs/agents/today-canvas-design-trends.md</span>
+    <button type="button" data-mode="monitor" aria-pressed="true">Monitor</button>
+    <button type="button" data-mode="active" aria-pressed="false">Active incident</button>
+    <button type="button" data-ui="rest" aria-pressed="true">Idle</button>
+    <button type="button" data-ui="prepare" aria-pressed="false">Prepare stream</button>
   </div>
-  <div class="tc-shell" id="root" data-mode="rest">
-    <header class="tc-top">
+  <div class="tc-shell" id="root" data-mode="monitor" data-ui="rest">
+    <header class="tc-tier1">
       <div>
-        <p class="eyebrow">Operating canvas</p>
         <h1>Today</h1>
+        <span class="sub">Summary-first read</span>
       </div>
-      <div class="tc-pulsedeck">
-        <span class="tc-pill tc-pill--live"><i></i> Live</span>
-        <span class="tc-pill">Net <b>$48.2k</b></span>
-        <span class="tc-pill">Ship <b>412</b></span>
-        <button type="button" class="tc-pill tc-pill--alert" style="cursor:pointer;border-style:solid">Breaks <b>3</b></button>
+      <div class="tc-status">
+        <span class="tc-live"><i></i>Live</span>
+        <span>Net <span class="tc-fig-v">$48,210</span></span>
+        <span>Ship <span class="tc-fig-v">412</span></span>
+        <button type="button" class="tc-breaks" title="Severity uses label + icon, not color alone">3 breaks</button>
+        <button type="button" class="bcn-btn bcn-btn--ghost bcn-btn--sm">Read again</button>
       </div>
     </header>
 
-    <div class="tc-canvas">
-      <div class="tc-ringzone" id="ring" data-dim="rest">
-        <svg viewBox="0 0 480 236" role="img" aria-label="Business loop">
-          <defs>
-            <linearGradient id="orbit" x1="0%" y1="0%" x2="100%" y2="100%">
-              <stop offset="0%" stop-color="var(--bcn-accent)" stop-opacity=".9" />
-              <stop offset="50%" stop-color="var(--bcn-border-strong)" stop-opacity=".4" />
-              <stop offset="100%" stop-color="var(--bcn-accent)" stop-opacity=".75" />
-            </linearGradient>
-            <filter id="glow" x="-40%" y="-40%" width="180%" height="180%">
-              <feGaussianBlur stdDeviation="4" result="b" />
-              <feMerge><feMergeNode in="b" /><feMergeNode in="SourceGraphic" /></feMerge>
-            </filter>
-          </defs>
-          <g class="tc-orbit-spin" opacity=".35">
-            <ellipse cx="240" cy="118" rx="200" ry="82" fill="none" stroke="var(--bcn-border)" stroke-width="1" stroke-dasharray="4 10" />
-          </g>
-          <ellipse cx="240" cy="118" rx="188" ry="78" fill="none" stroke="url(#orbit)" stroke-width="2" stroke-linecap="round" />
-          <ellipse cx="240" cy="118" rx="132" ry="52" fill="none" stroke="color-mix(in oklab, var(--bcn-accent) 25%, var(--bcn-border))" stroke-width="1" opacity=".6" />
-          <circle cx="240" cy="118" r="28" fill="var(--bcn-surface)" stroke="var(--bcn-border-strong)" />
-          <text x="240" y="114" text-anchor="middle" font-size="9" font-weight="700" font-family="var(--bcn-mono)" fill="var(--bcn-ink-3)">SILO</text>
-          <text x="240" y="126" text-anchor="middle" font-size="8" font-family="var(--bcn-mono)" fill="var(--bcn-ink-2)">read</text>
-          <g class="tc-node-glow" filter="url(#glow)">
-            <circle cx="108" cy="86" r="34" fill="var(--bcn-neg-soft)" stroke="var(--bcn-neg)" stroke-width="2.5" />
-          </g>
-          <text x="108" y="82" text-anchor="middle" font-size="10" font-weight="600" font-family="var(--bcn-font)" fill="var(--bcn-ink)">Stock</text>
-          <text x="108" y="96" text-anchor="middle" font-size="11" font-weight="600" font-family="var(--bcn-mono)" fill="var(--bcn-neg)">$107k</text>
-          <circle cx="352" cy="100" r="26" fill="var(--bcn-accent-soft)" stroke="color-mix(in oklab, var(--bcn-accent) 50%, var(--bcn-border))" stroke-width="1.5" />
-          <text x="352" y="104" text-anchor="middle" font-size="9" font-family="var(--bcn-mono)" fill="var(--bcn-ink)">Money</text>
-          <circle cx="296" cy="168" r="18" fill="var(--bcn-surface)" stroke="var(--bcn-border)" />
-          <circle cx="168" cy="168" r="14" fill="var(--bcn-pos-soft)" stroke="var(--bcn-pos)" stroke-width="1" opacity=".9" />
-          <path d="M108 120 Q 240 200 352 126" fill="none" stroke="var(--bcn-accent)" stroke-width="1.5" stroke-dasharray="6 8" opacity=".45" />
-        </svg>
-      </div>
-      <div class="tc-work">
-        <div>
-          <div class="tc-chiprail">
-            <button type="button" class="tc-chip tc-chip--on">Taylor · stock</button>
-            <button type="button" class="tc-chip">Cincor-K3</button>
-            <button type="button" class="tc-chip">AR · past due</button>
-          </div>
-          <div class="tc-statline">
-            <div class="tc-stat"><div class="n">1d</div><div class="l">cover left</div></div>
-            <div class="tc-stat" style="background:var(--bcn-accent-soft);border-color:color-mix(in oklab,var(--bcn-accent) 30%,var(--bcn-border))">
-              <div class="n" style="color:var(--bcn-accent);font-size:22px">$106k</div><div class="l">sales at risk</div>
-            </div>
-          </div>
-          <h2 class="tc-headline"><em>Taylor Backpack</em> runs out <span class="hot">tomorrow</span> — Cincor-K3 shipped with no receipt.</h2>
-          <p class="tc-trade">Drill batch on the canvas; approve here. Pop out only when you need the full PO report.</p>
-          <div class="tc-row">
-            <button type="button" class="bcn-btn bcn-btn--primary">Prepare vendor nudge</button>
-            <button type="button" class="bcn-btn">Leave it</button>
-            <button type="button" class="bcn-btn bcn-btn--ghost">PO report ↗</button>
-          </div>
+    <section class="tc-tier2" id="map" data-mode="monitor" aria-label="Business map">
+      <svg viewBox="0 0 480 180" role="img">
+        <ellipse cx="240" cy="92" rx="188" ry="72" fill="none" stroke="var(--bcn-border-strong)" stroke-width="1.25" />
+        <circle cx="110" cy="78" r="30" fill="var(--bcn-neg-soft)" stroke="var(--bcn-neg)" stroke-width="2" />
+        <text x="110" y="74" text-anchor="middle" font-size="9" font-family="var(--bcn-font)" fill="var(--bcn-ink)">Stock</text>
+        <text x="110" y="88" text-anchor="middle" font-size="10" font-family="var(--bcn-mono)" fill="var(--bcn-neg)">LOW</text>
+        <circle cx="350" cy="86" r="22" fill="var(--bcn-surface)" stroke="var(--bcn-border)" />
+        <text x="350" y="90" text-anchor="middle" font-size="9" font-family="var(--bcn-mono)" fill="var(--bcn-ink-2)">Money</text>
+      </svg>
+      <p class="tc-map-caption">Passive map · select a break to open work band (progressive disclosure)</p>
+    </section>
+
+    <section class="tc-tier3">
+      <div class="tc-summary">
+        <p class="tc-prov">Check <a href="#">stock_cover_taylor</a> · read 7:42 · <button type="button" class="bcn-btn bcn-btn--ghost" style="min-height:24px;padding:0 6px;font-size:11px">Why?</button></p>
+        <h2 class="tc-headline">Taylor Backpack runs out tomorrow; Cincor-K3 marked shipped with no receipt.</h2>
+        <p class="tc-stake">~$106k sales at risk · 29d forecast unchanged since last read.</p>
+        <div class="tc-actions">
+          <button type="button" class="bcn-btn tc-pri">Prepare vendor nudge</button>
+          <button type="button" class="bcn-btn">Leave it</button>
+          <button type="button" class="bcn-btn bcn-btn--ghost">PO report ↗</button>
         </div>
-        <aside class="tc-sheet" aria-label="Evidence">
-          <div class="tc-sheet-hd"><span>Drill · bills</span><span class="bcn-mono">live</span></div>
-          <svg class="tc-chart" viewBox="0 0 320 56" aria-hidden="true">
-            <defs>
-              <linearGradient id="fill" x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stop-color="var(--bcn-neg)" stop-opacity=".35" />
-                <stop offset="100%" stop-color="var(--bcn-neg)" stop-opacity="0" />
-              </linearGradient>
-            </defs>
-            <path d="M0 48 L40 44 L80 38 L120 28 L160 22 L200 18 L240 12 L280 8 L320 4 L320 56 L0 56 Z" fill="url(#fill)" />
-            <path d="M0 48 L40 44 L80 38 L120 28 L160 22 L200 18 L240 12 L280 8 L320 4" fill="none" stroke="var(--bcn-neg)" stroke-width="2" stroke-linecap="round" />
-          </svg>
-          <div class="tc-bill">
-            <b>Cincor</b><span class="amt">$4,280</span>
-            <span class="due">Due Nov 16 · no receipt</span>
-            <button class="bcn-btn bcn-btn--sm bcn-btn--primary" style="grid-row:span 2">Approve</button>
-          </div>
-          <div class="tc-bill">
-            <b>Easton supply</b><span class="amt">$920</span>
-            <span class="due">Due Dec 18</span>
-            <button class="bcn-btn bcn-btn--sm" style="grid-row:span 2">Approve</button>
-          </div>
-        </aside>
       </div>
-    </div>
+      <aside class="tc-sheet" aria-label="Drill evidence">
+        <div class="tc-sheet-hd">
+          <span>Show work</span>
+          <code>drill_query · bills_due</code>
+        </div>
+        <ul class="tc-stream" aria-label="Agent steps">
+          <li>1 · Load vendor bills for Cincor-K3</li>
+          <li>2 · Match receipt gap · 2 rows</li>
+          <li>3 · Draft nudge capability (pending approval)</li>
+        </ul>
+        <table class="bcn-table">
+          <thead><tr><th>Vendor</th><th class="bcn-num">Due</th><th class="bcn-num">Owed</th><th></th></tr></thead>
+          <tbody>
+            <tr><td>Cincor</td><td class="bcn-num">Nov 16</td><td class="bcn-num">4,280</td><td><button class="bcn-btn bcn-btn--sm">Approve</button></td></tr>
+            <tr><td>Easton</td><td class="bcn-num">Dec 18</td><td class="bcn-num">920</td><td><button class="bcn-btn bcn-btn--sm">Approve</button></td></tr>
+          </tbody>
+        </table>
+        <div class="tc-draft"><strong>Draft</strong> — email vendor re: missing receipt. Approve writes <span class="bcn-mono">silo_action_run</span>.</div>
+      </aside>
+    </section>
   </div>
 
-  <form class="tc-askdock" onsubmit="return false">
-    <span class="bcn-mono" style="font-size:10px;opacity:.75">✦</span>
-    <input type="text" placeholder="Ask what breaks if we wait…" />
-    <button type="submit" class="bcn-btn bcn-btn--sm">Send</button>
+  <form class="tc-askdock" onsubmit="return false" aria-label="Ask SILO support">
+    <span>Ask</span>
+    <input type="text" placeholder="Support layer — not the main stage" />
+    <button type="submit" class="bcn-btn bcn-btn--sm bcn-btn--dark">Send</button>
   </form>
 
   <script>
     (function () {
       var root = document.getElementById('root');
-      var ring = document.getElementById('ring');
+      var map = document.getElementById('map');
       document.querySelector('.mock-hint').addEventListener('click', function (e) {
-        var b = e.target.closest('[data-mode]');
-        if (!b) return;
-        var m = b.getAttribute('data-mode');
-        root.setAttribute('data-mode', m);
-        ring.setAttribute('data-dim', m === 'story' ? 'story' : 'rest');
-        document.querySelectorAll('.mock-hint [data-mode]').forEach(function (btn) {
-          btn.setAttribute('aria-pressed', btn.getAttribute('data-mode') === m ? 'true' : 'false');
-        });
+        var m = e.target.closest('[data-mode]');
+        if (m) {
+          var mode = m.getAttribute('data-mode');
+          root.setAttribute('data-mode', mode);
+          map.setAttribute('data-mode', mode);
+          document.querySelectorAll('[data-mode]').forEach(function (b) {
+            if (b.closest('.mock-hint') && b.hasAttribute('data-mode'))
+              b.setAttribute('aria-pressed', b.getAttribute('data-mode') === mode ? 'true' : 'false');
+          });
+        }
+        var u = e.target.closest('[data-ui]');
+        if (u && u.closest('.mock-hint')) {
+          var ui = u.getAttribute('data-ui');
+          root.setAttribute('data-ui', ui);
+          document.querySelectorAll('.mock-hint [data-ui]').forEach(function (b) {
+            b.setAttribute('aria-pressed', b.getAttribute('data-ui') === ui ? 'true' : 'false');
+          });
+        }
       });
     })();
   </script>
