@@ -1,4 +1,4 @@
-import {inFlight} from './silo-attribution-pool.js';
+import {inFlight,retrying} from './silo-attribution-pool.js';
 // Read-only sensitivity analysis. Published ledger allocations remain authoritative.
 import {classify, journeyVisits, WINDOWS, domain} from './silo-attribution-model.js';
 const DAY=86400000;
@@ -243,17 +243,28 @@ export function decodeJourneys(payload,companyId,connectionId,classifier=classif
 }
 const classifyVisit=(visit,ownHosts)=>classify(visit,{ownHosts});
 
+export const JOURNEY_BATCH=1000;
 export async function loadJourneyRecords(db,companyId,connectionId,orders) {
   if(![companyId,connectionId].every(v=>/^[0-9a-f-]{36}$/i.test(v)))throw Error('Invalid journey scope');
   const batches=[];
   // One row of output, so the engine's 1000-row page is no longer the batch size. The id list is
-  // what bounds a request now: 2,000 ids is a ~26 KB statement and a ~400 KB answer.
-  for(let i=0;i<orders.length;i+=2000)batches.push(orders.slice(i,i+2000).map(o=>String(o.order_id)));
+  // what bounds a request now: 1,000 ids is a ~13 KB statement and a ~200 KB answer.
+  //
+  // It was 2,000 until 2026-12-15. Measured on production against Baseballism's largest store, a
+  // 2,000-order batch is ~310ms with the pages warm and ~1,060ms cold, and six of those in flight
+  // on an instance with 512 MB of cache put the slowest of them within reach of the 8s cap as soon
+  // as anything else was running. Halving the batch halves what one statement has to finish
+  // inside the cap; the window still holds six in flight, so the read does the same total work in
+  // about the same wall time, in twice as many smaller statements.
+  for(let i=0;i<orders.length;i+=JOURNEY_BATCH)batches.push(orders.slice(i,i+JOURNEY_BATCH).map(o=>String(o.order_id)));
   const fetchBatch=async ids=>{
     if(!ids.every(id=>/^[0-9]+$/.test(id)))throw Error('Unexpected order identifier');
     const wanted=new Set(ids);
-    const {data,error}=await db.rpc('chat_run_readonly_query',{query:journeyQuery(companyId,connectionId,ids),p_offset:0});
-    if(error)throw error;
+    const data=await retrying(async()=>{
+      const {data:d,error}=await db.rpc('chat_run_readonly_query',{query:journeyQuery(companyId,connectionId,ids),p_offset:0});
+      if(error)throw error;
+      return d;
+    });
     if(!Array.isArray(data)||data.length!==1)throw Error('Unexpected journey response');
     const records=decodeJourneys(data[0],companyId,connectionId);
     if(records.length>ids.length)throw Error('Unexpected journey response');

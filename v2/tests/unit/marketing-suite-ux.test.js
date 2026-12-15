@@ -240,5 +240,23 @@ r.test('Scorecard and order-table CSS use classes not brittle nth-child', () => 
   }
 });
 
+r.test('Every big Attribution read retries a CANCEL instead of losing the whole panel', () => {
+  const pool = read('silo-attribution-pool.js');
+  if (!/export async function retrying\(/.test(pool)) throw new Error('retrying() missing from the pool module');
+  if (!pool.includes("e?.code==='57014'")) throw new Error('a CANCEL must be recognised by its SQLSTATE');
+  if (!/0\.5\+random\(\)/.test(pool)) throw new Error('the backoff must carry jitter: six runners time out together');
+
+  const overview = read('silo-attribution-overview.js');
+  if (!/const data=await retrying\(/.test(overview)) throw new Error('the journeys batch must go through retrying()');
+  if (!/export const JOURNEY_BATCH=1000;/.test(overview)) throw new Error('a journeys batch is 1,000 orders (2,000 sat at the 8s cap)');
+  if (/i\+=2000/.test(overview)) throw new Error('the 2,000-order batch is gone');
+
+  const report = read('silo-attribution-report.js');
+  if (!/const data=await retrying\(/.test(report)) throw new Error('the ledger day read must go through retrying()');
+
+  const scope = read('silo-attribution-product-scope.js');
+  if (!/const data = await retrying\(/.test(scope)) throw new Error('the product match must go through retrying()');
+});
+
 const out = r.summary();
 process.exit(out.fail ? 1 : 0);

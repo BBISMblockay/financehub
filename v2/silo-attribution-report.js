@@ -1,4 +1,4 @@
-import {inFlight} from './silo-attribution-pool.js';
+import {inFlight,retrying} from './silo-attribution-pool.js';
 import {classify,journeyVisits} from './silo-attribution-model.js';
 import {trendChart,platformMark} from './silo-attribution-visuals.js';
 export {platformMark};
@@ -118,8 +118,13 @@ export async function loadRows(db,companyId,connectionId,start,end,windowDays,on
   // is what made the WoW report cancel its own queries.
   const loadDay=async day=>{
     if(!/^\d{4}-\d{2}-\d{2}$/.test(day))throw Error('Unexpected snapshot day');
-    const {data,error}=await db.rpc('chat_run_readonly_query',{query:dayLedgerQuery(companyId,connectionId,day,windowDays),p_offset:0});
-    if(error)throw error;
+    // A cancelled day is retried, not fatal -- see retrying() in silo-attribution-pool.js. One
+    // day out of 31 meeting the 8s cap used to lose the whole report.
+    const data=await retrying(async()=>{
+      const {data:d,error}=await db.rpc('chat_run_readonly_query',{query:dayLedgerQuery(companyId,connectionId,day,windowDays),p_offset:0});
+      if(error)throw error;
+      return d;
+    });
     if(!Array.isArray(data))throw Error('Unexpected reporting result');
     // A full page of CHUNKS is the engine's cap, which would be a silently truncated day.
     if(data.length>=1000)throw Error('Report row limit reached; choose a smaller period');

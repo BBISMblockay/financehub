@@ -15,6 +15,8 @@
        from the day ledger instead, inside the query: ONE round trip, 3.9s, and
        the cap is about the size of the answer rather than about chunking. */
 
+import { retrying } from './silo-attribution-pool.js';
+
 const ISO_UUID = /^[0-9a-f-]{36}$/i;
 const ISO_DAY = /^\d{4}-\d{2}-\d{2}$/;
 
@@ -259,8 +261,13 @@ export function scopeReport(report, orderIdSet, hits = []) {
 }
 
 async function readOneRow(db, query) {
-  const { data, error } = await db.rpc('chat_run_readonly_query', { query, p_offset: 0 });
-  if (error) throw error;
+  // Cancelled, not wrong: the match is one statement near 1.7s on the largest category measured,
+  // which is inside the 8s cap until the database is busy. retrying() repeats only a CANCEL.
+  const data = await retrying(async () => {
+    const { data: d, error } = await db.rpc('chat_run_readonly_query', { query, p_offset: 0 });
+    if (error) throw error;
+    return d;
+  });
   if (!Array.isArray(data) || !data.length) throw Error('Unexpected product-scope result');
   return data[0] || {};
 }
