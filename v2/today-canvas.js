@@ -605,6 +605,7 @@
     if (def && hrefOk(def.open_href)) {
       var full = el('a', 'ts-full', 'Open full page ↗');
       full.href = def.open_href;
+      full.target = '_blank'; full.rel = 'noopener';
       head.appendChild(full);
     }
     wrap.appendChild(head);
@@ -1246,13 +1247,15 @@
   }
   function primary(label, fn, href) {
     var b = href ? el('a', 'bcn-btn tc-pri', label) : el('button', 'bcn-btn tc-pri', label);
-    if (href) b.href = href; else { b.type = 'button'; b.addEventListener('click', fn); }
+    // The owning page opens in a NEW tab: the work stays on Today.
+    if (href) { b.href = href; b.target = '_blank'; b.rel = 'noopener'; } else { b.type = 'button'; b.addEventListener('click', fn); }
     b.setAttribute('data-primary', '');
     return b;
   }
   function ghost(label, fn, href) {
     var b = href ? el('a', 'bcn-btn tc-gh', label) : el('button', 'bcn-btn tc-gh', label);
-    if (href) b.href = href; else { b.type = 'button'; b.addEventListener('click', fn); }
+    // The owning page opens in a NEW tab: the work stays on Today.
+    if (href) { b.href = href; b.target = '_blank'; b.rel = 'noopener'; } else { b.type = 'button'; b.addEventListener('click', fn); }
     return b;
   }
 

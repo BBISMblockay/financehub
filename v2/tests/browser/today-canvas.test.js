@@ -36,6 +36,8 @@ const { createReporter } = require('../lib/assert');
 const R = createReporter('today-canvas');
 
 const MUTATIONS = {
+  // The owning page replaces Today instead of opening beside it.
+  sametab: ['/today-canvas.js', "    if (href) { b.href = href; b.target = '_blank'; b.rel = 'noopener'; } else { b.type = 'button'; b.addEventListener('click', fn); }\n    return b;", "    if (href) { b.href = href; } else { b.type = 'button'; b.addEventListener('click', fn); }\n    return b;"],
   norank: ['/today-canvas.js', '      if (sa !== null && sb !== null && sa !== sb) return sb - sa;\n      if (sa !== null && sb === null) return -1;\n      if (sa === null && sb !== null) return 1;\n', ''],
   noscope: ['/today-canvas.js', "return String(query).split('{{company}}').join(companyLiteral());",
     'companyLiteral(); return String(query);'],
@@ -458,6 +460,11 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     R.ok('the hand-offs are read as the reader, through the same engine', ['HO_BREAK', 'HO_WEAK', 'HO_OFF'].every((m) => all.some((s) => s.includes(m))));
     R.ok('a hostile headline renders as text', await page.evaluate(() => !window.__PWNED__ && !document.querySelector('img[onerror]')));
     R.eq(await page.locator('[data-head] a[href="/v2/inventory.html?q=Taylor"]').count(), 1, 'its own page is one press away');
+    R.eq(await page.locator('[data-head] a[href="/v2/inventory.html?q=Taylor"]').getAttribute('target'), '_blank', 'the owning page opens in a new tab; the work stays on Today');
+    R.eq(await page.locator('iframe').count(), 0, 'Today never frames a page in');
+    R.ok('every press that opens a page opens it beside Today', await page.evaluate(() =>
+      [...document.querySelectorAll('a.tc-pri[href], a.tc-gh[href]')].every((x) => x.target === '_blank' && x.rel === 'noopener')
+      && document.querySelectorAll('a.tc-pri[href], a.tc-gh[href]').length > 0));
 
     // ── 10: the cycle ──────────────────────────────────────────────────
     R.test('the ring is the whole business, in the order work moves through it', async () => {});
