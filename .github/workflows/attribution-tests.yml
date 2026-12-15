@@ -274,6 +274,11 @@ jobs:
           run probeinload v2/silo-attribution-report.js \
             "s@      loading('Matching journeys and ad spend…');@      loading('Matching journeys and ad spend…');if(listProductTypes){try{fillCategoryOptions(await listProductTypes({connectionId:args.connectionId})||[]);}catch{}}@" \
             v2/tests/browser/silo-attribution-overview.test.js
+          # Switching store keeps the old store's category: the report filters to nothing and
+          # the chip still names a word the new store's lines may not carry.
+          run storekeepscategory v2/silo-attribution-report.js \
+            "s@    sel.value='all';fillCategoryOptions(\[\]);@@" \
+            v2/tests/unit/marketing-suite-ux.test.js
           # Read again on every open instead of once per store.
           run probereadseverytime v2/silo-attribution-report.js \
             's@if(!listProductTypes||!connectionId||typesFor===connectionId)return;@if(!listProductTypes||!connectionId)return;@' \
@@ -299,6 +304,23 @@ jobs:
           run categoryperiodfirst v2/silo-attribution-product-scope.js \
             's@  if (!cat) {@  if (true) {@' \
             scripts/tests/silo-attribution-product-scope.test.mjs
+          # ---- Review cycle 1 on #1737 -----------------------------------------------------
+          # The range gate dropped for anything carrying a category: with a title riding along,
+          # the title is checked once per order the category left, so a broad category over a
+          # year reaches the 8s ceiling instead of being refused.
+          run gatedropsontitle v2/silo-attribution-product-scope.js \
+            's@  const gated = Boolean(q);@  const gated = false;@' \
+            scripts/tests/silo-attribution-product-scope.test.mjs
+          # A category that matched NOTHING told the person to "narrow the search": array_agg
+          # over no rows is NULL, the same shape as an answer too big to carry.
+          run emptyastoomany v2/silo-attribution-product-scope.js \
+            's@  if (matched === 0) return { active: true, matched: 0, orderIds: new Set(), hits: \[\] };@@' \
+            scripts/tests/silo-attribution-product-scope-database.test.mjs
+          # A padded type offered as an option: it comes back trimmed and matches nothing --
+          # the same fault as the catalogue's wording, from the other end.
+          run paddedoption v2/silo-attribution-product-scope.js \
+            's@where product_type is not null and product_type = btrim(product_type) and product_type@where product_type is not null and product_type@' \
+            scripts/tests/silo-attribution-product-scope-database.test.mjs
           # The sample title taken from ANY line of a matched order, so the Product column
           # names a product the filter never matched.
           run titlefromanyline v2/silo-attribution-product-scope.js \

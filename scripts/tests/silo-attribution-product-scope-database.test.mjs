@@ -25,7 +25,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 import {
-  matchingOrdersQuery, productTypesQuery, MAX_SAMPLE_TITLES,
+  matchingOrdersQuery, productTypesQuery, loadProductMatches, sanitizeCategory, MAX_SAMPLE_TITLES,
 } from '../../v2/silo-attribution-product-scope.js';
 
 const MIGRATION = readFileSync('supabase/migrations/20261215190000_order_lines_product_type_index.sql', 'utf8');
@@ -72,7 +72,10 @@ await db.exec(`
     ('${CO}','${STORE}','5','Road Tee','T-Shirts'),
     ('${CO}','${STORE}','6','Dugout Tee','T-Shirts'),
     ('${CO}','${OTHER_STORE}','7','Away Jersey','Jersey'),
-    ('${CO}','${STORE}','2',' ',' ');
+    ('${CO}','${STORE}','2',' ',' '),
+    -- A padded type: sanitizeCategory() would hand back 'Jersey', which this row would not
+    -- match, so it must never be offered as an option.
+    ('${CO}','${STORE}','4','Home Jersey','Jersey ');
   -- The catalogue disagrees with the lines, exactly as production does.
   insert into products_master values ('${CO}','T-Shirt'), ('${CO}','Bandana'), ('${CO}','Cap');
 `);
@@ -82,6 +85,10 @@ const one = async (sql) => (await q(sql))[0];
 await test('the category list is the store\'s own line types, never the catalogue\'s wording', async () => {
   const types = (await q(productTypesQuery(CO, STORE))).map((r) => r.product_type);
   assert.deepEqual(types, ['Cap', 'Sweatshirt', 'T-Shirts']);
+  // 'Jersey ' is on a line of this store and is NOT offered: the control would hand back
+  // 'Jersey', and the match compares the stored value. 'Sweatshirt', which sorts after it,
+  // proves the walk stepped THROUGH it rather than stopping there.
+  assert.ok(!types.some((t) => t !== sanitizeCategory(t)), 'an option the match cannot reproduce was offered');
   // The two spellings the live page confused. "T-Shirt" is in products_master and on no line;
   // offering it is what made the filter empty by construction.
   assert.ok(!types.includes('T-Shirt'), 'a catalogue-only spelling reached the control');
@@ -112,7 +119,9 @@ await test('a category match is the period\'s orders that hold that type, and no
   assert.deepEqual(row.order_ids, ['1', '3', '5']);
   assert.equal(Number(row.matched_orders), 3);
   assert.equal(row.too_wide, false);
-  assert.equal(Number(row.period_orders), 5);
+  // Nothing on this path gates on the range, so the range is not measured: period_orders is
+  // null rather than a 212ms read of a number nothing can display (review cycle 1).
+  assert.equal(row.period_orders, null);
   // The sample title is a line that MATCHED, never just any line of that order: order 1 also
   // holds a Cap, and the Product column must not name it.
   assert.deepEqual(row.titles, ['Dugout Tee', 'Dugout Tee', 'Road Tee']);
@@ -137,10 +146,29 @@ await test('title and category together keep only the orders that satisfy both',
   assert.deepEqual(none.order_ids, null);
 });
 
-await test('a filter that matches nothing says so, rather than failing', async () => {
+await test('a filter that matches nothing says so, and is not read as "too many"', async () => {
   const row = await one(matchingOrdersQuery(CO, STORE, { ...PERIOD, category: 'T-Shirt' }));
   assert.equal(Number(row.matched_orders), 0);
-  assert.equal(Number(row.period_orders), 5);
+  assert.equal(row.period_orders, null);
+  // array_agg over no rows is SQL NULL, not an empty array -- the SAME shape as an answer too
+  // big to carry. Reading the absence instead of the count told somebody whose category
+  // matched nothing to "narrow the search" (review cycle 1).
+  assert.equal(row.order_ids, null);
+  const stub = { rpc: async () => ({ data: [row], error: null }) };
+  const result = await loadProductMatches(stub, CO, STORE, PERIOD, { category: 'T-Shirt' });
+  assert.equal(result.tooMany, undefined, 'an empty match is not a refusal');
+  assert.equal(result.active, true, 'and the report is scoped to it, not left unfiltered');
+  assert.equal(result.orderIds.size, 0);
+});
+
+await test('a category with a title is still bounded by the range', async () => {
+  // The title costs one row per order the category left, so the gate the category path drops
+  // comes back as soon as a title rides along (review cycle 1). A range over the cap skips the
+  // join entirely and says too_wide, rather than running until the 8s timeout.
+  const wide = matchingOrdersQuery(CO, STORE, { start: '2020-01-01', end: '2026-12-31', title: 'Tee', category: 'T-Shirts' });
+  const row = await one(wide);
+  assert.equal(row.too_wide, false, 'this fixture is nowhere near the cap');
+  assert.ok(Number(row.period_orders) > 0, 'and the range is measured, so the page can say how big it is');
 });
 
 await test('past the sample cap the ids still come back and the titles do not', async () => {

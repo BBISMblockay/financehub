@@ -81,7 +81,11 @@ export function productTypesQuery(companyId, connectionId) {
   from walk where walk.product_type is not null
 )
 select product_type from walk
-where nullif(trim(product_type), '') is not null
+-- An option the match cannot reproduce is the fault this read exists to kill, so a value
+-- sanitizeCategory() would rewrite is not offered: it would come back trimmed and be compared,
+-- index-only, against the padded value actually stored. Blank types are dropped the same way.
+-- The walk still steps THROUGH them, so nothing after one is lost.
+where product_type is not null and product_type = btrim(product_type) and product_type <> ''
 order by 1`;
 }
 
@@ -124,6 +128,10 @@ export function matchingOrdersQuery(companyId, connectionId, { start = '', end =
   const categoryPredicate = cat ? `l.product_type = '${escLiteral(cat)}'` : '';
   // `size` reads only the day rows (9ms for a month, 212ms for a year), and it is reported back
   // whatever the shape: the page says how many orders the range holds when it refuses.
+  // Measured as the title path's own guard: the day rows alone, 9ms for a month and 212ms for
+  // a year. Read ONLY where something gates on it -- a category-only match is independent of
+  // the range, so paying for a number nothing can display would be the one cost this change
+  // was supposed to remove.
   const size = `size as (
   select coalesce(sum(jsonb_array_length(d.ledger)), 0)::int as n
   from public.shopify_attribution_days d
@@ -142,7 +150,7 @@ export function matchingOrdersQuery(companyId, connectionId, { start = '', end =
     and d.day between '${start}'::date and '${end}'::date${gated ? `
     and (select n from size) <= ${MAX_PERIOD_ORDERS}` : ''}
 )`;
-  const tail = (tooWide) => `, stats as (
+  const tail = (periodOrders, tooWide) => `, stats as (
   select count(*)::int as n from matched
 ), capped as (
   select order_id from matched order by order_id limit ${MAX_SCOPED_ORDERS + 1}
@@ -153,7 +161,7 @@ export function matchingOrdersQuery(companyId, connectionId, { start = '', end =
   from capped c
   where (select n from stats) <= ${MAX_SAMPLE_TITLES}
 )
-select (select n from size) as period_orders,
+select ${periodOrders} as period_orders,
        ${tooWide} as too_wide,
        (select n from stats) as matched_orders,
        case when (select n from stats) <= ${MAX_SCOPED_ORDERS}
@@ -170,10 +178,17 @@ select (select n from size) as period_orders,
   where ${scope}
     and ${titlePredicate}
   group by l.order_id
-)${tail(`(select n from size) > ${MAX_PERIOD_ORDERS}`)}`;
+)${tail('(select n from size)', `(select n from size) > ${MAX_PERIOD_ORDERS}`)}`;
   }
-  // Category (with or without a title): the lines side first, through the type index.
-  return `with ${size}, ${period(false)}, lines as materialized (
+  // Category: the lines side first, through the type index.
+  //
+  // WITH A TITLE TOO the range still decides the cost, and the gate still applies. The title is
+  // checked once per order the category left -- "T-Shirts" alone is 345,549 lines and about a
+  // seventh of that store, so over a long range the orders that survive are tens of thousands,
+  // each wanting its row for `title`. Dropping the gate for anything carrying a category would
+  // turn the refusal this PR keeps into the timeout it set out to remove.
+  const gated = Boolean(q);
+  return `with ${gated ? `${size}, ` : ''}${period(gated)}, lines as materialized (
   select distinct l.order_id
   from public.shopify_order_lines l
   where ${scope}
@@ -187,7 +202,8 @@ select (select n from size) as period_orders,
     where ${scope} and l.order_id = p.order_id
       and ${categoryPredicate} and ${titlePredicate}
   )` : ''}
-)${tail('false')}`;
+)${tail(gated ? '(select n from size)' : 'null::int',
+        gated ? `(select n from size) > ${MAX_PERIOD_ORDERS}` : 'false')}`;
 }
 
 /** Rebuild channel rollups from a filtered order list. Net is the sum of those
@@ -256,6 +272,12 @@ export async function loadProductMatches(db, companyId, connectionId, period, fi
   if (row.too_wide === true) {
     return { active: false, tooWide: true, periodOrders, matched: null, orderIds: new Set(), hits: [] };
   }
+  // Nothing matched comes back as a SQL NULL array -- array_agg over no rows is NULL, not '{}'
+  // -- which is the same shape as "too many to carry". Read the COUNT, not the absence: an
+  // empty category told people to "narrow the search" for a filter that was already as narrow
+  // as it goes (review cycle 1), and an empty answer is a real answer, so the report is scoped
+  // to it rather than quietly left unfiltered.
+  if (matched === 0) return { active: true, matched: 0, orderIds: new Set(), hits: [] };
   if (!Array.isArray(row.order_ids)) return { active: false, tooMany: true, matched, orderIds: new Set(), hits: [] };
   const ids = row.order_ids.map(String);
   const titles = Array.isArray(row.titles) && row.titles.length === ids.length ? row.titles : null;
@@ -267,11 +289,19 @@ export async function loadProductMatches(db, companyId, connectionId, period, fi
   };
 }
 
+/** chat_run_readonly_query pages at 1000 rows and TRUNCATES rather than refusing, so a store
+    with more types than that would silently be offered part of its own list. 91 on the largest
+    store measured, so this is one request in practice -- but a short walk, not a guess. */
+export const MAX_TYPE_PAGES = 5;
 export async function loadProductTypes(db, companyId, connectionId) {
-  const { data, error } = await db.rpc('chat_run_readonly_query', { query: productTypesQuery(companyId, connectionId), p_offset: 0 });
-  if (error) throw error;
-  if (!Array.isArray(data)) throw Error('Unexpected product-scope result');
-  // chat_run_readonly_query pages at 1000; a store's own types fit in one page (91 on the
-  // largest store measured).
-  return [...new Set(data.map((r) => r?.product_type).filter(Boolean))].sort();
+  const query = productTypesQuery(companyId, connectionId);
+  const types = [];
+  for (let page = 0; page < MAX_TYPE_PAGES; page += 1) {
+    const { data, error } = await db.rpc('chat_run_readonly_query', { query, p_offset: page * 1000 });
+    if (error) throw error;
+    if (!Array.isArray(data)) throw Error('Unexpected product-scope result');
+    types.push(...data.map((r) => r?.product_type).filter(Boolean));
+    if (data.length < 1000) break;
+  }
+  return [...new Set(types)].sort();
 }

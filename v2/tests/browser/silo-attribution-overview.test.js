@@ -64,7 +64,10 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
     })()
     :/shopify_order_lines/.test(args&&args.query||'')?(()=>{
       window.orderLineQueries.push(String(args&&args.query||''));
-      if(!window.lineFixture)return [{period_orders:8,too_wide:false,matched_orders:0,order_ids:[],titles:[]}];
+      // Nothing matched: array_agg over no rows is SQL NULL, not an empty array. The stub used
+      // to answer [] -- a value the real query never returns -- which hid that an empty match
+      // and an answer too big to carry arrive in the same shape (review cycle 1).
+      if(!window.lineFixture)return [{period_orders:null,too_wide:false,matched_orders:0,order_ids:null,titles:null}];
       // A range too wide to match: the query measures the range, skips the join and says so
       // itself, so matched_orders is 0 and that is NOT "no matches".
       if(window.widePeriod)return [{period_orders:400000,too_wide:true,matched_orders:0,order_ids:null,titles:null}];

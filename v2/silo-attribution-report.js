@@ -495,6 +495,17 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
     $('category').addEventListener('pointerdown',ensureProductTypes);
     $('category').addEventListener('focus',ensureProductTypes);
   }
+  // A category belongs to the STORE whose lines it was read from. Switching store drops both
+  // the list and the choice -- the page's own store handler reloads immediately, and this
+  // listener is registered first, so the reload goes out unscoped rather than filtering the
+  // new store by a word its lines may not carry (review cycle 1). The page re-reads the list
+  // when somebody next opens the control.
+  if($('store'))$('store').addEventListener('change',()=>{
+    typesFor=null;productTypes=[];
+    const sel=$('category');
+    if(!sel)return;
+    sel.value='all';fillCategoryOptions([]);
+  });
   $('search').oninput=()=>{page=0;drawOrders();};$('channel').onchange=$('role').onchange=()=>{page=0;drawOrders();};$('previous').onclick=()=>{page--;drawOrders();};$('next').onclick=()=>{page++;drawOrders();};$('close').onclick=()=>$('journey').close();
   if($('tieout'))$('tieout').onclick=()=>$('tieout-detail').showModal();
   $('tieout-detail').querySelector('[data-close]').onclick=()=>$('tieout-detail').close();

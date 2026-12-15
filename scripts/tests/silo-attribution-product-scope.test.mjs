@@ -64,8 +64,10 @@ assert.match(byCat, /from period p\n  join lines on lines\.order_id = p\.order_i
 // probe the category path does not do -- so a year of one category is served, not refused.
 assert.doesNotMatch(byCat, new RegExp(`and \\(select n from size\\) <= ${MAX_PERIOD_ORDERS}`));
 assert.match(byCat, /false as too_wide/);
-// It still REPORTS the range's size: the page says how many orders a refused range holds.
-assert.match(byCat, /\(select n from size\) as period_orders/);
+// And nothing gates on the range, so the range is not measured either: that read is 212ms for
+// a year, spent on a number nothing on this path can display (review cycle 1).
+assert.doesNotMatch(byCat, /size as \(/);
+assert.match(byCat, /null::int as period_orders/);
 
 // Title AND category: the category narrows first, and the title is then checked only on the
 // orders that survived -- a handful of probes, not a scan.
@@ -73,7 +75,12 @@ const both = matchingOrdersQuery(company, store, { ...period, title: 'Cap', cate
 assert.match(both, /join lines on lines\.order_id = p\.order_id\n  where exists \(/);
 assert.match(both, /l\.title ilike '%Cap%'/);
 assert.match(both, /l\.product_type = 'Headwear'/);
-assert.match(both, /false as too_wide/);
+// WITH A TITLE the range decides the cost again -- the title is checked once per order the
+// category left -- so the gate and the measurement come back (review cycle 1). Without it a
+// broad category plus a title over a year is the very timeout this change set out to remove.
+assert.match(both, new RegExp(`and \\(select n from size\\) <= ${MAX_PERIOD_ORDERS}`));
+assert.match(both, new RegExp(`\\(select n from size\\) > ${MAX_PERIOD_ORDERS} as too_wide`));
+assert.match(both, /\(select n from size\) as period_orders/);
 
 // A sample title per order feeds the Orders tab's Product column, and is worth reading only
 // for an answer somebody will read: the cap is a one-time filter, so above it the probes do
@@ -97,6 +104,9 @@ assert.doesNotMatch(types, /products_master/);
 assert.match(types, /with recursive walk as/);
 assert.match(types, /l\.product_type > walk\.product_type/);
 assert.doesNotMatch(types, /select distinct/);
+// An option sanitizeCategory() would rewrite is an option the match cannot reproduce, so a
+// padded or blank type is walked THROUGH and not offered (review cycle 1).
+assert.match(types, /product_type = btrim\(product_type\)/);
 // Per STORE: a workspace with two stores must not offer one store's categories while
 // reporting on the other.
 assert.match(types, /connection_id='00000000-0000-0000-0000-000000000002'/);

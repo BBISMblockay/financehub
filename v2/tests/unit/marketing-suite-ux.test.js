@@ -160,6 +160,20 @@ r.test('Category list is the control\'s own data, and the match takes a period',
   if (!/with recursive walk/.test(types) || /select distinct/.test(types)) {
     throw new Error('the category list is a loose index scan, not a distinct over every line');
   }
+  // A category belongs to the store whose lines it was read from, so switching store drops the
+  // list AND the choice -- the page reloads at once, and a word the new store's lines may not
+  // carry would filter the report to nothing (review cycle 1).
+  if (!/\$\('store'\)\.addEventListener\('change',\(\)=>\{\s*typesFor=null/.test(report)) {
+    throw new Error('switching store must drop the category list it read for the old one');
+  }
+  if (!/sel\.value='all';fillCategoryOptions\(\[\]\);/.test(report)) {
+    throw new Error('switching store must drop the chosen category too');
+  }
+  // A match that found nothing is not a match that found too many: both come back with no id
+  // array, so the COUNT decides (review cycle 1).
+  if (!/if \(matched === 0\) return \{ active: true/.test(scope)) {
+    throw new Error('an empty product match must not be reported as "too many"');
+  }
   // The match reads the period inside the query; a list of order ids is what made it 172 calls.
   if (/matchProducts\(\{[^}]*orderIds/.test(report) || /loadProductMatches\([^)]*orderIds/.test(page)) {
     throw new Error('no order id list is sent to the matcher (Blake #1)');
