@@ -3679,10 +3679,17 @@
       // does that for an account with no conversion source; Amazon does it for
       // an ad product it could not read.
       const syncWarning = lastSync && lastSync.ok !== false ? (lastSync.warning || null) : null;
+      // "Less than everything" understates a run that imported NOTHING, and
+      // that is the case this row matters most for. The zero-rows notice is
+      // prepended by syncOutcome, so it is the opening words that decide the
+      // heading.
+      const syncWarnHead = /^no daily rows were returned/.test(syncWarning || '')
+        ? 'Last sync imported nothing.'
+        : 'Last sync imported less than everything.';
       const warnRow = !syncWarning ? '' : `<tr data-sync-warning="${row.platform}">
         <td colspan="${span}" style="padding-top:0;">
           <div class="int-backfill-hint int-backfill-hint--warn">
-            <strong>Last sync imported less than everything.</strong>
+            <strong>${syncWarnHead}</strong>
             <div style="margin-top:4px;opacity:.85;">${escHtml(syncWarning)}</div>
           </div>
         </td>

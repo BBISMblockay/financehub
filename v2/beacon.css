@@ -972,11 +972,18 @@ table.bcn-table {
 .bcn-status--info { background: var(--bcn-accent-soft); color: var(--bcn-accent); }
 .bcn-status--pos  { background: var(--bcn-pos-soft); color: var(--bcn-pos); }
 .bcn-status--neg  { background: var(--bcn-neg-soft); color: var(--bcn-neg); }
-/* `warn` was already passed to setStatus by six pages -- Integrations,
-   Inventory, Launch Calendar, Today, WoW Report -- with no rule to match, so
-   every one of those notices rendered as the bare bar: a caution read exactly
-   like a neutral line. No new token: --bcn-warn is the one the pills and dots
-   already use. */
+/* `warn` was already passed to setStatus by thirteen files -- Integrations,
+   Inventory, Launch Calendar, Today, Today board, WoW Report, Marketing Ops,
+   Onboarding, PO Report, Ask SILO, Connect AI, Windsor test and the Shopify
+   install script -- with no rule to match, so every one of those notices
+   rendered as the bare bar: a caution read exactly like a neutral line. No new
+   token: --bcn-warn is the one the pills and dots already use.
+
+   It also reaches Affiliate Studio, which writes `bcn-status bcn-status--warn`
+   onto inline <span>/<p> elements inside its rows (studio.js, studio-next.js)
+   rather than through setStatus. Those cautions were colourless too, and now
+   carry the same tint -- intended, since the class is what says "caution", but
+   worth knowing before reading a Studio screenshot as a regression. */
 .bcn-status--warn { background: color-mix(in srgb, var(--bcn-warn) 14%, transparent); color: var(--bcn-warn); }
 .bcn-status[hidden] { display: none; }
 

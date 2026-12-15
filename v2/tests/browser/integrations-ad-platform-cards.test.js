@@ -90,6 +90,9 @@ const MUTATIONS = {
   // silently-zeroed purchases, and the only record a log line.
   'no-warnline': [['      const syncWarning = lastSync && lastSync.ok !== false ? (lastSync.warning || null) : null;',
                    '      const syncWarning = null;']],
+  // The heading that understates a run which brought nothing back.
+  'zero-head': [["      const syncWarnHead = /^no daily rows were returned/.test(syncWarning || '')\n        ? 'Last sync imported nothing.'\n        : 'Last sync imported less than everything.';",
+                 "      const syncWarnHead = 'Last sync imported less than everything.';"]],
   'detail-open': [['      const detailRow = `<tr class="int-detail" id="conn-detail-${row.id}" hidden>',
                    '      const detailRow = `<tr class="int-detail" id="conn-detail-${row.id}">']],
 };
@@ -372,6 +375,19 @@ const CARD_OF = Object.fromEntries(Object.entries(CARDS).flatMap(([c, ps]) => ps
     R.not(zeroStatus, 'They now show on the Marketing pages',
       'a run that wrote nothing must not promise rows on a page');
     R.eq(zeroClass.includes('bcn-status--pos'), false, 'and it is not drawn as a success');
+    R.eq(zeroClass.includes('bcn-status--warn'), true,
+      'it is drawn as a caution, which is the variant beacon.css now has a rule for');
+    // And the variant has to be STYLED, not just named: `warn` had no rule at
+    // all, so thirteen files' cautions rendered as the bare bar. Computed, not
+    // grepped, because only the browser says whether the rule reached it.
+    const warnPainted = await zero.evaluate(() => {
+      const el = document.getElementById('status');
+      const cs = getComputedStyle(el);
+      const bg = cs.backgroundColor;
+      return { bg, transparent: bg === 'transparent' || /rgba\(0,\s*0,\s*0,\s*0\)/.test(bg) };
+    });
+    R.eq(warnPainted.transparent, false,
+      `bcn-status--warn has no rule, so a caution renders as the bare bar (background ${warnPainted.bg})`);
     await zero.close();
 
     // A failure the client owns: retrying cannot fix it, so it is not offered.
@@ -607,6 +623,39 @@ const CARD_OF = Object.fromEntries(Object.entries(CARDS).flatMap(([c, ps]) => ps
       'a partial import must not be reported as a failed sync',
     );
     await partial.close();
+
+    // ── A run that imported NOTHING says so in those words ───────────────
+    // "Less than everything" is the case this row was written for, but it
+    // understates the case it matters most for. The zero-rows notice is
+    // prepended by syncOutcome, so the opening words decide the heading.
+    const zeroCard = await suite.open('/v2/integrations.html', {
+      ad_platform_connections: [adRow({
+        id: 'sn4', platform: 'snapchat_ads', display_name: 'Acme Snap',
+        snapchat_ad_account_id: 'aa-0001', sync_enabled: true,
+        meta: {
+          last_sync: {
+            at: '2026-12-15T09:00:00Z', ok: true,
+            warning: 'no daily rows were returned for this window — either no delivery'
+              + ' in those days, or an import that needs looking at',
+          },
+        },
+      })],
+    }, {
+      ready: () => !!document.querySelector('#snapchat_ads-connections-list tr'),
+      rpc: { is_admin_user: true },
+      serverCompany: { id: 'test-company', meta: {} },
+    });
+    const zeroCardHtml = await zeroCard.evaluate(htmlOf, 'snapchat_ads');
+    R.has(zeroCardHtml, 'imported nothing');
+    R.eq(
+      zeroCardHtml.includes('imported less than everything'), false,
+      'a run that brought nothing back must not be headed as a shortfall',
+    );
+    R.eq(
+      zeroCardHtml.includes('Last sync failed'), false,
+      'zero rows is not a failed sync -- the account may simply not have run ads',
+    );
+    await zeroCard.close();
 
     // A clean run says nothing. A standing warning on a healthy connection is
     // noise that teaches people to ignore the line.
