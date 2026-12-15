@@ -25,5 +25,11 @@ order the category left — 16,272 probes, ~83,000 buffers.
 
 Three new mutations: `titleprobe`, `notitleinindex`, `keepoldindex`.
 
-**Ordering note:** static files deploy on merge, the migration applies just after, so for the
-few minutes between them a category-plus-title read has the new shape and the old index.
+**Ordering note:** static files deploy on merge and the migration applies just after, so for the
+few minutes between them a category-plus-title read runs the new shape against the OLD index —
+and without `title` in the index that read is slower than the 8,704 ms it replaces, because it
+must go to the heap for every line in the category rather than once per matching order. The same
+is true, permanently, if the apply fails and rolls back, so a red `auto-apply-migrations` run on
+this file has to be re-run and not left: re-applying `20261215220000` is the whole fix. The page
+still answers in that state — the read is slow, not wrong — and a read the engine cancels now
+retries (#1741) before the filter gives up.

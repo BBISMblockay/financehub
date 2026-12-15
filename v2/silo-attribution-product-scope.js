@@ -122,7 +122,9 @@ order by 1`;
  * With BOTH, there is no second step: `title` rides in that index as an INCLUDE column
  * (20261215220000), so the category and the title are asked of the same index tuple in ONE
  * index-only scan. The per-order `exists` probe this replaced is the 8.7s Blake hit; the range
- * gate went with it, because nothing in that plan is sized by the period.
+ * gate went with it, because the probe it bounded is gone. The `period` CTE still expands the
+ * ledger over the range -- that part is sized by the period, exactly as it is on the
+ * category-only path that already shipped -- but nothing is paid PER ORDER any more.
  *
  * Titles for the Orders tab's Product column are read LAST and only when there are few enough to
  * be worth reading: the `(select n from stats) <= MAX_SAMPLE_TITLES` gate is an uncorrelated
@@ -209,13 +211,14 @@ select ${periodOrders} as period_orders,
   // line, which is exactly what this scan asks of a line. The PGlite suite proves it on real
   // tables, including the order whose type and title sit on different lines.
   //
-  // So the RANGE no longer decides the cost, and the gate goes with the probe it existed for.
-  // That index scan is bounded by the category, not by the period -- the index carries no date,
-  // so "T-Shirts" is the same 345,549 entries over a year as over a month -- and a title over a
-  // category is now served rather than refused, which is what Blake asked for. `period_orders`
-  // is `null` and `too_wide` is `false` here for the same reason the category-only path reports
-  // them that way: nothing gates on the range, so the range is not measured (212ms for a year
-  // spent on a number this path cannot display).
+  // So the gate goes with the probe it existed for. The LINES side is bounded by the category
+  // and not by the period -- the index carries no date, so "T-Shirts" is the same 345,549
+  // entries over a year as over a month -- and a title over a category is now served rather
+  // than refused, which is what Blake asked for. What is still sized by the range is the
+  // `period` CTE expanding the ledger, which is the category-only path's exposure too and is
+  // not new here. `period_orders` is `null` and `too_wide` is `false` for the same reason that
+  // path reports them that way: nothing gates on the range, so the range is not measured
+  // (212ms for a year spent on a number this path cannot display).
   return `with ${period(false)}, lines as materialized (
   select distinct l.order_id
   from public.shopify_order_lines l

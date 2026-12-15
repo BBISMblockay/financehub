@@ -1,5 +1,10 @@
 ## Attribution product filter — `shopify_order_lines_co_conn_type_order_idx` (20261215190000)
 
+> **Superseded the same day** by `..._type_order_title_idx` (20261215220000), which adds `title`
+> as an INCLUDE column and drops this one. Everything below still holds of the replacement — the
+> key columns and their order are unchanged — but do not recreate the index named here: the verify
+> fragment reports its presence as BROKEN. See the later section on `title` in the index.
+
 `(company_entity_id, connection_id, product_type, order_id)`. Two reads depend on it, both
 index-only, both on the Attribution page's product scope
 (`v2/silo-attribution-product-scope.js`):
