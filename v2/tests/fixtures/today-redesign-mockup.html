@@ -26,14 +26,17 @@
       background: var(--bcn-surface); border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius);
       overflow: hidden; transition: border-color .35s;
     }
-    .td-morph[data-state="story"] { border-color: var(--bcn-accent-border); }
+    .td-morph[data-state="story"],
+    .td-morph[data-state="work"] { border-color: var(--bcn-accent-border); }
+    .td-morph { min-height: 420px; }
     .td-morph-top { flex: none; padding: 16px 18px 0; transition: padding .35s; }
     .td-morph[data-state="story"] .td-morph-top { padding-bottom: 0; }
     .td-morph-mid { flex: 1; min-height: 0; padding: 0 18px; overflow: hidden; display: flex; flex-direction: column; }
     .td-morph-foot { flex: none; border-top: 1px solid var(--bcn-border); transition: max-height .45s cubic-bezier(.2,.8,.2,1), opacity .35s; overflow: hidden; }
     /* Lead headline block — collapses on story */
     .td-lead-block { transition: opacity .3s, max-height .4s; max-height: 320px; overflow: hidden; }
-    .td-morph[data-state="story"] .td-lead-block { max-height: 0; opacity: 0; margin: 0; padding: 0; pointer-events: none; }
+    .td-morph[data-state="story"] .td-lead-block,
+    .td-morph[data-state="work"] .td-lead-block { max-height: 0; opacity: 0; margin: 0; padding: 0; pointer-events: none; }
     .td-lead-title { font-size: 21px; font-weight: 600; line-height: 1.25; margin: 0 0 8px; }
     .td-forecast { font-size: 13px; color: var(--bcn-ink-2); margin: 0 0 14px; max-width: 54ch; }
     .td-rec-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
@@ -46,7 +49,8 @@
       max-height: 0; opacity: 0; overflow: hidden; transition: max-height .4s, opacity .35s, margin .35s;
       margin: 0;
     }
-    .td-morph[data-state="story"] .td-morph-bar { max-height: 120px; opacity: 1; margin: 0 0 12px; }
+    .td-morph[data-state="story"] .td-morph-bar,
+    .td-morph[data-state="work"] .td-morph-bar { max-height: 120px; opacity: 1; margin: 0 0 12px; }
     .td-back {
       appearance: none; cursor: pointer; flex: none;
       border: 1px solid var(--bcn-border); background: var(--bcn-surface); border-radius: 999px;
@@ -92,6 +96,33 @@
       border: 1px solid var(--bcn-border); background: var(--bcn-surface); border-radius: 999px;
       padding: 6px 10px; font: 600 12px var(--bcn-font);
     }
+    .td-work-pane {
+      flex: 1; min-height: 0; display: flex; flex-direction: column; margin: 0 0 12px;
+      max-height: 0; opacity: 0; overflow: hidden; transition: max-height .5s, opacity .35s;
+    }
+    .td-morph[data-state="work"] .td-story-body { max-height: 0; opacity: 0; }
+    .td-morph[data-state="work"] .td-morph-foot { max-height: 0; opacity: 0; border: 0; }
+    .td-morph[data-state="work"] .td-actions { display: none; }
+    .td-morph[data-state="work"] .td-work-pane { max-height: 640px; opacity: 1; min-height: 360px; }
+    .td-work-head {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 12px;
+      background: var(--bcn-sunken); border: 1px solid var(--bcn-border); border-bottom: 0;
+      border-radius: var(--bcn-radius-sm) var(--bcn-radius-sm) 0 0;
+    }
+    .td-work-head h3 { margin: 0; flex: 1; font-size: 14px; min-width: 140px; }
+    .td-work-frame {
+      flex: 1; min-height: 280px; border: 1px solid var(--bcn-border); border-radius: 0 0 var(--bcn-radius-sm) var(--bcn-radius-sm);
+      background: var(--bcn-bg); display: flex; flex-direction: column; overflow: hidden;
+    }
+    .td-work-chrome {
+      padding: 10px 14px; font-size: 12px; color: var(--bcn-ink-2); border-bottom: 1px solid var(--bcn-border);
+      background: var(--bcn-surface);
+    }
+    .td-work-chrome b { color: var(--bcn-ink); }
+    .td-work-placeholder {
+      flex: 1; padding: 16px; font-size: 12px; color: var(--bcn-ink-3);
+      display: grid; place-items: center; text-align: center;
+    }
     .td-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--bcn-border); }
     .td-ask {
       position: sticky; bottom: 0; display: flex; gap: 10px; align-items: center; padding: 10px 18px;
@@ -115,6 +146,7 @@
     <button type="button" data-state="rest" aria-pressed="true">Business at rest</button>
     <button type="button" data-state="story" aria-pressed="false">Story open</button>
     <button type="button" data-state="focus" aria-pressed="false">Area zoom</button>
+    <button type="button" data-state="work" aria-pressed="false">SILO work pane</button>
   </div>
   <div class="td-shell">
     <header class="bcn-header" style="display:flex;align-items:flex-start;justify-content:space-between;padding:16px 18px;flex-wrap:wrap;gap:12px;">
@@ -176,6 +208,22 @@
                 </tbody>
               </table>
             </div>
+            <div class="td-work-pane">
+              <div class="td-work-head">
+                <button type="button" class="td-back" data-goto="story">← Story</button>
+                <h3>PO report · <span class="bcn-card-meta">embedded v2 page</span></h3>
+                <button type="button" class="bcn-btn bcn-btn--ghost bcn-btn--sm">Pop out ↗</button>
+              </div>
+              <div class="td-work-frame">
+                <div class="td-work-chrome">iframe <span class="bcn-mono">/v2/po-report.html?embed=1&…</span> — full SILO tool, sidebar stripped via <span class="bcn-mono">pages/embed.js</span></div>
+                <div class="td-work-placeholder">
+                  <div>
+                    <p style="margin:0 0 8px;color:var(--bcn-ink-2);font-weight:600;">The rest of SILO docks here</p>
+                    <p style="margin:0;max-width:42ch;">Schedules, PO builder, journals — whatever <span class="bcn-mono">open_href</span> names. One station; no new copies of those pages.</p>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
           <div class="td-morph-foot">
             <p class="td-loop-label td-loop-label-rest" style="padding:12px 18px 0;margin:0;">The business <span class="bcn-card-meta" style="font-weight:400;">— press an area to zoom; press a headline or chip to morph story</span></p>
@@ -211,7 +259,7 @@
           <div class="td-actions">
             <button type="button" class="bcn-btn">Leave it</button>
             <button type="button" class="bcn-btn bcn-btn--primary">Prepare follow-up</button>
-            <button type="button" class="bcn-btn bcn-btn--ghost" style="margin-left:auto;">Open PO report →</button>
+            <button type="button" class="bcn-btn bcn-btn--ghost" style="margin-left:auto;" data-goto="work">Open PO report →</button>
           </div>
         </div>
       </div>
@@ -250,6 +298,7 @@
         if (g) setState(g.getAttribute('data-goto'));
         if (e.target.closest('.td-lead-title')) setState('story');
         if (e.target.closest('.td-loop-business circle:first-of-type')) setState('focus');
+        if (e.target.closest('[data-goto="work"]')) setState('work');
       });
     })();
   </script>

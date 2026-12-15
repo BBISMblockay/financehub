@@ -6,9 +6,36 @@
 
 ## User outcome
 
-Keep the **product model** (stake-ranked checks, one screen morph, business loop, area zoom, story open,
-Prepare / Approve / Leave, pulses, In motion, Ask). Change the **treatment** so Today reads like other Beacon ops
-pages (Schedules, projections), not an orbit poster.
+**Today is the operating station** — one unified canvas where the morning read, the business loop, stories, and
+**the rest of SILO appear as needed**. You are not building “another dashboard”; you are giving people a single place
+to see what matters and **do the work** (Prepare / Approve / Leave) without treating the other ~90 v2 tools as a
+separate universe.
+
+Keep the **product model** (stake-ranked checks, one-screen morph, area zoom, story open, pulses, In motion, Ask).
+Checks and areas already declare **`open_href`** (validated `/v2/...html` only — see `HREF_OK` in `today-canvas.js`).
+Change the **treatment** so the station reads like Beacon ops (Schedules, projections), not an orbit poster.
+
+### SILO inside the canvas (not a tab strip)
+
+| Layer | What it is |
+|-------|------------|
+| **Read** | Checks + shapes (`chat_run_readonly_query`) — evidence tables, record cards, stakes |
+| **Orient** | Loop locator + area zoom (`today-loop.js`, `today-stages.js`) |
+| **Act** | `silo-action-run` drafts / approvals (unchanged) |
+| **Work** | When a check or area names `open_href`, the **full v2 page docks in the station** (work pane), not only a top-level navigation |
+
+**Work pane pattern (target):**
+
+1. User opens story or taps **Open in {pageName} →** (already rendered from `open_href` + `pageName()` via `SiloNav`).
+2. Stage morphs to **work** state: chip rail + slim context header stay; story evidence can collapse; **center pane =
+   same-origin iframe** with `?embed=1` (see `pages/embed.js`, `tool-shell.js` `embedSrc()`).
+3. **Pop out** opens the href in a full tab; **back** returns to story or business morph — still no `bcn-tabs`, no route
+   change on `today.html` itself.
+4. Pages that lack `embed.js` in `<head>` should gain it when they are common `open_href` targets (incremental; do not
+   fork page logic).
+
+Do **not** duplicate Schedules, PO builder, JE composer, etc. inside Today — **host** them. RLS stays on the embedded
+page’s own Supabase session (same tab, same auth).
 
 ## Non‑negotiables
 
@@ -29,6 +56,7 @@ pages (Schedules, projections), not an orbit poster.
 | **Rest** | Headline (`tc-top`), chip `tc-rail`, full `tc-map` | KPI band for pulses; filter meta; **one** main `bcn-card` stage: lead copy + record tiles + loop locator foot (thin ellipse, one stressed node, calm dots). In motion stays right column. |
 | **Story** | `tc-stage--story`, `tc-back` + `tc-rail`, `tc-stories--one`; map hidden today | Same card: lead block collapses; **back pill + horizontal chip rail** (existing `tc-chip`, not tabs); story body + evidence table grows; loop **shrinks** to wayfinding strip (prefer morph over `display:none` if layout allows). |
 | **Area zoom** | `tc-stage--area`, `loopPanel()` + inner stages | Loop region cross-fades to inner loop SVG (`today-stages.js`); **← All areas** on loop (`tc-map-back` pattern); lead/rail still in stage head. |
+| **Work** | Today: `location.href = open_href` on buttons | **Work pane** inside the morph card: iframe `open_href` + `embed=1`; header shows `pageName(href)` + Pop out / Back to story. In motion + Ask bar remain. |
 
 Use **`::view-transition-old/new(root)`** where already wired; respect `prefers-reduced-motion`.
 
@@ -64,5 +92,5 @@ Use `/steward` when opening the implementation PR.
 
 ## Mockup states
 
-The fixture HTML exposes `data-state="rest|story|focus"` for design review only. Production uses the existing
-`S.view` / `S.focus` state, not a mock toolbar.
+The fixture HTML exposes `data-state="rest|story|focus|work"` for design review only. Production should add a work
+state (e.g. `S.workHref`) alongside `S.view` / `S.focus`, not a mock toolbar.
