@@ -177,6 +177,14 @@ assert.throws(() => matchingOrdersQuery(company, 'not-a-uuid', { ...period, titl
   assert.equal(got.orderIds.size, 2);
   assert.equal(asked, 2, 'the cancelled match is asked again');
 
+  // ONE retry on this read, not two: the category shape carries no range gate, so a category
+  // over a long enough range cancels every time -- and every extra attempt is another deadline
+  // the person waits through before the page can say the filter failed. (review cycle 1.)
+  let always = 0;
+  const stuck = { rpc: async () => { always += 1; return { data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } }; } };
+  await assert.rejects(() => loadProductMatches(stuck, company, store, period, { category: 'Tees' }), (e) => e.code === '57014');
+  assert.equal(always, 2, 'asked twice, never three times');
+
   let refusals = 0;
   const refused = { rpc: async () => { refusals += 1; return { data: null, error: { code: '42501', message: 'permission denied' } }; } };
   await assert.rejects(() => loadProductMatches(refused, company, store, period, { category: 'Tees' }), (e) => e.code === '42501');

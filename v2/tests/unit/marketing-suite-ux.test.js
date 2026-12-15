@@ -256,6 +256,9 @@ r.test('Every big Attribution read retries a CANCEL instead of losing the whole 
 
   const scope = read('silo-attribution-product-scope.js');
   if (!/const data = await retrying\(/.test(scope)) throw new Error('the product match must go through retrying()');
+  if (!/\{ attempts: 2 \}/.test(scope)) throw new Error('the product match gets ONE retry: its cancel can be deterministic');
+  if (!/stop\?\.\(\)/.test(pool)) throw new Error('a runner in a backoff must ask the window whether the read has failed');
+  if (!/\{stop:stopped\}/.test(overview) || !/\{stop:stopped\}/.test(report)) throw new Error('both pooled reads must pass the window stop hook');
 });
 
 const out = r.summary();

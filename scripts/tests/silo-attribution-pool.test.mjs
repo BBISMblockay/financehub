@@ -146,3 +146,38 @@ test('the wait carries jitter, because six runners that time out together would 
   assert.deepEqual(low,[150],'half the base at the bottom of the jitter');
   assert.deepEqual(high,[450],'and one and a half times it at the top');
 });
+
+test('a runner waiting in a backoff gives up once the window has failed elsewhere', async()=>{
+  const waits=[];
+  let calls=0,failed=false;
+  await assert.rejects(retrying(async()=>{
+    calls+=1;throw {code:'57014',message:'canceling statement due to statement timeout'};
+  },{sleep:async ms=>{waits.push(ms);failed=true;},random:()=>0.5,stop:()=>failed}),
+    e=>e.code==='57014');
+  // Without the stop hook this would have made all three attempts, firing two more statements at
+  // a database that has already failed the report. (#1741 review cycle 1.)
+  assert.equal(calls,1,'one attempt, then the window says stop');
+  assert.equal(waits.length,1);
+});
+
+test('inFlight tells each request whether the window has already failed', async()=>{
+  const seen=[];
+  const work=async(item,i,stopped)=>{
+    seen.push([i,stopped()]);
+    if(i===0)throw Error('refused');
+    await new Promise(r=>setTimeout(r,5));
+    return item;
+  };
+  await assert.rejects(inFlight([0,1,2,3],2,work),/refused/);
+  assert.deepEqual(seen[0],[0,false],'nothing has failed when the first one starts');
+  // Item 1 was already in flight; whatever it asks after item 0 fails must be answered true.
+  const stoppedAfter=[];
+  const work2=async(item,i,stopped)=>{
+    if(i===0)throw Error('refused');
+    await new Promise(r=>setTimeout(r,10));
+    stoppedAfter.push(stopped());
+    return item;
+  };
+  await assert.rejects(inFlight([0,1],2,work2),/refused/);
+  assert.deepEqual(stoppedAfter,[true]);
+});
