@@ -67,32 +67,6 @@ integration.setItems([]); assert.equal(picked, null);
   assert.equal(window.WindsorPicker.nativeIntegration('pinterest'), null);
   assert.equal(window.WindsorPicker.nativeIntegration(undefined), null);
 }
-/* PARITY WITH THE SYNC, DERIVED -- not a second list to remember.
- *
- * The picker's job on a native source is to send the person to SILO's own
- * connector instead of routing that source through Windsor, where its spend
- * would be counted TWICE: once from the native connector's own rows and once
- * from Windsor's. The sync core already states which slugs are native
- * (NATIVE_CONNECTION_TABLES, so its rows are recognised as superseded), so a
- * slug missing HERE and present THERE is exactly the fault that shipped
- * Amazon and Snapchat into this list late. Reading the requirement off that
- * map means the next connector cannot be forgotten in one of the two places.
- *
- * DIRECT_SYNC_SOURCES are shielded by a different mechanism and are not in
- * that map, so they are asserted by name -- a short, explicit list, which is
- * what an exemption has to be. */
-(async () => {
-  const core = await import(path.resolve(__dirname, '../../../scripts/lib/windsor-sync-core.mjs'));
-  const { nativeIntegration } = window.WindsorPicker;
-  const missing = Object.keys(core.NATIVE_CONNECTION_TABLES).filter((slug) => !nativeIntegration(slug));
-  assert.deepEqual(missing, [],
-    'these slugs are native to the sync but are offered as Windsor sources, so their spend would be counted twice: ' + missing.join(', '));
-  for (const slug of core.DIRECT_SYNC_SOURCES) {
-    assert.ok(nativeIntegration(slug), `${slug} syncs directly and must still be grouped as SILO's own`);
-  }
-  console.log('windsor-picker unit: every slug the sync treats as native is grouped as SILO\u2019s own');
-})().catch((err) => { console.error(err); process.exit(1); });
-
 console.log('windsor-picker unit: limits, identity, safe labels, selection, reset and SILO-integration grouping passed');
 
 const { previewCatalogProblem, discoveryError, SERVICE_UPDATE } = window.WindsorPicker;

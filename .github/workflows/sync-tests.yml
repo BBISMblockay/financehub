@@ -120,6 +120,9 @@ on:
       # Windsor sync (windsor-sync.test.mjs, windsor-sync-database.test.mjs).
       - 'scripts/windsor-sync.mjs'
       - 'scripts/lib/windsor-sync-core.mjs'
+      # The picker's own native list is checked against that map by
+      # windsor-native-precedence.test.mjs, so a change to either side runs it.
+      - 'v2/windsor-picker.js'
       - 'supabase/migrations/*windsor_sync.sql'
       - 'supabase/migrations/*windsor_any_connector.sql'
       - 'supabase/migrations/*windsor_sync_consent.sql'
@@ -1694,7 +1697,7 @@ jobs:
         run: |
           set -u
           node --test scripts/tests/windsor-native-precedence.test.mjs
-          for m in match guess notiktok; do
+          for m in match guess notiktok pickerdrop; do
             if WINDSOR_NATIVE_MUTATION="$m" node --test scripts/tests/windsor-native-precedence.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi
