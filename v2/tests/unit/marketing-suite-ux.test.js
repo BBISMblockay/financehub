@@ -169,6 +169,18 @@ r.test('Category list is the control\'s own data, and the match takes a period',
   if (!/sel\.value='all';fillCategoryOptions\(\[\]\);/.test(report)) {
     throw new Error('switching store must drop the chosen category too');
   }
+  // The list read is the slow one on this page and the store can change while it is in flight.
+  // Answering with the store it was ASKED for puts one store's categories in front of another
+  // store's report -- the unmatchable option again, from the other side (review cycle 2).
+  if (!/if\(\(\$\('store'\)\?\.value\|\|''\)!==connectionId\)return;/.test(report)) {
+    throw new Error('a category list that arrives after the store changed must be dropped');
+  }
+  // Static files deploy on merge before the migration applies, and the module imports carry no
+  // cache-buster, so a new page can pair with a cached older report.js that calls this hook
+  // with no argument. It must still name a store rather than throwing into a silent catch.
+  if (!/listProductTypes:args=>withCompany\(\(\)=>loadProductTypes\(db,company\.id,args\?\.connectionId\|\|/.test(page)) {
+    throw new Error('listProductTypes must tolerate a caller that passes no store');
+  }
   // A match that found nothing is not a match that found too many: both come back with no id
   // array, so the COUNT decides (review cycle 1).
   if (!/if \(matched === 0\) return \{ active: true/.test(scope)) {

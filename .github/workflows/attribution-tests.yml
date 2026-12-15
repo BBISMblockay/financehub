@@ -321,6 +321,25 @@ jobs:
           run paddedoption v2/silo-attribution-product-scope.js \
             's@where product_type is not null and product_type = btrim(product_type) and product_type@where product_type is not null and product_type@' \
             scripts/tests/silo-attribution-product-scope-database.test.mjs
+          # ---- Review cycle 2 on #1737 -----------------------------------------------------
+          # The padding guard narrowed to btrim's whitespace: trim() also strips a tab, a
+          # no-break space and a BOM, so a type padded with one is offered and matches nothing.
+          run btrimonly v2/silo-attribution-product-scope.js \
+            's@  and product_type !~ .*@  and product_type = btrim(product_type)@' \
+            scripts/tests/silo-attribution-product-scope-database.test.mjs
+          # The gate taken off the LINES cte: a refused range still scans the whole category
+          # (345,549 index entries for one type) before the query can answer too_wide.
+          run scanbeforerefusal v2/silo-attribution-product-scope.js \
+            "s@    and \${categoryPredicate}\${gated ? \`@    and \${categoryPredicate}\${false ? \`@" \
+            scripts/tests/silo-attribution-product-scope.test.mjs
+          # A category list that arrives after the store changed, drawn anyway.
+          run stalelist v2/silo-attribution-report.js \
+            "s@      if((\$('store')?.value||'')!==connectionId)return;@@" \
+            v2/tests/unit/marketing-suite-ux.test.js
+          # A type list still full at the last page, offered as if it were the whole list.
+          run partialtypelist v2/silo-attribution-product-scope.js \
+            "s@  throw Error('Too many product categories to list');@  return [...new Set(types)].sort();@" \
+            scripts/tests/silo-attribution-product-scope.test.mjs
           # The sample title taken from ANY line of a matched order, so the Product column
           # names a product the filter never matched.
           run titlefromanyline v2/silo-attribution-product-scope.js \

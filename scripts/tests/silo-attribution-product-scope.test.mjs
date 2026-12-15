@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   matchingOrdersQuery, productTypesQuery, scopeReport, sanitizeTitleQuery, sanitizeCategory,
-  MAX_SCOPED_ORDERS, MAX_PERIOD_ORDERS, MAX_SAMPLE_TITLES,
+  loadProductTypes, MAX_SCOPED_ORDERS, MAX_PERIOD_ORDERS, MAX_SAMPLE_TITLES, MAX_TYPE_PAGES,
 } from '../../v2/silo-attribution-product-scope.js';
 
 const company = '00000000-0000-0000-0000-000000000001';
@@ -81,6 +81,10 @@ assert.match(both, /l\.product_type = 'Headwear'/);
 assert.match(both, new RegExp(`and \\(select n from size\\) <= ${MAX_PERIOD_ORDERS}`));
 assert.match(both, new RegExp(`\\(select n from size\\) > ${MAX_PERIOD_ORDERS} as too_wide`));
 assert.match(both, /\(select n from size\) as period_orders/);
+// The gate sits on the LINES cte as well. That cte carries no period predicate -- reading it
+// from the type index is the whole point -- so gating only the period would still scan the
+// entire category before the query could answer too_wide (review cycle 2).
+assert.match(both, new RegExp(`and l\\.product_type = 'Headwear'\\n    and \\(select n from size\\) <= ${MAX_PERIOD_ORDERS}`));
 
 // A sample title per order feeds the Orders tab's Product column, and is worth reading only
 // for an answer somebody will read: the cap is a one-time filter, so above it the probes do
@@ -105,14 +109,32 @@ assert.match(types, /with recursive walk as/);
 assert.match(types, /l\.product_type > walk\.product_type/);
 assert.doesNotMatch(types, /select distinct/);
 // An option sanitizeCategory() would rewrite is an option the match cannot reproduce, so a
-// padded or blank type is walked THROUGH and not offered (review cycle 1).
-assert.match(types, /product_type = btrim\(product_type\)/);
+// padded or blank type is walked THROUGH and not offered (review cycle 1). The whitespace
+// class is JS trim()'s, not btrim()'s, or a tab or no-break space still gets through (cycle 2).
+assert.match(types, /product_type <> ''/);
+assert.match(types, /product_type !~ '\(\^\[\[:space:\]/);
+assert.doesNotMatch(types, /btrim\(product_type\)/);
 // Per STORE: a workspace with two stores must not offer one store's categories while
 // reporting on the other.
 assert.match(types, /connection_id='00000000-0000-0000-0000-000000000002'/);
 assert.throws(() => productTypesQuery('not-a-uuid', store));
 assert.throws(() => productTypesQuery(company, 'not-a-uuid'));
 assert.throws(() => productTypesQuery(company));
+
+// The list is paged, because chat_run_readonly_query truncates at 1000 rows instead of
+// refusing: a store with more types than one page would be offered part of its own list.
+{
+  const pages = [];
+  const stub = { rpc: async (_fn, { p_offset }) => ({ data: pages[p_offset / 1000] || [], error: null }) };
+  pages[0] = Array.from({ length: 1000 }, (_, i) => ({ product_type: `T${String(i).padStart(4, '0')}` }));
+  pages[1] = [{ product_type: 'Zed' }];
+  const all = await loadProductTypes(stub, company, store);
+  assert.equal(all.length, 1001, 'a full page is followed by the next one');
+  assert.ok(all.includes('Zed'));
+  // And a list that is STILL full at the last page is refused, not quietly cut short.
+  for (let i = 0; i <= MAX_TYPE_PAGES; i += 1) pages[i] = pages[0];
+  await assert.rejects(() => loadProductTypes(stub, company, store), /Too many product categories/);
+}
 
 const report = {
   currency: 'USD', timezone: 'UTC', days: 1, net: 300, total: 300,

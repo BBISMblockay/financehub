@@ -488,8 +488,15 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
     const connectionId=$('store')?.value||'';
     if(!listProductTypes||!connectionId||typesFor===connectionId)return;
     typesFor=connectionId;
-    try{productTypes=await listProductTypes({connectionId});fillCategoryOptions(productTypes);}
-    catch{typesFor=null;/* a miss leaves "All categories" and tries again next time */}
+    try{
+      const types=await listProductTypes({connectionId});
+      // The read is the slow one on this page, and the store can change while it is in flight:
+      // answering with the store it was asked for puts one store's categories in front of
+      // another store's report, which is the same unmatchable option from the other side.
+      if(($('store')?.value||'')!==connectionId)return;
+      productTypes=types;fillCategoryOptions(productTypes);
+    }
+    catch{if(typesFor===connectionId)typesFor=null;/* a miss leaves "All categories" and tries again next time */}
   }
   if($('category')){
     $('category').addEventListener('pointerdown',ensureProductTypes);

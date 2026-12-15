@@ -85,7 +85,10 @@ select product_type from walk
 -- sanitizeCategory() would rewrite is not offered: it would come back trimmed and be compared,
 -- index-only, against the padded value actually stored. Blank types are dropped the same way.
 -- The walk still steps THROUGH them, so nothing after one is lost.
-where product_type is not null and product_type = btrim(product_type) and product_type <> ''
+-- The class is JS trim()'s, not btrim()'s: trim() also strips a tab, a newline, a no-break
+-- space and a BOM, so btrim alone would still offer a type padded with one (review cycle 2).
+where product_type is not null and product_type <> ''
+  and product_type !~ '(^[[:space:]\\u00A0\\uFEFF])|([[:space:]\\u00A0\\uFEFF]$)'
 order by 1`;
 }
 
@@ -188,11 +191,16 @@ select ${periodOrders} as period_orders,
   // each wanting its row for `title`. Dropping the gate for anything carrying a category would
   // turn the refusal this PR keeps into the timeout it set out to remove.
   const gated = Boolean(q);
+  // The gate sits on BOTH CTEs. `lines` carries no period predicate -- that is the point of
+  // reading it from the type index -- so gating only `period` would still scan the whole
+  // category (345,549 index entries for "T-Shirts" on the store measured) before the query
+  // could answer too_wide. Two one-time filters, nothing read (review cycle 2).
   return `with ${gated ? `${size}, ` : ''}${period(gated)}, lines as materialized (
   select distinct l.order_id
   from public.shopify_order_lines l
   where ${scope}
-    and ${categoryPredicate}
+    and ${categoryPredicate}${gated ? `
+    and (select n from size) <= ${MAX_PERIOD_ORDERS}` : ''}
 ), matched as materialized (
   select p.order_id
   from period p
@@ -301,7 +309,10 @@ export async function loadProductTypes(db, companyId, connectionId) {
     if (error) throw error;
     if (!Array.isArray(data)) throw Error('Unexpected product-scope result');
     types.push(...data.map((r) => r?.product_type).filter(Boolean));
-    if (data.length < 1000) break;
+    if (data.length < 1000) return [...new Set(types)].sort();
   }
-  return [...new Set(types)].sort();
+  // A full last page means there are more, and chat_run_readonly_query re-runs the whole walk
+  // for each page, so this stops rather than paging forever -- and says so rather than offering
+  // part of a store's own list as if it were all of it (review cycle 2).
+  throw Error('Too many product categories to list');
 }

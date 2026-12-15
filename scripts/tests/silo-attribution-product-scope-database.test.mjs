@@ -75,7 +75,12 @@ await db.exec(`
     ('${CO}','${STORE}','2',' ',' '),
     -- A padded type: sanitizeCategory() would hand back 'Jersey', which this row would not
     -- match, so it must never be offered as an option.
-    ('${CO}','${STORE}','4','Home Jersey','Jersey ');
+    ('${CO}','${STORE}','4','Home Jersey','Jersey '),
+    -- trim() strips more than btrim() does: a tab, a no-break space, a BOM. Each of these
+    -- comes back from the control trimmed and matches nothing, so none may be offered.
+    ('${CO}','${STORE}','4','Tab Poster', E'Poster\t'),
+    ('${CO}','${STORE}','4','Nbsp Sticker', E'Sticker\u00A0'),
+    ('${CO}','${STORE}','4','Bom Bat', E'\uFEFFBat');
   -- The catalogue disagrees with the lines, exactly as production does.
   insert into products_master values ('${CO}','T-Shirt'), ('${CO}','Bandana'), ('${CO}','Cap');
 `);
@@ -89,6 +94,8 @@ await test('the category list is the store\'s own line types, never the catalogu
   // 'Jersey', and the match compares the stored value. 'Sweatshirt', which sorts after it,
   // proves the walk stepped THROUGH it rather than stopping there.
   assert.ok(!types.some((t) => t !== sanitizeCategory(t)), 'an option the match cannot reproduce was offered');
+  // And the walk still reached everything AFTER them: 'T-Shirts' sorts past 'Sticker\u00A0'.
+  assert.ok(types.includes('T-Shirts'));
   // The two spellings the live page confused. "T-Shirt" is in products_master and on no line;
   // offering it is what made the filter empty by construction.
   assert.ok(!types.includes('T-Shirt'), 'a catalogue-only spelling reached the control');
