@@ -71,9 +71,9 @@ const MUTATIONS = {
   // On a phone, the breaks are not in the list.
   listnobreak: ['/today-ring.js', "      if (h.state === 'break' || h.state === 'weak') {", '      if (false) {'],
   // ── one screen ──
-  noheight: ['/today-canvas.js', "    wrap.style.height = Math.max(600, window.innerHeight - top) + 'px';", "    wrap.style.height = '';"],
+  noheight: ['/today-canvas.js', "    wrap.style.minHeight = Math.max(520, window.innerHeight - top - 8) + 'px';", "    wrap.style.minHeight = '';"],
   focusclip: ['/today-canvas.css', '.tc-focus .tc-sheet, .tc-focus .ts-area { min-height: 0; overflow-y: auto; scrollbar-width: thin; flex: 0 1 auto; }', ''],
-  flushleft: ['/today-canvas.css', '  padding: 0 clamp(16px, 3vw, 40px);', '  padding: 0;'],
+  flushleft: ['/today-canvas.css', '  padding: 0 clamp(16px, 3vw, 40px) 0;', '  padding: 0;'],
   nokeys: ['/today-canvas.js', "      if (ev.key === 'ArrowRight' && S.mode === 'story') step(1);", ''],
   // ── live ──
   livenosub: ['/today-canvas.js', '    await refresh();\n    subscribeLive();', '    await refresh();'],
@@ -99,7 +99,7 @@ const MUTATIONS = {
   imgloose: ['/today-canvas.js', "typeof c.image_url === 'string' && IMG_OK.test(c.image_url)", "typeof c.image_url === 'string'"],
   claimsolid: ['/today-canvas.js', "x.tone === 'claim' || ", ''],
   decisionforever: ['/today-canvas.js', '    return { mark: m, holds: m.watch_value === now };', '    return { mark: m, holds: true };'],
-  noreopen: ['/today-canvas.js', "    if (d && !d.holds) box.appendChild(el('div', 'tc-reopened',", "    if (false) box.appendChild(el('div', 'tc-reopened',"],
+  noreopen: ['/today-canvas.js', "    if (d && !d.holds) body.appendChild(el('div', 'tc-reopened',", "    if (false) body.appendChild(el('div', 'tc-reopened',"],
   hrefloose: ['/today-canvas.js', "    return typeof href === 'string' && HREF_OK.test(href) && href.indexOf('..') < 0;",
     "    return typeof href === 'string';"],
   // ── nothing moves without a press ──
@@ -441,6 +441,13 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     R.ok('the hand-offs are read as the reader, through the same engine', ['HO_BREAK', 'HO_WEAK', 'HO_OFF'].every((m) => all.some((s) => s.includes(m))));
     R.ok('a hostile headline renders as text', await page.evaluate(() => !window.__PWNED__ && !document.querySelector('img[onerror]')));
     R.eq(await page.locator('[data-head] a[href="/v2/inventory.html?q=Taylor"]').count(), 1, 'its own page is one press away');
+    await page.locator('[data-head] a[href="/v2/inventory.html?q=Taylor"]').click({ noWaitAfter: true });
+    await page.waitForSelector('.tc-work-frame', { timeout: 8000 });
+    R.ok('open_href docks in the work pane', await page.locator('.tc-stage--work').count() === 1);
+    R.ok('embedded src carries embed=1', (await page.getAttribute('.tc-work-frame', 'src') || '').includes('embed=1'));
+    R.ok('inventory href is preserved', (await page.getAttribute('.tc-work-frame', 'src') || '').includes('/v2/inventory.html'));
+    await press(page, '.tc-work .tc-back');
+    await page.waitForFunction(() => !document.querySelector('.tc-work-frame'));
 
     // ── 10: the cycle ──────────────────────────────────────────────────
     R.test('the ring is the whole business, in the order work moves through it', async () => {});

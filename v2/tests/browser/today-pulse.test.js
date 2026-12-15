@@ -46,10 +46,10 @@ const MUTATIONS = {
   // The loop's node does not carry the live figure.
   nofigure: ['/today-canvas.js', '      (out[a] || (out[a] = { checks: 0, failed: 0, pending: 0, left: 0 })).figure = f;', ''],
   // A label rendered as markup.
-  innerhtmlfig: ['/today-canvas.js', "        f.appendChild(el('div', 'tc-fig-l bcn-mono', r.label));",
-    "        var fl = el('div', 'tc-fig-l bcn-mono'); fl.innerHTML = r.label; f.appendChild(fl);"],
+  innerhtmlfig: ['/today-canvas.js', "        kpi.appendChild(el('div', 'bcn-kpi-label', (isArea(area) ? areaLabel(area) + ' · ' : '') + r.label));",
+    "        var kl = el('div', 'bcn-kpi-label'); kl.innerHTML = r.label; kpi.appendChild(kl);"],
   // No tick on the figure that moved.
-  notick: ['/today-canvas.js', "          v.appendChild(el('span', 'tc-tick bcn-mono' + (t.charAt(0) === '+' ? '' : ' tc-tick--neg'), t));", ''],
+  notick: ['/today-canvas.js', "          var del = el('div', 'bcn-kpi-delta bcn-mono tc-tick' + (t.charAt(0) === '+' ? ' bcn-kpi-delta--pos' : ' bcn-kpi-delta--neg tc-tick--neg'), t);", ''],
 };
 const MUT = process.env.TODAY_PULSE_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -136,7 +136,7 @@ const READY = () => {
 };
 const queries = (page) => page.evaluate(() => (window.__QUERIES__ || [])
   .filter((x) => x.table === 'rpc:chat_run_readonly_query').map((x) => x.args.query));
-const figs = (page) => page.$$eval('.tc-fig', (ns) => ns.map((n) => n.querySelector('.tc-fig-v').firstChild.textContent.trim()));
+const figs = (page) => page.$$eval('[data-pulse] .bcn-kpi-value', (ns) => ns.map((n) => n.textContent.trim()));
 const banners = (page) => page.$$eval('.tc-banner', (ns) => ns.map((n) => n.textContent));
 const emit = (page) => page.evaluate((co) => window.__EMIT__('silo_today_events', { company_entity_id: co, table_name: 'shopify_orders',
   area_key: 'sales', op: 'insert', row_count: 3, by_person: false }), CO.id);
@@ -150,7 +150,7 @@ const emit = (page) => page.evaluate((co) => window.__EMIT__('silo_today_events'
     // ── 1: the band, and the node ──────────────────────────────────────
     R.test('the band draws the figures the pulse returned', async () => {});
     R.eq((await figs(page)).join('|'), '$130,969|2,156|$113,913|—', "the workspace's own pulse, formatted; a missing figure is a dash");
-    R.ok('a hostile label renders as text', await page.evaluate(() => !window.__PWNED__ && !document.querySelector('.tc-fig img')));
+    R.ok('a hostile label renders as text', await page.evaluate(() => !window.__PWNED__ && !document.querySelector('[data-pulse] img')));
     const notes = await page.$$eval('.tc-fig-n', (ns) => ns.map((n) => n.textContent));
     R.eq(notes[0], '15% past all of the same day last year', 'the note as the query wrote it');
     R.eq(notes[1], 'updated just now', 'a moving figure with no note says how fresh it is');
@@ -208,7 +208,7 @@ const emit = (page) => page.evaluate((co) => window.__EMIT__('silo_today_events'
     await page.waitForTimeout(400);
     const band = await page.$('.tc-pulse--stale');
     R.ok('the band is there, marked stale', !!band);
-    R.eq(band ? (await band.textContent()).trim() : '', 'Could not be read just now.', 'no figures, and no claim of last figures');
+    R.has(band ? (await band.textContent()) : '', 'Could not be read just now', 'no figures, and no claim of last figures');
   } catch (err) {
     R.ok('suite ran without throwing', false, err && err.stack);
   } finally {

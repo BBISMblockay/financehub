@@ -65,7 +65,8 @@
     areas: [], focus: null, mode: 'story', cur: null, gap: null, lastId: null, lastLive: null,
     handoffs: {}, hand: {}, pick: {},
     loops: {}, loopData: {}, loopSel: {}, loopActs: {}, loopMoved: {},
-    pulses: {}, pulseData: {}
+    pulses: {}, pulseData: {},
+    workHref: null
   };
   var LOOP = function () { return window.SiloTodayLoop || null; };
   var STAGES = function () { return window.SiloTodayStages || null; };
@@ -100,6 +101,37 @@
   }
   function hrefOk(href) {
     return typeof href === 'string' && HREF_OK.test(href) && href.indexOf('..') < 0;
+  }
+  function embedSrc(href) {
+    if (window.__SILO_EMBED__ && typeof window.__SILO_EMBED__.appendEmbedParam === 'function') {
+      return window.__SILO_EMBED__.appendEmbedParam(href);
+    }
+    try {
+      var u = new URL(href, window.location.origin);
+      if (u.origin !== window.location.origin) return href;
+      u.searchParams.set('embed', '1');
+      return u.pathname + u.search + u.hash;
+    } catch (e) { return href; }
+  }
+  function openWork(href) {
+    if (!hrefOk(href)) return;
+    S.workHref = href;
+    var go = function () { render(); };
+    var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (document.startViewTransition && !calm) {
+      var t = document.startViewTransition(go);
+      if (t && t.ready) t.ready.catch(function () {});
+    } else go();
+  }
+  function closeWork() {
+    if (!S.workHref) return;
+    S.workHref = null;
+    var go = function () { render(); };
+    var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (document.startViewTransition && !calm) {
+      var t = document.startViewTransition(go);
+      if (t && t.ready) t.ready.catch(function () {});
+    } else go();
   }
   function dayLabel(d) {
     var t = new Date(String(d).slice(0, 10) + 'T12:00:00');
@@ -444,33 +476,35 @@
     var host = S.root && S.root.querySelector('[data-pulse]');
     if (!host) return;
     host.textContent = '';
-    // A first read that failed still draws its band, saying so: a band that
-    // silently never appears reads as a feature that is not there.
+    var anyStale = pulseOrder().some(function (a) { var d = S.pulseData[a]; return d && d.failed; });
+    host.className = 'bcn-kpi-band tc-pulse' + (anyStale ? ' tc-pulse--stale' : '');
     var areas = pulseOrder().filter(function (a) { var d = S.pulseData[a]; return d && (d.rows.length || d.failed); });
     host.hidden = !areas.length;
     areas.forEach(function (area) {
       var d = S.pulseData[area];
-      var band = el('section', 'tc-pulse' + (d.failed ? ' tc-pulse--stale' : ''));
-      band.setAttribute('data-pulse-area', area);
-      band.setAttribute('aria-label', isArea(area) ? areaLabel(area) : area);
       d.rows.forEach(function (r) {
-        var f = el('div', 'tc-fig');
-        f.appendChild(el('div', 'tc-fig-l bcn-mono', r.label));
-        var v = el('div', 'tc-fig-v bcn-mono', fmtFigure(r.value, r.format));
+        var note = r.note ? String(r.note) : '';
+        if (r.at && r.banner_word && !note) note = 'updated ' + ago(r.at);
+        var kpi = el('div', 'bcn-kpi' + (d.failed ? ' tc-kpi--stale' : ''));
+        kpi.setAttribute('data-pulse-area', area);
+        kpi.appendChild(el('div', 'bcn-kpi-label', (isArea(area) ? areaLabel(area) + ' · ' : '') + r.label));
+        kpi.appendChild(el('div', 'bcn-kpi-value bcn-mono', fmtFigure(r.value, r.format)));
         var t = d.ticks[r.label];
         if (t) {
-          v.appendChild(el('span', 'tc-tick bcn-mono' + (t.charAt(0) === '+' ? '' : ' tc-tick--neg'), t));
-          f.classList.add('tc-fig--moved');
+          var del = el('div', 'bcn-kpi-delta bcn-mono tc-tick' + (t.charAt(0) === '+' ? ' bcn-kpi-delta--pos' : ' bcn-kpi-delta--neg tc-tick--neg'), t);
+          kpi.appendChild(del);
+        } else if (note) {
+          kpi.appendChild(el('div', 'bcn-kpi-delta bcn-mono tc-fig-n', note));
+        } else if (d.failed) {
+          kpi.appendChild(el('div', 'bcn-kpi-delta bcn-mono', 'stale'));
         }
-        f.appendChild(v);
-        var note = r.note ? String(r.note) : '';
-        // How fresh a moving figure is, where its note leaves room for it.
-        if (r.at && r.banner_word && !note) note = 'updated ' + ago(r.at);
-        if (note) f.appendChild(el('div', 'tc-fig-n', note));
-        band.appendChild(f);
+        host.appendChild(kpi);
       });
-      if (d.failed) band.appendChild(el('div', 'tc-fig-n tc-fig-n--bad', d.rows.length ? 'Could not be read just now; these are the last figures read.' : 'Could not be read just now.'));
-      host.appendChild(band);
+      if (d.failed && !d.rows.length) {
+        host.appendChild(el('div', 'tc-fig-n tc-fig-n--bad', 'Could not be read just now.'));
+      } else if (d.failed && d.rows.length) {
+        host.appendChild(el('div', 'tc-fig-n tc-fig-n--bad', 'Could not be read just now; these are the last figures read.'));
+      }
     });
     fit();
   }
@@ -598,6 +632,7 @@
     if (def && hrefOk(def.open_href)) {
       var full = el('a', 'ts-full', 'Open full page ↗');
       full.href = def.open_href;
+      full.addEventListener('click', function (ev) { ev.preventDefault(); openWork(def.open_href); });
       head.appendChild(full);
     }
     wrap.appendChild(head);
@@ -1236,13 +1271,19 @@
   }
   function primary(label, fn, href) {
     var b = href ? el('a', 'bcn-btn tc-pri', label) : el('button', 'bcn-btn tc-pri', label);
-    if (href) b.href = href; else { b.type = 'button'; b.addEventListener('click', fn); }
+    if (href) {
+      b.href = href;
+      b.addEventListener('click', function (ev) { ev.preventDefault(); openWork(href); });
+    } else { b.type = 'button'; b.addEventListener('click', fn); }
     b.setAttribute('data-primary', '');
     return b;
   }
   function ghost(label, fn, href) {
     var b = href ? el('a', 'bcn-btn tc-gh', label) : el('button', 'bcn-btn tc-gh', label);
-    if (href) b.href = href; else { b.type = 'button'; b.addEventListener('click', fn); }
+    if (href) {
+      b.href = href;
+      b.addEventListener('click', function (ev) { ev.preventDefault(); openWork(href); });
+    } else { b.type = 'button'; b.addEventListener('click', fn); }
     return b;
   }
 
@@ -1287,17 +1328,60 @@
     return sh;
   }
 
+  function chipRail(entries, currentKey) {
+    var r = el('nav', 'tc-rail');
+    r.setAttribute('aria-label', 'Stories');
+    entries.forEach(function (e, i) {
+      var row = e.rows[0];
+      var b = el('button', 'tc-chip' + (e.check.check_key === currentKey ? ' tc-chip--on' : ''));
+      b.type = 'button';
+      b.setAttribute('data-open', e.check.check_key);
+      b.setAttribute('aria-pressed', e.check.check_key === currentKey ? 'true' : 'false');
+      var stake = num(row.stake_usd);
+      b.appendChild(el('i', 'tc-dot ' + (stake === null ? '' : i === 0 && S.mode === 'story' ? 'tc-dot--neg' : 'tc-dot--warn')));
+      b.appendChild(el('span', 'tc-chip-t', e.check.title));
+      if (row.stake_label) b.appendChild(el('span', 'tc-chip-v bcn-mono', row.stake_label));
+      if (LOOP() && LOOP().isMoved(e.check.check_key)) b.appendChild(el('span', 'tc-moved bcn-mono', 'Moved'));
+      b.addEventListener('click', function () { stepToStory(e.check.check_key); });
+      r.appendChild(b);
+    });
+    return r;
+  }
+  function stepToStory(key) {
+    if (S.mode !== 'story') go('story', key);
+    else {
+      S.cur = key;
+      render();
+    }
+  }
+
+  function renderRail(list, entry) {
+    var morph = S.root && S.root.querySelector('[data-stage]');
+    var host = morph && morph.querySelector('[data-rail]');
+    if (!host) return;
+    host.textContent = '';
+    var show = !S.workHref && S.mode === 'story' && list.length > 1 && entry;
+    host.hidden = !show;
+    host.classList.toggle('tc-morph-bar--on', show);
+    if (!show) return;
+    var bar = el('div', 'tc-story-bar tc-morph-bar');
+    bar.appendChild(chipRail(list, entry.check.check_key));
+    host.appendChild(bar);
+  }
+
   function focusStory(entry, list) {
     var row = entry.rows[0];
     var box = el('div', 'tc-focus-story');
     box.setAttribute('data-check', entry.check.check_key);
+    var body = el('div', 'tc-focus-body');
+    box.appendChild(body);
     var k = areaOf(entry);
     var words = (k === '_other' ? '' : areaLabel(k) + ' · ') + entry.check.title;
     var c = ctx(list[0] === entry ? 'neg' : 'warn', words);
     if (LOOP() && LOOP().isMoved(entry.check.check_key)) c.appendChild(el('span', 'tc-moved bcn-mono', 'Moved'));
-    box.appendChild(c);
+    body.appendChild(c);
     var d = decisionState(entry);
-    if (d && !d.holds) box.appendChild(el('div', 'tc-reopened', 'Reopened: this has moved since it was left on ' + dayLabel(d.mark.created_at) + '.'));
+    if (d && !d.holds) body.appendChild(el('div', 'tc-reopened', 'Reopened: this has moved since it was left on ' + dayLabel(d.mark.created_at) + '.'));
     var top = el('div', 'tc-focus-top');
     top.appendChild(headline(row.headline, row.forecast || null));
     var hero = recordsOf(row).map(function (r) { return S.cards[r.type + '|' + r.key]; })
@@ -1309,7 +1393,7 @@
       hi.referrerPolicy = 'no-referrer';
       top.appendChild(hi);
     }
-    box.appendChild(top);
+    body.appendChild(top);
 
     // The press SILO offers is the first thing the records' own capabilities
     // allow; once one is pressed, that one is the story's card.
@@ -1320,7 +1404,7 @@
     var pick = function (o, inputs) { S.pick[entry.check.check_key] = o.key; prepare(o, inputs); };
     var actions = el('div', 'tc-row');
     if (dr && dr.state === 'ready') {
-      box.appendChild(draftSheet(dr.action));
+      body.appendChild(draftSheet(dr.action));
       var lab = dr.action.to && dr.action.via ? 'Send from ' + dr.action.via : 'Approve';
       var p = primary(lab, function () { approve(offer).then(render); });
       p.appendChild(el('kbd', null, '↵'));
@@ -1329,7 +1413,7 @@
       var sh = el('div', 'tc-sheet tc-sheet--busy');
       sh.appendChild(el('span', 'tc-spin'));
       sh.appendChild(el('span', 'tc-shimmer', dr.state === 'preparing' ? 'SILO is drafting ' + verb(offer.cap).toLowerCase() + '…' : 'Carrying it out…'));
-      box.appendChild(sh);
+      body.appendChild(sh);
     } else if (dr && dr.state === 'needs') {
       var q = el('div', 'tc-sheet');
       q.appendChild(el('p', null, (dr.needs && dr.needs.question) || 'SILO needs one answer.'));
@@ -1349,11 +1433,11 @@
       });
       if (!opts.length) ch.appendChild(el('span', 'tc-muted', 'Answer it in Ask SILO.'));
       q.appendChild(ch);
-      box.appendChild(q);
+      body.appendChild(q);
     } else if (dr && dr.state === 'done') {
-      box.appendChild(el('div', 'tc-done-state', '✓ ' + (dr.message || 'Done.') + (dr.watchError ? ' ' + dr.watchError : ' SILO is watching what happens next.')));
+      body.appendChild(el('div', 'tc-done-state', '✓ ' + (dr.message || 'Done.') + (dr.watchError ? ' ' + dr.watchError : ' SILO is watching what happens next.')));
     } else {
-      if (dr && dr.state === 'failed') box.appendChild(el('div', 'tc-reopened tc-reopened--bad', 'Not done: ' + dr.error));
+      if (dr && dr.state === 'failed') body.appendChild(el('div', 'tc-reopened tc-reopened--bad', 'Not done: ' + dr.error));
       // The evidence: the records it names and the picture its rows make.
       var ev = el('div', 'tc-sheet tc-sheet--story');
       var recs = recordsOf(row);
@@ -1366,7 +1450,7 @@
       var pic = (DRAW[entry.shape] || DRAW.table)(entry.rows);
       if (pic) ev.appendChild(pic);
       if (entry.shape === 'match') ev.appendChild(matchAction(entry));
-      box.appendChild(ev);
+      body.appendChild(ev);
       if (offer) {
         all.forEach(function (o, i) {
           var label = verb(o.cap) + ' · ' + (o.rec.label || o.rec.key);
@@ -1380,7 +1464,9 @@
     actions.appendChild(leave);
     if ((offer || dr) && hrefOk(row.open_href)) actions.appendChild(ghost('Open in ' + pageName(row.open_href) + ' →', null, row.open_href));
     if (row.stake_label) actions.appendChild(el('span', 'tc-gain bcn-mono', String(row.stake_label)));
-    box.appendChild(actions);
+    var actBar = el('div', 'tc-morph-actions');
+    actBar.appendChild(actions);
+    box.appendChild(actBar);
 
     if (list.length > 1) {
       var i = list.indexOf(entry);
@@ -1392,7 +1478,7 @@
       nav.appendChild(pv);
       nav.appendChild(el('span', 'bcn-mono', (i + 1) + ' of ' + list.length + ' need you'));
       nav.appendChild(nx);
-      box.appendChild(nav);
+      actBar.appendChild(nav);
     }
     return box;
   }
@@ -1438,6 +1524,167 @@
     if (def && hrefOk(def.open_href)) row.appendChild(ghost('Open ' + pageName(def.open_href) + ' →', null, def.open_href));
     box.appendChild(row);
     return box;
+  }
+
+  function focusWork(href) {
+    var box = el('section', 'tc-work');
+    box.setAttribute('data-work', '');
+    var head = el('div', 'tc-work-head');
+    var back = el('button', 'tc-back tc-back--pill', '← Story');
+    back.type = 'button';
+    back.addEventListener('click', function () { closeWork(); });
+    head.appendChild(back);
+    head.appendChild(el('h3', 'tc-work-title', pageName(href)));
+    var pop = el('a', 'bcn-btn bcn-btn--ghost bcn-btn--sm', 'Pop out ↗');
+    pop.href = href;
+    pop.target = '_blank';
+    pop.rel = 'noopener';
+    head.appendChild(pop);
+    box.appendChild(head);
+  var frame = el('iframe', 'tc-work-frame');
+    frame.setAttribute('title', pageName(href));
+    frame.setAttribute('src', embedSrc(href));
+    frame.setAttribute('loading', 'lazy');
+    box.appendChild(frame);
+    return box;
+  }
+
+  function motionCard(cls, st, title, detail) {
+    var c = el('article', 'tc-card ' + cls);
+    var hd = el('header', 'tc-card-st');
+    hd.appendChild(el('i'));
+    hd.appendChild(el('span', null, st));
+    c.appendChild(hd);
+    c.appendChild(el('p', null, title));
+    if (detail) c.appendChild(el('small', null, detail));
+    return c;
+  }
+  function offers() {
+    var out = [], seen = {};
+    live().slice(0, 4).forEach(function (e) {
+      recordsOf(e.rows[0]).forEach(function (rec) {
+        capsFor(rec).forEach(function (c) {
+          var k = c.capability + '|' + rec.key;
+          if (seen[k]) return;
+          seen[k] = true;
+          out.push({ cap: c, rec: rec, entry: e, key: k });
+        });
+      });
+    });
+    return out.slice(0, 6);
+  }
+  function renderMotion() {
+    var pane = S.root && S.root.querySelector('[data-motion]');
+    if (!pane) return;
+    pane.textContent = '';
+    var cardHdr = el('div', 'bcn-card-header bcn-card-header--dark');
+    cardHdr.appendChild(el('h2', null, 'In motion'));
+    cardHdr.appendChild(el('span', 'bcn-card-meta', 'SILO and you'));
+    pane.appendChild(cardHdr);
+    var body = el('div', 'bcn-card-body tc-pane-body');
+    pane.appendChild(body);
+    var list = offers();
+    list.forEach(function (o) {
+      var d = S.drafts[o.key];
+      var what = verb(o.cap) + ' · ' + (o.rec.label || o.rec.key);
+      if (!d) {
+        var c = motionCard('tc-card--offer', 'SILO can', what, o.entry.check.title);
+        var b = el('button', 'bcn-btn bcn-btn--sm', 'Prepare');
+        b.type = 'button';
+        b.addEventListener('click', function () { S.pick[o.entry.check.check_key] = o.key; prepare(o).then(render); });
+        c.appendChild(b);
+        body.appendChild(c);
+      } else if (d.state === 'preparing' || d.state === 'running') {
+        body.appendChild(motionCard('tc-card--busy', d.state === 'preparing' ? 'Preparing…' : 'Carrying it out…', what));
+      } else if (d.state === 'needs') {
+        var n = motionCard('tc-card--ready', 'SILO needs one answer', (d.needs && d.needs.question) || what);
+        var opts = (d.needs && (d.needs.choices || d.needs.options)) || [];
+        var row = el('div', 'tc-choices');
+        opts.slice(0, 8).forEach(function (opt) {
+          var label = typeof opt === 'string' ? opt : (opt.label || opt.value);
+          var value = typeof opt === 'string' ? opt : (opt.value || opt.label);
+          var ob = el('button', 'bcn-btn bcn-btn--sm', label);
+          ob.type = 'button';
+          ob.addEventListener('click', function () {
+            var inputs = Object.assign({}, d.inputs || {});
+            inputs[(d.needs && (d.needs.key || d.needs.name)) || 'value'] = value;
+            S.pick[o.entry.check.check_key] = o.key;
+            prepare(o, inputs).then(render);
+          });
+          row.appendChild(ob);
+        });
+        if (!opts.length) row.appendChild(el('span', 'tc-muted', 'Answer it in Ask SILO.'));
+        n.appendChild(row);
+        body.appendChild(n);
+      } else if (d.state === 'ready') {
+        var offer = { cap: o.cap, rec: o.rec, entry: o.entry, key: o.key };
+        var r = motionCard('tc-card--ready', 'Ready for you', d.action.title || what, 'Nothing changes until you press');
+        var ab = el('button', 'bcn-btn bcn-btn--primary bcn-btn--sm', 'Approve');
+        ab.type = 'button';
+        ab.addEventListener('click', function () { approve(offer).then(render); });
+        r.appendChild(ab);
+        body.appendChild(r);
+      } else if (d.state === 'done') {
+        body.appendChild(motionCard('tc-card--done', d.watchError ? 'Done' : 'Done · watching the outcome',
+          d.message || (d.action && d.action.title) || what, d.watchError || null));
+      } else {
+        body.appendChild(motionCard('tc-card--failed', 'Not done', d.error || what));
+      }
+    });
+    S.marks.filter(function (m) { return m.kind === 'watch' && !m.cleared_at; }).slice(0, 4).forEach(function (m) {
+      var e = S.entries[m.check_key];
+      var now = e && e.rows && e.rows[0] ? String(e.rows[0].watch) : null;
+      var moved = now !== null && now !== m.watch_value;
+      var gone = e && !e.pending && !e.failed && !e.broken && !e.rows.length;
+      var st = gone ? 'Watching · nothing to say now' : moved ? 'Watching · it has moved' : 'Watching · no change yet';
+      body.appendChild(motionCard('tc-card--watch' + (moved || gone ? ' tc-card--moved' : ''), st, m.note, 'since ' + ago(m.created_at)));
+    });
+    S.marks.filter(function (m) { return m.kind === 'decision' && !m.cleared_at; }).slice(0, 4).forEach(function (m) {
+      var e = S.entries[m.check_key];
+      var holds = e && e.rows && e.rows[0] && String(e.rows[0].watch) === m.watch_value;
+      var c = motionCard('tc-card--decided', holds ? 'Left · remembered' : 'Left · it has moved since', m.note,
+        (m.created_by === S.userId ? 'by you' : 'by a teammate') + ' · ' + ago(m.created_at));
+      if (m.created_by === S.userId) {
+        var b = el('button', 'bcn-btn bcn-btn--sm', 'Bring it back');
+        b.type = 'button';
+        b.addEventListener('click', function () { reopen(m); });
+        c.appendChild(b);
+      }
+      body.appendChild(c);
+    });
+    S.history.slice(0, 4).forEach(function (h) {
+      body.appendChild(motionCard('tc-card--past', h.status === 'done' ? 'Done' : String(h.status || ''),
+        h.title || h.what || h.capability, ago(h.settled_at || h.approved_at)));
+    });
+    if (!body.querySelector('.tc-card')) body.appendChild(el('p', 'tc-muted', 'Nothing in motion yet.'));
+    body.appendChild(el('div', 'tc-pane-foot bcn-mono', 'Drafts only. Nothing is sent, spent or changed until you press.'));
+  }
+
+  function renderFilter() {
+    var bar = S.root && S.root.querySelector('[data-filter]');
+    if (!bar) return;
+    bar.textContent = '';
+    var w = watchByArea();
+    var need = live().length;
+    var watched = S.areas.filter(function (a) {
+      var x = w[a.area_key];
+      return (x && (x.checks || x.figure)) || !!S.loops[a.area_key];
+    }).length;
+    bar.appendChild(el('span', 'bcn-filter', ''));
+    var k = bar.lastChild;
+    k.appendChild(el('span', 'bcn-filter-k', 'Loops'));
+    k.appendChild(document.createTextNode(' '));
+    k.appendChild(el('span', 'bcn-filter-v', S.areas.length + ' areas'));
+    if (need) {
+      var m = el('span', 'bcn-filter-meta');
+      var mb = el('b');
+      mb.style.color = 'var(--bcn-neg)';
+      mb.textContent = String(need);
+      m.appendChild(mb);
+      m.appendChild(document.createTextNode(' need you'));
+      bar.appendChild(m);
+    }
+    bar.appendChild(el('span', 'bcn-filter-meta', 'Watching ' + watched + ' of ' + S.areas.length));
   }
 
   function focusGap(key) {
@@ -1573,29 +1820,44 @@
 
   function render() {
     if (!S.root) return;
-    var stage = S.root.querySelector('[data-stage]');
-    var head = stage.querySelector('[data-head]');
+    var morph = S.root.querySelector('[data-stage]');
+    var stage = morph && morph.querySelector('.tc-field');
+    var head = stage && stage.querySelector('[data-head]');
+    if (!head) return;
     var all = S.checks.map(function (c) { return S.entries[c.check_key]; }).filter(Boolean);
     var pending = all.filter(function (e) { return e.pending; }).length;
     var broke = all.filter(function (e) { return e.failed || e.broken; }).length;
     renderClock();
     renderBreaks();
     renderDone();
+    renderFilter();
     var list = live();
     if (S.mode === 'gap' && !S.handoffs[S.gap]) S.mode = 'story';
     if (S.mode === 'area' && !isArea(S.focus)) S.mode = 'story';
-    // A story someone has open stays while a re-read lands: until its own
-    // check answers, absence proves nothing.
+    if (S.workHref && !hrefOk(S.workHref)) S.workHref = null;
     var hold = S.mode === 'story' && S.cur && pending && !list.some(function (e) { return e.check.check_key === S.cur; });
     if (RING()) RING().draw(ringModel());
-    if (hold) return;
+    morph.classList.toggle('tc-stage--work', !!S.workHref);
+    morph.classList.toggle('tc-stage--area', !S.workHref && S.mode === 'area');
+    morph.classList.toggle('tc-stage--story', !S.workHref && S.mode === 'story' && !!list.length);
+    morph.classList.toggle('tc-stage--locator', !S.workHref && S.mode !== 'area');
+    var mstate = S.workHref ? 'work' : S.mode === 'area' ? 'focus' : (S.mode === 'story' && list.length ? 'story' : 'rest');
+    morph.setAttribute('data-state', mstate);
+    if (hold && !S.workHref) {
+      renderMotion();
+      return;
+    }
 
-    var id, node;
-    if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
+    var id, node, storyEntry = null;
+    if (S.workHref) {
+      id = 'work:' + S.workHref;
+      node = focusWork(S.workHref);
+    } else if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
     else if (S.mode === 'area') { id = 'area:' + S.focus; node = focusArea(S.focus); }
     else if (list.length) {
       var e = current();
-      if (S.cur && e.check.check_key !== S.cur && !pending) S.cur = null;   // left, or gone quiet
+      if (S.cur && e.check.check_key !== S.cur && !pending) S.cur = null;
+      storyEntry = e;
       id = 'story:' + e.check.check_key;
       node = focusStory(e, list);
     } else {
@@ -1626,10 +1888,31 @@
     var left = ranked().length - list.length;
     if (left) foot.appendChild(el('div', 'tc-quiet bcn-mono', left + (left === 1 ? ' story is' : ' stories are') + ' left until it moves.'));
     if (broke && broke < all.length) foot.appendChild(el('div', 'tc-quiet bcn-mono', broke + (broke === 1 ? ' check' : ' checks') + ' could not be read and ' + (broke === 1 ? 'is' : 'are') + ' not on this page.'));
+    renderRail(list, storyEntry);
+    renderLoopFoot(list);
+    renderMotion();
+  }
+
+  function renderLoopFoot(list) {
+    var foot = S.root && S.root.querySelector('[data-loop-foot]');
+    if (!foot) return;
+    var need = list.length;
+    var t = trouble();
+    foot.textContent = '';
+    if (need) {
+      foot.appendChild(el('span', null, need + ' need you'));
+      foot.appendChild(document.createTextNode(' · '));
+    }
+    foot.appendChild(el('span', null, 'press an area to zoom'));
+    if (t.length) {
+      foot.appendChild(document.createTextNode(' · '));
+      foot.appendChild(el('span', null, t.length + ' hand-off' + (t.length === 1 ? '' : 's')));
+    }
   }
 
   /* Every press lands here: the centre changes and the ring turns to it. */
   function go(mode, key) {
+    S.workHref = null;
     S.mode = mode;
     if (mode === 'story') S.cur = key || null;
     if (mode === 'area') S.focus = key;
@@ -1664,9 +1947,9 @@
   function fit() {
     var wrap = S.root && S.root.closest('.tc-wrap');
     if (!wrap) return;
-    if (window.innerWidth <= 760) { wrap.style.height = ''; return; }
-    var top = wrap.getBoundingClientRect().top + window.scrollY;
-    wrap.style.height = Math.max(600, window.innerHeight - top) + 'px';
+    if (window.innerWidth <= 760) { wrap.style.minHeight = ''; return; }
+    var top = wrap.getBoundingClientRect().top;
+    wrap.style.minHeight = Math.max(520, window.innerHeight - top - 8) + 'px';
   }
 
   function shell(root) {
@@ -1679,10 +1962,6 @@
     c.setAttribute('data-clock', '');
     liveEl.appendChild(c);
     left.appendChild(liveEl);
-    var pulse = el('div', 'tc-pulses');
-    pulse.setAttribute('data-pulse', '');
-    pulse.hidden = true;
-    left.appendChild(pulse);
     bar.appendChild(left);
     var right = el('div', 'tc-bar-r');
     var br = el('button', 'tc-breaks');
@@ -1716,39 +1995,75 @@
     bar.appendChild(right);
     root.appendChild(bar);
 
-    var stage = el('div', 'tc-field');
-    stage.setAttribute('data-stage', '');
-    var ring = el('div', 'tc-ringhost');
-    ring.setAttribute('data-ring', '');
-    stage.appendChild(ring);
-    var focus = el('main', 'tc-focus');
+    var pulse = el('div', 'bcn-kpi-band');
+    pulse.setAttribute('data-pulse', '');
+    pulse.hidden = true;
+    root.appendChild(pulse);
+
+    var filt = el('div', 'bcn-filter-bar');
+    filt.setAttribute('data-filter', '');
+    root.appendChild(filt);
+
+    var canvas = el('div', 'tc-canvas');
+    var morph = el('main', 'tc-morph bcn-card');
+    morph.setAttribute('data-stage', '');
+    morph.classList.add('tc-stage');
+    var morphTop = el('div', 'tc-morph-top');
+    morphTop.setAttribute('data-rail', '');
+    morphTop.hidden = true;
+    morph.appendChild(morphTop);
+    var field = el('div', 'tc-field tc-morph-mid');
+    var focus = el('div', 'tc-focus');
     focus.setAttribute('data-head', '');
     focus.setAttribute('aria-live', 'polite');
-    stage.appendChild(focus);
+    field.appendChild(focus);
+    var loopFoot = el('div', 'tc-morph-foot');
+    var loopLbl = el('p', 'tc-loop-label');
+    loopLbl.appendChild(document.createTextNode('The business '));
+    loopLbl.appendChild(el('span', 'bcn-card-meta', '— press an area to zoom'));
+    loopFoot.appendChild(loopLbl);
+    var loopWrap = el('div', 'tc-loop-wrap');
+    var ring = el('div', 'tc-ringhost');
+    ring.setAttribute('data-ring', '');
+    loopWrap.appendChild(ring);
+    loopFoot.appendChild(loopWrap);
+    var loopMeta = el('p', 'tc-loop-foot bcn-mono');
+    loopMeta.setAttribute('data-loop-foot', '');
+    loopFoot.appendChild(loopMeta);
+    field.appendChild(loopFoot);
     var rest = el('div', 'tc-field-foot');
     rest.setAttribute('data-rest', '');
-    stage.appendChild(rest);
-    root.appendChild(stage);
+    field.appendChild(rest);
+    morph.appendChild(field);
+    var pane = el('aside', 'tc-pane bcn-card');
+    pane.setAttribute('data-motion', '');
+    pane.setAttribute('aria-live', 'polite');
+    canvas.appendChild(morph);
+    canvas.appendChild(pane);
+    root.appendChild(canvas);
 
-    var bottom = el('div', 'tc-bottom');
+    var bottom = el('div', 'tc-bottom tc-ask');
     var now = el('div', 'tc-now');
     now.setAttribute('data-now', '');
     bottom.appendChild(now);
+    bottom.appendChild(el('span', 'bcn-mono tc-ask-tag', '✦ Ask'));
     var form = el('form', 'tc-cmd');
     form.setAttribute('role', 'search');
-    var input = el('input');
+    var input = el('input', 'bcn-field');
     input.type = 'text';
     input.name = 'q';
     input.placeholder = 'Ask SILO or tell it what to do';
     input.setAttribute('aria-label', 'Ask SILO');
     input.autocomplete = 'off';
-    form.appendChild(input);
-    form.appendChild(el('kbd', null, /Mac|iP/.test(navigator.platform || '') ? '⌘K' : 'Ctrl K'));
+    var send = el('button', 'bcn-btn bcn-btn--dark', 'Send');
+    send.type = 'submit';
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
       var v = input.value.trim();
       if (v) ask(v);
     });
+    form.appendChild(input);
+    form.appendChild(send);
     bottom.appendChild(form);
     root.appendChild(bottom);
 
@@ -1760,12 +2075,7 @@
         onGap: function (k) { go('gap', k); },
         // The focus is the rectangle that fits inside the ring, so its
         // corners never sit on an area's label.
-        onGeo: function (g) {
-          var f = root.querySelector('.tc-focus');
-          if (!f || window.innerWidth <= 760) { if (f) { f.style.width = ''; f.style.maxHeight = ''; } return; }
-          f.style.width = Math.round(Math.min(640, g.rx * 1.34)) + 'px';
-          f.style.maxHeight = Math.round(Math.max(260, g.ry * 1.34)) + 'px';
-        }
+        onGeo: function () { /* ring is a locator strip; focus fills the card */ }
       });
     }
     if (LOOP()) LOOP().bannersMount(banners, S.company && S.company.id, function (key) { go('story', key); });
@@ -1776,6 +2086,7 @@
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
       if (ev.key === 'ArrowRight' && S.mode === 'story') step(1);
       else if (ev.key === 'ArrowLeft' && S.mode === 'story') step(-1);
+      else if (ev.key === 'Escape' && S.workHref) closeWork();
       else if (ev.key === 'Escape' && S.mode !== 'story') go('story', null);
       else if (ev.key === 'Enter' && (t === document.body || !t)) {
         var p = S.root.querySelector('[data-head] [data-primary]');
@@ -1832,7 +2143,8 @@
     try {
       await loadAll();
     } catch (e) {
-      S.root.querySelector('[data-head]').appendChild(el('div', 'tc-focus-empty tc-focus-empty--bad', 'Today could not be read: ' + String((e && e.message) || e)));
+      var dh = S.root.querySelector('[data-head]');
+      if (dh) dh.appendChild(el('div', 'tc-focus-empty tc-focus-empty--bad', 'Today could not be read: ' + String((e && e.message) || e)));
       return;
     }
     render();
@@ -1847,5 +2159,6 @@
     }, 5 * 60 * 1000);
   }
 
-  window.SiloToday = { boot: boot, refresh: function () { return refresh(); }, _shapeOf: shapeOf, _keysLiteral: keysLiteral };
+  window.SiloToday = { boot: boot, refresh: function () { return refresh(); }, openWork: openWork, closeWork: closeWork,
+    _shapeOf: shapeOf, _keysLiteral: keysLiteral };
 })();
