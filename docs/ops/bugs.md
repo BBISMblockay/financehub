@@ -444,3 +444,23 @@ Reading the rollup's own window per company instead costs **176 ms on every page
 load**, measured 2026-12-08, against a one-day window of staleness in a case the
 sync already reports. Left as is deliberately. A cheap per-company refresh
 watermark on the rollup would close it properly.
+
+## Removing a Shopify store takes its attribution evidence with it (2026-12-15)
+
+Remove on a store row (`v2/integrations.html`) deletes the
+`shopify_connections` row. Since `20261215020000` the sales it imported stay —
+orders, lines, draft orders and payouts let go of the connection — but
+`shopify_attribution_days`, `shopify_attribution_orders`,
+`shopify_attribution_orders_staged` and `shopify_attribution_coverage` are
+**primary-keyed on `connection_id`** and carry no `shop_domain`, so they
+cascade. The press now counts the days and names the number in the confirm, so
+nothing goes silently, but there is no way to keep them.
+
+Keeping them properly is a re-keying of those four tables onto a stable store
+identity (company + shop domain), a backfill, and an attribution report that
+can select a store that no longer has a connection — `loadRows()` in
+`v2/silo-attribution-report.js` requires a `connectionId` to run at all.
+Not worth doing until someone asks for the history of a removed store.
+`scripts/tests/shopify-remove-store-database.test.mjs` fails if
+`shopify_attribution_days` ever gains a `shop_domain`, which is the signal that
+this became fixable.

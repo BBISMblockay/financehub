@@ -3116,8 +3116,27 @@
       // of the connection instead of blocking the delete (migration
       // 20261215020000). Say so, because "cannot be undone" next to silence
       // about a year of sales history reads as a threat to it.
+      //
+      // The attribution snapshots do NOT stay, and that cannot be fixed here:
+      // shopify_attribution_days is keyed (connection_id, day) and carries no
+      // shop_domain, so there is no store identity to keep them under, and the
+      // report selects a connection to run at all. Keeping them would be a
+      // re-keying of four tables and a report that can pick a removed store --
+      // docs/ops/bugs.md. What this press must not do is take them SILENTLY,
+      // so it counts them first and says the number.
+      let evidence = 0;
+      try {
+        const { count } = await db.from('shopify_attribution_days')
+          .select('day', { count: 'exact', head: true })
+          .eq('connection_id', id);
+        evidence = count || 0;
+      } catch { /* a count that cannot be read must not block the removal */ }
       if (!await confirmStep('Remove this Shopify connection?',
-        'SILO stops syncing this store. Sales it has already imported stay. This cannot be undone.',
+        'SILO stops syncing this store. Sales it has already imported stay. '
+        + (evidence
+          ? `Its ${evidence.toLocaleString()} ${evidence === 1 ? 'day' : 'days'} of attribution evidence go with it and cannot be restored. `
+          : '')
+        + 'This cannot be undone.',
         { label: 'Remove connection' })) return;
       const { error } = await db.from('shopify_connections').delete().eq('id', id);
       if (error) {

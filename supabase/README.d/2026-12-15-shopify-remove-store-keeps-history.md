@@ -15,3 +15,11 @@ company_entity_id)`, never on `connection_id`.
 `CASCADE` was deliberately not chosen. A merchant removing a store they no
 longer sell through would lose the sales history their reports are built on,
 the confirm never offers that, and nothing undoes it.
+
+The four **attribution** tables are the exception and stay `CASCADE`:
+`shopify_attribution_days`, `_orders`, `_orders_staged` and `_coverage` are
+primary-keyed on `connection_id` and carry no `shop_domain`, so there is no
+store identity to keep them under, and the attribution report requires a
+connection to run at all. The page counts those days and names the number in
+the confirm instead, so the press takes nothing silently. `docs/ops/bugs.md`
+carries what keeping them would take.

@@ -11,7 +11,7 @@ import test from 'node:test';
 
 const html = await readFile(new URL('../../v2/integrations.html', import.meta.url), 'utf8');
 const body = html.slice(html.indexOf('async function removeConnection('),
-  html.indexOf('async function removeConnection(') + 1800);
+  html.indexOf('async function removeConnection(') + 3200);
 assert.ok(body.startsWith('async function removeConnection('), 'removeConnection not found');
 
 test('the confirm says what happens to the imported sales', () => {
@@ -21,6 +21,18 @@ test('the confirm says what happens to the imported sales', () => {
     'the confirm must say the imported sales stay');
   assert.match(body, /cannot be undone/i,
     'and must still say the removal itself cannot be undone');
+});
+
+test('the confirm names the attribution evidence the press does take', () => {
+  // The press cascades shopify_attribution_days and shopify_attribution_orders,
+  // which are keyed on the connection and cannot be kept (docs/ops/bugs.md).
+  // It must not take them silently.
+  assert.match(body, /shopify_attribution_days/,
+    'the press must count the attribution days before asking');
+  assert.match(body, /attribution evidence go with it and cannot be restored/,
+    'and say how many go, in the confirm');
+  assert.match(body, /catch \{ \/\* a count that cannot be read must not block the removal/,
+    'a count that fails must not resurrect the dead end this PR fixes');
 });
 
 test('a refusal that names a database constraint is not shown raw', () => {

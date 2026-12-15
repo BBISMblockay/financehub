@@ -14,3 +14,8 @@ and re-link if the store is connected again.
 The confirm now says what happens to the data instead of only "cannot be
 undone", and a refusal that names a database constraint is reported in words
 a merchant can act on.
+
+The store's attribution snapshots are not kept: those four tables are
+primary-keyed on the connection and have no store identity of their own. The
+confirm now counts them and says how many days go, so the press takes nothing
+silently; `docs/ops/bugs.md` records what keeping them would take.

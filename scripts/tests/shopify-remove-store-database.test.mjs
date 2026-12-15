@@ -17,6 +17,11 @@
 //   K  kept:   every imported row survives, holding no connection
 //   R  relink: connecting the store again re-links them, because the keys
 //              are (shop_domain, ..., company_entity_id), never connection_id
+//   E  evidence: the attribution snapshots DO go, and this pins that it is
+//              the known consequence and not an accident. They are keyed
+//              (connection_id, day) with no shop_domain, so there is no store
+//              identity to keep them under; the page counts them and says the
+//              number before the person confirms (docs/ops/bugs.md).
 //
 // Mutations (CI runs each and requires the suite to FAIL):
 //   REMOVE_STORE_MUTATION=cascade     the import tables cascade instead
@@ -65,12 +70,25 @@ create table shopify_payouts(
   id uuid primary key default gen_random_uuid(), company_entity_id uuid, payout_id bigint,
   connection_id uuid references shopify_connections(id),
   unique (payout_id, company_entity_id));
+-- The live shapes, including the key that makes them unkeepable: both are
+-- primary-keyed on connection_id, and neither carries shop_domain.
+create table shopify_attribution_days(
+  company_entity_id uuid not null,
+  connection_id uuid not null references shopify_connections(id) on delete cascade,
+  day date not null, net_cents bigint not null,
+  primary key (connection_id, day));
+create table shopify_attribution_orders(
+  company_entity_id uuid not null,
+  connection_id uuid not null references shopify_connections(id) on delete cascade,
+  order_id text not null, evidence jsonb not null,
+  primary key (connection_id, order_id));
 `);
 
 async function seed() {
   await db.exec(`
     delete from shopify_order_lines; delete from shopify_orders;
     delete from shopify_draft_orders; delete from shopify_payouts;
+    delete from shopify_attribution_days; delete from shopify_attribution_orders;
     delete from shopify_connections;
     insert into shopify_connections(id, company_entity_id, shop_domain)
       values ('${CONN}', '${CO}', '${SHOP}');
@@ -84,6 +102,11 @@ async function seed() {
       values ('${CO}', '${SHOP}', 7001, '${CONN}');
     insert into shopify_payouts(company_entity_id, payout_id, connection_id)
       values ('${CO}', 5001, '${CONN}');
+    insert into shopify_attribution_days(company_entity_id, connection_id, day, net_cents)
+      values ('${CO}', '${CONN}', date '2026-12-01', 139990),
+             ('${CO}', '${CONN}', date '2026-12-02', 88595);
+    insert into shopify_attribution_orders(company_entity_id, connection_id, order_id, evidence)
+      values ('${CO}', '${CONN}', '1001', '{}'::jsonb);
   `);
 }
 const one = async (sql) => (await db.query(sql)).rows[0];
@@ -137,6 +160,20 @@ await check('every imported row survives, holding no connection', async () => {
 await check('the money is intact, not just the row count', async () => {
   const r = await one('select sum(total_price)::numeric as total from shopify_orders');
   assert.equal(Number(r.total), 2360.75, 'the sales total must be unchanged by removing the store');
+});
+
+// ── E: the attribution snapshots go, and that is the known price of the press.
+await check('the attribution snapshots go with the store, as the confirm says they will', async () => {
+  const d = await one('select count(*)::int as n from shopify_attribution_days');
+  const o = await one('select count(*)::int as n from shopify_attribution_orders');
+  assert.equal(d.n, 0, 'attribution days are keyed on the connection, so they cannot outlive it');
+  assert.equal(o.n, 0, 'nor can the per-order evidence');
+  // The reason, pinned: if either ever gains a store identity of its own, this
+  // assertion is what sends somebody back to make them survive instead.
+  const cols = (await db.query(`select column_name from information_schema.columns
+     where table_name = 'shopify_attribution_days'`)).rows.map((r) => r.column_name);
+  assert.ok(!cols.includes('shop_domain'),
+    'shopify_attribution_days has gained a store identity -- it can be kept now, so keep it');
 });
 
 // ── R: connecting the same store again re-links what is already there.
