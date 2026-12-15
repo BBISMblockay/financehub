@@ -599,6 +599,7 @@
       el('unschedCount').textContent = '';
       el('btnStamp').disabled = true;
       el('btnExclude').disabled = true;
+      syncUnschedActionHint();
       renderUnschedFoot(rows);
       return;
     }
@@ -633,15 +634,17 @@
     t.querySelectorAll('[data-one]').forEach((b) =>
       b.addEventListener('click', () => openStamp([txns[Number(b.dataset.one)]])));
     t.querySelectorAll('[data-reverse]').forEach((b) =>
-      b.addEventListener('click', () => excludeTxns([txns[Number(b.dataset.reverse)]], 'not_amortizable')));
+      b.addEventListener('click', () => openExcludeDialog([txns[Number(b.dataset.reverse)]], 'not_amortizable')));
     t.querySelectorAll('[data-txn]').forEach((cb) =>
       cb.addEventListener('change', () => {
         const any = !!t.querySelector('[data-txn]:checked');
         el('btnStamp').disabled = !any;
         el('btnExclude').disabled = !any;
+        syncUnschedActionHint();
       }));
     el('btnStamp').disabled = true;
     el('btnExclude').disabled = true;
+    syncUnschedActionHint();
     renderUnschedFoot(rows);
   }
 
@@ -1320,26 +1323,39 @@
     await refresh();
   }
 
-  async function excludeTxns(sel, suggested) {
+  let pendingExclude = null;
+
+  function syncUnschedActionHint() {
+    const t = el('tblUnscheduled');
+    const any = !!t.querySelector('[data-txn]:checked');
+    const has = !!t.querySelector('[data-txn]');
+    el('unschedActionHint').hidden = any || !has;
+  }
+
+  function openExcludeDialog(sel, suggested) {
     sel = (sel && sel.length ? sel : selectedTxns()).filter(Boolean);
-    if (!sel.length || !_co?.id) return;
+    if (!sel.length) return;
+    pendingExclude = sel;
+    el('dlgExReason').value = suggested || 'needs_reclass';
+    el('dlgExNote').value = '';
+    const dlg = el('dlgExclude');
+    // A prior submit leaves returnValue === 'save'; Escape does not clear it
+    // (see HTMLDialogElement cancel). Reset on every open so cancel cannot commit.
+    dlg.returnValue = '';
+    dlg.showModal();
+  }
 
-    const reason = window.prompt(
-      'Why is this not on a schedule?\n\n'
-      + '  needs_reclass     — wrong account, move it in QuickBooks\n'
-      + '  not_amortizable   — belongs here but is not spread over time\n'
-      + '  immaterial\n'
-      + '  duplicate\n'
-      + '  other',
-      suggested || 'needs_reclass');
-    if (reason === null) return;
+  async function commitExclude() {
+    const sel = pendingExclude;
+    if (!sel?.length || !_co?.id) return false;
 
+    const reason = el('dlgExReason').value;
     const allowed = ['needs_reclass', 'not_amortizable', 'immaterial', 'duplicate', 'other'];
     if (!allowed.includes(reason)) {
       setStatus(`"${reason}" is not one of: ${allowed.join(', ')}`, 'neg', 7000);
-      return;
+      return false;
     }
-    const note = window.prompt('Note (optional) — what should happen to it?', '') || null;
+    const note = el('dlgExNote').value.trim() || null;
 
     const { error } = await sb.from('schedule_excluded_transactions').insert(
       sel.map((x) => ({
@@ -1356,10 +1372,12 @@
       const dupe = /duplicate key|unique/i.test(error.message);
       setStatus(dupe ? 'One of those is already set aside.'
         : 'Could not set aside: ' + error.message, 'neg', 8000);
-      return;
+      return false;
     }
+    pendingExclude = null;
     setStatus(`${plural(sel.length, 'payment')} set aside as ${reason}.`, 'pos', 5000);
     await refresh();
+    return true;
   }
 
   async function includeTransaction(txnId) {
@@ -1525,7 +1543,19 @@
     el('account').addEventListener('change', refresh);
     el('btnAll').addEventListener('click', () => { showAllTxns = !showAllTxns; renderAllTxns(); });
     el('btnStamp').addEventListener('click', () => openStamp());
-    el('btnExclude').addEventListener('click', () => excludeTxns());
+    el('btnExclude').addEventListener('click', () => openExcludeDialog());
+    el('dlgExclude').addEventListener('cancel', () => {
+      pendingExclude = null;
+      el('dlgExclude').returnValue = '';
+    });
+    el('dlgExSave').addEventListener('click', (e) => {
+      e.preventDefault();
+      void commitExclude().then((ok) => {
+        if (!ok) return;
+        el('dlgExclude').returnValue = '';
+        el('dlgExclude').close();
+      });
+    });
     el('dlgExisting').addEventListener('change', toggleExistingMode);
     for (const id of ['dlgStart', 'dlgEnd']) el(id).addEventListener('change', updateSpread);
     el('dlgSave').addEventListener('click', (e) => { e.preventDefault(); el('dlg').close(); saveStamp(); });

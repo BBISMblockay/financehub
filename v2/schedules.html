@@ -37,7 +37,6 @@
     .sc-r { text-align: right; white-space: nowrap; }
     .sc-who { font-weight: 600; }
     .sc-dim { color: var(--bcn-ink-3); }
-    .sc-done td { opacity: .55; }
     .sc-action { color: var(--bcn-neg); font-weight: 600; font-size: 11px; }
     .sc-memo { max-width: 360px; overflow-wrap: anywhere;
       display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
@@ -60,6 +59,13 @@
       color: var(--bcn-accent); font-size: 11px; text-decoration: underline; }
     .sc-link:hover { opacity: .75; }
     .bcn-btn--sm { font-size: 11.5px; padding: 5px 10px; }
+    .sc-hint { font-size: 11px; color: var(--bcn-ink-3); font-weight: 400; }
+    .sc-done td { opacity: .68; }
+    .sc-howto { margin: 0; padding: 10px 20px 0; background: var(--bcn-bg); border-bottom: 1px solid var(--bcn-border); }
+    .sc-howto[open] { padding-bottom: 12px; }
+    .sc-howto ol { margin: 8px 0 0 1.1rem; padding: 0; color: var(--bcn-ink-2); font-size: 12px; line-height: 1.55; }
+    .sc-howto li { margin: 0 0 6px; max-width: 72ch; }
+    .sc-howto li strong { color: var(--bcn-ink); font-weight: 600; }
 
     .sc-note-row td { background: var(--bcn-sunken); padding: 0 20px 10px 44px; }
     .sc-note details { font-size: 11px; }
@@ -132,6 +138,17 @@
         </div>
       </div>
 
+      <details class="as-help sc-howto" id="scHowto">
+        <summary>How to use this page</summary>
+        <ol>
+          <li><strong>Account</strong> — Choose the prepaid (or other balance-sheet) account in the header. The subtitle is QuickBooks’ balance and whether SILO’s pieces tie to it.</li>
+          <li><strong>Not on a schedule</strong> — Put each payment on a schedule (<em>Set up schedule</em> or select rows → <em>Schedule selected…</em>), or <em>Set aside…</em> if it should not amortize. Accrual reversals can use <em>Reverse it</em>.</li>
+          <li><strong>Behind</strong> — Months QuickBooks has not received yet. <em>Post N months</em> queues one amortization entry per month; approve each in the journal composer. Pick an <strong>expense account</strong> on the schedule first if posting is blocked.</li>
+          <li><strong>Schedules</strong> — Every prepaid item needs an expense account before posting. <em>In QuickBooks</em> is what has actually posted, not calendar math alone.</li>
+          <li><strong>All transactions</strong> (optional) — Full ledger for the account, including scheduled and set-aside rows.</li>
+        </ol>
+      </details>
+
       <div class="bcn-status" id="status" hidden></div>
 
       <div class="sc-page">
@@ -140,6 +157,7 @@
             <div class="sc-sec-title">Not on a schedule</div>
             <div class="sc-sec-actions">
               <span class="sc-sec-count" id="unschedCount"></span>
+              <span class="sc-hint" id="unschedActionHint" hidden>Select payments below.</span>
               <button class="bcn-btn bcn-btn--sm" id="btnExclude" disabled>Set aside…</button>
               <button class="bcn-btn bcn-btn--primary bcn-btn--sm" id="btnStamp" disabled>Schedule selected…</button>
             </div>
@@ -190,6 +208,33 @@
       </div>
     </main>
   </div>
+
+  <dialog id="dlgExclude">
+    <form method="dialog">
+      <div class="sc-dlg-head">Set aside</div>
+      <div class="sc-dlg-body">
+        <p class="sc-dim" style="margin:0;line-height:1.5">Set-aside payments stay in the account but will not become schedules.</p>
+        <div class="sc-field">
+          <label for="dlgExReason">Reason</label>
+          <select class="bcn-field" id="dlgExReason" required>
+            <option value="needs_reclass">Needs reclass in QuickBooks</option>
+            <option value="not_amortizable">Not amortizable</option>
+            <option value="immaterial">Immaterial</option>
+            <option value="duplicate">Duplicate</option>
+            <option value="other">Other</option>
+          </select>
+        </div>
+        <div class="sc-field">
+          <label for="dlgExNote">Note (optional)</label>
+          <textarea class="bcn-field" id="dlgExNote" rows="3" placeholder="What should happen to this payment?"></textarea>
+        </div>
+      </div>
+      <div class="sc-dlg-foot">
+        <button class="bcn-btn" value="cancel">Cancel</button>
+        <button class="bcn-btn bcn-btn--primary" id="dlgExSave" value="save">Set aside</button>
+      </div>
+    </form>
+  </dialog>
 
   <dialog id="dlg">
     <form method="dialog">
@@ -245,6 +290,6 @@
     </form>
   </dialog>
 
-  <script src="schedules.js?v=6d6834ca3989"></script>
+  <script src="schedules.js?v=699ca10c96cf"></script>
 </body>
 </html>
