@@ -197,7 +197,7 @@ jobs:
           area margin       '^(v2/product-margin\.html|v2/tests/browser/product-margin)'
           area underwriting '^v2/underwriting/'
           area demand       '^(v2/(inventory|demand-plan|buy-plan)\.(html|js|css)|v2/tests/(browser/inventory-(demand|buy)-plan|unit/(demand|buy)-plan)\.)'
-          area board        '^(v2/today(-board|-circuit|-canvas|-loop|-ring|-stages)?\.(html|js|css)|v2/tests/(browser|unit)/today-(board|circuit|canvas|stages|pulse|drill)\.)'
+          area board        '^(v2/today(-board|-circuit|-canvas|-loop|-ring|-stages|-ask)?\.(html|js|css)|v3/js/report-email-schedule\.js|v2/tests/(browser|unit)/today-(board|circuit|canvas|stages|pulse|drill|ask)\.)'
           # je-composer.js is in scope: the catch-up queue depends on the
           # composer removing its own scrim when it closes, which is how the
           # page knows someone walked away mid-queue.
@@ -664,6 +664,25 @@ jobs:
             out="$(TODAY_DRILL_MUTATION="$m" node v2/tests/browser/today-drill.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the drill suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+          done
+      - name: What an answer is reduced to (no browser)
+        run: node v2/tests/unit/today-ask.test.js
+      - name: A question asked on Today is answered on Today
+        run: node v2/tests/browser/today-ask.test.js
+      - name: The ask guards, removed, must break it
+        run: |
+          set -u
+          names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/today-ask.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the ask suite"; exit 1; fi
+          for m in $names; do
+            out="$(TODAY_ASK_MUTATION="$m" node v2/tests/browser/today-ask.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the ask suite -- the guard it removes is untested"; exit 1
             fi
             if printf '%s' "$out" | grep -q 'pattern missing'; then
               echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1

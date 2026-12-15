@@ -65,7 +65,8 @@
     areas: [], focus: null, mode: 'story', cur: null, gap: null, lastId: null, lastLive: null,
     handoffs: {}, hand: {}, pick: {},
     loops: {}, loopData: {}, loopSel: {}, loopActs: {}, loopMoved: {},
-    pulses: {}, pulseData: {}
+    pulses: {}, pulseData: {},
+    ask: null, askLog: [], kept: [], keptData: {}, palItems: []
   };
   var LOOP = function () { return window.SiloTodayLoop || null; };
   var STAGES = function () { return window.SiloTodayStages || null; };
@@ -1192,6 +1193,8 @@
           }
         }
       }
+      var kn = keptIn(k).length;
+      if (kn) out.kept = kn;
       return out;
     });
     var segs = {};
@@ -1199,7 +1202,10 @@
       var k = a.key + '>' + areas[(i + 1) % areas.length].key;
       segs[k] = handState(k);
     });
+    var keptSel = S.mode === 'kept' ? S.kept.filter(function (x) { return x.id === S.keptSel; })[0] : null;
     var focus = S.mode === 'gap' && S.gap ? { type: 'gap', key: S.gap }
+      : S.mode === 'ask' && S.ask && S.ask.lit.length ? { type: 'area', key: S.ask.lit[0] }
+      : keptSel && isArea(keptSel.area_key) ? { type: 'area', key: keptSel.area_key }
       : S.mode === 'area' && S.focus ? { type: 'area', key: S.focus }
       : S.mode === 'story' && current() ? { type: 'area', key: areaOf(current()) } : null;
     return { areas: areas, segs: segs, focus: focus, logo: S.logo || null, name: (S.company && (S.company.title || S.company.name)) || '' };
@@ -1387,7 +1393,9 @@
     var box = el('div', 'tc-focus-story tc-drill');
     box.setAttribute('data-check', d.check);
     box.setAttribute('data-drill', d.key);
-    var rows = d.rows || [];
+    // A question asked about this list narrows it to the records the answer
+    // names (narrowOf); everything below then counts only those.
+    var rows = (d.rows || []).filter(function (r) { return !d.narrow || d.narrow[String(r.record_id)]; });
     var acts = batchesOf(rows);
     var act = d.action ? acts.filter(function (x) { return x.action === d.action; })[0] || null : null;
     var elig = act ? rows.filter(function (r) { return canDo(r, act.action); }) : [];
@@ -1397,6 +1405,7 @@
     var sum = function (l) { return l.reduce(function (t, r) { return t + (num(r.amount) || 0); }, 0); };
     var labels = rows.map(function (r) { return r.label; }).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
     box.appendChild(ctx(d.phase === 'receipt' && d.done && d.done.ok === d.done.tried ? 'pos' : 'neg', d.title));
+    if (d.ask) box.appendChild(askedLine(d));
     var actions = el('div', 'tc-row');
     if (d.error) {
       box.appendChild(headline('These records could not be read: ' + d.error, null));
@@ -1448,6 +1457,25 @@
     box.appendChild(actions);
     if (d.rows) box.appendChild(drillSheet(d, rows, d.phase === 'batch' && act ? act.action : null));
     return box;
+  }
+  /* The question asked about an open list, and SILO's answer to it, in place. */
+  function askedLine(d) {
+    var a = d.ask;
+    var line = el('div', 'tc-asked');
+    line.setAttribute('data-asked', a.phase);
+    line.appendChild(el('span', 'tc-asked-q bcn-mono', '“' + a.q + '”'));
+    var lead = a.phase === 'reading' ? 'SILO is reading…' : a.phase === 'failed'
+      ? 'Could not be answered: ' + ((a.res && a.res.error) || 'unknown error')
+      : (ASK() ? ASK().split(a.res.answer).lead : '') || 'SILO answered.';
+    line.appendChild(el('span', 'tc-asked-a' + (a.phase === 'reading' ? ' tc-shimmer' : ''), lead));
+    if (d.narrow) line.appendChild(el('span', 'tc-asked-n bcn-mono', 'showing the ' + Object.keys(d.narrow).length + ' it names'));
+    var x = el('button', 'tc-asked-x', '×');
+    x.type = 'button';
+    x.setAttribute('aria-label', 'Clear the question');
+    x.setAttribute('data-asked-clear', '');
+    x.addEventListener('click', function () { d.ask = null; d.narrow = null; if (S.ask === a) S.ask = null; render(); });
+    line.appendChild(x);
+    return line;
   }
   function drillSheet(d, rows, choose) {
     var sh = el('div', 'tc-sheet tc-sheet--drill');
@@ -1651,6 +1679,8 @@
     if (S.loops[area] && STAGES()) {
       if (!S.loopData[area]) runLoop(area);
       box.appendChild(loopPanel(area));
+      var kl0 = keptList(area);
+      if (kl0) box.appendChild(kl0);
       return box;
     }
     var w = watchByArea()[area] || { checks: 0, failed: 0, pending: 0, left: 0 };
@@ -1682,6 +1712,8 @@
     // that only opens a chat promises something nothing keeps.
     if (def && hrefOk(def.open_href)) row.appendChild(ghost('Open ' + pageName(def.open_href) + ' →', null, def.open_href));
     box.appendChild(row);
+    var kl = keptList(area);
+    if (kl) box.appendChild(kl);
     return box;
   }
 
@@ -1837,6 +1869,8 @@
 
     var id, node;
     if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
+    else if (S.mode === 'ask' && S.ask) { id = 'ask:' + S.ask.at + ':' + S.ask.phase; node = focusAsk(S.ask); }
+    else if (S.mode === 'kept') { id = 'kept:' + S.keptSel; node = focusKept(S.keptSel); }
     else if (S.mode === 'area') { id = 'area:' + S.focus; node = focusArea(S.focus); }
     else if (list.length) {
       var e = current();
@@ -1880,6 +1914,7 @@
     if (mode === 'story') S.cur = key || null;
     if (mode === 'area') S.focus = key;
     if (mode === 'gap') S.gap = key;
+    if (mode === 'kept') S.keptSel = key;
     var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (document.startViewTransition && !calm) {
       // A press that lands before the last cross-over ends skips it; that is
@@ -1902,11 +1937,482 @@
     var i = Math.max(0, list.indexOf(current()));
     go('story', list[(i + d + list.length) % list.length].check.check_key);
   }
+  /* ------------------------------------------------- asked, answered here
+   * A typed question is answered by Ask SILO's own engine (today-ask.js) and
+   * drawn HERE: its sentence, its picture re-read as the reader, and what can
+   * be done with it. Nothing opens another page (Blake 2026-12-15: "not about
+   * linking to it, it's about bringing generative and actions and data to
+   * this page"). An action is offered only when the engine drafted a card a
+   * connected tool or SILO itself can carry out; otherwise the answer can be
+   * kept, sent every Monday, pinned to Reports or sent to someone (Blake:
+   * "if can't post to meta in user toolings don't offer something"). */
+  var ASK = function () { return window.SiloTodayAsk || null; };
+  var ASK_TURNS = 6;
+
+  function tablesIn(sql) {
+    var out = [], re = /\b(?:from|join)\s+(?:public\.)?"?([a-z_][a-z0-9_]*)"?/gi, m;
+    while ((m = re.exec(String(sql || '')))) if (out.indexOf(m[1].toLowerCase()) < 0) out.push(m[1].toLowerCase());
+    return out;
+  }
+  /* The areas an answer read, from the tables its statements named. */
+  function areasRead(queries) {
+    var out = [];
+    (queries || []).forEach(function (q) {
+      tablesIn(q).forEach(function (t) {
+        var src = S.sources && S.sources[t];
+        if (src && isArea(src.area_key) && out.indexOf(src.area_key) < 0) out.push(src.area_key);
+      });
+    });
+    return out;
+  }
+  async function runAny(query) {
+    var r = await S.db.rpc('chat_run_readonly_query', { query: query, p_offset: 0 });
+    if (r.error) throw new Error(r.error.message || 'Query failed');
+    if (!Array.isArray(r.data)) throw new Error('Unexpected response');
+    return r.data;
+  }
+
   function ask(q) {
+    q = String(q || '').trim().slice(0, 900);
+    if (!q || !ASK()) return;
     var d = S.drill && S.drill.rows ? S.drill : null;
-    if (d) q = String(q).slice(0, 300) + '\n\nAbout: ' + d.title + ' (' + d.rows.length + ': '
-      + d.rows.slice(0, 12).map(function (r) { return [r.label, r.detail].filter(Boolean).join(' '); }).join('; ') + ')';
-    window.location.href = '/v2/silo-chat.html?q=' + encodeURIComponent(String(q).slice(0, 900));
+    var asked = q;
+    if (d) asked = q.slice(0, 300) + '\n\nAbout: ' + d.title + ' (' + d.rows.length + ': '
+      + d.rows.slice(0, 12).map(function (r) { return [r.record_id ? 'id ' + r.record_id : '', r.label, r.detail].filter(Boolean).join(' '); }).join('; ') + ')';
+    var a = { q: q, phase: 'reading', res: null, rows: null, rowsError: null, plan: null, lit: [], at: Date.now(),
+      saved: {}, drill: d ? d.check + '|' + d.key : null, acts: {} };
+    S.ask = a;
+    if (d) { d.ask = a; d.narrow = null; render(); }
+    else go('ask', null);
+    sweep(a);
+    ASK().send({ db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
+      question: asked, history: S.askLog.slice(-ASK_TURNS), cancelled: function () { return S.ask !== a; } })
+      .then(function (res) { if (res && S.ask === a) return answered(a, res, asked); })
+      .catch(function (e) { if (S.ask !== a) return; a.phase = 'failed'; a.res = { error: String((e && e.message) || e), retryable: true }; render(); });
+  }
+  /* While SILO reads, the ring says so: each area pulses in turn. */
+  function sweep(a) {
+    var keys = S.areas.map(function (x) { return x.area_key; });
+    var i = 0;
+    var t = setInterval(function () {
+      if (S.ask !== a || a.phase !== 'reading' || !RING() || !keys.length) { clearInterval(t); return; }
+      RING().ping(keys[i++ % keys.length]);
+    }, 450);
+  }
+  async function answered(a, res, asked) {
+    a.res = res;
+    if (!res.ok) { a.phase = 'failed'; render(); return; }
+    S.askLog.push({ role: 'user', content: asked }, { role: 'assistant', content: res.answer.slice(0, 4000) });
+    a.lit = areasRead(res.queries);
+    a.phase = 'done';
+    var sql = ASK().pictureQuery(res);
+    if (sql) {
+      try { a.rows = await runAny(sql); a.plan = ASK().plan(a.rows); }
+      catch (e) { a.rowsError = String((e && e.message) || e); }
+    }
+    if (S.ask !== a) return;
+    if (a.drill && S.drill && a.drill === S.drill.check + '|' + S.drill.key) S.drill.narrow = narrowOf(S.drill, a.rows);
+    a.lit.forEach(function (k) { if (RING()) RING().ping(k); });
+    if (S.drill && S.drill.ask === a) render(); else go('ask', null);
+  }
+  /* An answer about an open drill narrows THAT list when its rows name some
+   * of the drill's own records -- by a column whose values are all record
+   * ids shown there. Otherwise the list stays whole: never a guessed filter. */
+  function narrowOf(d, rows) {
+    if (!d || !d.rows || !Array.isArray(rows) || !rows.length) return null;
+    var ids = {};
+    d.rows.forEach(function (r) { if (r.record_id !== null && r.record_id !== undefined) ids[String(r.record_id)] = true; });
+    var cols = Object.keys(rows[0]);
+    for (var i = 0; i < cols.length; i++) {
+      var vals = rows.map(function (r) { return r[cols[i]]; }).filter(function (v) { return v !== null && v !== undefined && v !== ''; });
+      if (vals.length && vals.length === rows.length && vals.every(function (v) { return ids[String(v)]; })) {
+        var set = {};
+        vals.forEach(function (v) { set[String(v)] = true; });
+        return set;
+      }
+    }
+    return null;
+  }
+
+  /* The picture of an answer, by the shape of its rows (today-ask.js plan). */
+  function askPicture(p, rows) {
+    var A = ASK();
+    if (!p || p.kind === 'none') return el('div', 'tc-muted', 'The answer’s query came back with no rows.');
+    if (p.kind === 'figures') {
+      var f = el('div', 'tc-figs');
+      p.cols.forEach(function (c) {
+        var b = el('div', 'tc-fig-tile');
+        b.appendChild(el('small', 'bcn-mono', A.words(c)));
+        b.appendChild(el('b', 'bcn-mono', A.fmt(rows[0][c], c)));
+        f.appendChild(b);
+      });
+      return f;
+    }
+    if (p.kind === 'bars') {
+      var list = rows.slice(0, 31);
+      var vals = [];
+      list.forEach(function (r) { [p.value, p.compare, p.second].forEach(function (k) { if (k && A.num(r[k]) !== null) vals.push(Math.abs(A.num(r[k]))); }); });
+      var max = Math.max.apply(null, vals.concat([1]));
+      var h = 230, s = frame(h, A.words(p.value) + ' by ' + A.words(p.label));
+      var x0 = 8, x1 = W - 8, y0 = 26, y1 = h - 28, bw = (x1 - x0) / list.length;
+      var two = p.compare || p.second;
+      list.forEach(function (r, i) {
+        var v = A.num(r[p.value]), c = two ? A.num(r[two]) : null;
+        var bx = x0 + i * bw + bw * 0.14, w = two ? bw * 0.34 : bw * 0.7;
+        if (two && c !== null) {
+          var hc = Math.max(1, Math.abs(c) / max * (y1 - y0));
+          s.appendChild(svg('rect', { x: bx, y: y1 - hc, width: w, height: hc, rx: 2, class: p.compare ? 'tc-bar tc-shadow' : 'tc-bar tc-bar--b' }));
+          bx += w + 2;
+        }
+        if (v !== null) {
+          var hv = Math.max(1, Math.abs(v) / max * (y1 - y0));
+          var tone = p.compare && c !== null ? (v >= c ? ' tc-pos' : ' tc-neg') : '';
+          s.appendChild(svg('rect', { x: bx, y: y1 - hv, width: w, height: hv, rx: 2, class: 'tc-bar' + tone, 'data-i': i }));
+          if (list.length <= 14) {
+            var tag = p.compare && c ? (v >= c ? '+' : '') + Math.round((v / c - 1) * 100) + '%' : A.shortFmt(v, p.value);
+            text(s, bx + w / 2 - (two ? w / 2 + 1 : 0), y1 - Math.max(hv, two && c !== null ? Math.abs(c) / max * (y1 - y0) : 0) - 6, tag, 'tc-ax', 'middle');
+          }
+        }
+        var every = Math.max(1, Math.ceil(list.length / 10));
+        if (!(i % every)) text(s, x0 + i * bw + bw / 2, h - 8, A.labelOf(r[p.label]), 'tc-ax', 'middle');
+      });
+      var wrap = el('div');
+      wrap.appendChild(s);
+      if (two) {
+        var lg = el('div', 'tc-legend bcn-mono');
+        lg.appendChild(el('span', null, A.words(p.value)));
+        lg.appendChild(el('span', p.compare ? 'tc-legend-shadow' : 'tc-legend-b', p.compare ? A.words(two).replace(/\b(ly|py|prior year|prev(ious)? year)\b/i, 'last year') : A.words(two)));
+        wrap.appendChild(lg);
+      }
+      if (rows.length > 31) wrap.appendChild(el('div', 'tc-muted bcn-mono', 'First 31 of ' + rows.length + ' rows drawn.'));
+      return wrap;
+    }
+    var t = el('table', 'bcn-table tc-table tc-drill-t');
+    var hr = el('tr');
+    p.cols.forEach(function (c) { hr.appendChild(el('th', null, A.words(c))); });
+    var th = el('thead'); th.appendChild(hr); t.appendChild(th);
+    var tb = el('tbody');
+    rows.slice(0, 12).forEach(function (r) {
+      var tr = el('tr');
+      p.cols.forEach(function (c) { tr.appendChild(el('td', A.num(r[c]) !== null ? 'bcn-mono tc-n' : null, A.fmt(r[c], c))); });
+      tb.appendChild(tr);
+    });
+    t.appendChild(tb);
+    var box = el('div');
+    box.appendChild(t);
+    if (rows.length > 12) box.appendChild(el('div', 'tc-muted bcn-mono', 'First 12 of ' + rows.length + ' rows.'));
+    return box;
+  }
+
+  /* What can be done with an answer that has a picture: keep it here, have
+   * it emailed every Monday, pin it to Reports. Each is an ordinary saved
+   * report underneath (silo_chat_saved_reports, private), saved once. */
+  async function saveReport(a) {
+    if (a.saved.reportId) return a.saved.reportId;
+    var sql = ASK().pictureQuery(a.res);
+    if (!sql) throw new Error('This answer has no query to save.');
+    var title = (ASK().split(a.res.answer).lead || a.q).slice(0, 120);
+    var r = await S.db.from('silo_chat_saved_reports').insert({
+      title: title, question: a.q, answer: a.res.answer.slice(0, 20000), queries_run: [sql],
+      visibility: 'private', source: 'ask_silo'
+    }).select('id').single();
+    if (r.error) throw new Error(r.error.message || 'Not saved');
+    a.saved.reportId = r.data.id;
+    a.saved.title = title;
+    return r.data.id;
+  }
+  async function keepAsk(a) {
+    var id = await saveReport(a);
+    var area = a.lit[0] || (S.drill && S.drill.check ? areaOf(S.entries[S.drill.check] || { check: { area_key: null } }) : null);
+    if (area && !isArea(area)) area = null;
+    var r = await S.db.from('silo_today_kept').insert({ company_entity_id: S.company.id, report_id: id, area_key: area,
+      title: a.saved.title }).select('id, report_id, area_key, title, created_at').single();
+    if (r.error) throw new Error(r.error.message || 'Not kept');
+    var k = Object.assign({ sql: ASK().pictureQuery(a.res) }, r.data);
+    S.kept.unshift(k);
+    S.keptData[k.id] = { rows: a.rows, plan: a.plan, at: Date.now() };
+    a.saved.kept = k.id;
+  }
+  async function scheduleAsk(a) {
+    var E = window.SiloReportEmailSchedule;
+    if (!E) throw new Error('Scheduling is not available on this page.');
+    var id = await saveReport(a);
+    var tz = await E.companyTimezone(S.db);
+    await E.saveSchedule(S.db, { company_entity_id: S.company.id, created_by: S.userId, name: a.saved.title,
+      target_kind: 'report', report_id: id, cadence_preset: 'monday_0700', timezone: tz.name,
+      recipients: [{ kind: 'profile', id: S.userId }], is_active: true });
+    a.saved.monday = true;
+  }
+  function saving(a, key, fn, btn) {
+    if (a.saved[key] || a.acts[key] === 'busy') return;
+    a.acts[key] = 'busy';
+    if (btn) btn.disabled = true;
+    fn(a).then(function () { a.acts[key] = 'done'; if (key === 'pinned') a.saved.pinned = true; render(); },
+      function (e) {
+        a.acts[key] = null;
+        var m = String((e && e.message) || e);
+        status(/row-level security|permission/i.test(m) && key === 'monday'
+          ? 'Only a workspace admin can schedule an email.' : 'Not saved: ' + m, 'neg');
+        render();
+      });
+  }
+
+  function focusAsk(a) {
+    var A = ASK();
+    var box = el('div', 'tc-focus-ask');
+    box.setAttribute('data-ask', a.phase);
+    box.appendChild(back());
+    var c = ctx('ask', 'You asked “' + (a.q.length > 90 ? a.q.slice(0, 89) + '…' : a.q) + '”');
+    box.appendChild(c);
+    var row = el('div', 'tc-row');
+    if (a.phase === 'reading') {
+      box.appendChild(el('h2', 'tc-headline tc-shimmer', 'SILO is reading the business…'));
+      var sh = el('div', 'tc-sheet tc-sheet--busy');
+      sh.appendChild(el('span', 'tc-spin'));
+      sh.appendChild(el('span', null, 'Asking across ' + S.areas.length + ' areas. Answers that run deep take a minute.'));
+      box.appendChild(sh);
+      row.appendChild(ghost('Stop', function () { S.ask = null; go('story', null); }));
+      box.appendChild(row);
+      return box;
+    }
+    if (a.phase === 'failed') {
+      box.appendChild(headline('That could not be answered: ' + ((a.res && a.res.error) || 'unknown error'), null));
+      if (a.res && a.res.retryable !== false) row.appendChild(primary('Ask again', function () { ask(a.q); }));
+      row.appendChild(ghost('Close', function () { S.ask = null; go('story', null); }));
+      box.appendChild(row);
+      return box;
+    }
+    var parts = A.split(a.res.answer);
+    box.appendChild(headline(parts.lead || 'SILO answered.', parts.rest[0] && parts.rest[0].length < 220 ? parts.rest[0] : null));
+    // The engine drafted something a connected tool or SILO can carry out:
+    // that is the press. Otherwise the answer itself is what can be kept.
+    var acts = a.res.actions || [];
+    var cardEl = null;
+    acts.slice(0, 1).forEach(function (act) {
+      var st = a.acts['card:' + act.id];
+      if (st && st.state === 'done') { box.appendChild(el('div', 'tc-done-state', '✓ ' + (st.message || 'Done.'))); return; }
+      if (st && st.state === 'failed') box.appendChild(el('div', 'tc-reopened tc-reopened--bad', 'Not done: ' + st.error));
+      cardEl = draftSheet(act);
+      var lab = act.to && act.via ? 'Send from ' + act.via : 'Approve';
+      var p = primary(st && st.state === 'running' ? 'Carrying it out…' : lab, function () { runCard(a, act); });
+      if (st && st.state === 'running') p.disabled = true;
+      p.appendChild(el('kbd', null, '↵'));
+      row.appendChild(p);
+    });
+    var sql = A.pictureQuery(a.res);
+    if (sql && !a.rowsError) {
+      var keepB = (acts.length ? ghost : primary)(a.saved.kept ? '✓ On Today' : 'Keep on Today', function () { saving(a, 'kept', keepAsk, keepB); });
+      keepB.setAttribute('data-keep', '');
+      if (a.saved.kept) keepB.disabled = true;
+      row.appendChild(keepB);
+      var mon = ghost(a.saved.monday ? '✓ Every Monday 7:00' : 'Every Monday 7:00', function () { saving(a, 'monday', scheduleAsk, mon); });
+      mon.setAttribute('data-monday', '');
+      if (a.saved.monday) mon.disabled = true;
+      row.appendChild(mon);
+      var pin = ghost(a.saved.pinned ? '✓ In Reports' : 'Pin to Reports', function () { saving(a, 'pinned', saveReport, pin); });
+      pin.setAttribute('data-pin', '');
+      if (a.saved.pinned) pin.disabled = true;
+      row.appendChild(pin);
+    }
+    var send = ghost('Send to someone', function () {
+      var inp = S.root.querySelector('.tc-cmd input');
+      if (inp) { inp.value = 'Email this answer to '; inp.focus(); }
+    });
+    send.setAttribute('data-send', '');
+    row.appendChild(send);
+    box.appendChild(row);
+
+    var ev = el('div', 'tc-sheet tc-sheet--story tc-sheet--ask');
+    if (cardEl) ev.appendChild(cardEl);
+    if (a.lit.length || a.res.queries.length) {
+      var how = el('div', 'tc-scope');
+      a.lit.forEach(function (k) {
+        var b = el('button', 'tc-scope-f bcn-mono', areaLabel(k));
+        b.type = 'button';
+        b.addEventListener('click', function () { pressArea(k); });
+        how.appendChild(b);
+      });
+      how.appendChild(el('span', 'tc-scope-k bcn-mono', a.res.queries.length + (a.res.queries.length === 1 ? ' read' : ' reads')));
+      ev.appendChild(how);
+    }
+    if (a.rowsError) ev.appendChild(el('div', 'tc-muted', 'The picture could not be read: ' + a.rowsError));
+    else if (a.plan) { W = window.innerWidth > 760 ? 640 : 380; ev.appendChild(askPicture(a.plan, a.rows)); }
+    var rest = parts.rest.slice(parts.rest[0] && parts.rest[0].length < 220 ? 1 : 0);
+    if (rest.length) {
+      var more = el('details', 'tc-more');
+      more.appendChild(el('summary', null, 'Full answer'));
+      rest.slice(0, 12).forEach(function (p) { more.appendChild(el('p', null, p)); });
+      ev.appendChild(more);
+    }
+    box.appendChild(ev);
+    return box;
+  }
+  async function runCard(a, act) {
+    var k = 'card:' + act.id;
+    if (a.acts[k] && (a.acts[k].state === 'running' || a.acts[k].state === 'done')) return;
+    a.acts[k] = { state: 'running' };
+    render();
+    try {
+      var r = await callRun({ action_id: act.id });
+      if (!r.ok) throw new Error((r.out && (r.out.message || r.out.error)) || ('SILO answered ' + r.status));
+      a.acts[k] = { state: 'done', message: r.out.message || null };
+    } catch (e) {
+      a.acts[k] = { state: 'failed', error: String((e && e.message) || e) };
+    }
+    render();
+  }
+
+  /* ---------------------------------------------------- kept on Today */
+  async function loadKept() {
+    S.kept = [];
+    var r = await S.db.from('silo_today_kept').select('id, report_id, area_key, title, created_at')
+      .order('created_at', { ascending: false }).limit(24);
+    if (r.error || !r.data || !r.data.length) return;
+    var ids = r.data.map(function (k) { return k.report_id; });
+    var rep = await S.db.from('silo_chat_saved_reports').select('id, queries_run').in('id', ids);
+    var sqlOf = {};
+    ((rep && rep.data) || []).forEach(function (x) {
+      var q = Array.isArray(x.queries_run) ? x.queries_run.filter(function (s) { return typeof s === 'string'; }) : [];
+      if (q.length) sqlOf[x.id] = q[q.length - 1];
+    });
+    S.kept = r.data.filter(function (k) { return sqlOf[k.report_id]; }).map(function (k) { return Object.assign({ sql: sqlOf[k.report_id] }, k); });
+  }
+  function runKeptAll() {
+    if (!ASK()) return Promise.resolve();
+    return Promise.all(S.kept.map(function (k) {
+      return runAny(k.sql).then(function (rows) { S.keptData[k.id] = { rows: rows, plan: ASK().plan(rows), at: Date.now() }; },
+        function (e) { S.keptData[k.id] = { error: String((e && e.message) || e), at: Date.now() }; });
+    }));
+  }
+  function keptIn(area) { return S.kept.filter(function (k) { return k.area_key === area; }); }
+  function focusKept(id) {
+    var k = S.kept.filter(function (x) { return x.id === id; })[0];
+    var box = el('div', 'tc-focus-ask');
+    box.setAttribute('data-kept', id);
+    box.appendChild(back());
+    if (!k) { box.appendChild(headline('That kept answer is no longer here.', null)); return box; }
+    box.appendChild(ctx('ask', '◆ Kept' + (k.area_key && isArea(k.area_key) ? ' · ' + areaLabel(k.area_key) : '')));
+    var d = S.keptData[k.id];
+    box.appendChild(headline(k.title, d && d.at ? 'Re-read ' + ago(new Date(d.at).toISOString()) + ', as you.' : null));
+    var row = el('div', 'tc-row');
+    row.appendChild(primary('Ask about it', function () {
+      var inp = S.root.querySelector('.tc-cmd input');
+      if (inp) { inp.value = 'About "' + k.title.slice(0, 80) + '": '; inp.focus(); }
+    }));
+    var rm = ghost('Take off Today', function () {
+      rm.disabled = true;
+      S.db.from('silo_today_kept').delete().eq('id', k.id).select('id').then(function (r) {
+        if (r.error || !r.data || !r.data.length) { rm.disabled = false; status('It could not be taken off.', 'neg'); return; }
+        S.kept = S.kept.filter(function (x) { return x.id !== k.id; });
+        go('story', null);
+      });
+    });
+    rm.setAttribute('data-unkeep', '');
+    row.appendChild(rm);
+    box.appendChild(row);
+    var ev = el('div', 'tc-sheet tc-sheet--story tc-sheet--ask');
+    if (!d) ev.appendChild(el('div', 'tc-muted', 'Reading…'));
+    else if (d.error) ev.appendChild(el('div', 'tc-muted', 'This could not be read just now: ' + d.error));
+    else { W = window.innerWidth > 760 ? 640 : 380; ev.appendChild(askPicture(d.plan, d.rows)); }
+    box.appendChild(ev);
+    return box;
+  }
+  function keptList(area) {
+    var mine = keptIn(area);
+    if (!mine.length) return null;
+    var sh = el('div', 'tc-kept');
+    mine.forEach(function (k) {
+      var b = el('button', 'tc-kept-b', '◆ ' + k.title);
+      b.type = 'button';
+      b.setAttribute('data-open-kept', k.id);
+      b.addEventListener('click', function () { go('kept', k.id); });
+      sh.appendChild(b);
+    });
+    return sh;
+  }
+
+  /* ------------------------------------------- ⌘K: do anything here
+   * Everything Today can act on right now, from what it has read: the
+   * stories that need someone, each area's own loop, the breaks in the
+   * cycle, what this person kept. Choosing one works it HERE. Typing
+   * something none of them match asks SILO. */
+  function palItems() {
+    var out = [];
+    live().forEach(function (e) {
+      var k = areaOf(e);
+      out.push({ area: k, label: k === '_other' ? 'Other' : areaLabel(k), text: e.rows[0].headline, meta: e.rows[0].stake_label || '',
+        tag: 'needs you', run: function () { go('story', e.check.check_key); } });
+    });
+    Object.keys(S.loops || {}).forEach(function (k) {
+      var ld = S.loopData[k];
+      if (!isArea(k) || !ld || !ld.model) return;
+      out.push({ area: k, label: areaLabel(k), text: 'Work ' + areaLabel(k) + ' stage by stage',
+        meta: ld.model.stuck > 0 ? ld.model.stuck.toLocaleString('en-US') + ' past date' : '', tag: 'loop', run: function () { go('area', k); } });
+    });
+    trouble().forEach(function (t) {
+      var def = S.handoffs[t.key];
+      out.push({ area: def.from_area, label: nameOf(def.from_area) + ' → ' + nameOf(def.to_area),
+        text: (S.hand[t.key] && S.hand[t.key].row && S.hand[t.key].row.headline) || 'Fix the hand-off',
+        meta: '', tag: t.s.state === 'break' ? 'break' : 'weak', run: function () { go('gap', t.key); } });
+    });
+    S.kept.forEach(function (k) {
+      out.push({ area: k.area_key, label: k.area_key && isArea(k.area_key) ? areaLabel(k.area_key) : 'Kept', text: k.title, meta: '',
+        tag: 'kept', run: function () { go('kept', k.id); } });
+    });
+    return out;
+  }
+  function palOpen(on) {
+    var p = S.root && S.root.querySelector('[data-pal]');
+    if (!p) return;
+    p.hidden = !on;
+    if (!on) return;
+    var inp = p.querySelector('input');
+    inp.value = '';
+    palList('');
+    inp.focus();
+  }
+  function palList(q) {
+    var p = S.root.querySelector('[data-pal]');
+    var ul = p.querySelector('ul');
+    q = String(q || '').toLowerCase().trim();
+    var items = palItems().filter(function (it) { return !q || (it.label + ' ' + it.text + ' ' + it.tag).toLowerCase().indexOf(q) >= 0; });
+    if (q) items.push({ area: null, label: 'Ask SILO', text: q, meta: '', tag: 'answer', ask: true,
+      run: function () { ask(p.querySelector('input').value); } });
+    S.palItems = items;
+    ul.textContent = '';
+    items.slice(0, 40).forEach(function (it, i) {
+      var li = el('li', 'tc-pal-i' + (i === 0 ? ' tc-pal-i--on' : ''));
+      li.setAttribute('data-pal-i', String(i));
+      li.setAttribute('role', 'option');
+      var icon = svg('svg', { viewBox: '0 0 24 24', class: 'tc-pal-ic', 'aria-hidden': 'true' });
+      icon.appendChild(svg('path', { d: RING() && RING().iconFor ? RING().iconFor(it.ask ? '_ask' : it.area) : '' }));
+      li.appendChild(icon);
+      li.appendChild(el('span', 'tc-pal-a bcn-mono', it.label));
+      var t = el('span', 'tc-pal-t', it.text);
+      if (it.meta) t.appendChild(el('span', 'tc-pal-m bcn-mono', ' · ' + it.meta));
+      li.appendChild(t);
+      li.appendChild(el('span', 'tc-pal-k tc-pal-k--' + it.tag.replace(/\s+/g, '-') + ' bcn-mono', it.tag));
+      li.addEventListener('click', function () { palOpen(false); it.run(); });
+      ul.appendChild(li);
+    });
+    if (!items.length) ul.appendChild(el('li', 'tc-pal-none tc-muted', 'Nothing here needs you. Type a question to ask SILO.'));
+  }
+  function palMove(d) {
+    var ul = S.root.querySelector('[data-pal] ul');
+    var lis = ul.querySelectorAll('[data-pal-i]');
+    if (!lis.length) return;
+    var cur = 0;
+    Array.prototype.forEach.call(lis, function (li, i) { if (li.classList.contains('tc-pal-i--on')) cur = i; });
+    lis[cur].classList.remove('tc-pal-i--on');
+    var nx = (cur + d + lis.length) % lis.length;
+    lis[nx].classList.add('tc-pal-i--on');
+    lis[nx].scrollIntoView({ block: 'nearest' });
+  }
+  function palPick() {
+    var on = S.root.querySelector('[data-pal] .tc-pal-i--on');
+    var it = on ? S.palItems[+on.getAttribute('data-pal-i')] : null;
+    palOpen(false);
+    if (it) it.run();
   }
 
   /* On a wide screen the canvas is exactly the window below the header. */
@@ -1992,14 +2498,46 @@
     input.setAttribute('aria-label', 'Ask SILO');
     input.autocomplete = 'off';
     form.appendChild(input);
-    form.appendChild(el('kbd', null, /Mac|iP/.test(navigator.platform || '') ? '⌘K' : 'Ctrl K'));
+    var kb = el('button', 'tc-cmd-k', /Mac|iP/.test(navigator.platform || '') ? '⌘K' : 'Ctrl K');
+    kb.type = 'button';
+    kb.setAttribute('data-pal-open', '');
+    kb.setAttribute('aria-label', 'Do anything here');
+    kb.addEventListener('click', function () { palOpen(true); });
+    form.appendChild(kb);
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
       var v = input.value.trim();
-      if (v) ask(v);
+      if (v) { input.value = ''; input.blur(); ask(v); }
     });
     bottom.appendChild(form);
     root.appendChild(bottom);
+
+    // ⌘K: everything Today can act on, worked here.
+    var pal = el('div', 'tc-pal');
+    pal.setAttribute('data-pal', '');
+    pal.hidden = true;
+    var pbox = el('div', 'tc-pal-box');
+    pbox.setAttribute('role', 'dialog');
+    pbox.setAttribute('aria-label', 'Do anything here');
+    var pin = el('input');
+    pin.type = 'text';
+    pin.placeholder = 'Do anything here, or ask SILO…';
+    pin.setAttribute('aria-label', 'Do anything here');
+    pin.autocomplete = 'off';
+    pin.addEventListener('input', function () { palList(pin.value); });
+    pin.addEventListener('keydown', function (ev) {
+      if (ev.key === 'ArrowDown') { ev.preventDefault(); palMove(1); }
+      else if (ev.key === 'ArrowUp') { ev.preventDefault(); palMove(-1); }
+      else if (ev.key === 'Enter') { ev.preventDefault(); palPick(); }
+      else if (ev.key === 'Escape') { ev.preventDefault(); palOpen(false); }
+    });
+    pbox.appendChild(pin);
+    var pul = el('ul', 'tc-pal-list');
+    pul.setAttribute('role', 'listbox');
+    pbox.appendChild(pul);
+    pal.appendChild(pbox);
+    pal.addEventListener('click', function (ev) { if (ev.target === pal) palOpen(false); });
+    root.appendChild(pal);
 
     var banners = el('div');
     root.appendChild(banners);
@@ -2012,7 +2550,9 @@
     if (LOOP()) LOOP().bannersMount(banners, S.company && S.company.id, function (key) { go('story', key); });
 
     document.addEventListener('keydown', function (ev) {
-      if ((ev.metaKey || ev.ctrlKey) && String(ev.key).toLowerCase() === 'k') { ev.preventDefault(); input.focus(); return; }
+      if ((ev.metaKey || ev.ctrlKey) && String(ev.key).toLowerCase() === 'k') { ev.preventDefault(); palOpen(true); return; }
+      var palEl = S.root.querySelector('[data-pal]');
+      if (palEl && !palEl.hidden) { if (ev.key === 'Escape') { ev.preventDefault(); palOpen(false); } return; }
       var t = ev.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
       if (ev.key === 'ArrowRight' && S.mode === 'story') step(1);
@@ -2048,7 +2588,7 @@
     if (S.reading) return;
     S.reading = true;
     try {
-      await Promise.all([runChecks(), runPulses(), runHandoffs()].concat(Object.keys(S.loops || {}).map(runLoop)));
+      await Promise.all([runChecks(), runPulses(), runHandoffs(), runKeptAll()].concat(Object.keys(S.loops || {}).map(runLoop)));
       announce();
       render();
       await loadCards();
@@ -2072,6 +2612,9 @@
     window.addEventListener('resize', fit);
     try {
       await loadAll();
+      // Kept answers are personal and optional: before 20261215100000 is
+      // applied there are none, and Today is drawn as before.
+      try { await loadKept(); } catch (e) { S.kept = []; }
     } catch (e) {
       S.root.querySelector('[data-head]').appendChild(el('div', 'tc-focus-empty tc-focus-empty--bad', 'Today could not be read: ' + String((e && e.message) || e)));
       return;

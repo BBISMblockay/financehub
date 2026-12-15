@@ -71,7 +71,7 @@ const MUTATIONS = {
   // The ring drawn in whatever order the rows arrived.
   ringorder: ['/today-canvas.js', '      .sort(function (a, b) { return (a.slot || 0) - (b.slot || 0); });', ';'],
   // On a phone, the breaks are not in the list.
-  listnobreak: ['/today-ring.js', "      if (h.state === 'break' || h.state === 'weak') {", '      if (false) {'],
+  listnobreak: ['/today-ring.js', "      if (h.state === 'break' || h.state === 'weak') breaks.push({ i: i, h: h });", '      if (false) breaks.push({ i: i, h: h });'],
   // ── one screen ──
   noheight: ['/today-canvas.js', "    wrap.style.height = Math.max(600, window.innerHeight - top) + 'px';", "    wrap.style.height = '';"],
   focusclip: ['/today-canvas.css', 'align-self: stretch; min-height: 0; max-height: 100%; overflow-y: auto;', 'align-self: start;'],
@@ -138,7 +138,8 @@ const MUTATIONS = {
   workinring: ['/today-canvas.css', 'grid-template-rows: minmax(200px, 44%) minmax(0, 1fr); }', 'grid-template-rows: 1fr; } .tc-field > * { grid-area: 1 / 1; }'],
   // The logo read for any workspace, not the one being shown.
   logoother: ['/today-canvas.js', ".select('logo_url').eq('company_entity_id', S.company.id).maybeSingle()", ".select('logo_url').limit(1).maybeSingle()"],
-  cmdraw: ['/today-canvas.js', "encodeURIComponent(String(q).slice(0, 900))", 'String(q)'],
+  // A typed question sent off to the Ask SILO page instead of answered here.
+  cmdleave: ['/today-canvas.js', "if (v) { input.value = ''; input.blur(); ask(v); }", "if (v) { window.location.href = '/v2/silo-chat.html?q=' + encodeURIComponent(v); }"],
 };
 const MUT = process.env.TODAY_CANVAS_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -656,15 +657,20 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     }));
     R.ok('the top line starts no further left than the title', lefts.bar >= lefts.title - 1, JSON.stringify(lefts));
 
-    R.test('the command bar takes the question to Ask SILO, whole', async () => {});
+    R.test('Ctrl/⌘ K opens "do anything here", and a question never leaves Today', async () => {});
     await page.keyboard.press(process.platform === 'darwin' ? 'Meta+k' : 'Control+k');
-    R.ok('Ctrl/⌘ K puts the cursor in it', await page.evaluate(() => document.activeElement && document.activeElement.closest('.tc-cmd') !== null));
+    R.ok('the palette opens with the cursor in it', await page.evaluate(() => !document.querySelector('[data-pal]').hidden
+      && document.activeElement && document.activeElement.closest('[data-pal]') !== null));
+    await page.keyboard.press('Escape');
+    R.ok('Escape closes it', await page.evaluate(() => document.querySelector('[data-pal]').hidden));
+    await page.focus('.tc-cmd input');
     await page.keyboard.type('sales & returns this week');
-    // Ask SILO tidies its own address once it has the question, so read the
-    // address the press asked for, not the one the page ends on.
-    const [req] = await Promise.all([page.waitForRequest((r) => /silo-chat\.html/.test(r.url()), { timeout: 5000 }).catch(() => null),
-      page.keyboard.press('Enter')]);
-    R.has(req ? req.url() : '', '/v2/silo-chat.html?q=sales%20%26%20returns%20this%20week', 'the whole question, encoded');
+    const navs = [];
+    page.on('request', (r) => { if (r.isNavigationRequest()) navs.push(r.url()); });
+    await page.keyboard.press('Enter');
+    await page.waitForFunction(() => !!document.querySelector('[data-ask]'), null, { timeout: 4000 });
+    R.eq(navs.filter((u) => /silo-chat\.html/.test(u)).length, 0, 'Ask SILO is not opened');
+    R.has(await text(page, '[data-ask] .tc-ctx'), 'You asked “sales & returns this week”', 'the question is answered here');
     await page.close();
 
     // ── 6b: the action ran, so it stays done ──────────────────────────
@@ -718,7 +724,7 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     R.eq(mbCalls[1].body.capability, 'send_po_email', 'for the card that was pressed, not the first one offered');
     await mb.close();
 
-    R.test('at 390px: the cycle is a list with its breaks, and nothing overflows', async () => {});
+    R.test('at 390px: the cycle is one strip, breaks and what needs you first, and nothing overflows', async () => {});
     const narrow = await suite.open('/v2/today.html', TABLES,
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS } });
     await narrow.setViewportSize({ width: 390, height: 900 });
@@ -726,7 +732,13 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     R.ok('no horizontal overflow', await narrow.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
     R.ok('the ring gives way to the list', await narrow.locator('.tr-ring').isHidden() && await narrow.locator('.tr-list').isVisible());
     const items = await narrow.$$eval('.tr-list > li > button', (ns) => ns.map((n) => n.getAttribute('data-area') || ('gap:' + n.getAttribute('data-gap'))));
-    R.eq(items.slice(0, 3).join(' '), 'launches gap:launches>purchasing purchasing', 'the break sits between the two areas it breaks');
+    R.eq(items[0], 'gap:launches>purchasing', 'a break leads the strip');
+    R.ok('then the area that needs you most', await narrow.$eval('.tr-list > li > button[data-area]', (b) => b.classList.contains('tr-tone--neg')));
+    R.ok('the strip runs across, above the work', await narrow.evaluate(() => {
+      const l = document.querySelector('.tr-list').getBoundingClientRect(), f = document.querySelector('.tc-focus').getBoundingClientRect();
+      return l.bottom <= f.top + 1 && getComputedStyle(document.querySelector('.tr-list')).display === 'flex';
+    }));
+    R.eq(await narrow.evaluate(() => getComputedStyle(document.querySelector('.tc-bottom')).position), 'sticky', 'the command bar stays on screen');
     await narrow.close();
 
     // ── 4b: nothing readable is not an all-clear ───────────────────────
