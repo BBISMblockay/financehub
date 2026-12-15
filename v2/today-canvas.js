@@ -228,7 +228,7 @@
     if (res[0].error) throw new Error(res[0].error.message || 'Checks could not be read');
     // A check this person paused (until a date) or stopped just for them is
     // not run for them: its area reads as unwatched, with a way back.
-    S.mutes = ((res[12] && !res[12].error && res[12].data) || []).filter(function (m) { return m && m.check_key && new Date(m.until) > new Date(); });
+    S.mutes = ((res[12] && !res[12].error && res[12].data) || []).filter(function (m) { return m && m.check_key && muteEnd(m) > Date.now(); });
     var muted = {};
     S.mutes.forEach(function (m) { muted[m.check_key] = m; });
     S.checksAll = res[0].data || [];
@@ -1758,9 +1758,17 @@
       return o.area_key === area && !S.checksAll.some(function (c) { return c.check_key.indexOf(o.offer_key + '.w') === 0; });
     })[0] || null;
   }
+  // Postgres sends a stop "just for me" as the text 'infinity', which Date
+  // cannot read (NaN): it is the one mute that never ends.
+  function muteEnd(m) {
+    var u = m && m.until;
+    if (typeof u === 'string' && /^\+?infinity$/i.test(u.trim())) return Infinity;
+    var t = new Date(u).getTime();
+    return isNaN(t) ? -Infinity : t;
+  }
   function untilWords(m) {
-    var d = new Date(m.until);
-    return d.getFullYear() > 9000 ? 'Stopped for you' : 'Paused for you until ' + d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+    var end = muteEnd(m), d = new Date(end);
+    return end === Infinity || d.getFullYear() > 9000 ? 'Stopped for you' : 'Paused for you until ' + d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
   }
   function watchPart(box, area, w) {
     var name = areaLabel(area);

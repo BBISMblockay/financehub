@@ -29,7 +29,8 @@ const MUTATIONS = {
   // The page sends a query with the press, so the database could be told what to run.
   sendquery: ['/today-canvas.js', "S.db.rpc('silo_today_watch_start', { p_offer: o.offer_key })", "S.db.rpc('silo_today_watch_start', { p_offer: o.offer_key, p_query: o.backtest_query })"],
   // A pause that ran out still mutes.
-  noexpiry: ['/today-canvas.js', "return m && m.check_key && new Date(m.until) > new Date(); });", "return m && m.check_key; });"],
+  noexpiry: ['/today-canvas.js', "return m && m.check_key && muteEnd(m) > Date.now(); });", "return m && m.check_key; });"],
+  noinfinity: ['/today-canvas.js', "if (typeof u === 'string' && /^\\+?infinity$/i.test(u.trim())) return Infinity;", ""],
   // A paused area offers no way back.
   noresume: ['/today-canvas.js', "      row.appendChild(primary('Watch ' + name + ' again', function () { unmute(paused); }));\n", ''],
   // The switch changes its label but not the ring.
@@ -208,6 +209,20 @@ const ringArea = (k) => `.tr-ring [data-area="${k}"]`;
     await until(p4, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_today_watch_mutes' && q._op === 'delete'));
     R.ok('its pause removed', true);
     await p4.close();
+
+    R.test('a stop "just for me" (Postgres infinity) holds after a reload, and comes back on a press', async () => {});
+    const t4b = BASE();
+    t4b.silo_today_watch_mutes = [{ id: 'm2', check_key: 'stock.runway', until: 'infinity' }];
+    const p4b = await suite.open('/v2/today.html', t4b, { cachedCompany: CO, ready: READY, rpc: RPC });
+    const stockRanB = await p4b.evaluate(() => (window.__QUERIES__ || []).some((q) => q.table === 'rpc:chat_run_readonly_query' && String(q.args.query).includes('STOCKCHK')));
+    R.ok('stopped check not run', !stockRanB);
+    await press(p4b, ringArea('stock'));
+    await until(p4b, () => !!document.querySelector('[data-paused="stock"]'));
+    R.has(await text(p4b, '[data-paused="stock"]'), 'Stopped for you');
+    await press(p4b, '[data-paused="stock"] [data-primary]');
+    await until(p4b, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_today_watch_mutes' && q._op === 'delete'));
+    R.ok('its stop removed', true);
+    await p4b.close();
 
     R.test('an expired pause mutes nothing', async () => {});
     const t5 = BASE();
