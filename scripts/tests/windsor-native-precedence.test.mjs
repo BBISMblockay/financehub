@@ -10,6 +10,7 @@
 //   WINDSOR_NATIVE_MUTATION=match     the entry's identifying columns are not applied
 //   WINDSOR_NATIVE_MUTATION=guess     a failed read answers "not native" instead of throwing
 //   WINDSOR_NATIVE_MUTATION=notiktok  TikTok is dropped from the map, so Windsor writes its days too
+//   WINDSOR_NATIVE_MUTATION=pickerdrop Snapchat is dropped from the BROWSER's native list
 //
 // Run: node --test scripts/tests/windsor-native-precedence.test.mjs
 import test from 'node:test';
@@ -143,5 +144,44 @@ await test('the map stays data: every entry names a table, and any filter is pla
       assert.match(col, /^[a-z][a-z0-9_]*$/, `${dsId}.${col} is not a column name`);
       assert.equal(typeof val, 'string');
     }
+  }
+});
+
+/* The BROWSER's own copy of the same fact.
+ *
+ * `NATIVE_INTEGRATIONS` in v2/windsor-picker.js decides which sources the
+ * Windsor picker groups as SILO's own and points at SILO's connector. It is
+ * presentation -- the grouping is never a filter, and supersededByNative above
+ * is what actually keeps one writer per day -- but it is still the same fact
+ * written twice, and Amazon and Snapchat were both missing from it while being
+ * native here. Deriving the requirement from this map means the next connector
+ * cannot be named in one place and forgotten in the other.
+ *
+ * This assertion lives in THIS suite, not beside the picker's own unit tests,
+ * because only this one is gated on windsor-sync-core.mjs: a change that adds a
+ * source to the map and touches no v2/ file would never have run it there.
+ * v2/windsor-picker.js is in the same scope list, so a change to either side
+ * runs it.
+ *
+ * DIRECT_SYNC_SOURCES are shielded from placement by a different mechanism and
+ * are not in this map, so they are asserted by name -- short and explicit,
+ * which is what an exemption has to be. */
+test('every source native here is grouped as SILO’s own in the picker', async () => {
+  const { NATIVE_CONNECTION_TABLES, DIRECT_SYNC_SOURCES } = await loadCore();
+  let src = fs.readFileSync(new URL('../../v2/windsor-picker.js', import.meta.url), 'utf8');
+  if (MUT === 'pickerdrop') {
+    const before = src;
+    src = src.replace("    snapchat: 'Snapchat Ads', snapchat_ads: 'Snapchat Ads',\n", '');
+    assert.notEqual(src, before, 'pickerdrop mutation is stale: its target text is gone');
+  }
+  const win = {};
+  new Function('window', src)(win);
+  const nativeIntegration = win.WindsorPicker.nativeIntegration;
+
+  const missing = Object.keys(NATIVE_CONNECTION_TABLES).filter((slug) => !nativeIntegration(slug));
+  assert.deepEqual(missing, [],
+    `native to the sync but offered as an ordinary Windsor source: ${missing.join(', ')}`);
+  for (const slug of DIRECT_SYNC_SOURCES) {
+    assert.ok(nativeIntegration(slug), `${slug} syncs directly and must still be grouped as SILO's own`);
   }
 });

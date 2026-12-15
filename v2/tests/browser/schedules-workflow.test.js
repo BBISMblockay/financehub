@@ -270,6 +270,15 @@ const FIXTURES = () => ({
 
 const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
 
+/** Catch-up lives on the Behind lane; the default tab is To schedule when that queue has rows. */
+async function showBehindTab(page) {
+  await page.click('#tabBehind');
+  await page.waitForFunction(() => {
+    const sec = document.getElementById('secBehind');
+    return sec && !sec.hidden;
+  });
+}
+
 (async () => {
   const suite = await startSuite({ transform });
   async function check(name, fn) {
@@ -280,7 +289,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
     let page;
     try {
       page = await suite.open('/v2/schedules.html', FIXTURES(), {
-        ready: () => !!document.querySelector('#tblUnscheduled .sc-pay'),
+        ready: () => !!document.querySelector('#tblUnscheduled thead'),
         rpc: { can_manage_journal_entries: () => true, silo_business_today: () => '2026-12-14' },
       });
       r.ok('Schedules opens with no account or date to choose', true);
@@ -319,7 +328,8 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       });
 
       await check('the behind table names the owed months as ranges', async () => {
-        const row = await text(page, '#tblBehind .sc-catch');
+        await showBehindTab(page);
+        const row = await text(page, '#tblBehind tbody tr');
         if (!/Jan 2026 – Jul 2026/.test(row)) throw new Error('consecutive months not collapsed: ' + row);
         if (!/Nov 2026/.test(row)) throw new Error('November missing from owed months: ' + row);
       });
@@ -334,7 +344,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
 
       // --- unscheduled payments --------------------------------------------
       await check('payments with no schedule are the top of the page', async () => {
-        const rows = await page.$$eval('#tblUnscheduled .sc-pay', (ns) => ns.map((n) => n.textContent));
+        const rows = await page.$$eval('#tblUnscheduled tbody tr', (ns) => ns.map((n) => n.textContent));
         if (!rows.some((t) => /BIG LICENSOR/.test(t))) throw new Error('unscheduled payment missing');
         if (rows.some((t) => /Licensor A/.test(t) && /30,000/.test(t))) {
           throw new Error('a payment already on a schedule was listed as unscheduled');
@@ -342,7 +352,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       });
 
       await check('a credit that settles a schedule is not offered as a payment', async () => {
-        const rows = await page.$$eval('#tblUnscheduled .sc-pay', (ns) => ns.map((n) => n.textContent));
+        const rows = await page.$$eval('#tblUnscheduled tbody tr', (ns) => ns.map((n) => n.textContent));
         const credits = rows.filter((t) => /Guarantee [A-E] — 2026/.test(t));
         if (credits.length) {
           throw new Error(credits.length + ' amortization credits were listed as payments to schedule');
@@ -387,7 +397,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       });
 
       await check('a memo that says accrual offers a reversal, not a schedule', async () => {
-        const row = await page.$$eval('#tblUnscheduled .sc-pay', (ns) =>
+        const row = await page.$$eval('#tblUnscheduled tbody tr', (ns) =>
           ns.map((n) => n.outerHTML).find((h) => /accrue into September/.test(h)));
         if (!/data-reverse=/.test(row)) throw new Error('no reversal offered on an accrual line');
         if (/data-one=/.test(row)) throw new Error('an accrual line offered "set up schedule"');
@@ -416,8 +426,9 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
 
       // --- posting ----------------------------------------------------------
       await check('a schedule with no expense account cannot be posted', async () => {
+        await showBehindTab(page);
         const html = await page.$eval('#tblBehind', (n) => n.innerHTML);
-        const rows = html.split('<article').filter((h) => /Guarantee C/.test(h));
+        const rows = html.split('<tr').filter((h) => /Guarantee C/.test(h));
         if (!rows.length) throw new Error('the unmapped schedule is not shown as behind');
         if (!/data-map=/.test(rows[0])) throw new Error('no "pick expense account" offered');
         if (/data-post=/.test(rows[0])) throw new Error('a schedule with no expense account offered a post button');
@@ -435,6 +446,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
           window.SiloJE.open = (o) => { window.__JE_OPENS__.push(o); };
           window.SiloJE.__real = real;
         });
+        await showBehindTab(page);
         await page.click('#tblBehind [data-post="' + BEHIND_ITEM + '"]');
         await page.waitForFunction(() => (window.__JE_OPENS__ || []).length > 0);
         const first = await page.evaluate(() => window.__JE_OPENS__[0]);
@@ -463,6 +475,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
             { id: 'ja-1', company_entity_id: 'test-company', source_context: 'schedules:prepaid:2026-01', status: 'posted', created_at: '2026-02-01T00:00:00Z' },
           ];
         });
+        await showBehindTab(page);
         await page.click('#tblBehind [data-post="' + BEHIND_ITEM + '"]');
         await page.waitForFunction(() => (window.__JE_OPENS__ || []).length > 0);
         const first = await page.evaluate(() => window.__JE_OPENS__[0]);
@@ -497,6 +510,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
             { id: 'ja-2', company_entity_id: 'test-company', source_context: 'schedules:prepaid:2026-01', status: 'draft', created_at: '2026-12-01T00:00:00Z' },
           ];
         });
+        await showBehindTab(page);
         await page.click('#tblBehind [data-post="' + BEHIND_ITEM + '"]');
         await page.waitForFunction(() => (window.__JE_OPENS__ || []).length > 0);
         const first = await page.evaluate(() => window.__JE_OPENS__[0]);
@@ -513,6 +527,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
         });
         // Guarantee C owes Oct and Nov but has no expense account, so pressing
         // Guarantee A must never build a month only C owes.
+        await showBehindTab(page);
         await page.click('#tblBehind [data-post="' + BEHIND_ITEM + '"]');
         await page.waitForFunction(() => (window.__JE_OPENS__ || []).length > 0);
         const ctx = await page.evaluate(() => window.__JE_OPENS__.map((o) => o.context));
@@ -546,10 +561,11 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       f.schedule_item_amortization_v = [];
       f.schedule_item_transactions = [];
       const p2 = await suite.open('/v2/schedules.html', f, {
-        ready: () => !!document.querySelector('#tblUnscheduled .sc-pay'),
+        ready: () => !!document.querySelector('#tblUnscheduled thead'),
         rpc: { can_manage_journal_entries: () => true },
       });
-      r.eq(await p2.$eval('#secBehind', (n) => n.hidden), true);
+      await p2.click('#tabBehind');
+      r.eq(await p2.$$eval('#tblBehind [data-post]', (ns) => ns.length), 0);
       r.eq(await p2.$eval('#kpiBehindValue', (n) => n.textContent.trim()), '$0');
       await p2.close();
     });
@@ -561,7 +577,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       // read as "nothing posted" -- the one failure mode that doubles an
       // expense in QuickBooks.
       const p8 = await suite.open('/v2/schedules.html', FIXTURES(), {
-        ready: () => !!document.querySelector('#tblBehind .sc-catch'),
+        ready: () => !!document.querySelector('#tblBehind tbody tr'),
         rpc: { can_manage_journal_entries: () => true },
         broken: ['journal_adjustments'],
       });
@@ -570,6 +586,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
         window.SiloJE = window.SiloJE || {};
         window.SiloJE.open = (o) => { window.__JE_OPENS__.push(o); };
       });
+      await showBehindTab(p8);
       await p8.click('#tblBehind [data-post="' + BEHIND_ITEM + '"]');
       await p8.waitForFunction(() => !document.getElementById('status').hidden);
       r.eq(await p8.evaluate(() => (window.__JE_OPENS__ || []).length), 0);
@@ -612,7 +629,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       f.schedule_item_amortization_v.push(...periods('item-shares', ['2026-01'], 3000));
       f.silo_books_ledger_v.push(credit('2026-01-31', 'Guarantee F', '2026-01', 3000));
       const p6 = await suite.open('/v2/schedules.html', f, {
-        ready: () => !!document.querySelector('#tblBehind .sc-catch'),
+        ready: () => !!document.querySelector('#tblBehind tbody tr'),
         rpc: { can_manage_journal_entries: () => true },
       });
       await p6.evaluate(() => {
@@ -620,6 +637,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
         window.SiloJE = window.SiloJE || {};
         window.SiloJE.open = (o) => { window.__JE_OPENS__.push(o); };
       });
+      await showBehindTab(p6);
       await p6.click('#tblBehind [data-post="item-behind"]');
       await p6.waitForFunction(() => (window.__JE_OPENS__ || []).length > 0);
       const lines = await p6.evaluate(() => window.__JE_OPENS__[0].prefill.lines);
@@ -642,7 +660,7 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
         credit('2026-06-30', 'Guarantee A - Extended', '2026-06', 4000),
       );
       const p4 = await suite.open('/v2/schedules.html', f, {
-        ready: () => !!document.querySelector('#tblBehind .sc-catch'),
+        ready: () => !!document.querySelector('#tblBehind tbody tr'),
         rpc: { can_manage_journal_entries: () => true },
       });
       const owed = await p4.evaluate(() => window.__siloSchedules._state()
@@ -665,10 +683,11 @@ const text = (page, sel) => page.$eval(sel, (n) => n.textContent.trim());
       f.schedule_item_amortization_v.push(...periods('item-deferred', ['2026-09', '2026-10', '2026-11'], 1500)
         .map((x) => ({ ...x, schedule_type: 'deferred_revenue' })));
       const p5 = await suite.open('/v2/schedules.html', f, {
-        ready: () => !!document.querySelector('#tblBehind .sc-catch'),
+        ready: () => !!document.querySelector('#tblBehind tbody tr'),
         rpc: { can_manage_journal_entries: () => true },
       });
-      const rows = await p5.$$eval('#tblBehind .sc-catch', (ns) => ns.map((n) => n.textContent));
+      await showBehindTab(p5);
+      const rows = await p5.$$eval('#tblBehind tbody tr', (ns) => ns.map((n) => n.textContent));
       if (rows.some((t) => /Deferred revenue A/.test(t))) {
         throw new Error('a schedule this page cannot post was offered for posting');
       }

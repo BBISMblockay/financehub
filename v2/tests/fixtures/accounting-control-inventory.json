@@ -571,7 +571,7 @@
       "tag": "select"
     },
     {
-      "id": "btnAll",
+      "id": "tabAudit",
       "tag": "button"
     },
     {

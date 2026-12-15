@@ -161,7 +161,8 @@ export function shouldRecordSkippedJob(stage, { manual } = {}) {
  * is deliberately NOT a success — the data is legitimate and keeping it is the
  * point, but the WINDOW was not covered, and a run that reports success there
  * is telling the next person the backfill happened. */
-export const STAGE_STATES = ['success', 'partial', 'error', 'skipped', 'scope_skipped', 'nothing_to_read'];
+export const STAGE_STATES = ['success', 'partial', 'error', 'skipped', 'scope_skipped', 'nothing_to_read',
+  'app_not_approved'];
 
 /* Every state in which the stage did not do what was asked.
  *
@@ -186,8 +187,51 @@ export const STAGE_STATES = ['success', 'partial', 'error', 'skipped', 'scope_sk
  * is what a first import is, so judging it a failure made the first import of
  * every such store red and retrying (2026-12-11, the Shopify review store).
  * Only the reasons named in shopify-sync.mjs's NOTHING_TO_READ get it.
+ *
+ * `app_not_approved` is the second such case, and it is NOT the same as
+ * `scope_skipped`, however alike the two read in a log. The store granted the
+ * scope -- the connection's `scopes_granted` says so -- and the platform
+ * refuses anyway, because the approval that is missing belongs to the APP and
+ * is granted by the platform, not by the merchant: Shopify's Protected
+ * Customer Data Level 2, in the case this was built for (2026-12-15, the
+ * public app's own first import, where `read_reports` was granted and
+ * ShopifyQL was refused regardless). Nothing the merchant does, nothing a
+ * reconnect does and nothing this run does can resolve it, so failing a
+ * manual run over it makes every first import red for ever -- the same fault
+ * `nothing_to_read` was added for. The platform's own words are recorded, and
+ * a store whose scope is genuinely missing still gets `scope_skipped` and
+ * still fails, because reconnecting DOES fix that one.
  */
 const NOT_DONE = new Set(['partial', 'error', 'skipped', 'scope_skipped']);
+
+/** Which of the two platform refusals a denied read is.
+ *
+ * `named` are the scopes the platform's refusal named; `granted` is what the
+ * connection actually holds. Returns null when `named` is null, i.e. when it
+ * was not a refusal at all.
+ *
+ *   { state: 'scope_skipped', missing: [...] }   the store is genuinely short
+ *     of a scope. Reconnecting grants it, so this FAILS a manual run and the
+ *     reason names the scopes to re-grant.
+ *
+ *   { state: 'app_not_approved', missing: [] }   every named scope is held
+ *     and the platform refused anyway. What is missing belongs to the app and
+ *     is the platform's to give, so no merchant action resolves it and it is
+ *     non-fatal.
+ *
+ * A refusal that names NO scope counts as the second: the store is not
+ * demonstrably short of anything, so blaming its scopes would be a guess, and
+ * a reason that sends someone to re-grant a scope they already have is worse
+ * than one that says the app is not approved.
+ */
+export function classifyPlatformRefusal({ named, granted = [] } = {}) {
+  if (!named) return null;
+  const held = new Set(granted || []);
+  const missing = named.filter((scope) => !held.has(scope));
+  return missing.length
+    ? { state: 'scope_skipped', missing }
+    : { state: 'app_not_approved', missing: [] };
+}
 
 /**
  * Turn the run's stage outcomes into an exit code.

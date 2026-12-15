@@ -6,7 +6,9 @@ import { ensureShopifyAccessToken } from './lib/shopify-auth-lib.mjs';
 import {
   connectionReadyForSync,
 } from './lib/shopify-scopes.mjs';
-import { buildSyncPlan, runOutcomeReport, shouldRecordSkippedJob } from './lib/sync-plan.mjs';
+import {
+  buildSyncPlan, classifyPlatformRefusal, runOutcomeReport, shouldRecordSkippedJob,
+} from './lib/sync-plan.mjs';
 import { runCustomersSync } from './lib/shopify-customers-core.mjs';
 import { runCommissions, CHAINED_LOOKBACK_DAYS } from './lib/affiliate-commissions-core.mjs';
 import { orderFactsHeldElsewhere } from './lib/shopify-tenant-guard.mjs';
@@ -25,6 +27,7 @@ import {
   runShopDomainsSync,
   runDiscountCodesSync,
   runWindowedHistory,
+  shopifyqlMissingScopes,
 } from './lib/shopify-sync-core.mjs';
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
@@ -177,24 +180,87 @@ async function finishJob(jobId, status, payload) {
  */
 const NOTHING_TO_READ = new Set(['no_shopify_payments']);
 
+// A reason whose fix belongs to the platform and the app, not to the merchant
+// or to this run. See skippedForRefusal below for the one that is here now.
+const APP_NOT_APPROVED = new Set(['shopifyql_app_not_approved']);
+
 async function finishStepSkipped(jobId, connection, jobType, result) {
   const scopeMissing = result.missing?.length ? result.missing.join(', ') : null;
   const nothingThere = !scopeMissing && NOTHING_TO_READ.has(result.reason);
+  const notApproved = !scopeMissing && APP_NOT_APPROVED.has(result.reason);
   const why = scopeMissing
     ? `missing Shopify scope(s): ${scopeMissing}`
-    : `${nothingThere ? 'nothing to read' : 'did not run'}: ${result.reason || 'unknown'}`
-      + (result.detail ? ` -- ${result.detail}` : '');
+    : notApproved
+      // Deliberately does NOT say a scope is missing: the store granted what
+      // was named, and the approval that is absent is the app's.
+      ? 'Shopify refused this read for an approval the APP does not hold '
+        + '(its scopes are granted); Shopify said: '
+        + (result.detail || 'no detail given')
+      : `${nothingThere ? 'nothing to read' : 'did not run'}: ${result.reason || 'unknown'}`
+        + (result.detail ? ` -- ${result.detail}` : '');
   await finishJob(jobId, 'skipped', {
     ...result,
     reason: why,
     scope_skipped: !!scopeMissing,
     nothing_to_read: nothingThere,
+    app_not_approved: notApproved,
   });
-  record(connection, jobType, nothingThere ? 'nothing_to_read' : 'scope_skipped', why);
+  const state = scopeMissing ? 'scope_skipped'
+    : notApproved ? 'app_not_approved'
+      : nothingThere ? 'nothing_to_read' : 'scope_skipped';
+  record(connection, jobType, state, why);
   console.log(`[skip] ${connection.shop_domain} ${jobType}: ${why}`);
 }
 
-/** Record a stage that was NOT run, and why.
+/** A ShopifyQL step the platform refused, and which of the two refusals it is.
+ *
+ * Shopify answers a ShopifyQL query it will not serve with `Access denied for
+ * shopifyqlQuery field. Required access: `read_reports` access scope. Also:
+ * Level 2 access to Customer data ...`. Two quite different situations arrive
+ * wearing that one sentence, and telling them apart is the whole point:
+ *
+ *   the scope is NOT in scopes_granted -> the merchant never granted it, and
+ *     reconnecting the store does. Recorded as `scope_skipped`, which fails a
+ *     manual run, because there IS a fix and someone should see it.
+ *
+ *   every named scope IS granted -> the refusal is not about the store at
+ *     all. The approval that is missing belongs to the app and is Shopify's
+ *     to give: Protected Customer Data Level 2, requested per app in the
+ *     Partner Dashboard. Recorded as `app_not_approved`, non-fatal, because
+ *     no merchant action, no reconnect and no retry resolves it.
+ *
+ * Why this is worth the branch: on 2026-12-15 the public app's own first
+ * import hit the second case -- `read_reports` granted, ShopifyQL refused
+ * regardless -- three ShopifyQL steps recorded errors, the storefront stage
+ * exited 1, the rest of its steps never ran, and the bootstrap job was left
+ * `pending` after its retries, so the import never reported done. Calling
+ * that a missing scope would have put a reason in the log that is not true,
+ * and sent whoever read it to re-grant a scope the store already has. A log
+ * that names the wrong cause is as bad as no log.
+ *
+ * Returns true when it handled the error, so each caller reads as
+ * `if (await skippedForRefusal(...)) { } else { ...record the error... }`.
+ */
+async function skippedForRefusal(jobId, connection, jobType, err) {
+  const named = shopifyqlMissingScopes(err)
+    || (err?.scope_missing ? (err.missing_scopes || []) : null);
+  if (!named) return false;
+  const verdict = classifyPlatformRefusal({ named, granted: connection.scopes_granted });
+  await finishStepSkipped(jobId, connection, jobType, {
+    skipped: true,
+    reason: verdict.state === 'scope_skipped'
+      ? 'shopifyql_scope_not_granted' : 'shopifyql_app_not_approved',
+    // finishStepSkipped words the reason from `missing`, so only a genuinely
+    // ungranted scope goes there. The platform's own sentence is the detail
+    // either way, because it is the only account of what was refused.
+    ...(verdict.missing.length ? { missing: verdict.missing } : {}),
+    scopes_named: named,
+    detail: err?.message || String(err),
+  });
+  return true;
+}
+
+/** Record a stage that was NOT run, and why./** Record a stage that was NOT run, and why.
  *
  * This is the whole point of the 2026-09-09 fix: a step that does not run has
  * to leave the same kind of trace as one that does, or "the backfill didn't
@@ -412,9 +478,11 @@ async function syncConnection(connection) {
       // down with it. On a MANUAL run the recorded outcome still fails the
       // workflow at the end -- see runOutcomeReport. Non-fatal here means
       // "keep going", not "pretend it worked".
-      await finishJob(jobId, 'error', { error: err.message || String(err) });
-      record(connection, 'sessions_sync', 'error', err.message || String(err));
-      console.warn(`[warn] ${connection.shop_domain} sessions_sync failed: ${err.message || err}`);
+      if (!await skippedForRefusal(jobId, connection, 'sessions_sync', err)) {
+        await finishJob(jobId, 'error', { error: err.message || String(err) });
+        record(connection, 'sessions_sync', 'error', err.message || String(err));
+        console.warn(`[warn] ${connection.shop_domain} sessions_sync failed: ${err.message || err}`);
+      }
     }
   }
 
@@ -444,6 +512,23 @@ async function syncConnection(connection) {
         await finishJob(jobId, 'success', result);
         record(connection, 'landing_pages_sync', 'success');
         console.log(`[ok] ${connection.shop_domain} landing_pages_sync: ${coverage}`);
+      } else if (result.failure?.scope_missing) {
+        // Not an incomplete backfill: a window we are not permitted to read
+        // at all. Recording it as partial would fail the run forever, since
+        // no retry earns the scope.
+        {
+          const named = result.failure.missing_scopes || [];
+          const verdict = classifyPlatformRefusal({ named, granted: connection.scopes_granted });
+          await finishStepSkipped(jobId, connection, 'landing_pages_sync', {
+            ...result,
+            skipped: true,
+            reason: verdict.state === 'scope_skipped'
+              ? 'shopifyql_scope_not_granted' : 'shopifyql_app_not_approved',
+            ...(verdict.missing.length ? { missing: verdict.missing } : {}),
+            scopes_named: named,
+            detail: `${result.failure.message} (kept ${coverage})`,
+          });
+        }
       } else {
         await finishJob(jobId, 'error', result);
         record(connection, 'landing_pages_sync', 'partial',
@@ -457,9 +542,11 @@ async function syncConnection(connection) {
       // Same stance as sessions: analytics must not take down sales sync.
       // runLandingPagesSync catches its own per-day failures, so reaching here
       // means something outside the day loop broke.
-      await finishJob(jobId, 'error', { error: err.message || String(err) });
-      record(connection, 'landing_pages_sync', 'error', err.message || String(err));
-      console.warn(`[warn] ${connection.shop_domain} landing_pages_sync failed: ${err.message || err}`);
+      if (!await skippedForRefusal(jobId, connection, 'landing_pages_sync', err)) {
+        await finishJob(jobId, 'error', { error: err.message || String(err) });
+        record(connection, 'landing_pages_sync', 'error', err.message || String(err));
+        console.warn(`[warn] ${connection.shop_domain} landing_pages_sync failed: ${err.message || err}`);
+      }
     }
   }
 
@@ -531,9 +618,11 @@ async function syncConnection(connection) {
         `${result.distinct_codes} codes`,
       );
     } catch (err) {
-      await finishJob(jobId, 'error', { error: err.message || String(err) });
-      record(connection, 'discount_codes_sync', 'error', err.message || String(err));
-      console.warn(`[warn] ${connection.shop_domain} discount_codes_sync failed: ${err.message || err}`);
+      if (!await skippedForRefusal(jobId, connection, 'discount_codes_sync', err)) {
+        await finishJob(jobId, 'error', { error: err.message || String(err) });
+        record(connection, 'discount_codes_sync', 'error', err.message || String(err));
+        console.warn(`[warn] ${connection.shop_domain} discount_codes_sync failed: ${err.message || err}`);
+      }
     }
   }
 

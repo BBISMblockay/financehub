@@ -6,7 +6,7 @@ const { createReporter } = require('../lib/assert');
 const { startSuite } = require('../lib/harness');
 const r = createReporter('accounting-specialist-design');
 const PAGES = {
-  schedules: ['account','btnAll','btnExclude','btnStamp','tblItems','tblUnscheduled','tblBehind'],
+  schedules: ['account','tabAudit','btnExclude','btnStamp','tblItems','tblUnscheduled','tblBehind'],
   'fixed-assets': ['btnAddAsset','assetFilter','depMonth','btnBuildDep','tblAssets','tblDep'],
   'accounting-export': ['month','btnRun','btnExportRegister','btnExportJournal','btnPostAdjustment','axTabs'],
   'cash-forecast': ['currency','group','unit','horizon','lookback','trend','jump','planToggle','overrideAdd','add'],
@@ -40,7 +40,11 @@ const rpc = {
 };
 async function exercise(page,name) {
   if(name==='schedules') {
-    await page.waitForFunction(()=>document.querySelector('#tblItems').textContent.includes('Annual hosting'));
+    await page.click('#tabRegister');
+    await page.waitForFunction(() => {
+      const sec = document.getElementById('secItems');
+      return sec && !sec.hidden && document.querySelector('#tblItems').textContent.includes('Annual hosting');
+    });
     // remaining_balance says 1,000 -- but that is the DATE figure: two months
     // have ended, so the view calls 200 recognized. Nothing was ever posted to
     // QuickBooks, so the page reports 0 in QuickBooks and 1,200 remaining.
@@ -48,6 +52,11 @@ async function exercise(page,name) {
     const itemsText = await page.locator('#tblItems').innerText();
     r.has(itemsText,'1,200','Remaining is what QuickBooks has not been given');
     r.has(itemsText,'$0.00','Nothing posted reads as nothing posted');
+    await page.click('#tabQueue');
+    await page.waitForFunction(() => {
+      const sec = document.getElementById('secUnscheduled');
+      return sec && !sec.hidden;
+    });
     await page.locator('#tblUnscheduled [data-txn]').first().check();
     r.truthy(await page.locator('#btnStamp').isEnabled(),'Selection enables schedule action');
     r.truthy(await page.locator('#btnExclude').isEnabled(),'Selection enables exclude action');
@@ -114,11 +123,9 @@ async function exercise(page,name) {
           // The work comes first: payments with no schedule, then schedules
           // behind, then the schedules themselves. Both actions sit on the
           // section whose rows they act on.
-          r.eq(await page.locator('#secUnscheduled #btnStamp').count(),1,'Schedule action on the unscheduled section');
-          r.eq(await page.locator('#secUnscheduled #btnExclude').count(),1,'Set-aside action on the unscheduled section');
-          const order = await page.evaluate(() => [...document.querySelectorAll('.sc-page > section')]
-            .map((n) => n.id));
-          r.eq(order.slice(0,3),['secUnscheduled','secBehind','secItems'],'Sections run in work order');
+          r.eq(await page.locator('#scLaneBar #btnStamp').count(),1,'Schedule action on queue lane bar');
+          r.eq(await page.locator('#scLaneBar #btnExclude').count(),1,'Won\'t-schedule action on queue lane bar');
+          r.eq(await page.locator('#tabQueue.bcn-tab--active').count(),1,'Queue lane active by default when work exists');
         }
         await exercise(page,name);
         for (const theme of ['light','dark']) {

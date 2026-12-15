@@ -157,6 +157,18 @@ window.__SILO_CONFIG__ = {
     return false;
   },
 
+  // Where a member who has not finished two-step setup is sent, carrying where
+  // they were going. The server is what refuses them: silo_check_request()
+  // (20261215010000) answers 403 with code `mfa_enrollment_required` for every
+  // Data API request once their workspace's deadline has passed. Three RPC
+  // paths stay open so this page can read the deadline and switch workspace.
+  twoStepUrl(path) {
+    const target = typeof path === 'string' && path
+      ? path
+      : window.location.pathname + window.location.search + window.location.hash;
+    return '/v2/two-step.html?next=' + encodeURIComponent(target);
+  },
+
   // Stamp company_entity_id on insert payloads when a page omitted it.
   // DB trigger is the safety net; prefer these helpers in new UI writes.
   withCompany(row) {
@@ -177,3 +189,62 @@ window.__SILO_CONFIG__ = {
     );
   }
 };
+
+
+// The two-step gate, installed once for every page that loads this file -- which
+// is every page -- so no page carries its own copy and a page that forgets it
+// cannot exist.
+//
+// WHY A FETCH WRAPPER: the refusal comes from PostgREST, so it lands in whatever
+// query the page happened to run first; there is no single call site to check.
+// Every page builds its own Supabase client, and the JS client uses the global
+// fetch, so one wrapper sees them all. It reads the body only for a 403 from the
+// configured Supabase host, and only clones the response -- a page that handles
+// its own 403 still sees it untouched.
+//
+// Fail-soft by construction: any throw, any other status, any other host and any
+// body that is not that one code leaves the response exactly as it was.
+(function installTwoStepGate(cfg) {
+  'use strict';
+  if (!cfg || typeof window === 'undefined' || typeof window.fetch !== 'function') return;
+  if (window.__SILO_MFA_GATE__) return;
+
+  const base = String(cfg.SUPABASE_URL || '');
+  const original = window.fetch.bind(window);
+  let armed = true;
+  let sent = false;
+
+  // The page that fixes it must not be sent to itself.
+  const onTwoStepPage = /\/v2\/two-step\.html$/.test(window.location.pathname);
+
+  async function looksLikeEnrollmentRequired(res) {
+    if (!res || res.status !== 403) return false;
+    try {
+      const body = await res.clone().text();
+      return body.indexOf('mfa_enrollment_required') >= 0;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  window.fetch = async function siloFetch(input, init) {
+    const res = await original(input, init);
+    if (!armed || sent || onTwoStepPage || !base) return res;
+    try {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      if (url.indexOf(base) !== 0) return res;
+      if (await looksLikeEnrollmentRequired(res)) {
+        sent = true;
+        window.location.href = cfg.twoStepUrl();
+      }
+    } catch (_) {
+      /* a gate that throws must never break the page it is guarding */
+    }
+    return res;
+  };
+
+  window.__SILO_MFA_GATE__ = {
+    off() { armed = false; },
+    on() { armed = true; },
+  };
+})(window.__SILO_CONFIG__);
