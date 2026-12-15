@@ -1433,10 +1433,8 @@
     }
     var def = S.areas.filter(function (a) { return a.area_key === area; })[0];
     var row = el('div', 'tc-row');
-    if (!w.checks && !w.figure) {
-      var p = primary('Ask SILO to watch ' + name, function () { ask('Watch ' + name + ' for me: what should I know about it every day?'); });
-      row.appendChild(p);
-    }
+    // No "watch this" press until SILO can save a watcher (PR 2b): a press
+    // that only opens a chat promises something nothing keeps.
     if (def && hrefOk(def.open_href)) row.appendChild(ghost('Open ' + pageName(def.open_href) + ' →', null, def.open_href));
     box.appendChild(row);
     return box;
@@ -1760,14 +1758,6 @@
       RING().mount(ring, {
         onArea: pressArea,
         onGap: function (k) { go('gap', k); },
-        // The focus is the rectangle that fits inside the ring, so its
-        // corners never sit on an area's label.
-        onGeo: function (g) {
-          var f = root.querySelector('.tc-focus');
-          if (!f || window.innerWidth <= 760) { if (f) { f.style.width = ''; f.style.maxHeight = ''; } return; }
-          f.style.width = Math.round(Math.min(720, g.rx * 1.36)) + 'px';
-          f.style.maxHeight = Math.round(Math.max(260, g.ry * 1.34)) + 'px';
-        }
       });
     }
     if (LOOP()) LOOP().bannersMount(banners, S.company && S.company.id, function (key) { go('story', key); });

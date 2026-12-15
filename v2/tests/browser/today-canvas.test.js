@@ -72,7 +72,7 @@ const MUTATIONS = {
   listnobreak: ['/today-ring.js', "      if (h.state === 'break' || h.state === 'weak') {", '      if (false) {'],
   // ── one screen ──
   noheight: ['/today-canvas.js', "    wrap.style.height = Math.max(600, window.innerHeight - top) + 'px';", "    wrap.style.height = '';"],
-  focusclip: ['/today-canvas.css', '.tc-focus .tc-sheet, .tc-focus .ts-area { min-height: 0; overflow-y: auto; scrollbar-width: thin; flex: 0 1 auto; }', ''],
+  focusclip: ['/today-canvas.css', 'align-self: stretch; min-height: 0; max-height: 100%; overflow-y: auto;', 'align-self: start;'],
   flushleft: ['/today-canvas.css', '  padding: 0 clamp(16px, 3vw, 40px);', '  padding: 0;'],
   nokeys: ['/today-canvas.js', "      if (ev.key === 'ArrowRight' && S.mode === 'story') step(1);", ''],
   // ── live ──
@@ -124,6 +124,14 @@ const MUTATIONS = {
     '      h.failed = true;\n      h.row = null;\n      render();', '      h.failed = true;\n      render();'],
   // The logo never drawn on the ring.
   nologo: ['/today-ring.js', '    if (R.model.logo) {', '    if (false) {'],
+  // An area drawn as a bare dot, no icon.
+  noicons: ['/today-ring.js', "      node.appendChild(sv('path', { d: iconFor(a.key), 'class': 'tr-ic',", "      if (0) node.appendChild(sv('path', { d: iconFor(a.key), 'class': 'tr-ic',"],
+  // An unwatched area spelled out in words beside its dashed ring.
+  blindwords: ['/today-ring.js', "a.kind !== 'blind' && a.kind !== 'reading'", "a.kind !== 'reading'"],
+  // The logo pushed off the centre.
+  logoaside: ['/today-ring.js', "x: g.cx - lw / 2, y: g.cy - lh / 2", "x: g.cx - lw / 2, y: g.cy - g.ry"],
+  // The work drawn under the ring again, not below it.
+  workinring: ['/today-canvas.css', 'grid-template-rows: minmax(200px, 44%) minmax(0, 1fr); }', 'grid-template-rows: 1fr; } .tc-field > * { grid-area: 1 / 1; }'],
   // The logo read for any workspace, not the one being shown.
   logoother: ['/today-canvas.js', ".select('logo_url').eq('company_entity_id', S.company.id).maybeSingle()", ".select('logo_url').limit(1).maybeSingle()"],
   cmdraw: ['/today-canvas.js', "encodeURIComponent(String(q).slice(0, 500))", 'String(q)'],
@@ -386,12 +394,17 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
       const m = await page.evaluate(() => {
         const r = (s) => document.querySelector(s).getBoundingClientRect();
         return { scroll: document.scrollingElement.scrollHeight - window.innerHeight, field: r('.tc-field').height,
-          cmd: r('.tc-cmd').bottom, pri: r('[data-head] [data-primary]').bottom, focus: r('.tc-focus').bottom, win: window.innerHeight };
+          cmd: r('.tc-cmd').bottom, pri: r('[data-head] [data-primary]').bottom, focus: r('.tc-focus').bottom, win: window.innerHeight,
+          ring: r('.tc-ringhost').bottom, top: r('.tc-focus').top, sheet: r('[data-head] .tc-sheet').bottom,
+          left: r('[data-head] [data-primary]').right, ev: r('[data-head] .tc-sheet').left };
       });
       R.ok(`${h}px tall: nothing to scroll`, m.scroll <= 1, JSON.stringify(m));
       R.ok(`${h}px tall: the field has the room the window leaves`, m.field > 300, JSON.stringify(m));
       R.ok(`${h}px tall: the command bar is in the window`, m.cmd <= m.win + 1, JSON.stringify(m));
       R.ok(`${h}px tall: the press under the focus is never cut off`, m.pri <= m.focus + 1, JSON.stringify(m));
+      R.ok(`${h}px tall: the ring is a band above the work, never under it`, m.ring <= m.top + 1, JSON.stringify(m));
+      R.ok(`${h}px tall: the evidence scrolls inside the work, never cut off`, m.sheet <= m.focus + 1, JSON.stringify(m));
+      R.ok(`${h}px tall: words and press on the left, evidence on the right`, m.left <= m.ev, JSON.stringify(m));
     }
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.waitForTimeout(150);
@@ -450,7 +463,9 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     R.ok('an area holding only $900 is drawn small', k.includes('launches:small'), JSON.stringify(k));
     R.ok('an area whose only story was left reads left, never clear', k.includes('ap:left'), JSON.stringify(k));
     R.ok('an area no check watches says so', k.includes('purchasing:blind'), JSON.stringify(k));
-    R.has(await text(page, '.tr-ring [data-area="purchasing"]'), 'not watched yet');
+    R.has(await page.getAttribute('.tr-ring [data-area="purchasing"]', 'aria-label'), 'not watched yet');
+    R.ok('its dashed ring says it, not words', !(await text(page, '.tr-ring [data-area="purchasing"]')).includes('not watched'));
+    R.eq(await page.locator('.tr-ring [data-area] .tr-ic').count(), k.length, 'every area is an icon');
     R.eq(await page.locator('.tr-ring [data-area="_other"]').count(), 0, 'a story filed under no area is in the walk, not on the ring');
     const rr = await page.evaluate(() => ({ stock: +document.querySelector('.tr-ring [data-area="stock"] .tr-dot').getAttribute('r'),
       sales: +document.querySelector('.tr-ring [data-area="sales"] .tr-dot').getAttribute('r') }));
@@ -474,7 +489,12 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     R.eq(sg.filter((c) => /tr-seg--unread/.test(c)).length, 2, 'a failed read and a state nobody defined are both "not read"');
     R.eq(sg.filter((c) => /tr-seg--none/.test(c)).length, 1, 'a pair nobody declared is a plain line, never flowing');
     R.eq(await page.getAttribute('.tr-ring .tr-logo image', 'href'), 'https://cdn.example.test/our-logo.png',
-      "the workspace's own logo (Workspace Settings) sits on the ring, never another workspace's");
+      "the workspace's own logo (Workspace Settings) is the ring's centre, never another workspace's");
+    const lg = await page.evaluate(() => {
+      const i = document.querySelector('.tr-ring .tr-logo image'), v = document.querySelector('.tr-ring').viewBox.baseVal;
+      return { cx: +i.getAttribute('x') + +i.getAttribute('width') / 2, cy: +i.getAttribute('y') + +i.getAttribute('height') / 2, w: v.width, h: v.height, iw: +i.getAttribute('width') };
+    });
+    R.ok('the logo sits at the centre, and large', Math.abs(lg.cx - lg.w / 2) < 2 && Math.abs(lg.cy - lg.h / 2) < 2 && lg.iw >= 80, JSON.stringify(lg));
     R.eq(await text(page, '[data-breaks]'), '2 breaks in the loop', 'every break counted, one between areas this workspace does not draw too');
 
     R.test('pressing a break brings it into the centre', async () => {});
@@ -505,7 +525,7 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     await press(page, '.tr-ring [data-area="purchasing"]');
     await page.waitForFunction(() => !!document.querySelector('[data-area-focus="purchasing"]'));
     R.eq(await text(page, '[data-head] .tc-headline'), 'Nothing watches Purchasing and orders yet.');
-    R.has(await text(page, '[data-head] [data-primary]'), 'Ask SILO to watch Purchasing and orders');
+    R.eq(await page.locator('[data-area-focus="purchasing"] button[data-primary]').count(), 0, 'no "watch this" press until a watcher can be saved');
     await press(page, '.tr-ring [data-area="ap"]');
     await page.waitForFunction(() => !!document.querySelector('[data-area-focus="ap"]'));
     R.eq(await text(page, '[data-head] .tc-headline'), 'What Money owed raised has been left, and has not moved since.');

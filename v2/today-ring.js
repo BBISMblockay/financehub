@@ -6,7 +6,7 @@
  *
  * Every area of silo_board_areas sits on one faint ellipse, in slot order --
  * the order work moves through a business -- so each neighbouring pair is a
- * HAND-OFF. A hand-off is drawn only as what its declared query
+ * HAND-OFF. Each area is an icon; the workspace's logo is the centre. A hand-off is drawn only as what its declared query
  * (silo_area_handoffs) measured on this read:
  *   flow   moving dashes
  *   weak   amber, with its few words outside the ring
@@ -48,6 +48,27 @@
     return cut.length > 22 ? cut.slice(0, 21) + '…' : cut;
   }
 
+  /* Presentation only: an icon per shipped area key. A workspace's own area
+   * gets the neutral mark, so a new area never renders blank. */
+  var ICONS = {
+    launches: 'M5 15c-1.5 1.5-2 4-2 6 2 0 4.5-.5 6-2M9 15l-3-3 4-6c3-4 7-4 11-4 0 4 0 8-4 11l-6 4zM14.5 9.5h.01',
+    purchasing: 'M4 5h2l2.5 10h9L20 8H7M9 20h.01M17 20h.01',
+    stock: 'M3 8 12 3l9 5v8l-9 5-9-5zM3 8l9 5 9-5M12 13v8',
+    seo: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM21 21l-5-5',
+    marketing: 'M4 10v4h3l6 4V6L7 10zM18 9a4 4 0 0 1 0 6',
+    affiliates: 'm12 3 2.6 5.6 6 .8-4.4 4.2 1.1 6.1L12 16.8 6.7 19.7l1.1-6.1L3.4 9.4l6-.8z',
+    sales: 'M3 17l6-6 4 4 8-8M15 7h6v6',
+    stores: 'M4 10h16M5 10V20h14V10M3 10l2-6h14l2 6M10 20v-5h4v5',
+    customers: 'M16 20v-1a4 4 0 0 0-4-4H7a4 4 0 0 0-4 4v1M9.5 7.5a3 3 0 1 0 0 .01M21 20v-1a4 4 0 0 0-3-3.9',
+    returns: 'M9 14 4 9l5-5M4 9h11a5 5 0 0 1 0 10h-3',
+    cash: 'M3 7h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 7V6a2 2 0 0 1 2-2h11M16 13.5h.01',
+    ap: 'M3 13h5l1 3h6l1-3h5M3 13 5.5 5h13L21 13v6a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1z',
+    cost: 'M3 12V4h8l9 9-8 8zM7.5 7.5h.01',
+    close: 'M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2zM8 3v18',
+    team: 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1'
+  };
+  var DOT = 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z';
+  function iconFor(k) { return Object.prototype.hasOwnProperty.call(ICONS, k) ? ICONS[k] : DOT; }
   function clip(t, n) { t = String(t); return t.length > n ? t.slice(0, n - 1) + '…' : t; }
 
   function mount(host, opts) {
@@ -118,7 +139,7 @@
     var w = R.host.clientWidth, h = R.host.clientHeight;
     // Room is kept outside the ring for the longest side label, and above
     // and below it for one line of text, so nothing is clipped at the edge.
-    return { w: w, h: h, cx: w / 2, cy: h / 2, rx: Math.max(120, Math.min(w * 0.36, w / 2 - 215, 540)), ry: Math.max(100, Math.min(h / 2 - 34, 330)) };
+    return { w: w, h: h, cx: w / 2, cy: h / 2, rx: Math.max(120, Math.min(w * 0.36, w / 2 - 215, 540)), ry: Math.max(70, Math.min(h / 2 - 46, 330)) };
   }
   function pt(g, t, dx, dy) { return [g.cx + (g.rx + (dx || 0)) * Math.cos(t), g.cy + (g.ry + (dy || 0)) * Math.sin(t)]; }
   function arc(g, a0, a1) {
@@ -134,6 +155,21 @@
   /* An area's label sits outside the ring. A hand-off's label sits outside
    * on the sides, but INSIDE at the top and bottom, where area labels run
    * sideways along the ring and would cross it. */
+  /* Two hand-off labels side by side on a flat ring would print over each
+   * other: a label that lands on one already placed steps toward the centre. */
+  var placed = [];
+  function place(g, lp, text) {
+    var w = String(text || '').length * 6.4;
+    var x0 = lp[2] === 'start' ? lp[0] : lp[2] === 'end' ? lp[0] - w : lp[0] - w / 2;
+    var dir = lp[1] < g.cy ? 1 : -1, y = lp[1];
+    for (var k = 0; k < 4; k++) {
+      var hit = placed.some(function (b) { return Math.abs(b.y - y) < 14 && x0 < b.x1 && x0 + w > b.x0; });
+      if (!hit) break;
+      y += dir * 15;
+    }
+    placed.push({ x0: x0, x1: x0 + w, y: y });
+    return [lp[0], y, lp[2]];
+  }
   function gapLabelAt(g, m) {
     // A flat ring (a band across the top of the page) crowds its top and
     // bottom sooner, so labels go inside over more of the arc.
@@ -157,6 +193,7 @@
     if (gk !== R.gk && R.opts.onGeo) { R.gk = gk; R.opts.onGeo({ rx: g.rx, ry: g.ry }); }
     var A = R.model.areas, n = A.length;
     if (n < 2) return;
+    placed = [];
     var st = 2 * Math.PI / n, pad = Math.min(0.06, st * 0.22);
     var fk = R.model.focus || {};
     var segs = sv('g', { 'class': 'tr-segs' });
@@ -174,7 +211,7 @@
           'aria-label': (h.label || 'Broken hand-off') + ': ' + shortLabel(a.label) + ' to ' + shortLabel(A[(i + 1) % n].label) });
         gp.appendChild(sv('path', { d: arc(g, a0, m - 0.06), 'class': 'tr-seg tr-seg--break' }));
         gp.appendChild(sv('path', { d: arc(g, m + 0.06, a1), 'class': 'tr-seg tr-seg--break' }));
-        var c = pt(g, m), lp = gapLabelAt(g, m);
+        var c = pt(g, m), lp = place(g, gapLabelAt(g, m), h.label);
         gp.appendChild(sv('circle', { cx: c[0], cy: c[1], r: on ? 13 : 10, 'class': 'tr-plus' }));
         gp.appendChild(sv('path', { d: 'M' + (c[0] - 4) + ',' + c[1] + 'h8M' + c[0] + ',' + (c[1] - 4) + 'v8', 'class': 'tr-plus-x' }));
         if (h.label) gp.appendChild(sv('text', { x: lp[0], y: lp[1] + 4, 'class': 'tr-gap-t', style: 'text-anchor:' + lp[2] }, h.label));
@@ -187,7 +224,7 @@
         var gw = sv('g', { 'class': 'tr-weak' + (on2 ? ' tr-gap--on' : ''), 'data-gap': key, tabindex: '0', role: 'button',
           'aria-label': (h.label || 'Weak hand-off') + ': ' + shortLabel(a.label) + ' to ' + shortLabel(A[(i + 1) % n].label) });
         gw.appendChild(sv('path', { d: arc(g, a0, a1), 'class': cls }));
-        var wp = gapLabelAt(g, m);
+        var wp = place(g, gapLabelAt(g, m), h.label);
         if (h.label) gw.appendChild(sv('text', { x: wp[0], y: wp[1] + 4, 'class': 'tr-weak-t', style: 'text-anchor:' + wp[2] }, h.label));
         segs.appendChild(gw);
         return;
@@ -195,40 +232,39 @@
       segs.appendChild(sv('path', { d: arc(g, a0, a1), 'class': cls }));
     });
 
-    // The workspace's logo sits on the seam where the cycle closes (the last
-    // area hands back to the first), turning with the ring. A hand-off drawn
-    // on that seam keeps its marker: the logo moves aside.
+    // The workspace's logo is the centre of its own cycle. Its box is
+    // sized to the ring's inside, and a wide wordmark keeps its shape.
     if (R.model.logo) {
-      var seam = segOf(n - 1).state;
-      var lt = -Math.PI / 2 - st / 2 - R.rot + (seam === 'break' || seam === 'weak' ? st * 0.28 : 0);
-      var lc = pt(g, lt);
-      var cid = 'tr-logo-clip';
+      var lw = Math.min(g.rx * 0.6, 240), lh = Math.min(g.ry * 0.62, 104);
       var lgp = sv('g', { 'class': 'tr-logo', 'aria-label': (R.model.name || 'Workspace') + ' logo', role: 'img' });
-      var cp = sv('clipPath', { id: cid });
-      cp.appendChild(sv('circle', { cx: lc[0], cy: lc[1], r: 13 }));
-      lgp.appendChild(cp);
-      lgp.appendChild(sv('circle', { cx: lc[0], cy: lc[1], r: 15, 'class': 'tr-logo-ring' }));
-      lgp.appendChild(sv('image', { href: R.model.logo, x: lc[0] - 13, y: lc[1] - 13, width: 26, height: 26,
-        'clip-path': 'url(#' + cid + ')', preserveAspectRatio: 'xMidYMid slice' }));
+      lgp.appendChild(sv('image', { href: R.model.logo, x: g.cx - lw / 2, y: g.cy - lh / 2, width: lw, height: lh,
+        preserveAspectRatio: 'xMidYMid meet' }));
       nodes.appendChild(lgp);
+    } else if (R.model.name) {
+      nodes.appendChild(sv('text', { x: g.cx, y: g.cy + 7, 'class': 'tr-co', style: 'text-anchor:middle' }, clip(R.model.name, 28)));
     }
 
     A.forEach(function (a, i) {
       var t = -Math.PI / 2 + i * st - R.rot;
       var p = pt(g, t), anc = anchor(t);
       var on = fk.type === 'area' && fk.key === a.key;
-      var r = a.r || 5;
+      // Every area is an icon in a ring; a heavier story is a bigger ring.
+      var r = 13 + Math.max(0, (a.r || 5) - 5) * 0.8;
       var node = sv('g', { 'class': 'tr-area tr-area--' + a.kind + (a.tone ? ' tr-tone--' + a.tone : '') + (on ? ' tr-area--on' : '')
         + (R.ping[a.key] && R.ping[a.key] > Date.now() ? ' tr-area--ping' : ''),
         'data-area': a.key, 'data-kind': a.kind, tabindex: '0', role: 'button',
         'aria-label': a.label + (a.value ? ': ' + a.value : '') });
       if (on) node.appendChild(sv('circle', { cx: p[0], cy: p[1], r: r + 9, 'class': 'tr-halo' }));
       node.appendChild(sv('circle', { cx: p[0], cy: p[1], r: r, 'class': 'tr-dot' }));
+      var ic = r * 1.05, sc = ic / 24;
+      node.appendChild(sv('path', { d: iconFor(a.key), 'class': 'tr-ic',
+        transform: 'translate(' + (p[0] - ic / 2) + ',' + (p[1] - ic / 2) + ') scale(' + sc + ')' }));
       var lx = p[0] + Math.cos(t) * 16 + (anc === 'start' ? r : anc === 'end' ? -r : 0);
       var ly = p[1] + Math.sin(t) * 14 + (anc === 'middle' ? (p[1] < g.cy ? -(r + 4) : r + 14) : 4);
       var tx = sv('text', { x: lx, y: ly, 'class': 'tr-label', style: 'text-anchor:' + anc });
       tx.appendChild(sv('tspan', { 'class': 'tr-name' }, shortLabel(a.label)));
-      if (a.value) tx.appendChild(sv('tspan', { 'class': 'tr-v', dx: '6' }, clip(a.value, 20)));
+      // An unwatched or still-reading area says so by its ring, not words.
+      if (a.value && a.kind !== 'blind' && a.kind !== 'reading') tx.appendChild(sv('tspan', { 'class': 'tr-v', dx: '6' }, clip(a.value, 20)));
       node.appendChild(tx);
       nodes.appendChild(node);
     });
