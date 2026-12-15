@@ -1204,13 +1204,11 @@
       <!-- Two jobs, two sub-tabs (Blake 2026-11-20): the affiliates already in
            the programme, and discovery -- the creators who are not. -->
       <nav class="bcn-tabs af-subtabs" id="peopleSubtabs" role="tablist" aria-label="People">
-        <button type="button" class="bcn-tab bcn-tab--active" role="tab" aria-selected="true" data-act="people-sub" data-k="discovery">Discovery</button>
-        <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-act="people-sub" data-k="affiliates">Affiliates</button>
-        <!-- Your Customers (Blake 2026-11-24): the people who already buy
-             from you, which is where the next affiliates come from. Third
-             sub-tab rather than a report of its own, and its read only
-             happens when it is opened. -->
-        <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-act="people-sub" data-k="customers">Your Customers</button>
+        <!-- Labels and order match People's buttons (Find creators, Your
+             customers, Affiliates and codes) so the press and the place agree. -->
+        <button type="button" class="bcn-tab bcn-tab--active" role="tab" aria-selected="true" data-act="people-sub" data-k="discovery">Find creators</button>
+        <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-act="people-sub" data-k="customers">Your customers</button>
+        <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-act="people-sub" data-k="affiliates">Affiliates and codes</button>
       </nav>
       <div class="af-stack" id="affiliatesBody"></div>
       <div class="af-stack af-stack--pinched" id="prospectsBody"></div>

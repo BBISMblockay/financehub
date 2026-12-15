@@ -8452,7 +8452,7 @@ function showFlash() {
 // click arms the button for four seconds.
 document.addEventListener('click', async (ev) => {
   const tab = ev.target.closest('#tabs [data-tab]');
-  if (tab) { await goTab(PANEL_OF[tab.dataset.tab] || tab.dataset.tab); S.creating = false; render(); workflowFocusTab(tab.dataset.tab); return; }
+  if (tab) { await goTab(PANEL_OF[tab.dataset.tab] || tab.dataset.tab); S.creating = false; render(); window.scrollTo({ top: 0 }); return; }  // a tab opens at its top, tabs in view
   const b = ev.target.closest('[data-act]');
   if (!b || b.disabled) return;
   if (b.dataset.confirm && !b.dataset.armed) {
