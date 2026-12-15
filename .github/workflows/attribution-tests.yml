@@ -111,7 +111,10 @@ jobs:
             's@{length:Math.max(1,Math.min(limit,items.length))}@{length:items.length}@'
           # Results in FINISHING order silently reorder the period: the ledger and the journey
           # read both concatenate these into one report.
-          run finishorder v2/silo-attribution-pool.js 's@out\[i\]=await work(items\[i\],i);@out[done]=await work(items[i],i);@'
+          # (The sed must track this line: #1741 added the third argument and the old pattern
+          # became a silent no-op, so the mutation reported PASSED on a suite that never changed.)
+          run finishorder v2/silo-attribution-pool.js \
+            's@out\[i\]=await work(items\[i\],i,@out[done]=await work(items[i],i,@'
           # Progress counted on STARTS tells the person 31 of 31 days are read while four are
           # still in flight.
           run startprogress v2/silo-attribution-pool.js 's@onDone?.(done,items.length);@onDone?.(next,items.length);@'
