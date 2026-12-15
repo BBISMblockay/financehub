@@ -58,6 +58,13 @@ async function exercise(page,name) {
     r.truthy(await page.locator('#tblUnscheduled [data-txn]').first().isChecked(),'Cancel preserves selection');
     await page.locator('#tblUnscheduled [data-txn]').first().uncheck();
     r.truthy(await page.locator('#btnStamp').isDisabled(),'Cleared selection disables action');
+    await page.locator('#tblUnscheduled [data-txn]').first().check();
+    await page.locator('#btnExclude').click();
+    await page.locator('#dlgExclude').waitFor({state:'visible'});
+    await page.evaluate(() => { document.getElementById('dlgExclude').returnValue = 'save'; });
+    await page.keyboard.press('Escape');
+    await page.locator('#dlgExclude').waitFor({state:'hidden'});
+    r.eq(await page.evaluate(() => document.getElementById('dlgExclude').returnValue),'','Escape clears stale returnValue');
   } else if(name==='fixed-assets') {
     await page.waitForFunction(()=>document.querySelector('#tblAssets').textContent.includes('Warehouse scanner'));
     r.has(await page.locator('#tblAssets').innerText(),'2,000','Populated net book value');

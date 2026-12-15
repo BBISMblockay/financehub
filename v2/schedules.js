@@ -1338,19 +1338,22 @@
     pendingExclude = sel;
     el('dlgExReason').value = suggested || 'needs_reclass';
     el('dlgExNote').value = '';
-    el('dlgExclude').showModal();
+    const dlg = el('dlgExclude');
+    // A prior submit leaves returnValue === 'save'; Escape does not clear it
+    // (see HTMLDialogElement cancel). Reset on every open so cancel cannot commit.
+    dlg.returnValue = '';
+    dlg.showModal();
   }
 
   async function commitExclude() {
     const sel = pendingExclude;
-    pendingExclude = null;
-    if (!sel?.length || !_co?.id) return;
+    if (!sel?.length || !_co?.id) return false;
 
     const reason = el('dlgExReason').value;
     const allowed = ['needs_reclass', 'not_amortizable', 'immaterial', 'duplicate', 'other'];
     if (!allowed.includes(reason)) {
       setStatus(`"${reason}" is not one of: ${allowed.join(', ')}`, 'neg', 7000);
-      return;
+      return false;
     }
     const note = el('dlgExNote').value.trim() || null;
 
@@ -1369,10 +1372,12 @@
       const dupe = /duplicate key|unique/i.test(error.message);
       setStatus(dupe ? 'One of those is already set aside.'
         : 'Could not set aside: ' + error.message, 'neg', 8000);
-      return;
+      return false;
     }
+    pendingExclude = null;
     setStatus(`${plural(sel.length, 'payment')} set aside as ${reason}.`, 'pos', 5000);
     await refresh();
+    return true;
   }
 
   async function includeTransaction(txnId) {
@@ -1539,8 +1544,17 @@
     el('btnAll').addEventListener('click', () => { showAllTxns = !showAllTxns; renderAllTxns(); });
     el('btnStamp').addEventListener('click', () => openStamp());
     el('btnExclude').addEventListener('click', () => openExcludeDialog());
-    el('dlgExclude').addEventListener('close', () => {
-      if (el('dlgExclude').returnValue === 'save') commitExclude();
+    el('dlgExclude').addEventListener('cancel', () => {
+      pendingExclude = null;
+      el('dlgExclude').returnValue = '';
+    });
+    el('dlgExSave').addEventListener('click', (e) => {
+      e.preventDefault();
+      void commitExclude().then((ok) => {
+        if (!ok) return;
+        el('dlgExclude').returnValue = '';
+        el('dlgExclude').close();
+      });
     });
     el('dlgExisting').addEventListener('change', toggleExistingMode);
     for (const id of ['dlgStart', 'dlgEnd']) el(id).addEventListener('change', updateSpread);
