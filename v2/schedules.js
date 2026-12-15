@@ -701,7 +701,7 @@
     }
 
     t.innerHTML = `<thead><tr>
-        <th class="sc-tick"></th><th style="width:108px">Paid</th><th>Who</th>
+        <th class="sc-tick"></th><th class="bcn-num" style="width:108px">Paid</th><th>Who</th>
         <th class="bcn-num" style="width:124px">Amount</th><th style="width:104px"></th>
       </tr></thead><tbody>` + rows.map((x) => {
       const idx = txns.indexOf(x);
@@ -713,12 +713,13 @@
       const title = payTitle(x);
       const detail = payDetail(x);
       const memoLine = detail
-        ? ` <span class="sc-memo-hint" title="${esc(detail)}">${esc(detail)}</span>` : '';
+        ? `<span class="sc-memo-hint">${esc(detail)}</span>` : '';
       return `<tr>
         <td class="sc-tick"><input type="checkbox" data-txn="${idx}" aria-label="Select payment" /></td>
         <td class="bcn-num sc-dim" style="font-size:12px">${esc(x.date)}</td>
-        <td class="sc-who" title="${esc(title)}">${esc(title)}${
-          accrual ? ' <span class="sc-pill sc-pill--warn">reverse?</span>' : ''}${memoLine}</td>
+        <td class="sc-who" title="${esc(title)}${detail ? ' · ' + esc(detail) : ''}"><div class="sc-who-row"><span
+          class="sc-who-text">${esc(title)}${memoLine}</span>${
+          accrual ? `<span class="sc-pill sc-pill--warn">reverse?</span>` : ''}</div></td>
         <td class="bcn-num">${money(x.amount)}</td>
         <td>${action}</td>
       </tr>`;
@@ -793,8 +794,8 @@
       const left = Number(i.total_amount || 0) - i.postedAmount - i.owedAmount;
       const blocked = !i.qbo_expense_account_id;
       return `<tr>
-        <td class="sc-who sc-who--pill" title="${esc(i.label)}"><span class="sc-who-text">${esc(i.label)}</span>${i.amountMismatch
-          ? `<span class="sc-pill sc-pill--warn" title="Posted amounts do not match the schedule by ${esc(money(i.amountMismatch))}">check</span>` : ''}</td>
+        <td class="sc-who" title="${esc(i.label)}"><div class="sc-who-row"><span class="sc-who-text">${esc(i.label)}</span>${i.amountMismatch
+          ? `<span class="sc-pill sc-pill--warn" title="Posted amounts do not match the schedule by ${esc(money(i.amountMismatch))}">check</span>` : ''}</div></td>
         <td>${monthRanges(i.owed.map((p) => p.month))
           .map((r) => `<span class="sc-pill sc-pill--neg">${esc(r)}</span>`).join(' ')}</td>
         <td class="bcn-num">${money(i.owedAmount)}</td>
@@ -844,9 +845,9 @@
         <th class="bcn-num" style="width:11%">Remaining</th>
         <th style="width:22%">Expense account</th>
       </tr></thead><tbody>` + items.map((i) => `<tr>
-        <td class="sc-who sc-who--pill" title="${esc(i.label)}${i.vendor_name ? ' · ' + esc(i.vendor_name) : ''}"><span class="sc-who-text">${esc(i.label)}${
+        <td class="sc-who" title="${esc(i.label)}${i.vendor_name ? ' · ' + esc(i.vendor_name) : ''}"><div class="sc-who-row"><span class="sc-who-text">${esc(i.label)}${
           i.vendor_name ? ` <span class="sc-dim">${esc(i.vendor_name)}</span>` : ''}</span>${i.amountMismatch
-          ? `<span class="sc-pill sc-pill--warn" title="Posted amounts do not match the schedule by ${esc(money(i.amountMismatch))}">check</span>` : ''}</td>
+          ? `<span class="sc-pill sc-pill--warn" title="Posted amounts do not match the schedule by ${esc(money(i.amountMismatch))}">check</span>` : ''}</div></td>
         <td class="sc-dim">${esc(monthLabel(monthOf(i.service_start)))} – ${esc(monthLabel(monthOf(i.service_end)))} · ${i.months} mo</td>
         <td class="bcn-num">${money(i.total_amount)}</td>
         <td class="bcn-num">${i.postedAmount == null ? '—' : money(i.postedAmount)}</td>
@@ -878,7 +879,7 @@
       return;
     }
     t.innerHTML = `<thead><tr>
-        <th style="width:108px">Date</th><th style="width:124px">Type</th><th>Name / memo</th>
+        <th class="bcn-num" style="width:108px">Date</th><th style="width:124px">Type</th><th>Name / memo</th>
         <th class="bcn-num" style="width:124px">Amount</th><th style="width:112px">Status</th>
       </tr></thead><tbody>` + txns.map((x) => {
       const done = stampedIds.has(x.qbo_txn_id);

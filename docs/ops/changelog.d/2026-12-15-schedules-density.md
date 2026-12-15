@@ -14,9 +14,12 @@ the 60 rows.
   every row in the lane. 108px, and a row is 31px instead of 45px.
 - **Word headers sat over the wrong edge.** `table.bcn-table th` defaults to `text-align: right`
   in Beacon, so "Paid" and "Who" were right-aligned over left-aligned cells.
-- **Chrome trimmed from 300px to 260px**: header, KPI band and the lane's card header. Beacon's
+- **Chrome trimmed from 300px to 260px** (measured): the page title's size and the lane's card
+  header. Not the header's padding — `accounting-suite.css` loads after this page's `<style>` and
+  sets `.accounting-workspace > .bcn-header { padding: 20px 24px }`, which wins on specificity, so
+  no rule here tries to. Beacon's
   `.accounting-workspace .bcn-btn { min-height: 30px }` was setting the row height whatever the
-  text did; relaxed to 22px for a button inside a table, on pointer devices only, so a tap target
+  text did; relaxed to 24px for a button inside a table, on pointer devices only, so a tap target
   on a touch screen is unchanged. All of it scoped to this page; no Beacon token is changed.
 - **"Bank memo" was a second line on every row carrying no information** — the memo itself was in a
   `title` attribute. The memo is now on the row where it can be read.

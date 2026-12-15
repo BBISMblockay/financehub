@@ -16,9 +16,7 @@
        stacked to 300px of an 800px window, so eight of sixty payments were on
        screen. These trim the chrome and the row to fit roughly twice as many,
        and are scoped to this page. */
-    .bcn-header { padding-top: 10px; padding-bottom: 10px; }
     .bcn-header-title > div:first-child { font-size: 18px; }
-    .bcn-kpi-band { padding: 0; }
     .bcn-kpi { padding: 8px 16px; }
     .bcn-kpi-value { font-size: 20px; line-height: 1.15; }
     .bcn-kpi-label, .bcn-kpi-delta { font-size: 10.5px; }
@@ -50,12 +48,14 @@
     .sc-who { font-weight: 600; }
     /* The label truncates; the `check` pill beside it must not, because it is
        the signal that posted amounts do not reconcile with the schedule. */
-    .sc-who--pill { display: flex; align-items: center; gap: 6px; }
-    .sc-who--pill .sc-who-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-    .sc-who--pill .sc-pill { flex: none; }
+    .sc-who-row { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+    .sc-who-row .sc-who-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .sc-who-row .sc-pill { flex: none; }
     /* A checkbox is ~17px with its margin, and overflow:hidden now clips what
        used to spill -- the focus ring included, which is drawn outside it. */
-    .sc-tick { width: 34px; padding-left: 10px; padding-right: 4px; }
+    .bcn-table td.sc-tick, .bcn-table th.sc-tick {
+      width: 34px; padding-left: 10px; padding-right: 4px;
+    }
     .sc-tick input[type="checkbox"] { margin: 0; }
 
     /* Below this the columns cannot hold a dollar figure or a select without
@@ -63,13 +63,13 @@
        table keeps a floor and the pane scrolls, which is ordinary on a phone.
        The complaint this PR answers was at desktop width, where nothing
        scrolls sideways any more. */
-    @media (max-width: 900px) {
+    @media (max-width: 1120px) {
       .sc-lane table.bcn-table { min-width: 880px; }
     }
     .sc-dim { color: var(--bcn-ink-3); }
     /* The memo sits inside .sc-who, which is 600, so it needs its own weight
        to stay subordinate to the payee it follows. */
-    .sc-memo-hint { font-size: 11px; color: var(--bcn-ink-3); font-weight: 400; }
+    .sc-memo-hint { font-size: 11px; color: var(--bcn-ink-3); font-weight: 400; margin-left: 6px; }
     .sc-done td { opacity: .68; }
     .sc-action { color: var(--bcn-neg); font-weight: 600; font-size: 11px; }
     .sc-empty { padding: 28px 20px; text-align: center; color: var(--bcn-ink-3); font-size: 13px; }
@@ -317,6 +317,6 @@
     </form>
   </dialog>
 
-  <script src="schedules.js?v=9f43f61796e5"></script>
+  <script src="schedules.js?v=a78712d0cf45"></script>
 </body>
 </html>
