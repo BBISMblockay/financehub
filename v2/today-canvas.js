@@ -1272,7 +1272,7 @@
   function headline(text, trade) {
     var h = el('h2', 'tc-headline', text);
     // A long sentence steps down a size, so the evidence under it keeps room.
-    if (String(text || '').length > 90) h.classList.add('tc-headline--long');
+    if (String(text || '').length > 70) h.classList.add('tc-headline--long');
     if (trade) { h.appendChild(document.createTextNode(' ')); h.appendChild(el('span', 'tc-trade', trade)); }
     return h;
   }
@@ -2204,6 +2204,9 @@
     if (!q || !ASK()) return;
     var d = S.drill && S.drill.rows ? S.drill : null;
     var asked = q;
+    // A question asked on Today is about what Today shows: "the 2 breaks in
+    // the loop" means THESE breaks. Without this SILO had to ask what loop.
+    if (!d) { var sc = onScreen(); if (sc) asked = q + '\n\n' + sc; }
     if (d) asked = q.slice(0, 300) + '\n\nAbout: ' + d.title + ' (' + d.rows.length + ': '
       + d.rows.slice(0, 12).map(function (r) { return [r.record_id ? 'id ' + r.record_id : '', r.label, r.detail].filter(Boolean).join(' '); }).join('; ') + ')';
     var a = { q: q, phase: 'reading', res: null, rows: null, rowsError: null, plan: null, lit: [], at: Date.now(),
@@ -2216,6 +2219,33 @@
       question: asked, history: S.askLog.slice(-ASK_TURNS), cancelled: function () { return S.ask !== a; } })
       .then(function (res) { if (res && S.ask === a) return answered(a, res, asked); })
       .catch(function (e) { if (S.ask !== a) return; a.phase = 'failed'; a.res = { error: String((e && e.message) || e), retryable: true }; render(); });
+  }
+  /* What the person is looking at, in words, for the question to be about:
+   * the loop's breaks and weak hand-offs (with what each one's check said),
+   * every area's reading, and the story open now. All of it is already on
+   * the screen; nothing new is read for it. */
+  function onScreen() {
+    var name = function (k) { var r = S.areas.filter(function (x) { return x.area_key === k; })[0]; return r ? (r.label || k) : k; };
+    var out = [];
+    var tr = trouble();
+    if (tr.length) {
+      out.push('Hand-offs in the loop that need someone (' + tr.filter(function (x) { return x.s.state === 'break'; }).length + ' breaks):');
+      tr.slice(0, 8).forEach(function (x) {
+        var h = S.handoffs[x.key], row = (S.hand[x.key] || {}).row || {};
+        out.push('- ' + (x.s.state === 'break' ? 'BREAK' : 'weak') + ' ' + name(h.from_area) + ' -> ' + name(h.to_area)
+          + (x.s.label ? ': ' + x.s.label : '') + (row.headline ? ' (' + String(row.headline).slice(0, 200) + ')' : ''));
+      });
+    }
+    var m = ringModel();
+    var read = m.areas.filter(function (a) { return a.value && a.kind !== 'blind' && a.kind !== 'reading'; })
+      .map(function (a) { return a.label + ': ' + a.value; });
+    if (read.length) out.push('Areas and their readings: ' + read.join('; ') + '.');
+    var blind = m.areas.filter(function (a) { return a.kind === 'blind'; }).map(function (a) { return a.label; });
+    if (blind.length) out.push('Nothing watches yet: ' + blind.join(', ') + '.');
+    var c = S.mode === 'story' && current();
+    if (c && c.rows && c.rows[0] && c.rows[0].headline) out.push('Open now: ' + String(c.rows[0].headline).slice(0, 200));
+    if (!out.length) return '';
+    return ('What the person sees on SILO\'s Today page (the business loop, in order) as they ask:\n' + out.join('\n')).slice(0, 2400);
   }
   /* While SILO reads, the ring says so: each area pulses in turn. */
   function sweep(a) {

@@ -141,9 +141,31 @@
     // Room is kept outside the ring for the longest side label, and above
     // and below it for the heaviest node (r 21) and one line of text, so
     // nothing is clipped at the edge of even the shortest band.
-    return { w: w, h: h, cx: w / 2, cy: h / 2, rx: Math.max(120, Math.min(w * 0.36, w / 2 - 215, 540)), ry: Math.max(40, Math.min(h / 2 - 56, 330)) };
+    var g = { w: w, h: h, cx: w / 2, cy: h / 2, rx: Math.max(120, Math.min(w * 0.4, w / 2 - 190, 560)), ry: Math.max(44, Math.min(h / 2 - 46, 330)) };
+    g.lut = arcTable(g);
+    return g;
   }
-  function pt(g, t, dx, dy) { return [g.cx + (g.rx + (dx || 0)) * Math.cos(t), g.cy + (g.ry + (dy || 0)) * Math.sin(t)]; }
+  /* Areas are spaced by ANGLE around a wide, flat ring, so the ends bunched
+   * up (labels printed over each other at the sides) while the top and bottom
+   * had wide gaps. Each angle is moved most of the way to where equal spacing
+   * ALONG the ring would put it. */
+  var BLEND = 0.65, TAU = 2 * Math.PI;
+  function arcTable(g) {
+    var n = 360, L = [0], k, pa = [g.cx, g.cy - g.ry];
+    for (k = 1; k <= n; k++) {
+      var t = -Math.PI / 2 + TAU * k / n, pb = [g.cx + g.rx * Math.cos(t), g.cy + g.ry * Math.sin(t)];
+      L.push(L[k - 1] + Math.hypot(pb[0] - pa[0], pb[1] - pa[1]));
+      pa = pb;
+    }
+    return L;
+  }
+  function warp(g, u) {
+    var L = g.lut, n = L.length - 1, f = (((u + Math.PI / 2) / TAU) % 1 + 1) % 1, want = f * L[n], lo = 0, hi = n;
+    while (hi - lo > 1) { var mid = (lo + hi) >> 1; if (L[mid] < want) lo = mid; else hi = mid; }
+    var span = L[hi] - L[lo] || 1, ta = TAU * (lo + (want - L[lo]) / span) / n;
+    return u + BLEND * (ta - f * TAU);
+  }
+  function pt(g, t, dx, dy) { var w = warp(g, t); return [g.cx + (g.rx + (dx || 0)) * Math.cos(w), g.cy + (g.ry + (dy || 0)) * Math.sin(w)]; }
   function arc(g, a0, a1) {
     var d = '', k, steps = 20;
     for (k = 0; k <= steps; k++) {
@@ -159,28 +181,33 @@
    * sideways along the ring and would cross it. */
   /* Two hand-off labels side by side on a flat ring would print over each
    * other: a label that lands on one already placed steps toward the centre. */
+  /* Area labels are placed first, so a hand-off label steps away from them too. */
   var placed = [];
+  function xSpan(x, anc, w) { return anc === 'start' ? [x, x + w] : anc === 'end' ? [x - w, x] : [x - w / 2, x + w / 2]; }
   function place(g, lp, text) {
-    var w = String(text || '').length * 6.4;
-    var x0 = lp[2] === 'start' ? lp[0] : lp[2] === 'end' ? lp[0] - w : lp[0] - w / 2;
-    var dir = lp[1] < g.cy ? 1 : -1, y = lp[1];
-    for (var k = 0; k < 4; k++) {
-      var hit = placed.some(function (b) { return Math.abs(b.y - y) < 14 && x0 < b.x1 && x0 + w > b.x0; });
-      if (!hit) break;
-      y += dir * 15;
+    var w = String(text || '').length * 6.4, xs = xSpan(lp[0], lp[2], w);
+    // Try the spot, then step toward the centre and away from it in turn.
+    // With no free spot the words are left off the drawing: the marker stays,
+    // and the break is still named in its aria-label and the breaks list.
+    var dir = lp[1] < g.cy ? 1 : -1, steps = [0, 15, -15, 30, -30, 45], y = null;
+    for (var k = 0; k < steps.length && y === null; k++) {
+      var yy = lp[1] + dir * steps[k];
+      if (!placed.some(function (b) { return yy + 6 > b.y0 && yy - 8 < b.y1 && xs[0] < b.x1 && xs[1] > b.x0; })) y = yy;
     }
-    placed.push({ x0: x0, x1: x0 + w, y: y });
+    if (y === null) return null;
+    placed.push({ x0: xs[0], x1: xs[1], y0: y - 8, y1: y + 6 });
     return [lp[0], y, lp[2]];
   }
   function gapLabelAt(g, m) {
+    var wm = warp(g, m);
     // A flat ring (a band across the top of the page) crowds its top and
     // bottom sooner, so labels go inside over more of the arc.
-    if (Math.abs(Math.sin(m)) > (g.ry / g.rx < 0.5 ? 0.45 : 0.85)) {
-      var p = pt(g, m, -24, -24), c = Math.cos(m);
-      return [p[0], p[1] + (Math.sin(m) < 0 ? 6 : -2), Math.abs(c) < 0.2 ? 'middle' : c > 0 ? 'end' : 'start'];
+    if (Math.abs(Math.sin(wm)) > (g.ry / g.rx < 0.5 ? 0.45 : 0.85)) {
+      var p = pt(g, m, -24, -24), c = Math.cos(wm);
+      return [p[0], p[1] + (Math.sin(wm) < 0 ? 6 : -2), Math.abs(c) < 0.2 ? 'middle' : c > 0 ? 'end' : 'start'];
     }
     var q = pt(g, m, 26, 22);
-    return [q[0], q[1], anchor(m)];
+    return [q[0], q[1], anchor(wm)];
   }
 
   function paint() {
@@ -198,6 +225,31 @@
     placed = [];
     var st = 2 * Math.PI / n, pad = Math.min(0.06, st * 0.22);
     var fk = R.model.focus || {};
+    // Where every area and its label go, worked out before anything is drawn.
+    // A reading goes on its own line under the name: a long one ("~$3,582 a
+    // day of sales at risk") was cut off when it ran on beside the name.
+    var lay = A.map(function (a, i) {
+      var t = -Math.PI / 2 + i * st - R.rot, tw = warp(g, t);
+      var p = pt(g, t), anc = anchor(tw);
+      var r = 13 + Math.max(0, (a.r || 5) - 5) * 0.8;
+      var name = shortLabel(a.label);
+      var val = a.value && a.kind !== 'blind' && a.kind !== 'reading' ? clip(a.value, 32) : '';
+      var lx = p[0] + Math.cos(tw) * 16 + (anc === 'start' ? r : anc === 'end' ? -r : 0);
+      // Straight above or below its node, a label stays one line: the ring
+      // has room across, not above.
+      var one = anc === 'middle';
+      var ly = one ? (p[1] < g.cy ? p[1] - r - 8 : p[1] + r + 16) : p[1] + Math.sin(tw) * 10 + (val ? -2 : 4);
+      // Near the bottom of a short band a second line would leave it.
+      if (!one && val && ly + 20 > g.h) { one = true; ly = p[1] + Math.sin(tw) * 10 + 4; }
+      var nw = name.length * 7.4 + (a.kept ? 14 : 0), vw = val.length * 6.9;
+      var xs = xSpan(lx, anc, one ? nw + (val ? 6 + vw : 0) : Math.max(nw, vw));
+      placed.push({ x0: xs[0], x1: xs[1], y0: ly - 12, y1: ly + (val && !one ? 18 : 4) });
+      placed.push({ x0: p[0] - r - 3, x1: p[0] + r + 3, y0: p[1] - r - 3, y1: p[1] + r + 3 });
+      return { t: t, p: p, anc: anc, r: r, name: name, val: val, lx: lx, ly: ly, one: one };
+    });
+    // The logo in the centre is kept clear of hand-off labels too.
+    var lw = Math.min(g.rx * 0.5, 220), lh = Math.min(g.ry * 0.8, 100);
+    if (R.model.logo) placed.push({ x0: g.cx - lw / 2, x1: g.cx + lw / 2, y0: g.cy - lh / 2, y1: g.cy + lh / 2 });
     s.appendChild(sv('ellipse', {
       cx: g.cx, cy: g.cy, rx: g.rx, ry: g.ry, class: 'tr-track', 'aria-hidden': 'true'
     }));
@@ -219,7 +271,7 @@
         var c = pt(g, m), lp = place(g, gapLabelAt(g, m), h.label);
         gp.appendChild(sv('circle', { cx: c[0], cy: c[1], r: on ? 13 : 10, 'class': 'tr-plus' }));
         gp.appendChild(sv('path', { d: 'M' + (c[0] - 4) + ',' + c[1] + 'h8M' + c[0] + ',' + (c[1] - 4) + 'v8', 'class': 'tr-plus-x' }));
-        if (h.label) gp.appendChild(sv('text', { x: lp[0], y: lp[1] + 4, 'class': 'tr-gap-t', style: 'text-anchor:' + lp[2] }, h.label));
+        if (h.label && lp) gp.appendChild(sv('text', { x: lp[0], y: lp[1] + 4, 'class': 'tr-gap-t', style: 'text-anchor:' + lp[2] }, h.label));
         segs.appendChild(gp);
         return;
       }
@@ -230,7 +282,7 @@
           'aria-label': (h.label || 'Weak hand-off') + ': ' + shortLabel(a.label) + ' to ' + shortLabel(A[(i + 1) % n].label) });
         gw.appendChild(sv('path', { d: arc(g, a0, a1), 'class': cls }));
         var wp = place(g, gapLabelAt(g, m), h.label);
-        if (h.label) gw.appendChild(sv('text', { x: wp[0], y: wp[1] + 4, 'class': 'tr-weak-t', style: 'text-anchor:' + wp[2] }, h.label));
+        if (h.label && wp) gw.appendChild(sv('text', { x: wp[0], y: wp[1] + 4, 'class': 'tr-weak-t', style: 'text-anchor:' + wp[2] }, h.label));
         segs.appendChild(gw);
         return;
       }
@@ -241,25 +293,28 @@
     // sized to the ring's inside, and a wide wordmark keeps its shape.
     if (R.model.logo) {
       // a badge, not a slab: a logo drawn on its own dark ground read as a black box
-      var lw = Math.min(g.rx * 0.45, 160), lh = Math.min(g.ry * 0.5, 64);
       var lgp = sv('g', { 'class': 'tr-logo', 'aria-label': (R.model.name || 'Workspace') + ' logo', role: 'img' });
-      var cid = 'tr-logo-clip';
-      var cp = sv('clipPath', { id: cid });
-      cp.appendChild(sv('rect', { x: g.cx - lw / 2, y: g.cy - lh / 2, width: lw, height: lh, rx: 12 }));
+      // Soft edges (Blake: "not so square"): the logo fades out into the
+      // page instead of ending at a hard rectangle.
+      var cid = 'tr-logo-fade', fid = 'tr-logo-feather', ins = Math.min(10, lh * 0.12);
+      var cp = sv('mask', { id: cid });
+      var ft = sv('filter', { id: fid, x: '-20%', y: '-20%', width: '140%', height: '140%' });
+      ft.appendChild(sv('feGaussianBlur', { stdDeviation: String(Math.max(3, ins * 0.8)) }));
+      cp.appendChild(ft);
+      cp.appendChild(sv('rect', { x: g.cx - lw / 2 + ins, y: g.cy - lh / 2 + ins, width: lw - 2 * ins, height: lh - 2 * ins,
+        rx: (lh - 2 * ins) / 2.4, fill: 'white', filter: 'url(#' + fid + ')' }));
       lgp.appendChild(cp);
       lgp.appendChild(sv('image', { href: R.model.logo, x: g.cx - lw / 2, y: g.cy - lh / 2, width: lw, height: lh,
-        preserveAspectRatio: 'xMidYMid meet', 'clip-path': 'url(#' + cid + ')' }));
+        preserveAspectRatio: 'xMidYMid meet', mask: 'url(#' + cid + ')' }));
       nodes.appendChild(lgp);
     } else if (R.model.name) {
       nodes.appendChild(sv('text', { x: g.cx, y: g.cy + 7, 'class': 'tr-co', style: 'text-anchor:middle' }, clip(R.model.name, 28)));
     }
 
     A.forEach(function (a, i) {
-      var t = -Math.PI / 2 + i * st - R.rot;
-      var p = pt(g, t), anc = anchor(t);
+      var L = lay[i], p = L.p, anc = L.anc, r = L.r;
       var on = fk.type === 'area' && fk.key === a.key;
       // Every area is an icon in a ring; a heavier story is a bigger ring.
-      var r = 13 + Math.max(0, (a.r || 5) - 5) * 0.8;
       var node = sv('g', { 'class': 'tr-area tr-area--' + a.kind + (a.tone ? ' tr-tone--' + a.tone : '') + (on ? ' tr-area--on' : '')
         + (R.ping[a.key] && R.ping[a.key] > Date.now() ? ' tr-area--ping' : ''),
         'data-area': a.key, 'data-kind': a.kind, tabindex: '0', role: 'button',
@@ -269,14 +324,12 @@
       var ic = r * 1.05, sc = ic / 24;
       node.appendChild(sv('path', { d: iconFor(a.key), 'class': 'tr-ic',
         transform: 'translate(' + (p[0] - ic / 2) + ',' + (p[1] - ic / 2) + ') scale(' + sc + ')' }));
-      var lx = p[0] + Math.cos(t) * 16 + (anc === 'start' ? r : anc === 'end' ? -r : 0);
-      var ly = p[1] + Math.sin(t) * 14 + (anc === 'middle' ? (p[1] < g.cy ? -(r + 4) : r + 14) : 4);
-      var tx = sv('text', { x: lx, y: ly, 'class': 'tr-label', style: 'text-anchor:' + anc });
-      tx.appendChild(sv('tspan', { 'class': 'tr-name' }, shortLabel(a.label)));
-      // An unwatched or still-reading area says so by its ring, not words.
-      if (a.value && a.kind !== 'blind' && a.kind !== 'reading') tx.appendChild(sv('tspan', { 'class': 'tr-v', dx: '6' }, clip(a.value, 20)));
+      var tx = sv('text', { x: L.lx, y: L.ly, 'class': 'tr-label', style: 'text-anchor:' + anc });
+      tx.appendChild(sv('tspan', { 'class': 'tr-name' }, L.name));
       // Something this person kept on Today is filed here.
       if (a.kept) tx.appendChild(sv('tspan', { 'class': 'tr-kept', dx: '6' }, '◆'));
+      // An unwatched or still-reading area says so by its ring, not words.
+      if (L.val) tx.appendChild(sv('tspan', L.one ? { 'class': 'tr-v', dx: '6' } : { 'class': 'tr-v', x: L.lx, dy: '15' }, L.val));
       node.appendChild(tx);
       nodes.appendChild(node);
     });

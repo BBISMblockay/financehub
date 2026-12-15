@@ -40,6 +40,8 @@ const { createReporter } = require('../lib/assert');
 const R = createReporter('today-ask');
 
 const MUTATIONS = {
+  // The question sent bare, without what Today shows.
+  noscreen: ['/today-canvas.js', "if (!d) { var sc = onScreen(); if (sc) asked = q + '\\n\\n' + sc; }", ''],
   // The picture drawn from the last statement whether it ran or not.
   trustall: ['/today-ask.js', "    return res.queries[res.good[res.good.length - 1]] || null;", "    return res.queries[res.queries.length - 1] || null;"],
   // The question sent without asking for deferred delivery.
@@ -111,6 +113,8 @@ const BASE = () => ({
     { table_name: 'payment_requests', area_key: 'ap', noun: 'payment request', nouns: 'payment requests', active: true },
   ],
   company_settings: [{ company_entity_id: CO.id, logo_url: null }],
+  silo_area_handoffs: [{ from_area: 'sales', to_area: 'marketing', company_entity_id: null, active: true,
+    query: `select 'HOBREAKX' as m from t where company_entity_id = {{company}}` }],
   silo_today_kept: [],
   silo_chat_saved_reports: [],
   silo_chat_responses: [],
@@ -137,6 +141,8 @@ const ANSWERS = (args) => {
       ['2026-12-12', 120291, 96970], ['2026-12-13', 137634, 107004], ['2026-12-14', 50705, 92359]]
       .map((r) => ({ day: r[0], net_sales: r[1], net_sales_ly: r[2] }));
   }
+  if (s.includes('HOBREAKX')) return [{ state: 'break', label: '4 in 14 days, nothing linked', n: 4, open_href: null,
+    headline: '4 launches in the next 14 days have nothing linked.' }];
   if (s.includes('SCHEDULED')) return [{ record_id: 'b2' }, { record_id: 'b4' }];
   if (s.includes('HALFMATCH')) return [{ record_id: 'b2' }, { record_id: 'zz-not-in-list' }];
   if (s.includes('MONDAYTOTAL')) return [{ orders: 925, net_sales: 50705, orders_ly: 1304 }];
@@ -185,7 +191,11 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
 
     R.test('the question goes to Ask SILO\'s own engine, and the answer is drawn here', async () => {});
     const call = await page.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-chat')[0]);
-    R.eq(call.body.history[call.body.history.length - 1].content, 'how did sales do this week vs last year?', 'the whole question');
+    const sent0 = call.body.history[call.body.history.length - 1].content;
+    R.ok('the whole question leads', sent0.startsWith('how did sales do this week vs last year?\n\n'), sent0);
+    // "the 2 breaks in the loop" must mean the breaks on this screen (Blake 2026-12-15).
+    R.has(sent0, 'BREAK Sales -> Marketing: 4 in 14 days, nothing linked (4 launches in the next 14 days have nothing linked.)');
+    R.has(sent0, 'Money owed: $144,256 in 14 days');
     R.eq(call.body.async, true, 'deferred delivery, like Ask SILO');
     R.eq(call.body.company_entity_id, CO.id, 'for this company');
     R.ok('with the asker\'s own token', /^Bearer /.test(String(call.headers.Authorization || '')));
