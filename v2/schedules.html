@@ -11,6 +11,33 @@
     .bcn-header { position: sticky; top: 0; z-index: 30; flex-shrink: 0;
       background: var(--bcn-surface); border-bottom: 1px solid var(--bcn-border); }
     .sc-off { color: var(--bcn-neg); }
+
+    /* The work is the rows. Header, KPIs, tabs, filter bar and a card header
+       stacked to 300px of an 800px window, so eight of sixty payments were on
+       screen. These trim the chrome and the row to fit roughly twice as many,
+       and are scoped to this page. */
+    .bcn-header { padding-top: 10px; padding-bottom: 10px; }
+    .bcn-header-title > div:first-child { font-size: 18px; }
+    .bcn-kpi-band { padding: 0; }
+    .bcn-kpi { padding: 8px 16px; }
+    .bcn-kpi-value { font-size: 20px; line-height: 1.15; }
+    .bcn-kpi-label, .bcn-kpi-delta { font-size: 10.5px; }
+    .sc-lane > .bcn-card > .bcn-card-header { padding: 6px 14px; min-height: 0; }
+    .sc-lane > .bcn-card > .bcn-card-header h2 { font-size: 12px; }
+    .bcn-table th { padding: 5px 10px; }
+    .bcn-table td { padding: 4px 10px; font-size: 12px; }
+    @media (hover: hover) and (pointer: fine) {
+      .accounting-workspace .bcn-table td .bcn-btn--sm {
+        padding: 1px 8px; font-size: 11px; min-height: 22px;
+      }
+    }
+
+    /* Every column but one is sized in the markup, so the elastic one takes
+       what is left and long vendor memos truncate instead of widening the
+       table past its pane -- the sideways scroll on every lane. */
+    .bcn-table td, .bcn-table th { overflow: hidden; text-overflow: ellipsis; }
+    .bcn-table th:not(.bcn-num) { text-align: left; }
+    .sc-who { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .sc-workspace { flex: 1; min-height: 0; display: flex; flex-direction: column; background: var(--bcn-bg); }
     .sc-lane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
     .sc-lane[hidden] { display: none !important; }
@@ -21,7 +48,7 @@
     .sc-scroll { flex: 1; min-height: 0; overflow: auto; }
     .sc-who { font-weight: 600; }
     .sc-dim { color: var(--bcn-ink-3); }
-    .sc-memo-hint { font-size: 11px; color: var(--bcn-ink-3); margin-top: 2px; }
+    .sc-memo-hint { font-size: 11px; color: var(--bcn-ink-3); }
     .sc-done td { opacity: .68; }
     .sc-action { color: var(--bcn-neg); font-weight: 600; font-size: 11px; }
     .sc-empty { padding: 28px 20px; text-align: center; color: var(--bcn-ink-3); font-size: 13px; }
@@ -40,21 +67,6 @@
     .sc-link:hover { opacity: .75; }
     #scLaneBar .bcn-field { width: min(200px, 32vw); font-size: 12px; }
     #scLaneBar .sc-lane-actions { margin-left: auto; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-    .sc-howto-wrap { position: relative; }
-    .sc-howto-wrap > summary {
-      list-style: none; cursor: pointer; font-size: 12px; color: var(--bcn-ink-2);
-      padding: 6px 10px; border-radius: 6px; border: 1px solid var(--bcn-border);
-    }
-    .sc-howto-wrap > summary::-webkit-details-marker { display: none; }
-    .sc-howto-wrap > summary:hover { background: var(--bcn-sunken); color: var(--bcn-ink); }
-    .sc-howto-panel {
-      position: absolute; right: 0; top: calc(100% + 6px); z-index: 40;
-      width: min(420px, calc(100vw - 48px)); padding: 14px 16px;
-      background: var(--bcn-surface); border: 1px solid var(--bcn-border);
-      border-radius: 8px; box-shadow: 0 12px 40px rgba(15,23,42,.12);
-    }
-    .sc-howto-panel ol { margin: 0; padding-left: 1.15rem; font-size: 12px; line-height: 1.55; color: var(--bcn-ink-2); }
-    .sc-howto-panel li { margin-bottom: 8px; }
     .sc-note-row td { background: var(--bcn-sunken); padding: 0 16px 10px 44px; }
     .sc-note summary { cursor: pointer; font-family: var(--bcn-mono); font-size: 10px;
       text-transform: uppercase; letter-spacing: .04em; color: var(--bcn-ink-3); padding: 6px 0; }
@@ -75,7 +87,6 @@
     @media (max-width: 760px) {
       #scLaneBar { height: auto; min-height: 36px; flex-wrap: wrap; padding: 8px 12px; gap: 8px; }
       #scLaneBar .sc-lane-actions { margin-left: 0; width: 100%; }
-      .sc-howto-panel { left: 0; right: auto; }
     }
   </style>
   <link rel="stylesheet" href="accounting-suite.css?v=1fd0aab8e88a" />
@@ -101,18 +112,6 @@
         </div>
         <div class="bcn-header-actions">
           <select class="bcn-field bcn-field--mono" id="account" aria-label="Balance sheet account"></select>
-          <details class="sc-howto-wrap" id="scHowto">
-            <summary>How to use</summary>
-            <div class="sc-howto-panel">
-              <ol>
-                <li><strong>Pick the account</strong> — subtitle shows QuickBooks balance.</li>
-                <li><strong>To schedule</strong> — attach payments or <strong>won’t schedule</strong> (not prepaid / reclass).</li>
-                <li><strong>Behind</strong> — post missing months (one entry per month).</li>
-                <li><strong>Register</strong> — expense account before posting.</li>
-                <li><strong>Audit</strong> — every ledger line and won’t-schedule reasons.</li>
-              </ol>
-            </div>
-          </details>
         </div>
       </header>
 
@@ -297,6 +296,6 @@
     </form>
   </dialog>
 
-  <script src="schedules.js?v=485feb5b0596"></script>
+  <script src="schedules.js?v=fa277692bfcc"></script>
 </body>
 </html>

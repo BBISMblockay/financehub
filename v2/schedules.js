@@ -701,8 +701,8 @@
     }
 
     t.innerHTML = `<thead><tr>
-        <th style="width:36px"></th><th>Paid</th><th>Who</th>
-        <th class="bcn-num">Amount</th><th style="width:1%"></th>
+        <th style="width:32px"></th><th style="width:108px">Paid</th><th>Who</th>
+        <th class="bcn-num" style="width:124px">Amount</th><th style="width:104px"></th>
       </tr></thead><tbody>` + rows.map((x) => {
       const idx = txns.indexOf(x);
       const accrual = ACCRUAL_WORDS.length
@@ -713,12 +713,12 @@
       const title = payTitle(x);
       const detail = payDetail(x);
       const memoLine = detail
-        ? `<div class="sc-memo-hint" title="${esc(detail)}">Bank memo</div>` : '';
+        ? ` <span class="sc-memo-hint" title="${esc(detail)}">${esc(detail)}</span>` : '';
       return `<tr>
         <td><input type="checkbox" data-txn="${idx}" aria-label="Select payment" /></td>
         <td class="bcn-num sc-dim" style="font-size:12px">${esc(x.date)}</td>
-        <td><div class="sc-who">${esc(title)}${
-          accrual ? ' <span class="sc-pill sc-pill--warn">reverse?</span>' : ''}</div>${memoLine}</td>
+        <td class="sc-who" title="${esc(title)}">${esc(title)}${
+          accrual ? ' <span class="sc-pill sc-pill--warn">reverse?</span>' : ''}${memoLine}</td>
         <td class="bcn-num">${money(x.amount)}</td>
         <td>${action}</td>
       </tr>`;
@@ -785,9 +785,10 @@
     const totalAmount = behind.reduce((n, i) => n + i.owedAmount, 0);
 
     t.innerHTML = `<thead><tr>
-        <th>Schedule</th><th>Months owed</th>
-        <th class="bcn-num">Not in QuickBooks</th><th class="bcn-num">Left after</th>
-        <th style="width:1%"></th>
+        <th style="width:22%">Schedule</th><th>Months owed</th>
+        <th class="bcn-num" style="width:138px">Not in QuickBooks</th>
+        <th class="bcn-num" style="width:110px">Left after</th>
+        <th style="width:124px"></th>
       </tr></thead><tbody>` + behind.map((i) => {
       const left = Number(i.total_amount || 0) - i.postedAmount - i.owedAmount;
       const blocked = !i.qbo_expense_account_id;
@@ -837,9 +838,11 @@
       return;
     }
     t.innerHTML = `<thead><tr>
-        <th>Schedule</th><th>Service</th><th class="bcn-num">Total</th>
-        <th class="bcn-num">In QuickBooks</th><th class="bcn-num">Remaining</th>
-        <th style="min-width:190px">Expense account</th>
+        <th style="width:20%">Schedule</th><th>Service</th>
+        <th class="bcn-num" style="width:104px">Total</th>
+        <th class="bcn-num" style="width:116px">In QuickBooks</th>
+        <th class="bcn-num" style="width:110px">Remaining</th>
+        <th style="width:200px">Expense account</th>
       </tr></thead><tbody>` + items.map((i) => `<tr>
         <td class="sc-who">${esc(i.label)}${i.amountMismatch
           ? ` <span class="sc-pill sc-pill--warn" title="Posted amounts do not match the schedule by ${esc(money(i.amountMismatch))}">check</span>` : ''}${i.vendor_name
@@ -875,7 +878,8 @@
       return;
     }
     t.innerHTML = `<thead><tr>
-        <th>Date</th><th>Type</th><th>Name / memo</th><th class="bcn-num">Amount</th><th>Status</th>
+        <th style="width:108px">Date</th><th style="width:124px">Type</th><th>Name / memo</th>
+        <th class="bcn-num" style="width:124px">Amount</th><th style="width:112px">Status</th>
       </tr></thead><tbody>` + txns.map((x) => {
       const done = stampedIds.has(x.qbo_txn_id);
       const skipped = excludedIds.has(x.qbo_txn_id);
