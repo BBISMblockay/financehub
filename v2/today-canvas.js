@@ -1650,6 +1650,8 @@
     box.appendChild(back());
     if (S.loops[area] && STAGES()) {
       if (!S.loopData[area]) runLoop(area);
+      // the loop is the whole desk: it takes the full width, not the right half
+      box.classList.add('tc-focus-area--loop');
       box.appendChild(loopPanel(area));
       return box;
     }

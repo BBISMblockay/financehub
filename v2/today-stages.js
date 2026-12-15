@@ -79,9 +79,11 @@
   var ROUND = { w: 520, h: 440, cx: 260, cy: 220, rx: 140, ry: 140 };
   /* A strip: the same stages in a row, for a drawing that shares a small
    * stage with other things. Labels alternate above and below. */
-  var STRIP = { step: 64, h: 132, y: 66 };
+  // Drawn at its own size (1 unit = 1px, never stretched to the column): a
+  // strip stretched across a wide screen made 60px labels and 100px rings.
+  var STRIP = { step: 104, pad: 72, h: 132, y: 66 };
   function place(i, n, vertical, G, strip) {
-    if (strip) return { x: 40 + i * STRIP.step, y: STRIP.y };
+    if (strip) return { x: STRIP.pad + i * STRIP.step, y: STRIP.y };
     if (vertical) return { x: 64, y: 44 + i * 78 };
     var t = Math.PI + (i / n) * Math.PI * 2 + Math.PI / n;
     return { x: G.cx + G.rx * Math.cos(t), y: G.cy + G.ry * Math.sin(t) };
@@ -107,13 +109,14 @@
     var n = stages.length;
     var G = opts.round ? ROUND : WIDE;
     var H = vertical ? 44 + Math.max(0, n - 1) * 78 + 44 : G.h;
-    var SW = 80 + Math.max(0, n - 1) * STRIP.step;
+    var SW = 2 * STRIP.pad + Math.max(0, n - 1) * STRIP.step;
     var s = svg('svg', { viewBox: strip ? '0 0 ' + SW + ' ' + STRIP.h : vertical ? '0 0 340 ' + H : '0 0 ' + G.w + ' ' + G.h,
       class: 'ts-loop' + (strip ? ' ts-loop--strip' : vertical ? ' ts-loop--v' : opts.round ? ' ts-loop--round' : ''),
       role: 'group', 'aria-label': 'Stages' }, host);
+    if (strip) { s.setAttribute('width', SW); s.setAttribute('height', STRIP.h); }
     if (strip) {
-      svg('line', { x1: 40, y1: STRIP.y, x2: SW - 40, y2: STRIP.y, class: 'ts-track' }, s);
-      svg('line', { x1: 40, y1: STRIP.y, x2: SW - 40, y2: STRIP.y, class: 'ts-flow' }, s);
+      svg('line', { x1: STRIP.pad, y1: STRIP.y, x2: SW - STRIP.pad, y2: STRIP.y, class: 'ts-track' }, s);
+      svg('line', { x1: STRIP.pad, y1: STRIP.y, x2: SW - STRIP.pad, y2: STRIP.y, class: 'ts-flow' }, s);
     } else if (vertical) svg('line', { x1: 64, y1: 44, x2: 64, y2: H - 44, class: 'ts-track' }, s);
     else {
       svg('ellipse', { cx: G.cx, cy: G.cy, rx: G.rx, ry: G.ry, class: 'ts-track' }, s);
@@ -141,13 +144,17 @@
       var side = vertical ? 1 : strip ? 0 : (p.x < G.cx - G.rx * 0.55 ? -1 : p.x > G.cx + G.rx * 0.55 ? 1 : 0);
       var below = strip ? i % 2 === 1 : p.y >= G.cy - 40;
       var lx = vertical ? p.x + r + 16 : side ? p.x + side * (r + 9) : p.x;
-      var ly = vertical || side ? p.y - 1 : (below ? p.y + r + (strip ? 16 : 24) : p.y - r - (strip ? 22 : 30));
+      var ly = vertical || side ? p.y - 1 : (below ? p.y + r + (strip ? 22 : 24) : p.y - r - (strip ? 22 : 30));
       var anchor = side > 0 ? 'start' : side < 0 ? 'end' : 'middle';
+      var sub = st.done ? '' : st.late ? st.late + ' late' : st.n ? '' : 'none now';
+      // Above a strip node the sub-line sits nearest the node and the label
+      // over it, both clear of the late ring (r + 5) -- else "27 late" crossed it.
+      var sy = ly + 15;
+      if (strip && !below) { sy = p.y - r - 12; ly = sub ? sy - 15 : sy; }
       var l = svg('text', { class: 'ts-l', x: lx, y: ly, style: 'text-anchor:' + anchor }, g);
       l.textContent = st.label;
-      var sub = st.done ? '' : st.late ? st.late + ' late' : st.n ? '' : 'none now';
       if (sub) {
-        var t = svg('text', { class: 'ts-s' + (st.late ? '' : ' ts-s--q'), x: lx, y: ly + 15, style: 'text-anchor:' + anchor }, g);
+        var t = svg('text', { class: 'ts-s' + (st.late ? '' : ' ts-s--q'), x: lx, y: sy, style: 'text-anchor:' + anchor }, g);
         t.textContent = sub;
       }
       var pick = function () { if (opts.onPick && st.key) opts.onPick(st.key); };
