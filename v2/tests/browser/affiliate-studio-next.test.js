@@ -162,6 +162,7 @@ const assert = require('node:assert/strict');
 const R = createReporter('affiliate-studio-next');
 
 const MUTATIONS = {
+  nextarmearly: ['/affiliates/studio-next.js', "  if (out.url) {\n    // The sign-in's return page", "  try { sessionStorage.setItem('silo.affiliates.next', '1'); } catch { /* x */ }\n  if (out.url) {\n    // The sign-in's return page"],
   nextnoreturn: ['/affiliates/index.html', "location.replace('studio-next.html' + location.search + location.hash)", 'void 0'],
   plnosort: ['/affiliates/studio-next.js', '  const s = S.plSort; const f = s && PL_SORT[s.k];', '  const s = S.plSort; const f = null;'],
   plnoemail: ['/affiliates/studio-next.js', ' && (!S.plEmail || !!r.email)', ''],
@@ -4171,6 +4172,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await nm2.waitForFunction(() => /vendor said no/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
       const ask = await nm2.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.name === 'mcp-oauth-start').map((c) => c.body));
       R.eq(ask, [{ slug: 'mailco', from: 'affiliates' }], 'Connect starts that vendor\'s sign-in, returning to Studio');
+      R.ok('a sign-in that never started arms no return to the testing page', !(await nm2.evaluate(() => sessionStorage.getItem('silo.affiliates.next'))));
       await nm2.close();
 
       // Signed out at the vendor: the strip says so, Sign in goes back to the

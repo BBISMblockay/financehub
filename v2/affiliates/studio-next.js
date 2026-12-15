@@ -20,6 +20,7 @@ import {
   attributionVerdict, BLOCK_KINDS, BLOCK_KIND_LABEL, BLOCK_MATCH_MODES, blockWhere,
   suggestionWhy, suggestionRule,
   PEOPLE_STAGES, PEOPLE_STAGE_LABEL, peopleLine, stageCounts, nextStep,
+  sortRowsBy,
 } from './studio-next-core.js';
 
 const $ = (id) => document.getElementById(id);
@@ -537,9 +538,6 @@ const canMail = (snd) => !!(snd?.via || snd?.choices);
 async function startMailSignIn(body) {
   // The sign-in comes back to the place it was started from.
   try { sessionStorage.setItem('silo.affiliates.mailReturn', S.tab); } catch { /* fine without */ }
-  // The sign-in's return page is today's Studio; this sends it on to the
-  // testing page it was started from (index.html reads it, once, for 15 min).
-  try { sessionStorage.setItem('silo.affiliates.next', String(Date.now())); } catch { /* fine without */ }
   const { data: { session: s } } = await db.auth.getSession();
   let out = {};
   try {
@@ -552,7 +550,13 @@ async function startMailSignIn(body) {
   } catch {
     throw new Error('SILO could not reach the sign-in service. Try again.');
   }
-  if (out.url) { location.assign(out.url); return; }
+  if (out.url) {
+    // The sign-in's return page is today's Studio; this sends it on to the
+    // testing page it was started from (index.html reads it, once, for 15
+    // min). Armed only now, when the sign-in really leaves for the provider.
+    try { sessionStorage.setItem('silo.affiliates.next', String(Date.now())); } catch { /* fine without */ }
+    location.assign(out.url); return;
+  }
   if (['needs_own_client', 'no_oauth', 'needs_key'].includes(out.code)) { location.assign('../silo-chat.html?tools=1'); return; }
   throw new Error(out.error || 'That sign-in could not be started.');
 }
@@ -1748,16 +1752,12 @@ const PL_STAGE_RANK = Object.fromEntries(['found', 'reaching', 'waiting', 'repli
 const PL_SORT = {
   name: (r) => String(r.name || '').toLowerCase(),
   stage: (r) => PL_STAGE_RANK[r.stage] ?? 99,
-  last: (r) => String(r.last?.at || ''),
+  last: (r) => (r.last?.at ? String(r.last.at) : null),
   s30: (r) => r.s30, e30: (r) => r.e30,
 };
 function plSorted(rows) {
   const s = S.plSort; const f = s && PL_SORT[s.k];
-  if (!f) return rows;
-  return rows.map((r, i) => [r, i, f(r)]).sort(([, i, x], [, j, y]) => {
-    if (x == null || y == null) return x == null && y == null ? i - j : (x == null ? 1 : -1);
-    return x < y ? -s.dir : x > y ? s.dir : i - j;
-  }).map(([r]) => r);
+  return f ? sortRowsBy(rows, f, s.dir) : rows;
 }
 // Their photo where research or their portal has one; initials otherwise.
 const plPhoto = (r) => (r.affiliate ? affiliatePhotoUrl(r.affiliate, r.prospect?.evidence) : prospectPhotoUrl(r.prospect?.evidence));

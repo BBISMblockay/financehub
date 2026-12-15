@@ -1799,3 +1799,13 @@ export function nextStep(row, { mailbox = false, dmCopied = false, aiSends = fal
     default: return null;
   }
 }
+
+// People's column sort: `key` gives a row's value, `dir` 1 or -1. A null value
+// (no sales known, never touched) sorts LAST in both directions; ties keep the
+// list's own order.
+export function sortRowsBy(rows, key, dir) {
+  return rows.map((r, i) => [r, i, key(r)]).sort(([, i, x], [, j, y]) => {
+    if (x == null || y == null) return x == null && y == null ? i - j : (x == null ? 1 : -1);
+    return x < y ? -dir : x > y ? dir : i - j;
+  }).map(([r]) => r);
+}
