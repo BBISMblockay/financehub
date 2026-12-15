@@ -215,7 +215,10 @@
       S.db.from('silo_area_handoffs').select('from_area, to_area, company_entity_id, query').eq('active', true),
       S.company && S.company.id
         ? S.db.from('company_settings').select('logo_url').eq('company_entity_id', S.company.id).maybeSingle()
-        : Promise.resolve({ data: null })
+        : Promise.resolve({ data: null }),
+      // Its own read: between a merge and its apply the columns do not
+      // exist, and every check must still be drawn.
+      S.db.from('silo_today_checks').select('check_key, drill_by, drill_query').eq('active', true).not('drill_query', 'is', null)
     ]);
     if (res[0].error) throw new Error(res[0].error.message || 'Checks could not be read');
     S.checks = res[0].data || [];
@@ -263,6 +266,10 @@
     });
     // The workspace's own logo (Workspace Settings) marks where its cycle
     // starts. Only an https address is drawn.
+    S.drills = {};
+    ((res[10] && !res[10].error && res[10].data) || []).forEach(function (r) {
+      if (r && r.check_key && r.drill_by && r.drill_query) S.drills[r.check_key] = r;
+    });
     var lg = res[9] && !res[9].error && res[9].data && res[9].data.logo_url;
     S.logo = typeof lg === 'string' && /^https:\/\/[^\s"'<>]+$/.test(lg) ? lg : null;
     try {
@@ -753,7 +760,7 @@
       var h = max ? Math.max(1, (Math.min(v, max) / max) * (y1 - y0)) : 1;
       var behind = lyKey && num(r[lyKey]) !== null && v < num(r[lyKey]);
       s.appendChild(svg('rect', { x: x0 + i * bw + bw * 0.18, y: y1 - h, width: bw * 0.64, height: h, rx: 3,
-        class: cls + (lyKey ? (behind ? ' tc-neg' : ' tc-pos') : '') }));
+        class: cls + (lyKey ? (behind ? ' tc-neg' : ' tc-pos') : ''), 'data-i': i }));
       var cx = x0 + i * bw + bw / 2;
       if (over && cx - lastTag > 44) { text(s, cx, y0 - 4, '▲' + short(v), 'tc-ax', 'middle'); lastTag = cx; }
     });
@@ -975,11 +982,12 @@
     return cap.capability.replace(/_/g, ' ');
   }
 
-  async function callRun(payload) {
+  function callRun(payload) { return callFn('silo-action-run', payload); }
+  async function callFn(name, payload) {
     var s = await S.db.auth.getSession();
     var token = s && s.data && s.data.session && s.data.session.access_token;
     if (!token) throw new Error('Your session expired. Reload the page.');
-    var res = await fetch(S.functionsUrl + '/silo-action-run', {
+    var res = await fetch(S.functionsUrl + '/' + name, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', apikey: S.anonKey, Authorization: 'Bearer ' + token },
       body: JSON.stringify(payload)
@@ -1289,7 +1297,243 @@
     return sh;
   }
 
+  /* ------------------------------------------------------------ the drill
+   * A check that declares drill_by/drill_query makes each part of its picture
+   * a press: that part's records open HERE, in the work panel, and can carry
+   * one batch action. The receipt is the drill re-read: a record counts as
+   * done only when its own status came back ok (20261215060000). */
+  var BATCH = {
+    // The bill joins the Approved queue another finance member pays from.
+    // Only from an open state, so a paid or forwarded bill is never pulled
+    // back; RLS (the table's UPDATE policy) decides who may. Logged the way
+    // Request Manager logs a status change.
+    approve_for_payment: async function (id) {
+      var r = await S.db.from('payment_requests').update({ workflow_status: 'approved' })
+        .eq('id', id).in('workflow_status', ['new', 'in_review', 'needs_info']).select('id, workflow_status');
+      if (r.error) throw new Error(r.error.message || 'Approve failed');
+      if (!r.data || !r.data.length) throw new Error('not changed: it moved, or you may not approve it');
+      var u = await S.db.auth.getUser();
+      var who = u && u.data && u.data.user ? u.data.user.id : null;
+      var lg = await S.db.from('payment_request_activity').insert({
+        payment_request_id: id, activity_type: 'status_changed', field_name: 'workflow_status',
+        new_value: 'approved', message: 'Approved for payment from Today', created_by: who,
+        company_entity_id: S.company && S.company.id
+      });
+      if (lg.error) throw new Error('approved, but the log failed: ' + (lg.error.message || ''));
+      return r.data[0];
+    },
+    // The company's own bill-pay inbox, through the existing forward (its own
+    // gate: current_user_can_manage_payment_requests). One request a call.
+    forward_to_bill_pay: async function (id) {
+      var r = await callFn('payment-request-forward-melio', { payment_request_id: id });
+      // The function says why in its body ("No submitted document…").
+      if (!r.ok) throw new Error(String((r.out && r.out.error) || 'Forward failed (' + r.status + ')'));
+      return r.out;
+    }
+  };
+  var BATCH_CAP = 25;
+  function keyLit(v) { return "'" + String(v).slice(0, 200).split("'").join("''") + "'"; }
+  function partLabel(v) {
+    var t = /^\d{4}-\d{2}-\d{2}/.test(String(v)) ? new Date(String(v).slice(0, 10) + 'T12:00:00') : null;
+    return t && !isNaN(t) ? t.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : String(v);
+  }
+  // A bill with no amount is NOT a $0 bill: Number(null) is 0, so test first.
+  function amt(v) { return v === null || v === undefined || v === '' ? null : num(v); }
+  function cents(v) {
+    var n = amt(v);
+    return n === null ? '' : '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+  function wireDrill(entry, pic) {
+    var dr = S.drills && S.drills[entry.check.check_key];
+    if (!dr) return;
+    Array.prototype.forEach.call(pic.querySelectorAll('rect[data-i]'), function (r) {
+      var row = entry.rows[+r.getAttribute('data-i')];
+      var v = row && row[dr.drill_by];
+      if (v === null || v === undefined || v === '') return;
+      r.setAttribute('role', 'button');
+      r.setAttribute('tabindex', '0');
+      r.setAttribute('data-part', String(v));
+      r.setAttribute('aria-label', 'Open ' + partLabel(v));
+      r.classList.add('tc-part');
+      r.addEventListener('click', function () { openDrill(entry, v); });
+      r.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); openDrill(entry, v); } });
+    });
+  }
+  function openDrill(entry, v) {
+    var dr = S.drills[entry.check.check_key];
+    var k = areaOf(entry);
+    S.drill = { check: entry.check.check_key, key: String(v), title: (k === '_other' ? '' : areaLabel(k) + ' · ') + partLabel(v),
+      rows: null, error: null, phase: 'list', filter: null, sel: {}, done: null, action: null };
+    go('story', entry.check.check_key);
+    readDrill(S.drill, dr);
+  }
+  function readDrill(d, dr) {
+    var q = fill(dr.drill_query).split('{{key}}').join(keyLit(d.key));
+    return run(q).then(function (rows) {
+      if (S.drill !== d) return;
+      d.rows = rows; d.error = null;
+      render();
+    }, function (e) {
+      if (S.drill !== d) return;
+      d.error = String((e && e.message) || e);
+      render();
+    });
+  }
+  /* The actions this reader may run on these rows, each with the status that
+   * proves it done. Only names the page knows how to run. */
+  function batchesOf(rows) {
+    var b = rows.length && Array.isArray(rows[0].batch) ? rows[0].batch : [];
+    return b.filter(function (x) { return x && BATCH[x.action] && x.label && x.done; });
+  }
+  function canDo(r, action) { return Array.isArray(r.can) && r.can.indexOf(action) >= 0; }
+  function drillView(entry) {
+    var d = S.drill;
+    var box = el('div', 'tc-focus-story tc-drill');
+    box.setAttribute('data-check', d.check);
+    box.setAttribute('data-drill', d.key);
+    var rows = d.rows || [];
+    var acts = batchesOf(rows);
+    var act = d.action ? acts.filter(function (x) { return x.action === d.action; })[0] || null : null;
+    var elig = act ? rows.filter(function (r) { return canDo(r, act.action); }) : [];
+    var picked = elig.filter(function (r) { return d.sel[r.record_id]; }).slice(0, BATCH_CAP);
+    var sum = function (l) { return l.reduce(function (t, r) { return t + (num(r.amount) || 0); }, 0); };
+    var labels = rows.map(function (r) { return r.label; }).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
+    box.appendChild(ctx(d.phase === 'receipt' && d.done && d.done.ok === d.done.tried ? 'pos' : 'neg', d.title));
+    var actions = el('div', 'tc-row');
+    if (d.error) {
+      box.appendChild(headline('These records could not be read: ' + d.error, null));
+    } else if (!d.rows) {
+      box.appendChild(headline('Reading ' + partLabel(d.key) + '…', null));
+    } else if (d.phase === 'running' && act) {
+      box.appendChild(headline(act.label + ': ' + d.run.n + ' of ' + d.run.of + '…', null));
+    } else if (d.phase === 'receipt' && d.done) {
+      var ok = d.done.ok, of = d.done.tried;
+      box.appendChild(headline((ok === of ? '✓ ' : '') + d.done.label + ': ' + ok + ' of ' + of + ' done, ' + cents(d.done.okSum) + '.',
+        ok === of ? 'Read back from SILO after the press.' : 'The rest did not come back done; each says why below.'));
+      actions.appendChild(ghost('← ' + partLabel(d.key), function () { d.phase = 'list'; d.done = null; d.action = null; render(); }));
+    } else if (d.phase === 'batch' && act) {
+      box.appendChild(headline(act.label + ': ' + picked.length + ' of ' + rows.length + ', ' + cents(sum(picked)) + '.',
+        'Untick any to leave it out. SILO moves no money.'));
+      var go1 = primary(act.label + ' · ' + picked.length + ' · ' + cents(sum(picked)), function () { runBatch(d, act, picked); });
+      go1.appendChild(el('kbd', null, '↵'));
+      if (!picked.length) go1.disabled = true;
+      actions.appendChild(go1);
+      actions.appendChild(ghost('Cancel', function () { d.phase = 'list'; d.action = null; render(); }));
+    } else {
+      box.appendChild(headline(rows.length
+        ? rows.length + ' ' + (rows.length === 1 ? (rows[0].noun_one || 'record') : (rows[0].noun || 'records')) + ', ' + cents(sum(rows)) + ', ' + partLabel(d.key)
+          + (labels.length === 1 ? ', all ' + labels[0] : '') + '.'
+        : 'Nothing open on ' + partLabel(d.key) + '.',
+        (function (k) { return k ? k + ' with no amount, not in the total.' : null; })(rows.filter(function (r) { return amt(r.amount) === null; }).length)));
+      // What to do with them: each action this reader may run, with how many
+      // rows it can take. The first is the press; the rest sit beside it.
+      var first = true;
+      acts.forEach(function (x) {
+        var n = rows.filter(function (r) { return canDo(r, x.action); }).length;
+        if (!n) return;
+        var open = function () {
+          d.action = x.action; d.phase = 'batch'; d.sel = {};
+          rows.forEach(function (r) { if (canDo(r, x.action)) d.sel[r.record_id] = true; });
+          render();
+        };
+        var b = first ? primary(x.label + ' · ' + n, open) : ghost(x.label + ' · ' + n, open);
+        b.setAttribute('data-batch', x.action);
+        if (first) b.appendChild(el('kbd', null, '↵'));
+        first = false;
+        actions.appendChild(b);
+      });
+      var bk = ghost('← All days', function () { S.drill = null; render(); });
+      bk.setAttribute('data-drill-back', '');
+      actions.appendChild(bk);
+    }
+    box.appendChild(actions);
+    if (d.rows) box.appendChild(drillSheet(d, rows, d.phase === 'batch' && act ? act.action : null));
+    return box;
+  }
+  function drillSheet(d, rows, choose) {
+    var sh = el('div', 'tc-sheet tc-sheet--drill');
+    var counts = {};
+    rows.forEach(function (r) { var k = String(r.status || ''); counts[k] = (counts[k] || 0) + 1; });
+    var chips = el('div', 'tc-scope');
+    chips.appendChild(el('span', 'tc-scope-k bcn-mono', partLabel(d.key)));
+    Object.keys(counts).forEach(function (k) {
+      if (!k) return;
+      var b = el('button', 'tc-scope-f bcn-mono' + (d.filter === k ? ' tc-scope-f--on' : ''), k + ' · ' + counts[k]);
+      b.type = 'button';
+      b.setAttribute('data-filter', k);
+      b.addEventListener('click', function () { d.filter = d.filter === k ? null : k; render(); });
+      chips.appendChild(b);
+    });
+    sh.appendChild(chips);
+    var t = el('table', 'bcn-table tc-table tc-drill-t');
+    var shown = rows.filter(function (r) { return !d.filter || String(r.status || '') === d.filter; });
+    var hd = el('tr');
+    if (choose) hd.appendChild(el('th'));
+    ['', '', 'Amount', ''].forEach(function (h, i) { var th = el('th', i === 2 ? 'tc-n' : null, h); hd.appendChild(th); });
+    var thead = el('thead'); thead.appendChild(hd); t.appendChild(thead);
+    var tb = el('tbody');
+    shown.forEach(function (r) {
+      var tr = el('tr');
+      tr.setAttribute('data-record', String(r.record_id));
+      if (choose) {
+        var td0 = el('td');
+        if (canDo(r, choose)) {
+          var cb = el('input');
+          cb.type = 'checkbox';
+          cb.checked = !!d.sel[r.record_id];
+          cb.setAttribute('aria-label', 'Include ' + (r.label || '') + ' ' + (r.detail || ''));
+          cb.addEventListener('change', function () { d.sel[r.record_id] = cb.checked; render(); });
+          td0.appendChild(cb);
+        }
+        tr.appendChild(td0);
+      }
+      tr.appendChild(el('td', null, r.label || ''));
+      tr.appendChild(el('td', 'bcn-mono tc-muted', r.detail || ''));
+      tr.appendChild(el('td', 'bcn-mono tc-n' + (amt(r.amount) === null ? ' tc-muted' : ''), amt(r.amount) === null ? 'no amount' : cents(r.amount)));
+      var st = el('td');
+      var why = d.done && d.done.errors[r.record_id];
+      st.appendChild(el('span', 'tc-tag tc-tag--' + (why ? 'bad' : r.status_tone === 'ok' ? 'ok' : 'un') + ' bcn-mono',
+        why ? 'not done: ' + why : (r.status || '') + (r.status_tone === 'ok' && r.status_at ? ' · ' + dayLabel(r.status_at) : '')));
+      tr.appendChild(st);
+      tb.appendChild(tr);
+    });
+    t.appendChild(tb);
+    sh.appendChild(t);
+    return sh;
+  }
+  /* One press runs the batch: one call a record, in order, then the drill is
+   * re-read and only rows whose own status came back ok are counted. */
+  async function runBatch(d, act, picked) {
+    var fn = BATCH[act.action];
+    if (!fn || d.phase === 'running') return;
+    var ids = picked.map(function (r) { return String(r.record_id); });
+    d.phase = 'running';
+    d.run = { n: 0, of: ids.length };
+    var errors = {};
+    render();
+    for (var i = 0; i < ids.length; i++) {
+      d.run.n = i + 1;
+      render();
+      try { await fn(ids[i]); } catch (e) { errors[ids[i]] = String((e && e.message) || e).slice(0, 120); }
+    }
+    if (S.drill !== d) return;
+    await readDrill(d, S.drills[d.check]);
+    var back = {};
+    (d.rows || []).forEach(function (r) { back[String(r.record_id)] = r; });
+    var ok = 0, okSum = 0;
+    ids.forEach(function (id) {
+      var r = back[id];
+      if (r && String(r.status) === String(act.done) && !errors[id]) { ok++; okSum += num(r.amount) || 0; }
+      else if (!errors[id]) errors[id] = r ? 'not ' + act.done + ' when read back' : 'no longer listed';
+    });
+    d.done = { label: act.label, tried: ids.length, ok: ok, okSum: okSum, errors: errors };
+    d.phase = 'receipt';
+    render();
+    refresh();
+  }
+
   function focusStory(entry, list) {
+    if (S.drill && S.drill.check === entry.check.check_key) return drillView(entry);
     var row = entry.rows[0];
     var box = el('div', 'tc-focus-story');
     box.setAttribute('data-check', entry.check.check_key);
@@ -1366,7 +1610,7 @@
       }
       W = window.innerWidth > 760 ? 560 : 380;
       var pic = (DRAW[entry.shape] || DRAW.table)(entry.rows);
-      if (pic) ev.appendChild(pic);
+      if (pic) { ev.appendChild(pic); wireDrill(entry, pic); }
       if (entry.shape === 'match') ev.appendChild(matchAction(entry));
       box.appendChild(ev);
       if (offer) {
@@ -1630,6 +1874,7 @@
 
   /* Every press lands here: the centre changes and the ring turns to it. */
   function go(mode, key) {
+    if (S.drill && !(mode === 'story' && key === S.drill.check)) S.drill = null;
     S.mode = mode;
     if (mode === 'story') S.cur = key || null;
     if (mode === 'area') S.focus = key;
@@ -1657,7 +1902,10 @@
     go('story', list[(i + d + list.length) % list.length].check.check_key);
   }
   function ask(q) {
-    window.location.href = '/v2/silo-chat.html?q=' + encodeURIComponent(String(q).slice(0, 500));
+    var d = S.drill && S.drill.rows ? S.drill : null;
+    if (d) q = String(q).slice(0, 300) + '\n\nAbout: ' + d.title + ' (' + d.rows.length + ': '
+      + d.rows.slice(0, 12).map(function (r) { return [r.label, r.detail].filter(Boolean).join(' '); }).join('; ') + ')';
+    window.location.href = '/v2/silo-chat.html?q=' + encodeURIComponent(String(q).slice(0, 900));
   }
 
   /* On a wide screen the canvas is exactly the window below the header. */
