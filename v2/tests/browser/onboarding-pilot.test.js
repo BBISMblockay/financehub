@@ -461,6 +461,22 @@ const READY = () => {
         truthy(!body.includes(landedOn.label + ' is already connected'),
           'an app the person declined must never be read back as connected');
       });
+      await test('Back from a shifted cursor goes to the question on screen, not behind it', async () => {
+        /* The stored cursor is BEHIND the walk here, so Back must be derived
+           from the walk: cursor-1 would throw them back two apps and delete an
+           answer they never asked to redo. */
+        await clickChip(page, 'Back');
+        await page.waitForFunction(
+          (label) => new RegExp('Let\u2019s connect ' + label + '\\.').test(
+            document.getElementById('thread').textContent),
+          landedOn.label, { timeout: 10000 },
+        );
+        const saved = await page.evaluate(() => ((window.__FIXTURE_TABLES__ || {}).onboarding_sessions || [])[0].answers);
+        eq(saved.apps_cursor, cursorOf(landedOn.key), 'Back lands on the app that was on screen');
+        truthy(!saved.apps_answers[landedOn.key], 'the answer being redone is dropped, so the walk stops there');
+        const before = APP_STEPS[cursorOf(landedOn.key) - 1];
+        truthy(!!saved.apps_answers[before.key], 'no answer before it is touched');
+      });
       await page.close();
     }
 

@@ -361,6 +361,16 @@
     // that list. amazon_ads is still absent for a different reason: it is a
     // marketplace, not a channel every workspace sells on, so it is offered
     // on Integrations rather than asked for during onboarding.
+    //
+    // One condition Snapchat is the FIRST step here to carry: its card is also
+    // CONFIGURATION-gated (probeSnapchatOauth reveals it only when
+    // snapchat-oauth-start answers configured), where every other marketing
+    // card is always drawn. So this step is honest only while
+    // SNAPCHAT_CLIENT_ID is set on the deployment -- it is, which is what let
+    // the platform launch -- and on a deployment without it, or for as long as
+    // that probe is failing, the step points at a card that is not on the
+    // page. Making the step itself read that probe is the generic fix and is
+    // not built; nothing else in this list needs it yet.
     { key: 'klaviyo', label: 'Klaviyo', why: 'Email and SMS performance, and the audiences behind it.', guide: 'klaviyo' },
     { key: 'ga4', label: 'Google Analytics', why: 'Sessions and behaviour before the order.' },
     { key: 'search_console', label: 'Search Console', why: 'What people searched to reach the site.' },

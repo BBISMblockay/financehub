@@ -37,3 +37,18 @@ reads back as the exchange they had, never as "already connected", which SILO
 cannot see and they did not say. `Back` now drops that app's stored answer,
 because going back to an app means re-answering it and the walk would
 otherwise carry them straight forward again.
+
+Review cycle 2 corrected three more things in that walk and its guards. `Back`
+is derived from where the WALK is, not from the stored cursor: with the cursor
+shifted behind, `cursor - 1` threw the person back two apps and deleted an
+answer they never asked to redo. It also steps back over an app that is
+CONNECTED, which the walk would only step forward over again — landing on the
+same question, having discarded their own words. And the static launch-gate
+check now matches the opt-in EXPRESSION rather than the word
+`beta_integrations`, which also appears in that file's prose and so could not
+fail.
+
+**Stated, not fixed:** Snapchat Ads is the first `APP_STEPS` entry whose
+Integrations card is CONFIGURATION-gated, so the step is honest only while
+`SNAPCHAT_CLIENT_ID` is set on the deployment. It is set. Having the step read
+that probe itself is the generic fix and nothing else in the list needs it yet.

@@ -769,7 +769,16 @@
         if (await saveSession({ step: 'tasks', answers: { apps_deferred: true } })) await refresh();
       });
       chip('Back', 'ghost', async () => {
-        const back = appCursor() - 1;
+        /* Back steps from where the WALK is, never from the stored cursor:
+           the two are not the same number once the walk has stepped over an
+           app that is connected or already answered, and cursor-1 would throw
+           the person back past the question they are looking at. */
+        let back = appsWalk().index - 1;
+        /* Over anything the walk would only step forward over again: a
+           CONNECTED app has nothing to answer, so Back on it would land on
+           the same question -- and clearing its answer would replace their own
+           words with "already connected", which they did not say. */
+        while (back >= 0 && appStateOf(APPS[back].key) === 'connected') back--;
         if (back >= 0) {
           /* Going back to an app means re-answering it, so its stored answer
              is dropped -- otherwise the walk, which steps over anything

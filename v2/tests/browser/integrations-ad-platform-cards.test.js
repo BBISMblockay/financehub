@@ -148,7 +148,10 @@ const transform = (rel, source) => {
     'UNLAUNCHED_PLATFORMS is gone: the next connector has no way to stay hidden while it is built');
   assert.match(served, /UNLAUNCHED_PLATFORMS\.includes\(platform\)/,
     'platformLaunched no longer consults UNLAUNCHED_PLATFORMS, so listing a platform there would do nothing');
-  assert.match(served, /beta_integrations/,
+  // The EXPRESSION, not the word: `beta_integrations` also appears in this
+  // file's prose, so a bare match could not fail while a comment about it
+  // stands.
+  assert.match(served, /co\?\.meta\?\.beta_integrations/,
     'platformLaunched no longer reads the company\'s own opt-in, so a gated platform could never be tested by one workspace');
   for (const probe of ['amazon_ads', 'snapchat_ads']) {
     assert.ok(served.includes(`if (!platformLaunched('${probe}', _co)) return;`),
