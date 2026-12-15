@@ -121,6 +121,23 @@ jobs:
           run keepdispatching v2/silo-attribution-pool.js 's@      if(failure)return;@@'
           # And the failure that stopped it must still be the report's failure.
           run swallowfailure v2/silo-attribution-pool.js 's@  if(failure)throw failure;@@'
+          # A CANCEL is the 8s cap meeting a busy database, not a fault in the report. Without
+          # the retry, one cancelled request out of 35 threw away the other 34 and the panel read
+          # "Shared credit and journeys aren't available right now" (Blake, 2026-12-15).
+          run noretry v2/silo-attribution-pool.js 's@      if(n+1>=attempts||!isCancelled(e))throw e;@      throw e;@'
+          # Retrying a syntax error, a refused scope or a wrong shape only repeats it, and hides
+          # the answer behind three identical failures.
+          run retryanything v2/silo-attribution-pool.js 's@||!isCancelled(e)@@'
+          # A ceiling nobody reaches turns a database that is simply busy into a page that goes
+          # on asking. (Raised, not removed: a removed ceiling hangs the suite rather than failing
+          # it, which is a stuck job, not a mutation.)
+          run retryforever v2/silo-attribution-pool.js 's@attempts=RETRY_ATTEMPTS@attempts=99@'
+          # No jitter: six runners that time out together retry together, which is the burst the
+          # window exists to prevent.
+          run nojitter v2/silo-attribution-pool.js 's@(0.5+random())@1@'
+          # A CANCEL carries SQLSTATE 57014; recognising only the wording misses it whenever the
+          # gateway rewrites the message.
+          run codeonlymessage v2/silo-attribution-pool.js "s@e?.code==='57014'||@@"
           exit $fail
 
       # "What to check next" reads as advice, so every rule that holds it back is worth more than
@@ -157,6 +174,31 @@ jobs:
           sed -i 's@  if(company._staleReconcile)assertCompany(null);@@' v2/silo-attribution-page.js
           if node --test scripts/tests/silo-attribution-access.test.mjs >/tmp/mutation.log 2>&1; then echo "MUTATION staleasks PASSED"; fail=1; else echo "mutation staleasks caught"; fi
           cp /tmp/orig.js v2/silo-attribution-page.js
+
+      # The retry only helps where the reads actually go through it, and a batch that is too big
+      # is what put one statement at the cap in the first place.
+      - name: Cancelled-read wiring mutations
+        run: |
+          set -u
+          fail=0
+          run(){ cp "$2" /tmp/orig.js; sed -i "$3" "$2"; if $4 >/tmp/mutation.log 2>&1; then echo "MUTATION $1 PASSED"; fail=1; else echo "mutation $1 caught"; fi; cp /tmp/orig.js "$2"; }
+          # The journeys batch back outside the retry.
+          run journeysnoretry v2/silo-attribution-overview.js \
+            's@await retrying(@await (async f=>f())(@' \
+            'node --test scripts/tests/silo-attribution-overview.test.mjs'
+          # A 2,000-order batch measured ~310ms warm and ~1,060ms cold, and six of those in flight
+          # put the slowest within reach of the 8s cap.
+          run bigbatch v2/silo-attribution-overview.js 's@export const JOURNEY_BATCH=1000;@export const JOURNEY_BATCH=2000;@' \
+            'node --test scripts/tests/silo-attribution-overview.test.mjs'
+          # One cancelled day out of 31 losing the whole period.
+          run daynoretry v2/silo-attribution-report.js \
+            's@await retrying(@await (async f=>f())(@' \
+            'node scripts/tests/silo-attribution-report.test.mjs'
+          # And the product match, which is one statement near 1.7s on the largest category.
+          run matchnoretry v2/silo-attribution-product-scope.js \
+            's@await retrying(@await (async f=>f())(@' \
+            'node scripts/tests/silo-attribution-product-scope.test.mjs'
+          exit $fail
           exit $fail
 
   # The two browser suites over the page itself. They existed and NO workflow ran
@@ -197,6 +239,12 @@ jobs:
           run setdataloaded v2/silo-attribution-ai-summary.js \
             's/setData(next) { data = next || null; loaded = !!next;/setData(next) { data = next || null; loaded = true;/' \
             v2/tests/browser/silo-attribution-ai-summary.test.js
+          # The exact symptom Blake reported on 2026-12-15: one journeys request cancelled at the
+          # 8s cap and the whole panel reads "aren't available right now". This mutation fails on
+          # that very assertion.
+          run journeysnoretrybrowser v2/silo-attribution-overview.js \
+            's@await retrying(@await (async f=>f())(@' \
+            v2/tests/browser/silo-attribution-overview.test.js
           run credittoggle v2/silo-attribution-overview-ui.js \
             "s/const sales=r=>credit==='shared'?(r.shared_cents||0):r.net_cents;/const sales=r=>r.net_cents;/" \
             v2/tests/browser/silo-attribution-overview.test.js

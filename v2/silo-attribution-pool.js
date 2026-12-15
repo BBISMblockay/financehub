@@ -33,3 +33,32 @@ export async function inFlight(items,limit,work,onDone){
   if(failure)throw failure;
   return out;
 }
+
+// A cancelled statement is not a fault in the report -- it is the 8s cap meeting a busy
+// database.
+//
+// Blake, 2026-12-15: "Shared credit and journeys aren't available right now: canceling
+// statement due to statement timeout". The journeys read splits a 30-day report into 35
+// requests; each one is ~0.3s warm and ~1.1s cold against a 2.8 GB table of journey JSON on an
+// instance with 512 MB of cache, so a few of them land near the cap whenever something else is
+// working -- and at that moment something was: a client paging `inventory_on_hand_current_v`
+// through the connector at 10-18s a page, one page every 12 seconds. ONE cancelled request out
+// of 35 threw away the other 34, because `inFlight` raises the first failure and the whole
+// panel reads "aren't available right now".
+//
+// So a cancelled request is retried, briefly, before it is allowed to fail the read. Only a
+// CANCEL: a syntax error, a refused scope or an unexpected answer still fails at once, because
+// retrying those only repeats them. The wait doubles and carries jitter, because six runners
+// that time out together would otherwise retry together.
+export const isCancelled=e=>e?.code==='57014'||/canceling statement|statement timeout/i.test(e?.message||'');
+export const RETRY_ATTEMPTS=3;
+export async function retrying(work,{attempts=RETRY_ATTEMPTS,base=300,
+  sleep=ms=>new Promise(r=>setTimeout(r,ms)),random=Math.random}={}){
+  for(let n=0;;n+=1){
+    try{return await work();}
+    catch(e){
+      if(n+1>=attempts||!isCancelled(e))throw e;
+      await sleep(Math.round(base*(2**n)*(0.5+random())));
+    }
+  }
+}

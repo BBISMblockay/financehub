@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inFlight} from '../../v2/silo-attribution-pool.js';
+import {inFlight,retrying,isCancelled,RETRY_ATTEMPTS} from '../../v2/silo-attribution-pool.js';
 
 // Hand-controlled requests: each one reports when it starts and finishes only when released.
 function controlled(n){
@@ -81,4 +81,68 @@ test('the first failure stops the window: no queued request is dispatched after 
   c.release[1]();
   assert.equal(await settled,'canceling statement due to statement timeout');
   assert.deepEqual(c.started,[1],'and none start after it either');
+});
+
+// --- retrying(): a cancelled statement is the 8s cap meeting a busy database, not a fault ---
+//
+// Blake, 2026-12-15: "Shared credit and journeys aren't available right now: canceling statement
+// due to statement timeout". One cancelled request out of 35 threw away the other 34.
+
+// No real waiting in any of these: `sleep` is recorded instead of slept, and `random` is fixed,
+// so the backoff is an assertion rather than a delay.
+const spyWait=()=>{const waits=[];return {waits,opts:{sleep:async ms=>{waits.push(ms);},random:()=>0.5}};};
+
+test('a cancelled statement is retried and its answer is the read’s answer', async()=>{
+  const w=spyWait();
+  let calls=0;
+  const got=await retrying(async()=>{
+    calls+=1;
+    if(calls<3)throw {code:'57014',message:'canceling statement due to statement timeout'};
+    return 'rows';
+  },w.opts);
+  assert.equal(got,'rows');
+  assert.equal(calls,3,'two cancels, then the answer');
+  assert.deepEqual(w.waits,[300,600],'the wait doubles');
+});
+
+test('a CANCEL is recognised by code and by message, and nothing else is', ()=>{
+  assert.ok(isCancelled({code:'57014',message:'whatever the gateway says'}));
+  assert.ok(isCancelled({message:'canceling statement due to statement timeout'}));
+  assert.ok(isCancelled({message:'ERROR: statement timeout'}));
+  for(const e of [{code:'42601',message:'syntax error at or near "slect"'},
+                  {message:'Journey scope mismatch'},
+                  {message:'permission denied for table shopify_attribution_orders'},
+                  null,undefined])assert.equal(isCancelled(e),false,JSON.stringify(e));
+});
+
+test('anything that is not a CANCEL fails at once: repeating it only repeats it', async()=>{
+  const w=spyWait();
+  let calls=0;
+  await assert.rejects(retrying(async()=>{calls+=1;throw Error('Journey scope mismatch');},w.opts),
+    /Journey scope mismatch/);
+  assert.equal(calls,1,'no second attempt');
+  assert.deepEqual(w.waits,[]);
+});
+
+test('the retries are bounded, and the last CANCEL is what the read reports', async()=>{
+  const w=spyWait();
+  let calls=0;
+  await assert.rejects(retrying(async()=>{
+    calls+=1;throw {code:'57014',message:'canceling statement due to statement timeout'};
+  },w.opts),e=>e.code==='57014'&&/canceling statement/.test(e.message));
+  assert.equal(calls,RETRY_ATTEMPTS,'three attempts, not forever');
+  assert.equal(w.waits.length,RETRY_ATTEMPTS-1,'and it does not wait after the last one');
+});
+
+test('the wait carries jitter, because six runners that time out together would retry together', async()=>{
+  const low=[],high=[];
+  const once=async(random,into)=>{
+    let calls=0;
+    await retrying(async()=>{calls+=1;if(calls<2)throw {code:'57014'};return 1;},
+      {sleep:async ms=>{into.push(ms);},random});
+  };
+  await once(()=>0,low);
+  await once(()=>1,high);
+  assert.deepEqual(low,[150],'half the base at the bottom of the jitter');
+  assert.deepEqual(high,[450],'and one and a half times it at the top');
 });

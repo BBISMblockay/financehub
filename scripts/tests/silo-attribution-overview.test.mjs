@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {allocate,classify} from '../../v2/silo-attribution-model.js';
-import {analyzeJourneys,observedJourney,splitCents,touchWeights,loadJourneyRecords,decodeJourneys} from '../../v2/silo-attribution-overview.js';
+import {analyzeJourneys,observedJourney,splitCents,touchWeights,loadJourneyRecords,decodeJourneys,JOURNEY_BATCH} from '../../v2/silo-attribution-overview.js';
 import {channelTeamwork,findings,pathRevenue} from '../../v2/silo-attribution-together.js';
 const company='00000000-0000-0000-0000-000000000001',store='00000000-0000-0000-0000-000000000002';
 export function fixture(){
@@ -288,9 +288,47 @@ test('batches run several at a time and return every order exactly once',async()
   const loaded=await loadJourneyRecords(db,company,store,orders);
   assert.equal(loaded.length,16000);
   assert.equal(new Set(loaded.map(r=>r.order_id)).size,16000);
-  assert.equal(calls.length,8,'16,000 orders in batches of 2,000');
-  assert.ok(calls.every(c=>c.ids.length<=2000));
+  assert.equal(calls.length,16,'16,000 orders in batches of 1,000');
+  assert.ok(calls.every(c=>c.ids.length<=JOURNEY_BATCH));
+  // 2,000 until 2026-12-15: six of those in flight put the slowest within reach of the 8s cap as
+  // soon as anything else was running on the instance.
+  assert.equal(JOURNEY_BATCH,1000);
   // Sequential batches were the whole cost for a 30-day store: ~95 round trips end to end.
   assert.ok(db.track.peak>1,'batches must overlap');
   assert.ok(db.track.peak<=6,'and must not all be fired at once');
+});
+
+test('a cancelled batch is retried, so one cancel out of many does not lose the rest',async()=>{
+  const {row,record}=fixture(),calls=[];
+  const orders=Array.from({length:3000},(_,i)=>({...row,order_id:String(200000+i)}));
+  const records=orders.map(o=>({...record,order_id:o.order_id}));
+  const db=journeyDb(records,calls);
+  // The first attempt at ONE batch is cancelled. Before 2026-12-15 that lost the other two
+  // batches with it and the page read "Shared credit and journeys aren't available right now".
+  const inner=db.rpc.bind(db);
+  let cancelled=false;
+  db.rpc=(name,args)=>{
+    if(!cancelled&&/\'200001\'/.test(args.query)){
+      cancelled=true;
+      return Promise.resolve({data:null,error:{code:'57014',message:'canceling statement due to statement timeout'}});
+    }
+    return inner(name,args);
+  };
+  const loaded=await loadJourneyRecords(db,company,store,orders);
+  assert.equal(loaded.length,3000,'every order still comes back');
+  assert.equal(new Set(loaded.map(r=>r.order_id)).size,3000);
+  assert.ok(cancelled,'the cancel really happened');
+});
+test('a batch that is wrong, not cancelled, still fails at once',async()=>{
+  const {row,record}=fixture(),calls=[];
+  const orders=Array.from({length:3000},(_,i)=>({...row,order_id:String(300000+i)}));
+  const db=journeyDb(orders.map(o=>({...record,order_id:o.order_id})),calls);
+  const inner=db.rpc.bind(db);
+  let seen=0;
+  db.rpc=(name,args)=>{
+    if(/\'300001\'/.test(args.query)){seen+=1;return Promise.resolve({data:null,error:{code:'42501',message:'permission denied for table shopify_attribution_orders'}});}
+    return inner(name,args);
+  };
+  await assert.rejects(loadJourneyRecords(db,company,store,orders),e=>e.code==='42501');
+  assert.equal(seen,1,'a refusal is not repeated');
 });

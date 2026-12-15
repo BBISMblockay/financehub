@@ -97,7 +97,7 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
       return {visit_id_prefix:prefixed?PREFIX:'',combinations,hostsets,orders};
     })()]
 
-    :(()=>{throw Error('unexpected reporting query: '+(args&&args.query||''))})()};log('end '+tag);return out;},from(table){log('start '+table);const filters={};let mode='select',payload;
+    :(()=>{throw Error('unexpected reporting query: '+(args&&args.query||''))})()};if(window.cancelJourneyOnce&&/wanted as materialized/.test(args&&args.query||'')){window.cancelJourneyOnce=false;log('cancel journeys');return {data:null,error:{code:'57014',message:'canceling statement due to statement timeout'}};}log('end '+tag);return out;},from(table){log('start '+table);const filters={};let mode='select',payload;
     const q={select(){return q;},range(){return q;},eq(k,v){filters[k]=v;return q;},gte(){return q;},lte(){return q;},in(k,v){filters[k]=v;return q;},order(){return q;},limit(){return q;},single(){return q;},maybeSingle(){return q;},insert(p){mode='insert';payload=p;return q;},then(settle){const resolve=v=>{setTimeout(()=>{log('end '+table);settle(v);},2);};
      if(mode==='insert')return resolve({error:{message:'unexpected write'}});
      let data=[];if(table==='profiles')data=typeof filters.id==='string'?{role:'admin',active_company_id:fixture.company}:[{id:'synthetic-user',name:'Synthetic reviewer'}];
@@ -414,6 +414,18 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
   assert.equal(await page.locator('#spend').innerText(),'$362.50 so far');assert.equal(await page.locator('#roas').innerText(),'—');
   assert.match(await page.locator('.attr-scorecard tbody tr',{hasText:'Meta Ads'}).innerText(),/\$300 unconfirmed\s+\$0\s+—/);
   await page.evaluate(()=>{window.nonAdmin=false;});
+  // One journeys request cancelled at the 8s cap must not take the whole panel with it. Blake,
+  // 2026-12-15: "Shared credit and journeys aren't available right now: canceling statement due
+  // to statement timeout" -- one request of 35, and the other 34 were thrown away with it.
+  await page.evaluate(()=>{window.spendFail=false;window.cancelJourneyOnce=true;});
+  await page.locator('#load').click();
+  // The load wipes #overview for its own spinner, so waiting on that first is what keeps the
+  // assertions below off the render this click replaced.
+  await page.waitForFunction(()=>/Matching customer journeys/.test(document.querySelector('#overview')?.textContent||''),null,{timeout:20000});
+  await page.waitForFunction(()=>window.cancelJourneyOnce===false,null,{timeout:20000});
+  await page.waitForFunction(()=>/88% of orders/.test(document.querySelector('.attr-journeys')?.textContent||''),null,{timeout:20000});
+  assert.doesNotMatch(await page.locator('#overview').textContent(),/aren't available right now/,'the panel draws anyway');
+
   // Spend failing never blanks the attribution; it says spend is unavailable.
   await page.evaluate(()=>{window.staleFixture=false;window.spendFail=true;});await page.locator('#load').click();await page.waitForSelector('.attr-scorecard');
   assert.equal(await page.locator('#spend').innerText(),'Unavailable');assert.match(await page.locator('#spendnote').innerText(),/spend read refused/);assert.match(await page.locator('.attr-journeys').textContent(),/88% of orders/);

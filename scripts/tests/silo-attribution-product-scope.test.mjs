@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   matchingOrdersQuery, productTypesQuery, scopeReport, sanitizeTitleQuery, sanitizeCategory,
-  loadProductTypes, MAX_SCOPED_ORDERS, MAX_PERIOD_ORDERS, MAX_SAMPLE_TITLES, MAX_TYPE_PAGES,
+  loadProductTypes, loadProductMatches, MAX_SCOPED_ORDERS, MAX_PERIOD_ORDERS, MAX_SAMPLE_TITLES, MAX_TYPE_PAGES,
 } from '../../v2/silo-attribution-product-scope.js';
 
 const company = '00000000-0000-0000-0000-000000000001';
@@ -161,4 +161,26 @@ assert.notEqual(scoped.net, report.net);
 
 assert.throws(() => matchingOrdersQuery('not-a-uuid', store, { ...period, title: 'x' }));
 assert.throws(() => matchingOrdersQuery(company, 'not-a-uuid', { ...period, title: 'x' }));
+// The match is one statement: a CANCEL is the 8s cap meeting a busy database, so it is asked
+// again before the filter is allowed to fail. Anything else fails at once.
+{
+  const row = { period_orders: null, too_wide: false, matched_orders: 2, order_ids: ['1001', '1002'], titles: null };
+  let asked = 0;
+  const flaky = { rpc: async () => {
+    asked += 1;
+    return asked === 1
+      ? { data: null, error: { code: '57014', message: 'canceling statement due to statement timeout' } }
+      : { data: [row], error: null };
+  } };
+  const got = await loadProductMatches(flaky, company, store, period, { category: 'Tees' });
+  assert.equal(got.active, true);
+  assert.equal(got.orderIds.size, 2);
+  assert.equal(asked, 2, 'the cancelled match is asked again');
+
+  let refusals = 0;
+  const refused = { rpc: async () => { refusals += 1; return { data: null, error: { code: '42501', message: 'permission denied' } }; } };
+  await assert.rejects(() => loadProductMatches(refused, company, store, period, { category: 'Tees' }), (e) => e.code === '42501');
+  assert.equal(refusals, 1, 'a refusal is asked once');
+}
+
 console.log('Attribution product scope: both query shapes, the category list source, the period-size gate, LIKE escape, scopeReport passed');

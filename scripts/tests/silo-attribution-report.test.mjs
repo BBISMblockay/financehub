@@ -116,6 +116,33 @@ const malformed={
 };
 await assert.rejects(loadRows(malformed,tenant,store,'2026-09-01','2026-09-01',30),/Unexpected reporting result/);
 console.log('Attribution report: one chunked request per day, the engine cap and the shape guard passed');
+// A cancelled day is the 8s cap meeting a busy database, not a fault in the report: before
+// 2026-12-15 one cancelled day out of 31 lost the whole period.
+{
+  const tries=[];
+  const flaky={
+    rpc(name,args){
+      const day=args.query.match(/day='(\d{4}-\d{2}-\d{2})'/)[1];
+      tries.push(day);
+      if(day==='2026-09-02'&&tries.filter(d=>d==='2026-09-02').length===1)
+        return Promise.resolve({data:null,error:{code:'57014',message:'canceling statement due to statement timeout'}});
+      return Promise.resolve({data:[{chunk:0,rows:[entry(day,0,1000)]}],error:null});
+    },
+    from(){const chain={select(){return chain;},eq(){return chain;},gte(){return chain;},lte(){return chain;},order(){return chain;},then(resolve){resolve({data:threeDays,error:null});}};return chain;}
+  };
+  const got=await loadRows(flaky,tenant,store,'2026-09-01','2026-09-03',30);
+  assert.equal(got.days,3,'all three days are reported');
+  assert.equal(got.net,3000);
+  assert.equal(tries.filter(d=>d==='2026-09-02').length,2,'the cancelled day is asked again');
+  // And a refusal is still a refusal: repeating it only repeats it.
+  const refused={
+    rpc:()=>{refused.n=(refused.n||0)+1;return Promise.resolve({data:null,error:{code:'42501',message:'permission denied'}});},
+    from(){const chain={select(){return chain;},eq(){return chain;},gte(){return chain;},lte(){return chain;},order(){return chain;},then(resolve){resolve({data:[controls[0]],error:null});}};return chain;}
+  };
+  await assert.rejects(loadRows(refused,tenant,store,'2026-09-01','2026-09-01',30),e=>e.code==='42501');
+  assert.equal(refused.n,1,'asked once');
+  console.log('Attribution report: a cancelled day retries, a refused one does not');
+}
 // THE PLAN IS THE POINT. Under RLS the policy's `(select active_company_id())` becomes a One-Time
 // Filter, and a node beneath one cannot be parameterised -- so joining shopify_attribution_orders
 // to the day's lateral hash-joins EVERY order row the store has (461,190 rows, 4.7s, measured on
