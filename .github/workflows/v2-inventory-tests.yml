@@ -142,6 +142,7 @@ jobs:
       underwriting: ${{ steps.areas.outputs.underwriting }}
       demand: ${{ steps.areas.outputs.demand }}
       board: ${{ steps.areas.outputs.board }}
+      schedules: ${{ steps.areas.outputs.schedules }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -154,7 +155,7 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -u
-          AREAS='shared affiliates billing integrations marketing bell asksilo margin underwriting demand board'
+          AREAS='shared affiliates billing integrations marketing bell asksilo margin underwriting demand board schedules'
 
           all_in_scope() {
             echo "$1"
@@ -197,6 +198,10 @@ jobs:
           area underwriting '^v2/underwriting/'
           area demand       '^(v2/(inventory|demand-plan|buy-plan)\.(html|js|css)|v2/tests/(browser/inventory-(demand|buy)-plan|unit/(demand|buy)-plan)\.)'
           area board        '^(v2/today(-board|-circuit|-canvas|-loop|-stages)?\.(html|js|css)|v2/tests/(browser|unit)/today-(board|circuit|canvas|stages|pulse)\.)'
+          # je-composer.js is in scope: the catch-up queue depends on the
+          # composer removing its own scrim when it closes, which is how the
+          # page knows someone walked away mid-queue.
+          area schedules    '^(v2/(schedules\.(html|js)|je-composer\.js)|v2/tests/browser/schedules-workflow\.)'
 
   unit:
     name: Unit
@@ -401,6 +406,60 @@ jobs:
   # queue. A change to the Beacon shell, the test harness, this workflow or the
   # package manifests sets `shared`, which runs all of them: the gate narrows
   # what a NARROW change runs, and nothing else.
+
+  guards-schedules:
+    name: Prepaid schedule guards
+    needs: scope
+    # `needs.scope.result != 'success'` is the fail-safe: if the Scope job
+    # errors, this runs rather than being skipped.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.schedules == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: v2/tests/package.json
+
+      - name: Install test dependencies
+        working-directory: v2/tests
+        run: npm install --no-audit --no-fund
+
+      - name: Install Chromium
+        working-directory: v2/tests
+        run: npx playwright install --with-deps chromium
+
+      # What has to hold is that a month SILO cannot prove reached QuickBooks is
+      # never treated as posted, and that a month whose evidence is awkward to
+      # read is never posted twice. The page it replaced read a DATE
+      # CALCULATION (schedule_item_balances_v.recognized_to_date) as posted,
+      # which hid seven missing months of one schedule for four months.
+      - name: Prepaid schedule workflow
+        run: node v2/tests/browser/schedules-workflow.test.js
+      - name: Those guards, removed, must break it
+        run: |
+          set -u
+          for m in datedriven strictmonth nodatefallback onebigentry postunmapped repostposted newestonly postedskips otherschedules nopaging hollowtie labelprefix aggregateperitem deferredbehind owedwithoutledger creditsaspayments sumasbalance lateractivity silentcarry dropunmatched emptyisnotposted catchupref looselabel blindposted; do
+            out="$(SILO_TEST_SUITE_TIMEOUT_MS=180000 SCHEDULES_MUTATION="$m" timeout 300 node v2/tests/browser/schedules-workflow.test.js 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            # Exit 3 is the suite refusing to run the mutation at all: a name
+            # that is not in the table, or a pattern that no longer matches.
+            # Both are non-zero, so without this check the loop reads a dead
+            # mutation as a working guard.
+            if [ "$rc" = 3 ]; then
+              echo "::error::mutation $m did not run -- unknown name, or its pattern no longer matches the source. Fix it; do not leave it dead."; exit 1
+            fi
+            if [ "$rc" = 124 ]; then
+              echo "::error::mutation $m timed out"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+            fi
+          done
 
   guards-demand-plan:
     name: Demand plan guards
