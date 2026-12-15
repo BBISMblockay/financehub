@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Today · Win98 mockup (alt)</title>
+  <link rel="stylesheet" href="https://unpkg.com/98.css@0.1.21/dist/98.css" />
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh;
+      background: #008080 url("data:image/svg+xml,%3Csvg width='4' height='4' xmlns='http://www.w3.org/2000/svg'%3E%3Cpath d='M0 0h1v1H0zm2 2h1v1H2z' fill='%23006666' fill-opacity='.35'/%3E%3C/svg%3E");
+      font-family: 'Pixelated MS Sans Serif', 'MS Sans Serif', Tahoma, sans-serif;
+      padding: 8px 8px 40px;
+    }
+    .mock-strip {
+      margin-bottom: 8px; padding: 6px 8px; background: #c0c0c0;
+      border: 2px solid; border-color: #fff #808080 #808080 #fff;
+      font-size: 11px; display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+    }
+    .mock-strip button { min-width: auto; padding: 2px 8px; }
+    .desktop { max-width: 960px; margin: 0 auto; }
+    .win-today { width: 100%; }
+    .win-today .window-body { padding: 0; display: flex; flex-direction: column; min-height: 520px; }
+    .w98-toolbar {
+      padding: 4px 6px; display: flex; flex-wrap: wrap; gap: 4px; align-items: center;
+      border-bottom: 1px solid #808080; background: #c0c0c0;
+    }
+    .w98-toolbar .separator { height: 22px; margin: 0 4px; }
+    .w98-pulses {
+      display: flex; flex-wrap: wrap; gap: 12px; padding: 6px 8px;
+      background: #000080; color: #fff; font-size: 11px;
+    }
+    .w98-pulses b { font-weight: bold; }
+    .w98-pulses .dim { opacity: .85; }
+    .w98-ring {
+      flex: none; min-height: 168px; margin: 8px; padding: 8px;
+      background: #c0c0c0; position: relative;
+    }
+    .w98-ring svg { width: 100%; max-width: 440px; display: block; margin: 0 auto; }
+    .w98-work {
+      flex: 1; margin: 0 8px 8px; min-height: 200px;
+      display: flex; flex-direction: column;
+    }
+    .w98-work .window-body { flex: 1; overflow: auto; font-size: 11px; }
+    .w98-lead { font-size: 13px; font-weight: bold; margin: 0 0 6px; line-height: 1.35; }
+    .w98-lead:hover { text-decoration: underline; cursor: pointer; }
+    .w98-meta { color: #404040; margin: 0 0 10px; }
+    .w98-chips { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
+    .w98-story { display: none; }
+    [data-state="story"] .w98-lead-block { display: none; }
+    [data-state="story"] .w98-story { display: block; }
+    [data-state="story"] .w98-ring { min-height: 88px; }
+    [data-state="story"] .w98-ring svg { transform: scale(0.55); transform-origin: center top; opacity: .7; }
+    [data-state="focus"] .w98-ring-label { display: none; }
+    .w98-taskbar {
+      position: fixed; left: 0; right: 0; bottom: 0; height: 28px;
+      background: #c0c0c0; border-top: 2px solid #fff;
+      display: flex; align-items: stretch; padding: 2px 3px; gap: 4px; z-index: 99;
+    }
+    .w98-start {
+      font-weight: bold; display: flex; align-items: center; gap: 4px;
+      padding: 0 8px; min-width: 72px;
+    }
+    .w98-start img { width: 16px; height: 16px; }
+    .w98-task {
+      flex: 1; max-width: 200px; font-weight: bold; padding: 0 8px;
+      border: 2px solid; border-color: #808080 #fff #fff #808080;
+      background: #c0c0c0; display: flex; align-items: center; font-size: 11px;
+    }
+    .w98-task--on {
+      border-color: #808080 #fff #fff #808080;
+      box-shadow: inset 1px 1px #000;
+    }
+    .w98-ask {
+      flex: 2; display: flex; align-items: center; gap: 4px; min-width: 0;
+    }
+    .w98-ask input { flex: 1; font-size: 11px; }
+    .w98-tray {
+      flex: none; width: 72px; display: flex; align-items: center; justify-content: center;
+      border: 1px inset #808080; font-size: 10px; margin-left: auto;
+    }
+    table.interactive { width: 100%; font-size: 11px; }
+    .pixel-icon { image-rendering: pixelated; }
+    @media (prefers-reduced-motion: reduce) {
+      .w98-ring svg { transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="desktop">
+    <div class="mock-strip field-row">
+      <span><b>ALT MOCK</b> · Win9x station (not Beacon) — states:</span>
+      <button type="button" data-state="rest">Morning</button>
+      <button type="button" data-state="story">Story</button>
+      <button type="button" data-state="focus">Zoom Stock</button>
+    </div>
+
+    <div class="window win-today" id="stage" data-state="rest">
+      <div class="title-bar">
+        <div class="title-bar-text">
+          <img class="pixel-icon" width="16" height="16" alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect fill='%23000080' width='16' height='16'/%3E%3Ctext x='8' y='12' text-anchor='middle' fill='%23fff' font-size='10' font-family='monospace'%3ES%3C/text%3E%3C/svg%3E" />
+          SILO Today — What needs you
+        </div>
+        <div class="title-bar-controls">
+          <button aria-label="Minimize"></button>
+          <button aria-label="Maximize"></button>
+          <button aria-label="Close"></button>
+        </div>
+      </div>
+      <div class="window-body">
+        <div class="w98-pulses" role="status">
+          <span><b>Net $48,210</b> <span class="dim">+12%</span></span>
+          <span>Orders <b>186</b></span>
+          <span>Ship <b>412</b></span>
+          <span>Returns <b style="color:#ff0">4</b></span>
+          <span class="dim" style="margin-left:auto">Read 7:42 · 14 checks · ● live</span>
+        </div>
+        <div class="w98-toolbar">
+          <button type="button" class="default">Prepare</button>
+          <button type="button">Leave it</button>
+          <div class="separator"></div>
+          <button type="button">↗ PO report</button>
+          <button type="button">↗ Schedules</button>
+          <span style="margin-left:auto;font-size:11px"><b style="color:#800000">3</b> breaks · watching 6/14</span>
+        </div>
+        <div class="w98-chips w98-story field-row" style="padding:6px 8px;margin:0;">
+          <button type="button" class="default">← Business</button>
+          <button type="button">Taylor $107k</button>
+          <button type="button">AR $12k</button>
+        </div>
+        <div class="w98-ring sunken-panel">
+          <p class="w98-ring-label" style="margin:0 0 4px;font-size:11px;">The business.exe — double-click a node</p>
+          <svg viewBox="0 0 420 160" aria-hidden="true">
+            <ellipse cx="210" cy="80" rx="170" ry="58" fill="#c0c0c0" stroke="#000" stroke-width="1"/>
+            <rect x="62" y="42" width="56" height="40" fill="#ff8080" stroke="#000"/>
+            <text x="90" y="58" text-anchor="middle" font-size="9" font-family="Tahoma">Stock</text>
+            <text x="90" y="72" text-anchor="middle" font-size="8" font-family="Tahoma">LOW</text>
+            <rect x="280" y="48" width="36" height="28" fill="#c0c0c0" stroke="#808080"/>
+            <text x="298" y="66" text-anchor="middle" font-size="8">Purch</text>
+            <rect x="150" y="108" width="12" height="12" fill="#fff" stroke="#000"/>
+            <rect x="300" y="100" width="12" height="12" fill="#fff" stroke="#000"/>
+          </svg>
+        </div>
+        <div class="w98-work">
+          <fieldset class="w98-lead-block" style="margin:0;height:100%">
+            <legend>Headline</legend>
+            <p class="w98-lead" data-goto="story">Taylor Backpack runs out tomorrow — Cincor-K3 still says Shipped.</p>
+            <p class="w98-meta">~$106,761 sales at risk · 29 days · receipt missing</p>
+            <div class="field-row">
+              <button type="button" class="default">Prepare vendor nudge</button>
+              <button type="button">Open drill ↗</button>
+            </div>
+          </fieldset>
+          <fieldset class="w98-story" style="margin:0;height:100%">
+            <legend>Evidence — in-place (no iframe)</legend>
+            <p class="w98-lead">Cover hits zero Dec 3.</p>
+            <table class="interactive">
+              <thead><tr><th>Day</th><th>Units</th><th>Left</th></tr></thead>
+              <tbody>
+                <tr><td>Dec 2</td><td>59</td><td>1</td></tr>
+                <tr><td>Dec 3</td><td>42</td><td><b style="color:#800000">0</b></td></tr>
+              </tbody>
+            </table>
+          </fieldset>
+        </div>
+        <div class="status-bar">
+          <p class="status-bar-field">Press F1 for help</p>
+          <p class="status-bar-field">Generative canvas · pop-out for full v2 tools</p>
+          <p class="status-bar-field">Caps</p>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <div class="w98-taskbar">
+    <button type="button" class="w98-start">
+      <img alt="" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='16'%3E%3Crect fill='%23c0c0c0' width='16' height='16' stroke='%23000'/%3E%3Cpath fill='%23ff0000' d='M2 2h5v5H2z'/%3E%3Cpath fill='%23008000' d='M9 2h5v5H9z'/%3E%3Cpath fill='%230000ff' d='M2 9h5v5H2z'/%3E%3Cpath fill='%23ffff00' d='M9 9h5v5H9z'/%3E%3C/svg%3E" />
+      Start
+    </button>
+    <div class="w98-task w98-task--on">Today</div>
+    <div class="w98-ask field-row">
+      <label style="font-size:11px">Ask:</label>
+      <input type="text" placeholder="SILO about stockouts…" />
+      <button type="button">Send</button>
+    </div>
+    <div class="w98-tray">7:42 AM</div>
+  </div>
+
+  <script>
+    (function () {
+      var stage = document.getElementById('stage');
+      document.body.addEventListener('click', function (e) {
+        var s = e.target.closest('[data-state]');
+        if (s && s.getAttribute('data-state')) stage.setAttribute('data-state', s.getAttribute('data-state'));
+        var g = e.target.closest('[data-goto]');
+        if (g) stage.setAttribute('data-state', g.getAttribute('data-goto'));
+      });
+    })();
+  </script>
+</body>
+</html>
