@@ -624,4 +624,13 @@ await test('the store\'s existing codes, for picking: read only, and the ones al
   assert.ok(!shop.calls.some((c) => ['create', 'end', 'activate', 'window'].includes(c.op)));
 });
 
+await test('a typed fragment is a prefix search, and nothing typed becomes a filter', async () => {
+  const svc = fakeService(); const shop = fakeShopify();
+  await (await mk(svc, shop)(post({ action: 'list_shopify_codes', program_id: PROG, q: 'tyler' }))).json();
+  await (await mk(svc, shop)(post({ action: 'list_shopify_codes', program_id: PROG, q: 'status:"x' }))).json();
+  await (await mk(svc, shop)(post({ action: 'list_shopify_codes', program_id: PROG }))).json();
+  const qs = shop.calls.filter((c) => c.op === 'list').map((c) => c.vars.q);
+  assert.deepEqual(qs, ['tyler*', 'statusx*', null], 'TYLER finds TYLERGANUS10; a colon or quote is dropped; nothing typed lists the newest');
+});
+
 console.log(`\naffiliate-rep-import: ${passed} passed`);

@@ -524,13 +524,26 @@ export async function lookupCode(conn, code, fetchImpl = fetch) {
 }
 
 /**
+ * What a person typed, as Shopify's discount search wants it. Shopify's
+ * default search matches WHOLE terms, so "TYLER" never found TYLERGANUS10 --
+ * which is how an import's code column came up empty for codes the store
+ * plainly has. A trailing `*` makes it a prefix search. Only the characters a
+ * code is made of are kept, so nothing typed becomes a filter of its own
+ * (`status:`, a quote, a connective). Empty means "the newest codes".
+ */
+export function codeSearchTerm(q) {
+  const t = String(q || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 100);
+  return t ? `${t}*` : null;
+}
+
+/**
  * One page of the store's existing discount codes, newest first, for the
  * "match from Shopify" picker. READ ONLY. `q` is Shopify's own search string
  * (a title or code fragment) or null for everything.
  */
 export async function listCodes(conn, { after = null, q = null } = {}, fetchImpl = fetch) {
   const data = await adminGraphql({ shop: conn.shop_domain, token: conn.access_token, apiVersion: conn.api_version,
-    query: LIST_Q, variables: { after: after || null, q: q ? String(q).slice(0, 120) : null }, fetchImpl });
+    query: LIST_Q, variables: { after: after || null, q: codeSearchTerm(q) }, fetchImpl });
   const page = data?.codeDiscountNodes || {};
   return {
     codes: (page.nodes || []).map(describe).filter((c) => c.code),
