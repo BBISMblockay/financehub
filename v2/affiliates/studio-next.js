@@ -1821,7 +1821,6 @@ function ensureSender() {
     probeSender().then((r) => { S.sender = r; if (['home', 'people'].includes(S.tab)) render(); });
   }
 }
-const PL_MORE = [];
 function renderPeople() {
   const el = $('peopleBody'); if (!el) return;
   if (S.peopleClassic) {
@@ -1831,18 +1830,25 @@ function renderPeople() {
   }
   ensureSender();
   const rows = plRows();
+  // Your customers is a chip beside Everyone (Blake 2026-12-15): its list
+  // opens in the same spot, under the same chips, not on a screen of its own.
+  if (custChipOn()) { el.innerHTML = peopleList(rows, true); renderCustomers(); return; }
   const open = S.person ? rows.find((r) => r.key === S.person) : null;
   el.innerHTML = open ? personPage(rows, open) : peopleList(rows);
 }
-function peopleList(rows) {
+const custChipOn = () => S.tab === 'people' && !S.peopleClassic && !S.person && S.stage === 'customers';
+function peopleList(rows, custOnly = false) {
   const n = stageCounts(rows);
   const all = rows.filter((r) => r.stage !== 'closed').length;
   const k = S.stage || 'all';
-  const chip = (key, label, count) => `<button type="button" class="af-stage${k === key ? ' is-on' : ''}" data-act="people-stage" data-k="${key}" aria-pressed="${k === key}"><b class="af-mono">${num(count)}</b><span>${esc(label)}</span></button>`;
-  const chips = `<div class="af-stages" role="group" aria-label="Stage">${chip('all', 'Everyone', all)}${PEOPLE_STAGES.map(([key, label]) => chip(key, label, n[key])).join('')}</div>`;
-  // Discovery and customer search sit in plain sight (Blake 2026-12-15).
-  const tools = `<div class="af-row af-pl-tools">${btn('Find creators', 'people-classic', { k: 'discovery' })}${btn('Your customers', 'people-classic', { k: 'customers' })}${btn('Affiliates and codes', 'people-classic', { k: 'affiliates' })}${MANAGE ? `${btn('Add people', 'people-add')}${btn('Import reps', 'people-import')}` : ''}${btn('···', 'people-more', {}, 'ghost', { title: 'More' })}</div>`;
-  const more = S.peopleMore ? `<div class="af-row af-pl-more" id="peopleMore">${PL_MORE.map(([key, label]) => btn(label, 'people-classic', { k: key }, 'ghost')).join('')}${btn('Records', 'go-tab', { t: 'records' }, 'ghost')}${btn('Program report', 'go-tab', { t: 'overview' }, 'ghost')}</div>` : '';
+  const chip = (key, label, count) => `<button type="button" class="af-stage${k === key ? ' is-on' : ''}" data-act="people-stage" data-k="${key}" aria-pressed="${k === key}"><b class="af-mono">${count == null ? '—' : num(count)}</b><span>${esc(label)}</span></button>`;
+  // The customer count is known once the list has been read (it stays lazy).
+  const custN = S.cust?.kpi?.customers;
+  const chips = `<div class="af-stages" role="group" aria-label="Stage">${chip('all', 'Everyone', all)}${chip('customers', 'Your customers', custN ?? null)}<span class="af-stages-sep" aria-hidden="true"></span>${PEOPLE_STAGES.map(([key, label]) => chip(key, label, n[key])).join('')}</div>`;
+  // Three buttons, the rest behind ··· (Blake 2026-12-15: "8>3 is good").
+  const tools = `<div class="af-row af-pl-tools">${btn('Find creators', 'people-classic', { k: 'discovery' })}${MANAGE ? btn('Add people', 'people-add') : ''}${btn('···', 'people-more', {}, 'ghost', { title: 'More' })}</div>`;
+  const more = S.peopleMore ? `<div class="af-row af-pl-more" id="peopleMore">${MANAGE ? btn('Import reps', 'people-import', {}, 'ghost') : ''}${btn('Affiliates and codes', 'people-classic', { k: 'affiliates' }, 'ghost')}${btn('Records', 'go-tab', { t: 'records' }, 'ghost')}${btn('Program report', 'go-tab', { t: 'overview' }, 'ghost')}</div>` : '';
+  if (custOnly) return `${pressedLine()}<div id="peopleFlash" class="af-flash"></div>${tools}${more}${chips}`;
   const shown = plVisible(rows);
   const cap = S.plShow || PL_PAGE;
   const progCol = S.programs.length > 1;
@@ -2082,7 +2088,7 @@ function renderPeopleSubtabs() {
   const aff = $('affiliatesBody'); const pros = $('prospectsBody'); const cust = $('customersBody');
   if (aff) aff.hidden = !classic || sub !== 'affiliates';
   if (pros) pros.hidden = !classic || sub !== 'discovery';
-  if (cust) cust.hidden = !classic || sub !== 'customers';
+  if (cust) cust.hidden = !(classic ? sub === 'customers' : custChipOn());
 }
 
 
@@ -2292,7 +2298,7 @@ function applyHunt(c, h) {
 function pollScan() {
   clearTimeout(scanTimer);
   const c = custState();
-  if (c.scan?.status !== 'running' || S.peopleSub !== 'customers') return;
+  if (c.scan?.status !== 'running' || (S.peopleSub !== 'customers' && !custChipOn())) return;
   scanTimer = setTimeout(async () => {
     const cc = custState();
     try {
@@ -2548,7 +2554,10 @@ function renderCustomers() {
   const c = custState();
   // Opening the sub-tab is what triggers the first read -- from here rather
   // than from the sub-tab button, so arriving by any route loads it once.
-  if (S.peopleSub === 'customers' && !c.loaded && !c.loading) queueMicrotask(() => loadCustomers());
+  if ((S.peopleSub === 'customers' || custChipOn()) && !c.loaded && !c.loading) queueMicrotask(() => loadCustomers());
+  // The chip above was drawn before the count was read: keep it in step.
+  const chipN = document.querySelector('#peopleBody .af-stage[data-k="customers"] b');
+  if (chipN) chipN.textContent = c.kpi?.customers == null ? '—' : num(c.kpi.customers);
   const spec = customerQuerySpec(c);
   const sorts = [['orders', 'Most orders'], ['spend', 'Highest spend'], ['recent', 'Ordered most recently'], ['oldest', 'Longest-standing'], ['name', 'Name']];
   const consentLabel = { any: 'Any', subscribed: 'Subscribed', not_subscribed: 'Not subscribed', unsubscribed: 'Unsubscribed', pending: 'Pending', unmeasured: 'Not checked yet' };
@@ -6815,6 +6824,7 @@ const A = {
   // ── People and Overview ──────────────────────────────────────────────
   'people-stage': async ({ k, go }) => {
     S.stage = k || 'all'; S.kept = new Set(); S.person = null; S.plShow = 0;
+    if (S.stage === 'customers') S.peopleSub = 'customers'; else if (S.peopleSub === 'customers') S.peopleSub = 'affiliates';
     if (go) { S.peopleClassic = false; await goTab('people'); }
     render(); return null;
   },
@@ -7191,7 +7201,7 @@ const A = {
   'ask-clear': () => { ASK.history = []; ASK.answer = null; ASK.people = []; ASK.sources = []; ASK.error = null; renderAsk(); return null; },
   'ask-cust-notfit': async ({ k }) => { await markCustomers([k], 'not_fit'); if (ASK.customers[k]) ASK.customers[k].review = 'not_fit'; renderAsk(); return 'Marked not a fit. It is in Archive on Your customers.'; },
   'ask-cust-open': async ({ q }) => {
-    S.peopleSub = 'customers'; await goTab('people');
+    S.peopleSub = 'customers'; S.stage = 'customers'; S.peopleClassic = false; S.person = null; await goTab('people');
     const box = $('studioQ'); if (box) box.value = q || ''; S.find = q || ''; render(); return null;
   },
   'content-view': ({ v }) => { S.contentView = v === 'list' ? 'list' : 'tiles'; try { localStorage.setItem(CONTENT_VIEW_KEY, S.contentView); } catch { /* per viewer only */ } render(); return null; },

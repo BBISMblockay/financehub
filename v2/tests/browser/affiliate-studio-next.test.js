@@ -171,6 +171,9 @@ const MUTATIONS = {
   queuenewonly: ['/affiliates/studio-next.js', "    if (row.contact_email && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {", "    if (row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase() && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {"],
   plemaildrops: ['/affiliates/studio-next.js', "    S.affSel = new Set(ids);\n    // aff-email refuses", "    S.affSel = new Set(ids); S.plSel = new Set();\n    // aff-email refuses"],
   heldsaysaved: ['/affiliates/studio-next.js', "    if (queued === 'held') return", "    if (false) return"],
+  custchipscreen: ['/affiliates/studio-next.js', "  if (custChipOn()) { el.innerHTML = peopleList(rows, true); renderCustomers(); return; }", "  if (custChipOn()) { S.peopleClassic = true; S.peopleSub = 'customers'; renderPeople(); return; }"],
+  custchipnocount: ['/affiliates/studio-next.js', "  if (chipN) chipN.textContent = c.kpi?.customers == null ? '—' : num(c.kpi.customers);", ''],
+  peopletoolsall: ['/affiliates/studio-next.js', "${MANAGE ? btn('Add people', 'people-add') : ''}${btn('···', 'people-more'", "${btn('Affiliates and codes', 'people-classic', { k: 'affiliates' })}${MANAGE ? btn('Add people', 'people-add') : ''}${btn('···', 'people-more'"],
   copynocard: ['/affiliates/studio-next.js', "  if (!Array.isArray(S.d?.emailCopy) || !p?.id) return '';", "  return '';"],
   copyscopeone: ['/affiliates/studio-next.js', "    const pid = S.copyScope === 'all' ? null : p.id;\n    const row =", "    const pid = p.id;\n    const row ="],
   copystoresall: ['/affiliates/studio-next.js', "return x && x !== String(def ?? '').trim() ? x : null; };", "return x || null; };"],
@@ -302,7 +305,7 @@ const MUTATIONS = {
   // A chip swap rebuilds the body, so it must carry what is typed with it.
   // Your Customers (20261124030000).
   custeager: ['/affiliates/studio-next.js',
-    "  if (S.peopleSub === 'customers' && !c.loaded && !c.loading) queueMicrotask(() => loadCustomers());",
+    "  if ((S.peopleSub === 'customers' || custChipOn()) && !c.loaded && !c.loading) queueMicrotask(() => loadCustomers());",
     '  if (!c.loaded && !c.loading) queueMicrotask(() => loadCustomers());'],
   custgate: ['/affiliates/studio-next.js',
     "    if (spec.consentIsNull) q = q.is('email_consent_state', null);\n    else if (spec.consentState) q = q.eq('email_consent_state', spec.consentState);",
@@ -357,7 +360,7 @@ const MUTATIONS = {
     "            throw e;\n            id = must(await db.from('affiliate_prospects').select('id')"],
   // Find their social accounts (20261124170000).
   scanjoinbtn: ['/affiliates/studio-next.js', "{ disabled: running })", "{ disabled: false })"],
-  scannopoll: ['/affiliates/studio-next.js', "  if (c.scan?.status !== 'running' || S.peopleSub !== 'customers') return;", '  return;'],
+  scannopoll: ['/affiliates/studio-next.js', "  if (c.scan?.status !== 'running' || (S.peopleSub !== 'customers' && !custChipOn())) return;", '  return;'],
   scanfilters: ['/affiliates/studio-next.js', "filters: { sort: spec.sort, minOrders: spec.minOrders, consent: spec.consent, from: spec.from, to: c.to || null },", 'filters: {},'],
   // The scan is the company's: a program filter on its reads hides finds
   // when the person switches program, and a program in the press makes it
@@ -754,6 +757,12 @@ const homeReady = () => { const el = document.getElementById('homeBody'); return
 const toClassic = async (p, k) => {
   await p.click('#tabs [data-tab="people"]');
   await p.waitForFunction(() => !!document.querySelector('#peopleBody [data-act="people-more"], #peopleBody [data-act="people-line"], #peopleBody [data-act="person-close"]'), null, { timeout: 10000 }).catch(() => {});
+  // Your customers is a chip beside Everyone, opened in place.
+  if (k === 'customers') {
+    if (await p.$('#peopleBody [data-act="people-line"]')) await p.click('#peopleBody [data-act="people-line"]');
+    if (await p.$('#peopleBody [data-act="person-close"]')) await p.click('#peopleBody [data-act="person-close"]');
+    await p.click('#peopleBody [data-act="people-stage"][data-k="customers"]'); return;
+  }
   if (await p.$('#peopleBody [data-act="people-line"]')) { await p.click(`#peopleSubtabs [data-k="${k}"]`); return; }
   if (await p.$('#peopleBody [data-act="person-close"]')) await p.click('#peopleBody [data-act="person-close"]');
   const at = `#peopleBody [data-act="people-classic"][data-k="${k}"]`;
@@ -5093,9 +5102,17 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await uni.click('#tabs [data-tab="people"]');
       await uni.waitForSelector('#peopleTable', { timeout: 5000 });
       R.ok('the old sub-tabs are not on the one table', await uni.evaluate(() => document.getElementById('peopleSubtabs').hidden));
-      R.ok('Find creators and Your customers are in plain sight', !!(await uni.$('#peopleBody [data-act="people-classic"][data-k="discovery"]')) && !!(await uni.$('#peopleBody [data-act="people-classic"][data-k="customers"]')));
+      R.ok('Find creators is in plain sight', !!(await uni.$('#peopleBody .af-pl-tools [data-act="people-classic"][data-k="discovery"]')));
+      // Three buttons, the rest behind ··· (Blake 2026-12-15: "8>3 is good").
+      const toolActs = await uni.$$eval('#peopleBody .af-pl-tools [data-act]', (n) => n.map((b) => b.dataset.act));
+      R.eq(toolActs.join(','), 'people-classic,people-add,people-more', 'People has three buttons: Find creators, Add people, ···');
+      await uni.click('#peopleBody [data-act="people-more"]');
+      const moreActs = await uni.$$eval('#peopleMore [data-act]', (n) => n.map((b) => `${b.dataset.act}:${b.dataset.k || b.dataset.t || ''}`));
+      R.ok('··· holds Import reps, Affiliates and codes, Records and Program report', ['people-import:', 'people-classic:affiliates', 'go-tab:records', 'go-tab:overview'].every((x) => moreActs.includes(x)));
+      await uni.click('#peopleBody [data-act="people-more"]');
       const stages = await uni.$$eval('#peopleBody .af-stage', (n) => n.map((b) => [...b.children].map((c) => c.textContent.trim()).join(' ')));
       R.ok('stage chips count each stage', stages.includes('4 Everyone') && stages.includes('2 Found') && stages.includes('1 Reaching out') && stages.includes('1 Earning'));
+      R.ok('Your customers is a chip right after Everyone', /^\S+ Everyone$/.test(stages[0] || '') && / Your customers$/.test(stages[1] || ''));
       R.ok('every row names its program, as a tag', (await uni.$$('#peopleTable tbody .af-progtag')).length === 4);
       // A DM: the first press copies and opens, and marks nothing.
       await uni.evaluate(() => {
@@ -5300,6 +5317,14 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         return !!el && !el.hidden && /Lou Loyal/.test(el.textContent || '');
       }, null, { timeout: 5000 });
       if (process.env.CUST_SHOT) { await cu.setViewportSize({ width: 1280, height: 900 }); await (await cu.$('#customersBody')).screenshot({ path: process.env.CUST_SHOT }); }
+      // In place: the People chips stay above it, no separate screen.
+      R.ok('Your customers opens in place under the People chips', await cu.evaluate(() => !!document.querySelector('#peopleBody .af-stage.is-on[data-k="customers"]')
+        && !document.querySelector('#peopleBody [data-act="people-line"]') && !document.getElementById('peopleTable') && document.getElementById('peopleSubtabs').hidden));
+      R.ok('and its chip shows the customer count once read', await cu.evaluate(() => /^[\d,]+$/.test(document.querySelector('#peopleBody .af-stage[data-k="customers"] b')?.textContent.trim() || '')));
+      await cu.click('#peopleBody [data-act="people-stage"][data-k="all"]');
+      R.ok('Everyone brings the one table back and hides the customers', await cu.evaluate(() => !!document.getElementById('peopleTable') && document.getElementById('customersBody').hidden));
+      await cu.click('#peopleBody [data-act="people-stage"][data-k="customers"]');
+      await cu.waitForFunction(() => /Lou Loyal/.test(document.getElementById('customersBody')?.textContent || ''), null, { timeout: 5000 });
       const body = await text(cu, '#customersBody');
       R.has(body, 'Lou Loyal', 'the list renders, with the stored lowercase name cased back');
       R.has(body, '1,811', 'lifetime spend is shown');
