@@ -1,11 +1,11 @@
--- ── Today, the business cycle (20261215020000) ──
+-- ── Today, the business cycle (20261215023700) ──
 -- The hand-offs are declared SELECTs run as the reader; only a migration may write
 -- them. Reads catalogs only: a plain table reference resolves at PLAN time and
 -- would abort this file between a merge and its apply.
 select
   case
     when to_regclass('public.silo_area_handoffs') is null
-      then 'MISSING: silo_area_handoffs (20261215020000 not applied)'
+      then 'MISSING: silo_area_handoffs (20261215023700 not applied)'
     when not (select c.relrowsecurity from pg_class c where c.oid = to_regclass('public.silo_area_handoffs'))
       then 'BROKEN: silo_area_handoffs has RLS off'
     when exists (select 1 from pg_policy p where p.polrelid = to_regclass('public.silo_area_handoffs') and p.polcmd <> 'r')
