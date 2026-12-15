@@ -1824,8 +1824,11 @@ function personPage(rows, r) {
   const who = `<div class="af-person-head"><span class="af-list-thumb af-person-av">${photoAvatar({ name: r.name, email: r.email }, plPhoto(r))}</span><h2 class="af-person-name">${esc(r.name)}</h2>${pill(PEOPLE_STAGE_LABEL[r.stage] || r.stage, PL_TONE[r.stage])}${progTag(r.programId)}<span class="af-sub">${esc(sub)}</span><span class="af-grow"></span>${plButton(r)}</div>`;
   const bal = r.bal || {};
   const owed = a ? Number(bal.earned_cents || 0) - Number(bal.paid_cents || 0) : null;
-  const kpi = (label, v) => `<div class="bcn-kpi"><div class="bcn-kpi-label">${esc(label)}</div><div class="bcn-kpi-value">${v}</div></div>`;
-  const kpis = `<div class="bcn-kpi-band af-person-kpis">${kpi('Sales 30d', plMoney(r.s30, r))}${kpi('Orders 30d', a ? num(r.o30) : '—')}${kpi('Earned 30d', plMoney(r.e30, r))}${kpi('Owed now', plMoney(owed, r))}${kpi('Paid to date', plMoney(a ? Number(bal.paid_cents || 0) : null, r))}</div>`;
+  // The same metric cards as Overview and the program report.
+  const kpis = `<div class="af-ov-metrics af-home-kpis af-person-kpis">${[
+    ovMetricCard('Sales 30d', plMoney(r.s30, r), '', ''), ovMetricCard('Orders 30d', a ? num(r.o30) : '—', '', ''),
+    ovMetricCard('Earned 30d', plMoney(r.e30, r), '', ''), ovMetricCard('Owed now', plMoney(owed, r), '', ''),
+    ovMetricCard('Paid to date', plMoney(a ? Number(bal.paid_cents || 0) : null, r), '', '')].join('')}</div>`;
   const p = S.programs.find((x) => x.id === r.programId) || null;
   const apply = p?.intake_mode === 'open' && p.slug ? applyUrl(location.origin, CO, p.slug) : '';
   // The three links, by name: Invite (only this person), Apply (anyone, the
@@ -1938,7 +1941,8 @@ function renderHome() {
   const byAff = Object.fromEntries(rows.filter((r) => r.affiliate).map((r) => [r.affiliate.id, r]));
   const top = per.length ? per.map((x) => {
     const r = byAff[x.id];
-    return `<div class="af-kv"><span>${r ? who(r) : esc(x.aff?.display_name || '—')}${r?.code ? ` · <span class="af-mono">${esc(r.code)}</span>` : ''}</span><span>${SEES_MONEY ? moneyRound(x.sales, cur) : '—'} · ${num(x.orders)} order${x.orders === 1 ? '' : 's'}</span></div>`;
+    const name = r ? `<span class="af-list-who">${plThumb(r)}<span><button type="button" class="af-namebtn" data-act="person-open" data-k="${esc(r.key)}" data-go="1">${esc(r.name)}</button>${r.code ? `<div class="af-sub af-mono">${esc(r.code)}</div>` : ''}</span></span>` : esc(x.aff?.display_name || '—');
+    return `<div class="af-kv"><span>${name}</span><span>${SEES_MONEY ? moneyRound(x.sales, cur) : '—'} · ${num(x.orders)} order${x.orders === 1 ? '' : 's'}</span></div>`;
   }).join('') : '<span class="af-sub">No sales in the last 30 days.</span>';
   el.innerHTML = `${pressedLine()}<div id="peopleFlash"></div>${kpis}<div class="af-home-cols"><section class="af-block" id="needsYou"><h3>Needs you</h3>${needs}</section>
     <section class="af-block"><h3>From found to earning</h3>${bars}<h3 class="af-home-h">Top earners 30d</h3>${top}</section></div>`;
