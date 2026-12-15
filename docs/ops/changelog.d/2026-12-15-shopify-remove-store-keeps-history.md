@@ -12,11 +12,12 @@ is indexed on `connection_id`, and on production `shopify_order_lines` is
 3.09M rows / 2.7 GB, so the delete scanned it end to end — even for a review
 store with no orders at all.
 
-The four indexes are a manual step (`CREATE INDEX CONCURRENTLY`, outside a
-transaction, so it does not lock the nightly sync out of a 2.7 GB table), and
-migration `20261215020000` refuses to apply until they exist rather than leave
-a Remove that still times out. It then gives the four tables `on delete set
-null`, matching `shopify_customers` and `sync_jobs`, adding each constraint
+Migration `20261215020000` builds the four indexes itself and refuses to
+finish unless all four came out valid, rather than leave a Remove that still
+times out. A plain `CREATE INDEX` queues writes to those tables for the length
+of the build, which only SILO's own sync does; `CONCURRENTLY` would avoid that
+but cannot run inside a transaction, in the applier or in the Supabase SQL
+editor. It then gives the four tables `on delete set null`, matching `shopify_customers` and `sync_jobs`, adding each constraint
 `NOT VALID` and validating it separately so the scan does not hold a heavy
 lock. The imported sales stay and re-link if the store is connected again.
 

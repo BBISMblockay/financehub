@@ -28,7 +28,8 @@ select
       then 'BROKEN: a Shopify import table lost its connection_id foreign key'
     when (select count(*) from pg_index i
            join pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[0]
-          where i.indrelid in (to_regclass('public.shopify_orders'),
+          where i.indisvalid
+            and i.indrelid in (to_regclass('public.shopify_orders'),
                                to_regclass('public.shopify_order_lines'),
                                to_regclass('public.shopify_draft_orders'),
                                to_regclass('public.shopify_payouts'))

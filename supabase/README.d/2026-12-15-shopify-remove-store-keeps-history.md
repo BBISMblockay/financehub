@@ -13,27 +13,26 @@ find the referencing rows whatever the delete rule says, so the press died on
 `canceling statement due to statement timeout` even for a review store that
 had imported nothing. `SET NULL` on its own would have changed nothing.
 
-### The manual step, BEFORE the migration is applied
+### The indexes, which the migration builds itself
 
-`CREATE INDEX CONCURRENTLY` cannot run inside a transaction, which
-`scripts/lib/apply-migrations-core.mjs` refuses by design, and a plain
-`CREATE INDEX` would hold `SHARE` on 2.7 GB for the whole build and block the
-nightly sync's writes. So these are run by hand, one at a time, outside any
-transaction:
+A plain `CREATE INDEX` holds `SHARE` on each table for the length of its
+build: reads continue, and the only writes that queue are SILO's own Shopify
+sync, which retries. Nothing a merchant's storefront does touches these
+tables, so a few minutes of queued sync writes, once, is the cheaper trade
+than a by-hand step that must not be forgotten before the migration applies.
 
-```sql
-create index concurrently if not exists shopify_orders_connection_idx
-  on public.shopify_orders (connection_id);
-create index concurrently if not exists shopify_order_lines_connection_idx
-  on public.shopify_order_lines (connection_id);
-create index concurrently if not exists shopify_draft_orders_connection_idx
-  on public.shopify_draft_orders (connection_id);
-create index concurrently if not exists shopify_payouts_connection_idx
-  on public.shopify_payouts (connection_id);
-```
+`CREATE INDEX CONCURRENTLY` would avoid even that, but it cannot run inside a
+transaction — `scripts/lib/apply-migrations-core.mjs` refuses it by design,
+and the Supabase SQL editor wraps a pasted script in one too, so by hand is
+not a way around it either (`ERROR: 25001`, seen 2026-12-15).
+`supabase/queries/2026-12-15_shopify_connection_indexes.sql` holds the
+`CONCURRENTLY` form for anyone who would rather build them ahead of time
+through psql; `if not exists` then finds them.
 
-`20261215020000` **refuses to apply** until all four exist, rather than leave
-a Remove that still times out, and its error names the statements.
+Either way the migration **refuses to finish** unless all four exist and are
+`indisvalid`, rather than leave a Remove that still times out. An interrupted
+`CONCURRENTLY` build leaves an invalid index behind, and Postgres does not use
+one, so a name alone is not enough.
 
 ### What the migration then does
 
