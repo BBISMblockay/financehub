@@ -3011,7 +3011,9 @@ async function applyBlocks(said) {
   const parts = [];
   if (held) parts.push(`${held} order${held === 1 ? '' : 's'} held`);
   if (released) parts.push(`${released} back to earning`);
-  if (failed) parts.push(`${failed} program${failed === 1 ? '' : 's'} could not be applied`);
+  // A pass that did not finish is a failure, never a saved line: what it
+  // would have released or held is still owed (review of #1730).
+  if (failed) throw new Error(`${failed} program${failed === 1 ? '' : 's'} could not be applied${parts.length ? ` (${parts.join(', ')} so far)` : ''}. Press Apply now again.`);
   return `${said}${parts.length ? ` ${parts.join(', ')}.` : ''}`;
 }
 
