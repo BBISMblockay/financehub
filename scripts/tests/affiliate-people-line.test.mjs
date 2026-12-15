@@ -33,6 +33,7 @@ const MUTS = {
   aidouble: ['      if (email && !mailbox && aiSends) return null;\n', ''],
   samekey: ['key: prospect && prospect.program_id === a.program_id ? prospect.id : a.id', 'key: prospect ? prospect.id : a.id'],
   applypitch: ["row.prospect?.source === 'applied' && row.email ?", "false ?"],
+  nulllast: ['    if (x == null || y == null) return x == null && y == null ? i - j : (x == null ? 1 : -1);\n', ''],
 };
 const src = new URL('../../v2/affiliates/studio-next-core.js', import.meta.url);
 let modUrl = src.href;
@@ -46,7 +47,7 @@ if (MUT) {
   await writeFile(file, text.replace(from, to));
   modUrl = pathToFileURL(file).href;
 }
-const { peopleLine, personStage, lastTouch, nextStep, stageCounts } = await import(modUrl);
+const { peopleLine, personStage, lastTouch, nextStep, stageCounts, sortRowsBy } = await import(modUrl);
 
 let n = 0;
 const test = (name, fn) => { fn(); n += 1; console.log(`ok - ${name}`); };
@@ -118,6 +119,13 @@ test('the row button: email sends, a DM copies first and is marked by a second p
   // An applicant is invited, not pitched; one with no email is reached.
   assert.equal(nextStep({ stage: 'found', email: 'a@b.co', prospect: { source: 'applied' } }).act, 'invite');
   assert.equal(nextStep({ stage: 'found', email: null, prospect: { source: 'applied' } }).act, 'reach');
+});
+
+test('a column sort puts unknown values last in BOTH directions, ties in the list order', () => {
+  const rows = [{ k: 'a', at: '2026-12-02' }, { k: 'never', at: null }, { k: 'b', at: '2026-12-01' }, { k: 'c', at: '2026-12-02' }];
+  const key = (r) => r.at;
+  assert.deepEqual(sortRowsBy(rows, key, -1).map((r) => r.k), ['a', 'c', 'b', 'never']);
+  assert.deepEqual(sortRowsBy(rows, key, 1).map((r) => r.k), ['b', 'a', 'c', 'never']);
 });
 
 console.log(`${n} passed`);

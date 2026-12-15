@@ -20,6 +20,7 @@ import {
   attributionVerdict, BLOCK_KINDS, BLOCK_KIND_LABEL, BLOCK_MATCH_MODES, blockWhere,
   suggestionWhy, suggestionRule,
   PEOPLE_STAGES, PEOPLE_STAGE_LABEL, peopleLine, stageCounts, nextStep,
+  sortRowsBy,
 } from './studio-next-core.js';
 
 const $ = (id) => document.getElementById(id);
@@ -549,7 +550,13 @@ async function startMailSignIn(body) {
   } catch {
     throw new Error('SILO could not reach the sign-in service. Try again.');
   }
-  if (out.url) { location.assign(out.url); return; }
+  if (out.url) {
+    // The sign-in's return page is today's Studio; this sends it on to the
+    // testing page it was started from (index.html reads it, once, for 15
+    // min). Armed only now, when the sign-in really leaves for the provider.
+    try { sessionStorage.setItem('silo.affiliates.next', String(Date.now())); } catch { /* fine without */ }
+    location.assign(out.url); return;
+  }
   if (['needs_own_client', 'no_oauth', 'needs_key'].includes(out.code)) { location.assign('../silo-chat.html?tools=1'); return; }
   throw new Error(out.error || 'That sign-in could not be started.');
 }
@@ -1562,7 +1569,7 @@ const PANEL_OF = {
 // Where a panel's "no program yet" message goes, since People and Setup each
 // hold more than one body.
 const FIRST_BODY = { home: 'homeBody', overview: 'overviewBody', people: 'peopleBody', comms: 'outreachBody', share: 'shareBody', payouts: 'payoutsBody', program: 'programBody', records: 'recordsBody' };
-const PLACE_HOME = { comms: 'people', records: 'people', overview: 'home' };
+const PLACE_HOME = { records: 'people', overview: 'home' };
 const PANEL_RENDERERS = {
   home: [renderHome],
   overview: [renderOverview],
@@ -1734,8 +1741,23 @@ function plRows() {
 function plVisible(rows) {
   const words = findWords();
   const k = S.stage || 'all';
-  return rows.filter((r) => (k === 'all' ? r.stage !== 'closed' : r.stage === k || S.kept?.has(r.key))
-    && (!words.length || textHits(whoText(r.name, r.email, r.handle, r.code), words)));
+  const plat = S.plPlatform || '';
+  return plSorted(rows.filter((r) => (k === 'all' ? r.stage !== 'closed' : r.stage === k || S.kept?.has(r.key))
+    && (!words.length || textHits(whoText(r.name, r.email, r.handle, r.code), words))
+    && (!plat || plPlatform(r) === plat) && (!S.plEmail || !!r.email)));
+}
+// People's sortable columns (Blake's vet 2026-12-15). Unsorted is the line's
+// own order; a tie keeps it. A dash (unknown money) sorts last either way.
+const PL_STAGE_RANK = Object.fromEntries(['found', 'reaching', 'waiting', 'replied', 'joined', 'earning', 'closed'].map((k, i) => [k, i]));
+const PL_SORT = {
+  name: (r) => String(r.name || '').toLowerCase(),
+  stage: (r) => PL_STAGE_RANK[r.stage] ?? 99,
+  last: (r) => (r.last?.at ? String(r.last.at) : null),
+  s30: (r) => r.s30, e30: (r) => r.e30,
+};
+function plSorted(rows) {
+  const s = S.plSort; const f = s && PL_SORT[s.k];
+  return f ? sortRowsBy(rows, f, s.dir) : rows;
 }
 // Their photo where research or their portal has one; initials otherwise.
 const plPhoto = (r) => (r.affiliate ? affiliatePhotoUrl(r.affiliate, r.prospect?.evidence) : prospectPhotoUrl(r.prospect?.evidence));
@@ -1815,7 +1837,7 @@ function peopleList(rows) {
   const chips = `<div class="af-stages" role="group" aria-label="Stage">${chip('all', 'Everyone', all)}${PEOPLE_STAGES.map(([key, label]) => chip(key, label, n[key])).join('')}</div>`;
   // Discovery and customer search sit in plain sight (Blake 2026-12-15).
   const tools = `<div class="af-row af-pl-tools">${btn('Find creators', 'people-classic', { k: 'discovery' })}${btn('Your customers', 'people-classic', { k: 'customers' })}${btn('Affiliates and codes', 'people-classic', { k: 'affiliates' })}${MANAGE ? `${btn('Add people', 'people-add')}${btn('Import reps', 'people-import')}` : ''}${btn('···', 'people-more', {}, 'ghost', { title: 'More' })}</div>`;
-  const more = S.peopleMore ? `<div class="af-row af-pl-more" id="peopleMore">${PL_MORE.map(([key, label]) => btn(label, 'people-classic', { k: key }, 'ghost')).join('')}${btn('Message queue', 'go-tab', { t: 'comms' }, 'ghost')}${btn('Records', 'go-tab', { t: 'records' }, 'ghost')}${btn('Program report', 'go-tab', { t: 'overview' }, 'ghost')}</div>` : '';
+  const more = S.peopleMore ? `<div class="af-row af-pl-more" id="peopleMore">${PL_MORE.map(([key, label]) => btn(label, 'people-classic', { k: key }, 'ghost')).join('')}${btn('Records', 'go-tab', { t: 'records' }, 'ghost')}${btn('Program report', 'go-tab', { t: 'overview' }, 'ghost')}</div>` : '';
   const shown = plVisible(rows);
   const cap = S.plShow || PL_PAGE;
   const progCol = S.programs.length > 1;
@@ -1828,11 +1850,21 @@ function peopleList(rows) {
     <td class="bcn-num">${plMoney(r.s30, r, r.cur30)}</td>
     <td class="bcn-num">${plMoney(r.e30, r, r.cur30)}</td>
     <td class="af-pl-act">${plButton(r)}</td></tr>`).join('');
-  const head = `<tr><th>Person</th><th>Stage</th>${progCol ? '<th>Program</th>' : ''}<th>Code</th><th>Last touch</th><th class="bcn-num">Sales 30d</th><th class="bcn-num">Earned 30d</th><th></th></tr>`;
+  const sh = (key, label, cls = '') => {
+    const on = S.plSort?.k === key;
+    const arrow = on ? (S.plSort.dir > 0 ? '↑' : '↓') : '↕';
+    return `<th${cls ? ` class="${cls}"` : ''}${on ? ` aria-sort="${S.plSort.dir > 0 ? 'ascending' : 'descending'}"` : ''}><button type="button" class="af-th-sort${on ? ' is-on' : ''}" data-act="pl-sort" data-k="${key}" aria-label="Sort by ${esc(label)}">${esc(label)}<span aria-hidden="true">${arrow}</span></button></th>`;
+  };
+  const head = `<tr>${sh('name', 'Person')}${sh('stage', 'Stage')}${progCol ? '<th>Program</th>' : ''}<th>Code</th>${sh('last', 'Last touch')}${sh('s30', 'Sales 30d', 'bcn-num')}${sh('e30', 'Earned 30d', 'bcn-num')}<th></th></tr>`;
   const cols = progCol ? 8 : 7;
   const table = `<div class="af-pl-wrap"><table class="bcn-table af-pl" id="peopleTable"><thead>${head}</thead><tbody>${body || `<tr><td colspan="${cols}" class="af-sub">Nobody here right now.</td></tr>`}</tbody></table></div>`;
   const moreRows = shown.length > cap ? `<div class="af-row">${btn(`Show ${num(Math.min(PL_PAGE, shown.length - cap))} more`, 'people-show-more', {}, 'ghost')}<span class="af-muted">${num(shown.length)} in all</span></div>` : '';
-  return `${mailStripHtml()}${pressedLine()}<div id="peopleFlash" class="af-flash"></div>${tools}${more}${chips}${table}${moreRows}`;
+  // Platform and has-email filters, beside the chips. Platforms are the ones
+  // these people are on, never a fixed list.
+  const plats = [...new Set(rows.map(plPlatform).filter(Boolean))].sort();
+  const seg = (on, act, data, label) => `<button type="button" class="af-seg-btn${on ? ' is-on' : ''}" data-act="${act}"${Object.entries(data).map(([a, v]) => ` data-${a}="${esc(v)}"`).join('')} aria-pressed="${on}">${esc(label)}</button>`;
+  const filters = `<div class="af-row af-pl-filters" id="peopleFilters">${plats.length > 1 ? `<div class="af-seg" role="group" aria-label="Platform">${seg(!S.plPlatform, 'pl-platform', { k: '' }, 'All platforms')}${plats.map((x) => seg(S.plPlatform === x, 'pl-platform', { k: x }, x)).join('')}</div>` : ''}<div class="af-seg" role="group" aria-label="Email">${seg(!!S.plEmail, 'pl-email', {}, 'Has email')}</div></div>`;
+  return `${mailStripHtml()}${pressedLine()}<div id="peopleFlash" class="af-flash"></div>${tools}${more}${chips}${filters}${table}${moreRows}`;
 }
 // One person, as a page: everything about them in one place, and Prev / Next
 // through the chip they were opened from (Blake 2026-12-15).
@@ -6656,6 +6688,15 @@ const A = {
     if (go) { S.peopleClassic = false; await goTab('people'); }
     render(); return null;
   },
+  'pl-sort': ({ k }) => {
+    // First press sorts the way a person reads that column (names A-Z, most
+    // sales first); a second press flips it.
+    const first = k === 'name' || k === 'stage' ? 1 : -1;
+    S.plSort = S.plSort?.k === k ? { k, dir: -S.plSort.dir } : { k, dir: first };
+    S.plShow = 0; render(); return null;
+  },
+  'pl-platform': ({ k }) => { S.plPlatform = k || ''; S.plShow = 0; render(); return null; },
+  'pl-email': () => { S.plEmail = !S.plEmail; S.plShow = 0; render(); return null; },
   'people-more': () => { S.peopleMore = !S.peopleMore; render(); return null; },
   'people-show-more': () => { S.plShow = (S.plShow || PL_PAGE) + PL_PAGE; render(); return null; },
   'people-classic': async ({ k }) => { S.peopleSub = ['discovery', 'customers'].includes(k) ? k : 'affiliates'; S.peopleClassic = true; S.peopleMore = false; await goTab('people'); render(); return null; },

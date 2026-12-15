@@ -162,6 +162,11 @@ const assert = require('node:assert/strict');
 const R = createReporter('affiliate-studio-next');
 
 const MUTATIONS = {
+  nextarmearly: ['/affiliates/studio-next.js', "  if (out.url) {\n    // The sign-in's return page", "  try { sessionStorage.setItem('silo.affiliates.next', '1'); } catch { /* x */ }\n  if (out.url) {\n    // The sign-in's return page"],
+  nextnoreturn: ['/affiliates/index.html', "location.replace('studio-next.html' + location.search + location.hash)", 'void 0'],
+  plnosort: ['/affiliates/studio-next.js', '  const s = S.plSort; const f = s && PL_SORT[s.k];', '  const s = S.plSort; const f = null;'],
+  plnoemail: ['/affiliates/studio-next.js', ' && (!S.plEmail || !!r.email)', ''],
+  plnoplat: ['/affiliates/studio-next.js', '    && (!plat || plPlatform(r) === plat)', '    '],
   // ── Email current affiliates (20261214230000) ──
   amnopaypal: ['/affiliates/studio-next.js', "  return pay ? { email: pay, paypal: true } : { email: '', paypal: false };", "  return { email: '', paypal: false };"],
   ampaused: ['/affiliates/studio-next.js', "for (const a of amPeople()) if (a.status === 'active') S.amSel.add(a.id);", "for (const a of amPeople()) S.amSel.add(a.id);"],
@@ -744,6 +749,8 @@ const toFindCreators = (p) => toClassic(p, 'discovery').catch(() => {});
 // ··· (and Overview), never from a tab of their own.
 const openPlace = async (p, k) => {
   await closeDialog(p);
+  // The Message queue is a tab of its own (Blake's vet, 2026-12-15).
+  if (k === 'comms') { await p.click('#tabs [data-tab="comms"]'); return; }
   await p.click('#tabs [data-tab="people"]');
   if (await p.$('#peopleBody [data-act="people-line"]')) await p.click('#peopleBody [data-act="people-line"]');
   if (await p.$('#peopleBody [data-act="person-close"]')) await p.click('#peopleBody [data-act="person-close"]');
@@ -956,7 +963,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     }
     // Five tabs (Blake 2026-12-15): Overview, People, Money, Share, Settings.
     // The Message queue, Records and the program report open from People.
-    R.eq(await page.evaluate(() => [...document.querySelectorAll('#tabs [data-tab]')].map((b) => b.childNodes[0].textContent.trim())), ['Overview', 'People', 'Money', 'Share', 'Settings'], 'the page has five tabs, Overview first');
+    R.eq(await page.evaluate(() => [...document.querySelectorAll('#tabs [data-tab]')].map((b) => b.childNodes[0].textContent.trim())), ['Overview', 'People', 'Message queue', 'Money', 'Share', 'Settings'], 'the page has six tabs, Overview first, the Message queue its own tab');
     R.ok('nothing on the page folds open', !(await page.$('details')));
     R.ok('the Ask SILO bar is behind the header ···', await page.evaluate(() => document.getElementById('askBar')?.hidden === true && !!document.getElementById('btnAskToggle')));
     await openPlace(page, 'overview');
@@ -4165,6 +4172,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await nm2.waitForFunction(() => /vendor said no/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
       const ask = await nm2.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.name === 'mcp-oauth-start').map((c) => c.body));
       R.eq(ask, [{ slug: 'mailco', from: 'affiliates' }], 'Connect starts that vendor\'s sign-in, returning to Studio');
+      R.ok('a sign-in that never started arms no return to the testing page', !(await nm2.evaluate(() => sessionStorage.getItem('silo.affiliates.next'))));
       await nm2.close();
 
       // Signed out at the vendor: the strip says so, Sign in goes back to the
@@ -4899,6 +4907,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       const uni = await suite.open('/v2/affiliates/studio-next.html', uniTables, { landing: 'home', rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
       uni.on('pageerror', (e) => errors.push(e.message));
       R.ok('Studio opens on Overview', await uni.evaluate(() => document.querySelector('#tabs .bcn-tab--active')?.dataset.tab === 'home'));
+      R.ok('the Message queue tab counts what waits in it', /\d/.test(await uni.evaluate(() => document.querySelector('#tabs [data-tab="comms"] .af-tab-count')?.textContent || '')));
       const home = await text(uni, '#homeBody');
       R.eq(await uni.$$eval('#homeKpis .af-ov-metric', (n) => n.length), 5, 'Overview leads with five numbers');
       R.has(home, 'Needs you', 'Overview lists what needs a person');
@@ -4968,6 +4977,34 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         return reads.length > 0 && reads.every((q) => /\bprogram_id\b/.test(q.columns));
       })));
       if (process.env.UNIFY_SHOT) await uni.screenshot({ path: `${process.env.UNIFY_SHOT}/4-people-two-programs.png`, fullPage: true });
+      // Sorting and the platform / has-email filters (Blake's vet 2026-12-15).
+      const keys = () => uni.$$eval('#peopleTable tbody tr[data-key]', (n) => n.map((r) => r.dataset.key));
+      await uni.click('#peopleFilters [data-act="pl-email"]');
+      await uni.waitForFunction(() => document.querySelectorAll('#peopleTable tbody tr[data-key]').length === 2, null, { timeout: 5000 }).catch(() => {});
+      const withEmail = await keys();
+      R.ok('Has email shows only the people with an email', withEmail.length === 2 && withEmail.includes('p-app') && !withEmail.includes('p-dm') && !withEmail.includes('p-nobuy'));
+      await uni.click('#peopleFilters [data-act="pl-email"]');
+      await uni.click('#peopleFilters [data-act="pl-platform"][data-k="TikTok"]');
+      await uni.waitForFunction(() => document.querySelectorAll('#peopleTable tbody tr[data-key]').length === 1, null, { timeout: 5000 }).catch(() => {});
+      R.eq(await keys(), ['p-nobuy'], 'a platform shows the people on it only');
+      await uni.click('#peopleFilters [data-act="pl-platform"][data-k=""]');
+      await uni.click('#peopleTable [data-act="pl-sort"][data-k="name"]');
+      await uni.waitForFunction(() => !!document.querySelector('#peopleTable th[aria-sort="ascending"]'), null, { timeout: 5000 }).catch(() => {});
+      const names = await uni.$$eval('#peopleTable tbody tr[data-key] .af-namebtn', (n) => n.map((b) => b.textContent.trim()));
+      R.ok('a header sorts the list, names A to Z', names.length === 4 && names.join('|') === [...names].sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase())).join('|'));
+      await uni.click('#peopleTable [data-act="pl-sort"][data-k="name"]');
+      const back = await uni.$$eval('#peopleTable tbody tr[data-key] .af-namebtn', (n) => n.map((b) => b.textContent.trim()));
+      R.eq(back, [...names].reverse(), 'and a second press flips it');
+      // A Gmail sign-in started here comes back to today's Studio (the
+      // callback's fixed return page), which sends it on, result and all.
+      await uni.evaluate(() => sessionStorage.setItem('silo.affiliates.next', String(Date.now())));
+      await uni.goto(new URL('/v2/affiliates/index.html?mcp=connected', uni.url()).href);
+      await uni.waitForURL(/studio-next\.html\?mcp=connected/, { timeout: 8000 }).catch(() => {});
+      R.ok('a sign-in started on the testing page lands back on it, with its result', /studio-next\.html\?mcp=connected/.test(uni.url()));
+      await uni.evaluate(() => sessionStorage.setItem('silo.affiliates.next', String(Date.now() - 60 * 60 * 1000)));
+      await uni.goto(new URL('/v2/affiliates/index.html', uni.url()).href);
+      await uni.waitForTimeout(800);
+      R.ok('an old, abandoned sign-in does not move anybody off today\'s Studio', /\/affiliates\/index\.html/.test(uni.url()));
       await uni.close();
     }
     // Inbound: someone who found the brand and applied waits on Outreach, not in People.
@@ -4977,7 +5014,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await inb.click('#tabs [data-tab="people"]');
     if (await inb.$('#peopleBody [data-act="people-line"]')) await inb.click('#peopleBody [data-act="people-line"]');
     await inb.click('#peopleBody [data-act="people-more"]');
-    R.has(await text(inb, '#peopleMore'), 'Message queue', 'Outreach is the Message queue, under People ···');
+    R.ok('the Message queue is a tab of its own, not under People ···', !!(await inb.$('#tabs [data-tab="comms"]')) && !(await text(inb, '#peopleMore')).includes('Message queue'));
     await toFindCreators(inb);
     await closeDialog(inb);
     await openPlace(inb, 'comms');
