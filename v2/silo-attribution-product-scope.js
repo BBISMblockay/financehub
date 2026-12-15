@@ -54,13 +54,34 @@ export function sanitizeCategory(raw) {
   return s;
 }
 
-/** The categories a person can pick, from the company's own catalogue. */
-export function productTypesQuery(companyId) {
-  if (!ISO_UUID.test(companyId)) throw Error('Invalid product-scope filters');
-  return `select distinct nullif(trim(product_type), '') as product_type
-from public.products_master
-where company_entity_id='${companyId}'::uuid
-  and nullif(trim(product_type), '') is not null
+/** The categories a person can pick.
+ *
+ * They come from the ORDER LINES -- the rows the filter actually matches -- not from the
+ * catalogue. Measured on production 2026-12-15: the catalogue (`products_master`) holds 132
+ * types for Baseballism and the order lines hold 91, and only 86 are the same word. The
+ * catalogue says `T-Shirt`; every line of the 345,549 that sell one says `T-Shirts`. So the
+ * control offered a value that could not match, the match spent 2.5s warm (over the 8s
+ * statement timeout cold) probing 69,754 orders, and came back with nothing. A filter whose
+ * options come from somewhere other than the data it filters is a filter that can be empty by
+ * construction.
+ *
+ * Reading them is not a `select distinct` over 2.6M lines (8.4s, measured 2026-12-11): it is a
+ * LOOSE INDEX SCAN -- one index probe for the first type, then one more for each next type --
+ * over `shopify_order_lines_co_conn_type_order_idx` (20261215). 91 types, 91 probes.
+ */
+export function productTypesQuery(companyId, connectionId) {
+  if (!ISO_UUID.test(companyId) || !ISO_UUID.test(connectionId)) throw Error('Invalid product-scope filters');
+  const scope = `l.company_entity_id='${companyId}'::uuid and l.connection_id='${connectionId}'::uuid`;
+  return `with recursive walk as (
+  select (select min(l.product_type) from public.shopify_order_lines l
+          where ${scope} and l.product_type is not null) as product_type
+  union all
+  select (select min(l.product_type) from public.shopify_order_lines l
+          where ${scope} and l.product_type > walk.product_type)
+  from walk where walk.product_type is not null
+)
+select product_type from walk
+where nullif(trim(product_type), '') is not null
 order by 1`;
 }
 
@@ -68,6 +89,29 @@ order by 1`;
  * The period's orders whose lines match a title and/or category, as ONE row:
  * the count, and the ids themselves only while the answer is worth carrying.
  * Returns null when neither filter is set — the caller keeps the full report.
+ *
+ * TWO SHAPES, because the two filters have opposite cost.
+ *
+ * A CATEGORY is an equality on an indexed column, so it is read from the LINES side first:
+ * `shopify_order_lines_co_conn_type_order_idx` (20261215) answers "which orders ever bought
+ * this type" with an index-only scan, and the period -- read inside the query from the same day
+ * ledger the report reads -- narrows it by a hash join. Measured on production, Baseballism's
+ * largest store: 6.8s as a filtered read of the connection's 2.5M lines, 23k cost as an
+ * index-only scan. The period's size stops mattering, so a category filter over a year is the
+ * same shape as over a week.
+ *
+ * A TITLE is `ilike '%…%'`, which no btree answers, and driving it from the trgm index is worse
+ * (22.5s for "hoodie" on a 30-day window, measured 2026-12-11: 221,657 matching lines and a
+ * lossy bitmap heap scan). It stays PERIOD-FIRST -- one index probe per order in the range --
+ * which is 1.3-3.9s for a month and 40.5s for a year, so that path keeps the size gate below.
+ *
+ * With BOTH, the category runs first and the title is then checked on the orders that survived,
+ * which is a handful of probes rather than a scan.
+ *
+ * Titles for the Orders tab's Product column are read LAST and only when there are few enough to
+ * be worth reading: the `(select n from stats) <= MAX_SAMPLE_TITLES` gate is an uncorrelated
+ * scalar subquery, which Postgres turns into a one-time filter, so above the cap the probes
+ * never run at all.
  */
 export function matchingOrdersQuery(companyId, connectionId, { start = '', end = '', title = '', category = '' } = {}) {
   if (!ISO_UUID.test(companyId) || !ISO_UUID.test(connectionId)) throw Error('Invalid product-scope filters');
@@ -75,48 +119,75 @@ export function matchingOrdersQuery(companyId, connectionId, { start = '', end =
   const cat = sanitizeCategory(category);
   if (!q && !cat) return null;
   if (!ISO_DAY.test(start) || !ISO_DAY.test(end)) throw Error('Invalid product-scope period');
-  const predicates = [];
-  if (q) predicates.push(`l.title ilike '%${escIlike(q)}%' escape '\\'`);
-  if (cat) predicates.push(`l.product_type = '${escLiteral(cat)}'`);
-  // The period is read where the report reads it, so the browser sends no order
-  // id list and the query cannot grow with the number of orders.
-  // `size` reads only the day rows, so it is cheap (212ms over a year), and the
-  // period CTE is gated on it: an uncorrelated scalar subquery becomes a
-  // one-time filter, so when the range is too big the join never runs at all.
-  // `capped` stops the aggregation at the cap instead of building an array of
-  // every match and discarding it in the CASE.
-  return `with size as (
+  const scope = `l.company_entity_id='${companyId}'::uuid and l.connection_id='${connectionId}'::uuid`;
+  const titlePredicate = q ? `l.title ilike '%${escIlike(q)}%' escape '\\'` : '';
+  const categoryPredicate = cat ? `l.product_type = '${escLiteral(cat)}'` : '';
+  // `size` reads only the day rows (9ms for a month, 212ms for a year), and it is reported back
+  // whatever the shape: the page says how many orders the range holds when it refuses.
+  const size = `size as (
   select coalesce(sum(jsonb_array_length(d.ledger)), 0)::int as n
   from public.shopify_attribution_days d
   where d.company_entity_id='${companyId}'::uuid
     and d.connection_id='${connectionId}'::uuid
     and d.day between '${start}'::date and '${end}'::date
-), period as (
+)`;
+  // The period, read where the report reads it, so the browser sends no order id list and the
+  // query cannot grow with the number of orders. Gated on `size` ONLY on the title-only path,
+  // where the cost is one probe per order in the range; the category path does not care.
+  const period = (gated) => `period as (
   select distinct (jsonb_array_elements(d.ledger) ->> 'order_id') as order_id
   from public.shopify_attribution_days d
   where d.company_entity_id='${companyId}'::uuid
     and d.connection_id='${connectionId}'::uuid
-    and d.day between '${start}'::date and '${end}'::date
-    and (select n from size) <= ${MAX_PERIOD_ORDERS}
-), matched as materialized (
-  select l.order_id, min(l.title) as title, min(l.product_type) as product_type
-  from public.shopify_order_lines l
-  join period p on p.order_id = l.order_id
-  where l.company_entity_id='${companyId}'::uuid
-    and l.connection_id='${connectionId}'::uuid
-    and ${predicates.join(' and ')}
-  group by l.order_id
-), stats as (
+    and d.day between '${start}'::date and '${end}'::date${gated ? `
+    and (select n from size) <= ${MAX_PERIOD_ORDERS}` : ''}
+)`;
+  const tail = (tooWide) => `, stats as (
   select count(*)::int as n from matched
 ), capped as (
-  select order_id, title from matched order by order_id limit ${MAX_SCOPED_ORDERS + 1}
+  select order_id from matched order by order_id limit ${MAX_SCOPED_ORDERS + 1}
+), titles as (
+  select c.order_id,
+         (select min(l.title) from public.shopify_order_lines l
+          where ${scope} and l.order_id = c.order_id${categoryPredicate ? ` and ${categoryPredicate}` : ''}${titlePredicate ? ` and ${titlePredicate}` : ''}) as title
+  from capped c
+  where (select n from stats) <= ${MAX_SAMPLE_TITLES}
 )
 select (select n from size) as period_orders,
+       ${tooWide} as too_wide,
        (select n from stats) as matched_orders,
        case when (select n from stats) <= ${MAX_SCOPED_ORDERS}
             then (select array_agg(order_id order by order_id) from capped) end as order_ids,
        case when (select n from stats) <= ${MAX_SAMPLE_TITLES}
-            then (select array_agg(title order by order_id) from capped) end as titles`;
+            then (select array_agg(title order by order_id) from titles) end as titles`;
+
+  if (!cat) {
+    // Title only: period-first, and the range's own size is what decides whether it can run.
+    return `with ${size}, ${period(true)}, matched as materialized (
+  select l.order_id
+  from public.shopify_order_lines l
+  join period p on p.order_id = l.order_id
+  where ${scope}
+    and ${titlePredicate}
+  group by l.order_id
+)${tail(`(select n from size) > ${MAX_PERIOD_ORDERS}`)}`;
+  }
+  // Category (with or without a title): the lines side first, through the type index.
+  return `with ${size}, ${period(false)}, lines as materialized (
+  select distinct l.order_id
+  from public.shopify_order_lines l
+  where ${scope}
+    and ${categoryPredicate}
+), matched as materialized (
+  select p.order_id
+  from period p
+  join lines on lines.order_id = p.order_id${titlePredicate ? `
+  where exists (
+    select 1 from public.shopify_order_lines l
+    where ${scope} and l.order_id = p.order_id
+      and ${categoryPredicate} and ${titlePredicate}
+  )` : ''}
+)${tail('false')}`;
 }
 
 /** Rebuild channel rollups from a filtered order list. Net is the sum of those
@@ -180,7 +251,9 @@ export async function loadProductMatches(db, companyId, connectionId, period, fi
   // whole good report over a filter that was merely too broad.
   // Too wide a date range is its own refusal, and it is NOT "no matches": the
   // query skipped the join, so matched is 0 whatever the filter would have hit.
-  if (periodOrders > MAX_PERIOD_ORDERS) {
+  // too_wide is the QUERY's own answer, not a comparison repeated here: only the title-only
+  // shape gates on the range, so a category filter over a long range is served, not refused.
+  if (row.too_wide === true) {
     return { active: false, tooWide: true, periodOrders, matched: null, orderIds: new Set(), hits: [] };
   }
   if (!Array.isArray(row.order_ids)) return { active: false, tooMany: true, matched, orderIds: new Set(), hits: [] };
@@ -194,10 +267,11 @@ export async function loadProductMatches(db, companyId, connectionId, period, fi
   };
 }
 
-export async function loadProductTypes(db, companyId) {
-  const { data, error } = await db.rpc('chat_run_readonly_query', { query: productTypesQuery(companyId), p_offset: 0 });
+export async function loadProductTypes(db, companyId, connectionId) {
+  const { data, error } = await db.rpc('chat_run_readonly_query', { query: productTypesQuery(companyId, connectionId), p_offset: 0 });
   if (error) throw error;
   if (!Array.isArray(data)) throw Error('Unexpected product-scope result');
-  // chat_run_readonly_query pages at 1000; a catalogue's own types fit in one page.
+  // chat_run_readonly_query pages at 1000; a store's own types fit in one page (91 on the
+  // largest store measured).
   return [...new Set(data.map((r) => r?.product_type).filter(Boolean))].sort();
 }

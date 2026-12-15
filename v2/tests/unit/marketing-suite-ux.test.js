@@ -146,11 +146,19 @@ r.test('Category list is the control\'s own data, and the match takes a period',
   if (!/addEventListener\('pointerdown',ensureProductTypes\)/.test(report)) {
     throw new Error('the category list must be read when the control is opened');
   }
-  if (!scope.includes('export function productTypesQuery(companyId)')) {
-    throw new Error('productTypesQuery takes the company alone');
+  if (!scope.includes('export function productTypesQuery(companyId, connectionId)')) {
+    throw new Error('productTypesQuery takes the company AND the store whose lines it reads');
   }
-  if (!/from public\.products_master/.test(scope) || /distinct[\s\S]{0,200}shopify_order_lines/.test(scope)) {
-    throw new Error('the category list comes from the catalogue, not a scan of the order lines');
+  // 2026-12-15: it used to come from products_master, which on Blake's store offers "T-Shirt"
+  // while every line that sells one says "T-Shirts" -- a control that cannot match, and 2.5s
+  // to 8s spent finding that out. It comes from the lines, as a loose index scan, never a
+  // distinct over them (2.6M rows, 8.4s).
+  const types = scope.slice(scope.indexOf('export function productTypesQuery'), scope.indexOf('export function matchingOrdersQuery'));
+  if (!/from public\.shopify_order_lines/.test(types) || /products_master/.test(types)) {
+    throw new Error('the category list comes from the order lines the filter matches');
+  }
+  if (!/with recursive walk/.test(types) || /select distinct/.test(types)) {
+    throw new Error('the category list is a loose index scan, not a distinct over every line');
   }
   // The match reads the period inside the query; a list of order ids is what made it 172 calls.
   if (/matchProducts\(\{[^}]*orderIds/.test(report) || /loadProductMatches\([^)]*orderIds/.test(page)) {

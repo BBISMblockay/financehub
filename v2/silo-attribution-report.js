@@ -147,7 +147,7 @@ export async function loadRows(db,companyId,connectionId,start,end,windowDays,on
 // (silo-attribution-product-scope.js). Without them the Product / Category
 // controls stay idle and the full report draws as before. `matchProducts` takes
 // the PERIOD, not a list of order ids: one query for the whole window. The
-// category list is read on first use of the control, never during a load.
+// category list is read on first use of the control, never during a load, and once per store.
 export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProducts=null,listProductTypes=null}) {
   let report=null,fullReport=null,priorReport=null,priorUnavailable=false,scopeNotice='',page=0,sequence=0,productTypes=[];
   const $=id=>root.querySelector('#'+id),money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:report.currency}).format(n/100);
@@ -481,12 +481,15 @@ export function mountReport(root,{load,evidence,journeys,spend,ai=null,matchProd
   // The category list is the CONTROL'S OWN data: nothing on the page needs it until somebody
   // opens the control. Reading it during every load cost a 2.6M-row scan on a live store
   // (8.4s, measured 2026-12-11), so it is read on first use and never inside a load.
-  let typesLoaded=false;
+  // Read PER STORE, not once: the types are the chosen store's own order lines, so a workspace
+  // with two stores must not offer one store's categories while reporting on the other.
+  let typesFor=null;
   async function ensureProductTypes(){
-    if(!listProductTypes||typesLoaded)return;
-    typesLoaded=true;
-    try{productTypes=await listProductTypes();fillCategoryOptions(productTypes);}
-    catch{typesLoaded=false;/* a miss leaves "All categories" and tries again next time */}
+    const connectionId=$('store')?.value||'';
+    if(!listProductTypes||!connectionId||typesFor===connectionId)return;
+    typesFor=connectionId;
+    try{productTypes=await listProductTypes({connectionId});fillCategoryOptions(productTypes);}
+    catch{typesFor=null;/* a miss leaves "All categories" and tries again next time */}
   }
   if($('category')){
     $('category').addEventListener('pointerdown',ensureProductTypes);

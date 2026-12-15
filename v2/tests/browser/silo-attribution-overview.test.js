@@ -55,19 +55,21 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
     // ledger read. One row: the count, and the ids only while the answer is worth carrying.
     // lineFixture gives the store two matching orders; manyLines answers past the cap, which
     // is the only way to reach the refusal.
-    :/shopify_order_lines/.test(args&&args.query||'')?(()=>{
-      window.orderLineQueries.push(String(args&&args.query||''));
-      if(!window.lineFixture)return [{period_orders:8,matched_orders:0,order_ids:[],titles:[]}];
-      // A range too wide to match: the query measures the range, skips the join and reports
-      // the size, so matched_orders is 0 and that is NOT "no matches".
-      if(window.widePeriod)return [{period_orders:400000,matched_orders:0,order_ids:null,titles:null}];
-      if(window.manyLines)return [{period_orders:8,matched_orders:30000,order_ids:null,titles:null}];
-      return [{period_orders:8,matched_orders:2,order_ids:['1','2'],titles:['Synthetic tee','Synthetic tee']}];
-    })()
-    // The category list: the company's own catalogue, read only when somebody opens the control.
-    :/products_master/.test(args&&args.query||'')?(()=>{
+    // The category list: the store's own order-line types, read only when somebody opens the
+    // control. It reads the same table the match does, so it is routed on its own shape -- a
+    // loose index scan -- and must be matched BEFORE the match query below.
+    :/with recursive walk/.test(args&&args.query||'')?(()=>{
       window.productTypeQueries.push(String(args&&args.query||''));
       return window.lineFixture?[{product_type:'Hats'},{product_type:'Tees'}]:[];
+    })()
+    :/shopify_order_lines/.test(args&&args.query||'')?(()=>{
+      window.orderLineQueries.push(String(args&&args.query||''));
+      if(!window.lineFixture)return [{period_orders:8,too_wide:false,matched_orders:0,order_ids:[],titles:[]}];
+      // A range too wide to match: the query measures the range, skips the join and says so
+      // itself, so matched_orders is 0 and that is NOT "no matches".
+      if(window.widePeriod)return [{period_orders:400000,too_wide:true,matched_orders:0,order_ids:null,titles:null}];
+      if(window.manyLines)return [{period_orders:8,too_wide:false,matched_orders:30000,order_ids:null,titles:null}];
+      return [{period_orders:8,too_wide:false,matched_orders:2,order_ids:['1','2'],titles:['Synthetic tee','Synthetic tee']}];
     })()
     :String(args&&args.query||'').includes('jsonb_array_elements(d.ledger)')?(window.emptyFixture?[]:[{chunk:0,rows:fixture.rows}])
     // The journey read answers with ONE row: the five fields classify() reads, once per distinct
@@ -475,20 +477,48 @@ const fs=require('fs'),path=require('path'),http=require('http'),assert=require(
     'a whole load reads the category list zero times (saw '+JSON.stringify(probeLog)+')');
   assert.deepEqual(await page.evaluate(()=>window.orderLineQueries.slice()),[],
     'and an idle product filter asks nothing of the order lines');
-  // Opening the control is what reads its data, once, from the company's own catalogue.
+  // Opening the control is what reads its data, once, from the store's own order lines.
   const openCategory=()=>page.evaluate(()=>{
    const sel=document.querySelector('#category');
    sel.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true}));
    sel.dispatchEvent(new FocusEvent('focus',{bubbles:false}));
   });
+  await page.evaluate(()=>{window.lineFixture=true;});
   await openCategory();
   await page.waitForFunction(()=>window.productTypeQueries.length>0,null,{timeout:20000});
   // Opening it again reads nothing: the list belongs to the store, not to this press.
   await openCategory();await page.waitForTimeout(250);
   const typeQueries=await page.evaluate(()=>window.productTypeQueries.slice());
   assert.equal(typeQueries.length,1,'read once, not once per open');
+  assert.deepEqual(await page.evaluate(()=>[...document.querySelector('#category').options].map(o=>o.value)),
+    ['all','Hats','Tees'],'and the control offers exactly what the read returned');
   assert.ok(!/unnest\(array\[/.test(typeQueries[0]),'the list carries no order id list');
-  assert.ok(!/shopify_order_lines/.test(typeQueries[0]),'and does not scan the order lines for it');
+  // The list comes from the rows the filter MATCHES. Reading it from the catalogue is what
+  // offered Blake "T-Shirt" when every line says "T-Shirts" (2026-12-15), so a filter he
+  // picked from the control could not match and took 2.5s-8s to say so.
+  assert.ok(/shopify_order_lines/.test(typeQueries[0]),'the list is the order lines\' own types');
+  assert.ok(!/products_master/.test(typeQueries[0]),'never the catalogue, which disagrees with them');
+  // And read as a loose index scan -- one probe per type -- not a distinct over every line
+  // (2.6M rows, 8.4s, measured 2026-12-11).
+  assert.ok(/with recursive walk/.test(typeQueries[0])&&!/select distinct/.test(typeQueries[0]),
+    'read one type at a time through the index, not scanned');
+
+  // ---- A category the control offers is a category the match reads (2026-12-15) -----------
+  // Picking one must issue the shape that reads the LINES first, through
+  // shopify_order_lines_co_conn_type_order_idx, and narrow by the period: period-first is one
+  // index probe per order in the range, which is the timeout Blake photographed.
+  await page.evaluate(()=>{window.orderLineQueries.length=0;});
+  await page.evaluate(()=>{const c=document.querySelector('#category');c.value='Tees';c.dispatchEvent(new Event('change',{bubbles:true}));});
+  await page.waitForFunction(()=>window.orderLineQueries.length>0,null,{timeout:20000});
+  await page.waitForFunction(()=>!document.querySelector('#load').disabled,null,{timeout:20000});
+  const catQuery=(await page.evaluate(()=>window.orderLineQueries.slice()))[0];
+  assert.ok(/lines as materialized/.test(catQuery),'the category is read from the lines side');
+  assert.ok(catQuery.indexOf('lines as materialized')<catQuery.indexOf('matched as materialized'),
+    'and the period narrows it, not the other way round');
+  assert.ok(/product_type = 'Tees'/.test(catQuery),'with the value the control offered');
+  assert.match(await page.locator('#scopechips').innerText(),/Category · Tees/,'and the chip says so');
+  await page.evaluate(()=>{const c=document.querySelector('#category');c.value='all';c.dispatchEvent(new Event('change',{bubbles:true}));});
+  await page.waitForFunction(()=>!document.querySelector('#load').disabled,null,{timeout:20000});
 
   // ---- A refusal outlives the load that produced it (2026-12-11) --------------------------
   // refresh() clears #status when it finishes, so a notice parked there is wiped by its own
