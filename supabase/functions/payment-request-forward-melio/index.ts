@@ -285,26 +285,20 @@ Deno.serve(async (req: Request) => {
     // Everything that can fail without sending has run; claim last.
     let claimed = false;
     if (once === true) {
-      const st = String(pr.workflow_status || 'new');
-      if (['paid', 'cancelled', 'rejected'].includes(st) || pr.completed) {
-        return new Response(JSON.stringify({ error: `Not forwarded: this request is ${pr.completed ? 'completed' : st}` }), { status: 409, headers: CORS });
-      }
-      const { data: prior, error: priorErr } = await db.from('payment_request_activity')
-        .select('id').eq('payment_request_id', payment_request_id)
-        .in('activity_type', ['forwarded_to_bill_pay', 'forwarded_to_melio']).limit(1);
-      if (priorErr) throw priorErr;
-      if (pr.melio_forwarded_at || (prior && prior.length)) {
-        return new Response(JSON.stringify({ error: 'Already forwarded' }), { status: 409, headers: CORS });
-      }
-      // The primary key is the gate: only one caller's insert lands.
-      const { error: claimErr } = await db.from('payment_request_forward_claims').insert({
-        payment_request_id, company_entity_id: pr.company_entity_id, state: 'sending', claimed_by: userData.user.id,
+      // One guarded step against the LIVE row (locked): a bill closed or
+      // forwarded since the read above is refused here, never sent.
+      const { data: claim, error: claimErr } = await db.rpc('payment_request_claim_forward', {
+        p_id: payment_request_id, p_company: pr.company_entity_id, p_by: userData.user.id,
       });
-      if (claimErr) {
-        if ((claimErr as { code?: string }).code === '23505') {
-          return new Response(JSON.stringify({ error: 'Already forwarded, or being forwarded by someone else' }), { status: 409, headers: CORS });
-        }
-        throw claimErr;
+      if (claimErr) throw claimErr;
+      if (claim !== 'claimed') {
+        const why: Record<string, string> = {
+          closed: 'Not forwarded: this request is closed',
+          forwarded: 'Already forwarded',
+          taken: 'Already forwarded, or being forwarded by someone else',
+          missing: 'Payment request not found',
+        };
+        return new Response(JSON.stringify({ error: why[String(claim)] || 'Not forwarded' }), { status: 409, headers: CORS });
       }
       claimed = true;
     }

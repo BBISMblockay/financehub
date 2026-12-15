@@ -49,7 +49,7 @@ test('function reads the request as the caller before privileged attachment acce
 test('a `once` forward claims the bill before it sends, and marks it sent before logging', async () => {
   const s = await readFile(new URL('../../supabase/functions/payment-request-forward-melio/index.ts', import.meta.url), 'utf8');
   const at = (needle) => { const i = s.indexOf(needle); assert.ok(i >= 0, `missing: ${needle}`); return i; };
-  const claim = at("db.from('payment_request_forward_claims').insert(");
+  const claim = at("db.rpc('payment_request_claim_forward', {");
   const send = at('const emailSent = await sendEmail(');
   const sent = at(".update({ state: 'sent', sent_at: now })");
   const log = at("db.from('payment_request_activity').insert(");
@@ -57,9 +57,7 @@ test('a `once` forward claims the bill before it sends, and marks it sent before
   assert.ok(claim < send, 'claimed BEFORE the email goes out');
   assert.ok(at("const sender = await resolveSender(") < claim, 'everything that can fail without sending runs before the claim');
   assert.ok(send < sent && sent < log, 'marked sent before the activity log, whose failure must not read as unsent');
-  assert.match(s, /code === '23505'[\s\S]{0,200}status: 409/, 'a second claim on the same bill is refused, not sent');
-  assert.match(s, /\['paid', 'cancelled', 'rejected'\]\.includes\(st\) \|\| pr\.completed/, 'a closed bill is never forwarded by `once`');
-  assert.match(s, /\.in\('activity_type', \['forwarded_to_bill_pay', 'forwarded_to_melio'\]\)/, 'nor one already forwarded');
+  assert.match(s, /if \(claim !== 'claimed'\) \{[\s\S]{0,500}status: 409/, 'anything but a fresh claim (closed, forwarded, taken) is refused, not sent');
   assert.match(s, /if \(!emailSent\) \{[\s\S]{0,400}\.delete\(\)\s*\.eq\('payment_request_id', payment_request_id\)\.eq\('state', 'sending'\)/,
     'a send the provider refused releases the claim');
 });

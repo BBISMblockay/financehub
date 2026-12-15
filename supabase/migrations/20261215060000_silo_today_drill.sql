@@ -108,6 +108,45 @@ revoke insert, update, delete on table public.payment_request_forward_claims fro
 grant select on table public.payment_request_forward_claims to authenticated;
 select public.attach_stamp_company_entity_id_triggers();
 
+-- The claim itself, checked against the LIVE request in one guarded step
+-- (review of #1721, cycle 2): the request row is locked, so a bill marked
+-- paid, cancelled, rejected or completed (or forwarded) in the meantime is
+-- refused here, never sent from a stale read. Answers
+-- claimed | closed | forwarded | taken | missing. Only the forward function
+-- (service role) calls it.
+create or replace function public.payment_request_claim_forward(p_id uuid, p_company uuid, p_by uuid)
+returns text
+language plpgsql
+security invoker
+set search_path = public
+as $fn$
+declare
+  v record;
+  v_n int;
+begin
+  select p.id, coalesce(p.workflow_status, 'new') as st, coalesce(p.completed, false) as done, p.melio_forwarded_at
+    into v
+    from public.payment_requests p
+   where p.id = p_id and p.company_entity_id = p_company
+   for update;
+  if not found then return 'missing'; end if;
+  if v.st in ('paid', 'cancelled', 'rejected') or v.done then return 'closed'; end if;
+  if v.melio_forwarded_at is not null or exists (
+       select 1 from public.payment_request_activity a
+        where a.payment_request_id = p_id
+          and a.activity_type in ('forwarded_to_bill_pay', 'forwarded_to_melio')) then
+    return 'forwarded';
+  end if;
+  insert into public.payment_request_forward_claims (payment_request_id, company_entity_id, state, claimed_by)
+  values (p_id, p_company, 'sending', p_by)
+  on conflict (payment_request_id) do nothing;
+  get diagnostics v_n = row_count;
+  return case when v_n = 1 then 'claimed' else 'taken' end;
+end
+$fn$;
+revoke all on function public.payment_request_claim_forward(uuid, uuid, uuid) from public, anon, authenticated;
+grant execute on function public.payment_request_claim_forward(uuid, uuid, uuid) to service_role;
+
 -- Money owed: a day's open bills, and what a finance person may do with them.
 -- Two batch actions, each declared on the rows with the status that proves it
 -- done (the receipt reads the drill back and checks for exactly that):

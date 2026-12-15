@@ -31,7 +31,7 @@ const MIGRATION = new URL('../../supabase/migrations/20261215060000_silo_today_d
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_today_drill.sql', import.meta.url);
 
 const MUT = process.env.SILO_TODAY_DRILL_MUTATION || '';
-const MUTS = ['approvenolog', 'approveanystate', 'approvenogate', 'approveanyco', 'claimwrite', 'claimanyco', 'unconfirmedoffered', 'nullby', 'nokey', 'drillwrite', 'drillco', 'nogate', 'forwardagain', 'approveforwarded', 'paidopen', 'noinbox', 'nullamount'];
+const MUTS = ['claimclosed', 'claimforwarded', 'claimco', 'claimgrant', 'approvenolog', 'approveanystate', 'approvenogate', 'approveanyco', 'claimwrite', 'claimanyco', 'unconfirmedoffered', 'nullby', 'nokey', 'drillwrite', 'drillco', 'nogate', 'forwardagain', 'approveforwarded', 'paidopen', 'noinbox', 'nullamount'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -46,6 +46,10 @@ function mutate(sql) {
   if (MUT === 'claimwrite') swap('revoke insert, update, delete on table public.payment_request_forward_claims from authenticated;', 'grant insert on table public.payment_request_forward_claims to authenticated;');
   if (MUT === 'claimanyco') swap('  using (company_entity_id = public.active_company_id());\nrevoke all on table public.payment_request_forward_claims', '  using (true);\nrevoke all on table public.payment_request_forward_claims');
   if (MUT === 'unconfirmedoffered') swap('         case when b.forwarded_at is null and b.sending_at is null and b.amount_due is not null and s.provider', '         case when b.forwarded_at is null and b.amount_due is not null and s.provider');
+  if (MUT === 'claimclosed') swap("  if v.st in ('paid', 'cancelled', 'rejected') or v.done then return 'closed'; end if;\n", '');
+  if (MUT === 'claimforwarded') swap("  if v.melio_forwarded_at is not null or exists (", "  if false and exists (");
+  if (MUT === 'claimco') swap('   where p.id = p_id and p.company_entity_id = p_company\n   for update;', '   where p.id = p_id\n   for update;');
+  if (MUT === 'claimgrant') swap('revoke all on function public.payment_request_claim_forward(uuid, uuid, uuid) from public, anon, authenticated;', 'grant execute on function public.payment_request_claim_forward(uuid, uuid, uuid) to authenticated;');
   if (MUT === 'nullby') swap('    drill_by is not null and drill_query is not null\n    and drill_by', '    drill_by');
   if (MUT === 'nokey') swap("    and position('{{key}}' in drill_query) > 0\n", '');
   if (MUT === 'drillwrite') swap("    and drill_query !~* '\\y(insert|update|delete|", "    and drill_query !~* '\\y(");
@@ -79,6 +83,7 @@ const one = async (sql, params = []) => (await rows(sql, params))[0];
 await db.exec(`
 create role anon;
 create role authenticated;
+create role service_role;
 create schema auth;
 grant usage on schema auth to anon, authenticated;
 grant usage on schema public to anon, authenticated;
@@ -250,6 +255,24 @@ test('G  a claimed forward is never offered again, and only the function writes 
     'a send that may have gone out is said so, and neither action is offered');
   assert.deepEqual([by['INV-2'].status, by['INV-2'].status_tone, by['INV-2'].can], ['forwarded', 'ok', []], 'a sent claim is forwarded');
   await db.exec('reset role;');
+});
+
+test('H  the forward claim is taken against the live request, once', async () => {
+  await db.exec('reset role;');
+  for (const r of ['anon', 'authenticated']) {
+    assert.equal((await one(`select has_function_privilege($1, 'public.payment_request_claim_forward(uuid, uuid, uuid)', 'execute') as ok`, [r])).ok, false, `${r} may not claim: only the forward function does`);
+  }
+  await db.exec(`delete from public.payment_request_forward_claims`);
+  const claim = async (id, co) => (await one('select public.payment_request_claim_forward($1, $2, $3) as c', [id, co, UA])).c;
+  assert.equal(await claim(P(5), A), 'closed', 'a paid bill is refused at the claim, whatever the caller read before');
+  assert.equal(await claim(P(9), A), 'closed', 'and a completed one');
+  assert.equal(await claim(P(3), A), 'forwarded', 'a bill already forwarded is refused');
+  assert.equal(await claim(P(4), A), 'forwarded', 'by the Melio stamp too');
+  assert.equal(await claim(P(7), A), 'missing', "another workspace's bill is never claimed under this one");
+  assert.equal(await claim(P(1), A), 'claimed');
+  assert.equal(await claim(P(1), A), 'taken', 'a second press on the same bill is refused');
+  assert.equal((await one(`select count(*)::int as n from public.payment_request_forward_claims`)).n, 1);
+  await db.exec(`delete from public.payment_request_forward_claims`);
 });
 
 test('D  the page knows how to run every action the drill can name', async () => {

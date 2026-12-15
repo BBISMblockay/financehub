@@ -23,7 +23,7 @@ Review of #1721 added two guards. `silo_today_approve_payment_request(uuid)`
 approval never stands without its trail. `payment_request_forward_claims`
 (PK = the bill) is written only by `payment-request-forward-melio` when called
 with `once: true` (Today): it refuses a closed or already-forwarded bill,
-claims before sending (a second claim gets 409), marks `sent` before logging,
+claims before sending through `payment_request_claim_forward` (locks the live request row, refuses closed or forwarded, a second claim gets 409), marks `sent` before logging,
 and releases the claim only when the provider refused the send. A claim left
 `sending` is an unknown delivery: the drill shows "forward unconfirmed" and
 offers nothing; a person checks the inbox and re-sends from Request Manager.

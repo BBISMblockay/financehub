@@ -19,6 +19,11 @@ select
       then 'BROKEN: silo_today_approve_payment_request is SECURITY DEFINER -- it must run under the table''s RLS'
     when has_function_privilege('anon', 'public.silo_today_approve_payment_request(uuid)', 'execute')
       then 'BROKEN: anon can execute silo_today_approve_payment_request'
+    when to_regprocedure('public.payment_request_claim_forward(uuid, uuid, uuid)') is null
+      then 'MISSING: payment_request_claim_forward (20261215060000 not applied)'
+    when has_function_privilege('authenticated', 'public.payment_request_claim_forward(uuid, uuid, uuid)', 'execute')
+      or has_function_privilege('anon', 'public.payment_request_claim_forward(uuid, uuid, uuid)', 'execute')
+      then 'BROKEN: a browser can call payment_request_claim_forward -- only the forward function claims'
     when to_regclass('public.payment_request_forward_claims') is null
       then 'MISSING: payment_request_forward_claims (20261215060000 not applied)'
     when not (select c.relrowsecurity from pg_class c where c.oid = to_regclass('public.payment_request_forward_claims'))
