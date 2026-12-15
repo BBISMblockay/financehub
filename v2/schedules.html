@@ -61,6 +61,11 @@
     .bcn-btn--sm { font-size: 11.5px; padding: 5px 10px; }
     .sc-hint { font-size: 11px; color: var(--bcn-ink-3); font-weight: 400; }
     .sc-done td { opacity: .68; }
+    .sc-howto { margin: 0; padding: 10px 20px 0; background: var(--bcn-bg); border-bottom: 1px solid var(--bcn-border); }
+    .sc-howto[open] { padding-bottom: 12px; }
+    .sc-howto ol { margin: 8px 0 0 1.1rem; padding: 0; color: var(--bcn-ink-2); font-size: 12px; line-height: 1.55; }
+    .sc-howto li { margin: 0 0 6px; max-width: 72ch; }
+    .sc-howto li strong { color: var(--bcn-ink); font-weight: 600; }
 
     .sc-note-row td { background: var(--bcn-sunken); padding: 0 20px 10px 44px; }
     .sc-note details { font-size: 11px; }
@@ -132,6 +137,17 @@
           <div class="bcn-kpi-delta" id="kpiMonthSub"></div>
         </div>
       </div>
+
+      <details class="as-help sc-howto" id="scHowto">
+        <summary>How to use this page</summary>
+        <ol>
+          <li><strong>Account</strong> — Choose the prepaid (or other balance-sheet) account in the header. The subtitle is QuickBooks’ balance and whether SILO’s pieces tie to it.</li>
+          <li><strong>Not on a schedule</strong> — Put each payment on a schedule (<em>Set up schedule</em> or select rows → <em>Schedule selected…</em>), or <em>Set aside…</em> if it should not amortize. Accrual reversals can use <em>Reverse it</em>.</li>
+          <li><strong>Behind</strong> — Months QuickBooks has not received yet. <em>Post N months</em> queues one amortization entry per month; approve each in the journal composer. Pick an <strong>expense account</strong> on the schedule first if posting is blocked.</li>
+          <li><strong>Schedules</strong> — Every prepaid item needs an expense account before posting. <em>In QuickBooks</em> is what has actually posted, not calendar math alone.</li>
+          <li><strong>All transactions</strong> (optional) — Full ledger for the account, including scheduled and set-aside rows.</li>
+        </ol>
+      </details>
 
       <div class="bcn-status" id="status" hidden></div>
 
