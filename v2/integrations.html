@@ -3112,10 +3112,25 @@
 
     // ── Remove connection ──────────────────────────────────────────
     async function removeConnection(id) {
+      // The sales already imported STAY: the four tables that hold them let go
+      // of the connection instead of blocking the delete (migration
+      // 20261215020000). Say so, because "cannot be undone" next to silence
+      // about a year of sales history reads as a threat to it.
       if (!await confirmStep('Remove this Shopify connection?',
-        'This cannot be undone. SILO stops syncing this store.', { label: 'Remove connection' })) return;
+        'SILO stops syncing this store. Sales it has already imported stay. This cannot be undone.',
+        { label: 'Remove connection' })) return;
       const { error } = await db.from('shopify_connections').delete().eq('id', id);
-      if (error) { setStatus('Delete failed: ' + error.message, 'neg'); return; }
+      if (error) {
+        // A refusal that names a Postgres constraint tells a merchant nothing
+        // they can act on, and this one blocked every store that had imported
+        // anything until 20261215020000 was applied.
+        const blocked = /foreign key constraint/i.test(error.message || '');
+        setStatus(blocked
+          ? 'Could not remove this store: SILO is still holding data that points at it. Tell support -- this is ours to fix, not yours.'
+          : 'Delete failed: ' + error.message, 'neg', blocked ? 8000 : undefined);
+        return;
+      }
+      setStatus('Store removed. What it imported is still in SILO.', 'pos', 5000);
       loadConnections();
     }
 

@@ -53,6 +53,9 @@ on:
       - 'supabase/migrations/20261212010000_affiliate_outreach_send_action.sql'
       - 'scripts/tests/affiliate-messages-database.test.mjs'
       - 'supabase/migrations/20261214230000_affiliate_messages.sql'
+      - 'scripts/tests/shopify-remove-store-database.test.mjs'
+      - 'scripts/tests/shopify-remove-store-ui.test.mjs'
+      - 'supabase/migrations/20261215020000_shopify_remove_store_keeps_history.sql'
       - 'supabase/migrations/20261205031000_ask_silo_actions_and_mcp_connections.sql'
       - 'supabase/migrations/20261205150000_silo_action_capability_contract.sql'
       - 'supabase/migrations/20261205160000_silo_action_records_revoke_browser_writes.sql'
@@ -365,6 +368,28 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+      # Removing a Shopify store (20261215020000): the press was refused by
+      # the store's own imported orders, and the fix must not buy that back by
+      # deleting a merchant's sales history.
+      - name: Run the remove-a-store database suite
+        run: |
+          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
+          node scripts/tests/shopify-remove-store-database.test.mjs
+      - name: The remove-a-store guards, removed, must break it
+        run: |
+          set -u
+          for m in cascade noaction; do
+            out="$(REMOVE_STORE_MUTATION="$m" node scripts/tests/shopify-remove-store-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then
+              echo "::error::mutation $m no longer matches the migration -- update its pattern, do not leave it dead"; exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: What the Remove button says
+        run: node scripts/tests/shopify-remove-store-ui.test.mjs
       # The workspace's own registered application (20261211220000): the one
       # place SILO deliberately shares a client secret between people, so what
       # this proves is what is NOT shared.
