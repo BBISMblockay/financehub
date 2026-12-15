@@ -71,13 +71,19 @@ const MUTATIONS = {
   // card. Revealing it on a deployment with no LwA client registered offers a
   // Connect button whose only possible outcome is a raw "Failed to fetch".
   'probe-ignored': [['      if (configured) section.hidden = false;', '      section.hidden = false;']],
-  // Snapchat Ads IS in UNLAUNCHED_PLATFORMS, so its card has BOTH gates and
-  // each mutation removes one. snap-launch-ignored shows the card to every
-  // workspace the moment the deployment has a client -- which is exactly what
-  // setting the secret to test the flow would do. snap-probe-ignored offers a
-  // Connect button on a deployment with no OAuth app at all.
-  'snap-launch-ignored': [["      if (!platformLaunched('snapchat_ads', _co)) return;", '      void 0;']],
+  // Snapchat Ads LAUNCHED 2026-12-15, so like Amazon it has CONFIGURATION
+  // left and nothing else. snap-probe-ignored offers a Connect button on a
+  // deployment with no OAuth app at all.
   'snap-probe-ignored': [['      if (configured) { section.hidden = false; }', '      section.hidden = false;']],
+  // Putting it back in the list is the launch undone: every workspace that
+  // has not opted in loses the card it can now use.
+  'snap-unlaunched': [['    const UNLAUNCHED_PLATFORMS = [];', "    const UNLAUNCHED_PLATFORMS = ['snapchat_ads'];"]],
+  // The list is empty, so nothing a customer sees today depends on
+  // platformLaunched -- and that is exactly how a gate rots unnoticed before
+  // the next connector needs it. This mutation guts it; the static check
+  // below is what notices.
+  'launch-gate-dead': [['      if (!UNLAUNCHED_PLATFORMS.includes(platform)) return true;\n      const beta = co?.meta?.beta_integrations;\n      return Array.isArray(beta) && beta.includes(platform);',
+                        '      return true;']],
   // A partial import that renders nothing is the whole fault: real spend with
   // silently-zeroed purchases, and the only record a log line.
   'no-warnline': [['      const syncWarning = lastSync && lastSync.ok !== false ? (lastSync.warning || null) : null;',
@@ -116,6 +122,39 @@ const transform = (rel, source) => {
   }
   return source;
 };
+
+// THE SAME CHECK, BUT ON THE SOURCE THE BROWSER IS SERVED.
+//
+// Read from disk it could never see a mutation, because transform() above is
+// what the harness applies on the way out -- so launch-gate-dead would have
+// passed and the guard would have been decoration.
+{
+  const served = transform('/integrations.html',
+    require('node:fs').readFileSync(
+      require('node:path').join(require('../lib/harness').REPO_ROOT, 'v2/integrations.html'), 'utf8'));
+  // THE LAUNCH GATE IS NOW LOAD-BEARING FOR NOBODY, WHICH IS THE DANGER.
+  //
+  // Amazon left UNLAUNCHED_PLATFORMS on 2026-12-03 and Snapchat on
+  // 2026-12-15, so the list is empty and no card a customer sees depends on
+  // platformLaunched. A gate nothing exercises is a gate that quietly stops
+  // working -- and the next connector is built behind it, with its own
+  // client-id secret set in order to TEST the flow, which is precisely the
+  // moment a dead gate shows a half-finished card to all 18 workspaces.
+  //
+  // So the mechanism is checked as source: the list exists, and the function
+  // still asks it and still reads the company's own opt-in. The
+  // launch-gate-dead mutation is what proves this check bites.
+  assert.match(served, /const UNLAUNCHED_PLATFORMS = \[/,
+    'UNLAUNCHED_PLATFORMS is gone: the next connector has no way to stay hidden while it is built');
+  assert.match(served, /UNLAUNCHED_PLATFORMS\.includes\(platform\)/,
+    'platformLaunched no longer consults UNLAUNCHED_PLATFORMS, so listing a platform there would do nothing');
+  assert.match(served, /beta_integrations/,
+    'platformLaunched no longer reads the company\'s own opt-in, so a gated platform could never be tested by one workspace');
+  for (const probe of ['amazon_ads', 'snapchat_ads']) {
+    assert.ok(served.includes(`if (!platformLaunched('${probe}', _co)) return;`),
+      `the ${probe} probe no longer asks the launch gate, so putting it back in the list would not hide it`);
+  }
+}
 
 // card id -> the platforms it holds, mirroring CARD_PLATFORMS on the page.
 const CARDS = { google: ['google_ads', 'ga4', 'search_console'], meta_ads: ['meta_ads'], tiktok_ads: ['tiktok_ads'] };
@@ -419,52 +458,57 @@ const CARD_OF = Object.fromEntries(Object.entries(CARDS).flatMap(([c, ps]) => ps
     R.has(await live2.evaluate(htmlOf, 'amazon_ads'), 'Baseballism US');
     await live2.close();
 
-    // ── Snapchat Ads is NOT launched: BOTH gates, launch first ───────────
-    // Setting SNAPCHAT_CLIENT_ID is exactly what testing the flow requires, so
-    // a configured deployment alone must NOT reveal the card -- otherwise it
-    // appears for every customer the moment that secret exists. The workspace
-    // has to opt in through its own entities.meta.beta_integrations, which is
-    // company DATA: no name, key or id for it appears in the page.
+    // ── Snapchat Ads is LAUNCHED: configuration is the only gate left ────
+    // It left UNLAUNCHED_PLATFORMS on 2026-12-15, so a workspace no longer
+    // needs entities.meta.beta_integrations to see the card -- exactly the
+    // shape Amazon has above. The configuration probe still decides: a
+    // deployment with no Snap OAuth app must not offer a button that can only
+    // fail.
     const snapConfigured = { 'snapchat-oauth-start': { status: 200, body: { configured: true } } };
     const noSnap = { ad_platform_connections: [adRow({ id: 't2', platform: 'tiktok_ads', display_name: 'Acme Supply Co' })] };
 
-    const snapNotOptedIn = await suite.open('/v2/integrations.html', noSnap, {
+    const snapLaunched = await suite.open('/v2/integrations.html', noSnap, {
       ready, rpc: { is_admin_user: true }, edge: snapConfigured,
       serverCompany: { id: 'test-company', meta: {} },
     });
-    await snapNotOptedIn.waitForTimeout(600);
-    R.eq(
-      await snapNotOptedIn.evaluate(() => document.getElementById('snapchat-ads-card')?.hidden),
-      true,
-      'a configured deployment must NOT show Snapchat Ads to a workspace that has not opted in',
-    );
-    await snapNotOptedIn.close();
-
-    const snapOptedIn = await suite.open('/v2/integrations.html', noSnap, {
-      ready, rpc: { is_admin_user: true }, edge: snapConfigured,
-      serverCompany: { id: 'test-company', meta: { beta_integrations: ['snapchat_ads'] } },
-    });
-    await snapOptedIn.waitForFunction(
+    await snapLaunched.waitForFunction(
       () => document.getElementById('snapchat-ads-card')?.hidden === false,
       null, { timeout: 8000 },
     ).catch(() => {});
     R.eq(
-      await snapOptedIn.evaluate(() => document.getElementById('snapchat-ads-card')?.hidden),
+      await snapLaunched.evaluate(() => document.getElementById('snapchat-ads-card')?.hidden),
       false,
-      'an opted-in workspace on a configured deployment sees the Snapchat Ads card',
+      'a configured deployment shows Snapchat Ads to a workspace with no opt-in flag',
     );
-    await snapOptedIn.close();
+    await snapLaunched.close();
+
+    // And an opt-in flag left over from the gated days changes nothing: the
+    // card is shown either way, so no workspace is stranded by its own data.
+    const snapStillOptedIn = await suite.open('/v2/integrations.html', noSnap, {
+      ready, rpc: { is_admin_user: true }, edge: snapConfigured,
+      serverCompany: { id: 'test-company', meta: { beta_integrations: ['snapchat_ads'] } },
+    });
+    await snapStillOptedIn.waitForFunction(
+      () => document.getElementById('snapchat-ads-card')?.hidden === false,
+      null, { timeout: 8000 },
+    ).catch(() => {});
+    R.eq(
+      await snapStillOptedIn.evaluate(() => document.getElementById('snapchat-ads-card')?.hidden),
+      false,
+      'a workspace that opted in while it was gated still sees the Snapchat Ads card',
+    );
+    await snapStillOptedIn.close();
 
     const snapUnconfigured = await suite.open('/v2/integrations.html', noSnap, {
       ready, rpc: { is_admin_user: true },
       edge: { 'snapchat-oauth-start': { status: 200, body: { configured: false } } },
-      serverCompany: { id: 'test-company', meta: { beta_integrations: ['snapchat_ads'] } },
+      serverCompany: { id: 'test-company', meta: {} },
     });
     await snapUnconfigured.waitForTimeout(600);
     R.eq(
       await snapUnconfigured.evaluate(() => document.getElementById('snapchat-ads-card')?.hidden),
       true,
-      'a deployment with no Snapchat OAuth app must NOT offer the card, opt-in or not',
+      'a deployment with no Snapchat OAuth app must NOT offer the card',
     );
     await snapUnconfigured.close();
 
