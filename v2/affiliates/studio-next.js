@@ -1841,7 +1841,10 @@ function peopleList(rows) {
   const shown = plVisible(rows);
   const cap = S.plShow || PL_PAGE;
   const progCol = S.programs.length > 1;
+  const pick = MANAGE;
+  const sel = S.plSel || new Set();
   const body = shown.slice(0, cap).map((r) => `<tr data-key="${esc(r.key)}">
+    ${pick ? `<td class="af-pick-cell"><input type="checkbox" class="af-pick" data-act="pl-pick" data-k="${esc(r.key)}" aria-label="Select ${esc(r.name)}"${sel.has(r.key) ? ' checked' : ''} /></td>` : ''}
     <td><div class="af-list-who">${plThumb(r)}<div><button type="button" class="af-namebtn" data-act="person-open" data-k="${esc(r.key)}">${esc(r.name)}</button><div class="af-sub">${plProfile(r)}${esc([r.email ? 'email' : 'no email'].join(''))}</div></div></div></td>
     <td>${pill(PEOPLE_STAGE_LABEL[r.stage] || r.stage, PL_TONE[r.stage])}</td>
     ${progCol ? `<td>${progTag(r.programId)}</td>` : ''}
@@ -1855,8 +1858,10 @@ function peopleList(rows) {
     const arrow = on ? (S.plSort.dir > 0 ? '↑' : '↓') : '↕';
     return `<th${cls ? ` class="${cls}"` : ''}${on ? ` aria-sort="${S.plSort.dir > 0 ? 'ascending' : 'descending'}"` : ''}><button type="button" class="af-th-sort${on ? ' is-on' : ''}" data-act="pl-sort" data-k="${key}" aria-label="Sort by ${esc(label)}">${esc(label)}<span aria-hidden="true">${arrow}</span></button></th>`;
   };
-  const head = `<tr>${sh('name', 'Person')}${sh('stage', 'Stage')}${progCol ? '<th>Program</th>' : ''}<th>Code</th>${sh('last', 'Last touch')}${sh('s30', 'Sales 30d', 'bcn-num')}${sh('e30', 'Earned 30d', 'bcn-num')}<th></th></tr>`;
-  const cols = progCol ? 8 : 7;
+  const allOn = shown.length > 0 && shown.every((r) => sel.has(r.key));
+  const head = `<tr>${pick ? `<th class="af-pick-cell"><input type="checkbox" class="af-pick" data-act="pl-pick-all" aria-label="Select all ${num(shown.length)}"${allOn ? ' checked' : ''} /></th>` : ''}${sh('name', 'Person')}${sh('stage', 'Stage')}${progCol ? '<th>Program</th>' : ''}<th>Code</th>${sh('last', 'Last touch')}${sh('s30', 'Sales 30d', 'bcn-num')}${sh('e30', 'Earned 30d', 'bcn-num')}<th></th></tr>`;
+  const cols = (progCol ? 8 : 7) + (pick ? 1 : 0);
+  const bulk = pick ? plBulkBar(shown) : '';
   const table = `<div class="af-pl-wrap"><table class="bcn-table af-pl" id="peopleTable"><thead>${head}</thead><tbody>${body || `<tr><td colspan="${cols}" class="af-sub">Nobody here right now.</td></tr>`}</tbody></table></div>`;
   const moreRows = shown.length > cap ? `<div class="af-row">${btn(`Show ${num(Math.min(PL_PAGE, shown.length - cap))} more`, 'people-show-more', {}, 'ghost')}<span class="af-muted">${num(shown.length)} in all</span></div>` : '';
   // Platform and has-email filters, beside the chips. Platforms are the ones
@@ -1864,10 +1869,54 @@ function peopleList(rows) {
   const plats = [...new Set(rows.map(plPlatform).filter(Boolean))].sort();
   const seg = (on, act, data, label) => `<button type="button" class="af-seg-btn${on ? ' is-on' : ''}" data-act="${act}"${Object.entries(data).map(([a, v]) => ` data-${a}="${esc(v)}"`).join('')} aria-pressed="${on}">${esc(label)}</button>`;
   const filters = `<div class="af-row af-pl-filters" id="peopleFilters">${plats.length > 1 ? `<div class="af-seg" role="group" aria-label="Platform">${seg(!S.plPlatform, 'pl-platform', { k: '' }, 'All platforms')}${plats.map((x) => seg(S.plPlatform === x, 'pl-platform', { k: x }, x)).join('')}</div>` : ''}<div class="af-seg" role="group" aria-label="Email">${seg(!!S.plEmail, 'pl-email', {}, 'Has email')}</div></div>`;
-  return `${mailStripHtml()}${pressedLine()}<div id="peopleFlash" class="af-flash"></div>${tools}${more}${chips}${filters}${table}${moreRows}`;
+  return `${mailStripHtml()}${pressedLine()}<div id="peopleFlash" class="af-flash"></div>${tools}${more}${chips}${filters}${bulk}${table}${moreRows}`;
 }
 // One person, as a page: everything about them in one place, and Prev / Next
 // through the chip they were opened from (Blake 2026-12-15).
+// Ticked rows on the one People table, and the bulk bar over them (Blake
+// 2026-12-15: "ensure bulk edits from current in place"). Only rows still
+// shown count, so a chip or filter change never acts on people out of sight.
+function plPicked(shown) {
+  const sel = S.plSel || new Set();
+  return shown.filter((r) => sel.has(r.key));
+}
+function plBulkBar(shown) {
+  const picked = plPicked(shown);
+  if (!picked.length) return '';
+  const pros = picked.filter((r) => r.prospect && !r.affiliate).length;
+  const affs = picked.filter((r) => r.affiliate).length;
+  const acts = [
+    pros ? btn(`Reach out ${num(pros)}`, 'pl-bulk-pros', { s: 'approved' }, 'primary', { busy: 'Working…' }) : '',
+    pros ? btn('Not a fit', 'pl-bulk-pros', { s: 'rejected' }) : '',
+    pros ? btn('Do not contact', 'pl-bulk-pros', { s: 'suppressed' }, 'surface', { confirm: true }) : '',
+    affs ? btn(`Pause ${num(affs)}`, 'pl-bulk-aff', { s: 'paused' }) : '',
+    affs ? btn('Resume', 'pl-bulk-aff', { s: 'active' }) : '',
+    affs ? btn(`Email ${num(affs)}`, 'pl-bulk-email') : '',
+  ].join('');
+  return `<div class="af-row af-bulk" id="peopleBulk"><span class="af-mono">${num(picked.length)} selected</span>${acts}${btn('Clear', 'pl-pick-none')}</div>`;
+}
+// Edit a person where you are working on them (Blake 2026-12-15: "if only
+// have dm, but find email, obviously want to update their account and comms
+// paths"). Someone who joined is edited on their affiliate record; anyone
+// else on the profile discovery found, whose save also moves their messages.
+function personEditBtn(r) {
+  if (!MANAGE) return '';
+  if (r.affiliate) return btn('Edit', 'aff-edit', { id: r.affiliate.id }, 'ghost');
+  if (r.prospect) return btn('Edit', 'prospect-edit', { id: r.prospect.id }, 'ghost');
+  return '';
+}
+// An affiliate's email is how they sign in to their portal and get paid, so
+// it is only edited while their invite is still out (the Fix email rule).
+const affEmailEditable = (a) => a.status === 'invited' && !a.terms_accepted_at;
+function affEditBody(a) {
+  return `<div class="af-grid">
+    ${field('Name', input('eaName', `value="${esc(a.display_name || '')}" maxlength="200"`))}
+    ${field('Platform', platSelect('eaPlat', a.platform))}
+    ${field('Handle', input('eaHandle', `value="${esc(a.handle || '')}" placeholder="@name"`))}
+    ${field('Profile URL', input('eaUrl', `value="${esc(a.profile_url || '')}" placeholder="https://"`))}
+    ${affEmailEditable(a) ? field('Email', input('eaEmail', `type="email" value="${esc(a.contact_email || '')}"`)) : ''}
+  </div>${dlgFoot(btn('Save', 'aff-save', { id: a.id }, 'primary'), btn('Cancel', 'dialog-close'))}`;
+}
 function personPage(rows, r) {
   const d = S.d;
   const list = plVisible(rows);
@@ -1877,7 +1926,7 @@ function personPage(rows, r) {
   const a = r.affiliate; const pr = r.prospect;
   const joined = ['joined', 'earning'].includes(r.stage);
   const sub = `${plProfile(r)}${esc(r.email || 'no email')}`;
-  const who = `<div class="af-person-head"><span class="af-list-thumb af-person-av">${photoAvatar({ name: r.name, email: r.email }, plPhoto(r))}</span><h2 class="af-person-name">${esc(r.name)}</h2>${pill(PEOPLE_STAGE_LABEL[r.stage] || r.stage, PL_TONE[r.stage])}${progTag(r.programId)}<span class="af-sub">${sub}</span><span class="af-grow"></span>${plButton(r)}</div>`;
+  const who = `<div class="af-person-head"><span class="af-list-thumb af-person-av">${photoAvatar({ name: r.name, email: r.email }, plPhoto(r))}</span><h2 class="af-person-name">${esc(r.name)}</h2>${pill(PEOPLE_STAGE_LABEL[r.stage] || r.stage, PL_TONE[r.stage])}${progTag(r.programId)}<span class="af-sub">${sub}</span><span class="af-grow"></span>${personEditBtn(r)}${plButton(r)}</div>`;
   const bal = r.bal || {};
   const owed = a ? Number(bal.earned_cents || 0) - Number(bal.paid_cents || 0) : null;
   // The same metric cards as Overview and the program report.
@@ -2719,6 +2768,8 @@ function dialogSpec() {
   if (!MANAGE || !d) return null;
   const ed = S.editProspect ? d.prospectById[S.editProspect] : null;
   if (ed) return { key: `prospect:${ed.id}`, title: `Edit ${ed.display_name || ed.handle || 'creator'}`, body: prospectEditBody(ed) };
+  const ea = S.editAffiliate ? d.affById[S.editAffiliate] : null;
+  if (ea) return { key: `affedit:${ea.id}`, title: `Edit ${ea.display_name || ea.contact_email || 'affiliate'}`, body: affEditBody(ea) };
   if (S.addCreators) return { key: 'add-creators', title: 'Add creators', body: addCreatorsBody() };
   const mp = S.moreProspect ? d.prospectById[S.moreProspect] : null;
   // Keyed by the buttons themselves. Status is not enough: Mark contacted and
@@ -2830,7 +2881,7 @@ function dialogSpec() {
   }
   return null;
 }
-function closeDialogState() { S.moneyMore = false; S.ppConnect = false; S.orderLookup = false; S.commsMore = false; S.imp = null; S.affSched = null; S.contentOpen = null; S.editProspect = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; }
+function closeDialogState() { S.moneyMore = false; S.ppConnect = false; S.orderLookup = false; S.commsMore = false; S.imp = null; S.affSched = null; S.contentOpen = null; S.editProspect = null; S.editAffiliate = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; }
 function renderDialog() {
   const dlg = $('afDialog');
   if (!dlg) return;
@@ -6697,6 +6748,42 @@ const A = {
     S.plSort = S.plSort?.k === k ? { k, dir: -S.plSort.dir } : { k, dir: first };
     S.plShow = 0; render(); return null;
   },
+  'pl-pick': ({ k }) => { const sel = (S.plSel ||= new Set()); if (sel.has(k)) sel.delete(k); else sel.add(k); render(); return null; },
+  'pl-pick-all': () => {
+    const shown = plVisible(plRows()); const sel = (S.plSel ||= new Set());
+    if (shown.length && shown.every((r) => sel.has(r.key))) sel.clear(); else shown.forEach((r) => sel.add(r.key));
+    render(); return null;
+  },
+  'pl-pick-none': () => { S.plSel = new Set(); render(); return null; },
+  // The same bulk steps as Find creators, one program at a time: a message is
+  // written from the program the person is in.
+  'pl-bulk-pros': async ({ s }) => {
+    const rows = plPicked(plVisible(plRows())).filter((r) => r.prospect && !r.affiliate);
+    if (!rows.length) return 'Tick the people to act on first.';
+    const byProg = new Map();
+    for (const r of rows) byProg.set(r.prospect.program_id, [...(byProg.get(r.prospect.program_id) || []), r.prospect.id]);
+    const said = [];
+    for (const [pg, ids] of byProg) {
+      if (pg) S.programId = pg;
+      said.push(`${byProg.size > 1 ? `${progName(pg)}: ` : ''}${await bulkProspects(ids, s)}`);
+    }
+    S.plSel = new Set();
+    return said.join(' ');
+  },
+  'pl-bulk-aff': async ({ s }) => {
+    const ids = plPicked(plVisible(plRows())).filter((r) => r.affiliate).map((r) => r.affiliate.id);
+    if (!ids.length) return 'Tick the affiliates to act on first.';
+    S.affSel = new Set(ids);
+    const out = await A['aff-bulk-status']({ s });
+    S.plSel = new Set();
+    return out;
+  },
+  'pl-bulk-email': async () => {
+    const ids = plPicked(plVisible(plRows())).filter((r) => r.affiliate).map((r) => r.affiliate.id);
+    S.affSel = new Set(ids);
+    S.plSel = new Set();
+    return A['aff-email']();
+  },
   'pl-platform': ({ k }) => { S.plPlatform = k || ''; S.plShow = 0; render(); return null; },
   'pl-email': () => { S.plEmail = !S.plEmail; S.plShow = 0; render(); return null; },
   'people-more': () => { S.peopleMore = !S.peopleMore; render(); return null; },
@@ -7519,6 +7606,25 @@ const A = {
   },
   'prospect-edit': ({ id }) => { S.editProspect = id; render(); scrollWorkflowTo('prospectsBody'); return null; },
   'prospect-edit-close': () => { S.editProspect = null; render(); return null; },
+  'aff-edit': ({ id }) => { S.editAffiliate = id; render(); return null; },
+  'aff-save': async ({ id }) => {
+    const a = S.d.affById[id]; if (!a) return null;
+    const canEmail = affEmailEditable(a);
+    // An affiliate may have no handle or link at all (imported reps), so
+    // nothing here is required but a valid address where one is typed.
+    const url = asWebUrl(val('eaUrl'));
+    if (url === undefined) throw new Error('The profile URL should be a web address, like instagram.com/name.');
+    const row = { display_name: val('eaName') || a.display_name, platform: val('eaPlat') || a.platform || null, handle: val('eaHandle') || null, profile_url: url || null };
+    if (canEmail) {
+      const email = val('eaEmail').toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('That email address is not valid.');
+      row.contact_email = email;
+    }
+    await updateRows('affiliates', { ...row, changed_by: me.id }, { id });
+    S.editAffiliate = null;
+    return canEmail && row.contact_email && row.contact_email !== (a.contact_email || '').toLowerCase()
+      ? 'Saved. Resend the invite to reach the new address.' : 'Saved.';
+  },
   'prospect-save': async ({ id }) => {
     const x = S.d.prospectById[id]; if (!x) return null;
     const row = prospectEditRow({ name: val('epName'), platform: val('epPlat'), handle: val('epHandle'), url: val('epUrl'), email: val('epEmail') }, x);
@@ -7534,8 +7640,25 @@ const A = {
       const aff = S.d.affiliates.find((a) => a.from_prospect_id === id && !a.terms_accepted_at && a.status === 'invited');
       if (aff) fixed = (await updateRows('affiliates', { contact_email: row.contact_email, changed_by: me.id }, { id: aff.id })).length > 0;
     }
+    // A DM already went and nothing is waiting: their next message is an
+    // email, written and queued the way any first one is (the same path as
+    // "Use email" on a sent DM).
+    let queued = false;
+    const newEmail = row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase();
+    if (newEmail && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {
+      const ds = (S.d.drafts || []).filter((r) => r.prospect_id === id);
+      const sentDm = ds.some((r) => r.state === 'sent' && isDm(r));
+      const open = ds.some((r) => ['draft', 'approved'].includes(r.state));
+      if (sentDm && !open && (await prospectContact({ ...x, ...row }))?.channel === 'email') {
+        // The message is written from the record as it is NOW, with the email.
+        S.d.prospectById[id] = { ...x, ...row };
+        S.lastDraftQueued = null;
+        await A['draft-create']({ id });
+        queued = !!S.lastDraftQueued;
+      }
+    }
     S.editProspect = null;
-    return `Saved.${fixed ? ' Resend the invite to reach the new address.' : ''}${moved ? ` ${num(moved)} waiting message(s) will now go by email.` : ''}`;
+    return `Saved.${fixed ? ' Resend the invite to reach the new address.' : ''}${moved ? ` ${num(moved)} waiting message(s) will now go by email.` : ''}${queued ? ` An email to ${row.contact_email} is queued to send.` : ''}`;
   },
   'prospect-add': async () => {
     // Addresses are tidied the way people type them (instagram.com/name gets
