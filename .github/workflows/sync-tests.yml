@@ -1853,6 +1853,7 @@ jobs:
           node scripts/tests/affiliate-nightly-find.test.mjs
           node scripts/tests/affiliate-studio-ui.test.mjs
           node scripts/tests/affiliate-overview.test.mjs
+          node scripts/tests/affiliate-people-line.test.mjs
           node scripts/tests/affiliate-payouts.test.mjs
           node scripts/tests/affiliate-commissions.test.mjs
           node scripts/tests/affiliate-rep-import.test.mjs
@@ -1882,6 +1883,7 @@ jobs:
           run REP_IMPORT_MUTATION scripts/tests/affiliate-rep-import.test.mjs impadoptany impstealcode impdupe impterm imppaused impsuppressed impbackdate imptzguess imppreviewwrites impmaxcut impanyco impnostore impsupdb impnowindow imppartialquiet impearnsadoptonly impnocodenone impcreateactive impnomint impsilocodeowner impcreatenopct impmintfirstpage
           run AFFILIATE_CORE_MUTATION scripts/tests/affiliate-studio-ui.test.mjs formula zerodec rounding href unhide nolinkok pindefault runstatus retiredlive imgshrink imganyhost codeclash badgeall consentgate consentblank windowend minfree supdomain supcase custnolink custpin socialzero socialhref socialident basispromote scorepromote deadlock termsreaderr counthidden unsubmail dmsupp noemaildm poolsupp aliasjoin suplist
           run AFFILIATE_OVERVIEW_MUTATION scripts/tests/affiliate-overview.test.mjs curmix weekcur refused orderdupe undated quietnow stucknow codefresh capok pageerr unclaimed
+          run PEOPLE_LINE_MUTATION scripts/tests/affiliate-people-line.test.mjs twice inviteearn nosales sentopen oldlast dmmarks applypitch
           run AFFILIATE_PAYOUTS_MUTATION scripts/tests/affiliate-payouts.test.mjs gateorder managergate bodycompany noidem noclaim unknownpaid timeoutrefused secretout zerodecimal dupebatch envmix wrongbatch wrongitem stalereplay connver noconnver fpcounter noauthflag
       # Both suites below sat in this contract check's KNOWN_UNWIRED list until
       # 2026-11-16: they passed in review and then no workflow ever ran them,
