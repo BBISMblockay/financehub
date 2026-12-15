@@ -260,7 +260,9 @@ jobs:
     # the gate itself breaks is worse than no gate.
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.affiliates == 'true') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 40 from 2026-12-15: runners were slow all day and shards ran 20-29
+    # minutes, so one hit the 30-minute cap on #1730 with every guard passing.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
