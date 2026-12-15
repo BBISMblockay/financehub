@@ -170,6 +170,7 @@ const MUTATIONS = {
   personnoedit: ['/affiliates/studio-next.js', "  if (r.prospect) return btn('Edit', 'prospect-edit', { id: r.prospect.id }, 'ghost');", ''],
   queuenewonly: ['/affiliates/studio-next.js', "    if (row.contact_email && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {", "    if (row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase() && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {"],
   plemaildrops: ['/affiliates/studio-next.js', "    S.affSel = new Set(ids);\n    // aff-email refuses", "    S.affSel = new Set(ids); S.plSel = new Set();\n    // aff-email refuses"],
+  heldsaysaved: ['/affiliates/studio-next.js', "    if (queued === 'held') return", "    if (false) return"],
   sentdmnoemail: ['/affiliates/studio-next.js', '      if (sentDm && !open && !emailed && (await prospectContact', '      if (false && sentDm && !open && !emailed && (await prospectContact'],
   affemailjoined: ['/affiliates/studio-next.js', "const affEmailEditable = (a) => a.status === 'invited' && !a.terms_accepted_at;", 'const affEmailEditable = () => true;'],
   affeditlost: ['/affiliates/studio-next.js', "    await updateRows('affiliates', { ...row, changed_by: me.id }, { id });\n    S.editAffiliate = null;", '    S.editAffiliate = null;'],
@@ -4107,6 +4108,23 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         R.ok('Edit with a found email on a DM-only person queues an email to them', !!peRow && peRow.channel === 'email' && peRow.recipient_email === 'dee@creator.invalid'
           && await pe.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q._op === 'update' && q.patch?.contact_email === 'dee@creator.invalid')));
         await pe.close();
+        // The message is written but its approval is refused: Save says so
+        // and points at the queue, rather than a bare "Saved.".
+        const ph = await suite.open('/v2/affiliates/studio-next.html', askTables, { ready, rpc: ctRpc });
+        ph.on('pageerror', (e) => errors.push(e.message));
+        await closeDialog(ph);
+        await ph.click('#tabs [data-tab="people"]');
+        if (await ph.$('#peopleBody [data-act="people-line"]')) await ph.click('#peopleBody [data-act="people-line"]');
+        await ph.waitForSelector('#peopleTable', { timeout: 5000 });
+        await ph.click('#peopleTable tr[data-key="p-dee"] [data-act="person-open"]');
+        await ph.click('#personPage [data-act="prospect-edit"][data-id="p-dee"]');
+        await ph.waitForSelector('#afDialog #epEmail', { timeout: 5000 });
+        await ph.fill('#afDialog #epEmail', 'dee@creator.invalid');
+        await ph.evaluate(() => { window.__FIXTURE_UPDATE_RETURNS__ = (t) => (t === 'affiliate_outreach_drafts' ? [] : undefined); });
+        await ph.click('#afDialog [data-act="prospect-save"]');
+        await ph.waitForFunction(() => /Saved/.test(document.querySelector('#status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+        R.ok('a written email whose approval is refused is named, with where to approve it', /could not be queued to send: approve it on the Message queue/.test(await ph.evaluate(() => document.querySelector('#status')?.textContent || '')));
+        await ph.close();
         // Somebody who joined is edited on their affiliate record; their email,
         // which is their sign-in and payouts, is not offered once they joined.
         const ae = await suite.open('/v2/affiliates/studio-next.html', tables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });

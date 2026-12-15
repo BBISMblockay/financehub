@@ -7660,10 +7660,11 @@ const A = {
         try { await A['draft-create']({ id }); } catch (e) {
           throw new Error(`Saved, but their email could not be queued (${e.message || e}). Press Save again to queue it.`);
         }
-        queued = !!S.lastDraftQueued;
+        queued = S.lastDraftQueued ? true : 'held';
       }
     }
     S.editProspect = null;
+    if (queued === 'held') return `Saved. Their email to ${row.contact_email} is written but could not be queued to send: approve it on the Message queue.`;
     return `Saved.${fixed ? ' Resend the invite to reach the new address.' : ''}${moved ? ` ${num(moved)} waiting message(s) will now go by email.` : ''}${queued ? ` An email to ${row.contact_email} is queued to send.` : ''}`;
   },
   'prospect-add': async () => {
