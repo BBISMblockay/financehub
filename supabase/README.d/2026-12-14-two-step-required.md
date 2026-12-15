@@ -1,4 +1,4 @@
-## Two-step required per workspace (`20261214210000`)
+## Two-step required per workspace (`20261215010000`)
 
 `mfa_session_satisfied()` (20261014000000) makes an ENROLLED user's session
 prove aal2. This migration adds the other half: a workspace can require that its

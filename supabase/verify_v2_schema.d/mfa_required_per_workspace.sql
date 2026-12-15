@@ -1,4 +1,4 @@
--- ── Two-step sign-in REQUIRED per workspace (20261214210000) ──
+-- ── Two-step sign-in REQUIRED per workspace (20261215010000) ──
 -- Catalogs only: a plain table reference resolves at PLAN time and would abort
 -- this file between a merge and its apply.
 select
@@ -6,7 +6,7 @@ select
     when to_regprocedure('public.mfa_enrollment_overdue()') is null
       or to_regprocedure('public.mfa_requirement_status()') is null
       or to_regprocedure('public.set_workspace_mfa_requirement(boolean, integer)') is null
-      then 'MISSING: run 20261214210000_mfa_required_per_workspace.sql'
+      then 'MISSING: run 20261215010000_mfa_required_per_workspace.sql'
     when not exists (select 1 from pg_attribute a
                       where a.attrelid = to_regclass('public.entity_memberships')
                         and a.attname = 'mfa_due_at' and not a.attisdropped)

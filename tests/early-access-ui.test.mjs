@@ -37,8 +37,8 @@ test('home and shared config retain their explicit baselines', () => {
     // Deliberately changed 2026-12-14: twoStepUrl() and the two-step gate, one
     // fetch wrapper installed here for every page, so a member whose workspace
     // requires two-step is sent to /v2/two-step.html instead of watching the
-    // page fail. The server is what refuses them (20261214210000).
-    'pages/config.js': '87f7a22f964e80b170a42ce679ea67527a7b17e824fb284d53a3f6dc1156e089',
+    // page fail. The server is what refuses them (20261215010000).
+    'pages/config.js': '6bf5f0348d0a8690959081fe77b0618636a7a22035acd949aec42f545558e094',
   };
   for (const [file, hash] of Object.entries(unchanged)) {
     const bytes = readFileSync(new URL('../' + file, import.meta.url));

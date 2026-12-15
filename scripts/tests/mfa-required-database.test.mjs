@@ -1,4 +1,4 @@
-// 20261214210000_mfa_required_per_workspace.sql against real PostgreSQL
+// 20261215010000_mfa_required_per_workspace.sql against real PostgreSQL
 // (PGlite), applied ON TOP of 20261014000000, both read from disk. Proves:
 //   - both apply, in order, twice
 //   - a member with no factor passes while the flag is off (every other tenant),
@@ -40,7 +40,7 @@ async function test(name, fn) {
 }
 
 const base = await readFile(new URL('../../supabase/migrations/20261014000000_mfa_enforcement.sql', import.meta.url), 'utf8');
-let sql = await readFile(new URL('../../supabase/migrations/20261214210000_mfa_required_per_workspace.sql', import.meta.url), 'utf8');
+let sql = await readFile(new URL('../../supabase/migrations/20261215010000_mfa_required_per_workspace.sql', import.meta.url), 'utf8');
 
 if (MUT === 'no-overdue-check') sql = sql.replace(/  if public\.mfa_enrollment_overdue\(\) then[\s\S]*?\n  end if;\n/, '');
 if (MUT === 'no-allowlist') sql = sql.replace(/  if v_path in \('\/rpc\/mfa_requirement_status',[\s\S]*?\n  end if;\n/, '');

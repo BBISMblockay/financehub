@@ -4,7 +4,7 @@ An owner can now require two-step sign-in for their workspace, with a deadline
 per member. The requirement is the ACTIVE workspace's, judged the same way every
 other gate judges the active company.
 
-- Migration `20261214210000_mfa_required_per_workspace.sql`
+- Migration `20261215010000_mfa_required_per_workspace.sql`
   - `entities.meta.mfa_required` / `mfa_grace_days` carry the flag and the grace
     period as DATA, the same shape as `nav_profile` and `ask_silo_actions`.
   - `entity_memberships.mfa_due_at` is the deadline per MEMBERSHIP, so two

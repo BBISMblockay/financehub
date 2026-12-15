@@ -4258,7 +4258,7 @@ jobs:
               echo "::error::mutation $m did not fail the suite"; exit 1
             fi
           done
-      # Two-step REQUIRED per workspace (20261214210000) on real Postgres: the
+      # Two-step REQUIRED per workspace (20261215010000) on real Postgres: the
       # same hook refuses a member who never enrolled once their own deadline
       # has passed and their ACTIVE workspace requires it, lets the way out
       # (status, workspace list, switch) through, and keeps every write behind

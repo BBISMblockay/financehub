@@ -352,7 +352,7 @@
 .connect-ai-page .cn-what {margin-top:5px;font-size:11.5px;line-height:1.5;color:var(--bcn-ink-3);
   padding:7px 9px;background:var(--bcn-sunken);border-radius:var(--bcn-radius-sm);}
 
-/* Two-step sign-in, on the Team tab (20261214210000). One control row: counts,
+/* Two-step sign-in, on the Team tab (20261215010000). One control row: counts,
    the reminder, and the requirement itself. */
 .ws-twostep-row {
   display: flex;

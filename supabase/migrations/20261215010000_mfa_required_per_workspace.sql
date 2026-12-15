@@ -32,7 +32,7 @@ alter table public.entity_memberships
   add column if not exists mfa_due_at timestamptz;
 
 comment on column public.entity_memberships.mfa_due_at is
-  'When this member must hold a verified MFA factor for this workspace. NULL = not due (never overdue). Written by set_workspace_mfa_requirement() and extend_member_mfa_deadline(). 20261214210000.';
+  'When this member must hold a verified MFA factor for this workspace. NULL = not due (never overdue). Written by set_workspace_mfa_requirement() and extend_member_mfa_deadline(). 20261215010000.';
 
 -- A membership with no deadline must read as NOT DUE, so a row written before
 -- this column existed can never lock anyone out.
@@ -56,7 +56,7 @@ as $$
 $$;
 
 comment on function public.mfa_required_for_company(uuid) is
-  'True when entities.meta.mfa_required is ''on'' for this workspace. 20261214210000.';
+  'True when entities.meta.mfa_required is ''on'' for this workspace. 20261215010000.';
 
 -- NOT granted to anon. The hook calls it from inside a SECURITY DEFINER
 -- function, so the caller's own privilege is never consulted there; the
@@ -101,7 +101,7 @@ end;
 $$;
 
 comment on function public.stamp_membership_mfa_due_at() is
-  'Gives a new membership in a workspace that requires two-step its own deadline, the workspace''s own grace from today. 20261214210000.';
+  'Gives a new membership in a workspace that requires two-step its own deadline, the workspace''s own grace from today. 20261215010000.';
 
 revoke all on function public.stamp_membership_mfa_due_at() from public, anon, authenticated;
 
@@ -143,7 +143,7 @@ as $$
 $$;
 
 comment on function public.mfa_enrollment_overdue() is
-  'True when the caller has no verified MFA factor and their ACTIVE workspace required one by a deadline that has passed. Used by silo_check_request() and the storage.objects policy. 20261214210000.';
+  'True when the caller has no verified MFA factor and their ACTIVE workspace required one by a deadline that has passed. Used by silo_check_request() and the storage.objects policy. 20261215010000.';
 
 -- Same reasoning as above: authenticated (for the storage policy) and the
 -- service role, never anon.
@@ -183,7 +183,7 @@ as $$
 $$;
 
 comment on function public.mfa_requirement_status() is
-  'The caller''s own two-step requirement in their active workspace: has_factor, required, workspace, due_at, days_left, overdue. Takes no arguments on purpose. Allowlisted in silo_check_request() so a blocked session can still read it. 20261214210000.';
+  'The caller''s own two-step requirement in their active workspace: has_factor, required, workspace, due_at, days_left, overdue. Takes no arguments on purpose. Allowlisted in silo_check_request() so a blocked session can still read it. 20261215010000.';
 
 revoke all on function public.mfa_requirement_status() from public;
 grant execute on function public.mfa_requirement_status() to authenticated, service_role;
@@ -205,7 +205,7 @@ as $$
 $$;
 
 comment on function public.mfa_switchable_companies() is
-  'The caller''s own workspaces and whether each requires two-step, for the countdown screen. Allowlisted in silo_check_request(). 20261214210000.';
+  'The caller''s own workspaces and whether each requires two-step, for the countdown screen. Allowlisted in silo_check_request(). 20261215010000.';
 
 revoke all on function public.mfa_switchable_companies() from public;
 grant execute on function public.mfa_switchable_companies() to authenticated, service_role;
@@ -258,7 +258,7 @@ end;
 $$;
 
 comment on function public.silo_check_request() is
-  'PostgREST pre-request hook (pgrst.db_pre_request): refuses every Data API request from an aal1 session of an enrolled user (mfa_required, 20261014000000) and from a user whose active workspace required enrollment by a deadline that has passed (mfa_enrollment_required, 20261214210000). Three RPC paths are allowlisted so a blocked session can read its deadline and switch workspace. Rollback: alter role authenticator reset pgrst.db_pre_request; notify pgrst, ''reload config'';';
+  'PostgREST pre-request hook (pgrst.db_pre_request): refuses every Data API request from an aal1 session of an enrolled user (mfa_required, 20261014000000) and from a user whose active workspace required enrollment by a deadline that has passed (mfa_enrollment_required, 20261215010000). Three RPC paths are allowlisted so a blocked session can read its deadline and switch workspace. Rollback: alter role authenticator reset pgrst.db_pre_request; notify pgrst, ''reload config'';';
 
 revoke all on function public.silo_check_request() from public;
 grant execute on function public.silo_check_request() to anon, authenticated, service_role;
@@ -338,7 +338,7 @@ end;
 $$;
 
 comment on function public.set_workspace_mfa_requirement(boolean, integer) is
-  'Turns two-step sign-in on or off for the caller''s ACTIVE workspace, owner_admin only. In the same call it dates every member who has no deadline, and on an off -> on transition re-dates any deadline already in the past. 20261214210000.';
+  'Turns two-step sign-in on or off for the caller''s ACTIVE workspace, owner_admin only. In the same call it dates every member who has no deadline, and on an off -> on transition re-dates any deadline already in the past. 20261215010000.';
 
 revoke all on function public.set_workspace_mfa_requirement(boolean, integer) from public;
 revoke all on function public.set_workspace_mfa_requirement(boolean, integer) from anon;
@@ -382,7 +382,7 @@ end;
 $$;
 
 comment on function public.extend_member_mfa_deadline(uuid, integer) is
-  'Moves ONE member''s two-step deadline out by 1-30 days, owner_admin of the active workspace only. No exemption flag exists on purpose. 20261214210000.';
+  'Moves ONE member''s two-step deadline out by 1-30 days, owner_admin of the active workspace only. No exemption flag exists on purpose. 20261215010000.';
 
 revoke all on function public.extend_member_mfa_deadline(uuid, integer) from public;
 revoke all on function public.extend_member_mfa_deadline(uuid, integer) from anon;
@@ -414,7 +414,7 @@ with (security_invoker = false) as
      and public.is_owner_admin_of_company(public.active_company_id());
 
 comment on view public.workspace_two_step_v is
-  'One row per membership of the caller''s ACTIVE workspace: role, deadline and whether that member holds a verified MFA factor. A deliberate definer wrapper (it reads auth.mfa_factors); its tenant boundary is the explicit company filter plus is_owner_admin_of_company(). 20261214210000.';
+  'One row per membership of the caller''s ACTIVE workspace: role, deadline and whether that member holds a verified MFA factor. A deliberate definer wrapper (it reads auth.mfa_factors); its tenant boundary is the explicit company filter plus is_owner_admin_of_company(). 20261215010000.';
 
 revoke all on public.workspace_two_step_v from public;
 revoke all on public.workspace_two_step_v from anon;
@@ -477,7 +477,7 @@ end;
 $$;
 
 comment on function public.remind_workspace_two_step() is
-  'Sends one bell to each member of the caller''s active workspace without a verified MFA factor. Owner_admin only; deduped per member per day by event_key. 20261214210000.';
+  'Sends one bell to each member of the caller''s active workspace without a verified MFA factor. Owner_admin only; deduped per member per day by event_key. 20261215010000.';
 
 revoke all on function public.remind_workspace_two_step() from public;
 revoke all on function public.remind_workspace_two_step() from anon;

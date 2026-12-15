@@ -159,7 +159,7 @@ window.__SILO_CONFIG__ = {
 
   // Where a member who has not finished two-step setup is sent, carrying where
   // they were going. The server is what refuses them: silo_check_request()
-  // (20261214210000) answers 403 with code `mfa_enrollment_required` for every
+  // (20261215010000) answers 403 with code `mfa_enrollment_required` for every
   // Data API request once their workspace's deadline has passed. Three RPC
   // paths stay open so this page can read the deadline and switch workspace.
   twoStepUrl(path) {
