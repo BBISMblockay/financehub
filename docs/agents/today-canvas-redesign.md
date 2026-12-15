@@ -2,7 +2,7 @@
 
 **Status:** design target updated 2026-12-15 (no iframe work pane).  
 **Live page:** `v2/today.html` → `today-canvas.js`, `today-loop.js`, `today-stages.js`, `today-canvas.css`.  
-**Visual mockups (interactive):** prefer `v2/tests/fixtures/today-redesign-mockup-modern.html` (ring-on-top canvas, matches prod #1716/#1721). Legacy-looking `today-redesign-mockup.html` is deprecated (KPI band + side column reads as old admin UI).
+**Visual mockups (interactive):** prefer `v2/tests/fixtures/today-redesign-mockup-modern.html` (ring-on-top canvas, matches prod #1716/#1721). Target **new-school** treatment: mesh atmosphere, glowing loop, hero stats, sparkline + bill cards in the drill sheet — not flat bordered admin panels. Legacy `today-redesign-mockup.html` is deprecated.
 
 ## User outcome
 
