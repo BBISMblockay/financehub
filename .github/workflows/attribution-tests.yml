@@ -9,6 +9,7 @@ on:
       - 'v2/tests/browser/*attribution*'
       - 'supabase/migrations/*attribution*'
       - 'supabase/migrations/*order_lines_product_type_index*'
+      - 'supabase/migrations/*order_lines_title_in_index*'
       - 'supabase/verify_v2_schema.d/order_lines_product_type_index.sql'
       - 'v2/tests/unit/marketing-suite-ux.test.js'
       - '.github/workflows/*attribution*'
@@ -206,6 +207,20 @@ jobs:
           run daynoretry v2/silo-attribution-report.js \
             's@await retrying(@await (async f=>f())(@' \
             'node scripts/tests/silo-attribution-report.test.mjs'
+          # The title back out of the index-only scan and into a per-order probe: correct, and
+          # 8,704ms for a 30-day category plus a title on the largest store.
+          run titleprobe v2/silo-attribution-product-scope.js \
+            's@and ${categoryPredicate}${titlePredicate ? `@and ${categoryPredicate}${false ? `@' \
+            'node scripts/tests/silo-attribution-product-scope.test.mjs'
+          # The superseded index left in place: a second index on every synced line that answers
+          # nothing the new one does not.
+          run keepoldindex supabase/migrations/20261215220000_order_lines_title_in_index.sql \
+            's@^drop index if exists@-- drop index if exists@' \
+            'node scripts/tests/silo-attribution-product-scope-database.test.mjs'
+          # `title` dropped from the index: the filter goes back to the table per order again.
+          run notitleinindex supabase/migrations/20261215220000_order_lines_title_in_index.sql \
+            's@  include (title);@  ;@' \
+            'node scripts/tests/silo-attribution-product-scope-database.test.mjs'
           # And the product match, which is one statement near 1.7s on the largest category.
           run matchnoretry v2/silo-attribution-product-scope.js \
             's@await retrying(@await (async f=>f())(@' \

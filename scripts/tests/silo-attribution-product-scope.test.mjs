@@ -69,22 +69,27 @@ assert.match(byCat, /false as too_wide/);
 assert.doesNotMatch(byCat, /size as \(/);
 assert.match(byCat, /null::int as period_orders/);
 
-// Title AND category: the category narrows first, and the title is then checked only on the
-// orders that survived -- a handful of probes, not a scan.
+// Title AND category: BOTH predicates are answered in the one index-only scan over the type
+// index, because `title` is an INCLUDE column of it (migration 20261215220000). It used to be
+// an `exists` checked once per order the category left -- 16,272 probes and ~83,000 buffers,
+// which was 8,704ms of the 8,704ms a 30-day "T-Shirts" + "vintage" measured on production.
 const both = matchingOrdersQuery(company, store, { ...period, title: 'Cap', category: 'Headwear' });
-assert.match(both, /join lines on lines\.order_id = p\.order_id\n  where exists \(/);
-assert.match(both, /l\.title ilike '%Cap%'/);
-assert.match(both, /l\.product_type = 'Headwear'/);
-// WITH A TITLE the range decides the cost again -- the title is checked once per order the
-// category left -- so the gate and the measurement come back (review cycle 1). Without it a
-// broad category plus a title over a year is the very timeout this change set out to remove.
-assert.match(both, new RegExp(`and \\(select n from size\\) <= ${MAX_PERIOD_ORDERS}`));
-assert.match(both, new RegExp(`\\(select n from size\\) > ${MAX_PERIOD_ORDERS} as too_wide`));
-assert.match(both, /\(select n from size\) as period_orders/);
-// The gate sits on the LINES cte as well. That cte carries no period predicate -- reading it
-// from the type index is the whole point -- so gating only the period would still scan the
-// entire category before the query could answer too_wide (review cycle 2).
-assert.match(both, new RegExp(`and l\\.product_type = 'Headwear'\\n    and \\(select n from size\\) <= ${MAX_PERIOD_ORDERS}`));
+assert.doesNotMatch(both, /where exists \(/, 'the per-order title probe is gone');
+assert.match(both, /l\.product_type = 'Headwear'\n    and l\.title ilike '%Cap%'/);
+assert.match(both, /\), matched as materialized \(\n  select p\.order_id\n  from period p\n  join lines on lines\.order_id = p\.order_id\n\)/);
+// The title sits INSIDE the lines cte, which is the whole point: afterwards there is nothing
+// left to check, so `matched` is only the intersection with the period.
+assert.ok(both.indexOf("l.title ilike '%Cap%'") < both.indexOf('matched as materialized'));
+// And the range no longer gates it. The gate existed for the per-order probe; the index scan
+// is bounded by the CATEGORY, not the period (the index carries no date), so a title over a
+// category is served rather than refused -- which is what Blake asked for.
+assert.doesNotMatch(both, /size as \(/);
+assert.doesNotMatch(both, new RegExp(`\\(select n from size\\) <= ${MAX_PERIOD_ORDERS}`));
+assert.match(both, /null::int as period_orders/);
+assert.match(both, /false as too_wide/);
+// The sample title still carries both predicates, so the Product column names a line the
+// filter matched rather than any line of the order.
+assert.match(both, /select min\(l\.title\)[\s\S]*?and l\.product_type = 'Headwear' and l\.title ilike '%Cap%'/);
 
 // A sample title per order feeds the Orders tab's Product column, and is worth reading only
 // for an answer somebody will read: the cap is a one-time filter, so above it the probes do
