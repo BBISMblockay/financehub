@@ -493,11 +493,10 @@
         if (t) {
           var del = el('div', 'bcn-kpi-delta bcn-mono tc-tick' + (t.charAt(0) === '+' ? ' bcn-kpi-delta--pos' : ' bcn-kpi-delta--neg tc-tick--neg'), t);
           kpi.appendChild(del);
-        } else if (note) {
-          kpi.appendChild(el('div', 'bcn-kpi-delta bcn-mono tc-fig-n', note));
         } else if (d.failed) {
           kpi.appendChild(el('div', 'bcn-kpi-delta bcn-mono', 'stale'));
         }
+        if (note) kpi.appendChild(el('div', 'tc-fig-n', note));
         host.appendChild(kpi);
       });
       if (d.failed && !d.rows.length) {
@@ -1851,6 +1850,13 @@
     var id, node, storyEntry = null;
     if (S.workHref) {
       id = 'work:' + S.workHref;
+      if (head.getAttribute('data-id') === id && head.querySelector('.tc-work-frame')) {
+        S.lastId = id;
+        renderRail(list, storyEntry);
+        renderLoopFoot(list);
+        renderMotion();
+        return;
+      }
       node = focusWork(S.workHref);
     } else if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
     else if (S.mode === 'area') { id = 'area:' + S.focus; node = focusArea(S.focus); }

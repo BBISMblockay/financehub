@@ -446,6 +446,10 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     R.ok('open_href docks in the work pane', await page.locator('.tc-stage--work').count() === 1);
     R.ok('embedded src carries embed=1', (await page.getAttribute('.tc-work-frame', 'src') || '').includes('embed=1'));
     R.ok('inventory href is preserved', (await page.getAttribute('.tc-work-frame', 'src') || '').includes('/v2/inventory.html'));
+    await page.evaluate(() => { window.__TC_FRAME__ = document.querySelector('.tc-work-frame'); });
+    await page.evaluate(() => window.SiloToday.refresh());
+    await page.waitForSelector('.tc-work-frame', { timeout: 8000 });
+    R.ok('refresh keeps the same work iframe', await page.evaluate(() => document.querySelector('.tc-work-frame') === window.__TC_FRAME__));
     await press(page, '.tc-work .tc-back');
     await page.waitForFunction(() => !document.querySelector('.tc-work-frame'));
 
