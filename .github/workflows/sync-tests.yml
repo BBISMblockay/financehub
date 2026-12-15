@@ -53,6 +53,7 @@ on:
       - 'supabase/migrations/*integration_bootstrap_jobs.sql'
       - 'supabase/migrations/*mfa_enforcement.sql'
       - 'supabase/migrations/*connection_expiry_flags.sql'
+      - 'supabase/migrations/*mfa_required_per_workspace.sql'
       - 'supabase/migrations/*developer_api_integration_access.sql'
       # PR1's half, and the copies of the gate it vendors: a change to only a
       # vendored copy would otherwise leave integration-gate.test.mjs unrun,
@@ -4294,6 +4295,20 @@ jobs:
           node scripts/tests/connection-expiry-database.test.mjs
           for m in access-token-flags no-company-filter platform-open no-threshold-key member-bells negative-days no-grant-generation; do
             if CONN_EXPIRY_MUTATION="$m" node scripts/tests/connection-expiry-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite"; exit 1
+            fi
+          done
+      # Two-step REQUIRED per workspace (20261215010000) on real Postgres: the
+      # same hook refuses a member who never enrolled once their own deadline
+      # has passed and their ACTIVE workspace requires it, lets the way out
+      # (status, workspace list, switch) through, and keeps every write behind
+      # an owner_admin of that workspace.
+      - name: Two-step required per workspace -- migration
+        run: |
+          set -u
+          node scripts/tests/mfa-required-database.test.mjs
+          for m in no-overdue-check no-allowlist nulldue-blocks any-company not-admin storage-open no-join-stamp reenable-keeps-spent raw-grace-cast; do
+            if MFA_REQ_MUTATION="$m" node scripts/tests/mfa-required-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite"; exit 1
             fi
           done

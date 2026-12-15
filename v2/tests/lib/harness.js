@@ -691,7 +691,15 @@ window.__SILO_CONFIG__ = {
     var target = (typeof path === 'string' && path) ? path : window.location.pathname + window.location.search + window.location.hash;
     return '/pages/login.html?next=' + encodeURIComponent(target);
   },
-  gotoLogin: function (path) { window.location.href = this.loginUrl(path); return false; }
+  gotoLogin: function (path) { window.location.href = this.loginUrl(path); return false; },
+  // Same reasoning as loginUrl: two-step.test.js computes this URL from the
+  // REAL pages/config.js and asserts it matches what runs here, so a stub that
+  // drifted could not make a broken gate look tested.
+  twoStepUrl: function (path) {
+    var target = (typeof path === 'string' && path) ? path : window.location.pathname + window.location.search + window.location.hash;
+    return '/v2/two-step.html?next=' + encodeURIComponent(target);
+  },
+  setActiveCompany: function (company) { window.__SET_COMPANY_CALLS__ = (window.__SET_COMPANY_CALLS__ || []).concat([company]); }
 };
 `;
 

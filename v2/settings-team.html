@@ -59,26 +59,47 @@
           <span class="ws-you" id="teamShown"></span>
         </div>
 
+        <div class="ws-card ws-card--twostep" id="twoStepCard" hidden>
+          <div class="ws-card-head">
+            <div class="ws-title">Two-step sign-in</div>
+            <div class="ws-sub" id="twoStepSub"></div>
+          </div>
+          <div class="ws-twostep-row">
+            <div class="ws-kpis">
+              <div class="ws-kpi"><b id="kpiTwoStepOn">—</b><span>on</span></div>
+              <div class="ws-kpi"><b id="kpiTwoStepOff">—</b><span>not yet</span></div>
+            </div>
+            <span class="ws-spacer"></span>
+            <button class="bcn-btn bcn-btn--ghost" id="btnRemindTwoStep" hidden>Remind the rest</button>
+            <label class="ws-twostep-toggle">
+              <input type="checkbox" id="tglTwoStep" />
+              <span id="tglTwoStepLabel">Required</span>
+            </label>
+          </div>
+        </div>
+
         <div class="ws-card">
           <div class="ws-card-head">
             <div class="ws-title">People</div>
             <div class="ws-sub" id="memberCount"></div>
           </div>
           <table class="ws-table" id="tblMembers">
-            <colgroup><col style="width:28%" /><col style="width:11%" /><col style="width:13%" />
-              <col class="ws-perm-col" style="width:20%" /><col style="width:11%" /><col style="width:17%" /></colgroup>
+            <colgroup><col style="width:26%" /><col style="width:10%" /><col style="width:12%" />
+              <col class="ws-perm-col" style="width:18%" /><col style="width:10%" /><col style="width:11%" />
+              <col style="width:13%" /></colgroup>
             <thead><tr id="membersHeadRow">
               <th>Person</th><th>Role here</th><th>Department</th>
               <th class="ws-perm-col" hidden title="Narrow grants on top of role and department">Feature access</th>
-              <th>Status</th><th></th>
+              <th>Status</th><th>Two-step</th><th></th>
             </tr></thead>
-            <tbody><tr><td colspan="6" class="ws-empty">Loading…</td></tr></tbody>
+            <tbody><tr><td colspan="7" class="ws-empty">Loading…</td></tr></tbody>
           </table>
           <table class="ws-table ws-table--cont" id="tblInvites">
-            <colgroup><col style="width:28%" /><col style="width:11%" /><col style="width:13%" />
-              <col class="ws-perm-col" style="width:20%" /><col style="width:11%" /><col style="width:17%" /></colgroup>
-            <thead hidden><tr><th>Email</th><th>Role</th><th>Department</th><th>Access</th><th>Status</th><th></th></tr></thead>
-            <tbody><tr><td colspan="6" class="ws-empty">Loading…</td></tr></tbody>
+            <colgroup><col style="width:26%" /><col style="width:10%" /><col style="width:12%" />
+              <col class="ws-perm-col" style="width:18%" /><col style="width:10%" /><col style="width:11%" />
+              <col style="width:13%" /></colgroup>
+            <thead hidden><tr><th>Email</th><th>Role</th><th>Department</th><th>Access</th><th>Status</th><th>Two-step</th><th></th></tr></thead>
+            <tbody><tr><td colspan="7" class="ws-empty">Loading…</td></tr></tbody>
           </table>
           <div class="ws-list-foot">
             <span id="inviteCount"></span>
@@ -255,6 +276,62 @@
       + `${checked ? ' checked' : ''}${disabled ? ' disabled' : ''} aria-label="${esc(kind)} access" /></label>`;
   }
 
+  // Two-step sign-in, per workspace (20261215010000). The flag and each
+  // member's deadline are data; this page only reads them and offers the two
+  // owner_admin writes, both of which the server re-checks.
+  let _twoStep = { required: false, rows: new Map() };
+
+  function twoStepCell(userId) {
+    const row = _twoStep.rows.get(userId);
+    if (!row) return '<span class="ws-perm-hint">—</span>';
+    if (row.has_factor) return '<span class="ws-tag ws-tag--on">On</span>';
+    if (!_twoStep.required) return '<span class="ws-perm-hint">Off</span>';
+    const left = daysLeft(row.mfa_due_at);
+    if (left === null) return '<span class="ws-tag ws-tag--off">Not yet</span>';
+    if (left <= 0) return '<span class="ws-tag ws-tag--off" title="Blocked until they turn it on">Overdue</span>';
+    return `<span class="ws-tag ws-tag--off">${left}d left</span>`;
+  }
+
+  function daysLeft(due) {
+    if (!due) return null;
+    const ms = new Date(due).getTime() - Date.now();
+    if (!Number.isFinite(ms)) return null;
+    return Math.max(0, Math.ceil(ms / 86400000));
+  }
+
+  // Admins only: workspace_two_step_v is a definer wrapper filtered to the
+  // caller's active workspace AND owner_admin of it, so a member's read comes
+  // back empty rather than refused -- the column then reads "—" instead of
+  // breaking the page.
+  async function loadTwoStep() {
+    _twoStep = { required: !!(_co?.meta && String(_co.meta.mfa_required || '').toLowerCase() === 'on'), rows: new Map() };
+    const { data, error } = await db.from('workspace_two_step_v')
+      .select('user_id, has_factor, mfa_due_at, required');
+    if (!error && Array.isArray(data)) {
+      for (const row of data) _twoStep.rows.set(row.user_id, row);
+      if (data.length) _twoStep.required = !!data[0].required;
+    }
+    paintTwoStepCard();
+  }
+
+  function paintTwoStepCard() {
+    const card = el('twoStepCard');
+    if (!card) return;
+    card.hidden = !_isOwner;
+    if (!_isOwner) return;
+    const rows = [..._twoStep.rows.values()];
+    const on = rows.filter((r) => r.has_factor).length;
+    el('kpiTwoStepOn').textContent = on;
+    el('kpiTwoStepOff').textContent = rows.length - on;
+    el('tglTwoStep').checked = _twoStep.required;
+    el('tglTwoStepLabel').textContent = _twoStep.required ? 'Required' : 'Optional';
+    el('btnRemindTwoStep').hidden = !_twoStep.required || rows.length === on;
+    const due = rows.map((r) => r.mfa_due_at).filter(Boolean).sort()[0];
+    el('twoStepSub').textContent = !_twoStep.required
+      ? 'Members turn it on in My profile.'
+      : (due ? 'Required from ' + new Date(due).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) : 'Required');
+  }
+
   async function loadMembers() {
     // Two reads, no new RPC: entity_memberships is readable by members of the
     // company (memberships_select_member) and profiles by anyone sharing the
@@ -282,7 +359,7 @@
     const body = el('tblMembers').querySelector('tbody');
     const panes = el('memberPanes');
     const showPerms = _canGrantSiloSeo || _isAdmin;
-    const colSpan = 6;
+    const colSpan = 7;
     if (!rows.length) {
       body.innerHTML = `<tr><td colspan="${colSpan}" class="ws-empty">No members.</td></tr>`;
       panes.innerHTML = '';
@@ -388,6 +465,7 @@
         <td><span class="ws-perm-hint"${deptTitle ? ` title="${esc(deptTitle)}"` : ''}>${esc(p?.department || '—')}${deptBlocked ? ' · shared' : ''}</span></td>
         <td class="ws-perm-col"${showPerms ? '' : ' hidden'}>${permTags}</td>
         <td>${statusTag}</td>
+        <td>${twoStepCell(r.user_id)}</td>
         <td style="text-align:right;"><button type="button" class="ws-more" data-open="${esc(r.user_id)}"
               aria-label="Open ${esc(name)}">⋯</button></td>
       </tr>`);
@@ -524,12 +602,12 @@
     if (!_isAdmin) {
       el('inviteCount').textContent = '';
       el('kpiPending').textContent = '—';
-      body.innerHTML = '<tr><td colspan="6" class="ws-empty">Only an admin can see pending invitations.</td></tr>';
+      body.innerHTML = '<tr><td colspan="7" class="ws-empty">Only an admin can see pending invitations.</td></tr>';
       applyFilters();
       return;
     }
     const { data, error } = await db.rpc('list_org_invites');
-    if (error) { body.innerHTML = `<tr><td colspan="6" class="ws-empty">${esc(error.message)}</td></tr>`; return; }
+    if (error) { body.innerHTML = `<tr><td colspan="7" class="ws-empty">${esc(error.message)}</td></tr>`; return; }
     const rows = data || [];
     el('inviteCount').textContent = rows.length ? `${rows.length} pending invitation${rows.length === 1 ? '' : 's'}.` : '';
     el('kpiPending').textContent = rows.length;
@@ -557,7 +635,8 @@
   }
 
   async function reload() {
-    try { await loadMembers(); await loadInvites(); }
+    // Two-step first: the members table paints its column from what this reads.
+    try { await loadTwoStep(); await loadMembers(); await loadInvites(); }
     catch (e) { setStatus(e?.message || String(e), 'neg', 12000); }
   }
 
@@ -659,6 +738,46 @@
     await reload();
 
     el('btnReload').addEventListener('click', reload);
+
+    // Requiring two-step, and the reminder. Both are owner_admin-gated RPCs;
+    // the control is only rendered for an owner, and a refusal is shown as the
+    // server's own words rather than swallowed.
+    el('tglTwoStep').addEventListener('change', async (ev) => {
+      const on = ev.target.checked;
+      ev.target.disabled = true;
+      try {
+        const { data, error } = await db.rpc('set_workspace_mfa_requirement',
+          { p_on: on, p_grace_days: 14 });
+        if (error) throw error;
+        const dated = (data && data.members_dated) || 0;
+        setStatus(on
+          ? `Two-step sign-in is required. ${dated} ${dated === 1 ? 'member has' : 'members have'} 14 days.`
+          : 'Two-step sign-in is optional again.', 'pos', 8000);
+        // The cached company carries meta.mfa_required, so re-read it rather
+        // than letting this tab keep the old flag for its lifetime.
+        cfg.setActiveCompany(null);
+        _co = await cfg.ensureActiveCompany(db);
+        await reload();
+      } catch (e) {
+        ev.target.checked = !on;
+        setStatus(e?.message || String(e), 'neg', 12000);
+      } finally { ev.target.disabled = false; }
+    });
+
+    el('btnRemindTwoStep').addEventListener('click', async () => {
+      const btn = el('btnRemindTwoStep');
+      btn.disabled = true;
+      try {
+        const { data, error } = await db.rpc('remind_workspace_two_step');
+        if (error) throw error;
+        const n = Number(data) || 0;
+        setStatus(n
+          ? `Reminded ${n} ${n === 1 ? 'person' : 'people'}.`
+          : 'Everyone was reminded already today.', 'pos', 8000);
+      } catch (e) {
+        setStatus(e?.message || String(e), 'neg', 12000);
+      } finally { btn.disabled = false; }
+    });
     el('btnOpenInvite').addEventListener('click', () => openDrawer('__invite'));
     el('drawerClose').addEventListener('click', closeDrawer);
     el('drawerScrim').addEventListener('click', closeDrawer);
