@@ -832,6 +832,7 @@ jobs:
           echo "all four mutations fail the suite"
 
       # Unmapped + no typed default -> the Shopify store's name, never skipped.
+      - name: Shopify store-name sales fallback
         run: node scripts/tests/shopify-store-name-fallback.test.mjs
 
       # A history import deletes only the window it re-imports, resumes the
