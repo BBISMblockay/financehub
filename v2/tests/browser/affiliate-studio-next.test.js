@@ -162,10 +162,18 @@ const assert = require('node:assert/strict');
 const R = createReporter('affiliate-studio-next');
 
 const MUTATIONS = {
+  plbulknone: ['/affiliates/studio-next.js', "    affs ? btn(`Pause ${num(affs)}`, 'pl-bulk-aff', { s: 'paused' }) : '',", ''],
   blockfailok: ['/affiliates/studio-next.js', "  if (failed) throw new Error(", "  if (false) throw new Error("],
   blockapplynone: ['/affiliates/studio-next.js', "    : applyBlocks('No rule is on, so nothing is held.", "    : (async (x) => x)('No rule is on, so nothing is held."],
   blockapplysays: ['/affiliates/studio-next.js', "  'block-apply': async () => ((S.d?.blocks || []).some((x) => x.active)", "  'block-apply': async () => (true"],
   blockbtnstate: ['/affiliates/studio-next.js', "btn(r.active ? 'Turn off' : 'Turn on', 'block-toggle'", "btn(r.active ? 'On' : 'Off', 'block-toggle'"],
+  personnoedit: ['/affiliates/studio-next.js', "  if (r.prospect) return btn('Edit', 'prospect-edit', { id: r.prospect.id }, 'ghost');", ''],
+  queuenewonly: ['/affiliates/studio-next.js', "    if (row.contact_email && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {", "    if (row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase() && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {"],
+  plemaildrops: ['/affiliates/studio-next.js', "    S.affSel = new Set(ids);\n    // aff-email refuses", "    S.affSel = new Set(ids); S.plSel = new Set();\n    // aff-email refuses"],
+  heldsaysaved: ['/affiliates/studio-next.js', "    if (queued === 'held') return", "    if (false) return"],
+  sentdmnoemail: ['/affiliates/studio-next.js', '      if (sentDm && !open && !emailed && (await prospectContact', '      if (false && sentDm && !open && !emailed && (await prospectContact'],
+  affemailjoined: ['/affiliates/studio-next.js', "const affEmailEditable = (a) => a.status === 'invited' && !a.terms_accepted_at;", 'const affEmailEditable = () => true;'],
+  affeditlost: ['/affiliates/studio-next.js', "    await updateRows('affiliates', { ...row, changed_by: me.id }, { id });\n    S.editAffiliate = null;", '    S.editAffiliate = null;'],
   nextarmearly: ['/affiliates/studio-next.js', "  if (out.url) {\n    // The sign-in's return page", "  try { sessionStorage.setItem('silo.affiliates.next', '1'); } catch { /* x */ }\n  if (out.url) {\n    // The sign-in's return page"],
   nextnoreturn: ['/affiliates/index.html', "location.replace('studio-next.html' + location.search + location.hash)", 'void 0'],
   plnosort: ['/affiliates/studio-next.js', '  const s = S.plSort; const f = s && PL_SORT[s.k];', '  const s = S.plSort; const f = null;'],
@@ -4067,6 +4075,76 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         await ak2.waitForFunction(() => /could not be queued/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
         R.not(await text(ak2, '#status'), 'is next in the line', 'a refused email is never called ready to send');
         await ak2.close();
+        // The same, from the person's own page (Blake 2026-12-15): Edit,
+        // add the email they found, and their next message is an email.
+        const pe = await suite.open('/v2/affiliates/studio-next.html', askTables, { ready, rpc: ctRpc });
+        pe.on('pageerror', (e) => errors.push(e.message));
+        await closeDialog(pe);
+        await pe.click('#tabs [data-tab="people"]');
+        if (await pe.$('#peopleBody [data-act="people-line"]')) await pe.click('#peopleBody [data-act="people-line"]');
+        await pe.waitForSelector('#peopleTable', { timeout: 5000 });
+        await pe.click('#peopleTable tr[data-key="p-dee"] [data-act="person-open"]');
+        await pe.waitForSelector('#personPage [data-act="prospect-edit"][data-id="p-dee"]', { timeout: 5000 });
+        R.ok('a person page has Edit', true);
+        await pe.click('#personPage [data-act="prospect-edit"][data-id="p-dee"]');
+        await pe.waitForSelector('#afDialog #epEmail', { timeout: 5000 });
+        await pe.fill('#afDialog #epEmail', 'dee@creator.invalid');
+        // The first queue fails; the email is saved anyway, and Save again
+        // queues it (the email no longer looks "new" by then).
+        await pe.evaluate(() => { window.__FAIL_WRITES__ = [{ table: 'affiliate_outreach_drafts', code: 'XX000', times: 1 }]; });
+        await pe.click('#afDialog [data-act="prospect-save"]');
+        await pe.waitForFunction(() => /could not be queued/.test(document.querySelector('#status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+        R.ok('a failed queue says the email was saved and Save again queues it', /Saved, but their email could not be queued/.test(await pe.evaluate(() => document.querySelector('#status')?.textContent || '')));
+        const peTries = await pe.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert').length);
+        if (!(await pe.$('#afDialog [data-act="prospect-save"]'))) {
+          await pe.click('#personPage [data-act="prospect-edit"][data-id="p-dee"]');
+          await pe.waitForSelector('#afDialog #epEmail', { timeout: 5000 });
+        }
+        await pe.fill('#afDialog #epEmail', 'dee@creator.invalid');
+        await pe.click('#afDialog [data-act="prospect-save"]');
+        await pe.waitForFunction((n) => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert').length > n, peTries, { timeout: 5000 }).catch(() => {});
+        const peMade = await pe.evaluate((n) => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert').slice(n).pop(), peTries);
+        const peRow = peMade ? (Array.isArray(peMade.rows) ? peMade.rows[0] : peMade.rows) : null;
+        R.ok('Edit with a found email on a DM-only person queues an email to them', !!peRow && peRow.channel === 'email' && peRow.recipient_email === 'dee@creator.invalid'
+          && await pe.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q._op === 'update' && q.patch?.contact_email === 'dee@creator.invalid')));
+        await pe.close();
+        // The message is written but its approval is refused: Save says so
+        // and points at the queue, rather than a bare "Saved.".
+        const ph = await suite.open('/v2/affiliates/studio-next.html', askTables, { ready, rpc: ctRpc });
+        ph.on('pageerror', (e) => errors.push(e.message));
+        await closeDialog(ph);
+        await ph.click('#tabs [data-tab="people"]');
+        if (await ph.$('#peopleBody [data-act="people-line"]')) await ph.click('#peopleBody [data-act="people-line"]');
+        await ph.waitForSelector('#peopleTable', { timeout: 5000 });
+        await ph.click('#peopleTable tr[data-key="p-dee"] [data-act="person-open"]');
+        await ph.click('#personPage [data-act="prospect-edit"][data-id="p-dee"]');
+        await ph.waitForSelector('#afDialog #epEmail', { timeout: 5000 });
+        await ph.fill('#afDialog #epEmail', 'dee@creator.invalid');
+        await ph.evaluate(() => { window.__FIXTURE_UPDATE_RETURNS__ = (t) => (t === 'affiliate_outreach_drafts' ? [] : undefined); });
+        await ph.click('#afDialog [data-act="prospect-save"]');
+        await ph.waitForFunction(() => /Saved/.test(document.querySelector('#status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+        R.ok('a written email whose approval is refused is named, with where to approve it', /could not be queued to send: approve it on the Message queue/.test(await ph.evaluate(() => document.querySelector('#status')?.textContent || '')));
+        await ph.close();
+        // Somebody who joined is edited on their affiliate record; their email,
+        // which is their sign-in and payouts, is not offered once they joined.
+        const ae = await suite.open('/v2/affiliates/studio-next.html', tables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+        ae.on('pageerror', (e) => errors.push(e.message));
+        await closeDialog(ae);
+        await ae.click('#tabs [data-tab="people"]');
+        if (await ae.$('#peopleBody [data-act="people-line"]')) await ae.click('#peopleBody [data-act="people-line"]');
+        await ae.waitForSelector('#peopleTable', { timeout: 5000 });
+        await ae.click('#peopleTable tr:has-text("Pat Trails") [data-act="person-open"]');
+        await ae.waitForSelector('#personPage [data-act="aff-edit"]', { timeout: 5000 });
+        await ae.click('#personPage [data-act="aff-edit"]');
+        await ae.waitForSelector('#afDialog #eaName', { timeout: 5000 });
+        R.ok('a joined affiliate\'s email is not editable here', !(await ae.$('#afDialog #eaEmail')));
+        await ae.fill('#afDialog #eaName', 'Pat T');
+        await ae.fill('#afDialog #eaUrl', 'youtube.com/@pat');
+        await ae.click('#afDialog [data-act="aff-save"]');
+        await ae.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliates' && q._op === 'update' && q.patch?.display_name === 'Pat T'), null, { timeout: 5000 }).catch(() => {});
+        R.ok('Edit on an affiliate saves their name and profile link to their record', await ae.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliates' && q._op === 'update'
+          && q.patch?.display_name === 'Pat T' && q.patch?.profile_url === 'https://youtube.com/@pat' && !('contact_email' in q.patch))));
+        await ae.close();
       }
       // A message write that fails after the person is archived is said,
       // and the card stays so the press can be repeated (review of #1657:
@@ -5034,6 +5112,23 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await uni.click('#peopleTable [data-act="pl-sort"][data-k="name"]');
       const back = await uni.$$eval('#peopleTable tbody tr[data-key] .af-namebtn', (n) => n.map((b) => b.textContent.trim()));
       R.eq(back, [...names].reverse(), 'and a second press flips it');
+      // Ticks and a bulk bar on the one table, the same steps as the lists
+      // (Blake 2026-12-15: "ensure bulk edits from current in place").
+      const patKey = await uni.$eval('#peopleTable tr:has-text("Pat Trails")', (tr) => tr.dataset.key);
+      await uni.click('#peopleTable [data-act="pl-pick"][data-k="p-app"]');
+      await uni.click(`#peopleTable [data-act="pl-pick"][data-k="${patKey}"]`);
+      const bar = await text(uni, '#peopleBulk');
+      R.ok('ticking rows shows the bulk bar with steps for each kind of row', /2 selected/.test(bar) && /Reach out 1/.test(bar) && /Pause 1/.test(bar) && /Email 1/.test(bar));
+      await uni.click('#peopleBulk [data-act="pl-bulk-aff"][data-s="paused"]');
+      await uni.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliates' && q._op === 'update' && q.patch?.status === 'paused'), null, { timeout: 5000 }).catch(() => {});
+      R.ok('Pause pauses the ticked affiliate, and only them', await uni.evaluate((k) => window.__QUERIES__.filter((q) => q.table === 'affiliates' && q._op === 'update' && q.patch?.status === 'paused')
+        .some((q) => q.filters.some((f) => f.col === 'id' && JSON.stringify(f).includes(k))), AFF));
+      await uni.click('#peopleTable [data-act="pl-pick"][data-k="p-app"]').catch(() => {});
+      if (!(await uni.$('#peopleBulk'))) await uni.click('#peopleTable [data-act="pl-pick"][data-k="p-app"]');
+      await uni.click('#peopleBulk [data-act="pl-bulk-pros"][data-s="rejected"]');
+      await uni.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q._op === 'update' && q.patch?.status === 'rejected'), null, { timeout: 5000 }).catch(() => {});
+      R.ok('Not a fit on ticked people writes it for them', await uni.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q._op === 'update' && q.patch?.status === 'rejected'
+        && q.filters.some((f) => f.col === 'id' && JSON.stringify(f).includes('p-app')))));
       // A Gmail sign-in started here comes back to today's Studio (the
       // callback's fixed return page), which sends it on, result and all.
       await uni.evaluate(() => sessionStorage.setItem('silo.affiliates.next', String(Date.now())));
@@ -5045,6 +5140,27 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await uni.waitForTimeout(800);
       R.ok('an old, abandoned sign-in does not move anybody off today\'s Studio', /\/affiliates\/index\.html/.test(uni.url()));
       await uni.close();
+      // Email on affiliates from two programs is refused, and the ticks stay.
+      {
+        const AFFB = '88888888-8888-4888-8888-888888888888';
+        const mix = await suite.open('/v2/affiliates/studio-next.html', { ...uniTables, affiliates: [...tables.affiliates,
+          { id: AFFB, company_entity_id: CO, program_id: PROGB, display_name: 'Bea Beta', contact_email: 'bea@creator.invalid', status: 'active', terms_version_accepted: 2, terms_accepted_at: now, created_at: now }] },
+          { landing: 'home', rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+        mix.on('pageerror', (e) => errors.push(e.message));
+        await closeDialog(mix);
+        await mix.click('#tabs [data-tab="people"]');
+        if (await mix.$('#peopleBody [data-act="people-line"]')) await mix.click('#peopleBody [data-act="people-line"]');
+        await mix.waitForSelector('#peopleTable', { timeout: 5000 });
+        for (const n of ['Pat Trails', 'Bea Beta']) {
+          const k = await mix.$eval(`#peopleTable tr:has-text("${n}")`, (tr) => tr.dataset.key);
+          await mix.click(`#peopleTable [data-act="pl-pick"][data-k="${k}"]`);
+        }
+        await mix.click('#peopleBulk [data-act="pl-bulk-email"]');
+        await mix.waitForTimeout(400);
+        R.ok('Email on two programs\' affiliates is refused and keeps the ticks', /one program at a time/.test(await mix.evaluate(() => document.querySelector('#status')?.textContent || ''))
+          && /2 selected/.test(await text(mix, '#peopleBulk')));
+        await mix.close();
+      }
     }
     // Inbound: someone who found the brand and applied waits on Outreach, not in People.
     const inb = await suite.open('/v2/affiliates/studio-next.html', { ...ctTables, affiliate_prospects: [...ctTables.affiliate_prospects,

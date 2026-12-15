@@ -166,7 +166,8 @@
     .af-pl-more { justify-content: flex-end; }
     .af-pl-wrap { overflow-x: auto; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); }
     table.bcn-table.af-pl { margin: 0; table-layout: auto; }
-    table.bcn-table.af-pl td:first-child { min-width: 260px; }
+    table.bcn-table.af-pl td:first-child:not(.af-pick-cell), table.bcn-table.af-pl td.af-pick-cell + td { min-width: 260px; }
+    table.bcn-table.af-pl th.af-pick-cell, table.bcn-table.af-pl td.af-pick-cell { width: 32px; min-width: 0; padding-right: 0; }
     table.bcn-table.af-pl .af-sub { white-space: nowrap; }
     table.bcn-table.af-pl td { vertical-align: middle; }
     table.bcn-table.af-pl th { text-align: left; }

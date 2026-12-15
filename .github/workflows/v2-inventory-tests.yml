@@ -343,7 +343,7 @@ jobs:
         run: |
           set -u
           i=0
-          for m in homenotfirst dmmarksfirst pressnoline failnoretry lensnofilter tagnolens applyskip ovnoprog plnosort plnoemail plnoplat nextnoreturn nextarmearly blockapplynone blockapplysays blockbtnstate blockfailok; do
+          for m in homenotfirst dmmarksfirst pressnoline failnoretry lensnofilter tagnolens applyskip ovnoprog plnosort plnoemail plnoplat nextnoreturn nextarmearly blockapplynone blockapplysays blockbtnstate blockfailok personnoedit sentdmnoemail affemailjoined affeditlost plbulknone queuenewonly plemaildrops heldsaysaved; do
             i=$((i + 1)); [ $(( (i - 1) % 20 )) = "${{ matrix.shard }}" ] || continue
             code=0
             SILO_TEST_SUITE_TIMEOUT_MS=360000 AFFILIATE_UI_MUTATION="$m" \
@@ -1028,7 +1028,7 @@ jobs:
           set -u
           for m in no-cards cross-card other-hidden other-empty no-source silent-choice no-sync-now sc-sync-now no-organic detail-open \
                    no-failline no-retry retry-blocked no-error-text no-reload no-fallback degraded-edit probe-ignored \
-                   snap-probe-ignored snap-unlaunched launch-gate-dead zero-is-success no-warnline; do
+                   snap-probe-ignored snap-unlaunched launch-gate-dead zero-is-success zero-head no-warnline; do
             if AD_CARDS_MUTATION="$m" node v2/tests/browser/integrations-ad-platform-cards.test.js >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi

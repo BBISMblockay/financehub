@@ -218,7 +218,25 @@ async function syncConnection(connection) {
       const meta = {
         ...(connection.meta || {}),
         last_sync_at: result.synced_at,
-        last_sync: syncOutcome({ at: result.synced_at, ok: true }),
+        // Search Console's grain is site/page/query, not campaign, so its
+        // "wrote nothing" is the sum of its row counts -- but it is the same
+        // silent zero, and leaving it out would have made the stamp
+        // platform-agnostic everywhere except the one path that does not
+        // share runConnectionSync.
+        //
+        // SITE rows are counted too, and they are the ones that decide it: a
+        // day with a site total and no page or query rows is a day Google
+        // attributed nothing to any page or query -- a measured fact, which
+        // search-console-sync-core documents -- so summing only the detail
+        // cuts would stamp a permanent false "imported nothing" on a property
+        // whose attribution happens to be zero.
+        last_sync: syncOutcome({
+          at: result.synced_at,
+          ok: true,
+          rowsWritten: (result.site_rows_upserted || 0)
+            + (result.page_rows_upserted || 0)
+            + (result.query_rows_upserted || 0),
+        }),
         client_side_block: null,
       };
       await supabase
@@ -397,7 +415,12 @@ async function syncConnection(connection) {
       // metrics it refuses. Both still write real spend, so the run IS a
       // success -- and without this the only record of what is missing from
       // those numbers is a log line nobody reads.
-      last_sync: syncOutcome({ at: result.synced_at, ok: true, warning: result.warning || null }),
+      last_sync: syncOutcome({
+        at: result.synced_at, ok: true, warning: result.warning || null,
+        // So a nightly that wrote nothing is on the card too, not only in the
+        // manual Sync now's toast.
+        rowsWritten: result.kpi_rows_upserted,
+      }),
       // A connection that just synced is not blocked, whatever it was last
       // run. Cleared here rather than on reconnect so recovery needs no
       // action at all -- and so the freshness alarm can never be quietened
