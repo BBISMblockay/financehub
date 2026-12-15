@@ -123,7 +123,7 @@ export function brandMail({ html, text }, { brand = '', rep = null, logoUrl = nu
  */
 export async function sendAffiliateMail(deps, msg) {
   const { service, resendKey, fetchImpl = fetch, fallbackFrom = 'SILO <notifications@get-silo.com>' } = deps;
-  const { companyId, programId = null, affiliateId = null, kind, to, subject, html, text, triggeredBy = null, payoutId = null, idempotencyKey = null } = msg;
+  const { companyId, programId = null, affiliateId = null, kind, to, subject, html, text, triggeredBy = null, payoutId = null, idempotencyKey = null, off = false } = msg;
   if (!NOTIFICATION_KINDS.has(kind)) throw new Error(`unknown affiliate notification kind ${kind}`);
 
   const record = async (status, extra = {}) => {
@@ -137,6 +137,8 @@ export async function sendAffiliateMail(deps, msg) {
     return { status, ...extra };
   };
 
+  // Turned off in Studio (Settings > Emails): recorded, never sent.
+  if (off) return record('skipped', { reason: 'turned off in Settings' });
   if (!to || !String(to).includes('@')) return record('skipped', { reason: 'no address on file' });
 
   const { data: allowed, error: supErr } = await service.rpc('affiliate_outreach_can_contact', {
@@ -164,6 +166,145 @@ export async function sendAffiliateMail(deps, msg) {
   } catch (err) {
     return record('failed', { reason: String(err?.message || err).slice(0, 200) });
   }
+}
+
+// ── Copy a company writes itself (20261215210000) ─────────────────────────
+// Every email above is SILO's words until a company rewrites one in Studio
+// (Settings > Emails). A rewrite is DATA, one row per kind per company (all
+// programs) or per program, and only the words change: the link, the code
+// card, the numbers and the footer stay SILO's, so nobody can ship an invite
+// with no link. A copy kind is finer than a notification kind: code_status is
+// three emails, and the "finish signing up" reminder is logged as an invite.
+// Each kind's defaults are SILO's current words with {tags}, used for the
+// editor and the test send; the live senders keep their own wording until a
+// company saves one.
+export const COPY_DEFAULTS = {
+  signup_invite: { name: 'Invite', required: true, tags: ['name', 'brand', 'program'], eyebrow: "You're invited",
+    subject: "{brand}: you're invited to our affiliate program", heading: 'Join the {brand} affiliate program',
+    body: 'Hi {name}, {brand} has invited you to join {program}. Open the link to read the terms and sign up. You get your own code and a portal for your sales and payouts.',
+    cta: 'Join now', footer: 'This link is personal to you and works for 14 days. Not expecting this? You can ignore it.' },
+  signup_reminder: { name: 'Finish signing up', required: true, tags: ['name', 'brand', 'program'], eyebrow: 'Finish signing up',
+    subject: '{brand}: finish signing up', heading: 'Join the {brand} affiliate program',
+    body: 'Hi {name}, you have not finished signing up yet. Open the link to read the terms and sign, and your portal opens straight after.',
+    cta: 'Finish signing up', footer: 'This link is personal to you and works for 14 days.' },
+  application_approved: { name: 'Application approved', required: true, tags: ['name', 'brand', 'program'], eyebrow: "You're in",
+    subject: '{brand}: finish signing up', heading: 'Join the {brand} affiliate program',
+    body: 'Hi {name}, thanks for applying to {brand}. Open the link to read the terms and sign up, and your own code and portal follow straight away.',
+    cta: 'Finish signing up', footer: 'This link is personal to you and works for 14 days.' },
+  signup_confirmation: { name: 'Welcome', required: true, tags: ['name', 'brand', 'program', 'terms_version'], eyebrow: 'Welcome',
+    subject: '{brand}: welcome to the affiliate program', heading: "You're in: {program}",
+    body: 'Hi {name}, thanks for joining the {brand} affiliate program. You accepted version {terms_version} of the program terms.\nYour portal shows your codes, links, earnings and payouts. Keep this email: the link below is personal to you.',
+    cta: 'Open my affiliate portal', footer: 'This link works for 30 days; the portal can send you a fresh one after that.' },
+  codes_and_links: { name: 'Your code is live', tags: ['name', 'brand', 'program', 'code', 'discount'], eyebrow: 'You are in', code: true,
+    subject: '{brand}: your code {code} is live', heading: 'Your code is live',
+    body: 'Hi {name}, your {brand} code is live. Share it, or your link, and you earn on every sale that uses it.\nYour portal has a ready link for every product and post you can share.',
+    cta: 'Shop with my code', footer: 'A sale counts when the customer uses your code at checkout.' },
+  payout_details_request: { name: 'PayPal email ask', tags: ['name', 'brand', 'program'], eyebrow: 'One thing left',
+    subject: '{brand}: where should we send your earnings?', heading: 'Where should we send your earnings?',
+    body: 'Hi {name}, you are all set on {brand} — your code and links are live.\nWe do not have a PayPal email for you yet, so anything you earn waits until we do. Add it in your portal and it is done.',
+    cta: 'Add my payout email' },
+  portal_link: { name: 'Portal link', required: true, tags: ['name', 'brand', 'program'], eyebrow: '',
+    subject: '{brand}: your affiliate portal', heading: 'Your affiliate portal',
+    body: 'Hi {name}, here is your link to the {brand} affiliate portal: your codes, links, earnings and payouts.',
+    cta: 'Open my portal', footer: 'This link is personal to you and works for 30 days.' },
+  earnings: { name: 'You earned', tags: ['name', 'brand', 'program', 'amount', 'orders'], eyebrow: 'Earnings',
+    subject: '{brand}: you earned {amount}', heading: 'You earned {amount}',
+    body: "Hi {name}, you earned {amount} on {orders} orders with {brand}.\nIt is paid to your PayPal after {brand}'s refund window.",
+    cta: 'See my earnings' },
+  payout_status: { name: 'Payout paid', required: true, tags: ['name', 'brand', 'program', 'amount'], eyebrow: 'Payout',
+    subject: '{brand}: payout paid', heading: 'You were paid {amount}',
+    body: 'Hi {name}, your {brand} affiliate payout of {amount} has been paid.' },
+  code_paused: { name: 'Code paused', tags: ['name', 'brand', 'program', 'back_on'], eyebrow: 'Your code',
+    subject: '{brand}: your code is paused', heading: 'Your code is paused',
+    body: 'Hi {name}, your {brand} affiliate code is paused {back_on}.\nWe will email you when it is back on.', cta: 'Open my portal' },
+  code_resumed: { name: 'Code back on', tags: ['name', 'brand', 'program'], eyebrow: 'Your code',
+    subject: '{brand}: your code is back on', heading: 'Your code is back on',
+    body: 'Hi {name}, your {brand} affiliate code is back on.\nShare it, or your link, the same as before.', cta: 'Open my portal' },
+  code_ended: { name: 'Code ended', tags: ['name', 'brand', 'program'], eyebrow: 'Your code',
+    subject: '{brand}: your code has ended', heading: 'Your code has ended',
+    body: 'Hi {name}, your {brand} affiliate code has ended.\nAnything you already earned is still yours.' },
+  seed_code: { name: 'Product code', tags: ['name', 'brand', 'program', 'product', 'code', 'discount', 'multiple', 'days'], eyebrow: 'Product request approved', code: true,
+    subject: '{brand}: your code for {product}', heading: '{product}',
+    body: 'Hi {name}, your {brand} request for {product} is approved.\nSell {multiple}× what you pay within {days} days and {brand} pays it back.',
+    cta: 'Get it now', footer: 'Please do not share this code.' },
+};
+export const COPY_KINDS = Object.keys(COPY_DEFAULTS);
+
+// The words in a {tag} are the CALLER's values, so a rewrite can only say
+// what that email already knows. A tag the email does not know reads as
+// nothing rather than as "{tag}" in a rep's inbox.
+export function fillCopy(s, vars = {}) {
+  return String(s ?? '').replace(/\{(\w+)\}/g, (m, k) => (vars[k] === null || vars[k] === undefined ? '' : String(vars[k])));
+}
+
+// The saved rewrite for this email, the program's over the company's, field
+// by field; null when there is none or it cannot be read. A failed read sends
+// SILO's words: the email matters more than its wording.
+export async function loadMailCopy(service, { companyId, programId = null, kind }) {
+  if (!COPY_DEFAULTS[kind] || !companyId) return null;
+  try {
+    const { data, error } = await service.from('affiliate_email_templates')
+      .select('program_id, subject, heading, body, cta_label, enabled')
+      .eq('company_entity_id', companyId).eq('kind', kind);
+    if (error || !Array.isArray(data) || !data.length) return null;
+    const co = data.find((r) => !r.program_id) || null;
+    const pr = programId ? data.find((r) => r.program_id === programId) || null : null;
+    if (!co && !pr) return null;
+    const pick = (k) => [pr, co].map((r) => r?.[k]).find((v) => typeof v === 'string' && v.trim()) || null;
+    const enabled = (pr || co).enabled !== false || COPY_DEFAULTS[kind].required === true;
+    return { subject: pick('subject'), heading: pick('heading'), body: pick('body'), cta_label: pick('cta_label'), enabled };
+  } catch { return null; }
+}
+
+// Laid over what the sender built: the company's words where it wrote some,
+// SILO's everywhere else. Paragraphs are escaped here (a rewrite is text,
+// never markup); `off` tells sendAffiliateMail to record a skip.
+export function applyMailCopy(copy, base, vars = {}) {
+  const ctas = base.ctas ? [...base.ctas] : (base.cta ? [base.cta] : null);
+  if (!copy) return { off: false, subject: base.subject, heading: base.heading, paragraphs: base.paragraphs, ctas };
+  if (ctas?.length && copy.cta_label) ctas[0] = { ...ctas[0], label: fillCopy(copy.cta_label, vars).slice(0, 60) };
+  return {
+    off: copy.enabled === false,
+    subject: copy.subject ? fillCopy(copy.subject, vars).replace(/\s+/g, ' ').trim().slice(0, 200) : base.subject,
+    heading: copy.heading ? fillCopy(copy.heading, vars).slice(0, 200) : base.heading,
+    paragraphs: copy.body ? String(copy.body).split(/\n+/).map((x) => x.trim()).filter(Boolean).map((x) => escapeHtml(fillCopy(x, vars))) : base.paragraphs,
+    ctas,
+  };
+}
+
+// One email as the editor sees it: SILO's defaults, then the saved rewrite,
+// then the draft on screen, with sample values in the tags.
+export const COPY_SAMPLE = { name: 'Jordan', program: 'Creator program', code: 'JORDAN10', discount: '10% off', amount: '$48.20', orders: '3',
+  terms_version: '2', back_on: 'until January 5', product: 'Dugout Hoodie', multiple: '3', days: '30' };
+export function renderCopySample(kind, { brand, program = null, draft = null } = {}) {
+  const d = COPY_DEFAULTS[kind];
+  if (!d) return null;
+  const vars = { ...COPY_SAMPLE, brand, ...(program ? { program } : {}) };
+  const base = { subject: fillCopy(d.subject, vars), heading: fillCopy(d.heading, vars),
+    paragraphs: d.body.split('\n').map((x) => escapeHtml(fillCopy(x, vars))), cta: d.cta ? { url: 'https://example.com/', label: d.cta } : null };
+  const c = applyMailCopy(draft, base, vars);
+  const { html, text } = renderMail({ brand, eyebrow: d.eyebrow || '', heading: c.heading, paragraphs: c.paragraphs, ctas: c.ctas,
+    code: d.code ? vars.code : null, codeNote: d.code ? `${vars.discount} for your audience` : '', footer: d.footer ? escapeHtml(d.footer) : '' });
+  return { subject: c.subject, html, text };
+}
+
+// A test of a rewrite, to the manager's OWN address and nobody else's: the
+// same sender, logo and sign-off a rep would get, no suppression check (it is
+// their own mailbox) and nothing written to the affiliate email log.
+export async function sendTestMail(deps, { companyId, programId = null, to, subject, html, text }) {
+  const { service, resendKey, fetchImpl = fetch, fallbackFrom = 'SILO <notifications@get-silo.com>' } = deps;
+  if (!to || !String(to).includes('@')) return { status: 'skipped', reason: 'no address on your login' };
+  if (!resendKey) return { status: 'skipped', reason: 'RESEND_API_KEY not set' };
+  const sender = await resolveAffiliateSender(service, { companyId, programId, fallbackFrom });
+  const branded = brandMail({ html, text }, { brand: String(sender.from).replace(/\s*<.*$/, '').replace(/^"|"$/g, ''), rep: sender.rep, logoUrl: sender.logoUrl });
+  try {
+    const res = await fetchImpl('https://api.resend.com/emails', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${resendKey}` },
+      body: JSON.stringify({ from: sender.from, to: [to], subject: `[Test] ${subject}`, html: branded.html, text: branded.text }),
+    });
+    if (!res.ok) return { status: 'failed', reason: `resend ${res.status}` };
+    return { status: 'sent' };
+  } catch (err) { return { status: 'failed', reason: String(err?.message || err).slice(0, 200) }; }
 }
 
 /** A minimal, brand-neutral layout. The tenant's name comes from data. */

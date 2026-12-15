@@ -67,6 +67,12 @@
 //   AFFILIATE_EDGE_MUTATION=statusrejoin  a rep who was never told they were paused is told their code is back on
 //   AFFILIATE_EDGE_MUTATION=statusnoback  a pause undone before its email leaves the rep marked as told
 //   AFFILIATE_EDGE_MUTATION=endedportal   an ended rep is mailed a fresh portal link
+//   AFFILIATE_EDGE_MUTATION=copyignored   a company's saved words are never read
+//   AFFILIATE_EDGE_MUTATION=copyunescaped a company's words reach the email as markup
+//   AFFILIATE_EDGE_MUTATION=copyoffsends  an email turned off in Settings is sent anyway
+//   AFFILIATE_EDGE_MUTATION=copyotherprogram another program's words are used
+//   AFFILIATE_EDGE_MUTATION=copytestanyone a test email goes to an address in the request
+//   AFFILIATE_EDGE_MUTATION=copytestlogged a test email is logged as an affiliate email
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdtemp, cp } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -156,6 +162,13 @@ async function load(fn, file) {
     unboundmail: ['affiliate-invite', "            const sent = await mintMailed({ company, program: a.program_id, affiliateId: a.id, mailedTo: a.contact_email, days: PORTAL_LINK_DAYS });", "            const sent = await mint({ company, program: a.program_id, purpose: 'portal', affiliateId: a.id, days: PORTAL_LINK_DAYS, createdBy: actor });"],
     noseedable: ['affiliate-portal', '          seedable: Boolean(i.product_path),\n', ''],
     // The launch card hands its products back to the renderer.
+    // 20261215210000: a company's own words.
+    copyignored: ['affiliate-invite', "    if (error || !Array.isArray(data) || !data.length) return null;", "    return null;", 'affiliate-mail.mjs'],
+    copyunescaped: ['affiliate-invite', ".map((x) => escapeHtml(fillCopy(x, vars))) : base.paragraphs,", ".map((x) => fillCopy(x, vars)) : base.paragraphs,", 'affiliate-mail.mjs'],
+    copyoffsends: ['affiliate-invite', "  if (off) return record('skipped', { reason: 'turned off in Settings' });\n", '', 'affiliate-mail.mjs'],
+    copyotherprogram: ['affiliate-invite', "    const pr = programId ? data.find((r) => r.program_id === programId) || null : null;", "    const pr = data.find((r) => r.program_id) || null;", 'affiliate-mail.mjs'],
+    copytestanyone: ['affiliate-invite', "to: who?.user?.email || null,", "to: body.to || who?.user?.email || null,"],
+    copytestlogged: ['affiliate-invite', "        const sent = await sendTestMail({ service, resendKey, fetchImpl }, { companyId: company, programId, to: who?.user?.email || null,\n          subject: out.subject, html: out.html, text: out.text });", "        const sent = await sendAffiliateMail({ service, resendKey, fetchImpl }, { companyId: company, programId, kind: 'earnings', to: who?.user?.email || null,\n          subject: out.subject, html: out.html, text: out.text });"],
     launchpush: ['affiliate-portal', "...(i.kind === 'launch' ? { claimed: i.claimed === true } : {}),", "...(i.kind === 'launch' ? { claimed: i.claimed === true, push: i.push } : {}),"],
   };
   const m = muts[MUT];
@@ -171,7 +184,7 @@ async function load(fn, file) {
   await writeFile(path, code.split(m[1]).join(m[2]));
   return import(pathToFileURL(join(tmp, file)).href);
 }
-if (MUT && !['seedsignup', 'seedtitle', 'byprospectonly', 'rawtoken', 'bodyaddress', 'gateorder', 'bodycompany', 'prospectmail', 'invitekind', 'paidtwice', 'paidnoretry', 'paidretryall', 'paidstuck', 'paidlogignored', 'nopaidsweep', 'paidsweepold', 'paidsweepended', 'draftnews', 'anylogo', 'nocodelink', 'offsitelink', 'oldplatform', 'anyhostlink', 'pendingcode', 'plainmaillink', 'linkquery', 'utcday', 'signinleak', 'switchany', 'mailedmint', 'handbackmailed', 'unboundmail', 'noticesweep', 'noticepaused', 'probeopen', 'probethrow', 'kickreplay', 'kickgrant', 'photobodyid', 'photosignup', 'photonotjpeg', 'photohidden', 'photoshared', 'contentpath', 'contentsignup', 'offersignup', 'anyprogram', 'scopefailopen', 'previewwrite', 'previewread', 'nostatusmail', 'statusanyone', 'statusnocode', 'statusstale', 'statusrejoin', 'statusnoback', 'endedportal', 'noautoapprove', 'autoapprovesaid', 'autoapprovehard', 'autoapproveany', 'nopayoutask', 'payoutaskkind', 'noseedable', 'launchpush'].includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
+if (MUT && !['seedsignup', 'seedtitle', 'byprospectonly', 'rawtoken', 'bodyaddress', 'gateorder', 'bodycompany', 'prospectmail', 'invitekind', 'paidtwice', 'paidnoretry', 'paidretryall', 'paidstuck', 'paidlogignored', 'nopaidsweep', 'paidsweepold', 'paidsweepended', 'draftnews', 'anylogo', 'nocodelink', 'offsitelink', 'oldplatform', 'anyhostlink', 'pendingcode', 'plainmaillink', 'linkquery', 'utcday', 'signinleak', 'switchany', 'mailedmint', 'handbackmailed', 'unboundmail', 'noticesweep', 'noticepaused', 'probeopen', 'probethrow', 'kickreplay', 'kickgrant', 'photobodyid', 'photosignup', 'photonotjpeg', 'photohidden', 'photoshared', 'contentpath', 'contentsignup', 'offersignup', 'anyprogram', 'scopefailopen', 'previewwrite', 'previewread', 'nostatusmail', 'statusanyone', 'statusnocode', 'statusstale', 'statusrejoin', 'statusnoback', 'endedportal', 'noautoapprove', 'autoapprovesaid', 'autoapprovehard', 'autoapproveany', 'nopayoutask', 'payoutaskkind', 'noseedable', 'launchpush', 'copyignored', 'copyunescaped', 'copyoffsends', 'copyotherprogram', 'copytestanyone', 'copytestlogged'].includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 const { createPortalHandler, affiliateLink, PLATFORM_TERMS_VERSION } = await load('affiliate-portal', 'handler.mjs');
 const { createInviteHandler } = await load('affiliate-invite', 'handler.mjs');
@@ -1820,6 +1833,94 @@ await test('invite: the two-hourly run tells a rep their code is paused, back on
   // One claim failing does not stop the other: the status notices report null
   // (unreadable) while the payout asks still run and find nobody.
   assert.deepEqual(await res.json(), { results: [], next: null, status_notices: null, payout_detail_asks: [] });
+});
+
+// ── A company's own words (20261215210000) ────────────────────────────────
+const P2 = '3f000000-0000-4000-8000-0000000000f2';
+const inviteWith = (copyRows) => {
+  const mail = fakeResend();
+  const svc = fakeService({ rpc: { ...noSuppression, affiliate_issue_access_token: { data: 'tok-1', error: null } },
+    tables: {
+      affiliate_prospects: ({ op }) => (op === 'select' ? { id: PROSPECT, program_id: PROG, display_name: 'Pat <b>', platform: 'youtube', handle: '@pat', profile_url: null, contact_email: 'pat@x.invalid', status: 'approved', source: 'manual' } : null),
+      affiliates: ({ op }) => (op === 'select' ? null : { id: AFF, status: 'invited' }),
+      entities: { title: 'Brand A' },
+      affiliate_programs: { name: 'Creators' },
+      affiliate_email_templates: ({ filters }) => copyRows.filter((r) => filters.kind === r.kind),
+    } });
+  const h = createInviteHandler({ service: svc, userClientFor: () => caller().client, siteUrl: 'https://app.test', resendKey: 're_x', fetchImpl: mail.fetchImpl, makeToken: () => 'S'.repeat(43) });
+  return { mail, svc, run: async () => (await h(authed({ action: 'signup_link', prospect_id: PROSPECT, email: true }))).json() };
+};
+
+await test('copy: the invite goes out in the company\'s words, with the program\'s over the company\'s, and SILO\'s link and footer kept', async () => {
+  const t = inviteWith([
+    { kind: 'signup_invite', program_id: null, subject: '{name}, rep {brand}?', heading: 'Company heading', body: 'Hey {name} <script>x</script>\n\nJoin {program}. {nope}', cta_label: 'Sign me up', enabled: false },
+    { kind: 'signup_invite', program_id: P2, subject: 'Other program', heading: 'Other', body: 'Other', cta_label: 'Other', enabled: true },
+    { kind: 'signup_invite', program_id: PROG, subject: null, heading: 'Program heading', body: null, cta_label: null, enabled: true },
+  ]);
+  const body = await t.run();
+  assert.equal(body.emailed, true, 'an invite is never turned off, whatever a row says');
+  const m = t.mail.sent[0].body;
+  assert.equal(m.subject, 'Pat <b>, rep Brand A?', 'the company subject, its tags filled');
+  assert.match(m.html, /Program heading/, 'the program\'s heading beats the company\'s');
+  assert.ok(!m.html.includes('Company heading') && !m.html.includes('Other'), 'another program\'s words never leak in');
+  assert.match(m.html, /Hey Pat &lt;b&gt; &lt;script&gt;x&lt;\/script&gt;/, 'their words are text, never markup');
+  assert.match(m.html, /Join Creators\. </, 'the program tag is filled; an unknown tag reads as nothing');
+  assert.match(m.html, />Sign me up</, 'their button label');
+  assert.ok(m.html.includes('join.html?t=' + 'S'.repeat(43)), 'the button still carries the personal link');
+  assert.match(m.html, /works for 14 days/, 'SILO\'s footer stays');
+  assert.ok(t.svc.log.some((l) => l.table === 'affiliate_email_templates' && l.filters.company_entity_id === CO), 'read for the caller\'s company');
+});
+
+await test('copy: no saved words, or an unreadable table, sends SILO\'s', async () => {
+  for (const rows of [[], { __error: { message: 'relation does not exist' } }]) {
+    const t = inviteWith([]);
+    if (!Array.isArray(rows)) t.svc.from = ((orig) => (tb) => (tb === 'affiliate_email_templates' ? { select() { return this; }, eq() { return this; }, then(r) { r({ data: null, error: rows.__error }); } } : orig(tb)))(t.svc.from);
+    await t.run();
+    assert.equal(t.mail.sent[0].body.subject, "Brand A: you're invited to our affiliate program");
+  }
+});
+
+await test('copy: an email turned off is recorded as skipped and not sent', async () => {
+  const due = [{ affiliate_id: AFF, company_entity_id: CO, program_id: PROG, display_name: 'Pat', contact_email: 'pat@onfile.invalid', brand: 'Brand A' }];
+  let handed = 0;
+  const svc = fakeService({
+    rpc: { ...noSuppression,
+      affiliate_claim_status_notices: { data: [], error: null },
+      affiliate_claim_payout_detail_asks: () => { handed += 1; return { data: handed === 1 ? due : [], error: null }; },
+      affiliate_portal_issue_mailed_token: { data: null, error: null },
+    },
+    tables: { affiliates: ({ filters }) => (filters.__or ? [] : null), entities: { title: 'Brand A' },
+      affiliate_email_templates: [{ program_id: null, subject: null, heading: null, body: null, cta_label: null, enabled: false }] },
+  });
+  const mail = fakeResend();
+  const h = createInviteHandler({ service: svc, userClientFor: () => caller().client, siteUrl: 'https://app.test', resendKey: 're_x', serviceKey: 'svc-key', fetchImpl: mail.fetchImpl });
+  const out = await (await h(post({ action: 'apply_code_schedules' }, { Authorization: 'Bearer svc-key' }))).json();
+  assert.equal(mail.sent.length, 0, 'nothing went to Resend');
+  assert.equal(out.payout_detail_asks[0].email, 'skipped');
+  const rec = svc.log.find((l) => l.table === 'affiliate_notifications' && l.op === 'insert');
+  assert.equal(rec?.payload?.reason, 'turned off in Settings');
+});
+
+await test('copy: the editor\'s preview and test mail -- the caller\'s own address only, never logged as an affiliate email', async () => {
+  const mail = fakeResend();
+  const svc = fakeService({ rpc: noSuppression, tables: { entities: { title: 'Brand A' }, affiliate_programs: { name: 'Creators' } } });
+  svc.auth.getUser = async () => ({ data: { user: { id: 'staff-user', email: 'me@brand.invalid' } }, error: null });
+  const h = createInviteHandler({ service: svc, userClientFor: () => caller().client, siteUrl: 'https://app.test', resendKey: 're_x', fetchImpl: mail.fetchImpl });
+  const defs = await (await h(authed({ action: 'copy_defaults' }))).json();
+  assert.ok(defs.kinds.some((k) => k.kind === 'signup_invite' && k.required && k.tags.includes('name')));
+  assert.ok(defs.kinds.some((k) => k.kind === 'earnings' && !k.required));
+  const pv = await (await h(authed({ action: 'copy_preview', kind: 'earnings', program_id: PROG, draft: { heading: 'Nice one {name}', body: 'Hi <i>{name}</i>' } }))).json();
+  assert.match(pv.html, /Nice one Jordan/);
+  assert.match(pv.html, /Hi &lt;i&gt;Jordan&lt;\/i&gt;/);
+  assert.equal(mail.sent.length, 0, 'a preview sends nothing');
+  const sent = await (await h(authed({ action: 'copy_preview', kind: 'earnings', program_id: PROG, send: true, to: 'someone@else.invalid', draft: {} }))).json();
+  assert.equal(sent.email, 'sent');
+  assert.deepEqual(mail.sent.map((x) => x.body.to), [['me@brand.invalid']], 'only to the caller\'s own login');
+  assert.match(mail.sent[0].body.subject, /^\[Test\] Brand A: you earned/);
+  assert.ok(!svc.log.some((l) => l.table === 'affiliate_notifications'), 'a test is not an affiliate email');
+  assert.equal((await h(authed({ action: 'copy_preview', kind: 'nope' }))).status, 400);
+  const scoped = createInviteHandler({ service: svc, userClientFor: () => caller({ scope: false }).client, siteUrl: 'https://app.test', resendKey: 're_x', fetchImpl: mail.fetchImpl });
+  assert.equal((await scoped(authed({ action: 'copy_preview', kind: 'earnings', program_id: PROG }))).status, 403, 'another program\'s preview is refused');
 });
 
 console.log(`\naffiliate-edge: ${passed} passed`);

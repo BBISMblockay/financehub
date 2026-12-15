@@ -43,7 +43,7 @@
 //   content_finish { token, id }              -> the upload landed: the brand can now see it
 //   content        { token }                  -> the rep's own pieces and what a picked one earns
 //   content_answer { token, id, accept, offer_cents } -> accept or decline the brand's offer for one post, at the price shown
-import { sha256hex, randomToken, sendAffiliateMail, renderMail, escapeHtml, formatMoney, affiliateLink, storeLinkFor, STORE_RE } from './affiliate-mail.mjs';
+import { sha256hex, randomToken, sendAffiliateMail, renderMail, escapeHtml, formatMoney, affiliateLink, storeLinkFor, STORE_RE, loadMailCopy, applyMailCopy } from './affiliate-mail.mjs';
 
 export const corsHeaders = {
   'Access-Control-Allow-Origin': '*',
@@ -163,15 +163,18 @@ export function createPortalHandler({ service, siteUrl, resendKey, fetchImpl = f
       const url = `${siteUrl.replace(/\/$/, '')}/v2/affiliates/join.html?t=${encodeURIComponent(raw)}`;
       const { data: co } = await service.from('entities').select('title').eq('id', subject.company_entity_id).maybeSingle();
       const brand = co?.title || 'Affiliate program';
-      const { html, text } = renderMail({
-        brand, eyebrow: 'Finish signing up', heading: `Join the ${brand} affiliate program`,
+      const c = applyMailCopy(await loadMailCopy(service, { companyId: subject.company_entity_id, programId: subject.program_id, kind: 'signup_reminder' }), {
+        subject: `${brand}: finish signing up`, heading: `Join the ${brand} affiliate program`,
         paragraphs: [`Hi ${escapeHtml(subject.display_name)}, you have not finished signing up yet. Open the link to read the terms and sign, and your portal opens straight after.`],
         cta: { url, label: 'Finish signing up' },
+      }, { name: subject.display_name, brand, program: subject.program_name });
+      const { html, text } = renderMail({
+        brand, eyebrow: 'Finish signing up', heading: c.heading, paragraphs: c.paragraphs, ctas: c.ctas,
         footer: `This link is personal to you and works for ${SIGNUP_LINK_DAYS} days. Someone asked to sign in with your email; if it was not you, you can ignore this email.`,
       });
       await sendAffiliateMail({ service, resendKey, fetchImpl }, {
         companyId: subject.company_entity_id, programId: subject.program_id, affiliateId: subject.affiliate_id,
-        kind: 'signup_invite', to: subject.contact_email, subject: `${brand}: finish signing up`, html, text,
+        kind: 'signup_invite', to: subject.contact_email, subject: c.subject, html, text,
       });
     } catch (err) {
       console.error('[affiliate-portal] signup_invite failed', err?.message);
@@ -327,15 +330,18 @@ export function createPortalHandler({ service, siteUrl, resendKey, fetchImpl = f
           if (auto?.approved === true && auto?.signup_token) {
             const url = `${siteUrl.replace(/\/$/, '')}/v2/affiliates/join.html?t=${encodeURIComponent(auto.signup_token)}`;
             const brand = String(auto.brand || 'Affiliate program');
-            const { html, text } = renderMail({
-              brand, eyebrow: "You're in", heading: `Join the ${brand} affiliate program`,
+            const c = applyMailCopy(await loadMailCopy(service, { companyId: body.company_id, programId: auto.program_id, kind: 'application_approved' }), {
+              subject: `${brand}: finish signing up`, heading: `Join the ${brand} affiliate program`,
               paragraphs: [`Hi ${escapeHtml(String(auto.display_name || 'there'))}, thanks for applying to ${escapeHtml(brand)}. Open the link to read the terms and sign up, and your own code and portal follow straight away.`],
               cta: { url, label: 'Finish signing up' },
+            }, { name: auto.display_name || 'there', brand, program: auto.program_name || '' });
+            const { html, text } = renderMail({
+              brand, eyebrow: "You're in", heading: c.heading, paragraphs: c.paragraphs, ctas: c.ctas,
               footer: `This link is personal to you and works for ${SIGNUP_LINK_DAYS} days.`,
             });
             const mail = await sendAffiliateMail({ service, resendKey, fetchImpl }, {
               companyId: body.company_id, programId: auto.program_id, affiliateId: auto.affiliate_id,
-              kind: 'signup_invite', to: auto.email, subject: `${brand}: finish signing up`, html, text,
+              kind: 'signup_invite', to: auto.email, subject: c.subject, html, text,
             });
             // Only say the mail is coming if it went. An approved applicant
             // whose mail failed is an invited rep a manager can resend to,
@@ -563,21 +569,25 @@ export function createPortalHandler({ service, siteUrl, resendKey, fetchImpl = f
             seedLine = `You can also ask for products to post with at ${Number(sp.seed_discount_percent)}% off, from your portal.`;
           }
         } catch (err) { log('[affiliate-portal] seeding line', err?.message); }
-        const { html, text } = renderMail({
-          brand: t.company_title, eyebrow: 'Welcome',
-          heading: `You're in: ${t.program_name}`,
+        const c = applyMailCopy(await loadMailCopy(service, { companyId: t.company_entity_id, programId: t.program_id, kind: 'signup_confirmation' }), {
+          subject: `${t.company_title}: welcome to the affiliate program`, heading: `You're in: ${t.program_name}`,
           paragraphs: [
             `Hi ${escapeHtml(t.affiliate_display_name || signed)}, thanks for joining the ${escapeHtml(t.company_title)} affiliate program. You accepted version ${Number(res?.terms_version)} of the program terms.`,
             'Your portal shows your codes, links, earnings and payouts. Keep this email: the link below is personal to you.',
-            ...(seedLine ? [seedLine] : []),
           ],
           cta: { url: link.url, label: 'Open my affiliate portal' },
+        }, { name: t.affiliate_display_name || signed, brand: t.company_title, program: t.program_name, terms_version: Number(res?.terms_version) });
+        // The seeding offer is a fact of the program, so it follows the
+        // company's own words as SILO's.
+        const { html, text } = renderMail({
+          brand: t.company_title, eyebrow: 'Welcome', heading: c.heading,
+          paragraphs: [...c.paragraphs, ...(seedLine ? [seedLine] : [])], ctas: c.ctas,
           footer: `This link works for ${PORTAL_LINK_DAYS} days; the portal can send you a fresh one after that.`,
         });
         mail = await sendAffiliateMail({ service, resendKey, fetchImpl }, {
           companyId: t.company_entity_id, programId: t.program_id, affiliateId: t.affiliate_id,
           kind: 'signup_confirmation', to: t.affiliate_contact_email,
-          subject: `${t.company_title}: welcome to the affiliate program`, html, text,
+          subject: c.subject, html, text,
         });
       } catch (err) {
         log('[affiliate-portal] post-acceptance link/mail failed', err?.message);

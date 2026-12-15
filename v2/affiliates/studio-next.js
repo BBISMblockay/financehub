@@ -883,6 +883,10 @@ async function loadProgramData() {
     // migration there is no table, and Outreach has no Affiliates list.
     affMessages: by('affiliate_messages').order('created_at', { ascending: false }).limit(2000),
     affTemplates: by('affiliate_message_templates').order('updated_at', { ascending: false }),
+    // The company's own words for SILO's emails (20261215210000), every
+    // program's and the company-wide ones. Fail-soft: before the migration
+    // there is no table and Settings has no Emails card.
+    emailCopy: db.from('affiliate_email_templates').select('*').eq('company_entity_id', CO),
     sends: db.from('affiliate_payout_sends')
       // fee_cents, sent_at and settled_at are what let Money say a payment
       // LANDED and what it cost, rather than only that it was sent, and
@@ -917,6 +921,7 @@ async function loadProgramData() {
     if (r.error && keys[i] === 'autopayRuns') { d.autopayRuns = []; return; }
     if (r.error && keys[i] === 'affMessages') { d.affMessages = null; return; }
     if (r.error && keys[i] === 'affTemplates') { d.affTemplates = []; return; }
+    if (r.error && keys[i] === 'emailCopy') { d.emailCopy = null; return; }
     // Before 20261213060000 there are no payout block rules, and no card.
     if (r.error && keys[i] === 'blocks') { d.blocks = null; return; }
     if (r.error && keys[i] === 'blockCandidates') { d.blockCandidates = []; return; }
@@ -2770,6 +2775,8 @@ function dialogSpec() {
   if (ed) return { key: `prospect:${ed.id}`, title: `Edit ${ed.display_name || ed.handle || 'creator'}`, body: prospectEditBody(ed) };
   const ea = S.editAffiliate ? d.affById[S.editAffiliate] : null;
   if (ea) return { key: `affedit:${ea.id}`, title: `Edit ${ea.display_name || ea.contact_email || 'affiliate'}`, body: affEditBody(ea) };
+  const cd = S.copyEdit && Array.isArray(S.copyDefs) ? S.copyDefs.find((x) => x.kind === S.copyEdit) : null;
+  if (cd && prog()) return { key: `copy:${cd.kind}:${S.copyScope || 'program'}:${S.copyGen || 0}`, title: cd.name, body: copyEditBody(cd, prog()), wide: true };
   if (S.addCreators) return { key: 'add-creators', title: 'Add creators', body: addCreatorsBody() };
   const mp = S.moreProspect ? d.prospectById[S.moreProspect] : null;
   // Keyed by the buttons themselves. Status is not enough: Mark contacted and
@@ -2881,7 +2888,7 @@ function dialogSpec() {
   }
   return null;
 }
-function closeDialogState() { S.moneyMore = false; S.ppConnect = false; S.orderLookup = false; S.commsMore = false; S.imp = null; S.affSched = null; S.contentOpen = null; S.editProspect = null; S.editAffiliate = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; }
+function closeDialogState() { S.moneyMore = false; S.ppConnect = false; S.orderLookup = false; S.commsMore = false; S.imp = null; S.affSched = null; S.contentOpen = null; S.editProspect = null; S.editAffiliate = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; S.copyEdit = null; S.copyScope = null; }
 function renderDialog() {
   const dlg = $('afDialog');
   if (!dlg) return;
@@ -3325,8 +3332,78 @@ function renderProgram(isNew = S.creating) {
   const saved = !isNew && MANAGE ? '<span class="af-set-saved" id="setSaved" aria-live="polite"></span>' : '';
   $('programBody').innerHTML = `<div class="af-settings">${saved}
     <div class="af-settings-col">${program}${storesCard(p, dis)}${pay}${seeding}${codes}${blocksCard(p)}${create}</div>
-    <div class="af-settings-col">${joins}${recruit}${auto}${message}${terms}${access}</div></div>`;
+    <div class="af-settings-col">${joins}${emailsCard(p)}${recruit}${auto}${message}${terms}${access}</div></div>`;
   syncCommissionFields();
+}
+
+// ── Emails ─────────────────────────────────────────────────────────────────
+// Every email SILO sends affiliates, in the company's own words where it wrote
+// some (20261215210000). SILO's words come from affiliate-invite, which also
+// renders the preview, so the page never holds a second copy of them.
+const copyRow = (kind, programId) => (S.d?.emailCopy || []).find((r) => r.kind === kind && (r.program_id || null) === (programId || null)) || null;
+const copyOn = (kind, programId) => ((programId && copyRow(kind, programId)) || copyRow(kind, null))?.enabled !== false;
+async function ensureCopyDefs() {
+  if (S.copyDefs !== undefined) return;
+  S.copyDefs = 'loading';
+  try { S.copyDefs = (await invoke('affiliate-invite', { action: 'copy_defaults' })).kinds || []; }
+  catch (e) { S.copyDefs = { error: e.message || String(e) }; }
+  if (S.tab === 'program') keepFields('programBody', () => renderProgram());
+}
+function emailsCard(p) {
+  if (!Array.isArray(S.d?.emailCopy) || !p?.id) return '';
+  const defs = S.copyDefs;
+  if (!Array.isArray(defs)) {
+    if (defs === undefined) setTimeout(ensureCopyDefs, 0);
+    return card('Emails', `<p class="af-muted">${defs?.error ? esc(defs.error) : 'Loading…'}</p>`);
+  }
+  const edited = defs.filter((d) => copyRow(d.kind, p.id) || copyRow(d.kind, null)).length;
+  return card('Emails', `<div id="emailsList">${table([
+    { left: true, h: 'Email', f: (d) => esc(d.name) },
+    { left: true, h: 'Words', f: (d) => (copyRow(d.kind, p.id) ? pill('This program', 'accent') : copyRow(d.kind, null) ? pill('All programs', 'accent') : '<span class="af-muted">SILO</span>') },
+    { left: true, h: 'Sends', f: (d) => (d.required ? '<span class="af-muted">Always</span>' : copyOn(d.kind, p.id) ? pill('On', 'pos') : pill('Off')) },
+    { h: '', f: (d) => (MANAGE ? `<div class="af-rowacts">${btn('Edit', 'copy-edit', { k: d.kind }, 'ghost')}</div>` : '') },
+  ], defs, '')}</div>`, edited ? `${num(edited)} edited` : '');
+}
+function copyEditBody(d, p) {
+  const scope = S.copyScope === 'all' ? 'all' : 'program';
+  const pid = scope === 'program' ? p.id : null;
+  const mine = copyRow(d.kind, pid);
+  const co = copyRow(d.kind, null);
+  const v = (f, def) => mine?.[f] ?? (pid ? co?.[f] : null) ?? def ?? '';
+  const on = mine ? mine.enabled !== false : copyOn(d.kind, pid);
+  return `<div class="af-copy">
+    <div class="af-copy-form">
+      ${field('Applies to', seg('cpScope', [['program', p.name || 'This program'], ['all', 'All programs']], scope, ''))}
+      ${field('Subject', input('cpSubject', `maxlength="300" value="${esc(v('subject', d.subject))}"`))}
+      ${field('Heading', input('cpHeading', `maxlength="300" value="${esc(v('heading', d.heading))}"`))}
+      ${field('Message', `<textarea class="bcn-field" id="cpBody" rows="7" maxlength="5000">${esc(v('body', d.body))}</textarea>`)}
+      <div class="af-set-tags">${d.tags.map((t) => `<button type="button" class="af-chip-tog" data-act="copy-tag" data-t="{${esc(t)}}">{${esc(t)}}</button>`).join('')}</div>
+      ${d.cta ? field('Button', input('cpCta', `maxlength="60" value="${esc(v('cta_label', d.cta))}"`)) : ''}
+      ${d.required ? '' : field('Send this email', seg('cpOn', [['1', 'On'], ['0', 'Off']], on ? '1' : '0', ''))}
+      <div class="af-row" style="margin-top:10px;">${btn('Save', 'copy-save', {}, 'primary', { busy: 'Saving…' })}${btn('Send me a test', 'copy-test', {}, 'surface', { busy: 'Sending…' })}${mine ? btn("Use SILO's words", 'copy-reset', {}, 'ghost', { confirm: true }) : ''}</div>
+    </div>
+    <iframe id="cpPreview" class="af-copy-preview" sandbox="" title="Preview"></iframe>
+  </div>`;
+}
+// What is on screen, as the row would store it: a field left as SILO's words
+// is stored empty, so a later change to SILO's words still reaches it.
+function copyDraft(d) {
+  const keep = (id, def) => { const x = ($(id)?.value ?? '').trim(); return x && x !== String(def ?? '').trim() ? x : null; };
+  return { subject: keep('cpSubject', d.subject), heading: keep('cpHeading', d.heading), body: keep('cpBody', d.body), cta_label: d.cta ? keep('cpCta', d.cta) : null };
+}
+let copyPreviewTimer = null; let copyPreviewGen = 0;
+async function copyPreview() {
+  const d = (Array.isArray(S.copyDefs) ? S.copyDefs : []).find((x) => x.kind === S.copyEdit);
+  const frame = $('cpPreview');
+  if (!d || !frame) return;
+  const gen = ++copyPreviewGen;
+  try {
+    const out = await invoke('affiliate-invite', { action: 'copy_preview', kind: d.kind, program_id: S.programId, draft: copyDraft(d) });
+    if (gen !== copyPreviewGen || !$('cpPreview')) return;
+    $('cpPreview').srcdoc = `<p style="font:600 13px system-ui;margin:10px 12px;color:#4a545e">${esc(out.subject || '')}</p>${out.html || ''}`;
+  } catch (e) {
+    if (gen === copyPreviewGen && $('cpPreview')) $('cpPreview').srcdoc = `<p style="font:13px system-ui;margin:12px;color:#b42318">${esc(e.message || e)}</p>`;
+  }
 }
 
 // ── Payout blocks ──────────────────────────────────────────────────────────
@@ -7609,6 +7686,52 @@ const A = {
   'prospect-edit': ({ id }) => { S.editProspect = id; render(); scrollWorkflowTo('prospectsBody'); return null; },
   'prospect-edit-close': () => { S.editProspect = null; render(); return null; },
   'aff-edit': ({ id }) => { S.editAffiliate = id; render(); return null; },
+  'copy-edit': ({ k }) => { S.copyEdit = k; S.copyScope = 'program'; render(); setTimeout(copyPreview, 0); return null; },
+  'copy-tag': ({ t }) => {
+    const el = $('cpBody'); if (!el) return null;
+    const at = el.selectionStart ?? el.value.length;
+    el.value = `${el.value.slice(0, at)}${t}${el.value.slice(el.selectionEnd ?? at)}`;
+    el.focus(); el.setSelectionRange(at + t.length, at + t.length);
+    clearTimeout(copyPreviewTimer); copyPreviewTimer = setTimeout(copyPreview, 300);
+    return null;
+  },
+  // One row per email per scope: updated where it exists, inserted where it
+  // does not. A refused write (a manager limited to one program saving for
+  // all programs) changes no row, and says so.
+  'copy-save': async () => {
+    const d = (S.copyDefs || []).find((x) => x.kind === S.copyEdit); const p = prog();
+    if (!d || !p) return null;
+    const pid = S.copyScope === 'all' ? null : p.id;
+    const row = { ...copyDraft(d), enabled: d.required ? true : ($('cpOn')?.value ?? '1') !== '0', updated_by: me.id, updated_at: new Date().toISOString() };
+    const had = copyRow(d.kind, pid);
+    const got = had
+      ? must(await db.from('affiliate_email_templates').update(row).eq('id', had.id).eq('company_entity_id', CO).select('*'))
+      : must(await db.from('affiliate_email_templates').insert({ ...row, company_entity_id: CO, program_id: pid, kind: d.kind }).select('*'));
+    const out = Array.isArray(got) ? got : got ? [got] : [];
+    if (!out.length) throw new Error(pid ? 'Not saved: you cannot change this program’s emails.' : 'Not saved: only a manager of every program can change the email for all programs.');
+    S.d.emailCopy = [...(S.d.emailCopy || []).filter((r) => r.id !== out[0].id), out[0]];
+    S.copyEdit = null;
+    return `Saved. The next ${d.name} email uses it${pid ? ` for ${p.name}` : ' for every program'}.`;
+  },
+  'copy-reset': async () => {
+    const d = (S.copyDefs || []).find((x) => x.kind === S.copyEdit); const p = prog();
+    if (!d || !p) return null;
+    const pid = S.copyScope === 'all' ? null : p.id;
+    const had = copyRow(d.kind, pid); if (!had) return null;
+    const out = must(await db.from('affiliate_email_templates').delete().eq('id', had.id).eq('company_entity_id', CO).select('id'));
+    if (!out?.length) throw new Error('Not changed: you cannot change these emails.');
+    S.d.emailCopy = (S.d.emailCopy || []).filter((r) => r.id !== had.id);
+    S.copyGen = (S.copyGen || 0) + 1;
+    setTimeout(copyPreview, 0);
+    return `${d.name} is back to SILO's words${pid ? ` for ${p.name}` : ''}.`;
+  },
+  'copy-test': async () => {
+    const d = (S.copyDefs || []).find((x) => x.kind === S.copyEdit);
+    if (!d) return null;
+    const out = await invoke('affiliate-invite', { action: 'copy_preview', kind: d.kind, program_id: S.programId, draft: copyDraft(d), send: true });
+    if (out.email !== 'sent') throw new Error(`The test did not send${out.reason ? `: ${out.reason}` : ''}.`);
+    return `Test sent to ${out.to}.`;
+  },
   'aff-save': async ({ id }) => {
     const a = S.d.affById[id]; if (!a) return null;
     const canEmail = affEmailEditable(a);
@@ -8888,6 +9011,7 @@ $('btnNewProgram').addEventListener('click', () => A['new-program']());
 // A typed address survives the line drawing itself again (a late read, a
 // refresh): it is kept per card until it is used.
 document.addEventListener('input', (e) => {
+  if (['cpSubject', 'cpHeading', 'cpBody', 'cpCta'].includes(e.target?.id)) { clearTimeout(copyPreviewTimer); copyPreviewTimer = setTimeout(copyPreview, 500); }
   if (e.target?.id === 'laneEmail') S.laneEmailDraft = { k: e.target.dataset.k, v: e.target.value };
   if (e.target?.id === 'amSubject' || e.target?.id === 'amBody') {
     S.amDraft = { subject: $('amSubject')?.value ?? '', body: $('amBody')?.value ?? '' };
@@ -8896,6 +9020,12 @@ document.addEventListener('input', (e) => {
   }
 });
 let amPreviewTimer = null;
+// The email editor's scope: the dialog redraws for the row it now edits.
+document.addEventListener('change', (e) => {
+  if (e.target?.id !== 'cpScope' || !S.copyEdit) return;
+  S.copyScope = e.target.value === 'all' ? 'all' : 'program';
+  render(); setTimeout(copyPreview, 0);
+});
 // A saved message fills the composer.
 document.addEventListener('change', (e) => {
   if (e.target?.id !== 'amTpl' || !e.target.value) return;

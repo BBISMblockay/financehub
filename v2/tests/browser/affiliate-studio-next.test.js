@@ -171,6 +171,10 @@ const MUTATIONS = {
   queuenewonly: ['/affiliates/studio-next.js', "    if (row.contact_email && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {", "    if (row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase() && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {"],
   plemaildrops: ['/affiliates/studio-next.js', "    S.affSel = new Set(ids);\n    // aff-email refuses", "    S.affSel = new Set(ids); S.plSel = new Set();\n    // aff-email refuses"],
   heldsaysaved: ['/affiliates/studio-next.js', "    if (queued === 'held') return", "    if (false) return"],
+  copynocard: ['/affiliates/studio-next.js', "  if (!Array.isArray(S.d?.emailCopy) || !p?.id) return '';", "  return '';"],
+  copyscopeone: ['/affiliates/studio-next.js', "    const pid = S.copyScope === 'all' ? null : p.id;\n    const row =", "    const pid = p.id;\n    const row ="],
+  copystoresall: ['/affiliates/studio-next.js', "return x && x !== String(def ?? '').trim() ? x : null; };", "return x || null; };"],
+  copytestaddr: ['/affiliates/studio-next.js', "draft: copyDraft(d), send: true });", "draft: copyDraft(d), send: true, to: me.email });"],
   sentdmnoemail: ['/affiliates/studio-next.js', '      if (sentDm && !open && !emailed && (await prospectContact', '      if (false && sentDm && !open && !emailed && (await prospectContact'],
   affemailjoined: ['/affiliates/studio-next.js', "const affEmailEditable = (a) => a.status === 'invited' && !a.terms_accepted_at;", 'const affEmailEditable = () => true;'],
   affeditlost: ['/affiliates/studio-next.js', "    await updateRows('affiliates', { ...row, changed_by: me.id }, { id });\n    S.editAffiliate = null;", '    S.editAffiliate = null;'],
@@ -4145,6 +4149,54 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         R.ok('Edit on an affiliate saves their name and profile link to their record', await ae.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliates' && q._op === 'update'
           && q.patch?.display_name === 'Pat T' && q.patch?.profile_url === 'https://youtube.com/@pat' && !('contact_email' in q.patch))));
         await ae.close();
+        // Settings > Emails (20261215210000): every email SILO sends, in the
+        // company's own words, per program or for all of them.
+        {
+          const em = await suite.open('/v2/affiliates/studio-next.html', { ...tables, affiliate_email_templates: [] }, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+          em.on('pageerror', (e) => errors.push(e.message));
+          const asked = [];
+          await em.route('**/functions/v1/affiliate-invite', (route) => {
+            const b = JSON.parse(route.request().postData() || '{}'); asked.push(b);
+            if (b.action === 'copy_defaults') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ kinds: [
+              { kind: 'signup_invite', name: 'Invite', required: true, tags: ['name', 'brand'], subject: "{brand}: you're invited", heading: 'Join', body: 'Hi {name}', cta: 'Join now' },
+              { kind: 'earnings', name: 'You earned', required: false, tags: ['name', 'amount'], subject: '{brand}: you earned {amount}', heading: 'You earned {amount}', body: 'Hi {name}', cta: 'See my earnings' }] }) });
+            if (b.action === 'copy_preview') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(b.send ? { email: 'sent', to: 'me@brand.invalid', subject: 's' } : { subject: 'Preview subject', html: `<h1>${b.draft?.heading || 'SILO heading'}</h1>` }) });
+            return route.fulfill({ status: 404, body: '{}' });
+          });
+          await closeDialog(em);
+          await em.click('#tabs [data-tab="program"]');
+          await em.waitForSelector('#emailsList [data-act="copy-edit"][data-k="earnings"]', { timeout: 8000 });
+          R.ok('Settings lists every email SILO sends, with who wrote its words', /Invite[\s\S]*SILO[\s\S]*Always/.test(await text(em, '#emailsList')));
+          await em.click('#emailsList [data-act="copy-edit"][data-k="earnings"]');
+          await em.waitForSelector('#afDialog #cpHeading', { timeout: 5000 });
+          R.eq(await em.inputValue('#afDialog #cpSubject'), '{brand}: you earned {amount}', 'the editor opens on SILO\'s words');
+          await em.fill('#afDialog #cpHeading', 'Nice one {name}');
+          await em.waitForFunction(() => /Nice one/.test(document.querySelector('#cpPreview')?.srcdoc || ''), null, { timeout: 5000 }).catch(() => {});
+          R.ok('the preview shows the words being typed', /Nice one \{name\}/.test(await em.evaluate(() => document.querySelector('#cpPreview')?.srcdoc || '')));
+          await em.click('#afDialog [data-act="copy-test"]');
+          await em.waitForFunction(() => /Test sent to me@brand\.invalid/.test(document.querySelector('#status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+          R.ok('Send me a test goes to the manager\'s own login, with the draft on screen', asked.some((b) => b.action === 'copy_preview' && b.send === true && b.draft?.heading === 'Nice one {name}' && !('to' in b))
+            && /Test sent to me@brand\.invalid/.test(await text(em, '#status')));
+          await em.click('#afDialog [data-seg="cpOn"][data-v="0"]');
+          await em.click('#afDialog [data-act="copy-save"]');
+          await em.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_email_templates' && q._op === 'insert'), null, { timeout: 5000 }).catch(() => {});
+          const saved = await em.evaluate(() => { const q = window.__QUERIES__.filter((x) => x.table === 'affiliate_email_templates' && x._op === 'insert').pop(); return q ? (Array.isArray(q.rows) ? q.rows[0] : q.rows) : null; });
+          R.ok('Save writes this program\'s row: only the changed words, and the email off', !!saved && saved.program_id === PROG && saved.kind === 'earnings' && saved.heading === 'Nice one {name}'
+            && saved.subject === null && saved.enabled === false);
+          // All programs: the company-wide row (program_id null).
+          await em.waitForSelector('#emailsList [data-act="copy-edit"][data-k="signup_invite"]', { timeout: 5000 });
+          await em.click('#emailsList [data-act="copy-edit"][data-k="signup_invite"]');
+          await em.waitForSelector('#afDialog #cpSubject', { timeout: 5000 });
+          R.ok('an email the affiliate needs has no off switch', !(await em.$('#afDialog [data-seg="cpOn"]')));
+          await em.click('#afDialog [data-seg="cpScope"][data-v="all"]');
+          await em.waitForTimeout(200);
+          await em.fill('#afDialog #cpSubject', '{name}, rep {brand}?');
+          await em.click('#afDialog [data-act="copy-save"]');
+          await em.waitForFunction(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_email_templates' && q._op === 'insert').length > 1, null, { timeout: 5000 }).catch(() => {});
+          const all = await em.evaluate(() => { const q = window.__QUERIES__.filter((x) => x.table === 'affiliate_email_templates' && x._op === 'insert').pop(); return q ? (Array.isArray(q.rows) ? q.rows[0] : q.rows) : null; });
+          R.ok('All programs writes the company-wide row, and an invite stays on', !!all && all.kind === 'signup_invite' && all.program_id === null && all.subject === '{name}, rep {brand}?' && all.enabled === true);
+          await em.close();
+        }
       }
       // A message write that fails after the person is archived is said,
       // and the card stays so the press can be repeated (review of #1657:
