@@ -378,7 +378,7 @@ jobs:
       - name: The remove-a-store guards, removed, must break it
         run: |
           set -u
-          for m in cascade noaction; do
+          for m in cascade noaction noindexgate; do
             out="$(REMOVE_STORE_MUTATION="$m" node scripts/tests/shopify-remove-store-database.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1

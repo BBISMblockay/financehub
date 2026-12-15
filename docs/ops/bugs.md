@@ -464,3 +464,19 @@ Not worth doing until someone asks for the history of a removed store.
 `scripts/tests/shopify-remove-store-database.test.mjs` fails if
 `shopify_attribution_days` ever gains a `shop_domain`, which is the signal that
 this became fixable.
+
+## The four Shopify import tables were unindexed on connection_id (2026-12-15, fixed)
+
+Noted because the shape recurs. `shopify_orders` (1.07M rows / 900 MB) and
+`shopify_order_lines` (3.09M / 2.7 GB) carried a `connection_id` foreign key
+and **no index on it**, so any delete of a `shopify_connections` row scanned
+both tables end to end and died on the statement timeout — the Remove button
+failed that way even for a store that had imported nothing, which read as the
+foreign-key error underneath it. `shopify_customers` and `sync_jobs` had both
+a delete rule and an index from the start; these four had neither.
+
+**The rule: a foreign key whose parent is ever deleted needs an index on the
+child column.** Postgres has to find the referencing rows to apply ANY delete
+rule, `SET NULL` included, so adding a delete rule without the index moves the
+failure rather than fixing it. Worth a sweep of the other `*_connection_id`
+and `*_company_entity_id` keys on the large tables.

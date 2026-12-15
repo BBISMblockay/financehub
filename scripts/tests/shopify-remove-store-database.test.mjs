@@ -17,6 +17,12 @@
 //   K  kept:   every imported row survives, holding no connection
 //   R  relink: connecting the store again re-links them, because the keys
 //              are (shop_domain, ..., company_entity_id), never connection_id
+//   I  index:  the migration REFUSES to apply without an index on
+//              connection_id, because SET NULL still has to FIND the
+//              referencing rows: on production shopify_order_lines is 3.09M
+//              rows / 2.7 GB with no such index, and the press died on
+//              `canceling statement due to statement timeout` even for a
+//              store that had imported nothing
 //   E  evidence: the attribution snapshots DO go, and this pins that it is
 //              the known consequence and not an accident. They are keyed
 //              (connection_id, day) with no shop_domain, so there is no store
@@ -26,6 +32,8 @@
 // Mutations (CI runs each and requires the suite to FAIL):
 //   REMOVE_STORE_MUTATION=cascade     the import tables cascade instead
 //   REMOVE_STORE_MUTATION=noaction    the migration leaves one table blocking
+//   REMOVE_STORE_MUTATION=noindexgate the index check goes, so the migration
+//                                     applies onto a delete that still times out
 //
 // Run:  (cd scripts/tests/finance-db && npm install) && node scripts/tests/shopify-remove-store-database.test.mjs
 process.on('unhandledRejection', (e) => { console.error('\nFAILED:', e?.message || e); process.exit(1); });
@@ -34,7 +42,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.REMOVE_STORE_MUTATION || '';
-assert.ok(!MUT || ['cascade', 'noaction'].includes(MUT), `Unknown mutation ${MUT}`);
+assert.ok(!MUT || ['cascade', 'noaction', 'noindexgate'].includes(MUT), `Unknown mutation ${MUT}`);
 const db = new PGlite();
 let passed = 0;
 async function check(name, fn) {
@@ -124,15 +132,45 @@ await check('before the migration, Remove is refused by the store\'s own orders'
 
 let sql = await readFile(
   new URL('../../supabase/migrations/20261215020000_shopify_remove_store_keeps_history.sql', import.meta.url), 'utf8');
-if (MUT === 'cascade') {
-  const from = "|| 'references public.shopify_connections(id) on delete set null',";
+if (MUT === 'noindexgate') {
+  const from = "  if cardinality(missing) > 0 then";
   assert.ok(sql.includes(from), `mutation ${MUT}: pattern missing`);
-  sql = sql.replace(from, "|| 'references public.shopify_connections(id) on delete cascade',");
+  sql = sql.replace(from, "    if false then");
+}
+
+// ── I: without the indexes the migration must refuse, because SET NULL still
+// has to find the referencing rows and the delete would still time out.
+await check('the migration refuses to apply until connection_id is indexed', async () => {
+  await assert.rejects(
+    () => db.exec(sql),
+    (err) => /Build the connection_id indexes first/.test(err?.message || ''),
+    'applying onto unindexed tables would leave a delete that still times out',
+  );
+  // And it names the statements to run, so nobody has to work them out.
+  try { await db.exec(sql); } catch (err) {
+    assert.match(err.message, /create index concurrently if not exists shopify_orders_connection_idx/,
+      'the refusal must give the exact statement to run');
+  }
+});
+
+await db.exec(`
+  create index shopify_orders_connection_idx on shopify_orders (connection_id);
+  create index shopify_order_lines_connection_idx on shopify_order_lines (connection_id);
+  create index shopify_draft_orders_connection_idx on shopify_draft_orders (connection_id);
+  create index shopify_payouts_connection_idx on shopify_payouts (connection_id);
+`);
+if (MUT === 'cascade') {
+  const from = "on delete set null not valid',";
+  assert.ok(sql.includes(from), `mutation ${MUT}: pattern missing`);
+  sql = sql.replace(from, "on delete cascade not valid',");
 }
 if (MUT === 'noaction') {
+  // Only the SECOND list, the one that swaps the constraints: the first is
+  // the index gate, and dropping a table from that would be a different fault.
   const from = "'shopify_orders', 'shopify_order_lines', 'shopify_draft_orders', 'shopify_payouts'";
-  assert.ok(sql.includes(from), `mutation ${MUT}: pattern missing`);
-  sql = sql.replace(from, "'shopify_order_lines', 'shopify_draft_orders', 'shopify_payouts'");
+  assert.equal(sql.split(from).length - 1, 2, `mutation ${MUT}: pattern missing`);
+  const at = sql.lastIndexOf(from);
+  sql = sql.slice(0, at) + "'shopify_order_lines', 'shopify_draft_orders', 'shopify_payouts'" + sql.slice(at + from.length);
 }
 // Twice: the post-merge rebuild replays every migration.
 await db.exec(sql);
