@@ -452,3 +452,20 @@
   /* The story's picture has the room under the ring: draw it at size. */
   .tc-focus .tc-viz { max-height: 300px; }
 }
+
+/* A part of a picture that opens its records here (20261215060000). */
+.tc-viz .tc-part { cursor: pointer; outline: none; transition: opacity .15s; }
+.tc-viz .tc-part:hover, .tc-viz .tc-part:focus-visible { opacity: .75; stroke: var(--bcn-ink); stroke-width: 1.5; }
+.tc-scope { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+.tc-scope-k, .tc-scope-f { font-size: 12px; padding: 3px 9px; border-radius: var(--bcn-radius-sm); background: var(--bcn-sunken); color: var(--bcn-ink-2); border: 1px solid var(--bcn-border); }
+.tc-scope-f { cursor: pointer; }
+.tc-scope-f--on { background: var(--bcn-ink); color: var(--bcn-bg); border-color: var(--bcn-ink); }
+table.bcn-table.tc-drill-t td, table.bcn-table.tc-drill-t th { padding: 8px 8px; }
+table.bcn-table.tc-drill-t .tc-n { text-align: right; white-space: nowrap; }
+.tc-tag { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
+.tc-tag--un { background: var(--bcn-sunken); color: var(--bcn-warn); border: 1px solid var(--bcn-warn); }
+.tc-tag--ok { background: var(--bcn-pos-soft); color: var(--bcn-pos); }
+.tc-tag--bad { background: var(--bcn-neg-soft); color: var(--bcn-neg); }
+table.bcn-table.tc-drill-t { table-layout: auto; width: 100%; }
+table.bcn-table.tc-drill-t td:last-child { white-space: normal; }
+table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block; max-width: 100%; }

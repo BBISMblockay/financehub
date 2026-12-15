@@ -136,7 +136,7 @@ const MUTATIONS = {
   workinring: ['/today-canvas.css', 'grid-template-rows: minmax(200px, 44%) minmax(0, 1fr); }', 'grid-template-rows: 1fr; } .tc-field > * { grid-area: 1 / 1; }'],
   // The logo read for any workspace, not the one being shown.
   logoother: ['/today-canvas.js', ".select('logo_url').eq('company_entity_id', S.company.id).maybeSingle()", ".select('logo_url').limit(1).maybeSingle()"],
-  cmdraw: ['/today-canvas.js', "encodeURIComponent(String(q).slice(0, 500))", 'String(q)'],
+  cmdraw: ['/today-canvas.js', "encodeURIComponent(String(q).slice(0, 900))", 'String(q)'],
 };
 const MUT = process.env.TODAY_CANVAS_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
