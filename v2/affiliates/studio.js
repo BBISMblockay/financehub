@@ -6441,10 +6441,12 @@ const A = {
   },
   // A rule's state is a pill and its press says what it does (Turn on), so
   // a person never reads the button as the state. Apply with nothing on says
-  // so rather than "applied" (Blake 2026-12-15 pressed Apply on 37 off rules).
+  // so rather than "applied" (Blake 2026-12-15 pressed Apply on 37 off rules)
+  // -- but still runs the pass, which is also what releases orders an earlier
+  // rule held, and the only retry after a switch-off whose pass failed.
   'block-apply': async () => ((S.d?.blocks || []).some((x) => x.active)
     ? applyBlocks('Rules applied.')
-    : 'No rule is on. Press Turn on beside each rule you want, then Apply.'),
+    : applyBlocks('No rule is on, so nothing is held. Press Turn on beside each rule you want, then Apply.')),
   'share-all': () => { S.shareAll = true; renderShare(); return null; },
   // The rest of the stores, on the page beside the ones already chosen.
   'stores-all': () => { S.storesAll = true; keepFields('programBody', () => renderProgram()); return null; },
