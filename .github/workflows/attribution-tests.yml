@@ -390,12 +390,18 @@ jobs:
           run categoryperiodfirst v2/silo-attribution-product-scope.js \
             's@  if (!cat) {@  if (true) {@' \
             scripts/tests/silo-attribution-product-scope.test.mjs
-          # ---- Review cycle 1 on #1737 -----------------------------------------------------
-          # The range gate dropped for anything carrying a category: with a title riding along,
-          # the title is checked once per order the category left, so a broad category over a
-          # year reaches the 8s ceiling instead of being refused.
+          # ---- Review cycle 1 on #1737, re-aimed by 20261215220000 -------------------------
+          # The gate the two mutations below pin used to ride on "anything carrying a category",
+          # because a title over a category was checked once per order the category left. With
+          # `title` in the index (20261215220000) that probe is gone and the category shapes are
+          # ungated ON PURPOSE -- see `titleprobe`, which fails if the probe comes back. What is
+          # still gated is the TITLE-ONLY path, the one that really does pay a probe per order
+          # in the range, so that is what these now guard.
+          #
+          # The period CTE left ungated on the title-only path: a year (336,131 ledger entries,
+          # measured 40.5s) runs the per-order probe instead of being refused in 212ms.
           run gatedropsontitle v2/silo-attribution-product-scope.js \
-            's@  const gated = Boolean(q);@  const gated = false;@' \
+            's@with \${size}, \${period(true)}@with \${size}, \${period(false)}@' \
             scripts/tests/silo-attribution-product-scope.test.mjs
           # A category that matched NOTHING told the person to "narrow the search": array_agg
           # over no rows is NULL, the same shape as an answer too big to carry.
@@ -413,10 +419,11 @@ jobs:
           run btrimonly v2/silo-attribution-product-scope.js \
             's@  and product_type !~ .*@  and product_type = btrim(product_type)@' \
             scripts/tests/silo-attribution-product-scope-database.test.mjs
-          # The gate taken off the LINES cte: a refused range still scans the whole category
-          # (345,549 index entries for one type) before the query can answer too_wide.
+          # The refusal not reported: the period CTE is still gated, so a wide range matches
+          # nothing, but `too_wide` comes back false and the page reads a skipped join as "no
+          # orders have that product" instead of "shorten the date range".
           run scanbeforerefusal v2/silo-attribution-product-scope.js \
-            "s@    and \${categoryPredicate}\${gated ? \`@    and \${categoryPredicate}\${false ? \`@" \
+            "s@(select n from size) > \${MAX_PERIOD_ORDERS}\`)@false\`)@" \
             scripts/tests/silo-attribution-product-scope.test.mjs
           # A category list that arrives after the store changed, drawn anyway.
           run stalelist v2/silo-attribution-report.js \
