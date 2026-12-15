@@ -1213,7 +1213,7 @@ async function reload() {
 // the one picked), so crossing that line reads again.
 async function goTab(t) {
   const was = companyScope();
-  if (S.tab !== t) { S.pressed = null; S.kept = new Set(); S.dmCopied = new Set(); }
+  if (S.tab !== t) { S.pressed = null; S.kept = new Set(); }
   S.tab = t;
   if (was !== companyScope()) { S.sel.clear(); paintSkeleton(t); await loadProgramData(); }
 }
@@ -1760,8 +1760,8 @@ function plButton(r) {
     case 'reach': return btn('Reach out', 'pl-reach', { id: r.prospect.id, keep }, 'surface', { busy: 'Writing…' });
     case 'send': {
       // The mailbox it goes from is named and pinned, like the queue's card.
-      const m = S.sender?.senders?.[0] || { connection_id: '', label: S.sender?.via || S.sender?.choices?.[0] || 'your mailbox' };
-      return btn(`Send from ${m.label}`, 'pl-send', { id, keep, via: m.label, conn: m.connection_id || '' }, 'surface', { busy: 'Sending…', tip: `SILO sends it from ${m.label} and marks it sent.` });
+      const m = S.sender?.senders?.[0] || { connection_id: '', label: S.sender?.via || S.sender?.choices?.[0] || '' };
+      return btn(m.label ? `Send from ${m.label}` : 'Send', 'pl-send', { id, keep, via: m.label, conn: m.connection_id || '' }, 'surface', { busy: 'Sending…', tip: `SILO sends it from ${m.label || 'your mailbox'} and marks it sent.` });
     }
     case 'copy-send': return btn('Copy and mark sent', 'pl-copy-send', { id, keep }, 'surface', { busy: 'Copying…', tip: 'Copies the email with their private link. You send it from your own mail.' });
     case 'dm-open': return btn(`Copy and open ${plPlatform(r) || 'their account'} ↗`, 'pl-dm-open', { id, keep }, 'surface', { tip: 'Copies the message and opens their account. Send it there, then press I sent it.' });
@@ -1862,7 +1862,11 @@ function personPage(rows, r) {
     links.push(linkRow('Sales link', `Earns ${firstName(r)} commission`, u, l.status || '', u ? btn('Copy', 'copy-text', { t: u }) : ''));
   }
   const inviteOut = a && ['invited', 'pending_terms'].includes(a.status);
-  const linkAct = !MANAGE || joined || inviteOut || r.stage === 'closed' ? '' : (r.email && pr
+  // An invite goes to somebody added by hand, who applied or was imported --
+  // or anybody already approved with no message still on its way to them.
+  const openDraft = r.draft && ['draft', 'approved', 'exported'].includes(r.draft.state);
+  const canInvite = pr && r.email && (INVITE_SOURCES.has(pr.source) || (['approved', 'invited'].includes(pr.status) && !openDraft));
+  const linkAct = !MANAGE || joined || inviteOut || r.stage === 'closed' ? '' : (canInvite
     ? btn('Send invite', 'pl-invite', { id: pr.id, keep: r.key }, 'surface', { busy: 'Sending…', tip: `Emails ${firstName(r)} their private invite link. They join straight in, no approval.` })
     : apply ? btn('Copy apply link', 'copy-text', { t: apply }, 'surface', { tip: 'No email on file: copies the program’s apply link for your DM. They fill in the form and you approve.' }) : '');
   const block = (title, inner, acts = '') => `<section class="af-block"><div class="af-person-bh"><h3>${esc(title)}</h3>${acts}</div>${inner}</section>`;
@@ -1943,7 +1947,7 @@ function renderHome() {
   const who = (r) => `<span class="af-list-who">${plThumb(r)}<button type="button" class="af-namebtn" data-act="person-open" data-k="${esc(r.key)}" data-go="1">${esc(r.name)}</button></span>`;
   const applied = rows.filter((r) => r.stage === 'found' && r.prospect?.source === 'applied');
   for (const r of applied.slice(0, 5)) need.push([`${who(r)} · applied`, plButton(r)]);
-  const reaching = rows.filter((r) => r.stage === 'reaching');
+  const reaching = rows.filter((r) => r.stage === 'reaching' && plButton(r).includes('data-act'));
   for (const r of reaching.slice(0, 5)) need.push([`${who(r)} · ${esc(r.draft && isDm(r.draft) ? 'DM to send' : 'email to send')}`, plButton(r)]);
   if (reaching.length > 5) need.push([`${num(reaching.length - 5)} more to send`, btn('Open', 'people-stage', { k: 'reaching', go: '1' }, 'ghost')]);
   const queued = (d.drafts || []).filter((x) => x.state === 'draft').slice(0, 3);
@@ -5725,9 +5729,12 @@ function renderPayoutsTab({ quiet = false } = {}) {
 // button never appears on a rail that is in fact connected.
 // Actions that can change stored state and then fail. The page re-reads after
 // one, so the buttons describe the database and not what was true before.
-const RELOAD_AFTER_FAILURE = new Set(['pp-send', 'pp-send-all', 'pp-refresh', 'lane-send', 'pl-send', 'am-send', 'am-rest']);
+// The People presses that may have changed something before they failed (a
+// link minted, a person approved) read again too, so the row stops offering
+// the press over stale data.
+const RELOAD_AFTER_FAILURE = new Set(['pp-send', 'pp-send-all', 'pp-refresh', 'lane-send', 'pl-send', 'pl-copy-send', 'pl-invite', 'pl-reach', 'am-send', 'am-rest']);
 // Never offered as Try again from the saved line: a send may already have gone.
-const NO_RETRY = new Set([...RELOAD_AFTER_FAILURE, 'pl-copy-send', 'pl-invite', 'pl-dm-sent']);
+const NO_RETRY = new Set(['pp-send', 'pp-send-all', 'pp-refresh', 'lane-send', 'pl-send', 'am-send', 'am-rest', 'pl-copy-send', 'pl-invite', 'pl-dm-sent']);
 
 function payConnLive(conn) {
   return Boolean(conn && conn.is_active !== false && conn.credentials_set);
@@ -6667,8 +6674,10 @@ const A = {
   // The row presses. Each says where the person is now.
   'pl-reach': async ({ id }) => {
     const x = S.d.prospectById[id];
-    const msg = await A['prospect-status']({ id, s: 'approved', stay: '1' });
     const invited = x && INVITE_SOURCES.has(x.source) && x.contact_email;
+    let msg;
+    // An invite may have gone before a failure: that one is never offered again.
+    try { msg = await A['prospect-status']({ id, s: 'approved', stay: '1' }); } catch (e) { if (invited) e.noRetry = true; throw e; }
     return `${x?.display_name || x?.handle || 'They'}: ${invited ? 'invite sent' : 'message written'}. Now in ${invited ? 'Waiting' : 'Reaching out'}.${/not emailed/.test(msg) ? ' The invite did not email; the link is below.' : ''}`;
   },
   'pl-send': async (ds) => `${await A['lane-send'](ds)} Now in Waiting.`,
@@ -6689,7 +6698,7 @@ const A = {
     let copied = true;
     try { await navigator.clipboard.writeText(t); } catch { copied = false; setStatus(t, 'info'); }
     const pr = S.d.prospectById[x.prospect_id] || {};
-    const url = pr.profile_url || pr.evidence?.social?.profile_url || '';
+    const url = safeHref(pr.profile_url || pr.evidence?.social?.profile_url || '') || '';
     if (url) window.open(url, '_blank', 'noopener');
     (S.dmCopied ||= new Set()).add(id);
     S.pressed = { ok: true, msg: `${copied ? 'Copied' : 'Copy the message above'}${url ? ' and their account is open' : ''}. Send it there, then press I sent it.` };
@@ -6707,9 +6716,11 @@ const A = {
   // for an approved person, and approving one who applied emails it.
   'pl-invite': async ({ id }) => {
     const x = S.d.prospectById[id];
-    const msg = x && !['approved', 'invited'].includes(x.status)
-      ? await A['prospect-status']({ id, s: 'approved', stay: '1' })
-      : await sendInvite(id, null, 'peopleFlash');
+    if (x && !['approved', 'invited'].includes(x.status)) {
+      const ok = await updateRows('affiliate_prospects', { status: 'approved', reviewed_by: me.id, reviewed_at: new Date().toISOString(), changed_by: me.id }, { id });
+      if (!ok.length) throw new Error('They could not be approved, so no invite was sent.');
+    }
+    const msg = await sendInvite(id, null, 'peopleFlash');
     if (/not emailed/.test(msg)) throw Object.assign(new Error('The invite did not email. Their link is below to send yourself.'), { noRetry: true });
     return `${msg} Now in Waiting.`;
   },
@@ -8426,8 +8437,9 @@ function voidToggle(id, open) {
 // when that place is not on screen, in the open panel's flash slot.
 function showFlash() {
   let el = $(S.flash.el);
-  if (!el || !el.offsetParent) el = document.querySelector('.af-panel:not([hidden]) .af-flash') || el;
+  if (!el || !el.offsetParent) el = document.querySelector('.af-panel:not([hidden]) .af-flash');
   if (el) el.innerHTML = S.flash.html;
+  else { const t = document.createElement('div'); t.innerHTML = S.flash.html; setStatus(t.textContent.trim(), 'info'); }
   S.flash = null;
 }
 // Two-click confirm for anything that cannot be quietly undone: the first
@@ -8482,9 +8494,6 @@ document.addEventListener('click', async (ev) => {
       S.pressed = { ok: false, msg: friendly(e), act: e?.noRetry || NO_RETRY.has(act) ? null : act, data: retry ? retry.data : data };
       if (!RELOAD_AFTER_FAILURE.has(b.dataset.act)) render();
     }
-    // A failure can still leave something to show (an invite's link to send
-    // by hand): it goes where the person is looking.
-    if (S.flash && !RELOAD_AFTER_FAILURE.has(b.dataset.act)) showFlash();
     // A send that FAILED may still have left an attempt on file -- that is
     // what `unknown` means, and the row must stop offering Send over stale
     // data, or the person clicks again at a payment that may already have
@@ -8493,6 +8502,9 @@ document.addEventListener('click', async (ev) => {
     if (RELOAD_AFTER_FAILURE.has(b.dataset.act)) {
       try { await reload(); } catch { /* the message above is already shown */ }
     }
+    // A failure can still leave something to show (an invite's link to send
+    // by hand): it goes where the person is looking.
+    if (S.flash) showFlash();
   } finally {
     b.disabled = false;
     if (b.dataset.busy && b.isConnected) { b.textContent = label; b.removeAttribute('aria-busy'); }

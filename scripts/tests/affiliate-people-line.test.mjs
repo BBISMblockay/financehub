@@ -12,6 +12,7 @@
 //   PEOPLE_LINE_MUTATION=applypitch an applicant is pitched instead of invited
 //   PEOPLE_LINE_MUTATION=exportsend an exported message offers Send again
 //   PEOPLE_LINE_MUTATION=mintedsend a message whose link was minted offers Send again
+//   PEOPLE_LINE_MUTATION=samekey    one person in two programs gets one key twice
 //   PEOPLE_LINE_MUTATION=aidouble   a message an AI app will send offers Copy too
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdtemp, copyFile } from 'node:fs/promises';
@@ -30,6 +31,7 @@ const MUTS = {
   exportsend: ["      if (!draft || draft.state !== 'approved') return null;", "      if (!draft) return null;"],
   mintedsend: ['      if (email && draft.token_id) return null;\n', ''],
   aidouble: ['      if (email && !mailbox && aiSends) return null;\n', ''],
+  samekey: ['key: prospect && prospect.program_id === a.program_id ? prospect.id : a.id', 'key: prospect ? prospect.id : a.id'],
   applypitch: ["row.prospect?.source === 'applied' && row.email ?", "false ?"],
 };
 const src = new URL('../../v2/affiliates/studio-core.js', import.meta.url);
@@ -80,6 +82,10 @@ test('a prospect who joined is listed once, as the membership', () => {
   assert.equal(rows.length, 2);
   const dee = rows.find((r) => r.affiliate?.id === 'a1');
   assert.equal(dee.key, dee.prospect ? dee.prospect.id : 'a1', 'a person who joined keeps their key');
+  // The same person in a second program (the membership copies from_prospect_id): two rows, two keys.
+  const two = peopleLine({ ...d, affiliates: [...d.affiliates, { ...dee.affiliate, id: 'a1-b', program_id: 'other' }] });
+  const keys = two.map((r) => r.key);
+  assert.equal(new Set(keys).size, keys.length, 'every row has its own key');
   assert.equal(dee.stage, 'earning');
   assert.equal(dee.code, 'DEE10');
   assert.equal(dee.salesCents, 4000);

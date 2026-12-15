@@ -1738,7 +1738,9 @@ export function peopleLine(d) {
     rows.push({
       // Keyed by the person: a prospect who joins keeps the same key, so the
       // row a press moved stays where it was.
-      key: prospect ? prospect.id : a.id, kind: 'affiliate', affiliate: a, prospect, draft, perf, bal,
+      // A second membership copies from_prospect_id, so only the program the
+      // prospect is in is keyed by it.
+      key: prospect && prospect.program_id === a.program_id ? prospect.id : a.id, kind: 'affiliate', affiliate: a, prospect, draft, perf, bal,
       programId: a.program_id, name: a.display_name || a.contact_email || 'Unnamed',
       email: a.contact_email || prospect?.contact_email || null,
       platform: prospect?.platform || null, handle: a.handle || prospect?.handle || null,

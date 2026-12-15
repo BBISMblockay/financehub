@@ -641,7 +641,7 @@ const MUTATIONS = {
   pressnoline: ['/affiliates/studio.js', '      if (lineTab && stillHere()) S.pressed = { ok: true, msg, undo: S.pressedUndo || null };\n', ''],
   failnoretry: ['/affiliates/studio.js', "${p.act ? btn('Try again'", "${false ? btn('Try again'"],
   lensnofilter: ['/affiliates/studio.js', '  if (company && S.lens !== ALL_LENS && full) S.d = lensData(full, S.lens);\n', ''],
-  applyskip: ['/affiliates/studio.js', "    const msg = x && !['approved', 'invited'].includes(x.status)", "    const msg = false"],
+  applyskip: ['/affiliates/studio.js', "    if (x && !['approved', 'invited'].includes(x.status)) {\n      const ok = await updateRows(", "    if (false) {\n      const ok = await updateRows("],
   tagnolens: ['/affiliates/studio.js', "  'lens-set': async ({ v }) => { $('programSel').value = v; await setLens(v); return null; },", "  'lens-set': async () => null,"],
 };
 const MUT = process.env.AFFILIATE_UI_MUTATION || '';
