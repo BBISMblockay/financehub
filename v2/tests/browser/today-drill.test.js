@@ -51,10 +51,15 @@ const MUTATIONS = {
   // An action offered that the drill did not give this reader.
   nogate: ['/today-canvas.js', "    var b = rows.length && Array.isArray(rows[0].batch) ? rows[0].batch : [];",
     "    var b = [{ action: 'approve_for_payment', label: 'Approve for payment', done: 'approved' }];"],
-  // Approve pulls back a bill from any state.
-  approveany: ['/today-canvas.js', ".eq('id', id).in('workflow_status', ['new', 'in_review', 'needs_info']).select(", ".eq('id', id).select("],
-  // Approve with no trail.
-  nolog: ['/today-canvas.js', "      var lg = await S.db.from('payment_request_activity').insert({", "      var lg = { error: null }; ({"],
+  // The batch starts with every eligible row ticked, past the cap.
+  capdrop: ['/today-canvas.js', "          rows.filter(function (r) { return canDo(r, x.action); }).slice(0, BATCH_CAP)\n", "          rows.filter(function (r) { return canDo(r, x.action); })\n"],
+  // The cap not held when ticking.
+  capopen: ['/today-canvas.js', "          if (!cb.checked && Object.keys(d.sel).filter(function (k) { return d.sel[k]; }).length >= BATCH_CAP) cb.disabled = true;", ""],
+  // The forward sent without its claim (two presses could email twice).
+  noonce: ['/today-canvas.js', "{ payment_request_id: id, once: true }", "{ payment_request_id: id }"],
+  // Approve as two writes, not the one all-or-nothing call.
+  tworites: ['/today-canvas.js', "      var r = await S.db.rpc('silo_today_approve_payment_request', { p_id: id });",
+    "      var r = await S.db.from('payment_requests').update({ workflow_status: 'approved' }).eq('id', id).select('id');"],
   // Bars drawn but not pressable.
   nopress: ['/today-canvas.js', "      if (pic) { ev.appendChild(pic); wireDrill(entry, pic); }", "      if (pic) { ev.appendChild(pic); }"],
   // The function's own reason lost: only the client's generic message shown.
@@ -106,8 +111,7 @@ const ANSWERS = (args) => {
   if (s.includes('DRILL')) {
     const qs = window.__QUERIES__ || [];
     const sent = (window.__EDGE_CALLS__ || []).map((c) => c.body && c.body.payment_request_id);
-    const approvedIds = qs.filter((x) => x._op === 'update' && x.table === 'payment_requests')
-      .map((x) => (x.filters.find((f) => f.op === 'eq' && f.col === 'id') || {}).val);
+    const approvedIds = qs.filter((x) => x.table === 'rpc:silo_today_approve_payment_request').map((x) => x.args && x.args.p_id);
     // b4's approval and its forward never land; b3's forward fails.
     const fwd = (id) => id === 'b1' || (sent.indexOf(id) >= 0 && id !== 'b4' && id !== 'b3');
     const appr = (id) => id === 'b1' || (approvedIds.indexOf(id) >= 0 && id !== 'b4');
@@ -120,11 +124,16 @@ const ANSWERS = (args) => {
       status_tone: fwd(id) || appr(id) ? 'ok' : 'un', status_at: fwd(id) ? '2026-12-15T05:00:00Z' : null,
       can: amt === null ? [] : [].concat(appr(id) ? [] : ['approve_for_payment'], fwd(id) ? [] : ['forward_to_bill_pay']),
       batch: batch, noun: 'bills', noun_one: 'bill' });
+    if (s.includes("'2026-12-15'")) {
+      return Array.from({ length: 27 }, (_, i) => row('m' + i, 'M-' + i, 100 + i));
+    }
     return [row('b1', '19523700', 1000), row('b2', '19523709', 39684.32),
       row('b3', '19523744', 22902.39), row('b4', '19523742', 21923.79), row('b5', '19523748', null)];
   }
   return [];
 };
+
+const RPC = { chat_run_readonly_query: ANSWERS, silo_today_approve_payment_request: () => 'approved' };
 
 const EDGE = {
   'payment-request-forward-melio': [
@@ -151,7 +160,7 @@ const until = (page, fn, arg) => page.waitForFunction(fn, arg, { timeout: 4000 }
   const suite = await startSuite({ viewport: { width: 1440, height: 900 }, transform });
   try {
     const page = await suite.open('/v2/today.html', TABLES,
-      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS }, edge: EDGE });
+      { cachedCompany: CO, ready: READY, rpc: RPC, edge: EDGE });
     await until(page, () => !!document.querySelector('[data-head] svg.tc-viz'));
 
     R.test('a check that declares a drill makes each bar a press', async () => {});
@@ -204,13 +213,10 @@ const until = (page, fn, arg) => page.waitForFunction(fn, arg, { timeout: 4000 }
     R.test('approve: one write a bill, only from an open state, logged, then read back', async () => {});
     await press(page, '[data-drill] [data-primary]');
     await until(page, () => /done/.test((document.querySelector('[data-drill] .tc-headline') || {}).textContent || ''));
-    const ups = await page.evaluate(() => (window.__QUERIES__ || []).filter((x) => x._op === 'update' && x.table === 'payment_requests')
-      .map((x) => ({ id: (x.filters.find((f) => f.col === 'id') || {}).val, st: x.patch.workflow_status,
-        from: ((x.filters.find((f) => f.op === 'in' && f.col === 'workflow_status') || {}).vals || []).join(',') })));
-    R.eq(ups.map((u) => u.id).join(','), 'b2,b3,b4', 'exactly the picked bills');
-    R.ok('each to approved, and only from new, in review or needs info',
-      ups.every((u) => u.st === 'approved' && u.from === 'new,in_review,needs_info'), JSON.stringify(ups));
-    R.eq((await writes()).filter((w) => w === 'insert:payment_request_activity').length, 3, 'each one logged on the bill');
+    const ups = await page.evaluate(() => (window.__QUERIES__ || []).filter((x) => x.table === 'rpc:silo_today_approve_payment_request')
+      .map((x) => x.args && x.args.p_id));
+    R.eq(ups.join(','), 'b2,b3,b4', 'exactly the picked bills, one all-or-nothing call each');
+    R.eq((await writes()).length, 0, 'no direct write: the move and its log commit together in the database');
     R.has(await text(page, '[data-drill] .tc-headline'), 'Approve for payment: 2 of 3 done, $62,586.71.', 'only what came back approved counts');
     R.has(await text(page, '[data-drill] tr[data-record="b4"]'), 'not done: not approved when read back');
     R.eq((await calls(page)).length, 0, 'approving forwards nothing');
@@ -226,6 +232,7 @@ const until = (page, fn, arg) => page.waitForFunction(fn, arg, { timeout: 4000 }
     await press(page, '[data-drill] [data-primary]');
     await until(page, () => /done/.test((document.querySelector('[data-drill] .tc-headline') || {}).textContent || ''));
     R.eq(JSON.stringify(await calls(page)), '["b2","b3","b4"]', 'exactly the picked bills, one call each');
+    R.ok('each forward asks the function to claim it first', await page.evaluate(() => (window.__EDGE_CALLS__ || []).every((c) => c.body && c.body.once === true)));
     R.has(await text(page, '[data-drill] .tc-headline'), 'Forward to Melio: 1 of 3 done, $39,684.32.', 'only what came back stamped counts');
     R.has(await text(page, '[data-drill] tr[data-record="b3"]'), 'not done: No submitted document on this request to forward', 'a failed call says why');
     R.has(await text(page, '[data-drill] tr[data-record="b4"]'), 'not done: not forwarded when read back', 'an ok reply that did not land is not done');
@@ -238,6 +245,31 @@ const until = (page, fn, arg) => page.waitForFunction(fn, arg, { timeout: 4000 }
     await press(page, '[data-head] rect.tc-part[data-part="2026-12-18"]');
     await until(page, () => !!document.querySelector('[data-drill="2026-12-18"] table'));
     R.eq(await page.locator('[data-drill] [data-batch]').count(), 0, 'a reader who may not act is offered nothing to press');
+
+    R.test('a batch holds 25 at a time: what is ticked is what is sent', async () => {});
+    await press(page, '[data-drill] [data-drill-back]');
+    await until(page, () => !document.querySelector('[data-drill]') && !!document.querySelector('[data-head] rect.tc-part'));
+    await press(page, '[data-head] rect.tc-part[data-part="2026-12-15"]');
+    await until(page, () => document.querySelectorAll('[data-drill="2026-12-15"] tbody tr').length === 27);
+    await press(page, '[data-drill] [data-batch="approve_for_payment"]');
+    await until(page, () => !!document.querySelector('[data-drill] [data-primary]'));
+    R.eq(await page.locator('[data-drill] tbody input:checked').count(), 25, 'the first 25 ticked');
+    R.eq(await page.locator('[data-drill] tbody input:not(:checked):disabled').count(), 2, 'the rest shown unticked and waiting, never ticked-but-dropped');
+    R.has(await text(page, '[data-drill] [data-primary]'), '· 25 ·');
+    R.has(await text(page, '[data-drill] .tc-trade'), '25 at a time');
+    await press(page, '[data-drill] tr[data-record="m0"] input');
+    await until(page, () => document.querySelectorAll('[data-drill] tbody input:disabled').length === 0);
+    R.ok('untick one, and one waiting row can be ticked', true);
+    await press(page, '[data-drill] tr[data-record="m26"] input');
+    await until(page, () => / · 25 · /.test(document.querySelector('[data-drill] [data-primary]').textContent));
+    const before = await page.evaluate(() => (window.__QUERIES__ || []).filter((x) => x.table === 'rpc:silo_today_approve_payment_request').length);
+    await press(page, '[data-drill] [data-primary]');
+    await until(page, () => /done/.test((document.querySelector('[data-drill] .tc-headline') || {}).textContent || ''));
+    const sentIds = await page.evaluate((n) => (window.__QUERIES__ || []).filter((x) => x.table === 'rpc:silo_today_approve_payment_request').slice(n).map((x) => x.args.p_id), before);
+    R.eq(sentIds.length, 25, 'exactly the 25 ticked');
+    R.ok('the ticked late row sent, the unticked first row not', sentIds.includes('m26') && !sentIds.includes('m0'), sentIds.join(','));
+    await press(page, '[data-drill] .tc-row .tc-gh');
+    await until(page, () => !!document.querySelector('[data-drill] [data-drill-back]'));
 
     R.test('a quote in a pressed value is doubled', async () => {});
     await press(page, '[data-drill] [data-drill-back]');

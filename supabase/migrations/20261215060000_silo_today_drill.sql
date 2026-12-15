@@ -44,6 +44,70 @@ comment on column public.silo_today_checks.drill_by is
 comment on column public.silo_today_checks.drill_query is
   'One SELECT/WITH with {{company}} and {{key}}, run as the reader. Rows: record_id, label, detail, day, amount, status, status_tone (ok|un), status_at, can text[], batch jsonb [{action,label,done}], noun, noun_one. 20261215060000.';
 
+-- Approve for payment, as ONE database call: the guarded move and its
+-- activity row commit together or not at all (review of #1721: an UPDATE
+-- that landed before a failed log left an approved bill with no trail and no
+-- way to retry). INVOKER: the table's own RLS decides who may (the UPDATE
+-- policy is current_user_can_manage_payment_requests()), and a refused or
+-- moved bill changes zero rows, which is raised, never reported as done.
+create or replace function public.silo_today_approve_payment_request(p_id uuid)
+returns text
+language plpgsql
+security invoker
+set search_path = public
+as $fn$
+declare
+  v_co uuid;
+begin
+  if not coalesce(public.current_user_can_manage_payment_requests(), false) then
+    raise exception 'You may not approve payment requests here' using errcode = '42501';
+  end if;
+  update public.payment_requests p
+     set workflow_status = 'approved'
+   where p.id = p_id
+     and p.company_entity_id = public.active_company_id()
+     and coalesce(p.workflow_status, 'new') in ('new', 'in_review', 'needs_info')
+     and coalesce(p.completed, false) = false
+  returning p.company_entity_id into v_co;
+  if v_co is null then
+    raise exception 'not changed: it moved, or you may not approve it' using errcode = 'P0002';
+  end if;
+  insert into public.payment_request_activity
+    (payment_request_id, activity_type, field_name, new_value, message, created_by, company_entity_id)
+  values (p_id, 'status_changed', 'workflow_status', 'approved', 'Approved for payment from Today', auth.uid(), v_co);
+  return 'approved';
+end
+$fn$;
+revoke all on function public.silo_today_approve_payment_request(uuid) from public, anon;
+grant execute on function public.silo_today_approve_payment_request(uuid) to authenticated;
+
+-- Forward claims: one row per bill the bill-pay forward has CLAIMED before it
+-- sends (payment-request-forward-melio with `once`). The primary key is the
+-- gate: a second press on the same bill, by anyone, finds the claim and is
+-- refused instead of emailing the inbox twice. `sending` that never became
+-- `sent` is an UNKNOWN delivery (the send may have gone out): it is shown as
+-- such and never re-offered; a person checks the inbox and re-sends from
+-- Request Manager if it truly did not arrive. Only the function (service
+-- role) writes; a reader sees their own workspace's claims.
+create table if not exists public.payment_request_forward_claims (
+  payment_request_id uuid primary key references public.payment_requests(id) on delete cascade,
+  company_entity_id uuid not null references public.entities(id),
+  state text not null default 'sending',
+  claimed_by uuid,
+  claimed_at timestamptz not null default now(),
+  sent_at timestamptz,
+  constraint payment_request_forward_claims_state check (state in ('sending', 'sent'))
+);
+alter table public.payment_request_forward_claims enable row level security;
+drop policy if exists payment_request_forward_claims_read on public.payment_request_forward_claims;
+create policy payment_request_forward_claims_read on public.payment_request_forward_claims
+  for select to authenticated
+  using (company_entity_id = public.active_company_id());
+revoke all on table public.payment_request_forward_claims from anon;
+revoke insert, update, delete on table public.payment_request_forward_claims from authenticated;
+grant select on table public.payment_request_forward_claims to authenticated;
+select public.attach_stamp_company_entity_id_triggers();
+
 -- Money owed: a day's open bills, and what a finance person may do with them.
 -- Two batch actions, each declared on the rows with the status that proves it
 -- done (the receipt reads the drill back and checks for exactly that):
@@ -75,9 +139,11 @@ f as (
 b as (
   select p.id, coalesce(p.vendor_name_manual, p.vendor_name) as vendor, p.invoice_number,
          p.amount_due, p.due_date, coalesce(p.workflow_status, 'new') as state,
-         coalesce(f.at, p.melio_forwarded_at) as forwarded_at
+         coalesce(f.at, p.melio_forwarded_at, case when k.state = 'sent' then k.sent_at end) as forwarded_at,
+         case when k.state = 'sending' then k.claimed_at end as sending_at
     from public.payment_requests p
     left join f on f.payment_request_id = p.id
+    left join public.payment_request_forward_claims k on k.payment_request_id = p.id
    where p.company_entity_id = {{company}}
      and p.due_date = ({{key}})::date
      and coalesce(p.workflow_status, '') not in ('paid', 'cancelled', 'rejected')
@@ -90,19 +156,20 @@ select b.id::text as record_id,
        b.due_date as day,
        b.amount_due as amount,
        case when b.forwarded_at is not null then 'forwarded'
+            when b.sending_at is not null then 'forward unconfirmed'
             when b.state = 'approved' then 'approved'
             when b.state = 'processing' then 'processing'
             when b.state = 'in_review' then 'in review'
             when b.state = 'needs_info' then 'needs info'
             else 'not confirmed' end as status,
        case when b.forwarded_at is not null or b.state in ('approved', 'processing') then 'ok' else 'un' end as status_tone,
-       b.forwarded_at as status_at,
+       coalesce(b.forwarded_at, b.sending_at) as status_at,
        array_remove(array[
          -- A bill already forwarded is paid from the bill-pay inbox, and approving it
          -- here would also read back as "forwarded", never as approved.
-         case when b.forwarded_at is null and b.state in ('new', 'in_review', 'needs_info') and b.amount_due is not null
+         case when b.forwarded_at is null and b.sending_at is null and b.state in ('new', 'in_review', 'needs_info') and b.amount_due is not null
               then 'approve_for_payment' end,
-         case when b.forwarded_at is null and b.amount_due is not null and s.provider is not null and s.inbox is not null
+         case when b.forwarded_at is null and b.sending_at is null and b.amount_due is not null and s.provider is not null and s.inbox is not null
               then 'forward_to_bill_pay' end
        ], null) as can,
        case when m.may then

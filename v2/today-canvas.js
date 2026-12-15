@@ -1304,28 +1304,21 @@
    * done only when its own status came back ok (20261215060000). */
   var BATCH = {
     // The bill joins the Approved queue another finance member pays from.
-    // Only from an open state, so a paid or forwarded bill is never pulled
-    // back; RLS (the table's UPDATE policy) decides who may. Logged the way
-    // Request Manager logs a status change.
+    // One database call: the guarded move (only from an open state, under the
+    // table's own RLS) and its activity row commit together or not at all
+    // (silo_today_approve_payment_request, 20261215060000).
     approve_for_payment: async function (id) {
-      var r = await S.db.from('payment_requests').update({ workflow_status: 'approved' })
-        .eq('id', id).in('workflow_status', ['new', 'in_review', 'needs_info']).select('id, workflow_status');
+      var r = await S.db.rpc('silo_today_approve_payment_request', { p_id: id });
       if (r.error) throw new Error(r.error.message || 'Approve failed');
-      if (!r.data || !r.data.length) throw new Error('not changed: it moved, or you may not approve it');
-      var u = await S.db.auth.getUser();
-      var who = u && u.data && u.data.user ? u.data.user.id : null;
-      var lg = await S.db.from('payment_request_activity').insert({
-        payment_request_id: id, activity_type: 'status_changed', field_name: 'workflow_status',
-        new_value: 'approved', message: 'Approved for payment from Today', created_by: who,
-        company_entity_id: S.company && S.company.id
-      });
-      if (lg.error) throw new Error('approved, but the log failed: ' + (lg.error.message || ''));
-      return r.data[0];
+      return r.data;
     },
     // The company's own bill-pay inbox, through the existing forward (its own
-    // gate: current_user_can_manage_payment_requests). One request a call.
+    // gate: current_user_can_manage_payment_requests). One request a call,
+    // and `once`: the function claims the bill before it sends and refuses a
+    // bill already forwarded or being forwarded, so two people pressing the
+    // same day cannot send it twice.
     forward_to_bill_pay: async function (id) {
-      var r = await callFn('payment-request-forward-melio', { payment_request_id: id });
+      var r = await callFn('payment-request-forward-melio', { payment_request_id: id, once: true });
       // The function says why in its body ("No submitted document…").
       if (!r.ok) throw new Error(String((r.out && r.out.error) || 'Forward failed (' + r.status + ')'));
       return r.out;
@@ -1395,7 +1388,9 @@
     var acts = batchesOf(rows);
     var act = d.action ? acts.filter(function (x) { return x.action === d.action; })[0] || null : null;
     var elig = act ? rows.filter(function (r) { return canDo(r, act.action); }) : [];
-    var picked = elig.filter(function (r) { return d.sel[r.record_id]; }).slice(0, BATCH_CAP);
+    // The ticked rows ARE the batch: the cap is held when ticking, never by
+    // dropping rows here, so what is shown checked is what is sent.
+    var picked = elig.filter(function (r) { return d.sel[r.record_id]; });
     var sum = function (l) { return l.reduce(function (t, r) { return t + (num(r.amount) || 0); }, 0); };
     var labels = rows.map(function (r) { return r.label; }).filter(function (x, i, a) { return x && a.indexOf(x) === i; });
     box.appendChild(ctx(d.phase === 'receipt' && d.done && d.done.ok === d.done.tried ? 'pos' : 'neg', d.title));
@@ -1413,7 +1408,7 @@
       actions.appendChild(ghost('← ' + partLabel(d.key), function () { d.phase = 'list'; d.done = null; d.action = null; render(); }));
     } else if (d.phase === 'batch' && act) {
       box.appendChild(headline(act.label + ': ' + picked.length + ' of ' + rows.length + ', ' + cents(sum(picked)) + '.',
-        'Untick any to leave it out. SILO moves no money.'));
+        elig.length > BATCH_CAP ? BATCH_CAP + ' at a time; the rest wait for the next press.' : 'Untick any to leave it out. SILO moves no money.'));
       var go1 = primary(act.label + ' · ' + picked.length + ' · ' + cents(sum(picked)), function () { runBatch(d, act, picked); });
       go1.appendChild(el('kbd', null, '↵'));
       if (!picked.length) go1.disabled = true;
@@ -1433,7 +1428,8 @@
         if (!n) return;
         var open = function () {
           d.action = x.action; d.phase = 'batch'; d.sel = {};
-          rows.forEach(function (r) { if (canDo(r, x.action)) d.sel[r.record_id] = true; });
+          rows.filter(function (r) { return canDo(r, x.action); }).slice(0, BATCH_CAP)
+            .forEach(function (r) { d.sel[r.record_id] = true; });
           render();
         };
         var b = first ? primary(x.label + ' · ' + n, open) : ghost(x.label + ' · ' + n, open);
@@ -1481,6 +1477,8 @@
           var cb = el('input');
           cb.type = 'checkbox';
           cb.checked = !!d.sel[r.record_id];
+          // At the cap, an unticked row cannot be added: it waits for the next batch.
+          if (!cb.checked && Object.keys(d.sel).filter(function (k) { return d.sel[k]; }).length >= BATCH_CAP) cb.disabled = true;
           cb.setAttribute('aria-label', 'Include ' + (r.label || '') + ' ' + (r.detail || ''));
           cb.addEventListener('change', function () { d.sel[r.record_id] = cb.checked; render(); });
           td0.appendChild(cb);

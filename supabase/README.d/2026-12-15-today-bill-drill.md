@@ -17,3 +17,14 @@ inbox). Forwarded = a `forwarded_to_bill_pay`/`forwarded_to_melio` activity or
 `melio_forwarded_at`; a forwarded bill is never offered again. The receipt is
 the drill re-read: a row counts as done only when its status came back as the
 action's `done`. Test: `scripts/tests/silo-today-drill-database.test.mjs`.
+
+Review of #1721 added two guards. `silo_today_approve_payment_request(uuid)`
+(INVOKER) does the guarded move and its activity row in ONE call, so an
+approval never stands without its trail. `payment_request_forward_claims`
+(PK = the bill) is written only by `payment-request-forward-melio` when called
+with `once: true` (Today): it refuses a closed or already-forwarded bill,
+claims before sending (a second claim gets 409), marks `sent` before logging,
+and releases the claim only when the provider refused the send. A claim left
+`sending` is an unknown delivery: the drill shows "forward unconfirmed" and
+offers nothing; a person checks the inbox and re-sends from Request Manager.
+Request Manager's own forward (no `once`) is unchanged.

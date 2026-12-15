@@ -31,7 +31,7 @@ const MIGRATION = new URL('../../supabase/migrations/20261215060000_silo_today_d
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_today_drill.sql', import.meta.url);
 
 const MUT = process.env.SILO_TODAY_DRILL_MUTATION || '';
-const MUTS = ['nullby', 'nokey', 'drillwrite', 'drillco', 'nogate', 'forwardagain', 'approveforwarded', 'paidopen', 'noinbox', 'nullamount'];
+const MUTS = ['approvenolog', 'approveanystate', 'approvenogate', 'approveanyco', 'claimwrite', 'claimanyco', 'unconfirmedoffered', 'nullby', 'nokey', 'drillwrite', 'drillco', 'nogate', 'forwardagain', 'approveforwarded', 'paidopen', 'noinbox', 'nullamount'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -39,15 +39,22 @@ function mutate(sql) {
     if (!sql.includes(from)) throw new Error(`mutation ${MUT} could not find its target`);
     sql = sql.split(from).join(to);
   };
+  if (MUT === 'approvenolog') swap("  values (p_id, 'status_changed', 'workflow_status', 'approved', 'Approved for payment from Today', auth.uid(), v_co);", "  select p_id, 'status_changed', 'workflow_status', 'approved', 'x', auth.uid(), v_co where false;");
+  if (MUT === 'approveanystate') swap("     and coalesce(p.workflow_status, 'new') in ('new', 'in_review', 'needs_info')\n     and coalesce(p.completed, false) = false\n  returning", "  returning");
+  if (MUT === 'approvenogate') swap("  if not coalesce(public.current_user_can_manage_payment_requests(), false) then", "  if false then");
+  if (MUT === 'approveanyco') swap("     and p.company_entity_id = public.active_company_id()\n     and coalesce(p.workflow_status", "     and coalesce(p.workflow_status");
+  if (MUT === 'claimwrite') swap('revoke insert, update, delete on table public.payment_request_forward_claims from authenticated;', 'grant insert on table public.payment_request_forward_claims to authenticated;');
+  if (MUT === 'claimanyco') swap('  using (company_entity_id = public.active_company_id());\nrevoke all on table public.payment_request_forward_claims', '  using (true);\nrevoke all on table public.payment_request_forward_claims');
+  if (MUT === 'unconfirmedoffered') swap('         case when b.forwarded_at is null and b.sending_at is null and b.amount_due is not null and s.provider', '         case when b.forwarded_at is null and b.amount_due is not null and s.provider');
   if (MUT === 'nullby') swap('    drill_by is not null and drill_query is not null\n    and drill_by', '    drill_by');
   if (MUT === 'nokey') swap("    and position('{{key}}' in drill_query) > 0\n", '');
   if (MUT === 'drillwrite') swap("    and drill_query !~* '\\y(insert|update|delete|", "    and drill_query !~* '\\y(");
   if (MUT === 'drillco') swap('   where p.company_entity_id = {{company}}\n', '   where true\n');
   if (MUT === 'nogate') swap('       case when m.may then', '       case when true then');
-  if (MUT === 'forwardagain') swap('         case when b.forwarded_at is null and b.amount_due is not null and s.provider',
-    '         case when b.amount_due is not null and s.provider');
-  if (MUT === 'approveforwarded') swap("         case when b.forwarded_at is null and b.state in ('new', 'in_review', 'needs_info')",
-    "         case when b.state in ('new', 'in_review', 'needs_info')");
+  if (MUT === 'forwardagain') swap('         case when b.forwarded_at is null and b.sending_at is null and b.amount_due is not null and s.provider',
+    '         case when b.sending_at is null and b.amount_due is not null and s.provider');
+  if (MUT === 'approveforwarded') swap("         case when b.forwarded_at is null and b.sending_at is null and b.state in ('new', 'in_review', 'needs_info')",
+    "         case when b.sending_at is null and b.state in ('new', 'in_review', 'needs_info')");
   if (MUT === 'paidopen') swap("     and coalesce(p.workflow_status, '') not in ('paid', 'cancelled', 'rejected')\n", '');
   if (MUT === 'noinbox') swap("         || case when s.provider is not null and s.inbox is not null\n", "         || case when true\n");
   if (MUT === 'nullamount') swap("and b.amount_due is not null\n              then 'approve_for_payment' end", "\n              then 'approve_for_payment' end");
@@ -92,8 +99,12 @@ create table public.payment_requests (
   melio_forwarded_at timestamptz);
 create table public.payment_request_activity (
   id bigserial primary key, payment_request_id uuid, company_entity_id uuid, activity_type text,
+  field_name text, new_value text, message text, created_by uuid,
   created_at timestamptz default now());
 grant select on public.company_settings, public.payment_requests, public.payment_request_activity to authenticated;
+grant update on public.payment_requests to authenticated;
+grant insert on public.payment_request_activity to authenticated;
+grant usage on sequence public.payment_request_activity_id_seq to authenticated;
 `);
 
 const P = (n) => `00000000-0000-4000-8000-0000000000${String(n).padStart(2, '0')}`;
@@ -190,6 +201,54 @@ test('C  the shipped drill: this workspace\'s open bills that day, honest status
   assert.equal((await drill(A, DAY))[0].batch[1].label, 'Forward to BILL', 'named for the company\'s own provider');
 
   await assert.rejects(() => drill(A, "2026-12-16' or true or '"), /date|invalid/i, 'a hostile part is a value, never SQL');
+  await db.exec('reset role;');
+});
+
+test('F  approve for payment: one call, guarded, logged, all or nothing', async () => {
+  await db.exec('reset role;');
+  assert.equal((await one(`select has_function_privilege('anon', 'public.silo_today_approve_payment_request(uuid)', 'execute') as ok`)).ok, false, 'anon may not call it');
+  assert.equal((await one(`select prosecdef from pg_proc where proname = 'silo_today_approve_payment_request'`)).prosecdef, false, 'INVOKER: the table\'s own RLS decides');
+  await as(UA, A, true);
+  assert.equal((await one(`select public.silo_today_approve_payment_request($1) as s`, [P(1)])).s, 'approved');
+  await db.exec('reset role;');
+  assert.equal((await one(`select workflow_status from public.payment_requests where id = $1`, [P(1)])).workflow_status, 'approved');
+  const log = await rows(`select activity_type, field_name, new_value, created_by::text from public.payment_request_activity where payment_request_id = $1`, [P(1)]);
+  assert.deepEqual(log, [{ activity_type: 'status_changed', field_name: 'workflow_status', new_value: 'approved', created_by: UA }], 'logged on the bill, as the person');
+  await as(UA, A, true);
+  await assert.rejects(() => db.query(`select public.silo_today_approve_payment_request($1)`, [P(1)]), /not changed/, 'an approved bill is not approved twice');
+  await assert.rejects(() => db.query(`select public.silo_today_approve_payment_request($1)`, [P(5)]), /not changed/, 'a paid bill is never pulled back');
+  await assert.rejects(() => db.query(`select public.silo_today_approve_payment_request($1)`, [P(7)]), /not changed/, "another workspace's bill is never touched");
+  await as(UA, A, false);
+  await assert.rejects(() => db.query(`select public.silo_today_approve_payment_request($1)`, [P(3)]), /may not approve/, 'a reader who may not manage payment requests is refused');
+  // The log fails: the move must not stand without it.
+  await db.exec('reset role;');
+  await db.exec(`create function public.t_refuse() returns trigger language plpgsql as $$ begin raise exception 'log refused'; end $$;
+    create trigger t_refuse before insert on public.payment_request_activity for each row when (new.payment_request_id = '${P(8)}') execute function public.t_refuse();`);
+  await as(UA, A, true);
+  await assert.rejects(() => db.query(`select public.silo_today_approve_payment_request($1)`, [P(8)]), /log refused/);
+  await db.exec('reset role;');
+  assert.equal((await one(`select workflow_status from public.payment_requests where id = $1`, [P(8)])).workflow_status, 'needs_info', 'no approval without its trail');
+  await db.exec('drop trigger t_refuse on public.payment_request_activity;');
+  assert.equal((await one(`select count(*)::int as n from public.payment_request_activity where payment_request_id <> $1 and activity_type = 'status_changed'`, [P(1)])).n, 0);
+});
+
+test('G  a claimed forward is never offered again, and only the function writes a claim', async () => {
+  await db.exec('reset role;');
+  for (const priv of ['insert', 'update', 'delete']) {
+    assert.equal((await one(`select has_table_privilege('authenticated', 'public.payment_request_forward_claims', $1) as ok`, [priv])).ok, false, `authenticated must not ${priv} a claim`);
+  }
+  assert.equal((await one(`select has_table_privilege('anon', 'public.payment_request_forward_claims', 'select') as ok`)).ok, false);
+  assert.equal((await one(`select relrowsecurity as r from pg_class where oid = 'public.payment_request_forward_claims'::regclass`)).r, true);
+  await db.exec(`update public.payment_requests set workflow_status = 'new' where id = '${P(1)}';
+    insert into public.payment_request_forward_claims (payment_request_id, company_entity_id, state) values ('${P(1)}', '${A}', 'sending');
+    insert into public.payment_request_forward_claims (payment_request_id, company_entity_id, state, sent_at) values ('${P(2)}', '${A}', 'sent', now());
+    insert into public.payment_request_forward_claims (payment_request_id, company_entity_id, state) values ('${P(7)}', '${B}', 'sending');`);
+  await as(UA, A, true);
+  assert.deepEqual((await rows('select payment_request_id::text as id from public.payment_request_forward_claims order by 1')).map((r) => r.id), [P(1), P(2)], "a reader sees only their workspace's claims");
+  const by = Object.fromEntries((await drill(A, DAY)).map((x) => [x.detail, x]));
+  assert.deepEqual([by['INV-1'].status, by['INV-1'].status_tone, by['INV-1'].can], ['forward unconfirmed', 'un', []],
+    'a send that may have gone out is said so, and neither action is offered');
+  assert.deepEqual([by['INV-2'].status, by['INV-2'].status_tone, by['INV-2'].can], ['forwarded', 'ok', []], 'a sent claim is forwarded');
   await db.exec('reset role;');
 });
 
