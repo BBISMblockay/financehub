@@ -12,6 +12,7 @@ Read the one that matches the area you are changing before you change it.
 | [github-actions.md](github-actions.md) | Any workflow, sync schedule, backfill or the drift / freshness / tie-out checks |
 | [working-method.md](working-method.md) | The full preflight / review method, `/steward`, conventions for new pages and tables |
 | [current-status.md](current-status.md) | What each shipped module does, what is deliberately hidden from the nav, and known repo leftovers |
+| [today-canvas-redesign.md](today-canvas-redesign.md) | **Today** morph UI refresh — Beacon layout, no tabs; read before changing `today-canvas.*` |
 
 Per-directory rules also load automatically from `supabase/CLAUDE.md`, `supabase/functions/CLAUDE.md`,
 `v3/CLAUDE.md` and `scripts/CLAUDE.md`.

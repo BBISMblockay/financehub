@@ -1,0 +1,257 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Today · morph mockup (target)</title>
+  <link rel="stylesheet" href="../../beacon.css" />
+  <link rel="stylesheet" href="../../silo-brand.css" />
+  <style>
+    body { margin: 0; background: var(--bcn-bg); }
+    .mock-bar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
+      font: 500 11px var(--bcn-mono); color: var(--bcn-ink-3);
+      padding: 6px 18px; background: var(--bcn-sunken); border-bottom: 1px solid var(--bcn-border);
+    }
+    .mock-bar button {
+      appearance: none; cursor: pointer; border: 1px solid var(--bcn-border); background: var(--bcn-surface);
+      border-radius: var(--bcn-radius-sm); padding: 4px 10px; font: inherit; color: var(--bcn-ink);
+    }
+    .mock-bar button[aria-pressed="true"] { border-color: var(--bcn-accent); background: var(--bcn-sunken); }
+    .td-shell { max-width: 1180px; margin: 0 auto; min-height: 100vh; display: flex; flex-direction: column; padding-bottom: 72px; }
+    .td-grid { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 14px; padding: 0 18px 18px; align-items: stretch; }
+    .td-stage { min-width: 0; display: flex; flex-direction: column; }
+    .td-morph {
+      flex: 1; display: flex; flex-direction: column; min-height: 0;
+      background: var(--bcn-surface); border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius);
+      overflow: hidden; transition: border-color .35s;
+    }
+    .td-morph[data-state="story"] { border-color: var(--bcn-accent-border); }
+    .td-morph-top { flex: none; padding: 16px 18px 0; transition: padding .35s; }
+    .td-morph[data-state="story"] .td-morph-top { padding-bottom: 0; }
+    .td-morph-mid { flex: 1; min-height: 0; padding: 0 18px; overflow: hidden; display: flex; flex-direction: column; }
+    .td-morph-foot { flex: none; border-top: 1px solid var(--bcn-border); transition: max-height .45s cubic-bezier(.2,.8,.2,1), opacity .35s; overflow: hidden; }
+    /* Lead headline block — collapses on story */
+    .td-lead-block { transition: opacity .3s, max-height .4s; max-height: 320px; overflow: hidden; }
+    .td-morph[data-state="story"] .td-lead-block { max-height: 0; opacity: 0; margin: 0; padding: 0; pointer-events: none; }
+    .td-lead-title { font-size: 21px; font-weight: 600; line-height: 1.25; margin: 0 0 8px; }
+    .td-forecast { font-size: 13px; color: var(--bcn-ink-2); margin: 0 0 14px; max-width: 54ch; }
+    .td-rec-row { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .td-rec { flex: 1 1 180px; max-width: 260px; padding: 10px 12px; background: var(--bcn-sunken); border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius-sm); }
+    .td-rec b { display: block; font-size: 13px; margin-bottom: 4px; }
+    .td-rec span { font: 500 11px var(--bcn-mono); color: var(--bcn-ink-2); }
+    /* Story morph bar: back + chip rail (not tabs) */
+    .td-morph-bar {
+      display: flex; align-items: flex-start; gap: 10px; flex-wrap: wrap;
+      max-height: 0; opacity: 0; overflow: hidden; transition: max-height .4s, opacity .35s, margin .35s;
+      margin: 0;
+    }
+    .td-morph[data-state="story"] .td-morph-bar { max-height: 120px; opacity: 1; margin: 0 0 12px; }
+    .td-back {
+      appearance: none; cursor: pointer; flex: none;
+      border: 1px solid var(--bcn-border); background: var(--bcn-surface); border-radius: 999px;
+      padding: 8px 12px; font: 600 13px var(--bcn-font); color: var(--bcn-ink); min-height: 36px;
+    }
+    .td-rail { display: flex; gap: 8px; flex: 1; min-width: 0; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+    .td-chip {
+      appearance: none; cursor: pointer; flex: none; max-width: 220px;
+      display: inline-flex; align-items: center; gap: 6px; min-height: 36px; padding: 7px 12px;
+      border: 1px solid var(--bcn-border); border-radius: 999px; background: var(--bcn-surface);
+      font: 600 13px var(--bcn-font); color: var(--bcn-ink);
+    }
+    .td-chip--on { background: var(--bcn-sunken); border-color: var(--bcn-accent); }
+    .td-chip-v { font-size: 11px; font-weight: 500; color: var(--bcn-ink-2); }
+    /* Story body grows in same card */
+    .td-story-body { max-height: 0; opacity: 0; overflow: hidden; transition: max-height .5s cubic-bezier(.2,.8,.2,1), opacity .35s; }
+    .td-morph[data-state="story"] .td-story-body { max-height: 520px; opacity: 1; flex: 1; overflow-y: auto; padding-bottom: 12px; }
+    .td-story-h { font-size: 22px; font-weight: 600; line-height: 1.25; margin: 0 0 8px; }
+    table.bcn-table { font-size: 12px; margin-top: 12px; }
+    table.bcn-table th, table.bcn-table td { padding: 6px 10px; }
+    /* Loop region morphs height — never replaced by tabs */
+    .td-loop-wrap {
+      position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      height: 220px; transition: height .45s cubic-bezier(.2,.8,.2,1), padding .35s;
+      padding: 8px 12px 12px;
+    }
+    .td-morph[data-state="story"] .td-loop-wrap { height: 72px; padding: 4px 12px 8px; }
+    .td-morph[data-state="focus"] .td-loop-wrap { height: 280px; }
+    .td-loop-wrap svg { width: 100%; max-width: 420px; height: auto; transition: transform .45s, opacity .35s; }
+    .td-morph[data-state="story"] .td-loop-wrap svg { transform: scale(0.42); transform-origin: center top; opacity: .55; }
+    .td-loop-foot { font: 11px var(--bcn-mono); color: var(--bcn-ink-3); text-align: center; margin-top: 2px; }
+    .td-morph[data-state="story"] .td-loop-foot { display: none; }
+    .td-loop-label { font-size: 13px; font-weight: 600; margin: 0 0 4px; align-self: flex-start; width: 100%; }
+    .td-morph[data-state="story"] .td-loop-label,
+    .td-morph[data-state="focus"] .td-lead-block .td-loop-label-rest { display: none; }
+    /* Area zoom layer inside same loop box */
+    .td-loop-business, .td-loop-area { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; transition: opacity .4s, transform .45s; }
+    .td-loop-area { opacity: 0; pointer-events: none; transform: scale(1.08); }
+    .td-morph[data-state="focus"] .td-loop-business { opacity: 0; pointer-events: none; transform: scale(0.92); }
+    .td-morph[data-state="focus"] .td-loop-area { opacity: 1; pointer-events: auto; transform: scale(1); }
+    .td-area-back {
+      position: absolute; left: 8px; top: 8px; appearance: none; cursor: pointer;
+      border: 1px solid var(--bcn-border); background: var(--bcn-surface); border-radius: 999px;
+      padding: 6px 10px; font: 600 12px var(--bcn-font);
+    }
+    .td-actions { display: flex; flex-wrap: wrap; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--bcn-border); }
+    .td-ask {
+      position: sticky; bottom: 0; display: flex; gap: 10px; align-items: center; padding: 10px 18px;
+      background: var(--bcn-surface); border-top: 1px solid var(--bcn-border); z-index: 5;
+    }
+    .td-ask input { flex: 1; }
+    .td-motion-row { padding: 10px 0; border-bottom: 1px solid var(--bcn-border); }
+    .td-motion-row:last-child { border-bottom: 0; }
+    .td-motion-row h4 { margin: 0 0 6px; font-size: 11px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; color: var(--bcn-ink-3); }
+    .td-motion-row p { margin: 0 0 8px; font-size: 12px; color: var(--bcn-ink-2); }
+    .bcn-kpi-value { font-size: 20px; }
+    @media (max-width: 960px) { .td-grid { grid-template-columns: 1fr; } }
+    @media (prefers-reduced-motion: reduce) {
+      .td-morph, .td-lead-block, .td-morph-bar, .td-story-body, .td-loop-wrap, .td-loop-wrap svg, .td-loop-business, .td-loop-area { transition: none; }
+    }
+  </style>
+</head>
+<body>
+  <div class="mock-bar">
+    <span>TARGET · one morphing stage (no tabs) — preview states:</span>
+    <button type="button" data-state="rest" aria-pressed="true">Business at rest</button>
+    <button type="button" data-state="story" aria-pressed="false">Story open</button>
+    <button type="button" data-state="focus" aria-pressed="false">Area zoom</button>
+  </div>
+  <div class="td-shell">
+    <header class="bcn-header" style="display:flex;align-items:flex-start;justify-content:space-between;padding:16px 18px;flex-wrap:wrap;gap:12px;">
+      <div class="bcn-header-title">
+        <div>Today</div>
+        <div class="bcn-header-sub">What needs you this morning.</div>
+      </div>
+      <div style="display:flex;align-items:center;gap:10px;">
+        <span class="bcn-mono" style="font-size:12px;color:var(--bcn-ink-3);">Read 7:42 AM · 14 checks · live</span>
+        <button type="button" class="bcn-btn bcn-btn--ghost">Read again</button>
+      </div>
+    </header>
+
+    <div class="bcn-kpi-band">
+      <div class="bcn-kpi"><div class="bcn-kpi-label">Net sales today</div><div class="bcn-kpi-value">$48,210</div><div class="bcn-kpi-delta bcn-kpi-delta--pos">+12% vs yesterday</div></div>
+      <div class="bcn-kpi"><div class="bcn-kpi-label">Orders</div><div class="bcn-kpi-value">186</div><div class="bcn-kpi-delta">live</div></div>
+      <div class="bcn-kpi"><div class="bcn-kpi-label">Units shipped</div><div class="bcn-kpi-value">412</div><div class="bcn-kpi-delta">live</div></div>
+      <div class="bcn-kpi"><div class="bcn-kpi-label">Returns</div><div class="bcn-kpi-value">4</div><div class="bcn-kpi-delta">today</div></div>
+    </div>
+
+    <div class="bcn-filter-bar">
+      <span class="bcn-filter"><span class="bcn-filter-k">Loops</span> <span class="bcn-filter-v">14 areas</span></span>
+      <span class="bcn-filter-meta"><b style="color:var(--bcn-neg)">3</b> need you</span>
+      <span class="bcn-filter-meta">Watching <b>6</b> of 14</span>
+    </div>
+
+    <div class="td-grid">
+      <div class="td-stage">
+        <div class="td-morph" id="morph" data-state="rest">
+          <div class="td-morph-top">
+            <div class="td-morph-bar">
+              <button type="button" class="td-back" data-goto="rest">← The business</button>
+              <div class="td-rail" role="list">
+                <button type="button" class="td-chip td-chip--on"><span>Taylor Backpack</span> <span class="td-chip-v">$107k</span></button>
+                <button type="button" class="td-chip"><span>AR past due</span> <span class="td-chip-v">$12k</span></button>
+                <button type="button" class="td-chip"><span>Returns spike</span> <span class="td-chip-v">4 today</span></button>
+              </div>
+            </div>
+            <div class="td-lead-block">
+              <span class="bcn-mono" style="font-size:10px;text-transform:uppercase;letter-spacing:.08em;color:var(--bcn-ink-3);">Stock · inventory</span>
+              <h2 class="td-lead-title" style="margin-top:8px;">Taylor Glove Leather Backpack runs out in 1 day; Cincor-K3 says Shipped but was due Nov 16.</h2>
+              <p class="td-forecast">If nothing changes: about <span class="bcn-mono">$106,761</span> of sales over 29 days.</p>
+              <div class="td-rec-row">
+                <div class="td-rec"><b>Taylor Backpack</b><span>1 day cover · <span style="color:var(--bcn-neg)">LOW</span></span></div>
+                <div class="td-rec"><b>PO Cincor-K3</b><span>Due Nov 16 · <span style="border:1px dashed var(--bcn-warn);padding:0 4px;border-radius:3px;">Shipped</span></span></div>
+              </div>
+            </div>
+          </div>
+          <div class="td-morph-mid">
+            <div class="td-story-body">
+              <span class="bcn-mono" style="font-size:10px;text-transform:uppercase;color:var(--bcn-ink-3);">Moved · you opened this from the headline</span>
+              <p class="td-story-h" style="margin-top:10px;">Taylor Backpack runs out tomorrow.</p>
+              <p class="td-forecast">Receipt still missing on Cincor-K3. Evidence below is the same table the rest view teased — it grows in place, no route change.</p>
+              <table class="bcn-table">
+                <thead><tr><th>Day</th><th class="bcn-num">Units</th><th class="bcn-num">Left</th></tr></thead>
+                <tbody>
+                  <tr><td class="bcn-mono">Dec 2</td><td class="bcn-num">59</td><td class="bcn-num">1</td></tr>
+                  <tr><td class="bcn-mono">Dec 3</td><td class="bcn-num">42</td><td class="bcn-num" style="color:var(--bcn-neg)">0</td></tr>
+                </tbody>
+              </table>
+            </div>
+          </div>
+          <div class="td-morph-foot">
+            <p class="td-loop-label td-loop-label-rest" style="padding:12px 18px 0;margin:0;">The business <span class="bcn-card-meta" style="font-weight:400;">— press an area to zoom; press a headline or chip to morph story</span></p>
+            <div class="td-loop-wrap">
+              <main class="td-loop-business">
+                <svg viewBox="0 0 420 200" aria-label="Business loop">
+                  <ellipse cx="210" cy="100" rx="175" ry="72" fill="none" stroke="var(--bcn-border)" stroke-width="1.5"/>
+                  <circle cx="95" cy="58" r="28" fill="var(--bcn-sunken)" stroke="var(--bcn-neg)" stroke-width="2"/>
+                  <text x="95" y="54" text-anchor="middle" font-size="9" font-family="var(--bcn-mono)" fill="var(--bcn-ink)">Stock</text>
+                  <text x="95" y="66" text-anchor="middle" font-size="8" font-family="var(--bcn-mono)" fill="var(--bcn-neg)">$107k</text>
+                  <circle cx="300" cy="75" r="16" fill="var(--bcn-surface)" stroke="var(--bcn-border-strong)"/>
+                  <text x="300" y="78" text-anchor="middle" font-size="8" font-family="var(--bcn-mono)" fill="var(--bcn-ink-2)">Purch.</text>
+                  <circle cx="330" cy="130" r="4" fill="var(--bcn-surface)" stroke="var(--bcn-border)"/>
+                  <circle cx="150" cy="150" r="4" fill="var(--bcn-surface)" stroke="var(--bcn-border)"/>
+                </svg>
+              </main>
+              <aside class="td-loop-area">
+                <button type="button" class="td-area-back" data-goto="rest">← All areas</button>
+                <svg viewBox="0 0 400 220" style="max-width:380px" aria-label="Stock loop zoom">
+                  <ellipse cx="200" cy="110" rx="150" ry="58" fill="none" stroke="var(--bcn-border)" stroke-width="1.5"/>
+                  <circle cx="120" cy="95" r="22" fill="var(--bcn-neg-soft)" stroke="var(--bcn-neg)" stroke-width="2"/>
+                  <text x="120" y="92" text-anchor="middle" font-size="8" font-family="var(--bcn-mono)">SKU</text>
+                  <text x="120" y="104" text-anchor="middle" font-size="7" font-family="var(--bcn-mono)" fill="var(--bcn-neg)">Taylor</text>
+                  <circle cx="260" cy="88" r="18" fill="var(--bcn-sunken)" stroke="var(--bcn-warn)"/>
+                  <text x="260" y="91" text-anchor="middle" font-size="7" font-family="var(--bcn-mono)">PO</text>
+                  <circle cx="290" cy="130" r="14" fill="var(--bcn-surface)" stroke="var(--bcn-border)"/>
+                  <text x="290" y="133" text-anchor="middle" font-size="7" font-family="var(--bcn-mono)">Recv</text>
+                </svg>
+              </aside>
+            </div>
+            <p class="td-loop-foot">3 need you · shared: Cincor-K3 · calm dots = clear</p>
+          </div>
+          <div class="td-actions">
+            <button type="button" class="bcn-btn">Leave it</button>
+            <button type="button" class="bcn-btn bcn-btn--primary">Prepare follow-up</button>
+            <button type="button" class="bcn-btn bcn-btn--ghost" style="margin-left:auto;">Open PO report →</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="bcn-card" style="align-self:start;">
+        <div class="bcn-card-header bcn-card-header--dark"><h2>In motion</h2><span class="bcn-card-meta">unchanged while stage morphs</span></div>
+        <div class="bcn-card-body" style="padding-top:8px;">
+          <div class="td-motion-row"><h4>SILO can</h4><p>Nudge vendor on Cincor-K3</p><button class="bcn-btn bcn-btn--sm">Prepare</button></div>
+          <div class="td-motion-row"><h4>Ready</h4><p>Transfer 200 units WH-East → web</p><button class="bcn-btn bcn-btn--primary bcn-btn--sm">Approve</button></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="td-ask">
+      <span class="bcn-mono" style="font-size:11px;color:var(--bcn-ink-3);">✦ Ask</span>
+      <input class="bcn-field" type="text" placeholder="Ask SILO about stockouts…" />
+      <button type="button" class="bcn-btn bcn-btn--dark">Send</button>
+    </div>
+  </div>
+  <script>
+    (function () {
+      var morph = document.getElementById('morph');
+      var buttons = document.querySelectorAll('.mock-bar button[data-state], .td-back, .td-area-back');
+      function setState(s) {
+        morph.setAttribute('data-state', s);
+        document.querySelectorAll('.mock-bar button[data-state]').forEach(function (b) {
+          b.setAttribute('aria-pressed', b.getAttribute('data-state') === s ? 'true' : 'false');
+        });
+      }
+      document.querySelector('.mock-bar').addEventListener('click', function (e) {
+        var t = e.target.closest('button[data-state]');
+        if (t) setState(t.getAttribute('data-state'));
+      });
+      morph.addEventListener('click', function (e) {
+        var g = e.target.closest('[data-goto]');
+        if (g) setState(g.getAttribute('data-goto'));
+        if (e.target.closest('.td-lead-title')) setState('story');
+        if (e.target.closest('.td-loop-business circle:first-of-type')) setState('focus');
+      });
+    })();
+  </script>
+</body>
+</html>
