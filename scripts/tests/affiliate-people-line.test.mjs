@@ -10,6 +10,9 @@
 //   PEOPLE_LINE_MUTATION=oldlast    last touch takes the oldest stamp
 //   PEOPLE_LINE_MUTATION=dmmarks    a DM's first press marks it sent
 //   PEOPLE_LINE_MUTATION=applypitch an applicant is pitched instead of invited
+//   PEOPLE_LINE_MUTATION=exportsend an exported message offers Send again
+//   PEOPLE_LINE_MUTATION=mintedsend a message whose link was minted offers Send again
+//   PEOPLE_LINE_MUTATION=aidouble   a message an AI app will send offers Copy too
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdtemp, copyFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -24,6 +27,9 @@ const MUTS = {
   sentopen: ["    if (draft.state === 'sent') return 'waiting';", "    if (draft.state === 'sent') return 'reaching';"],
   oldlast: ['  for (const x of c) if (!best || ms(x[0]) > ms(best[0])) best = x;', '  for (const x of c) if (!best || ms(x[0]) < ms(best[0])) best = x;'],
   dmmarks: ["      return dmCopied ? { act: 'dm-sent', label: 'I sent it' } : { act: 'dm-open', label: 'Copy and open', leaves: true };", "      return { act: 'dm-sent', label: 'I sent it' };"],
+  exportsend: ["      if (!draft || draft.state !== 'approved') return null;", "      if (!draft) return null;"],
+  mintedsend: ['      if (email && draft.token_id) return null;\n', ''],
+  aidouble: ['      if (email && !mailbox && aiSends) return null;\n', ''],
   applypitch: ["row.prospect?.source === 'applied' && row.email ?", "false ?"],
 };
 const src = new URL('../../v2/affiliates/studio-core.js', import.meta.url);
@@ -72,7 +78,8 @@ test('a prospect who joined is listed once, as the membership', () => {
   };
   const rows = peopleLine(d);
   assert.equal(rows.length, 2);
-  const dee = rows.find((r) => r.key === 'a1');
+  const dee = rows.find((r) => r.affiliate?.id === 'a1');
+  assert.equal(dee.key, dee.prospect ? dee.prospect.id : 'a1', 'a person who joined keeps their key');
   assert.equal(dee.stage, 'earning');
   assert.equal(dee.code, 'DEE10');
   assert.equal(dee.salesCents, 4000);
@@ -94,6 +101,12 @@ test('the row button: email sends, a DM copies first and is marked by a second p
   assert.equal(nextStep(dm).act, 'dm-open');
   assert.equal(nextStep(dm).leaves, true);
   assert.equal(nextStep(dm, { dmCopied: true }).act, 'dm-sent');
+  // Never a second send: an exported, minted, unqueued or AI-claimed message is the queue's.
+  assert.equal(nextStep({ stage: 'reaching', draft: draft('e', 'exported') }, { mailbox: true }), null);
+  assert.equal(nextStep({ stage: 'reaching', draft: draft('t', 'approved', { token_id: 'tok' }) }, { mailbox: true }), null);
+  assert.equal(nextStep({ stage: 'reaching', draft: draft('q', 'draft') }, { mailbox: true }), null);
+  assert.equal(nextStep(email, { mailbox: false, aiSends: true }), null);
+  assert.equal(nextStep(email, { mailbox: true, aiSends: true }).act, 'send');
   assert.equal(nextStep({ stage: 'waiting' }), null);
   assert.equal(nextStep({ stage: 'found' }).act, 'reach');
   // An applicant is invited, not pitched; one with no email is reached.

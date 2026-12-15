@@ -1213,7 +1213,7 @@ async function reload() {
 // the one picked), so crossing that line reads again.
 async function goTab(t) {
   const was = companyScope();
-  if (S.tab !== t) { S.pressed = null; S.kept = new Set(); }
+  if (S.tab !== t) { S.pressed = null; S.kept = new Set(); S.dmCopied = new Set(); }
   S.tab = t;
   if (was !== companyScope()) { S.sel.clear(); paintSkeleton(t); await loadProgramData(); }
 }
@@ -1699,21 +1699,28 @@ const dayShort = (v) => {
 const firstName = (r) => String(r?.name || '').split(/[\s@]/)[0] || 'them';
 // The last 30 days per affiliate, in the page's main currency: what the
 // Sales and Earned columns and Top earners show.
+// The currency the page's money is in: the program the switcher shows, else
+// the company's main one.
+const plCur = () => (S.lens !== ALL_LENS ? (S.programs.find((x) => x.id === S.lens)?.currency || ovCur()) : ovCur()).toUpperCase();
 function per30(d) {
   if (!d?.ovAttributions) return new Map();
   const to = today(); const from = ovDay(29);
   const list = ovPerAffiliate({
-    rows: d.ovAttributions, ledger: d.ovLedger, performance: d.performance, affiliates: d.affiliates,
-    currency: ovCur(), from, to, prevFrom: ovDay(59), prevTo: ovDay(30),
+    rows: d.ovAttributions, ledger: d.ovLedger || [], performance: d.performance, affiliates: d.affiliates,
+    currency: plCur(), from, to, prevFrom: ovDay(59), prevTo: ovDay(30),
   });
-  return new Map(list.map((x) => [x.id, x]));
+  // Commission is unknown, not zero, when the ledger did not load.
+  return new Map(list.map((x) => [x.id, d.ovLedger ? x : { ...x, comm: null }]));
 }
 function plRows() {
   const d = S.d; if (!d) return [];
   const per = per30(d);
   return peopleLine(d).map((r) => {
     const w = r.affiliate ? per.get(r.affiliate.id) : null;
-    return { ...r, s30: w ? w.sales : (r.affiliate ? 0 : null), e30: w ? w.comm : (r.affiliate ? 0 : null), o30: w ? w.orders : 0 };
+    // A row in another currency than the page's is not counted in it: a dash.
+    const other = r.currency && String(r.currency).toUpperCase() !== plCur();
+    const known = !!d.ovAttributions && r.affiliate && !other;
+    return { ...r, s30: known ? (w ? w.sales : 0) : null, e30: known && d.ovLedger ? (w ? w.comm : 0) : null, o30: w ? w.orders : 0, cur30: plCur() };
   });
 }
 // The rows the open chip shows, after the page search. A row pressed on this
@@ -1727,7 +1734,14 @@ function plVisible(rows) {
 // Their photo where research or their portal has one; initials otherwise.
 const plPhoto = (r) => (r.affiliate ? affiliatePhotoUrl(r.affiliate, r.prospect?.evidence) : prospectPhotoUrl(r.prospect?.evidence));
 const plThumb = (r) => listThumb({ name: r.name, email: r.email }, plPhoto(r));
-const plDmUrl = (r) => r.prospect?.profile_url || r.prospect?.evidence?.social?.profile_url || '';
+// Their platform and handle, linking out to the profile (a new tab).
+const plProfile = (r) => {
+  const label = [plPlatform(r), r.handle && r.handle !== r.name ? r.handle : ''].filter(Boolean).join(' · ');
+  if (!label) return '';
+  const url = plDmUrl(r);
+  return `${url ? ext(url, `${label} ↗`) : esc(label)} · `;
+};
+const plDmUrl = (r) => r.prospect?.profile_url || r.prospect?.evidence?.social?.profile_url || r.affiliate?.profile_url || '';
 const plPlatform = (r) => {
   const pr = r.prospect || {};
   const plat = pr.profile_url ? pr.platform : (pr.evidence?.social?.platform || pr.platform);
@@ -1739,12 +1753,16 @@ const plPlatform = (r) => {
 function plButton(r) {
   if (!MANAGE) return '';
   const id = r.draft?.id;
-  const st = nextStep(r, { mailbox: canMail(S.sender), dmCopied: !!(id && S.dmCopied?.has(id)) });
-  if (!st) return r.stage === 'waiting' ? '<span class="af-sub">Waiting on them</span>' : '';
+  const st = nextStep(r, { mailbox: canMail(S.sender), dmCopied: !!(id && S.dmCopied?.has(id)), aiSends: (S.d?.aiApps || []).some((a) => a.canSend) });
+  if (!st) return r.stage === 'waiting' ? '<span class="af-sub">Waiting on them</span>' : r.stage === 'reaching' ? '<span class="af-sub">In the Message queue</span>' : '';
   const keep = r.key;
   switch (st.act) {
     case 'reach': return btn('Reach out', 'pl-reach', { id: r.prospect.id, keep }, 'surface', { busy: 'Writing…' });
-    case 'send': return btn('Send', 'pl-send', { id, keep }, 'surface', { busy: 'Sending…', tip: `SILO sends it from ${S.sender?.via || 'your mailbox'} and marks it sent.` });
+    case 'send': {
+      // The mailbox it goes from is named and pinned, like the queue's card.
+      const m = S.sender?.senders?.[0] || { connection_id: '', label: S.sender?.via || S.sender?.choices?.[0] || 'your mailbox' };
+      return btn(`Send from ${m.label}`, 'pl-send', { id, keep, via: m.label, conn: m.connection_id || '' }, 'surface', { busy: 'Sending…', tip: `SILO sends it from ${m.label} and marks it sent.` });
+    }
     case 'copy-send': return btn('Copy and mark sent', 'pl-copy-send', { id, keep }, 'surface', { busy: 'Copying…', tip: 'Copies the email with their private link. You send it from your own mail.' });
     case 'dm-open': return btn(`Copy and open ${plPlatform(r) || 'their account'} ↗`, 'pl-dm-open', { id, keep }, 'surface', { tip: 'Copies the message and opens their account. Send it there, then press I sent it.' });
     case 'dm-sent': return `<span class="af-rowacts">${btn('Not sent', 'pl-dm-unsent', { id, keep }, 'ghost')}${btn('I sent it', 'pl-dm-sent', { id, keep }, 'surface', { busy: 'Saving…' })}</span>`;
@@ -1752,7 +1770,7 @@ function plButton(r) {
     default: return '';
   }
 }
-const plMoney = (c, r) => (c === null || c === undefined ? '—' : (SEES_MONEY ? money(c, r?.currency || null) : '—'));
+const plMoney = (c, r, cur = null) => (c === null || c === undefined ? '—' : (SEES_MONEY ? money(c, cur || r?.currency || null) : '—'));
 // What the last press did, under the controls: green with where the person
 // is now, red with the reason and Try again. A DM marked sent can be put back
 // for a minute.
@@ -1796,19 +1814,19 @@ function peopleList(rows) {
   const cap = S.plShow || PL_PAGE;
   const progCol = S.programs.length > 1;
   const body = shown.slice(0, cap).map((r) => `<tr data-key="${esc(r.key)}">
-    <td><div class="af-list-who">${plThumb(r)}<div><button type="button" class="af-namebtn" data-act="person-open" data-k="${esc(r.key)}">${esc(r.name)}</button><div class="af-sub">${esc([plPlatform(r), r.handle && r.handle !== r.name ? r.handle : '', r.email ? 'email' : 'no email'].filter(Boolean).join(' · '))}</div></div></div></td>
+    <td><div class="af-list-who">${plThumb(r)}<div><button type="button" class="af-namebtn" data-act="person-open" data-k="${esc(r.key)}">${esc(r.name)}</button><div class="af-sub">${plProfile(r)}${esc([r.email ? 'email' : 'no email'].join(''))}</div></div></div></td>
     <td>${pill(PEOPLE_STAGE_LABEL[r.stage] || r.stage, PL_TONE[r.stage])}</td>
     ${progCol ? `<td>${progTag(r.programId)}</td>` : ''}
     <td class="af-mono">${esc(r.code || '—')}</td>
     <td class="af-sub">${esc(r.last ? `${r.last.what} ${dayShort(r.last.at)}` : '—')}</td>
-    <td class="bcn-num">${plMoney(r.s30, r)}</td>
-    <td class="bcn-num">${plMoney(r.e30, r)}</td>
+    <td class="bcn-num">${plMoney(r.s30, r, r.cur30)}</td>
+    <td class="bcn-num">${plMoney(r.e30, r, r.cur30)}</td>
     <td class="af-pl-act">${plButton(r)}</td></tr>`).join('');
   const head = `<tr><th>Person</th><th>Stage</th>${progCol ? '<th>Program</th>' : ''}<th>Code</th><th>Last touch</th><th class="bcn-num">Sales 30d</th><th class="bcn-num">Earned 30d</th><th></th></tr>`;
   const cols = progCol ? 8 : 7;
   const table = `<div class="af-pl-wrap"><table class="bcn-table af-pl" id="peopleTable"><thead>${head}</thead><tbody>${body || `<tr><td colspan="${cols}" class="af-sub">Nobody here right now.</td></tr>`}</tbody></table></div>`;
   const moreRows = shown.length > cap ? `<div class="af-row">${btn(`Show ${num(Math.min(PL_PAGE, shown.length - cap))} more`, 'people-show-more', {}, 'ghost')}<span class="af-muted">${num(shown.length)} in all</span></div>` : '';
-  return `${mailStripHtml()}${pressedLine()}<div id="peopleFlash"></div>${tools}${more}${chips}${table}${moreRows}`;
+  return `${mailStripHtml()}${pressedLine()}<div id="peopleFlash" class="af-flash"></div>${tools}${more}${chips}${table}${moreRows}`;
 }
 // One person, as a page: everything about them in one place, and Prev / Next
 // through the chip they were opened from (Blake 2026-12-15).
@@ -1820,14 +1838,14 @@ function personPage(rows, r) {
   const nav = `<div class="af-row af-backrow">${btn('‹ People', 'person-close', {}, 'ghost')}<span class="af-grow"></span>${i >= 0 ? `<span class="af-muted">${num(i + 1)} of ${num(list.length)} in ${esc(chipLabel)}</span>${btn('‹ Prev', 'person-open', { k: list[i - 1]?.key || '' }, 'ghost', { disabled: i <= 0 })}${btn('Next ›', 'person-open', { k: list[i + 1]?.key || '' }, 'ghost', { disabled: i >= list.length - 1 })}` : ''}</div>`;
   const a = r.affiliate; const pr = r.prospect;
   const joined = ['joined', 'earning'].includes(r.stage);
-  const sub = [plPlatform(r), r.handle, r.email || 'no email'].filter(Boolean).join(' · ');
-  const who = `<div class="af-person-head"><span class="af-list-thumb af-person-av">${photoAvatar({ name: r.name, email: r.email }, plPhoto(r))}</span><h2 class="af-person-name">${esc(r.name)}</h2>${pill(PEOPLE_STAGE_LABEL[r.stage] || r.stage, PL_TONE[r.stage])}${progTag(r.programId)}<span class="af-sub">${esc(sub)}</span><span class="af-grow"></span>${plButton(r)}</div>`;
+  const sub = `${plProfile(r)}${esc(r.email || 'no email')}`;
+  const who = `<div class="af-person-head"><span class="af-list-thumb af-person-av">${photoAvatar({ name: r.name, email: r.email }, plPhoto(r))}</span><h2 class="af-person-name">${esc(r.name)}</h2>${pill(PEOPLE_STAGE_LABEL[r.stage] || r.stage, PL_TONE[r.stage])}${progTag(r.programId)}<span class="af-sub">${sub}</span><span class="af-grow"></span>${plButton(r)}</div>`;
   const bal = r.bal || {};
   const owed = a ? Number(bal.earned_cents || 0) - Number(bal.paid_cents || 0) : null;
   // The same metric cards as Overview and the program report.
   const kpis = `<div class="af-ov-metrics af-home-kpis af-person-kpis">${[
-    ovMetricCard('Sales 30d', plMoney(r.s30, r), '', ''), ovMetricCard('Orders 30d', a ? num(r.o30) : '—', '', ''),
-    ovMetricCard('Earned 30d', plMoney(r.e30, r), '', ''), ovMetricCard('Owed now', plMoney(owed, r), '', ''),
+    ovMetricCard('Sales 30d', plMoney(r.s30, r, r.cur30), '', ''), ovMetricCard('Orders 30d', a ? num(r.o30) : '—', '', ''),
+    ovMetricCard('Earned 30d', plMoney(r.e30, r, r.cur30), '', ''), ovMetricCard('Owed now', plMoney(owed, r), '', ''),
     ovMetricCard('Paid to date', plMoney(a ? Number(bal.paid_cents || 0) : null, r), '', '')].join('')}</div>`;
   const p = S.programs.find((x) => x.id === r.programId) || null;
   const apply = p?.intake_mode === 'open' && p.slug ? applyUrl(location.origin, CO, p.slug) : '';
@@ -1843,7 +1861,8 @@ function personPage(rows, r) {
     const u = linkUrl(l);
     links.push(linkRow('Sales link', `Earns ${firstName(r)} commission`, u, l.status || '', u ? btn('Copy', 'copy-text', { t: u }) : ''));
   }
-  const linkAct = !MANAGE || joined ? '' : (r.email && pr
+  const inviteOut = a && ['invited', 'pending_terms'].includes(a.status);
+  const linkAct = !MANAGE || joined || inviteOut || r.stage === 'closed' ? '' : (r.email && pr
     ? btn('Send invite', 'pl-invite', { id: pr.id, keep: r.key }, 'surface', { busy: 'Sending…', tip: `Emails ${firstName(r)} their private invite link. They join straight in, no approval.` })
     : apply ? btn('Copy apply link', 'copy-text', { t: apply }, 'surface', { tip: 'No email on file: copies the program’s apply link for your DM. They fill in the form and you approve.' }) : '');
   const block = (title, inner, acts = '') => `<section class="af-block"><div class="af-person-bh"><h3>${esc(title)}</h3>${acts}</div>${inner}</section>`;
@@ -1861,7 +1880,7 @@ function personPage(rows, r) {
   // A DM went with no email on file: the address they reply with turns them
   // into an email, the same field the Outreach card had.
   const dmWait = MANAGE && r.draft && isDm(r.draft) && r.draft.state === 'sent' && !r.email
-    ? `<div class="af-lane-email"><input class="bcn-field" type="email" id="laneEmail" data-k="${esc(r.draft.id)}" placeholder="Their email" autocomplete="off" aria-label="Their email" />${btn('Use email', 'lane-add-email', { id: r.draft.id, keep: r.key })}</div>` : '';
+    ? `<div class="af-lane-email"><input class="bcn-field" type="email" id="personEmail" placeholder="Their email" autocomplete="off" aria-label="Their email" />${btn('Use email', 'lane-add-email', { id: r.draft.id, keep: r.key, input: 'personEmail' })}</div>` : '';
   const acct = a ? (d.payAccounts || []).find((x) => x.affiliate_id === a.id) : null;
   const unclaimed = Number(bal.unclaimed_cents || 0);
   const moneyBlock = !a || (!owed && !Number(bal.paid_cents || 0))
@@ -1880,11 +1899,11 @@ function personPage(rows, r) {
   if (a?.terms_accepted_at) trail.push([a.terms_accepted_at, 'Joined']);
   for (const c of codes) trail.push([c.created_at || c.starts_on, `Code ${c.code} made`]);
   for (const x of msgs) trail.push([x.sent_at || x.created_at, `Emailed: ${x.subject || 'message'}`]);
-  for (const x of (a ? (d.payouts || []).filter((y) => y.affiliate_id === a.id && y.status === 'marked_paid') : [])) trail.push([x.paid_at || x.updated_at || x.created_at, `Paid ${money(x.amount_cents, x.currency)}`]);
+  for (const x of (a && SEES_MONEY ? (d.payouts || []).filter((y) => y.affiliate_id === a.id && y.status === 'marked_paid') : [])) trail.push([x.paid_at || x.updated_at || x.created_at, `Paid ${money(x.amount_cents, x.currency)}`]);
   if (r.perf?.last_order_day) trail.push([`${r.perf.last_order_day}T12:00:00Z`, 'Last sale']);
   trail.sort((m, n) => String(n[0] || '').localeCompare(String(m[0] || '')));
   const trailBlock = trail.length ? `<ul class="af-trail">${trail.slice(0, 20).map(([at, t]) => `<li><span class="af-sub">${esc(dayShort(at))}</span><span>${esc(t)}</span></li>`).join('')}</ul>` : '<span class="af-sub">Nothing yet</span>';
-  return `${nav}${pressedLine()}<div id="peopleFlash"></div><article class="af-person" id="personPage" data-key="${esc(r.key)}">${who}${kpis}
+  return `${nav}${pressedLine()}<div id="peopleFlash" class="af-flash"></div><article class="af-person" id="personPage" data-key="${esc(r.key)}">${who}${kpis}
     <div class="af-person-cols"><div>${block('Links', links.join('') || '<span class="af-sub">None yet</span>', linkAct)}${block('Codes', codeBlock, codes.length ? `<span class="af-sub af-row">${shopifyMark()} in your store</span>` : '')}${block('Messages', msgBlock + dmWait)}</div>
     <div>${block('Money', moneyBlock)}${block('Posts shared', postBlock)}${block('History', trailBlock)}</div></div></article>`;
 }
@@ -1896,7 +1915,7 @@ function renderHome() {
   ensureSender();
   const rows = plRows();
   const n = stageCounts(rows);
-  const cur = ovCur();
+  const cur = plCur();
   const from = ovDay(29); const to = today();
   const loaded = !!d.ovAttributions;
   const w = loaded ? ovWindow(d.ovAttributions, { from, to, currency: cur }) : null;
@@ -1944,7 +1963,7 @@ function renderHome() {
     const name = r ? `<span class="af-list-who">${plThumb(r)}<span><button type="button" class="af-namebtn" data-act="person-open" data-k="${esc(r.key)}" data-go="1">${esc(r.name)}</button>${r.code ? `<div class="af-sub af-mono">${esc(r.code)}</div>` : ''}</span></span>` : esc(x.aff?.display_name || '—');
     return `<div class="af-kv"><span>${name}</span><span>${SEES_MONEY ? moneyRound(x.sales, cur) : '—'} · ${num(x.orders)} order${x.orders === 1 ? '' : 's'}</span></div>`;
   }).join('') : '<span class="af-sub">No sales in the last 30 days.</span>';
-  el.innerHTML = `${pressedLine()}<div id="peopleFlash"></div>${kpis}<div class="af-home-cols"><section class="af-block" id="needsYou"><h3>Needs you</h3>${needs}</section>
+  el.innerHTML = `${pressedLine()}<div id="homeFlash" class="af-flash"></div>${kpis}<div class="af-home-cols"><section class="af-block" id="needsYou"><h3>Needs you</h3>${needs}</section>
     <section class="af-block"><h3>From found to earning</h3>${bars}<h3 class="af-home-h">Top earners 30d</h3>${top}</section></div>`;
 }
 
@@ -5707,6 +5726,8 @@ function renderPayoutsTab({ quiet = false } = {}) {
 // Actions that can change stored state and then fail. The page re-reads after
 // one, so the buttons describe the database and not what was true before.
 const RELOAD_AFTER_FAILURE = new Set(['pp-send', 'pp-send-all', 'pp-refresh', 'lane-send', 'pl-send', 'am-send', 'am-rest']);
+// Never offered as Try again from the saved line: a send may already have gone.
+const NO_RETRY = new Set([...RELOAD_AFTER_FAILURE, 'pl-copy-send', 'pl-invite', 'pl-dm-sent']);
 
 function payConnLive(conn) {
   return Boolean(conn && conn.is_active !== false && conn.credentials_set);
@@ -6653,7 +6674,10 @@ const A = {
   'pl-send': async (ds) => `${await A['lane-send'](ds)} Now in Waiting.`,
   'pl-copy-send': async (ds) => {
     const msg = await A['draft-copy-send'](ds);
-    return msg === null ? null : `${msg.replace(/ Undo is on the row\.$/, '')} Now in Waiting.`;
+    if (msg === null) return null;
+    if (/could not be marked sent/.test(msg)) throw new Error('Copied with their link, but it could not be marked sent. Mark it from the Message queue.');
+    S.pressedUndo = ds.id;
+    return `${msg.replace(/ Undo is on the row\.$/, '')} Now in Waiting.`;
   },
   // A DM is the one step a person does outside SILO, so it is two presses:
   // copy and open their account, then say it went. Nothing is marked on the
@@ -6679,13 +6703,23 @@ const A = {
     S.pressedUndo = id;
     return 'Marked sent. Now in Waiting.';
   },
+  // Somebody who applied is approved first: an invite is only ever minted
+  // for an approved person, and approving one who applied emails it.
   'pl-invite': async ({ id }) => {
-    const msg = await sendInvite(id, null, 'peopleFlash');
-    return /not emailed/.test(msg) ? msg : `${msg} Now in Waiting.`;
+    const x = S.d.prospectById[id];
+    const msg = x && !['approved', 'invited'].includes(x.status)
+      ? await A['prospect-status']({ id, s: 'approved', stay: '1' })
+      : await sendInvite(id, null, 'peopleFlash');
+    if (/not emailed/.test(msg)) throw Object.assign(new Error('The invite did not email. Their link is below to send yourself.'), { noRetry: true });
+    return `${msg} Now in Waiting.`;
   },
+  // Only a press that changed nothing when it failed is offered again: a
+  // send may have gone (see RELOAD_AFTER_FAILURE), so it never is.
   'pressed-retry': async () => {
     const p = S.pressed;
-    if (!p?.act || !A[p.act]) return null;
+    if (!p?.act || !A[p.act] || NO_RETRY.has(p.act)) return null;
+    const pg = ctxProgram(p.data);
+    if (pg) S.programId = pg;
     return A[p.act]({ ...p.data });
   },
   'new-program': async () => { S.creating = true; await goTab('program'); render(); },
@@ -7596,10 +7630,10 @@ const A = {
   },
   // They replied to the DM with an address: it goes on the person, their
   // waiting message becomes an email, and the same card now sends it.
-  'lane-add-email': async ({ id }) => {
+  'lane-add-email': async ({ id, input }) => {
     const x = S.d.drafts.find((r) => r.id === id);
     if (!x) throw new Error('That message is no longer waiting.');
-    const email = String(val('laneEmail') || '').trim().toLowerCase();
+    const email = String(val(input === 'personEmail' ? 'personEmail' : 'laneEmail') || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('That email address is not valid.');
     const pr = S.d.prospectById[x.prospect_id];
     if (!pr) throw new Error('Their record is not in this program.');
@@ -8388,6 +8422,14 @@ function voidToggle(id, open) {
   if (open) $(`vr-${id}`)?.focus(); else { const r = $(`vr-${id}`); if (r) r.value = ''; opener.focus(); }
 }
 
+// A card a press left behind (an invite's link, say), where it asked -- or,
+// when that place is not on screen, in the open panel's flash slot.
+function showFlash() {
+  let el = $(S.flash.el);
+  if (!el || !el.offsetParent) el = document.querySelector('.af-panel:not([hidden]) .af-flash') || el;
+  if (el) el.innerHTML = S.flash.html;
+  S.flash = null;
+}
 // Two-click confirm for anything that cannot be quietly undone: the first
 // click arms the button for four seconds.
 document.addEventListener('click', async (ev) => {
@@ -8416,24 +8458,33 @@ document.addEventListener('click', async (ev) => {
   // On People and Overview a pressed row stays where it is for this visit,
   // and the line above the list says what the press did.
   const lineTab = ['home', 'people'].includes(S.tab);
+  // A press that lands after the person moved on says so in the status bar
+  // only; the line belongs to the place it was pressed.
+  const pressedOn = S.tab;
+  const stillHere = () => S.tab === pressedOn;
   const retry = b.dataset.act === 'pressed-retry' ? S.pressed : null;
   if (lineTab && b.dataset.keep) (S.kept ||= new Set()).add(b.dataset.keep);
   try {
     S.pressedUndo = null;
     const msg = await fn({ ...b.dataset });
     if (typeof msg === 'string') {
-      if (lineTab) S.pressed = { ok: true, msg, undo: S.pressedUndo || null };
+      if (lineTab && stillHere()) S.pressed = { ok: true, msg, undo: S.pressedUndo || null };
       setStatus(msg, 'pos', 5000);
       await reload();
-      if (S.flash) { const el = $(S.flash.el); if (el) el.innerHTML = S.flash.html; S.flash = null; }
+      // A link the press could not email goes where the person is looking.
+      if (S.flash) showFlash();
     }
   } catch (e) {
     setStatus(friendly(e), 'neg');
-    if (lineTab) {
+    if (lineTab && stillHere()) {
       const { act: _a, busy: _b, ...data } = b.dataset;
-      S.pressed = retry ? { ...retry, ok: false, msg: friendly(e) } : { ok: false, msg: friendly(e), act: b.dataset.act, data };
+      const act = retry ? retry.act : b.dataset.act;
+      S.pressed = { ok: false, msg: friendly(e), act: e?.noRetry || NO_RETRY.has(act) ? null : act, data: retry ? retry.data : data };
       if (!RELOAD_AFTER_FAILURE.has(b.dataset.act)) render();
     }
+    // A failure can still leave something to show (an invite's link to send
+    // by hand): it goes where the person is looking.
+    if (S.flash && !RELOAD_AFTER_FAILURE.has(b.dataset.act)) showFlash();
     // A send that FAILED may still have left an attempt on file -- that is
     // what `unknown` means, and the row must stop offering Send over stale
     // data, or the person clicks again at a payment that may already have
@@ -8627,7 +8678,7 @@ function syncLens(id) {
   const sel = $('programSel'); if (sel) sel.value = S.lens;
 }
 async function setLens(v) {
-  S.lens = v || ALL_LENS; S.person = null; S.kept = new Set(); S.pressed = null;
+  S.lens = v || ALL_LENS; S.person = null; S.kept = new Set(); S.pressed = null; S.dmCopied = new Set();
   if (S.lens !== ALL_LENS && S.lens !== S.programId) {
     if (companyScope()) S.programId = S.lens;
     else { paintSkeleton(S.tab); await setProgram(S.lens); return; }

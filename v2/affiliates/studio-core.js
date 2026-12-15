@@ -1736,7 +1736,9 @@ export function peopleLine(d) {
     const draft = prospect ? latestDraft(draftsBy[prospect.id]) : null;
     const live = (codesBy[a.id] || []).find((c) => c.status === 'active') || (codesBy[a.id] || [])[0] || null;
     rows.push({
-      key: a.id, kind: 'affiliate', affiliate: a, prospect, draft, perf, bal,
+      // Keyed by the person: a prospect who joins keeps the same key, so the
+      // row a press moved stays where it was.
+      key: prospect ? prospect.id : a.id, kind: 'affiliate', affiliate: a, prospect, draft, perf, bal,
       programId: a.program_id, name: a.display_name || a.contact_email || 'Unnamed',
       email: a.contact_email || prospect?.contact_email || null,
       platform: prospect?.platform || null, handle: a.handle || prospect?.handle || null,
@@ -1773,15 +1775,21 @@ export function stageCounts(rows) {
 }
 // What the row's one button does, by stage and channel. Null = nothing is
 // ours to do (their move). `dmCopied` is the row whose DM was just copied.
-export function nextStep(row, { mailbox = false, dmCopied = false } = {}) {
+export function nextStep(row, { mailbox = false, dmCopied = false, aiSends = false } = {}) {
   if (!row) return null;
   const draft = row.draft;
   switch (row.stage) {
     // Somebody who applied asked to join: the step is their invite, not a pitch.
     case 'found': return row.prospect?.source === 'applied' && row.email ? { act: 'invite', label: 'Send invite' } : { act: 'reach', label: 'Reach out' };
     case 'reaching': {
-      if (!draft) return null;
+      // Only a message queued and untouched gets a press here. A draft the
+      // database would not queue, one exported to (or claimed by) an AI app,
+      // one whose link was already minted, or a bounce is the Message
+      // queue's to handle, with its own confirms -- never a second send.
+      if (!draft || draft.state !== 'approved') return null;
       const email = draft.channel === 'email' && !!draft.recipient_email;
+      if (email && draft.token_id) return null;
+      if (email && !mailbox && aiSends) return null;
       if (email) return mailbox ? { act: 'send', label: 'Send' } : { act: 'copy-send', label: 'Copy and mark sent' };
       return dmCopied ? { act: 'dm-sent', label: 'I sent it' } : { act: 'dm-open', label: 'Copy and open', leaves: true };
     }

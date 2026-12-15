@@ -129,6 +129,7 @@
  *   AFFILIATE_UI_MUTATION=pressnoline  a press that worked says nothing on the page
  *   AFFILIATE_UI_MUTATION=failnoretry  a press that failed offers no Try again
  *   AFFILIATE_UI_MUTATION=lensnofilter the header switcher narrows nothing
+ *   AFFILIATE_UI_MUTATION=applyskip    Send invite on an applicant mints a link without approving them
  *   AFFILIATE_UI_MUTATION=tagnolens    a row's program tag does not set the switcher
  *   AFFILIATE_UI_MUTATION=exportoneprog  Export claims only the program last picked
  *   AFFILIATE_UI_MUTATION=peoplescope People reads only the program picked
@@ -637,9 +638,10 @@ const MUTATIONS = {
   // The unified Studio (2026-12-15).
   homenotfirst: ['/affiliates/studio.js', "programId: null, tab: 'home', peopleSub", "programId: null, tab: 'people', peopleSub"],
   dmmarksfirst: ['/affiliates/studio.js', '    (S.dmCopied ||= new Set()).add(id);\n', '    (S.dmCopied ||= new Set()).add(id); await markSentByHand([id]);\n'],
-  pressnoline: ['/affiliates/studio.js', '      if (lineTab) S.pressed = { ok: true, msg, undo: S.pressedUndo || null };\n', ''],
+  pressnoline: ['/affiliates/studio.js', '      if (lineTab && stillHere()) S.pressed = { ok: true, msg, undo: S.pressedUndo || null };\n', ''],
   failnoretry: ['/affiliates/studio.js', "${p.act ? btn('Try again'", "${false ? btn('Try again'"],
   lensnofilter: ['/affiliates/studio.js', '  if (company && S.lens !== ALL_LENS && full) S.d = lensData(full, S.lens);\n', ''],
+  applyskip: ['/affiliates/studio.js', "    const msg = x && !['approved', 'invited'].includes(x.status)", "    const msg = false"],
   tagnolens: ['/affiliates/studio.js', "  'lens-set': async ({ v }) => { $('programSel').value = v; await setLens(v); return null; },", "  'lens-set': async () => null,"],
 };
 const MUT = process.env.AFFILIATE_UI_MUTATION || '';
@@ -4888,6 +4890,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       const uniTables = { ...tables,
         affiliate_programs: [...tables.affiliate_programs, { ...tables.affiliate_programs[0], id: PROGB, name: 'Beta', slug: 'beta' }],
         affiliate_prospects: [...tables.affiliate_prospects,
+          { id: 'p-app', company_entity_id: CO, program_id: PROG, display_name: 'Ann Applied', platform: 'instagram', handle: '@annapplied', profile_url: 'https://www.instagram.com/annapplied', contact_email: 'ann@creator.invalid', source: 'applied', collected_at: now, evidence: {}, status: 'new' },
           { id: 'p-dm', company_entity_id: CO, program_id: PROGB, display_name: 'Dana Dm', platform: 'instagram', handle: '@danadm', profile_url: 'https://www.instagram.com/danadm', contact_email: null, source: 'serp', collected_at: now, evidence: {}, status: 'approved' }],
         affiliate_outreach_drafts: [...(tables.affiliate_outreach_drafts || []),
           { id: 'dm-u1', company_entity_id: CO, program_id: PROGB, prospect_id: 'p-dm', channel: 'dm', recipient_handle: '@danadm', recipient_email: null, subject: null, body: 'Hi! {signup_link}', state: 'approved', created_at: now, updated_at: now }] };
@@ -4900,45 +4903,53 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.has(home, 'From found to earning', 'and the line from found to earning');
       R.has(home, 'Top earners 30d', 'and who is selling');
       R.ok('a DM to send is on Needs you with its own button, in place', !!(await uni.$('#needsYou [data-act="pl-dm-open"][data-id="dm-u1"]')));
+      // Somebody who applied is approved by the press, which emails their
+      // invite -- an invite is never minted for a person not yet approved.
+      await uni.click('#needsYou [data-act="pl-invite"][data-id="p-app"]');
+      await uni.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q._op === 'update' && q.patch?.status === 'approved'), null, { timeout: 5000 }).catch(() => {});
+      R.ok('Send invite on an applicant approves them first', await uni.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q._op === 'update' && q.patch?.status === 'approved' && q.filters.some((f) => f.col === 'id' && f.val === 'p-app'))));
+      await uni.waitForSelector('#homeBody #pressedLine', { timeout: 15000 }).catch(() => {});
+      R.ok('and the press stays on Overview', await uni.evaluate(() => document.querySelector('#tabs .bcn-tab--active')?.dataset.tab === 'home'));
       await uni.click('#tabs [data-tab="people"]');
       await uni.waitForSelector('#peopleTable', { timeout: 5000 });
       R.ok('the old sub-tabs are not on the one table', await uni.evaluate(() => document.getElementById('peopleSubtabs').hidden));
       R.ok('Find creators and Your customers are in plain sight', !!(await uni.$('#peopleBody [data-act="people-classic"][data-k="discovery"]')) && !!(await uni.$('#peopleBody [data-act="people-classic"][data-k="customers"]')));
       const stages = await uni.$$eval('#peopleBody .af-stage', (n) => n.map((b) => [...b.children].map((c) => c.textContent.trim()).join(' ')));
-      R.ok('stage chips count each stage', stages.includes('3 Everyone') && stages.includes('1 Found') && stages.includes('1 Reaching out') && stages.includes('1 Earning'));
-      R.ok('every row names its program, as a tag', (await uni.$$('#peopleTable tbody .af-progtag')).length === 3);
+      R.ok('stage chips count each stage', stages.includes('4 Everyone') && stages.includes('2 Found') && stages.includes('1 Reaching out') && stages.includes('1 Earning'));
+      R.ok('every row names its program, as a tag', (await uni.$$('#peopleTable tbody .af-progtag')).length === 4);
       // A DM: the first press copies and opens, and marks nothing.
       await uni.evaluate(() => {
         window.__COPIED__ = null; window.__OPENED__ = null;
         Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (x) => { window.__COPIED__ = x; } } });
         window.open = (u) => { window.__OPENED__ = u; return null; };
       });
-      R.has(await text(uni, '#peopleTable tr[data-key="p-dm"]'), '↗', 'the DM button is marked as leaving SILO');
+      R.has(await text(uni, '#peopleTable [data-act="pl-dm-open"][data-id="dm-u1"]'), '↗', 'the DM button is marked as leaving SILO');
+      R.eq(await uni.$eval('#peopleTable tr[data-key="p-dm"] a.af-link', (a) => [a.href, a.target]), ['https://www.instagram.com/danadm', '_blank'], 'their platform and handle open their profile in a new tab');
       await uni.click('#peopleTable [data-act="pl-dm-open"][data-id="dm-u1"]');
       await uni.waitForSelector('#peopleTable [data-act="pl-dm-sent"][data-id="dm-u1"]', { timeout: 5000 });
       R.ok('the first DM press copies the message and opens their account', /Hi!/.test(await uni.evaluate(() => window.__COPIED__ || '')) && /instagram\.com\/danadm/.test(await uni.evaluate(() => window.__OPENED__ || '')));
       R.ok('and marks nothing sent', !(await uni.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update'))));
       await uni.click('#peopleTable [data-act="pl-dm-sent"][data-id="dm-u1"]');
       await uni.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'sent'), null, { timeout: 5000 });
-      await uni.waitForSelector('#pressedLine.af-pressed--ok', { timeout: 5000 });
-      R.has(await text(uni, '#pressedLine'), 'Now in Waiting', 'I sent it marks it sent, and the line says where they are now');
+      await uni.waitForSelector('#peopleBody #pressedLine.af-pressed--ok', { timeout: 5000 });
+      R.has(await text(uni, '#peopleBody #pressedLine'), 'Now in Waiting', 'I sent it marks it sent, and the line says where they are now');
       R.ok('the press never moves the page', await uni.evaluate(() => document.querySelector('#tabs .bcn-tab--active')?.dataset.tab === 'people' && !!document.getElementById('peopleTable')));
       // A chip filters; a press that fails says why and offers Try again.
       await uni.click('#peopleBody .af-stage[data-k="found"]');
-      R.eq(await uni.$$eval('#peopleTable tbody tr[data-key]', (n) => n.map((r) => r.dataset.key)), ['p-nobuy'], 'the Found chip shows the found only');
+      R.eq((await uni.$$eval('#peopleTable tbody tr[data-key]', (n) => n.map((r) => r.dataset.key))).sort(), ['p-app', 'p-nobuy'], 'the Found chip shows the found only');
       await uni.evaluate(() => { window.__FAIL_WRITES__ = [{ table: 'affiliate_prospects', code: '42501', times: 5 }, { table: 'affiliate_outreach_drafts', code: '42501', times: 5 }]; window.__FIXTURE_UPDATE_RETURNS__ = (t) => (t === 'affiliate_prospects' ? [] : undefined); });
       await uni.click('#peopleTable [data-act="pl-reach"][data-id="p-nobuy"]');
-      await uni.waitForSelector('#pressedLine.af-pressed--bad', { timeout: 5000 });
-      R.ok('a failed press says it did not go, with Try again', !!(await uni.$('#pressedLine [data-act="pressed-retry"]')));
+      await uni.waitForSelector('#peopleBody #pressedLine.af-pressed--bad', { timeout: 5000 });
+      R.ok('a failed press says it did not go, with Try again', !!(await uni.$('#peopleBody #pressedLine [data-act="pressed-retry"]')));
       R.ok('and leaves the row where it was', !!(await uni.$('#peopleTable tr[data-key="p-nobuy"]')));
       await uni.evaluate(() => { window.__FAIL_WRITES__ = []; window.__FIXTURE_UPDATE_RETURNS__ = null; });
       // The person page, and Prev / Next through the chip it came from.
       await uni.click('#peopleBody .af-stage[data-k="all"]');
-      await uni.click(`#peopleTable [data-act="person-open"][data-k="${AFF}"]`);
+      await uni.click('#peopleTable tr:has-text("Pat Trails") [data-act="person-open"]');
       await uni.waitForSelector('#personPage', { timeout: 5000 });
       const pp = await text(uni, '#personPage');
       R.ok('a person is a page: links, codes, messages, money, history', ['Links', 'Codes', 'Messages', 'Money', 'History', 'PAT10'].every((w) => pp.includes(w)));
-      R.ok('with Prev and Next through the list it came from', /\d of 3 in Everyone/.test(await text(uni, '#peopleBody .af-backrow')) && !!(await uni.$('#peopleBody [data-act="person-open"]')));
+      R.ok('with Prev and Next through the list it came from', /\d of 4 in Everyone/.test(await text(uni, '#peopleBody .af-backrow')) && !!(await uni.$('#peopleBody [data-act="person-open"]')));
       await uni.click('#peopleBody [data-act="person-close"]');
       await uni.waitForSelector('#peopleTable', { timeout: 5000 });
       // The program tag sets the header switcher, which narrows the list.
@@ -4946,7 +4957,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await uni.waitForFunction((pg) => document.getElementById('programSel').value === pg, PROGB, { timeout: 5000 });
       R.eq(await uni.$$eval('#peopleTable tbody tr[data-key]', (n) => n.map((r) => r.dataset.key)), ['p-dm'], 'a program tag sets the switcher, and the list shows that program only');
       await uni.selectOption('#programSel', '*');
-      await uni.waitForFunction(() => document.querySelectorAll('#peopleTable tbody tr[data-key]').length === 3, null, { timeout: 5000 });
+      await uni.waitForFunction(() => document.querySelectorAll('#peopleTable tbody tr[data-key]').length === 4, null, { timeout: 5000 });
       R.ok('All programs shows everyone again', true);
       if (process.env.UNIFY_SHOT) await uni.screenshot({ path: `${process.env.UNIFY_SHOT}/4-people-two-programs.png`, fullPage: true });
       await uni.close();
