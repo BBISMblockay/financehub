@@ -65,8 +65,7 @@
     areas: [], focus: null, mode: 'story', cur: null, gap: null, lastId: null, lastLive: null,
     handoffs: {}, hand: {}, pick: {},
     loops: {}, loopData: {}, loopSel: {}, loopActs: {}, loopMoved: {},
-    pulses: {}, pulseData: {},
-    workHref: null
+    pulses: {}, pulseData: {}
   };
   var LOOP = function () { return window.SiloTodayLoop || null; };
   var STAGES = function () { return window.SiloTodayStages || null; };
@@ -101,37 +100,6 @@
   }
   function hrefOk(href) {
     return typeof href === 'string' && HREF_OK.test(href) && href.indexOf('..') < 0;
-  }
-  function embedSrc(href) {
-    if (window.__SILO_EMBED__ && typeof window.__SILO_EMBED__.appendEmbedParam === 'function') {
-      return window.__SILO_EMBED__.appendEmbedParam(href);
-    }
-    try {
-      var u = new URL(href, window.location.origin);
-      if (u.origin !== window.location.origin) return href;
-      u.searchParams.set('embed', '1');
-      return u.pathname + u.search + u.hash;
-    } catch (e) { return href; }
-  }
-  function openWork(href) {
-    if (!hrefOk(href)) return;
-    S.workHref = href;
-    var go = function () { render(); };
-    var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (document.startViewTransition && !calm) {
-      var t = document.startViewTransition(go);
-      if (t && t.ready) t.ready.catch(function () {});
-    } else go();
-  }
-  function closeWork() {
-    if (!S.workHref) return;
-    S.workHref = null;
-    var go = function () { render(); };
-    var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-    if (document.startViewTransition && !calm) {
-      var t = document.startViewTransition(go);
-      if (t && t.ready) t.ready.catch(function () {});
-    } else go();
   }
   function dayLabel(d) {
     var t = new Date(String(d).slice(0, 10) + 'T12:00:00');
@@ -631,7 +599,8 @@
     if (def && hrefOk(def.open_href)) {
       var full = el('a', 'ts-full', 'Open full page ↗');
       full.href = def.open_href;
-      full.addEventListener('click', function (ev) { ev.preventDefault(); openWork(def.open_href); });
+      full.target = '_blank';
+      full.rel = 'noopener';
       head.appendChild(full);
     }
     wrap.appendChild(head);
@@ -1272,7 +1241,8 @@
     var b = href ? el('a', 'bcn-btn tc-pri', label) : el('button', 'bcn-btn tc-pri', label);
     if (href) {
       b.href = href;
-      b.addEventListener('click', function (ev) { ev.preventDefault(); openWork(href); });
+      b.target = '_blank';
+      b.rel = 'noopener';
     } else { b.type = 'button'; b.addEventListener('click', fn); }
     b.setAttribute('data-primary', '');
     return b;
@@ -1281,7 +1251,8 @@
     var b = href ? el('a', 'bcn-btn tc-gh', label) : el('button', 'bcn-btn tc-gh', label);
     if (href) {
       b.href = href;
-      b.addEventListener('click', function (ev) { ev.preventDefault(); openWork(href); });
+      b.target = '_blank';
+      b.rel = 'noopener';
     } else { b.type = 'button'; b.addEventListener('click', fn); }
     return b;
   }
@@ -1359,7 +1330,7 @@
     var host = morph && morph.querySelector('[data-rail]');
     if (!host) return;
     host.textContent = '';
-    var show = !S.workHref && S.mode === 'story' && list.length > 1 && entry;
+    var show = S.mode === 'story' && list.length > 1 && entry;
     host.hidden = !show;
     host.classList.toggle('tc-morph-bar--on', show);
     if (!show) return;
@@ -1522,29 +1493,6 @@
     }
     if (def && hrefOk(def.open_href)) row.appendChild(ghost('Open ' + pageName(def.open_href) + ' →', null, def.open_href));
     box.appendChild(row);
-    return box;
-  }
-
-  function focusWork(href) {
-    var box = el('section', 'tc-work');
-    box.setAttribute('data-work', '');
-    var head = el('div', 'tc-work-head');
-    var back = el('button', 'tc-back tc-back--pill', '← Story');
-    back.type = 'button';
-    back.addEventListener('click', function () { closeWork(); });
-    head.appendChild(back);
-    head.appendChild(el('h3', 'tc-work-title', pageName(href)));
-    var pop = el('a', 'bcn-btn bcn-btn--ghost bcn-btn--sm', 'Pop out ↗');
-    pop.href = href;
-    pop.target = '_blank';
-    pop.rel = 'noopener';
-    head.appendChild(pop);
-    box.appendChild(head);
-  var frame = el('iframe', 'tc-work-frame');
-    frame.setAttribute('title', pageName(href));
-    frame.setAttribute('src', embedSrc(href));
-    frame.setAttribute('loading', 'lazy');
-    box.appendChild(frame);
     return box;
   }
 
@@ -1833,32 +1781,20 @@
     var list = live();
     if (S.mode === 'gap' && !S.handoffs[S.gap]) S.mode = 'story';
     if (S.mode === 'area' && !isArea(S.focus)) S.mode = 'story';
-    if (S.workHref && !hrefOk(S.workHref)) S.workHref = null;
     var hold = S.mode === 'story' && S.cur && pending && !list.some(function (e) { return e.check.check_key === S.cur; });
     if (RING()) RING().draw(ringModel());
-    morph.classList.toggle('tc-stage--work', !!S.workHref);
-    morph.classList.toggle('tc-stage--area', !S.workHref && S.mode === 'area');
-    morph.classList.toggle('tc-stage--story', !S.workHref && S.mode === 'story' && !!list.length);
-    morph.classList.toggle('tc-stage--locator', !S.workHref && S.mode !== 'area');
-    var mstate = S.workHref ? 'work' : S.mode === 'area' ? 'focus' : (S.mode === 'story' && list.length ? 'story' : 'rest');
+    morph.classList.toggle('tc-stage--area', S.mode === 'area');
+    morph.classList.toggle('tc-stage--story', S.mode === 'story' && !!list.length);
+    morph.classList.toggle('tc-stage--locator', S.mode !== 'area');
+    var mstate = S.mode === 'area' ? 'focus' : (S.mode === 'story' && list.length ? 'story' : 'rest');
     morph.setAttribute('data-state', mstate);
-    if (hold && !S.workHref) {
+    if (hold) {
       renderMotion();
       return;
     }
 
     var id, node, storyEntry = null;
-    if (S.workHref) {
-      id = 'work:' + S.workHref;
-      if (head.getAttribute('data-id') === id && head.querySelector('.tc-work-frame')) {
-        S.lastId = id;
-        renderRail(list, storyEntry);
-        renderLoopFoot(list);
-        renderMotion();
-        return;
-      }
-      node = focusWork(S.workHref);
-    } else if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
+    if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
     else if (S.mode === 'area') { id = 'area:' + S.focus; node = focusArea(S.focus); }
     else if (list.length) {
       var e = current();
@@ -1918,7 +1854,6 @@
 
   /* Every press lands here: the centre changes and the ring turns to it. */
   function go(mode, key) {
-    S.workHref = null;
     S.mode = mode;
     if (mode === 'story') S.cur = key || null;
     if (mode === 'area') S.focus = key;
@@ -2092,7 +2027,6 @@
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
       if (ev.key === 'ArrowRight' && S.mode === 'story') step(1);
       else if (ev.key === 'ArrowLeft' && S.mode === 'story') step(-1);
-      else if (ev.key === 'Escape' && S.workHref) closeWork();
       else if (ev.key === 'Escape' && S.mode !== 'story') go('story', null);
       else if (ev.key === 'Enter' && (t === document.body || !t)) {
         var p = S.root.querySelector('[data-head] [data-primary]');
@@ -2165,6 +2099,6 @@
     }, 5 * 60 * 1000);
   }
 
-  window.SiloToday = { boot: boot, refresh: function () { return refresh(); }, openWork: openWork, closeWork: closeWork,
+  window.SiloToday = { boot: boot, refresh: function () { return refresh(); },
     _shapeOf: shapeOf, _keysLiteral: keysLiteral };
 })();

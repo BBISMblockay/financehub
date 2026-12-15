@@ -441,17 +441,12 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     R.ok('the hand-offs are read as the reader, through the same engine', ['HO_BREAK', 'HO_WEAK', 'HO_OFF'].every((m) => all.some((s) => s.includes(m))));
     R.ok('a hostile headline renders as text', await page.evaluate(() => !window.__PWNED__ && !document.querySelector('img[onerror]')));
     R.eq(await page.locator('[data-head] a[href="/v2/inventory.html?q=Taylor"]').count(), 1, 'its own page is one press away');
-    await page.locator('[data-head] a[href="/v2/inventory.html?q=Taylor"]').click({ noWaitAfter: true });
-    await page.waitForSelector('.tc-work-frame', { timeout: 8000 });
-    R.ok('open_href docks in the work pane', await page.locator('.tc-stage--work').count() === 1);
-    R.ok('embedded src carries embed=1', (await page.getAttribute('.tc-work-frame', 'src') || '').includes('embed=1'));
-    R.ok('inventory href is preserved', (await page.getAttribute('.tc-work-frame', 'src') || '').includes('/v2/inventory.html'));
-    await page.evaluate(() => { window.__TC_FRAME__ = document.querySelector('.tc-work-frame'); });
-    await page.evaluate(() => window.SiloToday.refresh());
-    await page.waitForSelector('.tc-work-frame', { timeout: 8000 });
-    R.ok('refresh keeps the same work iframe', await page.evaluate(() => document.querySelector('.tc-work-frame') === window.__TC_FRAME__));
-    await press(page, '.tc-work .tc-back');
-    await page.waitForFunction(() => !document.querySelector('.tc-work-frame'));
+    R.eq(await page.locator('[data-head] a[href="/v2/inventory.html?q=Taylor"]').getAttribute('target'), '_blank', 'open_href pops out instead of iframing');
+    R.eq(await page.locator('.tc-work-frame').count(), 0, 'Today never embeds a foreign v2 page');
+    const inv = page.locator('[data-head] a[href="/v2/inventory.html?q=Taylor"]');
+    const [tab] = await Promise.all([page.waitForEvent('popup'), inv.click()]);
+    R.ok('open_href opens the tool in a new tab', (tab.url() || '').includes('/v2/inventory.html'));
+    await tab.close();
 
     // ── 10: the cycle ──────────────────────────────────────────────────
     R.test('the ring is the whole business, in the order work moves through it', async () => {});
