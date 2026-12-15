@@ -2406,7 +2406,7 @@ function dialogSpec() {
   if (S.imp) {
     const title = S.imp.step === 'preview' ? 'Check the import' : S.imp.step === 'done' ? 'Imported' : 'Import reps';
     const key = `imp:${S.imp.step}:${S.imp.seq || 0}:${S.imp.gridSeq || 0}:${(S.imp.grid || []).length}:${Object.keys(S.imp.hist || {}).length}`;
-    return { key, title, body: repImportBody() };
+    return { key, title, body: repImportBody(), wide: true };
   }
   // Scheduling a pause and a resume, for one person or for everyone ticked.
   if (S.affSched?.ids?.length) {
@@ -2466,6 +2466,8 @@ function renderDialog() {
     $('afDialogTitle').textContent = '';
     return;
   }
+  // A grid (the rep import) needs the page's width to be read; a form does not.
+  dlg.classList.toggle('af-dialog--wide', !!spec.wide);
   if (S.dlgKey !== spec.key) {
     $('afDialogTitle').textContent = spec.title;
     $('afDialogBody').innerHTML = spec.body;
