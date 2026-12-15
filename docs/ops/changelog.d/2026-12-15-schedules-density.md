@@ -20,7 +20,9 @@ the 60 rows.
   on a touch screen is unchanged. All of it scoped to this page; no Beacon token is changed.
 - **"Bank memo" was a second line on every row carrying no information** — the memo itself was in a
   `title` attribute. The memo is now on the row where it can be read.
-- **The "How to use" panel is gone**, per the app-wide rule that pages do not explain themselves,
-  tucked behind a disclosure included.
+- **The "How to use" panel is gone.** This reverses the panel added the same day in
+  `2026-12-15-schedules-ui-polish.md` (`e732330`). Blake's standing rule for this app is that a
+  page does not explain itself — no intro copy, no how-it-works text, and no explanation tucked
+  behind a disclosure. The panel was the third of those.
 
 Result at 1280×800: 13 rows on screen instead of 8, no horizontal scroll in any of the four lanes.

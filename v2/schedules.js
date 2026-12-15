@@ -701,7 +701,7 @@
     }
 
     t.innerHTML = `<thead><tr>
-        <th style="width:32px"></th><th style="width:108px">Paid</th><th>Who</th>
+        <th class="sc-tick"></th><th style="width:108px">Paid</th><th>Who</th>
         <th class="bcn-num" style="width:124px">Amount</th><th style="width:104px"></th>
       </tr></thead><tbody>` + rows.map((x) => {
       const idx = txns.indexOf(x);
@@ -715,7 +715,7 @@
       const memoLine = detail
         ? ` <span class="sc-memo-hint" title="${esc(detail)}">${esc(detail)}</span>` : '';
       return `<tr>
-        <td><input type="checkbox" data-txn="${idx}" aria-label="Select payment" /></td>
+        <td class="sc-tick"><input type="checkbox" data-txn="${idx}" aria-label="Select payment" /></td>
         <td class="bcn-num sc-dim" style="font-size:12px">${esc(x.date)}</td>
         <td class="sc-who" title="${esc(title)}">${esc(title)}${
           accrual ? ' <span class="sc-pill sc-pill--warn">reverse?</span>' : ''}${memoLine}</td>
@@ -788,13 +788,13 @@
         <th style="width:22%">Schedule</th><th>Months owed</th>
         <th class="bcn-num" style="width:138px">Not in QuickBooks</th>
         <th class="bcn-num" style="width:110px">Left after</th>
-        <th style="width:124px"></th>
+        <th style="width:172px"></th>
       </tr></thead><tbody>` + behind.map((i) => {
       const left = Number(i.total_amount || 0) - i.postedAmount - i.owedAmount;
       const blocked = !i.qbo_expense_account_id;
       return `<tr>
-        <td class="sc-who">${esc(i.label)}${i.amountMismatch
-          ? ` <span class="sc-pill sc-pill--warn" title="Posted amounts do not match the schedule by ${esc(money(i.amountMismatch))}">check</span>` : ''}</td>
+        <td class="sc-who sc-who--pill" title="${esc(i.label)}"><span class="sc-who-text">${esc(i.label)}</span>${i.amountMismatch
+          ? `<span class="sc-pill sc-pill--warn" title="Posted amounts do not match the schedule by ${esc(money(i.amountMismatch))}">check</span>` : ''}</td>
         <td>${monthRanges(i.owed.map((p) => p.month))
           .map((r) => `<span class="sc-pill sc-pill--neg">${esc(r)}</span>`).join(' ')}</td>
         <td class="bcn-num">${money(i.owedAmount)}</td>
@@ -838,15 +838,15 @@
       return;
     }
     t.innerHTML = `<thead><tr>
-        <th style="width:20%">Schedule</th><th>Service</th>
-        <th class="bcn-num" style="width:104px">Total</th>
-        <th class="bcn-num" style="width:116px">In QuickBooks</th>
-        <th class="bcn-num" style="width:110px">Remaining</th>
-        <th style="width:200px">Expense account</th>
+        <th style="width:18%">Schedule</th><th>Service</th>
+        <th class="bcn-num" style="width:11%">Total</th>
+        <th class="bcn-num" style="width:12%">In QuickBooks</th>
+        <th class="bcn-num" style="width:11%">Remaining</th>
+        <th style="width:22%">Expense account</th>
       </tr></thead><tbody>` + items.map((i) => `<tr>
-        <td class="sc-who">${esc(i.label)}${i.amountMismatch
-          ? ` <span class="sc-pill sc-pill--warn" title="Posted amounts do not match the schedule by ${esc(money(i.amountMismatch))}">check</span>` : ''}${i.vendor_name
-          ? `<div class="sc-dim">${esc(i.vendor_name)}</div>` : ''}</td>
+        <td class="sc-who sc-who--pill" title="${esc(i.label)}${i.vendor_name ? ' · ' + esc(i.vendor_name) : ''}"><span class="sc-who-text">${esc(i.label)}${
+          i.vendor_name ? ` <span class="sc-dim">${esc(i.vendor_name)}</span>` : ''}</span>${i.amountMismatch
+          ? `<span class="sc-pill sc-pill--warn" title="Posted amounts do not match the schedule by ${esc(money(i.amountMismatch))}">check</span>` : ''}</td>
         <td class="sc-dim">${esc(monthLabel(monthOf(i.service_start)))} – ${esc(monthLabel(monthOf(i.service_end)))} · ${i.months} mo</td>
         <td class="bcn-num">${money(i.total_amount)}</td>
         <td class="bcn-num">${i.postedAmount == null ? '—' : money(i.postedAmount)}</td>
