@@ -50,7 +50,9 @@
   let postedUnattributed = null; // credits that matched no schedule label
   let statedAsOf = null;         // the day QuickBooks' stated balance was struck
   let accountPostedAggregate = null;  // account-wide posted credits, when per-schedule is unknown
-  let showAllTxns = false;
+  let activeLane = 'queue';
+  let lanePicked = false;
+  let queueFilter = '';
 
   // A line whose own memo says it was an accrual is not a schedule candidate:
   // it is waiting to be reversed, and offering "set up schedule" on it is how
@@ -68,6 +70,32 @@
   const money0 = (n) => (n < 0 ? '-' : '') + '$'
     + Math.round(Math.abs(Number(n) || 0)).toLocaleString('en-US');
   const plural = (n, one, many) => `${n} ${n === 1 ? one : (many || one + 's')}`;
+
+  const RAW_BANK = /^(PREAUTHORIZED|ACH |WIRE |BOB |ORIG CO |CCD |PPD )/i;
+  function looksLikeRawBankLine(s) {
+    const t = String(s || '').trim();
+    if (!t) return true;
+    if (RAW_BANK.test(t)) return true;
+    if (t.length > 42 && t === t.toUpperCase() && /\d{4,}/.test(t)) return true;
+    return false;
+  }
+  function payTitle(x) {
+    const name = String(x.name || '').trim();
+    const memo = String(x.memo || x.doc || '').trim();
+    if (name && !looksLikeRawBankLine(name)) return name;
+    const vendor = memo.match(/(?:PREAUTHORIZED ACH DEBIT|ACH DEBIT|ACH CREDIT)\s+([A-Za-z][^\d]{2,48}?)(?:\s+\d|\s+ACH|\s+X{3,}|$)/i);
+    if (vendor) return vendor[1].trim();
+    const short = memo.split(/\s{2,}|·/)[0].trim();
+    if (short && short.length <= 56 && !looksLikeRawBankLine(short)) return short;
+    if (name) return name;
+    return x.type || 'Payment';
+  }
+  function payDetail(x) {
+    const memo = String(x.memo || x.doc || '').trim();
+    const title = payTitle(x);
+    if (!memo || memo === title) return '';
+    return memo;
+  }
 
   function setStatus(msg, type = 'info', ms = 0) {
     const s = el('status');
@@ -542,7 +570,6 @@
     const latestTotal = latest.reduce((n, p) => n + p.amount, 0);
 
     el('kpiUnschedValue').textContent = unscheduledTotal ? money0(unscheduledTotal) : '$0';
-    el('kpiUnschedValue').classList.toggle('sc-kpi-flag', unscheduledTotal > 0.005);
     // The figure above includes whatever was carried in, so the line under it
     // has to account for that too -- "$367,986 · 2 payments" invites someone to
     // look for two payments adding up to a number they never will.
@@ -552,7 +579,6 @@
       : (carried ? 'carried in' : 'nothing waiting');
 
     el('kpiBehindValue').textContent = money0(owedTotal);
-    el('kpiBehindValue').classList.toggle('sc-kpi-flag', owedTotal > 0.005);
     el('kpiBehindSub').textContent = owedMonths
       ? `${plural(owedMonths, 'month')} · ${plural(owedSchedules, 'schedule')}`
       : 'up to date';
@@ -584,79 +610,134 @@
   const isPayment = (x) => Number(x.amount) * accountSign > 0;
   const inflow = (x) => Number(x.amount) * accountSign;
 
-  function morphSections() {
+  const LANES = ['queue', 'behind', 'register', 'audit'];
+  const LANE_SEC = { queue: 'secUnscheduled', behind: 'secBehind', register: 'secItems', audit: 'secAll' };
+  const LANE_TAB = { queue: 'tabQueue', behind: 'tabBehind', register: 'tabRegister', audit: 'tabAudit' };
+
+  function laneCounts() {
     const open = txns.filter(isPayment)
-      .filter((x) => !stampedIds.has(x.qbo_txn_id) && !excludedIds.has(x.qbo_txn_id)).length;
-    const behindN = items.filter((i) => (i.owed?.length || 0) > 0).length;
-    el('secUnscheduled').classList.toggle('sc-sec--focus', open > 0);
-    el('secBehind').classList.toggle('sc-sec--focus', behindN > 0 && open === 0);
-    el('secItems').classList.toggle('sc-sec--compact', open === 0 && behindN === 0);
+      .filter((x) => !stampedIds.has(x.qbo_txn_id) && !excludedIds.has(x.qbo_txn_id));
+    const behindN = items.filter((i) => (i.owed?.length || 0) > 0);
+    return {
+      openN: open.length,
+      openSum: open.reduce((n, x) => n + Number(x.amount || 0), 0),
+      behindMonths: behindN.reduce((n, i) => n + i.owed.length, 0),
+      behindSum: behindN.reduce((n, i) => n + i.owedAmount, 0),
+      behindSchedules: behindN.length,
+      registerN: items.length,
+    };
+  }
+
+  function defaultLane() {
+    const c = laneCounts();
+    if (c.openN) return 'queue';
+    if (c.behindMonths) return 'behind';
+    return 'register';
+  }
+
+  function setLane(lane, fromUser = false) {
+    if (!LANES.includes(lane)) return;
+    activeLane = lane;
+    if (fromUser) lanePicked = true;
+    syncLanes();
+    if (lane === 'audit') renderAllTxns();
+  }
+
+  function syncLanes() {
+    const c = laneCounts();
+    if (!lanePicked) activeLane = defaultLane();
+
+    const tabQueue = el('tabQueue');
+    const tabBehind = el('tabBehind');
+    const tabRegister = el('tabRegister');
+    if (tabQueue) tabQueue.textContent = c.openN ? `To schedule · ${c.openN}` : 'To schedule';
+    if (tabBehind) tabBehind.textContent = c.behindMonths ? `Behind · ${c.behindMonths}` : 'Behind';
+    if (tabRegister) tabRegister.textContent = c.registerN ? `Register · ${c.registerN}` : 'Register';
+
+    const meta = el('scTabsMeta');
+    if (meta) {
+      if (activeLane === 'queue' && c.openN) meta.textContent = money(c.openSum) + ' in queue';
+      else if (activeLane === 'behind' && c.behindMonths) meta.textContent = `${c.behindMonths} months · ${money(c.behindSum)}`;
+      else meta.textContent = '';
+    }
+
+    const bar = el('scLaneBar');
+    if (bar) bar.hidden = activeLane !== 'queue';
+
+    for (const lane of LANES) {
+      const sec = el(LANE_SEC[lane]);
+      const tab = el(LANE_TAB[lane]);
+      if (sec) sec.hidden = activeLane !== lane;
+      if (tab) tab.classList.toggle('bcn-tab--active', activeLane === lane);
+    }
+  }
+
+  function queueMatchesFilter(x, q) {
+    if (!q) return true;
+    const hay = [payTitle(x), x.memo, x.doc, x.name, x.date, money(x.amount)].join(' ').toLowerCase();
+    return hay.includes(q);
   }
 
   function renderUnscheduled() {
+    const q = queueFilter.trim().toLowerCase();
     const rows = txns
       .filter(isPayment)
       .filter((x) => !stampedIds.has(x.qbo_txn_id) && !excludedIds.has(x.qbo_txn_id))
+      .filter((x) => queueMatchesFilter(x, q))
       .sort((a, b) => inflow(b) - inflow(a));
     const t = el('tblUnscheduled');
 
     if (!rows.length) {
-      t.className = 'sc-queue';
-      t.innerHTML = `<div class="sc-empty">${
+      t.innerHTML = `<tbody><tr><td colspan="5" class="sc-empty">${
         ledgerSource ? 'Every payment in this account is on a schedule.'
-          : 'No ledger for this account yet.'}</div>`;
-      el('unschedCount').textContent = '';
+          : 'No ledger for this account yet.'}</td></tr></tbody>`;
+      el('unschedCount').textContent = q ? 'No matches' : '';
       el('btnStamp').disabled = true;
       el('btnExclude').disabled = true;
-      syncUnschedActionHint();
-      renderUnschedFoot(rows);
-      morphSections();
+      syncSelectionMeta();
+      renderUnschedFoot([]);
+      syncLanes();
       return;
     }
 
-    t.className = 'sc-queue';
-    t.innerHTML = rows.map((x) => {
+    t.innerHTML = `<thead><tr>
+        <th style="width:36px"></th><th>Paid</th><th>Who</th>
+        <th class="bcn-num">Amount</th><th style="width:1%"></th>
+      </tr></thead><tbody>` + rows.map((x) => {
       const idx = txns.indexOf(x);
       const accrual = ACCRUAL_WORDS.length
         && ACCRUAL_WORDS.some((w) => (x.memo || '').toLowerCase().includes(w));
       const action = accrual
-        ? `<button type="button" class="sc-cta sc-cta--muted" data-reverse="${idx}">Reverse</button>`
-        : `<button type="button" class="sc-cta" data-one="${idx}">Schedule</button>`;
-      const memo = x.memo || x.doc || '';
-      return `<article class="sc-pay" role="listitem">
-        <label class="sc-pay-check"><input type="checkbox" data-txn="${idx}" aria-label="Select payment" /></label>
-        <div class="sc-pay-body">
-          <div class="sc-pay-top">
-            <span class="sc-pay-who">${esc(x.name || x.type || '—')}${
-              accrual ? ' <span class="sc-pill sc-pill--warn">reverse?</span>' : ''}</span>
-            <span class="sc-pay-amt">${money(x.amount)}</span>
-          </div>
-          <div class="sc-pay-meta">Paid ${esc(x.date)}${x.type ? ` · ${esc(x.type)}` : ''}</div>
-          ${memo ? `<div class="sc-pay-memo" title="${esc(memo)}">${esc(memo)}</div>` : ''}
-        </div>
-        <div class="sc-pay-act">${action}</div>
-      </article>`;
-    }).join('');
+        ? `<button type="button" class="bcn-btn bcn-btn--sm" data-reverse="${idx}">Reverse</button>`
+        : `<button type="button" class="bcn-btn bcn-btn--primary bcn-btn--sm" data-one="${idx}">Schedule</button>`;
+      const title = payTitle(x);
+      const detail = payDetail(x);
+      const memoLine = detail
+        ? `<div class="sc-memo-hint" title="${esc(detail)}">Bank memo</div>` : '';
+      return `<tr>
+        <td><input type="checkbox" data-txn="${idx}" aria-label="Select payment" /></td>
+        <td class="bcn-num sc-dim" style="font-size:12px">${esc(x.date)}</td>
+        <td><div class="sc-who">${esc(title)}${
+          accrual ? ' <span class="sc-pill sc-pill--warn">reverse?</span>' : ''}</div>${memoLine}</td>
+        <td class="bcn-num">${money(x.amount)}</td>
+        <td>${action}</td>
+      </tr>`;
+    }).join('') + '</tbody>';
 
-    el('unschedCount').textContent = `${plural(rows.length, 'payment')} · `
-      + money(rows.reduce((n, x) => n + Number(x.amount || 0), 0));
+    const allOpen = txns.filter(isPayment)
+      .filter((x) => !stampedIds.has(x.qbo_txn_id) && !excludedIds.has(x.qbo_txn_id));
+    el('unschedCount').textContent = `${plural(allOpen.length, 'payment')} · `
+      + money(allOpen.reduce((n, x) => n + Number(x.amount || 0), 0));
 
     t.querySelectorAll('[data-one]').forEach((b) =>
       b.addEventListener('click', () => openStamp([txns[Number(b.dataset.one)]])));
     t.querySelectorAll('[data-reverse]').forEach((b) =>
       b.addEventListener('click', () => openExcludeDialog([txns[Number(b.dataset.reverse)]], 'not_amortizable')));
     t.querySelectorAll('[data-txn]').forEach((cb) =>
-      cb.addEventListener('change', () => {
-        const any = !!t.querySelector('[data-txn]:checked');
-        el('btnStamp').disabled = !any;
-        el('btnExclude').disabled = !any;
-        syncUnschedActionHint();
-      }));
-    el('btnStamp').disabled = true;
-    el('btnExclude').disabled = true;
-    syncUnschedActionHint();
-    renderUnschedFoot(rows);
-    morphSections();
+      cb.addEventListener('change', syncSelectionMeta));
+    syncSelectionMeta();
+    renderUnschedFoot(allOpen);
+    syncLanes();
   }
 
   function renderUnschedFoot(rows) {
@@ -664,21 +745,21 @@
     const bits = [];
     if (Math.abs(openingBalance) > 0.005) {
       bits.push(`<span>Carried in before this ledger starts</span>`
-        + `<span class="sc-num">${money(openingBalance)} · no payment record in SILO</span>`);
+        + `<span class="bcn-num">${money(openingBalance)} · no payment record in SILO</span>`);
     }
     if (postedUnattributed > 0.005) {
       bits.push('<span>Credits matching no schedule</span>'
-        + `<span class="sc-num">${money(-postedUnattributed)}</span>`);
+        + `<span class="bcn-num">${money(-postedUnattributed)}</span>`);
     }
     if (excludedIds.size) {
       const n = txns.filter((x) => excludedIds.has(x.qbo_txn_id)).length;
-      if (n) bits.push(`<span>Set aside</span><span class="sc-num">`
-        + `${plural(n, 'payment')} <button class="sc-link" id="lnkExcluded">show</button></span>`);
+      if (n) bits.push(`<span>Won’t schedule</span><span class="bcn-num">`
+        + `${plural(n, 'payment')} <button type="button" class="sc-link" id="lnkExcluded">Audit</button></span>`);
     }
     foot.innerHTML = bits.map((b) => `<div class="sc-foot">${b}</div>`).join('');
     foot.hidden = !bits.length;
     const lnk = el('lnkExcluded');
-    if (lnk) lnk.addEventListener('click', () => { showAllTxns = true; renderAll(); });
+    if (lnk) lnk.addEventListener('click', () => setLane('audit', true));
   }
 
   function renderBehind() {
@@ -687,45 +768,42 @@
     // listed here got a "Post N months" button that built no lines, emptied the
     // queue and said nothing: a button that silently does nothing, every press.
     const behind = items.filter((i) => (i.owed?.length || 0) > 0);
-    const sec = el('secBehind');
     const t = el('tblBehind');
 
     if (!behind.length) {
-      sec.hidden = items.length === 0;
-      t.className = 'sc-catch-grid';
-      t.innerHTML = '<div class="sc-empty">Every month these schedules owe has reached QuickBooks.</div>';
+      t.innerHTML = '<tbody><tr><td colspan="5" class="sc-empty">'
+        + (items.length === 0 ? 'No schedules on this account yet.'
+          : 'Every month these schedules owe has reached QuickBooks.')
+        + '</td></tr></tbody>';
       el('behindCount').textContent = '';
       el('behindFoot').hidden = true;
-      morphSections();
+      syncLanes();
       return;
     }
-    sec.hidden = false;
 
     const totalMonths = behind.reduce((n, i) => n + i.owed.length, 0);
     const totalAmount = behind.reduce((n, i) => n + i.owedAmount, 0);
 
-    t.className = 'sc-catch-grid';
-    t.innerHTML = behind.map((i) => {
+    t.innerHTML = `<thead><tr>
+        <th>Schedule</th><th>Months owed</th>
+        <th class="bcn-num">Not in QuickBooks</th><th class="bcn-num">Left after</th>
+        <th style="width:1%"></th>
+      </tr></thead><tbody>` + behind.map((i) => {
       const left = Number(i.total_amount || 0) - i.postedAmount - i.owedAmount;
       const blocked = !i.qbo_expense_account_id;
-      return `<article class="sc-catch${blocked ? ' sc-catch--blocked' : ''}">
-        <div class="sc-catch-head">
-          <div class="sc-catch-title">${esc(i.label)}${i.amountMismatch
-            ? ` <span class="sc-pill sc-pill--warn" title="Posted amounts do not match the schedule by ${esc(money(i.amountMismatch))}">check</span>` : ''}</div>
-          <span class="sc-catch-amt sc-num">${money(i.owedAmount)}</span>
-        </div>
-        <div class="sc-catch-months">${monthRanges(i.owed.map((p) => p.month))
-          .map((r) => `<span class="sc-pill sc-pill--neg">${esc(r)}</span>`).join(' ')}</div>
-        <div class="sc-catch-foot">
-          <span>${i.postedAmount == null ? 'Nothing posted yet'
-            : `${money(left)} left on schedule after posting owed months`}</span>
-          ${blocked
-            ? `<button type="button" class="bcn-btn bcn-btn--sm" data-map="${esc(i.schedule_item_id)}">Pick expense account</button>`
-            : `<button type="button" class="bcn-btn bcn-btn--dark bcn-btn--sm" data-post="${esc(i.schedule_item_id)}">`
-              + `Post ${plural(i.owed.length, 'month')}</button>`}
-        </div>
-      </article>`;
-    }).join('');
+      return `<tr>
+        <td class="sc-who">${esc(i.label)}${i.amountMismatch
+          ? ` <span class="sc-pill sc-pill--warn" title="Posted amounts do not match the schedule by ${esc(money(i.amountMismatch))}">check</span>` : ''}</td>
+        <td>${monthRanges(i.owed.map((p) => p.month))
+          .map((r) => `<span class="sc-pill sc-pill--neg">${esc(r)}</span>`).join(' ')}</td>
+        <td class="bcn-num">${money(i.owedAmount)}</td>
+        <td class="bcn-num">${i.postedAmount == null ? '—' : money(left)}</td>
+        <td>${blocked
+          ? `<button type="button" class="bcn-btn bcn-btn--sm" data-map="${esc(i.schedule_item_id)}">Pick expense account</button>`
+          : `<button type="button" class="bcn-btn bcn-btn--dark bcn-btn--sm" data-post="${esc(i.schedule_item_id)}">`
+            + `Post ${plural(i.owed.length, 'month')}</button>`}</td>
+      </tr>`;
+    }).join('') + '</tbody>';
 
     el('behindCount').textContent = `${plural(totalMonths, 'month')} · ${money(totalAmount)}`;
 
@@ -742,13 +820,13 @@
       b.addEventListener('click', () => startCatchUp([b.dataset.post])));
     t.querySelectorAll('[data-map]').forEach((b) =>
       b.addEventListener('click', () => {
+        setLane('register', true);
         const sel = document.querySelector(`[data-expense-for="${CSS.escape(b.dataset.map)}"]`);
-        (sel || el('secItems')).scrollIntoView({ behavior: 'smooth', block: 'center' });
-        if (sel) sel.focus();
+        if (sel) { sel.scrollIntoView({ behavior: 'smooth', block: 'center' }); sel.focus(); }
       }));
     const all = el('btnPostAll');
     if (all) all.addEventListener('click', () => startCatchUp(behind.map((i) => i.schedule_item_id)));
-    morphSections();
+    syncLanes();
   }
 
   function renderItems() {
@@ -759,17 +837,17 @@
       return;
     }
     t.innerHTML = `<thead><tr>
-        <th>Schedule</th><th>Service</th><th class="sc-num">Total</th>
-        <th class="sc-num">In QuickBooks</th><th class="sc-num">Remaining</th>
+        <th>Schedule</th><th>Service</th><th class="bcn-num">Total</th>
+        <th class="bcn-num">In QuickBooks</th><th class="bcn-num">Remaining</th>
         <th style="min-width:190px">Expense account</th>
       </tr></thead><tbody>` + items.map((i) => `<tr>
         <td class="sc-who">${esc(i.label)}${i.amountMismatch
           ? ` <span class="sc-pill sc-pill--warn" title="Posted amounts do not match the schedule by ${esc(money(i.amountMismatch))}">check</span>` : ''}${i.vendor_name
           ? `<div class="sc-dim">${esc(i.vendor_name)}</div>` : ''}</td>
         <td class="sc-dim">${esc(monthLabel(monthOf(i.service_start)))} – ${esc(monthLabel(monthOf(i.service_end)))} · ${i.months} mo</td>
-        <td class="sc-num">${money(i.total_amount)}</td>
-        <td class="sc-num">${i.postedAmount == null ? '—' : money(i.postedAmount)}</td>
-        <td class="sc-num">${i.postedAmount == null ? '—'
+        <td class="bcn-num">${money(i.total_amount)}</td>
+        <td class="bcn-num">${i.postedAmount == null ? '—' : money(i.postedAmount)}</td>
+        <td class="bcn-num">${i.postedAmount == null ? '—'
           : money(Number(i.total_amount || 0) - i.postedAmount)}</td>
         <td><select class="bcn-field bcn-field--mono sc-sel"
               data-expense-for="${esc(i.schedule_item_id)}">
@@ -789,10 +867,7 @@
   // Every line in the account, including the ones already dealt with. Behind a
   // toggle: it is the audit view, not the work.
   function renderAllTxns() {
-    const sec = el('secAll');
-    sec.hidden = !showAllTxns;
-    el('btnAll').textContent = showAllTxns ? 'Hide all transactions' : 'All transactions';
-    if (!showAllTxns) return;
+    if (activeLane !== 'audit') return;
 
     const t = el('tblAll');
     if (!txns.length) {
@@ -800,7 +875,7 @@
       return;
     }
     t.innerHTML = `<thead><tr>
-        <th>Date</th><th>Type</th><th>Name / memo</th><th class="sc-num">Amount</th><th>Status</th>
+        <th>Date</th><th>Type</th><th>Name / memo</th><th class="bcn-num">Amount</th><th>Status</th>
       </tr></thead><tbody>` + txns.map((x) => {
       const done = stampedIds.has(x.qbo_txn_id);
       const skipped = excludedIds.has(x.qbo_txn_id);
@@ -813,14 +888,14 @@
       if (done) status = '<span class="sc-dim">on a schedule</span>';
       else if (skipped) {
         status = `<span class="${needsAction ? 'sc-action' : 'sc-dim'}" title="${esc(info?.note || '')}">`
-          + `${esc(info.reason.replace(/_/g, ' '))}</span>`
-          + ` <button class="sc-link" data-include="${esc(x.qbo_txn_id)}">undo</button>`;
+          + `Not a schedule · ${esc(info.reason.replace(/_/g, ' '))}</span>`
+          + ` <button type="button" class="sc-link" data-include="${esc(x.qbo_txn_id)}">Put back in queue</button>`;
       }
       const main = `<tr class="${done ? 'sc-done' : ''}">
-        <td class="sc-num sc-dim">${esc(x.date)}</td>
+        <td class="bcn-num sc-dim">${esc(x.date)}</td>
         <td class="sc-dim">${esc(x.type)}</td>
-        <td>${esc(x.name || '')}<div class="sc-memo sc-dim" title="${esc(x.memo)}">${esc(x.memo)}</div></td>
-        <td class="sc-num">${money(x.amount)}</td>
+        <td>${esc(payTitle(x))}<div class="sc-memo-hint" title="${esc(x.memo || '')}">${esc(x.memo || '')}</div></td>
+        <td class="bcn-num">${money(x.amount)}</td>
         <td>${status}</td>
       </tr>`;
       if (!info?.note) return main;
@@ -882,7 +957,8 @@
     renderItems();
     renderAllTxns();
     renderTie();
-    morphSections();
+    syncLanes();
+    if (activeLane === 'audit') renderAllTxns();
   }
 
   /* ------------------------------------------------------------- catch-up */
@@ -1341,11 +1417,13 @@
 
   let pendingExclude = null;
 
-  function syncUnschedActionHint() {
+  function syncSelectionMeta() {
     const t = el('tblUnscheduled');
-    const any = !!t.querySelector('[data-txn]:checked');
-    const has = !!t.querySelector('[data-txn]');
-    el('unschedActionHint').hidden = any || !has;
+    const checked = t.querySelectorAll('[data-txn]:checked').length;
+    const meta = el('unschedSelMeta');
+    if (meta) meta.textContent = `${checked} selected`;
+    el('btnStamp').disabled = checked === 0;
+    el('btnExclude').disabled = checked === 0;
   }
 
   function openExcludeDialog(sel, suggested) {
@@ -1386,24 +1464,24 @@
       })));
     if (error) {
       const dupe = /duplicate key|unique/i.test(error.message);
-      setStatus(dupe ? 'One of those is already set aside.'
-        : 'Could not set aside: ' + error.message, 'neg', 8000);
+      setStatus(dupe ? 'One of those is already removed from the queue.'
+        : 'Could not remove from queue: ' + error.message, 'neg', 8000);
       return false;
     }
     pendingExclude = null;
-    setStatus(`${plural(sel.length, 'payment')} set aside as ${reason}.`, 'pos', 5000);
+    const why = reason.replace(/_/g, ' ');
+    setStatus(`${plural(sel.length, 'payment')} removed from the queue (${why}).`, 'pos', 5000);
     await refresh();
     return true;
   }
 
   async function includeTransaction(txnId) {
     const info = excludedInfo.get(txnId);
-    const why = info?.reason ? info.reason.replace(/_/g, ' ') : 'set aside';
+    const why = info?.reason ? info.reason.replace(/_/g, ' ') : 'not a schedule';
     if (!window.confirm(
-      `Put this payment back?\n\n`
-      + `It is currently set aside as "${why}". Undoing clears that decision and `
-      + `the note recorded with it, and the payment returns to the list so it can `
-      + `be scheduled or set aside again.`)) return;
+      `Put this payment back in the queue?\n\n`
+      + `It is marked not a schedule (${why}). Undoing clears that decision and `
+      + `the note recorded with it, and the payment returns under To schedule.`)) return;
     const { error } = await sb.from('schedule_excluded_transactions')
       .delete().eq('qbo_txn_id', txnId);
     if (error) { setStatus('Could not undo: ' + error.message, 'neg', 8000); return; }
@@ -1417,7 +1495,6 @@
     const acct = el('account').value;
     if (!acct) { el('tieLine').textContent = 'No balance sheet accounts in this workspace.'; return; }
 
-    el('secBehind').hidden = true;
     const opt = el('account').selectedOptions[0];
     accountSign = DEBIT_NATURAL.test(opt?.dataset.accountType || '') ? 1 : -1;
 
@@ -1556,8 +1633,18 @@
     const n = await loadAccounts();
     if (!n) { el('tieLine').textContent = 'No balance sheet accounts in this workspace.'; return; }
 
-    el('account').addEventListener('change', refresh);
-    el('btnAll').addEventListener('click', () => { showAllTxns = !showAllTxns; renderAllTxns(); });
+    el('account').addEventListener('change', () => { lanePicked = false; refresh(); });
+    for (const id of ['tabQueue', 'tabBehind', 'tabRegister', 'tabAudit']) {
+      el(id).addEventListener('click', () => setLane(el(id).dataset.lane, true));
+    }
+    el('kpiQueue')?.addEventListener('click', () => setLane('queue', true));
+    el('kpiBehind')?.addEventListener('click', () => setLane('behind', true));
+    el('kpiQueue')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') setLane('queue', true); });
+    el('kpiBehind')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') setLane('behind', true); });
+    el('queueSearch')?.addEventListener('input', (e) => {
+      queueFilter = e.target.value || '';
+      renderUnscheduled();
+    });
     el('btnStamp').addEventListener('click', () => openStamp());
     el('btnExclude').addEventListener('click', () => openExcludeDialog());
     el('dlgExclude').addEventListener('cancel', () => {
