@@ -1,0 +1,1245 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <meta name="robots" content="noindex,nofollow" />
+  <title>SILO · Affiliate Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="../beacon.css" />
+  <link rel="stylesheet" href="../silo-brand.css" />
+  <script src="/pages/config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.js"></script>
+  <style>
+    /* Affiliate Studio (af-) layout only; every colour and font is a Beacon token. */
+    .af-panel[hidden] { display: none; }
+    .af-panel > .af-stack + .af-stack:not(:empty) { margin-top: 24px; }
+    .af-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+    .af-grid--wide { grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); }
+    .af-grid--settings { display: grid; grid-template-columns: 1fr; gap: 12px; }
+    @media (min-width: 640px) { .af-grid--settings { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    @media (min-width: 960px) { .af-grid--settings { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    .af-grid--settings .af-span-full { grid-column: 1 / -1; }
+    .af-settings-block { margin-bottom: 18px; }
+    .af-settings-block:last-child { margin-bottom: 0; }
+    .af-settings-title { margin: 0 0 10px; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--bcn-ink-2); font-family: var(--bcn-mono); }
+    /* Setup as a settings page (2026-11-13): two columns of cards, one row
+       per setting, chips instead of dropdowns, saved as you go. */
+    .af-settings { position: relative; display: grid; grid-template-columns: 1fr; gap: 16px; align-items: start; }
+    @media (min-width: 1080px) { .af-settings { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); } }
+    .af-settings-col { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+    .af-set-saved { position: absolute; top: -30px; right: 0; font-family: var(--bcn-mono); font-size: 11px; color: var(--bcn-pos); }
+    .af-set-row { display: grid; grid-template-columns: minmax(120px, 34%) minmax(0, 1fr); gap: 14px; align-items: center; padding: 7px 0; border-bottom: 1px solid var(--bcn-border); }
+    .af-set-row:last-child, .af-seed-dep:last-child .af-set-row { border-bottom: 0; }
+    .af-set-row[hidden], .af-seed-dep[hidden] { display: none; }
+    .af-set-label { font-size: 13px; font-weight: 600; color: var(--bcn-ink-2); }
+    .af-set-ctl { min-width: 0; }
+    .af-set-input { width: 100%; }
+    textarea.af-set-input { min-height: 120px; resize: vertical; }
+    .af-set-unit { display: flex; align-items: center; gap: 8px; }
+    .af-set-unit .af-set-input { max-width: 7.5rem; font-family: var(--bcn-mono); }
+    .af-set-unit span { font-size: 12px; color: var(--bcn-ink-3); }
+    /* Payout blocks: four measured numbers, the rules, then the sources the
+       journeys show. Dense -- same type scale as the rest of Setup. */
+    .af-blk-kpis { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; margin: -4px 0 12px; background: var(--bcn-border); border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius-sm); overflow: hidden; }
+    @media (min-width: 720px) { .af-blk-kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+    @media (min-width: 1100px) { .af-blk-kpis { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+    /* --bcn-sunken, never --bcn-band: the band is near-black in BOTH themes and
+       carries its own ink, so page ink on it is black-on-black in light. */
+    .af-blk-kpi { display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; background: var(--bcn-sunken); color: var(--bcn-ink-2); }
+    .af-blk-kpi span { font-size: 10px; letter-spacing: .06em; text-transform: uppercase; color: var(--bcn-ink-3); }
+    .af-blk-kpi b { font-size: 16px; font-weight: 500; font-family: var(--bcn-mono); color: var(--bcn-ink); }
+    .af-blk-head { display: flex; align-items: baseline; gap: 8px; margin: 14px 0 6px; }
+    .af-blk-head h4 { margin: 0; font-size: 12px; letter-spacing: .04em; text-transform: uppercase; color: var(--bcn-ink-2); }
+    .af-blk-head .bcn-btn { margin-left: auto; }
+    .af-blk-add { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; margin: 10px 0 2px; }
+    @media (min-width: 720px) { .af-blk-add { grid-template-columns: 1.1fr 1.6fr 1fr 1fr 1fr .9fr auto; align-items: center; } }
+    .af-set-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+    .af-set-tags span { font-size: 11px; padding: 2px 8px; border-radius: var(--bcn-radius-sm); background: var(--bcn-sunken); color: var(--bcn-ink-2); }
+    .af-progpick { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .af-progpick[hidden] { display: none; }
+    .af-find { flex: 1; display: flex; justify-content: center; align-self: center; min-width: 0; padding: 0 16px; }
+    .af-find-box { display: flex; align-items: center; gap: 8px; width: 100%; max-width: 440px; height: 38px; padding: 0 10px 0 12px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-sunken); cursor: text; transition: border-color .12s, background .12s; }
+    .af-find-box:focus-within { border-color: var(--bcn-accent); background: var(--bcn-surface); }
+    .af-find-ico { width: 16px; height: 16px; flex-shrink: 0; fill: none; stroke: var(--bcn-ink-3); stroke-width: 2; stroke-linecap: round; }
+    .af-find-box #studioQ { flex: 1; min-width: 0; border: 0; outline: 0; background: transparent; font: inherit; font-size: 14px; color: var(--bcn-ink); }
+    .af-find-box #studioQ::-webkit-search-cancel-button { display: none; }
+    .af-find-x { border: 0; background: transparent; color: var(--bcn-ink-3); font-size: 18px; line-height: 1; padding: 2px 4px; cursor: pointer; border-radius: var(--bcn-radius); }
+    .af-find-x:hover { color: var(--bcn-ink); background: var(--bcn-surface); }
+    .af-find-x[hidden] { display: none; }
+    .af-find-hits { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 18px 0; }
+    .af-find-hits[hidden] { display: none; }
+    .af-find-q { font-size: 13px; font-weight: 600; color: var(--bcn-ink-2); }
+    .af-find-hits .af-seg-btn:disabled { cursor: default; }
+    .af-progpick { padding: 10px 18px 0; }
+    .af-dfilters { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; margin: 10px 0 4px; }
+    /* One control row per list (2026-11-25): what you are looking at on the
+       left, what you can do on the right. Filters open underneath instead of
+       stacking four more rows above the table. */
+    .af-ctl { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 10px; }
+    .af-ctl-gap { flex: 1 1 auto; min-width: 0; }
+    .af-panelette { border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-bg); padding: 10px 12px; margin-bottom: 10px; }
+    .af-panelette[hidden] { display: none; }
+    .af-panelette .af-dfilters { margin: 0; }
+    /* One cell for everything that is a signal about a person, so the table
+       carries three columns instead of six. */
+    .af-signal { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+    .af-sub { font-family: var(--bcn-mono); font-size: 11.5px; color: var(--bcn-ink-3); }
+    /* A link in a list is a name first: the browser's underlined blue is what
+       made these tables read as a web page instead of a tool. Underline on
+       hover keeps it discoverable as a link. */
+    .af-link { color: var(--bcn-ink); text-decoration: none; font-weight: 600; }
+    /* It still has to read as a link without being underlined blue: the arrow
+       says "this opens their profile" at rest (Blake 2026-12-04). */
+    .af-link::after { content: "\2197"; margin-left: 3px; font-size: .85em; font-weight: 500; color: var(--bcn-accent); }
+    .af-link:hover, .af-link:focus-visible { color: var(--bcn-accent); text-decoration: underline; }
+
+    .af-sub--bad { color: var(--bcn-neg); }
+    /* One button that does the next thing, and a menu holding the rest. */
+    .af-rowacts { display: flex; gap: 4px; align-items: center; justify-content: flex-end; flex-wrap: nowrap; }
+    .af-rowacts .af-more-btn { padding: 6px 9px; font-family: var(--bcn-mono); }
+    .af-dfilter { display: flex; align-items: center; gap: 6px; }
+    .af-dfilter > .af-muted { font-size: 12px; }
+    .af-th-sort { font: inherit; display: inline-flex; align-items: center; gap: 4px; padding: 0; border: 0; background: transparent; color: inherit; cursor: pointer; text-transform: inherit; letter-spacing: inherit; }
+    .af-th-sort > span { color: var(--bcn-ink-3); font-size: 11px; }
+    .af-th-sort.is-on > span, .af-th-sort:hover > span { color: var(--bcn-accent); }
+    @media (max-width: 720px) { .af-studio .bcn-header { flex-wrap: wrap; } .af-find { order: 3; flex-basis: 100%; padding: 8px 0 0; } .af-find-box { max-width: none; } }
+    /* .bcn-field sets display, which beats the hidden attribute. */
+    #programSel[hidden] { display: none; }
+    .af-seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: var(--bcn-radius); background: var(--bcn-sunken); border: 1px solid var(--bcn-border); }
+    .af-seg-btn { font: inherit; font-size: 12.5px; font-weight: 600; padding: 6px 12px; border: 0; border-radius: var(--bcn-radius); background: transparent; color: var(--bcn-ink-3); cursor: pointer; transition: background .12s, color .12s; }
+    .af-seg-btn:hover:not(:disabled) { color: var(--bcn-ink); }
+    .af-seg-btn.is-on { background: var(--bcn-surface); color: var(--bcn-ink); box-shadow: var(--bcn-shadow); }
+    .af-seg-btn:disabled { cursor: not-allowed; }
+    .af-chips-tog { display: flex; flex-wrap: wrap; gap: 6px; }
+    .af-chip-tog { font: inherit; font-size: 12.5px; padding: 5px 12px; border-radius: var(--bcn-radius-sm); border: 1px solid var(--bcn-border-strong); background: var(--bcn-surface); color: var(--bcn-ink-2); cursor: pointer; transition: background .12s, border-color .12s, color .12s; }
+    .af-chip-tog.is-on { background: var(--bcn-accent-soft); border-color: var(--bcn-accent-border); color: var(--bcn-accent); font-weight: 600; }
+    .af-chip-tog:disabled { cursor: not-allowed; opacity: .7; }
+    /* "+N more" on the store picker: a chip in shape, never a choice itself. */
+    .af-chip-more { color: var(--bcn-ink-3); border-style: dashed; }
+    /* The stores not shown yet. Out of the page AND out of the tab order, so
+       the save still reads every chip's state. */
+    .af-chips-off { display: none; }
+    /* Above the message list: how these get sent, as ONE small line with the
+       Copy agent prompt beside it, rather than a block of its own. */
+    .af-queue-head { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; font-size: 12px; }
+    .af-queue-head > p, .af-queue-head > .af-ai-tab-hint { margin: 0; flex: 1 1 320px; min-width: 240px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; font-size: 12px; }
+    /* The button an empty box carries: the step that fills it. */
+    .af-empty-go { margin-top: 10px; display: flex; justify-content: center; gap: 6px; }
+    /* What a link sets in motion, as chips rather than a paragraph: green for
+       what SILO does on its own, amber for what waits on a person. Used on the
+       application link and on every outreach row. */
+    .af-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 4px; }
+    .af-chain i { font-style: normal; font-family: var(--bcn-mono); font-size: 10.5px; letter-spacing: .02em; color: var(--bcn-ink-2); background: var(--bcn-bg); border: 1px solid var(--bcn-border); border-radius: 999px; padding: 2px 8px; }
+    .af-chain i.is-auto { color: var(--bcn-pos); border-color: color-mix(in srgb, var(--bcn-pos) 40%, var(--bcn-border)); }
+    .af-chain i.is-you { color: var(--bcn-warn); border-color: color-mix(in srgb, var(--bcn-warn) 40%, var(--bcn-border)); }
+    .af-chain s { text-decoration: none; color: var(--bcn-ink-3); font-size: 10.5px; }
+    /* The outreach line: one person at a time, the message that will go to
+       them, who fires it, and the one button that acts and brings up the next
+       (Blake 2026-12-11). */
+    .af-lane { border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; max-width: 56rem; }
+    .af-lane-head { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; }
+    .af-lane-who { display: flex; gap: 12px; align-items: flex-start; min-width: 0; }
+    .af-lane-name { font-size: 18px; font-weight: 700; line-height: 1.3; }
+    .af-lane-right { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+    .af-lane-pos { font-size: 11px; color: var(--bcn-ink-3); }
+    .af-lane-msg { border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-bg); padding: 12px 14px; display: flex; flex-direction: column; gap: 6px; }
+    .af-lane-subject { font-size: 14px; font-weight: 600; }
+    .af-lane-text { font-size: 13px; line-height: 1.55; color: var(--bcn-ink); white-space: pre-wrap; }
+    .af-lane-link { font-size: 11.5px; padding: 1px 6px; border-radius: var(--bcn-radius-sm); background: var(--bcn-accent-soft); color: var(--bcn-accent); }
+    .af-lane-foot { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+    .af-lane-foot .af-chain { margin-top: 0; }
+    .af-lane-acts { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
+    .af-mailbox { display: grid; gap: 6px; font-size: 13px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius-sm); padding: 6px 10px; margin-bottom: 10px; }
+    .af-mailbox-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .af-mailbox-acts { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+    /* Unified Studio (2026-12-15): header switcher, People table, person page, Overview. */
+    .af-progsel { display: inline-flex; align-items: center; gap: 8px; }
+    .af-progsel[hidden] { display: none; }
+    .af-progsel select { min-width: 180px; }
+    .af-stages { display: flex; gap: 6px; flex-wrap: wrap; }
+    .af-stage { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 92px; padding: 8px 12px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); color: var(--bcn-ink-2); font: inherit; font-size: 12px; cursor: pointer; }
+    .af-stage b { font-size: 18px; color: var(--bcn-ink); }
+    .af-stage.is-on { border-color: var(--bcn-accent); box-shadow: inset 0 0 0 1px var(--bcn-accent); color: var(--bcn-ink); }
+    .af-pl-tools { justify-content: flex-end; }
+    .af-pl-more { justify-content: flex-end; }
+    .af-pl-wrap { overflow-x: auto; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); }
+    table.bcn-table.af-pl { margin: 0; table-layout: auto; }
+    table.bcn-table.af-pl td:first-child { min-width: 260px; }
+    table.bcn-table.af-pl .af-sub { white-space: nowrap; }
+    table.bcn-table.af-pl td { vertical-align: middle; }
+    table.bcn-table.af-pl th { text-align: left; }
+    table.bcn-table.af-pl th.bcn-num, table.bcn-table.af-pl td.bcn-num { text-align: right; }
+    #peopleSubtabs[hidden] { display: none; }
+    .af-pl-act { text-align: right; white-space: nowrap; }
+    .af-namebtn { font: inherit; font-weight: 600; color: var(--bcn-ink); background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+    .af-namebtn:hover { color: var(--bcn-accent); text-decoration: underline; }
+    .af-progtag { border: 0; cursor: pointer; font: inherit; }
+    .af-sub { font-size: 12px; color: var(--bcn-ink-3); }
+    .af-grow { flex: 1; }
+    .af-backrow { align-items: center; }
+    .af-pressed { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); font-size: 13px; }
+    .af-pressed--ok { border-color: var(--bcn-pos-border); background: var(--bcn-pos-soft); }
+    .af-pressed--bad { border-color: var(--bcn-neg-border); background: var(--bcn-neg-soft); }
+    .af-pressed > span:not(.bcn-pill) { flex: 1; }
+    .af-person-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .af-person-name { margin: 0; font-size: 22px; }
+    .af-list-thumb.af-person-av, .af-list-thumb.af-person-av .bcn-avatar, .af-list-thumb.af-person-av .af-avatar, .af-list-thumb.af-person-av .af-avatar-photo { width: 56px; height: 56px; font-size: 18px; }
+    .af-person-kpis, .af-home-kpis { margin: 12px 0; }
+    @media (min-width: 1200px) { .af-ov-metrics.af-home-kpis { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+    .af-person-cols, .af-home-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+    .af-person-cols > div { display: flex; flex-direction: column; gap: 12px; }
+    @media (max-width: 860px) { .af-person-cols, .af-home-cols { grid-template-columns: 1fr; } }
+    .af-block { border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); padding: 12px 14px; }
+    .af-block h3 { margin: 0 0 8px; font-size: 13px; }
+    .af-home-h { margin-top: 14px !important; }
+    .af-person-bh { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .af-kv { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--bcn-border); font-size: 13px; }
+    .af-kv:last-child { border-bottom: 0; }
+    .af-link-row { display: grid; grid-template-columns: minmax(120px, 30%) minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--bcn-border); font-size: 13px; }
+    .af-link-row code { word-break: break-all; font-size: 12px; }
+    .af-trail { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+    .af-trail li { display: grid; grid-template-columns: 64px 1fr; gap: 8px; padding: 4px 0; }
+    .af-bar { display: grid; grid-template-columns: 110px 1fr 48px; gap: 8px; align-items: center; padding: 3px 0; font-size: 13px; }
+    .af-bar-l { font: inherit; background: none; border: 0; padding: 0; text-align: left; color: var(--bcn-ink-2); cursor: pointer; }
+    .af-bar-t { height: 10px; border-radius: var(--bcn-radius); background: var(--bcn-sunken); overflow: hidden; }
+    .af-bar-t i { display: block; height: 100%; background: var(--bcn-accent); }
+    .af-bar .af-mono { text-align: right; }
+    .af-skel-wrap { display: flex; flex-direction: column; gap: 10px; }
+    .af-skel { height: 34px; border-radius: var(--bcn-radius); background: linear-gradient(90deg, var(--bcn-sunken) 0%, var(--bcn-surface) 50%, var(--bcn-sunken) 100%); background-size: 200% 100%; animation: af-hunt-sweep 1.2s linear infinite; }
+    button[aria-busy="true"] { opacity: .75; cursor: progress; }
+    .af-lane-email { display: flex; gap: 6px; align-items: center; max-width: 420px; }
+    .af-lane-email .bcn-field { flex: 1; min-width: 0; }
+    /* A send keeps its minute of Undo as one line, never as the card the next
+       person needs. */
+    .af-lane-sent { display: flex; flex-direction: column; gap: 6px; margin-bottom: 10px; max-width: 56rem; }
+    .af-lane-sent-row { display: flex; gap: 8px; align-items: center; justify-content: space-between; font-size: 12px; color: var(--bcn-ink-2); border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius-sm); background: var(--bcn-bg); padding: 6px 10px; }
+    @media (max-width: 560px) { .af-lane { padding: 12px; } .af-lane-acts { width: 100%; } }
+    /* A quiet heading for the settings set once a year. */
+    .af-set-sub { font-family: var(--bcn-mono); font-size: 10.5px; letter-spacing: .08em; text-transform: uppercase; color: var(--bcn-ink-3); padding: 12px 0 5px; border-bottom: 1px solid var(--bcn-border); }
+    @media (max-width: 560px) { .af-set-row { grid-template-columns: 1fr; gap: 6px; } }
+    .af-settings-sub { margin: 12px 0 8px; font-size: 11px; color: var(--bcn-ink-3); }
+    .af-settings-sub:first-child { margin-top: 0; }
+    .af-settings-save { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; padding: 4px 0 16px; margin-bottom: 4px; border-bottom: 1px solid var(--bcn-border); }
+    .af-checks--boxed { padding: 10px 12px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-bg); }
+    .af-row { display: flex; gap: 8px; flex-wrap: wrap; align-items: flex-end; }
+    .af-row > .bcn-field-group { min-width: 140px; flex: 1; }
+    .bcn-field-group[hidden] { display: none; }
+    .af-stack { display: flex; flex-direction: column; gap: 12px; margin-top: 12px; }
+    /* A flex box needs this or `hidden` does nothing, which is how the
+       People sub-tabs showed both lists at once (Blake 2026-11-20). */
+    .af-stack[hidden] { display: none; }
+    .af-panel > .af-stack { gap: 16px; }
+    .af-filter-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+    .af-filter-bar .bcn-btn { font-size: 12px; padding: 5px 10px; }
+    .af-kv-line { font-size: 12px; color: var(--bcn-ink-2); margin-top: 4px; line-height: 1.45; }
+    .af-scroll { overflow-x: auto; }
+    /* Import reps: a grid you type into, with the code column searching the store. */
+    .af-impgrid table.bcn-table { min-width: 760px; }
+    .af-impgrid td { vertical-align: middle; }
+    .af-impgrid input.bcn-field { width: 100%; min-width: 90px; padding: 5px 7px; }
+    .af-impgrid input.af-imppct { max-width: 72px; text-align: right; }
+    .af-impcell { position: relative; min-width: 190px; }
+    .af-impstate { font-size: 12px; white-space: normal; min-width: 180px; }
+    .af-impsug { position: absolute; z-index: 30; left: 4px; right: 4px; top: calc(100% - 4px);
+      background: var(--bcn-card, #fff); border: 1px solid var(--bcn-line, #e3e6ea); border-radius: 8px;
+      box-shadow: 0 10px 28px rgba(10, 14, 20, .18); overflow: hidden; max-height: 260px; overflow-y: auto; }
+    .af-impsug-item { display: flex; align-items: baseline; gap: 8px; width: 100%; text-align: left;
+      background: none; border: 0; border-bottom: 1px solid var(--bcn-line, #e3e6ea); padding: 7px 10px;
+      font: inherit; font-size: 12px; color: inherit; cursor: pointer; }
+    .af-impsug-item:last-child { border-bottom: 0; }
+    .af-impsug-item:hover, .af-impsug-item:focus-visible { background: var(--bcn-band, #f7f8fa); }
+    .af-impsug-item--off { opacity: .6; }
+    .af-impsug-item .af-muted { margin-left: auto; }
+    .af-impsug-note { padding: 7px 10px; font-size: 12px; color: var(--bcn-ink-3, #7b8694); }
+    .af-imptools { margin-top: 10px; flex-wrap: wrap; gap: 10px; }
+    .af-impnote { font-size: 12px; margin-top: 6px; }
+    .af-scroll table.bcn-table { table-layout: auto; min-width: 720px; }
+    table.bcn-table td.af-num, table.bcn-table th.af-num { text-align: right; font-family: var(--bcn-mono); font-variant-numeric: tabular-nums; }
+    .af-mono { font-family: var(--bcn-mono); font-size: 12px; }
+    .af-muted { color: var(--bcn-ink-3); font-size: 12px; }
+    .af-evidence { max-width: 360px; white-space: normal; color: var(--bcn-ink-2); font-size: 12px; }
+    .af-actions { display: flex; gap: 4px; flex-wrap: wrap; }
+    .af-label-verified { color: var(--bcn-pos); }
+    .af-label-unconfigured, .af-label-not-measured { color: var(--bcn-neg); }
+    .af-label-manual, .af-label-simulated, .af-label-waiting { color: var(--bcn-ink-2); }
+    .af-stage { font-family: var(--bcn-mono); font-size: 11px; text-transform: uppercase; letter-spacing: .08em; }
+    .af-checks { display: flex; flex-wrap: wrap; gap: 10px; font-size: 13px; }
+    .af-copy { word-break: break-all; }
+    .af-next { margin: 12px 18px 0; padding: 0; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); overflow: hidden; font-size: 13px; }
+    .af-next[hidden] { display: none; }
+    /* .silo-main is a scrolling flex column: a child with overflow:hidden would
+       otherwise shrink to fit the window and cut off its own last rows. The
+       To do strip that first hit this is gone, so no child clips today and
+       nothing in the suite can prove the rule -- it stays as insurance for the
+       next child that does, and the mutation that used to pin it was dropped
+       rather than left passing for the wrong reason. */
+    .silo-main.af-studio > * { flex-shrink: 0; }
+    .af-todo-head { display: flex; align-items: center; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--bcn-border); background: var(--bcn-bg); }
+    .af-todo-title { margin: 0; font-size: 14px; font-weight: 600; color: var(--bcn-ink); flex: 1; }
+    .af-todo { list-style: none; margin: 0; padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
+    .af-todo-item { display: flex; gap: 12px; align-items: center; padding: 10px 12px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-bg); }
+    .af-todo-text { flex: 1; min-width: 0; line-height: 1.45; color: var(--bcn-ink); }
+    .af-todo-acts { display: flex; gap: 6px; flex-shrink: 0; align-items: center; flex-wrap: wrap; justify-content: flex-end; }
+    .af-todo-none { margin: 0; padding: 14px; }
+    .af-auto { display: flex; flex-direction: column; }
+    .af-auto-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 2px; border-bottom: 1px solid var(--bcn-border); font-size: 13px; color: var(--bcn-ink); }
+    .af-auto-row:last-child { border-bottom: 0; }
+    .af-toggle { position: relative; width: 40px; height: 22px; flex-shrink: 0; border-radius: var(--bcn-radius); border: 1px solid var(--bcn-border-strong); background: var(--bcn-bg); cursor: pointer; padding: 0; transition: background .15s; }
+    .af-toggle i { position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--bcn-surface); box-shadow: var(--bcn-shadow); transition: left .15s; }
+    .af-toggle--on { background: var(--bcn-pos); border-color: var(--bcn-pos); }
+    .af-toggle--on i { left: 20px; }
+    .af-toggle:disabled { opacity: .5; cursor: not-allowed; }
+    .af-toggle:focus-visible { outline: 2px solid var(--bcn-accent); outline-offset: 2px; }
+  /* Workflow rail: five steps map to the tabs, with counts when something needs you. */
+    .af-pipeline { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 18px 12px; padding: 10px 12px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); }
+    .af-pipeline[hidden] { display: none; }
+    .af-pipe-step { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 120px; padding: 8px 10px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-bg); cursor: pointer; font: inherit; text-align: left; transition: border-color .12s, background .12s; }
+    .af-pipe-step:hover { border-color: var(--bcn-accent); }
+    .af-pipe-step--on { border-color: var(--bcn-accent); background: var(--bcn-accent-soft); box-shadow: inset 3px 0 0 var(--bcn-accent); }
+    .af-pipe-n { font-family: var(--bcn-mono); font-size: 10px; font-weight: 700; color: var(--bcn-ink-3); width: 1.4em; flex: none; }
+    .af-pipe-step--on .af-pipe-n { color: var(--bcn-accent); }
+    .af-pipe-label { flex: 1; font-size: 13px; font-weight: 600; color: var(--bcn-ink); min-width: 0; }
+    .af-pipe-count { font-family: var(--bcn-mono); font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: var(--bcn-radius-sm); background: var(--bcn-accent); color: #fff; flex: none; }
+    .af-pipe-count--muted { background: var(--bcn-band); color: rgba(255, 255, 255, .85); }
+    /* Card lists replace wide tables on workflow tabs. */
+    .af-items { display: flex; flex-direction: column; gap: 8px; }
+    .af-item { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; padding: 12px 14px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); }
+    .af-item--compact { padding: 10px 12px; }
+    .af-item-head { font-size: 14px; font-weight: 600; line-height: 1.35; }
+    .af-item-stats { font-family: var(--bcn-mono); font-size: 12px; color: var(--bcn-ink-2); margin-top: 4px; }
+    .af-item-detail { font-size: 12px; color: var(--bcn-ink-2); margin-top: 8px; line-height: 1.45; max-width: 52rem; }
+    .af-item-detail .af-evidence { max-width: none; }
+    /* Open sections in place of fold-outs (Blake 2026-11-13). */
+    .af-section { border-top: 1px solid var(--bcn-border); padding-top: 14px; margin-top: 14px; }
+    .af-item--tile .af-catalog-why { margin: 8px 14px 0; }
+    .af-catalog-why .af-evidence { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+    .af-seed-prog { display: flex; align-items: center; gap: 10px; margin-top: 8px; font-size: 12px; }
+    .af-seed-bar { flex: 1; max-width: 320px; height: 8px; border-radius: var(--bcn-radius-sm); background: var(--bcn-sunken); overflow: hidden; }
+    .af-seed-bar i { display: block; height: 100%; border-radius: var(--bcn-radius-sm); background: var(--bcn-pos); }
+    .af-item-foot { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; flex-shrink: 0; }
+    .af-item-pay .af-item-stats { font-size: 18px; font-weight: 700; color: var(--bcn-ink); }
+    .af-board { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; align-items: start; }
+    @media (max-width: 900px) { .af-board { grid-template-columns: 1fr; } }
+    .af-board-col { border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-bg); padding: 10px; min-height: 80px; }
+    .af-board-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 8px; padding-bottom: 8px; border-bottom: 1px solid var(--bcn-border); }
+    .af-board-head h3 { margin: 0; font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: .06em; color: var(--bcn-ink-2); font-family: var(--bcn-mono); }
+    .af-board-cards { display: flex; flex-direction: column; gap: 8px; }
+    .af-board-empty { font-size: 12px; color: var(--bcn-ink-3); padding: 8px 4px; }
+    /* Queues: tick rows, then act on the ticked ones. */
+    .af-q { display: flex; flex-direction: column; gap: 8px; }
+    .af-q-bar { align-items: center; margin-bottom: 8px; }
+    .af-q-all { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 600; cursor: pointer; }
+    .af-q-row { display: flex; align-items: flex-start; gap: 10px; }
+    .af-q-row > .af-q-pick { margin-top: 14px; flex: none; }
+    .af-q-body { flex: 1; min-width: 0; }
+    .af-q-row.is-selected .af-item { box-shadow: inset 0 0 0 2px var(--bcn-accent); }
+    /* A ticked card or membership block, wherever ticks are offered. */
+    .af-item.is-selected { box-shadow: inset 0 0 0 2px var(--bcn-accent); }
+    .af-allprog.is-selected { box-shadow: inset 0 0 0 2px var(--bcn-accent); border-radius: var(--bcn-radius); }
+    .af-content-media { display: block; max-width: 100%; max-height: 160px; border-radius: var(--bcn-radius); background: var(--bcn-band); }
+    .af-codes { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .af-steps { display: grid; gap: 4px; margin-top: 8px; }
+    .af-step { gap: 6px; font-size: 12px; align-items: center; }
+    .af-step .bcn-btn { padding: 2px 8px; font-size: 12px; }
+    .af-code-pill { font-family: var(--bcn-mono); font-size: 11px; padding: 3px 8px; border-radius: var(--bcn-radius-sm); border: 1px solid var(--bcn-border); background: var(--bcn-bg); }
+    .af-kpis-off { display: none !important; }
+    /* Suite tabs: beacon .bcn-tabs underline bar — no pill override. */
+    .af-studio > #tabs.bcn-tabs { margin: 0; width: 100%; flex-shrink: 0; }
+    .af-ai-hub { margin: 0 18px 12px; }
+    .af-ai-hub[hidden] { display: none; }
+    .af-ai-status { display: flex; flex-direction: column; gap: 10px; margin: 12px 0; }
+    .af-ai-status-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; font-size: 14px; color: var(--bcn-ink); }
+    .af-ai-status-row .af-wait { font-size: 12px; color: var(--bcn-ink-3); }
+    .af-ai-note { margin: 8px 0 0; font-size: 11px; line-height: 1.45; }
+    .af-ai-foot { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--bcn-border); }
+    .af-ai-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .af-ai-actions--tight { margin-top: 6px; }
+    .af-ai-tab-hint { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; }
+    .af-stack { gap: 16px; }
+    .af-stack--pinched { gap: 12px; }
+    .af-surface { margin: 0; }
+    .af-surface-head {
+      display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+      padding: 0 2px 10px; margin-bottom: 12px; border-bottom: 1px solid var(--bcn-border);
+    }
+    /* Buttons that belong to the whole list live in its header. */
+    .af-surface-acts { display: flex; align-items: center; gap: 6px; margin-left: auto; }
+    .af-surface-head h2 { margin: 0; font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
+    .af-surface-body { padding: 0 2px; }
+    .af-studio.af-stack--pinched .af-panel .bcn-card { box-shadow: none; }
+    .af-pay-sub { margin: 0 0 12px; padding: 0 2px; min-height: 36px; border-bottom: 1px solid var(--bcn-border); background: transparent; }
+    .silo-main > .bcn-kpi-band + .bcn-tabs { margin-top: 0; }
+    .silo-main > .af-panel { padding: 16px 18px 32px; }
+    /* Modern workflow app shell (dashboard cards, not spreadsheet rows). */
+    .silo-main.af-studio { background: linear-gradient(180deg, var(--bcn-bg) 0%, var(--bcn-surface) 42%, var(--bcn-bg) 100%); }
+    .af-studio .bcn-header { margin: 0 18px; padding: 20px 0 8px; border-bottom: 0; }
+    .af-studio.af-studio--ready .bcn-header { padding: 12px 0 4px; }
+    .af-studio.af-studio--ready .bcn-header-sub { display: none; }
+    .af-studio.af-studio--workflow .bcn-header { padding-bottom: 0; margin-bottom: 0; }
+    .af-studio.af-studio--workflow > #tabs.bcn-tabs { margin-top: 0; }
+    .af-studio.af-studio--workflow > .af-panel { padding-top: 8px; }
+    .af-studio .bcn-header-title h1 { font-size: 1.35rem; letter-spacing: -.02em; }
+    .af-workflow-h { margin: 0 0 10px; padding: 0 2px; font-size: 1.05rem; font-weight: 700; letter-spacing: -.02em; scroll-margin-top: 12px; }
+    .af-find-inline { display: flex; flex-wrap: wrap; gap: 8px; align-items: flex-end; margin-bottom: 12px; }
+    .af-find-inline > .bcn-field-group { flex: 1 1 220px; min-width: 0; }
+    .af-list-foot { margin-top: 12px; display: flex; justify-content: center; }
+    .af-tab-count {
+      margin-left: 4px; font-family: var(--bcn-mono); font-size: 11px; font-weight: 600;
+      color: var(--bcn-ink-3);
+    }
+    .bcn-tab--active .af-tab-count { color: var(--bcn-ink-2); }
+    .af-studio .af-panel .bcn-card {
+      border: 1px solid color-mix(in srgb, var(--bcn-border) 88%, transparent);
+      border-radius: var(--bcn-radius);
+      box-shadow: var(--bcn-shadow);
+      background: var(--bcn-surface);
+      overflow: hidden;
+    }
+    .af-studio .bcn-card-header { padding: 14px 16px 10px; border-bottom: 1px solid var(--bcn-border); background: color-mix(in srgb, var(--bcn-bg) 55%, var(--bcn-surface)); }
+    .af-studio .bcn-card-header h2 { font-size: 15px; font-weight: 650; letter-spacing: -.01em; }
+    .af-studio .bcn-card-body { padding: 14px 16px 16px; }
+    .af-studio .af-card-hero .bcn-card-body { padding: 18px 18px 20px; background: linear-gradient(135deg, color-mix(in srgb, var(--bcn-accent-soft) 70%, var(--bcn-surface)) 0%, var(--bcn-surface) 58%); }
+    .af-studio .af-card-hero .af-row { align-items: stretch; gap: 12px; }
+    .af-studio .af-card-hero .bcn-field { min-height: 44px; border-radius: var(--bcn-radius); }
+    .af-studio .af-next, .af-studio .af-pipeline, .af-studio .af-ai-hub { margin-left: 18px; margin-right: 18px; box-shadow: var(--bcn-shadow); border-radius: var(--bcn-radius); }
+    .af-studio .af-todo-item { border-radius: var(--bcn-radius); box-shadow: var(--bcn-shadow); }
+    .af-studio .af-pipeline { gap: 8px; padding: 8px; background: var(--bcn-surface); }
+    .af-studio .af-pipe-step { border-radius: var(--bcn-radius); border-color: transparent; background: var(--bcn-bg); box-shadow: inset 0 0 0 1px var(--bcn-border); }
+    .af-studio .af-pipe-step--on { box-shadow: inset 0 0 0 1px var(--bcn-accent), 0 4px 14px color-mix(in srgb, var(--bcn-accent) 18%, transparent); background: var(--bcn-accent-soft); }
+    .af-studio .af-filter-bar {
+      gap: 8px; margin-bottom: 14px; padding: 6px;
+      border-radius: var(--bcn-radius); background: var(--bcn-bg); border: 1px solid var(--bcn-border);
+    }
+    /* Two kinds of control, one look each (Blake 2026-11-20: "they all need
+       to flow and look similar"). Moving between lists is always the underline
+       bar `.af-subtabs`, the same one People uses. Narrowing the list you are
+       already on is always this pill -- never the accent colour, which on a
+       filter read as a third style competing with the tabs above it. */
+    .af-studio .af-filter-chip {
+      border-radius: var(--bcn-radius);
+      padding: 6px 14px;
+      font-size: 13px;
+      font-weight: 600;
+      color: var(--bcn-ink-2);
+      border: 1px solid var(--bcn-border);
+      background: var(--bcn-surface);
+      box-shadow: none;
+    }
+    .af-studio .af-filter-chip:hover { background: var(--bcn-sunken); }
+    .af-studio .af-filter-chip--on,
+    .af-studio .af-filter-chip.bcn-btn--primary {
+      background: var(--bcn-ink);
+      color: var(--bcn-surface);
+      border-color: var(--bcn-ink);
+      box-shadow: none;
+    }
+    .af-studio .af-filter-chip.bcn-btn--primary .af-mono { color: inherit; opacity: .92; }
+    /* No invisible controls: ghost reads as surfaced inside Studio panels. */
+    .af-studio .af-panel .bcn-btn--ghost:not(.bcn-btn--danger),
+    .af-studio .af-next .bcn-btn--ghost:not(.bcn-btn--danger),
+    .af-studio .af-ai-hub .bcn-btn--ghost:not(.bcn-btn--danger),
+    .af-studio .bcn-header-actions .bcn-btn--ghost {
+      background: var(--bcn-surface);
+      color: var(--bcn-ink);
+      border: 1px solid var(--bcn-border-strong);
+      box-shadow: var(--bcn-shadow);
+    }
+    .af-studio .af-panel .bcn-btn--ghost:not(.bcn-btn--danger):hover,
+    .af-studio .af-next .bcn-btn--ghost:not(.bcn-btn--danger):hover,
+    .af-studio .af-ai-hub .bcn-btn--ghost:not(.bcn-btn--danger):hover,
+    .af-studio .bcn-header-actions .bcn-btn--ghost:hover {
+      background: var(--bcn-sunken);
+      color: var(--bcn-ink);
+    }
+    .af-studio .af-catalog-foot .bcn-btn,
+    .af-studio .af-item-foot .bcn-btn {
+      min-height: 34px;
+      border: 1px solid var(--bcn-border-strong);
+      background: var(--bcn-surface);
+      box-shadow: var(--bcn-shadow);
+    }
+    .af-studio .af-catalog-foot .bcn-btn--primary,
+    .af-studio .af-item-foot .bcn-btn--primary {
+      background: var(--bcn-accent);
+      color: #fff;
+      border-color: var(--bcn-accent);
+    }
+    .af-items--grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+      gap: 18px;
+    }
+    .af-item--tile {
+      flex-direction: column; align-items: stretch; gap: 0;
+      padding: 0; border-radius: var(--bcn-radius); overflow: hidden;
+      border: 1px solid var(--bcn-border);
+      box-shadow: var(--bcn-shadow);
+      transition: border-color .12s ease;
+    }
+    /* A creator's own photo is a small square wherever it appears. Each thumb
+       wrapper below sets its own size and wins over this by coming later; this
+       is the floor under a photo that is in no wrapper. Without it the <img>
+       had no size at all and rendered at whatever the creator uploaded, so in
+       Share > From affiliates a post's 72x54 content sat beside a full-size
+       "profile picture" (Blake 2026-11-23). */
+    .af-studio .af-avatar-photo { width: 36px; height: 36px; object-fit: cover; border-radius: var(--bcn-radius); }
+    /* Affiliato-style product cards: thumb + title, Summary block, Sales/Amount rows. */
+    .af-item--catalog { padding: 16px 16px 14px; gap: 12px; }
+    .af-catalog-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+    .af-catalog-thumb {
+      flex: none; width: 72px; height: 72px; border-radius: var(--bcn-radius);
+      display: grid; place-items: center; overflow: hidden;
+      background: linear-gradient(145deg, var(--bcn-accent-soft), var(--bcn-bg));
+      border: 1px solid var(--bcn-border);
+    }
+    .af-catalog-thumb .bcn-avatar, .af-catalog-thumb .af-avatar {
+      width: 72px; height: 72px; font-size: 22px; border-radius: var(--bcn-radius);
+      box-shadow: none; border: none;
+    }
+    .af-catalog-thumb > * { grid-area: 1 / 1; }
+    .af-catalog-thumb .af-avatar-photo { width: 72px; height: 72px; object-fit: cover; border-radius: var(--bcn-radius); }
+    .af-catalog-title { flex: 1 1 140px; min-width: 120px; }
+    .af-view-toggle { display: inline-flex; gap: 4px; margin-left: auto; }
+    .af-list-who { display: flex; gap: 10px; align-items: center; min-width: 180px; }
+    .af-list-thumb { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: var(--bcn-radius); overflow: hidden; }
+    .af-list-thumb > * { grid-area: 1 / 1; }
+    .af-list-thumb .bcn-avatar, .af-list-thumb .af-avatar { width: 36px; height: 36px; font-size: 13px; border-radius: var(--bcn-radius); box-shadow: none; }
+    .af-list-thumb .af-avatar-photo { position: relative; z-index: 1; width: 36px; height: 36px; object-fit: cover; border-radius: var(--bcn-radius); }
+    table.bcn-table td .af-actions { flex-wrap: nowrap; }
+    .af-catalog-name { font-size: 15px; font-weight: 700; line-height: 1.3; color: var(--bcn-ink); }
+    .af-catalog-name a { color: inherit; text-decoration: none; }
+    .af-catalog-name a:hover { color: var(--bcn-accent); }
+    .af-catalog-sub { font-size: 12px; color: var(--bcn-ink-2); margin-top: 2px; }
+    .af-catalog-meta { font-size: 12px; font-weight: 600; color: var(--bcn-ink); margin-top: 6px; }
+    .af-catalog-head > .bcn-pill { flex: none; align-self: flex-start; }
+    /* A long handle or email is one unbreakable word, so without this the
+       title column refuses to shrink and pushes the status pill past the
+       card's edge (the card clips it). */
+    .af-catalog-name, .af-catalog-sub, .af-catalog-meta { overflow-wrap: break-word; }
+    /* Text that is there for the search box and for a screen reader, not for
+       the eye: the chip reads "email" while the address itself stays part of
+       the row's text, so searching an address still finds the row. */
+    .af-offscreen { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
+    .af-catalog-summary { padding-top: 4px; }
+    .af-catalog-summary-h {
+      margin: 0 0 6px; font-size: 13px; font-weight: 700; color: var(--bcn-ink);
+    }
+    .af-catalog-summary-p {
+      margin: 0; font-size: 12px; line-height: 1.5; color: var(--bcn-ink-3);
+      display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden;
+    }
+    .af-catalog-stats { display: flex; flex-direction: column; gap: 10px; margin-top: 2px; }
+    .af-catalog-stat {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      font-size: 12px; color: var(--bcn-ink-2);
+    }
+    .af-catalog-stat-lbl { font-weight: 500; }
+    .af-catalog-stat-val { font-family: var(--bcn-mono); font-size: 13px; font-weight: 700; color: var(--bcn-ink); }
+    .af-catalog-stat-val--up .af-catalog-up { color: var(--bcn-pos); font-size: 12px; }
+    .af-catalog-stat-barwrap {
+      display: flex; align-items: center; gap: 10px; flex: 1; justify-content: flex-end; max-width: 58%;
+    }
+    .af-catalog-bar {
+      flex: 1; height: 6px; border-radius: var(--bcn-radius); background: var(--bcn-bg);
+      border: 1px solid var(--bcn-border); overflow: hidden; min-width: 64px; max-width: 120px;
+    }
+    .af-catalog-bar-fill {
+      display: block; height: 100%; border-radius: var(--bcn-radius);
+      background: linear-gradient(90deg, var(--bcn-pos), color-mix(in srgb, var(--bcn-pos) 70%, var(--bcn-accent)));
+    }
+    .af-catalog-stat-num { font-family: var(--bcn-mono); font-size: 11px; font-weight: 600; color: var(--bcn-ink); white-space: nowrap; }
+    .af-catalog-more { margin: 0; }
+    .af-catalog-foot {
+      margin-top: 4px; padding: 12px 0 0; border-top: 1px solid var(--bcn-border);
+      background: transparent;
+    }
+    .af-catalog-links { margin: 0; padding: 0 2px; }
+    /* Condensed (Blake 2026-11-18: "still some condensing to do"): flat
+       filter rows, smaller card buttons on one line, tighter tiles. */
+    .af-studio .af-filter-bar { padding: 0; background: none; border: 0; gap: 6px; margin-bottom: 12px; }
+    .af-studio .af-filter-chip { padding: 5px 12px; font-size: 12.5px; box-shadow: none; }
+    .af-studio .af-catalog-foot .bcn-btn, .af-studio .af-item-foot .bcn-btn { min-height: 28px; padding: 3px 9px; font-size: 12px; box-shadow: none; }
+    .af-studio .af-catalog-foot .bcn-btn--danger { border-color: transparent; background: transparent; }
+    .af-studio .af-catalog-foot .af-actions { gap: 4px; padding: 0; background: none; }
+    .af-studio .af-item--catalog .af-catalog-foot { padding: 10px 0 0; background: transparent; }
+    .af-studio .af-items--grid { gap: 14px; }
+    .af-studio .af-item--catalog { padding: 14px 14px 12px; gap: 10px; }
+    .af-studio .af-catalog-thumb,
+    .af-studio .af-catalog-thumb .bcn-avatar, .af-studio .af-catalog-thumb .af-avatar,
+    .af-studio .af-catalog-thumb .af-avatar-photo { width: 56px; height: 56px; font-size: 18px; }
+    .af-studio .af-item--tile:hover { border-color: var(--bcn-border-strong); }
+    .af-item-top {
+      display: flex; gap: 14px; align-items: center;
+      padding: 14px 14px 12px;
+      background: color-mix(in srgb, var(--bcn-accent-soft) 35%, var(--bcn-surface));
+      border-bottom: 1px solid var(--bcn-border);
+    }
+    .af-item-avatar-wrap { display: flex; flex-direction: column; align-items: center; gap: 6px; flex: none; min-width: 56px; }
+    .af-item-top .bcn-avatar.bcn-avatar--lg,
+    .af-item-top .af-avatar {
+      width: 56px; height: 56px; font-size: 18px; font-weight: 700;
+      border-radius: var(--bcn-radius);
+      box-shadow: var(--bcn-shadow);
+    }
+    .af-platform-tag {
+      font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+      color: var(--bcn-accent); font-family: var(--bcn-mono);
+    }
+    .af-item-main { flex: 1; min-width: 0; }
+    .af-item-metric {
+      margin: 0 14px; padding: 10px 12px; border-radius: var(--bcn-radius);
+      background: color-mix(in srgb, var(--bcn-bg) 80%, var(--bcn-surface));
+      border: 1px solid var(--bcn-border);
+      font-family: var(--bcn-mono); font-size: 13px; font-weight: 600; color: var(--bcn-ink);
+    }
+    .af-item-metric .af-muted { font-family: var(--bcn-font); font-weight: 400; font-size: 11px; margin-top: 2px; }
+    .af-item--tile .af-item-foot {
+      margin-top: auto; padding: 12px 14px 14px;
+      border-top: 1px solid var(--bcn-border);
+      background: color-mix(in srgb, var(--bcn-bg) 45%, var(--bcn-surface));
+    }
+    .af-item--tile .af-codes { margin-top: 8px; }
+    .af-avatar {
+      flex: none; width: 44px; height: 44px; border-radius: var(--bcn-radius);
+      display: grid; place-items: center; font-weight: 700; font-size: 15px;
+      color: var(--bcn-accent); background: var(--bcn-accent-soft);
+      border: 1px solid color-mix(in srgb, var(--bcn-accent) 22%, var(--bcn-border));
+    }
+    .af-item-avatar.bcn-avatar { flex: none; border-radius: var(--bcn-radius); }
+    /* Share (Blake 2026-11-18: "a lot of massive things everywhere"): one
+       list at a time, each item a row with a small square picture. */
+    .af-slist { display: flex; flex-direction: column; }
+    .af-srow { display: flex; align-items: center; gap: 12px; padding: 8px 0; border-top: 1px solid var(--bcn-border); min-width: 0; }
+    .af-slist > .af-srow:first-child, .af-q-body > .af-srow { border-top: 0; }
+    .af-srow-img { width: 48px; height: 48px; flex: none; border-radius: var(--bcn-radius); overflow: hidden; object-fit: cover; display: block; background: var(--bcn-bg); border: 1px solid var(--bcn-border); }
+    .af-srow-img .af-content-media { width: 100%; height: 100%; max-height: none; object-fit: cover; border-radius: 0; }
+    .af-srow-link { display: grid; place-items: center; font-size: 11px; font-weight: 700; color: var(--bcn-ink-2); text-decoration: none; }
+    .af-srow-txt { flex: 1; min-width: 0; }
+    .af-srow-txt .af-muted, .af-srow-clip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .af-srow-act { flex: none; }
+    .af-share-store { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+    .af-allprog { display: flex; flex-direction: column; gap: 6px; padding: 0 14px 14px; }
+    .af-allprog-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding-top: 6px; border-top: 1px solid var(--bcn-border); }
+    .af-allprog-name { flex: 1; min-width: 120px; font-weight: 600; }
+    .af-allprog-kpis { margin-bottom: 12px; }
+    .af-studio .af-board-col { border-radius: var(--bcn-radius); box-shadow: inset 0 0 0 1px var(--bcn-border); }
+    .af-items--grid .af-item--pay { border-radius: var(--bcn-radius); box-shadow: var(--bcn-shadow); }
+    @media (max-width: 720px) {
+      .af-items--grid { grid-template-columns: 1fr; }
+      .af-studio .af-item--tile:hover { transform: none; }
+    }
+
+    /* ── Records: one list at a time (Blake 2026-11-17) ──────────────── */
+    .af-rec-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .af-rec-chip { border: 1px solid var(--bcn-border); background: var(--bcn-surface); color: var(--bcn-ink-2); border-radius: var(--bcn-radius-sm); padding: 6px 14px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer; }
+    .af-rec-chip.is-on { background: var(--bcn-ink); border-color: var(--bcn-ink); color: var(--bcn-surface); }
+    .af-rec-list { display: flex; flex-direction: column; gap: 12px; }
+    /* The store picker on Share narrows what you are looking at, so it is the
+       same pill as every other filter (Blake 2026-11-20). */
+    .af-studio .af-share-store .af-chip-tog {
+      border-radius: var(--bcn-radius); padding: 6px 14px; font-size: 13px; font-weight: 600;
+      border: 1px solid var(--bcn-border); background: var(--bcn-surface); color: var(--bcn-ink-2);
+    }
+    .af-studio .af-share-store .af-chip-tog.is-on {
+      background: var(--bcn-ink); border-color: var(--bcn-ink); color: var(--bcn-surface);
+    }
+    .af-rec-capped [role="list"] > :nth-child(n+13) { display: none; }
+
+    /* ── Money: the flow from the store to PayPal (Blake 2026-11-17) ───── */
+    /* A Beacon KPI band, not pastel tiles joined by arrows (audit finding 6).
+       The colour stays, on the number and a rule under the mark, rather than
+       as a block of pastel behind each one. */
+    .af-studio .af-flow {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+      align-items: stretch; gap: 0; background: var(--bcn-surface); border: 1px solid var(--bcn-border);
+      border-radius: var(--bcn-radius); padding: 0; box-shadow: var(--bcn-shadow); overflow: hidden;
+    }
+    .af-flow-step { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 12px 14px; border-left: 1px solid var(--bcn-border); }
+    .af-flow-step:first-child { border-left: 0; }
+    .af-flow-step--pos .af-flow-val { color: var(--bcn-pos); }
+    .af-flow-step--warn .af-flow-val { color: var(--bcn-warn); }
+    .af-flow-step--accent .af-flow-val { color: var(--bcn-accent); }
+    .af-flow-mark { height: 26px; display: flex; align-items: center; }
+    .af-flow-shopify { width: 24px; height: 24px; }
+    /* A source's logo before a heading (Shopify on customers, stores,
+       products and orders), so where the data comes from is plain. */
+    .af-head-mark { width: 18px; height: 18px; vertical-align: -3px; margin-right: 8px; flex: none; }
+    .af-studio .af-panel button.bcn-btn.bcn-btn--ghost.af-x-btn { color: var(--bcn-neg); border-color: transparent; background: transparent; padding: 0 6px; min-height: 0; line-height: 1.4; font-weight: 700; }
+    .af-studio .af-panel button.bcn-btn.bcn-btn--ghost.af-x-btn:hover { background: color-mix(in srgb, var(--bcn-neg) 12%, transparent); }
+    .af-score-pill { cursor: help; font-family: 'IBM Plex Mono', ui-monospace, monospace; }
+    .af-flow-paypal { height: 20px; width: auto; display: block; }
+    .af-flow-ico { width: 22px; height: 22px; fill: none; stroke: var(--bcn-ink-2); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .af-flow-lab { font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--bcn-ink-3); }
+    .af-flow-val { font-family: var(--bcn-mono); font-size: 24px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; color: var(--bcn-ink); }
+    .af-flow-sub { font-size: 12px; color: var(--bcn-ink-3); }
+    .af-flow-arrow { display: flex; align-items: center; justify-content: center; }
+    .af-flow-arrow svg { width: 18px; height: 18px; fill: none; stroke: var(--bcn-ink-3); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+    /* Money's one control row: the window, the account the money leaves from,
+       one primary and one ··· (Blake 2026-12-03, "rethink whole page ui"). */
+    .af-money-ctl { align-items: center; gap: 10px; margin: 0 2px 12px; }
+    .af-money-ctl-gap { flex: 1 1 auto; }
+    .af-acct { display: inline-flex; align-items: center; gap: 8px; min-width: 0; padding: 5px 10px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); }
+    .af-acct-logo { height: 15px; width: auto; display: block; }
+    .af-acct-note { min-width: 0; font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 28ch; }
+    /* The slice chips sit beside the list's name; the one-line summary of what
+       the automation will do next goes to the far right. */
+    #moneyPayouts .af-surface-head { align-items: center; }
+    #moneyPayouts .af-surface-acts { margin-left: 0; order: 2; }
+    #moneyPayouts .af-surface-head > .af-muted { order: 3; margin-left: auto; font-size: 12px; }
+    #moneyPayouts .af-subtabs { border: 0; margin: 0; }
+    /* The questions asked now and then, under the payments. */
+    .af-money-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; padding-top: 12px; }
+    /* Read as links, not as three more buttons under the payments. */
+    .af-money .af-money-foot button.bcn-btn { padding: 0; background: none; border-color: transparent; color: var(--bcn-ink-2); font-weight: 500; text-decoration: underline; text-decoration-style: dotted; text-underline-offset: 3px; }
+    .af-money .af-money-foot button.bcn-btn:hover:not([disabled]) { color: var(--bcn-ink); background: none; }
+    .af-money .af-money-foot button.bcn-btn[disabled] { color: var(--bcn-ink-3); text-decoration: none; }
+    .af-olq { display: block; }
+    .af-pp-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 6px; }
+    .af-pp-logo { height: 24px; width: auto; display: block; }
+    .af-pp-inline { height: 14px; width: auto; margin-left: 8px; vertical-align: -1px; }
+    .af-pp-chip { display: inline-flex; align-items: center; gap: 6px; margin-top: 8px; padding: 3px 8px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius-sm); font-size: 12px; max-width: 100%; }
+    .af-pp-chip .af-mono { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .af-pp-chip-logo { height: 13px; width: auto; flex-shrink: 0; }
+    .af-pp-chip--none { color: var(--bcn-warn); border-color: var(--bcn-warn); }
+    /* Money tab, modern pass (Blake 2026-11-18: "windows 98 boxes"). Scoped to
+       this panel; Beacon tokens only. Beacon styles inputs and buttons with
+       element+class, so each override names the element too. */
+    .af-money button.bcn-btn { border-radius: var(--bcn-radius); padding: 9px 16px; font-weight: 600; font-size: 13.5px; line-height: 1.2; box-shadow: none; transition: background .15s, border-color .15s, opacity .15s; }
+    .af-money button.bcn-btn--ghost { background: transparent; border-color: transparent; color: var(--bcn-ink-3); }
+    .af-money button.bcn-btn--ghost:hover { background: var(--bcn-sunken); color: var(--bcn-ink); }
+    .af-money input.bcn-field { height: 40px; border-radius: var(--bcn-radius); padding: 0 12px; border: 1px solid var(--bcn-border); background: var(--bcn-surface); font-size: 14px; box-shadow: none; transition: border-color .15s, box-shadow .15s; min-width: 0; }
+    .af-money input.bcn-field:focus { outline: none; border-color: var(--bcn-accent); box-shadow: 0 0 0 1px var(--bcn-accent) inset; }
+    /* Same modern fields and buttons across all of Studio (Blake 2026-11-18:
+       "more form boxes to modernize"). */
+    .af-studio input.bcn-field:not([type="file"]), .af-studio select.bcn-field { height: 40px; border-radius: var(--bcn-radius); padding: 0 12px; border: 1px solid var(--bcn-border); background-color: var(--bcn-surface); font-size: 14px; box-shadow: none; transition: border-color .15s, box-shadow .15s; min-width: 0; }
+    .af-studio textarea.bcn-field { border-radius: var(--bcn-radius); padding: 10px 12px; border: 1px solid var(--bcn-border); background: var(--bcn-surface); font-size: 14px; box-shadow: none; }
+    .af-studio input.bcn-field[type="file"] { border-radius: var(--bcn-radius); padding: 8px 10px; border: 1px dashed var(--bcn-border-strong); background: var(--bcn-surface); }
+    .af-studio input.bcn-field:focus, .af-studio select.bcn-field:focus, .af-studio textarea.bcn-field:focus { outline: none; border-color: var(--bcn-accent); box-shadow: 0 0 0 1px var(--bcn-accent) inset; }
+    .af-studio .bcn-label { font-size: 12.5px; font-weight: 600; color: var(--bcn-ink-2); text-transform: none; letter-spacing: 0; }
+    .af-studio button.bcn-btn, .af-studio a.bcn-btn { border-radius: var(--bcn-radius); }
+    /* Setup → Terms: the agreement PDF row (20261119010000). */
+    .af-terms-file { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; padding: 10px 12px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); }
+    .af-terms-file--empty { border-style: dashed; }
+    .af-terms-file--empty input.bcn-field { flex: 1; min-width: 180px; border: 0; padding: 0; height: auto; }
+    .af-terms-file-icon { flex: none; width: 34px; height: 34px; border-radius: var(--bcn-radius); display: grid; place-items: center; background: color-mix(in oklch, var(--bcn-neg) 12%, transparent); color: var(--bcn-neg); font-family: var(--bcn-mono); font-size: 10px; font-weight: 600; }
+    .af-terms-file-name { flex: 1; min-width: 0; font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .af-money .af-item { border-radius: var(--bcn-radius); }
+    .af-money .af-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; justify-content: flex-end; }
+    .af-money .af-actions input.bcn-field { width: 180px; }
+    .af-void { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .af-void[hidden], .af-money button.bcn-btn[hidden] { display: none; }
+    .af-pay-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+    .af-ppc { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 32px; align-items: center; padding: 28px; border-radius: var(--bcn-radius); border: 1px solid var(--bcn-border); background: var(--bcn-surface); }
+    .af-ppc-logo { height: 26px; width: auto; display: block; margin-bottom: 18px; }
+    .af-ppc-title { margin: 0; font-size: 20px; font-weight: 700; letter-spacing: -.01em; }
+    .af-ppc-sub { margin: 6px 0 0; font-size: 14px; line-height: 1.5; color: var(--bcn-ink-3); max-width: 36ch; }
+    .af-ppc-links { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+    .af-ppc-link { display: inline-flex; align-items: center; gap: 6px; padding: 7px 12px; border-radius: var(--bcn-radius); background: var(--bcn-sunken); color: var(--bcn-ink-2); font-size: 13px; font-weight: 600; text-decoration: none; }
+    .af-ppc-link:hover { background: var(--bcn-accent-soft); color: var(--bcn-ink); }
+    .af-ppc-link svg { width: 13px; height: 13px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
+    .af-ppc-form { display: flex; flex-direction: column; gap: 14px; padding: 20px; border-radius: var(--bcn-radius); background: var(--bcn-sunken); }
+    .af-ppc-field { display: flex; flex-direction: column; gap: 6px; }
+    .af-ppc-field span { font-size: 12.5px; font-weight: 600; color: var(--bcn-ink-2); }
+    .af-money .af-ppc-field input.bcn-field { width: 100%; height: 44px; font-family: var(--bcn-mono); font-size: 13px; }
+    .af-money .af-ppc-form button.bcn-btn { width: 100%; padding: 12px 16px; font-size: 14px; margin-top: 2px; }
+    @media (max-width: 760px) { .af-ppc { grid-template-columns: 1fr; gap: 20px; padding: 20px; } .af-money .af-actions { justify-content: flex-start; } }
+    .af-pay-owed { display: flex; align-items: baseline; gap: 6px; margin-top: 6px; }
+    .af-pay-owed-num { font-family: var(--bcn-mono); font-size: 22px; font-weight: 600; letter-spacing: -.02em; }
+    .af-pay-meter { height: 6px; border-radius: var(--bcn-radius-sm); background: var(--bcn-sunken); overflow: hidden; margin-top: 8px; }
+    .af-pay-meter i { display: block; height: 100%; background: var(--bcn-pos); border-radius: var(--bcn-radius-sm); }
+    .af-pay-meter-cap { font-size: 12px; margin-top: 4px; }
+    @media (max-width: 900px) {
+      .af-studio .af-flow { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+      .af-flow-arrow { transform: rotate(90deg); height: 18px; }
+    }
+
+    /* ── Overview tab ─────────────────────────────────────────────────── */
+    .af-ov { display: flex; flex-direction: column; gap: 14px; }
+    .af-ov-metrics {
+      display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px;
+    }
+    .af-studio .af-ov-metric {
+      position: relative; overflow: hidden; min-width: 0;
+      background: var(--bcn-surface); border: 1px solid var(--bcn-border);
+      border-radius: var(--bcn-radius); padding: 14px 15px 0;
+      box-shadow: var(--bcn-shadow);
+    }
+    .af-ov-metric .af-ov-lab {
+      font-size: 11px; font-weight: 600; letter-spacing: .06em;
+      text-transform: uppercase; color: var(--bcn-ink-3);
+    }
+    .af-ov-metric .af-ov-val {
+      font-family: var(--bcn-mono); font-size: 26px; font-weight: 600;
+      letter-spacing: -.02em; line-height: 1.1; margin-top: 7px;
+    }
+    .af-ov-metric .af-ov-foot {
+      display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+      margin-top: 6px; font-size: 11.5px; color: var(--bcn-ink-3);
+    }
+    .af-ov-delta {
+      font-family: var(--bcn-mono); font-size: 11.5px; font-weight: 600;
+      border-radius: var(--bcn-radius); padding: 2px 7px;
+    }
+    .af-ov-delta--up { background: var(--bcn-pos-soft); color: var(--bcn-pos); }
+    .af-ov-delta--down { background: var(--bcn-neg-soft); color: var(--bcn-neg); }
+    .af-ov-delta--flat { background: var(--bcn-sunken); color: var(--bcn-ink-3); }
+    .af-ov-spark { display: block; width: calc(100% + 30px); margin: 8px -15px 0; height: 46px; }
+    .af-ov-spark .af-ov-ln { fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+    .af-ov-spark .af-ov-ar { stroke: none; opacity: .18; }
+    .af-ov-spark circle { stroke: none; }
+    .af-ov-spark--accent .af-ov-ln { stroke: var(--bcn-accent); }
+    .af-ov-spark--accent .af-ov-ar, .af-ov-spark--accent circle { fill: var(--bcn-accent); }
+    .af-ov-spark--pos .af-ov-ln { stroke: var(--bcn-pos); }
+    .af-ov-spark--pos .af-ov-ar, .af-ov-spark--pos circle { fill: var(--bcn-pos); }
+    .af-ov-spark--warn .af-ov-ln { stroke: var(--bcn-warn); }
+    .af-ov-spark--warn .af-ov-ar, .af-ov-spark--warn circle { fill: var(--bcn-warn); }
+
+    .af-studio .af-ov-band {
+      background: var(--bcn-band); border: 1px solid var(--bcn-border-strong);
+      border-radius: var(--bcn-radius); padding: 13px 16px;
+      display: flex; flex-wrap: wrap; gap: 12px 26px; align-items: center;
+    }
+    .af-ov-band .af-ov-bi { min-width: 0; }
+    .af-ov-band .af-ov-bl {
+      font-size: 10.5px; font-weight: 600; letter-spacing: .07em;
+      text-transform: uppercase; color: var(--bcn-band-ink-2);
+    }
+    .af-ov-band .af-ov-bv {
+      font-family: var(--bcn-mono); font-size: 15px; font-weight: 600;
+      color: var(--bcn-band-ink); margin-top: 2px;
+    }
+    .af-ov-band .af-ov-bv button {
+      font-family: var(--bcn-mono); font-size: 15px; font-weight: 600;
+      background: none; border: 0; padding: 0; cursor: pointer;
+      color: var(--bcn-band-ink); border-bottom: 1px dotted var(--bcn-band-ink-2);
+    }
+    .af-ov-band .af-ov-bsep { flex: 1; }
+
+    .af-ov-cols {
+      display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr);
+      gap: 14px; align-items: start;
+    }
+    .af-ov-cols > div { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+
+    .af-ov-lb { display: flex; flex-direction: column; }
+    .af-ov-lb-row {
+      display: grid; grid-template-columns: 20px 34px minmax(0, 1fr) 92px 74px 56px;
+      gap: 12px; align-items: center; padding: 10px 0;
+      border-bottom: 1px solid var(--bcn-border);
+    }
+    .af-ov-lb-row:last-child { border-bottom: 0; }
+    .af-ov-rk { font-family: var(--bcn-mono); font-size: 12px; color: var(--bcn-ink-3); text-align: right; }
+    .af-ov-who { min-width: 0; }
+    .af-ov-who .af-ov-nm {
+      font-size: 13px; font-weight: 600;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .af-ov-who .af-ov-hd {
+      font-size: 11.5px; color: var(--bcn-ink-3); margin-top: 1px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    }
+    .af-ov-bar {
+      height: 5px; border-radius: var(--bcn-radius); background: var(--bcn-sunken);
+      overflow: hidden; margin-top: 6px;
+    }
+    .af-ov-bar i { display: block; height: 100%; border-radius: var(--bcn-radius-sm); background: var(--bcn-accent); }
+    .af-ov-money {
+      font-family: var(--bcn-mono); font-size: 13px; font-weight: 600; text-align: right;
+    }
+    .af-ov-money span {
+      display: block; font-family: var(--bcn-font); font-size: 11px;
+      font-weight: 400; color: var(--bcn-ink-3); margin-top: 2px;
+    }
+    .af-ov-when { font-family: var(--bcn-mono); font-size: 11.5px; color: var(--bcn-ink-3); text-align: right; }
+    .af-ov-avatar { display: grid; width: 34px; height: 34px; }
+    .af-ov-avatar > * { grid-area: 1 / 1; }
+    .af-ov-avatar > *, .af-ov-avatar .af-avatar-photo {
+      width: 34px; height: 34px; font-size: 12.5px;
+      border-radius: var(--bcn-radius); object-fit: cover; box-shadow: none; border: none;
+    }
+
+    .af-ov-ro { display: flex; flex-direction: column; }
+    .af-ov-ro-row {
+      display: flex; gap: 10px; align-items: flex-start; padding: 11px 0;
+      border-bottom: 1px solid var(--bcn-border);
+    }
+    .af-ov-ro-row:last-child { border-bottom: 0; }
+    .af-ov-dot { flex: none; width: 7px; height: 7px; border-radius: var(--bcn-radius-sm); margin-top: 6px; }
+    .af-ov-dot--quiet { background: var(--bcn-warn); }
+    .af-ov-dot--drop { background: var(--bcn-neg); }
+    .af-ov-dot--never { background: var(--bcn-ink-4); }
+    .af-ov-dot--rise { background: var(--bcn-pos); }
+    .af-ov-dot--stuck { background: var(--bcn-accent); }
+    .af-ov-ro-b { flex: 1; min-width: 0; }
+    .af-ov-ro-top { display: flex; gap: 7px; align-items: baseline; flex-wrap: wrap; }
+    .af-ov-ro-top .af-ov-nm { font-size: 13px; font-weight: 600; }
+    .af-ov-why { font-size: 12px; color: var(--bcn-ink-2); margin-top: 3px; line-height: 1.45; }
+    .af-ov-why b { font-family: var(--bcn-mono); font-weight: 600; color: var(--bcn-ink); }
+    .af-ov-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 4px; }
+    .af-ov-chart svg { display: block; width: 100%; height: auto; }
+    .af-ov-chart .af-ov-grid { stroke: var(--bcn-border); stroke-width: 1; }
+    .af-ov-chart .af-ov-axis { stroke: var(--bcn-border-strong); stroke-width: 1; }
+    .af-ov-chart .af-ov-tick { font-family: var(--bcn-mono); font-size: 10.5px; fill: var(--bcn-ink-3); }
+    .af-ov-chart .af-ov-bc { fill: var(--bcn-accent); }
+    .af-ov-legend { display: flex; gap: 16px; flex-wrap: wrap; font-size: 11.5px; color: var(--bcn-ink-3); }
+    .af-ov-legend i {
+      display: inline-block; width: 9px; height: 9px; border-radius: var(--bcn-radius);
+      margin-right: 6px; vertical-align: -1px;
+    }
+    @media (max-width: 1080px) {
+      .af-ov-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      .af-ov-cols { grid-template-columns: minmax(0, 1fr); }
+      /* One column: what needs a press comes before the charts. */
+      .af-ov-cols > div:last-child { order: -1; }
+    }
+    @media (max-width: 620px) {
+      .af-ov-metrics { grid-template-columns: minmax(0, 1fr); }
+      .af-ov-lb-row { grid-template-columns: 18px 34px minmax(0, 1fr) 80px; row-gap: 4px; }
+      .af-ov-lb-row .af-ov-when, .af-ov-lb-row .af-ov-money--comm { display: none; }
+    }
+
+    /* Posts from affiliates: a tile big enough to judge the post by. */
+    .af-ctile { display: flex; gap: 12px; align-items: flex-start; width: 100%; }
+    .af-ctile-media {
+      width: 108px; height: 108px; flex: none; border-radius: var(--bcn-radius); overflow: hidden;
+      display: grid; place-items: center; background: var(--bcn-bg); border: 1px solid var(--bcn-border);
+    }
+    .af-ctile-media .af-content-media { width: 100%; height: 100%; max-height: none; object-fit: cover; border-radius: 0; }
+    .af-ctile-media--none { font-family: var(--bcn-mono); font-size: 11px; color: var(--bcn-ink-3); }
+    .af-ctile-txt { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+    .af-ctile-who { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    /* The post is what the row is about, so the person who sent it sits
+       under the thumbnail, not level with it (Blake 2026-11-21). */
+    .af-ctile-who .af-item-avatar { width: 20px; height: 20px; font-size: 9px; }
+    @media (max-width: 620px) {
+      .af-ctile-media { width: 84px; height: 84px; }
+    }
+
+    /* People: Affiliates / Discovery / Your Customers. */
+    .af-subtabs { margin: 0 0 14px; }
+    /* Your Customers: the filter row wraps rather than scrolls, so every
+       control is reachable at phone width. */
+    .af-cust-filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; }
+    .af-cust-filters .bcn-field-group { margin: 0; }
+    .af-cust-kpis { margin: 10px 0 6px; }
+    .af-cust-pager { display: flex; gap: 10px; align-items: center; justify-content: flex-end; }
+    /* Your Customers > Hunt: the live module while a hunt runs. */
+    .af-hunt-live { border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); padding: 12px 14px; margin: 10px 0 14px; background: var(--bcn-bg); }
+    .af-hunt-head { display: flex; justify-content: space-between; gap: 10px; flex-wrap: wrap; align-items: baseline; }
+    .af-hunt-meter { margin-top: 10px; }
+    .af-hunt-meter i { transition: width .6s ease; background: linear-gradient(90deg, var(--bcn-accent), var(--bcn-pos)); background-size: 200% 100%; animation: af-hunt-sweep 1.6s linear infinite; }
+    @keyframes af-hunt-sweep { from { background-position: 0 0; } to { background-position: -200% 0; } }
+    @media (prefers-reduced-motion: reduce) { .af-hunt-meter i { animation: none; transition: none; } }
+    .af-hunt-tiles { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
+    .af-hunt-tiles .bcn-kpi { padding: 8px 10px; }
+    @media (max-width: 620px) { .af-hunt-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    .af-hunt-recent { margin-top: 8px; font-size: 12px; }
+    /* Discovery's search: the work is background work with no count until it
+       ends, so the bar says "working", never a made-up percentage. */
+    .af-wait-meter i { width: 36%; animation: af-wait-slide 1.5s ease-in-out infinite; background: linear-gradient(90deg, var(--bcn-accent), var(--bcn-pos)); }
+    @keyframes af-wait-slide { 0% { transform: translateX(-100%); } 100% { transform: translateX(300%); } }
+    .af-find-last { margin: 8px 0 2px; }
+    .af-find-bad { color: var(--bcn-neg); }
+    @media (prefers-reduced-motion: reduce) { .af-wait-meter i { animation: none; width: 100%; } }
+
+    /* Adding or editing in the middle of the screen. */
+    dialog.af-dialog {
+      border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); padding: 0;
+      width: min(640px, 94vw); max-height: 88vh; background: var(--bcn-surface); color: var(--bcn-ink);
+    }
+    dialog.af-dialog.af-dialog--wide { width: min(1120px, 96vw); }
+    dialog.af-dialog::backdrop { background: rgba(0, 0, 0, .38); }
+    dialog.af-dialog .bcn-card-body { max-height: 72vh; overflow: auto; }
+    .af-dialog-foot { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
+
+    /* One short line, with the detail on hover instead of in the copy. */
+    .af-info {
+      display: inline-grid; place-items: center; width: 15px; height: 15px; margin-left: 5px;
+      border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius-sm); vertical-align: -2px;
+      font-size: 10px; font-weight: 700; color: var(--bcn-ink-3); cursor: help; background: var(--bcn-bg);
+    }
+
+    /* Any dates, not just the last 30 or 90 days. */
+    .af-range { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+    .af-range input[type="date"] {
+      height: 28px; padding: 0 8px; font-size: 11.5px; font-family: var(--bcn-mono);
+      border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius);
+      background: var(--bcn-surface); color: var(--bcn-ink);
+    }
+    .af-range-sep { color: var(--bcn-ink-3); font-size: 11.5px; }
+    /* ── Density (Blake 2026-11-20: "everything looks a bit large", "tiles are
+       way large", "each tab should almost fit on one page", "still looks not
+       pro enough"). One pass over the whole suite: smaller type, tighter
+       padding, flatter surfaces. Colours and fonts stay Beacon's. ── */
+    .af-studio { background: var(--bcn-bg); }
+    .silo-main > .af-panel { padding: 10px 18px 24px; }
+    .af-studio .bcn-header { padding: 14px 0 4px; }
+    .af-studio.af-studio--ready .bcn-header { padding: 10px 0 2px; }
+    .af-studio .bcn-header-title h1 { font-size: 1.15rem; }
+    .af-studio .af-panel .bcn-card {
+      border-radius: var(--bcn-radius);
+      box-shadow: var(--bcn-shadow);
+    }
+    .af-studio .bcn-card-header { padding: 9px 13px 8px; }
+    .af-studio .bcn-card-header h2 { font-size: 13.5px; }
+    .af-studio .bcn-card-body { padding: 10px 13px 12px; }
+    .af-studio .af-card-hero .bcn-card-body { padding: 12px 13px 14px; background: var(--bcn-surface); }
+    .af-studio .af-card-hero .bcn-field { min-height: 36px; border-radius: var(--bcn-radius); }
+    .af-studio .af-next, .af-studio .af-pipeline, .af-studio .af-ai-hub { border-radius: var(--bcn-radius); box-shadow: var(--bcn-shadow); }
+    .af-surface-head { padding-bottom: 7px; margin-bottom: 9px; }
+    .af-surface-head h2 { font-size: 13.5px; }
+    .af-workflow-h { font-size: .95rem; margin-bottom: 8px; }
+    .af-stack { gap: 10px; }
+    .af-panel > .af-stack { gap: 12px; }
+    .af-panel > .af-stack + .af-stack:not(:empty) { margin-top: 16px; }
+    .af-subtabs { margin-bottom: 4px; }
+    /* Rows: the list view is the one that has to fit on a page. */
+    .af-items { gap: 6px; }
+    .af-item { padding: 9px 12px; gap: 10px; border-radius: var(--bcn-radius); }
+    .af-item--compact { padding: 7px 10px; }
+    .af-item-head { font-size: 13px; }
+    .af-item-stats { font-size: 11.5px; margin-top: 2px; }
+    .af-item-detail { font-size: 11.5px; margin-top: 5px; }
+    .af-kv-line { font-size: 11.5px; margin-top: 2px; }
+    .af-muted, .af-mono { font-size: 11.5px; }
+    .af-studio table.bcn-table th, .af-studio table.bcn-table td { padding: 6px 10px; font-size: 12.5px; }
+    .af-list-who { min-width: 150px; gap: 8px; }
+    .af-list-thumb, .af-list-thumb .bcn-avatar, .af-list-thumb .af-avatar, .af-list-thumb .af-avatar-photo { width: 28px; height: 28px; font-size: 11px; border-radius: var(--bcn-radius); }
+    /* Tiles: same card, two thirds the size. */
+    .af-items--grid { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
+    .af-item--tile { border-radius: var(--bcn-radius); box-shadow: var(--bcn-shadow); }
+    .af-item--catalog { padding: 11px 12px 10px; gap: 8px; }
+    .af-catalog-head { gap: 9px; }
+    .af-catalog-thumb, .af-catalog-thumb .bcn-avatar, .af-catalog-thumb .af-avatar, .af-catalog-thumb .af-avatar-photo { width: 44px; height: 44px; border-radius: var(--bcn-radius); font-size: 15px; }
+    .af-catalog-name { font-size: 13.5px; }
+    .af-catalog-sub, .af-catalog-meta { font-size: 11.5px; }
+    .af-catalog-summary-h { font-size: 12px; margin-bottom: 3px; }
+    .af-catalog-summary-p { font-size: 11.5px; -webkit-line-clamp: 2; }
+    .af-catalog-why .af-evidence { -webkit-line-clamp: 2; font-size: 11.5px; }
+    .af-catalog-stats { gap: 6px; }
+    .af-catalog-stat { font-size: 11.5px; }
+    .af-catalog-foot { padding-top: 8px; }
+    .af-item--tile .af-catalog-why { margin: 6px 12px 0; }
+    /* Content: a gallery row is a row, not a poster. */
+    .af-ctile-media { width: 72px; height: 54px; }
+    .af-content-media { max-height: 110px; }
+    /* Whatever the markup around it, a post's photo or video is bounded by its
+       row. An affiliate uploads at any size, and one that sizes itself tears
+       the row open (Blake 2026-11-20).
+       The media is taken out of flow to do it: a percentage height on a grid
+       item does NOT resolve against the grid area for a replaced element, so
+       `height: 100%` on an undecoded <video> left it at its 300x150 default
+       and 150px tall inside a 54px tile. Positioned against the box, the
+       percentages resolve and nothing can escape it (Blake 2026-11-21). */
+    .af-studio .af-ctile-media { position: relative; }
+    .af-studio .af-ctile-media > img, .af-studio .af-ctile-media > video {
+      position: absolute; inset: 0; width: 100%; height: 100%;
+      max-width: 100%; max-height: 100%; object-fit: cover;
+    }
+    /* And a hard ceiling in pixels on anything else that turns up in a row,
+       since a percentage is only as good as the box it resolves against. */
+    .af-studio .af-ctile img:not(.af-avatar-photo), .af-studio .af-ctile video {
+      max-width: 72px; max-height: 54px;
+    }
+    @media (max-width: 640px) { .af-ctile-media { width: 60px; height: 45px; } }
+    /* A hundred posts to review, not three (Blake 2026-11-23: "should expand
+       out to show imagine we had 100 of these to review"). The queue becomes a
+       wall of square tiles that fills the width; one click opens the post. */
+    .af-studio .af-q--grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(124px, 1fr)); gap: 10px; }
+    .af-studio .af-q--grid .af-q-row { position: relative; display: block; gap: 0; }
+    .af-studio .af-q--grid .af-q-row > .af-q-pick {
+      position: absolute; top: 6px; left: 6px; z-index: 2; margin: 0;
+      background: var(--bcn-surface); border-radius: var(--bcn-radius);
+    }
+    .af-studio .af-q--grid .af-q-body { flex: none; }
+    .af-studio .af-q--grid .af-ctile { display: block; gap: 0; }
+    .af-studio .af-q--grid .af-ctile-media {
+      width: 100%; height: auto; aspect-ratio: 1 / 1; margin: 0 0 6px; padding: 0; cursor: pointer;
+    }
+    .af-studio .af-q--grid .af-ctile-media:hover { border-color: var(--bcn-accent); }
+    .af-studio .af-q--grid .af-q-row.is-selected .af-ctile-media { border-color: var(--bcn-accent); box-shadow: inset 0 0 0 2px var(--bcn-accent); }
+    /* The pixel ceiling above is sized for the old row; in a tile the box
+       itself is the ceiling, so percentages are enough. */
+    .af-studio .af-q--grid .af-ctile img:not(.af-avatar-photo), .af-studio .af-q--grid .af-ctile video { max-width: 100%; max-height: 100%; }
+    .af-studio .af-q--grid .af-ctile-txt { gap: 2px; }
+    .af-studio .af-q--grid .af-ctile-who { flex-wrap: nowrap; gap: 6px; }
+    .af-studio .af-q--grid .af-ctile-name { font-size: 12px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .af-studio .af-q--grid .af-ctile-foot { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
+    .af-studio .af-q--grid .af-ctile-foot .af-muted { font-size: 11px; white-space: nowrap; }
+    .af-studio .af-q--grid .af-list-thumb,
+    .af-studio .af-q--grid .af-list-thumb .bcn-avatar,
+    .af-studio .af-q--grid .af-list-thumb .af-avatar,
+    .af-studio .af-q--grid .af-list-thumb .af-avatar-photo { width: 20px; height: 20px; font-size: 9px; border-radius: var(--bcn-radius); }
+    @media (max-width: 640px) {
+      .af-studio .af-q--grid { grid-template-columns: repeat(auto-fill, minmax(104px, 1fr)); gap: 8px; }
+    }
+    /* Posts from affiliates as a content view (20261125230000): bigger
+       portrait tiles, the length on the picture, the numbers SILO measured,
+       and Buy / Offer under each one. */
+    .af-studio .af-q--grid:has(.af-ctile-acts), .af-studio .af-q--grid:has(.af-ctile-nums) { grid-template-columns: repeat(auto-fill, minmax(168px, 1fr)); }
+    .af-studio .af-q--grid .af-ctile-media { aspect-ratio: 4 / 5; }
+    .af-studio .af-ctile-media { position: relative; overflow: hidden; }
+    .af-studio .af-ctile-dur { position: absolute; right: 6px; bottom: 6px; padding: 1px 5px; border-radius: var(--bcn-radius); font-size: 10px; color: var(--bcn-surface); background: color-mix(in srgb, var(--bcn-ink) 72%, transparent); }
+    .af-studio .af-ctile-play { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%); width: 30px; height: 30px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; color: var(--bcn-surface); background: color-mix(in srgb, var(--bcn-ink) 55%, transparent); pointer-events: none; }
+    .af-studio .af-ctile-nums { font-size: 11px; color: var(--bcn-ink-2); min-height: 15px; }
+    .af-studio .af-ctile-acts { display: flex; gap: 6px; margin-top: 4px; }
+    .af-studio .af-ctile-acts .bcn-btn { flex: 1; justify-content: center; padding: 4px 6px; font-size: 12px; }
+    .af-studio .af-ctile--row .af-ctile-media { width: 44px; height: 55px; aspect-ratio: auto; }
+    .af-studio .af-ctile--row .af-ctile-play { width: 18px; height: 18px; font-size: 8px; }
+    .af-studio .af-ctile--row .af-ctile-dur { display: none; }
+    .af-studio .af-row-acts { display: inline-flex; gap: 6px; justify-content: flex-end; }
+    .af-studio .af-filter-gap { flex: 1; }
+    .af-studio .af-content-sort { width: auto; min-width: 150px; }
+    .af-studio .af-offer-box { margin-top: 10px; padding: 10px 12px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); }
+    .af-studio .af-offer-box .af-row { align-items: flex-end; flex-wrap: wrap; }
+    .af-studio .af-copen-media .af-ctile-media { width: 100%; max-width: 420px; aspect-ratio: 16 / 9; }
+    /* Ask SILO bar (20261125230000). */
+    .af-studio .af-ask { margin: 6px 18px 4px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); }
+    .af-studio .af-ask-form { display: flex; align-items: center; gap: 8px; padding: 6px 8px; }
+    .af-studio .af-ask-form .bcn-field { flex: 1; border: 0; box-shadow: none; background: transparent; min-width: 0; }
+    .af-studio .af-ask-mark { color: var(--bcn-accent); font-size: 14px; padding-left: 4px; }
+    .af-studio .af-ask-body { border-top: 1px solid var(--bcn-border); padding: 10px 12px; display: flex; flex-direction: column; gap: 10px; }
+    .af-studio .af-ask-answer p { margin: 0 0 6px; font-size: 13px; line-height: 1.5; }
+    .af-studio .af-ask-answer ul { margin: 0 0 6px 18px; padding: 0; font-size: 13px; }
+    .af-studio .af-ask-rows { display: flex; flex-direction: column; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); }
+    .af-studio .af-ask-row { display: flex; align-items: center; gap: 10px; padding: 7px 10px; border-top: 1px solid var(--bcn-border); }
+    .af-studio .af-ask-row:first-child { border-top: 0; }
+    .af-studio .af-ask-who { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; font-size: 13px; }
+    .af-studio .af-ask-who .af-muted { font-size: 11px; }
+    .af-studio .af-ask-why { font-size: 12px; color: var(--bcn-ink-2); }
+    .af-studio .af-ask-src { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 11px; }
+    .af-studio .af-ask-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11px; }
+    @media (max-width: 640px) { .af-studio .af-ask { margin: 6px 12px 4px; } .af-studio .af-ask-row { flex-wrap: wrap; } }
+    /* The tile is a button now, so it must not look or size like one. */
+    .af-studio button.af-ctile-media { font-family: var(--bcn-mono); font-size: 11px; color: var(--bcn-ink-3); padding: 0; cursor: pointer; }
+    /* One post, opened: as big as the dialog allows, never bigger. */
+    .af-copen-media { display: grid; place-items: center; background: var(--bcn-bg); border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); overflow: hidden; }
+    .af-copen-media > img, .af-copen-media > video { max-width: 100%; max-height: 56vh; width: auto; height: auto; display: block; }
+    /* The opened post is always bigger than its tile, a small file included. */
+    .af-copen-media > img { height: min(56vh, 460px); max-height: none; object-fit: contain; }
+    /* Dashboard: the four figures and the chart fit above the fold. */
+    .af-ov { gap: 10px; }
+    .af-ov-metrics { gap: 10px; }
+    .af-studio .af-ov-metric { border-radius: var(--bcn-radius); padding: 10px 12px 0; }
+    .af-ov-metric .af-ov-val { font-size: 21px; margin-top: 4px; }
+    .af-ov-metric .af-ov-foot { margin-top: 4px; }
+    .af-ov-spark { height: 34px; width: calc(100% + 24px); margin: 6px -12px 0; }
+    .af-studio .af-ov-band { border-radius: var(--bcn-radius); padding: 9px 13px; }
+    .af-ov-chart svg { max-height: 220px; }
+    .af-ov-cols { gap: 10px; }
+  .af-am .bcn-field-group{margin-bottom:10px}
+.af-am-preview{border-left:3px solid var(--bcn-accent);padding:6px 10px;margin:8px 0}
+.af-am-text{white-space:pre-wrap;color:var(--bcn-ink-2);font-size:13px;margin-top:4px}
+.af-am-foot{justify-content:flex-end;margin-top:10px}
+</style>
+  <link rel="stylesheet" href="../beacon-mirrors-unified.css" />
+  <link rel="stylesheet" href="../v2-mobile.css" />
+  <script src="../v2-shell.js" defer></script>
+</head>
+<body class="silo-brand">
+<div class="silo-app" id="silo-app">
+  <main class="silo-main af-studio">
+    <header class="bcn-header">
+      <div style="flex:1;min-width:0;">
+        <div class="bcn-header-title"><h1>Affiliate Studio</h1></div>
+      </div>
+      <!-- One search for every tab (Blake 2026-11-24). It filters the tab in
+           place; #studioHits under the tabs says what matches elsewhere. -->
+      <div class="af-find">
+        <label class="af-find-box">
+          <svg class="af-find-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input type="search" id="studioQ" name="studio-find" placeholder="Search people, codes, programs" aria-label="Search Affiliate Studio" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other" />
+          <button type="button" class="af-find-x" id="studioQx" aria-label="Clear search" hidden>&times;</button>
+        </label>
+      </div>
+      <div class="bcn-header-actions">
+        <!-- The one place that says which program the page shows (Blake
+             2026-12-15). All is the default; a row's program tag sets it. -->
+        <label class="af-progsel"><span class="af-muted">Program</span><select class="bcn-field" id="programSel" aria-label="Program"></select></label>
+        <button class="bcn-btn bcn-btn--primary" id="btnNewProgram" hidden>+ New program</button>
+        <button class="bcn-btn bcn-btn--ghost" type="button" id="btnAskToggle" data-act="ask-toggle" aria-expanded="false" title="Ask SILO">···</button>
+      </div>
+    </header>
+
+    <div class="bcn-status" id="status" hidden></div>
+
+    <!-- Ask SILO, from here (20261125230000): the same Ask SILO, knowing it is
+         on affiliates. People it names come back as rows with this page's own
+         buttons; it never changes anything itself. -->
+    <section class="af-ask" id="askBar" aria-label="Ask SILO" hidden>
+      <form class="af-ask-form" id="askForm" autocomplete="off">
+        <span class="af-ask-mark" aria-hidden="true">✦</span>
+        <input class="bcn-field" id="askQ" name="ask-silo" type="text" maxlength="1000" autocomplete="off" autocorrect="off" autocapitalize="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Ask SILO: who should we invite for the next launch? Which affiliates sold most last month?" aria-label="Ask SILO about your creators, affiliates and customers" />
+        <button class="bcn-btn bcn-btn--dark" type="submit" id="askGo">Ask</button>
+      </form>
+      <div class="af-ask-body" id="askBody" hidden></div>
+    </section>
+
+    <div class="bcn-kpi-band" id="kpis"></div>
+
+    <nav class="bcn-tabs" id="tabs" role="tablist" aria-label="Affiliate Studio sections">
+      <!-- People first: it is where the work starts, so it is what opens
+           (Blake 2026-11-20). The program's numbers sit one along. -->
+      <button type="button" class="bcn-tab bcn-tab--active" role="tab" aria-selected="true" data-tab="home" id="tab-home">Overview</button>
+      <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-tab="people" id="tab-people">People</button>
+      <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-tab="payouts" id="tab-payouts">Money</button>
+      <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-tab="share" id="tab-share">Share</button>
+      <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-tab="program" id="tab-program">Settings</button>
+    </nav>
+    <!-- Which program a program tab shows. Never on People, never at the top
+         of the page (Blake 2026-11-24). -->
+    <div class="af-row af-backrow" id="placeBack" hidden></div>
+    <div class="af-progpick" id="progPick" hidden></div>
+    <div class="af-find-hits" id="studioHits" hidden></div>
+
+    <section class="af-panel" data-panel="home"><div class="af-stack" id="homeBody"><div class="af-skel-wrap" aria-busy="true" aria-label="Loading"><div class="af-skel"></div><div class="af-skel"></div><div class="af-skel"></div><div class="af-skel"></div></div></div></section>
+    <section class="af-panel" data-panel="overview" hidden><div class="af-ov" id="overviewBody"></div></section>
+    <!-- People: everyone in the programme on one page -- the affiliates, the
+         creators not in yet, and the messages waiting on them. They were three
+         tabs; moving between them was most of the clicking. -->
+    <section class="af-panel" data-panel="people" hidden>
+      <div class="af-stack" id="peopleBody"></div>
+      <!-- Two jobs, two sub-tabs (Blake 2026-11-20): the affiliates already in
+           the programme, and discovery -- the creators who are not. -->
+      <nav class="bcn-tabs af-subtabs" id="peopleSubtabs" role="tablist" aria-label="People">
+        <!-- Labels and order match People's buttons (Find creators, Your
+             customers, Affiliates and codes) so the press and the place agree. -->
+        <button type="button" class="bcn-tab bcn-tab--active" role="tab" aria-selected="true" data-act="people-sub" data-k="discovery">Find creators</button>
+        <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-act="people-sub" data-k="customers">Your customers</button>
+        <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-act="people-sub" data-k="affiliates">Affiliates and codes</button>
+      </nav>
+      <div class="af-stack" id="affiliatesBody"></div>
+      <div class="af-stack af-stack--pinched" id="prospectsBody"></div>
+      <div class="af-stack" id="customersBody" hidden></div>
+    </section>
+    <!-- Comms: every message to a creator or an affiliate, prepped and
+         approved in queues, plus the template they start from. -->
+    <section class="af-panel" data-panel="comms" hidden><div class="af-stack" id="outreachBody"></div></section>
+    <section class="af-panel" data-panel="share" hidden><div class="af-stack" id="shareBody"></div></section>
+    <section class="af-panel af-money" data-panel="payouts" hidden><div class="af-stack af-stack--pinched" id="payoutsBody"></div></section>
+    <!-- Setup: the programme's own settings, and what it shares. -->
+    <section class="af-panel" data-panel="program" hidden>
+      <div class="af-stack" id="programBody"></div>
+    </section>
+    <section class="af-panel" data-panel="records" hidden><div class="af-stack" id="recordsBody"></div></section>
+  </main>
+</div>
+
+<!-- Adding or editing a person happens in the middle of the screen, not in a
+     form that opens at the top of a long list (Blake 2026-11-20). studio.js
+     fills the body and opens it with showModal(). -->
+<dialog class="af-dialog" id="afDialog" aria-labelledby="afDialogTitle">
+  <div class="bcn-card" style="margin:0;border:0">
+    <div class="bcn-card-header"><h2 id="afDialogTitle">&nbsp;</h2><button class="bcn-btn bcn-btn--ghost" type="button" data-act="dialog-close">Close</button></div>
+    <div class="bcn-card-body" id="afDialogBody"></div>
+  </div>
+</dialog>
+
+<script src="../nav-config.js"></script>
+<script src="../avatar.js"></script>
+<script src="../silo-chrome.js"></script>
+<script type="module" src="studio-next.js"></script>
+</body>
+</html>

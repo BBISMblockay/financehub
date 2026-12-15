@@ -334,6 +334,25 @@ jobs:
             fi
           done
 
+      # The unified Studio under test at /v2/affiliates/studio-next.html
+      # (Blake 2026-12-15: ship it beside today's Studio, look first). Only
+      # its own guards run here; the rest are the guards above on index.html.
+      - name: Affiliate Studio next page guards (mutations)
+        run: |
+          set -u
+          i=0
+          for m in homenotfirst dmmarksfirst pressnoline failnoretry lensnofilter tagnolens applyskip ovnoprog; do
+            i=$((i + 1)); [ $(( (i - 1) % 20 )) = "${{ matrix.shard }}" ] || continue
+            code=0
+            SILO_TEST_SUITE_TIMEOUT_MS=360000 AFFILIATE_UI_MUTATION="$m" \
+              timeout -k 10 420 node v2/tests/browser/affiliate-studio-next.test.js >"/tmp/next-$m.log" 2>&1 || code=$?
+            case "$code" in
+              0) echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1;;
+              3) echo "::error::mutation $m is stale -- its pattern is no longer in the source"; exit 1;;
+              4|124|137) echo "::error::mutation $m hung -- the guard is untested"; tail -20 "/tmp/next-$m.log"; exit 1;;
+            esac
+          done
+
   browser:
     name: Browser (${{ matrix.shard }}/5)
     # No `needs: scope`. These shards are not gated -- they are the broad
