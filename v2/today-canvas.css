@@ -466,7 +466,7 @@
    alternatives give up width, the press never does. */
 @media (min-width: 761px) {
   .tc-focus > * > .tc-row { flex-wrap: nowrap; min-width: 0; overflow: hidden; }
-  .tc-focus > * > .tc-row > * { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .tc-focus > * > .tc-row > * { flex: none; white-space: nowrap; }
   .tc-focus > * > .tc-row > [data-primary] { flex: none; }
   /* The story's picture has the room under the ring: draw it at size. */
   .tc-focus .tc-viz { max-height: 300px; }
@@ -603,3 +603,28 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
 .tc-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--bcn-surface); transition: left .2s; }
 .tc-sw--on { background: var(--bcn-ink); }
 .tc-sw--on::after { left: 14px; }
+
+/* Presses that do not fit beside the main one, whole, in one menu. */
+.tc-more-menu { position: relative; z-index: 3; margin: 6px 0 0 auto; }
+.tc-more-menu[hidden] { display: none; }
+.tc-more-menu .tc-menu-i { display: block; white-space: normal; text-align: left; }
+
+/* The ring and the work share the field; the split eases with what is shown
+   (a story takes room for its evidence, a hand-off hands it back to the map). */
+@media (min-width: 761px) and (min-height: 761px) {
+  .tc-field { transition: grid-template-rows .5s cubic-bezier(.2, .7, .2, 1); }
+  .tc-field[data-weight="work"] { grid-template-rows: minmax(240px, 44%) minmax(0, 1fr); }
+  .tc-field[data-weight="map"] { grid-template-rows: minmax(260px, 58%) minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) { .tc-field { transition: none; } }
+/* The words and presses keep together at the top of their column. */
+.tc-focus > * { align-content: start; }
+/* The evidence is a dense, quiet table: one line a row, numbers in mono. */
+.tc-focus table.bcn-table.tc-table { width: 100%; table-layout: auto; }
+.tc-focus table.bcn-table.tc-table th, .tc-focus table.bcn-table.tc-table td {
+  padding: 5px 10px; font-size: 12.5px; line-height: 1.35; white-space: nowrap;
+  max-width: 240px; overflow: hidden; text-overflow: ellipsis;
+}
+.tc-focus table.bcn-table.tc-table th { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
+.tc-focus table.bcn-table.tc-table td.bcn-num { font-family: var(--bcn-mono); text-align: right; }
+.tc-focus .tc-viz { display: block; width: 100%; height: auto; }

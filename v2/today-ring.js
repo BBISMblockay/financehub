@@ -237,28 +237,88 @@
     // Where every area and its label go, worked out before anything is drawn.
     // A reading goes on its own line under the name: a long one ("~$3,582 a
     // day of sales at risk") was cut off when it ran on beside the name.
-    var lay = A.map(function (a, i) {
-      var t = -Math.PI / 2 + i * st - R.rot, tw = warp(g, t);
-      var p = pt(g, t), anc = anchor(tw);
-      var r = 13 + Math.max(0, (a.r || 5) - 5) * 0.8;
-      var name = shortLabel(a.label);
-      var val = a.value && a.kind !== 'blind' && a.kind !== 'reading' ? clip(a.value, 32) : '';
-      var lx = p[0] + Math.cos(tw) * 16 + (anc === 'start' ? r : anc === 'end' ? -r : 0);
-      // Straight above or below its node, a label stays one line: the ring
-      // has room across, not above.
-      var one = anc === 'middle';
-      var ly = one ? (p[1] < g.cy ? p[1] - r - 8 : p[1] + r + 16) : p[1] + Math.sin(tw) * 10 + (val ? -2 : 4);
-      // Near the bottom of a short band a second line would leave it.
-      if (!one && val && ly + 20 > g.h) { one = true; ly = p[1] + Math.sin(tw) * 10 + 4; }
-      var nw = name.length * 7.4 + (a.kept ? 14 : 0), vw = val.length * 6.9;
-      var xs = xSpan(lx, anc, one ? nw + (val ? 6 + vw : 0) : Math.max(nw, vw));
-      placed.push({ x0: xs[0], x1: xs[1], y0: ly - 12, y1: ly + (val && !one ? 18 : 4) });
-      placed.push({ x0: p[0] - r - 3, x1: p[0] + r + 3, y0: p[1] - r - 3, y1: p[1] + r + 3 });
-      return { t: t, p: p, anc: anc, r: r, name: name, val: val, lx: lx, ly: ly, one: one };
-    });
-    // The logo in the centre is kept clear of hand-off labels too.
+    // Fixed things first: every node, every break's (+) marker and the logo.
+    // Labels then take the first free spot of a short list, the heaviest
+    // area first, so a reading never prints over a marker or a neighbour.
     var lw = Math.min(g.rx * 0.5, 220), lh = Math.min(g.ry * 0.8, 100);
+    var base = A.map(function (a, i) {
+      var t = -Math.PI / 2 + i * st - R.rot, tw = warp(g, t), p = pt(g, t);
+      var r = 13 + Math.max(0, (a.r || 5) - 5) * 0.8;
+      placed.push({ x0: p[0] - r - 3, x1: p[0] + r + 3, y0: p[1] - r - 3, y1: p[1] + r + 3 });
+      if (segOf(i).state === 'break') {
+        var m = t + st / 2, c = pt(g, m);
+        placed.push({ x0: c[0] - 13, x1: c[0] + 13, y0: c[1] - 13, y1: c[1] + 13 });
+      }
+      return { t: t, tw: tw, p: p, r: r };
+    });
     if (R.model.logo) placed.push({ x0: g.cx - lw / 2, x1: g.cx + lw / 2, y0: g.cy - lh / 2, y1: g.cy + lh / 2 });
+    var free = function (b) {
+      if (b.x0 < 2 || b.x1 > g.w - 2 || b.y0 < 0 || b.y1 > g.h) return false;
+      return !placed.some(function (o) { return b.y1 > o.y0 && b.y0 < o.y1 && b.x0 < o.x1 && b.x1 > o.x0; });
+    };
+    var cover = function (b) {
+      return placed.reduce(function (n, o) {
+        return n + Math.max(0, Math.min(b.x1, o.x1) - Math.max(b.x0, o.x0)) * Math.max(0, Math.min(b.y1, o.y1) - Math.max(b.y0, o.y0));
+      }, (b.x0 < 2 || b.x1 > g.w - 2 || b.y0 < 0 || b.y1 > g.h) ? 1e6 : 0);
+    };
+    var lay = A.map(function (a, i) {
+      var B = base[i], p = B.p, r = B.r, tw = B.tw, anc = anchor(tw);
+      var name = shortLabel(a.label);
+      var full = a.value && a.kind !== 'blind' && a.kind !== 'reading' ? clip(a.value, 32) : '';
+      var nw = name.length * 7.4 + (a.kept ? 14 : 0);
+      var top = p[1] < g.cy;
+      // A spot: where the text starts, how it is anchored, one line or two.
+      var spot = function (lx, ly, an, one, val) {
+        var vw = val.length * 6.9;
+        var xs = xSpan(lx, an, one ? nw + (val ? 6 + vw : 0) : Math.max(nw, vw));
+        return { lx: lx, ly: ly, anc: an, one: one || !val, val: val,
+          box: { x0: xs[0], x1: xs[1], y0: ly - 12, y1: ly + (val && !one ? 18 : 4) } };
+      };
+      var sx = p[0] + Math.cos(tw) * 16 + (anc === 'start' ? r : anc === 'end' ? -r : 0);
+      var sy = function (val) { return p[1] + Math.sin(tw) * 10 + (val ? -2 : 4); };
+      // above the node, a two-line label's name sits one line higher
+      var ay = function (two) { return top ? p[1] - r - 8 - (two ? 15 : 0) : p[1] + r + 16; };
+      var tries = [];
+      [full, ''].forEach(function (val) {
+        if (val === '' && !full && tries.length) return;
+        if (anc !== 'middle') {
+          tries.push(spot(sx, sy(val), anc, false, val));
+          tries.push(spot(sx, sy(val), anc, true, val));
+          [12, -12, 24, -24].forEach(function (d) { tries.push(spot(sx, sy(val) + (top ? -d : d), anc, false, val)); });
+        }
+        var mid = [spot(p[0], ay(false), 'middle', true, val), spot(p[0], ay(true), 'middle', false, val)];
+        // Along the flat top and bottom a label straight over its node reads
+        // as that node's; at the sides it goes beside.
+        if (Math.abs(Math.sin(tw)) > 0.8) tries.splice.apply(tries, [tries.length - (anc !== 'middle' ? 6 : 0), 0].concat(mid));
+        else tries.push.apply(tries, mid);
+      });
+      return { a: a, i: i, p: p, r: r, t: B.t, tries: tries };
+    });
+    // The heaviest and the focused area choose first.
+    var order = lay.slice().sort(function (x, y) {
+      var fx = fk.type === 'area' && fk.key === x.a.key ? 1 : 0, fy = fk.type === 'area' && fk.key === y.a.key ? 1 : 0;
+      return fy - fx || (y.a.kind === 'blind' ? 0 : 1) - (x.a.kind === 'blind' ? 0 : 1) || (y.a.r || 0) - (x.a.r || 0) || x.i - y.i;
+    });
+    // With no free spot, the one that covers least of what is already there.
+    var best = function (list) { return list.filter(function (c) { return free(c.box); })[0] || list.slice().sort(function (x, y) { return cover(x.box) - cover(y.box); })[0]; };
+    var set = function (L, c) { L.lx = c.lx; L.ly = c.ly; L.anc = c.anc; L.one = c.one; L.val = c.val; L.box = c.box; };
+    // First every NAME gets a place, so a heavy reading can never take the
+    // only spot a neighbour's name had; then each reading is added where it
+    // still fits, and is left to the node's aria-label where it does not.
+    order.forEach(function (L) {
+      set(L, best(L.tries.filter(function (c) { return !c.val; })));
+      placed.push(L.box);
+      L.name = shortLabel(L.a.label);
+    });
+    order.forEach(function (L) {
+      var withVal = L.tries.filter(function (c) { return c.val; });
+      if (!withVal.length) return;
+      var k = placed.indexOf(L.box);
+      placed.splice(k, 1);
+      var c = withVal.filter(function (x) { return free(x.box); })[0];
+      if (c) set(L, c);
+      placed.push(L.box);
+    });
     s.appendChild(sv('ellipse', {
       cx: g.cx, cy: g.cy, rx: g.rx, ry: g.ry, class: 'tr-track', 'aria-hidden': 'true'
     }));
