@@ -29,6 +29,9 @@
 //   SNAPCHAT_SYNC_MUTATION=nullover   a null refresh token overwrites the stored one
 //   SNAPCHAT_SYNC_MUTATION=flatonly   only the account's own timeseries is read, so a
 //                                     breakdown request finds no days at all
+//   SNAPCHAT_SYNC_MUTATION=okstatus   Snap's own request_status verdict is not read
+//   SNAPCHAT_SYNC_MUTATION=shapeonly  the account fallback keys on the breakdown KEY
+//                                     being present rather than on days being in it
 //
 // Run: node --test scripts/tests/snapchat-ads-sync.test.mjs
 import test from 'node:test';
@@ -73,6 +76,12 @@ async function loadCore() {
     '    return { saved: false, attempts: tries, error: message };',
   );
   if (MUT === 'noretry') sub('    if (!rotatedRefreshToken) break;', '    break;');
+  if (MUT === 'okstatus') sub(
+    "      const requestStatus = String(data?.request_status ?? '').toUpperCase();",
+    '      const requestStatus = \'SUCCESS\';');
+  if (MUT === 'shapeonly') sub(
+    '        if (!series.some((x) => (x.points?.length ?? 0) > 0)) {',
+    '        if (!series.length) {');
   if (MUT === 'flatonly') sub(
     '        if (!series.length) series.push({ id: stat.id, points: stat.timeseries });',
     '        series.length = 0; series.push({ id: stat.id, points: stat.timeseries });');
@@ -105,7 +114,15 @@ const conn = (over = {}) => ({
 /** Records every request. `statsPages` keys a chunk's start_time date to how
  *  many pages it has; `refuseConversions` makes Snap answer the rich field set
  *  with a 400, the way an account with no pixel does. */
-function fakeSnap({ statsPages = {}, refuseConversions = false, campaigns = 'ok', accountTimezone = null } = {}) {
+function fakeSnap({
+  statsPages = {}, refuseConversions = false, campaigns = 'ok', accountTimezone = null,
+  // Snap's own verdict, sent WITH HTTP 200: `requestStatus` for the whole
+  // request, `subStatus` for one entry of it.
+  requestStatus = null, subStatus = null,
+  // A breakdown that answers with entities carrying no days, while the account
+  // stat carries its own: the fallback must still find the days.
+  emptyBreakdown = false,
+} = {}) {
   const calls = [];
   globalThis.fetch = async (url, opts = {}) => {
     const u = new URL(String(url));
@@ -160,14 +177,18 @@ function fakeSnap({ statsPages = {}, refuseConversions = false, campaigns = 'ok'
        * series. */
       const hasBreakdown = !!u.searchParams.get('breakdown');
       const body = {
-        request_status: 'SUCCESS',
+        request_status: requestStatus || 'SUCCESS',
+        ...(requestStatus ? { debug_message: 'the request was refused' } : {}),
         timeseries_stats: [{
-          sub_request_status: 'SUCCESS',
+          sub_request_status: subStatus || 'SUCCESS',
           timeseries_stat: hasBreakdown
             ? {
               id: 'aa-0001', type: 'AD_ACCOUNT', granularity: 'DAY',
+              ...(emptyBreakdown ? { timeseries: points } : {}),
               breakdown_stats: {
-                campaign: [{ id: 'c-1', type: 'CAMPAIGN', granularity: 'DAY', timeseries: points }],
+                campaign: emptyBreakdown
+                  ? [{ id: 'c-1', type: 'CAMPAIGN', granularity: 'DAY', timeseries: [] }]
+                  : [{ id: 'c-1', type: 'CAMPAIGN', granularity: 'DAY', timeseries: points }],
               },
             }
             : { id: 'aa-0001', type: 'AD_ACCOUNT', granularity: 'DAY', timeseries: points },
@@ -570,4 +591,33 @@ await test('an answer with no breakdown keeps working, and is the account’s ow
   assert.equal(rows.length, 1);
   assert.equal(rows[0].campaignId, 'aa-0001', 'without a breakdown the series is the account’s own');
   assert.ok(calls.some((c) => c.kind === 'stats'));
+});
+
+/* Snap's own verdict arrives WITH HTTP 200, so nothing throws on it.
+ * Unread, a refused request parsed as an answer with no days in it and the
+ * connection was stamped ok -- the same silent zero, by a second route. */
+await test('a refusal Snap sends with HTTP 200 fails the sync rather than importing nothing', async () => {
+  fakeSnap({ requestStatus: 'ERROR' });
+  await assert.rejects(
+    () => fetchSnapchatAdsRows(conn(), { startDate: '2026-12-01', endDate: '2026-12-01' }, { pauseMs: 0 }),
+    /request_status ERROR/,
+  );
+});
+
+await test('one refused entry of an otherwise fine answer is not read as no days', async () => {
+  fakeSnap({ subStatus: 'ERROR' });
+  await assert.rejects(
+    () => fetchSnapchatAdsRows(conn(), { startDate: '2026-12-01', endDate: '2026-12-01' }, { pauseMs: 0 }),
+    /sub_request_status ERROR/,
+  );
+});
+
+await test('a breakdown that carries no days falls back to the account’s own series', async () => {
+  fakeSnap({ emptyBreakdown: true });
+  const { rows } = await fetchSnapchatAdsRows(
+    conn(), { startDate: '2026-12-01', endDate: '2026-12-01' }, { pauseMs: 0 },
+  );
+  assert.equal(rows.length, 1, 'the days are found, not skipped because a breakdown key existed');
+  assert.equal(rows[0].campaignId, 'aa-0001');
+  assert.equal(rows[0].spend, 25.5);
 });

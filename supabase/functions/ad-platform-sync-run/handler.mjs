@@ -314,7 +314,10 @@ export function createHandler({
             // Carries a PARTIAL import's warning, same as the nightly's: a run
             // that wrote real spend but could not read every metric is a
             // success whose shortfall must still be on the record.
-            last_sync: syncOutcome({ at: result.synced_at, ok: true, warning: result.warning || null }),
+            last_sync: syncOutcome({
+              at: result.synced_at, ok: true, warning: result.warning || null,
+              rowsWritten: result.kpi_rows_upserted,
+            }),
           },
           updated_at: now().toISOString(),
         })

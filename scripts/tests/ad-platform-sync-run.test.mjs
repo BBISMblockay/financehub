@@ -9,7 +9,7 @@
  *   no-rls-check | no-account-check | no-clamp | job-not-failed |
  *   unchecked-token | unchecked-meta | unchecked-job-success | silent-unrecorded |
  *   no-act-prefix | google-env-for-meta | no-fail-stamp | stale-success |
- *   unclassified-failure
+ *   unclassified-failure | zero-not-noted
  */
 import assert from 'node:assert/strict';
 import { withAdSyncLease } from '../lib/ad-sync-lease.mjs';
@@ -40,7 +40,9 @@ const MUTATIONS = {
   // A manual failure stores no client_block, so the card offers a Retry for
   // an account only its owner can fix.
   'unclassified-failure': ['const clientBlock = clientSideReason?.(message) ?? null;', 'const clientBlock = null;'],
-  'stale-success': ['            last_sync: syncOutcome({ at: result.synced_at, ok: true, warning: result.warning || null }),\n', ''],
+  'stale-success': ['            last_sync: syncOutcome({\n              at: result.synced_at, ok: true, warning: result.warning || null,\n              rowsWritten: result.kpi_rows_upserted,\n            }),\n', ''],
+  // A successful run that wrote nothing stops saying so on the card.
+  'zero-not-noted': ['              rowsWritten: result.kpi_rows_upserted,\n', ''],
 };
 assert.ok(mutation === '' || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 
@@ -132,7 +134,7 @@ const req = (body, jwt = 'good-jwt') => new Request('https://x/functions/v1/ad-p
 
 // Google, answered in the shapes the core reads.
 const googleCalls = [];
-function fakeGoogle({ adsStatus = 200 } = {}) {
+function fakeGoogle({ adsStatus = 200, rows = null } = {}) {
   googleCalls.length = 0;
   globalThis.fetch = async (url, opts = {}) => {
     googleCalls.push({ url: String(url), method: opts.method, body: opts.body });
@@ -141,7 +143,9 @@ function fakeGoogle({ adsStatus = 200 } = {}) {
     }
     if (String(url).includes('googleAds:search')) {
       if (adsStatus !== 200) return new Response('{"error":{"message":"PERMISSION_DENIED"}}', { status: adsStatus });
-      return new Response(JSON.stringify({ results: [
+      // `rows: []` is a vendor that answered and had nothing to say -- the
+      // shape that used to read as a finished import.
+      return new Response(JSON.stringify({ results: rows ?? [
         { customer: { id: '1234567890', descriptiveName: 'Demo' }, campaign: { id: '11', name: 'Brand' },
           segments: { date: '2026-09-28' }, metrics: { impressions: '100', clicks: '7', costMicros: '2500000', conversions: 1, conversionsValue: 40 } },
         { customer: { id: '1234567890', descriptiveName: 'Demo' }, campaign: { id: '11', name: 'Brand' },
@@ -518,6 +522,21 @@ await test('a sync that succeeds clears the failure the page is showing', async 
   assert.equal(stamped.meta.last_sync.ok, true);
   assert.equal(stamped.meta.last_sync.error, undefined,
     'a success must not keep the old error text, or the card goes on saying the feed is broken');
+});
+
+await test('a run that wrote nothing leaves that on the card, not a healthy row', async () => {
+  /* The run reached the vendor and did not fail, so this is not the error
+     stamp -- but a healthy card over an account with real spend is how a
+     broken import stays invisible. The toast only appears on a manual Sync
+     now and only for fifteen seconds; the stamp is what the card reads. */
+  fakeGoogle({ rows: [] });
+  const db = makeDb({ rows: [adsConn()], visibleIds: ['c-ads'] });
+  const res = await handlerFor(db)(req({ connection_id: 'c-ads' }));
+  assert.equal(res.status, 200);
+  const stamped = db.tables.ad_platform_connections.find((r) => r.id === 'c-ads');
+  assert.equal(stamped.meta.last_sync.ok, true, 'it is a warning, not a failure: a retry stays on offer');
+  assert.match(stamped.meta.last_sync.warning || '', /no daily rows/,
+    'zero rows is on the record, so the card can say so');
 });
 
 await test('a manual failure the CLIENT owns is classified, as the nightly classifies it', async () => {
