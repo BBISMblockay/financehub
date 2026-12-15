@@ -133,9 +133,9 @@ const MUTATIONS = {
   // The logo pushed off the centre.
   logoaside: ['/today-ring.js', "x: g.cx - lw / 2, y: g.cy - lh / 2", "x: g.cx - lw / 2, y: g.cy - g.ry"],
   // The ring's height kept to a floor taller than the band leaves it.
-  ringfloor: ['/today-ring.js', 'ry: Math.max(40, Math.min(h / 2 - 56, 330))', 'ry: Math.max(70, Math.min(h / 2 - 34, 330))'],
+  ringfloor: ['/today-ring.js', 'ry: Math.max(44, Math.min(h / 2 - 46, 330))', 'ry: Math.max(70, Math.min(h / 2 - 12, 330))'],
   // The work drawn under the ring again, not below it.
-  workinring: ['/today-canvas.css', 'grid-template-rows: minmax(200px, 44%) minmax(0, 1fr); }', 'grid-template-rows: 1fr; } .tc-field > * { grid-area: 1 / 1; }'],
+  workinring: ['/today-canvas.css', 'grid-template-rows: minmax(240px, 50%) minmax(0, 1fr); }', 'grid-template-rows: 1fr; } .tc-field > * { grid-area: 1 / 1; }'],
   // The logo read for any workspace, not the one being shown.
   logoother: ['/today-canvas.js', ".select('logo_url').eq('company_entity_id', S.company.id).maybeSingle()", ".select('logo_url').limit(1).maybeSingle()"],
   // A typed question sent off to the Ask SILO page instead of answered here.

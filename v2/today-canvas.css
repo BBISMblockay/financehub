@@ -63,7 +63,7 @@
 .tc-pop-foot { font-size: 10.5px; color: var(--bcn-ink-3); padding: 8px 11px 4px; }
 
 /* -------------------------------------------------------------- the field */
-.tc-field { position: relative; flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(200px, 44%) minmax(0, 1fr); }
+.tc-field { position: relative; flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(240px, 50%) minmax(0, 1fr); }
 .tc-ringhost {
   position: relative; min-height: 0;
   background: radial-gradient(ellipse 90% 75% at 50% 52%, color-mix(in oklab, var(--bcn-sunken) 45%, transparent), transparent 68%);
@@ -96,7 +96,7 @@
 .tc-focus-top { display: flex; gap: 18px; align-items: flex-start; }
 .tc-focus-top .tc-headline { flex: 1; }
 .tc-headline {
-  font-size: clamp(20px, 1.8vw, 26px); line-height: 1.22; letter-spacing: -.018em; font-weight: 600;
+  font-size: clamp(19px, 1.5vw, 23px); line-height: 1.24; letter-spacing: -.018em; font-weight: 600;
   color: var(--bcn-ink); margin: 0 0 18px; text-wrap: balance;
 }
 .tc-trade { color: var(--bcn-ink-3); font-weight: 500; }
@@ -442,6 +442,11 @@
 .ts-loop--strip .ts-st--none .ts-n, .ts-loop--strip .ts-st--done .ts-n { font-size: 13px; }
 @media (min-width: 761px) and (max-height: 760px) {
   .tc-focus .tc-headline { font-size: 20px; }
+  /* a short window keeps its room for the work under the ring */
+  .tc-field { grid-template-rows: minmax(230px, 46%) minmax(0, 1fr); }
+}
+@media (min-width: 761px) and (max-height: 680px) {
+  .tc-field { grid-template-rows: minmax(200px, 44%) minmax(0, 1fr); }
 }
 .tr-co { font: 700 22px var(--bcn-font); fill: var(--bcn-ink-4); letter-spacing: -.01em; }
 .tr-ic { fill: none; stroke: var(--bcn-ink-2); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
@@ -455,7 +460,7 @@
  * headline; and the evidence keeps a floor of height, so a long sentence
  * never squeezes it to a sliver. */
 .tc-focus .tc-trade { display: block; font-size: 15px; line-height: 1.4; letter-spacing: 0; margin-top: 6px; }
-.tc-focus .tc-headline--long { font-size: clamp(18px, 1.45vw, 21px); }
+.tc-headline--long, .tc-focus .tc-headline--long { font-size: clamp(17px, 1.25vw, 19px); }
 .tc-focus .tc-headline { margin-bottom: 12px; }
 /* Under the ring the press and its alternatives keep to one line: the
    alternatives give up width, the press never does. */
