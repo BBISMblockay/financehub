@@ -1,4 +1,6 @@
-## 2026-12-15 — Affiliate Studio: one People list, an Overview, and a Program switcher
+## 2026-12-15 — Affiliate Studio (testing): one People list, an Overview, and a Program switcher
+
+- Ships BESIDE today's Studio, at `/v2/affiliates/studio-next.html` (not in the nav). `/v2/affiliates/index.html` is unchanged. Files: `studio-next.html`, `studio-next.js`, `studio-next-core.js`; suite `v2/tests/browser/affiliate-studio-next.test.js`. A Gmail sign-in started there returns to today's Studio.
 
 - The header carries a **Program** switcher (default All programs); Ask SILO moved behind the header's ···.
 - Tabs are Overview · People · Money · Share · Settings. Outreach (Message queue), Records and the program report open from People's ··· (Overview links back); every old list is still there.

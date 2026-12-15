@@ -1,4 +1,4 @@
-// Affiliate Studio's one People list (v2/affiliates/studio-core.js): which
+// Affiliate Studio's one People list (v2/affiliates/studio-next-core.js): which
 // stage a person is at, that a person who joined is shown once, what touched
 // them last, and what the row's one button does.
 //
@@ -34,7 +34,7 @@ const MUTS = {
   samekey: ['key: prospect && prospect.program_id === a.program_id ? prospect.id : a.id', 'key: prospect ? prospect.id : a.id'],
   applypitch: ["row.prospect?.source === 'applied' && row.email ?", "false ?"],
 };
-const src = new URL('../../v2/affiliates/studio-core.js', import.meta.url);
+const src = new URL('../../v2/affiliates/studio-next-core.js', import.meta.url);
 let modUrl = src.href;
 if (MUT) {
   const [from, to] = MUTS[MUT] || [];
