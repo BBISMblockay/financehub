@@ -218,7 +218,16 @@ async function syncConnection(connection) {
       const meta = {
         ...(connection.meta || {}),
         last_sync_at: result.synced_at,
-        last_sync: syncOutcome({ at: result.synced_at, ok: true }),
+        // Search Console's grain is site/page/query, not campaign, so its
+        // "wrote nothing" is the sum of its two row counts -- but it is the
+        // same silent zero, and leaving it out would have made the stamp
+        // platform-agnostic everywhere except the one path that does not
+        // share runConnectionSync.
+        last_sync: syncOutcome({
+          at: result.synced_at,
+          ok: true,
+          rowsWritten: (result.page_rows_upserted || 0) + (result.query_rows_upserted || 0),
+        }),
         client_side_block: null,
       };
       await supabase

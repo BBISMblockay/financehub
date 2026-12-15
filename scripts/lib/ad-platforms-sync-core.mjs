@@ -3146,7 +3146,18 @@ export async function fetchSnapchatAdsRows(connection, window, {
     // Where this chunk's rows begin, so a fall can throw away the pages read
     // under the richer set before the same days are read again without
     // purchases. See the truncate below.
-    const chunkFrom = rows.length;
+    // The breakdown's rows and the ad account's own rows are kept APART for
+    // the whole chunk and only one set is kept, because the fallback below is
+    // decided per PAGE while the answer is paged (limit 200). An account with
+    // more than 200 campaigns can answer page 1 with real per-campaign days
+    // and a later page with 200 campaigns that had no delivery; a per-page
+    // fallback then adds the ACCOUNT's own daily totals beside page 1's
+    // per-campaign rows for the same days, under a different row_hash, and
+    // anything summing marketing_kpis_daily by account and day counts the
+    // spend twice. So: if ANY breakdown entity in this chunk had days, the
+    // account series is dropped.
+    const fromBreakdown = [];
+    const fromAccount = [];
 
     while (url) {
       let data;
@@ -3172,8 +3183,11 @@ export async function fetchSnapchatAdsRows(connection, window, {
           // for days the narrow re-read will report again without any, and
           // dedupeOnConflictKey keeps the LAST row for a conflict key, so
           // leaving them in hands the upsert the zeros. Dropping them means
-          // the whole chunk is stored from one field set, consistently.
-          rows.length = chunkFrom;
+          // the whole chunk is stored from one field set, consistently. The
+          // chunk's rows are still in the two sinks below, not in `rows`, so
+          // emptying the sinks is what drops them.
+          fromBreakdown.length = 0;
+          fromAccount.length = 0;
           url = statsUrl(SNAPCHAT_FIELD_SETS[fieldSetIndex]);
           continue;
         }
@@ -3242,16 +3256,18 @@ export async function fetchSnapchatAdsRows(connection, window, {
         // breakdown that answers with entities carrying no `timeseries` would
         // otherwise count as "the breakdown shape was found", skip the
         // account's own series, and yield nothing -- the same invisible
-        // failure, one level down.
+        // failure, one level down. Both sets are collected; which one is kept
+        // is settled once, at the end of the chunk.
         if (!series.some((x) => (x.points?.length ?? 0) > 0)) {
-          series.push({ id: stat.id, points: stat.timeseries });
+          series.push({ id: stat.id, points: stat.timeseries, account: true });
         }
 
-        for (const { id: entityId, points } of series) {
+        for (const { id: entityId, points, account } of series) {
+        const sink = account ? fromAccount : fromBreakdown;
         const campaignId = entityId == null ? null : String(entityId);
         for (const point of points ?? []) {
           const m = point?.stats ?? {};
-          rows.push({
+          sink.push({
             accountId: String(adAccountId),
             accountName: connection.display_name ?? null,
             // start_time already carries the account's own offset, so its
@@ -3284,6 +3300,8 @@ export async function fetchSnapchatAdsRows(connection, window, {
       url = data?.paging?.next_link || null;
       if (url && pauseMs) await sleep(pauseMs);
     }
+
+    rows.push(...(fromBreakdown.length ? fromBreakdown : fromAccount));
 
     s = new Date(lastDay.getTime() + 86400000);
     if (s <= endAll && pauseMs) await sleep(pauseMs);
@@ -3713,7 +3731,13 @@ export function syncOutcome({ at, ok, error = null, clientBlock = null, warning 
   if (ok && rowsWritten != null && Number(rowsWritten) === 0) {
     const zero = 'no daily rows were returned for this window — either no delivery in those days,'
       + ' or an import that needs looking at';
-    warning = warning ? `${warning}; ${zero}` : zero;
+    // PREPENDED, not appended: scrubSyncError ends in a 300-character slice,
+    // and the Snapchat conversion-refusal warning alone runs to about 262 of
+    // them (it quotes up to 160 characters of the provider's error). Appended,
+    // the case most worth reading -- an account that both refuses conversion
+    // fields AND returned nothing -- would store this notice cut off
+    // mid-sentence, or lose it entirely behind a long Amazon ad-product list.
+    warning = warning ? `${zero}; ${warning}` : zero;
   }
   // A run can SUCCEED and still have imported less than it was asked for: an
   // Amazon ad product that failed, a Snapchat account that refuses conversion

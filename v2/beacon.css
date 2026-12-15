@@ -977,7 +977,13 @@ table.bcn-table {
    Onboarding, PO Report, Ask SILO, Connect AI, Windsor test and the Shopify
    install script -- with no rule to match, so every one of those notices
    rendered as the bare bar: a caution read exactly like a neutral line. No new
-   token: --bcn-warn is the one the pills and dots already use. */
+   token: --bcn-warn is the one the pills and dots already use.
+
+   It also reaches Affiliate Studio, which writes `bcn-status bcn-status--warn`
+   onto inline <span>/<p> elements inside its rows (studio.js, studio-next.js)
+   rather than through setStatus. Those cautions were colourless too, and now
+   carry the same tint -- intended, since the class is what says "caution", but
+   worth knowing before reading a Studio screenshot as a regression. */
 .bcn-status--warn { background: color-mix(in srgb, var(--bcn-warn) 14%, transparent); color: var(--bcn-warn); }
 .bcn-status[hidden] { display: none; }
 

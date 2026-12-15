@@ -27,6 +27,7 @@
 //   SNAPCHAT_SYNC_MUTATION=losttoken  a failed rotated-token write is swallowed
 //   SNAPCHAT_SYNC_MUTATION=noretry    a rotated-token write is never retried
 //   SNAPCHAT_SYNC_MUTATION=nullover   a null refresh token overwrites the stored one
+//   SNAPCHAT_SYNC_MUTATION=pagefall  the account series is taken per page, not per chunk
 //   SNAPCHAT_SYNC_MUTATION=flatonly   only the account's own timeseries is read, so a
 //                                     breakdown request finds no days at all
 //   SNAPCHAT_SYNC_MUTATION=okstatus   Snap's own request_status verdict is not read
@@ -43,54 +44,84 @@ import path from 'node:path';
 const MUT = process.env.SNAPCHAT_SYNC_MUTATION || '';
 const libUrl = new URL('../lib/ad-platforms-sync-core.mjs', import.meta.url);
 
-async function loadCore() {
-  let src = fs.readFileSync(libUrl, 'utf8');
+// EVERY pattern is asserted on EVERY run, not just the selected mutation's.
+// A mutation whose pattern has drifted off the source exits non-zero for that
+// reason alone, and the CI loop reads any non-zero exit as "the guard is
+// tested" -- so a vacuous mutation looks exactly like a working one. That is
+// how `flatonly` went stale within one PR of being written. The run-handler
+// suite has checked all of them since #1224; this is the same loop.
+const MUTATIONS = [
+  'micros', 'valuemicros', 'chunk', 'gap', 'endexclusive', 'paging', 'utcday',
+  'quietfall', 'swipes', 'dstnoon', 'fieldany', 'keeprich', 'losttoken',
+  'noretry', 'nullover', 'flatonly', 'okstatus', 'shapeonly', 'pagefall',
+];
+
+function mutate(src, mut) {
   const sub = (from, to) => {
-    assert.ok(src.includes(from), `mutation ${MUT}: pattern missing`);
+    assert.ok(src.includes(from), `mutation ${mut}: pattern missing`);
     src = src.split(from).join(to);
   };
-  if (MUT === 'micros') sub('  return Number.isFinite(n) ? n / 1e6 : 0;', '  return Number.isFinite(n) ? n : 0;');
-  if (MUT === 'valuemicros') sub('conversionValue: snapchatMicros(m.conversion_purchases_value),', 'conversionValue: m.conversion_purchases_value,');
-  if (MUT === 'chunk') sub('export const SNAPCHAT_DAY_CHUNK_DAYS = 30;', 'export const SNAPCHAT_DAY_CHUNK_DAYS = 400;');
-  if (MUT === 'gap') sub('    s = new Date(lastDay.getTime() + 86400000);', '    s = new Date(lastDay.getTime() + 2 * 86400000);');
+  if (mut === 'micros') sub('  return Number.isFinite(n) ? n / 1e6 : 0;', '  return Number.isFinite(n) ? n : 0;');
+  if (mut === 'valuemicros') sub('conversionValue: snapchatMicros(m.conversion_purchases_value),', 'conversionValue: m.conversion_purchases_value,');
+  if (mut === 'chunk') sub('export const SNAPCHAT_DAY_CHUNK_DAYS = 30;', 'export const SNAPCHAT_DAY_CHUNK_DAYS = 400;');
+  if (mut === 'gap') sub('    s = new Date(lastDay.getTime() + 86400000);', '    s = new Date(lastDay.getTime() + 2 * 86400000);');
   // end_time is EXCLUSIVE. Taking it as inclusive drops the last day of every
   // chunk -- a mutation, not a hang, unlike moving the chunk cursor backwards
   // (which never terminates and is why that one is not here).
-  if (MUT === 'endexclusive') sub('const endTime = snapchatDayBoundary(isoDateOnly(addDays(lastDay, 1)), timeZone);', 'const endTime = snapchatDayBoundary(isoDateOnly(lastDay), timeZone);');
-  if (MUT === 'paging') sub("      url = data?.paging?.next_link || null;", '      url = null;');
-  if (MUT === 'utcday') sub("  const sign = offset < 0 ? '-' : '+';", "  return `${day}T00:00:00+00:00`;\n  const sign = offset < 0 ? '-' : '+';");
+  if (mut === 'endexclusive') sub('const endTime = snapchatDayBoundary(isoDateOnly(addDays(lastDay, 1)), timeZone);', 'const endTime = snapchatDayBoundary(isoDateOnly(lastDay), timeZone);');
+  if (mut === 'paging') sub("      url = data?.paging?.next_link || null;", '      url = null;');
+  if (mut === 'utcday') sub("  const sign = offset < 0 ? '-' : '+';", "  return `${day}T00:00:00+00:00`;\n  const sign = offset < 0 ? '-' : '+';");
   // The fault the two-pass solve exists to prevent: one sample, taken at an
   // arbitrary hour of the date, which is the wrong side of a transition.
-  if (MUT === 'dstnoon') sub(
+  if (mut === 'dstnoon') sub(
     '  let offset = zoneOffsetMinutes(new Date(utcMidnight), timeZone);\n'
     + '  offset = zoneOffsetMinutes(new Date(utcMidnight - offset * 60000), timeZone);',
     '  const offset = zoneOffsetMinutes(new Date(utcMidnight + 12 * 3600000), timeZone);',
   );
-  if (MUT === 'fieldany') sub(
+  if (mut === 'fieldany') sub(
     'if (fieldSetIndex + 1 < SNAPCHAT_FIELD_SETS.length && snapchatFieldRefusal(err)) {',
     'if (fieldSetIndex + 1 < SNAPCHAT_FIELD_SETS.length) {',
   );
-  if (MUT === 'keeprich') sub('          rows.length = chunkFrom;\n', '');
-  if (MUT === 'losttoken') sub(
+  if (mut === 'keeprich') sub(
+    '          fromBreakdown.length = 0;\n          fromAccount.length = 0;\n', '');
+  if (mut === 'losttoken') sub(
     '    throw new Error(`Could not save the rotated refresh token: ${message}`);',
     '    return { saved: false, attempts: tries, error: message };',
   );
-  if (MUT === 'noretry') sub('    if (!rotatedRefreshToken) break;', '    break;');
-  if (MUT === 'okstatus') sub(
+  if (mut === 'noretry') sub('    if (!rotatedRefreshToken) break;', '    break;');
+  if (mut === 'okstatus') sub(
     "      const requestStatus = String(data?.request_status ?? '').toUpperCase();",
     '      const requestStatus = \'SUCCESS\';');
-  if (MUT === 'shapeonly') sub(
+  // The account series taken per PAGE instead of per chunk: a paged answer
+  // whose tail page has no campaign days then adds the ad account's own
+  // totals beside page 1's real per-campaign rows for the same days.
+  if (mut === 'pagefall') sub(
+    '    rows.push(...(fromBreakdown.length ? fromBreakdown : fromAccount));',
+    '    rows.push(...fromBreakdown, ...fromAccount);');
+  if (mut === 'shapeonly') sub(
     '        if (!series.some((x) => (x.points?.length ?? 0) > 0)) {',
     '        if (!series.length) {');
-  if (MUT === 'flatonly') sub(
-    '        if (!series.length) series.push({ id: stat.id, points: stat.timeseries });',
-    '        series.length = 0; series.push({ id: stat.id, points: stat.timeseries });');
-  if (MUT === 'nullover') sub(
+  // Only the account's own timeseries is read -- the shape the parser wrongly
+  // assumed until 2026-12-15, which imported a live account as zero rows.
+  if (mut === 'flatonly') sub(
+    '        const breakdowns = stat.breakdown_stats;',
+    '        const breakdowns = null;');
+  if (mut === 'nullover') sub(
     '        ...(rotatedRefreshToken ? { refresh_token: rotatedRefreshToken } : {}),',
     '        refresh_token: rotatedRefreshToken,',
   );
-  if (MUT === 'quietfall') sub("          warnings.push('conversion metrics not available for this ad account,'", "          if (false) warnings.push('conversion metrics not available for this ad account,'");
-  if (MUT === 'swipes') sub('            clicks: m.swipes,', '            clicks: m.clicks,');
+  if (mut === 'quietfall') sub("          warnings.push('conversion metrics not available for this ad account,'", "          if (false) warnings.push('conversion metrics not available for this ad account,'");
+  if (mut === 'swipes') sub('            clicks: m.swipes,', '            clicks: m.clicks,');
+  return src;
+}
+
+async function loadCore() {
+  let src = fs.readFileSync(libUrl, 'utf8');
+  for (const name of MUTATIONS) mutate(src, name);
+  if (MUT) {
+    assert.ok(MUTATIONS.includes(MUT), `unknown mutation ${MUT}`);
+    src = mutate(src, MUT);
+  }
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'snapchat-ads-sync-'));
   src = src.replace("'./shopify-sync-core.mjs'", `'${new URL('./shopify-sync-core.mjs', libUrl).href}'`);
   const file = path.join(dir, 'ad-platforms-sync-core.mjs');
@@ -122,6 +153,10 @@ function fakeSnap({
   // A breakdown that answers with entities carrying no days, while the account
   // stat carries its own: the fallback must still find the days.
   emptyBreakdown = false,
+  // A paged answer whose LAST page carries campaigns with no days while the
+  // account stat carries its own: page 1 has the real per-campaign rows, so
+  // the account series must not be taken on the strength of the tail page.
+  emptyBreakdownTail = false,
 } = {}) {
   const calls = [];
   globalThis.fetch = async (url, opts = {}) => {
@@ -184,9 +219,10 @@ function fakeSnap({
           timeseries_stat: hasBreakdown
             ? {
               id: 'aa-0001', type: 'AD_ACCOUNT', granularity: 'DAY',
-              ...(emptyBreakdown ? { timeseries: points } : {}),
+              ...(emptyBreakdown || (emptyBreakdownTail && page === pages)
+                ? { timeseries: points } : {}),
               breakdown_stats: {
-                campaign: emptyBreakdown
+                campaign: emptyBreakdown || (emptyBreakdownTail && page === pages)
                   ? [{ id: 'c-1', type: 'CAMPAIGN', granularity: 'DAY', timeseries: [] }]
                   : [{ id: 'c-1', type: 'CAMPAIGN', granularity: 'DAY', timeseries: points }],
               },
@@ -620,4 +656,22 @@ await test('a breakdown that carries no days falls back to the account’s own s
   assert.equal(rows.length, 1, 'the days are found, not skipped because a breakdown key existed');
   assert.equal(rows[0].campaignId, 'aa-0001');
   assert.equal(rows[0].spend, 25.5);
+});
+
+await test('a tail page with no campaign days does not add the account\'s own rows beside page 1\'s', async () => {
+  // Snap pages the stats answer at limit=200. An account with more than 200
+  // campaigns can answer page 1 with real per-campaign days and the next page
+  // with campaigns that had no delivery in the chunk -- and the ad account
+  // stat carries its own daily totals. Taken per page, those totals land
+  // beside page 1's per-campaign rows for the SAME days under a different
+  // row_hash, and anything summing marketing_kpis_daily by account and day
+  // counts the spend twice. The fallback is settled once per chunk instead.
+  fakeSnap({ statsPages: { '2026-12-01': 2 }, emptyBreakdownTail: true });
+  const { rows } = await fetchSnapchatAdsRows(
+    conn(), { startDate: '2026-12-01', endDate: '2026-12-01' }, { pauseMs: 0 },
+  );
+  assert.deepEqual([...new Set(rows.map((r) => r.campaignId))], ['c-1'],
+    'the ad account id must not appear as a campaign beside the real campaigns');
+  assert.equal(rows.filter((r) => r.day === '2026-12-01').length, 1,
+    'one row for that day, not the campaign row plus the account total');
 });
