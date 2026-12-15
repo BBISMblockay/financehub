@@ -3877,7 +3877,23 @@
         if (res.ok && data.ok) {
           const w = data.window || {};
           const rest = data.nightly_only?.length ? ` This refreshed campaign totals only. Ad-level and history progress are tracked separately below.` : '';
-          setStatus(`✓ ${label} synced: ${data.kpi_rows_upserted} daily rows for ${w.startDate} to ${w.endDate}. They now show on the Marketing pages.${rest}`, 'pos', 12000);
+          // ZERO ROWS IS NOT A SUCCESS MESSAGE. A run that reached the vendor,
+          // was told nothing, and wrote nothing used to read "✓ synced: 0
+          // daily rows ... They now show on the Marketing pages" -- a tick, a
+          // count of nothing, and a promise about pages that have nothing to
+          // show. It is how a broken import looks exactly like an account with
+          // no spend (Blake, 2026-12-15: Snapchat answered a shape SILO could
+          // not read, and the toast called it done). The run did not fail, so
+          // this is not an error either: it says what happened and what the
+          // two possible reasons are.
+          const n = Number(data.kpi_rows_upserted || 0);
+          if (n > 0) {
+            setStatus(`✓ ${label} synced: ${n} daily rows for ${w.startDate} to ${w.endDate}. They now show on the Marketing pages.${rest}`, 'pos', 12000);
+          } else {
+            setStatus(`${label} returned no daily rows for ${w.startDate} to ${w.endDate}, so nothing changed on the Marketing pages.`
+              + ` That is either an account with no delivery in those days, or an import SILO needs fixing — check the account in ${label} first.${rest}`,
+              'warn', 15000);
+          }
         } else {
           setStatus('✗ Sync failed: ' + adTestAdvice(data.error || `HTTP ${res.status}`), 'neg');
         }
