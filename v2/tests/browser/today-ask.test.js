@@ -67,6 +67,8 @@ const MUTATIONS = {
   // A 25th keep written, then never shown.
   nocapcheck: ['/today-canvas.js', "    if (S.kept.length >= KEPT_MAX) throw", "    if (false) throw"],
   // A kept row whose report holds no query hidden, so it can never come off.
+  // Only the newest 24 loaded, so a row past the cap (a two-tab race) can never come off.
+  loadcap: ['/today-canvas.js', ".order('created_at', { ascending: false }); // every own row", ".order('created_at', { ascending: false }).limit(KEPT_MAX); // every own row"],
   hidebare: ['/today-canvas.js', "    S.kept = r.data.map(function (k) {", "    S.kept = r.data.filter(function (k) { return sqlOf[k.report_id]; }).map(function (k) {"],
 };
 const MUT = process.env.TODAY_ASK_MUTATION || '';
@@ -363,10 +365,10 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await back.close();
 
     // ── 10b: the 24 cap, and a kept row with nothing to re-read ────────
-    R.test('a full Today refuses a 25th keep plainly; a row with no query still shows and comes off', async () => {});
+    R.test('a full Today shows all it holds (two tabs can race past 24), refuses another keep plainly; a row with no query still shows and comes off', async () => {});
     const t3 = BASE();
-    t3.silo_today_kept = Array.from({ length: 24 }, (_, i) => ({ id: 'f' + i, report_id: i === 0 ? 'rnone' : 'r1', area_key: 'sales',
-      title: 'Kept ' + i, created_at: '2026-12-15T0' + (i % 10) + ':00:00Z', created_by: USER, company_entity_id: CO.id }));
+    t3.silo_today_kept = Array.from({ length: 25 }, (_, i) => ({ id: 'f' + i, report_id: i === 0 ? 'rnone' : 'r1', area_key: 'sales',
+      title: 'Kept ' + i, created_at: i === 24 ? '2026-12-01T00:00:00Z' : '2026-12-15T0' + (i % 10) + ':00:00Z', created_by: USER, company_entity_id: CO.id }));
     t3.silo_chat_saved_reports = [{ id: 'r1', queries_run: ['select day, net_sales, net_sales_ly from public.shopify_orders where WEEKSALES'] },
       { id: 'rnone', queries_run: [] }];
     const full = await suite.open('/v2/today.html', t3, { cachedCompany: CO, ready: READY, rpc: RPC,
@@ -375,6 +377,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await full.evaluate(() => document.querySelector('[data-area="sales"]').dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await until(full, () => !!document.querySelector('[data-open-kept="f0"]'));
     R.ok('the row whose report holds no query is listed', true);
+    R.ok('a row past the cap is listed too', await full.evaluate(() => !!document.querySelector('[data-open-kept="f24"]')));
     await askIt(full, 'how did sales do this week vs last year?');
     await until(full, () => !!document.querySelector('[data-ask="done"] [data-keep]'));
     await press(full, '[data-ask] [data-keep]');

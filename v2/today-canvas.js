@@ -2269,7 +2269,7 @@
   async function loadKept() {
     S.kept = [];
     var r = await S.db.from('silo_today_kept').select('id, report_id, area_key, title, created_at')
-      .order('created_at', { ascending: false }).limit(KEPT_MAX);
+      .order('created_at', { ascending: false }); // every own row, even past the cap (two tabs can race past it)
     if (r.error || !r.data || !r.data.length) return;
     var ids = r.data.map(function (k) { return k.report_id; });
     var rep = await S.db.from('silo_chat_saved_reports').select('id, queries_run').in('id', ids);
