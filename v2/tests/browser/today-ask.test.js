@@ -40,6 +40,8 @@ const { createReporter } = require('../lib/assert');
 const R = createReporter('today-ask');
 
 const MUTATIONS = {
+  // The open story put after the hand-offs, where the cap can cut it.
+  openlast: ['/today-canvas.js', "    if (!out.length) return '';", "    out.push(out.shift());\n    if (!out.length) return '';"],
   // The question sent bare, without what Today shows.
   noscreen: ['/today-canvas.js', "if (!d) { var sc = onScreen(); if (sc) asked = q + '\\n\\n' + sc; }", ''],
   // The picture drawn from the last statement whether it ran or not.
@@ -196,6 +198,8 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     // "the 2 breaks in the loop" must mean the breaks on this screen (Blake 2026-12-15).
     R.has(sent0, 'BREAK Sales -> Marketing: 4 in 14 days, nothing linked (4 launches in the next 14 days have nothing linked.)');
     R.has(sent0, 'Money owed: $144,256 in 14 days');
+    // The block is capped: the open story leads it, so it is never what is cut.
+    R.ok('the open story leads the context', sent0.indexOf('Open now: ') > 0 && sent0.indexOf('Open now: ') < sent0.indexOf('BREAK '), sent0);
     R.eq(call.body.async, true, 'deferred delivery, like Ask SILO');
     R.eq(call.body.company_entity_id, CO.id, 'for this company');
     R.ok('with the asker\'s own token', /^Bearer /.test(String(call.headers.Authorization || '')));

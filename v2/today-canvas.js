@@ -2227,6 +2227,10 @@
   function onScreen() {
     var name = function (k) { var r = S.areas.filter(function (x) { return x.area_key === k; })[0]; return r ? (r.label || k) : k; };
     var out = [];
+    // The open story goes first: the whole block is capped, and what the
+    // person is looking at must never be the part that is cut.
+    var c = S.mode === 'story' && current();
+    if (c && c.rows && c.rows[0] && c.rows[0].headline) out.push('Open now: ' + String(c.rows[0].headline).slice(0, 200));
     var tr = trouble();
     if (tr.length) {
       out.push('Hand-offs in the loop that need someone (' + tr.filter(function (x) { return x.s.state === 'break'; }).length + ' breaks):');
@@ -2242,8 +2246,6 @@
     if (read.length) out.push('Areas and their readings: ' + read.join('; ') + '.');
     var blind = m.areas.filter(function (a) { return a.kind === 'blind'; }).map(function (a) { return a.label; });
     if (blind.length) out.push('Nothing watches yet: ' + blind.join(', ') + '.');
-    var c = S.mode === 'story' && current();
-    if (c && c.rows && c.rows[0] && c.rows[0].headline) out.push('Open now: ' + String(c.rows[0].headline).slice(0, 200));
     if (!out.length) return '';
     return ('What the person sees on SILO\'s Today page (the business loop, in order) as they ask:\n' + out.join('\n')).slice(0, 2400);
   }
