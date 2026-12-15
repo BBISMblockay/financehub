@@ -39,6 +39,13 @@ const UNGATED = '22222222-2222-4222-8222-222222222222';
 // so the minute is kept: check 2 still asserts the stored instant to the
 // minute, and a date box still cannot hold it.
 const TRIAL_ENDS_AT = `${new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10)}T20:00:00Z`;
+// The day the admin types in the date-edit check below. It must never be the
+// day the fixture already holds: the page deliberately sends only a date that
+// CHANGED, so typing the stored day sends nothing at all. A hardcoded
+// 2026-12-20 was exactly five days ahead on 2026-12-15, so main went red when
+// the UTC date rolled -- with the setter never called and `new Date(undefined)`
+// reading as 1970, a long way from the thing that broke.
+const NEW_TRIAL_DAY = new Date(Date.now() + 23 * 86400000).toISOString().slice(0, 10);
 
 const COMPANIES = [
   { entity_id: GATED, title: 'Review Workspace', entity_key: 'review-workspace',
@@ -184,16 +191,24 @@ try {
 
   // ── A real date edit still goes through, as end of that day ───────────────
   await openGate(GATED);
-  await page.fill(`${panelFor(GATED)} [data-gate-trial]`, '2026-12-20');
+  assert.notEqual(NEW_TRIAL_DAY, TRIAL_ENDS_AT.slice(0, 10),
+    'this check only means anything if the typed day differs from the stored one');
+  await page.fill(`${panelFor(GATED)} [data-gate-trial]`, NEW_TRIAL_DAY);
   await page.click(`${panelFor(GATED)} [data-gate-save]`);
   await page.waitForFunction(() =>
     globalThis.__gateFixture.calls.filter((c) => c.name === 'billing_set_company_gate').length === 3);
   calls = await setterCalls();
+  assert.ok(calls[2].args.p_trial_ends_at,
+    'a changed date must actually be sent, or the edit silently does nothing');
   const moved = new Date(calls[2].args.p_trial_ends_at);
-  assert.equal(moved.getFullYear(), 2026);
-  assert.equal(moved.getMonth(), 11);
-  assert.ok(moved.getDate() === 20 || moved.getDate() === 21,
-    'the chosen day is still a trial day, wherever the admin is sitting');
+  const [y, m, d] = NEW_TRIAL_DAY.split('-').map(Number);
+  // The page ends the trial at 23:59:59 of the chosen day in the BROWSER's
+  // zone, and the browser Playwright launches inherits this process's, so the
+  // instant is predictable to the second.
+  assert.equal(moved.getTime(), new Date(y, m - 1, d, 23, 59, 59).getTime(),
+    'the chosen day is still a trial day, to its last second');
+  assert.ok(moved.getTime() > new Date(y, m - 1, d, 0, 0, 0).getTime(),
+    'and the deadline never lands before the day the admin chose');
   pass('changing the date moves the deadline to the end of the chosen day');
 
   // ── And the exemption, which is what this control exists for ──────────────
