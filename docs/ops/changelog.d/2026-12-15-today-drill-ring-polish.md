@@ -1,1 +1,3 @@
+## 2026-12-15 — Today: drill list headers and richer ring legibility
+
 | 2026-12-15 | Today | **Drill tables lose the grey matrix header band; the business loop reads a little richer** (`v2/today-canvas.css`, `v2/today-ring.js`). Blake: column headers felt legacy; loops felt bare. Drill `tc-drill-t` headers are now transparent list labels (mono caps, border underline) instead of Beacon matrix `bcn-sunken` sticky rows. Ring band gets a soft surface gradient, a faint track ellipse, and slightly stronger icons/labels — still calm ops, not ornament.
