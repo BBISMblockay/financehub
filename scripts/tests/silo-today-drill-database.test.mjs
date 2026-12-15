@@ -28,10 +28,11 @@ import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
 const CANVAS = new URL('../../supabase/migrations/20261213090000_silo_today_canvas.sql', import.meta.url);
 const MIGRATION = new URL('../../supabase/migrations/20261215060000_silo_today_drill.sql', import.meta.url);
+const MIGRATION2 = new URL('../../supabase/migrations/20261215080000_silo_today_forward_approved_only.sql', import.meta.url);
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_today_drill.sql', import.meta.url);
 
 const MUT = process.env.SILO_TODAY_DRILL_MUTATION || '';
-const MUTS = ['claimclosed', 'claimforwarded', 'claimco', 'claimgrant', 'approvenolog', 'approveanystate', 'approvenogate', 'approveanyco', 'claimwrite', 'claimanyco', 'unconfirmedoffered', 'nullby', 'nokey', 'drillwrite', 'drillco', 'nogate', 'forwardagain', 'approveforwarded', 'paidopen', 'noinbox', 'nullamount'];
+const MUTS = ['unconfirmedgreen', 'forwardunapproved', 'claimunapproved', 'claimclosed', 'claimforwarded', 'claimco', 'claimgrant', 'approvenolog', 'approveanystate', 'approvenogate', 'approveanyco', 'claimwrite', 'claimanyco', 'unconfirmedoffered', 'nullby', 'nokey', 'drillwrite', 'drillco', 'nogate', 'forwardagain', 'approveforwarded', 'paidopen', 'noinbox', 'nullamount'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -45,18 +46,20 @@ function mutate(sql) {
   if (MUT === 'approveanyco') swap("     and p.company_entity_id = public.active_company_id()\n     and coalesce(p.workflow_status", "     and coalesce(p.workflow_status");
   if (MUT === 'claimwrite') swap('revoke insert, update, delete on table public.payment_request_forward_claims from authenticated;', 'grant insert on table public.payment_request_forward_claims to authenticated;');
   if (MUT === 'claimanyco') swap('  using (company_entity_id = public.active_company_id());\nrevoke all on table public.payment_request_forward_claims', '  using (true);\nrevoke all on table public.payment_request_forward_claims');
-  if (MUT === 'unconfirmedoffered') swap('         case when b.forwarded_at is null and b.sending_at is null and b.amount_due is not null and s.provider', '         case when b.forwarded_at is null and b.amount_due is not null and s.provider');
+  if (MUT === 'unconfirmedoffered') swap('b.sending_at is null and b.amount_due is not null and s.provider', 'b.amount_due is not null and s.provider');
   if (MUT === 'claimclosed') swap("  if v.st in ('paid', 'cancelled', 'rejected') or v.done then return 'closed'; end if;\n", '');
   if (MUT === 'claimforwarded') swap("  if v.melio_forwarded_at is not null or exists (", "  if false and exists (");
   if (MUT === 'claimco') swap('   where p.id = p_id and p.company_entity_id = p_company\n   for update;', '   where p.id = p_id\n   for update;');
   if (MUT === 'claimgrant') swap('revoke all on function public.payment_request_claim_forward(uuid, uuid, uuid) from public, anon, authenticated;', 'grant execute on function public.payment_request_claim_forward(uuid, uuid, uuid) to authenticated;');
+  if (MUT === 'forwardunapproved') swap("'case when b.state = ''approved'' and b.forwarded_at", "'case when b.forwarded_at");
+  if (MUT === 'claimunapproved') swap("  if v.st <> 'approved' then return 'unapproved'; end if;\n", '');
+  if (MUT === 'unconfirmedgreen') swap("'case when b.sending_at is not null and b.forwarded_at is null then ''un'' when ", "'case when ");
   if (MUT === 'nullby') swap('    drill_by is not null and drill_query is not null\n    and drill_by', '    drill_by');
   if (MUT === 'nokey') swap("    and position('{{key}}' in drill_query) > 0\n", '');
   if (MUT === 'drillwrite') swap("    and drill_query !~* '\\y(insert|update|delete|", "    and drill_query !~* '\\y(");
   if (MUT === 'drillco') swap('   where p.company_entity_id = {{company}}\n', '   where true\n');
   if (MUT === 'nogate') swap('       case when m.may then', '       case when true then');
-  if (MUT === 'forwardagain') swap('         case when b.forwarded_at is null and b.sending_at is null and b.amount_due is not null and s.provider',
-    '         case when b.sending_at is null and b.amount_due is not null and s.provider');
+  if (MUT === 'forwardagain') swap('b.forwarded_at is null and b.sending_at is null and b.amount_due is not null and s.provider', 'b.sending_at is null and b.amount_due is not null and s.provider');
   if (MUT === 'approveforwarded') swap("         case when b.forwarded_at is null and b.sending_at is null and b.state in ('new', 'in_review', 'needs_info')",
     "         case when b.sending_at is null and b.state in ('new', 'in_review', 'needs_info')");
   if (MUT === 'paidopen') swap("     and coalesce(p.workflow_status, '') not in ('paid', 'cancelled', 'rejected')\n", '');
@@ -130,7 +133,8 @@ insert into public.payment_request_activity (payment_request_id, company_entity_
 `);
 
 const canvasSql = await readFile(CANVAS, 'utf8');
-const migrationSql = mutate(await readFile(MIGRATION, 'utf8'));
+// Both files as one replay, so a mutation reaches the shipped drill whichever file states it.
+const migrationSql = mutate((await readFile(MIGRATION, 'utf8')) + '\n' + (await readFile(MIGRATION2, 'utf8')));
 
 // The page's fill: {{company}} as a uuid literal, {{key}} as a quoted text
 // literal with every quote doubled (v2/today-canvas.js companyLiteral, keyLit).
@@ -180,8 +184,8 @@ test('C  the shipped drill: this workspace\'s open bills that day, honest status
   assert.deepEqual([by['INV-3'].status, by['INV-3'].status_tone], ['forwarded', 'ok'], 'forwarded = the activity the forward writes');
   assert.equal(by['INV-4'].status, 'forwarded', 'or the older Melio stamp');
   assert.equal(by['INV-8'].status, 'needs info');
-  assert.deepEqual(by['INV-1'].can, ['approve_for_payment', 'forward_to_bill_pay']);
-  assert.deepEqual(by['INV-2'].can, ['forward_to_bill_pay'], 'an approved bill is not approved twice');
+  assert.deepEqual(by['INV-1'].can, ['approve_for_payment'], 'a bill no person has approved is never offered to bill pay');
+  assert.deepEqual(by['INV-2'].can, ['forward_to_bill_pay'], 'an approved bill is not approved twice, and may now be forwarded');
   assert.deepEqual(by['INV-3'].can, [], 'a forwarded bill is never forwarded again, nor approved here');
   assert.deepEqual(by['INV-4'].can, [], 'the Melio stamp counts as forwarded too');
   assert.deepEqual(by['INV-8'].can, [], 'a bill with no amount takes no action');
@@ -199,7 +203,7 @@ test('C  the shipped drill: this workspace\'s open bills that day, honest status
   await as(UA, A, true);
   const noInbox = await drill(A, DAY);
   assert.deepEqual(noInbox[0].batch.map((b) => b.action), ['approve_for_payment'], 'no bill-pay inbox, no forward');
-  assert.deepEqual(noInbox.find((x) => x.detail === 'INV-1').can, ['approve_for_payment']);
+  assert.deepEqual(noInbox.find((x) => x.detail === 'INV-2').can, [], 'an approved bill with no inbox cannot be forwarded');
   await db.exec('reset role;');
   await db.exec(`update public.company_settings set bill_pay_forward_email = 'pay@inbox.test', bill_pay_provider = 'bill' where company_entity_id = '${A}'`);
   await as(UA, A, true);
@@ -244,16 +248,16 @@ test('G  a claimed forward is never offered again, and only the function writes 
   }
   assert.equal((await one(`select has_table_privilege('anon', 'public.payment_request_forward_claims', 'select') as ok`)).ok, false);
   assert.equal((await one(`select relrowsecurity as r from pg_class where oid = 'public.payment_request_forward_claims'::regclass`)).r, true);
-  await db.exec(`update public.payment_requests set workflow_status = 'new' where id = '${P(1)}';
-    insert into public.payment_request_forward_claims (payment_request_id, company_entity_id, state) values ('${P(1)}', '${A}', 'sending');
-    insert into public.payment_request_forward_claims (payment_request_id, company_entity_id, state, sent_at) values ('${P(2)}', '${A}', 'sent', now());
+  await db.exec(`update public.payment_requests set workflow_status = 'approved' where id = '${P(1)}';
+    insert into public.payment_request_forward_claims (payment_request_id, company_entity_id, state) values ('${P(2)}', '${A}', 'sending');
+    insert into public.payment_request_forward_claims (payment_request_id, company_entity_id, state, sent_at) values ('${P(1)}', '${A}', 'sent', now());
     insert into public.payment_request_forward_claims (payment_request_id, company_entity_id, state) values ('${P(7)}', '${B}', 'sending');`);
   await as(UA, A, true);
   assert.deepEqual((await rows('select payment_request_id::text as id from public.payment_request_forward_claims order by 1')).map((r) => r.id), [P(1), P(2)], "a reader sees only their workspace's claims");
   const by = Object.fromEntries((await drill(A, DAY)).map((x) => [x.detail, x]));
-  assert.deepEqual([by['INV-1'].status, by['INV-1'].status_tone, by['INV-1'].can], ['forward unconfirmed', 'un', []],
-    'a send that may have gone out is said so, and neither action is offered');
-  assert.deepEqual([by['INV-2'].status, by['INV-2'].status_tone, by['INV-2'].can], ['forwarded', 'ok', []], 'a sent claim is forwarded');
+  assert.deepEqual([by['INV-2'].status, by['INV-2'].status_tone, by['INV-2'].can], ['forward unconfirmed', 'un', []],
+    'an approved bill whose send may have gone out is said so, and not offered again');
+  assert.deepEqual([by['INV-1'].status, by['INV-1'].status_tone, by['INV-1'].can], ['forwarded', 'ok', []], 'a sent claim is forwarded');
   await db.exec('reset role;');
 });
 
@@ -263,14 +267,16 @@ test('H  the forward claim is taken against the live request, once', async () =>
     assert.equal((await one(`select has_function_privilege($1, 'public.payment_request_claim_forward(uuid, uuid, uuid)', 'execute') as ok`, [r])).ok, false, `${r} may not claim: only the forward function does`);
   }
   await db.exec(`delete from public.payment_request_forward_claims`);
+  await db.exec(`update public.payment_requests set workflow_status = 'new' where id = '${P(1)}'`);
   const claim = async (id, co) => (await one('select public.payment_request_claim_forward($1, $2, $3) as c', [id, co, UA])).c;
   assert.equal(await claim(P(5), A), 'closed', 'a paid bill is refused at the claim, whatever the caller read before');
   assert.equal(await claim(P(9), A), 'closed', 'and a completed one');
   assert.equal(await claim(P(3), A), 'forwarded', 'a bill already forwarded is refused');
   assert.equal(await claim(P(4), A), 'forwarded', 'by the Melio stamp too');
   assert.equal(await claim(P(7), A), 'missing', "another workspace's bill is never claimed under this one");
-  assert.equal(await claim(P(1), A), 'claimed');
-  assert.equal(await claim(P(1), A), 'taken', 'a second press on the same bill is refused');
+  assert.equal(await claim(P(1), A), 'unapproved', 'a bill no person approved is refused at the claim');
+  assert.equal(await claim(P(2), A), 'claimed', 'an approved bill is claimed');
+  assert.equal(await claim(P(2), A), 'taken', 'a second press on the same bill is refused');
   assert.equal((await one(`select count(*)::int as n from public.payment_request_forward_claims`)).n, 1);
   await db.exec(`delete from public.payment_request_forward_claims`);
 });
