@@ -20,7 +20,7 @@ const MIGRATION = new URL('../../supabase/migrations/20261215100000_silo_today_k
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_today_kept.sql', import.meta.url);
 
 const MUT = process.env.SILO_TODAY_KEPT_MUTATION || '';
-const MUTS = ['readall', 'readanyco', 'addother', 'addanyreport', 'updatable', 'anonread', 'twice'];
+const MUTS = ['readall', 'readanyco', 'addother', 'addanyreport', 'updatable', 'anonread', 'twice', 'nocap'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -35,6 +35,7 @@ function mutate(sql) {
   if (MUT === 'updatable') swap('revoke update on table public.silo_today_kept from authenticated;\ngrant select, insert, delete', 'grant update on table public.silo_today_kept to authenticated;\ngrant select, insert, delete');
   if (MUT === 'anonread') swap('revoke all on table public.silo_today_kept from anon;', 'grant select on table public.silo_today_kept to anon;');
   if (MUT === 'twice') swap('  constraint silo_today_kept_once unique (created_by, report_id)\n', '  constraint silo_today_kept_once check (true)\n');
+  if (MUT === 'nocap') swap("          where k.company_entity_id = public.active_company_id() and k.created_by = auth.uid()) < 24", "          where k.company_entity_id = public.active_company_id() and k.created_by = auth.uid()) < 1000000");
   return sql;
 }
 
@@ -138,6 +139,23 @@ test('bad title or area is refused', async () => {
   await as(U1, A);
   assert.ok(await refused('insert into public.silo_today_kept (company_entity_id, report_id, title) values ($1,$2,$3)', [A, RA, '  ']));
   assert.ok(await refused('insert into public.silo_today_kept (company_entity_id, report_id, area_key, title) values ($1,$2,$3,$4)', [A, RA, 'Sales; drop', 't']));
+});
+
+test('a person keeps at most 24 in a company: Today loads 24, so a 25th would never show', async () => {
+  await db.exec('reset role;');
+  await db.exec(`insert into public.silo_chat_saved_reports
+    select ('cccccccc-0000-4000-8000-' || lpad(g::text, 12, '0'))::uuid, '${A}', '${U1}' from generate_series(1, 25) g`);
+  await as(U1, A);
+  for (let g = 1; g <= 24; g++) {
+    await db.query('insert into public.silo_today_kept (company_entity_id, report_id, title) values ($1,$2,$3)',
+      [A, `cccccccc-0000-4000-8000-${String(g).padStart(12, '0')}`, `k${g}`]);
+  }
+  assert.ok(await refused('insert into public.silo_today_kept (company_entity_id, report_id, title) values ($1,$2,$3)',
+    [A, 'cccccccc-0000-4000-8000-000000000025', 'k25']), 'the 25th is refused');
+  await as(U2, A);
+  await db.query('delete from public.silo_today_kept');
+  await db.query('insert into public.silo_today_kept (company_entity_id, report_id, title) values ($1,$2,$3)', [A, RA2, 'U2 own count']);
+  assert.equal((await rows('select * from public.silo_today_kept')).length, 1, "another person's 24 do not count against me");
 });
 
 test('verify fragment says ok', async () => {

@@ -45,6 +45,10 @@ create policy silo_today_kept_add on public.silo_today_kept
     and created_by = auth.uid()
     and exists (select 1 from public.silo_chat_saved_reports r
                  where r.id = report_id and r.company_entity_id = public.active_company_id())
+    -- at most 24 per person per company: Today loads 24, so a 25th would
+    -- exist but never show and could not be taken off from Today
+    and (select count(*) from public.silo_today_kept k
+          where k.company_entity_id = public.active_company_id() and k.created_by = auth.uid()) < 24
   );
 
 drop policy if exists silo_today_kept_remove on public.silo_today_kept;

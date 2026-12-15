@@ -64,6 +64,10 @@ const MUTATIONS = {
   nokept: ['/today-canvas.js', "      try { await loadKept(); } catch (e) { S.kept = []; }", ''],
   // The ring never says an answer is kept there.
   nomark: ['/today-ring.js', "      if (a.kept) tx.appendChild(sv('tspan', { 'class': 'tr-kept', dx: '6' }, '◆'));", ''],
+  // A 25th keep written, then never shown.
+  nocapcheck: ['/today-canvas.js', "    if (S.kept.length >= KEPT_MAX) throw", "    if (false) throw"],
+  // A kept row whose report holds no query hidden, so it can never come off.
+  hidebare: ['/today-canvas.js', "    S.kept = r.data.map(function (k) {", "    S.kept = r.data.filter(function (k) { return sqlOf[k.report_id]; }).map(function (k) {"],
 };
 const MUT = process.env.TODAY_ASK_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -357,6 +361,27 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     const del = await back.evaluate(() => (window.__QUERIES__ || []).filter((q) => q.table === 'silo_today_kept' && q._op === 'delete').length);
     R.eq(del, 1, 'taken off with one delete');
     await back.close();
+
+    // ── 10b: the 24 cap, and a kept row with nothing to re-read ────────
+    R.test('a full Today refuses a 25th keep plainly; a row with no query still shows and comes off', async () => {});
+    const t3 = BASE();
+    t3.silo_today_kept = Array.from({ length: 24 }, (_, i) => ({ id: 'f' + i, report_id: i === 0 ? 'rnone' : 'r1', area_key: 'sales',
+      title: 'Kept ' + i, created_at: '2026-12-15T0' + (i % 10) + ':00:00Z', created_by: USER, company_entity_id: CO.id }));
+    t3.silo_chat_saved_reports = [{ id: 'r1', queries_run: ['select day, net_sales, net_sales_ly from public.shopify_orders where WEEKSALES'] },
+      { id: 'rnone', queries_run: [] }];
+    const full = await suite.open('/v2/today.html', t3, { cachedCompany: CO, ready: READY, rpc: RPC,
+      edge: { 'silo-chat': { body: SALES_ANSWER } } });
+    await until(full, () => !!document.querySelector('[data-area="sales"] .tr-kept'));
+    await full.evaluate(() => document.querySelector('[data-area="sales"]').dispatchEvent(new MouseEvent('click', { bubbles: true })));
+    await until(full, () => !!document.querySelector('[data-open-kept="f0"]'));
+    R.ok('the row whose report holds no query is listed', true);
+    await askIt(full, 'how did sales do this week vs last year?');
+    await until(full, () => !!document.querySelector('[data-ask="done"] [data-keep]'));
+    await press(full, '[data-ask] [data-keep]');
+    await until(full, () => /Take one off first/.test((document.getElementById('status') || {}).textContent || ''));
+    const ins = await full.evaluate(() => (window.__QUERIES__ || []).filter((q) => (q.table === 'silo_today_kept' || q.table === 'silo_chat_saved_reports') && q._op === 'insert').length);
+    R.eq(ins, 0, 'refused before anything is written');
+    await full.close();
 
     // ── 11: phone ──────────────────────────────────────────────────────
     R.test('at 390px: the answer fits, the press spans the screen', async () => {});

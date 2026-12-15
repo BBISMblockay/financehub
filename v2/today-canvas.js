@@ -2122,6 +2122,8 @@
     return r.data.id;
   }
   async function keepAsk(a) {
+    // the table refuses a 25th row (its insert policy), so the page never holds more than it loads
+    if (S.kept.length >= KEPT_MAX) throw new Error('Today keeps ' + KEPT_MAX + ' answers. Take one off first.');
     var id = await saveReport(a);
     var area = a.lit[0] || (S.drill && S.drill.check ? areaOf(S.entries[S.drill.check] || { check: { area_key: null } }) : null);
     if (area && !isArea(area)) area = null;
@@ -2263,10 +2265,11 @@
   }
 
   /* ---------------------------------------------------- kept on Today */
+  var KEPT_MAX = 24;
   async function loadKept() {
     S.kept = [];
     var r = await S.db.from('silo_today_kept').select('id, report_id, area_key, title, created_at')
-      .order('created_at', { ascending: false }).limit(24);
+      .order('created_at', { ascending: false }).limit(KEPT_MAX);
     if (r.error || !r.data || !r.data.length) return;
     var ids = r.data.map(function (k) { return k.report_id; });
     var rep = await S.db.from('silo_chat_saved_reports').select('id, queries_run').in('id', ids);
@@ -2275,11 +2278,13 @@
       var q = Array.isArray(x.queries_run) ? x.queries_run.filter(function (s) { return typeof s === 'string'; }) : [];
       if (q.length) sqlOf[x.id] = q[q.length - 1];
     });
-    S.kept = r.data.filter(function (k) { return sqlOf[k.report_id]; }).map(function (k) { return Object.assign({ sql: sqlOf[k.report_id] }, k); });
+    // a kept row whose report holds no query still shows, so it can be taken off
+    S.kept = r.data.map(function (k) { return Object.assign({ sql: sqlOf[k.report_id] || null }, k); });
   }
   function runKeptAll() {
     if (!ASK()) return Promise.resolve();
     return Promise.all(S.kept.map(function (k) {
+      if (!k.sql) { S.keptData[k.id] = { error: 'Nothing to re-read: its report holds no query.', at: Date.now() }; return null; }
       return runAny(k.sql).then(function (rows) { S.keptData[k.id] = { rows: rows, plan: ASK().plan(rows), at: Date.now() }; },
         function (e) { S.keptData[k.id] = { error: String((e && e.message) || e), at: Date.now() }; });
     }));
