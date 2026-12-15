@@ -197,6 +197,9 @@
     placed = [];
     var st = 2 * Math.PI / n, pad = Math.min(0.06, st * 0.22);
     var fk = R.model.focus || {};
+    s.appendChild(sv('ellipse', {
+      cx: g.cx, cy: g.cy, rx: g.rx, ry: g.ry, class: 'tr-track', 'aria-hidden': 'true'
+    }));
     var segs = sv('g', { 'class': 'tr-segs' });
     var nodes = sv('g', { 'class': 'tr-nodes' });
     s.appendChild(segs);

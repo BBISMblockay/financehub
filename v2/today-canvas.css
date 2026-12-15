@@ -64,7 +64,10 @@
 
 /* -------------------------------------------------------------- the field */
 .tc-field { position: relative; flex: 1; min-height: 0; display: grid; grid-template-rows: minmax(200px, 44%) minmax(0, 1fr); }
-.tc-ringhost { position: relative; min-height: 0; }
+.tc-ringhost {
+  position: relative; min-height: 0;
+  background: radial-gradient(ellipse 90% 75% at 50% 52%, color-mix(in oklab, var(--bcn-sunken) 45%, transparent), transparent 68%);
+}
 /* The work sits BELOW the ring, full width: the story's words and its press
  * on the left, its evidence on the right. The ring is the map, never the desk. */
 .tc-focus { position: relative; z-index: 2; min-height: 0; overflow: hidden; padding: 16px 22px 8px; border-top: 1px solid var(--bcn-border); }
@@ -191,8 +194,12 @@
 
 /* ------------------------------------------------------------- the ring */
 .tr-ring { display: block; width: 100%; height: 100%; overflow: visible; }
+.tr-track {
+  fill: color-mix(in oklab, var(--bcn-sunken) 30%, transparent);
+  stroke: var(--bcn-border); stroke-width: 1;
+}
 .tr-list { display: none; }
-.tr-seg { fill: none; stroke-linecap: round; stroke: var(--bcn-border-strong); stroke-width: 1.2; }
+.tr-seg { fill: none; stroke-linecap: round; stroke: var(--bcn-border-strong); stroke-width: 1.35; }
 .tr-seg--flow { stroke: var(--bcn-ink-4); stroke-width: 1.6; stroke-dasharray: 3 7; animation: tr-flow 1.6s linear infinite; }
 @keyframes tr-flow { to { stroke-dashoffset: -20; } }
 .tr-seg--weak { stroke: var(--bcn-warn); stroke-width: 2; }
@@ -208,11 +215,11 @@
 .tr-weak:hover .tr-weak-t, .tr-weak:focus-visible .tr-weak-t, .tr-weak.tr-gap--on .tr-weak-t { fill: var(--bcn-warn); }
 
 .tr-label { font-family: var(--bcn-font); }
-.tr-name { font-size: 13px; font-weight: 500; fill: var(--bcn-ink-2); }
-.tr-v { font-family: var(--bcn-mono); font-size: 11.5px; fill: var(--bcn-ink-3); }
+.tr-name { font-size: 13px; font-weight: 600; fill: var(--bcn-ink); }
+.tr-v { font-family: var(--bcn-mono); font-size: 11.5px; fill: var(--bcn-ink-2); }
 .tr-area--on .tr-name { font-weight: 700; fill: var(--bcn-ink); }
 .tr-area:hover .tr-name, .tr-area:focus-visible .tr-name { fill: var(--bcn-ink); }
-.tr-dot { fill: var(--bcn-bg); stroke: var(--bcn-ink-4); stroke-width: 2; transition: r .4s; }
+.tr-dot { fill: var(--bcn-surface); stroke: var(--bcn-ink-3); stroke-width: 2; transition: r .4s; }
 .tr-halo { fill: var(--bcn-ink-4); opacity: .12; }
 .tr-tone--neg .tr-dot { stroke: var(--bcn-neg); }
 .tr-tone--warn .tr-dot { stroke: var(--bcn-warn); }
@@ -430,7 +437,7 @@
   .tc-focus .tc-headline { font-size: 20px; }
 }
 .tr-co { font: 700 22px var(--bcn-font); fill: var(--bcn-ink-4); letter-spacing: -.01em; }
-.tr-ic { fill: none; stroke: var(--bcn-ink-3); stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
+.tr-ic { fill: none; stroke: var(--bcn-ink-2); stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
 .tr-tone--neg .tr-ic { stroke: var(--bcn-neg); }
 .tr-tone--warn .tr-ic, .tr-area--loop .tr-ic, .tr-area--unread .tr-ic { stroke: var(--bcn-warn); }
 .tr-area--clear .tr-ic, .tr-area--live .tr-ic { stroke: var(--bcn-pos); }
@@ -460,8 +467,21 @@
 .tc-scope-k, .tc-scope-f { font-size: 12px; padding: 3px 9px; border-radius: var(--bcn-radius-sm); background: var(--bcn-sunken); color: var(--bcn-ink-2); border: 1px solid var(--bcn-border); }
 .tc-scope-f { cursor: pointer; }
 .tc-scope-f--on { background: var(--bcn-ink); color: var(--bcn-bg); border-color: var(--bcn-ink); }
+/* Drill sheets are not matrix grids: drop the grey sticky header band (Beacon
+ * matrix default) for list-style column labels on the sheet surface. */
+table.bcn-table.tc-drill-t thead th {
+  background: transparent; border-right: none; position: static;
+  padding: 0 8px 8px; font-family: var(--bcn-mono); font-size: 10px; font-weight: 600;
+  letter-spacing: .07em; text-transform: uppercase; color: var(--bcn-ink-2);
+  text-align: left; border-bottom: 1px solid var(--bcn-border-strong);
+}
+table.bcn-table.tc-drill-t tbody td {
+  background: transparent; border-right: none;
+}
 table.bcn-table.tc-drill-t td, table.bcn-table.tc-drill-t th { padding: 8px 8px; }
-table.bcn-table.tc-drill-t .tc-n { text-align: right; white-space: nowrap; }
+table.bcn-table.tc-drill-t thead th { padding-bottom: 8px; }
+table.bcn-table.tc-drill-t .tc-n,
+table.bcn-table.tc-drill-t thead th.tc-n { text-align: right; white-space: nowrap; }
 .tc-tag { font-size: 11.5px; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
 .tc-tag--un { background: var(--bcn-sunken); color: var(--bcn-warn); border: 1px solid var(--bcn-warn); }
 .tc-tag--ok { background: var(--bcn-pos-soft); color: var(--bcn-pos); }
