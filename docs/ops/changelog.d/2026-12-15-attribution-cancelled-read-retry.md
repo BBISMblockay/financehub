@@ -25,6 +25,9 @@ failure — so the panel said nothing was available rather than showing the repo
   in about the same wall time. The retry is what saves the panel; this only makes a cancel rarer.
 - A runner already in a backoff asks the window whether the read has failed on another request
   before it tries again, so a failed report fires nothing new.
+- The retries are bounded **per read**, not per request: one shared budget of 6. A 31-day report
+  where every day cancels would otherwise become 93 cancelled statements and three deadlines of
+  spinner instead of one. A single straggler still gets its second go.
 
 Static files only: no migration, nothing deployed. Ten mutations, including a browser one that
 fails on the very line Blake saw.

@@ -258,7 +258,9 @@ r.test('Every big Attribution read retries a CANCEL instead of losing the whole 
   if (!/const data = await retrying\(/.test(scope)) throw new Error('the product match must go through retrying()');
   if (!/\{ attempts: 2 \}/.test(scope)) throw new Error('the product match gets ONE retry: its cancel can be deterministic');
   if (!/stop\?\.\(\)/.test(pool)) throw new Error('a runner in a backoff must ask the window whether the read has failed');
-  if (!/\{stop:stopped\}/.test(overview) || !/\{stop:stopped\}/.test(report)) throw new Error('both pooled reads must pass the window stop hook');
+  if (!/budget&&!budget\.take\(\)/.test(pool)) throw new Error('the retries must be bounded per READ, not per request');
+  if (!/const budget=retryBudget\(\);/.test(overview) || !/const budget=retryBudget\(\);/.test(report)) throw new Error('both pooled reads need one budget for the whole read');
+  if (!/\{stop:stopped,budget\}/.test(overview) || !/\{stop:stopped,budget\}/.test(report)) throw new Error('both pooled reads must pass the window stop hook');
 });
 
 const out = r.summary();

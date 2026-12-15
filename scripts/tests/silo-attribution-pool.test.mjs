@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {inFlight,retrying,isCancelled,RETRY_ATTEMPTS} from '../../v2/silo-attribution-pool.js';
+import {inFlight,retrying,isCancelled,retryBudget,RETRY_ATTEMPTS,RETRY_BUDGET} from '../../v2/silo-attribution-pool.js';
 
 // Hand-controlled requests: each one reports when it starts and finishes only when released.
 function controlled(n){
@@ -180,4 +180,29 @@ test('inFlight tells each request whether the window has already failed', async(
   };
   await assert.rejects(inFlight([0,1],2,work2),/refused/);
   assert.deepEqual(stoppedAfter,[true]);
+});
+
+test('the retry budget is spent by the READ, not by each request in it',async()=>{
+  const budget=retryBudget(2);
+  const asks=[];
+  const once=async(tag)=>{
+    try{
+      await retrying(async()=>{asks.push(tag);throw {code:'57014'};},
+        {budget,sleep:async()=>{},random:()=>0.5});
+    }catch{/* every attempt cancels, which is the point */}
+  };
+  await once('a');await once('b');await once('c');
+  // Two retries exist for the whole read. 'a' takes both, 'b' and 'c' get one attempt each and
+  // no retry -- rather than three attempts apiece against a database refusing everything.
+  assert.deepEqual(asks,['a','a','a','b','c']);
+  assert.equal(RETRY_BUDGET,6,'six, one per request the journeys window holds in flight');
+});
+
+test('a budget still lets a single straggler have its second go',async()=>{
+  const budget=retryBudget();
+  let calls=0;
+  const got=await retrying(async()=>{calls+=1;if(calls===1)throw {code:'57014'};return 'rows';},
+    {budget,sleep:async()=>{},random:()=>0.5});
+  assert.equal(got,'rows');
+  assert.equal(calls,2);
 });

@@ -1,4 +1,4 @@
-import {inFlight,retrying} from './silo-attribution-pool.js';
+import {inFlight,retrying,retryBudget} from './silo-attribution-pool.js';
 // Read-only sensitivity analysis. Published ledger allocations remain authoritative.
 import {classify, journeyVisits, WINDOWS, domain} from './silo-attribution-model.js';
 const DAY=86400000;
@@ -259,6 +259,8 @@ export async function loadJourneyRecords(db,companyId,connectionId,orders) {
   // smaller statements. The retry is what actually saves the panel; this just makes a cancel
   // rarer.
   for(let i=0;i<orders.length;i+=JOURNEY_BATCH)batches.push(orders.slice(i,i+JOURNEY_BATCH).map(o=>String(o.order_id)));
+  // One budget for the whole read, not one per batch -- see retryBudget().
+  const budget=retryBudget();
   const fetchBatch=async (ids,_i,stopped)=>{
     if(!ids.every(id=>/^[0-9]+$/.test(id)))throw Error('Unexpected order identifier');
     const wanted=new Set(ids);
@@ -266,7 +268,7 @@ export async function loadJourneyRecords(db,companyId,connectionId,orders) {
       const {data:d,error}=await db.rpc('chat_run_readonly_query',{query:journeyQuery(companyId,connectionId,ids),p_offset:0});
       if(error)throw error;
       return d;
-    },{stop:stopped});
+    },{stop:stopped,budget});
     if(!Array.isArray(data)||data.length!==1)throw Error('Unexpected journey response');
     const records=decodeJourneys(data[0],companyId,connectionId);
     if(records.length>ids.length)throw Error('Unexpected journey response');

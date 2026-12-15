@@ -58,12 +58,22 @@ export async function inFlight(items,limit,work,onDone){
 // that time out together would otherwise retry together.
 export const isCancelled=e=>e?.code==='57014'||/canceling statement|statement timeout/i.test(e?.message||'');
 export const RETRY_ATTEMPTS=3;
-export async function retrying(work,{attempts=RETRY_ATTEMPTS,base=300,stop=null,
+// The attempts are per request; the BUDGET is per read, and the read is what the person is
+// waiting for. A 31-day report where every day cancels has no "first failure" to stop the window
+// until a day has spent all three of its attempts, so three attempts each would turn one failed
+// report into 93 cancelled statements and move the error the person sees from one deadline to
+// three. One budget, shared by every request of one read, bounds that: the straggler the retry
+// exists for still gets its second go, and a database that is refusing everything is asked a
+// bounded number of extra times, not a multiple of the period. (#1741 review cycle 2.)
+export const RETRY_BUDGET=6;
+export const retryBudget=(left=RETRY_BUDGET)=>({take(){ if(left<=0)return false; left-=1; return true; }});
+export async function retrying(work,{attempts=RETRY_ATTEMPTS,base=300,stop=null,budget=null,
   sleep=ms=>new Promise(r=>setTimeout(r,ms)),random=Math.random}={}){
   for(let n=0;;n+=1){
     try{return await work();}
     catch(e){
       if(n+1>=attempts||!isCancelled(e))throw e;
+      if(budget&&!budget.take())throw e;
       await sleep(Math.round(base*(2**n)*(0.5+random())));
       // The read this belongs to may have failed on another request while this one waited.
       if(stop?.())throw e;
