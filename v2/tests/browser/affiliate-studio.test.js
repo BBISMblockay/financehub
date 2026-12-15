@@ -1041,7 +1041,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // Outreach is a LINE now, not a list of lists (Blake 2026-12-11). With
     // nobody in it, the one thing on screen is the step that fills it.
     R.ok('with nobody waiting, Outreach says so and offers the step that fills it',
-      !!(await page.$('#outreachBody [data-act="go-tab"][data-t="people"]')));
+      !!(await page.$('#outreachBody [data-act="go-tab"][data-t="prospects"]')));
     // The AI hand-off and every bulk control moved WITH the list.
     await toQueue(page);
     const ob = await text(page, '#outreachBody');

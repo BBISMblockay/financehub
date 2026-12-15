@@ -535,6 +535,8 @@ const canMail = (snd) => !!(snd?.via || snd?.choices);
 // workspace has not saved, or any other refusal SILO's own page can answer,
 // goes to Ask SILO's connectors, where that form lives.
 async function startMailSignIn(body) {
+  // The sign-in comes back to the place it was started from.
+  try { sessionStorage.setItem('silo.affiliates.mailReturn', S.tab); } catch { /* fine without */ }
   const { data: { session: s } } = await db.auth.getSession();
   let out = {};
   try {
@@ -1643,11 +1645,15 @@ function render() {
   renderDialog();
   // The Message queue, Records and the program report open from People and
   // Overview; their tab stays lit, and one press goes back.
-  const home = PLACE_HOME[S.tab] || S.tab;
+  // Back goes where the person came from (Money's "Orders and ledger" goes
+  // back to Money), else to the tab the place belongs to.
+  const from = PLACE_HOME[S.tab] ? (S.placeFrom && !PLACE_HOME[S.placeFrom] ? S.placeFrom : PLACE_HOME[S.tab]) : null;
+  const home = from || S.tab;
   const back = $('placeBack');
   if (back) {
-    back.hidden = !PLACE_HOME[S.tab];
-    back.innerHTML = PLACE_HOME[S.tab] ? btn(PLACE_HOME[S.tab] === 'home' ? '‹ Overview' : '‹ People', 'go-tab', { t: PLACE_HOME[S.tab] }, 'ghost') : '';
+    back.hidden = !from;
+    const NAMES = { home: 'Overview', people: 'People', payouts: 'Money', share: 'Share', program: 'Settings' };
+    back.innerHTML = from ? btn(`‹ ${NAMES[from] || 'Back'}`, 'go-tab', { t: from }, 'ghost') : '';
   }
   for (const b of document.querySelectorAll('#tabs [data-tab]')) {
     const on = PANEL_OF[b.dataset.tab] === home;
@@ -4296,7 +4302,7 @@ function renderOutreach() {
   const mailStrip = mailStripHtml;
   const laneView = () => surface('Outreach', `${mailStrip()}${laneSentStrip}${
     laneCur ? (laneCur.pr ? laneApplicantCard(laneCur.pr) : laneCur.ask ? laneAskCard(laneCur.ask) : laneDraftCard(laneCur.x))
-      : empty('Nobody is waiting on a message. Reaching out to somebody puts them in this line.', btn('Find creators', 'go-tab', { t: 'people' }, 'primary'))}`,
+      : empty('Nobody is waiting on a message. Reaching out to somebody puts them in this line.', btn('Find creators', 'go-tab', { t: 'prospects' }, 'primary'))}`,
   lane.length ? `${num(lane.length)} to contact` : '');
 
   // One control row: the filter chips, how these get sent, and the ways out.
@@ -4361,7 +4367,7 @@ function renderOutreach() {
     // chips, the AI hand-off, Queue to send, Mark as sent, the CSV export and
     // Delete. It opens from the ··· menu, which is where the mockup put it.
     ['queue', 'Queue', toSend.length, () => surface('Queue', `${sendHead}${queueTable('msgs', toSend, sendCols, bulk,
-      { text: 'Nobody is waiting on a message. Reaching out to somebody drafts theirs here.', go: btn('Find creators', 'go-tab', { t: 'people' }, 'primary') })}${
+      { text: 'Nobody is waiting on a message. Reaching out to somebody drafts theirs here.', go: btn('Find creators', 'go-tab', { t: 'prospects' }, 'primary') })}${
       applied.length ? `<div class="af-section">${table(appCols, applied, 'No applications waiting.')}</div>` : ''}`,
     `${num(toSend.length)} waiting`), false, true],
     ['template', 'Message template', 0, () => card('Message template', `${field('Subject', input('tplSubject', `${MANAGE ? '' : 'disabled'} maxlength="200" value="${esc(tpl.subject)}"`))}
@@ -7148,7 +7154,7 @@ const A = {
     await flushProgramSave(); syncLens(id); S.programId = id; S.creating = false; S.shareAll = false; S.affTool = null; S.lookup = null; S.tplDraft = null; S.custTplDraft = null; if (t) S.tab = PANEL_OF[t] || t;
     await loadProgramData(); render(); return null;
   },
-  'go-tab': async ({ t, k }) => { if (k) { S.recTab = k; S.recAll = false; } peopleSubFor(t); await goTab(PANEL_OF[t] || t); S.creating = false; render(); workflowFocusTab(t); },
+  'go-tab': async ({ t, k }) => { if (PLACE_HOME[PANEL_OF[t] || t] && !PLACE_HOME[S.tab]) S.placeFrom = S.tab; if (k) { S.recTab = k; S.recAll = false; } peopleSubFor(t); await goTab(PANEL_OF[t] || t); S.creating = false; render(); workflowFocusTab(t); },
   'prospect-more': ({ id }) => { S.moreProspect = id; render(); return null; },
   'aff-more': ({ id }) => { S.moreAffiliate = id; S.affTool = null; render(); return null; },
   'people-sub': async ({ k }) => { S.peopleSub = ['discovery', 'customers'].includes(k) ? k : 'affiliates'; S.peopleClassic = true; await goTab('people'); render(); return null; },
@@ -8733,7 +8739,8 @@ try {
   const u = new URL(location.href);
   const done = u.searchParams.get('mcp_connected'); const failed = u.searchParams.get('mcp_error');
   if (done || failed) {
-    S.tab = 'comms'; S.commsTab = 'lane';
+    let back = null; try { back = sessionStorage.getItem('silo.affiliates.mailReturn'); sessionStorage.removeItem('silo.affiliates.mailReturn'); } catch { /* fine */ }
+    S.tab = ['home', 'people'].includes(back) ? back : 'comms'; S.commsTab = 'lane';
     u.searchParams.delete('mcp_connected'); u.searchParams.delete('mcp_error');
     history.replaceState(null, '', u.pathname + u.search + u.hash);
     setStatus(done ? 'Connected. SILO sends outreach from your mailbox now.' : 'That sign-in did not finish. Press Connect to try again.', done ? 'pos' : 'neg', done ? 6000 : 0);
