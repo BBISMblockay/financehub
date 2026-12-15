@@ -2932,7 +2932,7 @@ function blocksCard(p) {
     { num: true, h: 'Held', f: (r) => `${num(effect[r.id]?.orders_held || 0)}<div class="af-sub">${esc(formatMoney(effect[r.id]?.commission_reversed_cents || 0, cur))}</div>` },
     { num: true, h: 'Approved before', f: (r) => num(effect[r.id]?.orders_paid_before_rule || 0) },
     { left: true, h: 'From', f: (r) => (r.effective_from ? fmtDate(r.effective_from) : 'Any order') },
-    { h: '', f: (r) => `<div class="af-rowacts">${MANAGE ? btn(r.active ? 'On' : 'Off', 'block-toggle', { id: r.id }, r.active ? 'primary' : 'surface') : pill(r.active ? 'On' : 'Off', r.active ? 'pos' : '')}${MANAGE ? btn('Remove', 'block-remove', { id: r.id }, 'surface', { confirm: true }) : ''}</div>` },
+    { h: '', f: (r) => `<div class="af-rowacts">${pill(r.active ? 'On' : 'Off', r.active ? 'pos' : '')}${MANAGE ? btn(r.active ? 'Turn off' : 'Turn on', 'block-toggle', { id: r.id }, r.active ? 'surface' : 'primary') : ''}${MANAGE ? btn('Remove', 'block-remove', { id: r.id }, 'surface', { confirm: true }) : ''}</div>` },
   ], rules, 'No rules yet.');
   // What the journeys and channels of this program's own attributed orders
   // actually show, so nobody has to know a domain to ban it. Only sources no
@@ -6439,7 +6439,12 @@ const A = {
     await loadAllData(); render();
     return null;
   },
-  'block-apply': async () => applyBlocks('Rules applied.'),
+  // A rule's state is a pill and its press says what it does (Turn on), so
+  // a person never reads the button as the state. Apply with nothing on says
+  // so rather than "applied" (Blake 2026-12-15 pressed Apply on 37 off rules).
+  'block-apply': async () => ((S.d?.blocks || []).some((x) => x.active)
+    ? applyBlocks('Rules applied.')
+    : 'No rule is on. Press Turn on beside each rule you want, then Apply.'),
   'share-all': () => { S.shareAll = true; renderShare(); return null; },
   // The rest of the stores, on the page beside the ones already chosen.
   'stores-all': () => { S.storesAll = true; keepFields('programBody', () => renderProgram()); return null; },

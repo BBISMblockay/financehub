@@ -162,6 +162,8 @@ const assert = require('node:assert/strict');
 const R = createReporter('affiliate-studio-next');
 
 const MUTATIONS = {
+  blockapplynone: ['/affiliates/studio-next.js', "  'block-apply': async () => ((S.d?.blocks || []).some((x) => x.active)", "  'block-apply': async () => (true"],
+  blockbtnstate: ['/affiliates/studio-next.js', "btn(r.active ? 'Turn off' : 'Turn on', 'block-toggle'", "btn(r.active ? 'On' : 'Off', 'block-toggle'"],
   // ── Email current affiliates (20261214230000) ──
   amnopaypal: ['/affiliates/studio-next.js', "  return pay ? { email: pay, paypal: true } : { email: '', paypal: false };", "  return { email: '', paypal: false };"],
   ampaused: ['/affiliates/studio-next.js', "for (const a of amPeople()) if (a.status === 'active') S.amSel.add(a.id);", "for (const a of amPeople()) S.amSel.add(a.id);"],
@@ -3377,6 +3379,22 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.not(behindText, 'Payout blocks', 'no payout blocks card before the migration');
     R.not(behindText, 'could not be read', 'and the rest of Setup is not disturbed by it');
     await blkBehind.close();
+    // Every rule off: Apply says so instead of "applied", and runs nothing
+    // (Blake 2026-12-15 pressed Apply on 37 rules that were all off).
+    const blkOff = await suite.open('/v2/affiliates/studio-next.html', { ...blockTables, affiliate_payout_blocks: blockTables.affiliate_payout_blocks.map((r) => ({ ...r, active: false })) },
+      { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+    blkOff.on('pageerror', (e) => errors.push(e.message));
+    await toBlocks(blkOff);
+    await blkOff.waitForSelector('#programBody [data-act="block-apply"]', { timeout: 5000 });
+    R.ok('a rule that is off reads Off, and its button says Turn on', await blkOff.evaluate(() => {
+      const b = document.querySelector('#programBody [data-act="block-toggle"]');
+      return !!b && b.textContent.trim() === 'Turn on' && /Off/.test(b.closest('.af-rowacts')?.textContent || '');
+    }));
+    await blkOff.click('#programBody [data-act="block-apply"]');
+    await blkOff.waitForFunction(() => /No rule is on/.test(document.body.textContent), null, { timeout: 5000 }).catch(() => {});
+    R.ok('Apply with every rule off says no rule is on, and applies nothing', await blkOff.evaluate(() => /No rule is on/.test(document.body.textContent)
+      && !window.__QUERIES__.some((q) => q.table === 'rpc:affiliate_apply_payout_blocks')));
+    await blkOff.close();
 
     const blk = await suite.open('/v2/affiliates/studio-next.html', blockTables,
       { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true, // RPC fixtures cross into the page as SOURCE, so a plain object becomes
