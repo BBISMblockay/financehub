@@ -1562,7 +1562,7 @@ const PANEL_OF = {
 // Where a panel's "no program yet" message goes, since People and Setup each
 // hold more than one body.
 const FIRST_BODY = { home: 'homeBody', overview: 'overviewBody', people: 'peopleBody', comms: 'outreachBody', share: 'shareBody', payouts: 'payoutsBody', program: 'programBody', records: 'recordsBody' };
-const PLACE_HOME = { comms: 'people', records: 'people', overview: 'home' };
+const PLACE_HOME = { records: 'people', overview: 'home' };
 const PANEL_RENDERERS = {
   home: [renderHome],
   overview: [renderOverview],
@@ -1815,7 +1815,7 @@ function peopleList(rows) {
   const chips = `<div class="af-stages" role="group" aria-label="Stage">${chip('all', 'Everyone', all)}${PEOPLE_STAGES.map(([key, label]) => chip(key, label, n[key])).join('')}</div>`;
   // Discovery and customer search sit in plain sight (Blake 2026-12-15).
   const tools = `<div class="af-row af-pl-tools">${btn('Find creators', 'people-classic', { k: 'discovery' })}${btn('Your customers', 'people-classic', { k: 'customers' })}${btn('Affiliates and codes', 'people-classic', { k: 'affiliates' })}${MANAGE ? `${btn('Add people', 'people-add')}${btn('Import reps', 'people-import')}` : ''}${btn('···', 'people-more', {}, 'ghost', { title: 'More' })}</div>`;
-  const more = S.peopleMore ? `<div class="af-row af-pl-more" id="peopleMore">${PL_MORE.map(([key, label]) => btn(label, 'people-classic', { k: key }, 'ghost')).join('')}${btn('Message queue', 'go-tab', { t: 'comms' }, 'ghost')}${btn('Records', 'go-tab', { t: 'records' }, 'ghost')}${btn('Program report', 'go-tab', { t: 'overview' }, 'ghost')}</div>` : '';
+  const more = S.peopleMore ? `<div class="af-row af-pl-more" id="peopleMore">${PL_MORE.map(([key, label]) => btn(label, 'people-classic', { k: key }, 'ghost')).join('')}${btn('Records', 'go-tab', { t: 'records' }, 'ghost')}${btn('Program report', 'go-tab', { t: 'overview' }, 'ghost')}</div>` : '';
   const shown = plVisible(rows);
   const cap = S.plShow || PL_PAGE;
   const progCol = S.programs.length > 1;

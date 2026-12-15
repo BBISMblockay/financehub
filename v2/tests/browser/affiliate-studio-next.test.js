@@ -744,6 +744,8 @@ const toFindCreators = (p) => toClassic(p, 'discovery').catch(() => {});
 // ··· (and Overview), never from a tab of their own.
 const openPlace = async (p, k) => {
   await closeDialog(p);
+  // The Message queue is a tab of its own (Blake's vet, 2026-12-15).
+  if (k === 'comms') { await p.click('#tabs [data-tab="comms"]'); return; }
   await p.click('#tabs [data-tab="people"]');
   if (await p.$('#peopleBody [data-act="people-line"]')) await p.click('#peopleBody [data-act="people-line"]');
   if (await p.$('#peopleBody [data-act="person-close"]')) await p.click('#peopleBody [data-act="person-close"]');
@@ -956,7 +958,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     }
     // Five tabs (Blake 2026-12-15): Overview, People, Money, Share, Settings.
     // The Message queue, Records and the program report open from People.
-    R.eq(await page.evaluate(() => [...document.querySelectorAll('#tabs [data-tab]')].map((b) => b.childNodes[0].textContent.trim())), ['Overview', 'People', 'Money', 'Share', 'Settings'], 'the page has five tabs, Overview first');
+    R.eq(await page.evaluate(() => [...document.querySelectorAll('#tabs [data-tab]')].map((b) => b.childNodes[0].textContent.trim())), ['Overview', 'People', 'Message queue', 'Money', 'Share', 'Settings'], 'the page has six tabs, Overview first, the Message queue its own tab');
     R.ok('nothing on the page folds open', !(await page.$('details')));
     R.ok('the Ask SILO bar is behind the header ···', await page.evaluate(() => document.getElementById('askBar')?.hidden === true && !!document.getElementById('btnAskToggle')));
     await openPlace(page, 'overview');
@@ -4899,6 +4901,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       const uni = await suite.open('/v2/affiliates/studio-next.html', uniTables, { landing: 'home', rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
       uni.on('pageerror', (e) => errors.push(e.message));
       R.ok('Studio opens on Overview', await uni.evaluate(() => document.querySelector('#tabs .bcn-tab--active')?.dataset.tab === 'home'));
+      R.ok('the Message queue tab counts what waits in it', /\d/.test(await uni.evaluate(() => document.querySelector('#tabs [data-tab="comms"] .af-tab-count')?.textContent || '')));
       const home = await text(uni, '#homeBody');
       R.eq(await uni.$$eval('#homeKpis .af-ov-metric', (n) => n.length), 5, 'Overview leads with five numbers');
       R.has(home, 'Needs you', 'Overview lists what needs a person');
@@ -4977,7 +4980,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await inb.click('#tabs [data-tab="people"]');
     if (await inb.$('#peopleBody [data-act="people-line"]')) await inb.click('#peopleBody [data-act="people-line"]');
     await inb.click('#peopleBody [data-act="people-more"]');
-    R.has(await text(inb, '#peopleMore'), 'Message queue', 'Outreach is the Message queue, under People ···');
+    R.ok('the Message queue is a tab of its own, not under People ···', !!(await inb.$('#tabs [data-tab="comms"]')) && !(await text(inb, '#peopleMore')).includes('Message queue'));
     await toFindCreators(inb);
     await closeDialog(inb);
     await openPlace(inb, 'comms');
