@@ -23,7 +23,12 @@ all nine connect apps, Snapchat included).
   nothing syncing. It now answers in the conversation and drops the chip that
   has nothing left to do.
 
-Static files only; no migration, no function. Seven mutations proved
+- **And the refusal was invisible.** The signup form lives in a `<dialog>`, so
+  the page-level `#status` it wrote to sat behind the open modal: a refused
+  password read as "Create account did nothing". The dialog now carries its own
+  status line, for both the page's check and the server's.
+
+Static files only; no migration, no function. Ten mutations proved
 (`password-policy`, `onboarding-pilot`); two login browser suites carried
 fixture passwords the page now refuses before the server sees them, and were
 raised to a password the real rules accept.

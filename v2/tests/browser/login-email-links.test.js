@@ -29,6 +29,15 @@ const FAKE_AUTH = `
       },
       signUp: function (a) {
         rec('signUp', a);
+        // A refusal only the SERVER can make -- a leaked password is not
+        // something the page can judge, so this is the one path where the
+        // explanation arrives from Supabase with the dialog still open.
+        if (window.__SIGNUP_REFUSES__) {
+          var w = new Error('Password is known to be weak and easy to guess, please choose a different one.');
+          w.code = 'weak_password'; w.status = 422;
+          w.weak_password = { reasons: ['pwned'] };
+          return Promise.resolve({ data: { user: null, session: null }, error: w });
+        }
         return Promise.resolve({ data: { user: { id: 'u1', identities: [{ id: 'i1' }] }, session: null }, error: null });
       },
       resend: function (a) {
@@ -177,6 +186,63 @@ const NEXT = '/v2/company-onboarding.html?invite=abc123';
       R.ok('...and nothing was sent to Supabase', !(await page.evaluate(() =>
         (window.__AUTH_CALLS__ || []).some((c) => c.name === 'signUp'))),
         'signUp must not be called with a password the server would refuse');
+      // The form is in a <dialog>: the page-level #status sits BEHIND it, so a
+      // refusal written only there is a refusal nobody reads -- which is how a
+      // refused password looked like a button that did nothing.
+      const inDialog = await page.evaluate(() => {
+        const dlg = document.getElementById('dlgSignup');
+        const box = document.getElementById('signupStatus');
+        return {
+          open: !!dlg && dlg.open,
+          inside: !!box && !!dlg && dlg.contains(box),
+          shown: !!box && !box.classList.contains('hidden'),
+          said: box ? box.textContent : '',
+        };
+      });
+      R.ok('the refusal is readable while the dialog is still open',
+        inDialog.open && inDialog.inside && inDialog.shown, JSON.stringify(inDialog));
+      R.ok('...and it is the rule, not a generic failure',
+        /at least 10 characters/.test(inDialog.said), inDialog.said);
+      await page.close();
+    }
+
+    // 4b. A LONG password the server will refuse for its character classes:
+    //     the path that produced "Create account did nothing" on a real signup.
+    {
+      const page = await open('/pages/login.html?next=' + encodeURIComponent(NEXT));
+      await page.fill('#name3', 'Joel');
+      await page.fill('#email3', 'joel@example.com');
+      await page.fill('#password3', 'orange-harbor-lantern-2026-demo');
+      await page.click('#btnSignup');
+      await settle(page);
+      const said = await page.evaluate(() => {
+        const box = document.getElementById('signupStatus');
+        return box && !box.classList.contains('hidden') ? box.textContent : '';
+      });
+      R.ok('a 31-character passphrase is refused inside the dialog', !!said, said);
+      R.ok('...for the class it is missing, never for its length',
+        /capital/.test(said) && !/10 characters/.test(said), said);
+      await page.close();
+    }
+
+    // 4c. The refusal the page cannot make itself: a leaked password. It comes
+    //     back from Supabase with the dialog still open, so it has to be
+    //     readable there too, in SILO's words and not Supabase's.
+    {
+      const page = await open('/pages/login.html?next=' + encodeURIComponent(NEXT));
+      await page.evaluate(() => { window.__SIGNUP_REFUSES__ = true; });
+      await page.fill('#name3', 'Joel');
+      await page.fill('#email3', 'joel@example.com');
+      await page.fill('#password3', 'Orange-Harbor-Lantern-2026!');
+      await page.click('#btnSignup');
+      await settle(page);
+      const seen = await page.evaluate(() => {
+        const box = document.getElementById('signupStatus');
+        const dlg = document.getElementById('dlgSignup');
+        return { open: !!dlg && dlg.open, said: box && !box.classList.contains('hidden') ? box.textContent : '' };
+      });
+      R.ok('a server refusal is readable without closing the dialog', seen.open && !!seen.said, JSON.stringify(seen));
+      R.ok('...rewritten as the rule it broke', /data breach/i.test(seen.said), seen.said);
       await page.close();
     }
   } finally {
