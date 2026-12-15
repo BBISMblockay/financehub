@@ -17,6 +17,8 @@
     googleanalytics4: 'Google Analytics 4', ga4: 'Google Analytics 4',
     google_search_console: 'Search Console', searchconsole: 'Search Console',
     tiktok: 'TikTok Ads', tiktok_ads: 'TikTok Ads',
+    amazon: 'Amazon Ads', amazon_ads: 'Amazon Ads',
+    snapchat: 'Snapchat Ads', snapchat_ads: 'Snapchat Ads',
     klaviyo: 'Klaviyo',
     quickbooks: 'QuickBooks', stripe: 'Stripe',
   };
