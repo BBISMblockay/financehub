@@ -3124,18 +3124,24 @@
       // re-keying of four tables and a report that can pick a removed store --
       // docs/ops/bugs.md. What this press must not do is take them SILENTLY,
       // so it counts them first and says the number.
-      let evidence = 0;
+      // null means the count could not be read -- NOT zero. The delete
+      // cascades the evidence either way, so an unreadable count has to warn
+      // about it rather than go quiet: silence would read as "there is none".
+      let evidence = null;
       try {
-        const { count } = await db.from('shopify_attribution_days')
+        const { count, error: countErr } = await db.from('shopify_attribution_days')
           .select('day', { count: 'exact', head: true })
           .eq('connection_id', id);
-        evidence = count || 0;
-      } catch { /* a count that cannot be read must not block the removal */ }
+        if (!countErr && typeof count === 'number') evidence = count;
+      } catch { /* leave it null: unknown, warned about, never blocking */ }
+      const evidenceLine = evidence === null
+        ? 'Any attribution evidence for this store goes with it and cannot be restored. '
+        : evidence > 0
+          ? `Its ${evidence.toLocaleString()} ${evidence === 1 ? 'day' : 'days'} of attribution evidence go with it and cannot be restored. `
+          : '';
       if (!await confirmStep('Remove this Shopify connection?',
         'SILO stops syncing this store. Sales it has already imported stay. '
-        + (evidence
-          ? `Its ${evidence.toLocaleString()} ${evidence === 1 ? 'day' : 'days'} of attribution evidence go with it and cannot be restored. `
-          : '')
+        + evidenceLine
         + 'This cannot be undone.',
         { label: 'Remove connection' })) return;
       const { error } = await db.from('shopify_connections').delete().eq('id', id);

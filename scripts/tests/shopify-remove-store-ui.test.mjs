@@ -31,8 +31,16 @@ test('the confirm names the attribution evidence the press does take', () => {
     'the press must count the attribution days before asking');
   assert.match(body, /attribution evidence go with it and cannot be restored/,
     'and say how many go, in the confirm');
-  assert.match(body, /catch \{ \/\* a count that cannot be read must not block the removal/,
-    'a count that fails must not resurrect the dead end this PR fixes');
+  // A count that cannot be read is UNKNOWN, not zero: the delete cascades
+  // either way, so silence there would read as "there is none".
+  assert.match(body, /let evidence = null;/,
+    'an unread count must start unknown, not zero');
+  assert.match(body, /Any attribution evidence for this store goes with it/,
+    'and an unknown count must still warn');
+  assert.match(body, /if \(!countErr && typeof count === 'number'\)/,
+    'a Supabase error result must not be read as a count of zero');
+  assert.ok(!/\bevidence = 0\b/.test(body),
+    'nothing may quietly settle the count at zero');
 });
 
 test('a refusal that names a database constraint is not shown raw', () => {
