@@ -138,8 +138,9 @@
   function geo() {
     var w = R.host.clientWidth, h = R.host.clientHeight;
     // Room is kept outside the ring for the longest side label, and above
-    // and below it for one line of text, so nothing is clipped at the edge.
-    return { w: w, h: h, cx: w / 2, cy: h / 2, rx: Math.max(120, Math.min(w * 0.36, w / 2 - 215, 540)), ry: Math.max(70, Math.min(h / 2 - 46, 330)) };
+    // and below it for the heaviest node (r 21) and one line of text, so
+    // nothing is clipped at the edge of even the shortest band.
+    return { w: w, h: h, cx: w / 2, cy: h / 2, rx: Math.max(120, Math.min(w * 0.36, w / 2 - 215, 540)), ry: Math.max(40, Math.min(h / 2 - 56, 330)) };
   }
   function pt(g, t, dx, dy) { return [g.cx + (g.rx + (dx || 0)) * Math.cos(t), g.cy + (g.ry + (dy || 0)) * Math.sin(t)]; }
   function arc(g, a0, a1) {
