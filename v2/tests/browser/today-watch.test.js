@@ -1,0 +1,268 @@
+/* /v2/today.html — watch an area, or stop watching it.
+ *
+ * Blake, 2026-12-15: "v4 if not watching a section or item -- what is play?
+ * can we toggle "not watched" vs "watched"", then "go" on
+ * https://claude.ai/artifact/KGYKgNAR4EXxW2qrYJ9bDF. What this suite holds:
+ *
+ *   1. an unwatched area with an offer shows SILO's rule, tested on history
+ *      before anyone turns it on; an area with no offer offers nothing
+ *   2. Watch sends the OFFER'S KEY only (never SQL), the checks are read
+ *      again and the area is watched; a refusal says who can
+ *   3. a watched area's menu: pause 30 days / stop just for me (own rows);
+ *      stop for the workspace only for a watch started on Today
+ *   4. a paused check is not run for that person, says until when, and
+ *      comes back on a press; an expired pause mutes nothing
+ *   5. "Show unwatched" off takes the dashed areas off the ring, and stays
+ *      off on the next visit
+ *   6. a test that cannot be read says so
+ *
+ * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS.
+ */
+'use strict';
+
+const { startSuite } = require('../lib/harness');
+const { createReporter } = require('../lib/assert');
+
+const R = createReporter('today-watch');
+
+const MUTATIONS = {
+  // The page sends a query with the press, so the database could be told what to run.
+  sendquery: ['/today-canvas.js', "S.db.rpc('silo_today_watch_start', { p_offer: o.offer_key })", "S.db.rpc('silo_today_watch_start', { p_offer: o.offer_key, p_query: o.backtest_query })"],
+  // A pause that ran out still mutes.
+  noexpiry: ['/today-canvas.js', "return m && m.check_key && muteEnd(m) > Date.now(); });", "return m && m.check_key; });"],
+  noinfinity: ['/today-canvas.js', "if (typeof u === 'string' && /^\\+?infinity$/i.test(u.trim())) return Infinity;", ""],
+  // A paused area offers no way back.
+  noresume: ['/today-canvas.js', "      row.appendChild(primary('Watch ' + name + ' again', function () { unmute(paused); }));\n", ''],
+  // The switch changes its label but not the ring.
+  ringignores: ['/today-canvas.js', '    if (!showBlind() && kept.length >= 2) areas = kept;', ''],
+  // Stop for the workspace offered on a shipped check, which it can never stop.
+  stopshipped: ['/today-canvas.js', "    var started = mineOn.filter(function (c) { return c.origin === 'person'; });", '    var started = mineOn;'],
+  // Watch offered without the test on history.
+  notest: ['/today-canvas.js', "      box.appendChild(backtestSheet(o, st));\n      return;", '      return;'],
+  // A started watch not read back: the area stays dashed until a reload.
+  noreload: ['/today-canvas.js', "    status(areaLabel(o.area_key) + ' is watched now.', 'success');\n    await reload();", "    status(areaLabel(o.area_key) + ' is watched now.', 'success');"],
+};
+const MUT = process.env.TODAY_WATCH_MUTATION || '';
+if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
+const stale = (name, rel) => { console.error(`mutation ${name}: pattern missing in ${rel} -- the mutation is stale, not caught`); process.exit(3); };
+const transform = (rel, source) => {
+  if (!MUT) {
+    for (const [name, spec] of Object.entries(MUTATIONS)) if (rel.endsWith(spec[0]) && !source.includes(spec[1])) stale(name, rel);
+    return source;
+  }
+  const [file, from, to] = MUTATIONS[MUT];
+  if (!rel.endsWith(file)) return source;
+  if (!source.includes(from)) stale(MUT, rel);
+  return source.split(from).join(to);
+};
+
+const USER = 'test-user';
+const CO = { id: '11111111-1111-1111-1111-111111111111', title: 'Acme', entity_key: 'acme' };
+const BASE = () => ({
+  profiles: [{ id: USER, name: 'Jenny Okafor', email: 'test@example.com', role: 'admin', is_active: true, active_company_id: CO.id }],
+  entity_memberships: [{ user_id: USER, entity_id: CO.id, role: 'admin' }],
+  silo_today_checks: [
+    { check_key: 'stock.runway', area_key: 'stock', title: 'Runway', slot: 10, origin: 'shipped', active: true,
+      query: "select 'STOCKCHK' as m from t where company_entity_id = {{company}}" },
+    { check_key: 'sales.pace', area_key: 'sales', title: 'Pace', slot: 20, origin: 'shipped', active: true,
+      query: "select 'SALESCHK' as m from t where company_entity_id = {{company}}" },
+  ],
+  silo_board_areas: [
+    { area_key: 'stock', label: 'Stock', slot: 30, open_href: '/v2/inventory.html', active: true },
+    { area_key: 'sales', label: 'Sales', slot: 70, open_href: '/v2/sales.html', active: true },
+    { area_key: 'customers', label: 'Customers', slot: 90, open_href: '/v2/customers.html', active: true },
+    { area_key: 'returns', label: 'Returns', slot: 100, open_href: '/v2/returns-overview.html', active: true },
+  ],
+  silo_today_watch_offers: [
+    { offer_key: 'returns.vs_last_year', company_entity_id: null, area_key: 'returns', active: true,
+      rule: 'Tell me when returns run 25% above the same week last year.', cadence: 'every week', check_title: 'Returns above last year',
+      backtest_query: "select 'BACKTEST' as m from t where company_entity_id = {{company}}" },
+  ],
+  silo_today_watch_mutes: [],
+  company_settings: [{ company_entity_id: CO.id, logo_url: null }],
+  silo_today_kept: [],
+});
+
+// Serialised into the page: closes over nothing.
+const ANSWERS = (args) => {
+  const s = String((args && args.query) || '');
+  if (s.includes('BACKTEST')) {
+    return [['Sep 21', 130, 164], ['Sep 28', 178, 182], ['Oct 5', 171, 219], ['Oct 12', 208, 214], ['Oct 19', 149, 203], ['Oct 26', 102, 209],
+      ['Nov 2', 137, 155], ['Nov 9', 175, 167], ['Nov 16', 360, 202], ['Nov 23', 522, 469], ['Nov 30', 689, 691], ['Dec 7', 835, 666]]
+      .map((r) => ({ label: r[0], value: r[1], last_year: r[2], fired: r[1] >= 1.25 * r[2] && r[2] >= 20 }));
+  }
+  if (s.includes('BADTEST')) return { __error: { message: 'canceling statement due to statement timeout' } };
+  if (s.includes('STOCKCHK')) return [];
+  if (s.includes('RETFIRED')) {
+    return [{ headline: 'Returns ran 835 last week, 25% over the same week last year.', stake_usd: 26509, stake_label: '$26,509 refunded',
+      watch: '2026-12-07|835', open_href: '/v2/returns-overview.html', day: '2026-12-07', value: 835, last_year: 666 }];
+  }
+  return [];
+};
+const START = () => {
+  window.__FIXTURE_TABLES__.silo_today_checks.push({ check_key: 'returns.vs_last_year.w111111111111', area_key: 'returns',
+    title: 'Returns above last year', slot: 500, origin: 'person', active: true,
+    query: "select 'RETFIRED' as m from t where company_entity_id = {{company}}" });
+  return 'returns.vs_last_year.w111111111111';
+};
+const RPC = { chat_run_readonly_query: ANSWERS, silo_today_watch_start: START, silo_today_watch_stop: () => null };
+
+const READY = () => {
+  const c = document.querySelector('[data-clock]');
+  return !!c && /^Read /.test(c.textContent) && !document.querySelector('.tc-live--busy');
+};
+const text = (page, sel) => page.$eval(sel, (e) => e.textContent.trim());
+const press = (page, sel) => page.evaluate((s) => document.querySelector(s).dispatchEvent(new MouseEvent('click', { bubbles: true })), sel);
+const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms || 6000 });
+const queries = (page, table, op) => page.evaluate(([t, o]) => (window.__QUERIES__ || []).filter((q) => q.table === t && (!o || q._op === o)).map((q) => ({ args: q.args, rows: q.rows, filters: q.filters })), [table, op]);
+const shot = async (page, name) => { if (process.env.TODAY_WATCH_SHOTS) {
+  await page.waitForTimeout(1200);
+  await page.screenshot({ path: require('path').join(process.env.TODAY_WATCH_SHOTS, `watch-${name}.png`) }); } };
+const ringArea = (k) => `.tr-ring [data-area="${k}"]`;
+
+(async () => {
+  const suite = await startSuite({ viewport: { width: 1440, height: 900 }, transform });
+  try {
+    // ── 1: an unwatched area, SILO's watcher, tested on history ─────────
+    const page = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC });
+    R.test('an unwatched area offers SILO\'s rule, tested on history first', async () => {});
+    R.eq(await page.getAttribute(ringArea('returns'), 'data-kind'), 'blind', 'Returns starts unwatched');
+    await press(page, ringArea('returns'));
+    await until(page, () => !!document.querySelector('[data-backtest] svg'));
+    R.eq(await text(page, '[data-offer] b'), 'Tell me when returns run 25% above the same week last year.');
+    R.has(await text(page, '[data-backtest] .tc-chips'), 'would have told you 2 times');
+    R.eq(await page.locator('[data-backtest] .tc-bt-bar--fired').count(), 2, 'the two weeks it would have spoken, marked');
+    R.has(await text(page, '[data-backtest]'), '+78%');
+    R.eq(await text(page, '[data-watch]'), 'Watch Returns');
+    await shot(page, 'offer');
+
+    R.test('an area with no offer offers nothing to press', async () => {});
+    await press(page, '[data-area-focus] .tc-back');
+    await press(page, ringArea('customers'));
+    await until(page, () => !!document.querySelector('[data-area-focus="customers"]'));
+    R.eq(await page.locator('[data-area-focus="customers"] [data-watch]').count(), 0);
+    R.eq(await text(page, '[data-area-focus="customers"] .tc-headline'), 'Nothing watches Customers yet.');
+
+    // ── 2: Watch ───────────────────────────────────────────────────────
+    R.test('Watch sends only the offer\'s key, reads the checks again, and the area is watched', async () => {});
+    await press(page, '[data-area-focus] .tc-back');
+    await press(page, ringArea('returns'));
+    await until(page, () => !!document.querySelector('[data-watch]'));
+    const before = (await queries(page, 'silo_today_checks')).length;
+    await press(page, '[data-watch]');
+    await until(page, () => document.querySelector('.tr-ring [data-area="returns"]').getAttribute('data-kind') !== 'blind', null, 8000).catch(() => {});
+    const calls = await queries(page, 'rpc:silo_today_watch_start');
+    R.eq(calls.length, 1, 'one press, one start');
+    R.eq(JSON.stringify(calls[0].args), JSON.stringify({ p_offer: 'returns.vs_last_year' }), 'the key and nothing else');
+    R.ok('the checks were read again', (await queries(page, 'silo_today_checks')).length > before);
+    R.ok('Returns is watched now', await page.getAttribute(ringArea('returns'), 'data-kind') !== 'blind');
+    const ran = await page.evaluate(() => (window.__QUERIES__ || []).some((q) => q.table === 'rpc:chat_run_readonly_query' && String(q.args.query).includes('RETFIRED')));
+    R.ok('and its check ran at once', ran);
+
+    // ── 3: the menu on a watched area ─────────────────────────────────
+    R.test('a watch started on Today can be stopped for the workspace', async () => {});
+    await page.evaluate(() => { const b = document.querySelector('.tc-back'); if (b) b.click(); });
+    await press(page, ringArea('returns'));
+    await until(page, () => !!document.querySelector('[data-watching]'), null, 8000).catch(() => {});
+    if (await page.locator('[data-watching]').count() === 0) {
+      // A story in focus: open the area itself.
+      await page.evaluate(() => { window.SiloToday && 0; });
+    }
+    await page.evaluate(() => { const el = document.querySelector('[data-watching="returns"]'); if (el) el.click(); });
+    await until(page, () => !!document.querySelector('[data-watch-menu]'), null, 4000).catch(() => {});
+    R.eq(await page.locator('[data-watch-menu] [data-stopall]').count(), 1, 'offered');
+    await press(page, '[data-watch-menu] [data-stopall]');
+    await until(page, () => (window.__QUERIES__ || []).some((q) => q.table === 'rpc:silo_today_watch_stop'));
+    const stops = await queries(page, 'rpc:silo_today_watch_stop');
+    R.eq(stops[0].args.p_check, 'returns.vs_last_year.w111111111111', 'by its key');
+    await page.close();
+
+    R.test('a shipped check is paused or muted per person, never stopped for everyone', async () => {});
+    const p2 = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC });
+    await press(p2, ringArea('stock'));
+    await until(p2, () => !!document.querySelector('[data-watching="stock"]'));
+    await press(p2, '[data-watching="stock"]');
+    await until(p2, () => !!document.querySelector('[data-watch-menu]'));
+    R.eq(await p2.locator('[data-watch-menu] [data-stopall]').count(), 0, 'no stop for the workspace');
+    R.eq(await p2.locator('[data-watch-menu] [data-pause]').count(), 1);
+    await press(p2, '[data-watch-menu] [data-pause]');
+    await until(p2, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_today_watch_mutes' && q._op === 'insert'));
+    const ins = await queries(p2, 'silo_today_watch_mutes', 'insert');
+    const row = Array.isArray(ins[0].rows) ? ins[0].rows[0] : ins[0].rows;
+    R.eq(row.check_key, 'stock.runway');
+    R.eq(row.company_entity_id, CO.id);
+    const days = (new Date(row.until) - Date.now()) / 864e5;
+    R.ok('paused for 30 days', days > 29.9 && days < 30.1, String(days));
+    await p2.close();
+
+    // ── 4: paused ─────────────────────────────────────────────────────
+    R.test('a paused check is not run, says until when, and comes back on a press', async () => {});
+    const t4 = BASE();
+    t4.silo_today_watch_mutes = [{ id: 'm1', check_key: 'stock.runway', until: new Date(Date.now() + 10 * 864e5).toISOString() }];
+    const p4 = await suite.open('/v2/today.html', t4, { cachedCompany: CO, ready: READY, rpc: RPC });
+    const stockRan = await p4.evaluate(() => (window.__QUERIES__ || []).some((q) => q.table === 'rpc:chat_run_readonly_query' && String(q.args.query).includes('STOCKCHK')));
+    R.ok('not run for this person', !stockRan);
+    await press(p4, ringArea('stock'));
+    await until(p4, () => !!document.querySelector('[data-paused="stock"]'));
+    R.has(await text(p4, '[data-paused="stock"]'), 'Paused for you until');
+    await press(p4, '[data-paused="stock"] [data-primary]');
+    await until(p4, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_today_watch_mutes' && q._op === 'delete'));
+    R.ok('its pause removed', true);
+    await p4.close();
+
+    R.test('a stop "just for me" (Postgres infinity) holds after a reload, and comes back on a press', async () => {});
+    const t4b = BASE();
+    t4b.silo_today_watch_mutes = [{ id: 'm2', check_key: 'stock.runway', until: 'infinity' }];
+    const p4b = await suite.open('/v2/today.html', t4b, { cachedCompany: CO, ready: READY, rpc: RPC });
+    const stockRanB = await p4b.evaluate(() => (window.__QUERIES__ || []).some((q) => q.table === 'rpc:chat_run_readonly_query' && String(q.args.query).includes('STOCKCHK')));
+    R.ok('stopped check not run', !stockRanB);
+    await press(p4b, ringArea('stock'));
+    await until(p4b, () => !!document.querySelector('[data-paused="stock"]'));
+    R.has(await text(p4b, '[data-paused="stock"]'), 'Stopped for you');
+    await press(p4b, '[data-paused="stock"] [data-primary]');
+    await until(p4b, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_today_watch_mutes' && q._op === 'delete'));
+    R.ok('its stop removed', true);
+    await p4b.close();
+
+    R.test('an expired pause mutes nothing', async () => {});
+    const t5 = BASE();
+    t5.silo_today_watch_mutes = [{ id: 'm1', check_key: 'stock.runway', until: new Date(Date.now() - 864e5).toISOString() }];
+    const p5 = await suite.open('/v2/today.html', t5, { cachedCompany: CO, ready: READY, rpc: RPC });
+    R.ok('run again', await p5.evaluate(() => (window.__QUERIES__ || []).some((q) => q.table === 'rpc:chat_run_readonly_query' && String(q.args.query).includes('STOCKCHK'))));
+    await p5.close();
+
+    // ── 5: the switch ─────────────────────────────────────────────────
+    R.test('"Show unwatched" off takes the dashed areas off the ring, and stays off', async () => {});
+    const p6 = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC });
+    R.eq(await p6.locator('.tr-ring [data-area]').count(), 4, 'all four to start');
+    await press(p6, '[data-blind-toggle]');
+    await until(p6, () => document.querySelectorAll('.tr-ring [data-area]').length === 2, null, 4000).catch(() => {});
+    R.eq(await p6.locator('.tr-ring [data-area]').count(), 2, 'only the watched areas are drawn');
+    R.has(await text(p6, '[data-blind-toggle]'), '2 unwatched hidden');
+    await shot(p6, 'hidden');
+    await p6.reload();
+    await until(p6, () => !!document.querySelector('[data-clock]') && /^Read /.test(document.querySelector('[data-clock]').textContent), null, 8000);
+    await until(p6, () => document.querySelectorAll('.tr-ring [data-area]').length > 0, null, 4000).catch(() => {});
+    R.eq(await p6.locator('.tr-ring [data-area]').count(), 2, 'still off on the next visit');
+    await press(p6, '[data-blind-toggle]');
+    await until(p6, () => document.querySelectorAll('.tr-ring [data-area]').length === 4, null, 4000).catch(() => {});
+    R.eq(await p6.locator('.tr-ring [data-area]').count(), 4, 'and back on');
+    await p6.close();
+
+    // ── 6: a test that cannot be read ─────────────────────────────────
+    R.test('a test that cannot be read says so', async () => {});
+    const t7 = BASE();
+    t7.silo_today_watch_offers[0].backtest_query = "select 'BADTEST' as m from t where company_entity_id = {{company}}";
+    const p7 = await suite.open('/v2/today.html', t7, { cachedCompany: CO, ready: READY, rpc: RPC });
+    await press(p7, ringArea('returns'));
+    await until(p7, () => /could not be read/.test((document.querySelector('[data-backtest]') || {}).textContent || ''));
+    R.ok('said so', true);
+    await p7.close();
+  } catch (e) {
+    R.ok('suite ran without throwing', false, String((e && e.stack) || e));
+  } finally {
+    await suite.close();
+  }
+  const { fail } = R.summary();
+  process.exit(fail ? 1 : 0);
+})();

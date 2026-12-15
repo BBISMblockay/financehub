@@ -60,7 +60,7 @@
 
   var S = {
     db: null, company: null, root: null, functionsUrl: '',
-    checks: [], entries: {}, types: {}, caps: [], marks: [], cards: {},
+    checks: [], checksAll: [], offers: [], mutes: [], watch: {}, menu: null, entries: {}, types: {}, caps: [], marks: [], cards: {},
     history: [], drafts: {}, userId: null, anonKey: '', readAt: null, linking: false,
     areas: [], focus: null, mode: 'story', cur: null, gap: null, lastId: null, lastLive: null,
     handoffs: {}, hand: {}, pick: {},
@@ -219,10 +219,28 @@
         : Promise.resolve({ data: null }),
       // Its own read: between a merge and its apply the columns do not
       // exist, and every check must still be drawn.
-      S.db.from('silo_today_checks').select('check_key, drill_by, drill_query').eq('active', true).not('drill_query', 'is', null)
+      S.db.from('silo_today_checks').select('check_key, drill_by, drill_query').eq('active', true).not('drill_query', 'is', null),
+      // Watchers SILO offers for an area, and what this person paused. Both
+      // their own reads: before the tables exist there are none of either.
+      S.db.from('silo_today_watch_offers').select('offer_key, company_entity_id, area_key, rule, cadence, check_title, backtest_query').eq('active', true),
+      S.db.from('silo_today_watch_mutes').select('id, check_key, until')
     ]);
     if (res[0].error) throw new Error(res[0].error.message || 'Checks could not be read');
-    S.checks = res[0].data || [];
+    // A check this person paused (until a date) or stopped just for them is
+    // not run for them: its area reads as unwatched, with a way back.
+    S.mutes = ((res[12] && !res[12].error && res[12].data) || []).filter(function (m) { return m && m.check_key && muteEnd(m) > Date.now(); });
+    var muted = {};
+    S.mutes.forEach(function (m) { muted[m.check_key] = m; });
+    S.checksAll = res[0].data || [];
+    S.checks = S.checksAll.filter(function (c) { return !muted[c.check_key]; });
+    // A workspace's own offer overrides the shipped one of the same key.
+    var offers = {};
+    ((res[11] && !res[11].error && res[11].data) || []).forEach(function (o) {
+      if (!o || !o.offer_key || !isAreaKey(o.area_key)) return;
+      var cur = offers[o.offer_key];
+      if (!cur || (o.company_entity_id && !cur.company_entity_id)) offers[o.offer_key] = o;
+    });
+    S.offers = Object.keys(offers).map(function (k) { return offers[k]; });
     // A workspace's own type overrides the shipped one of the same name.
     S.types = {};
     (res[1].data || []).forEach(function (t) {
@@ -701,6 +719,7 @@
    * not draw -- its own key, never "Other". */
   function nameOf(k) { return isArea(k) ? areaLabel(k) : String(k); }
   function isArea(k) { return !!k && S.areas.some(function (a) { return a.area_key === k; }); }
+  function isAreaKey(k) { return typeof k === 'string' && /^[a-z][a-z0-9_]{0,40}$/.test(k); }
   function areaLabel(k) {
     var a = S.areas.filter(function (x) { return x.area_key === k; })[0];
     return a ? String(a.label || k) : 'Other';
@@ -1197,6 +1216,12 @@
       if (kn) out.kept = kn;
       return out;
     });
+    // "Show unwatched" off: the areas nothing watches leave the ring (the one
+    // in focus stays), and the line under it says how many left.
+    // A ring needs two areas to be a ring: with fewer left, nothing is hidden.
+    var fk = S.mode === 'area' ? S.focus : null;
+    var kept = areas.filter(function (a) { return a.kind !== 'blind' || a.key === fk; });
+    if (!showBlind() && kept.length >= 2) areas = kept;
     var segs = {};
     areas.forEach(function (a, i) {
       var k = a.key + '>' + areas[(i + 1) % areas.length].key;
@@ -1669,6 +1694,8 @@
       nav.appendChild(nx);
       box.appendChild(nav);
     }
+    var sa = areaOf(entry);
+    if (isArea(sa) && checksOf(sa).length) watchMenu(box, sa);
     return box;
   }
 
@@ -1695,6 +1722,7 @@
       : mine.length ? (mine.length === 1 ? 'One thing in ' + name + ' needs you.' : mine.length + ' things in ' + name + ' need you.')
       : w.left ? 'What ' + name + ' raised has been left, and has not moved since.'
       : 'Nothing in ' + name + ' needs you right now.', null));
+    watchPart(box, area, w);
     if (mine.length) {
       var sh = el('div', 'tc-sheet tc-sheet--list');
       mine.forEach(function (e) {
@@ -1718,6 +1746,189 @@
     if (kl) box.appendChild(kl);
     return box;
   }
+
+  /* --------------------------------------------------- watch, or not */
+
+  /* The checks of an area, whether or not this person paused them. */
+  function checksOf(area) { return S.checksAll.filter(function (c) { return c.area_key === area; }); }
+  function muteOf(key) { return S.mutes.filter(function (m) { return m.check_key === key; })[0] || null; }
+  /* An offer not yet started for this workspace (a started one is a check). */
+  function offerFor(area) {
+    return S.offers.filter(function (o) {
+      return o.area_key === area && !S.checksAll.some(function (c) { return c.check_key.indexOf(o.offer_key + '.w') === 0; });
+    })[0] || null;
+  }
+  // Postgres sends a stop "just for me" as the text 'infinity', which Date
+  // cannot read (NaN): it is the one mute that never ends.
+  function muteEnd(m) {
+    var u = m && m.until;
+    if (typeof u === 'string' && /^\+?infinity$/i.test(u.trim())) return Infinity;
+    var t = new Date(u).getTime();
+    return isNaN(t) ? -Infinity : t;
+  }
+  function untilWords(m) {
+    var end = muteEnd(m), d = new Date(end);
+    return end === Infinity || d.getFullYear() > 9000 ? 'Stopped for you' : 'Paused for you until ' + d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  }
+  function watchPart(box, area, w) {
+    var name = areaLabel(area);
+    var paused = checksOf(area).filter(function (c) { return muteOf(c.check_key); });
+    if (!w.checks && paused.length) {
+      var m = muteOf(paused[0].check_key);
+      var row = el('div', 'tc-row');
+      row.setAttribute('data-paused', area);
+      row.appendChild(el('span', 'tc-muted', untilWords(m) + '.'));
+      row.appendChild(primary('Watch ' + name + ' again', function () { unmute(paused); }));
+      box.appendChild(row);
+      return;
+    }
+    if (!w.checks && !w.figure) {
+      var o = offerFor(area);
+      if (!o) return;
+      var st = S.watch[o.offer_key] || (S.watch[o.offer_key] = { phase: 'testing' });
+      if (st.phase === 'testing' && !st.started) { st.started = true; backtest(o); }
+      var rule = el('div', 'tc-rule');
+      rule.setAttribute('data-offer', o.offer_key);
+      rule.appendChild(el('b', null, o.rule));
+      rule.appendChild(el('small', 'bcn-mono', o.cadence));
+      box.appendChild(rule);
+      var acts = el('div', 'tc-row');
+      var go = primary(st.busy ? 'Starting…' : 'Watch ' + name, function () { startWatch(o); });
+      go.setAttribute('data-watch', o.offer_key);
+      if (st.busy) go.disabled = true;
+      acts.appendChild(go);
+      var nf = ghost('Not for me', function () { setShowBlind(false); go2home(); });
+      nf.setAttribute('data-notforme', '');
+      acts.appendChild(nf);
+      box.appendChild(acts);
+      if (st.error) box.appendChild(el('div', 'tc-muted tc-bad', st.error));
+      box.appendChild(backtestSheet(o, st));
+      return;
+    }
+    if (w.checks) watchMenu(box, area);
+  }
+  /* "Watching ▾" on a watched area, and on any story of one. */
+  function watchMenu(box, area) {
+    var mineOn = checksOf(area).filter(function (c) { return !muteOf(c.check_key); });
+    var wrap = el('div', 'tc-row tc-watching');
+    var tog = ghost('✓ Watching ▾', function () { S.menu = S.menu === area ? null : area; render(); });
+    tog.setAttribute('data-watching', area);
+    wrap.appendChild(tog);
+    box.appendChild(wrap);
+    if (S.menu !== area) return;
+    var menu = el('div', 'tc-menu');
+    menu.setAttribute('data-watch-menu', area);
+    var item = function (label, small, fn, key) {
+      var b = el('button', 'tc-menu-i');
+      b.type = 'button';
+      b.setAttribute('data-' + key, '');
+      b.appendChild(el('span', null, label));
+      b.appendChild(el('small', null, small));
+      b.addEventListener('click', fn);
+      menu.appendChild(b);
+    };
+    item('Pause for 30 days', 'Comes back on its own', function () { mute(mineOn, new Date(Date.now() + 30 * 864e5).toISOString()); }, 'pause');
+    item('Stop watching, just for me', 'Others still see it', function () { mute(mineOn, 'infinity'); }, 'mute');
+    var started = mineOn.filter(function (c) { return c.origin === 'person'; });
+    if (started.length) item('Stop for the workspace', 'Admins only · the area goes back to unwatched', function () { stopWatch(started); }, 'stopall');
+    box.appendChild(menu);
+  }
+  function go2home() { S.focus = null; go('story'); }
+  async function backtest(o) {
+    var st = S.watch[o.offer_key];
+    try {
+      var rows = await runAny(fill(o.backtest_query));
+      st.rows = rows; st.phase = 'ready';
+    } catch (e) { st.phase = 'failed'; }
+    render();
+  }
+  function backtestSheet(o, st) {
+    var sh = el('div', 'tc-sheet tc-sheet--test');
+    sh.setAttribute('data-backtest', o.offer_key);
+    var chips = el('div', 'tc-chips');
+    if (st.phase === 'testing') { chips.appendChild(el('span', 'tc-chip bcn-mono tc-shimmer', 'Testing on your history…')); sh.appendChild(chips); return sh; }
+    if (st.phase === 'failed' || !st.rows) { sh.appendChild(el('div', 'tc-muted', 'Its test on your history could not be read just now.')); return sh; }
+    var rows = st.rows, fired = rows.filter(function (r) { return r.fired === true || r.fired === 't'; });
+    chips.appendChild(el('span', 'tc-chip bcn-mono', 'Tested on the last ' + rows.length + ' weeks'));
+    chips.appendChild(el('span', 'tc-chip bcn-mono' + (fired.length ? ' tc-chip--neg' : ''),
+      fired.length ? 'would have told you ' + (fired.length === 1 ? 'once' : fired.length + ' times') : 'would have stayed quiet'));
+    sh.appendChild(chips);
+    var vals = [];
+    rows.forEach(function (r) { [r.value, r.last_year].forEach(function (v) { if (num(v) !== null) vals.push(num(v)); }); });
+    var max = Math.max.apply(null, vals.concat([1]));
+    var h = 220, svgEl = frame(h, 'Weekly test of the rule');
+    var put = function (tag, attrs) { var e = svg(tag, attrs); svgEl.appendChild(e); return e; };
+    var x0 = 8, x1 = W - 8, y0 = 24, y1 = h - 26, bw = (x1 - x0) / Math.max(1, rows.length);
+    rows.forEach(function (r, i) {
+      var v = num(r.value) || 0, ly = num(r.last_year), f = r.fired === true || r.fired === 't';
+      var bh = (y1 - y0) * v / max, x = x0 + i * bw + bw * 0.18, w = bw * 0.64;
+      put('rect', { x: x, y: y1 - bh, width: w, height: Math.max(0, bh), rx: 2, class: f ? 'tc-bt-bar tc-bt-bar--fired' : 'tc-bt-bar' });
+      if (ly !== null && ly > 0) put('line', { x1: x - 2, x2: x + w + 2, y1: y1 - (y1 - y0) * ly / max, y2: y1 - (y1 - y0) * ly / max, class: 'tc-bt-ly' });
+      if (f && ly) put('text', { x: x + w / 2, y: y1 - bh - 6, class: 'tc-bt-pct', style: 'text-anchor:middle' }).textContent = '+' + Math.round((v / ly - 1) * 100) + '%';
+      put('text', { x: x + w / 2, y: h - 8, class: 'tc-ax', style: 'text-anchor:middle' }).textContent = String(r.label || '');
+    });
+    sh.appendChild(svgEl);
+    var lg = el('div', 'tc-legend bcn-mono');
+    lg.appendChild(el('span', null, 'each week'));
+    lg.appendChild(el('span', 'tc-legend-ly', 'same week last year'));
+    if (fired.length) lg.appendChild(el('span', 'tc-legend-fired', 'would have told you'));
+    sh.appendChild(lg);
+    return sh;
+  }
+  async function startWatch(o) {
+    var st = S.watch[o.offer_key];
+    if (st.busy) return;
+    st.busy = true; st.error = null; render();
+    var r = await S.db.rpc('silo_today_watch_start', { p_offer: o.offer_key });
+    st.busy = false;
+    if (r.error) {
+      st.error = /admin/i.test(r.error.message || '') ? 'Only a workspace admin can start a watch.' : 'It could not be started: ' + (r.error.message || 'error');
+      render();
+      return;
+    }
+    status(areaLabel(o.area_key) + ' is watched now.', 'success');
+    await reload();
+  }
+  async function stopWatch(checks) {
+    S.menu = null;
+    for (var i = 0; i < checks.length; i++) {
+      var r = await S.db.rpc('silo_today_watch_stop', { p_check: checks[i].check_key });
+      if (r.error) { status(/admin/i.test(r.error.message || '') ? 'Only a workspace admin can stop a watch for everyone.' : (r.error.message || 'Not stopped'), 'error'); render(); return; }
+    }
+    await reload();
+  }
+  async function mute(checks, until) {
+    S.menu = null;
+    for (var i = 0; i < checks.length; i++) {
+      var key = checks[i].check_key, cur = muteOf(key);
+      var r = cur
+        ? await S.db.from('silo_today_watch_mutes').update({ until: until }).eq('id', cur.id).select('id')
+        : await S.db.from('silo_today_watch_mutes').insert({ company_entity_id: S.company.id, check_key: key, until: until }).select('id');
+      if (r.error) { status(r.error.message || 'Not saved', 'error'); render(); return; }
+    }
+    await reload();
+  }
+  async function unmute(checks) {
+    for (var i = 0; i < checks.length; i++) {
+      var m = muteOf(checks[i].check_key);
+      if (!m) continue;
+      var r = await S.db.from('silo_today_watch_mutes').delete().eq('id', m.id).select('id');
+      if (r.error) { status(r.error.message || 'Not saved', 'error'); return; }
+    }
+    await reload();
+  }
+  /* After a watch starts, stops or pauses: read the checks again and run them. */
+  async function reload() {
+    try { await loadAll(); } catch (e) { status(String((e && e.message) || e), 'error'); }
+    S.watch = {};
+    render();
+    await refresh();
+  }
+
+  /* Show or hide the areas nothing watches, per workspace, on this device. */
+  function blindKey() { return 'silo.today.showblind.v1.' + ((S.company && S.company.id) || ''); }
+  function showBlind() { try { return localStorage.getItem(blindKey()) !== 'off'; } catch (e) { return true; } }
+  function setShowBlind(on) { try { localStorage.setItem(blindKey(), on ? 'on' : 'off'); } catch (e) { /* private mode */ } render(); }
 
   function focusGap(key) {
     var def = S.handoffs[key];
@@ -1838,6 +2049,19 @@
     now.appendChild(el('i', 'tc-now-dot' + (S.live ? ' tc-now-dot--on' : '')));
     now.appendChild(el('span', null, 'Watching ' + watched + ' of ' + S.areas.length + ' areas' + (S.live ? ', live' : '')));
   }
+  /* The "Show unwatched" switch in the top bar: only while some area is unwatched. */
+  function renderBlindToggle() {
+    var t = S.root && S.root.querySelector('[data-blind-toggle]');
+    if (!t) return;
+    var w = watchByArea();
+    var blind = S.areas.filter(function (a) { var x = w[a.area_key]; return !((x && (x.checks || x.figure)) || S.loops[a.area_key]); }).length;
+    t.hidden = !blind;
+    var on = showBlind();
+    t.setAttribute('aria-pressed', on ? 'true' : 'false');
+    t.textContent = '';
+    t.appendChild(el('i', 'tc-sw' + (on ? ' tc-sw--on' : '')));
+    t.appendChild(document.createTextNode(on ? 'Unwatched shown' : blind + ' unwatched hidden'));
+  }
 
   function renderBreaks() {
     var b = S.root && S.root.querySelector('[data-breaks]');
@@ -1859,6 +2083,7 @@
     var broke = all.filter(function (e) { return e.failed || e.broken; }).length;
     renderClock();
     renderBreaks();
+    renderBlindToggle();
     renderDone();
     var list = live();
     if (S.mode === 'gap' && !S.handoffs[S.gap]) S.mode = 'story';
@@ -2458,6 +2683,12 @@
       go('gap', t[(i + 1) % t.length].key);
     });
     right.appendChild(br);
+    var bt = el('button', 'tc-blind-tog');
+    bt.type = 'button';
+    bt.hidden = true;
+    bt.setAttribute('data-blind-toggle', '');
+    bt.addEventListener('click', function () { setShowBlind(!showBlind()); });
+    right.insertBefore(bt, br);
     var db = el('button', 'tc-donebtn');
     db.type = 'button';
     db.setAttribute('data-done', '');

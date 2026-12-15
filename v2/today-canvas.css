@@ -572,3 +572,29 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
   .tc-pal-i { grid-template-columns: 18px minmax(0, 1fr) auto; }
   .tc-pal-a { display: none; }
 }
+
+/* Watch, or not (20261215120000) */
+.tc-rule { border: 1px solid var(--bcn-border); background: var(--bcn-surface); border-radius: var(--bcn-radius); padding: 12px 14px; margin: 6px 0 14px; max-width: 560px; }
+.tc-rule b { display: block; font-weight: 600; color: var(--bcn-ink); }
+.tc-rule small { display: block; color: var(--bcn-ink-3); font-size: 12px; margin-top: 4px; }
+.tc-bad { color: var(--bcn-neg); margin-top: 8px; }
+.tc-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+.tc-chip { font-size: 12px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius-sm); padding: 2px 8px; color: var(--bcn-ink-2); background: var(--bcn-sunken); }
+.tc-chip--neg { color: var(--bcn-neg); border-color: var(--bcn-neg-border); background: var(--bcn-neg-soft); }
+.tc-bt-bar { fill: var(--bcn-border-strong); }
+.tc-bt-bar--fired { fill: var(--bcn-neg); }
+.tc-bt-ly { stroke: var(--bcn-ink-3); stroke-width: 2; stroke-dasharray: 4 3; }
+.tc-bt-pct { font: 600 13px var(--bcn-mono); fill: var(--bcn-neg); }
+.tc-legend-ly::before { content: "– – "; }
+.tc-legend-fired { color: var(--bcn-neg); }
+.tc-watching { margin-top: 4px; }
+.tc-menu { display: inline-flex; flex-direction: column; min-width: 260px; max-width: 340px; border: 1px solid var(--bcn-border); background: var(--bcn-surface); border-radius: var(--bcn-radius); padding: 6px; box-shadow: var(--bcn-shadow); }
+.tc-menu-i { all: unset; cursor: pointer; padding: 8px 10px; border-radius: var(--bcn-radius-sm); font-size: 14px; color: var(--bcn-ink); }
+.tc-menu-i:hover, .tc-menu-i:focus-visible { background: var(--bcn-sunken); }
+.tc-menu-i small { display: block; color: var(--bcn-ink-3); font-size: 12px; }
+.tc-blind-tog { display: inline-flex; align-items: center; gap: 8px; border: 1px solid var(--bcn-border); background: var(--bcn-surface); border-radius: 999px; padding: 3px 10px 3px 4px; font: 500 12.5px var(--bcn-font); color: var(--bcn-ink-2); cursor: pointer; }
+.tc-blind-tog[hidden] { display: none; }
+.tc-sw { width: 28px; height: 16px; border-radius: 8px; background: var(--bcn-ink-4); position: relative; transition: background .2s; }
+.tc-sw::after { content: ""; position: absolute; top: 2px; left: 2px; width: 12px; height: 12px; border-radius: 50%; background: var(--bcn-surface); transition: left .2s; }
+.tc-sw--on { background: var(--bcn-ink); }
+.tc-sw--on::after { left: 14px; }
