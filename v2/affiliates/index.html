@@ -9,6 +9,9 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="../beacon.css" />
   <link rel="stylesheet" href="../silo-brand.css" />
+  <!-- A Gmail sign-in started on the testing page (studio-next.html) comes back
+       here, the callback's fixed return page; send it on, with its result. -->
+  <script>try { const t = Number(sessionStorage.getItem('silo.affiliates.next') || 0); sessionStorage.removeItem('silo.affiliates.next'); if (t && Date.now() - t < 15 * 60 * 1000) location.replace('studio-next.html' + location.search + location.hash); } catch (e) { /* stay */ }</script>
   <script src="/pages/config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.js"></script>
   <style>

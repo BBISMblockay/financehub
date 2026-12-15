@@ -537,6 +537,9 @@ const canMail = (snd) => !!(snd?.via || snd?.choices);
 async function startMailSignIn(body) {
   // The sign-in comes back to the place it was started from.
   try { sessionStorage.setItem('silo.affiliates.mailReturn', S.tab); } catch { /* fine without */ }
+  // The sign-in's return page is today's Studio; this sends it on to the
+  // testing page it was started from (index.html reads it, once, for 15 min).
+  try { sessionStorage.setItem('silo.affiliates.next', String(Date.now())); } catch { /* fine without */ }
   const { data: { session: s } } = await db.auth.getSession();
   let out = {};
   try {
@@ -1734,8 +1737,27 @@ function plRows() {
 function plVisible(rows) {
   const words = findWords();
   const k = S.stage || 'all';
-  return rows.filter((r) => (k === 'all' ? r.stage !== 'closed' : r.stage === k || S.kept?.has(r.key))
-    && (!words.length || textHits(whoText(r.name, r.email, r.handle, r.code), words)));
+  const plat = S.plPlatform || '';
+  return plSorted(rows.filter((r) => (k === 'all' ? r.stage !== 'closed' : r.stage === k || S.kept?.has(r.key))
+    && (!words.length || textHits(whoText(r.name, r.email, r.handle, r.code), words))
+    && (!plat || plPlatform(r) === plat) && (!S.plEmail || !!r.email)));
+}
+// People's sortable columns (Blake's vet 2026-12-15). Unsorted is the line's
+// own order; a tie keeps it. A dash (unknown money) sorts last either way.
+const PL_STAGE_RANK = Object.fromEntries(['found', 'reaching', 'waiting', 'replied', 'joined', 'earning', 'closed'].map((k, i) => [k, i]));
+const PL_SORT = {
+  name: (r) => String(r.name || '').toLowerCase(),
+  stage: (r) => PL_STAGE_RANK[r.stage] ?? 99,
+  last: (r) => String(r.last?.at || ''),
+  s30: (r) => r.s30, e30: (r) => r.e30,
+};
+function plSorted(rows) {
+  const s = S.plSort; const f = s && PL_SORT[s.k];
+  if (!f) return rows;
+  return rows.map((r, i) => [r, i, f(r)]).sort(([, i, x], [, j, y]) => {
+    if (x == null || y == null) return x == null && y == null ? i - j : (x == null ? 1 : -1);
+    return x < y ? -s.dir : x > y ? s.dir : i - j;
+  }).map(([r]) => r);
 }
 // Their photo where research or their portal has one; initials otherwise.
 const plPhoto = (r) => (r.affiliate ? affiliatePhotoUrl(r.affiliate, r.prospect?.evidence) : prospectPhotoUrl(r.prospect?.evidence));
@@ -1828,11 +1850,21 @@ function peopleList(rows) {
     <td class="bcn-num">${plMoney(r.s30, r, r.cur30)}</td>
     <td class="bcn-num">${plMoney(r.e30, r, r.cur30)}</td>
     <td class="af-pl-act">${plButton(r)}</td></tr>`).join('');
-  const head = `<tr><th>Person</th><th>Stage</th>${progCol ? '<th>Program</th>' : ''}<th>Code</th><th>Last touch</th><th class="bcn-num">Sales 30d</th><th class="bcn-num">Earned 30d</th><th></th></tr>`;
+  const sh = (key, label, cls = '') => {
+    const on = S.plSort?.k === key;
+    const arrow = on ? (S.plSort.dir > 0 ? '↑' : '↓') : '↕';
+    return `<th${cls ? ` class="${cls}"` : ''}${on ? ` aria-sort="${S.plSort.dir > 0 ? 'ascending' : 'descending'}"` : ''}><button type="button" class="af-th-sort${on ? ' is-on' : ''}" data-act="pl-sort" data-k="${key}" aria-label="Sort by ${esc(label)}">${esc(label)}<span aria-hidden="true">${arrow}</span></button></th>`;
+  };
+  const head = `<tr>${sh('name', 'Person')}${sh('stage', 'Stage')}${progCol ? '<th>Program</th>' : ''}<th>Code</th>${sh('last', 'Last touch')}${sh('s30', 'Sales 30d', 'bcn-num')}${sh('e30', 'Earned 30d', 'bcn-num')}<th></th></tr>`;
   const cols = progCol ? 8 : 7;
   const table = `<div class="af-pl-wrap"><table class="bcn-table af-pl" id="peopleTable"><thead>${head}</thead><tbody>${body || `<tr><td colspan="${cols}" class="af-sub">Nobody here right now.</td></tr>`}</tbody></table></div>`;
   const moreRows = shown.length > cap ? `<div class="af-row">${btn(`Show ${num(Math.min(PL_PAGE, shown.length - cap))} more`, 'people-show-more', {}, 'ghost')}<span class="af-muted">${num(shown.length)} in all</span></div>` : '';
-  return `${mailStripHtml()}${pressedLine()}<div id="peopleFlash" class="af-flash"></div>${tools}${more}${chips}${table}${moreRows}`;
+  // Platform and has-email filters, beside the chips. Platforms are the ones
+  // these people are on, never a fixed list.
+  const plats = [...new Set(rows.map(plPlatform).filter(Boolean))].sort();
+  const seg = (on, act, data, label) => `<button type="button" class="af-seg-btn${on ? ' is-on' : ''}" data-act="${act}"${Object.entries(data).map(([a, v]) => ` data-${a}="${esc(v)}"`).join('')} aria-pressed="${on}">${esc(label)}</button>`;
+  const filters = `<div class="af-row af-pl-filters" id="peopleFilters">${plats.length > 1 ? `<div class="af-seg" role="group" aria-label="Platform">${seg(!S.plPlatform, 'pl-platform', { k: '' }, 'All platforms')}${plats.map((x) => seg(S.plPlatform === x, 'pl-platform', { k: x }, x)).join('')}</div>` : ''}<div class="af-seg" role="group" aria-label="Email">${seg(!!S.plEmail, 'pl-email', {}, 'Has email')}</div></div>`;
+  return `${mailStripHtml()}${pressedLine()}<div id="peopleFlash" class="af-flash"></div>${tools}${more}${chips}${filters}${table}${moreRows}`;
 }
 // One person, as a page: everything about them in one place, and Prev / Next
 // through the chip they were opened from (Blake 2026-12-15).
@@ -6656,6 +6688,15 @@ const A = {
     if (go) { S.peopleClassic = false; await goTab('people'); }
     render(); return null;
   },
+  'pl-sort': ({ k }) => {
+    // First press sorts the way a person reads that column (names A-Z, most
+    // sales first); a second press flips it.
+    const first = k === 'name' || k === 'stage' ? 1 : -1;
+    S.plSort = S.plSort?.k === k ? { k, dir: -S.plSort.dir } : { k, dir: first };
+    S.plShow = 0; render(); return null;
+  },
+  'pl-platform': ({ k }) => { S.plPlatform = k || ''; S.plShow = 0; render(); return null; },
+  'pl-email': () => { S.plEmail = !S.plEmail; S.plShow = 0; render(); return null; },
   'people-more': () => { S.peopleMore = !S.peopleMore; render(); return null; },
   'people-show-more': () => { S.plShow = (S.plShow || PL_PAGE) + PL_PAGE; render(); return null; },
   'people-classic': async ({ k }) => { S.peopleSub = ['discovery', 'customers'].includes(k) ? k : 'affiliates'; S.peopleClassic = true; S.peopleMore = false; await goTab('people'); render(); return null; },

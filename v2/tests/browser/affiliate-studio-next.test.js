@@ -162,6 +162,10 @@ const assert = require('node:assert/strict');
 const R = createReporter('affiliate-studio-next');
 
 const MUTATIONS = {
+  nextnoreturn: ['/affiliates/index.html', "location.replace('studio-next.html' + location.search + location.hash)", 'void 0'],
+  plnosort: ['/affiliates/studio-next.js', '  const s = S.plSort; const f = s && PL_SORT[s.k];', '  const s = S.plSort; const f = null;'],
+  plnoemail: ['/affiliates/studio-next.js', ' && (!S.plEmail || !!r.email)', ''],
+  plnoplat: ['/affiliates/studio-next.js', '    && (!plat || plPlatform(r) === plat)', '    '],
   // ── Email current affiliates (20261214230000) ──
   amnopaypal: ['/affiliates/studio-next.js', "  return pay ? { email: pay, paypal: true } : { email: '', paypal: false };", "  return { email: '', paypal: false };"],
   ampaused: ['/affiliates/studio-next.js', "for (const a of amPeople()) if (a.status === 'active') S.amSel.add(a.id);", "for (const a of amPeople()) S.amSel.add(a.id);"],
@@ -4971,6 +4975,34 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         return reads.length > 0 && reads.every((q) => /\bprogram_id\b/.test(q.columns));
       })));
       if (process.env.UNIFY_SHOT) await uni.screenshot({ path: `${process.env.UNIFY_SHOT}/4-people-two-programs.png`, fullPage: true });
+      // Sorting and the platform / has-email filters (Blake's vet 2026-12-15).
+      const keys = () => uni.$$eval('#peopleTable tbody tr[data-key]', (n) => n.map((r) => r.dataset.key));
+      await uni.click('#peopleFilters [data-act="pl-email"]');
+      await uni.waitForFunction(() => document.querySelectorAll('#peopleTable tbody tr[data-key]').length === 2, null, { timeout: 5000 }).catch(() => {});
+      const withEmail = await keys();
+      R.ok('Has email shows only the people with an email', withEmail.length === 2 && withEmail.includes('p-app') && !withEmail.includes('p-dm') && !withEmail.includes('p-nobuy'));
+      await uni.click('#peopleFilters [data-act="pl-email"]');
+      await uni.click('#peopleFilters [data-act="pl-platform"][data-k="TikTok"]');
+      await uni.waitForFunction(() => document.querySelectorAll('#peopleTable tbody tr[data-key]').length === 1, null, { timeout: 5000 }).catch(() => {});
+      R.eq(await keys(), ['p-nobuy'], 'a platform shows the people on it only');
+      await uni.click('#peopleFilters [data-act="pl-platform"][data-k=""]');
+      await uni.click('#peopleTable [data-act="pl-sort"][data-k="name"]');
+      await uni.waitForFunction(() => !!document.querySelector('#peopleTable th[aria-sort="ascending"]'), null, { timeout: 5000 }).catch(() => {});
+      const names = await uni.$$eval('#peopleTable tbody tr[data-key] .af-namebtn', (n) => n.map((b) => b.textContent.trim()));
+      R.ok('a header sorts the list, names A to Z', names.length === 4 && names.join('|') === [...names].sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase())).join('|'));
+      await uni.click('#peopleTable [data-act="pl-sort"][data-k="name"]');
+      const back = await uni.$$eval('#peopleTable tbody tr[data-key] .af-namebtn', (n) => n.map((b) => b.textContent.trim()));
+      R.eq(back, [...names].reverse(), 'and a second press flips it');
+      // A Gmail sign-in started here comes back to today's Studio (the
+      // callback's fixed return page), which sends it on, result and all.
+      await uni.evaluate(() => sessionStorage.setItem('silo.affiliates.next', String(Date.now())));
+      await uni.goto(new URL('/v2/affiliates/index.html?mcp=connected', uni.url()).href);
+      await uni.waitForURL(/studio-next\.html\?mcp=connected/, { timeout: 8000 }).catch(() => {});
+      R.ok('a sign-in started on the testing page lands back on it, with its result', /studio-next\.html\?mcp=connected/.test(uni.url()));
+      await uni.evaluate(() => sessionStorage.setItem('silo.affiliates.next', String(Date.now() - 60 * 60 * 1000)));
+      await uni.goto(new URL('/v2/affiliates/index.html', uni.url()).href);
+      await uni.waitForTimeout(800);
+      R.ok('an old, abandoned sign-in does not move anybody off today\'s Studio', /\/affiliates\/index\.html/.test(uni.url()));
       await uni.close();
     }
     // Inbound: someone who found the brand and applied waits on Outreach, not in People.
