@@ -27,6 +27,8 @@
 //   SNAPCHAT_SYNC_MUTATION=losttoken  a failed rotated-token write is swallowed
 //   SNAPCHAT_SYNC_MUTATION=noretry    a rotated-token write is never retried
 //   SNAPCHAT_SYNC_MUTATION=nullover   a null refresh token overwrites the stored one
+//   SNAPCHAT_SYNC_MUTATION=flatonly   only the account's own timeseries is read, so a
+//                                     breakdown request finds no days at all
 //
 // Run: node --test scripts/tests/snapchat-ads-sync.test.mjs
 import test from 'node:test';
@@ -71,6 +73,9 @@ async function loadCore() {
     '    return { saved: false, attempts: tries, error: message };',
   );
   if (MUT === 'noretry') sub('    if (!rotatedRefreshToken) break;', '    break;');
+  if (MUT === 'flatonly') sub(
+    '        if (!series.length) series.push({ id: stat.id, points: stat.timeseries });',
+    '        series.length = 0; series.push({ id: stat.id, points: stat.timeseries });');
   if (MUT === 'nullover') sub(
     '        ...(rotatedRefreshToken ? { refresh_token: rotatedRefreshToken } : {}),',
     '        refresh_token: rotatedRefreshToken,',
@@ -124,28 +129,48 @@ function fakeSnap({ statsPages = {}, refuseConversions = false, campaigns = 'ok'
       }
       const day = start.slice(0, 10);
       const pages = statsPages[day] ?? 1;
+      const points = [{
+        // Snap echoes the account's own offset back, which is what makes
+        // the date portion the account's business day.
+        start_time: `${day}T00:00:00-08:00`,
+        end_time: `${day}T00:00:00-08:00`,
+        stats: {
+          impressions: 1000,
+          swipes: 10,
+          spend: 25500000,
+          // Answers only what was asked for, so a swapped field name
+          // leaves the value absent rather than silently right.
+          ...(fields.includes('conversion_purchases')
+            ? { conversion_purchases: 3, conversion_purchases_value: 180750000 }
+            : {}),
+        },
+      }];
+      /* SNAP'S REAL SHAPE FOR A BREAKDOWN REQUEST.
+       *
+       * This fixture used to answer `breakdown=campaign` with ONE
+       * `timeseries_stat` carrying `id: 'c-1'` and its own `timeseries` --
+       * which is the shape of a request with NO breakdown, and is not what
+       * Snap sends. Snap answers with one entry for the ad ACCOUNT whose stat
+       * has no `timeseries`, and hangs each campaign's series off
+       * `breakdown_stats.campaign[]` (developers.snap.com, Measurement). The
+       * suite therefore agreed with the parser and both were wrong about Snap,
+       * so a live account imported as zero rows and reported success. The
+       * fixture now answers the way the parameter says: a breakdown request
+       * gets breakdown_stats, a request without one gets the account's own
+       * series. */
+      const hasBreakdown = !!u.searchParams.get('breakdown');
       const body = {
         request_status: 'SUCCESS',
         timeseries_stats: [{
-          timeseries_stat: {
-            id: 'c-1', type: 'CAMPAIGN', granularity: 'DAY',
-            timeseries: [{
-              // Snap echoes the account's own offset back, which is what makes
-              // the date portion the account's business day.
-              start_time: `${day}T00:00:00-08:00`,
-              end_time: `${day}T00:00:00-08:00`,
-              stats: {
-                impressions: 1000,
-                swipes: 10,
-                spend: 25500000,
-                // Answers only what was asked for, so a swapped field name
-                // leaves the value absent rather than silently right.
-                ...(fields.includes('conversion_purchases')
-                  ? { conversion_purchases: 3, conversion_purchases_value: 180750000 }
-                  : {}),
+          sub_request_status: 'SUCCESS',
+          timeseries_stat: hasBreakdown
+            ? {
+              id: 'aa-0001', type: 'AD_ACCOUNT', granularity: 'DAY',
+              breakdown_stats: {
+                campaign: [{ id: 'c-1', type: 'CAMPAIGN', granularity: 'DAY', timeseries: points }],
               },
-            }],
-          },
+            }
+            : { id: 'aa-0001', type: 'AD_ACCOUNT', granularity: 'DAY', timeseries: points },
         }],
         paging: page < pages
           ? { next_link: `${u.origin}${u.pathname}?${new URLSearchParams({
@@ -502,4 +527,47 @@ await test('the token refresh hands back a rotated refresh token, and never a nu
   assert.equal(out2.refreshToken, null);
 
   await assert.rejects(() => refreshSnapchatAccessToken({}, 'r'), /SNAPCHAT_CLIENT_ID/);
+});
+
+/* A LIVE ACCOUNT MUST NOT IMPORT AS ZERO ROWS AND REPORT SUCCESS.
+ *
+ * `breakdown=campaign` makes Snap answer with one entry for the ad ACCOUNT
+ * whose `timeseries_stat` has no `timeseries`, and hang each campaign's series
+ * off `breakdown_stats.campaign[]`. Reading only `stat.timeseries` found
+ * nothing on every page while `request_status` said SUCCESS -- exactly the
+ * shape of a bug that cannot be seen: no error, no retry, a cheerful toast,
+ * and a real Snapchat account stored as nothing (Blake, 2026-12-15).
+ *
+ * Both shapes are read, because the breakdown is a parameter, and the entity
+ * id comes from whichever carried the series -- the campaign under a
+ * breakdown, the account without one. */
+await test('a breakdown answer yields the campaign’s days, not nothing', async () => {
+  fakeSnap();
+  const { rows } = await fetchSnapchatAdsRows(
+    conn(), { startDate: '2026-03-01', endDate: '2026-03-01' }, { pauseMs: 0 },
+  );
+  assert.equal(rows.length, 1, 'the campaign\u2019s day is read, not dropped');
+  assert.equal(rows[0].campaignId, 'c-1',
+    'the id comes from the breakdown entity, not from the ad account wrapper');
+  assert.equal(rows[0].campaignName, 'Spring drop');
+  assert.equal(rows[0].day, '2026-03-01');
+  assert.equal(rows[0].spend, 25.5);
+});
+
+await test('an answer with no breakdown keeps working, and is the account’s own series', async () => {
+  // The same fetcher, asked the way a caller without a breakdown would be
+  // answered: one stat for the account, carrying its own timeseries.
+  const calls = fakeSnap();
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, opts) => {
+    const u = new URL(String(url));
+    if (u.pathname.endsWith('/stats')) u.searchParams.delete('breakdown');
+    return realFetch(u.toString(), opts);
+  };
+  const { rows } = await fetchSnapchatAdsRows(
+    conn(), { startDate: '2026-03-01', endDate: '2026-03-01' }, { pauseMs: 0 },
+  );
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].campaignId, 'aa-0001', 'without a breakdown the series is the account’s own');
+  assert.ok(calls.some((c) => c.kind === 'stats'));
 });
