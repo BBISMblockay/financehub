@@ -2,7 +2,7 @@
 // (PR #1408). No network: every SDK call is answered by the fixture below.
 //
 // What this proves, on the real studio.js:
-//   - a closed program sits last in the picker and the default is an open one
+//   - the program switcher opens on All, and a closed program sits last
 //   - Discovery has Found / Reaching out / Archive / All; signed-up people
 //     are not in Discovery; a person with an open row shows only that row
 //   - Your customers has Likely / Check / Under the bar / Reaching out /
@@ -275,7 +275,8 @@ await page.screenshot({ path: OUT + 'affiliates-setup.png', fullPage: false });
 out.errors = errors;
 await browser.close();
 assert.deepEqual(out.errors, [], 'no page errors');
-assert.deepEqual(out.picker, ['All programs', 'Starting Lineup · active*', 'closed:Test Program · closed'], 'closed program last, open one picked');
+// The header switcher opens on All (Blake 2026-12-15); a closed program still sits last.
+assert.deepEqual(out.picker, ['All programs*', 'Starting Lineup', 'closed:Test Program'], 'All first and picked, closed program last');
 assert.deepEqual(out.segs, ['Found 2', 'Reaching out 2', 'Archive 1', 'All 5'], 'signed up is not in Discovery; the person with an open row counts once');
 assert.match(out.archiveText, /Not Fit/); assert.doesNotMatch(out.archiveText, /New One/);
 assert.deepEqual(out.tiers, ['Likely · 750+ 1', 'Check · 750+ 1', 'Under the bar', 'Reaching out 1', 'Archive 1']);
@@ -291,7 +292,7 @@ assert.match(out.setupAuto, /^\.\.\/billing\.html#studioCard \| Automatic search
 assert.deepEqual(out.impHeads, ['Discount code', 'Rep name', 'Email', 'Commission %', 'In your store', ''], 'one grid, code first');
 assert.equal(out.impRows, 3, 'rows to type into, not a box to format by hand');
 assert.match(out.impNoCode, /SILO makes a code/, 'a row with no code still imports, with a code SILO makes');
-assert.deepEqual(out.impSearchQ, ['PAT'], 'the code column searches the store, once, debounced');
+assert.deepEqual(out.impSearchQ, ['', 'PAT'], 'focus lists the newest codes, then typing searches the store, once, debounced');
 assert.deepEqual(out.impSug, ['PAT1010% off', "PATIO5already Dana Hale's in SILO"], 'with what each code is, and who already holds one');
 assert.deepEqual(out.impPicked, ['PAT10', 'Pat Trails', 'taken over as is 10% off'], 'picking fills the row from the discount itself');
 assert.deepEqual(out.impPasted, ['PAT10|Pat Trails||', 'JO15|Jo Rivers|jo@rivers.test|15', '|Mina Alvarez|mina@alvarez.test|', '|||'],

@@ -124,6 +124,14 @@
  *   AFFILIATE_UI_MUTATION=dsortnone   Discovery's sort headers do nothing
  *   AFFILIATE_UI_MUTATION=dfiltnone   Discovery's Has email filter does nothing
  *   AFFILIATE_UI_MUTATION=moneyprog   Money works one program at a time again
+ *   AFFILIATE_UI_MUTATION=homenotfirst Studio opens on People, not Overview
+ *   AFFILIATE_UI_MUTATION=dmmarksfirst the first DM press marks it sent
+ *   AFFILIATE_UI_MUTATION=pressnoline  a press that worked says nothing on the page
+ *   AFFILIATE_UI_MUTATION=failnoretry  a press that failed offers no Try again
+ *   AFFILIATE_UI_MUTATION=lensnofilter the header switcher narrows nothing
+ *   AFFILIATE_UI_MUTATION=ovnoprog   Overview's sales read drops program_id, so the switcher cannot narrow it
+ *   AFFILIATE_UI_MUTATION=applyskip    Send invite on an applicant mints a link without approving them
+ *   AFFILIATE_UI_MUTATION=tagnolens    a row's program tag does not set the switcher
  *   AFFILIATE_UI_MUTATION=exportoneprog  Export claims only the program last picked
  *   AFFILIATE_UI_MUTATION=peoplescope People reads only the program picked
  *   AFFILIATE_UI_MUTATION=peopletwice somebody in two programs is two Discovery cards
@@ -154,10 +162,29 @@ const assert = require('node:assert/strict');
 const R = createReporter('affiliate-studio');
 
 const MUTATIONS = {
+  plbulknone: ['/affiliates/studio.js', "    affs ? btn(`Pause ${num(affs)}`, 'pl-bulk-aff', { s: 'paused' }) : '',", ''],
   blockfailok: ['/affiliates/studio.js', "  if (failed) throw new Error(", "  if (false) throw new Error("],
   blockapplynone: ['/affiliates/studio.js', "    : applyBlocks('No rule is on, so nothing is held.", "    : (async (x) => x)('No rule is on, so nothing is held."],
   blockapplysays: ['/affiliates/studio.js', "  'block-apply': async () => ((S.d?.blocks || []).some((x) => x.active)", "  'block-apply': async () => (true"],
   blockbtnstate: ['/affiliates/studio.js', "btn(r.active ? 'Turn off' : 'Turn on', 'block-toggle'", "btn(r.active ? 'On' : 'Off', 'block-toggle'"],
+  personnoedit: ['/affiliates/studio.js', "  if (r.prospect) return btn('Edit', 'prospect-edit', { id: r.prospect.id }, 'ghost');", ''],
+  queuenewonly: ['/affiliates/studio.js', "    if (row.contact_email && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {", "    if (row.contact_email && row.contact_email !== (x.contact_email || '').toLowerCase() && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {"],
+  plemaildrops: ['/affiliates/studio.js', "    S.affSel = new Set(ids);\n    // aff-email refuses", "    S.affSel = new Set(ids); S.plSel = new Set();\n    // aff-email refuses"],
+  heldsaysaved: ['/affiliates/studio.js', "    if (queued === 'held') return", "    if (false) return"],
+  custchipscreen: ['/affiliates/studio.js', "  if (custChipOn()) { el.innerHTML = peopleList(rows, true); renderCustomers(); return; }", "  if (custChipOn()) { S.peopleClassic = true; S.peopleSub = 'customers'; renderPeople(); return; }"],
+  custchipnocount: ['/affiliates/studio.js', "  if (chipN) chipN.textContent = c.kpi?.customers == null ? '—' : num(c.kpi.customers);", ''],
+  peopletoolsall: ['/affiliates/studio.js', "${MANAGE ? btn('Add people', 'people-add') : ''}${btn('···', 'people-more'", "${btn('Affiliates and codes', 'people-classic', { k: 'affiliates' })}${MANAGE ? btn('Add people', 'people-add') : ''}${btn('···', 'people-more'"],
+  copynocard: ['/affiliates/studio.js', "  if (!Array.isArray(S.d?.emailCopy) || !p?.id) return '';", "  return '';"],
+  copyscopeone: ['/affiliates/studio.js', "    const pid = S.copyScope === 'all' ? null : p.id;\n    const row =", "    const pid = p.id;\n    const row ="],
+  copystoresall: ['/affiliates/studio.js', "return x && x !== String(def ?? '').trim() ? x : null; };", "return x || null; };"],
+  copytestaddr: ['/affiliates/studio.js', "draft: copyDraft(d), send: true });", "draft: copyDraft(d), send: true, to: me.email });"],
+  sentdmnoemail: ['/affiliates/studio.js', '      if (sentDm && !open && !emailed && (await prospectContact', '      if (false && sentDm && !open && !emailed && (await prospectContact'],
+  affemailjoined: ['/affiliates/studio.js', "const affEmailEditable = (a) => a.status === 'invited' && !a.terms_accepted_at;", 'const affEmailEditable = () => true;'],
+  affeditlost: ['/affiliates/studio.js', "    await updateRows('affiliates', { ...row, changed_by: me.id }, { id });\n    S.editAffiliate = null;", '    S.editAffiliate = null;'],
+  nextnoreturn: ['/affiliates/studio-next.html', "<script>location.replace('index.html' + location.search + location.hash);</script>", ''],
+  plnosort: ['/affiliates/studio.js', '  const s = S.plSort; const f = s && PL_SORT[s.k];', '  const s = S.plSort; const f = null;'],
+  plnoemail: ['/affiliates/studio.js', ' && (!S.plEmail || !!r.email)', ''],
+  plnoplat: ['/affiliates/studio.js', '    && (!plat || plPlatform(r) === plat)', '    '],
   // ── Email current affiliates (20261214230000) ──
   amnopaypal: ['/affiliates/studio.js', "  return pay ? { email: pay, paypal: true } : { email: '', paypal: false };", "  return { email: '', paypal: false };"],
   ampaused: ['/affiliates/studio.js', "for (const a of amPeople()) if (a.status === 'active') S.amSel.add(a.id);", "for (const a of amPeople()) S.amSel.add(a.id);"],
@@ -277,7 +304,7 @@ const MUTATIONS = {
   // A chip swap rebuilds the body, so it must carry what is typed with it.
   // Your Customers (20261124030000).
   custeager: ['/affiliates/studio.js',
-    "  if (S.peopleSub === 'customers' && !c.loaded && !c.loading) queueMicrotask(() => loadCustomers());",
+    "  if ((S.peopleSub === 'customers' || custChipOn()) && !c.loaded && !c.loading) queueMicrotask(() => loadCustomers());",
     '  if (!c.loaded && !c.loading) queueMicrotask(() => loadCustomers());'],
   custgate: ['/affiliates/studio.js',
     "    if (spec.consentIsNull) q = q.is('email_consent_state', null);\n    else if (spec.consentState) q = q.eq('email_consent_state', spec.consentState);",
@@ -298,7 +325,7 @@ const MUTATIONS = {
   findlist: ['/affiliates/studio.js', "  if (findWords().length) rows = rows.filter((r) => textHits(plainText(renderRow(r))));\n", ''],
   dsortnone: ['/affiliates/studio.js', '  if (ds && SORT[ds.k]) {', '  if (false) {'],
   dfiltnone: ['/affiliates/studio.js', "    && (!F.email || !!emailOf(g))\n", '\n'],
-  moneyprog: ['/affiliates/studio.js', "const COMPANY_TABS = new Set(['people', 'payouts', 'records', 'overview']);", "const COMPANY_TABS = new Set(['people', 'records', 'overview']);"],
+  moneyprog: ['/affiliates/studio.js', "const COMPANY_TABS = new Set(['home', 'people', 'payouts', 'records', 'overview']);", "const COMPANY_TABS = new Set(['home', 'people', 'records', 'overview']);"],
   exportoneprog: ['/affiliates/studio.js', '    const jobs = companyMulti()\n', '    const jobs = false\n'],
   peoplescope: ['/affiliates/studio.js', "  const company = companyScope();\n  if (!company && isAll()) return loadAllData(gen);", "  const company = false;\n  if (isAll()) return loadAllData(gen);"],
   peopletwice: ['/affiliates/studio.js', "  const allPeople = dropClosedRows(groupPeople(d.prospects, d.suppressions), S.programs.filter((y) => y.status === 'closed').map((y) => y.id));", '  const allPeople = d.prospects.map((x) => ({ key: x.id, x, rows: [x], programIds: [x.program_id], suppressed: x.status === \'suppressed\' }));'],
@@ -332,7 +359,7 @@ const MUTATIONS = {
     "            throw e;\n            id = must(await db.from('affiliate_prospects').select('id')"],
   // Find their social accounts (20261124170000).
   scanjoinbtn: ['/affiliates/studio.js', "{ disabled: running })", "{ disabled: false })"],
-  scannopoll: ['/affiliates/studio.js', "  if (c.scan?.status !== 'running' || S.peopleSub !== 'customers') return;", '  return;'],
+  scannopoll: ['/affiliates/studio.js', "  if (c.scan?.status !== 'running' || (S.peopleSub !== 'customers' && !custChipOn())) return;", '  return;'],
   scanfilters: ['/affiliates/studio.js', "filters: { sort: spec.sort, minOrders: spec.minOrders, consent: spec.consent, from: spec.from, to: c.to || null },", 'filters: {},'],
   // The scan is the company's: a program filter on its reads hides finds
   // when the person switches program, and a program in the press makes it
@@ -544,12 +571,12 @@ const MUTATIONS = {
     '  if (!res.ok) throw new Error(out.error || `The ${fn} service'],
   // Actions switched off for the workspace: Connect Gmail would go nowhere.
   laneconnectoff: ['/affiliates/studio.js',
-    "    if (!MANAGE || !snd || snd.off) return '';",
-    "    if (!MANAGE || !snd) return '';"],
+    "  if (!MANAGE || !snd || snd.off) return '';",
+    "  if (!MANAGE || !snd) return '';"],
   // A lapsed sign-in must not offer a send that can only fail.
   maillapsedhidden: ['/affiliates/studio.js',
-    "    (snd.lapsed || []).forEach((c) => rows.push(",
-    "    [].forEach((c) => rows.push("],
+    "  (snd.lapsed || []).forEach((c) => rows.push(",
+    "  [].forEach((c) => rows.push("],
   // Connect in Studio must bring the person back to Studio.
   mailfrom: ['/affiliates/studio.js',
     "      body: JSON.stringify({ ...body, from: 'affiliates' }),",
@@ -632,6 +659,15 @@ const MUTATIONS = {
   previewrenew: ["/affiliates/portal.html", "if (e.status === 404) return PREVIEW ? previewEnded() : expired();", "if (e.status === 404) return expired();"],
   previewbrands: ["/affiliates/portal.html", "  if (!PREVIEW) brandSwitcher();", "  brandSwitcher();"],
   previewhash: ["/affiliates/studio.js", "p_token_hash: await sha256Hex(raw)", "p_token_hash: raw"],
+  // The unified Studio (2026-12-15).
+  homenotfirst: ['/affiliates/studio.js', "programId: null, tab: 'home', peopleSub", "programId: null, tab: 'people', peopleSub"],
+  dmmarksfirst: ['/affiliates/studio.js', '    (S.dmCopied ||= new Set()).add(id);\n', '    (S.dmCopied ||= new Set()).add(id); await markSentByHand([id]);\n'],
+  pressnoline: ['/affiliates/studio.js', '      if (lineTab && stillHere()) S.pressed = { ok: true, msg, undo: S.pressedUndo || null };\n', ''],
+  failnoretry: ['/affiliates/studio.js', "${p.act ? btn('Try again'", "${false ? btn('Try again'"],
+  ovnoprog: ['/affiliates/studio.js', "'id, program_id, affiliate_id, order_id, order_day, basis,", "'id, affiliate_id, order_id, order_day, basis,"],
+  lensnofilter: ['/affiliates/studio.js', '  if (company && S.lens !== ALL_LENS && full) S.d = lensData(full, S.lens);\n', ''],
+  applyskip: ['/affiliates/studio.js', "    if (x && !['approved', 'invited'].includes(x.status)) {\n      const ok = await updateRows(", "    if (false) {\n      const ok = await updateRows("],
+  tagnolens: ['/affiliates/studio.js', "  'lens-set': async ({ v }) => { $('programSel').value = v; await setLens(v); return null; },", "  'lens-set': async () => null,"],
 };
 const MUT = process.env.AFFILIATE_UI_MUTATION || '';
 assert.ok(!MUT || MUTATIONS[MUT], `Unknown mutation ${MUT}`);
@@ -713,6 +749,38 @@ const tables = {
 // People is where the page opens now (Blake 2026-11-20), so that is the
 // panel that renders first; the program's numbers are one tab along.
 const ready = () => { const el = document.getElementById('prospectsBody'); return !!el && el.innerHTML.trim().length > 0; };
+// Overview has drawn (or the page said there is no program yet).
+const homeReady = () => { const el = document.getElementById('homeBody'); return !!el && el.innerHTML.trim().length > 0 && !el.querySelector('.af-skel-wrap'); };
+// People ▸ Find creators / Your customers / Affiliates list: the old lists,
+// the way a person opens them. Once one is open its sub-tabs switch between them.
+const toClassic = async (p, k) => {
+  await p.click('#tabs [data-tab="people"]');
+  await p.waitForFunction(() => !!document.querySelector('#peopleBody [data-act="people-more"], #peopleBody [data-act="people-line"], #peopleBody [data-act="person-close"]'), null, { timeout: 10000 }).catch(() => {});
+  // Your customers is a chip beside Everyone, opened in place.
+  if (k === 'customers') {
+    if (await p.$('#peopleBody [data-act="people-line"]')) await p.click('#peopleBody [data-act="people-line"]');
+    if (await p.$('#peopleBody [data-act="person-close"]')) await p.click('#peopleBody [data-act="person-close"]');
+    await p.click('#peopleBody [data-act="people-stage"][data-k="customers"]'); return;
+  }
+  if (await p.$('#peopleBody [data-act="people-line"]')) { await p.click(`#peopleSubtabs [data-k="${k}"]`); return; }
+  if (await p.$('#peopleBody [data-act="person-close"]')) await p.click('#peopleBody [data-act="person-close"]');
+  const at = `#peopleBody [data-act="people-classic"][data-k="${k}"]`;
+  if (!(await p.$(at))) await p.click('#peopleBody [data-act="people-more"]');
+  await p.click(at);
+};
+const toFindCreators = (p) => toClassic(p, 'discovery').catch(() => {});
+// The Message queue, Records and the program report open from People's
+// ··· (and Overview), never from a tab of their own.
+const openPlace = async (p, k) => {
+  await closeDialog(p);
+  // The Message queue is a tab of its own (Blake's vet, 2026-12-15).
+  if (k === 'comms') { await p.click('#tabs [data-tab="comms"]'); return; }
+  await p.click('#tabs [data-tab="people"]');
+  if (await p.$('#peopleBody [data-act="people-line"]')) await p.click('#peopleBody [data-act="people-line"]');
+  if (await p.$('#peopleBody [data-act="person-close"]')) await p.click('#peopleBody [data-act="person-close"]');
+  if (!(await p.$(`#peopleMore [data-act="go-tab"][data-t="${k}"]`))) await p.click('#peopleBody [data-act="people-more"]');
+  await p.click(`#peopleMore [data-act="go-tab"][data-t="${k}"]`);
+};
 // Nothing is folded away (Blake, 2026-11-13): detail and admin views live,
 // open, on the Records tab.
 // Codes, links and new creators are added from People (2026-11-17: fewer forms).
@@ -756,13 +824,12 @@ const fillLaneEmail = async (p, v) => {
   }
   throw new Error('the email field kept emptying');
 };
-const toProgram = async (p) => { await p.click('#tabs [data-tab="overview"]'); await p.waitForFunction(() => !!document.getElementById('overviewBody')?.innerHTML.trim(), null, { timeout: 5000 }); };
+const toProgram = async (p) => { await openPlace(p, 'overview'); await p.waitForFunction(() => !!document.getElementById('overviewBody')?.innerHTML.trim(), null, { timeout: 5000 }); };
 // People is two sub-tabs now (Blake 2026-11-20): Affiliates and Discovery.
 // Clicking anything in the creators list means picking Discovery first.
 const toDiscovery = async (page) => {
   await closeDialog(page);
-  await page.click('#tabs [data-tab="people"]');
-  await page.click('#peopleSubtabs [data-k="discovery"]');
+  await toClassic(page, 'discovery');
   await page.waitForSelector('#prospectsBody', { state: 'visible', timeout: 5000 });
 };
 // One sub-tab shows one list. `hidden` on a flex box does nothing without a
@@ -795,8 +862,7 @@ const toTiles = async (page, body = '#prospectsBody') => {
 // Back to the Affiliates sub-tab: its list is hidden while Discovery is up.
 const toAffiliates = async (page) => {
   await closeDialog(page);
-  await page.click('#tabs [data-tab="people"]');
-  await page.click('#peopleSubtabs [data-k="affiliates"]');
+  await toClassic(page, 'affiliates');
   await page.waitForSelector('#affiliatesBody', { state: 'visible', timeout: 5000 });
 };
 // Your Customers opens with its filters folded away (2026-11-25); this opens
@@ -854,7 +920,7 @@ const openAddCreators = async (page) => {
 };
 const openRecords = async (page) => {
   await closeDialog(page);
-  await page.click('#tabs [data-tab="records"]');
+  await openPlace(page, 'records');
   await page.waitForFunction(() => !!document.querySelector('#recordsBody .bcn-card'), null, { timeout: 5000 });
 };
 // Records shows one list at a time, picked by chip (Blake 2026-11-17).
@@ -865,6 +931,26 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
 
 (async () => {
   const suite = await startSuite({ transform });
+  // Studio opens on Overview now (Blake 2026-12-15). Most of this file was
+  // written against the lists People used to open on, which are still one
+  // press away (People ▸ Find creators): every staff page is opened, waits
+  // for Overview, and then takes that press -- so each test below still
+  // starts where it always did, through the buttons a person would use.
+  const rawOpen = suite.open.bind(suite);
+  suite.open = async (path, t, opts = {}) => {
+    if (!String(path).startsWith('/v2/affiliates/index.html') || opts.landing === 'raw') return rawOpen(path, t, opts);
+    if (opts.landing === 'home') {
+      return rawOpen(path, t, opts.landing === 'home' ? { ...opts, ready: homeReady } : opts);
+    }
+    // A page sent elsewhere on purpose (back from a sign-in lands on the
+    // Message queue) is waited for where it went.
+    const orig = opts.ready || ready;
+    const page = await rawOpen(path, t, { ...opts, ready: `(${homeReady})() || (document.querySelector('[data-panel="home"]')?.hidden === true && (${orig})())` });
+    if (await page.evaluate(() => document.querySelector('[data-panel="home"]')?.hidden === true)) return page;
+    await toFindCreators(page);
+    await page.waitForFunction(opts.ready || ready, null, { timeout: 20000 });
+    return page;
+  };
   const errors = [];
   try {
     // ── staff page, as a manager ──────────────────────────────────────────
@@ -884,14 +970,27 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         { ad_id: 'ad2', ad_name: 'Catalog', title: 'All releases', body: 'x', image_path: `test-company/${'cd34'.repeat(16)}.jpg`, image_shared_by: 9, recent_spend: 90, last_day: '2026-11-08' },
         { ad_id: 'ad3', ad_name: 'No picture', title: 'Text only', body: 'y', image_path: null, recent_spend: 10, last_day: '2026-11-08' }] } });
     page.on('pageerror', (e) => errors.push(e.message));
-    // Pinched page (Blake, 2026-11-13): Home, People, Money, Setup, and
-    // Records for everything that used to fold open.
-    R.ok('the page has seven tabs', (await page.$$('#tabs [data-tab]')).length === 7);
+    if (process.env.UNIFY_SHOT) {
+      const dir = process.env.UNIFY_SHOT;
+      await page.setViewportSize({ width: 1360, height: 900 });
+      await page.click('#tabs [data-tab="home"]'); await page.waitForSelector('#homeKpis');
+      await page.screenshot({ path: `${dir}/1-overview.png`, fullPage: true });
+      await page.click('#tabs [data-tab="people"]');
+      if (await page.$('#peopleBody [data-act="people-line"]')) await page.click('#peopleBody [data-act="people-line"]');
+      await page.waitForSelector('#peopleTable');
+      await page.screenshot({ path: `${dir}/2-people.png`, fullPage: true });
+      await page.click('#peopleTable [data-act="person-open"]');
+      await page.waitForSelector('#personPage');
+      await page.screenshot({ path: `${dir}/3-person.png`, fullPage: true });
+      await page.click('#peopleBody [data-act="person-close"]');
+      await toFindCreators(page);
+    }
+    // Five tabs (Blake 2026-12-15): Overview, People, Money, Share, Settings.
+    // The Message queue, Records and the program report open from People.
+    R.eq(await page.evaluate(() => [...document.querySelectorAll('#tabs [data-tab]')].map((b) => b.childNodes[0].textContent.trim())), ['Overview', 'People', 'Message queue', 'Money', 'Share', 'Settings'], 'the page has six tabs, Overview first, the Message queue its own tab');
     R.ok('nothing on the page folds open', !(await page.$('details')));
-    R.ok('the page opens on People', await page.evaluate(() => document.querySelector('#tabs .bcn-tab--active')?.dataset.tab === 'people'));
-    R.eq(await page.evaluate(() => document.getElementById('tab-overview')?.textContent), 'Program', 'the numbers tab is called Program, and sits second');
-    R.ok('People is the first tab', await page.evaluate(() => document.querySelector('#tabs [data-tab]')?.dataset.tab === 'people'));
-    await page.click('#tabs [data-tab="overview"]');
+    R.ok('the Ask SILO bar is behind the header ···', await page.evaluate(() => document.getElementById('askBar')?.hidden === true && !!document.getElementById('btnAskToggle')));
+    await openPlace(page, 'overview');
     await page.waitForFunction(() => !!document.querySelector('#overviewBody .bcn-card'), null, { timeout: 5000 });
     const over = await text(page, '#overviewBody');
     R.has(over, 'Sales from codes', 'Overview leads with how the program is doing');
@@ -928,7 +1027,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.not(ov, 'Incremental sales', 'the card lists what SILO does, not what it does not')
     R.ok('a code seen on an order makes code tracking verified', /Code tracking\s*verified/.test(ov))
     for (const [tab, body] of [['people', 'prospectsBody'], ['comms', 'outreachBody'], ['people', 'affiliatesBody'], ['share', 'shareBody'], ['payouts', 'payoutsBody']]) {
-      await page.click(`#tabs [data-tab="${tab}"]`);
+      if (tab === 'comms') await openPlace(page, 'comms');
+      else if (body === 'prospectsBody') { await openPlace(page, 'records'); await page.click('#placeBack [data-act="go-tab"]'); await toFindCreators(page); } else if (body === 'affiliatesBody') await toClassic(page, 'affiliates'); else await page.click(`#tabs [data-tab="${tab}"]`);
       await page.waitForFunction((b) => !!document.querySelector(`#${b} .bcn-card, #${b} .af-surface`), body, { timeout: 5000 });
     }
     // ── Affiliates: a code the person's own AI creates in Shopify ─────────
@@ -961,7 +1061,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.eq(codeRow?.status, 'pending', 'a code for the AI waits for Shopify');
     R.eq(codeRow?.discount_percent, 15);
     await closeDialog(page);
-    await page.click('#tabs [data-tab="comms"]');
+    await openPlace(page, 'comms');
     // Outreach is ONE list now (Blake 2026-12-02: shortlist vs approval
     // queue vs outreach vs approved were four touchpoints for two decisions).
     // Everything still waiting on a send is on To send, whatever state the
@@ -974,7 +1074,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // Outreach is a LINE now, not a list of lists (Blake 2026-12-11). With
     // nobody in it, the one thing on screen is the step that fills it.
     R.ok('with nobody waiting, Outreach says so and offers the step that fills it',
-      !!(await page.$('#outreachBody [data-act="go-tab"][data-t="people"]')));
+      !!(await page.$('#outreachBody [data-act="go-tab"][data-t="prospects"]')));
     // The AI hand-off and every bulk control moved WITH the list.
     await toQueue(page);
     const ob = await text(page, '#outreachBody');
@@ -1059,10 +1159,10 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await closeDialog(page);
       const onAff = await peopleSubVisible(page);
       R.ok('the Affiliates sub-tab shows affiliates and not the creators list', onAff.aff && !onAff.pros);
-      await page.click('#peopleSubtabs [data-k="discovery"]');
+      await toClassic(page, 'discovery');
       const onDisc = await peopleSubVisible(page);
       R.ok('and Discovery shows creators and not the affiliates list', onDisc.pros && !onDisc.aff);
-      await page.click('#peopleSubtabs [data-k="affiliates"]');
+      await toClassic(page, 'affiliates');
     }
     // A card whose whole body is an empty state is not a card: it is a
     // heading over nothing. `card()` drops it, so a program that has never
@@ -1088,12 +1188,12 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.eq(await page.evaluate(() => localStorage.getItem('silo.affiliates.view')), 'list', 'the choice is remembered');
     await page.evaluate(() => localStorage.setItem('silo.affiliates.view', 'tiles'));
     await page.reload();
-    await page.waitForFunction(() => !!document.querySelector('#tabs [data-tab="records"]'), null, { timeout: 5000 });
+    await page.waitForFunction(() => !!document.querySelector('#tabs [data-tab="people"]'), null, { timeout: 5000 });
     await toDiscovery(page);
     R.ok('a saved Tiles choice is still Tiles after a reload', !!(await page.$('#prospectsBody .af-item--catalog')));
     await page.evaluate(() => localStorage.setItem('silo.affiliates.view', 'list'));
     await page.reload();
-    await page.waitForFunction(() => !!document.querySelector('#tabs [data-tab="records"]'), null, { timeout: 5000 });
+    await page.waitForFunction(() => !!document.querySelector('#tabs [data-tab="people"]'), null, { timeout: 5000 });
     if (process.env.LIST_SHOT) { await page.setViewportSize({ width: 1280, height: 1000 }); await (await page.$('#prospectsBody')).screenshot({ path: process.env.LIST_SHOT }); await (await page.$('#affiliatesBody')).screenshot({ path: process.env.LIST_SHOT.replace('.png', '-aff.png') }); }
     await toAffiliates(page);
     await page.click('#affiliatesBody [data-act="view-set"][data-v="tiles"]');
@@ -1332,7 +1432,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ affiliate_id: 'a-new', signup_url: `https://app.test/v2/affiliates/join.html?t=${body.prospect_id}`, expires_at: '2026-12-01T00:00:00Z', ...out }) });
       });
       await closeDialog(inv);
-      await inv.click('#tabs [data-tab="comms"]');
+      await openPlace(inv, 'comms');
       // An applicant is a card in the line itself now, at the front of it:
       // they are waiting on a person, not on a send.
       await inv.waitForFunction(() => !!document.querySelector('#outreachBody [data-act="prospect-status"][data-id="p-app"]'), null, { timeout: 5000 });
@@ -1845,7 +1945,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     });
     await typing.evaluate(() => { try { Object.keys(localStorage).filter((k) => k.startsWith('silo.affiliates.autorefresh.')).forEach((k) => localStorage.removeItem(k)); } catch (_) {} });
     await typing.reload();
-    await typing.waitForFunction(() => !!document.querySelector('#tabs [data-tab="records"]'), null, { timeout: 5000 });
+    await typing.waitForFunction(() => !!document.querySelector('#tabs [data-tab="people"]'), null, { timeout: 5000 });
     await openAddCreators(typing);
     await typing.fill('#mpName', 'Half typed');
     await typing.click('body');   // focus off the field: only the typed value keeps it
@@ -1871,7 +1971,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     });
     await typing2.evaluate(() => { try { Object.keys(localStorage).filter((k) => k.startsWith('silo.affiliates.autorefresh.')).forEach((k) => localStorage.removeItem(k)); } catch (_) {} });
     await typing2.reload();
-    await typing2.waitForFunction(() => !!document.querySelector('#tabs [data-tab="records"]'), null, { timeout: 5000 });
+    await typing2.waitForFunction(() => !!document.querySelector('#tabs [data-tab="people"]'), null, { timeout: 5000 });
     // An inline field, not the dialog: a dialog keeps what is in it across a
     // redraw, so only a field in the page itself can show the recheck working.
     await toDiscovery(typing2);
@@ -1924,7 +2024,9 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('the fingerprint is recorded against the claimed batch', rpcCalls.some((c) => c[0] === 'fp' && c[1].p_batch === 'batch-1'));
     // Money is the company's (Blake 2026-11-25: "money - should not be
     // tabbed at program level...all entity level"): no program picker, and
-    // with two programs each payout names its own.
+    // with two programs each payout names its own. The switch above narrowed
+    // the page to Beta (the header switcher, 2026-12-15); All shows everyone.
+    await pay.selectOption('#programSel', '*');
     await pay.waitForFunction(() => /Pat Trails/.test(document.querySelector('#payoutsBody')?.textContent || ''), null, { timeout: 5000 });
     R.ok('Money has no program picker', await pay.evaluate(() => { const el = document.getElementById('progPick'); return !el || el.hidden || !el.querySelector('[data-act="pick-prog"]'); }));
     // The payouts list is a table since 2026-12-03; the program is named on
@@ -2097,8 +2199,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await cal.fill('#ovhFrom', '2026-01-01');
       await cal.fill('#ovhTo', '2026-01-31');
       await cal.click('[data-act="ov-range"][data-ns="ovh"]');
-      await cal.waitForFunction(() => /\$2,000|\$200/.test(document.querySelectorAll('.af-ov-metric')[0]?.textContent || ''), null, { timeout: 8000 });
-      const salesTile = await cal.evaluate(() => (document.querySelectorAll('.af-ov-metric')[0] || {}).textContent || '');
+      await cal.waitForFunction(() => /\$2,000|\$200/.test(document.querySelectorAll('#overviewBody .af-ov-metric')[0]?.textContent || ''), null, { timeout: 8000 });
+      const salesTile = await cal.evaluate(() => (document.querySelectorAll('#overviewBody .af-ov-metric')[0] || {}).textContent || '');
       R.has(salesTile, '$200', 'the chosen month is read even though it is older than the loaded window');
       R.not(salesTile, 'new', 'and it is compared against the month before it, which is loaded too');
       R.has(salesTile, '%', 'so the comparison is a real change');
@@ -2118,8 +2220,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await wide.fill('#ovhFrom', '2026-06-01');
       await wide.fill('#ovhTo', '2026-11-10');
       await wide.click('[data-act="ov-range"][data-ns="ovh"]');
-      await wide.waitForFunction(() => /\$3\d\d/.test(document.querySelectorAll('.af-ov-metric')[0]?.textContent || ''), null, { timeout: 8000 });
-      const wideTile = await wide.evaluate(() => (document.querySelectorAll('.af-ov-metric')[0] || {}).textContent || '');
+      await wide.waitForFunction(() => /\$3\d\d/.test(document.querySelectorAll('#overviewBody .af-ov-metric')[0]?.textContent || ''), null, { timeout: 8000 });
+      const wideTile = await wide.evaluate(() => (document.querySelectorAll('#overviewBody .af-ov-metric')[0] || {}).textContent || '');
       R.not(wideTile, 'new', 'a range starting inside the loaded history still loads the period it is compared against');
       await wide.close();
     }
@@ -2166,7 +2268,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       silo_api_connection_labels: `function () { return [{ grant_id: 'g1', client_name: 'Claude' }, { grant_id: 'g2', client_name: 'ChatGPT' }, { grant_id: 'g3', client_name: 'Old Bot' }]; }`,
     } });
     await closeDialog(ai);
-    await ai.click('#tabs [data-tab="comms"]');
+    await openPlace(ai, 'comms');
     await ai.waitForFunction(() => !!document.querySelector('#outreachBody .af-surface'), null, { timeout: 5000 });
     await toQueue(ai);
     const how = await text(ai, '#aiSendHow');
@@ -2196,7 +2298,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('a member is not offered payouts', !(await member.$('#payoutsBody [data-act="payout-build"]')))
     R.ok('a member sees that money is finance-only, not an empty Money tab', !!(await member.$('#payoutsBody #moneyHidden')));
     await closeDialog(member);
-    await member.click('#tabs [data-tab="overview"]');
+    await openPlace(member, 'overview');
     await toProgram(member);
     R.not(await text(member, '#overviewBody .af-ov-band'), '$', 'and Home shows no unpaid commission figure');
     R.has(await text(member, '#status'), 'You can view Affiliate Studio', 'the page says why the buttons are missing');
@@ -2969,7 +3071,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     await closeDialog(ppTwice);
     await ppTwice.click('#tabs [data-tab="payouts"]');
     await closeDialog(ppTwice);
-    await ppTwice.click('#tabs [data-tab="overview"]');
+    await openPlace(ppTwice, 'overview');
     await closeDialog(ppTwice);
     await ppTwice.click('#tabs [data-tab="payouts"]');
     // Give a second check every chance to land before counting it.
@@ -3729,6 +3831,10 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await vp.click('#shareBody [data-act="content-view"][data-v="tiles"]');
 
       // Ask SILO from the Studio: rows of real people with this page's buttons.
+      // It lives behind the header's ··· now (Blake 2026-12-15).
+      R.ok('the Ask SILO bar starts folded away', await vp.evaluate(() => document.getElementById('askBar').hidden));
+      await vp.click('#btnAskToggle');
+      R.ok('··· opens it', await vp.evaluate(() => !document.getElementById('askBar').hidden && document.getElementById('btnAskToggle').getAttribute('aria-expanded') === 'true'));
       await vp.fill('#askQ', 'who should push the next launch?');
       await vp.click('#askGo');
       await vp.waitForFunction(() => !!document.querySelector('#askBody .af-ask-row'), null, { timeout: 8000 });
@@ -3772,7 +3878,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('and says what it added to the next payout', true);
     // Comms: the message queue, ticked one at a time.
     await closeDialog(ct);
-    await ct.click('#tabs [data-tab="comms"]');
+    await openPlace(ct, 'comms');
     await ct.waitForFunction(() => !!document.querySelector('#outreachBody .af-surface'), null, { timeout: 5000 });
     await toQueue(ct);
     await ct.waitForFunction(() => !!document.querySelector('#outreachBody [data-act="q-pick"][data-q="msgs"]'), null, { timeout: 5000 });
@@ -3875,7 +3981,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         edge: { 'affiliate-invite': { status: 200, body: { signup_url: 'https://get-silo.invalid/join?t=lane', expires_at: '2026-12-31T00:00:00Z' } } } });
       ln.on('pageerror', (e) => errors.push(e.message));
       await closeDialog(ln);
-      await ln.click('#tabs [data-tab="comms"]');
+      await openPlace(ln, 'comms');
       await ln.waitForFunction(() => !!document.querySelector('#outreachBody .af-lane'), null, { timeout: 5000 });
       // THE POINT OF THE WHOLE CHANGE: three people are waiting and the page
       // shows one of them.
@@ -3953,7 +4059,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         const ak = await suite.open('/v2/affiliates/index.html', askTables, { ready, rpc: ctRpc });
         ak.on('pageerror', (e) => errors.push(e.message));
         await closeDialog(ak);
-        await ak.click('#tabs [data-tab="comms"]');
+        await openPlace(ak, 'comms');
         await ak.waitForFunction(() => !!document.querySelector('#outreachBody .af-lane'), null, { timeout: 5000 });
         const card = await text(ak, '#outreachBody .af-lane');
         R.has(card, 'Dee Replies', 'a DM that asked for their email is still in the line');
@@ -3973,7 +4079,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         const ak2 = await suite.open('/v2/affiliates/index.html', askTables, { ready, rpc: ctRpc });
         ak2.on('pageerror', (e) => errors.push(e.message));
         await closeDialog(ak2);
-        await ak2.click('#tabs [data-tab="comms"]');
+        await openPlace(ak2, 'comms');
         await ak2.waitForFunction(() => !!document.querySelector('#outreachBody #laneEmail'), null, { timeout: 5000 });
         await ak2.evaluate(() => { window.__FIXTURE_UPDATE_RETURNS__ = (table, patch) => (table === 'affiliate_outreach_drafts' && patch?.state === 'approved' ? [] : undefined); });
         await fillLaneEmail(ak2, 'dee@creator.invalid');
@@ -3981,6 +4087,124 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         await ak2.waitForFunction(() => /could not be queued/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 });
         R.not(await text(ak2, '#status'), 'is next in the line', 'a refused email is never called ready to send');
         await ak2.close();
+        // The same, from the person's own page (Blake 2026-12-15): Edit,
+        // add the email they found, and their next message is an email.
+        const pe = await suite.open('/v2/affiliates/index.html', askTables, { ready, rpc: ctRpc });
+        pe.on('pageerror', (e) => errors.push(e.message));
+        await closeDialog(pe);
+        await pe.click('#tabs [data-tab="people"]');
+        if (await pe.$('#peopleBody [data-act="people-line"]')) await pe.click('#peopleBody [data-act="people-line"]');
+        await pe.waitForSelector('#peopleTable', { timeout: 5000 });
+        await pe.click('#peopleTable tr[data-key="p-dee"] [data-act="person-open"]');
+        await pe.waitForSelector('#personPage [data-act="prospect-edit"][data-id="p-dee"]', { timeout: 5000 });
+        R.ok('a person page has Edit', true);
+        await pe.click('#personPage [data-act="prospect-edit"][data-id="p-dee"]');
+        await pe.waitForSelector('#afDialog #epEmail', { timeout: 5000 });
+        await pe.fill('#afDialog #epEmail', 'dee@creator.invalid');
+        // The first queue fails; the email is saved anyway, and Save again
+        // queues it (the email no longer looks "new" by then).
+        await pe.evaluate(() => { window.__FAIL_WRITES__ = [{ table: 'affiliate_outreach_drafts', code: 'XX000', times: 1 }]; });
+        await pe.click('#afDialog [data-act="prospect-save"]');
+        await pe.waitForFunction(() => /could not be queued/.test(document.querySelector('#status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+        R.ok('a failed queue says the email was saved and Save again queues it', /Saved, but their email could not be queued/.test(await pe.evaluate(() => document.querySelector('#status')?.textContent || '')));
+        const peTries = await pe.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert').length);
+        if (!(await pe.$('#afDialog [data-act="prospect-save"]'))) {
+          await pe.click('#personPage [data-act="prospect-edit"][data-id="p-dee"]');
+          await pe.waitForSelector('#afDialog #epEmail', { timeout: 5000 });
+        }
+        await pe.fill('#afDialog #epEmail', 'dee@creator.invalid');
+        await pe.click('#afDialog [data-act="prospect-save"]');
+        await pe.waitForFunction((n) => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert').length > n, peTries, { timeout: 5000 }).catch(() => {});
+        const peMade = await pe.evaluate((n) => window.__QUERIES__.filter((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'insert').slice(n).pop(), peTries);
+        const peRow = peMade ? (Array.isArray(peMade.rows) ? peMade.rows[0] : peMade.rows) : null;
+        R.ok('Edit with a found email on a DM-only person queues an email to them', !!peRow && peRow.channel === 'email' && peRow.recipient_email === 'dee@creator.invalid'
+          && await pe.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q._op === 'update' && q.patch?.contact_email === 'dee@creator.invalid')));
+        await pe.close();
+        // The message is written but its approval is refused: Save says so
+        // and points at the queue, rather than a bare "Saved.".
+        const ph = await suite.open('/v2/affiliates/index.html', askTables, { ready, rpc: ctRpc });
+        ph.on('pageerror', (e) => errors.push(e.message));
+        await closeDialog(ph);
+        await ph.click('#tabs [data-tab="people"]');
+        if (await ph.$('#peopleBody [data-act="people-line"]')) await ph.click('#peopleBody [data-act="people-line"]');
+        await ph.waitForSelector('#peopleTable', { timeout: 5000 });
+        await ph.click('#peopleTable tr[data-key="p-dee"] [data-act="person-open"]');
+        await ph.click('#personPage [data-act="prospect-edit"][data-id="p-dee"]');
+        await ph.waitForSelector('#afDialog #epEmail', { timeout: 5000 });
+        await ph.fill('#afDialog #epEmail', 'dee@creator.invalid');
+        await ph.evaluate(() => { window.__FIXTURE_UPDATE_RETURNS__ = (t) => (t === 'affiliate_outreach_drafts' ? [] : undefined); });
+        await ph.click('#afDialog [data-act="prospect-save"]');
+        await ph.waitForFunction(() => /Saved/.test(document.querySelector('#status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+        R.ok('a written email whose approval is refused is named, with where to approve it', /could not be queued to send: approve it on the Message queue/.test(await ph.evaluate(() => document.querySelector('#status')?.textContent || '')));
+        await ph.close();
+        // Somebody who joined is edited on their affiliate record; their email,
+        // which is their sign-in and payouts, is not offered once they joined.
+        const ae = await suite.open('/v2/affiliates/index.html', tables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+        ae.on('pageerror', (e) => errors.push(e.message));
+        await closeDialog(ae);
+        await ae.click('#tabs [data-tab="people"]');
+        if (await ae.$('#peopleBody [data-act="people-line"]')) await ae.click('#peopleBody [data-act="people-line"]');
+        await ae.waitForSelector('#peopleTable', { timeout: 5000 });
+        await ae.click('#peopleTable tr:has-text("Pat Trails") [data-act="person-open"]');
+        await ae.waitForSelector('#personPage [data-act="aff-edit"]', { timeout: 5000 });
+        await ae.click('#personPage [data-act="aff-edit"]');
+        await ae.waitForSelector('#afDialog #eaName', { timeout: 5000 });
+        R.ok('a joined affiliate\'s email is not editable here', !(await ae.$('#afDialog #eaEmail')));
+        await ae.fill('#afDialog #eaName', 'Pat T');
+        await ae.fill('#afDialog #eaUrl', 'youtube.com/@pat');
+        await ae.click('#afDialog [data-act="aff-save"]');
+        await ae.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliates' && q._op === 'update' && q.patch?.display_name === 'Pat T'), null, { timeout: 5000 }).catch(() => {});
+        R.ok('Edit on an affiliate saves their name and profile link to their record', await ae.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliates' && q._op === 'update'
+          && q.patch?.display_name === 'Pat T' && q.patch?.profile_url === 'https://youtube.com/@pat' && !('contact_email' in q.patch))));
+        await ae.close();
+        // Settings > Emails (20261215210000): every email SILO sends, in the
+        // company's own words, per program or for all of them.
+        {
+          const em = await suite.open('/v2/affiliates/index.html', { ...tables, affiliate_email_templates: [] }, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+          em.on('pageerror', (e) => errors.push(e.message));
+          const asked = [];
+          await em.route('**/functions/v1/affiliate-invite', (route) => {
+            const b = JSON.parse(route.request().postData() || '{}'); asked.push(b);
+            if (b.action === 'copy_defaults') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ kinds: [
+              { kind: 'signup_invite', name: 'Invite', required: true, tags: ['name', 'brand'], subject: "{brand}: you're invited", heading: 'Join', body: 'Hi {name}', cta: 'Join now' },
+              { kind: 'earnings', name: 'You earned', required: false, tags: ['name', 'amount'], subject: '{brand}: you earned {amount}', heading: 'You earned {amount}', body: 'Hi {name}', cta: 'See my earnings' }] }) });
+            if (b.action === 'copy_preview') return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(b.send ? { email: 'sent', to: 'me@brand.invalid', subject: 's' } : { subject: 'Preview subject', html: `<h1>${b.draft?.heading || 'SILO heading'}</h1>` }) });
+            return route.fulfill({ status: 404, body: '{}' });
+          });
+          await closeDialog(em);
+          await em.click('#tabs [data-tab="program"]');
+          await em.waitForSelector('#emailsList [data-act="copy-edit"][data-k="earnings"]', { timeout: 8000 });
+          R.ok('Settings lists every email SILO sends, with who wrote its words', /Invite[\s\S]*SILO[\s\S]*Always/.test(await text(em, '#emailsList')));
+          await em.click('#emailsList [data-act="copy-edit"][data-k="earnings"]');
+          await em.waitForSelector('#afDialog #cpHeading', { timeout: 5000 });
+          R.eq(await em.inputValue('#afDialog #cpSubject'), '{brand}: you earned {amount}', 'the editor opens on SILO\'s words');
+          await em.fill('#afDialog #cpHeading', 'Nice one {name}');
+          await em.waitForFunction(() => /Nice one/.test(document.querySelector('#cpPreview')?.srcdoc || ''), null, { timeout: 5000 }).catch(() => {});
+          R.ok('the preview shows the words being typed', /Nice one \{name\}/.test(await em.evaluate(() => document.querySelector('#cpPreview')?.srcdoc || '')));
+          await em.click('#afDialog [data-act="copy-test"]');
+          await em.waitForFunction(() => /Test sent to me@brand\.invalid/.test(document.querySelector('#status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+          R.ok('Send me a test goes to the manager\'s own login, with the draft on screen', asked.some((b) => b.action === 'copy_preview' && b.send === true && b.draft?.heading === 'Nice one {name}' && !('to' in b))
+            && /Test sent to me@brand\.invalid/.test(await text(em, '#status')));
+          await em.click('#afDialog [data-seg="cpOn"][data-v="0"]');
+          await em.click('#afDialog [data-act="copy-save"]');
+          await em.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_email_templates' && q._op === 'insert'), null, { timeout: 5000 }).catch(() => {});
+          const saved = await em.evaluate(() => { const q = window.__QUERIES__.filter((x) => x.table === 'affiliate_email_templates' && x._op === 'insert').pop(); return q ? (Array.isArray(q.rows) ? q.rows[0] : q.rows) : null; });
+          R.ok('Save writes this program\'s row: only the changed words, and the email off', !!saved && saved.program_id === PROG && saved.kind === 'earnings' && saved.heading === 'Nice one {name}'
+            && saved.subject === null && saved.enabled === false);
+          // All programs: the company-wide row (program_id null).
+          await em.waitForSelector('#emailsList [data-act="copy-edit"][data-k="signup_invite"]', { timeout: 5000 });
+          await em.click('#emailsList [data-act="copy-edit"][data-k="signup_invite"]');
+          await em.waitForSelector('#afDialog #cpSubject', { timeout: 5000 });
+          R.ok('an email the affiliate needs has no off switch', !(await em.$('#afDialog [data-seg="cpOn"]')));
+          await em.click('#afDialog [data-seg="cpScope"][data-v="all"]');
+          await em.waitForTimeout(200);
+          await em.fill('#afDialog #cpSubject', '{name}, rep {brand}?');
+          await em.click('#afDialog [data-act="copy-save"]');
+          await em.waitForFunction(() => window.__QUERIES__.filter((q) => q.table === 'affiliate_email_templates' && q._op === 'insert').length > 1, null, { timeout: 5000 }).catch(() => {});
+          const all = await em.evaluate(() => { const q = window.__QUERIES__.filter((x) => x.table === 'affiliate_email_templates' && x._op === 'insert').pop(); return q ? (Array.isArray(q.rows) ? q.rows[0] : q.rows) : null; });
+          R.ok('All programs writes the company-wide row, and an invite stays on', !!all && all.kind === 'signup_invite' && all.program_id === null && all.subject === '{name}, rep {brand}?' && all.enabled === true);
+          await em.close();
+        }
       }
       // A message write that fails after the person is archived is said,
       // and the card stays so the press can be repeated (review of #1657:
@@ -4053,7 +4277,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
           edge: { ...more, 'silo-action-run': answers, 'affiliate-invite': { status: 200, body: { signup_url: 'https://get-silo.invalid/join?t=x', expires_at: '2026-12-31T00:00:00Z' } } } });
         pg.on('pageerror', (e) => errors.push(e.message));
         await closeDialog(pg);
-        await pg.click('#tabs [data-tab="comms"]');
+        await openPlace(pg, 'comms');
         await pg.waitForFunction(() => !!document.querySelector('#outreachBody .af-lane'), null, { timeout: 5000 });
         await pg.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.name === 'silo-action-run'), null, { timeout: 5000 });
         await pg.waitForTimeout(200);
@@ -4274,7 +4498,9 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       affiliate_balances_v: [...tables.affiliate_balances_v, { ...tables.affiliate_balances_v[0], program_id: PROGB, affiliate_id: AFFB, earned_cents: 1500, unclaimed_cents: 1500 }] };
     const all = await suite.open('/v2/affiliates/index.html', allTables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
     all.on('pageerror', (e) => errors.push(e.message));
-    R.ok('there is no program filter at the top of the page', await all.evaluate(() => { const el = document.getElementById('programSel'); return el?.hidden === true && getComputedStyle(el).display === 'none'; }));
+    // The header says which program the page shows, and opens on All
+    // (Blake 2026-12-15: the hierarchy was hard to follow without it).
+    R.ok('the header Program switcher shows, on All programs', await all.evaluate(() => { const el = document.getElementById('programSel'); return !!el?.offsetParent && el.value === '*'; }));
     R.ok('and none on People', await all.evaluate(() => document.getElementById('progPick')?.hidden === true));
     await toProgram(all);
     // Program, People, Money and Records are the company's (Blake
@@ -4357,9 +4583,9 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await typeFind('pat trails');
       await fq.click('#studioHits [data-act="go-tab"][data-t="people"]');
       await fq.waitForFunction(() => document.querySelector('#tabs .bcn-tab--active')?.dataset.tab === 'people', null, { timeout: 5000 });
-      await fq.click('#peopleSubtabs [data-k="affiliates"]');
+      await toClassic(fq, 'affiliates');
       R.ok('the jump keeps the search and lands on the match', (await text(fq, '#affiliatesBody')).includes('Pat Trails') && (await fq.inputValue('#studioQ')) === 'pat trails');
-      await fq.click('#peopleSubtabs [data-k="discovery"]');
+      await toClassic(fq, 'discovery');
       R.ok('and filters that tab too', !(await text(fq, '#prospectsBody')).includes('Sam Runs'));
       await fq.focus('#studioQ');
       await fq.keyboard.press('Escape');
@@ -4378,7 +4604,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       const prevView = await st.evaluate(() => localStorage.getItem('silo.affiliates.view'));
       await st.evaluate(() => localStorage.setItem('silo.affiliates.view', 'list'));
       await st.reload();
-      await st.waitForFunction(() => !!document.querySelector('#tabs [data-tab="records"]'), null, { timeout: 5000 });
+      await st.waitForFunction(() => !!document.querySelector('#tabs [data-tab="people"]'), null, { timeout: 5000 });
       await closeDialog(st);
       await toDiscovery(st);
       const names = () => st.evaluate(() => [...document.querySelectorAll('#prospectsBody table.bcn-table tbody tr')].map((tr) => (tr.textContent.match(/Ava Small|Bo Big|Cy Mid/) || [''])[0]));
@@ -4465,7 +4691,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await ex.evaluate(() => { if (!crypto.subtle) Object.defineProperty(crypto, 'subtle', { configurable: true, value: { digest: async () => new Uint8Array(32).buffer } }); });
       await ex.evaluate(() => { window.__files = []; window.__names = []; const click = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { if (this.download) window.__names.push(this.download); return click.call(this); }; const orig = URL.createObjectURL; URL.createObjectURL = (b) => { b.text().then((t) => window.__files.push(t)); return orig.call(URL, b); }; });
       await closeDialog(ex);
-      await ex.click('#tabs [data-tab="comms"]');
+      await openPlace(ex, 'comms');
       await ex.waitForFunction(() => !!document.querySelector('#outreachBody .af-surface'), null, { timeout: 5000 });
       await toQueue(ex);
       await ex.waitForSelector('#outreachBody [data-act="q-pick"][data-q="msgs"][data-id="d1"]', { timeout: 5000 });
@@ -4841,13 +5067,173 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.has(await text(ro, '#status'), 'queued to send', 'and it says so, in the words the list uses');
       await ro.close();
     }
+    // ── The unified Studio (Blake 2026-12-15, "Steps 1 and 2") ───────────
+    // Opens on Overview; People is one table with stage chips and one button
+    // per row; a press never moves the page; a DM is two presses; a person is
+    // a page with Prev / Next; the header switcher narrows every list.
+    {
+      const PROGB = '77777777-7777-4777-8777-777777777777';
+      const uniTables = { ...tables,
+        affiliate_programs: [...tables.affiliate_programs, { ...tables.affiliate_programs[0], id: PROGB, name: 'Beta', slug: 'beta' }],
+        affiliate_prospects: [...tables.affiliate_prospects,
+          { id: 'p-app', company_entity_id: CO, program_id: PROG, display_name: 'Ann Applied', platform: 'instagram', handle: '@annapplied', profile_url: 'https://www.instagram.com/annapplied', contact_email: 'ann@creator.invalid', source: 'applied', collected_at: now, evidence: {}, status: 'new' },
+          { id: 'p-dm', company_entity_id: CO, program_id: PROGB, display_name: 'Dana Dm', platform: 'instagram', handle: '@danadm', profile_url: 'https://www.instagram.com/danadm', contact_email: null, source: 'serp', collected_at: now, evidence: {}, status: 'approved' }],
+        affiliate_outreach_drafts: [...(tables.affiliate_outreach_drafts || []),
+          { id: 'dm-u1', company_entity_id: CO, program_id: PROGB, prospect_id: 'p-dm', channel: 'dm', recipient_handle: '@danadm', recipient_email: null, subject: null, body: 'Hi! {signup_link}', state: 'approved', created_at: now, updated_at: now }] };
+      const uni = await suite.open('/v2/affiliates/index.html', uniTables, { landing: 'home', rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+      uni.on('pageerror', (e) => errors.push(e.message));
+      R.ok('Studio opens on Overview', await uni.evaluate(() => document.querySelector('#tabs .bcn-tab--active')?.dataset.tab === 'home'));
+      R.ok('the Message queue tab counts what waits in it', /\d/.test(await uni.evaluate(() => document.querySelector('#tabs [data-tab="comms"] .af-tab-count')?.textContent || '')));
+      const home = await text(uni, '#homeBody');
+      R.eq(await uni.$$eval('#homeKpis .af-ov-metric', (n) => n.length), 5, 'Overview leads with five numbers');
+      R.has(home, 'Needs you', 'Overview lists what needs a person');
+      R.has(home, 'From found to earning', 'and the line from found to earning');
+      R.has(home, 'Top earners 30d', 'and who is selling');
+      R.ok('a DM to send is on Needs you with its own button, in place', !!(await uni.$('#needsYou [data-act="pl-dm-open"][data-id="dm-u1"]')));
+      // Somebody who applied is approved by the press, which emails their
+      // invite -- an invite is never minted for a person not yet approved.
+      await uni.click('#needsYou [data-act="pl-invite"][data-id="p-app"]');
+      await uni.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q._op === 'update' && q.patch?.status === 'approved'), null, { timeout: 5000 }).catch(() => {});
+      R.ok('Send invite on an applicant approves them first', await uni.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q._op === 'update' && q.patch?.status === 'approved' && q.filters.some((f) => f.col === 'id' && f.val === 'p-app'))));
+      await uni.waitForSelector('#homeBody #pressedLine', { timeout: 15000 }).catch(() => {});
+      R.ok('and the press stays on Overview', await uni.evaluate(() => document.querySelector('#tabs .bcn-tab--active')?.dataset.tab === 'home'));
+      await uni.click('#tabs [data-tab="people"]');
+      await uni.waitForSelector('#peopleTable', { timeout: 5000 });
+      R.ok('the old sub-tabs are not on the one table', await uni.evaluate(() => document.getElementById('peopleSubtabs').hidden));
+      R.ok('Find creators is in plain sight', !!(await uni.$('#peopleBody .af-pl-tools [data-act="people-classic"][data-k="discovery"]')));
+      // Three buttons, the rest behind ··· (Blake 2026-12-15: "8>3 is good").
+      const toolActs = await uni.$$eval('#peopleBody .af-pl-tools [data-act]', (n) => n.map((b) => b.dataset.act));
+      R.eq(toolActs.join(','), 'people-classic,people-add,people-more', 'People has three buttons: Find creators, Add people, ···');
+      await uni.click('#peopleBody [data-act="people-more"]');
+      const moreActs = await uni.$$eval('#peopleMore [data-act]', (n) => n.map((b) => `${b.dataset.act}:${b.dataset.k || b.dataset.t || ''}`));
+      R.ok('··· holds Import reps, Affiliates and codes, Records and Program report', ['people-import:', 'people-classic:affiliates', 'go-tab:records', 'go-tab:overview'].every((x) => moreActs.includes(x)));
+      await uni.click('#peopleBody [data-act="people-more"]');
+      const stages = await uni.$$eval('#peopleBody .af-stage', (n) => n.map((b) => [...b.children].map((c) => c.textContent.trim()).join(' ')));
+      R.ok('stage chips count each stage', stages.includes('4 Everyone') && stages.includes('2 Found') && stages.includes('1 Reaching out') && stages.includes('1 Earning'));
+      R.ok('Your customers is a chip right after Everyone', /^\S+ Everyone$/.test(stages[0] || '') && / Your customers$/.test(stages[1] || ''));
+      R.ok('every row names its program, as a tag', (await uni.$$('#peopleTable tbody .af-progtag')).length === 4);
+      // A DM: the first press copies and opens, and marks nothing.
+      await uni.evaluate(() => {
+        window.__COPIED__ = null; window.__OPENED__ = null;
+        Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async (x) => { window.__COPIED__ = x; } } });
+        window.open = (u) => { window.__OPENED__ = u; return null; };
+      });
+      R.has(await text(uni, '#peopleTable [data-act="pl-dm-open"][data-id="dm-u1"]'), '↗', 'the DM button is marked as leaving SILO');
+      R.eq(await uni.$eval('#peopleTable tr[data-key="p-dm"] a.af-link', (a) => [a.href, a.target]), ['https://www.instagram.com/danadm', '_blank'], 'their platform and handle open their profile in a new tab');
+      await uni.click('#peopleTable [data-act="pl-dm-open"][data-id="dm-u1"]');
+      await uni.waitForSelector('#peopleTable [data-act="pl-dm-sent"][data-id="dm-u1"]', { timeout: 5000 });
+      R.ok('the first DM press copies the message and opens their account', /Hi!/.test(await uni.evaluate(() => window.__COPIED__ || '')) && /instagram\.com\/danadm/.test(await uni.evaluate(() => window.__OPENED__ || '')));
+      R.ok('and marks nothing sent', !(await uni.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update'))));
+      await uni.click('#peopleTable [data-act="pl-dm-sent"][data-id="dm-u1"]');
+      await uni.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_outreach_drafts' && q._op === 'update' && q.patch?.state === 'sent'), null, { timeout: 5000 });
+      await uni.waitForSelector('#peopleBody #pressedLine.af-pressed--ok', { timeout: 5000 });
+      R.has(await text(uni, '#peopleBody #pressedLine'), 'Now in Waiting', 'I sent it marks it sent, and the line says where they are now');
+      R.ok('the press never moves the page', await uni.evaluate(() => document.querySelector('#tabs .bcn-tab--active')?.dataset.tab === 'people' && !!document.getElementById('peopleTable')));
+      // A chip filters; a press that fails says why and offers Try again.
+      await uni.click('#peopleBody .af-stage[data-k="found"]');
+      R.eq((await uni.$$eval('#peopleTable tbody tr[data-key]', (n) => n.map((r) => r.dataset.key))).sort(), ['p-app', 'p-nobuy'], 'the Found chip shows the found only');
+      await uni.evaluate(() => { window.__FAIL_WRITES__ = [{ table: 'affiliate_prospects', code: '42501', times: 5 }, { table: 'affiliate_outreach_drafts', code: '42501', times: 5 }]; window.__FIXTURE_UPDATE_RETURNS__ = (t) => (t === 'affiliate_prospects' ? [] : undefined); });
+      await uni.click('#peopleTable [data-act="pl-reach"][data-id="p-nobuy"]');
+      await uni.waitForSelector('#peopleBody #pressedLine.af-pressed--bad', { timeout: 5000 });
+      R.ok('a failed press says it did not go, with Try again', !!(await uni.$('#peopleBody #pressedLine [data-act="pressed-retry"]')));
+      R.ok('and leaves the row where it was', !!(await uni.$('#peopleTable tr[data-key="p-nobuy"]')));
+      await uni.evaluate(() => { window.__FAIL_WRITES__ = []; window.__FIXTURE_UPDATE_RETURNS__ = null; });
+      // The person page, and Prev / Next through the chip it came from.
+      await uni.click('#peopleBody .af-stage[data-k="all"]');
+      await uni.click('#peopleTable tr:has-text("Pat Trails") [data-act="person-open"]');
+      await uni.waitForSelector('#personPage', { timeout: 5000 });
+      const pp = await text(uni, '#personPage');
+      R.ok('a person is a page: links, codes, messages, money, history', ['Links', 'Codes', 'Messages', 'Money', 'History', 'PAT10'].every((w) => pp.includes(w)));
+      R.ok('with Prev and Next through the list it came from', /\d of 4 in Everyone/.test(await text(uni, '#peopleBody .af-backrow')) && !!(await uni.$('#peopleBody [data-act="person-open"]')));
+      await uni.click('#peopleBody [data-act="person-close"]');
+      await uni.waitForSelector('#peopleTable', { timeout: 5000 });
+      // The program tag sets the header switcher, which narrows the list.
+      await uni.click('#peopleTable tr[data-key="p-dm"] .af-progtag');
+      await uni.waitForFunction((pg) => document.getElementById('programSel').value === pg, PROGB, { timeout: 5000 });
+      R.eq(await uni.$$eval('#peopleTable tbody tr[data-key]', (n) => n.map((r) => r.dataset.key)), ['p-dm'], 'a program tag sets the switcher, and the list shows that program only');
+      await uni.selectOption('#programSel', '*');
+      await uni.waitForFunction(() => document.querySelectorAll('#peopleTable tbody tr[data-key]').length === 4, null, { timeout: 5000 });
+      R.ok('All programs shows everyone again', true);
+      // Overview's sales and commission narrow with the switcher too: the
+      // company reads carry program_id, which is what the lens filters on.
+      R.ok('the company reads of sales and commission carry program_id, so the switcher narrows Overview', await uni.evaluate(() => ['affiliate_attributions', 'affiliate_commission_ledger'].every((t) => {
+        const reads = window.__QUERIES__.filter((q) => q.table === t && q._op === 'select' && /order_day/.test(q.columns || ''));
+        return reads.length > 0 && reads.every((q) => /\bprogram_id\b/.test(q.columns));
+      })));
+      if (process.env.UNIFY_SHOT) await uni.screenshot({ path: `${process.env.UNIFY_SHOT}/4-people-two-programs.png`, fullPage: true });
+      // Sorting and the platform / has-email filters (Blake's vet 2026-12-15).
+      const keys = () => uni.$$eval('#peopleTable tbody tr[data-key]', (n) => n.map((r) => r.dataset.key));
+      await uni.click('#peopleFilters [data-act="pl-email"]');
+      await uni.waitForFunction(() => document.querySelectorAll('#peopleTable tbody tr[data-key]').length === 2, null, { timeout: 5000 }).catch(() => {});
+      const withEmail = await keys();
+      R.ok('Has email shows only the people with an email', withEmail.length === 2 && withEmail.includes('p-app') && !withEmail.includes('p-dm') && !withEmail.includes('p-nobuy'));
+      await uni.click('#peopleFilters [data-act="pl-email"]');
+      await uni.click('#peopleFilters [data-act="pl-platform"][data-k="TikTok"]');
+      await uni.waitForFunction(() => document.querySelectorAll('#peopleTable tbody tr[data-key]').length === 1, null, { timeout: 5000 }).catch(() => {});
+      R.eq(await keys(), ['p-nobuy'], 'a platform shows the people on it only');
+      await uni.click('#peopleFilters [data-act="pl-platform"][data-k=""]');
+      await uni.click('#peopleTable [data-act="pl-sort"][data-k="name"]');
+      await uni.waitForFunction(() => !!document.querySelector('#peopleTable th[aria-sort="ascending"]'), null, { timeout: 5000 }).catch(() => {});
+      const names = await uni.$$eval('#peopleTable tbody tr[data-key] .af-namebtn', (n) => n.map((b) => b.textContent.trim()));
+      R.ok('a header sorts the list, names A to Z', names.length === 4 && names.join('|') === [...names].sort((x, y) => x.toLowerCase().localeCompare(y.toLowerCase())).join('|'));
+      await uni.click('#peopleTable [data-act="pl-sort"][data-k="name"]');
+      const back = await uni.$$eval('#peopleTable tbody tr[data-key] .af-namebtn', (n) => n.map((b) => b.textContent.trim()));
+      R.eq(back, [...names].reverse(), 'and a second press flips it');
+      // Ticks and a bulk bar on the one table, the same steps as the lists
+      // (Blake 2026-12-15: "ensure bulk edits from current in place").
+      const patKey = await uni.$eval('#peopleTable tr:has-text("Pat Trails")', (tr) => tr.dataset.key);
+      await uni.click('#peopleTable [data-act="pl-pick"][data-k="p-app"]');
+      await uni.click(`#peopleTable [data-act="pl-pick"][data-k="${patKey}"]`);
+      const bar = await text(uni, '#peopleBulk');
+      R.ok('ticking rows shows the bulk bar with steps for each kind of row', /2 selected/.test(bar) && /Reach out 1/.test(bar) && /Pause 1/.test(bar) && /Email 1/.test(bar));
+      await uni.click('#peopleBulk [data-act="pl-bulk-aff"][data-s="paused"]');
+      await uni.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliates' && q._op === 'update' && q.patch?.status === 'paused'), null, { timeout: 5000 }).catch(() => {});
+      R.ok('Pause pauses the ticked affiliate, and only them', await uni.evaluate((k) => window.__QUERIES__.filter((q) => q.table === 'affiliates' && q._op === 'update' && q.patch?.status === 'paused')
+        .some((q) => q.filters.some((f) => f.col === 'id' && JSON.stringify(f).includes(k))), AFF));
+      await uni.click('#peopleTable [data-act="pl-pick"][data-k="p-app"]').catch(() => {});
+      if (!(await uni.$('#peopleBulk'))) await uni.click('#peopleTable [data-act="pl-pick"][data-k="p-app"]');
+      await uni.click('#peopleBulk [data-act="pl-bulk-pros"][data-s="rejected"]');
+      await uni.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q._op === 'update' && q.patch?.status === 'rejected'), null, { timeout: 5000 }).catch(() => {});
+      R.ok('Not a fit on ticked people writes it for them', await uni.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q._op === 'update' && q.patch?.status === 'rejected'
+        && q.filters.some((f) => f.col === 'id' && JSON.stringify(f).includes('p-app')))));
+      // The old testing link lands on Studio, keeping what it carried.
+      await uni.goto(new URL('/v2/affiliates/studio-next.html?program=x#people', uni.url()).href);
+      await uni.waitForURL(/\/affiliates\/index\.html\?program=x#people/, { timeout: 8000 }).catch(() => {});
+      R.ok('the old testing link forwards to Studio with its address intact', /\/affiliates\/index\.html\?program=x#people/.test(uni.url()));
+      await uni.close();
+      // Email on affiliates from two programs is refused, and the ticks stay.
+      {
+        const AFFB = '88888888-8888-4888-8888-888888888888';
+        const mix = await suite.open('/v2/affiliates/index.html', { ...uniTables, affiliates: [...tables.affiliates,
+          { id: AFFB, company_entity_id: CO, program_id: PROGB, display_name: 'Bea Beta', contact_email: 'bea@creator.invalid', status: 'active', terms_version_accepted: 2, terms_accepted_at: now, created_at: now }] },
+          { landing: 'home', rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+        mix.on('pageerror', (e) => errors.push(e.message));
+        await closeDialog(mix);
+        await mix.click('#tabs [data-tab="people"]');
+        if (await mix.$('#peopleBody [data-act="people-line"]')) await mix.click('#peopleBody [data-act="people-line"]');
+        await mix.waitForSelector('#peopleTable', { timeout: 5000 });
+        for (const n of ['Pat Trails', 'Bea Beta']) {
+          const k = await mix.$eval(`#peopleTable tr:has-text("${n}")`, (tr) => tr.dataset.key);
+          await mix.click(`#peopleTable [data-act="pl-pick"][data-k="${k}"]`);
+        }
+        await mix.click('#peopleBulk [data-act="pl-bulk-email"]');
+        await mix.waitForTimeout(400);
+        R.ok('Email on two programs\' affiliates is refused and keeps the ticks', /one program at a time/.test(await mix.evaluate(() => document.querySelector('#status')?.textContent || ''))
+          && /2 selected/.test(await text(mix, '#peopleBulk')));
+        await mix.close();
+      }
+    }
     // Inbound: someone who found the brand and applied waits on Outreach, not in People.
     const inb = await suite.open('/v2/affiliates/index.html', { ...ctTables, affiliate_prospects: [...ctTables.affiliate_prospects,
       { id: 'pa1', company_entity_id: CO, program_id: PROG, display_name: 'Ava Applies', platform: 'instagram', handle: '@avaapplies', profile_url: 'https://www.instagram.com/avaapplies', contact_email: 'ava@creator.invalid', source: 'applied', status: 'new', collected_at: now, evidence: { note: 'Love the hats' } }] }, { ready, rpc: ctRpc });
     inb.on('pageerror', (e) => errors.push(e.message));
-    R.has(await text(inb, '#tabs'), 'Outreach', 'Comms is now called Outreach');
+    await inb.click('#tabs [data-tab="people"]');
+    if (await inb.$('#peopleBody [data-act="people-line"]')) await inb.click('#peopleBody [data-act="people-line"]');
+    await inb.click('#peopleBody [data-act="people-more"]');
+    R.ok('the Message queue is a tab of its own, not under People ···', !!(await inb.$('#tabs [data-tab="comms"]')) && !(await text(inb, '#peopleMore')).includes('Message queue'));
+    await toFindCreators(inb);
     await closeDialog(inb);
-    await inb.click('#tabs [data-tab="comms"]');
+    await openPlace(inb, 'comms');
     await inb.waitForFunction(() => /Ava Applies/.test(document.getElementById('outreachBody').textContent), null, { timeout: 5000 });
     R.has(await text(inb, '#outreachBody'), 'Applied', 'an applicant comes up in the same line, badged');
     R.has(await text(inb, '#outreachBody'), 'Send invite', 'and the button says what it does, which is email them their invite');
@@ -4915,7 +5301,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       const readsBefore = await cu.evaluate(() => window.__QUERIES__.filter((q) => ['company_customer_profiles', 'affiliate_customer_scans', 'affiliate_customer_social'].includes(q.table)).length);
       R.eq(readsBefore, 0, 'Your Customers reads nothing until it is opened');
 
-      await cu.click('#peopleSubtabs [data-k="customers"]');
+      await toClassic(cu, 'customers');
       // Hunt is the landing view; these checks are about the full list.
       await cu.click('#customersBody [data-act="cust-view"][data-k="all"]');
       await cu.waitForFunction(() => {
@@ -4923,6 +5309,14 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         return !!el && !el.hidden && /Lou Loyal/.test(el.textContent || '');
       }, null, { timeout: 5000 });
       if (process.env.CUST_SHOT) { await cu.setViewportSize({ width: 1280, height: 900 }); await (await cu.$('#customersBody')).screenshot({ path: process.env.CUST_SHOT }); }
+      // In place: the People chips stay above it, no separate screen.
+      R.ok('Your customers opens in place under the People chips', await cu.evaluate(() => !!document.querySelector('#peopleBody .af-stage.is-on[data-k="customers"]')
+        && !document.querySelector('#peopleBody [data-act="people-line"]') && !document.getElementById('peopleTable') && document.getElementById('peopleSubtabs').hidden));
+      R.ok('and its chip shows the customer count once read', await cu.evaluate(() => /^[\d,]+$/.test(document.querySelector('#peopleBody .af-stage[data-k="customers"] b')?.textContent.trim() || '')));
+      await cu.click('#peopleBody [data-act="people-stage"][data-k="all"]');
+      R.ok('Everyone brings the one table back and hides the customers', await cu.evaluate(() => !!document.getElementById('peopleTable') && document.getElementById('customersBody').hidden));
+      await cu.click('#peopleBody [data-act="people-stage"][data-k="customers"]');
+      await cu.waitForFunction(() => /Lou Loyal/.test(document.getElementById('customersBody')?.textContent || ''), null, { timeout: 5000 });
       const body = await text(cu, '#customersBody');
       R.has(body, 'Lou Loyal', 'the list renders, with the stored lowercase name cased back');
       R.has(body, '1,811', 'lifetime spend is shown');
@@ -5003,7 +5397,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         return pg;
       };
       const showList = async (pg) => {
-        await pg.click('#peopleSubtabs [data-k="customers"]');
+        await toClassic(pg, 'customers');
         // Hunt is the landing view; these checks are about the full list.
         await pg.click('#customersBody [data-act="cust-view"][data-k="all"]');
         await pg.waitForFunction(() => /Lou Loyal/.test(document.getElementById('customersBody')?.textContent || ''), null, { timeout: 5000 });
@@ -5090,7 +5484,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
             return new Promise((r) => { window.__releaseFirst = r; });
           };
         });
-        await pg.click('#peopleSubtabs [data-k="customers"]');
+        await toClassic(pg, 'customers');
         // Hunt is the landing view; these checks are about the full list.
         await pg.click('#customersBody [data-act="cust-view"][data-k="all"]');
         await pg.waitForFunction(() => typeof window.__releaseFirst === 'function', null, { timeout: 5000 });
@@ -5103,7 +5497,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         await pg.waitForTimeout(300);
         // Any redraw reads what is held, so force one: the old rows, if they
         // were kept, would reappear here.
-        await pg.click('#peopleSubtabs [data-k="customers"]');
+        await toClassic(pg, 'customers');
         await pg.waitForTimeout(100);
         const shown = await text(pg, '#customersBody');
         R.ok('the late, unfiltered read does not replace the subscribed list', !/Quin Quiet/.test(shown));
@@ -5130,7 +5524,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
             { id: 'd-cust', company_entity_id: CO, program_id: PROG, prospect_id: 'p-cust', state: 'draft', channel: 'email', recipient_email: 'loyal@buyer.invalid', subject: 'Hi', body: 'old customer text', created_at: now },
           ] };
         const pg = await openCust(mixed);
-        await tab(pg, 'comms');
+        await openPlace(pg, 'comms');
         await pg.waitForFunction(() => !!document.getElementById('outreachBody')?.innerHTML.trim(), null, { timeout: 5000 });
         await commsMenu(pg, 'template');
         await pg.click('[data-act="tpl-redraft"]');
@@ -5163,7 +5557,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         { id: 'cs1', company_entity_id: CO, program_id: PROG, customer_key: 'loyal@buyer.invalid', scan_id: 'scan1', display_name: 'Lou Loyal', status: 'found', match_basis: 'city', match_score: 82, platform: 'instagram', handle: '@lou', profile_url: 'https://www.instagram.com/lou', followers: 1204, followers_approx: false, followers_quote: '1,204 Followers', source_url: 'https://www.instagram.com/lou', checked_at: now },
         // Over the bar, tied by the name alone: Check, never Likely.
         { id: 'cs3', company_entity_id: CO, program_id: null, customer_key: 'check@buyer.invalid', scan_id: 'scan1', display_name: 'Cy Check', status: 'found', match_basis: 'name_only', match_score: 30, platform: 'instagram', handle: '@cycheck', profile_url: 'https://www.instagram.com/cycheck', followers: 90000, followers_approx: false, followers_quote: '90K Followers', source_url: 'https://www.instagram.com/cycheck', checked_at: now }];
-      const scanRow = (o) => ({ id: 'scan1', company_entity_id: CO, program_id: PROG, status: 'running', requested: 500, checked: 240, found: 6, below: 0, no_count: 0, ambiguous: 0, not_found: 0, failed: 0, min_followers: 750, error_message: null, started_at: now, heartbeat_at: now, finished_at: null, ...o });
+      const scanRow = (o) => ({ id: 'scan1', company_entity_id: CO, program_id: PROG, status: 'running', requested: 500, checked: 240, found: 6, below: 0, no_count: 0, ambiguous: 0, not_found: 0, failed: 0, min_followers: 750, error_message: null, started_at: new Date().toISOString(), heartbeat_at: new Date().toISOString(), finished_at: null, ...o });
       const fx = (scan) => ({ ...tables, company_customer_profiles: SC, affiliate_suppressions: [],
         affiliate_customer_scans: [scanRow(scan)], affiliate_customer_social: SOCIAL,
         affiliate_programs: [{ ...tables.affiliate_programs[0], customer_outreach_subject: null, customer_outreach_body: null }] });
@@ -5175,7 +5569,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
           calls.push(JSON.parse(route.request().postData() || '{}'));
           return route.fulfill({ status: 202, contentType: 'application/json', body: JSON.stringify({ scan_id: 'scan2' }) });
         });
-        await pg.click('#peopleSubtabs [data-k="customers"]');
+        await toClassic(pg, 'customers');
         // Hunt is the landing view; these checks are about the full list.
         await pg.click('#customersBody [data-act="cust-view"][data-k="all"]');
         await pg.waitForFunction(() => /Lou Loyal/.test(document.getElementById('customersBody')?.textContent || '')
@@ -5192,7 +5586,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         const goneProfile = { ...SC[2], customer_key: 'gone@buyer.invalid', email_lc: 'gone@buyer.invalid', name_lc: 'gus gone', email_consent_state: 'redacted' };
         const pg = await suite.open('/v2/affiliates/index.html', { ...fx({ status: 'done', finished_at: now }), company_customer_profiles: [...SC, goneProfile], affiliate_customer_social: [...SOCIAL, ...filler, gone] }, { ready, rpc: { can_manage_affiliate_programs: true } });
         pg.on('pageerror', (e) => errors.push(`customer-hunt-counts: ${e.message}`));
-        await pg.click('#peopleSubtabs [data-k="customers"]');
+        await toClassic(pg, 'customers');
         await pg.waitForFunction(() => !!document.querySelector('#customersBody [data-act="cust-hunt-tier"][data-k="check"]'), null, { timeout: 5000 }).catch(() => {});
         R.has(await text(pg, '#customersBody [data-act="cust-hunt-tier"][data-k="check"]'), '1,001', 'Check counts what its list can show: an erased customer past the first page is left out');
         await pg.close();
@@ -5203,7 +5597,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       {
         const pg = await suite.open('/v2/affiliates/index.html', fx({ filters: { want: 25 } }), { ready, rpc: { can_manage_affiliate_programs: true } });
         pg.on('pageerror', (e) => errors.push(`customer-hunt: ${e.message}`));
-        await pg.click('#peopleSubtabs [data-k="customers"]');
+        await toClassic(pg, 'customers');
         await pg.waitForFunction(() => !!document.getElementById('custHuntLive') && /Lou Loyal/.test(document.getElementById('customersBody')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
         R.ok('Hunt is what opens', await pg.evaluate(() => document.querySelector('#customersBody [data-act="cust-view"][data-k="hunt"]')?.classList.contains('bcn-tab--active') === true));
         const live = await text(pg, '#custHuntLive');
@@ -5324,7 +5718,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         const unsubFind = { ...SOCIAL[1], id: 'cs9', customer_key: 'opt@buyer.invalid', display_name: 'Ola Optout', handle: '@ola', profile_url: 'https://www.instagram.com/ola', source_url: 'https://www.instagram.com/ola', match_score: 90 };
         const pg = await suite.open('/v2/affiliates/index.html', { ...fx({ status: 'done', finished_at: now }), company_customer_profiles: [...SC, unsub], affiliate_customer_social: [...SOCIAL, unsubFind] }, { ready, rpc: { can_manage_affiliate_programs: true } });
         pg.on('pageerror', (e) => errors.push(`customer-unsub: ${e.message}`));
-        await pg.click('#peopleSubtabs [data-k="customers"]');
+        await toClassic(pg, 'customers');
         await pg.waitForFunction(() => /Ola Optout/.test(document.getElementById('customersBody')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
         const shown = await text(pg, '#customersBody table');
         R.ok('an unsubscribed customer who was found is listed', /Ola Optout/.test(shown));
@@ -5388,7 +5782,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       const pg = await suite.open('/v2/affiliates/index.html', pool, { ready, rpc: { can_manage_affiliate_programs: true } });
       pg.on('pageerror', (e) => errors.push(`people-pool: ${e.message}`));
       await toDiscovery(pg);
-      R.ok('the program picker is hidden on People', await pg.evaluate(() => document.getElementById('programSel')?.hidden === true));
+      R.ok('People shows the header switcher, on All programs', await pg.evaluate(() => !!document.getElementById('programSel')?.offsetParent && document.getElementById('programSel').value === '*'));
       await pg.click('#prospectsBody [data-act="prospect-filter"][data-f="all"]');
       await pg.waitForFunction(() => /Pat Pool/.test(document.getElementById('prospectsBody')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
       const shown = await text(pg, '#prospectsBody');
@@ -5431,7 +5825,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.ok('People reads the do-not-contact list in pages', await pg.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_suppressions' && q.range)));
       if (process.env.PEOPLE_SHOT) { await pg.setViewportSize({ width: 1280, height: 1100 }); await (await pg.$('#prospectsBody')).screenshot({ path: process.env.PEOPLE_SHOT }); }
       // Affiliates: one card per person, a block for each program.
-      await pg.click('#peopleSubtabs [data-k="affiliates"]');
+      await toClassic(pg, 'affiliates');
       await pg.waitForSelector('#affiliatesBody .af-item--catalog', { timeout: 5000 }).catch(() => {});
       const affName = tables.affiliates[0].display_name;
       const affCards = await pg.$$eval('#affiliatesBody .af-item--catalog', (els, n) => els.filter((e) => (e.querySelector('.af-catalog-name')?.textContent || '').trim() === n).map((e) => e.textContent), affName);
@@ -5443,7 +5837,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         await (await pg.$('#affiliatesBody')).screenshot({ path: process.env.PEOPLE_SHOT.replace('.png', '-aff-list.png') });
         await pg.click('#affiliatesBody [data-act="view-set"][data-v="tiles"]');
       }
-      await pg.click('#peopleSubtabs [data-k="discovery"]');
+      await toClassic(pg, 'discovery');
       // Shortlisting a Beta creator in bulk files their message under Beta,
       // in Beta's own words, whatever program the page last used.
       await pg.click('#prospectsBody [data-act="prospect-filter"][data-f="new"]');
@@ -5482,9 +5876,9 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       R.ok('without the other program\'s decisions or search', ins && !('affiliate_id' in ins) && !('source_id' in ins) && ins.reviewed_by !== 'someone');
       await closeDialog(pg);
       // Off People, the picker is back and the tab is one program again.
-      await pg.click('#tabs [data-tab="comms"]').catch(() => {});
+      await openPlace(pg, 'comms').catch(() => {});
       await pg.waitForFunction(() => document.getElementById('progPick')?.hidden === false, null, { timeout: 5000 }).catch(() => {});
-      R.ok('a program tab picks its program inside the tab', await pg.evaluate(() => document.getElementById('progPick')?.hidden === false && document.getElementById('programSel')?.hidden === true));
+      R.ok('a program tab picks its program inside the tab', await pg.evaluate(() => document.getElementById('progPick')?.hidden === false));
       // People read every page of prospects, not one capped read.
       R.ok('People reads the prospects in pages', await pg.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_prospects' && q.range && !q.filters.some((f) => f.col === 'program_id'))));
       // Two tab changes in a row: the slow company-wide People read must not
@@ -5496,13 +5890,13 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       });
       await pg.click('#tabs [data-tab="people"]').catch(() => {});
       await pg.waitForTimeout(200);
-      await pg.click('#tabs [data-tab="comms"]').catch(() => {});
+      await openPlace(pg, 'comms').catch(() => {});
       await pg.waitForTimeout(800);
       await pg.evaluate(() => { window.__HOLD_READ__ = null; window.__RELEASE_PEOPLE__(); });
       await pg.waitForTimeout(1500);
-      await pg.click('#tabs [data-tab="comms"]').catch(() => {});
+      await openPlace(pg, 'comms').catch(() => {});
       // The last button pressed on People was in Beta, so Outreach is Beta's.
-      R.eq(await pg.evaluate(() => document.getElementById('programSel')?.value), PROGB, 'Outreach opens on the program last worked in');
+      R.eq(await pg.evaluate(() => document.querySelector('#progPick [aria-checked="true"]')?.dataset.id), PROGB, 'Outreach opens on the program last worked in');
       R.ok('a slower People read never lands on a program tab', !/First program only draft|sam@only/.test(await text(pg, '#outreachBody')));
       await pg.close();
       // A do-not-contact list that could not be read in full offers nobody
@@ -5548,7 +5942,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         const pg = await suite.open('/v2/affiliates/index.html', tbl, { ready, rpc: ctRpc, edge: { 'silo-action-run': answers } });
         pg.on('pageerror', (e) => errors.push(e.message));
         await closeDialog(pg);
-        await pg.click('#tabs [data-tab="comms"]');
+        await openPlace(pg, 'comms');
         await pg.waitForFunction(() => !!document.querySelector('#outreachBody [data-act="comms-tab"][data-k="affiliates"]'), null, { timeout: 5000 });
         await pg.click('#outreachBody [data-act="comms-tab"][data-k="affiliates"]');
         await pg.waitForFunction(() => /Pat Trails/.test(document.getElementById('outreachBody')?.textContent || ''), null, { timeout: 5000 });
@@ -5641,7 +6035,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       const ppl = await suite.open('/v2/affiliates/index.html', amTables, { ready, rpc: ctRpc, edge: { 'silo-action-run': [SENDER] } });
       ppl.on('pageerror', (e) => errors.push(e.message));
       await closeDialog(ppl);
-      await ppl.click('#peopleSubtabs [data-k="affiliates"]').catch(() => {});
+      await toClassic(ppl, 'affiliates').catch(() => {});
       await ppl.waitForSelector(`#affiliatesBody [data-act="aff-pick"][data-id="${AFF}"]`, { timeout: 5000 });
       await ppl.click(`#affiliatesBody [data-act="aff-pick"][data-id="${AFF}"]`);
       R.ok('People offers Email for the picked affiliates', !!(await ppl.$('#affiliatesBody [data-act="aff-email"]')));
@@ -5655,7 +6049,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         'affiliate-invite': [{ status: 200, body: { status: 'ok', codes: [{ code: 'SPRING20', basic: true, discount_percent: 20, taken_by: null }], next: null } }] } });
       imp.on('pageerror', (e) => errors.push(e.message));
       await closeDialog(imp);
-      await imp.click('#peopleSubtabs [data-k="affiliates"]').catch(() => {});
+      await toClassic(imp, 'affiliates').catch(() => {});
       await imp.click('[data-act="rep-import-open"]');
       await imp.waitForSelector('#impCode0', { timeout: 5000 });
       await imp.focus('#impCode0');
@@ -5671,18 +6065,19 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // 'batches')", seen on production 2026-12-14).
     {
       const early = await suite.open('/v2/affiliates/index.html', tables, {
-        ready: () => !!document.querySelector('#tabs [data-tab="comms"]'),
+        landing: 'raw', ready: () => !!document.querySelector('#tabs [data-tab="share"]'),
         rpc: { can_manage_affiliate_programs: true,
           // The first read lands at 1.2s, the tab's own at 3s.
           affiliate_payout_block_suggestions: () => { window.__BLK_N__ = (window.__BLK_N__ || 0) + 1; return { __delay: window.__BLK_N__ === 1 ? 1200 : 3000, rows: [] }; } } });
       const earlyErrors = [];
       early.on('pageerror', (e) => earlyErrors.push(e.message));
-      await early.click('#tabs [data-tab="comms"]').catch(() => {});
-      await early.waitForFunction(() => /[a-z]/i.test(document.getElementById('outreachBody')?.textContent || ''), null, { timeout: 8000 }).catch(() => {});
+      // Share reads one program, so pressing it crosses from the company read.
+      await early.click('#tabs [data-tab="share"]').catch(() => {});
+      await early.waitForFunction(() => /[a-z]/i.test(document.getElementById('shareBody')?.textContent || ''), null, { timeout: 8000 }).catch(() => {});
       await early.waitForTimeout(300);
       const st = await early.evaluate(() => { const s = document.getElementById('status'); return s && !s.hidden ? s.textContent : ''; });
       R.ok('a tab pressed before the first read lands shows no error', !/Cannot read|undefined/.test(st) && !earlyErrors.length);
-      R.ok('and that tab draws once its read lands', /[a-z]/i.test(await text(early, '#outreachBody')));
+      R.ok('and that tab draws once its read lands', /[a-z]/i.test(await text(early, '#shareBody')));
       await early.close();
     }
 

@@ -19,6 +19,8 @@ import {
   postPlatform, postStats, compactCount, clockDuration, POST_SORTS, sortPosts, offerOpen, postNeedsStats, parseSiloPeople, askSources,
   attributionVerdict, BLOCK_KINDS, BLOCK_KIND_LABEL, BLOCK_MATCH_MODES, blockWhere,
   suggestionWhy, suggestionRule,
+  PEOPLE_STAGES, PEOPLE_STAGE_LABEL, peopleLine, stageCounts, nextStep,
+  sortRowsBy,
 } from './studio-core.js';
 
 const $ = (id) => document.getElementById(id);
@@ -534,6 +536,8 @@ const canMail = (snd) => !!(snd?.via || snd?.choices);
 // workspace has not saved, or any other refusal SILO's own page can answer,
 // goes to Ask SILO's connectors, where that form lives.
 async function startMailSignIn(body) {
+  // The sign-in comes back to the place it was started from.
+  try { sessionStorage.setItem('silo.affiliates.mailReturn', S.tab); } catch { /* fine without */ }
   const { data: { session: s } } = await db.auth.getSession();
   let out = {};
   try {
@@ -546,7 +550,9 @@ async function startMailSignIn(body) {
   } catch {
     throw new Error('SILO could not reach the sign-in service. Try again.');
   }
-  if (out.url) { location.assign(out.url); return; }
+  if (out.url) {
+    location.assign(out.url); return;
+  }
   if (['needs_own_client', 'no_oauth', 'needs_key'].includes(out.code)) { location.assign('../silo-chat.html?tools=1'); return; }
   throw new Error(out.error || 'That sign-in could not be started.');
 }
@@ -743,7 +749,11 @@ const PROSPECT_LIST_CAP = 20;
 // Declared before S, because S.view calls readView() as it is built: a const
 // read before its own initializer throws, and the choice silently reverted.
 const VIEW_KEY = 'silo.affiliates.view';
-const S = { moneyMore: false, ppConnect: false, programs: [], programId: null, tab: 'people', peopleSub: 'discovery', cust: null, commsTab: 'lane', sendFilter: 'all', justSent: {}, laneAt: null, laneSkip: new Set(), commsMore: false, commsSecondary: [], profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', affSel: new Set(), affSched: null, imp: null, prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
+// The header's Program switcher (Blake 2026-12-15): which program the page
+// SHOWS. '*' is every program. It is not S.programId, which is the program an
+// action works in and follows the row a button sits on.
+const ALL_LENS = '*';
+const S = { lens: ALL_LENS, person: null, stage: 'all', moneyMore: false, ppConnect: false, programs: [], programId: null, tab: 'home', peopleSub: 'discovery', cust: null, commsTab: 'lane', sendFilter: 'all', justSent: {}, laneAt: null, laneSkip: new Set(), commsMore: false, commsSecondary: [], profiles: [], brand: '', ovDays: 30, ovFrom: '', ovTo: '', ovRank: 'sales', ovFilter: 'all', affFilter: 'current', affSel: new Set(), affSched: null, imp: null, prospectFilter: 'new', prospectShowAll: false, prospectQuery: '', find: '', sel: new Set(), view: readView() };
 const prog = () => S.programs.find((p) => p.id === S.programId) || null;
 // "All programs" (Blake 2026-11-18: a company manages a group of people, not
 // program by program). People and Home read across every program; the other
@@ -758,7 +768,7 @@ const otherPrograms = () => S.programs.filter((x) => x.id !== S.programId && x.s
 // show no program picker; only Outreach, Share and Setup work one program at
 // a time. A button on a company tab works in the program of the row it sits
 // on (see ctxProgram).
-const COMPANY_TABS = new Set(['people', 'payouts', 'records', 'overview']);
+const COMPANY_TABS = new Set(['home', 'people', 'payouts', 'records', 'overview']);
 const companyScope = () => COMPANY_TABS.has(S.tab) && S.programs.length > 0;
 // A company tab holding more than one program: no single program describes
 // the page, so its money, rail and currency come from each row's own program.
@@ -782,15 +792,19 @@ const findProgram = () => openPrograms().find((x) => x.id === S.programId) || op
 async function loadPrograms() {
   S.programs = must(await db.from('affiliate_programs').select('*').eq('company_entity_id', CO).order('created_at'));
   const qp = new URLSearchParams(location.search).get('program');
+  if (qp && !S.lensSet && S.programs.some((p) => p.id === qp)) S.lens = qp;
+  S.lensSet = true;
   // An open program is the default; a closed one is only ever picked on purpose.
   if (!isAll() && !S.programs.some((p) => p.id === S.programId)) S.programId = (S.programs.find((p) => p.id === qp) || openPrograms()[0] || S.programs[0])?.id || null;
-  const opt = (p) => `<option value="${p.id}"${p.id === S.programId ? ' selected' : ''}>${esc(p.name)} · ${esc(p.status)}</option>`;
   const closed = S.programs.filter((p) => p.status === 'closed');
+  if (S.lens !== ALL_LENS && !S.programs.some((p) => p.id === S.lens)) S.lens = ALL_LENS;
+  const lopt = (p) => `<option value="${p.id}"${p.id === S.lens ? ' selected' : ''}>${esc(p.name)}</option>`;
   $('programSel').innerHTML = S.programs.length
-    ? (S.programs.length > 1 ? `<option value="${ALL}"${isAll() ? ' selected' : ''}>All programs</option>` : '')
-      + openPrograms().map(opt).join('')
-      + (closed.length ? `<optgroup label="Closed">${closed.map(opt).join('')}</optgroup>` : '')
+    ? `<option value="${ALL_LENS}"${S.lens === ALL_LENS ? ' selected' : ''}>All programs</option>`
+      + openPrograms().map(lopt).join('')
+      + (closed.length ? `<optgroup label="Closed">${closed.map(lopt).join('')}</optgroup>` : '')
     : '<option value="">No programs yet</option>';
+  $('programSel').closest('.af-progsel')?.toggleAttribute('hidden', S.programs.length < 2);
   $('btnNewProgram').hidden = !MANAGE;
 }
 
@@ -865,6 +879,10 @@ async function loadProgramData() {
     // migration there is no table, and Outreach has no Affiliates list.
     affMessages: by('affiliate_messages').order('created_at', { ascending: false }).limit(2000),
     affTemplates: by('affiliate_message_templates').order('updated_at', { ascending: false }),
+    // The company's own words for SILO's emails (20261215210000), every
+    // program's and the company-wide ones. Fail-soft: before the migration
+    // there is no table and Settings has no Emails card.
+    emailCopy: db.from('affiliate_email_templates').select('*').eq('company_entity_id', CO),
     sends: db.from('affiliate_payout_sends')
       // fee_cents, sent_at and settled_at are what let Money say a payment
       // LANDED and what it cost, rather than only that it was sent, and
@@ -899,6 +917,7 @@ async function loadProgramData() {
     if (r.error && keys[i] === 'autopayRuns') { d.autopayRuns = []; return; }
     if (r.error && keys[i] === 'affMessages') { d.affMessages = null; return; }
     if (r.error && keys[i] === 'affTemplates') { d.affTemplates = []; return; }
+    if (r.error && keys[i] === 'emailCopy') { d.emailCopy = null; return; }
     // Before 20261213060000 there are no payout block rules, and no card.
     if (r.error && keys[i] === 'blocks') { d.blocks = null; return; }
     if (r.error && keys[i] === 'blockCandidates') { d.blockCandidates = []; return; }
@@ -988,6 +1007,19 @@ async function loadProgramData() {
   else (async () => { for (const x of openPrograms()) await autoRefreshCreators(x.id); })();
   announcePaidPayouts();
   if (failed.length) setStatus(`Some data did not load (has the Affiliate Studio migration been applied?): ${failed.slice(0, 3).join('; ')}`, 'neg');
+}
+
+// One program's share of a company read: every list narrowed to rows whose
+// program_id is that program. Lookups (affById, prospectById...) are kept
+// whole, so a row that names somebody in another program still resolves.
+function lensData(d, programId) {
+  const out = { ...d };
+  for (const [k, v] of Object.entries(d)) {
+    if (Array.isArray(v) && v.length && v.some((x) => x && typeof x === 'object' && 'program_id' in x)) {
+      out[k] = v.filter((x) => !x || typeof x !== 'object' || !('program_id' in x) || x.program_id === programId || x.program_id == null);
+    }
+  }
+  return out;
 }
 
 // The company's health: every program's row added up. Null when unread.
@@ -1151,10 +1183,10 @@ function ovFloor() {
   return ISO_DAY.test(from) && from < base ? from : base;
 }
 const loadOvAttributions = (p) => loadPaged('affiliate_attributions',
-  'id, affiliate_id, order_id, order_day, basis, gross_subtotal_cents, commissionable_cents, order_currency',
+  'id, program_id, affiliate_id, order_id, order_day, basis, gross_subtotal_cents, commissionable_cents, order_currency',
   ovFloor(), p?.id || null);
 const loadOvLedger = (p) => loadPaged('affiliate_commission_ledger',
-  'id, affiliate_id, order_day, amount_cents, currency', ovFloor(), p?.id || null);
+  'id, program_id, affiliate_id, order_day, amount_cents, currency', ovFloor(), p?.id || null);
 // A custom range that reaches past what is loaded re-reads those two, and
 // only those two.
 async function reloadOvWindow() {
@@ -1191,9 +1223,17 @@ async function reload() {
 // the one picked), so crossing that line reads again.
 async function goTab(t) {
   const was = companyScope();
+  if (S.tab !== t) { S.pressed = null; S.kept = new Set(); }
   S.tab = t;
-  if (was !== companyScope()) { S.sel.clear(); await loadProgramData(); }
+  if (was !== companyScope()) { S.sel.clear(); paintSkeleton(t); await loadProgramData(); }
 }
+// Grey rows where a tab's content will be, while its read is out.
+function paintSkeleton(t) {
+  for (const s of document.querySelectorAll('[data-panel]')) s.hidden = s.dataset.panel !== (PANEL_OF[t] || t);
+  const el = $(FIRST_BODY[PANEL_OF[t] || t] || '');
+  if (el) el.innerHTML = skeletonRows();
+}
+const skeletonRows = (n = 5) => `<div class="af-skel-wrap" aria-busy="true" aria-label="Loading">${'<div class="af-skel"></div>'.repeat(n)}</div>`;
 // The program a People button acts in: the one it names, else the one of the
 // row its id belongs to. Ids are unique across tables.
 function ctxProgram(ds) {
@@ -1363,7 +1403,7 @@ const btn = (label, act, data = {}, kind = 'surface', opts = {}) => {
   // `title` is for a button whose label is a glyph: the sentence a screen
   // reader and a hover both get.
   const extra = `${opts.cls ? ` ${opts.cls}` : ''}`;
-  return `<button class="bcn-btn${mod}${extra}" data-act="${act}" ${Object.entries(data).map(([k, v]) => `data-${k}="${esc(v)}"`).join(' ')}${opts.confirm ? ' data-confirm="1"' : ''}${opts.confirmText ? ` data-confirmtext="${esc(opts.confirmText)}"` : ''}${opts.disabled ? ' disabled' : ''}${opts.title ? ` title="${esc(opts.title)}" aria-label="${esc(opts.title)}"` : ''}>${esc(label)}</button>`;
+  return `<button class="bcn-btn${mod}${extra}" data-act="${act}" ${Object.entries(data).map(([k, v]) => `data-${k}="${esc(v)}"`).join(' ')}${opts.confirm ? ' data-confirm="1"' : ''}${opts.confirmText ? ` data-confirmtext="${esc(opts.confirmText)}"` : ''}${opts.disabled ? ' disabled' : ''}${opts.title ? ` title="${esc(opts.title)}" aria-label="${esc(opts.title)}"` : ''}${opts.tip ? ` title="${esc(opts.tip)}"` : ''}${opts.busy ? ` data-busy="${esc(opts.busy)}"` : ''}>${esc(label)}</button>`;
 };
 const field = (label, inner) => `<div class="bcn-field-group"><label class="bcn-label">${esc(label)}</label>${inner}</div>`;
 // The same, with the sentence that used to sit under the field on hover
@@ -1471,8 +1511,7 @@ function scrollWorkflowTo(id) {
 }
 // Which People sub-tab a place name lands on.
 function peopleSubFor(t) {
-  if (t === 'prospects') S.peopleSub = 'discovery';
-  else if (t === 'people' || t === 'affiliates') S.peopleSub = 'affiliates';
+  if (t === 'prospects') { S.peopleSub = 'discovery'; S.peopleClassic = true; } else if (t === 'affiliates') { S.peopleSub = 'affiliates'; S.peopleClassic = true; } else if (t === 'people') { S.peopleSub = 'affiliates'; S.peopleClassic = false; }
 }
 function workflowFocusTab(t) {
   if (t === 'people') { scrollWorkflowTo('affiliatesBody'); return; }
@@ -1525,15 +1564,17 @@ function renderWorkflowTabCounts() {
 // still how the rest of this file refers to a place -- they are now the
 // SECTION inside a panel, and PANEL_OF says which panel holds each one.
 const PANEL_OF = {
-  overview: 'overview', people: 'people', payouts: 'payouts', program: 'program', records: 'records',
+  home: 'home', overview: 'overview', people: 'people', payouts: 'payouts', program: 'program', records: 'records',
   prospects: 'people', outreach: 'comms', comms: 'comms', affiliates: 'people', share: 'share',
 };
 // Where a panel's "no program yet" message goes, since People and Setup each
 // hold more than one body.
-const FIRST_BODY = { overview: 'overviewBody', people: 'affiliatesBody', comms: 'outreachBody', share: 'shareBody', payouts: 'payoutsBody', program: 'programBody', records: 'recordsBody' };
+const FIRST_BODY = { home: 'homeBody', overview: 'overviewBody', people: 'peopleBody', comms: 'outreachBody', share: 'shareBody', payouts: 'payoutsBody', program: 'programBody', records: 'recordsBody' };
+const PLACE_HOME = { records: 'people', overview: 'home' };
 const PANEL_RENDERERS = {
+  home: [renderHome],
   overview: [renderOverview],
-  people: [renderAffiliates, renderProspects, renderCustomers],
+  people: [renderPeople],
   comms: [renderOutreach],
   // What reps see in their portal has its own tab (Blake 2026-11-18: "bring
   // back the share tab").
@@ -1610,8 +1651,20 @@ function render() {
   for (const s of document.querySelectorAll('[data-panel]')) s.hidden = s.dataset.panel !== S.tab;
   renderPeopleSubtabs();
   renderDialog();
+  // The Message queue, Records and the program report open from People and
+  // Overview; their tab stays lit, and one press goes back.
+  // Back goes where the person came from (Money's "Orders and ledger" goes
+  // back to Money), else to the tab the place belongs to.
+  const from = PLACE_HOME[S.tab] ? (S.placeFrom && !PLACE_HOME[S.placeFrom] ? S.placeFrom : PLACE_HOME[S.tab]) : null;
+  const home = from || S.tab;
+  const back = $('placeBack');
+  if (back) {
+    back.hidden = !from;
+    const NAMES = { home: 'Overview', people: 'People', payouts: 'Money', share: 'Share', program: 'Settings' };
+    back.innerHTML = from ? btn(`‹ ${NAMES[from] || 'Back'}`, 'go-tab', { t: from }, 'ghost') : '';
+  }
   for (const b of document.querySelectorAll('#tabs [data-tab]')) {
-    const on = PANEL_OF[b.dataset.tab] === S.tab;
+    const on = PANEL_OF[b.dataset.tab] === home;
     b.classList.toggle('bcn-tab--active', on);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   }
@@ -1626,12 +1679,390 @@ function render() {
   // a first read that a later one replaced, draws nothing here -- the read
   // still out draws the page when it lands.
   if (S.d === undefined) return;
-  for (const r of (PANEL_RENDERERS[S.tab] || PANEL_RENDERERS.overview)) r();
+  // The switcher narrows what a company tab shows to one program, without a
+  // second read: every list is filtered by its program_id for this draw.
+  const full = S.d;
+  if (company && S.lens !== ALL_LENS && full) S.d = lensData(full, S.lens);
+  try {
+    for (const r of (PANEL_RENDERERS[S.tab] || PANEL_RENDERERS.overview)) r();
+  } finally { S.d = full; }
   const panel = document.querySelector(`[data-panel="${PANEL_OF[S.tab] || 'overview'}"]`);
   const first = $(FIRST_BODY[PANEL_OF[S.tab]] || '');
   if (panel && first && ![...panel.querySelectorAll('.af-stack, .af-ov')].some((el) => el.innerHTML.trim())) first.innerHTML = findEmpty('Nothing waiting here.');
   renderFindHits();
   renderWorkflowTabCounts();
+}
+
+// ── One People list, one Overview (Blake 2026-12-15, "Steps 1 and 2") ─────
+// People is one table of everybody, at the stage they are in, with the ONE
+// press that moves them along. A press never moves the page: the row stays
+// where it was for this visit, showing its new stage, and the line above the
+// table says what happened and where they are now. Only the stage chips and
+// the Program switcher change what is shown.
+const PL_TONE = { found: '', reaching: 'warn', waiting: 'accent', replied: 'accent', joined: 'accent', earning: 'pos', closed: '' };
+const PL_PAGE = 100;
+// The program a row is in, as a tag. Pressing it sets the switcher, which is
+// the only other thing (besides the chips) that changes the view.
+const progTag = (id) => (S.programs.length > 1 && id
+  ? `<button type="button" class="bcn-pill bcn-pill--accent af-progtag" data-act="lens-set" data-v="${esc(id)}" title="Show only ${esc(progName(id))}">${esc(progName(id))}</button>` : '');
+const dayShort = (v) => {
+  if (!v) return '';
+  const t = new Date(v);
+  return Number.isNaN(t.getTime()) ? '' : t.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+};
+const firstName = (r) => String(r?.name || '').split(/[\s@]/)[0] || 'them';
+// The last 30 days per affiliate, in the page's main currency: what the
+// Sales and Earned columns and Top earners show.
+// The currency the page's money is in: the program the switcher shows, else
+// the company's main one.
+const plCur = () => (S.lens !== ALL_LENS ? (S.programs.find((x) => x.id === S.lens)?.currency || ovCur()) : ovCur()).toUpperCase();
+function per30(d) {
+  if (!d?.ovAttributions) return new Map();
+  const to = today(); const from = ovDay(29);
+  const list = ovPerAffiliate({
+    rows: d.ovAttributions, ledger: d.ovLedger || [], performance: d.performance, affiliates: d.affiliates,
+    currency: plCur(), from, to, prevFrom: ovDay(59), prevTo: ovDay(30),
+  });
+  // Commission is unknown, not zero, when the ledger did not load.
+  return new Map(list.map((x) => [x.id, d.ovLedger ? x : { ...x, comm: null }]));
+}
+function plRows() {
+  const d = S.d; if (!d) return [];
+  const per = per30(d);
+  return peopleLine(d).map((r) => {
+    const w = r.affiliate ? per.get(r.affiliate.id) : null;
+    // A row in another currency than the page's is not counted in it: a dash.
+    const other = r.currency && String(r.currency).toUpperCase() !== plCur();
+    const known = !!d.ovAttributions && r.affiliate && !other;
+    return { ...r, s30: known ? (w ? w.sales : 0) : null, e30: known && d.ovLedger ? (w ? w.comm : 0) : null, o30: w ? w.orders : 0, cur30: plCur() };
+  });
+}
+// The rows the open chip shows, after the page search. A row pressed on this
+// visit stays in its chip until the chip or the switcher changes.
+function plVisible(rows) {
+  const words = findWords();
+  const k = S.stage || 'all';
+  const plat = S.plPlatform || '';
+  return plSorted(rows.filter((r) => (k === 'all' ? r.stage !== 'closed' : r.stage === k || S.kept?.has(r.key))
+    && (!words.length || textHits(whoText(r.name, r.email, r.handle, r.code), words))
+    && (!plat || plPlatform(r) === plat) && (!S.plEmail || !!r.email)));
+}
+// People's sortable columns (Blake's vet 2026-12-15). Unsorted is the line's
+// own order; a tie keeps it. A dash (unknown money) sorts last either way.
+const PL_STAGE_RANK = Object.fromEntries(['found', 'reaching', 'waiting', 'replied', 'joined', 'earning', 'closed'].map((k, i) => [k, i]));
+const PL_SORT = {
+  name: (r) => String(r.name || '').toLowerCase(),
+  stage: (r) => PL_STAGE_RANK[r.stage] ?? 99,
+  last: (r) => (r.last?.at ? String(r.last.at) : null),
+  s30: (r) => r.s30, e30: (r) => r.e30,
+};
+function plSorted(rows) {
+  const s = S.plSort; const f = s && PL_SORT[s.k];
+  return f ? sortRowsBy(rows, f, s.dir) : rows;
+}
+// Their photo where research or their portal has one; initials otherwise.
+const plPhoto = (r) => (r.affiliate ? affiliatePhotoUrl(r.affiliate, r.prospect?.evidence) : prospectPhotoUrl(r.prospect?.evidence));
+const plThumb = (r) => listThumb({ name: r.name, email: r.email }, plPhoto(r));
+// Their platform and handle, linking out to the profile (a new tab).
+const plProfile = (r) => {
+  const label = [plPlatform(r), r.handle && r.handle !== r.name ? r.handle : ''].filter(Boolean).join(' · ');
+  if (!label) return '';
+  const url = plDmUrl(r);
+  return `${url ? ext(url, `${label} ↗`) : esc(label)} · `;
+};
+const plDmUrl = (r) => r.prospect?.profile_url || r.prospect?.evidence?.social?.profile_url || r.affiliate?.profile_url || '';
+const plPlatform = (r) => {
+  const pr = r.prospect || {};
+  const plat = pr.profile_url ? pr.platform : (pr.evidence?.social?.platform || pr.platform);
+  return PLATFORM_NAMES[plat] || plat || '';
+};
+// The one button on a row: what moves this person along, by stage and
+// channel. Flat, not filled (Blake 2026-12-04). ↗ marks the only press that
+// leaves SILO: a DM, which the person sends themselves.
+function plButton(r) {
+  if (!MANAGE) return '';
+  const id = r.draft?.id;
+  const st = nextStep(r, { mailbox: canMail(S.sender), dmCopied: !!(id && S.dmCopied?.has(id)), aiSends: (S.d?.aiApps || []).some((a) => a.canSend) });
+  if (!st) return r.stage === 'waiting' ? '<span class="af-sub">Waiting on them</span>' : r.stage === 'reaching' ? '<span class="af-sub">In the Message queue</span>' : '';
+  const keep = r.key;
+  switch (st.act) {
+    case 'reach': return btn('Reach out', 'pl-reach', { id: r.prospect.id, keep }, 'surface', { busy: 'Writing…' });
+    case 'send': {
+      // The mailbox it goes from is named and pinned, like the queue's card.
+      const m = S.sender?.senders?.[0] || { connection_id: '', label: S.sender?.via || S.sender?.choices?.[0] || '' };
+      return btn(m.label ? `Send from ${m.label}` : 'Send', 'pl-send', { id, keep, via: m.label, conn: m.connection_id || '' }, 'surface', { busy: 'Sending…', tip: `SILO sends it from ${m.label || 'your mailbox'} and marks it sent.` });
+    }
+    case 'copy-send': return btn('Copy and mark sent', 'pl-copy-send', { id, keep }, 'surface', { busy: 'Copying…', tip: 'Copies the email with their private link. You send it from your own mail.' });
+    case 'dm-open': return btn(`Copy and open ${plPlatform(r) || 'their account'} ↗`, 'pl-dm-open', { id, keep }, 'surface', { tip: 'Copies the message and opens their account. Send it there, then press I sent it.' });
+    case 'dm-sent': return `<span class="af-rowacts">${btn('Not sent', 'pl-dm-unsent', { id, keep }, 'ghost')}${btn('I sent it', 'pl-dm-sent', { id, keep }, 'surface', { busy: 'Saving…' })}</span>`;
+    case 'invite': return btn('Send invite', 'pl-invite', { id: r.prospect.id, keep }, 'surface', { busy: 'Sending…', tip: `Emails ${firstName(r)} their private invite link. They join straight in, no approval.` });
+    default: return '';
+  }
+}
+const plMoney = (c, r, cur = null) => (c === null || c === undefined ? '—' : (SEES_MONEY ? money(c, cur || r?.currency || null) : '—'));
+// What the last press did, under the controls: green with where the person
+// is now, red with the reason and Try again. A DM marked sent can be put back
+// for a minute.
+function pressedLine() {
+  const p = S.pressed;
+  if (!p || !['home', 'people'].includes(S.tab)) return '';
+  const undo = p.undo && S.justSent?.[p.undo]?.was && Date.now() - S.justSent[p.undo].at < JUST_SENT_MS ? btn('Undo', 'draft-sent-undo', { id: p.undo }, 'ghost') : '';
+  return p.ok
+    ? `<div class="af-pressed af-pressed--ok" role="status" id="pressedLine">${pill('Saved', 'pos')}<span>${esc(p.msg)}</span>${undo}</div>`
+    : `<div class="af-pressed af-pressed--bad" role="alert" id="pressedLine">${pill('Didn’t go', 'neg')}<span>${esc(p.msg)}</span>${p.act ? btn('Try again', 'pressed-retry', {}, 'surface', { busy: 'Trying…' }) : ''}</div>`;
+}
+function ensureSender() {
+  if (MANAGE && S.sender === undefined) {
+    S.sender = null;
+    probeSender().then((r) => { S.sender = r; if (['home', 'people'].includes(S.tab)) render(); });
+  }
+}
+function renderPeople() {
+  const el = $('peopleBody'); if (!el) return;
+  if (S.peopleClassic) {
+    el.innerHTML = `<div class="af-row af-backrow">${btn('‹ People', 'people-line', {}, 'ghost')}</div>`;
+    renderAffiliates(); renderProspects(); renderCustomers();
+    return;
+  }
+  ensureSender();
+  const rows = plRows();
+  // Your customers is a chip beside Everyone (Blake 2026-12-15): its list
+  // opens in the same spot, under the same chips, not on a screen of its own.
+  if (custChipOn()) { el.innerHTML = peopleList(rows, true); renderCustomers(); return; }
+  const open = S.person ? rows.find((r) => r.key === S.person) : null;
+  el.innerHTML = open ? personPage(rows, open) : peopleList(rows);
+}
+const custChipOn = () => S.tab === 'people' && !S.peopleClassic && !S.person && S.stage === 'customers';
+function peopleList(rows, custOnly = false) {
+  const n = stageCounts(rows);
+  const all = rows.filter((r) => r.stage !== 'closed').length;
+  const k = S.stage || 'all';
+  const chip = (key, label, count) => `<button type="button" class="af-stage${k === key ? ' is-on' : ''}" data-act="people-stage" data-k="${key}" aria-pressed="${k === key}"><b class="af-mono">${count == null ? '—' : num(count)}</b><span>${esc(label)}</span></button>`;
+  // The customer count is known once the list has been read (it stays lazy).
+  const custN = S.cust?.kpi?.customers;
+  const chips = `<div class="af-stages" role="group" aria-label="Stage">${chip('all', 'Everyone', all)}${chip('customers', 'Your customers', custN ?? null)}<span class="af-stages-sep" aria-hidden="true"></span>${PEOPLE_STAGES.map(([key, label]) => chip(key, label, n[key])).join('')}</div>`;
+  // Three buttons, the rest behind ··· (Blake 2026-12-15: "8>3 is good").
+  const tools = `<div class="af-row af-pl-tools">${btn('Find creators', 'people-classic', { k: 'discovery' })}${MANAGE ? btn('Add people', 'people-add') : ''}${btn('···', 'people-more', {}, 'ghost', { title: 'More' })}</div>`;
+  const more = S.peopleMore ? `<div class="af-row af-pl-more" id="peopleMore">${MANAGE ? btn('Import reps', 'people-import', {}, 'ghost') : ''}${btn('Affiliates and codes', 'people-classic', { k: 'affiliates' }, 'ghost')}${btn('Records', 'go-tab', { t: 'records' }, 'ghost')}${btn('Program report', 'go-tab', { t: 'overview' }, 'ghost')}</div>` : '';
+  if (custOnly) return `${pressedLine()}<div id="peopleFlash" class="af-flash"></div>${tools}${more}${chips}`;
+  const shown = plVisible(rows);
+  const cap = S.plShow || PL_PAGE;
+  const progCol = S.programs.length > 1;
+  const pick = MANAGE;
+  const sel = S.plSel || new Set();
+  const body = shown.slice(0, cap).map((r) => `<tr data-key="${esc(r.key)}">
+    ${pick ? `<td class="af-pick-cell"><input type="checkbox" class="af-pick" data-act="pl-pick" data-k="${esc(r.key)}" aria-label="Select ${esc(r.name)}"${sel.has(r.key) ? ' checked' : ''} /></td>` : ''}
+    <td><div class="af-list-who">${plThumb(r)}<div><button type="button" class="af-namebtn" data-act="person-open" data-k="${esc(r.key)}">${esc(r.name)}</button><div class="af-sub">${plProfile(r)}${esc([r.email ? 'email' : 'no email'].join(''))}</div></div></div></td>
+    <td>${pill(PEOPLE_STAGE_LABEL[r.stage] || r.stage, PL_TONE[r.stage])}</td>
+    ${progCol ? `<td>${progTag(r.programId)}</td>` : ''}
+    <td class="af-mono">${esc(r.code || '—')}</td>
+    <td class="af-sub">${esc(r.last ? `${r.last.what} ${dayShort(r.last.at)}` : '—')}</td>
+    <td class="bcn-num">${plMoney(r.s30, r, r.cur30)}</td>
+    <td class="bcn-num">${plMoney(r.e30, r, r.cur30)}</td>
+    <td class="af-pl-act">${plButton(r)}</td></tr>`).join('');
+  const sh = (key, label, cls = '') => {
+    const on = S.plSort?.k === key;
+    const arrow = on ? (S.plSort.dir > 0 ? '↑' : '↓') : '↕';
+    return `<th${cls ? ` class="${cls}"` : ''}${on ? ` aria-sort="${S.plSort.dir > 0 ? 'ascending' : 'descending'}"` : ''}><button type="button" class="af-th-sort${on ? ' is-on' : ''}" data-act="pl-sort" data-k="${key}" aria-label="Sort by ${esc(label)}">${esc(label)}<span aria-hidden="true">${arrow}</span></button></th>`;
+  };
+  const allOn = shown.length > 0 && shown.every((r) => sel.has(r.key));
+  const head = `<tr>${pick ? `<th class="af-pick-cell"><input type="checkbox" class="af-pick" data-act="pl-pick-all" aria-label="Select all ${num(shown.length)}"${allOn ? ' checked' : ''} /></th>` : ''}${sh('name', 'Person')}${sh('stage', 'Stage')}${progCol ? '<th>Program</th>' : ''}<th>Code</th>${sh('last', 'Last touch')}${sh('s30', 'Sales 30d', 'bcn-num')}${sh('e30', 'Earned 30d', 'bcn-num')}<th></th></tr>`;
+  const cols = (progCol ? 8 : 7) + (pick ? 1 : 0);
+  const bulk = pick ? plBulkBar(shown) : '';
+  const table = `<div class="af-pl-wrap"><table class="bcn-table af-pl" id="peopleTable"><thead>${head}</thead><tbody>${body || `<tr><td colspan="${cols}" class="af-sub">Nobody here right now.</td></tr>`}</tbody></table></div>`;
+  const moreRows = shown.length > cap ? `<div class="af-row">${btn(`Show ${num(Math.min(PL_PAGE, shown.length - cap))} more`, 'people-show-more', {}, 'ghost')}<span class="af-muted">${num(shown.length)} in all</span></div>` : '';
+  // Platform and has-email filters, beside the chips. Platforms are the ones
+  // these people are on, never a fixed list.
+  const plats = [...new Set(rows.map(plPlatform).filter(Boolean))].sort();
+  const seg = (on, act, data, label) => `<button type="button" class="af-seg-btn${on ? ' is-on' : ''}" data-act="${act}"${Object.entries(data).map(([a, v]) => ` data-${a}="${esc(v)}"`).join('')} aria-pressed="${on}">${esc(label)}</button>`;
+  const filters = `<div class="af-row af-pl-filters" id="peopleFilters">${plats.length > 1 ? `<div class="af-seg" role="group" aria-label="Platform">${seg(!S.plPlatform, 'pl-platform', { k: '' }, 'All platforms')}${plats.map((x) => seg(S.plPlatform === x, 'pl-platform', { k: x }, x)).join('')}</div>` : ''}<div class="af-seg" role="group" aria-label="Email">${seg(!!S.plEmail, 'pl-email', {}, 'Has email')}</div></div>`;
+  return `${mailStripHtml()}${pressedLine()}<div id="peopleFlash" class="af-flash"></div>${tools}${more}${chips}${filters}${bulk}${table}${moreRows}`;
+}
+// One person, as a page: everything about them in one place, and Prev / Next
+// through the chip they were opened from (Blake 2026-12-15).
+// Ticked rows on the one People table, and the bulk bar over them (Blake
+// 2026-12-15: "ensure bulk edits from current in place"). Only rows still
+// shown count, so a chip or filter change never acts on people out of sight.
+function plPicked(shown) {
+  const sel = S.plSel || new Set();
+  return shown.filter((r) => sel.has(r.key));
+}
+function plBulkBar(shown) {
+  const picked = plPicked(shown);
+  if (!picked.length) return '';
+  const pros = picked.filter((r) => r.prospect && !r.affiliate).length;
+  const affs = picked.filter((r) => r.affiliate).length;
+  const acts = [
+    pros ? btn(`Reach out ${num(pros)}`, 'pl-bulk-pros', { s: 'approved' }, 'primary', { busy: 'Working…' }) : '',
+    pros ? btn('Not a fit', 'pl-bulk-pros', { s: 'rejected' }) : '',
+    pros ? btn('Do not contact', 'pl-bulk-pros', { s: 'suppressed' }, 'surface', { confirm: true }) : '',
+    affs ? btn(`Pause ${num(affs)}`, 'pl-bulk-aff', { s: 'paused' }) : '',
+    affs ? btn('Resume', 'pl-bulk-aff', { s: 'active' }) : '',
+    affs ? btn(`Email ${num(affs)}`, 'pl-bulk-email') : '',
+  ].join('');
+  return `<div class="af-row af-bulk" id="peopleBulk"><span class="af-mono">${num(picked.length)} selected</span>${acts}${btn('Clear', 'pl-pick-none')}</div>`;
+}
+// Edit a person where you are working on them (Blake 2026-12-15: "if only
+// have dm, but find email, obviously want to update their account and comms
+// paths"). Someone who joined is edited on their affiliate record; anyone
+// else on the profile discovery found, whose save also moves their messages.
+function personEditBtn(r) {
+  if (!MANAGE) return '';
+  if (r.affiliate) return btn('Edit', 'aff-edit', { id: r.affiliate.id }, 'ghost');
+  if (r.prospect) return btn('Edit', 'prospect-edit', { id: r.prospect.id }, 'ghost');
+  return '';
+}
+// An affiliate's email is how they sign in to their portal and get paid, so
+// it is only edited while their invite is still out (the Fix email rule).
+const affEmailEditable = (a) => a.status === 'invited' && !a.terms_accepted_at;
+function affEditBody(a) {
+  return `<div class="af-grid">
+    ${field('Name', input('eaName', `value="${esc(a.display_name || '')}" maxlength="200"`))}
+    ${field('Platform', platSelect('eaPlat', a.platform))}
+    ${field('Handle', input('eaHandle', `value="${esc(a.handle || '')}" placeholder="@name"`))}
+    ${field('Profile URL', input('eaUrl', `value="${esc(a.profile_url || '')}" placeholder="https://"`))}
+    ${affEmailEditable(a) ? field('Email', input('eaEmail', `type="email" value="${esc(a.contact_email || '')}"`)) : ''}
+  </div>${dlgFoot(btn('Save', 'aff-save', { id: a.id }, 'primary'), btn('Cancel', 'dialog-close'))}`;
+}
+function personPage(rows, r) {
+  const d = S.d;
+  const list = plVisible(rows);
+  const i = list.findIndex((x) => x.key === r.key);
+  const chipLabel = (S.stage || 'all') === 'all' ? 'Everyone' : PEOPLE_STAGE_LABEL[S.stage];
+  const nav = `<div class="af-row af-backrow">${btn('‹ People', 'person-close', {}, 'ghost')}<span class="af-grow"></span>${i >= 0 ? `<span class="af-muted">${num(i + 1)} of ${num(list.length)} in ${esc(chipLabel)}</span>${btn('‹ Prev', 'person-open', { k: list[i - 1]?.key || '' }, 'ghost', { disabled: i <= 0 })}${btn('Next ›', 'person-open', { k: list[i + 1]?.key || '' }, 'ghost', { disabled: i >= list.length - 1 })}` : ''}</div>`;
+  const a = r.affiliate; const pr = r.prospect;
+  const joined = ['joined', 'earning'].includes(r.stage);
+  const sub = `${plProfile(r)}${esc(r.email || 'no email')}`;
+  const who = `<div class="af-person-head"><span class="af-list-thumb af-person-av">${photoAvatar({ name: r.name, email: r.email }, plPhoto(r))}</span><h2 class="af-person-name">${esc(r.name)}</h2>${pill(PEOPLE_STAGE_LABEL[r.stage] || r.stage, PL_TONE[r.stage])}${progTag(r.programId)}<span class="af-sub">${sub}</span><span class="af-grow"></span>${personEditBtn(r)}${plButton(r)}</div>`;
+  const bal = r.bal || {};
+  const owed = a ? Number(bal.earned_cents || 0) - Number(bal.paid_cents || 0) : null;
+  // The same metric cards as Overview and the program report.
+  const kpis = `<div class="af-ov-metrics af-home-kpis af-person-kpis">${[
+    ovMetricCard('Sales 30d', plMoney(r.s30, r, r.cur30), '', ''), ovMetricCard('Orders 30d', a ? num(r.o30) : '—', '', ''),
+    ovMetricCard('Earned 30d', plMoney(r.e30, r, r.cur30), '', ''), ovMetricCard('Owed now', plMoney(owed, r), '', ''),
+    ovMetricCard('Paid to date', plMoney(a ? Number(bal.paid_cents || 0) : null, r), '', '')].join('')}</div>`;
+  const p = S.programs.find((x) => x.id === r.programId) || null;
+  const apply = p?.intake_mode === 'open' && p.slug ? applyUrl(location.origin, CO, p.slug) : '';
+  // The three links, by name: Invite (only this person), Apply (anyone, the
+  // program's form), Sales (earns them commission).
+  const linkRow = (name, whoFor, url, state, act) => `<div class="af-link-row"><div><strong>${esc(name)}</strong><div class="af-sub">${esc(whoFor)}</div></div><div>${url ? `<code class="af-mono">${esc(url)}</code>` : ''}<div class="af-sub">${esc(state)}</div></div><div>${act}</div></div>`;
+  const links = [];
+  if (a && ['invited', 'pending_terms'].includes(a.status)) {
+    links.push(linkRow('Invite link', `Only ${firstName(r)} · joins ${progName(r.programId) || 'the program'}`, '', `Sent ${dayShort(a.created_at)} · not finished yet`, MANAGE && pr && r.email ? btn('Send a new one', 'pl-invite', { id: pr.id, keep: r.key }, 'surface', { busy: 'Sending…' }) : ''));
+  }
+  if (apply && !joined) links.push(linkRow('Apply link', `Anyone · ${progName(r.programId) || 'program'} application`, apply, 'They fill in the form', btn('Copy', 'copy-text', { t: apply })));
+  for (const l of (a ? (d.links || []).filter((x) => x.affiliate_id === a.id) : [])) {
+    const u = linkUrl(l);
+    links.push(linkRow('Sales link', `Earns ${firstName(r)} commission`, u, l.status || '', u ? btn('Copy', 'copy-text', { t: u }) : ''));
+  }
+  const inviteOut = a && ['invited', 'pending_terms'].includes(a.status);
+  // An invite goes to somebody added by hand, who applied or was imported --
+  // or anybody already approved with no message still on its way to them.
+  const openDraft = r.draft && ['draft', 'approved', 'exported'].includes(r.draft.state);
+  const canInvite = pr && r.email && (INVITE_SOURCES.has(pr.source) || (['approved', 'invited'].includes(pr.status) && !openDraft));
+  const linkAct = !MANAGE || joined || inviteOut || r.stage === 'closed' ? '' : (canInvite
+    ? btn('Send invite', 'pl-invite', { id: pr.id, keep: r.key }, 'surface', { busy: 'Sending…', tip: `Emails ${firstName(r)} their private invite link. They join straight in, no approval.` })
+    : apply ? btn('Copy apply link', 'copy-text', { t: apply }, 'surface', { tip: 'No email on file: copies the program’s apply link for your DM. They fill in the form and you approve.' }) : '');
+  const block = (title, inner, acts = '') => `<section class="af-block"><div class="af-person-bh"><h3>${esc(title)}</h3>${acts}</div>${inner}</section>`;
+  const kv = (l, v) => `<div class="af-kv"><span>${l}</span><span>${v}</span></div>`;
+  const codes = a ? (d.codes || []).filter((c) => c.affiliate_id === a.id) : [];
+  const codeBlock = codes.length ? codes.map((c) => kv(`<strong class="af-mono">${esc(c.code)}</strong>`, `${pill(c.status, c.status === 'active' ? 'pos' : '')} <span class="af-sub">from ${esc(fmtDate(c.starts_on))}${c.ends_on ? ` to ${esc(fmtDate(c.ends_on))}` : ''}</span>`)).join('')
+    : '<span class="af-sub">Made when they join</span>';
+  const drafts = pr ? (d.drafts || []).filter((x) => x.prospect_id === pr.id) : [];
+  const msgs = a ? (d.affMessages || []).filter((x) => x.affiliate_id === a.id) : [];
+  const msgRows = [
+    ...drafts.map((x) => [x.sent_marked_at || x.updated_at || x.created_at, x.subject || (isDm(x) ? 'DM' : 'Email'), x.state === 'sent' ? `sent ${dayShort(x.sent_marked_at)}` : x.state]),
+    ...msgs.map((x) => [x.sent_at || x.created_at, x.subject || 'Email', `${x.status} ${dayShort(x.sent_at || x.created_at)}`]),
+  ].sort((m, n) => String(n[0] || '').localeCompare(String(m[0] || ''))).slice(0, 8);
+  const msgBlock = msgRows.length ? msgRows.map(([, s, st]) => kv(esc(s), `<span class="af-sub">${esc(st)}</span>`)).join('') : '<span class="af-sub">None yet</span>';
+  // A DM went with no email on file: the address they reply with turns them
+  // into an email, the same field the Outreach card had.
+  const dmWait = MANAGE && r.draft && isDm(r.draft) && r.draft.state === 'sent' && !r.email
+    ? `<div class="af-lane-email"><input class="bcn-field" type="email" id="personEmail" placeholder="Their email" autocomplete="off" aria-label="Their email" />${btn('Use email', 'lane-add-email', { id: r.draft.id, keep: r.key, input: 'personEmail' })}</div>` : '';
+  const acct = a ? (d.payAccounts || []).find((x) => x.affiliate_id === a.id) : null;
+  const unclaimed = Number(bal.unclaimed_cents || 0);
+  const moneyBlock = !a || (!owed && !Number(bal.paid_cents || 0))
+    ? '<span class="af-sub">Starts with their first sale</span>'
+    : `${kv(paypalMark(), esc(acct?.payout_email || 'not set'))}${kv('Owed', plMoney(owed, r))}${kv('Paid to date', plMoney(Number(bal.paid_cents || 0), r))}${
+      MANAGE && SEES_MONEY && unclaimed > 0 ? `<div class="af-row">${btn(`Build payout · ${money(unclaimed, r.currency)}`, 'payout-build', { aff: a.id, keep: r.key }, 'surface', { busy: 'Building…' })}</div>` : ''}`;
+  const posts = a ? (d.content || []).filter((x) => x.affiliate_id === a.id).slice(0, 5) : [];
+  const postBlock = posts.length ? posts.map((x) => kv(esc(x.title || x.caption || x.kind || 'Post'), `<span class="af-sub">${esc(x.state)} ${dayShort(x.submitted_at)}</span>`)).join('') : '<span class="af-sub">None yet</span>';
+  const trail = [];
+  if (pr?.collected_at) trail.push([pr.collected_at, pr.source === 'applied' ? 'Applied' : `Found · ${sourceLabel(pr.source) || 'added'}`]);
+  for (const x of drafts) {
+    trail.push([x.created_at, `${isDm(x) ? 'DM' : 'Email'} written`]);
+    if (x.sent_marked_at) trail.push([x.sent_marked_at, x.sent_evidence || 'Sent']);
+  }
+  if (a?.created_at) trail.push([a.created_at, a.status === 'invited' ? 'Invite sent' : `Added to ${progName(a.program_id) || 'the program'}`]);
+  if (a?.terms_accepted_at) trail.push([a.terms_accepted_at, 'Joined']);
+  for (const c of codes) trail.push([c.created_at || c.starts_on, `Code ${c.code} made`]);
+  for (const x of msgs) trail.push([x.sent_at || x.created_at, `Emailed: ${x.subject || 'message'}`]);
+  for (const x of (a && SEES_MONEY ? (d.payouts || []).filter((y) => y.affiliate_id === a.id && y.status === 'marked_paid') : [])) trail.push([x.paid_at || x.updated_at || x.created_at, `Paid ${money(x.amount_cents, x.currency)}`]);
+  if (r.perf?.last_order_day) trail.push([`${r.perf.last_order_day}T12:00:00Z`, 'Last sale']);
+  trail.sort((m, n) => String(n[0] || '').localeCompare(String(m[0] || '')));
+  const trailBlock = trail.length ? `<ul class="af-trail">${trail.slice(0, 20).map(([at, t]) => `<li><span class="af-sub">${esc(dayShort(at))}</span><span>${esc(t)}</span></li>`).join('')}</ul>` : '<span class="af-sub">Nothing yet</span>';
+  return `${nav}${pressedLine()}<div id="peopleFlash" class="af-flash"></div><article class="af-person" id="personPage" data-key="${esc(r.key)}">${who}${kpis}
+    <div class="af-person-cols"><div>${block('Links', links.join('') || '<span class="af-sub">None yet</span>', linkAct)}${block('Codes', codeBlock, codes.length ? `<span class="af-sub af-row">${shopifyMark()} in your store</span>` : '')}${block('Messages', msgBlock + dmWait)}</div>
+    <div>${block('Money', moneyBlock)}${block('Posts shared', postBlock)}${block('History', trailBlock)}</div></div></article>`;
+}
+
+// The Overview tab: five numbers, what needs a person, the line from found to
+// earning, and who is selling. Every button works in place.
+function renderHome() {
+  const el = $('homeBody'); const d = S.d; if (!el || !d) return;
+  ensureSender();
+  const rows = plRows();
+  const n = stageCounts(rows);
+  const cur = plCur();
+  const from = ovDay(29); const to = today();
+  const loaded = !!d.ovAttributions;
+  const w = loaded ? ovWindow(d.ovAttributions, { from, to, currency: cur }) : null;
+  const comm = d.ovLedger ? ovLedgerTotal(d.ovLedger, { from, to, currency: cur }) : null;
+  const owed = ovUnpaid(d.balances, cur);
+  const inNow = n.joined + n.earning;
+  const joined30 = (d.affiliates || []).filter((a) => ['active', 'paused'].includes(a.status) && (a.terms_accepted_at || a.created_at) >= `${from}T00:00:00`).length;
+  // The Program tab's own metric cards: value, change on the 30 days before,
+  // and the 12-week trend (Blake 2026-12-15: use the current design).
+  const pw = loaded ? ovWindow(d.ovAttributions, { from: ovDay(59), to: ovDay(30), currency: cur }) : null;
+  const commPrev = d.ovLedger ? ovLedgerTotal(d.ovLedger, { from: ovDay(59), to: ovDay(30), currency: cur }) : null;
+  const opt = { today: to, weeks: OV_WEEKS, currency: cur };
+  const vs = '<span>vs previous 30 days</span>';
+  const kpis = `<div class="af-ov-metrics af-home-kpis" id="homeKpis">${[
+    ovMetricCard('Sales from affiliates 30d', w && SEES_MONEY ? moneyRound(w.sales, cur) : '—', w && SEES_MONEY ? `${ovDelta(w.sales, pw.sales)}${vs}` : '',
+      loaded ? ovSpark(ovWeekly(d.ovAttributions, { ...opt, pick: (r) => (OV_EARNING_BASES.includes(r.basis) ? Number(r.gross_subtotal_cents || 0) : 0) }), 'accent') : ''),
+    ovMetricCard('Commission earned 30d', comm !== null && SEES_MONEY ? moneyRound(comm, cur) : '—', comm !== null && SEES_MONEY ? `${ovDelta(comm, commPrev)}${vs}` : '',
+      d.ovLedger ? ovSpark(ovWeekly(d.ovLedger, { ...opt, pick: (r) => Number(r.amount_cents || 0) }), 'pos') : ''),
+    ovMetricCard('Owed now', SEES_MONEY ? money(owed, cur) : '—', '<span>earned, not yet paid</span>', ''),
+    ovMetricCard('Joined who are earning', `${num(n.earning)} of ${num(inNow)}`, '<span>sold in their lifetime</span>', ''),
+    ovMetricCard('Joined 30d', num(joined30), `<span>${esc(`${num(n.reaching + n.waiting)} on the way`)}</span>`, ''),
+  ].join('')}</div>`;
+  // Needs you: each line carries the press that finishes it, right here.
+  const need = [];
+  const who = (r) => `<span class="af-list-who">${plThumb(r)}<button type="button" class="af-namebtn" data-act="person-open" data-k="${esc(r.key)}" data-go="1">${esc(r.name)}</button></span>`;
+  const applied = rows.filter((r) => r.stage === 'found' && r.prospect?.source === 'applied');
+  for (const r of applied.slice(0, 5)) need.push([`${who(r)} · applied`, plButton(r)]);
+  const reaching = rows.filter((r) => r.stage === 'reaching' && plButton(r).includes('data-act'));
+  for (const r of reaching.slice(0, 5)) need.push([`${who(r)} · ${esc(r.draft && isDm(r.draft) ? 'DM to send' : 'email to send')}`, plButton(r)]);
+  if (reaching.length > 5) need.push([`${num(reaching.length - 5)} more to send`, btn('Open', 'people-stage', { k: 'reaching', go: '1' }, 'ghost')]);
+  const queued = (d.drafts || []).filter((x) => x.state === 'draft').slice(0, 3);
+  for (const x of queued) need.push([`${esc(d.prospectById?.[x.prospect_id]?.display_name || x.recipient_email || x.recipient_handle || 'A message')} · not queued yet`, MANAGE ? btn('Queue to send', 'draft-approve', { id: x.id }, 'surface', { busy: 'Saving…' }) : '']);
+  if (SEES_MONEY) {
+    for (const x of (d.payouts || []).filter((y) => y.status === 'draft').slice(0, 3)) {
+      need.push([`Payout to approve · ${esc(d.affById?.[x.affiliate_id]?.display_name || '—')} · ${money(x.amount_cents, x.currency)}`, MANAGE ? btn('Approve', 'payout-approve', { id: x.id }, 'surface', { busy: 'Approving…' }) : '']);
+    }
+  }
+  const needs = need.length ? need.map(([t, a]) => `<div class="af-kv"><span>${t}</span><span>${a}</span></div>`).join('') : '<span class="af-sub">Nothing needs you.</span>';
+  const max = Math.max(1, ...PEOPLE_STAGES.map(([k]) => n[k]));
+  const bars = PEOPLE_STAGES.map(([k, label]) => `<div class="af-bar"><button type="button" class="af-bar-l" data-act="people-stage" data-k="${k}" data-go="1">${esc(label)}</button><span class="af-bar-t"><i style="width:${Math.round((n[k] / max) * 100)}%"></i></span><span class="af-mono">${num(n[k])}</span></div>`).join('');
+  const per = [...per30(d).values()].sort((x, y) => y.sales - x.sales).filter((x) => x.sales > 0).slice(0, 5);
+  const byAff = Object.fromEntries(rows.filter((r) => r.affiliate).map((r) => [r.affiliate.id, r]));
+  const top = per.length ? per.map((x) => {
+    const r = byAff[x.id];
+    const name = r ? `<span class="af-list-who">${plThumb(r)}<span><button type="button" class="af-namebtn" data-act="person-open" data-k="${esc(r.key)}" data-go="1">${esc(r.name)}</button>${r.code ? `<div class="af-sub af-mono">${esc(r.code)}</div>` : ''}</span></span>` : esc(x.aff?.display_name || '—');
+    return `<div class="af-kv"><span>${name}</span><span>${SEES_MONEY ? moneyRound(x.sales, cur) : '—'} · ${num(x.orders)} order${x.orders === 1 ? '' : 's'}</span></div>`;
+  }).join('') : '<span class="af-sub">No sales in the last 30 days.</span>';
+  el.innerHTML = `${pressedLine()}<div id="homeFlash" class="af-flash"></div>${kpis}<div class="af-home-cols"><section class="af-block" id="needsYou"><h3>Needs you</h3>${needs}</section>
+    <section class="af-block"><h3>From found to earning</h3>${bars}<h3 class="af-home-h">Top earners 30d</h3>${top}</section></div>`;
 }
 
 // People holds two jobs: the affiliates in the programme, and discovery --
@@ -1641,16 +2072,19 @@ function renderPeopleSubtabs() {
   const bar = $('peopleSubtabs');
   if (!bar) return;
   const sub = ['discovery', 'customers'].includes(S.peopleSub) ? S.peopleSub : 'affiliates';
-  bar.hidden = false;
+  // The three old lists open from People's own buttons (Find creators, ···);
+  // the one table is People otherwise.
+  const classic = !!S.peopleClassic;
+  bar.hidden = !classic;
   for (const b of bar.querySelectorAll('[data-k]')) {
     const on = b.dataset.k === sub;
     b.classList.toggle('bcn-tab--active', on);
     b.setAttribute('aria-selected', on ? 'true' : 'false');
   }
   const aff = $('affiliatesBody'); const pros = $('prospectsBody'); const cust = $('customersBody');
-  if (aff) aff.hidden = sub !== 'affiliates';
-  if (pros) pros.hidden = sub !== 'discovery';
-  if (cust) cust.hidden = sub !== 'customers';
+  if (aff) aff.hidden = !classic || sub !== 'affiliates';
+  if (pros) pros.hidden = !classic || sub !== 'discovery';
+  if (cust) cust.hidden = !(classic ? sub === 'customers' : custChipOn());
 }
 
 
@@ -1860,7 +2294,7 @@ function applyHunt(c, h) {
 function pollScan() {
   clearTimeout(scanTimer);
   const c = custState();
-  if (c.scan?.status !== 'running' || S.peopleSub !== 'customers') return;
+  if (c.scan?.status !== 'running' || (S.peopleSub !== 'customers' && !custChipOn())) return;
   scanTimer = setTimeout(async () => {
     const cc = custState();
     try {
@@ -2116,7 +2550,10 @@ function renderCustomers() {
   const c = custState();
   // Opening the sub-tab is what triggers the first read -- from here rather
   // than from the sub-tab button, so arriving by any route loads it once.
-  if (S.peopleSub === 'customers' && !c.loaded && !c.loading) queueMicrotask(() => loadCustomers());
+  if ((S.peopleSub === 'customers' || custChipOn()) && !c.loaded && !c.loading) queueMicrotask(() => loadCustomers());
+  // The chip above was drawn before the count was read: keep it in step.
+  const chipN = document.querySelector('#peopleBody .af-stage[data-k="customers"] b');
+  if (chipN) chipN.textContent = c.kpi?.customers == null ? '—' : num(c.kpi.customers);
   const spec = customerQuerySpec(c);
   const sorts = [['orders', 'Most orders'], ['spend', 'Highest spend'], ['recent', 'Ordered most recently'], ['oldest', 'Longest-standing'], ['name', 'Name']];
   const consentLabel = { any: 'Any', subscribed: 'Subscribed', not_subscribed: 'Not subscribed', unsubscribed: 'Unsubscribed', pending: 'Pending', unmeasured: 'Not checked yet' };
@@ -2341,6 +2778,10 @@ function dialogSpec() {
   if (!MANAGE || !d) return null;
   const ed = S.editProspect ? d.prospectById[S.editProspect] : null;
   if (ed) return { key: `prospect:${ed.id}`, title: `Edit ${ed.display_name || ed.handle || 'creator'}`, body: prospectEditBody(ed) };
+  const ea = S.editAffiliate ? d.affById[S.editAffiliate] : null;
+  if (ea) return { key: `affedit:${ea.id}`, title: `Edit ${ea.display_name || ea.contact_email || 'affiliate'}`, body: affEditBody(ea) };
+  const cd = S.copyEdit && Array.isArray(S.copyDefs) ? S.copyDefs.find((x) => x.kind === S.copyEdit) : null;
+  if (cd && prog()) return { key: `copy:${cd.kind}:${S.copyScope || 'program'}:${S.copyGen || 0}`, title: cd.name, body: copyEditBody(cd, prog()), wide: true };
   if (S.addCreators) return { key: 'add-creators', title: 'Add creators', body: addCreatorsBody() };
   const mp = S.moreProspect ? d.prospectById[S.moreProspect] : null;
   // Keyed by the buttons themselves. Status is not enough: Mark contacted and
@@ -2452,7 +2893,7 @@ function dialogSpec() {
   }
   return null;
 }
-function closeDialogState() { S.moneyMore = false; S.ppConnect = false; S.orderLookup = false; S.commsMore = false; S.imp = null; S.affSched = null; S.contentOpen = null; S.editProspect = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; }
+function closeDialogState() { S.moneyMore = false; S.ppConnect = false; S.orderLookup = false; S.commsMore = false; S.imp = null; S.affSched = null; S.contentOpen = null; S.editProspect = null; S.editAffiliate = null; S.addCreators = false; S.affTool = null; S.moreProspect = null; S.moreAffiliate = null; S.feedWho = null; S.personProg = null; S.copyEdit = null; S.copyScope = null; }
 function renderDialog() {
   const dlg = $('afDialog');
   if (!dlg) return;
@@ -2896,8 +3337,78 @@ function renderProgram(isNew = S.creating) {
   const saved = !isNew && MANAGE ? '<span class="af-set-saved" id="setSaved" aria-live="polite"></span>' : '';
   $('programBody').innerHTML = `<div class="af-settings">${saved}
     <div class="af-settings-col">${program}${storesCard(p, dis)}${pay}${seeding}${codes}${blocksCard(p)}${create}</div>
-    <div class="af-settings-col">${joins}${recruit}${auto}${message}${terms}${access}</div></div>`;
+    <div class="af-settings-col">${joins}${emailsCard(p)}${recruit}${auto}${message}${terms}${access}</div></div>`;
   syncCommissionFields();
+}
+
+// ── Emails ─────────────────────────────────────────────────────────────────
+// Every email SILO sends affiliates, in the company's own words where it wrote
+// some (20261215210000). SILO's words come from affiliate-invite, which also
+// renders the preview, so the page never holds a second copy of them.
+const copyRow = (kind, programId) => (S.d?.emailCopy || []).find((r) => r.kind === kind && (r.program_id || null) === (programId || null)) || null;
+const copyOn = (kind, programId) => ((programId && copyRow(kind, programId)) || copyRow(kind, null))?.enabled !== false;
+async function ensureCopyDefs() {
+  if (S.copyDefs !== undefined) return;
+  S.copyDefs = 'loading';
+  try { S.copyDefs = (await invoke('affiliate-invite', { action: 'copy_defaults' })).kinds || []; }
+  catch (e) { S.copyDefs = { error: e.message || String(e) }; }
+  if (S.tab === 'program') keepFields('programBody', () => renderProgram());
+}
+function emailsCard(p) {
+  if (!Array.isArray(S.d?.emailCopy) || !p?.id) return '';
+  const defs = S.copyDefs;
+  if (!Array.isArray(defs)) {
+    if (defs === undefined) setTimeout(ensureCopyDefs, 0);
+    return card('Emails', `<p class="af-muted">${defs?.error ? esc(defs.error) : 'Loading…'}</p>`);
+  }
+  const edited = defs.filter((d) => copyRow(d.kind, p.id) || copyRow(d.kind, null)).length;
+  return card('Emails', `<div id="emailsList">${table([
+    { left: true, h: 'Email', f: (d) => esc(d.name) },
+    { left: true, h: 'Words', f: (d) => (copyRow(d.kind, p.id) ? pill('This program', 'accent') : copyRow(d.kind, null) ? pill('All programs', 'accent') : '<span class="af-muted">SILO</span>') },
+    { left: true, h: 'Sends', f: (d) => (d.required ? '<span class="af-muted">Always</span>' : copyOn(d.kind, p.id) ? pill('On', 'pos') : pill('Off')) },
+    { h: '', f: (d) => (MANAGE ? `<div class="af-rowacts">${btn('Edit', 'copy-edit', { k: d.kind }, 'ghost')}</div>` : '') },
+  ], defs, '')}</div>`, edited ? `${num(edited)} edited` : '');
+}
+function copyEditBody(d, p) {
+  const scope = S.copyScope === 'all' ? 'all' : 'program';
+  const pid = scope === 'program' ? p.id : null;
+  const mine = copyRow(d.kind, pid);
+  const co = copyRow(d.kind, null);
+  const v = (f, def) => mine?.[f] ?? (pid ? co?.[f] : null) ?? def ?? '';
+  const on = mine ? mine.enabled !== false : copyOn(d.kind, pid);
+  return `<div class="af-copy">
+    <div class="af-copy-form">
+      ${field('Applies to', seg('cpScope', [['program', p.name || 'This program'], ['all', 'All programs']], scope, ''))}
+      ${field('Subject', input('cpSubject', `maxlength="300" value="${esc(v('subject', d.subject))}"`))}
+      ${field('Heading', input('cpHeading', `maxlength="300" value="${esc(v('heading', d.heading))}"`))}
+      ${field('Message', `<textarea class="bcn-field" id="cpBody" rows="7" maxlength="5000">${esc(v('body', d.body))}</textarea>`)}
+      <div class="af-set-tags">${d.tags.map((t) => `<button type="button" class="af-chip-tog" data-act="copy-tag" data-t="{${esc(t)}}">{${esc(t)}}</button>`).join('')}</div>
+      ${d.cta ? field('Button', input('cpCta', `maxlength="60" value="${esc(v('cta_label', d.cta))}"`)) : ''}
+      ${d.required ? '' : field('Send this email', seg('cpOn', [['1', 'On'], ['0', 'Off']], on ? '1' : '0', ''))}
+      <div class="af-row" style="margin-top:10px;">${btn('Save', 'copy-save', {}, 'primary', { busy: 'Saving…' })}${btn('Send me a test', 'copy-test', {}, 'surface', { busy: 'Sending…' })}${mine ? btn("Use SILO's words", 'copy-reset', {}, 'ghost', { confirm: true }) : ''}</div>
+    </div>
+    <iframe id="cpPreview" class="af-copy-preview" sandbox="" title="Preview"></iframe>
+  </div>`;
+}
+// What is on screen, as the row would store it: a field left as SILO's words
+// is stored empty, so a later change to SILO's words still reaches it.
+function copyDraft(d) {
+  const keep = (id, def) => { const x = ($(id)?.value ?? '').trim(); return x && x !== String(def ?? '').trim() ? x : null; };
+  return { subject: keep('cpSubject', d.subject), heading: keep('cpHeading', d.heading), body: keep('cpBody', d.body), cta_label: d.cta ? keep('cpCta', d.cta) : null };
+}
+let copyPreviewTimer = null; let copyPreviewGen = 0;
+async function copyPreview() {
+  const d = (Array.isArray(S.copyDefs) ? S.copyDefs : []).find((x) => x.kind === S.copyEdit);
+  const frame = $('cpPreview');
+  if (!d || !frame) return;
+  const gen = ++copyPreviewGen;
+  try {
+    const out = await invoke('affiliate-invite', { action: 'copy_preview', kind: d.kind, program_id: S.programId, draft: copyDraft(d) });
+    if (gen !== copyPreviewGen || !$('cpPreview')) return;
+    $('cpPreview').srcdoc = `<p style="font:600 13px system-ui;margin:10px 12px;color:#4a545e">${esc(out.subject || '')}</p>${out.html || ''}`;
+  } catch (e) {
+    if (gen === copyPreviewGen && $('cpPreview')) $('cpPreview').srcdoc = `<p style="font:13px system-ui;margin:12px;color:#b42318">${esc(e.message || e)}</p>`;
+  }
 }
 
 // ── Payout blocks ──────────────────────────────────────────────────────────
@@ -3612,6 +4123,26 @@ function amComposer(sendable) {
   </div></div>`;
 }
 
+// Whose mailbox SILO sends from, the person's own only: connected, signed out
+// at the vendor, or none yet with Connect in place. Outreach and People both show it.
+function mailStripHtml() {
+  const snd = S.sender;
+  if (!MANAGE || !snd || snd.off) return '';
+  const row = (who, state, kind, acts) => `<div class="af-mailbox-row"><span>${who}</span>${pill(state, kind)}<span class="af-mailbox-acts">${acts}</span></div>`;
+  const tools = (label, primary) => `<a class="bcn-btn${primary ? ' bcn-btn--primary' : ''}" href="../silo-chat.html?tools=1">${esc(label)}</a>`;
+  const rows = [];
+  if (snd.via) rows.push(row(`Sending from <strong>${esc(snd.via)}</strong>`, 'Connected', 'pos', tools('Change')));
+  else if (snd.choices) rows.push(row(`Sending from <strong>${esc(snd.choices.join(' or '))}</strong>`, 'Connected', 'pos', tools('Change')));
+  (snd.lapsed || []).forEach((c) => rows.push(row(esc(c.label), 'Sign in again', 'warn', btn('Sign in', 'mail-connect', { conn: c.connection_id }, 'primary'))));
+  if (!rows.length) {
+    const offers = (snd.connect || []).map((v, i) => (v.ready
+      ? btn(`Connect ${v.name}`, 'mail-connect', { slug: v.slug }, i === 0 ? 'primary' : 'surface')
+      : tools(`Connect ${v.name}`, i === 0)));
+    rows.push(row('Send from your own email', 'Not connected', 'warn', offers.join('') || tools('Connect a mailbox', true)));
+  }
+  return `<div class="af-mailbox" id="mailStrip">${rows.join('')}</div>`;
+}
+
 function renderOutreach() {
   const d = S.d; const p = prog();
   // Undo is offered for a minute. After that the row belongs to Records, like
@@ -3935,26 +4466,10 @@ function renderOutreach() {
   };
   // Whose mailbox SILO sends from, on every card, the person's own only:
   // connected, signed out at the vendor, or none yet with Connect in place.
-  const mailStrip = () => {
-    const snd = S.sender;
-    if (!MANAGE || !snd || snd.off) return '';
-    const row = (who, state, kind, acts) => `<div class="af-mailbox-row"><span>${who}</span>${pill(state, kind)}<span class="af-mailbox-acts">${acts}</span></div>`;
-    const tools = (label, primary) => `<a class="bcn-btn${primary ? ' bcn-btn--primary' : ''}" href="../silo-chat.html?tools=1">${esc(label)}</a>`;
-    const rows = [];
-    if (snd.via) rows.push(row(`Sending from <strong>${esc(snd.via)}</strong>`, 'Connected', 'pos', tools('Change')));
-    else if (snd.choices) rows.push(row(`Sending from <strong>${esc(snd.choices.join(' or '))}</strong>`, 'Connected', 'pos', tools('Change')));
-    (snd.lapsed || []).forEach((c) => rows.push(row(esc(c.label), 'Sign in again', 'warn', btn('Sign in', 'mail-connect', { conn: c.connection_id }, 'primary'))));
-    if (!rows.length) {
-      const offers = (snd.connect || []).map((v, i) => (v.ready
-        ? btn(`Connect ${v.name}`, 'mail-connect', { slug: v.slug }, i === 0 ? 'primary' : 'surface')
-        : tools(`Connect ${v.name}`, i === 0)));
-      rows.push(row('Send from your own email', 'Not connected', 'warn', offers.join('') || tools('Connect a mailbox', true)));
-    }
-    return `<div class="af-mailbox" id="mailStrip">${rows.join('')}</div>`;
-  };
+  const mailStrip = mailStripHtml;
   const laneView = () => surface('Outreach', `${mailStrip()}${laneSentStrip}${
     laneCur ? (laneCur.pr ? laneApplicantCard(laneCur.pr) : laneCur.ask ? laneAskCard(laneCur.ask) : laneDraftCard(laneCur.x))
-      : empty('Nobody is waiting on a message. Reaching out to somebody puts them in this line.', btn('Find creators', 'go-tab', { t: 'people' }, 'primary'))}`,
+      : empty('Nobody is waiting on a message. Reaching out to somebody puts them in this line.', btn('Find creators', 'go-tab', { t: 'prospects' }, 'primary'))}`,
   lane.length ? `${num(lane.length)} to contact` : '');
 
   // One control row: the filter chips, how these get sent, and the ways out.
@@ -4019,7 +4534,7 @@ function renderOutreach() {
     // chips, the AI hand-off, Queue to send, Mark as sent, the CSV export and
     // Delete. It opens from the ··· menu, which is where the mockup put it.
     ['queue', 'Queue', toSend.length, () => surface('Queue', `${sendHead}${queueTable('msgs', toSend, sendCols, bulk,
-      { text: 'Nobody is waiting on a message. Reaching out to somebody drafts theirs here.', go: btn('Find creators', 'go-tab', { t: 'people' }, 'primary') })}${
+      { text: 'Nobody is waiting on a message. Reaching out to somebody drafts theirs here.', go: btn('Find creators', 'go-tab', { t: 'prospects' }, 'primary') })}${
       applied.length ? `<div class="af-section">${table(appCols, applied, 'No applications waiting.')}</div>` : ''}`,
     `${num(toSend.length)} waiting`), false, true],
     ['template', 'Message template', 0, () => card('Message template', `${field('Subject', input('tplSubject', `${MANAGE ? '' : 'disabled'} maxlength="200" value="${esc(tpl.subject)}"`))}
@@ -5387,7 +5902,12 @@ function renderPayoutsTab({ quiet = false } = {}) {
 // button never appears on a rail that is in fact connected.
 // Actions that can change stored state and then fail. The page re-reads after
 // one, so the buttons describe the database and not what was true before.
-const RELOAD_AFTER_FAILURE = new Set(['pp-send', 'pp-send-all', 'pp-refresh', 'lane-send', 'am-send', 'am-rest']);
+// The People presses that may have changed something before they failed (a
+// link minted, a person approved) read again too, so the row stops offering
+// the press over stale data.
+const RELOAD_AFTER_FAILURE = new Set(['pp-send', 'pp-send-all', 'pp-refresh', 'lane-send', 'pl-send', 'pl-copy-send', 'pl-invite', 'pl-reach', 'am-send', 'am-rest']);
+// Never offered as Try again from the saved line: a send may already have gone.
+const NO_RETRY = new Set(['pp-send', 'pp-send-all', 'pp-refresh', 'lane-send', 'pl-send', 'am-send', 'am-rest', 'pl-copy-send', 'pl-invite', 'pl-dm-sent']);
 
 function payConnLive(conn) {
   return Boolean(conn && conn.is_active !== false && conn.credentials_set);
@@ -6297,6 +6817,143 @@ function programRowFromForm() {
 }
 
 const A = {
+  // ── People and Overview ──────────────────────────────────────────────
+  'people-stage': async ({ k, go }) => {
+    S.stage = k || 'all'; S.kept = new Set(); S.person = null; S.plShow = 0;
+    if (S.stage === 'customers') S.peopleSub = 'customers'; else if (S.peopleSub === 'customers') S.peopleSub = 'affiliates';
+    if (go) { S.peopleClassic = false; await goTab('people'); }
+    render(); return null;
+  },
+  'pl-sort': ({ k }) => {
+    // First press sorts the way a person reads that column (names A-Z, most
+    // sales first); a second press flips it.
+    const first = k === 'name' || k === 'stage' ? 1 : -1;
+    S.plSort = S.plSort?.k === k ? { k, dir: -S.plSort.dir } : { k, dir: first };
+    S.plShow = 0; render(); return null;
+  },
+  'pl-pick': ({ k }) => { const sel = (S.plSel ||= new Set()); if (sel.has(k)) sel.delete(k); else sel.add(k); render(); return null; },
+  'pl-pick-all': () => {
+    const shown = plVisible(plRows()); const sel = (S.plSel ||= new Set());
+    if (shown.length && shown.every((r) => sel.has(r.key))) sel.clear(); else shown.forEach((r) => sel.add(r.key));
+    render(); return null;
+  },
+  'pl-pick-none': () => { S.plSel = new Set(); render(); return null; },
+  // The same bulk steps as Find creators, one program at a time: a message is
+  // written from the program the person is in.
+  'pl-bulk-pros': async ({ s }) => {
+    const rows = plPicked(plVisible(plRows())).filter((r) => r.prospect && !r.affiliate);
+    if (!rows.length) return 'Tick the people to act on first.';
+    const byProg = new Map();
+    for (const r of rows) byProg.set(r.prospect.program_id, [...(byProg.get(r.prospect.program_id) || []), r.prospect.id]);
+    const said = [];
+    for (const [pg, ids] of byProg) {
+      if (pg) S.programId = pg;
+      said.push(`${byProg.size > 1 ? `${progName(pg)}: ` : ''}${await bulkProspects(ids, s)}`);
+    }
+    S.plSel = new Set();
+    return said.join(' ');
+  },
+  'pl-bulk-aff': async ({ s }) => {
+    const ids = plPicked(plVisible(plRows())).filter((r) => r.affiliate).map((r) => r.affiliate.id);
+    if (!ids.length) return 'Tick the affiliates to act on first.';
+    S.affSel = new Set(ids);
+    const out = await A['aff-bulk-status']({ s });
+    S.plSel = new Set();
+    return out;
+  },
+  'pl-bulk-email': async () => {
+    const ids = plPicked(plVisible(plRows())).filter((r) => r.affiliate).map((r) => r.affiliate.id);
+    S.affSel = new Set(ids);
+    // aff-email refuses a mix of programs; the ticks stay until it opens.
+    const out = await A['aff-email']();
+    S.plSel = new Set();
+    return out;
+  },
+  'pl-platform': ({ k }) => { S.plPlatform = k || ''; S.plShow = 0; render(); return null; },
+  'pl-email': () => { S.plEmail = !S.plEmail; S.plShow = 0; render(); return null; },
+  'people-more': () => { S.peopleMore = !S.peopleMore; render(); return null; },
+  'people-show-more': () => { S.plShow = (S.plShow || PL_PAGE) + PL_PAGE; render(); return null; },
+  'people-classic': async ({ k }) => { S.peopleSub = ['discovery', 'customers'].includes(k) ? k : 'affiliates'; S.peopleClassic = true; S.peopleMore = false; await goTab('people'); render(); return null; },
+  'people-line': () => { S.peopleClassic = false; S.addCreators = false; render(); return null; },
+  'people-add': async () => { S.peopleSub = 'discovery'; S.peopleClassic = true; S.addCreators = true; await goTab('people'); render(); return null; },
+  'people-import': async () => { S.peopleSub = 'affiliates'; S.peopleClassic = true; await goTab('people'); return A['rep-import-open'](); },
+  'person-open': async ({ k, go }) => {
+    if (!k) return null;
+    S.person = k; S.peopleClassic = false;
+    if (go || S.tab !== 'people') await goTab('people');
+    render(); window.scrollTo({ top: 0 }); return null;
+  },
+  'person-close': () => { S.person = null; render(); return null; },
+  'lens-set': async ({ v }) => { $('programSel').value = v; await setLens(v); return null; },
+  'ask-toggle': () => {
+    const bar = $('askBar'); if (!bar) return null;
+    bar.hidden = !bar.hidden;
+    $('btnAskToggle')?.setAttribute('aria-expanded', String(!bar.hidden));
+    if (!bar.hidden) $('askQ')?.focus();
+    return null;
+  },
+  // The row presses. Each says where the person is now.
+  'pl-reach': async ({ id }) => {
+    const x = S.d.prospectById[id];
+    const invited = x && INVITE_SOURCES.has(x.source) && x.contact_email;
+    let msg;
+    // An invite may have gone before a failure: that one is never offered again.
+    try { msg = await A['prospect-status']({ id, s: 'approved', stay: '1' }); } catch (e) { if (invited) e.noRetry = true; throw e; }
+    return `${x?.display_name || x?.handle || 'They'}: ${invited ? 'invite sent' : 'message written'}. Now in ${invited ? 'Waiting' : 'Reaching out'}.${/not emailed/.test(msg) ? ' The invite did not email; the link is below.' : ''}`;
+  },
+  'pl-send': async (ds) => `${await A['lane-send'](ds)} Now in Waiting.`,
+  'pl-copy-send': async (ds) => {
+    const msg = await A['draft-copy-send'](ds);
+    if (msg === null) return null;
+    if (/could not be marked sent/.test(msg)) throw new Error('Copied with their link, but it could not be marked sent. Mark it from the Message queue.');
+    S.pressedUndo = ds.id;
+    return `${msg.replace(/ Undo is on the row\.$/, '')} Now in Waiting.`;
+  },
+  // A DM is the one step a person does outside SILO, so it is two presses:
+  // copy and open their account, then say it went. Nothing is marked on the
+  // first; a clipboard that refuses shows the text instead.
+  'pl-dm-open': async ({ id }) => {
+    const x = S.d.drafts.find((r) => r.id === id);
+    if (!x) throw new Error('That message is no longer waiting.');
+    const t = dmText(x);
+    let copied = true;
+    try { await navigator.clipboard.writeText(t); } catch { copied = false; setStatus(t, 'info'); }
+    const pr = S.d.prospectById[x.prospect_id] || {};
+    const url = safeHref(pr.profile_url || pr.evidence?.social?.profile_url || '') || '';
+    if (url) window.open(url, '_blank', 'noopener');
+    (S.dmCopied ||= new Set()).add(id);
+    S.pressed = { ok: true, msg: `${copied ? 'Copied' : 'Copy the message above'}${url ? ' and their account is open' : ''}. Send it there, then press I sent it.` };
+    render(); return null;
+  },
+  'pl-dm-unsent': ({ id }) => { S.dmCopied?.delete(id); S.pressed = null; render(); return null; },
+  'pl-dm-sent': async ({ id }) => {
+    const n = await markSentByHand([id]);
+    if (!n) throw new Error('It could not be marked sent.');
+    S.dmCopied?.delete(id);
+    S.pressedUndo = id;
+    return 'Marked sent. Now in Waiting.';
+  },
+  // Somebody who applied is approved first: an invite is only ever minted
+  // for an approved person, and approving one who applied emails it.
+  'pl-invite': async ({ id }) => {
+    const x = S.d.prospectById[id];
+    if (x && !['approved', 'invited'].includes(x.status)) {
+      const ok = await updateRows('affiliate_prospects', { status: 'approved', reviewed_by: me.id, reviewed_at: new Date().toISOString(), changed_by: me.id }, { id });
+      if (!ok.length) throw new Error('They could not be approved, so no invite was sent.');
+    }
+    const msg = await sendInvite(id, null, 'peopleFlash');
+    if (/not emailed/.test(msg)) throw Object.assign(new Error('The invite did not email. Their link is below to send yourself.'), { noRetry: true });
+    return `${msg} Now in Waiting.`;
+  },
+  // Only a press that changed nothing when it failed is offered again: a
+  // send may have gone (see RELOAD_AFTER_FAILURE), so it never is.
+  'pressed-retry': async () => {
+    const p = S.pressed;
+    if (!p?.act || !A[p.act] || NO_RETRY.has(p.act)) return null;
+    const pg = ctxProgram(p.data);
+    if (pg) S.programId = pg;
+    return A[p.act]({ ...p.data });
+  },
   'new-program': async () => { S.creating = true; await goTab('program'); render(); },
   'cancel-new': () => { S.creating = false; render(); },
   'save-program': async () => {
@@ -6540,7 +7197,7 @@ const A = {
   'ask-clear': () => { ASK.history = []; ASK.answer = null; ASK.people = []; ASK.sources = []; ASK.error = null; renderAsk(); return null; },
   'ask-cust-notfit': async ({ k }) => { await markCustomers([k], 'not_fit'); if (ASK.customers[k]) ASK.customers[k].review = 'not_fit'; renderAsk(); return 'Marked not a fit. It is in Archive on Your customers.'; },
   'ask-cust-open': async ({ q }) => {
-    S.peopleSub = 'customers'; await goTab('people');
+    S.peopleSub = 'customers'; S.stage = 'customers'; S.peopleClassic = false; S.person = null; await goTab('people');
     const box = $('studioQ'); if (box) box.value = q || ''; S.find = q || ''; render(); return null;
   },
   'content-view': ({ v }) => { S.contentView = v === 'list' ? 'list' : 'tiles'; try { localStorage.setItem(CONTENT_VIEW_KEY, S.contentView); } catch { /* per viewer only */ } render(); return null; },
@@ -6687,7 +7344,9 @@ const A = {
     return on === '1' ? 'Payouts go out every Friday.' : 'Each payout waits for approval again.';
   },
   // From the all-programs view into one program, on the tab asked for.
-  'pick-prog': async ({ id }) => { await setProgram(id); return null; },
+  // A program picked inside a tab is the one the header shows too: one
+  // answer to "which program am I in".
+  'pick-prog': async ({ id }) => { syncLens(id); await setProgram(id); return null; },
   // Discovery's filter row and sortable headers. The first press on a number
   // sorts biggest first, on a word A to Z; pressing it again flips it.
   'd-filter': ({ key, v }) => {
@@ -6714,13 +7373,13 @@ const A = {
     render(); return null;
   },
   'pick-program': async ({ id, t }) => {
-    await flushProgramSave(); S.programId = id; S.creating = false; S.shareAll = false; S.affTool = null; S.lookup = null; S.tplDraft = null; S.custTplDraft = null; if (t) S.tab = PANEL_OF[t] || t;
-    $('programSel').value = id; await loadProgramData(); render(); return null;
+    await flushProgramSave(); syncLens(id); S.programId = id; S.creating = false; S.shareAll = false; S.affTool = null; S.lookup = null; S.tplDraft = null; S.custTplDraft = null; if (t) S.tab = PANEL_OF[t] || t;
+    await loadProgramData(); render(); return null;
   },
-  'go-tab': async ({ t, k }) => { if (k) { S.recTab = k; S.recAll = false; } peopleSubFor(t); await goTab(PANEL_OF[t] || t); S.creating = false; render(); workflowFocusTab(t); },
+  'go-tab': async ({ t, k }) => { if (PLACE_HOME[PANEL_OF[t] || t] && !PLACE_HOME[S.tab]) S.placeFrom = S.tab; if (k) { S.recTab = k; S.recAll = false; } peopleSubFor(t); await goTab(PANEL_OF[t] || t); S.creating = false; render(); workflowFocusTab(t); },
   'prospect-more': ({ id }) => { S.moreProspect = id; render(); return null; },
   'aff-more': ({ id }) => { S.moreAffiliate = id; S.affTool = null; render(); return null; },
-  'people-sub': async ({ k }) => { S.peopleSub = ['discovery', 'customers'].includes(k) ? k : 'affiliates'; await goTab('people'); render(); return null; },
+  'people-sub': async ({ k }) => { S.peopleSub = ['discovery', 'customers'].includes(k) ? k : 'affiliates'; S.peopleClassic = true; await goTab('people'); render(); return null; },
   // Re-ranking and paging are reads, so they return null: no status line, no
   // reload() of the whole program.
   'cust-sort': ({ k }) => { const c = custState(); c.sort = k; c.page = 0; loadCustomers(true); return null; },
@@ -7032,6 +7691,71 @@ const A = {
   },
   'prospect-edit': ({ id }) => { S.editProspect = id; render(); scrollWorkflowTo('prospectsBody'); return null; },
   'prospect-edit-close': () => { S.editProspect = null; render(); return null; },
+  'aff-edit': ({ id }) => { S.editAffiliate = id; render(); return null; },
+  'copy-edit': ({ k }) => { S.copyEdit = k; S.copyScope = 'program'; render(); setTimeout(copyPreview, 0); return null; },
+  'copy-tag': ({ t }) => {
+    const el = $('cpBody'); if (!el) return null;
+    const at = el.selectionStart ?? el.value.length;
+    el.value = `${el.value.slice(0, at)}${t}${el.value.slice(el.selectionEnd ?? at)}`;
+    el.focus(); el.setSelectionRange(at + t.length, at + t.length);
+    clearTimeout(copyPreviewTimer); copyPreviewTimer = setTimeout(copyPreview, 300);
+    return null;
+  },
+  // One row per email per scope: updated where it exists, inserted where it
+  // does not. A refused write (a manager limited to one program saving for
+  // all programs) changes no row, and says so.
+  'copy-save': async () => {
+    const d = (S.copyDefs || []).find((x) => x.kind === S.copyEdit); const p = prog();
+    if (!d || !p) return null;
+    const pid = S.copyScope === 'all' ? null : p.id;
+    const row = { ...copyDraft(d), enabled: d.required ? true : ($('cpOn')?.value ?? '1') !== '0', updated_by: me.id, updated_at: new Date().toISOString() };
+    const had = copyRow(d.kind, pid);
+    const got = had
+      ? must(await db.from('affiliate_email_templates').update(row).eq('id', had.id).eq('company_entity_id', CO).select('*'))
+      : must(await db.from('affiliate_email_templates').insert({ ...row, company_entity_id: CO, program_id: pid, kind: d.kind }).select('*'));
+    const out = Array.isArray(got) ? got : got ? [got] : [];
+    if (!out.length) throw new Error(pid ? 'Not saved: you cannot change this program’s emails.' : 'Not saved: only a manager of every program can change the email for all programs.');
+    S.d.emailCopy = [...(S.d.emailCopy || []).filter((r) => r.id !== out[0].id), out[0]];
+    S.copyEdit = null;
+    return `Saved. The next ${d.name} email uses it${pid ? ` for ${p.name}` : ' for every program'}.`;
+  },
+  'copy-reset': async () => {
+    const d = (S.copyDefs || []).find((x) => x.kind === S.copyEdit); const p = prog();
+    if (!d || !p) return null;
+    const pid = S.copyScope === 'all' ? null : p.id;
+    const had = copyRow(d.kind, pid); if (!had) return null;
+    const out = must(await db.from('affiliate_email_templates').delete().eq('id', had.id).eq('company_entity_id', CO).select('id'));
+    if (!out?.length) throw new Error('Not changed: you cannot change these emails.');
+    S.d.emailCopy = (S.d.emailCopy || []).filter((r) => r.id !== had.id);
+    S.copyGen = (S.copyGen || 0) + 1;
+    setTimeout(copyPreview, 0);
+    return `${d.name} is back to SILO's words${pid ? ` for ${p.name}` : ''}.`;
+  },
+  'copy-test': async () => {
+    const d = (S.copyDefs || []).find((x) => x.kind === S.copyEdit);
+    if (!d) return null;
+    const out = await invoke('affiliate-invite', { action: 'copy_preview', kind: d.kind, program_id: S.programId, draft: copyDraft(d), send: true });
+    if (out.email !== 'sent') throw new Error(`The test did not send${out.reason ? `: ${out.reason}` : ''}.`);
+    return `Test sent to ${out.to}.`;
+  },
+  'aff-save': async ({ id }) => {
+    const a = S.d.affById[id]; if (!a) return null;
+    const canEmail = affEmailEditable(a);
+    // An affiliate may have no handle or link at all (imported reps), so
+    // nothing here is required but a valid address where one is typed.
+    const url = asWebUrl(val('eaUrl'));
+    if (url === undefined) throw new Error('The profile URL should be a web address, like instagram.com/name.');
+    const row = { display_name: val('eaName') || a.display_name, platform: val('eaPlat') || a.platform || null, handle: val('eaHandle') || null, profile_url: url || null };
+    if (canEmail) {
+      const email = val('eaEmail').toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('That email address is not valid.');
+      row.contact_email = email;
+    }
+    await updateRows('affiliates', { ...row, changed_by: me.id }, { id });
+    S.editAffiliate = null;
+    return canEmail && row.contact_email && row.contact_email !== (a.contact_email || '').toLowerCase()
+      ? 'Saved. Resend the invite to reach the new address.' : 'Saved.';
+  },
   'prospect-save': async ({ id }) => {
     const x = S.d.prospectById[id]; if (!x) return null;
     const row = prospectEditRow({ name: val('epName'), platform: val('epPlat'), handle: val('epHandle'), url: val('epUrl'), email: val('epEmail') }, x);
@@ -7047,8 +7771,30 @@ const A = {
       const aff = S.d.affiliates.find((a) => a.from_prospect_id === id && !a.terms_accepted_at && a.status === 'invited');
       if (aff) fixed = (await updateRows('affiliates', { contact_email: row.contact_email, changed_by: me.id }, { id: aff.id })).length > 0;
     }
+    // A DM already went and nothing is waiting: their next message is an
+    // email, written and queued the way any first one is (the same path as
+    // "Use email" on a sent DM).
+    // Decided from the messages, not from "the email just changed", so a
+    // Save pressed again after a failed queue still queues it.
+    let queued = false;
+    if (row.contact_email && !S.d.affiliates.some((a) => a.from_prospect_id === id)) {
+      const ds = (S.d.drafts || []).filter((r) => r.prospect_id === id);
+      const sentDm = ds.some((r) => r.state === 'sent' && isDm(r));
+      const open = ds.some((r) => ['draft', 'approved'].includes(r.state));
+      const emailed = ds.some((r) => !isDm(r));
+      if (sentDm && !open && !emailed && (await prospectContact({ ...x, ...row }))?.channel === 'email') {
+        // The message is written from the record as it is NOW, with the email.
+        S.d.prospectById[id] = { ...x, ...row };
+        S.lastDraftQueued = null;
+        try { await A['draft-create']({ id }); } catch (e) {
+          throw new Error(`Saved, but their email could not be queued (${e.message || e}). Press Save again to queue it.`);
+        }
+        queued = S.lastDraftQueued ? true : 'held';
+      }
+    }
     S.editProspect = null;
-    return `Saved.${fixed ? ' Resend the invite to reach the new address.' : ''}${moved ? ` ${num(moved)} waiting message(s) will now go by email.` : ''}`;
+    if (queued === 'held') return `Saved. Their email to ${row.contact_email} is written but could not be queued to send: approve it on the Message queue.`;
+    return `Saved.${fixed ? ' Resend the invite to reach the new address.' : ''}${moved ? ` ${num(moved)} waiting message(s) will now go by email.` : ''}${queued ? ` An email to ${row.contact_email} is queued to send.` : ''}`;
   },
   'prospect-add': async () => {
     // Addresses are tidied the way people type them (instagram.com/name gets
@@ -7210,10 +7956,10 @@ const A = {
   },
   // They replied to the DM with an address: it goes on the person, their
   // waiting message becomes an email, and the same card now sends it.
-  'lane-add-email': async ({ id }) => {
+  'lane-add-email': async ({ id, input }) => {
     const x = S.d.drafts.find((r) => r.id === id);
     if (!x) throw new Error('That message is no longer waiting.');
-    const email = String(val('laneEmail') || '').trim().toLowerCase();
+    const email = String(val(input === 'personEmail' ? 'personEmail' : 'laneEmail') || '').trim().toLowerCase();
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new Error('That email address is not valid.');
     const pr = S.d.prospectById[x.prospect_id];
     if (!pr) throw new Error('Their record is not in this program.');
@@ -7489,7 +8235,7 @@ const A = {
     const progs = [...new Set(picked.map((a) => a.program_id))];
     if (!picked.length) throw new Error('Pick the affiliates to email first.');
     if (progs.length > 1) throw new Error('Pick affiliates from one program at a time: each email carries that program’s code and link.');
-    S.programId = progs[0]; if ($('programSel')) $('programSel').value = progs[0];
+    S.programId = progs[0];
     S.amSel = new Set(picked.map((a) => a.id));
     S.amCompose = true; S.amDraft = S.amDraft || { subject: '', body: '' };
     S.commsTab = 'affiliates';
@@ -8002,11 +8748,20 @@ function voidToggle(id, open) {
   if (open) $(`vr-${id}`)?.focus(); else { const r = $(`vr-${id}`); if (r) r.value = ''; opener.focus(); }
 }
 
+// A card a press left behind (an invite's link, say), where it asked -- or,
+// when that place is not on screen, in the open panel's flash slot.
+function showFlash() {
+  let el = $(S.flash.el);
+  if (!el || !el.offsetParent) el = document.querySelector('.af-panel:not([hidden]) .af-flash');
+  if (el) el.innerHTML = S.flash.html;
+  else { const t = document.createElement('div'); t.innerHTML = S.flash.html; setStatus(t.textContent.trim(), 'info'); }
+  S.flash = null;
+}
 // Two-click confirm for anything that cannot be quietly undone: the first
 // click arms the button for four seconds.
 document.addEventListener('click', async (ev) => {
   const tab = ev.target.closest('#tabs [data-tab]');
-  if (tab) { await goTab(PANEL_OF[tab.dataset.tab] || tab.dataset.tab); S.creating = false; render(); workflowFocusTab(tab.dataset.tab); return; }
+  if (tab) { await goTab(PANEL_OF[tab.dataset.tab] || tab.dataset.tab); S.creating = false; render(); window.scrollTo({ top: 0 }); return; }  // a tab opens at its top, tabs in view
   const b = ev.target.closest('[data-act]');
   if (!b || b.disabled) return;
   if (b.dataset.confirm && !b.dataset.armed) {
@@ -8021,18 +8776,39 @@ document.addEventListener('click', async (ev) => {
   // program of the row it sits on. Later steps (a dialog's Save) keep it.
   if (companyScope()) {
     const pg = ctxProgram(b.dataset);
-    if (pg && pg !== S.programId) { S.programId = pg; if ($('programSel')) $('programSel').value = pg; }
+    if (pg && pg !== S.programId) { S.programId = pg; }
   }
   b.disabled = true;
+  // A press says it is working, on the button itself (Blake 2026-12-15).
+  const label = b.textContent;
+  if (b.dataset.busy) { b.textContent = b.dataset.busy; b.setAttribute('aria-busy', 'true'); }
+  // On People and Overview a pressed row stays where it is for this visit,
+  // and the line above the list says what the press did.
+  const lineTab = ['home', 'people'].includes(S.tab);
+  // A press that lands after the person moved on says so in the status bar
+  // only; the line belongs to the place it was pressed.
+  const pressedOn = S.tab;
+  const stillHere = () => S.tab === pressedOn;
+  const retry = b.dataset.act === 'pressed-retry' ? S.pressed : null;
+  if (lineTab && b.dataset.keep) (S.kept ||= new Set()).add(b.dataset.keep);
   try {
+    S.pressedUndo = null;
     const msg = await fn({ ...b.dataset });
     if (typeof msg === 'string') {
+      if (lineTab && stillHere()) S.pressed = { ok: true, msg, undo: S.pressedUndo || null };
       setStatus(msg, 'pos', 5000);
       await reload();
-      if (S.flash) { const el = $(S.flash.el); if (el) el.innerHTML = S.flash.html; S.flash = null; }
+      // A link the press could not email goes where the person is looking.
+      if (S.flash) showFlash();
     }
   } catch (e) {
     setStatus(friendly(e), 'neg');
+    if (lineTab && stillHere()) {
+      const { act: _a, busy: _b, ...data } = b.dataset;
+      const act = retry ? retry.act : b.dataset.act;
+      S.pressed = { ok: false, msg: friendly(e), act: e?.noRetry || NO_RETRY.has(act) ? null : act, data: retry ? retry.data : data };
+      if (!RELOAD_AFTER_FAILURE.has(b.dataset.act)) render();
+    }
     // A send that FAILED may still have left an attempt on file -- that is
     // what `unknown` means, and the row must stop offering Send over stale
     // data, or the person clicks again at a payment that may already have
@@ -8041,8 +8817,12 @@ document.addEventListener('click', async (ev) => {
     if (RELOAD_AFTER_FAILURE.has(b.dataset.act)) {
       try { await reload(); } catch { /* the message above is already shown */ }
     }
+    // A failure can still leave something to show (an invite's link to send
+    // by hand): it goes where the person is looking.
+    if (S.flash) showFlash();
   } finally {
     b.disabled = false;
+    if (b.dataset.busy && b.isConnected) { b.textContent = label; b.removeAttribute('aria-busy'); }
     // An action that finished its form (or failed after clearing it) must not
     // leave the modal sitting over the page: the dialog follows the state,
     // whether or not the action reloaded.
@@ -8057,7 +8837,7 @@ document.addEventListener('change', async (ev) => {
   const to = sel.value;
   // Like any People button, it works in the program of the row it sits on.
   const pg = ctxProgram({ id: sel.dataset.id });
-  if (pg && pg !== S.programId) { S.programId = pg; if ($('programSel')) $('programSel').value = pg; }
+  if (pg && pg !== S.programId) { S.programId = pg; }
   sel.disabled = true;
   try {
     const msg = await A['prospect-assign']({ id: sel.dataset.id, to });
@@ -8216,12 +8996,28 @@ document.addEventListener('change', async (ev) => {
 // nothing is open any more, so the state that opened it is cleared too.
 $('afDialog')?.addEventListener('close', () => { if (S.dlgKey) { closeDialogState(); S.dlgKey = null; render(); } });
 $('afDialog')?.addEventListener('click', (ev) => { if (ev.target === $('afDialog')) $('afDialog').close(); });
-async function setProgram(id) { await flushProgramSave(); S.programId = id; if ($('programSel')) $('programSel').value = id; S.creating = false; S.shareAll = false; S.affTool = null; S.lookup = null; S.tplDraft = null; S.custTplDraft = null; await loadProgramData(); render(); }
-$('programSel').addEventListener('change', (e) => setProgram(e.target.value));
+async function setProgram(id) { await flushProgramSave(); S.programId = id; S.creating = false; S.shareAll = false; S.affTool = null; S.lookup = null; S.tplDraft = null; S.custTplDraft = null; await loadProgramData(); render(); }
+// The header switcher changes what the page SHOWS. A program picked there is
+// also the one Share and Settings open on; "All programs" leaves them on the
+// program they last showed, with their own picker.
+function syncLens(id) {
+  S.lens = id && id !== ALL && S.programs.some((x) => x.id === id) ? id : ALL_LENS;
+  const sel = $('programSel'); if (sel) sel.value = S.lens;
+}
+async function setLens(v) {
+  S.lens = v || ALL_LENS; S.person = null; S.kept = new Set(); S.pressed = null; S.dmCopied = new Set();
+  if (S.lens !== ALL_LENS && S.lens !== S.programId) {
+    if (companyScope()) S.programId = S.lens;
+    else { paintSkeleton(S.tab); await setProgram(S.lens); return; }
+  }
+  render();
+}
+$('programSel').addEventListener('change', (e) => setLens(e.target.value));
 $('btnNewProgram').addEventListener('click', () => A['new-program']());
 // A typed address survives the line drawing itself again (a late read, a
 // refresh): it is kept per card until it is used.
 document.addEventListener('input', (e) => {
+  if (['cpSubject', 'cpHeading', 'cpBody', 'cpCta'].includes(e.target?.id)) { clearTimeout(copyPreviewTimer); copyPreviewTimer = setTimeout(copyPreview, 500); }
   if (e.target?.id === 'laneEmail') S.laneEmailDraft = { k: e.target.dataset.k, v: e.target.value };
   if (e.target?.id === 'amSubject' || e.target?.id === 'amBody') {
     S.amDraft = { subject: $('amSubject')?.value ?? '', body: $('amBody')?.value ?? '' };
@@ -8230,6 +9026,12 @@ document.addEventListener('input', (e) => {
   }
 });
 let amPreviewTimer = null;
+// The email editor's scope: the dialog redraws for the row it now edits.
+document.addEventListener('change', (e) => {
+  if (e.target?.id !== 'cpScope' || !S.copyEdit) return;
+  S.copyScope = e.target.value === 'all' ? 'all' : 'program';
+  render(); setTimeout(copyPreview, 0);
+});
 // A saved message fills the composer.
 document.addEventListener('change', (e) => {
   if (e.target?.id !== 'amTpl' || !e.target.value) return;
@@ -8253,7 +9055,8 @@ try {
   const u = new URL(location.href);
   const done = u.searchParams.get('mcp_connected'); const failed = u.searchParams.get('mcp_error');
   if (done || failed) {
-    S.tab = 'comms'; S.commsTab = 'lane';
+    let back = null; try { back = sessionStorage.getItem('silo.affiliates.mailReturn'); sessionStorage.removeItem('silo.affiliates.mailReturn'); } catch { /* fine */ }
+    S.tab = ['home', 'people'].includes(back) ? back : 'comms'; S.commsTab = 'lane';
     u.searchParams.delete('mcp_connected'); u.searchParams.delete('mcp_error');
     history.replaceState(null, '', u.pathname + u.search + u.hash);
     setStatus(done ? 'Connected. SILO sends outreach from your mailbox now.' : 'That sign-in did not finish. Press Connect to try again.', done ? 'pos' : 'neg', done ? 6000 : 0);
