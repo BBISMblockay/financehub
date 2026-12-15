@@ -809,8 +809,29 @@ jobs:
       - name: Development-store orders, HTTP errors and the payouts skip
         run: node scripts/tests/shopify-dev-store-orders.test.mjs
 
+      # One Shopify sentence carries two different refusals: a scope the STORE
+      # never granted (a reconnect fixes it, so it still fails the run) and an
+      # approval the APP does not hold (nothing here resolves it, so it must
+      # not). Telling them apart is what keeps a first import from being left
+      # pending for ever -- and keeps the log from naming the wrong cause.
+      - name: ShopifyQL refusals - missing scope vs unapproved app
+        run: node scripts/tests/shopifyql-refusal.test.mjs
+
+      - name: ShopifyQL refusals - mutations must fail the suite
+        run: |
+          set -u
+          for m in anydenial alwaysscope alwaysapp dropflag; do
+            out="$(QL_REFUSAL_MUTATION="$m" node scripts/tests/shopifyql-refusal.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              echo "::error::mutation $m did not fail the suite"; echo "$out"; exit 1
+            fi
+            if [ "$rc" -ne 1 ]; then
+              echo "::error::mutation $m is no longer applied (exit $rc)"; echo "$out"; exit 1
+            fi
+          done
+          echo "all four mutations fail the suite"
+
       # Unmapped + no typed default -> the Shopify store's name, never skipped.
-      - name: Shopify store-name sales fallback
         run: node scripts/tests/shopify-store-name-fallback.test.mjs
 
       # A history import deletes only the window it re-imports, resumes the

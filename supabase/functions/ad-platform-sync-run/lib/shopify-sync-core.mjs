@@ -3494,6 +3494,41 @@ export function isThrottleError(errors) {
   });
 }
 
+/** The scopes a ShopifyQL refusal says we do not have, or null.
+ *
+ * Shopify answers a ShopifyQL query the app has no `read_reports` grant for
+ * with a plain `Access denied for shopifyqlQuery field. Required access:
+ * `read_reports` access scope.` -- a permission we were never given, not a
+ * fault and not something a retry fixes. Measured 2026-12-15 on the public
+ * app's own first import: three ShopifyQL steps refused, the stage exited 1,
+ * and the bootstrap job then retried the whole storefront stage five times
+ * and was left `pending` forever, so the import never reported done. #1653
+ * made the same call for payouts (402/403 is a skip, not a raise); this is
+ * that rule for ShopifyQL.
+ *
+ * Reads the scopes out of the message rather than assuming `read_reports`,
+ * because the refusal names whatever it wants and the recorded reason has to
+ * be the one Shopify gave. Returns a deduplicated array of them, or [] for a
+ * refusal that names an access scope without naming which.
+ *
+ * DELIBERATELY NARROW: both "access denied" and "access scope" must be
+ * present. A denial that names no scope at all is NOT turned into a skip --
+ * that is an unexplained refusal and it should stay loud, because the one
+ * thing this must never do is quietly skip a step that is failing for a
+ * reason nobody has looked at. Returns null in that case, and for anything
+ * that is not a denial.
+ */
+export function shopifyqlMissingScopes(errOrMessage) {
+  const msg = String(errOrMessage?.message ?? errOrMessage ?? '');
+  // Both halves must be present: "access denied" alone is also how a
+  // throttled or malformed query can read in some wordings, and a message
+  // merely CONTAINING the word scope is not a refusal.
+  if (!/access denied/i.test(msg)) return null;
+  if (!/access scope/i.test(msg)) return null;
+  const named = [...msg.matchAll(/[`'"]([a-z_]+)[`'"]\s*access scope/gi)].map((m) => m[1]);
+  return [...new Set(named)];
+}
+
 /** How long to wait before retrying a throttled ShopifyQL query, in ms.
  *
  * Preference order, most-informed first:
@@ -3589,6 +3624,11 @@ export async function shopifyql(connection, query, { throttleTries = THROTTLE_TR
       const msg = errs.map((e) => e.message).join('; ');
       const err = new Error(`ShopifyQL transport error: ${msg}`);
       err.throttled = isThrottleError(errs);
+      // A permission we do not hold is not a failure of this run. Flagged
+      // here, at the one place a refusal is raised, so every caller sees it
+      // without matching on message text of its own.
+      const missing = shopifyqlMissingScopes(msg);
+      if (missing) { err.scope_missing = true; err.missing_scopes = missing; }
       // Distinguish "we gave up after N backoffs" from "it refused once".
       // Same message otherwise, and the two want different responses: the
       // first says the window is too big for the budget, the second says
@@ -3808,6 +3848,16 @@ export async function runSessionsSync(supabase, connection, { batchId, sinceDays
     catch (e2) { schema = { introspection_failed: e2.message || String(e2) }; }
     const detail = new Error(`${err.message || err} :: shopifyqlQuery schema = ${JSON.stringify(schema)}`);
     detail.schema = schema;
+    // Carried, not re-derived: this wrapper replaces the message, and a
+    // refusal that loses its flag here reads as an ordinary failure again.
+    if (err?.scope_missing) {
+      detail.scope_missing = true;
+      detail.missing_scopes = err.missing_scopes || [];
+    }
+    if (err?.throttled) {
+      detail.throttled = true;
+      detail.throttle_attempts = err.throttle_attempts ?? null;
+    }
     throw detail;
   }
 
@@ -4063,6 +4113,8 @@ export async function runLandingPagesSync(supabase, connection, {
         message: err?.message || String(err),
         throttled: Boolean(err?.throttled),
         throttle_attempts: err?.throttle_attempts ?? null,
+        scope_missing: Boolean(err?.scope_missing),
+        missing_scopes: err?.missing_scopes || null,
       };
       break;
     }
