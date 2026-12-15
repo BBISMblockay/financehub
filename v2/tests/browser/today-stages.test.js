@@ -28,9 +28,13 @@ const { createReporter } = require('../lib/assert');
 const R = createReporter('today-stages');
 
 const MUTATIONS = {
+  // The strip stretched to the column: on a wide screen labels ~60px tall.
+  stripstretch: ['/today-stages.js', "    if (strip) { s.setAttribute('width', SW); s.setAttribute('height', STRIP.h); }", ''],
+  // A sub-line above a strip node drawn across its late ring.
+  labelonring: ['/today-stages.js', "      if (strip && !below) { sy = p.y - r - 12; ly = sub ? sy - 15 : sy; }", ''],
   // The area panel never drawn: pressing Purchasing just filters stories.
-  nopanel: ['/today-canvas.js', '    if (S.loops[area] && STAGES()) {\n      if (!S.loopData[area]) runLoop(area);\n      box.appendChild(loopPanel(area));',
-    '    if (false) {\n      if (!S.loopData[area]) runLoop(area);\n      box.appendChild(loopPanel(area));'],
+  nopanel: ['/today-canvas.js', '    if (S.loops[area] && STAGES()) {\n      if (!S.loopData[area]) runLoop(area);\n      // the loop is the whole desk',
+    '    if (false) {\n      if (!S.loopData[area]) runLoop(area);\n      // the loop is the whole desk'],
   // The workspace's own loop ignored for the shipped one.
   nooverride: ['/today-canvas.js', '      if (!cur || (r.company_entity_id && !cur.company_entity_id)) S.loops[r.area_key] = r;',
     '      if (!cur) S.loops[r.area_key] = r;'],
@@ -276,6 +280,36 @@ const edgeCalls = (page) => page.evaluate(() => (window.__EDGE_CALLS__ || []).le
     await page.waitForFunction(() => !!document.querySelector('[data-area-focus="returns"]'));
     R.eq(await page.locator('.ts-area').count(), 0);
     R.eq(await text(page, '[data-area-focus="returns"] .tc-headline'), 'Nothing watches Returns yet.');
+
+    R.test('on a wide screen the strip keeps its size: labels read at text size, none cut off', async () => {});
+    await page.setViewportSize({ width: 2576, height: 1400 });
+    await page.waitForTimeout(150);
+    await press(page, '[data-area-focus] .tc-back');
+    await press(page, '.tr-ring [data-area="purchasing"]');
+    await page.waitForFunction(() => !!document.querySelector('.ts-loop--strip .ts-l'));
+    await page.waitForTimeout(400);
+    if (process.env.TODAY_STAGES_SHOTS) await page.screenshot({ path: require('path').join(process.env.TODAY_STAGES_SHOTS, 'stages-wide.png') });
+    const wide = await page.evaluate(() => {
+      const s = document.querySelector('.ts-loop--strip').getBoundingClientRect();
+      const ls = [...document.querySelectorAll('.ts-loop--strip .ts-l, .ts-loop--strip .ts-s')].map((t) => t.getBoundingClientRect());
+      const nums = [...document.querySelectorAll('.ts-loop--strip .ts-dot')].map((c) => c.getBoundingClientRect().height);
+      const rings = [...document.querySelectorAll('.ts-loop--strip .ts-dot, .ts-loop--strip .ts-late')].map((c) => c.getBoundingClientRect());
+      const hit = (a, b) => a.left < b.right - 1 && b.left < a.right - 1 && a.top < b.bottom - 1 && b.top < a.bottom - 1;
+      // a ring's box leaves out its stroke, so a label must clear it by 2px
+      const near = (a, b) => a.left < b.right + 2 && b.left < a.right + 2 && a.top < b.bottom + 2 && b.top < a.bottom + 2;
+      const crossRing = ls.filter((t) => rings.some((c) => near(t, c))).length;
+      let crossText = 0;
+      ls.forEach((a, i) => ls.forEach((b, j) => { if (i < j && hit(a, b)) crossText++; }));
+      return { crossRing, crossText, tallest: Math.max(...ls.map((r) => r.height)), out: ls.filter((r) => r.left < s.left - 1 || r.right > s.right + 1).length,
+        dot: Math.max(...nums) };
+    });
+    R.ok('label text stays text-sized (≤ 22px tall)', wide.tallest <= 22, JSON.stringify(wide));
+    R.eq(wide.out, 0, 'no label runs past the drawing');
+    R.eq(wide.crossRing, 0, 'no label crosses a stage ring');
+    R.eq(wide.crossText, 0, 'no two labels collide');
+    R.ok('a stage circle stays under 60px', wide.dot <= 60, JSON.stringify(wide));
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.waitForTimeout(150);
 
     R.test('on a phone the loop is a stepper and nothing overflows', async () => {});
     await page.setViewportSize({ width: 390, height: 844 });

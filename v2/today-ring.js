@@ -239,10 +239,15 @@
     // The workspace's logo is the centre of its own cycle. Its box is
     // sized to the ring's inside, and a wide wordmark keeps its shape.
     if (R.model.logo) {
-      var lw = Math.min(g.rx * 0.6, 240), lh = Math.min(g.ry * 0.62, 104);
+      // a badge, not a slab: a logo drawn on its own dark ground read as a black box
+      var lw = Math.min(g.rx * 0.45, 160), lh = Math.min(g.ry * 0.5, 64);
       var lgp = sv('g', { 'class': 'tr-logo', 'aria-label': (R.model.name || 'Workspace') + ' logo', role: 'img' });
+      var cid = 'tr-logo-clip';
+      var cp = sv('clipPath', { id: cid });
+      cp.appendChild(sv('rect', { x: g.cx - lw / 2, y: g.cy - lh / 2, width: lw, height: lh, rx: 12 }));
+      lgp.appendChild(cp);
       lgp.appendChild(sv('image', { href: R.model.logo, x: g.cx - lw / 2, y: g.cy - lh / 2, width: lw, height: lh,
-        preserveAspectRatio: 'xMidYMid meet' }));
+        preserveAspectRatio: 'xMidYMid meet', 'clip-path': 'url(#' + cid + ')' }));
       nodes.appendChild(lgp);
     } else if (R.model.name) {
       nodes.appendChild(sv('text', { x: g.cx, y: g.cy + 7, 'class': 'tr-co', style: 'text-anchor:middle' }, clip(R.model.name, 28)));
