@@ -331,6 +331,8 @@ const MUTATIONS = {
   peoplescope: ['/affiliates/studio.js', "  const company = companyScope();\n  if (!company && isAll()) return loadAllData(gen);", "  const company = false;\n  if (isAll()) return loadAllData(gen);"],
   peopletwice: ['/affiliates/studio.js', "  const allPeople = dropClosedRows(groupPeople(d.prospects, d.suppressions), S.programs.filter((y) => y.status === 'closed').map((y) => y.id));", '  const allPeople = d.prospects.map((x) => ({ key: x.id, x, rows: [x], programIds: [x.program_id], suppressed: x.status === \'suppressed\' }));'],
   // The short code's chip goes back to plain text; the one-press button is never drawn.
+  // The result banner goes back to sitting at the top of the page, out of view under a long list.
+  statusscrolls: ['/affiliates/index.html', '    #status.bcn-status { position: fixed;', '    #status.bcn-status { position: static;'],
   shortchipplain: ['/affiliates/studio.js', "(MANAGE && c.status === 'active' && codeStoreTag(c)\n", "(false\n"],
   fillallnone: ['/affiliates/studio.js', "${MANAGE && shortCodes.length ? btn(", "${false ? btn("],
   brandnotcounted: ['/affiliates/studio.js', " && !byShop[d]?.brand_discount_id);", ");"],
@@ -1019,6 +1021,14 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       await sh.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'create_shopify_codes'), null, { timeout: 5000 }).catch(() => {});
       const made = await sh.evaluate(() => (window.__EDGE_CALLS__ || []).map((c) => c.body).find((b) => b?.action === 'create_shopify_codes'));
       R.eq(made?.code_ids, ['c1'], 'that press asks SILO to add the short code to the rest');
+      // The press's result is in view wherever the page was scrolled to: the
+      // banner used to sit at the top and scroll away (Blake 2026-12-16).
+      await sh.setViewportSize({ width: 1280, height: 360 });
+      await sh.evaluate(() => { window.scrollTo(0, document.documentElement.scrollHeight); document.querySelector('.silo-main')?.scrollTo?.(0, 1e6); });
+      R.ok('the page really is scrolled for this check', await sh.evaluate(() => window.scrollY > 0 || (document.querySelector('.silo-main')?.scrollTop || 0) > 0));
+      await sh.waitForFunction(() => { const el = document.getElementById('status'); return el && !el.hidden && el.textContent.trim(); }, null, { timeout: 5000 }).catch(() => {});
+      const inView = await sh.evaluate(() => { const el = document.getElementById('status'); if (!el || el.hidden) return false; const r = el.getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight; });
+      R.ok('a press\'s result stays in view after scrolling', inView);
       await sh.close();
     }
     if (process.env.UNIFY_SHOT) {

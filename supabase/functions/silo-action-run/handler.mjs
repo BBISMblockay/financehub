@@ -2863,6 +2863,31 @@ async function recoverUnknownAction({ actionId, caller, admin, fetchImpl, now, u
   });
 }
 
+/**
+ * Proof of a send, read with what the VENDOR promises. Some send tools answer
+ * with a message id and nothing else -- Gmail's send_message returns
+ * { id, threadId } and no label -- and SILO's generic rule refuses an id that
+ * never said "sent", because a saved draft has one too. A vendor whose send
+ * tool returns an id ONLY once the message has gone says so as DATA:
+ * silo_mcp_catalog.sent_on_id names those tools. For them that id is the
+ * proof. A denial (draft, queued...) still wins: only the "id but no word"
+ * refusal is ever lifted, and only for a tool the catalog names.
+ */
+export async function vendorSendProof(admin, connection, toolName, proof) {
+  if (proof?.ok || !proof?.unaffirmedId || !connection?.id) return proof;
+  try {
+    const { data: conn } = await admin.from('silo_mcp_connections').select('catalog_slug').eq('id', connection.id).maybeSingle();
+    if (!conn?.catalog_slug) return proof;
+    const { data: vendor } = await admin.from('silo_mcp_catalog').select('sent_on_id').eq('slug', conn.catalog_slug).maybeSingle();
+    if (!(vendor?.sent_on_id || []).includes(toolName)) return proof;
+    return { ok: true, messageId: proof.unaffirmedId, affirmed: `${toolName} returns an id only once the message is sent` };
+  } catch (e) {
+    // Unreadable is "not promised": the send stays unconfirmed, never assumed.
+    console.error('[silo-action-run] vendor send proof', e?.message);
+    return proof;
+  }
+}
+
 async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, userId }) {
   const detail = action.detail || {};
   const toolName = String(detail.tool_name || '').trim();
@@ -3013,7 +3038,7 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
   // provider message id under a result that does not deny the send counts.
   // Anything else leaves the attempt unconfirmed: the purchase order stays
   // where it was and a person is asked to check the mailbox.
-  const proof = outcome.proof || { ok: false, reason: 'the server returned nothing SILO could read as proof' };
+  const proof = await vendorSendProof(admin, connection, toolName, outcome.proof || { ok: false, reason: 'the server returned nothing SILO could read as proof' });
   if (!proof.ok) {
     await admin.rpc('silo_action_run_settle', {
       p_run_id: runId,
@@ -3172,7 +3197,7 @@ async function sendAffiliateMessage({ action, caller, admin, fetchImpl, now, use
     }, 502);
   }
 
-  const proof = outcome.proof || { ok: false, reason: 'the server returned nothing SILO could read as proof' };
+  const proof = await vendorSendProof(admin, connection, toolName, outcome.proof || { ok: false, reason: 'the server returned nothing SILO could read as proof' });
   if (!proof.ok) {
     await settleRow('unknown', { error: `not confirmed as sent: ${proof.reason}` });
     await settleRun('error', { error: `not confirmed as sent: ${proof.reason}`, result: { via: connection.label, tool: toolName } });
@@ -3290,7 +3315,7 @@ async function sendOutreachEmail({ action, caller, admin, fetchImpl, now, userId
     }, 502);
   }
 
-  const proof = outcome.proof || { ok: false, reason: 'the server returned nothing SILO could read as proof' };
+  const proof = await vendorSendProof(admin, connection, toolName, outcome.proof || { ok: false, reason: 'the server returned nothing SILO could read as proof' });
   if (!proof.ok) {
     await settle('error', { error: `not confirmed as sent: ${proof.reason}`, result: { via: connection.label, tool: toolName } });
     return reply({
