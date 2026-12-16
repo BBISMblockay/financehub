@@ -194,4 +194,53 @@ console.log('Klaviyo channel checks passed');
     assert.equal(a.channel,'Snapchat Ads','the order landing upgrades a single untagged-medium Snap visit');
     assert.equal(a.evidence_type,'single_visit_plus_order_landing');
   }
+  // THE UNTAGGED SNAP CLICK, which is most of them. Snapchat appends `ScCid` to the
+  // destination URL of every ad click and opens the link in its own in-app browser, which
+  // sends no referrer -- so with no UTM on the campaign the visit carries no usable source at
+  // all (Direct at best, more often nothing) and the only evidence left is that click id in
+  // the order's own landing page.
+  {
+    const v={id:'v1',occurredAt:'2026-09-21T10:00:00Z',landingPage:'https://shop.test/c/caps',utmParameters:{},__typename:'CustomerVisit'};
+    const o={id:'gid://shopify/Order/9',name:'#9',createdAt:'2026-09-21T12:00:00Z',sourceName:'web',
+      customerJourneySummary:{ready:true,firstVisit:v,lastVisit:v,moments:{nodes:[v],pageInfo:{hasNextPage:false}}}};
+    assert.equal(allocate(o,{landing_path:'/c/caps',tracking:{}}).channel,'Unattributed','without the click id a sourceless visit credits nothing');
+    const a=allocate(o,{landing_path:'/c/caps',tracking:{sccid:'present'}});
+    assert.equal(a.channel,'Snapchat Ads','a stored Snap click id credits the click that carried no UTM');
+    assert.equal(a.evidence_type,'single_visit_plus_order_landing');
+    // And where Shopify captured no visit at all, the same evidence is a first-touch fallback
+    // rather than nothing: `Unattributed` is what a dropped click id looks like.
+    const none={...o,customerJourneySummary:{ready:true,firstVisit:null,lastVisit:null,moments:{nodes:[],pageInfo:{hasNextPage:false}}}};
+    assert.equal(allocate(none,{landing_path:'/c/caps',tracking:{}}).channel,'Unattributed');
+    const f=allocate(none,{landing_path:'/c/caps',tracking:{sccid:'present'}});
+    assert.equal(f.channel,'Snapchat Ads');
+    assert.equal(f.assignment,'first_touch_fallback');
+    // A link carrying another platform's click id was that platform's click first. Google is
+    // above Snap in rawClassification for the same reason the UTM rules are above the referral
+    // rule: the stronger, earlier identifier wins.
+    assert.equal(allocate(o,{landing_path:'/c/caps',tracking:{sccid:'present',gclid:'present'}}).channel,'Google Ads');
+  }
+  // THE MULTI-VISIT CASE, which is the one the order-level evidence can never reach: the raw
+  // landing upgrade applies only where the journey holds ONE visit, so a Meta visit followed by
+  // an untagged Snap ad click credited Meta however loudly the order's own landing page said
+  // Snapchat. The click id now rides on the VISIT, which has a timestamp, so it takes part in
+  // last-non-direct like any other touch.
+  {
+    const meta={id:'v1',occurredAt:'2026-09-20T10:00:00Z',landingPage:'https://shop.test/a',utmParameters:{source:'facebook',medium:'paid_social'},__typename:'CustomerVisit'};
+    const snap={id:'v2',occurredAt:'2026-09-21T10:00:00Z',landingPage:'https://shop.test/c/caps',utmParameters:{},sccid:'present',__typename:'CustomerVisit'};
+    const o={id:'gid://shopify/Order/10',name:'#10',createdAt:'2026-09-21T12:00:00Z',sourceName:'web',
+      customerJourneySummary:{ready:true,firstVisit:meta,lastVisit:snap,moments:{nodes:[meta,snap],pageInfo:{hasNextPage:false}}}};
+    const a=allocate(o,{landing_path:'/c/caps',tracking:{sccid:'present'}});
+    assert.equal(a.channel,'Snapchat Ads','the later untagged Snap click is the last non-direct touch');
+    assert.equal(a.evidence_type,'shopify_journey','and it is credited as a timestamped visit, not as order landing evidence');
+    assert.equal(a.visit_id,'v2');
+    // Without the id on the visit the same journey credits Meta, which is what shipped before.
+    assert.equal(allocate({...o,customerJourneySummary:{...o.customerJourneySummary,
+      firstVisit:meta,lastVisit:{...snap,sccid:undefined},moments:{nodes:[meta,{...snap,sccid:undefined}],pageInfo:{hasNextPage:false}}}},
+      {landing_path:'/c/caps',tracking:{}}).channel,'Meta Ads');
+    // Snap's own tag with the medium dropped is `Other Tagged` on its own; beside the click id it
+    // is the Snap click it plainly is.
+    assert.equal(classify({utmParameters:{source:'snapchat'},sccid:'present'}).channel,'Snapchat Ads');
+    // Another platform's tag beside the click id stays that platform's.
+    assert.equal(classify({utmParameters:{source:'facebook',medium:'paid_social'},sccid:'present'}).channel,'Meta Ads');
+  }
 }

@@ -1,7 +1,8 @@
-// v1.2 (2026-12-16): Snapchat classifies as its own channel. Stored allocations carry this
-// string, so it is how a Snap order credited under the old rules can be told from one credited
-// under these -- nothing branches on it, it is a record.
-export const MODEL_VERSION = 'silo-last-non-direct-v1.2';
+// v1.3 (2026-12-16): Snapchat classifies as its own channel, and a stored `ScCid` in an
+// order's own landing evidence credits a Snap ad click that carried no UTM at all. Stored
+// allocations carry this string, so it is how an order credited under older rules can be told
+// from one credited under these -- nothing branches on it, it is a record.
+export const MODEL_VERSION = 'silo-last-non-direct-v1.3';
 const DAY = 86400000;
 export const WINDOWS = [7,14,30,60];
 const ignoreHosts = /(^|\.)(paypal\.com|shopify\.com|shop\.app|klarna\.com|affirm\.com|afterpay\.com|shopifypay\.com)$/;
@@ -47,6 +48,14 @@ export function classify(v, {ownHosts=[]}={}) {
   // snapchat. `sourceType==='AD'` counts as the paid evidence too: Shopify says AD on every Snap
   // ad click measured, and a dropped or oddly spelled medium should not cost the row its revenue.
   if(/^(snapchat|snap)([-_]?ads)?$/.test(s)&&(/paid|cpc|ppc/.test(m)||type==='AD'))return result('Snapchat Ads','Explicit Snapchat paid UTM');
+  // The same Snap click id, on the VISIT rather than the order. A visit carries a timestamp, so
+  // this one takes part in last-non-direct properly instead of relying on the order-level raw
+  // landing evidence, which only ever reaches a journey of ONE visit -- an untagged Snap click
+  // that arrives after an earlier Meta visit was invisible until this rule. Below the UTM rules
+  // above it: a link tagged for another platform was that platform's click first.
+  // Snap's OWN tag beside the click id counts too: `utm_source=snapchat` with the medium dropped
+  // is `Other Tagged`, which only the single-visit upgrade could ever rescue.
+  if(v.sccid&&(!s||/^(snapchat|snap)([-_]?ads)?$/.test(s)))return result('Snapchat Ads','Snapchat click identifier on the visit');
   if(/^(bing|microsoft|microsoftads)$/.test(s)&&/paid|cpc|ppc/.test(m))return result('Microsoft Ads','Explicit Microsoft paid UTM');
   if(s==='shopify_email'&&m==='email')return result('Shopify Email','Explicit Shopify email UTM');
   if(/sms/.test(m))return result('SMS — Other','SMS medium; provider not mapped');
@@ -81,6 +90,13 @@ function rawClassification(raw) {
   const t=tracking(raw?.tracking),s=(t.utm_source||t.tw_source||'').toLowerCase();
   if(t.gclid||t.gbraid||t.wbraid||s==='google'&&(t.tw_adid||t.tw_campaign))return {channel:'Google Ads',source:'google',medium:'paid',campaign:t.utm_campaign||t.gad_campaignid||t.tw_campaign||'',ad:t.tw_adid||'',adset:'',reason:'Google click/campaign identifier in order landing evidence'};
   if((t.fbadid||t.tw_adid)&&/^(facebook|fb|instagram|ig|meta)$/.test(s))return {channel:'Meta Ads',source:s,medium:'paid',campaign:t.utm_campaign||t.campaign_id||t.utm_id||'',ad:t.fbadid||t.tw_adid||t.ad_id||'',adset:t.adset_id||t.utm_term||'',reason:'Meta ad identifier and source in order landing evidence'};
+  // Snapchat appends `ScCid` to the destination URL of every ad click, so its presence in
+  // the order's own landing evidence is proof of a Snap ad click the way `gclid` is proof of
+  // a Google one -- and it is the ONLY proof for an untagged campaign, because Snapchat's
+  // in-app browser sends no referrer and the visit arrives looking Direct. Below Google and
+  // Meta deliberately: a link carrying another platform's click id was that platform's click
+  // first, and a Snap-shared Meta link is the case already measured.
+  if(t.sccid)return {channel:'Snapchat Ads',source:t.utm_source||'snapchat',medium:t.utm_medium||'paid',campaign:t.utm_campaign||t.utm_id||'',ad:t.ad_id||'',adset:t.adset_id||'',reason:'Snapchat click identifier in order landing evidence'};
   const c=classify({utmParameters:{source:t.utm_source,medium:t.utm_medium,campaign:t.utm_campaign||t.utm_id,content:t.utm_content,term:t.utm_term}});
   return c.channel&&c.channel!=='Direct'?c:null;
 }

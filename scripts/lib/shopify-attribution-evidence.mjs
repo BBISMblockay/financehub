@@ -19,6 +19,15 @@ export function landingEvidence(value) {
     for (const [k,v] of u.searchParams) {
       if (allowedTracking.has(k.toLowerCase())) tracking[k.toLowerCase()] = v.slice(0,512);
       if (/^(gclid|gbraid|wbraid|fbclid|msclkid)$/.test(k)) tracking[k] = 'present';
+      // Snapchat appends `&ScCid=<uuid>` to the destination URL of EVERY ad click
+      // (developers.snap.com, Conversions API). It is therefore the one identifier a Snap
+      // click always carries, whether or not the advertiser tagged the link -- and Snapchat
+      // opens links in its own in-app browser, which sends no referrer, so an untagged Snap
+      // click otherwise reaches us looking Direct. Keyed lowercase because Snap's own
+      // spelling is mixed case and the readers of this object lowercase their keys; the
+      // VALUE is dropped, as with every other click id here, because the model needs to know
+      // only that the click happened.
+      if (/^sccid$/i.test(k)) tracking.sccid = 'present';
     }
     return { landing_path: u.pathname, tracking, landing_truncated: String(value || '').length >= 255 };
   } catch { return { landing_path: '', tracking: {}, landing_truncated: false }; }
@@ -26,7 +35,14 @@ export function landingEvidence(value) {
 export function sanitizeVisit(v) {
   if (!v?.id || v.__typename && v.__typename !== 'CustomerVisit') return null;
   const utm = v.utmParameters || {};
-  return { id:v.id, __typename:'CustomerVisit', occurredAt:v.occurredAt,
+  // `safeUrl` keeps origin+path and drops the query, so a visit's own parameters are gone by
+  // the time anything classifies it. That is deliberate for the rest of them -- the UTMs arrive
+  // separately, parsed by Shopify -- but it also dropped the ONE signal an untagged Snapchat ad
+  // click carries, and the order-level landing evidence only rescues a journey of a single
+  // visit. So the click id is lifted off each visit's landing page as a presence marker, with
+  // the uuid itself discarded exactly as in `landingEvidence()`.
+  const sccid = /[?&]sccid=/i.test(String(v.landingPage || '')) ? 'present' : undefined;
+  return { id:v.id, __typename:'CustomerVisit', occurredAt:v.occurredAt, ...(sccid ? {sccid} : {}),
     source: safeUrl(v.source).includes('://') ? safeUrl(v.source) : String(v.source || '').slice(0,256),
     sourceType:v.sourceType || null, landingPage:safeUrl(v.landingPage), referrerUrl:safeUrl(v.referrerUrl),
     utmParameters:Object.fromEntries(['source','medium','campaign','content','term'].map(k => [k,String(utm[k] || '').slice(0,512)])) };

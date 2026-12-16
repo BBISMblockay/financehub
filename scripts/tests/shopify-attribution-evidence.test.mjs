@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {collectDay,fetchJourney,fetchJourneys,fetchLandingSites,fetchSalesDay,validateDay,landingEvidence,dayRange,sanitizeDiscountCodes,planReuse,reusableEvidence} from '../lib/shopify-attribution-evidence.mjs';
+import {collectDay,fetchJourney,fetchJourneys,fetchLandingSites,fetchSalesDay,validateDay,landingEvidence,sanitizeVisit,dayRange,sanitizeDiscountCodes,planReuse,reusableEvidence} from '../lib/shopify-attribution-evidence.mjs';
 import {shopifyql,shopifyGraphql} from '../lib/shopify-sync-core.mjs';
 const day='2026-09-01',conn={id:'c',shop_domain:'test.myshopify.com'};
 const visit={id:'v1',__typename:'CustomerVisit',occurredAt:'2026-09-01T01:00:00Z',source:'https://facebook.com/?email=secret',utmParameters:{source:'facebook',medium:'paid'},landingPage:'https://shop.test/p?utm_contact=secret'};
@@ -14,6 +14,20 @@ assert.throws(()=>dayRange('2026-02-30','2026-03-01'));
 assert.throws(()=>dayRange('2026-01-01','2026-03-01'),/31/);
 assert.equal(dayRange(day,'2026-09-30').length,30);
 assert.deepEqual(landingEvidence('/p?utm_source=redo&utm_contact=secret&email=secret&gclid=private').tracking,{utm_source:'redo',gclid:'present'});
+// Snapchat appends `&ScCid=` to every ad click's destination URL in its OWN mixed-case
+// spelling, and it is the only identifier an untagged Snap campaign leaves behind. Dropping
+// it is how 13,644 swipes in one week produced 27 identifiable orders.
+assert.deepEqual(landingEvidence('/p?ScCid=7b3a7917-a82a-47e8-9728-e1b3b045abb2').tracking,{sccid:'present'},'Snap click id is kept, lowercased, value dropped');
+assert.deepEqual(landingEvidence('/p?sccid=abc&utm_source=snapchat&utm_medium=paid_social').tracking,{sccid:'present',utm_source:'snapchat',utm_medium:'paid_social'},'a lowercase spelling is kept too, beside the UTMs');
+assert.equal(landingEvidence('/p?ScCid=x').tracking.ScCid,undefined,'the mixed-case key is not stored a second time');
+// The same id on a VISIT's own landing page. `safeUrl()` drops the query, which is right for
+// everything Shopify parses out for us and wrong for this one -- and the order-level copy only
+// reaches a journey of a single visit.
+assert.equal(sanitizeVisit({id:'v1',__typename:'CustomerVisit',landingPage:'https://s.test/c?ScCid=7b3a7917'}).sccid,'present','a visit keeps the Snap click id as a marker');
+assert.equal(sanitizeVisit({id:'v1',__typename:'CustomerVisit',landingPage:'https://s.test/c?sccid=abc&utm_source=snapchat'}).sccid,'present','lowercase too');
+assert.equal(sanitizeVisit({id:'v1',__typename:'CustomerVisit',landingPage:'https://s.test/c'}).sccid,undefined,'a visit without one carries no key at all');
+assert.equal(sanitizeVisit({id:'v1',__typename:'CustomerVisit',landingPage:'https://s.test/sccid-guide'}).sccid,undefined,'a path that merely contains the word is not a click id');
+assert.equal(sanitizeVisit({id:'v1',__typename:'CustomerVisit',landingPage:'https://s.test/c?ScCid=7b3a7917'}).landingPage,'https://s.test/c','the landing page itself is still stripped of its query');
 assert.deepEqual(sanitizeDiscountCodes(['TEAM50',' TEAM50 ','',null,'PRESTON30']),['TEAM50','PRESTON30'],'codes are trimmed and de-duplicated');
 assert.deepEqual(sanitizeDiscountCodes(Array(25).fill().map((_,i)=>'C'+i)).length,20,'a code list is capped');
 assert.deepEqual(sanitizeDiscountCodes(sanitizeDiscountCodes(['X'])),['X'],'sanitizing twice is stable');
