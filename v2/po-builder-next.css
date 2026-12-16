@@ -1,0 +1,442 @@
+/**
+ * PO Builder (testing page) — the visual pass.
+ *
+ * Loaded AFTER po-workbench.css, which still carries the modals, the PO list
+ * drawer, the status badges and the line input behaviour. This file changes
+ * only how the page looks: one PO bar in place of the KPI band, the filter bar
+ * and the dark card header; the PO's own fields in a side drawer; and a lines
+ * table whose boxes appear on focus instead of on every cell.
+ *
+ * Nothing here changes what the page does. Line order, sorting, auto-save and
+ * every element id are the live page's.
+ */
+
+/* ---- The PO bar ---------------------------------------------------------
+   Replaces .bcn-kpi-band + .bcn-filter-bar + .bcn-card-header--dark. */
+
+.po-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  padding: 10px 14px;
+  background: var(--bcn-surface);
+  border-bottom: 1px solid var(--bcn-border);
+}
+
+.po-bar-id {
+  min-width: 0;
+  flex: 0 1 auto;
+}
+
+.po-bar-id h2 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: 1.25;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.po-bar-meta {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--bcn-ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.po-bar-meta .po-bar-sep { color: var(--bcn-ink-4); }
+.po-bar-meta .po-bar-v { color: var(--bcn-ink-2); font-weight: 500; }
+
+/* The arrival hint rides here on this page, so a PO whose shipments disagree
+   with its plan says so without opening the drawer. */
+.po-bar-meta .po-arrival-hint {
+  margin: 0;
+  font-size: 11px;
+}
+
+/* Inline stats. .bcn-card is a flex COLUMN in Beacon, so this strip states its
+   own direction (see beacon-table-and-card-traps). */
+.po-bar-stats {
+  display: flex;
+  flex-direction: row;
+  margin-left: auto;
+  flex-shrink: 0;
+}
+
+.po-bar-stat {
+  padding: 0 14px;
+  border-left: 1px solid var(--bcn-border);
+  text-align: right;
+  min-width: 92px;
+}
+
+.po-bar-stat .k {
+  font-family: var(--bcn-mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--bcn-ink-3);
+  display: block;
+}
+
+.po-bar-stat .v {
+  font-family: var(--bcn-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.25;
+  display: block;
+}
+
+.po-bar-stat .s {
+  display: block;
+  font-size: 10px;
+  color: var(--bcn-ink-4);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.po-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+  padding-left: 14px;
+  border-left: 1px solid var(--bcn-border);
+}
+
+/* The dark card header is gone, so the buttons that sat on it are ordinary
+   Beacon buttons in sentence case. */
+.po-bar-actions .bcn-btn,
+.po-lines-toolbar .bcn-btn {
+  height: 28px;
+  font-size: 12px;
+  font-family: var(--bcn-font);
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+@media (max-width: 1180px) {
+  .po-bar { flex-wrap: wrap; row-gap: 10px; }
+  .po-bar-stats { margin-left: 0; order: 3; width: 100%; }
+  .po-bar-stat:first-child { border-left: 0; padding-left: 0; }
+  .po-bar-actions { margin-left: auto; }
+}
+
+/* ---- The PO's own fields, as a side drawer ------------------------------
+   .po-header-card--collapsed is the page's existing class; here it means the
+   drawer is shut. expandHeader()/collapseHeader() are untouched. */
+
+.po-builder-main .po-header-card {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 70;
+  width: min(440px, 94vw);
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  border: 0;
+  border-left: 1px solid var(--bcn-border-strong);
+  border-radius: 0;
+  background: var(--bcn-surface);
+  box-shadow: -8px 0 32px rgba(0, 0, 0, 0.14);
+  transform: translateX(0);
+  transition: transform 0.2s ease;
+  overflow: hidden;
+}
+
+.po-builder-main .po-header-card.po-header-card--collapsed {
+  transform: translateX(105%);
+  /* Off screen is not out of the tab order: without this, tabbing from the PO
+     bar walks into fields and a Save button nobody can see. */
+  visibility: hidden;
+}
+
+/* The live page hides the body to collapse the card; the drawer slides the
+   whole panel instead, so the body stays laid out. */
+.po-builder-main .po-header-card--collapsed .bcn-card-body { display: flex; }
+
+.po-builder-main .po-header-card .bcn-card-header {
+  flex-shrink: 0;
+  background: var(--bcn-surface);
+  color: var(--bcn-ink);
+  border-bottom: 1px solid var(--bcn-border);
+  padding: 13px 16px;
+  flex-wrap: nowrap;
+}
+
+.po-builder-main .po-header-card .bcn-card-header h2 {
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.po-builder-main .po-header-card .bcn-card-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+}
+
+.po-builder-main .po-header-card .bcn-card-foot {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: flex-end;
+  gap: 7px;
+  border-top: 1px solid var(--bcn-border);
+  padding: 11px 16px;
+}
+
+/* One column of fields reads better in a 440px drawer than the page's grid. */
+.po-header-card .po-fields-grid,
+.po-header-card .po-notes-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.po-header-card .po-notes-grid { grid-template-columns: 1fr; }
+
+.po-header-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(10, 16, 30, 0.46);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
+}
+
+.po-header-backdrop.is-open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+/* ---- Lines ------------------------------------------------------------- */
+
+.po-lines-card .bcn-card-header {
+  gap: 10px;
+  padding: 9px 12px;
+}
+
+.po-lines-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+}
+
+/* Beacon right-aligns every th and aligns no td, and the table is
+   table-layout:fixed — so both lines are needed or the word headers sit over
+   the wrong edge and the numbers under them do not. */
+.bcn-table.po-lines-table th:not(.po-line-num-cell) { text-align: left; }
+.bcn-table.po-lines-table th.po-line-num-cell,
+.bcn-table.po-lines-table td.po-line-num-cell { text-align: right; }
+
+.bcn-table.po-lines-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  background: var(--bcn-sunken);
+}
+
+/* The wall of boxes: a cell shows its border only when it is being used. */
+.po-lines-table .po-line-input {
+  border-color: transparent;
+  background: transparent;
+  padding: 0 6px;
+  transition: border-color 0.1s ease, background 0.1s ease;
+}
+
+.po-lines-table tr:hover .po-line-input { border-color: var(--bcn-border); }
+
+.po-lines-table .po-line-input:hover { border-color: var(--bcn-border-strong); }
+
+.po-lines-table .po-line-input:focus {
+  border-color: var(--bcn-accent);
+  background: var(--bcn-surface);
+  box-shadow: 0 0 0 1px var(--bcn-accent) inset;
+}
+
+.po-lines-table .po-line-input--notes { color: var(--bcn-ink-3); }
+
+/* A number is mono and right-aligned wherever it appears, an editor or not. */
+.bcn-table.po-lines-table .td-total {
+  background: transparent;
+  font-weight: 600;
+}
+
+/* Row actions: a save dot that is always there, and one ⋯ that opens the rest.
+   Never display:flex on a <td> — it drops out of border-collapse. */
+.po-lines-table td.po-line-act-cell { position: relative; }
+
+.po-line-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 4px;
+  flex-wrap: nowrap;
+}
+
+.po-line-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--bcn-border-strong);
+  flex-shrink: 0;
+}
+
+.po-line-dot.is-saving { background: var(--bcn-warn); }
+.po-line-dot.is-saved { background: var(--bcn-pos); }
+.po-line-dot.is-error { background: var(--bcn-neg); }
+
+.po-line-more {
+  opacity: 0;
+  transition: opacity 0.1s ease;
+}
+
+.po-lines-table tr:hover .po-line-more,
+.po-line-act-cell:focus-within .po-line-more,
+.po-line-act-cell.is-open .po-line-more { opacity: 1; }
+
+.po-line-menu {
+  display: none;
+  position: absolute;
+  top: 100%;
+  right: 8px;
+  z-index: 20;
+  min-width: 148px;
+  padding: 5px;
+  background: var(--bcn-surface);
+  border: 1px solid var(--bcn-border-strong);
+  border-radius: var(--bcn-radius);
+  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.16);
+}
+
+.po-line-act-cell.is-open .po-line-menu { display: block; }
+/* On the last rows the menu would open past the scroller's edge and under the
+   sticky totals row, so it flips above the button instead. */
+.po-line-act-cell.is-up .po-line-menu { top: auto; bottom: 100%; }
+
+/* A hover-only control does not exist on a touch screen. */
+@media (hover: none) {
+  .po-line-more { opacity: 1; }
+}
+
+.po-line-menu .bcn-btn {
+  display: flex;
+  width: 100%;
+  justify-content: flex-start;
+  border: 0;
+  background: transparent;
+  height: 28px;
+  padding: 0 8px;
+  font-family: var(--bcn-font);
+  font-size: 12px;
+  letter-spacing: 0;
+  text-transform: none;
+}
+
+.po-line-menu .bcn-btn:hover { background: var(--bcn-sunken); }
+.po-line-menu .bcn-btn--danger { color: var(--bcn-neg); }
+
+/* Totals follow you down a long PO. */
+.po-lines-table tfoot td {
+  position: sticky;
+  bottom: 0;
+  z-index: 2;
+  background: var(--bcn-band);
+  color: var(--bcn-band-ink);
+  border: 0;
+  font-family: var(--bcn-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.po-lines-table tfoot td.po-line-num-cell { text-align: right; }
+
+/* A date column needs 108px or the value wraps and sets the row height; the
+   lines table has none, but the drawer's date fields do. */
+.po-header-card input[type="date"] { min-width: 108px; }
+
+/* ---- Fixes from the first browser check -------------------------------- */
+
+/* The meta line truncates, so anything that must stay whole says so. A pill
+   inside a truncating span is the trap from beacon-table-and-card-traps. */
+.po-bar-meta > * { flex-shrink: 0; }
+.po-bar-meta .status-badge { flex-shrink: 0; }
+
+.po-bar-meta .po-arrival-hint {
+  margin: 0;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--bcn-border-strong);
+  font-family: var(--bcn-mono);
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--bcn-ink-2);
+  white-space: nowrap;
+}
+
+.po-bar-meta .po-arrival-hint--late {
+  border-color: var(--bcn-warn);
+  background: var(--bcn-warn-soft, transparent);
+  color: var(--bcn-warn);
+}
+
+/* Column widths for this page. The live page gives Type 82px, which wraps
+   "Youth Tees" onto two lines and so sets the height of every row; and it
+   gives UPC 110px whether or not anything carries one. table-layout is fixed,
+   so every column needs a real width and exactly one stays elastic (Title). */
+.po-lines-table th:nth-child(1), .po-lines-table td:nth-child(1) { width: 100px; }
+.po-lines-table th:nth-child(2), .po-lines-table td:nth-child(2) { width: auto; min-width: 136px; }
+.po-lines-table th:nth-child(3), .po-lines-table td:nth-child(3) { width: 86px; }
+.po-lines-table th:nth-child(4), .po-lines-table td:nth-child(4) { width: 128px; min-width: 128px; }
+.po-lines-table th:nth-child(5), .po-lines-table td:nth-child(5) { width: 84px; }
+.po-lines-table th:nth-child(6), .po-lines-table td:nth-child(6) { width: 74px; min-width: 74px; }
+.po-lines-table th:nth-child(7), .po-lines-table td:nth-child(7) { width: 74px; min-width: 74px; }
+.po-lines-table th:nth-child(8), .po-lines-table td:nth-child(8) { width: 68px; min-width: 68px; }
+.po-lines-table th:nth-child(9), .po-lines-table td:nth-child(9) { width: 70px; min-width: 70px; }
+.po-lines-table th:nth-child(10), .po-lines-table td:nth-child(10) { width: 100px; min-width: 100px; }
+.po-lines-table th:nth-child(11), .po-lines-table td:nth-child(11) { width: 110px; min-width: 96px; }
+.po-lines-table th:nth-child(12), .po-lines-table td:nth-child(12) { width: 56px; min-width: 56px; }
+
+/* The cells are tighter than the live page's 10px, which is what let twelve
+   columns fit the pane without a sideways scroll. */
+.bcn-table.po-lines-table th,
+.bcn-table.po-lines-table td { padding-left: 7px; padding-right: 7px; }
+
+/* A row is one line tall unless its own text needs more. */
+.bcn-table.po-lines-table td { padding-top: 5px; padding-bottom: 5px; }
+
+/* The identity block is the elastic one: the stats and actions are fixed, so
+   squeezing the PO's own line is what clipped the status badge. */
+.po-bar-id { flex: 1 1 auto; }
+
+.po-bar-meta {
+  flex-wrap: wrap;
+  overflow: visible;
+  row-gap: 4px;
+  white-space: normal;
+}
+
+/* po-workbench.css pins the matrix at 1280px, which is wider than the pane on
+   a 1440px screen with the sidebar open — so every hover or click that pulled
+   the row's ⋯ into view scrolled the Type column off the left. The twelve
+   columns above add up to about 1,040px, so that is the floor here. */
+.bcn-table.po-lines-table { min-width: 1040px; }
+
+/* Rows are one line tall now, so the text sits on the numbers' baseline. */
+.bcn-table.po-lines-table td { vertical-align: middle; }

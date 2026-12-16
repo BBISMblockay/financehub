@@ -1,0 +1,465 @@
+/**
+ * Shipments (testing page).
+ *
+ * The shipments and bookings tabs of PO Report, taken out from under the PO
+ * filters and drawn as ONE list: a booking is a parent row and the shipments
+ * riding on it are its children. Everything it reads and writes is what those
+ * tabs already read and write.
+ */
+
+body.v2-mirror--ship .silo-main {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+  background: var(--bcn-bg);
+}
+
+.ship-main {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+/* ---- Stats --------------------------------------------------------------- */
+
+.ship-stats {
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
+  background: var(--bcn-surface);
+  border-bottom: 1px solid var(--bcn-border);
+  padding: 9px 14px;
+}
+
+.ship-stat {
+  padding: 0 18px;
+  border-left: 1px solid var(--bcn-border);
+  min-width: 112px;
+}
+
+.ship-stat:first-child { border-left: 0; padding-left: 0; }
+
+.ship-stat .k {
+  display: block;
+  font-family: var(--bcn-mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--bcn-ink-3);
+}
+
+.ship-stat .v {
+  display: block;
+  font-family: var(--bcn-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.ship-stat .v.is-late { color: var(--bcn-neg); }
+.ship-stat .v.is-warn { color: var(--bcn-warn); }
+
+/* ---- Control bar --------------------------------------------------------- */
+
+.ship-bar {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+  padding: 9px 14px;
+  background: var(--bcn-surface);
+  border-bottom: 1px solid var(--bcn-border);
+}
+
+.ship-seg {
+  display: inline-flex;
+  border: 1px solid var(--bcn-border);
+  border-radius: var(--bcn-radius);
+  overflow: hidden;
+}
+
+.ship-seg button {
+  appearance: none;
+  border: 0;
+  border-right: 1px solid var(--bcn-border);
+  background: var(--bcn-surface);
+  color: var(--bcn-ink-3);
+  font-family: var(--bcn-font);
+  font-size: 12px;
+  font-weight: 600;
+  height: 28px;
+  padding: 0 12px;
+  cursor: pointer;
+}
+
+.ship-seg button:last-child { border-right: 0; }
+.ship-seg button.is-active { background: var(--bcn-ink); color: #fff; }
+
+.ship-search {
+  height: 28px;
+  min-width: 260px;
+  flex: 0 1 320px;
+  padding: 0 9px;
+  border: 1px solid var(--bcn-border);
+  border-radius: var(--bcn-radius);
+  background: var(--bcn-sunken);
+  font-family: var(--bcn-font);
+  font-size: 12px;
+  color: var(--bcn-ink);
+}
+
+.ship-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin-left: auto;
+}
+
+/* The two cards that used to stack above the list are counts you can press. */
+.ship-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid var(--bcn-border-strong);
+  border-radius: 999px;
+  background: var(--bcn-surface);
+  font-family: var(--bcn-font);
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--bcn-ink-2);
+  cursor: pointer;
+}
+
+.ship-chip[hidden] { display: none; }
+.ship-chip .ct {
+  font-family: var(--bcn-mono);
+  font-size: 10px;
+  background: var(--bcn-ink);
+  color: #fff;
+  border-radius: 999px;
+  padding: 1px 6px;
+}
+
+.ship-chip--warn { border-color: var(--bcn-warn); color: var(--bcn-warn); }
+.ship-chip--warn .ct { background: var(--bcn-warn); }
+.ship-chip--neg { border-color: var(--bcn-neg); color: var(--bcn-neg); }
+.ship-chip--neg .ct { background: var(--bcn-neg); }
+.ship-chip.is-active { background: var(--bcn-ink); border-color: var(--bcn-ink); color: #fff; }
+.ship-chip.is-active .ct { background: rgba(255, 255, 255, 0.25); }
+
+/* ---- The list ------------------------------------------------------------ */
+
+.ship-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--bcn-surface);
+}
+
+table.ship-table {
+  width: 100%;
+  min-width: 980px;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+
+/* Beacon right-aligns every th and aligns no td, so both lines are needed. */
+.ship-table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  text-align: left;
+  font-family: var(--bcn-mono);
+  font-size: 9px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  font-weight: 500;
+  color: var(--bcn-ink-3);
+  background: var(--bcn-sunken);
+  border-bottom: 1px solid var(--bcn-border);
+  padding: 8px 10px;
+  white-space: nowrap;
+}
+
+.ship-table th.num, .ship-table td.num {
+  text-align: right;
+  font-family: var(--bcn-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.ship-table td {
+  padding: 7px 10px;
+  border-bottom: 1px solid var(--bcn-border);
+  font-size: 12.5px;
+  vertical-align: middle;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* Every column has a real width and exactly one is elastic, because the table
+   is table-layout:fixed. A date needs 108px or it wraps and sets row height. */
+.ship-table th:nth-child(1), .ship-table td:nth-child(1) { width: auto; min-width: 230px; }
+.ship-table th:nth-child(2), .ship-table td:nth-child(2) { width: 190px; }
+.ship-table th:nth-child(3), .ship-table td:nth-child(3) { width: 132px; }
+.ship-table th:nth-child(4), .ship-table td:nth-child(4) { width: 112px; }
+.ship-table th:nth-child(5), .ship-table td:nth-child(5) { width: 164px; }
+.ship-table th:nth-child(6), .ship-table td:nth-child(6) { width: 86px; }
+.ship-table th:nth-child(7), .ship-table td:nth-child(7) { width: 112px; }
+
+.ship-row-booking td {
+  background: var(--bcn-sunken);
+  font-weight: 700;
+}
+
+.ship-row-ship td:first-child { padding-left: 30px; }
+.ship-row-ship:hover td { background: oklch(0.975 0.003 240); }
+
+[data-theme="dark"] .ship-row-ship:hover td { background: var(--bcn-sunken); }
+
+.ship-sub { color: var(--bcn-ink-3); font-weight: 400; }
+
+.ship-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: var(--bcn-mono);
+  font-size: 10px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--bcn-border-strong);
+  color: var(--bcn-ink-2);
+  background: var(--bcn-surface);
+  white-space: nowrap;
+}
+
+.ship-pill--move { border-color: var(--bcn-accent-border); background: var(--bcn-accent-soft); color: var(--bcn-accent); }
+.ship-pill--ok { border-color: var(--bcn-pos); background: var(--bcn-pos-soft); color: var(--bcn-pos); }
+.ship-pill--late { border-color: var(--bcn-neg); background: var(--bcn-neg-soft); color: var(--bcn-neg); }
+.ship-pill--warn { border-color: var(--bcn-warn); color: var(--bcn-warn); }
+
+/* A pill inside a truncating cell gets cut, so the date cell does not clip. */
+.ship-table td.ship-date-cell { overflow: visible; }
+
+.ship-act { opacity: 0; transition: opacity 0.1s ease; }
+.ship-table tr:hover .ship-act, .ship-table tr:focus-within .ship-act { opacity: 1; }
+/* A hover-only control does not exist on a touch screen, and the row itself is
+   the drill-in, so show every action where there is no hover. */
+@media (hover: none) {
+  .ship-act { opacity: 1; }
+}
+
+.ship-empty {
+  padding: 34px 16px;
+  text-align: center;
+  color: var(--bcn-ink-3);
+  font-size: 13px;
+}
+
+/* ---- Drawer -------------------------------------------------------------- */
+
+.ship-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: rgba(10, 16, 30, 0.46);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s ease;
+}
+
+.ship-backdrop.is-open { opacity: 1; pointer-events: auto; }
+
+.ship-drawer {
+  position: fixed;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 70;
+  width: min(520px, 96vw);
+  display: flex;
+  flex-direction: column;
+  background: var(--bcn-surface);
+  border-left: 1px solid var(--bcn-border-strong);
+  box-shadow: -8px 0 32px rgba(0, 0, 0, 0.14);
+  transform: translateX(105%);
+  transition: transform 0.2s ease;
+}
+
+.ship-drawer.is-open { transform: translateX(0); }
+
+.ship-drawer-head {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 13px 16px;
+  border-bottom: 1px solid var(--bcn-border);
+}
+
+.ship-drawer-head h2 { margin: 0; font-size: 14px; font-weight: 700; }
+
+.ship-drawer-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ship-steps { display: flex; flex-wrap: wrap; gap: 5px; }
+
+.ship-step {
+  appearance: none;
+  border: 1px solid var(--bcn-border);
+  background: var(--bcn-surface);
+  border-radius: 999px;
+  font-family: var(--bcn-font);
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--bcn-ink-3);
+  height: 26px;
+  padding: 0 11px;
+  cursor: pointer;
+}
+
+.ship-step.is-active { background: var(--bcn-ink); border-color: var(--bcn-ink); color: #fff; }
+
+.ship-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 10px;
+}
+
+.ship-grid--1 { grid-template-columns: 1fr; }
+
+.ship-field-label {
+  display: block;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--bcn-ink-3);
+  margin-bottom: 4px;
+}
+
+.ship-drawer input[type="date"] { min-width: 108px; }
+
+.ship-drawer-foot {
+  flex-shrink: 0;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 11px 16px;
+  border-top: 1px solid var(--bcn-border);
+}
+
+/* The drafted deliveries a connected AI left for a person to confirm. */
+.ship-draft {
+  border: 1px solid var(--bcn-warn);
+  border-radius: var(--bcn-radius);
+  padding: 11px 12px;
+  margin: 12px 14px 0;
+  background: var(--bcn-surface);
+}
+
+.ship-draft[hidden] { display: none; }
+.ship-draft h3 { margin: 0 0 7px; font-size: 12.5px; font-weight: 700; }
+.ship-draft-row {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 6px 0;
+  border-top: 1px solid var(--bcn-border);
+  font-size: 12.5px;
+}
+.ship-draft-row:first-of-type { border-top: 0; }
+.ship-draft-row .sp { flex: 1; min-width: 0; }
+
+/* ---- The product picker in the shipment drawer -------------------------- */
+
+.ship-pick {
+  border: 1px solid var(--bcn-border);
+  border-radius: var(--bcn-radius);
+  max-height: 320px;
+  overflow: auto;
+}
+
+.ship-pick-group { border-bottom: 1px solid var(--bcn-border); }
+.ship-pick-group:last-child { border-bottom: 0; }
+
+.ship-pick-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  background: var(--bcn-sunken);
+  font-size: 12.5px;
+}
+
+.ship-pick-tw {
+  appearance: none;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  font-family: var(--bcn-mono);
+  font-size: 11px;
+  color: var(--bcn-ink-3);
+  padding: 0;
+  width: 14px;
+}
+
+.ship-pick-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.ship-pick-head .ship-sub { margin-left: auto; }
+
+.ship-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px 5px 31px;
+  font-size: 12px;
+  border-top: 1px solid var(--bcn-border);
+  cursor: pointer;
+}
+
+.ship-pick-sku {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--bcn-mono);
+}
+
+.ship-pick-qty { width: 84px; height: 24px; flex-shrink: 0; }
+
+/* Flags on a drafted delivery: the press writes inventory, so an over-receipt
+   or a match to check has to read as a warning, not as another grey pill. */
+.ship-draft-row .ship-flag-check { border-color: var(--bcn-warn); color: var(--bcn-warn); }
+.ship-draft-row .ship-flag-over { border-color: var(--bcn-neg); color: var(--bcn-neg); }
+
+/* The lines behind a drafted delivery, opened before Confirm. */
+.ship-draft-lines { padding: 2px 0 12px; }
+.ship-draft-lines .bcn-table { width: 100%; }
+.ship-draft-lines .bcn-table th:not(.num) { text-align: left; }
+.ship-draft-lines .bcn-table td.num, .ship-draft-lines .bcn-table th.num { text-align: right; }
+.ship-draft-lines .ship-sub { display: block; }
+.ship-var-over { color: var(--bcn-neg); }
