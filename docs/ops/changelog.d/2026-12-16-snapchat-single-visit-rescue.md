@@ -1,17 +1,26 @@
 ## A one-visit Snapchat in-app click can be rescued by its own click id
 
-Snapchat opens links in its own in-app browser, which sends the referrer but loses the
-tags, so a tag-stripped ad click classifies `Snapchat Social — Unspecified`. That channel
+Snapchat opens links in its own in-app browser. It usually sends no referrer at all, and
+such a visit is `Direct`, which was always rescued. The remainder — measured at 6 orders
+in the 2026-12-16 window — is where Shopify did record `snapchat.com` as the visit's
+referrer or source with the tags lost, which classifies `Snapchat Social — Unspecified`. That channel
 was not in the list the single-visit order-landing upgrade may replace, so an order whose
 own landing evidence carried `ScCid` credited no ad money at all — the twin of the gap
 #1770 closes for TikTok, found while reviewing it.
 
-It is rescued by **Snapchat's own** click id alone (`rawC.channel === 'Snapchat Ads'`),
-not by the generic list. A channel that names a platform is a timestamped reading, and a
+It is rescued by **Snapchat's own evidence** (`rawC.channel === 'Snapchat Ads'`, so
+`ScCid` or Snapchat's own paid UTM), not by the generic list. A channel that names a platform is a timestamped reading, and a
 matching landing path does not establish that the order's landing evidence belongs to that
 visit — put in the generic list, a Google click id landing on the same path would take the
 visit. `MODEL_VERSION` → `silo-last-non-direct-v1.7`, which skips ahead of the two open
 PRs beside this one so that no merge order moves the version backwards.
+
+Two limits, stated rather than fixed: `Meta Social — Unspecified` stays in the generic
+list, so any raw channel still replaces it (long-standing, 16,000 orders a month, not this
+diff's to change); and an order landing carrying `ScCid` beside another platform's click id
+ranks that platform first, so the rescue does not fire and the order still credits no ad
+money — rare, and deciding it the other way would credit Snapchat for a link that was the
+other platform's click first.
 
 Affects orders synced from here on; the nightly re-covers about seven days, so older
 orders keep the channel they were stamped with until a re-decoration.

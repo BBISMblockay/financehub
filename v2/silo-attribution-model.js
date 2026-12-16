@@ -1,7 +1,10 @@
 // v1.7 (2026-12-16): a single-visit journey whose only visit is an untagged Snapchat referral is
-// rescued by Snapchat's own click id in the order's landing evidence. `Snapchat Social —
-// Unspecified` was not in the list of channels that upgrade, so such an order credited no ad money
-// at all -- the twin of the gap #1770 closed for TikTok, found while reviewing it. The number
+// rescued by Snapchat's own evidence in the order's landing. `Snapchat Social — Unspecified` was
+// not in the list of channels that upgrade, so such an order credited no ad money at all -- the
+// twin of the gap #1770 closed for TikTok, found while reviewing it. Snap's in-app browser OFTEN
+// sends no referrer, and such a visit is `Direct` and was always rescued; this is the measured
+// remainder where Shopify did record `snapchat.com` as the visit's referrer or source and the
+// tags were lost -- 6 such orders in the window measured 2026-12-16. The number
 // skips ahead of #1764 (v1.5, ChatGPT) and #1770 (v1.6, TikTok's click id), both open beside this
 // one, so that no merge order moves the version backwards; nothing branches on the string.
 //
@@ -112,7 +115,9 @@ function rawClassification(raw) {
   // Snapchat appends `ScCid` to the destination URL of every ad click, so its presence in
   // the order's own landing evidence is proof of a Snap ad click the way `gclid` is proof of
   // a Google one -- and it is the ONLY proof for an untagged campaign, because Snapchat's
-  // in-app browser sends no referrer and the visit arrives looking Direct. Below Google and
+  // in-app browser usually sends no referrer and the visit arrives looking Direct. Usually, not
+  // always: Shopify does sometimes record `snapchat.com` as the visit's source, which classifies
+  // `Snapchat Social — Unspecified` instead, and the upgrade above has to allow for that too. Below Google and
   // Meta deliberately: a link carrying another platform's click id was that platform's click
   // first, and a Snap-shared Meta link is the case already measured.
   if(t.sccid)return {channel:'Snapchat Ads',source:t.utm_source||'snapchat',medium:t.utm_medium||'paid',campaign:t.utm_campaign||t.utm_id||'',ad:t.ad_id||'',adset:t.adset_id||'',reason:'Snapchat click identifier in order landing evidence'};
@@ -190,6 +195,14 @@ function allocateCredit(order,raw,catalog,{windowDays,ownHosts}) {
     // same looseness in a channel that has been there since the model was written and carries
     // 16,000 orders a month -- not changed here, where the diff is Snapchat's. Reported, so that
     // nobody reads this rule off the list rather than off these two lines.
+    //
+    // Two limits, both stated rather than fixed. The test is the raw CHANNEL, so Snapchat's own
+    // paid UTM in the order landing rescues as well as `ScCid` does -- intended, and the reason
+    // this says Snapchat's own evidence and not its click id. And where the order landing carries
+    // `ScCid` AND another platform's click id, `rawClassification()` ranks the other platform
+    // first, `ownRescue` is false, and the order still credits no ad money: rare (one URL carrying
+    // two ids) and left alone, because deciding it the other way would credit Snapchat for a link
+    // that was Google's click first.
     const vague=['Direct','Organic Search','Search — Unspecified','Meta Social — Unspecified','Other Tagged'].includes(c.channel);
     const ownRescue=c.channel==='Snapchat Social — Unspecified'&&rawC?.channel==='Snapchat Ads';
     if(rawC&&c.reason!=='Internal or checkout referral excluded'&&visits.length===1&&v.id===firstId&&j.lastVisit?.id===firstId&&path(v.landingPage)===path(raw.landing_path)&&(!c.channel||vague||ownRescue)) {c=rawC;evidence='single_visit_plus_order_landing';}

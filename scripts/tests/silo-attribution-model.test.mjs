@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {allocate,classify,cents,salesChannelOf,commerceChannelOf,MODEL_VERSION} from '../../v2/silo-attribution-model.js';
+import {allocate,classify,cents,salesChannelOf,commerceChannelOf} from '../../v2/silo-attribution-model.js';
 import {buildCatalog} from '../lib/silo-attribution-catalog.mjs';
 import {clickIds} from '../lib/shopify-attribution-evidence.mjs';
 const visit=(id,source,medium='',campaign='',time='2026-09-20T10:00:00Z')=>({id,occurredAt:time,source:source==='direct'?'direct':'an unknown source',landingPage:'https://www.baseballism.com/collections/caps',utmParameters:source==='direct'?null:{source,medium,campaign},__typename:'CustomerVisit'});
@@ -306,6 +306,12 @@ console.log('Klaviyo channel checks passed');
     const crossed=allocate(order,{landing_path:'/b',tracking:{gclid:'present'}});
     assert.equal(crossed.channel,'Snapchat Social — Unspecified','a Google landing on the same path is a coincidence, not this visit');
     assert.equal(crossed.evidence_type,'shopify_journey');
-    assert.equal(upgraded.model_version,MODEL_VERSION);
+    assert.equal(upgraded.model_version,'silo-last-non-direct-v1.7','the stored allocation records WHICH rules credited it, so this moves with them');
+    // Snapchat's own paid UTM in the order landing rescues as well: the test is the raw channel,
+    // not the click id, which is why the rule is written as Snapchat's own EVIDENCE.
+    assert.equal(allocate(order,{landing_path:'/b',tracking:{utm_source:'snapchat',utm_medium:'paid_social'}}).channel,'Snapchat Ads');
+    // And the known limit: another platform's click id beside `ScCid` outranks it in
+    // `rawClassification()`, so the rescue does not fire and the order keeps the social channel.
+    assert.equal(allocate(order,{landing_path:'/b',tracking:{sccid:'present',gclid:'present'}}).channel,'Snapchat Social — Unspecified');
   }
 }
