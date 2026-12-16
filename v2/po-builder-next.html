@@ -630,7 +630,7 @@
           <td class="po-line-num-cell"><input class="po-line-input po-line-input--num" type="number" min="0" step="1" data-line-field="qty" data-line-id="${line.id}" value="${Number(line.qty||0)}"></td>
           <td class="td-total po-line-num-cell" data-line-retail-value="${line.id}">${money(line.retail_value||0)}</td>
           <td class="bcn-th-left po-line-text-cell"><textarea class="po-line-input po-line-input--text po-line-input--notes" rows="1" data-line-field="line_notes" data-line-id="${line.id}">${escapeHtml(line.line_notes||'')}</textarea></td>
-          <td class="po-line-act-cell"><div class="po-line-actions"><span class="po-line-dot is-saved" data-line-save-state="${line.id}" title="Saved"></span><button class="bcn-btn bcn-btn--ghost po-line-more" type="button" data-line-menu="${line.id}" aria-label="Line actions">⋯</button></div><div class="po-line-menu"><button class="bcn-btn line-save-btn" type="button" data-line-save="${line.id}">Save now</button>${state.currentPO?.is_new_product_po ? '' : `<button class="bcn-btn" type="button" data-line-tracker="${line.id}" title="Add this product, every size line summed, to the Products Pipeline">Add to Pipeline</button>`}<button class="bcn-btn bcn-btn--danger line-delete-btn" type="button" data-line-delete="${line.id}">Delete line</button></div></td>
+          <td class="po-line-act-cell"><div class="po-line-actions"><span class="po-line-dot is-saved" data-line-save-state="${line.id}" role="img" aria-label="Saved" title="Saved"></span><button class="bcn-btn bcn-btn--ghost po-line-more" type="button" data-line-menu="${line.id}" aria-label="Line actions">⋯</button></div><div class="po-line-menu"><button class="bcn-btn line-save-btn" type="button" data-line-save="${line.id}">Save now</button>${state.currentPO?.is_new_product_po ? '' : `<button class="bcn-btn" type="button" data-line-tracker="${line.id}" title="Add this product, every size line summed, to the Products Pipeline">Add to Pipeline</button>`}<button class="bcn-btn bcn-btn--danger line-delete-btn" type="button" data-line-delete="${line.id}">Delete line</button></div></td>
         </tr>`).join('');
         fitPoLineTextareas(el.linesTbody);
       }
@@ -845,6 +845,7 @@
       node.classList.remove('is-saving','is-saved','is-error');
       if(status) node.classList.add(status);
       node.title=label || '';
+      node.setAttribute('aria-label', label || '');
     }
 
     function updateLineTotalsFromState(){
@@ -891,7 +892,7 @@
         catch(e){ console.error(e); setLineSaveState(lineId,'is-error','Error');
           /* The save state is a dot now, so the failure also has to be said:
              a tooltip nobody hovers is not a message. */
-          setStatus('A line did not save. Open its \u22ef and press Save now.','error',8000); }
+          setStatus('A line did not save. Open its \u22ef and press Save now.','neg',8000); }
         finally{ lineSaveTimers.delete(lineId); }
       },650));
     }
@@ -1426,7 +1427,7 @@
     }
 
     async function boot(){
-      renderStatusOptions(); resetEditorForNew();
+      renderStatusOptions(); resetEditorForNew(); collapseHeader();
       // Unconditional. This guard used to sit behind a REQUIRE_AUTH flag that
       // nothing ever set, so the page built itself for anyone with the URL,
       // and its redirect preferred REDIRECT_TO -- which is where login sends

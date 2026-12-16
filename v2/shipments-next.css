@@ -225,14 +225,6 @@ table.ship-table {
 
 [data-theme="dark"] .ship-row-ship:hover td { background: var(--bcn-sunken); }
 
-.ship-tw {
-  display: inline-block;
-  width: 14px;
-  font-family: var(--bcn-mono);
-  font-size: 10px;
-  color: var(--bcn-ink-4);
-}
-
 .ship-sub { color: var(--bcn-ink-3); font-weight: 400; }
 
 .ship-pill {

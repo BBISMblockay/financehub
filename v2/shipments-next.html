@@ -126,7 +126,7 @@
     const DAY = 86400000;
 
     const state = {
-      scope: 'transit', search: '', onlyDrafts: false, onlyLate: false,
+      scope: 'transit', search: '', onlyLate: false,
       shipments: [], shipmentLines: [], bookings: [], poRows: [], poLines: [],
       drafts: [], appSteps: [], status: '', expanded: new Set(),
       drawerShipmentId: null, drawerBookingId: null,
@@ -140,13 +140,15 @@
     const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
     const dateLabel = (d) => d ? String(d) : '—';
 
+    let statusTimer = null;
     function setStatus(msg, type, ms) {
       const node = el('status');
       if (!node) return;
       node.className = `bcn-status bcn-status--${type || 'info'}`;
       node.textContent = msg;
       node.hidden = !msg;
-      if (ms) setTimeout(() => { node.hidden = true; }, ms);
+      clearTimeout(statusTimer);
+      if (ms) statusTimer = setTimeout(() => { node.hidden = true; }, ms);
     }
 
     /* ---- reads: exactly what PO Report's two tabs read ------------------ */
@@ -260,11 +262,9 @@
     }
 
     function visibleShipments() {
-      const draftIds = new Set(state.drafts.map((d) => String(d.shipment_id || d.po_header_id)));
       return state.shipments.filter((s) => {
         if (!inScope(s) || !matchesSearch(s)) return false;
         if (state.onlyLate && !isLate(s)) return false;
-        if (state.onlyDrafts && !draftIds.has(String(s.id)) && !draftIds.has(String(s.po_header_id))) return false;
         return true;
       });
     }
@@ -291,6 +291,9 @@
     }
 
     function render() {
+      /* Before anything is drawn: a filter whose chip is about to disappear
+         must not survive into the rows. */
+      if (state.onlyLate && !state.shipments.some(isLate)) state.onlyLate = false;
       const rows = visibleShipments();
       const byBooking = new Map();
       for (const s of rows) {
@@ -324,7 +327,7 @@
     function bookingHeadRow(b, ships, units) {
       if (!b) return '';
       return `<tr class="ship-row-booking" data-booking-row="${escapeHtml(b.booking_id)}">
-        <td><span class="ship-tw">▾</span>${escapeHtml(b.booking_ref || 'Untitled booking')} <span class="ship-sub">· ${escapeHtml(b.forwarder || 'No forwarder')}</span></td>
+        <td>${escapeHtml(b.booking_ref || 'Untitled booking')} <span class="ship-sub">· ${escapeHtml(b.forwarder || 'No forwarder')}</span></td>
         <td class="ship-sub">${escapeHtml(b.container_ref || '—')}${b.mode ? ` <span class="ship-pill">${escapeHtml(b.mode)}</span>` : ''}</td>
         <td>${statusPill(b.status || '')}</td>
         <td class="bcn-mono ship-sub">${escapeHtml(dateLabel(b.etd))}</td>
@@ -336,7 +339,7 @@
 
     function looseHeadRow(units) {
       return `<tr class="ship-row-booking">
-        <td><span class="ship-tw">▾</span>No booking <span class="ship-sub">· own dates</span></td>
+        <td>No booking <span class="ship-sub">· own dates</span></td>
         <td class="ship-sub">—</td><td></td><td></td><td></td>
         <td class="num">${units.toLocaleString()}</td><td></td>
       </tr>`;
@@ -417,16 +420,14 @@
       el('kpiBookings').textContent = state.bookings.length.toLocaleString();
 
       const lateChip = el('chipLate');
-      if (!late.length && state.onlyLate) state.onlyLate = false;
       lateChip.hidden = !late.length;
       el('chipLateCount').textContent = String(late.length);
       lateChip.classList.toggle('is-active', state.onlyLate);
 
       const draftChip = el('chipDrafts');
-      if (!state.drafts.length && state.onlyDrafts) state.onlyDrafts = false;
       draftChip.hidden = !state.drafts.length;
       el('chipDraftsCount').textContent = String(state.drafts.length);
-      draftChip.classList.toggle('is-active', state.onlyDrafts);
+
     }
 
     /* The same five flags PO Report shows. A person approving an AI-drafted
@@ -593,6 +594,9 @@
 
       const confirmReceipt = t.closest?.('[data-confirm-receipt]');
       if (confirmReceipt) {
+        /* One press, one answer: the RPC takes the row for update, but a second
+           press would still come back as "already answered". */
+        el('draftBody').querySelectorAll('button').forEach((b) => { b.disabled = true; });
         const { data, error } = await sb.rpc('silo_receiving_confirm_draft', { p_draft_id: confirmReceipt.getAttribute('data-confirm-receipt') });
         if (error) { setStatus(error.message, 'error', 6000); return; }
         /* The RPC answers honestly: an already-answered draft changes nothing,
@@ -615,7 +619,9 @@
       if (bookingRow && !t.closest?.('[data-edit-booking]')) { openBooking(bookingRow.getAttribute('data-booking-row')); return; }
 
       if (t.closest?.('#chipLate')) { state.onlyLate = !state.onlyLate; render(); return; }
-      if (t.closest?.('#chipDrafts')) { state.onlyDrafts = !state.onlyDrafts; render(); return; }
+      /* A drafted delivery has no shipment yet -- confirming it is what creates
+         one -- so this cannot filter the list. It jumps to the strip. */
+      if (t.closest?.('#chipDrafts')) { el('draftCard').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); return; }
       if (t.closest?.('#btnRefresh')) { await loadAll(); return; }
       if (t.closest?.('#btnExport')) { exportCsv(); return; }
       if (t.closest?.('#btnNewBooking')) { openNewBooking(); return; }

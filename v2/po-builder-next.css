@@ -157,6 +157,9 @@
 
 .po-builder-main .po-header-card.po-header-card--collapsed {
   transform: translateX(105%);
+  /* Off screen is not out of the tab order: without this, tabbing from the PO
+     bar walks into fields and a Save button nobody can see. */
+  visibility: hidden;
 }
 
 /* The live page hides the body to collapse the card; the drawer slides the
