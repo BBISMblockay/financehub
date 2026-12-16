@@ -344,6 +344,9 @@
     .af-steps { display: grid; gap: 4px; margin-top: 8px; }
     .af-step { gap: 6px; font-size: 12px; align-items: center; }
     .af-step .bcn-btn { padding: 2px 8px; font-size: 12px; }
+    /* Every press's result stays in view wherever the press was made: the
+       top banner scrolled away under a long list (Blake 2026-12-16). */
+    #status.bcn-status { position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 60; max-width: min(640px, calc(100vw - 32px)); border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius-sm); box-shadow: 0 6px 24px rgba(0, 0, 0, 0.14); cursor: pointer; }
     .af-code-pill { font-family: var(--bcn-mono); font-size: 11px; padding: 3px 8px; border-radius: var(--bcn-radius-sm); border: 1px solid var(--bcn-border); background: var(--bcn-bg); }
     .af-code-pill--short { border-color: var(--bcn-warn); color: var(--bcn-warn); cursor: pointer; }
     .af-code-pill--short:hover { background: var(--bcn-band); }

@@ -472,6 +472,13 @@ const DENIES_SEND = (node) => {
       return `the server reported ${key} = "${value.trim()}"`;
     }
   }
+  // A message filed under DRAFT was saved, not sent -- whatever else is said.
+  for (const key of ['labelIds', 'label_ids', 'labels', 'folders']) {
+    const value = node[key];
+    if (Array.isArray(value) && value.some((v) => typeof v === 'string' && /^drafts?$/i.test(v.trim()))) {
+      return `the server filed it under ${key} = DRAFT`;
+    }
+  }
   return null;
 };
 
@@ -582,7 +589,10 @@ export function pickSendProof({ text, structured } = {}) {
     return { ok: false, reason: 'the server neither said it sent anything nor returned a message id' };
   }
   if (!affirmed) {
-    return { ok: false, reason: 'the server returned an id but never said the message was SENT -- a generic success is also what a saved draft gets' };
+    // The id travels with the refusal: a vendor whose send tool returns an id
+    // ONLY once the message has gone (silo_mcp_catalog.sent_on_id, data) is
+    // judged by the caller, never here.
+    return { ok: false, reason: 'the server returned an id but never said the message was SENT -- a generic success is also what a saved draft gets', unaffirmedId: (idIn(structured) || '').slice(0, 500) || null };
   }
   if (!proof) {
     return { ok: false, reason: 'the server said it sent the message but gave no message id in the same result to look it up by' };
