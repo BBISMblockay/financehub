@@ -126,7 +126,7 @@
     const DAY = 86400000;
 
     const state = {
-      scope: 'transit', search: '', onlyLate: false,
+      scope: 'transit', search: '', onlyLate: false, openDrafts: new Set(),
       shipments: [], shipmentLines: [], bookings: [], poRows: [], poLines: [],
       drafts: [], appSteps: [], status: '', expanded: new Set(),
       drawerShipmentId: null, drawerBookingId: null,
@@ -302,6 +302,18 @@
         byBooking.get(key).push(s);
       }
 
+      /* A booking nothing rides on yet is still a booking. Without this the
+         one you just created disappears and cannot be edited. Only where no
+         filter is narrowing the list, so an empty row never claims to match
+         a scope, a status or a search. */
+      const unfiltered = state.scope === 'all' && !state.status && !state.search.trim() && !state.onlyLate;
+      if (unfiltered) {
+        for (const b of state.bookings) {
+          const k = String(b.booking_id);
+          if (!state.shipments.some((s) => String(s.booking_id) === k) && !byBooking.has(k)) byBooking.set(k, []);
+        }
+      }
+
       const order = [...byBooking.keys()].sort((a, b) => {
         if (!a) return 1;
         if (!b) return -1;
@@ -313,7 +325,8 @@
         const ships = byBooking.get(key);
         const units = ships.reduce((sum, s) => sum + unitsFor(s.id), 0);
         const head = key ? bookingHeadRow(bookingById(key), ships, units) : looseHeadRow(units);
-        return head + ships.map((s) => shipmentRow(s)).join('');
+        return head + (ships.length ? ships.map((s) => shipmentRow(s)).join('')
+          : '<tr class="ship-row-ship"><td colspan="7" class="ship-sub">No shipment on this booking yet.</td></tr>');
       }).join('');
 
       el('tbody').innerHTML = html;
@@ -446,6 +459,38 @@
       return flags;
     }
 
+    /* Confirming writes inventory, so everything PO Report shows before that
+       press is here too: every line's ordered, receiving and variance, the
+       document text behind an uncertain match, and the dates and refs. */
+    function draftLinesTable(d) {
+      const lines = Array.isArray(d.lines) ? d.lines : [];
+      const dates = [d.ship_date ? 'Shipped ' + d.ship_date : '', d.eta ? 'ETA ' + d.eta : '',
+        d.received_date ? 'Received ' + d.received_date : ''].filter(Boolean).join(' \u00b7 ');
+      const refs = [d.container_ref, d.tracking_number, d.carrier, d.warehouse_location,
+        d.received_by].filter(Boolean).join(' \u00b7 ');
+      const meta = [dates, refs, d.notes || ''].filter(Boolean).map(escapeHtml).join(' \u00b7 ');
+      const body = lines.map((l) => {
+        const qty = num(l.qty), ordered = num(l.ordered);
+        const v = qty - ordered;
+        const check = l.match === 'check';
+        return `<tr>
+          <td>${escapeHtml(l.sku || l.title || '\u2014')}${l.source_text
+            ? `<span class="ship-sub">Document: ${escapeHtml(l.source_text)}${check ? ' \u00b7 check this match' : ''}</span>` : ''}</td>
+          <td>${escapeHtml(l.variant || '\u2014')}</td>
+          <td class="num bcn-mono">${ordered.toLocaleString()}</td>
+          <td class="num bcn-mono">${qty.toLocaleString()}</td>
+          <td class="num bcn-mono${v > 0 ? ' ship-var-over' : ''}">${v === 0 ? '\u2014' : (v > 0 ? '+' : '') + v.toLocaleString()}</td>
+        </tr>`;
+      }).join('');
+      return `<div class="ship-draft-lines">
+        ${meta ? `<p class="ship-sub">${meta}</p>` : ''}
+        <table class="bcn-table">
+          <thead><tr><th>Product</th><th>Variant</th><th class="num">Ordered</th><th class="num">Receiving</th><th class="num">Variance</th></tr></thead>
+          <tbody>${body || '<tr><td colspan="5" class="ship-sub">This draft has no lines.</td></tr>'}</tbody>
+        </table>
+      </div>`;
+    }
+
     function renderDrafts() {
       const card = el('draftCard');
       card.hidden = !state.drafts.length;
@@ -455,12 +500,15 @@
         const lines = Array.isArray(d.lines) ? d.lines : [];
         const units = num((d.totals || {}).units_receiving);
         const flags = receiptFlags(d);
+        const open = state.openDrafts.has(String(d.draft_id));
         return `<div class="ship-draft-row">
           <span class="sp">${escapeHtml(po?.po_name || d.po_name || 'PO')} <span class="ship-sub bcn-mono">· ${units.toLocaleString()} units · ${lines.length} ${lines.length === 1 ? 'line' : 'lines'}</span>
             ${flags.map(([kind, text]) => `<span class="bcn-pill${kind ? ' ship-flag-' + kind : ''}">${escapeHtml(text)}</span>`).join('')}</span>
+          <button class="bcn-btn bcn-btn--ghost" type="button" data-draft-lines="${escapeHtml(d.draft_id)}">${open ? 'Hide lines' : 'Review lines'}</button>
           <button class="bcn-btn bcn-btn--primary" type="button" data-confirm-receipt="${escapeHtml(d.draft_id)}">Confirm delivery</button>
           <button class="bcn-btn bcn-btn--ghost" type="button" data-discard-receipt="${escapeHtml(d.draft_id)}">Discard</button>
-        </div>`;
+        </div>
+        ${open ? draftLinesTable(d) : ''}`;
       }).join('');
     }
 
@@ -589,6 +637,14 @@
         } else return;
         closeDrawer();
         await loadAll();
+        return;
+      }
+
+      const draftLines = t.closest?.('[data-draft-lines]');
+      if (draftLines) {
+        const id = String(draftLines.getAttribute('data-draft-lines'));
+        if (state.openDrafts.has(id)) state.openDrafts.delete(id); else state.openDrafts.add(id);
+        renderDrafts();
         return;
       }
 
@@ -861,9 +917,12 @@
       });
       /* A booking nothing is riding on is a row of the bookings tab's own
          CSV, so it is a row here too, or exporting loses it. */
-      const used = new Set(rows.map((s) => String(s.booking_id || '')));
+      const anyShipment = new Set(state.shipments.map((s) => String(s.booking_id || '')));
       for (const b of state.bookings) {
-        if (used.has(String(b.booking_id))) continue;
+        /* Only a booking NO shipment rides on, filtered or not. A booking whose
+           shipments the current filter hides is hidden here too, or the CSV
+           would misstate what was exported. */
+        if (anyShipment.has(String(b.booking_id))) continue;
         body.push(['', '', b.booking_ref, b.container_ref, b.carrier, '', b.status, b.etd,
           b.ata || b.eta, num(b.assigned_units)].map(cell).join(','));
       }

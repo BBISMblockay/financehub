@@ -455,3 +455,11 @@ table.ship-table {
    or a match to check has to read as a warning, not as another grey pill. */
 .ship-draft-row .ship-flag-check { border-color: var(--bcn-warn); color: var(--bcn-warn); }
 .ship-draft-row .ship-flag-over { border-color: var(--bcn-neg); color: var(--bcn-neg); }
+
+/* The lines behind a drafted delivery, opened before Confirm. */
+.ship-draft-lines { padding: 2px 0 12px; }
+.ship-draft-lines .bcn-table { width: 100%; }
+.ship-draft-lines .bcn-table th:not(.num) { text-align: left; }
+.ship-draft-lines .bcn-table td.num, .ship-draft-lines .bcn-table th.num { text-align: right; }
+.ship-draft-lines .ship-sub { display: block; }
+.ship-var-over { color: var(--bcn-neg); }
