@@ -330,6 +330,7 @@ const MUTATIONS = {
   exportoneprog: ['/affiliates/studio.js', '    const jobs = companyMulti()\n', '    const jobs = false\n'],
   peoplescope: ['/affiliates/studio.js', "  const company = companyScope();\n  if (!company && isAll()) return loadAllData(gen);", "  const company = false;\n  if (isAll()) return loadAllData(gen);"],
   peopletwice: ['/affiliates/studio.js', "  const allPeople = dropClosedRows(groupPeople(d.prospects, d.suppressions), S.programs.filter((y) => y.status === 'closed').map((y) => y.id));", '  const allPeople = d.prospects.map((x) => ({ key: x.id, x, rows: [x], programIds: [x.program_id], suppressed: x.status === \'suppressed\' }));'],
+  brandnotcounted: ['/affiliates/studio.js', " && !byShop[d]?.brand_discount_id);", ");"],
   pickershown: ['/affiliates/index.html', '    .af-progsel[hidden] { display: none; }\n', ''],
   ctxprog: ['/affiliates/studio.js', '    if (pg && pg !== S.programId) { S.programId = pg;', '    if (false) { S.programId = pg;'],
   draftownprog: ['/affiliates/studio.js', "      company_entity_id: CO, program_id: x.program_id, prospect_id: id, channel: path.channel,", "      company_entity_id: CO, program_id: S.programId, prospect_id: id, channel: path.channel,"],
@@ -974,6 +975,25 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     // One program: nothing to switch between, so no Program switcher.
     await page.waitForFunction(() => (document.getElementById('programSel')?.options.length || 0) > 0, null, { timeout: 8000 }).catch(() => {});
     R.ok('a workspace with one program shows no Program switcher', await page.evaluate(() => !document.getElementById('programSel')?.offsetParent));
+    // A code imported from another affiliate app is live in one store as that
+    // app's own discount (brand_discount_id), and SILO made it in the other:
+    // in both stores, not "1 of 2" (Blake 2026-12-16).
+    {
+      const two = ['a.myshopify.com', 'b.myshopify.com'];
+      const im = await suite.open('/v2/affiliates/index.html', { ...tables,
+        affiliate_programs: [{ ...tables.affiliate_programs[0], shop_domains: two }],
+        affiliate_code_shops: [
+          { id: 'cs1', company_entity_id: CO, code_id: 'c1', shop_domain: two[0], shopify_discount_id: null, brand_discount_id: 'gid://shopify/DiscountCodeNode/88' },
+          { id: 'cs2', company_entity_id: CO, code_id: 'c1', shop_domain: two[1], shopify_discount_id: 'gid://shopify/DiscountCodeNode/99' }] },
+      { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+      im.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(im);
+      await toClassic(im, 'affiliates');
+      await im.waitForSelector('#affiliatesBody .af-code-pill', { timeout: 8000 });
+      const pills = await text(im, '#affiliatesBody');
+      R.ok('a code live in one store as the brand\'s own discount counts as being in that store', /PAT10/.test(pills) && !/of 2 stores/.test(pills));
+      await im.close();
+    }
     if (process.env.UNIFY_SHOT) {
       const dir = process.env.UNIFY_SHOT;
       await page.setViewportSize({ width: 1360, height: 900 });

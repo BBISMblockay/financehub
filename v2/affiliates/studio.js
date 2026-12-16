@@ -459,7 +459,9 @@ function shopifyCodesMessage(results) {
   if (failed.length) parts.push(`${num(failed.length)} not made: ${failed[0].reason || 'Shopify said no'}.`);
   const fillOk = fills.filter((f) => ['created', 'adopted'].includes(f.status)).length;
   if (fillOk) parts.push(`${num(fillOk)} code(s) added to another store.`);
-  const fillBad = fills.find((f) => !['created', 'adopted'].includes(f.status));
+  const linked = fills.filter((f) => f.status === 'connected').length;
+  if (linked) parts.push(`${num(linked)} already live as your own Shopify discount, connected.`);
+  const fillBad = fills.find((f) => !['created', 'adopted', 'connected'].includes(f.status));
   if (fillBad) parts.push(`${esc(fillBad.code || 'One code')} is still not in ${esc(storeName(fillBad.shop || ''))}: ${fillBad.reason || fillBad.status}.`);
   return parts.join(' ') || 'Nothing was waiting.';
 }
@@ -493,7 +495,9 @@ function codeStores(c) {
   const rows = S.d.codeShops.filter((x) => x.code_id === c.id);
   const byShop = Object.fromEntries(rows.map((r) => [String(r.shop_domain || '').toLowerCase(), r]));
   const legacy = want.length <= 1 && !rows.length && Boolean(c.shopify_discount_id);
-  const missing = legacy ? [] : want.filter((d) => !byShop[d]?.shopify_discount_id);
+  // The brand's own discount in a store (an imported code another app made)
+  // is the code being there: it works at that checkout.
+  const missing = legacy ? [] : want.filter((d) => !byShop[d]?.shopify_discount_id && !byShop[d]?.brand_discount_id);
   return { want, byShop, of: want.length, missing, n: want.length - missing.length,
     paused: want.filter((d) => byShop[d]?.shopify_paused_at) };
 }

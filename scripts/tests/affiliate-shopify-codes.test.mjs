@@ -15,6 +15,19 @@ const DIR = new URL('supabase/functions/affiliate-invite/', ROOT);
 const MUT = process.env.MUT || '';
 const muts = {
   // A code that already exists in Shopify is made again instead of adopted.
+  // An imported code live as another app's discount: never connected (SILO
+  // tries to make its own there); connected but still counted missing next
+  // sweep; made with no percent of its own and no program default.
+  scnoconnect: ['handler.mjs', "          else if (found && !silos && c.source === 'shopify_discount_code') {", '          else if (false) {'],
+  // Any code's clash in a store is connected as the rep's, a SILO-made code's too.
+  scconnectany: ['handler.mjs', "          else if (found && !silos && c.source === 'shopify_discount_code') {", '          else if (found && !silos) {'],
+  // A connected store is never looked at again, so a deleted app discount keeps counting.
+  scconnectmissing: ['handler.mjs', '      const missing = st.stores.filter((conn) => !shopDiscountId(c, shops, conn));', "      const missing = st.stores.filter((conn) => !shopDiscountId(c, shops, conn) && !shops.get(String(conn.shop_domain || '').toLowerCase())?.brand_discount_id);"],
+  // An expired or scheduled app discount is counted as live.
+  scconnectinactive: ['handler.mjs', "            if (found.shopify_status !== 'ACTIVE') {", '            if (false) {'],
+  // A stale connection survives SILO making its own code there.
+  scunlinkkept: ['handler.mjs', '        const unlink = prevBrand ? { brand_discount_id: null } : {};', '        const unlink = {};'],
+  scnoprogpct: ['handler.mjs', "const pct = Number(c.discount_percent) > 0 ? c.discount_percent : caches.progs.get(c.program_id)?.default_discount_percent;", 'const pct = c.discount_percent;'],
   scnoadopt: ['shopify-codes.mjs', '  if (existing) return { id: existing, adopted: true };\n', ''],
   // The scope is taken on trust: every store is treated as able to make codes.
   scnoscope: ['shopify-codes.mjs', '  return handles.includes(CODE_SCOPE);', '  return true;'],
@@ -239,7 +252,7 @@ function fakeShopify({ primary = 'www.brand.com', scopes = ['read_orders', 'writ
         startsAt: '2026-11-01T00:00:00Z', endsAt: null, codes: { nodes: [{ code: body.variables.code }] },
         customerGets: { value: { __typename: 'DiscountPercentage', percentage: 0.1 } } };
       const node = typeof e === 'string' ? { id: e, codeDiscount: basic }
-        : { id: e.id, codeDiscount: { ...basic, __typename: e.type || 'DiscountCodeBasic', title: e.title } };
+        : { id: e.id, codeDiscount: { ...basic, __typename: e.type || 'DiscountCodeBasic', title: e.title, status: e.status || 'ACTIVE' } };
       return Response.json({ data: { codeDiscountNodeByCode: node } });
     }
     if (last.op === 'product') {
@@ -1392,9 +1405,11 @@ await test('stores: the sweep makes a live code in the store it is missing from,
   shops = fakeShops({ 'brand.myshopify.com': {}, 'retail.myshopify.com': {} });
   out = await (await mk(svc, shops)(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
   let f = out.results.find((x) => x.filled);
-  assert.equal(f.status, 'not_found', 'not in the retail store: said, not invented');
-  assert.match(f.reason, /does not create it there/);
-  assert.ok(!shops.calls.some((c) => c.op === 'create'), 'nothing created over the brand\'s own code');
+  // Not in the retail store: SILO makes it there, at the code's own percent
+  // (Blake 2026-12-16: "fine to create in all stores").
+  assert.equal(f.status, 'created', 'not in the retail store: made there');
+  assert.deepEqual(shops.calls.filter((c) => c.op === 'create').map((c) => [c.shop, c.vars.basicCodeDiscount.customerGets.value.percentage]),
+    [['retail.myshopify.com', 0.1]], 'made only where it was missing, at the code\'s own percent');
   // The same code really is in the retail store: adopted by its id there.
   svc = fakeService({ codes: [adopted], conns: [CONN, RETAIL], program: TWO_STORES,
     shops: [{ id: 's1', company_entity_id: CO, code_id: CODE, shop_domain: 'brand.myshopify.com', shopify_discount_id: 'gid://shopify/DiscountCodeNode/55' }] });
@@ -1403,6 +1418,63 @@ await test('stores: the sweep makes a live code in the store it is missing from,
   out = await (await mk(svc, shops)(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
   f = out.results.find((x) => x.filled);
   assert.deepEqual([f.status, f.shopify_discount_id], ['adopted', 'gid://shopify/DiscountCodeNode/77']);
+});
+
+await test('stores: an imported code already live as another app\'s discount is CONNECTED there, and made by SILO in the other stores', async () => {
+  // Imported from another affiliate app: SILO knows the text, not a discount
+  // id, and has no percent of its own.
+  const imported = pending({ status: 'active', source: 'shopify_discount_code', discount_percent: null, shopify_discount_id: null });
+  const svc = fakeService({ codes: [imported], conns: [CONN, RETAIL], program: { ...TWO_STORES, default_discount_percent: 15 }, shops: [] });
+  const shops = fakeShops({ 'brand.myshopify.com': { existing: { PAT10: { id: 'gid://shopify/DiscountCodeNode/88', title: 'UpPromote PAT10', type: 'DiscountCodeApp' } } },
+    'retail.myshopify.com': { madeId: 'gid://shopify/DiscountCodeNode/99' } });
+  const out = await (await mk(svc, shops)(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  const by = Object.fromEntries(out.results.filter((x) => x.filled).map((x) => [x.shop, x]));
+  assert.deepEqual([by['brand.myshopify.com']?.status, by['brand.myshopify.com']?.brand_discount_id], ['connected', 'gid://shopify/DiscountCodeNode/88'],
+    'the store where it is already live: connected, by that discount\'s id');
+  assert.equal(by['retail.myshopify.com']?.status, 'created', 'the store without it: SILO makes it');
+  assert.deepEqual(shops.calls.filter((c) => c.op === 'create').map((c) => [c.shop, c.vars.basicCodeDiscount.customerGets.value.percentage]),
+    [['retail.myshopify.com', 0.15]], 'nothing made over the app\'s discount; the new one gives the program\'s percent');
+  const brandRow = svc.shops.find((x) => x.shop_domain === 'brand.myshopify.com');
+  assert.deepEqual([brandRow.brand_discount_id, brandRow.shopify_discount_id ?? null], ['gid://shopify/DiscountCodeNode/88', null],
+    'recorded as the brand\'s, never as SILO\'s: no pause or end will ever touch it');
+  // A code SILO MADE whose text a store promo holds in the other store is a
+  // clash, not the rep's code: never connected.
+  const mine = pending({ status: 'active', shopify_discount_id: 'gid://shopify/DiscountCodeNode/55' });
+  const svc2 = fakeService({ codes: [mine], conns: [CONN, RETAIL], program: TWO_STORES,
+    shops: [{ id: 's1', company_entity_id: CO, code_id: CODE, shop_domain: 'brand.myshopify.com', shopify_discount_id: 'gid://shopify/DiscountCodeNode/55' }] });
+  const shops2 = fakeShops({ 'brand.myshopify.com': {}, 'retail.myshopify.com': { existing: { PAT10: { id: 'gid://shopify/DiscountCodeNode/70', title: 'Holiday promo' } } } });
+  const out2 = await (await mk(svc2, shops2)(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  const clash = out2.results.find((x) => x.filled);
+  assert.equal(clash?.status, 'taken', 'a SILO code\'s clash stays a clash');
+  assert.ok(!svc2.shops.some((x) => x.brand_discount_id), 'and is never recorded as the rep\'s');
+  // The next sweep has nothing left to do in either store.
+  const again = await (await mk(svc, shops)(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  assert.ok(!again.results.some((x) => x.filled), 'a connected store that is still live changes nothing');
+  assert.equal(shops.calls.filter((c) => c.op === 'create').length, 1, 'and nothing is made twice');
+  // The app's discount EXPIRES: still in the store, not usable. Said so, and
+  // the store stops counting; nothing is made over it.
+  const brandShop = fakeShops({ 'brand.myshopify.com': { existing: { PAT10: { id: 'gid://shopify/DiscountCodeNode/88', title: 'UpPromote PAT10', type: 'DiscountCodeApp', status: 'EXPIRED' } } },
+    'retail.myshopify.com': {} });
+  const exp = await (await mk(svc, brandShop)(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  const expRow = exp.results.find((x) => x.filled && x.shop === 'brand.myshopify.com');
+  assert.equal(expRow?.status, 'not_live', 'an expired app discount is reported, not counted');
+  assert.equal(svc.shops.find((x) => x.shop_domain === 'brand.myshopify.com').brand_discount_id, null, 'and the old connection is dropped');
+  assert.ok(!brandShop.calls.some((c) => c.op === 'create'), 'nothing made over it');
+  // The app's discount is DELETED (app uninstalled): SILO makes its own there.
+  const gone = fakeShops({ 'brand.myshopify.com': { madeId: 'gid://shopify/DiscountCodeNode/101' }, 'retail.myshopify.com': {} });
+  const g = await (await mk(svc, gone)(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  assert.equal(g.results.find((x) => x.filled && x.shop === 'brand.myshopify.com')?.status, 'created', 'a deleted app discount is replaced by SILO\'s code');
+});
+
+await test('stores: a connected app discount that was DELETED is unlinked and replaced on the next sweep', async () => {
+  const imported = pending({ status: 'active', source: 'shopify_discount_code', discount_percent: null, shopify_discount_id: null });
+  const svc = fakeService({ codes: [imported], conns: [CONN], program: { default_discount_percent: 15 },
+    shops: [{ id: 's1', company_entity_id: CO, code_id: CODE, shop_domain: 'brand.myshopify.com', brand_discount_id: 'gid://shopify/DiscountCodeNode/88' }] });
+  const shops = fakeShops({ 'brand.myshopify.com': { madeId: 'gid://shopify/DiscountCodeNode/101' } });
+  const out = await (await mk(svc, shops)(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  assert.equal(out.results.find((x) => x.filled)?.status, 'created');
+  const row = svc.shops.find((x) => x.shop_domain === 'brand.myshopify.com');
+  assert.deepEqual([row.brand_discount_id, row.shopify_discount_id], [null, 'gid://shopify/DiscountCodeNode/101'], 'the stale link is cleared and SILO\'s code recorded');
 });
 
 await test('stores: Pause turns the code off in every store, and is recorded as paused only when they all did', async () => {
