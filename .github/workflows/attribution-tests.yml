@@ -36,6 +36,7 @@ jobs:
       - run: node scripts/tests/shopify-attribution-append-database.test.mjs
       - run: python3 scripts/tests/shopify-attribution-append-concurrency.py
       - run: node scripts/tests/silo-attribution-model.test.mjs
+      - run: node --test scripts/tests/silo-attribution-chatgpt.test.mjs
       - run: node scripts/tests/silo-attribution-report.test.mjs
       - run: node --test scripts/tests/silo-attribution-period.test.mjs
       - run: node --test scripts/tests/silo-attribution-overview.test.mjs
@@ -325,6 +326,22 @@ jobs:
           run legacysccidnotindictionary v2/silo-attribution-overview.js \
             "s@, n->'clicks', n->'sccid')\`;@, n->'clicks')\`;@" \
             'node scripts/tests/shopify-attribution-database.test.mjs'
+          # ChatGPT paid traffic filed as `Paid — Other`, which is where it went before
+          # 2026-12-16: the ad's spend has no row of its own to disagree with yet, so nothing
+          # else would have noticed.
+          run chatgptunmapped v2/silo-attribution-model.js \
+            "s@if(/paid|cpc|ppc/.test(m))return result('ChatGPT Paid'@if(false)return result('ChatGPT Paid'@" \
+            'node --test scripts/tests/silo-attribution-chatgpt.test.mjs'
+          # The organic case folded into the paid one. An ad impression inferred from a citation
+          # is spend invented out of an order, which is the thing Blake ruled out by name.
+          run chatgptorganicaspaid v2/silo-attribution-model.js \
+            "s@if(!m||m==='feed'||m==='referral'||m==='organic')return result('ChatGPT Organic'@if(true)return result('ChatGPT Paid'@" \
+            'node --test scripts/tests/silo-attribution-chatgpt.test.mjs'
+          # The company's own website read as the assistant: a link in an openai.com blog post is
+          # an ordinary referral, and crediting it to ChatGPT is a guess about where someone was.
+          run chatgptloosehost v2/silo-attribution-model.js \
+            "s@|chat..openai@|openai@" \
+            'node --test scripts/tests/silo-attribution-chatgpt.test.mjs'
           # A spend platform with no logo: the Channels row draws the bullet fallback, which is
           # what Blake saw for Snapchat Ads.
           run nosnapmark v2/silo-attribution-visuals.js \
@@ -373,6 +390,7 @@ jobs:
       - run: npm ci --prefix scripts/tests/finance-db
       - run: node v2/tests/browser/silo-attribution-overview.test.js
       - run: node v2/tests/browser/silo-attribution-ai-summary.test.js
+      - run: node v2/tests/browser/silo-attribution-chatgpt.test.js
       # Each mutation breaks one of the 2026-12-07 streamline's guarantees and
       # must fail the suite that claims it.
       - name: Streamline mutations
@@ -600,4 +618,11 @@ jobs:
           run scopedidlefinding v2/silo-attribution-together.js \
             's@  const idle=report.scoped?null:named.find@  const idle=named.find@' \
             scripts/tests/silo-attribution-overview.test.mjs
+          # ChatGPT's two channels, on the PAGE rather than in the model's own suite: the grid,
+          # the order dialog and the channel table all read the classified touches, so a rule
+          # that exists but never reaches the browser's copy of the module would still draw
+          # `Paid -- Other` where the handoff should be.
+          run chatgptnotonthepage v2/silo-attribution-model.js \
+            "s@if(/^(chatgpt|chat-gpt@if(/^(zzchatgpt|chat-gpt@" \
+            v2/tests/browser/silo-attribution-chatgpt.test.js
           exit $fail
