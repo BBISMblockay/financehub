@@ -1,0 +1,627 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>SILO · Shipments (testing)</title>
+  <link rel="stylesheet" href="beacon.css" />
+  <link rel="stylesheet" href="silo-brand.css" />
+  <link rel="stylesheet" href="beacon-mirrors-unified.css" />
+  <link rel="stylesheet" href="v2-mobile.css" />
+  <link rel="stylesheet" href="purchasing-suite.css" />
+  <link rel="stylesheet" href="shipments-next.css" />
+  <script src="v2-shell.js" defer></script>
+  <script src="../pages/config.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.js"></script>
+  <script src="nav-config.js"></script>
+  <script src="purchasing-suite.js"></script>
+  <script src="silo-chrome.js"></script>
+</head>
+<body class="v2-mirror--ship">
+  <div class="silo-app" id="silo-app">
+    <main class="silo-main">
+      <header class="bcn-header">
+        <div style="flex:1;min-width:0;">
+          <h1 class="bcn-header-title">Shipments</h1>
+        </div>
+        <div class="bcn-header-actions">
+          <button id="btnRefresh" class="bcn-btn bcn-btn--ghost" type="button">Refresh</button>
+          <button id="btnExport" class="bcn-btn bcn-btn--ghost" type="button">Export</button>
+          <button id="btnNewBooking" class="bcn-btn bcn-btn--dark" type="button">New booking</button>
+        </div>
+      </header>
+
+      <div class="bcn-status" id="status" hidden></div>
+
+      <div class="ship-main">
+        <section class="ship-stats" aria-label="Freight totals">
+          <div class="ship-stat"><span class="k">In transit</span><span class="v" id="kpiTransit">0</span></div>
+          <div class="ship-stat"><span class="k">Arriving ≤ 7d</span><span class="v" id="kpiArriving">0</span></div>
+          <div class="ship-stat"><span class="k">Late</span><span class="v is-late" id="kpiLate">0</span></div>
+          <div class="ship-stat"><span class="k">To receive</span><span class="v" id="kpiToReceive">0</span></div>
+          <div class="ship-stat"><span class="k">Units moving</span><span class="v" id="kpiUnits">0</span></div>
+          <div class="ship-stat"><span class="k">Bookings</span><span class="v" id="kpiBookings">0</span></div>
+        </section>
+
+        <div class="ship-bar">
+          <div class="ship-seg" id="scopeSeg" role="group" aria-label="Scope">
+            <button type="button" data-scope="transit" class="is-active">In transit</button>
+            <button type="button" data-scope="arriving">Arriving</button>
+            <button type="button" data-scope="arrived">Arrived</button>
+            <button type="button" data-scope="receive">To receive</button>
+            <button type="button" data-scope="all">All</button>
+          </div>
+          <input class="ship-search" id="search" type="search" placeholder="PO, factory, container, carrier, tracking…" autocomplete="off" />
+          <div class="ship-bar-right">
+            <button class="ship-chip ship-chip--warn" id="chipDrafts" type="button" hidden>Drafted deliveries <span class="ct" id="chipDraftsCount">0</span></button>
+            <button class="ship-chip ship-chip--neg" id="chipLate" type="button" hidden>Late <span class="ct" id="chipLateCount">0</span></button>
+          </div>
+        </div>
+
+        <!-- Deliveries a connected AI drafted (receiving:write). Shown only
+             when there is one; confirming uses the same RPC it always did. -->
+        <section class="ship-draft" id="draftCard" hidden>
+          <h3>Drafted deliveries waiting on you</h3>
+          <div id="draftBody"></div>
+        </section>
+
+        <div class="ship-scroll">
+          <table class="ship-table">
+            <thead>
+              <tr>
+                <th>Container / shipment</th>
+                <th>Carrier &amp; tracking</th>
+                <th>Status</th>
+                <th>ETD</th>
+                <th>ETA</th>
+                <th class="num">Units</th>
+                <th></th>
+              </tr>
+            </thead>
+            <tbody id="tbody"></tbody>
+          </table>
+          <div class="ship-empty" id="empty" hidden>Nothing here.</div>
+        </div>
+      </div>
+    </main>
+  </div>
+
+  <div class="ship-backdrop" id="drawerBackdrop"></div>
+  <aside class="ship-drawer" id="drawer" aria-labelledby="drawerTitle">
+    <header class="ship-drawer-head">
+      <h2 id="drawerTitle">—</h2>
+      <div style="flex:1"></div>
+      <button class="bcn-btn bcn-btn--ghost" id="drawerClose" type="button">Close</button>
+    </header>
+    <div class="ship-drawer-body" id="drawerBody"></div>
+    <div class="ship-drawer-foot">
+      <button class="bcn-btn bcn-btn--ghost bcn-btn--danger" id="drawerDelete" type="button">Delete</button>
+      <span id="drawerUpdated" class="ship-sub" style="align-self:center;font-size:11px;"></span>
+      <button class="bcn-btn bcn-btn--primary" id="btnCreateBooking" type="button" hidden>Create booking</button>
+    </div>
+  </aside>
+
+  <script>
+    const SUPABASE_URL = window.__SILO_CONFIG__?.SUPABASE_URL || window.SUPABASE_URL || '';
+    const SUPABASE_ANON_KEY = window.__SILO_CONFIG__?.SUPABASE_ANON_KEY || window.SUPABASE_ANON_KEY || '';
+    if (!SUPABASE_URL || !SUPABASE_ANON_KEY) {
+      document.body.innerHTML = '<div class="bcn-card" style="margin:24px;"><h1 class="bcn-header-title">Missing Supabase config</h1></div>';
+      throw new Error('Missing Supabase config');
+    }
+    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    /* The same seven steps the PO Report shipment drawer offers. */
+    const SHIPMENT_STATUSES = ['Not Shipped','Booked','Shipped','In Transit','Delayed','Delivered','Received'];
+    const MOVING = new Set(['Shipped','In Transit','Delayed']);
+    const BOOKING_MODES = ['Sea','Air','Truck','Rail','Courier'];
+    const DAY = 86400000;
+
+    const state = {
+      scope: 'transit', search: '', onlyDrafts: false, onlyLate: false,
+      shipments: [], shipmentLines: [], bookings: [], poRows: [], poLines: [],
+      drafts: [], drawerShipmentId: null, drawerBookingId: null,
+    };
+    let _co = null;
+
+    const el = (id) => document.getElementById(id);
+    const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+    const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
+    const dateLabel = (d) => d ? String(d) : '—';
+
+    function setStatus(msg, type, ms) {
+      const node = el('status');
+      if (!node) return;
+      node.className = `bcn-status bcn-status--${type || 'info'}`;
+      node.textContent = msg;
+      node.hidden = !msg;
+      if (ms) setTimeout(() => { node.hidden = true; }, ms);
+    }
+
+    /* ---- reads: exactly what PO Report's two tabs read ------------------ */
+
+    async function loadAll() {
+      const [ships, lines, bookings, pos] = await Promise.all([
+        sb.from('incoming_shipments').select('*').order('created_at', { ascending: true }),
+        sb.from('incoming_shipment_lines').select('*'),
+        sb.from('v_shipment_booking_summary').select('*').order('effective_eta', { ascending: true, nullsFirst: false }),
+        sb.from('v_po_header_summary').select('*').order('created_at', { ascending: false }).limit(300),
+      ]);
+      for (const r of [ships, lines, bookings, pos]) if (r.error) throw r.error;
+      state.shipments = ships.data || [];
+      state.shipmentLines = lines.data || [];
+      state.bookings = bookings.data || [];
+      state.poRows = pos.data || [];
+
+      const poIds = [...new Set(state.shipments.map((s) => s.po_header_id).filter(Boolean))];
+      if (poIds.length) {
+        const { data, error } = await sb.from('po_lines').select('id, po_header_id, qty').in('po_header_id', poIds);
+        if (error) throw error;
+        state.poLines = data || [];
+      } else state.poLines = [];
+
+      try {
+        const { data, error } = await sb.rpc('silo_receiving_pending_drafts');
+        state.drafts = error ? [] : (data || []);
+      } catch { state.drafts = []; }
+
+      render();
+    }
+
+    /* ---- the model ------------------------------------------------------ */
+
+    const bookingById = (id) => (id ? state.bookings.find((b) => String(b.booking_id) === String(id)) || null : null);
+    const poById = (id) => state.poRows.find((p) => String(p.id) === String(id)) || null;
+
+    /* The dates a shipment actually travels on: its booking's where it has
+       one, its own otherwise. Mirrors v_po_arrival, as PO Report does. */
+    function effectiveDates(s) {
+      const b = bookingById(s.booking_id);
+      return {
+        booking: b,
+        etd: (b && b.etd) || s.ship_date || null,
+        eta: (b && (b.ata || b.eta)) || s.eta || null,
+        arrived: (b && b.ata) || s.received_date || null,
+        fromBooking: Boolean(b && (b.etd || b.eta || b.ata)),
+      };
+    }
+
+    /* A line with no qty of its own carries the PO line's whole quantity,
+       which is what the null means (20260818210000). */
+    function unitsFor(shipmentId) {
+      return state.shipmentLines
+        .filter((l) => String(l.shipment_id) === String(shipmentId))
+        .reduce((sum, l) => {
+          if (l.qty != null) return sum + num(l.qty);
+          const pl = state.poLines.find((p) => String(p.id) === String(l.po_line_id));
+          return sum + num(pl?.qty);
+        }, 0);
+    }
+
+    function daysOut(eta) {
+      if (!eta) return null;
+      const t = Date.parse(`${eta}T00:00:00Z`);
+      if (!Number.isFinite(t)) return null;
+      const today = new Date();
+      const base = Date.UTC(today.getUTCFullYear(), today.getUTCMonth(), today.getUTCDate());
+      return Math.round((t - base) / DAY);
+    }
+
+    function isLate(s) {
+      const d = effectiveDates(s);
+      if (d.arrived || s.shipment_status === 'Received' || s.shipment_status === 'Delivered') return false;
+      const out = daysOut(d.eta);
+      return out != null && out < 0;
+    }
+
+    function inScope(s) {
+      const d = effectiveDates(s);
+      const st = s.shipment_status || '';
+      if (state.scope === 'all') return true;
+      if (state.scope === 'transit') return MOVING.has(st);
+      if (state.scope === 'arriving') {
+        const out = daysOut(d.eta);
+        return out != null && out >= 0 && out <= 7 && st !== 'Received';
+      }
+      if (state.scope === 'arrived') return st === 'Delivered' || st === 'Received' || Boolean(d.arrived);
+      if (state.scope === 'receive') return st !== 'Received' && (st === 'Delivered' || Boolean(d.arrived));
+      return true;
+    }
+
+    function matchesSearch(s) {
+      const q = state.search.trim().toLowerCase();
+      if (!q) return true;
+      const po = poById(s.po_header_id);
+      const b = bookingById(s.booking_id);
+      return [po?.po_name, po?.factory_name, s.carrier, s.tracking_number, s.notes,
+        b?.booking_ref, b?.container_ref, b?.forwarder]
+        .some((v) => String(v || '').toLowerCase().includes(q));
+    }
+
+    function visibleShipments() {
+      const draftIds = new Set(state.drafts.map((d) => String(d.shipment_id || d.po_header_id)));
+      return state.shipments.filter((s) => {
+        if (!inScope(s) || !matchesSearch(s)) return false;
+        if (state.onlyLate && !isLate(s)) return false;
+        if (state.onlyDrafts && !draftIds.has(String(s.id)) && !draftIds.has(String(s.po_header_id))) return false;
+        return true;
+      });
+    }
+
+    /* ---- drawing -------------------------------------------------------- */
+
+    function statusPill(st) {
+      const cls = st === 'Received' || st === 'Delivered' ? 'ship-pill--ok'
+        : MOVING.has(st) ? 'ship-pill--move'
+        : st === 'Delayed' ? 'ship-pill--late' : '';
+      return `<span class="ship-pill ${cls}">${escapeHtml(st || 'Unspecified')}</span>`;
+    }
+
+    /* One date, and what it means today: arrived, late by N, or N days out.
+       The pill never sits in a truncating span, or it would be cut. */
+    function etaCell(eta, arrived) {
+      if (!eta) return '—';
+      const out = daysOut(eta);
+      const pill = arrived ? '<span class="ship-pill ship-pill--ok">arrived</span>'
+        : out == null ? ''
+        : out < 0 ? `<span class="ship-pill ship-pill--late">${-out}d late</span>`
+        : out <= 7 ? `<span class="ship-pill ship-pill--warn">in ${out}d</span>` : '';
+      return `<span class="bcn-mono">${escapeHtml(eta)}</span> ${pill}`;
+    }
+
+    function render() {
+      const rows = visibleShipments();
+      const byBooking = new Map();
+      for (const s of rows) {
+        const key = s.booking_id ? String(s.booking_id) : '';
+        if (!byBooking.has(key)) byBooking.set(key, []);
+        byBooking.get(key).push(s);
+      }
+
+      const order = [...byBooking.keys()].sort((a, b) => {
+        if (!a) return 1;
+        if (!b) return -1;
+        const ea = bookingById(a)?.effective_eta || '9999', eb = bookingById(b)?.effective_eta || '9999';
+        return String(ea).localeCompare(String(eb));
+      });
+
+      const html = order.map((key) => {
+        const ships = byBooking.get(key);
+        const units = ships.reduce((sum, s) => sum + unitsFor(s.id), 0);
+        const head = key ? bookingHeadRow(bookingById(key), ships, units) : looseHeadRow(units);
+        return head + ships.map((s) => shipmentRow(s)).join('');
+      }).join('');
+
+      el('tbody').innerHTML = html;
+      el('empty').hidden = rows.length > 0;
+      renderStats();
+      renderDrafts();
+    }
+
+    function bookingHeadRow(b, ships, units) {
+      if (!b) return '';
+      return `<tr class="ship-row-booking" data-booking-row="${escapeHtml(b.booking_id)}">
+        <td><span class="ship-tw">▾</span>${escapeHtml(b.booking_ref || 'Untitled booking')} <span class="ship-sub">· ${escapeHtml(b.forwarder || 'No forwarder')}</span></td>
+        <td class="ship-sub">${escapeHtml(b.container_ref || '—')}${b.mode ? ` <span class="ship-pill">${escapeHtml(b.mode)}</span>` : ''}</td>
+        <td>${statusPill(b.status || '')}</td>
+        <td class="bcn-mono ship-sub">${escapeHtml(dateLabel(b.etd))}</td>
+        <td class="ship-date-cell">${etaCell(b.ata || b.eta, Boolean(b.ata))}</td>
+        <td class="num">${units.toLocaleString()}</td>
+        <td style="text-align:right"><button class="bcn-btn bcn-btn--ghost ship-act" type="button" data-edit-booking="${escapeHtml(b.booking_id)}">Edit booking</button></td>
+      </tr>`;
+    }
+
+    function looseHeadRow(units) {
+      return `<tr class="ship-row-booking">
+        <td><span class="ship-tw">▾</span>No booking <span class="ship-sub">· own dates</span></td>
+        <td class="ship-sub">—</td><td></td><td></td><td></td>
+        <td class="num">${units.toLocaleString()}</td><td></td>
+      </tr>`;
+    }
+
+    function shipmentRow(s) {
+      const po = poById(s.po_header_id);
+      const d = effectiveDates(s);
+      const fromBooking = d.fromBooking;
+      return `<tr class="ship-row-ship" data-shipment-row="${escapeHtml(s.id)}">
+        <td>${escapeHtml(po?.po_name || 'Unassigned shipment')} <span class="ship-sub">· ${escapeHtml(po?.factory_name || '—')}</span></td>
+        <td class="ship-sub bcn-mono">${escapeHtml([s.carrier, s.tracking_number].filter(Boolean).join(' · ') || '—')}</td>
+        <td>${statusPill(s.shipment_status)}</td>
+        <td class="bcn-mono ship-sub">${fromBooking ? 'from booking' : escapeHtml(dateLabel(s.ship_date))}</td>
+        <td class="ship-date-cell">${fromBooking ? '<span class="ship-sub bcn-mono">from booking</span>' : etaCell(d.eta, Boolean(d.arrived))}</td>
+        <td class="num">${unitsFor(s.id).toLocaleString()}</td>
+        <td style="text-align:right"><button class="bcn-btn bcn-btn--ghost ship-act" type="button" data-edit-shipment="${escapeHtml(s.id)}">Edit</button></td>
+      </tr>`;
+    }
+
+    function renderStats() {
+      const all = state.shipments;
+      const transit = all.filter((s) => MOVING.has(s.shipment_status || ''));
+      const arriving = all.filter((s) => {
+        const out = daysOut(effectiveDates(s).eta);
+        return out != null && out >= 0 && out <= 7 && s.shipment_status !== 'Received';
+      });
+      const late = all.filter(isLate);
+      const toReceive = all.filter((s) => s.shipment_status !== 'Received'
+        && (s.shipment_status === 'Delivered' || Boolean(effectiveDates(s).arrived)));
+      el('kpiTransit').textContent = transit.length.toLocaleString();
+      el('kpiArriving').textContent = arriving.length.toLocaleString();
+      el('kpiLate').textContent = late.length.toLocaleString();
+      el('kpiToReceive').textContent = toReceive.length.toLocaleString();
+      el('kpiUnits').textContent = transit.reduce((sum, s) => sum + unitsFor(s.id), 0).toLocaleString();
+      el('kpiBookings').textContent = state.bookings.length.toLocaleString();
+
+      const lateChip = el('chipLate');
+      lateChip.hidden = !late.length;
+      el('chipLateCount').textContent = String(late.length);
+      lateChip.classList.toggle('is-active', state.onlyLate);
+
+      const draftChip = el('chipDrafts');
+      draftChip.hidden = !state.drafts.length;
+      el('chipDraftsCount').textContent = String(state.drafts.length);
+      draftChip.classList.toggle('is-active', state.onlyDrafts);
+    }
+
+    function renderDrafts() {
+      const card = el('draftCard');
+      card.hidden = !state.drafts.length;
+      if (!state.drafts.length) return;
+      el('draftBody').innerHTML = state.drafts.map((d) => {
+        const po = poById(d.po_header_id);
+        return `<div class="ship-draft-row">
+          <span class="sp">${escapeHtml(po?.po_name || d.po_name || 'PO')} <span class="ship-sub">· ${escapeHtml(String(d.line_count ?? ''))} ${d.line_count != null ? 'lines' : ''} ${d.total_units != null ? `· ${num(d.total_units).toLocaleString()} units` : ''}</span></span>
+          <button class="bcn-btn bcn-btn--primary" type="button" data-confirm-receipt="${escapeHtml(d.draft_id)}">Confirm delivery</button>
+          <button class="bcn-btn bcn-btn--ghost" type="button" data-discard-receipt="${escapeHtml(d.draft_id)}">Discard</button>
+        </div>`;
+      }).join('');
+    }
+
+    /* ---- drawer --------------------------------------------------------- */
+
+    function openDrawer() {
+      el('drawer').classList.add('is-open');
+      el('drawerBackdrop').classList.add('is-open');
+    }
+
+    function closeDrawer() {
+      el('drawer').classList.remove('is-open');
+      el('drawerBackdrop').classList.remove('is-open');
+      state.drawerShipmentId = null;
+      state.drawerBookingId = null;
+    }
+
+    function openShipment(id) {
+      const s = state.shipments.find((x) => String(x.id) === String(id));
+      if (!s) return;
+      state.drawerShipmentId = id;
+      state.drawerBookingId = null;
+      const po = poById(s.po_header_id);
+      el('drawerTitle').textContent = po?.po_name || 'Shipment';
+      el('drawerUpdated').textContent = s.updated_at ? `Updated ${new Date(s.updated_at).toLocaleString()}` : '';
+      const options = state.bookings.slice()
+        .sort((a, b) => String(a.booking_ref || '').localeCompare(String(b.booking_ref || '')))
+        .map((b) => `<option value="${escapeHtml(b.booking_id)}" ${String(b.booking_id) === String(s.booking_id) ? 'selected' : ''}>${escapeHtml([b.booking_ref || 'Untitled', b.effective_eta ? `ETA ${b.effective_eta}` : null, num(b.po_count) > 1 ? `${num(b.po_count)} POs` : null].filter(Boolean).join(' · '))}</option>`).join('');
+
+      el('drawerBody').innerHTML = `
+        <div class="ship-steps">${SHIPMENT_STATUSES.map((st) => `<button type="button" class="ship-step ${st === s.shipment_status ? 'is-active' : ''}" data-ship-field="shipment_status" data-value="${escapeHtml(st)}">${escapeHtml(st)}</button>`).join('')}</div>
+        <div class="ship-grid">
+          <div><label class="ship-field-label">Carrier</label><input class="bcn-field" type="text" data-ship-field="carrier" value="${escapeHtml(s.carrier || '')}" /></div>
+          <div><label class="ship-field-label">Tracking</label><input class="bcn-field bcn-field--mono" type="text" data-ship-field="tracking_number" value="${escapeHtml(s.tracking_number || '')}" /></div>
+          <div><label class="ship-field-label">Ship date</label><input class="bcn-field bcn-field--mono" type="date" data-ship-field="ship_date" value="${escapeHtml(s.ship_date || '')}" /></div>
+          <div><label class="ship-field-label">ETA</label><input class="bcn-field bcn-field--mono" type="date" data-ship-field="eta" value="${escapeHtml(s.eta || '')}" /></div>
+          <div><label class="ship-field-label">Received</label><input class="bcn-field bcn-field--mono" type="date" data-ship-field="received_date" value="${escapeHtml(s.received_date || '')}" /></div>
+          <div><label class="ship-field-label">Booking</label><select class="bcn-field" data-ship-field="booking_id"><option value="">— No booking —</option>${options}</select></div>
+        </div>
+        <div class="ship-grid ship-grid--1">
+          <div><label class="ship-field-label">Notes</label><input class="bcn-field" type="text" data-ship-field="notes" value="${escapeHtml(s.notes || '')}" /></div>
+        </div>`;
+      el('drawerDelete').hidden = false;
+      el('btnCreateBooking').hidden = true;
+      el('drawerDelete').dataset.deleteShipment = String(id);
+      el('drawerDelete').removeAttribute('data-delete-booking');
+      openDrawer();
+    }
+
+    function openBooking(id) {
+      const b = bookingById(id);
+      if (!b) return;
+      state.drawerBookingId = id;
+      state.drawerShipmentId = null;
+      el('drawerTitle').textContent = b.booking_ref || 'Booking';
+      el('drawerUpdated').textContent = `${num(b.po_count)} PO${num(b.po_count) === 1 ? '' : 's'} on this booking`;
+      el('drawerBody').innerHTML = bookingFieldGrid(b);
+      el('drawerDelete').hidden = false;
+      el('btnCreateBooking').hidden = true;
+      el('drawerDelete').dataset.deleteBooking = String(id);
+      el('drawerDelete').removeAttribute('data-delete-shipment');
+      openDrawer();
+    }
+
+    /* ---- writes: the same tables and RPCs PO Report writes -------------- */
+
+    async function saveShipment(patch) {
+      const id = state.drawerShipmentId;
+      if (!id) return;
+      const { error } = await sb.from('incoming_shipments').update(patch).eq('id', id);
+      if (error) { setStatus(error.message, 'error', 6000); return; }
+      const i = state.shipments.findIndex((s) => String(s.id) === String(id));
+      if (i >= 0) state.shipments[i] = { ...state.shipments[i], ...patch };
+      setStatus('Saved', 'success', 1600);
+      render();
+    }
+
+    async function saveBooking(patch) {
+      const id = state.drawerBookingId;
+      if (!id) return;
+      const { error } = await sb.from('shipment_bookings').update(patch).eq('id', id);
+      if (error) { setStatus(error.message, 'error', 6000); return; }
+      setStatus('Saved', 'success', 1600);
+      await loadAll();
+    }
+
+    /* ---- wiring --------------------------------------------------------- */
+
+    document.addEventListener('click', async (ev) => {
+      const t = ev.target;
+      const scope = t.closest?.('[data-scope]');
+      if (scope) {
+        state.scope = scope.getAttribute('data-scope');
+        [...el('scopeSeg').children].forEach((b) => b.classList.toggle('is-active', b === scope));
+        render();
+        return;
+      }
+      const editShip = t.closest?.('[data-edit-shipment]');
+      if (editShip) { openShipment(editShip.getAttribute('data-edit-shipment')); return; }
+      const editBooking = t.closest?.('[data-edit-booking]');
+      if (editBooking) { openBooking(editBooking.getAttribute('data-edit-booking')); return; }
+      const shipRow = t.closest?.('[data-shipment-row]');
+      if (shipRow) { openShipment(shipRow.getAttribute('data-shipment-row')); return; }
+
+      const step = t.closest?.('[data-ship-field="shipment_status"]');
+      if (step && step.dataset.value) { await saveShipment({ shipment_status: step.dataset.value }); openShipment(state.drawerShipmentId); return; }
+
+      if (t.closest?.('#drawerClose') || t.closest?.('#drawerBackdrop')) { closeDrawer(); return; }
+
+      const del = t.closest?.('#drawerDelete');
+      if (del) {
+        if (del.dataset.deleteShipment) {
+          if (!confirm('Delete this shipment?')) return;
+          const { error } = await sb.from('incoming_shipments').delete().eq('id', del.dataset.deleteShipment);
+          if (error) { setStatus(error.message, 'error', 6000); return; }
+        } else if (del.dataset.deleteBooking) {
+          if (!confirm('Delete this booking? Its shipments keep their own dates.')) return;
+          const { error } = await sb.from('shipment_bookings').delete().eq('id', del.dataset.deleteBooking);
+          if (error) { setStatus(error.message, 'error', 6000); return; }
+        } else return;
+        closeDrawer();
+        await loadAll();
+        return;
+      }
+
+      const confirmReceipt = t.closest?.('[data-confirm-receipt]');
+      if (confirmReceipt) {
+        const { error } = await sb.rpc('silo_receiving_confirm_draft', { p_draft_id: confirmReceipt.getAttribute('data-confirm-receipt') });
+        if (error) setStatus(error.message, 'error', 6000); else { setStatus('Delivery confirmed', 'success', 2500); await loadAll(); }
+        return;
+      }
+      const discard = t.closest?.('[data-discard-receipt]');
+      if (discard) {
+        const { error } = await sb.rpc('silo_receiving_reject_draft', { p_draft_id: discard.getAttribute('data-discard-receipt'), p_reason: null });
+        if (error) setStatus(error.message, 'error', 6000); else { setStatus('Draft discarded', 'success', 2500); await loadAll(); }
+        return;
+      }
+
+      if (t.closest?.('#chipLate')) { state.onlyLate = !state.onlyLate; render(); return; }
+      if (t.closest?.('#chipDrafts')) { state.onlyDrafts = !state.onlyDrafts; render(); return; }
+      if (t.closest?.('#btnRefresh')) { await loadAll(); return; }
+      if (t.closest?.('#btnExport')) { exportCsv(); return; }
+      if (t.closest?.('#btnNewBooking')) { openNewBooking(); return; }
+      if (t.closest?.('#btnCreateBooking')) { await createBooking(); return; }
+    });
+
+    document.addEventListener('change', async (ev) => {
+      const f = ev.target.closest?.('[data-ship-field]');
+      if (f && f.dataset.shipField !== 'shipment_status') {
+        const key = f.dataset.shipField;
+        await saveShipment({ [key]: f.value || null });
+        return;
+      }
+      const bf = ev.target.closest?.('[data-booking-field]');
+      if (bf && state.drawerBookingId && state.drawerBookingId !== '__new__') {
+        await saveBooking({ [bf.dataset.bookingField]: bf.value || null });
+      }
+    });
+
+    el('search').addEventListener('input', (ev) => { state.search = ev.target.value; render(); });
+    document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeDrawer(); });
+
+    function bookingFieldGrid(b) {
+      return `
+        <div class="ship-grid">
+          <div><label class="ship-field-label">Booking ref</label><input class="bcn-field bcn-field--mono" type="text" data-booking-field="booking_ref" value="${escapeHtml(b.booking_ref || '')}" /></div>
+          <div><label class="ship-field-label">Forwarder</label><input class="bcn-field" type="text" data-booking-field="forwarder" value="${escapeHtml(b.forwarder || '')}" /></div>
+          <div><label class="ship-field-label">Mode</label><select class="bcn-field" data-booking-field="mode"><option value="">\u2014</option>${BOOKING_MODES.map((m) => `<option value="${m}" ${m === b.mode ? 'selected' : ''}>${m}</option>`).join('')}</select></div>
+          <div><label class="ship-field-label">Container</label><input class="bcn-field bcn-field--mono" type="text" data-booking-field="container_ref" value="${escapeHtml(b.container_ref || '')}" /></div>
+          <div><label class="ship-field-label">ETD</label><input class="bcn-field bcn-field--mono" type="date" data-booking-field="etd" value="${escapeHtml(b.etd || '')}" /></div>
+          <div><label class="ship-field-label">ETA</label><input class="bcn-field bcn-field--mono" type="date" data-booking-field="eta" value="${escapeHtml(b.eta || '')}" /></div>
+          <div><label class="ship-field-label">Actual arrival</label><input class="bcn-field bcn-field--mono" type="date" data-booking-field="ata" value="${escapeHtml(b.ata || '')}" /></div>
+          <div><label class="ship-field-label">Status</label><input class="bcn-field" type="text" data-booking-field="status" value="${escapeHtml(b.status || '')}" /></div>
+        </div>`;
+    }
+
+    /* A new booking is the same drawer with nothing in it, so there is one
+       shape to learn. No prompt(): this app never uses one. */
+    function openNewBooking() {
+      state.drawerBookingId = '__new__';
+      state.drawerShipmentId = null;
+      el('drawerTitle').textContent = 'New booking';
+      el('drawerUpdated').textContent = '';
+      el('drawerBody').innerHTML = bookingFieldGrid({});
+      const del = el('drawerDelete');
+      del.removeAttribute('data-delete-shipment');
+      del.removeAttribute('data-delete-booking');
+      el('btnCreateBooking').hidden = false;
+      del.hidden = true;
+      openDrawer();
+    }
+
+    async function createBooking() {
+      const body = el('drawerBody');
+      const payload = {};
+      body.querySelectorAll('[data-booking-field]').forEach((f) => {
+        if (f.value) payload[f.dataset.bookingField] = f.value;
+      });
+      if (!payload.booking_ref) { setStatus('A booking needs a reference.', 'error', 4000); return; }
+      if (_co?.id) payload.company_entity_id = _co.id;
+      const { error } = await sb.from('shipment_bookings').insert(payload);
+      if (error) { setStatus(error.message, 'error', 6000); return; }
+      setStatus('Booking created', 'success', 2000);
+      closeDrawer();
+      await loadAll();
+    }
+
+    function exportCsv() {
+      const rows = visibleShipments();
+      const head = ['po', 'factory', 'booking', 'container', 'carrier', 'tracking', 'status', 'etd', 'eta', 'units'];
+      const cell = (v) => {
+        const s = String(v ?? '');
+        /* Formula-like text is prefixed for spreadsheet safety, as the PO
+           Report export does. */
+        const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
+        return `"${safe.replace(/"/g, '""')}"`;
+      };
+      const body = rows.map((s) => {
+        const po = poById(s.po_header_id); const d = effectiveDates(s); const b = d.booking;
+        return [po?.po_name, po?.factory_name, b?.booking_ref, b?.container_ref, s.carrier,
+          s.tracking_number, s.shipment_status, d.etd, d.eta, unitsFor(s.id)].map(cell).join(',');
+      });
+      const blob = new Blob([[head.join(','), ...body].join('\n')], { type: 'text/csv' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'shipments.csv';
+      a.click();
+      URL.revokeObjectURL(a.href);
+    }
+
+    async function boot() {
+      try {
+        const { data: { session } } = await sb.auth.getSession();
+        if (!session) { window.location.href = `/pages/login.html?next=${encodeURIComponent(location.pathname + location.search)}`; return; }
+      } catch { /* the shell handles a broken session */ }
+
+      _co = await window.__SILO_CONFIG__?.ensureActiveCompany?.(sb) || null;
+
+      window.SiloChrome.mount({
+        appEl: '#silo-app',
+        active: 'purchasing/po-report',
+        user: { email: '', role: 'MEMBER' },
+        crumbs: ['Purchasing', 'Shipments', 'Testing'],
+        supabaseClient: sb,
+      });
+
+      try { await loadAll(); }
+      catch (e) { console.error(e); setStatus(e.message || 'Could not load shipments', 'error'); }
+    }
+    boot();
+  </script>
+</body>
+</html>
