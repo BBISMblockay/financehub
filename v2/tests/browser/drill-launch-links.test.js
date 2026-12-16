@@ -167,7 +167,7 @@ const row = (page, text) => page.locator('#mxBody tr[data-idx]', { hasText: text
 
     // ── The link Explorer shows is the link Overview shows ───────────────
     page = await suite.open('/v2/marketing-overview.html?days=7&tab=creatives', TABLES,
-      { ready: () => /rows loaded/.test(document.getElementById('statusText')?.textContent || '') });
+      { ready: () => /\d[\d,]* rows/.test(document.getElementById('statusText')?.textContent || '') });
     R.has(await page.locator('#creativeBody tr', { hasText: 'Sonic video' }).locator('.mo-link-chip').innerText(), 'Sonic launch', 'Overview draws the same link for the same ad');
     await page.close();
 

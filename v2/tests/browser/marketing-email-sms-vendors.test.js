@@ -139,7 +139,7 @@ const transform = (rel, source) => {
         { id:'kc-eur', company_entity_id:'test-company', account_currency:'EUR' },
       ],
     };
-    const ready = () => document.getElementById('statusText')?.textContent.includes('rows loaded.');
+    const ready = () => /\d[\d,]* rows/.test(document.getElementById('statusText')?.textContent || '');
     const page = await suite.open('/v2/marketing-overview.html', tables, { ready });
     await page.click('[data-tab="redo"]');
     const body = await page.locator('#redoBody').innerText();

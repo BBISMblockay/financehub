@@ -43,7 +43,7 @@ const R = createReporter('marketing-launch-links');
       ], launch_tasks: [], launch_assets: [],
       launch_comments: [], launch_product_readiness: [], product_tracker: [], profiles: [],
     };
-    const ready = () => document.getElementById('statusText')?.textContent.includes('rows loaded.');
+    const ready = () => /\d[\d,]* rows/.test(document.getElementById('statusText')?.textContent || '');
     const page = await suite.open('/v2/marketing-overview.html', tables, { ready });
     await page.click('[data-tab="creatives"]');
     R.ok('creative has Link control', await page.locator('[data-link-source="meta_ad_creatives"][data-link-id="ad-1"]').count() === 1);

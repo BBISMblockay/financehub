@@ -103,7 +103,7 @@ const STUDIO_AD = {
   image_path: null, image_width: null, image_height: null, image_shared_by: null, window_start: day(365), data_through: day(1),
 };
 
-const overviewReady = () => /rows loaded|Load failed/.test(document.getElementById('statusText')?.textContent || '');
+const overviewReady = () => /\d[\d,]* rows|Load failed/.test(document.getElementById('statusText')?.textContent || '');
 // The drill inside the Campaigns tab (marketing-explorer-panel.js).
 const drillReady = () => !!document.querySelector('#mxBody tr.mx-total, #mxBody .mx-empty') && !document.querySelector('#mxBody .mx-spinner');
 const drillLevel = (page) => page.$eval('#mxTableTitle', (n) => n.textContent.trim());
