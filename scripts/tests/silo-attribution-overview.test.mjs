@@ -75,7 +75,7 @@ test('historical catalog labels must reconcile before changing credit rules',()=
 // checked against the real tables in scripts/tests/shopify-attribution-database.test.mjs.
 const PREFIX='gid://shopify/CustomerVisit/';
 const origin=url=>{const m=/^[a-zA-Z]+:\/\/[^/?#]+/.exec(String(url??''));return m?m[0]:null;};
-const combinationOf=v=>[v.source??null,v.sourceType??null,v.utmParameters?.source??null,v.utmParameters?.medium??null,origin(v.referrerUrl),v.sccid??null];
+const combinationOf=v=>[v.source??null,v.sourceType??null,v.utmParameters?.source??null,v.utmParameters?.medium??null,origin(v.referrerUrl),v.clicks??null];
 function encode(records){
   const combinations=[],hostsets=[],index=(list,value)=>{
     const key=JSON.stringify(value),at=list.findIndex(x=>JSON.stringify(x)===key);
@@ -157,10 +157,10 @@ test('loader enforces tenant/store scope and asks only for the fields the rollup
 // reads. If it starts reading one more, the decoded visit would carry `undefined` for it and
 // every channel could change without a single test failing. So classify() is run against a visit
 // whose every property access is recorded, and anything outside the sent set fails here by name.
-// This is what caught `sccid` on 2026-12-16 and sent it to the dictionary instead of letting an
-// untagged Snapchat click classify as whatever `undefined` happens to mean.
+// This is what caught the per-visit click ids on 2026-12-16 and sent them to the dictionary
+// instead of letting a paid click classify as whatever `undefined` happens to mean.
 test('classify() reads only the visit fields the journey request sends',()=>{
-  const sent=new Set(['source','sourceType','utmParameters','referrerUrl','id','occurredAt','sccid']);
+  const sent=new Set(['source','sourceType','utmParameters','referrerUrl','id','occurredAt','clicks']);
   const read=new Set();
   const watch=obj=>new Proxy(obj,{get(target,key){if(typeof key==='string')read.add(key);return target[key];}});
   const visits=[
@@ -168,7 +168,7 @@ test('classify() reads only the visit fields the journey request sends',()=>{
     {id:'v2',occurredAt:'2026-09-11T10:00:00Z',utmParameters:{},source:'direct',sourceType:'SEO',referrerUrl:null,landingPage:'https://store.test/b'},
     {id:'v3',occurredAt:'2026-09-12T10:00:00Z',source:'',sourceType:'NEWSLETTER',referrerUrl:'https://mail.google.com/',landingPage:'/c'},
     {id:'v4',occurredAt:'2026-09-13T10:00:00Z',utmParameters:{source:'klaviyo',medium:'email'},referrerUrl:'https://store.test/d'},
-    {id:'v5',occurredAt:'2026-09-14T10:00:00Z',utmParameters:{},sourceType:'UNKNOWN',referrerUrl:null,sccid:'present',landingPage:'https://store.test/e'},
+    {id:'v5',occurredAt:'2026-09-14T10:00:00Z',utmParameters:{},sourceType:'UNKNOWN',referrerUrl:null,clicks:{sccid:'present'},landingPage:'https://store.test/e'},
   ];
   for(const v of visits)classify(watch(v),{ownHosts:['store.test']});
   const extra=[...read].filter(k=>!sent.has(k));
@@ -186,7 +186,7 @@ test('classify() reads only the visit fields the journey request sends',()=>{
   // The property that actually matters: the slim visit must classify exactly as the whole one.
   for(const v of visits){
     const slim={id:v.id,occurredAt:v.occurredAt,source:v.source??null,sourceType:v.sourceType??null,
-      utmParameters:{source:v.utmParameters?.source??null,medium:v.utmParameters?.medium??null},referrerUrl:origin(v.referrerUrl),sccid:v.sccid??null};
+      utmParameters:{source:v.utmParameters?.source??null,medium:v.utmParameters?.medium??null},referrerUrl:origin(v.referrerUrl),clicks:v.clicks??null};
     for(const hosts of [[],['store.test'],['shop.test']]){
       const a=classify(slim,{ownHosts:hosts}),b=classify(v,{ownHosts:hosts});
       assert.equal(a.channel,b.channel,`slim visit ${v.id} changed channel with hosts ${hosts}`);

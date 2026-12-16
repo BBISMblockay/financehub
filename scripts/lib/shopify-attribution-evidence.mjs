@@ -32,17 +32,37 @@ export function landingEvidence(value) {
     return { landing_path: u.pathname, tracking, landing_truncated: String(value || '').length >= 255 };
   } catch { return { landing_path: '', tracking: {}, landing_truncated: false }; }
 }
+// The click ids worth keeping per visit, and what each one proves. Google's `gclid` (and the
+// `gbraid`/`wbraid` it is replaced by on iOS app campaigns) and Microsoft's `msclkid` are set by
+// a PAID click and nothing else. Snapchat's `ScCid` is appended to every ad click's destination.
+// `fbclid` is deliberately NOT here: Meta sets it on any link click, organic posts and shares
+// included, so its presence proves a Meta visit and not a Meta AD -- `rawClassification()` has
+// always refused to credit Meta Ads on it alone and this must not say otherwise.
+const CLICK_IDS = { gclid:'google', gbraid:'google', wbraid:'google', msclkid:'microsoft', sccid:'snapchat' };
+export function clickIds(landingPage) {
+  const out = {};
+  try {
+    for (const [k] of new URL(landingPage || '/', 'https://invalid.local').searchParams) {
+      const key = k.toLowerCase();
+      if (CLICK_IDS[key]) out[key] = 'present';
+    }
+  } catch { return undefined; }
+  return Object.keys(out).length ? out : undefined;
+}
 export function sanitizeVisit(v) {
   if (!v?.id || v.__typename && v.__typename !== 'CustomerVisit') return null;
   const utm = v.utmParameters || {};
-  // `safeUrl` keeps origin+path and drops the query, so a visit's own parameters are gone by
-  // the time anything classifies it. That is deliberate for the rest of them -- the UTMs arrive
-  // separately, parsed by Shopify -- but it also dropped the ONE signal an untagged Snapchat ad
-  // click carries, and the order-level landing evidence only rescues a journey of a single
-  // visit. So the click id is lifted off each visit's landing page as a presence marker, with
-  // the uuid itself discarded exactly as in `landingEvidence()`.
-  const sccid = /[?&]sccid=/i.test(String(v.landingPage || '')) ? 'present' : undefined;
-  return { id:v.id, __typename:'CustomerVisit', occurredAt:v.occurredAt, ...(sccid ? {sccid} : {}),
+  // `safeUrl` keeps origin+path and drops the query, so a visit's own parameters are gone by the
+  // time anything classifies it. For the UTMs that is right -- Shopify parses those out for us,
+  // per visit, untruncated. CLICK IDS it does not: they exist only inside the URL, and the only
+  // copy SILO kept was the ORDER's `landing_site`, which Shopify cuts at 255 characters. 43% of
+  // orders in a measured fortnight were cut, and a click id sits at the END of the URL, so it is
+  // the first thing lost -- while the model's one route for order-level evidence reaches a
+  // journey of a single visit anyway. So each visit now carries its own click ids, as presence
+  // markers with the identifier itself discarded exactly as in `landingEvidence()`: a click id is
+  // a person's identifier and the model needs to know only that the click happened.
+  const clicks = clickIds(v.landingPage);
+  return { id:v.id, __typename:'CustomerVisit', occurredAt:v.occurredAt, ...(clicks ? {clicks} : {}),
     source: safeUrl(v.source).includes('://') ? safeUrl(v.source) : String(v.source || '').slice(0,256),
     sourceType:v.sourceType || null, landingPage:safeUrl(v.landingPage), referrerUrl:safeUrl(v.referrerUrl),
     utmParameters:Object.fromEntries(['source','medium','campaign','content','term'].map(k => [k,String(utm[k] || '').slice(0,512)])) };

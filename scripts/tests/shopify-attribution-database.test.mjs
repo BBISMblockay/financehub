@@ -123,12 +123,12 @@ if(report){
  const visit=(n,extra={})=>({id:'gid://shopify/CustomerVisit/'+n,occurredAt:`2026-09-0${n}T10:00:00Z`,source:'https://facebook.com/',sourceType:null,referrerUrl:'https://facebook.com/',landingPage:'https://shop.test/products/cap',utmParameters:{source:'facebook',medium:'paid',campaign:'fall',content:'ad-1',term:''},__typename:'CustomerVisit',...extra});
  // Visit 5 classifies from its referrer alone and visit 6 from its sourceType, so a field
  // dropped from the request changes a channel rather than nothing.
- // Visit 7 carries nothing but Snapchat's stored click id, so the dictionary dropping that field
+ // Visit 7 carries nothing but Snapchat's stored click id in its `clicks` object, so the dictionary dropping that field
  // changes a channel from Snapchat Ads to nothing at all rather than changing no test.
  const nodes=[visit(1),visit(2),visit(3,{__typename:'CustomerPageView'}),{occurredAt:'2026-09-04T10:00:00Z'},
   visit(5,{source:'',referrerUrl:'https://l.facebook.com/',utmParameters:{source:'',medium:'',campaign:'',content:'',term:''}}),
   visit(6,{source:'',referrerUrl:'',sourceType:'SEO',utmParameters:{source:'',medium:'',campaign:'',content:'',term:''}}),
-  visit(7,{source:'',referrerUrl:'',sourceType:null,sccid:'present',utmParameters:{source:'',medium:'',campaign:'',content:'',term:''}})];
+  visit(7,{source:'',referrerUrl:'',sourceType:null,clicks:{sccid:'present'},utmParameters:{source:'',medium:'',campaign:'',content:'',term:''}})];
  // firstVisit and lastVisit are STALE copies that disagree with the nodes: journeyVisits() keeps
  // the last copy of a repeated id (Map.set), so the SQL dedup has to keep the last one too, or a
  // visit would classify differently in the page than it does here.
@@ -170,7 +170,7 @@ if(report){
  // order hold four surviving visits, which happen to differ from each other in every field.
  assert.ok(Array.isArray(answer[0].combinations)&&answer[0].combinations.length===5,'one dictionary entry per distinct combination, and these five visits differ in all of them');
  assert.ok(answer[0].combinations.every(c=>c.length===6));
- assert.equal(answer[0].combinations.filter(c=>c[5]==='present').length,1,'the stored visit click id travels in the dictionary');
+ assert.equal(answer[0].combinations.filter(c=>c[5]&&c[5].sccid==='present').length,1,'the stored visit click ids travel in the dictionary');
  assert.deepEqual(answer[0].hostsets,[['shop.test']]);
  const text=JSON.stringify(answer[0]);
  for(const dropped of ['sourceName','__typename','firstVisit','lastVisit','landingPage','products/cap','fall','ad-1'])
