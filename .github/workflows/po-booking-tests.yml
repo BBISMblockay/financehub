@@ -75,8 +75,9 @@ jobs:
       - name: Each shipments-page behaviour, removed one at a time, must break it
         run: |
           set -u
-          for m in bookingdates blankqty inferred search statusfilter csvsafety exportfilter \
-                   emptybooking draftflags confirmsays modes stampco; do
+          for m in bookingdates blankqty inferred search statusfilter csvsafety csvunits \
+                   csvcolumns exportfilter emptybooking draftflags draftby draftread \
+                   confirmsays modes stampco deeplink; do
             echo "--- $m ---"
             if SHIPMENTS_PAGE_MUTATION="$m" node v2/tests/browser/shipments-page.test.js; then
               echo "::error::mutation $m did not fail the suite -- the behaviour it removes is untested"

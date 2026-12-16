@@ -36,23 +36,6 @@ if(process.env.PO_BOOKING_MUTATION) {
   source = source.replace(...mutation);
 }
 
-function parseCsv(csv) {
-  const rows = []; let row = [], cell = '', quoted = false;
-  for(let i = 0; i < csv.length; i++) {
-    const c = csv[i];
-    if(c === '"') {
-      if(quoted && csv[i + 1] === '"') { cell += '"'; i++; }
-      else quoted = !quoted;
-    } else if(!quoted && (c === ',' || c === '\n')) {
-      row.push(cell); cell = '';
-      if(c === '\n') { rows.push(row); row = []; }
-    } else cell += c;
-  }
-  row.push(cell); rows.push(row);
-  const headers = rows.shift();
-  return rows.map(values => Object.fromEntries(headers.map((key, i) => [key, values[i]])));
-}
-
 (async () => {
   const browser = await chromium.launch({ headless: true, ...(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {}) });
   try {

@@ -129,7 +129,7 @@
     const state = {
       scope: 'transit', search: '', onlyLate: false, onlyUnassigned: false, openDrafts: new Set(), otherShipments: [], attachBookingTo: null,
       shipments: [], shipmentLines: [], bookings: [], poRows: [], poLines: [],
-      drafts: [], appSteps: [], status: '', expanded: new Set(),
+      drafts: [], draftsRead: false, appSteps: [], status: '', expanded: new Set(),
       drawerShipmentId: null, drawerBookingId: null,
     };
     let _co = null;
@@ -185,10 +185,12 @@
 
       /* Fail-soft, as PO Report is: a company whose database does not have
          these functions yet sees the page without the two strips. */
+      state.draftsRead = true;
       try {
         const { data, error } = await sb.rpc('silo_receiving_pending_drafts');
         state.drafts = error ? [] : (data || []);
-      } catch { state.drafts = []; }
+        if (error) state.draftsRead = false;
+      } catch { state.drafts = []; state.draftsRead = false; }
 
       try {
         const { data, error } = await sb.rpc('silo_po_status_changes_recent', { p_days: 14, p_limit: 25 });
@@ -507,7 +509,16 @@
           <td class="num bcn-mono${v > 0 ? ' ship-var-over' : ''}">${v === 0 ? '\u2014' : (v > 0 ? '+' : '') + v.toLocaleString()}</td>
         </tr>`;
       }).join('');
+      /* Who drafted it and from which document, as PO Report's card said:
+         a person approving an inventory write needs to know whose connection
+         asked for it. The URL is a connected app's data -- safeUrl only. */
+      const src = safeUrl(d.source_url)
+        ? ` \u00b7 <a href="${escapeHtml(safeUrl(d.source_url))}" target="_blank" rel="noopener noreferrer">open the source</a>`
+        : '';
+      const by = `Drafted by ${escapeHtml(d.via || 'an AI connection')}${
+        d.source_label ? ' from ' + escapeHtml(d.source_label) : ''}${src}`;
       return `<div class="ship-draft-lines">
+        <p class="ship-sub">${by}</p>
         ${meta ? `<p class="ship-sub">${meta}</p>` : ''}
         <table class="bcn-table">
           <thead><tr><th>Product</th><th>Variant</th><th class="num">Ordered</th><th class="num">Receiving</th><th class="num">Variance</th></tr></thead>
@@ -980,20 +991,51 @@
       else closeDrawer();
     }
 
+    /* The CSV the two retired PO Report exports carried between them: the
+       shipment and its PO, what the booking says, the dates it actually
+       travels on and where they came from, and the products assigned to it.
+       Narrowing it would quietly cost whoever exports freight for a forwarder
+       or a lender the columns they read. */
     function exportCsv() {
       const rows = visibleShipments();
-      const head = ['po', 'factory', 'booking', 'container', 'carrier', 'tracking', 'status', 'etd', 'eta', 'units'];
+      const head = ['shipment_id', 'po_name', 'factory', 'po_status', 'po_planned_arrival',
+        'booking_ref', 'forwarder', 'booking_mode', 'container_ref', 'booking_po_count',
+        'origin_port', 'destination_port', 'shipment_status', 'carrier', 'tracking_number',
+        'ship_date', 'eta', 'received_date', 'effective_etd', 'effective_eta',
+        'effective_arrival', 'dates_from', 'assigned_lines', 'assigned_products', 'units',
+        'quantity_basis', 'notes'];
       const cell = (v) => {
         const s = String(v ?? '');
         /* Formula-like text is prefixed for spreadsheet safety, as the PO
-           Report export does. */
+           Report export did. */
         const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
         return `"${safe.replace(/"/g, '""')}"`;
       };
+      /* A shipment with nothing assigned has no unit figure -- the table shows
+         none either. A 0 would read as "nothing shipped", which is a count. */
+      const unitCell = (s) => (state.shipmentLines.some((l) => String(l.shipment_id) === String(s.id))
+        ? unitsFor(s.id) : '');
+      const basis = (s) => {
+        const lines = state.shipmentLines.filter((l) => String(l.shipment_id) === String(s.id));
+        if (!lines.length) return 'unassigned';
+        return lines.some((l) => l.qty == null) ? 'includes whole PO lines' : 'assigned';
+      };
+      const productsOn = (s) => state.shipmentLines
+        .filter((l) => String(l.shipment_id) === String(s.id))
+        .map((l) => {
+          const pl = state.poLines.find((p) => String(p.id) === String(l.po_line_id));
+          const label = pl ? [pl.title_snapshot, pl.variant_title_snapshot, pl.sku_snapshot].filter(Boolean).join(' · ') : 'Line not visible to you';
+          return `${label} (${l.qty == null ? num(pl?.qty) + ' whole line' : num(l.qty)})`;
+        }).join(' | ');
       const body = rows.map((s) => {
         const po = poById(s.po_header_id); const d = effectiveDates(s); const b = d.booking;
-        return [po?.po_name, po?.factory_name, b?.booking_ref, b?.container_ref, s.carrier,
-          s.tracking_number, s.shipment_status, d.etd, d.eta, unitsFor(s.id)].map(cell).join(',');
+        const lines = state.shipmentLines.filter((l) => String(l.shipment_id) === String(s.id));
+        return [s.id, po?.po_name, po?.factory_name, po?.status, po?.expected_arrival_date,
+          b?.booking_ref, b?.forwarder, b?.mode, b?.container_ref, b?.po_count,
+          b?.origin_port, b?.destination_port, s.shipment_status, s.carrier,
+          s.tracking_number, s.ship_date, s.eta, s.received_date, d.etd, d.eta,
+          d.arrived, d.fromBooking ? 'booking' : 'shipment', lines.length, productsOn(s),
+          unitCell(s), basis(s), s.notes].map(cell).join(',');
       });
       /* A booking nothing is riding on is a row of the bookings tab's own
          CSV, so it is a row here too, or exporting loses it. */
@@ -1006,13 +1048,15 @@
            shipments the current filter hides is hidden here too, or the CSV
            would misstate what was exported. */
         if (anyShipment.has(String(b.booking_id))) continue;
-        body.push(['', '', b.booking_ref, b.container_ref, b.carrier, '', b.status, b.etd,
-          b.ata || b.eta, num(b.assigned_units)].map(cell).join(','));
+        body.push(['', '', '', '', '', b.booking_ref, b.forwarder, b.mode, b.container_ref,
+          b.po_count, b.origin_port, b.destination_port, b.status, b.carrier, '', b.etd,
+          b.eta, b.ata, b.etd, b.ata || b.eta, b.ata, 'booking', 0, '',
+          num(b.assigned_units), 'booking total', b.notes].map(cell).join(','));
       }
       const blob = new Blob([[head.join(','), ...body].join('\n')], { type: 'text/csv' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = 'shipments.csv';
+      a.download = `silo-shipments-${new Date().toISOString().slice(0, 10)}.csv`;
       a.click();
       URL.revokeObjectURL(a.href);
     }
@@ -1054,8 +1098,13 @@
           state.openDrafts.add(String(wanted));
           renderDrafts();
           el('draftCard')?.scrollIntoView({ block: 'center' });
-        } else {
+        } else if (state.draftsRead) {
           setStatus('That delivery has already been answered.', 'info', 9000);
+        } else {
+          /* The drafts read is fail-soft, so an empty list can mean the read
+             failed. Saying "already answered" then would be a lie about an
+             inventory write that is still waiting. */
+          setStatus('That delivery could not be read. Reload to try again.', 'warn', 9000);
         }
       }
     }

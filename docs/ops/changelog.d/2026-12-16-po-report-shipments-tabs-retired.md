@@ -16,7 +16,7 @@ shipment drawer reached from each PO — still the only place on that page a shi
 booking. Removing those would have been a behaviour change, not a de-duplication.
 
 Coverage moved with the behaviour rather than being deleted with the panels. New
-`v2/tests/browser/shipments-page.test.js` (43 checks, 13 mutations) drives the real
+`v2/tests/browser/shipments-page.test.js` (50 checks, 17 mutations) drives the real
 `/v2/shipments.html` over the in-memory SDK and pins what the three retired `po-report-*` suites
 pinned: booking grouping with a group for the loose shipments and one for a booking nothing rides
 on, the booking's dates deciding what a shipment travels on, units (an assignment wins, a blank
@@ -24,8 +24,15 @@ qty is the whole PO line and is marked inferred, nothing assigned shows no figur
 carrier / tracking / container, the exact status filter, the export matching the filter and
 prefixing formula-like text, the drawer's steps and product picker with its company stamp, the
 drafted-delivery flags and per-line review before an inventory write, a refused PO status reported
-rather than swallowed, the booking vocabulary matching the `mode` and `status` CHECKs, and the
-`?receipt=` deep link. `v2/tests/browser/po-report-arrival.test.js` (5 mutations) keeps what stayed
+rather than swallowed, the booking vocabulary matching the `mode` and `status` CHECKs, the
+`?receipt=` deep link, and the export's full column set.
+
+The shipments CSV carries what the two retired exports carried between them (the PO and its planned
+arrival, the booking's forwarder / mode / ports / PO count, the dates the shipment actually travels
+on with `dates_from`, the assigned products and the quantity basis), a shipment with nothing
+assigned exports an empty units cell rather than a 0, each drafted delivery states whose connection
+drafted it and from which document, and a drafted-deliveries read that FAILED is no longer reported
+as "already answered" — all four found in review. `v2/tests/browser/po-report-arrival.test.js` (5 mutations) keeps what stayed
 on PO Report. `po-report-shipments`, `po-report-bookings` and `po-report-drafted-receipts` are
 deleted; the workflow runs the two new suites in their place.
 
@@ -33,4 +40,4 @@ One pre-existing hole went with the step card: PO Report rendered a connected ap
 `source_url` straight into an `href` with no scheme check. The new page's `safeUrl` admits only
 `http(s)`, and the suite proves no `javascript:` URL can reach an `href`.
 
-185 v2 suites pass. Static files and tests only — no migration, no function deploy.
+186 v2 suites pass. Static files and tests only — no migration, no function deploy.

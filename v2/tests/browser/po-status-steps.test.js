@@ -4,8 +4,8 @@
  * when the read fails, the array is still there, because an empty status
  * dropdown would stop every PO being edited.
  *
- * The card PO Report shows for steps a connected AI set is in
- * po-report-drafted-receipts.test.js, which already has PO Report's fixture.
+ * The card for steps a connected AI set moved to /v2/shipments.html with the
+ * freight tabs (2026-12-16); it is covered in shipments-page.test.js.
  */
 'use strict';
 

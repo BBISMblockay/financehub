@@ -41,6 +41,10 @@ const MUTATIONS = {
   search: [PAGE, 's.carrier, s.tracking_number, s.notes,', 's.notes,'],
   statusfilter: [PAGE, 'if (state.status && st !== state.status) return false;', ''],
   csvsafety: [PAGE, "const safe = /^[=+\\-@]/.test(s) ? `'${s}` : s;", 'const safe = s;'],
+  csvunits: [PAGE, '        ? unitsFor(s.id) : \'\');', '        ? unitsFor(s.id) : 0);'],
+  csvcolumns: [PAGE, "'effective_arrival', 'dates_from',", "'dates_from',"],
+  draftby: [PAGE, '        <p class="ship-sub">${by}</p>', ''],
+  draftread: [PAGE, '} else if (state.draftsRead) {', '} else if (true) {'],
   exportfilter: [PAGE, 'function exportCsv() {\n      const rows = visibleShipments();', 'function exportCsv() {\n      const rows = state.shipments.slice();'],
   emptybooking: [PAGE, 'if (!state.shipments.some((s) => String(s.booking_id) === k) && !byBooking.has(k)) byBooking.set(k, []);', ''],
   draftflags: [PAGE, 'const flags = receiptFlags(d);', 'const flags = [];'],
@@ -287,6 +291,11 @@ const grabCsv = (p) => p.evaluate(() => {
     const filtered = String((await grabCsv(page)) || '').trim();
     const filteredLines = filtered.split('\n');
     r.ok('a filtered export is the filtered list', filteredLines.length === 2, String(filteredLines.length));
+    r.ok('and it carries the columns the two retired exports carried between them',
+      /effective_arrival/.test(filteredLines[0]) && /dates_from/.test(filteredLines[0])
+      && /assigned_products/.test(filteredLines[0]) && /forwarder/.test(filteredLines[0])
+      && /po_planned_arrival/.test(filteredLines[0]) && /quantity_basis/.test(filteredLines[0]),
+      JSON.stringify(filteredLines[0]));
     r.ok('and it does not smuggle in an unrelated booking', !/BK-0199/.test(filtered), JSON.stringify(filteredLines));
 
     await page.selectOption('#statusFilter', '');
@@ -294,6 +303,27 @@ const grabCsv = (p) => p.evaluate(() => {
     const full = String((await grabCsv(page)) || '');
     r.ok('an unfiltered export keeps a booking nothing rides on', /BK-0199/.test(full), JSON.stringify(full.slice(0, 160)));
     r.ok('a formula-like cell cannot run in a spreadsheet', /"'=cmd\|calc"/.test(full), JSON.stringify((full.match(/.{0,8}cmd\|calc/) || [])[0]));
+    const fullRows = full.trim().split('\n');
+    const head = fullRows[0].split(',').map((h) => h.replace(/"/g, ''));
+    const rowFor = (id) => {
+      const line = fullRows.find((l) => l.startsWith(`"${id}"`));
+      const cells = line.split('","').map((c) => c.replace(/^"|"$/g, ''));
+      return Object.fromEntries(head.map((h, i) => [h, cells[i]]));
+    };
+    const r1 = rowFor('s1');
+    r.ok('a shipment on a booking exports what it travels on, and says so',
+      r1.dates_from === 'booking' && r1.effective_eta === d(4) && r1.forwarder === 'Pacific Forwarding',
+      JSON.stringify(r1));
+    r.ok('and the products assigned to it, with the quantity basis',
+      /Classic Logo Tee/.test(r1.assigned_products) && r1.quantity_basis === 'assigned' && r1.units === '1840',
+      JSON.stringify([r1.assigned_products, r1.quantity_basis, r1.units]));
+    const r4 = rowFor('s4');
+    r.ok('a blank assignment exports as the whole PO line, not a count',
+      /whole line/.test(r4.assigned_products) && r4.quantity_basis === 'includes whole PO lines',
+      JSON.stringify([r4.assigned_products, r4.quantity_basis]));
+    const r5 = rowFor('s5');
+    r.ok('a shipment with nothing assigned exports no unit figure, not a zero',
+      r5.units === '' && r5.quantity_basis === 'unassigned', JSON.stringify([r5.units, r5.quantity_basis]));
 
     console.log('\n-- the drawer is where a shipment is worked, and it writes --');
     await page.click('[data-shipment-row="s4"]');
@@ -337,6 +367,9 @@ const grabCsv = (p) => p.evaluate(() => {
     const lines = await text(page, '.ship-draft-lines');
     r.ok('Review lines shows ordered, receiving and the variance',
       /3,120/.test(lines || '') && /3,200/.test(lines || '') && /\+80/.test(lines || ''), JSON.stringify(lines));
+    const by = await text(page, '.ship-draft-lines .ship-sub');
+    r.ok('the draft says whose connection drafted it, and from which document',
+      /Drafted by Claude/.test(by || '') && /packing list\.pdf/.test(by || ''), JSON.stringify(by));
     const hrefs = await page.$$eval('a[href]', (ns) => ns.map((n) => n.getAttribute('href')));
     r.ok('a URL a connected app stored can never reach an href as javascript:',
       !hrefs.some((h) => /^javascript:/i.test(String(h || ''))), JSON.stringify(hrefs));
@@ -356,6 +389,17 @@ const grabCsv = (p) => p.evaluate(() => {
     await page.waitForTimeout(900);
     const answered = await text(page, '#status');
     r.ok('a draft someone already answered says so', /already answered/i.test(answered || ''), JSON.stringify(answered));
+
+    console.log('\n-- a drafts read that failed is not reported as answered --');
+    const unread = await suite.open(`${PAGE}?receipt=d1`, tables(), {
+      rpc: Object.assign({}, RPC, { silo_receiving_pending_drafts: () => ({ __error: { message: 'function does not exist', code: '42883' } }) }),
+      ready: () => document.querySelectorAll('[data-shipment-row]').length > 0,
+    });
+    await unread.waitForTimeout(400);
+    const unreadStatus = await text(unread, '#status');
+    r.ok('a delivery whose read failed says so, not "already answered"',
+      /could not be read/i.test(unreadStatus || ''), JSON.stringify(unreadStatus));
+    await unread.close();
 
     console.log('\n-- the steps a connected AI set are on the record --');
     const steps = await text(page, '#stepBody');
