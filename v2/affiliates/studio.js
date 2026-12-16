@@ -5556,18 +5556,23 @@ function renderAffiliates() {
   const affBulk = MANAGE && S.affSel.size
     ? `<span class="af-mono">${num(S.affSel.size)} selected</span>${canPause ? btn(`Pause ${num(canPause)}`, 'aff-bulk-status', { s: 'paused' }, 'primary') : ''}${canResume ? btn(`Resume ${num(canResume)}`, 'aff-bulk-status', { s: 'active' }, canPause ? 'surface' : 'primary') : ''}${canPause || canResume ? btn('Schedule\u2026', 'aff-schedule') : ''}${d.affMessages !== null ? btn(`Email ${num(S.affSel.size)}`, 'aff-email') : ''}${btn('Clear', 'aff-select-none')}`
     : '';
+  // Live codes still missing from a store the program sells through.
+  const shortCodes = d.codes.filter((c) => c.status === 'active' && codeStoreTag(c));
   const affChips = endedP.length ? [['current', 'Current', currentP.length], ['ended', 'Ended', endedP.length]].map(([f, label, n]) => `<button type="button" class="bcn-btn af-filter-chip${f === (S.affFilter === 'ended' ? 'ended' : 'current') ? ' af-filter-chip--on bcn-btn--primary' : ''}" data-act="aff-filter" data-f="${f}">${label} <span class="af-mono">${num(n)}</span></button>`).join('') : '';
   const affEmpty = S.affFilter === 'ended' ? 'No ended affiliates.' : endedP.length ? 'No current affiliates. Ended ones are under Ended.' : 'No affiliates yet. They appear here when someone you invite opens their signup link.';
   // The control row shows even with nobody in the program yet, because an
   // empty program is exactly when a brand needs to bring its reps in.
   $('affiliatesBody').innerHTML = [
-    surface('Affiliates', `${d.affiliates.length || MANAGE ? `<div class="af-ctl">${affChips}${MANAGE && affVisible.length ? `<label class="af-q-all"><input type="checkbox" class="af-pick" data-act="aff-select-all"${allPicked ? ' checked' : ''} /> Select all ${num(affVisible.length)}</label>` : ''}${affBulk}<span class="af-ctl-gap"></span>${MANAGE ? btn('Import reps\u2026', 'rep-import-open', {}, 'surface', { title: 'Bring reps you already work with into SILO, with the discount codes they already use' }) : ''}${viewToggle()}</div>` : ''}${S.view === 'list'
+    surface('Affiliates', `${d.affiliates.length || MANAGE ? `<div class="af-ctl">${affChips}${MANAGE && affVisible.length ? `<label class="af-q-all"><input type="checkbox" class="af-pick" data-act="aff-select-all"${allPicked ? ' checked' : ''} /> Select all ${num(affVisible.length)}</label>` : ''}${affBulk}<span class="af-ctl-gap"></span>${MANAGE && shortCodes.length ? btn(`Add to all stores (${num(shortCodes.length)})`, 'code-fill-all', {}, 'primary') : ''}${MANAGE ? btn('Import reps\u2026', 'rep-import-open', {}, 'surface', { title: 'Bring reps you already work with into SILO, with the discount codes they already use' }) : ''}${viewToggle()}</div>` : ''}${S.view === 'list'
       ? table([
         ...(MANAGE ? [{ h: '', f: affPick }] : []),
         { left: true, h: 'Affiliate', f: (a) => `<div class="af-list-who">${listThumb({ name: a.display_name, email: a.contact_email }, affiliatePhotoUrl(a, d.prospectById[a.from_prospect_id]?.evidence))}<div>${esc(a.display_name)}<div class="af-muted">${esc(a.contact_email)}</div></div></div>` },
         ...(multiProg ? [{ left: true, h: 'Program', f: (a) => esc(progName(a.program_id)) }] : []),
         { left: true, h: 'Status', f: (a) => affSignal(a) },
-        { left: true, h: 'Codes', f: (a) => codesOf(a).filter((c) => c.status !== 'retired').map((c) => `<span class="af-code-pill">${esc(c.code)}${c.shopify_paused_at ? ' · paused' : ''}${esc(codeStoreTag(c))}</span>`).join('') || '<span class="af-muted">None</span>' },
+        { left: true, h: 'Codes', f: (a) => codesOf(a).filter((c) => c.status !== 'retired').map((c) => (MANAGE && c.status === 'active' && codeStoreTag(c)
+          // Short of a store: the chip IS the press that adds it to the rest.
+          ? `<button type="button" class="af-code-pill af-code-pill--short" data-act="code-make" data-id="${esc(c.id)}" title="Add to the rest">${esc(c.code)}${c.shopify_paused_at ? ' · paused' : ''}${esc(codeStoreTag(c))}</button>`
+          : `<span class="af-code-pill">${esc(c.code)}${c.shopify_paused_at ? ' · paused' : ''}${esc(codeStoreTag(c))}</span>`)).join('') || '<span class="af-muted">None</span>' },
         { h: 'Links', num: true, f: (a) => num(linksOf(a).length) },
         { h: '', f: (a) => affRowActions(a) },
       ], affShown, affEmpty)
@@ -8535,6 +8540,14 @@ const A = {
   'copy-codes-prompt': async () => {
     try { await navigator.clipboard.writeText(CODES_PROMPT); } catch { setStatus(CODES_PROMPT, 'info'); return null; }
     return 'Copied. Paste it into your AI, or set it as a daily task there.';
+  },
+  // Every live code short of a store, 25 per call (the server's cap).
+  'code-fill-all': async () => {
+    const ids = S.d.codes.filter((c) => c.status === 'active' && codeStoreTag(c)).map((c) => c.id);
+    if (!ids.length) return 'Nothing is waiting.';
+    let results = [];
+    for (const part of chunk(ids, 25)) results = results.concat((await invoke('affiliate-invite', { action: 'create_shopify_codes', code_ids: part }))?.results || []);
+    return shopifyCodesMessage(results);
   },
   'code-make': async ({ id }) => makeInShopify(id ? [id] : S.d.codes.filter((c) => c.status === 'pending').map((c) => c.id)),
   'code-retire': async ({ id }) => {
