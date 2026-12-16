@@ -183,6 +183,23 @@ body.po-report-page.v2-mirror--po .silo-main {
   color: #fff;
 }
 
+/* Shipments and bookings left this page for /v2/shipments.html, so the strip
+   ends in a LINK, not a tab. It must not read as a selectable view: no active
+   state, and it never takes .is-active. */
+.po-report-tabs .po-report-tab-out {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  text-decoration: none;
+  color: var(--bcn-ink-2, #64748b);
+}
+
+.po-report-tabs .po-report-tab-out:hover,
+.po-report-tabs .po-report-tab-out:focus-visible {
+  color: var(--bcn-ink, #0f172a);
+  text-decoration: underline;
+}
+
 .po-report-panel { display: none; }
 .po-report-panel.is-active { display: block; }
 

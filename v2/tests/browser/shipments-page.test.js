@@ -1,0 +1,408 @@
+/* /v2/shipments.html -- the freight page PO Report's Shipments and Bookings
+ * tabs were retired into (2026-12-16). This suite carries the coverage those
+ * three po-report-* suites held, against the page that now owns the behaviour.
+ *
+ * Runs the page's own inline script over the in-memory fake SDK. No
+ * credentials, no external request, no production write.
+ *
+ * Every assertion here is SYNCHRONOUS on purpose: v2/tests/lib/assert.js runs
+ * test(fn) without awaiting, so an `async` assertion is counted a pass the
+ * instant it starts and never gates anything. Read first, then assert.
+ *
+ * Mutations (each must fail this suite):
+ *   SHIPMENTS_PAGE_MUTATION=bookingdates  the shipment's own dates beat the booking's
+ *   SHIPMENTS_PAGE_MUTATION=blankqty      a blank assignment counts as zero units
+ *   SHIPMENTS_PAGE_MUTATION=inferred      an inferred unit figure is not marked
+ *   SHIPMENTS_PAGE_MUTATION=search        carrier and tracking drop out of search
+ *   SHIPMENTS_PAGE_MUTATION=statusfilter  the exact status filter matches everything
+ *   SHIPMENTS_PAGE_MUTATION=csvsafety     a formula-like cell is exported unprefixed
+ *   SHIPMENTS_PAGE_MUTATION=exportfilter  the export ignores the active filter
+ *   SHIPMENTS_PAGE_MUTATION=emptybooking  a booking with no shipment is dropped
+ *   SHIPMENTS_PAGE_MUTATION=draftflags    the over-receipt flags are not shown
+ *   SHIPMENTS_PAGE_MUTATION=confirmsays   a refused PO status still reads as done
+ *   SHIPMENTS_PAGE_MUTATION=modes         the booking modes are not the CHECK's
+ *   SHIPMENTS_PAGE_MUTATION=stampco       an assigned line is written with no company
+ *   SHIPMENTS_PAGE_MUTATION=deeplink      ?receipt= lands on an unopened strip
+ */
+'use strict';
+
+const { createReporter } = require('../lib/assert');
+const { startSuite } = require('../lib/harness');
+
+const PAGE = '/v2/shipments.html';
+
+const MUTATIONS = {
+  bookingdates: [PAGE, 'eta: (b && (b.ata || b.eta)) || s.eta || null,', 'eta: s.eta || (b && (b.ata || b.eta)) || null,'],
+  blankqty: [PAGE, '          if (l.qty != null) return sum + num(l.qty);\n'
+    + '          const pl = state.poLines.find((p) => String(p.id) === String(l.po_line_id));\n'
+    + '          return sum + num(pl?.qty);',
+  '          return sum + num(l.qty);'],
+  inferred: [PAGE, 'return state.shipmentLines.some((l) => String(l.shipment_id) === String(shipmentId) && l.qty == null);', 'return false;'],
+  search: [PAGE, 's.carrier, s.tracking_number, s.notes,', 's.notes,'],
+  statusfilter: [PAGE, 'if (state.status && st !== state.status) return false;', ''],
+  csvsafety: [PAGE, "const safe = /^[=+\\-@]/.test(s) ? `'${s}` : s;", 'const safe = s;'],
+  exportfilter: [PAGE, 'function exportCsv() {\n      const rows = visibleShipments();', 'function exportCsv() {\n      const rows = state.shipments.slice();'],
+  emptybooking: [PAGE, 'if (!state.shipments.some((s) => String(s.booking_id) === k) && !byBooking.has(k)) byBooking.set(k, []);', ''],
+  draftflags: [PAGE, 'const flags = receiptFlags(d);', 'const flags = [];'],
+  confirmsays: [PAGE, 'else if (data && data.po_status_requested && data.po_status_applied !== true) {', 'else if (false) {'],
+  modes: [PAGE, "const BOOKING_MODES = ['Ocean','Air','Truck','Rail','Parcel','Other'];", "const BOOKING_MODES = ['Sea','Courier'];"],
+  deeplink: [PAGE, 'state.openDrafts.add(String(wanted));', ''],
+  stampco: [PAGE, '        if (_co?.id) payload.company_entity_id = _co.id;\n        const { error } = await sb.from(\'incoming_shipment_lines\').insert(payload);',
+    '        const { error } = await sb.from(\'incoming_shipment_lines\').insert(payload);'],
+};
+const MUT = process.env.SHIPMENTS_PAGE_MUTATION || '';
+if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
+const stale = (name, rel) => {
+  console.error(`mutation ${name}: pattern missing in ${rel} -- the mutation is stale, not caught`);
+  process.exit(3);
+};
+const transform = (rel, source) => {
+  if (!MUT) {
+    for (const [name, [file, from]] of Object.entries(MUTATIONS)) {
+      if (rel.endsWith(file) && !source.includes(from)) stale(name, rel);
+    }
+    return source;
+  }
+  if (!rel.endsWith(MUTATIONS[MUT][0])) return source;
+  const [, from, to] = MUTATIONS[MUT];
+  if (!source.includes(from)) stale(MUT, rel);
+  return source.split(from).join(to);
+};
+
+const CO = 'test-company';
+const d = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
+
+const po = (id, name, factory) => ({
+  id, po_name: name, factory_id: 'f1', factory_name: factory, company_entity_id: CO,
+  status: 'In Production', order_date: d(-60), req_ship_date: d(-10),
+  expected_arrival_date: d(6), date_bucket: 'Spring 2027',
+  total_units: 0, total_retail_value: 0, total_estimated_cost: 0,
+  created_at: '2027-01-01T00:00:00Z',
+});
+
+const ship = (id, poId, status, o = {}) => Object.assign({
+  id, po_header_id: poId, company_entity_id: CO, shipment_status: status,
+  carrier: 'Maersk', tracking_number: '418992301', ship_date: d(-18), eta: d(8),
+  received_date: null, notes: null, booking_id: null,
+  created_at: '2027-01-02T00:00:00Z', updated_at: '2027-02-02T10:00:00Z',
+}, o);
+
+const booking = (id, ref, o = {}) => Object.assign({
+  booking_id: id, booking_ref: ref, forwarder: 'Pacific Forwarding', carrier: 'Maersk',
+  mode: 'Ocean', container_ref: 'MSKU4189923', origin_port: 'Ningbo', destination_port: 'LA',
+  etd: d(-18), eta: d(4), ata: null, effective_eta: d(4), status: 'In Transit', notes: null,
+  po_count: 2, shipment_count: 2, po_names: 'PO-2041, PO-2044', assigned_units: 9640,
+  company_entity_id: CO,
+}, o);
+
+const pl = (id, poId, sku, variant, qty, title) => ({
+  id, po_header_id: poId, qty, sku_snapshot: sku, title_snapshot: title,
+  variant_title_snapshot: variant, company_entity_id: CO,
+});
+
+const tables = () => ({
+  v_po_header_summary: [
+    po('po-2041', 'PO-2041', 'Northline Mills'),
+    po('po-2044', 'PO-2044', 'Northline Mills'),
+    po('po-2052', 'PO-2052', 'Harbour Knit'),
+    /* A formula-like factory name: a CSV must not be able to carry one live. */
+    po('po-2061', '=cmd|calc', 'Vale Textiles'),
+  ],
+  v_shipment_booking_summary: [
+    booking('bk-1', 'BK-0188'),
+    booking('bk-2', 'BK-0191', {
+      forwarder: 'Altus Air', mode: 'Air', container_ref: 'AWB 180-44719022',
+      etd: d(-6), eta: d(-2), ata: d(-2), effective_eta: d(-2), status: 'Arrived',
+      po_count: 1, shipment_count: 1, po_names: 'PO-2052', assigned_units: 3120,
+    }),
+    /* Nothing rides on this one: it still has to be reachable and exportable. */
+    booking('bk-3', 'BK-0199', {
+      forwarder: 'Nothing yet', container_ref: 'TBD', etd: null, eta: null, ata: null,
+      effective_eta: null, status: 'Draft', po_count: 0, shipment_count: 0,
+      po_names: null, assigned_units: 0,
+    }),
+  ],
+  incoming_shipments: [
+    /* s1 and s2 carry their own eta d(8); their booking says d(4). The booking
+       wins, which is what puts them in "Arriving". */
+    ship('s1', 'po-2041', 'Shipped', { booking_id: 'bk-1' }),
+    ship('s2', 'po-2044', 'In Transit', { booking_id: 'bk-1', tracking_number: '418992302' }),
+    ship('s3', 'po-2052', 'Delivered', { booking_id: 'bk-2', carrier: 'Altus', tracking_number: '18044719022' }),
+    ship('s4', 'po-2061', 'Delayed', { carrier: 'DHL', tracking_number: '7729104466', ship_date: d(-30), eta: d(-5) }),
+    /* Nothing assigned at all, so its unit figure would mean nothing. */
+    ship('s5', 'po-2044', 'Booked', { carrier: 'ONE', tracking_number: '5550001' }),
+  ],
+  incoming_shipment_lines: [
+    { id: 'l1', shipment_id: 's1', po_line_id: 'p1', qty: 1840, company_entity_id: CO },
+    /* Blank qty: the whole PO line, and the figure is inferred, not counted. */
+    { id: 'l4', shipment_id: 's4', po_line_id: 'p4', qty: null, company_entity_id: CO },
+  ],
+  po_lines: [
+    pl('p1', 'po-2041', 'CLT-YS', 'Youth S', 1840, 'Classic Logo Tee'),
+    pl('p2', 'po-2044', 'HH-M', 'M', 7800, 'Heavy Hoodie'),
+    pl('p3', 'po-2052', 'HH-L', 'L', 3120, 'Heavy Hoodie'),
+    pl('p4', 'po-2061', 'VT-S', 'S', 3000, 'Vale Tee'),
+    pl('p5', 'po-2061', 'VT-M', 'M', 2660, 'Vale Tee'),
+  ],
+});
+
+/* What silo_receiving_pending_drafts answers: lines[] and totals, NOT
+   line_count / total_units. A page reading the wrong keys shows a person
+   approving an INVENTORY WRITE nothing at all -- that shipped once already.
+   These fixtures are stringified into the page, so they take no closure. */
+const RPC = {
+  silo_receiving_pending_drafts: () => [{
+    draft_id: 'd1',
+    po_header_id: 'po-2052',
+    po_name: 'PO-2052',
+    shipment_status: 'Delivered',
+    via: 'Claude',
+    source_label: 'packing list.pdf',
+    source_url: 'javascript:alert(1)',
+    qty_basis: 'expected',
+    container_ref: 'AWB 180-44719022',
+    tracking_number: '18044719022',
+    carrier: 'Altus',
+    warehouse_location: 'LA-1',
+    received_by: 'ops@example.com',
+    notes: 'Two cartons short',
+    suggested_po_status: 'Received',
+    over_receipt_lines: ['p3'],
+    lines_to_check: ['p3'],
+    po_lines_not_in_this_receipt: [],
+    totals: { units_receiving: 3200 },
+    lines: [{ sku: 'HH-L', variant: 'L', ordered: 3120, qty: 3200, match: 'check', source_text: 'HEAVY HOOD L' }],
+  }],
+  silo_po_status_changes_recent: () => [{
+    po_name: 'PO-2044',
+    old_status: 'Confirmed',
+    new_status: 'Shipped',
+    via_app: 'Claude',
+    requested_by_email: 'ops@example.com',
+    /* A URL a connected app stored. Only http(s) may reach an href. */
+    source_url: 'javascript:alert(2)',
+    source_label: 'factory message',
+    created_at: '2027-02-01T09:00:00Z',
+  }],
+  /* The suite moves this answer with window.__CONFIRM__ before pressing. */
+  silo_receiving_confirm_draft: () => (window.__CONFIRM__
+    || { changed: true, po_status_requested: true, po_status_applied: true }),
+  silo_receiving_reject_draft: () => ({ changed: true }),
+};
+
+const r = createReporter('shipments-page');
+
+const text = (p, sel) => p.$eval(sel, (n) => n.textContent.replace(/\s+/g, ' ').trim()).catch(() => null);
+const rowText = (p, id) => text(p, `[data-shipment-row="${id}"]`);
+const shownRows = (p) => p.$$eval('[data-shipment-row]', (ns) => ns.map((n) => n.getAttribute('data-shipment-row')));
+const writes = (p) => p.evaluate(() => (window.__QUERIES__ || [])
+  .filter((q) => q._op && q._op !== 'select' && q._op !== 'rpc')
+  .map((q) => ({ t: q.table, op: q._op, rows: q.rows, patch: q.patch })));
+
+/* The page's export writes a Blob into an <a>. Capture it rather than download. */
+const grabCsv = (p) => p.evaluate(() => {
+  const madeEl = document.createElement.bind(document);
+  const BlobReal = window.Blob;
+  let csv = null;
+  document.createElement = function (tag) {
+    const node = madeEl(tag);
+    if (String(tag).toLowerCase() === 'a') node.click = function () {};
+    return node;
+  };
+  window.Blob = function (parts, opts) { csv = String(parts[0]); return new BlobReal(parts, opts); };
+  try { document.getElementById('btnExport').click(); } finally {
+    window.Blob = BlobReal;
+    document.createElement = madeEl;
+  }
+  return csv;
+});
+
+(async () => {
+  const suite = await startSuite({ viewport: { width: 1500, height: 980 }, secureContext: true, transform });
+  const errors = [];
+  suite.context.on('page', (p) => p.on('pageerror', (e) => errors.push(e.message)));
+  try {
+    const page = await suite.open(PAGE, tables(), {
+      rpc: RPC,
+      ready: () => document.querySelectorAll('[data-shipment-row]').length > 0,
+    });
+
+    console.log('\n-- the list is grouped by booking, with a group for the loose ones --');
+    await page.click('[data-scope="all"]');
+    await page.waitForTimeout(300);
+    const groups = await page.$$eval('.ship-row-booking', (ns) => ns.map((n) => n.textContent.replace(/\s+/g, ' ').trim()));
+    r.ok('each booking is a row of its own', groups.some((g) => /BK-0188/.test(g)) && groups.some((g) => /BK-0191/.test(g)), JSON.stringify(groups));
+    r.ok('a shipment on no booking still has a home', groups.filter((g) => /No booking/.test(g)).length === 1, JSON.stringify(groups));
+    r.ok('a booking nothing rides on is reachable', groups.some((g) => /BK-0199/.test(g)), JSON.stringify(groups));
+
+    console.log('\n-- the booking decides the dates, as v_po_arrival does --');
+    const s1 = await rowText(page, 's1');
+    r.ok('a shipment on a booking says its dates come from it', /from booking/.test(s1 || ''), JSON.stringify(s1));
+    await page.click('[data-scope="arriving"]');
+    await page.waitForTimeout(300);
+    const arriving = await shownRows(page);
+    r.ok('and the booking ETA, not its own, is what puts it in Arriving',
+      arriving.length === 2 && arriving.includes('s1') && arriving.includes('s2'), JSON.stringify(arriving));
+    const kpiArriving = await text(page, '#kpiArriving');
+    r.ok('the Arriving KPI counts the same two', kpiArriving === '2', JSON.stringify(kpiArriving));
+    await page.click('[data-scope="all"]');
+    await page.waitForTimeout(300);
+    const s4 = await rowText(page, 's4');
+    r.ok('a shipment on no booking shows its own date, and how late it is', /d late/.test(s4 || ''), JSON.stringify(s4));
+    const bk2 = await text(page, '[data-booking-row="bk-2"]');
+    r.ok('a booking that has landed says arrived, not a countdown', /arrived/i.test(bk2 || ''), JSON.stringify(bk2));
+
+    console.log('\n-- units: the assignment wins, blank means the whole PO line --');
+    r.ok('a counted assignment is its own number', /1,840/.test(s1 || ''), JSON.stringify(s1));
+    r.ok('a blank assignment is the PO line, marked as inferred',
+      /3,000\s*\*/.test(s4 || '') || /3,000\*/.test((s4 || '').replace(/\s/g, '')), JSON.stringify(s4));
+    const s5 = await rowText(page, 's5');
+    r.ok('a shipment with nothing assigned shows no unit figure at all', !/\d,\d\d\d/.test(s5 || ''), JSON.stringify(s5));
+    const unassigned = await text(page, '#chipUnassignedCount');
+    r.ok('and every such shipment is counted on its own chip', unassigned === '3', JSON.stringify(unassigned));
+
+    console.log('\n-- search reaches the carrier, the tracking and the booking --');
+    await page.fill('#search', '7729104466');
+    await page.waitForTimeout(250);
+    let shown = await shownRows(page);
+    r.ok('a tracking number finds its shipment', shown.length === 1 && shown[0] === 's4', JSON.stringify(shown));
+    await page.fill('#search', 'DHL');
+    await page.waitForTimeout(250);
+    shown = await shownRows(page);
+    r.ok('so does a carrier', shown.length === 1 && shown[0] === 's4', JSON.stringify(shown));
+    await page.fill('#search', 'MSKU4189923');
+    await page.waitForTimeout(250);
+    shown = await shownRows(page);
+    r.ok('a container reaches the shipments riding on it', shown.length === 2, JSON.stringify(shown));
+    await page.fill('#search', '');
+    await page.waitForTimeout(250);
+
+    console.log('\n-- the exact status filter is the one PO Report had --');
+    await page.selectOption('#statusFilter', 'Delayed');
+    await page.waitForTimeout(250);
+    shown = await shownRows(page);
+    r.ok('one step shows only the shipments at it', shown.length === 1 && shown[0] === 's4', JSON.stringify(shown));
+
+    console.log('\n-- the export carries what the page is showing, and nothing else --');
+    const filtered = String((await grabCsv(page)) || '').trim();
+    const filteredLines = filtered.split('\n');
+    r.ok('a filtered export is the filtered list', filteredLines.length === 2, String(filteredLines.length));
+    r.ok('and it does not smuggle in an unrelated booking', !/BK-0199/.test(filtered), JSON.stringify(filteredLines));
+
+    await page.selectOption('#statusFilter', '');
+    await page.waitForTimeout(250);
+    const full = String((await grabCsv(page)) || '');
+    r.ok('an unfiltered export keeps a booking nothing rides on', /BK-0199/.test(full), JSON.stringify(full.slice(0, 160)));
+    r.ok('a formula-like cell cannot run in a spreadsheet', /"'=cmd\|calc"/.test(full), JSON.stringify((full.match(/.{0,8}cmd\|calc/) || [])[0]));
+
+    console.log('\n-- the drawer is where a shipment is worked, and it writes --');
+    await page.click('[data-shipment-row="s4"]');
+    await page.waitForTimeout(350);
+    const drawer = await text(page, '#drawerBody');
+    r.ok('the seven steps are the stepper', /Not Shipped/.test(drawer || '') && /Received/.test(drawer || ''), JSON.stringify((drawer || '').slice(0, 140)));
+    r.ok('the booking picker is there, with a one-press New', /No booking/.test(drawer || ''), JSON.stringify((drawer || '').slice(0, 200)));
+    const newFor = await page.$$eval('[data-new-booking-for]', (ns) => ns.map((n) => n.getAttribute('data-new-booking-for')));
+    r.ok('and New carries the shipment it will attach', newFor.length === 1 && newFor[0] === 's4', JSON.stringify(newFor));
+    await page.click('[data-ship-field="shipment_status"][data-value="In Transit"]');
+    await page.waitForTimeout(500);
+    let w = await writes(page);
+    const statusWrite = w.find((x) => x.t === 'incoming_shipments' && x.op === 'update');
+    r.ok('pressing a step writes that step', !!statusWrite && statusWrite.patch
+      && statusWrite.patch.shipment_status === 'In Transit', JSON.stringify(statusWrite));
+
+    console.log('\n-- the product picker assigns PO lines --');
+    await page.click('[data-pick-group]');
+    await page.waitForTimeout(300);
+    await page.click('[data-pick-line="p5"]');
+    await page.waitForTimeout(600);
+    w = await writes(page);
+    const lineInsert = w.find((x) => x.t === 'incoming_shipment_lines' && x.op === 'insert');
+    r.ok('ticking a SKU puts it on the shipment', !!lineInsert && lineInsert.rows
+      && String(lineInsert.rows.po_line_id) === 'p5' && String(lineInsert.rows.shipment_id) === 's4', JSON.stringify(lineInsert));
+    r.ok('and it is stamped with the company', !!lineInsert && lineInsert.rows
+      && lineInsert.rows.company_entity_id === CO, JSON.stringify(lineInsert && lineInsert.rows));
+    await page.click('#drawerClose');
+    await page.waitForTimeout(250);
+
+    console.log('\n-- a drafted delivery shows what it would write, before Confirm --');
+    const strip = await text(page, '#draftBody');
+    r.ok('the units and line count are the keys the RPC actually returns',
+      /3,200 units/.test(strip || '') && /1 line/.test(strip || ''), JSON.stringify(strip));
+    r.ok('an over-receipt is on the row', /over ordered/.test(strip || ''), JSON.stringify(strip));
+    r.ok('so is a match to check', /to check/.test(strip || ''), JSON.stringify(strip));
+    r.ok('so is a document count rather than a warehouse count', /Document counts/.test(strip || ''), JSON.stringify(strip));
+    r.ok('and the PO status it would set', /Sets PO to Received/.test(strip || ''), JSON.stringify(strip));
+    await page.click('[data-draft-lines="d1"]');
+    await page.waitForTimeout(300);
+    const lines = await text(page, '.ship-draft-lines');
+    r.ok('Review lines shows ordered, receiving and the variance',
+      /3,120/.test(lines || '') && /3,200/.test(lines || '') && /\+80/.test(lines || ''), JSON.stringify(lines));
+    const hrefs = await page.$$eval('a[href]', (ns) => ns.map((n) => n.getAttribute('href')));
+    r.ok('a URL a connected app stored can never reach an href as javascript:',
+      !hrefs.some((h) => /^javascript:/i.test(String(h || ''))), JSON.stringify(hrefs));
+
+    console.log('\n-- confirming reports what the RPC actually did --');
+    await page.evaluate(() => { window.__CONFIRM__ = { changed: true, po_status_requested: true, po_status_applied: false }; });
+    await page.click('[data-confirm-receipt="d1"]');
+    await page.waitForTimeout(900);
+    const refused = await text(page, '#status');
+    r.ok('a PO status the caller may not set is not reported as done',
+      /not changed/i.test(refused || ''), JSON.stringify(refused));
+    const stillLive = await page.$$eval('#draftBody button', (ns) => ns.filter((n) => n.disabled).length);
+    r.ok('and the strip is not left dead afterwards', stillLive === 0, String(stillLive));
+
+    await page.evaluate(() => { window.__CONFIRM__ = { changed: false }; });
+    await page.click('[data-confirm-receipt="d1"]');
+    await page.waitForTimeout(900);
+    const answered = await text(page, '#status');
+    r.ok('a draft someone already answered says so', /already answered/i.test(answered || ''), JSON.stringify(answered));
+
+    console.log('\n-- the steps a connected AI set are on the record --');
+    const steps = await text(page, '#stepBody');
+    r.ok('each change says what moved, and who asked for it',
+      /PO-2044/.test(steps || '') && /Shipped/.test(steps || '') && /Claude/.test(steps || ''), JSON.stringify(steps));
+
+    console.log('\n-- the booking vocabulary is the one the database allows --');
+    await page.click('[data-booking-row="bk-1"]');
+    await page.waitForTimeout(350);
+    const modes = await page.$$eval('[data-booking-field="mode"] option', (ns) => ns.map((n) => n.value).filter(Boolean));
+    const statuses = await page.$$eval('[data-booking-field="status"] option', (ns) => ns.map((n) => n.value).filter(Boolean));
+    r.ok('every mode offered is one the mode CHECK accepts',
+      modes.length === 6 && modes.includes('Ocean') && modes.includes('Parcel') && !modes.includes('Sea'), JSON.stringify(modes));
+    r.ok('status is a list, not a free-text box over a NOT NULL CHECK',
+      statuses.length === 7 && statuses.includes('Arrived') && statuses.includes('Cancelled'), JSON.stringify(statuses));
+    await page.selectOption('[data-booking-field="status"]', 'Delayed');
+    await page.waitForTimeout(500);
+    w = await writes(page);
+    const bookingWrite = w.find((x) => x.t === 'shipment_bookings' && x.op === 'update');
+    r.ok('editing a booking field writes that field', !!bookingWrite && bookingWrite.patch
+      && bookingWrite.patch.status === 'Delayed', JSON.stringify(bookingWrite));
+
+    r.ok('the page threw nothing throughout', errors.length === 0, JSON.stringify(errors));
+    await page.close();
+
+    console.log('\n-- the ?receipt= link PO Report forwards lands on the delivery --');
+    const deep = await suite.open(`${PAGE}?receipt=d1`, tables(), {
+      rpc: RPC,
+      ready: () => document.querySelectorAll('[data-shipment-row]').length > 0,
+    });
+    await deep.waitForTimeout(400);
+    const openLines = await deep.$$eval('.ship-draft-lines', (ns) => ns.length);
+    r.ok('the drafted delivery is already open', openLines === 1, String(openLines));
+    await deep.close();
+
+    const gone = await suite.open(`${PAGE}?receipt=d-already-answered`, tables(), {
+      rpc: RPC,
+      ready: () => document.querySelectorAll('[data-shipment-row]').length > 0,
+    });
+    await gone.waitForTimeout(400);
+    const goneStatus = await text(gone, '#status');
+    r.ok('a delivery someone already answered says so rather than showing nothing',
+      /already been answered/i.test(goneStatus || ''), JSON.stringify(goneStatus));
+    await gone.close();
+  } finally {
+    await suite.close();
+  }
+  const out = r.summary();
+  process.exit(out.fail ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

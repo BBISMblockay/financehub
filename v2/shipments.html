@@ -1041,7 +1041,23 @@
       });
 
       try { await loadAll(); }
-      catch (e) { console.error(e); setStatus(e.message || 'Could not load shipments', 'neg'); }
+      catch (e) { console.error(e); setStatus(e.message || 'Could not load shipments', 'neg'); return; }
+
+      /* Deep link: ?receipt=<draft id> is the link an AI connection hands the
+         person, and PO Report forwards its own old link here. It opens that
+         delivery's lines, because a link that lands on an unopened strip reads
+         as "nothing is here". A draft someone already answered says so rather
+         than leaving the person looking for it. */
+      const wanted = new URLSearchParams(location.search).get('receipt');
+      if (wanted) {
+        if (state.drafts.some((d) => String(d.draft_id) === String(wanted))) {
+          state.openDrafts.add(String(wanted));
+          renderDrafts();
+          el('draftCard')?.scrollIntoView({ block: 'center' });
+        } else {
+          setStatus('That delivery has already been answered.', 'info', 9000);
+        }
+      }
     }
     boot();
   </script>
