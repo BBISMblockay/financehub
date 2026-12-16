@@ -388,3 +388,68 @@ table.ship-table {
 }
 .ship-draft-row:first-of-type { border-top: 0; }
 .ship-draft-row .sp { flex: 1; min-width: 0; }
+
+/* ---- The product picker in the shipment drawer -------------------------- */
+
+.ship-pick {
+  border: 1px solid var(--bcn-border);
+  border-radius: var(--bcn-radius);
+  max-height: 320px;
+  overflow: auto;
+}
+
+.ship-pick-group { border-bottom: 1px solid var(--bcn-border); }
+.ship-pick-group:last-child { border-bottom: 0; }
+
+.ship-pick-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 9px;
+  background: var(--bcn-sunken);
+  font-size: 12.5px;
+}
+
+.ship-pick-tw {
+  appearance: none;
+  border: 0;
+  background: none;
+  cursor: pointer;
+  font-family: var(--bcn-mono);
+  font-size: 11px;
+  color: var(--bcn-ink-3);
+  padding: 0;
+  width: 14px;
+}
+
+.ship-pick-label {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.ship-pick-head .ship-sub { margin-left: auto; }
+
+.ship-pick-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 9px 5px 31px;
+  font-size: 12px;
+  border-top: 1px solid var(--bcn-border);
+  cursor: pointer;
+}
+
+.ship-pick-sku {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--bcn-mono);
+}
+
+.ship-pick-qty { width: 84px; height: 24px; flex-shrink: 0; }

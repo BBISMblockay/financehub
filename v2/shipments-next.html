@@ -27,6 +27,7 @@
         <div class="bcn-header-actions">
           <button id="btnRefresh" class="bcn-btn bcn-btn--ghost" type="button">Refresh</button>
           <button id="btnExport" class="bcn-btn bcn-btn--ghost" type="button">Export</button>
+          <button id="btnNewShipment" class="bcn-btn bcn-btn--ghost" type="button">New shipment</button>
           <button id="btnNewBooking" class="bcn-btn bcn-btn--dark" type="button">New booking</button>
         </div>
       </header>
@@ -52,6 +53,7 @@
             <button type="button" data-scope="all">All</button>
           </div>
           <input class="ship-search" id="search" type="search" placeholder="PO, factory, container, carrier, tracking…" autocomplete="off" />
+          <select class="bcn-field" id="statusFilter" style="height:28px;width:auto;"><option value="">All statuses</option></select>
           <div class="ship-bar-right">
             <button class="ship-chip ship-chip--warn" id="chipDrafts" type="button" hidden>Drafted deliveries <span class="ct" id="chipDraftsCount">0</span></button>
             <button class="ship-chip ship-chip--neg" id="chipLate" type="button" hidden>Late <span class="ct" id="chipLateCount">0</span></button>
@@ -63,6 +65,11 @@
         <section class="ship-draft" id="draftCard" hidden>
           <h3>Drafted deliveries waiting on you</h3>
           <div id="draftBody"></div>
+        </section>
+
+        <section class="ship-draft" id="stepCard" hidden style="border-color:var(--bcn-border-strong);">
+          <h3>Steps a connected AI set <span class="ship-sub" id="stepCount"></span></h3>
+          <div id="stepBody"></div>
         </section>
 
         <div class="ship-scroll">
@@ -98,6 +105,7 @@
       <button class="bcn-btn bcn-btn--ghost bcn-btn--danger" id="drawerDelete" type="button">Delete</button>
       <span id="drawerUpdated" class="ship-sub" style="align-self:center;font-size:11px;"></span>
       <button class="bcn-btn bcn-btn--primary" id="btnCreateBooking" type="button" hidden>Create booking</button>
+      <button class="bcn-btn bcn-btn--primary" id="btnCreateShipment" type="button" hidden>Add shipment</button>
     </div>
   </aside>
 
@@ -119,7 +127,8 @@
     const state = {
       scope: 'transit', search: '', onlyDrafts: false, onlyLate: false,
       shipments: [], shipmentLines: [], bookings: [], poRows: [], poLines: [],
-      drafts: [], drawerShipmentId: null, drawerBookingId: null,
+      drafts: [], appSteps: [], status: '', expanded: new Set(),
+      drawerShipmentId: null, drawerBookingId: null,
     };
     let _co = null;
 
@@ -154,15 +163,24 @@
 
       const poIds = [...new Set(state.shipments.map((s) => s.po_header_id).filter(Boolean))];
       if (poIds.length) {
-        const { data, error } = await sb.from('po_lines').select('id, po_header_id, qty').in('po_header_id', poIds);
+        const { data, error } = await sb.from('po_lines')
+          .select('id, po_header_id, qty, sku_snapshot, title_snapshot, variant_title_snapshot')
+          .in('po_header_id', poIds);
         if (error) throw error;
         state.poLines = data || [];
       } else state.poLines = [];
 
+      /* Fail-soft, as PO Report is: a company whose database does not have
+         these functions yet sees the page without the two strips. */
       try {
         const { data, error } = await sb.rpc('silo_receiving_pending_drafts');
         state.drafts = error ? [] : (data || []);
       } catch { state.drafts = []; }
+
+      try {
+        const { data, error } = await sb.rpc('silo_po_status_changes_recent', { p_days: 14, p_limit: 25 });
+        state.appSteps = error ? [] : (Array.isArray(data) ? data : []);
+      } catch { state.appSteps = []; }
 
       render();
     }
@@ -216,6 +234,7 @@
     function inScope(s) {
       const d = effectiveDates(s);
       const st = s.shipment_status || '';
+      if (state.status && st !== state.status) return false;
       if (state.scope === 'all') return true;
       if (state.scope === 'transit') return MOVING.has(st);
       if (state.scope === 'arriving') {
@@ -293,8 +312,10 @@
 
       el('tbody').innerHTML = html;
       el('empty').hidden = rows.length > 0;
+      renderStatusOptions();
       renderStats();
       renderDrafts();
+      renderAppSteps();
     }
 
     function bookingHeadRow(b, ships, units) {
@@ -331,6 +352,41 @@
         <td class="num">${unitsFor(s.id).toLocaleString()}</td>
         <td style="text-align:right"><button class="bcn-btn bcn-btn--ghost ship-act" type="button" data-edit-shipment="${escapeHtml(s.id)}">Edit</button></td>
       </tr>`;
+    }
+
+    /* Every step this company's shipments actually sit at, plus the seven the
+       drawer offers, so the filter can name one the current list does not. */
+    function renderStatusOptions() {
+      const sel = el('statusFilter');
+      const want = [...new Set([...SHIPMENT_STATUSES,
+        ...state.shipments.map((s) => s.shipment_status).filter(Boolean)])];
+      const have = [...sel.options].slice(1).map((o) => o.value);
+      if (have.join('|') !== want.join('|')) {
+        sel.innerHTML = '<option value="">All statuses</option>'
+          + want.map((v) => `<option value="${escapeHtml(v)}">${escapeHtml(v)}</option>`).join('');
+      }
+      sel.value = state.status;
+    }
+
+    /* Steps a connected AI set itself (po_status:write). Applied with no
+       confirmation in SILO, so this is the record a person reads afterwards. */
+    function renderAppSteps() {
+      const card = el('stepCard');
+      const list = state.appSteps || [];
+      card.hidden = !list.length;
+      if (!list.length) return;
+      el('stepCount').textContent = `${list.length} ${list.length === 1 ? 'change' : 'changes'} · last 14 days`;
+      el('stepBody').innerHTML = list.map((c) => {
+        const when = c.created_at ? new Date(c.created_at).toLocaleString() : '—';
+        const src = c.source_url
+          ? `<a href="${escapeHtml(c.source_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.source_label || 'Source')}</a>`
+          : (c.source_label ? escapeHtml(c.source_label) : '');
+        return `<div class="ship-draft-row">
+          <span class="sp">${escapeHtml(c.po_name || '—')} <span class="ship-sub bcn-mono">${escapeHtml(c.old_status || '—')} → ${escapeHtml(c.new_status || '—')}</span></span>
+          <span class="ship-sub">${escapeHtml(c.via_app || 'an AI connection')}${c.requested_by_email ? ' · ' + escapeHtml(c.requested_by_email) : ''}${src ? ' · ' + src : ''}</span>
+          <span class="ship-sub bcn-mono">${escapeHtml(when)}</span>
+        </div>`;
+      }).join('');
     }
 
     function renderStats() {
@@ -413,9 +469,14 @@
         </div>
         <div class="ship-grid ship-grid--1">
           <div><label class="ship-field-label">Notes</label><input class="bcn-field" type="text" data-ship-field="notes" value="${escapeHtml(s.notes || '')}" /></div>
+        </div>
+        <div>
+          <label class="ship-field-label">Products in this shipment</label>
+          <div class="ship-pick">${renderPicker(s)}</div>
         </div>`;
       el('drawerDelete').hidden = false;
       el('btnCreateBooking').hidden = true;
+      el('btnCreateShipment').hidden = true;
       el('drawerDelete').dataset.deleteShipment = String(id);
       el('drawerDelete').removeAttribute('data-delete-booking');
       openDrawer();
@@ -431,6 +492,7 @@
       el('drawerBody').innerHTML = bookingFieldGrid(b);
       el('drawerDelete').hidden = false;
       el('btnCreateBooking').hidden = true;
+      el('btnCreateShipment').hidden = true;
       el('drawerDelete').dataset.deleteBooking = String(id);
       el('drawerDelete').removeAttribute('data-delete-shipment');
       openDrawer();
@@ -516,9 +578,37 @@
       if (t.closest?.('#btnExport')) { exportCsv(); return; }
       if (t.closest?.('#btnNewBooking')) { openNewBooking(); return; }
       if (t.closest?.('#btnCreateBooking')) { await createBooking(); return; }
+      if (t.closest?.('#btnNewShipment')) { openNewShipment(); return; }
+      if (t.closest?.('#btnCreateShipment')) { await createShipment(); return; }
+
+      const pickGroup = t.closest?.('[data-pick-group]');
+      if (pickGroup) {
+        const key = pickGroup.getAttribute('data-pick-group');
+        if (state.expanded.has(key)) state.expanded.delete(key); else state.expanded.add(key);
+        openShipment(state.drawerShipmentId);
+        return;
+      }
     });
 
     document.addEventListener('change', async (ev) => {
+      const pickLine = ev.target.closest?.('[data-pick-line]');
+      if (pickLine) { await setLineAssigned(pickLine.getAttribute('data-pick-line'), pickLine.checked); return; }
+      const pickQty = ev.target.closest?.('[data-pick-qty]');
+      if (pickQty) { await setLineQty(pickQty.getAttribute('data-pick-qty'), pickQty.value); return; }
+      const pickAll = ev.target.closest?.('[data-pick-all]');
+      if (pickAll) {
+        const s = state.shipments.find((x) => String(x.id) === String(state.drawerShipmentId));
+        if (!s) return;
+        const rows = poLinesFor(s.po_header_id).filter((l) => (l.title_snapshot || 'Untitled') === pickAll.getAttribute('data-pick-all'));
+        const assigned = new Set(state.shipmentLines.filter((l) => String(l.shipment_id) === String(s.id)).map((l) => String(l.po_line_id)));
+        for (const l of rows) {
+          if (pickAll.checked && !assigned.has(String(l.id))) await setLineAssigned(l.id, true);
+          if (!pickAll.checked && assigned.has(String(l.id))) await setLineAssigned(l.id, false);
+        }
+        return;
+      }
+      const statusSel = ev.target.closest?.('#statusFilter');
+      if (statusSel) { state.status = statusSel.value; render(); return; }
       const f = ev.target.closest?.('[data-ship-field]');
       if (f && f.dataset.shipField !== 'shipment_status') {
         const key = f.dataset.shipField;
@@ -533,6 +623,113 @@
 
     el('search').addEventListener('input', (ev) => { state.search = ev.target.value; render(); });
     document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeDrawer(); });
+
+    /* Which of the PO's lines ride in this shipment, and how many of each.
+       A blank qty means the whole PO line, which is what the null means
+       (20260818210000) — the same rule PO Report's picker writes. */
+    function poLinesFor(poId) {
+      return state.poLines.filter((l) => String(l.po_header_id) === String(poId));
+    }
+
+    function renderPicker(s) {
+      const lines = poLinesFor(s.po_header_id);
+      if (!lines.length) return '<div class="ship-sub">This PO has no lines.</div>';
+      const assigned = new Map(state.shipmentLines
+        .filter((l) => String(l.shipment_id) === String(s.id))
+        .map((l) => [String(l.po_line_id), l]));
+
+      const groups = new Map();
+      for (const l of lines) {
+        const key = l.title_snapshot || 'Untitled';
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(l);
+      }
+
+      return [...groups.entries()].map(([title, rows]) => {
+        const key = `${s.id}::${title}`;
+        const open = state.expanded.has(key);
+        const on = rows.filter((l) => assigned.has(String(l.id))).length;
+        const qty = rows.reduce((sum, l) => sum + num(l.qty), 0);
+        return `<div class="ship-pick-group">
+          <div class="ship-pick-head">
+            <button type="button" class="ship-pick-tw" data-pick-group="${escapeHtml(key)}" aria-label="${open ? 'Collapse' : 'Expand'}">${open ? '▾' : '▸'}</button>
+            <label class="ship-pick-label">
+              <input type="checkbox" data-pick-all="${escapeHtml(title)}" ${on === rows.length ? 'checked' : ''} />
+              <span>${escapeHtml(title)}</span>
+            </label>
+            <span class="ship-sub">${rows.length} SKU${rows.length === 1 ? '' : 's'} · ${qty.toLocaleString()} units</span>
+            <span class="ship-pill">${on}/${rows.length}</span>
+          </div>
+          ${open ? rows.map((l) => {
+            const row = assigned.get(String(l.id));
+            const label = `${l.sku_snapshot || 'No SKU'}${l.variant_title_snapshot ? ' — ' + l.variant_title_snapshot : ''}`;
+            return `<label class="ship-pick-row">
+              <input type="checkbox" data-pick-line="${escapeHtml(l.id)}" ${row ? 'checked' : ''} />
+              <span class="ship-pick-sku">${escapeHtml(label)}</span>
+              <span class="ship-sub">qty ${num(l.qty).toLocaleString()}</span>
+              ${row ? `<input class="bcn-field bcn-field--mono ship-pick-qty" type="number" min="0" step="1" value="${row.qty ?? ''}" placeholder="${num(l.qty)}" data-pick-qty="${escapeHtml(row.id)}" title="Blank means the whole PO line" />` : ''}
+            </label>`;
+          }).join('') : ''}
+        </div>`;
+      }).join('');
+    }
+
+    async function setLineAssigned(poLineId, on) {
+      const shipmentId = state.drawerShipmentId;
+      if (!shipmentId) return;
+      if (on) {
+        const payload = { shipment_id: shipmentId, po_line_id: poLineId };
+        if (_co?.id) payload.company_entity_id = _co.id;
+        const { error } = await sb.from('incoming_shipment_lines').insert(payload);
+        if (error) { setStatus(error.message, 'error', 6000); return; }
+      } else {
+        const row = state.shipmentLines.find((l) => String(l.shipment_id) === String(shipmentId)
+          && String(l.po_line_id) === String(poLineId));
+        if (!row) return;
+        const { error } = await sb.from('incoming_shipment_lines').delete().eq('id', row.id);
+        if (error) { setStatus(error.message, 'error', 6000); return; }
+      }
+      await loadAll();
+      openShipment(shipmentId);
+    }
+
+    async function setLineQty(lineRowId, value) {
+      const { error } = await sb.from('incoming_shipment_lines')
+        .update({ qty: value === '' ? null : num(value) }).eq('id', lineRowId);
+      if (error) { setStatus(error.message, 'error', 6000); return; }
+      await loadAll();
+      openShipment(state.drawerShipmentId);
+    }
+
+    /* A new shipment belongs to a PO, so the drawer asks which one and then
+       writes exactly what PO Report's "+ Add shipment" writes. */
+    function openNewShipment() {
+      state.drawerShipmentId = null;
+      state.drawerBookingId = null;
+      el('drawerTitle').textContent = 'New shipment';
+      el('drawerUpdated').textContent = '';
+      el('drawerBody').innerHTML = `
+        <div class="ship-grid ship-grid--1">
+          <div><label class="ship-field-label">Purchase order</label>
+            <select class="bcn-field" id="newShipmentPo">${state.poRows.map((p) => `<option value="${escapeHtml(p.id)}">${escapeHtml(p.po_name || 'Untitled PO')}${p.factory_name ? ' · ' + escapeHtml(p.factory_name) : ''}</option>`).join('')}</select></div>
+        </div>`;
+      el('drawerDelete').hidden = true;
+      el('btnCreateBooking').hidden = true;
+      el('btnCreateShipment').hidden = false;
+      openDrawer();
+    }
+
+    async function createShipment() {
+      const poId = el('newShipmentPo')?.value;
+      if (!poId) { setStatus('Choose a purchase order.', 'error', 4000); return; }
+      const payload = { po_header_id: poId, shipment_status: 'Not Shipped' };
+      if (_co?.id) payload.company_entity_id = _co.id;
+      const { data, error } = await sb.from('incoming_shipments').insert(payload).select('id').single();
+      if (error) { setStatus(error.message, 'error', 6000); return; }
+      setStatus('Shipment added', 'success', 2000);
+      await loadAll();
+      if (data?.id) openShipment(data.id); else closeDrawer();
+    }
 
     function bookingFieldGrid(b) {
       return `
@@ -560,6 +757,7 @@
       del.removeAttribute('data-delete-shipment');
       del.removeAttribute('data-delete-booking');
       el('btnCreateBooking').hidden = false;
+      el('btnCreateShipment').hidden = true;
       del.hidden = true;
       openDrawer();
     }
@@ -594,6 +792,14 @@
         return [po?.po_name, po?.factory_name, b?.booking_ref, b?.container_ref, s.carrier,
           s.tracking_number, s.shipment_status, d.etd, d.eta, unitsFor(s.id)].map(cell).join(',');
       });
+      /* A booking nothing is riding on is a row of the bookings tab's own
+         CSV, so it is a row here too, or exporting loses it. */
+      const used = new Set(rows.map((s) => String(s.booking_id || '')));
+      for (const b of state.bookings) {
+        if (used.has(String(b.booking_id))) continue;
+        body.push(['', '', b.booking_ref, b.container_ref, b.carrier, '', b.status, b.etd,
+          b.ata || b.eta, num(b.assigned_units)].map(cell).join(','));
+      }
       const blob = new Blob([[head.join(','), ...body].join('\n')], { type: 'text/csv' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
