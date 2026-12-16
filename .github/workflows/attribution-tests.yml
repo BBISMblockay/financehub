@@ -311,7 +311,19 @@ jobs:
           # query STRING, so a field dropped from it is invisible to any test that rebuilds the
           # payload in JavaScript. That is why this one runs the PGlite suite.
           run clicksnotindictionary v2/silo-attribution-overview.js \
-            "s@, n->'clicks')\`;@)\`;@" \
+            "s@, n->'clicks', n->'sccid')\`;@, n->'sccid')\`;@" \
+            'node scripts/tests/shopify-attribution-database.test.mjs'
+          # THE TRANSITION, both halves. Evidence ingested under v1.3 carries a bare `sccid` on
+          # the visit and no `clicks`, and it is NEVER rewritten -- the collector re-derives
+          # allocations from what is stored. Drop the legacy marker from the classifier, or from
+          # the dictionary that feeds it, and a Snap click already in the database silently stops
+          # being paid evidence: a Meta-then-Snap order hands itself back to Meta with no new
+          # Shopify event behind the change. Review cycle 1 on #1763.
+          run legacysccidignored v2/silo-attribution-model.js \
+            "s@:(v.sccid?{sccid:v.sccid}:null);@:null;@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          run legacysccidnotindictionary v2/silo-attribution-overview.js \
+            "s@, n->'clicks', n->'sccid')\`;@, n->'clicks')\`;@" \
             'node scripts/tests/shopify-attribution-database.test.mjs'
           # A spend platform with no logo: the Channels row draws the bullet fallback, which is
           # what Blake saw for Snapchat Ads.

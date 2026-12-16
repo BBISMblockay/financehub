@@ -243,6 +243,20 @@ console.log('Klaviyo channel checks passed');
     assert.equal(classify({utmParameters:{source:'snapchat'},clicks:{sccid:'present'}}).channel,'Snapchat Ads');
     // Another platform's tag beside the click id stays that platform's.
     assert.equal(classify({utmParameters:{source:'facebook',medium:'paid_social'},clicks:{sccid:'present'}}).channel,'Meta Ads');
+    // THE v1.3 TRANSITION. Evidence ingested while v1.3 was live stores a bare `sccid` on the
+    // visit and no `clicks` object, and it is never rewritten -- the collector re-derives
+    // allocations from what is STORED. So the legacy marker has to keep classifying, or this
+    // exact journey hands itself back to Meta the day v1.4 ships, with no new Shopify event
+    // behind the change. Review cycle 1 on #1763.
+    const legacy={...snap,clicks:undefined,sccid:'present'};
+    assert.equal(classify(legacy).channel,'Snapchat Ads','a v1.3 stored visit still carries its Snap click');
+    assert.equal(allocate({...o,customerJourneySummary:{...o.customerJourneySummary,
+      lastVisit:legacy,moments:{nodes:[meta,legacy],pageInfo:{hasNextPage:false}}}},
+      {landing_path:'/c/caps',tracking:{sccid:'present'}}).channel,'Snapchat Ads',
+      'and the order it closes is not re-credited to Meta');
+    // The two spellings are the same evidence, never two different answers.
+    assert.equal(classify({utmParameters:{source:'facebook',medium:'paid_social'},sccid:'present'}).channel,'Meta Ads');
+    assert.equal(classify({utmParameters:{source:'snapchat'},sccid:'present'}).channel,'Snapchat Ads');
   }
   // EVERY PAID CLICK ID, not just Snapchat's -- the same 255-character truncation loses Google's
   // and Microsoft's, and the same per-visit route recovers them.

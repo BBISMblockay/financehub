@@ -154,7 +154,7 @@ export function analyzeJourneys(report,records,settings={}) {
 // MISSING date came back as null and decoded to 1970-01-01, which passes the chronology check
 // instead of failing it. The stored value is passed through untouched, so `Date.parse()` in the
 // page decides exactly what it decided when the whole blob was sent.
-const CLASSIFY_FIELDS=['source','sourceType','utmParameters','clicks'];
+const CLASSIFY_FIELDS=['source','sourceType','utmParameters','clicks','sccid'];
 // Shopify's visit ids are `gid://shopify/CustomerVisit/<digits>`: 41 bytes to say 13, repeated
 // 231,579 times. The shared prefix is sent ONCE as `visit_id_prefix` and each id as the rest,
 // and only when EVERY id in the answer starts with it -- otherwise the prefix is empty and the
@@ -162,7 +162,7 @@ const CLASSIFY_FIELDS=['source','sourceType','utmParameters','clicks'];
 // and the localeCompare tie-break in journeyVisits() still see the string Shopify sent.
 const VISIT_ID_PREFIX='gid://shopify/CustomerVisit/';
 const COMBINATION=`jsonb_build_array(n->'source', n->'sourceType', n->'utmParameters'->'source', n->'utmParameters'->'medium',
-   to_jsonb(substring(n->>'referrerUrl' from '^[a-zA-Z]+://[^/?#]+')), n->'clicks')`;
+   to_jsonb(substring(n->>'referrerUrl' from '^[a-zA-Z]+://[^/?#]+')), n->'clicks', n->'sccid')`;
 
 export const journeyQuery=(companyId,connectionId,ids)=>`with wanted as materialized (select x as order_id from unnest(array[${ids.map(id=>`'${id}'`).join(',')}]::text[]) x),
 ev as materialized (
@@ -207,8 +207,8 @@ select
 export function decodeJourneys(payload,companyId,connectionId,classifier=classifyVisit) {
   const combinations=payload?.combinations,hostsets=payload?.hostsets,orders=payload?.orders;
   if(!Array.isArray(combinations)||!Array.isArray(hostsets)||!Array.isArray(orders))throw Error('Unexpected journey response');
-  if(combinations.some(c=>!Array.isArray(c)||c.length!==6)||hostsets.some(h=>!Array.isArray(h)))throw Error('Unexpected journey response');
-  const visitOf=combinations.map(([source,sourceType,utmSource,utmMedium,referrerUrl,clicks])=>({source,sourceType,utmParameters:{source:utmSource,medium:utmMedium},referrerUrl,clicks}));
+  if(combinations.some(c=>!Array.isArray(c)||c.length!==7)||hostsets.some(h=>!Array.isArray(h)))throw Error('Unexpected journey response');
+  const visitOf=combinations.map(([source,sourceType,utmSource,utmMedium,referrerUrl,clicks,sccid])=>({source,sourceType,utmParameters:{source:utmSource,medium:utmMedium},referrerUrl,clicks,sccid}));
   const cache=new Map();
   const classified=(combination,hosts)=>{
     const key=combination+'|'+hosts;

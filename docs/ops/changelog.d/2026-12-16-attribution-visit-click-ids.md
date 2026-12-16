@@ -44,3 +44,10 @@ Five mutations here (`visitclicksstripped`, `visitclicksignored`, `fbclidaspaid`
 `clickidbeatsutm`, `clicksnotindictionary`), the last against the **real SQL** in the PGlite suite,
 because the journey dictionary is a query string and a field dropped from it is invisible to any
 test that rebuilds the payload in JavaScript.
+
+The v1.3 `sccid` marker this replaces is still read, in the classifier and in the journey
+dictionary. Evidence ingested while v1.3 was live stores a bare `sccid` on the visit and no
+`clicks` object, and it is never rewritten — the collector re-derives allocations from what is
+stored. Dropping it would take the Snap signal off every such visit and hand a Meta-then-Snap
+order back to Meta with no new Shopify event behind the change. Two more mutations,
+`legacysccidignored` and `legacysccidnotindictionary`, pin both halves.

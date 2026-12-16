@@ -28,7 +28,12 @@ export function classify(v, {ownHosts=[]}={}) {
   ownHosts = new Set(ownHosts.map(h=>String(h).toLowerCase()));
   const u=v.utmParameters||{},s=(u.source||'').trim().toLowerCase(),m=(u.medium||'').trim().toLowerCase();
   const source=(v.source||'').trim().toLowerCase(),type=v.sourceType||'',host=domain(v.referrerUrl)||domain(v.source);
-  const c=v.clicks&&typeof v.clicks==='object'?v.clicks:null;
+  // `clicks`, and the v1.3 `sccid` marker it replaced. An order synced while v1.3 was live
+  // stores `sccid:'present'` on the visit and NO `clicks`, and that evidence is never
+  // rewritten -- the collector re-derives allocations from what is stored. Dropping the
+  // legacy marker here would take the Snap signal off every such visit and hand a
+  // Meta-then-Snap order back to Meta without a single new Shopify event. Read both.
+  const c=v.clicks&&typeof v.clicks==='object'?v.clicks:(v.sccid?{sccid:v.sccid}:null);
   const result=(channel,reason)=>({channel,reason,source:u.source||v.source||'',medium:u.medium||'',campaign:u.campaign||'',ad:u.content||'',adset:u.term||''});
   if(s==='website'||m==='internal'||ownHosts.has(host)||ignoreHosts.test(host))return result(null,'Internal or checkout referral excluded');
   if(s==='redo'&&/^(email|sms)$/.test(m))return result('Redo '+(m==='email'?'Email':'SMS'),'Explicit Redo source and medium');
