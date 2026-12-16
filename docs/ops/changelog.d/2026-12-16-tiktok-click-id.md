@@ -1,0 +1,21 @@
+## TikTok's click id is kept, so a truncated TikTok ad click is paid evidence
+
+`ttclid` was in no allowlist. TikTok appends it to the landing URL of every ad click
+("About TikTok Click ID", ads.tiktok.com), and SILO threw it away in both places it
+could have been read — `landingEvidence()` for the order's own landing URL and
+`clickIds()` for each visit's. Measured on production before the change: `ttclid`
+appeared **zero times in 16,418 orders** of stored evidence over a fortnight, while
+**23% of those orders carry a landing URL Shopify truncated at 255 characters** — and
+the UTMs sit at the end of the URL, so they are the first thing lost. That is the shape
+of TikTok's $155k of 30-day spend against 235 credited orders.
+
+Now each visit carries `clicks.ttclid`, the order's landing evidence carries
+`tracking.ttclid`, and `classify()` / `rawClassification()` credit `TikTok Ads` from it
+the way they already do from `gclid` and `ScCid` — below Google, Microsoft and Meta, and
+only where no other platform's tag claims the visit. The value itself is dropped; a click
+id is a person's identifier and the model needs to know only that the click happened.
+`MODEL_VERSION` → `silo-last-non-direct-v1.6`.
+
+Forward-looking: the id was never stored, so no past order can be re-credited from it.
+The journey dictionary needed no new element — `clicks` already travels whole, and a test
+now pins that every key of it does.

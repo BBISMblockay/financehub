@@ -28,6 +28,10 @@ export function landingEvidence(value) {
       // VALUE is dropped, as with every other click id here, because the model needs to know
       // only that the click happened.
       if (/^sccid$/i.test(k)) tracking.sccid = 'present';
+      // TikTok appends `ttclid` to an ad click's landing URL (ads.tiktok.com, "About TikTok
+      // Click ID"). Case-folded like `sccid` because the readers of this object lowercase
+      // their keys, and the value dropped for the same reason: it identifies a person.
+      if (/^ttclid$/i.test(k)) tracking.ttclid = 'present';
     }
     return { landing_path: u.pathname, tracking, landing_truncated: String(value || '').length >= 255 };
   } catch { return { landing_path: '', tracking: {}, landing_truncated: false }; }
@@ -35,10 +39,14 @@ export function landingEvidence(value) {
 // The click ids worth keeping per visit, and what each one proves. Google's `gclid` (and the
 // `gbraid`/`wbraid` it is replaced by on iOS app campaigns) and Microsoft's `msclkid` are set by
 // a PAID click and nothing else. Snapchat's `ScCid` is appended to every ad click's destination.
+// TikTok's `ttclid` is appended to the landing URL of an ad click the same way, by TikTok's own
+// auto-attachment ("About TikTok Click ID", ads.tiktok.com); that it rides on PAID clicks alone is
+// attested indirectly (organic TikTok traffic carries no standard referrer and needs UTMs), so the
+// `own()` source guard in the model is what stops it overriding another platform's tag.
 // `fbclid` is deliberately NOT here: Meta sets it on any link click, organic posts and shares
 // included, so its presence proves a Meta visit and not a Meta AD -- `rawClassification()` has
 // always refused to credit Meta Ads on it alone and this must not say otherwise.
-const CLICK_IDS = { gclid:'google', gbraid:'google', wbraid:'google', msclkid:'microsoft', sccid:'snapchat' };
+const CLICK_IDS = { gclid:'google', gbraid:'google', wbraid:'google', msclkid:'microsoft', sccid:'snapchat', ttclid:'tiktok' };
 export function clickIds(landingPage) {
   const out = {};
   try {

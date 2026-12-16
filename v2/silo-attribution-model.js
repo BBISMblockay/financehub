@@ -1,8 +1,17 @@
+// v1.6 (2026-12-16): TikTok's `ttclid` joins the click ids a visit carries, so a TikTok ad click
+// whose UTMs fell off the end of a truncated landing URL is paid evidence instead of nothing.
+// Measured before building it: `ttclid` appeared ZERO times in 16,418 orders of stored evidence
+// over a fortnight -- not because TikTok does not send it, but because nothing kept it -- while
+// 23% of those orders carry a landing URL Shopify truncated. v1.5 is the ChatGPT change in the PR
+// beside this one; this takes the next number so that whichever of the two merges second does not
+// move the version backwards. Nothing branches on the string, it is a record of which rules
+// produced a stored allocation.
+//
 // v1.4 (2026-12-16): Snapchat classifies as its own channel, and each VISIT carries the paid
 // click ids off its own landing page -- which is the only copy of them Shopify does not truncate.
 // Stored allocations carry this string, so it is how an order credited under older rules can be
 // told from one credited under these -- nothing branches on it, it is a record.
-export const MODEL_VERSION = 'silo-last-non-direct-v1.4';
+export const MODEL_VERSION = 'silo-last-non-direct-v1.6';
 const DAY = 86400000;
 export const WINDOWS = [7,14,30,60];
 const ignoreHosts = /(^|\.)(paypal\.com|shopify\.com|shop\.app|klarna\.com|affirm\.com|afterpay\.com|shopifypay\.com)$/;
@@ -67,6 +76,7 @@ export function classify(v, {ownHosts=[]}={}) {
     if(c.gclid||c.gbraid||c.wbraid){if(own(/^(google|googleads|google_ads|adwords)$/))return result('Google Ads','Google click identifier on the visit');}
     if(c.msclkid&&own(/^(bing|microsoft|microsoftads)$/))return result('Microsoft Ads','Microsoft click identifier on the visit');
     if(c.sccid&&own(/^(snapchat|snap)([-_]?ads)?$/))return result('Snapchat Ads','Snapchat click identifier on the visit');
+    if(c.ttclid&&own(/^(tiktok|tik_tok|tiktokads|tiktok_ads)$/))return result('TikTok Ads','TikTok click identifier on the visit');
   }
   if(/^(bing|microsoft|microsoftads)$/.test(s)&&/paid|cpc|ppc/.test(m))return result('Microsoft Ads','Explicit Microsoft paid UTM');
   if(s==='shopify_email'&&m==='email')return result('Shopify Email','Explicit Shopify email UTM');
@@ -109,6 +119,8 @@ function rawClassification(raw) {
   // Meta deliberately: a link carrying another platform's click id was that platform's click
   // first, and a Snap-shared Meta link is the case already measured.
   if(t.sccid)return {channel:'Snapchat Ads',source:t.utm_source||'snapchat',medium:t.utm_medium||'paid',campaign:t.utm_campaign||t.utm_id||'',ad:t.ad_id||'',adset:t.adset_id||'',reason:'Snapchat click identifier in order landing evidence'};
+  // TikTok's own click id, read the same way and below the same platforms, for the same reason.
+  if(t.ttclid)return {channel:'TikTok Ads',source:t.utm_source||'tiktok',medium:t.utm_medium||'paid',campaign:t.utm_campaign||t.utm_id||'',ad:t.ad_id||'',adset:t.adset_id||'',reason:'TikTok click identifier in order landing evidence'};
   const c=classify({utmParameters:{source:t.utm_source,medium:t.utm_medium,campaign:t.utm_campaign||t.utm_id,content:t.utm_content,term:t.utm_term}});
   return c.channel&&c.channel!=='Direct'?c:null;
 }

@@ -33,6 +33,9 @@ assert.deepEqual(clickIds('https://s.test/p?gbraid=1'),{gbraid:'present'});
 assert.deepEqual(clickIds('https://s.test/p?wbraid=1&msclkid=2'),{wbraid:'present',msclkid:'present'});
 assert.deepEqual(clickIds('https://s.test/p?ScCid=7&gclid=a'),{sccid:'present',gclid:'present'},'a URL carrying two keeps both');
 // fbclid is deliberately absent: Meta sets it on ANY link click, organic posts included.
+assert.deepEqual(clickIds('https://s.test/p?ttclid=abc'),{ttclid:'present'},'TikTok ad clicks carry ttclid');
+assert.deepEqual(clickIds('https://s.test/p?TTCLID=abc'),{ttclid:'present'},'case folded like the rest');
+assert.deepEqual(landingEvidence('https://s.test/p?TTCLID=abc').tracking,{ttclid:'present'},'and the order-level copy keeps it too');
 assert.equal(clickIds('https://s.test/p?fbclid=x'),undefined,'fbclid is not a paid click id');
 assert.equal(clickIds('https://s.test/p'),undefined);
 assert.equal(clickIds(''),undefined);

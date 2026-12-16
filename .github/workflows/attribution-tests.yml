@@ -325,6 +325,31 @@ jobs:
           run legacysccidnotindictionary v2/silo-attribution-overview.js \
             "s@, n->'clicks', n->'sccid')\`;@, n->'clicks')\`;@" \
             'node scripts/tests/shopify-attribution-database.test.mjs'
+          # TIKTOK'S CLICK ID, the gap measured 2026-12-16: `ttclid` was in no allowlist, so a
+          # TikTok ad click whose UTMs fell off the end of a truncated landing URL credited
+          # nothing. Drop it from the capture, or from either classifier, and that returns.
+          run ttclidunmapped scripts/lib/shopify-attribution-evidence.mjs \
+            "s@, ttclid:'tiktok' };@ };@" \
+            'node scripts/tests/shopify-attribution-evidence.test.mjs'
+          run ttclidnotinorderlanding scripts/lib/shopify-attribution-evidence.mjs \
+            "s@tracking.ttclid = 'present';@tracking.ttclid = undefined;@" \
+            'node scripts/tests/shopify-attribution-evidence.test.mjs'
+          run ttclidignored v2/silo-attribution-model.js \
+            "s@if(c.ttclid&&own(@if(false\&\&own(@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          run ttclidorderlevelignored v2/silo-attribution-model.js \
+            "s@if(t.ttclid)return {channel:'TikTok Ads'@if(false)return {channel:'TikTok Ads'@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # The source guard taken off: a Meta-tagged link that happens to carry a TikTok id would
+          # charge TikTok's ad row for Meta's click, which is the fault #1755 fixed for Snapchat.
+          run ttclidbeatsothertag v2/silo-attribution-model.js \
+            "s@if(c.ttclid&&own(/\^(tiktok|tik_tok|tiktokads|tiktok_ads)\$/)@if(c.ttclid\&\&own(/./)@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # Every key of `clicks` travels in the journey dictionary, not a named few: narrowed to
+          # the ids that existed when it was written, a new one is invisible to the page alone.
+          run ttclidnotinjourney v2/silo-attribution-overview.js \
+            "s@n->'clicks',@jsonb_build_object('sccid', n->'clicks'->'sccid'),@" \
+            'node scripts/tests/shopify-attribution-database.test.mjs'
           # A spend platform with no logo: the Channels row draws the bullet fallback, which is
           # what Blake saw for Snapchat Ads.
           run nosnapmark v2/silo-attribution-visuals.js \
