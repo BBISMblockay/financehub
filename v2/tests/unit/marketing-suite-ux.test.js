@@ -263,5 +263,18 @@ r.test('Every big Attribution read retries a CANCEL instead of losing the whole 
   if (!/\{stop:stopped,budget\}/.test(overview) || !/\{stop:stopped,budget\}/.test(report)) throw new Error('both pooled reads must pass the window stop hook');
 });
 
+r.test('Category plus title is one index-only scan, not a probe per order', () => {
+  const scope = read('silo-attribution-product-scope.js');
+  if (/where exists \(/.test(scope)) throw new Error('the per-order title probe is back (8,704ms measured)');
+  if (!/and \$\{categoryPredicate\}\$\{titlePredicate \? `/.test(scope)) {
+    throw new Error('the title must be checked inside the lines cte, beside the category');
+  }
+  const migration = fs.readFileSync(path.join(REPO_ROOT, 'supabase', 'migrations', '20261215220000_order_lines_title_in_index.sql'), 'utf8');
+  if (!/include \(title\)/.test(migration)) throw new Error('title must ride in the index');
+  if (!/drop index if exists public\.shopify_order_lines_co_conn_type_order_idx/.test(migration)) {
+    throw new Error('the superseded index must go, or every synced line pays for both');
+  }
+});
+
 const out = r.summary();
 process.exit(out.fail ? 1 : 0);
