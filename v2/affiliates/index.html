@@ -9,9 +9,6 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="../beacon.css" />
   <link rel="stylesheet" href="../silo-brand.css" />
-  <!-- A Gmail sign-in started on the testing page (studio-next.html) comes back
-       here, the callback's fixed return page; send it on, with its result. -->
-  <script>try { const t = Number(sessionStorage.getItem('silo.affiliates.next') || 0); sessionStorage.removeItem('silo.affiliates.next'); if (t && Date.now() - t < 15 * 60 * 1000) location.replace('studio-next.html' + location.search + location.hash); } catch (e) { /* stay */ }</script>
   <script src="/pages/config.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.49.1/dist/umd/supabase.js"></script>
   <style>
@@ -109,7 +106,6 @@
     .af-th-sort.is-on > span, .af-th-sort:hover > span { color: var(--bcn-accent); }
     @media (max-width: 720px) { .af-studio .bcn-header { flex-wrap: wrap; } .af-find { order: 3; flex-basis: 100%; padding: 8px 0 0; } .af-find-box { max-width: none; } }
     /* .bcn-field sets display, which beats the hidden attribute. */
-    #programSel[hidden] { display: none; }
     .af-seg { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border-radius: var(--bcn-radius); background: var(--bcn-sunken); border: 1px solid var(--bcn-border); }
     .af-seg-btn { font: inherit; font-size: 12.5px; font-weight: 600; padding: 6px 12px; border: 0; border-radius: var(--bcn-radius); background: transparent; color: var(--bcn-ink-3); cursor: pointer; transition: background .12s, color .12s; }
     .af-seg-btn:hover:not(:disabled) { color: var(--bcn-ink); }
@@ -157,6 +153,63 @@
     .af-mailbox { display: grid; gap: 6px; font-size: 13px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius-sm); padding: 6px 10px; margin-bottom: 10px; }
     .af-mailbox-row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
     .af-mailbox-acts { margin-left: auto; display: flex; gap: 6px; flex-wrap: wrap; }
+    /* Unified Studio (2026-12-15): header switcher, People table, person page, Overview. */
+    .af-progsel { display: inline-flex; align-items: center; gap: 8px; }
+    .af-progsel[hidden] { display: none; }
+    .af-progsel select { min-width: 180px; }
+    .af-stages { display: flex; gap: 6px; flex-wrap: wrap; }
+    .af-stages-sep { width: 1px; margin: 4px 4px; background: var(--bcn-border); }
+    .af-stage { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; min-width: 92px; padding: 8px 12px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); color: var(--bcn-ink-2); font: inherit; font-size: 12px; cursor: pointer; }
+    .af-stage b { font-size: 18px; color: var(--bcn-ink); }
+    .af-stage.is-on { border-color: var(--bcn-accent); box-shadow: inset 0 0 0 1px var(--bcn-accent); color: var(--bcn-ink); }
+    .af-pl-tools { justify-content: flex-end; }
+    .af-pl-more { justify-content: flex-end; }
+    .af-pl-wrap { overflow-x: auto; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); }
+    table.bcn-table.af-pl { margin: 0; table-layout: auto; }
+    table.bcn-table.af-pl td:first-child:not(.af-pick-cell), table.bcn-table.af-pl td.af-pick-cell + td { min-width: 260px; }
+    table.bcn-table.af-pl th.af-pick-cell, table.bcn-table.af-pl td.af-pick-cell { width: 32px; min-width: 0; padding-right: 0; }
+    table.bcn-table.af-pl .af-sub { white-space: nowrap; }
+    table.bcn-table.af-pl td { vertical-align: middle; }
+    table.bcn-table.af-pl th { text-align: left; }
+    table.bcn-table.af-pl th.bcn-num, table.bcn-table.af-pl td.bcn-num { text-align: right; }
+    #peopleSubtabs[hidden] { display: none; }
+    .af-pl-act { text-align: right; white-space: nowrap; }
+    .af-namebtn { font: inherit; font-weight: 600; color: var(--bcn-ink); background: none; border: 0; padding: 0; cursor: pointer; text-align: left; }
+    .af-namebtn:hover { color: var(--bcn-accent); text-decoration: underline; }
+    .af-progtag { border: 0; cursor: pointer; font: inherit; }
+    .af-sub { font-size: 12px; color: var(--bcn-ink-3); }
+    .af-grow { flex: 1; }
+    .af-backrow { align-items: center; }
+    .af-pressed { display: flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); font-size: 13px; }
+    .af-pressed--ok { border-color: var(--bcn-pos-border); background: var(--bcn-pos-soft); }
+    .af-pressed--bad { border-color: var(--bcn-neg-border); background: var(--bcn-neg-soft); }
+    .af-pressed > span:not(.bcn-pill) { flex: 1; }
+    .af-person-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .af-person-name { margin: 0; font-size: 22px; }
+    .af-list-thumb.af-person-av, .af-list-thumb.af-person-av .bcn-avatar, .af-list-thumb.af-person-av .af-avatar, .af-list-thumb.af-person-av .af-avatar-photo { width: 56px; height: 56px; font-size: 18px; }
+    .af-person-kpis, .af-home-kpis { margin: 12px 0; }
+    @media (min-width: 1200px) { .af-ov-metrics.af-home-kpis { grid-template-columns: repeat(5, minmax(0, 1fr)); } }
+    .af-person-cols, .af-home-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+    .af-person-cols > div { display: flex; flex-direction: column; gap: 12px; }
+    @media (max-width: 860px) { .af-person-cols, .af-home-cols { grid-template-columns: 1fr; } }
+    .af-block { border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); padding: 12px 14px; }
+    .af-block h3 { margin: 0 0 8px; font-size: 13px; }
+    .af-home-h { margin-top: 14px !important; }
+    .af-person-bh { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+    .af-kv { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--bcn-border); font-size: 13px; }
+    .af-kv:last-child { border-bottom: 0; }
+    .af-link-row { display: grid; grid-template-columns: minmax(120px, 30%) minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 0; border-bottom: 1px solid var(--bcn-border); font-size: 13px; }
+    .af-link-row code { word-break: break-all; font-size: 12px; }
+    .af-trail { list-style: none; margin: 0; padding: 0; font-size: 13px; }
+    .af-trail li { display: grid; grid-template-columns: 64px 1fr; gap: 8px; padding: 4px 0; }
+    .af-bar { display: grid; grid-template-columns: 110px 1fr 48px; gap: 8px; align-items: center; padding: 3px 0; font-size: 13px; }
+    .af-bar-l { font: inherit; background: none; border: 0; padding: 0; text-align: left; color: var(--bcn-ink-2); cursor: pointer; }
+    .af-bar-t { height: 10px; border-radius: var(--bcn-radius); background: var(--bcn-sunken); overflow: hidden; }
+    .af-bar-t i { display: block; height: 100%; background: var(--bcn-accent); }
+    .af-bar .af-mono { text-align: right; }
+    .af-skel-wrap { display: flex; flex-direction: column; gap: 10px; }
+    .af-skel { height: 34px; border-radius: var(--bcn-radius); background: linear-gradient(90deg, var(--bcn-sunken) 0%, var(--bcn-surface) 50%, var(--bcn-sunken) 100%); background-size: 200% 100%; animation: af-hunt-sweep 1.2s linear infinite; }
+    button[aria-busy="true"] { opacity: .75; cursor: progress; }
     .af-lane-email { display: flex; gap: 6px; align-items: center; max-width: 420px; }
     .af-lane-email .bcn-field { flex: 1; min-width: 0; }
     /* A send keeps its minute of Undo as one line, never as the card the next
@@ -898,6 +951,10 @@
       width: min(640px, 94vw); max-height: 88vh; background: var(--bcn-surface); color: var(--bcn-ink);
     }
     dialog.af-dialog.af-dialog--wide { width: min(1120px, 96vw); }
+    /* Settings > Emails: the words beside the email they make. */
+    .af-copy { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+    .af-copy-preview { width: 100%; min-height: 560px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); background: var(--bcn-surface); }
+    @media (max-width: 860px) { .af-copy { grid-template-columns: minmax(0, 1fr); } }
     dialog.af-dialog::backdrop { background: rgba(0, 0, 0, .38); }
     dialog.af-dialog .bcn-card-body { max-height: 72vh; overflow: auto; }
     .af-dialog-foot { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }
@@ -1092,7 +1149,6 @@
     <header class="bcn-header">
       <div style="flex:1;min-width:0;">
         <div class="bcn-header-title"><h1>Affiliate Studio</h1></div>
-        <div class="bcn-header-sub bcn-header-sub--trimmed">Find creators, invite them, track their codes and pay their commission.</div>
       </div>
       <!-- One search for every tab (Blake 2026-11-24). It filters the tab in
            place; #studioHits under the tabs says what matches elsewhere. -->
@@ -1104,8 +1160,11 @@
         </label>
       </div>
       <div class="bcn-header-actions">
-        <select class="bcn-field" id="programSel" aria-label="Program" style="min-width:200px;" hidden></select>
+        <!-- The one place that says which program the page shows (Blake
+             2026-12-15). All is the default; a row's program tag sets it. -->
+        <label class="af-progsel"><span class="af-muted">Program</span><select class="bcn-field" id="programSel" aria-label="Program"></select></label>
         <button class="bcn-btn bcn-btn--primary" id="btnNewProgram" hidden>+ New program</button>
+        <button class="bcn-btn bcn-btn--ghost" type="button" id="btnAskToggle" data-act="ask-toggle" aria-expanded="false" title="Ask SILO">···</button>
       </div>
     </header>
 
@@ -1114,7 +1173,7 @@
     <!-- Ask SILO, from here (20261125230000): the same Ask SILO, knowing it is
          on affiliates. People it names come back as rows with this page's own
          buttons; it never changes anything itself. -->
-    <section class="af-ask" id="askBar" aria-label="Ask SILO">
+    <section class="af-ask" id="askBar" aria-label="Ask SILO" hidden>
       <form class="af-ask-form" id="askForm" autocomplete="off">
         <span class="af-ask-mark" aria-hidden="true">✦</span>
         <input class="bcn-field" id="askQ" name="ask-silo" type="text" maxlength="1000" autocomplete="off" autocorrect="off" autocapitalize="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-form-type="other" placeholder="Ask SILO: who should we invite for the next launch? Which affiliates sold most last month?" aria-label="Ask SILO about your creators, affiliates and customers" />
@@ -1128,34 +1187,35 @@
     <nav class="bcn-tabs" id="tabs" role="tablist" aria-label="Affiliate Studio sections">
       <!-- People first: it is where the work starts, so it is what opens
            (Blake 2026-11-20). The program's numbers sit one along. -->
-      <button type="button" class="bcn-tab bcn-tab--active" role="tab" aria-selected="true" data-tab="people" id="tab-people">People</button>
-      <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-tab="overview" id="tab-overview">Program</button>
-      <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-tab="comms" id="tab-comms">Outreach</button>
-      <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-tab="share" id="tab-share">Share</button>
+      <button type="button" class="bcn-tab bcn-tab--active" role="tab" aria-selected="true" data-tab="home" id="tab-home">Overview</button>
+      <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-tab="people" id="tab-people">People</button>
+      <!-- The Message queue is a tab of its own, with its count (Blake 2026-12-15 vet: "needs to be more prevalent"). -->
+      <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-tab="comms" id="tab-comms">Message queue</button>
       <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-tab="payouts" id="tab-payouts">Money</button>
-      <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-tab="program" id="tab-program">Setup</button>
-      <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-tab="records" id="tab-records">Records</button>
+      <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-tab="share" id="tab-share">Share</button>
+      <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-tab="program" id="tab-program">Settings</button>
     </nav>
     <!-- Which program a program tab shows. Never on People, never at the top
          of the page (Blake 2026-11-24). -->
+    <div class="af-row af-backrow" id="placeBack" hidden></div>
     <div class="af-progpick" id="progPick" hidden></div>
     <div class="af-find-hits" id="studioHits" hidden></div>
 
-    <section class="af-panel" data-panel="overview"><div class="af-ov" id="overviewBody"></div></section>
+    <section class="af-panel" data-panel="home"><div class="af-stack" id="homeBody"><div class="af-skel-wrap" aria-busy="true" aria-label="Loading"><div class="af-skel"></div><div class="af-skel"></div><div class="af-skel"></div><div class="af-skel"></div></div></div></section>
+    <section class="af-panel" data-panel="overview" hidden><div class="af-ov" id="overviewBody"></div></section>
     <!-- People: everyone in the programme on one page -- the affiliates, the
          creators not in yet, and the messages waiting on them. They were three
          tabs; moving between them was most of the clicking. -->
     <section class="af-panel" data-panel="people" hidden>
+      <div class="af-stack" id="peopleBody"></div>
       <!-- Two jobs, two sub-tabs (Blake 2026-11-20): the affiliates already in
            the programme, and discovery -- the creators who are not. -->
       <nav class="bcn-tabs af-subtabs" id="peopleSubtabs" role="tablist" aria-label="People">
-        <button type="button" class="bcn-tab bcn-tab--active" role="tab" aria-selected="true" data-act="people-sub" data-k="discovery">Discovery</button>
-        <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-act="people-sub" data-k="affiliates">Affiliates</button>
-        <!-- Your Customers (Blake 2026-11-24): the people who already buy
-             from you, which is where the next affiliates come from. Third
-             sub-tab rather than a report of its own, and its read only
-             happens when it is opened. -->
-        <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-act="people-sub" data-k="customers">Your Customers</button>
+        <!-- Labels and order match People's buttons (Find creators, Your
+             customers, Affiliates and codes) so the press and the place agree. -->
+        <button type="button" class="bcn-tab bcn-tab--active" role="tab" aria-selected="true" data-act="people-sub" data-k="discovery">Find creators</button>
+        <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-act="people-sub" data-k="customers">Your customers</button>
+        <button type="button" class="bcn-tab" role="tab" aria-selected="false" data-act="people-sub" data-k="affiliates">Affiliates and codes</button>
       </nav>
       <div class="af-stack" id="affiliatesBody"></div>
       <div class="af-stack af-stack--pinched" id="prospectsBody"></div>
