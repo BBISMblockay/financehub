@@ -84,6 +84,9 @@ const muts = {
   impcreatenopct: ['import-reps.mjs', '  const canMake = canCreate && pct > 0 && pct <= 100;', '  const canMake = canCreate;'],
   // A code SILO picked itself is recorded as a person's choice, so the make
   // path will not rename it when the store says the text is taken.
+  // The picker trusts Shopify's title search alone, so a code another app
+  // made says "No code like that" while it is live in the store.
+  impnoexact: ['handler.mjs', "        if (typed && !body.after && !page.codes.some(", "        if (false && !page.codes.some("],
   impsilocodeowner: ['import-reps.mjs', "      created_by: row.code_from === 'silo' ? null : actor,", '      created_by: actor,'],
 };
 if (MUT && !muts[MUT]) throw new Error(`unknown mutation ${MUT}`);
@@ -341,7 +344,7 @@ await test('an imported rep becomes an ordinary prospect, so every later step is
 });
 
 // ── The wired action ───────────────────────────────────────────────────────
-function fakeShopify({ codes = { PAT10: { kind: 'DiscountCodeBasic', title: 'Affiliate: Pat', percentage: 0.1 } }, scopes = ['read_orders', 'write_discounts'] } = {}) {
+function fakeShopify({ codes = { PAT10: { kind: 'DiscountCodeBasic', title: 'Affiliate: Pat', percentage: 0.1 } }, scopes = ['read_orders', 'write_discounts'], unlisted = [] } = {}) {
   const calls = [];
   const fetchImpl = async (url, init) => {
     const body = JSON.parse(init.body);
@@ -367,7 +370,7 @@ function fakeShopify({ codes = { PAT10: { kind: 'DiscountCodeBasic', title: 'Aff
     }
     if (op === 'list') {
       return Response.json({ data: { codeDiscountNodes: { pageInfo: { hasNextPage: false, endCursor: null },
-        nodes: Object.entries(codes).map(([code, c]) => ({ id: c.id || 'gid://shopify/DiscountCodeNode/9',
+        nodes: Object.entries(codes).filter(([code]) => !unlisted.includes(code)).map(([code, c]) => ({ id: c.id || 'gid://shopify/DiscountCodeNode/9',
           codeDiscount: { __typename: c.kind, title: c.title, status: 'ACTIVE', codes: { nodes: [{ code }] },
             ...(c.percentage ? { customerGets: { value: { __typename: 'DiscountPercentage', percentage: c.percentage } } } : {}) } })) } } });
     }
@@ -631,6 +634,15 @@ await test('a typed fragment is a prefix search, and nothing typed becomes a fil
   await (await mk(svc, shop)(post({ action: 'list_shopify_codes', program_id: PROG }))).json();
   const qs = shop.calls.filter((c) => c.op === 'list').map((c) => c.vars.q);
   assert.deepEqual(qs, ['tyler*', 'statusx*', null], 'TYLER finds TYLERGANUS10; a colon or quote is dropped; nothing typed lists the newest');
+});
+
+await test('a code another app made comes up when its exact text is typed, though the title search misses it', async () => {
+  const svc = fakeService();
+  const shop = fakeShopify({ codes: { ALBY10: { kind: 'DiscountCodeApp', title: 'UpPromote 10% off' } }, unlisted: ['ALBY10'] });
+  const out = await (await mk(svc, shop)(post({ action: 'list_shopify_codes', program_id: PROG, q: 'alby10' }))).json();
+  assert.equal(out.status, 'ok');
+  assert.deepEqual(out.codes.map((c) => [c.code, c.kind]), [['ALBY10', 'DiscountCodeApp']]);
+  assert.ok(!shop.calls.some((c) => ['create', 'end', 'activate', 'window'].includes(c.op)), 'still read only');
 });
 
 console.log(`\naffiliate-rep-import: ${passed} passed`);

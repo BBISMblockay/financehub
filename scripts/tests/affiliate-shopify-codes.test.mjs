@@ -18,7 +18,9 @@ const muts = {
   // An imported code live as another app's discount: never connected (SILO
   // tries to make its own there); connected but still counted missing next
   // sweep; made with no percent of its own and no program default.
-  scnoconnect: ['handler.mjs', '          else if (found && !silos) {', '          else if (false) {'],
+  scnoconnect: ['handler.mjs', "          else if (found && !silos && c.source === 'shopify_discount_code') {", '          else if (false) {'],
+  // Any code's clash in a store is connected as the rep's, a SILO-made code's too.
+  scconnectany: ['handler.mjs', "          else if (found && !silos && c.source === 'shopify_discount_code') {", '          else if (found && !silos) {'],
   scconnectmissing: ['handler.mjs', "        && !shops.get(String(conn.shop_domain || '').toLowerCase())?.brand_discount_id);", ');'],
   scnoprogpct: ['handler.mjs', "const pct = Number(c.discount_percent) > 0 ? c.discount_percent : caches.progs.get(c.program_id)?.default_discount_percent;", 'const pct = c.discount_percent;'],
   scnoadopt: ['shopify-codes.mjs', '  if (existing) return { id: existing, adopted: true };\n', ''],
@@ -1430,6 +1432,16 @@ await test('stores: an imported code already live as another app\'s discount is 
   const brandRow = svc.shops.find((x) => x.shop_domain === 'brand.myshopify.com');
   assert.deepEqual([brandRow.brand_discount_id, brandRow.shopify_discount_id ?? null], ['gid://shopify/DiscountCodeNode/88', null],
     'recorded as the brand\'s, never as SILO\'s: no pause or end will ever touch it');
+  // A code SILO MADE whose text a store promo holds in the other store is a
+  // clash, not the rep's code: never connected.
+  const mine = pending({ status: 'active', shopify_discount_id: 'gid://shopify/DiscountCodeNode/55' });
+  const svc2 = fakeService({ codes: [mine], conns: [CONN, RETAIL], program: TWO_STORES,
+    shops: [{ id: 's1', company_entity_id: CO, code_id: CODE, shop_domain: 'brand.myshopify.com', shopify_discount_id: 'gid://shopify/DiscountCodeNode/55' }] });
+  const shops2 = fakeShops({ 'brand.myshopify.com': {}, 'retail.myshopify.com': { existing: { PAT10: { id: 'gid://shopify/DiscountCodeNode/70', title: 'Holiday promo' } } } });
+  const out2 = await (await mk(svc2, shops2)(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  const clash = out2.results.find((x) => x.filled);
+  assert.equal(clash?.status, 'taken', 'a SILO code\'s clash stays a clash');
+  assert.ok(!svc2.shops.some((x) => x.brand_discount_id), 'and is never recorded as the rep\'s');
   // The next sweep has nothing left to do in either store.
   const again = await (await mk(svc, shops)(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
   assert.ok(!again.results.some((x) => x.filled), 'a connected store is not missing');

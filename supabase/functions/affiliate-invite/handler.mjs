@@ -1416,7 +1416,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
   async function fillCodeStores({ company = null, codeIds = null, max = 25, caches }) {
     const results = [];
     let q = service.from('affiliate_codes')
-      .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, adopted_at, adopted_starts_at, adopted_ends_at, discount_percent, created_by, shopify_discount_id, shopify_paused_at, shopify_ended_at')
+      .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, adopted_at, adopted_starts_at, adopted_ends_at, discount_percent, created_by, source, shopify_discount_id, shopify_paused_at, shopify_ended_at')
       .eq('status', 'active').is('shopify_ended_at', null)
       .order('stores_checked_at', { ascending: true, nullsFirst: true })
       .order('created_at', { ascending: false }).limit(COVERAGE_CODES);
@@ -1542,7 +1542,10 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
           const found = await lookupCode(conn, c.code, fetchImpl);
           const silos = found?.basic && String(found.title || '').startsWith(SILO_TITLE);
           if (found && c.adopted_at && found.basic && !found.many_codes) { id = found.shopify_discount_id; how = 'adopted'; }
-          else if (found && !silos) {
+          // Only a code the brand brought in (an import): a code SILO made whose
+          // text another discount holds in this store is a clash to settle,
+          // never something to count as the rep's.
+          else if (found && !silos && c.source === 'shopify_discount_code') {
             await saveCodeShop(co, c.id, conn.shop_domain, { brand_discount_id: found.shopify_discount_id, shopify_create_error: null });
             results.push({ ...out, status: 'connected', brand_discount_id: found.shopify_discount_id });
             continue;
@@ -2031,6 +2034,16 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         catch (e) {
           return reply({ status: e?.kind === 'needs_scope' ? 'needs_scope' : 'failed',
             reason: String(e?.message || 'Shopify did not answer').slice(0, 240), codes: [], next: null });
+        }
+        // Shopify's search reads discount TITLES, so a code another app made
+        // (titled after the app, not the code) never comes up for its own text.
+        // The exact code is asked for by itself and leads the list when found.
+        const typed = String(body.q || '').trim();
+        if (typed && !body.after && !page.codes.some((c) => String(c.code || '').toUpperCase() === typed.toUpperCase())) {
+          try {
+            const hit = await lookupCode(st.conn, typed.toUpperCase(), fetchImpl);
+            if (hit) page.codes.unshift(hit);
+          } catch { /* the search page still answers */ }
         }
         // Which of them SILO already holds, and for whom: a picker that
         // offers a code already earning for somebody is how two reps end up
