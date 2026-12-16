@@ -1,8 +1,8 @@
-// v1.3 (2026-12-16): Snapchat classifies as its own channel, and a stored `ScCid` in an
-// order's own landing evidence credits a Snap ad click that carried no UTM at all. Stored
-// allocations carry this string, so it is how an order credited under older rules can be told
-// from one credited under these -- nothing branches on it, it is a record.
-export const MODEL_VERSION = 'silo-last-non-direct-v1.3';
+// v1.4 (2026-12-16): Snapchat classifies as its own channel, and each VISIT carries the paid
+// click ids off its own landing page -- which is the only copy of them Shopify does not truncate.
+// Stored allocations carry this string, so it is how an order credited under older rules can be
+// told from one credited under these -- nothing branches on it, it is a record.
+export const MODEL_VERSION = 'silo-last-non-direct-v1.4';
 const DAY = 86400000;
 export const WINDOWS = [7,14,30,60];
 const ignoreHosts = /(^|\.)(paypal\.com|shopify\.com|shop\.app|klarna\.com|affirm\.com|afterpay\.com|shopifypay\.com)$/;
@@ -28,6 +28,12 @@ export function classify(v, {ownHosts=[]}={}) {
   ownHosts = new Set(ownHosts.map(h=>String(h).toLowerCase()));
   const u=v.utmParameters||{},s=(u.source||'').trim().toLowerCase(),m=(u.medium||'').trim().toLowerCase();
   const source=(v.source||'').trim().toLowerCase(),type=v.sourceType||'',host=domain(v.referrerUrl)||domain(v.source);
+  // `clicks`, and the v1.3 `sccid` marker it replaced. An order synced while v1.3 was live
+  // stores `sccid:'present'` on the visit and NO `clicks`, and that evidence is never
+  // rewritten -- the collector re-derives allocations from what is stored. Dropping the
+  // legacy marker here would take the Snap signal off every such visit and hand a
+  // Meta-then-Snap order back to Meta without a single new Shopify event. Read both.
+  const c=v.clicks&&typeof v.clicks==='object'?v.clicks:(v.sccid?{sccid:v.sccid}:null);
   const result=(channel,reason)=>({channel,reason,source:u.source||v.source||'',medium:u.medium||'',campaign:u.campaign||'',ad:u.content||'',adset:u.term||''});
   if(s==='website'||m==='internal'||ownHosts.has(host)||ignoreHosts.test(host))return result(null,'Internal or checkout referral excluded');
   if(s==='redo'&&/^(email|sms)$/.test(m))return result('Redo '+(m==='email'?'Email':'SMS'),'Explicit Redo source and medium');
@@ -48,14 +54,20 @@ export function classify(v, {ownHosts=[]}={}) {
   // snapchat. `sourceType==='AD'` counts as the paid evidence too: Shopify says AD on every Snap
   // ad click measured, and a dropped or oddly spelled medium should not cost the row its revenue.
   if(/^(snapchat|snap)([-_]?ads)?$/.test(s)&&(/paid|cpc|ppc/.test(m)||type==='AD'))return result('Snapchat Ads','Explicit Snapchat paid UTM');
-  // The same Snap click id, on the VISIT rather than the order. A visit carries a timestamp, so
-  // this one takes part in last-non-direct properly instead of relying on the order-level raw
-  // landing evidence, which only ever reaches a journey of ONE visit -- an untagged Snap click
-  // that arrives after an earlier Meta visit was invisible until this rule. Below the UTM rules
-  // above it: a link tagged for another platform was that platform's click first.
-  // Snap's OWN tag beside the click id counts too: `utm_source=snapchat` with the medium dropped
-  // is `Other Tagged`, which only the single-visit upgrade could ever rescue.
-  if(v.sccid&&(!s||/^(snapchat|snap)([-_]?ads)?$/.test(s)))return result('Snapchat Ads','Snapchat click identifier on the visit');
+  // THE VISIT'S OWN CLICK IDS. A click id exists only inside the landing URL, and the only copy
+  // SILO used to keep was the ORDER's, which Shopify cuts at 255 characters -- so a paid click
+  // whose identifier fell off the end was invisible, and even an intact one reaches the model
+  // through a route that requires a journey of ONE visit. These sit on the visit, which carries a
+  // timestamp, so a Google or Snap click arriving after an earlier Meta touch takes part in
+  // last-non-direct like any other. Below every UTM rule above: a link tagged for another
+  // platform was that platform's click first. The platform's own tag beside its own click id
+  // counts though -- `utm_source=snapchat` with a dropped medium is `Other Tagged` on its own.
+  if(c){
+    const own=re=>!s||re.test(s);
+    if(c.gclid||c.gbraid||c.wbraid){if(own(/^(google|googleads|google_ads|adwords)$/))return result('Google Ads','Google click identifier on the visit');}
+    if(c.msclkid&&own(/^(bing|microsoft|microsoftads)$/))return result('Microsoft Ads','Microsoft click identifier on the visit');
+    if(c.sccid&&own(/^(snapchat|snap)([-_]?ads)?$/))return result('Snapchat Ads','Snapchat click identifier on the visit');
+  }
   if(/^(bing|microsoft|microsoftads)$/.test(s)&&/paid|cpc|ppc/.test(m))return result('Microsoft Ads','Explicit Microsoft paid UTM');
   if(s==='shopify_email'&&m==='email')return result('Shopify Email','Explicit Shopify email UTM');
   if(/sms/.test(m))return result('SMS — Other','SMS medium; provider not mapped');

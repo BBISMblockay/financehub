@@ -284,15 +284,25 @@ jobs:
           run snapclickidvalue scripts/lib/shopify-attribution-evidence.mjs \
             "s@tracking.sccid = 'present';@tracking.sccid = v;@" \
             'node scripts/tests/shopify-attribution-evidence.test.mjs'
-          # The click id stripped off each VISIT, which is where it was until review cycle 1 of
-          # #1760: the order-level copy only ever reaches a journey of one visit, so a Snap click
-          # after an earlier Meta visit credits Meta.
-          run visitsccidstripped scripts/lib/shopify-attribution-evidence.mjs \
-            "s@const sccid = /\[?\&\]sccid=/i.test@const sccid = false \&\& /[?\&]sccid=/i.test@" \
+          # The click ids stripped off each VISIT, which is where they were until 2026-12-16: the
+          # ORDER's landing_site is cut at 255 characters and a click id sits at the end of the
+          # URL, and even an intact one reaches the model only on a one-visit journey.
+          run visitclicksstripped scripts/lib/shopify-attribution-evidence.mjs \
+            "s@  const clicks = clickIds(v.landingPage);@  const clicks = undefined;@" \
             'node scripts/tests/shopify-attribution-evidence.test.mjs'
-          # The visit rule removed while the field is still stored and still sent.
-          run visitsccidignored v2/silo-attribution-model.js \
-            "s@if(v.sccid\&\&(!s@if(false\&\&(!s@" \
+          # The visit rules removed while the ids are still stored and still sent.
+          run visitclicksignored v2/silo-attribution-model.js \
+            "s@  if(c){@  if(false){@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # `fbclid` counted as a paid click. Meta sets it on ANY link, organic posts and shares
+          # included, so this would start charging the Meta ad row for organic traffic -- which is
+          # why `rawClassification()` never credited Meta on it alone either.
+          run fbclidaspaid scripts/lib/shopify-attribution-evidence.mjs \
+            "s@msclkid:'microsoft', sccid:'snapchat' };@msclkid:'microsoft', sccid:'snapchat', fbclid:'meta' };@" \
+            'node scripts/tests/shopify-attribution-evidence.test.mjs'
+          # A platform's click id out-ranking ANOTHER platform's explicit paid UTM.
+          run clickidbeatsutm v2/silo-attribution-model.js \
+            "s@    const own=re=>!s||re.test(s);@    const own=re=>true;@" \
             'node scripts/tests/silo-attribution-model.test.mjs'
           # The field dropped from the journey DICTIONARY. The page would then classify every
           # Snap click against `undefined` with nothing else failing -- which is the whole reason
@@ -300,8 +310,20 @@ jobs:
           # Proved against the REAL SQL, not the unit suite's own encoder: the dictionary is a
           # query STRING, so a field dropped from it is invisible to any test that rebuilds the
           # payload in JavaScript. That is why this one runs the PGlite suite.
-          run sccidnotindictionary v2/silo-attribution-overview.js \
-            "s@, n->'sccid')\`;@)\`;@" \
+          run clicksnotindictionary v2/silo-attribution-overview.js \
+            "s@, n->'clicks', n->'sccid')\`;@, n->'sccid')\`;@" \
+            'node scripts/tests/shopify-attribution-database.test.mjs'
+          # THE TRANSITION, both halves. Evidence ingested under v1.3 carries a bare `sccid` on
+          # the visit and no `clicks`, and it is NEVER rewritten -- the collector re-derives
+          # allocations from what is stored. Drop the legacy marker from the classifier, or from
+          # the dictionary that feeds it, and a Snap click already in the database silently stops
+          # being paid evidence: a Meta-then-Snap order hands itself back to Meta with no new
+          # Shopify event behind the change. Review cycle 1 on #1763.
+          run legacysccidignored v2/silo-attribution-model.js \
+            "s@:(v.sccid?{sccid:v.sccid}:null);@:null;@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          run legacysccidnotindictionary v2/silo-attribution-overview.js \
+            "s@, n->'clicks', n->'sccid')\`;@, n->'clicks')\`;@" \
             'node scripts/tests/shopify-attribution-database.test.mjs'
           # A spend platform with no logo: the Channels row draws the bullet fallback, which is
           # what Blake saw for Snapchat Ads.
