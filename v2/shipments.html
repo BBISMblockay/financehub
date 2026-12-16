@@ -154,11 +154,16 @@
     /* ---- reads: exactly what PO Report's two tabs read ------------------ */
 
     async function loadAll() {
+      /* RLS is the boundary, but every company-scoped SELECT carries the filter
+         too: without it, switching company in another tab leaves this tab
+         listing the new company's rows while its inserts still stamp the old
+         _co.id. */
+      const co = (q) => (_co?.id ? q.eq('company_entity_id', _co.id) : q);
       const [ships, lines, bookings, pos] = await Promise.all([
-        sb.from('incoming_shipments').select('*').order('created_at', { ascending: true }),
-        sb.from('incoming_shipment_lines').select('*'),
-        sb.from('v_shipment_booking_summary').select('*').order('effective_eta', { ascending: true, nullsFirst: false }),
-        sb.from('v_po_header_summary').select('*').order('created_at', { ascending: false }).limit(300),
+        co(sb.from('incoming_shipments').select('*')).order('created_at', { ascending: true }),
+        co(sb.from('incoming_shipment_lines').select('*')),
+        co(sb.from('v_shipment_booking_summary').select('*')).order('effective_eta', { ascending: true, nullsFirst: false }),
+        co(sb.from('v_po_header_summary').select('*')).order('created_at', { ascending: false }).limit(300),
       ]);
       for (const r of [ships, lines, bookings, pos]) if (r.error) throw r.error;
       state.shipments = ships.data || [];
@@ -168,8 +173,8 @@
 
       const poIds = [...new Set(state.shipments.map((s) => s.po_header_id).filter(Boolean))];
       if (poIds.length) {
-        const { data, error } = await sb.from('po_lines')
-          .select('id, po_header_id, qty, sku_snapshot, title_snapshot, variant_title_snapshot')
+        const { data, error } = await co(sb.from('po_lines')
+          .select('id, po_header_id, qty, sku_snapshot, title_snapshot, variant_title_snapshot'))
           .in('po_header_id', poIds);
         if (error) throw error;
         state.poLines = data || [];
@@ -330,7 +335,7 @@
       }).join('');
 
       el('tbody').innerHTML = html;
-      el('empty').hidden = rows.length > 0;
+      el('empty').hidden = rows.length > 0 || order.length > 0;
       renderStatusOptions();
       renderStats();
       renderDrafts();
@@ -585,10 +590,10 @@
       const id = state.drawerShipmentId;
       if (!id) return;
       const { error } = await sb.from('incoming_shipments').update(patch).eq('id', id);
-      if (error) { setStatus(error.message, 'error', 6000); return; }
+      if (error) { setStatus(error.message, 'neg', 6000); return; }
       const i = state.shipments.findIndex((s) => String(s.id) === String(id));
       if (i >= 0) state.shipments[i] = { ...state.shipments[i], ...patch };
-      setStatus('Saved', 'success', 1600);
+      setStatus('Saved', 'pos', 1600);
       render();
     }
 
@@ -596,8 +601,8 @@
       const id = state.drawerBookingId;
       if (!id) return;
       const { error } = await sb.from('shipment_bookings').update(patch).eq('id', id);
-      if (error) { setStatus(error.message, 'error', 6000); return; }
-      setStatus('Saved', 'success', 1600);
+      if (error) { setStatus(error.message, 'neg', 6000); return; }
+      setStatus('Saved', 'pos', 1600);
       await loadAll();
     }
 
@@ -629,11 +634,11 @@
         if (del.dataset.deleteShipment) {
           if (!confirm('Delete this shipment?')) return;
           const { error } = await sb.from('incoming_shipments').delete().eq('id', del.dataset.deleteShipment);
-          if (error) { setStatus(error.message, 'error', 6000); return; }
+          if (error) { setStatus(error.message, 'neg', 6000); return; }
         } else if (del.dataset.deleteBooking) {
           if (!confirm('Delete this booking? Its shipments keep their own dates.')) return;
           const { error } = await sb.from('shipment_bookings').delete().eq('id', del.dataset.deleteBooking);
-          if (error) { setStatus(error.message, 'error', 6000); return; }
+          if (error) { setStatus(error.message, 'neg', 6000); return; }
         } else return;
         closeDrawer();
         await loadAll();
@@ -651,23 +656,34 @@
       const confirmReceipt = t.closest?.('[data-confirm-receipt]');
       if (confirmReceipt) {
         /* One press, one answer: the RPC takes the row for update, but a second
-           press would still come back as "already answered". */
-        el('draftBody').querySelectorAll('button').forEach((b) => { b.disabled = true; });
-        const { data, error } = await sb.rpc('silo_receiving_confirm_draft', { p_draft_id: confirmReceipt.getAttribute('data-confirm-receipt') });
-        if (error) { setStatus(error.message, 'error', 6000); return; }
+           press would still come back as "already answered". Re-enabled on every
+           path, or a refusal leaves the whole strip dead until a reload. */
+        const busy = [...el('draftBody').querySelectorAll('button')];
+        busy.forEach((b) => { b.disabled = true; });
+        let data = null, error = null;
+        try {
+          ({ data, error } = await sb.rpc('silo_receiving_confirm_draft', { p_draft_id: confirmReceipt.getAttribute('data-confirm-receipt') }));
+        } catch (err) { error = err; }
+        if (error) { busy.forEach((b) => { b.disabled = false; }); setStatus(error.message || 'Confirming the delivery failed.', 'neg', 6000); return; }
         /* The RPC answers honestly: an already-answered draft changes nothing,
            and the PO status runs under the caller's own RLS. Say which. */
         if (data && data.changed === false) setStatus('That delivery was already answered.', 'info', 5000);
         else if (data && data.po_status_requested && data.po_status_applied !== true) {
           setStatus("Shipment recorded. The PO's status was not changed: your account may not change this purchase order.", 'warn', 9000);
-        } else setStatus('Delivery confirmed and the shipment recorded.', 'success', 3000);
+        } else setStatus('Delivery confirmed and the shipment recorded.', 'pos', 3000);
         await loadAll();
         return;
       }
       const discard = t.closest?.('[data-discard-receipt]');
       if (discard) {
-        const { error } = await sb.rpc('silo_receiving_reject_draft', { p_draft_id: discard.getAttribute('data-discard-receipt'), p_reason: null });
-        if (error) setStatus(error.message, 'error', 6000); else { setStatus('Draft discarded', 'success', 2500); await loadAll(); }
+        const busy = [...el('draftBody').querySelectorAll('button')];
+        busy.forEach((b) => { b.disabled = true; });
+        let error = null;
+        try { ({ error } = await sb.rpc('silo_receiving_reject_draft', { p_draft_id: discard.getAttribute('data-discard-receipt'), p_reason: null })); }
+        catch (err) { error = err; }
+        if (error) { busy.forEach((b) => { b.disabled = false; }); setStatus(error.message || 'Discarding the draft failed.', 'neg', 6000); return; }
+        setStatus('Draft discarded. Nothing was recorded.', 'info', 3000);
+        await loadAll();
         return;
       }
 
@@ -715,14 +731,14 @@
           });
           if (toAdd.length) {
             const { error } = await sb.from('incoming_shipment_lines').insert(toAdd);
-            if (error) { setStatus(error.message, 'error', 6000); return; }
+            if (error) { setStatus(error.message, 'neg', 6000); return; }
           }
         } else {
           const ids = rows.filter((l) => assigned.has(String(l.id)))
             .map((l) => mine.find((m) => String(m.po_line_id) === String(l.id))?.id).filter(Boolean);
           if (ids.length) {
             const { error } = await sb.from('incoming_shipment_lines').delete().in('id', ids);
-            if (error) { setStatus(error.message, 'error', 6000); return; }
+            if (error) { setStatus(error.message, 'neg', 6000); return; }
           }
         }
         await loadAll();
@@ -803,23 +819,23 @@
         const payload = { shipment_id: shipmentId, po_line_id: poLineId };
         if (_co?.id) payload.company_entity_id = _co.id;
         const { error } = await sb.from('incoming_shipment_lines').insert(payload);
-        if (error) { setStatus(error.message, 'error', 6000); return; }
+        if (error) { setStatus(error.message, 'neg', 6000); return; }
       } else {
         const row = state.shipmentLines.find((l) => String(l.shipment_id) === String(shipmentId)
           && String(l.po_line_id) === String(poLineId));
         if (!row) return;
         const { error } = await sb.from('incoming_shipment_lines').delete().eq('id', row.id);
-        if (error) { setStatus(error.message, 'error', 6000); return; }
+        if (error) { setStatus(error.message, 'neg', 6000); return; }
       }
       await loadAll();
       openShipment(shipmentId);
     }
 
     async function setLineQty(lineRowId, value) {
-      if (value !== '' && num(value) < 0) { setStatus('A quantity cannot be negative.', 'error', 4000); return; }
+      if (value !== '' && num(value) < 0) { setStatus('A quantity cannot be negative.', 'neg', 4000); return; }
       const { error } = await sb.from('incoming_shipment_lines')
         .update({ qty: value === '' ? null : num(value) }).eq('id', lineRowId);
-      if (error) { setStatus(error.message, 'error', 6000); return; }
+      if (error) { setStatus(error.message, 'neg', 6000); return; }
       await loadAll();
       openShipment(state.drawerShipmentId);
     }
@@ -844,12 +860,12 @@
 
     async function createShipment() {
       const poId = el('newShipmentPo')?.value;
-      if (!poId) { setStatus('Choose a purchase order.', 'error', 4000); return; }
+      if (!poId) { setStatus('Choose a purchase order.', 'neg', 4000); return; }
       const payload = { po_header_id: poId, shipment_status: 'Not Shipped' };
       if (_co?.id) payload.company_entity_id = _co.id;
       const { data, error } = await sb.from('incoming_shipments').insert(payload).select('id').single();
-      if (error) { setStatus(error.message, 'error', 6000); return; }
-      setStatus('Shipment added', 'success', 2000);
+      if (error) { setStatus(error.message, 'neg', 6000); return; }
+      setStatus('Shipment added', 'pos', 2000);
       await loadAll();
       if (data?.id) openShipment(data.id); else closeDrawer();
     }
@@ -891,11 +907,11 @@
       body.querySelectorAll('[data-booking-field]').forEach((f) => {
         if (f.value) payload[f.dataset.bookingField] = f.value;
       });
-      if (!payload.booking_ref) { setStatus('A booking needs a reference.', 'error', 4000); return; }
+      if (!payload.booking_ref) { setStatus('A booking needs a reference.', 'neg', 4000); return; }
       if (_co?.id) payload.company_entity_id = _co.id;
       const { error } = await sb.from('shipment_bookings').insert(payload);
-      if (error) { setStatus(error.message, 'error', 6000); return; }
-      setStatus('Booking created', 'success', 2000);
+      if (error) { setStatus(error.message, 'neg', 6000); return; }
+      setStatus('Booking created', 'pos', 2000);
       closeDrawer();
       await loadAll();
     }
@@ -918,7 +934,10 @@
       /* A booking nothing is riding on is a row of the bookings tab's own
          CSV, so it is a row here too, or exporting loses it. */
       const anyShipment = new Set(state.shipments.map((s) => String(s.booking_id || '')));
-      for (const b of state.bookings) {
+      /* Only where the table shows them too, or the CSV carries rows the person
+         never saw. Same test as render(). */
+      const showEmpty = state.scope === 'all' && !state.status && !state.search.trim() && !state.onlyLate;
+      for (const b of showEmpty ? state.bookings : []) {
         /* Only a booking NO shipment rides on, filtered or not. A booking whose
            shipments the current filter hides is hidden here too, or the CSV
            would misstate what was exported. */
@@ -938,7 +957,14 @@
       try {
         const { data: { session } } = await sb.auth.getSession();
         if (!session) { window.location.href = `/pages/login.html?next=${encodeURIComponent(location.pathname + location.search)}`; return; }
-      } catch { /* the shell handles a broken session */ }
+      } catch (err) {
+        /* Unprovable is not signed in: silo-chrome.js has no session guard, so
+           carrying on would build an empty workspace instead of sending the
+           person to login. Same rule as PO Builder and PO Report. */
+        console.error(err);
+        window.__SILO_CONFIG__?.gotoLogin?.() ?? (window.location.href = '/pages/login.html');
+        return;
+      }
 
       _co = await window.__SILO_CONFIG__?.ensureActiveCompany?.(sb) || null;
 
@@ -951,7 +977,7 @@
       });
 
       try { await loadAll(); }
-      catch (e) { console.error(e); setStatus(e.message || 'Could not load shipments', 'error'); }
+      catch (e) { console.error(e); setStatus(e.message || 'Could not load shipments', 'neg'); }
     }
     boot();
   </script>

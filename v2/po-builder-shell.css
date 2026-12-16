@@ -392,7 +392,9 @@
 
 .po-bar-meta .po-arrival-hint--late {
   border-color: var(--bcn-warn);
-  background: var(--bcn-warn-soft, transparent);
+  /* No --bcn-warn-soft token exists and this project does not add one, so the
+     badge carries its border and ink colour and no fill. */
+  background: transparent;
   color: var(--bcn-warn);
 }
 

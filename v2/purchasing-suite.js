@@ -52,6 +52,8 @@
     'purchasing/po-builder': '<path d="M14 3H6v18h12V7z"/><polyline points="14 3 14 7 18 7"/><path d="M9 16l6-6 1.5 1.5-6 6H9z"/>',
     // A box in motion: what is on its way in.
     'purchasing/po-report': '<path d="M3 8l9-4 9 4v8l-9 4-9-4z"/><path d="M3 8l9 4 9-4"/><path d="M12 12v8"/>',
+    // A ship: what is on the water.
+    'purchasing/shipments': '<path d="M3 17l1.6-5.4a1 1 0 0 1 .96-.72h12.88a1 1 0 0 1 .96.72L21 17"/><path d="M7 11V6h10v5"/><path d="M2 20c1.5 0 1.5-1 3-1s1.5 1 3 1 1.5-1 3-1 1.5 1 3 1 1.5-1 3-1 1.5 1 3 1"/>',
     // A tag with a value: what the order costs landed.
     'purchasing/po-costing': '<path d="M3 12V5a2 2 0 0 1 2-2h7l9 9-9 9z"/><circle cx="7.5" cy="7.5" r="1.2"/>',
     // A plant with a stack: where it is made.
