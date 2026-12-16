@@ -35,7 +35,19 @@ const { createReporter } = require('../lib/assert');
 
 const R = createReporter('today-canvas');
 
+// A press that did not fit beside the main one is under More.
+async function pressAlt(pg, words) {
+  if (!(await pg.locator(`[data-head] .tc-row .tc-gh:has-text("${words}")`).count())) await pg.click('[data-head] [data-more]');
+  await pg.click(`[data-head] .tc-gh:has-text("${words}")`);
+}
+
 const MUTATIONS = {
+  // The row squeezes what does not fit instead of moving it under More.
+  nomore: ['/today-canvas.js', '    fitRows(head);\n', ''],
+  // A reading goes wherever it falls, over a neighbour or a break.
+  labelsanywhere: ['/today-ring.js', '    var free = function (b) {\n', '    var free = function (b) { return true;\n'],
+  // The evidence sheet scrolls to show the rest of its own chart.
+  nofitviz: ['/today-canvas.js', '    fitViz(head);\n', ''],
   // The owning page replaces Today instead of opening beside it.
   sametab: ['/today-canvas.js', "    if (href) { b.href = href; b.target = '_blank'; b.rel = 'noopener'; } else { b.type = 'button'; b.addEventListener('click', fn); }\n    return b;", "    if (href) { b.href = href; } else { b.type = 'button'; b.addEventListener('click', fn); }\n    return b;"],
   norank: ['/today-canvas.js', '      if (sa !== null && sb !== null && sa !== sb) return sb - sa;\n      if (sa !== null && sb === null) return -1;\n      if (sa === null && sb !== null) return 1;\n', ''],
@@ -402,6 +414,16 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
           cmd: r('.tc-cmd').bottom, pri: r('[data-head] [data-primary]').bottom, focus: r('.tc-focus').bottom, win: window.innerHeight,
           ring: r('.tc-ringhost').bottom, top: r('.tc-focus').top, sheet: r('[data-head] .tc-sheet').bottom,
           left: r('[data-head] [data-primary]').right, ev: r('[data-head] .tc-sheet').left,
+          hit: (() => {
+            const box = (n) => n.getBoundingClientRect();
+            const L = [...document.querySelectorAll('.tr-ring .tr-label')].map((t) => ({ t: t.textContent, b: box(t) }));
+            const M = [...document.querySelectorAll('.tr-ring .tr-plus')].map((c) => ({ t: '(+)', b: box(c) }));
+            const over = (a, b) => a.b.left < b.b.right - 1 && a.b.right > b.b.left + 1 && a.b.top < b.b.bottom - 1 && a.b.bottom > b.b.top + 1;
+            const out = [];
+            L.forEach((a, i) => L.slice(i + 1).concat(M).forEach((b) => { if (over(a, b)) out.push(a.t + ' / ' + b.t); }));
+            return out;
+          })(),
+          scrolls: (() => { const e = document.querySelector('[data-head] .tc-sheet'); return e.scrollHeight - e.clientHeight; })(),
           lab: (() => { const b = r('.tc-ringhost'); return [...document.querySelectorAll('.tr-ring .tr-label')].filter((t) => { const q = t.getBoundingClientRect(); return q.top < b.top - 1 || q.bottom > b.bottom + 1; }).map((t) => t.textContent); })() };
       });
       R.ok(`${h}px tall: nothing to scroll`, m.scroll <= 1, JSON.stringify(m));
@@ -412,6 +434,23 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
       R.ok(`${h}px tall: the evidence scrolls inside the work, never cut off`, m.sheet <= m.focus + 1, JSON.stringify(m));
       R.ok(`${h}px tall: words and press on the left, evidence on the right`, m.left <= m.ev, JSON.stringify(m));
       R.eq(m.lab.join(', '), '', `${h}px tall: every area's name stays inside the ring band`);
+      R.eq(m.hit.join(' | '), '', `${h}px tall: no area's words print over another's, or over a break`);
+      if (h === 900) R.ok(`${h}px tall: the picture fits its sheet without scrolling`, m.scrolls <= 1, JSON.stringify(m));
+    }
+    // A narrower window crowds the ring: names still never print over each other.
+    for (const [w, h] of [[1190, 770], [960, 700]]) {
+      await page.setViewportSize({ width: w, height: h });
+      await page.waitForTimeout(250);
+      const hit = await page.evaluate(() => {
+        const box = (n) => n.getBoundingClientRect();
+        const L = [...document.querySelectorAll('.tr-ring .tr-label')].map((t) => ({ t: t.textContent, b: box(t) }));
+        const M = [...document.querySelectorAll('.tr-ring .tr-plus')].map((c) => ({ t: '(+)', b: box(c) }));
+        const over = (a, b) => a.b.left < b.b.right - 1 && a.b.right > b.b.left + 1 && a.b.top < b.b.bottom - 1 && a.b.bottom > b.b.top + 1;
+        const out = [];
+        L.forEach((a, i) => L.slice(i + 1).concat(M).forEach((b) => { if (over(a, b)) out.push(a.t + ' / ' + b.t); }));
+        return out;
+      });
+      R.eq(hit.join(' | '), '', `${w}x${h}: no area's words print over another's, or over a break`);
     }
     await page.setViewportSize({ width: 1440, height: 900 });
     await page.waitForTimeout(150);
@@ -592,7 +631,15 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     R.test('SILO offers what the records allow, and nothing runs without a press', async () => {});
     await openS(page, 'stock.runway');
     R.eq(await text(page, '[data-head] [data-primary]'), "Move the purchase order · O'Brien-K3", 'the first thing the PO\'s capabilities allow');
-    R.eq(await page.locator('[data-head] .tc-row .tc-gh:has-text("Send the purchase order · O\'Brien-K3")').count(), 1, 'and the other, beside it');
+    R.eq(await page.locator('[data-head] .tc-gh:has-text("Send the purchase order · O\'Brien-K3")').count(), 1, 'and the other, beside it or under More');
+    const rowFit = await page.$eval('[data-head] .tc-focus-story > .tc-row', (r) => ({ over: r.scrollWidth - r.clientWidth,
+      cut: [...r.children].filter((n) => n.scrollWidth > n.clientWidth + 1).map((n) => n.textContent) }));
+    R.ok('no press in the row is cut short', rowFit.over <= 1 && !rowFit.cut.length, JSON.stringify(rowFit));
+    if (await page.locator('[data-head] [data-more]').count()) {
+      await page.click('[data-head] [data-more]');
+      R.ok('More opens what did not fit, whole', await page.locator('[data-head] [data-more-menu]:not([hidden]) .tc-gh').count() >= 1);
+      await page.click('[data-head] [data-more]');
+    }
     R.eq(await page.locator('[data-head] .tc-row :text("task")').count(), 0, 'nothing for a table no record here lives on');
     R.eq(await page.evaluate(() => (window.__EDGE_CALLS__ || []).length), 0, 'nothing called before a press');
     await page.click('[data-head] [data-primary]');
@@ -682,7 +729,7 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
             body: 'Hi team,\n\nCan you send tracking today?', via: 'Gmail · ops', po_name: 'PO 318' } } },
           { body: { ok: true, status: 'done', message: 'Sent' } },
         ] } });
-    await wf.click('[data-head] .tc-row .tc-gh:has-text("Send the purchase order")');
+    await pressAlt(wf, 'Send the purchase order');
     await wf.waitForFunction(() => !!document.querySelector('[data-head] .tc-sheet--draft'));
     R.has(await text(wf, '[data-head] .tc-sheet--draft'), 'orders@factory.example', 'the email is shown: to whom');
     R.has(await text(wf, '[data-head] .tc-sheet--draft'), 'Can you send tracking today?', 'and what it says');
@@ -699,7 +746,7 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
           { body: { ok: true, status: 'done', message: 'Sent' } },
         ] } });
     await wf2.evaluate(() => { window.__FAIL_WRITES__ = [{ table: 'silo_today_marks', code: '57014', times: 1 }]; });
-    await wf2.click('[data-head] .tc-row .tc-gh:has-text("Send the purchase order")');
+    await pressAlt(wf2, 'Send the purchase order');
     await wf2.waitForFunction(() => /Approve/.test((document.querySelector('[data-head] [data-primary]') || {}).textContent || ''));
     await wf2.click('[data-head] [data-primary]');
     await wf2.waitForFunction(() => !!document.querySelector('[data-head] .tc-done-state'));
@@ -714,7 +761,7 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
           { status: 409, body: { error: 'Two mailboxes can send this. Which one?', choices: ['Gmail · ops', 'Outlook · buying'] } },
           { body: { ok: true, action: { id: 'act-7', title: 'Send the PO' } } },
         ] } });
-    await mb.click('[data-head] .tc-row .tc-gh:has-text("Send the purchase order")');
+    await pressAlt(mb, 'Send the purchase order');
     await mb.waitForFunction(() => document.querySelectorAll('[data-head] .tc-choices button').length === 2);
     R.has(await text(mb, '[data-head] .tc-sheet'), 'Which one?', 'the refusal reads as the question it is');
     await mb.click('[data-head] .tc-choices button:has-text("Outlook · buying")');
@@ -798,6 +845,46 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     await oo.evaluate(() => { window.__QUIET__ = true; return window.SiloToday.refresh(); });
     R.eq(await focusKey(oo), 'stock.runway', 'a complete read without it hands the centre to the lead');
     await oo.close();
+
+    R.test('a full loop at a laptop size: every name clear of the others and of the breaks', async () => {});
+    const A14 = [['launches','Launches'],['purchasing','Purchasing and orders'],['stock','Stock and inventory'],['seo','Search and SEO'],
+      ['marketing','Marketing and ads'],['affiliates','Affiliates'],['sales','Sales and orders'],['customers','Customers'],['returns','Returns'],
+      ['cash','Cash and banking'],['ap','Money owed'],['cost','Product cost and margin'],['close','Accounting close'],['team','Team and tasks']]
+      .map(([k, l], i) => ({ area_key: k, label: l, slot: (i + 1) * 10, open_href: '/v2/x.html', active: true }));
+    const qf = (m) => `select '${m}' as m from t where company_entity_id = {{company}}`;
+    const C14 = [['stock','F_RUN'],['marketing','F_DEP'],['sales','F_PACE'],['ap','F_BILL'],['returns','F_RET'],['launches','F_LAU'],['purchasing','F_PO']]
+      .map(([a, m], i) => ({ check_key: a + '.f', area_key: a, title: a, slot: i, origin: 'shipped', active: true, query: qf(m) }));
+    const H14 = [['launches','purchasing','F_HB1'],['purchasing','stock','F_HB2'],['cash','ap','F_HW']]
+      .map(([f, t, m]) => ({ from_area: f, to_area: t, company_entity_id: null, active: true, query: qf(m) }));
+    const FULL = (args) => {
+      const q = String(args && args.query || '');
+      const h = (o) => Object.assign({ stake_usd: null, stake_label: null, as_of: new Date().toISOString(), records: [], watch: 'w', open_href: null }, o);
+      if (q.includes('F_HB1')) return [{ state: 'break', label: '4 in 14 days, nothing linked', n: 4, headline: 'x' }];
+      if (q.includes('F_HB2')) return [{ state: 'break', label: '85 POs past their date', n: 85, headline: 'x' }];
+      if (q.includes('F_HW')) return [{ state: 'weak', label: 'cash not stated', n: 1, headline: 'x' }];
+      const st = { F_RUN: [907460, '~$3,582 a day of sales at risk'], F_DEP: [60000, '19.1% vs 15.7%'], F_PACE: [50000, '-11% vs last year'],
+        F_BILL: [449760, '$449,760 in 14 days'], F_RET: [26509, '$26,509 refunded'], F_LAU: [30000, '17 past date'], F_PO: [90000, '85 past date'] };
+      const k = Object.keys(st).find((x) => q.includes(x));
+      return k ? [h({ headline: k + ' story.', stake_usd: st[k][0], stake_label: st[k][1], watch: k })] : [];
+    };
+    const full = await suite.open('/v2/today.html', Object.assign({}, TABLES, { silo_board_areas: A14, silo_today_checks: C14, silo_area_handoffs: H14 }),
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: FULL } });
+    for (const [w, h] of [[1190, 770], [1288, 718], [1720, 958]]) {
+      await full.setViewportSize({ width: w, height: h });
+      await full.waitForTimeout(300);
+      const hit = await full.evaluate(() => {
+        const box = (n) => n.getBoundingClientRect();
+        const L = [...document.querySelectorAll('.tr-ring .tr-label')].map((t) => ({ t: t.textContent, b: box(t) }));
+        const M = [...document.querySelectorAll('.tr-ring .tr-plus')].map((c) => ({ t: '(+)', b: box(c) }));
+        const over = (a, b) => a.b.left < b.b.right - 1 && a.b.right > b.b.left + 1 && a.b.top < b.b.bottom - 1 && a.b.bottom > b.b.top + 1;
+        const out = [];
+        L.forEach((a, i) => L.slice(i + 1).concat(M).forEach((b) => { if (over(a, b)) out.push(a.t + ' / ' + b.t); }));
+        return { out, n: L.length };
+      });
+      R.eq(hit.n, 14, `${w}x${h}: every area is named`);
+      R.eq(hit.out.join(' | '), '', `${w}x${h}: no area's words print over another's, or over a break`);
+    }
+    await full.close();
 
     // ── 8: listing match ───────────────────────────────────────────────
     R.test('the listing match never confirms a tie, and says how many', async () => {});

@@ -803,6 +803,19 @@
     });
   }
 
+  /* A picture is drawn to the shape of the room it lands in: as wide as the
+   * evidence column, and no taller than the space under the ring, so it
+   * never has to scroll and its words stay a readable size. */
+  function vizWidth(withRecs) {
+    if (window.innerWidth <= 760) return 380;
+    var head = S.root && S.root.querySelector('[data-head]');
+    var fw = head ? head.clientWidth : 0, fh = head ? head.clientHeight : 0;
+    if (!fw || !fh) return 560;
+    var colW = (fw - 44 - 32) * 1.2 / 2.2, room = fh - 40 - (withRecs ? 70 : 0);
+    var want = colW * 250 / Math.max(120, room);
+    return Math.round(Math.max(380, Math.min(colW * 1.35, Math.max(colW * 0.75, want))));
+  }
+
   var DRAW = {
     runway: function (rows) {
       var s = frame(250, 'Units sold a day, and the stock left running out');
@@ -912,7 +925,12 @@
       t.appendChild(hr);
       rows.slice(0, 8).forEach(function (r) {
         var tr = el('tr');
-        cols.forEach(function (c) { tr.appendChild(el('td', null, r[c] === null ? '' : String(r[c]))); });
+        cols.forEach(function (c) {
+          var v = r[c] === null ? '' : String(r[c]);
+          var td = el('td', typeof r[c] === 'number' ? 'bcn-num' : null, v);
+          td.title = v;
+          tr.appendChild(td);
+        });
         t.appendChild(tr);
       });
       return t;
@@ -1662,7 +1680,7 @@
         recs.slice(0, 2).forEach(function (r) { rl.appendChild(card(r)); });
         ev.appendChild(rl);
       }
-      W = window.innerWidth > 760 ? 560 : 380;
+      W = vizWidth(recs.length);
       var pic = (DRAW[entry.shape] || DRAW.table)(entry.rows);
       if (pic) { ev.appendChild(pic); wireDrill(entry, pic); }
       if (entry.shape === 'match') ev.appendChild(matchAction(entry));
@@ -2120,12 +2138,17 @@
         node.appendChild(row);
       }
     }
+    // The split between the ring and the work moves with what is shown: a
+    // story's evidence takes room from the ring, a hand-off gives it back.
+    stage.setAttribute('data-weight', /^(gap|empty)/.test(id) ? 'map' : /^area:/.test(id) ? 'even' : 'work');
     var keepScroll = head.firstChild && head.getAttribute('data-id') === id ? head.scrollTop : 0;
     head.textContent = '';
     if (S.lastId !== id) node.classList.add('tc-swap');
     S.lastId = id;
     head.setAttribute('data-id', id);
     head.appendChild(node);
+    fitRows(head);
+    fitViz(head);
     if (keepScroll) head.scrollTop = keepScroll;
     var foot = stage.querySelector('[data-rest]');
     foot.textContent = '';
@@ -2680,6 +2703,58 @@
   }
 
   /* On a wide screen the canvas is exactly the window below the header. */
+  /* A row of presses keeps the main press whole. What no longer fits beside
+   * it (it used to be squeezed to "hase-order ste" and "eave i") moves, whole,
+   * into one "More" menu at the end of the row. */
+  function fitRows(scope) {
+    if (window.innerWidth <= 760) return;
+    var rows = scope.querySelectorAll('.tc-focus .tc-row');
+    Array.prototype.forEach.call(rows, function (row) {
+      var old = row.querySelector('[data-more]');
+      if (old) return;
+      if (row.scrollWidth <= row.clientWidth + 1) return;
+      var spare = Array.prototype.filter.call(row.children, function (c) { return !c.hasAttribute('data-primary'); });
+      if (!spare.length) return;
+      var more = el('button', 'bcn-btn tc-gh tc-more', 'More ▾');
+      more.type = 'button';
+      more.setAttribute('data-more', '');
+      more.setAttribute('aria-expanded', 'false');
+      var menu = el('div', 'tc-menu tc-more-menu');
+      menu.setAttribute('data-more-menu', '');
+      menu.hidden = true;
+      row.appendChild(more);
+      // Move the last presses into the menu until the row fits.
+      for (var i = spare.length - 1; i >= 0 && row.scrollWidth > row.clientWidth + 1; i--) {
+        var b = spare[i];
+        b.classList.add('tc-menu-i');
+        menu.insertBefore(b, menu.firstChild);
+        b.addEventListener('click', function () { menu.hidden = true; more.setAttribute('aria-expanded', 'false'); });
+      }
+      if (!menu.children.length) { row.removeChild(more); return; }
+      more.addEventListener('click', function () {
+        menu.hidden = !menu.hidden;
+        more.setAttribute('aria-expanded', menu.hidden ? 'false' : 'true');
+      });
+      row.parentNode.insertBefore(menu, row.nextSibling);
+    });
+  }
+  /* What the width estimate missed, the picture gives back in height: an
+   * evidence sheet never scrolls just to show the rest of its own chart. */
+  function fitViz(scope) {
+    if (window.innerWidth <= 760) return;
+    Array.prototype.forEach.call(scope.querySelectorAll('.tc-focus .tc-sheet'), function (sh) {
+      var v = sh.querySelector('svg.tc-viz');
+      if (!v) return;
+      var over = sh.scrollHeight - sh.clientHeight;
+      if (over > 1) v.style.maxHeight = Math.max(140, v.getBoundingClientRect().height - over) + 'px';
+    });
+  }
+  var refitT = null;
+  function refit() {
+    clearTimeout(refitT);
+    refitT = setTimeout(function () { if (S.root) render(); }, 150);
+  }
+
   function fit() {
     var wrap = S.root && S.root.closest('.tc-wrap');
     if (!wrap) return;
@@ -2880,6 +2955,7 @@
     shell(S.root);
     fit();
     window.addEventListener('resize', fit);
+    window.addEventListener('resize', refit);
     try {
       await loadAll();
       // Kept answers are personal and optional: before 20261215100000 is
