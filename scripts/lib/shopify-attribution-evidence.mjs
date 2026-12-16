@@ -19,6 +19,15 @@ export function landingEvidence(value) {
     for (const [k,v] of u.searchParams) {
       if (allowedTracking.has(k.toLowerCase())) tracking[k.toLowerCase()] = v.slice(0,512);
       if (/^(gclid|gbraid|wbraid|fbclid|msclkid)$/.test(k)) tracking[k] = 'present';
+      // Snapchat appends `&ScCid=<uuid>` to the destination URL of EVERY ad click
+      // (developers.snap.com, Conversions API). It is therefore the one identifier a Snap
+      // click always carries, whether or not the advertiser tagged the link -- and Snapchat
+      // opens links in its own in-app browser, which sends no referrer, so an untagged Snap
+      // click otherwise reaches us looking Direct. Keyed lowercase because Snap's own
+      // spelling is mixed case and the readers of this object lowercase their keys; the
+      // VALUE is dropped, as with every other click id here, because the model needs to know
+      // only that the click happened.
+      if (/^sccid$/i.test(k)) tracking.sccid = 'present';
     }
     return { landing_path: u.pathname, tracking, landing_truncated: String(value || '').length >= 255 };
   } catch { return { landing_path: '', tracking: {}, landing_truncated: false }; }

@@ -194,4 +194,29 @@ console.log('Klaviyo channel checks passed');
     assert.equal(a.channel,'Snapchat Ads','the order landing upgrades a single untagged-medium Snap visit');
     assert.equal(a.evidence_type,'single_visit_plus_order_landing');
   }
+  // THE UNTAGGED SNAP CLICK, which is most of them. Snapchat appends `ScCid` to the
+  // destination URL of every ad click and opens the link in its own in-app browser, which
+  // sends no referrer -- so with no UTM on the campaign the visit carries no usable source at
+  // all (Direct at best, more often nothing) and the only evidence left is that click id in
+  // the order's own landing page.
+  {
+    const v={id:'v1',occurredAt:'2026-09-21T10:00:00Z',landingPage:'https://shop.test/c/caps',utmParameters:{},__typename:'CustomerVisit'};
+    const o={id:'gid://shopify/Order/9',name:'#9',createdAt:'2026-09-21T12:00:00Z',sourceName:'web',
+      customerJourneySummary:{ready:true,firstVisit:v,lastVisit:v,moments:{nodes:[v],pageInfo:{hasNextPage:false}}}};
+    assert.equal(allocate(o,{landing_path:'/c/caps',tracking:{}}).channel,'Unattributed','without the click id a sourceless visit credits nothing');
+    const a=allocate(o,{landing_path:'/c/caps',tracking:{sccid:'present'}});
+    assert.equal(a.channel,'Snapchat Ads','a stored Snap click id credits the click that carried no UTM');
+    assert.equal(a.evidence_type,'single_visit_plus_order_landing');
+    // And where Shopify captured no visit at all, the same evidence is a first-touch fallback
+    // rather than nothing: `Unattributed` is what a dropped click id looks like.
+    const none={...o,customerJourneySummary:{ready:true,firstVisit:null,lastVisit:null,moments:{nodes:[],pageInfo:{hasNextPage:false}}}};
+    assert.equal(allocate(none,{landing_path:'/c/caps',tracking:{}}).channel,'Unattributed');
+    const f=allocate(none,{landing_path:'/c/caps',tracking:{sccid:'present'}});
+    assert.equal(f.channel,'Snapchat Ads');
+    assert.equal(f.assignment,'first_touch_fallback');
+    // A link carrying another platform's click id was that platform's click first. Google is
+    // above Snap in rawClassification for the same reason the UTM rules are above the referral
+    // rule: the stronger, earlier identifier wins.
+    assert.equal(allocate(o,{landing_path:'/c/caps',tracking:{sccid:'present',gclid:'present'}}).channel,'Google Ads');
+  }
 }
