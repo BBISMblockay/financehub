@@ -21,7 +21,12 @@ const muts = {
   scnoconnect: ['handler.mjs', "          else if (found && !silos && c.source === 'shopify_discount_code') {", '          else if (false) {'],
   // Any code's clash in a store is connected as the rep's, a SILO-made code's too.
   scconnectany: ['handler.mjs', "          else if (found && !silos && c.source === 'shopify_discount_code') {", '          else if (found && !silos) {'],
-  scconnectmissing: ['handler.mjs', "        && !shops.get(String(conn.shop_domain || '').toLowerCase())?.brand_discount_id);", ');'],
+  // A connected store is never looked at again, so a deleted app discount keeps counting.
+  scconnectmissing: ['handler.mjs', '      const missing = st.stores.filter((conn) => !shopDiscountId(c, shops, conn));', "      const missing = st.stores.filter((conn) => !shopDiscountId(c, shops, conn) && !shops.get(String(conn.shop_domain || '').toLowerCase())?.brand_discount_id);"],
+  // An expired or scheduled app discount is counted as live.
+  scconnectinactive: ['handler.mjs', "            if (found.shopify_status !== 'ACTIVE') {", '            if (false) {'],
+  // A stale connection survives SILO making its own code there.
+  scunlinkkept: ['handler.mjs', '        const unlink = prevBrand ? { brand_discount_id: null } : {};', '        const unlink = {};'],
   scnoprogpct: ['handler.mjs', "const pct = Number(c.discount_percent) > 0 ? c.discount_percent : caches.progs.get(c.program_id)?.default_discount_percent;", 'const pct = c.discount_percent;'],
   scnoadopt: ['shopify-codes.mjs', '  if (existing) return { id: existing, adopted: true };\n', ''],
   // The scope is taken on trust: every store is treated as able to make codes.
@@ -247,7 +252,7 @@ function fakeShopify({ primary = 'www.brand.com', scopes = ['read_orders', 'writ
         startsAt: '2026-11-01T00:00:00Z', endsAt: null, codes: { nodes: [{ code: body.variables.code }] },
         customerGets: { value: { __typename: 'DiscountPercentage', percentage: 0.1 } } };
       const node = typeof e === 'string' ? { id: e, codeDiscount: basic }
-        : { id: e.id, codeDiscount: { ...basic, __typename: e.type || 'DiscountCodeBasic', title: e.title } };
+        : { id: e.id, codeDiscount: { ...basic, __typename: e.type || 'DiscountCodeBasic', title: e.title, status: e.status || 'ACTIVE' } };
       return Response.json({ data: { codeDiscountNodeByCode: node } });
     }
     if (last.op === 'product') {
@@ -1444,8 +1449,32 @@ await test('stores: an imported code already live as another app\'s discount is 
   assert.ok(!svc2.shops.some((x) => x.brand_discount_id), 'and is never recorded as the rep\'s');
   // The next sweep has nothing left to do in either store.
   const again = await (await mk(svc, shops)(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
-  assert.ok(!again.results.some((x) => x.filled), 'a connected store is not missing');
+  assert.ok(!again.results.some((x) => x.filled), 'a connected store that is still live changes nothing');
   assert.equal(shops.calls.filter((c) => c.op === 'create').length, 1, 'and nothing is made twice');
+  // The app's discount EXPIRES: still in the store, not usable. Said so, and
+  // the store stops counting; nothing is made over it.
+  const brandShop = fakeShops({ 'brand.myshopify.com': { existing: { PAT10: { id: 'gid://shopify/DiscountCodeNode/88', title: 'UpPromote PAT10', type: 'DiscountCodeApp', status: 'EXPIRED' } } },
+    'retail.myshopify.com': {} });
+  const exp = await (await mk(svc, brandShop)(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  const expRow = exp.results.find((x) => x.filled && x.shop === 'brand.myshopify.com');
+  assert.equal(expRow?.status, 'not_live', 'an expired app discount is reported, not counted');
+  assert.equal(svc.shops.find((x) => x.shop_domain === 'brand.myshopify.com').brand_discount_id, null, 'and the old connection is dropped');
+  assert.ok(!brandShop.calls.some((c) => c.op === 'create'), 'nothing made over it');
+  // The app's discount is DELETED (app uninstalled): SILO makes its own there.
+  const gone = fakeShops({ 'brand.myshopify.com': { madeId: 'gid://shopify/DiscountCodeNode/101' }, 'retail.myshopify.com': {} });
+  const g = await (await mk(svc, gone)(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  assert.equal(g.results.find((x) => x.filled && x.shop === 'brand.myshopify.com')?.status, 'created', 'a deleted app discount is replaced by SILO\'s code');
+});
+
+await test('stores: a connected app discount that was DELETED is unlinked and replaced on the next sweep', async () => {
+  const imported = pending({ status: 'active', source: 'shopify_discount_code', discount_percent: null, shopify_discount_id: null });
+  const svc = fakeService({ codes: [imported], conns: [CONN], program: { default_discount_percent: 15 },
+    shops: [{ id: 's1', company_entity_id: CO, code_id: CODE, shop_domain: 'brand.myshopify.com', brand_discount_id: 'gid://shopify/DiscountCodeNode/88' }] });
+  const shops = fakeShops({ 'brand.myshopify.com': { madeId: 'gid://shopify/DiscountCodeNode/101' } });
+  const out = await (await mk(svc, shops)(post({ action: 'create_shopify_codes', code_ids: [CODE] }))).json();
+  assert.equal(out.results.find((x) => x.filled)?.status, 'created');
+  const row = svc.shops.find((x) => x.shop_domain === 'brand.myshopify.com');
+  assert.deepEqual([row.brand_discount_id, row.shopify_discount_id], [null, 'gid://shopify/DiscountCodeNode/101'], 'the stale link is cleared and SILO\'s code recorded');
 });
 
 await test('stores: Pause turns the code off in every store, and is recorded as paused only when they all did', async () => {

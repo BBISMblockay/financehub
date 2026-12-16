@@ -1463,11 +1463,11 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         examined.push(c.id);
         continue;
       }
-      // A store whose discount with this text is the brand's own (an import
-      // from another affiliate app) is connected, not missing: it already
-      // works at that checkout, and SILO never makes a second one there.
-      const missing = st.stores.filter((conn) => !shopDiscountId(c, shops, conn)
-        && !shops.get(String(conn.shop_domain || '').toLowerCase())?.brand_discount_id);
+      // A store where SILO holds no discount of its own. One CONNECTED to the
+      // brand's own discount (an import from another app) is looked at again
+      // on every sweep: that discount can expire or be deleted (an app
+      // uninstalled), and the store must then stop counting and get SILO's code.
+      const missing = st.stores.filter((conn) => !shopDiscountId(c, shops, conn));
       // Still ON, or last switch-off refused, in a store while its rep is
       // paused or ended.
       const rep = repStatus.get(c.affiliate_id);
@@ -1531,6 +1531,10 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         if (spent >= max) break;
         spent += 1;
         const out = { code_id: c.id, code: c.code, shop: conn.shop_domain };
+        const prevBrand = shops.get(String(conn.shop_domain || '').toLowerCase())?.brand_discount_id || null;
+        // Anything but a live connection drops the old one, so the store
+        // stops counting the moment the brand's discount is gone.
+        const unlink = prevBrand ? { brand_discount_id: null } : {};
         try {
           let id = null; let how = null;
           // What this store already holds under the code's text. The brand's
@@ -1546,6 +1550,16 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
           // text another discount holds in this store is a clash to settle,
           // never something to count as the rep's.
           else if (found && !silos && c.source === 'shopify_discount_code') {
+            // Only a discount a shopper can use counts. Expired or scheduled is
+            // there but not live: said so, never counted, and nothing is made
+            // (Shopify refuses a second discount with the same text).
+            if (found.shopify_status !== 'ACTIVE') {
+              const reason = `${c.code} is in this store but not live (${String(found.shopify_status || 'unknown').toLowerCase()})`;
+              await saveCodeShop(co, c.id, conn.shop_domain, { ...unlink, shopify_create_error: reason });
+              results.push({ ...out, status: 'not_live', reason });
+              continue;
+            }
+            if (prevBrand === found.shopify_discount_id) continue;
             await saveCodeShop(co, c.id, conn.shop_domain, { brand_discount_id: found.shopify_discount_id, shopify_create_error: null });
             results.push({ ...out, status: 'connected', brand_discount_id: found.shopify_discount_id });
             continue;
@@ -1556,14 +1570,14 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
             const made = await makeCode(conn, { ...c, discount_percent: pct, affiliate: a?.display_name }, tz, fetchImpl, sched);
             id = made.id; how = made.adopted ? 'adopted' : 'created';
           }
-          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_discount_id: id, shopify_created_at: now().toISOString(),
+          await saveCodeShop(co, c.id, conn.shop_domain, { ...unlink, shopify_discount_id: id, shopify_created_at: now().toISOString(),
             shopify_created_via_app: 'SILO', shopify_create_error: null, shopify_ended_at: null, shopify_end_error: null });
           filled.push({ conn, id });
           results.push({ ...out, status: how, shopify_discount_id: id });
         } catch (e) {
           const kind = ['needs_scope', 'taken'].includes(e?.kind) ? e.kind : 'failed';
           const reason = String(e?.message || 'failed').slice(0, 240);
-          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_create_error: reason });
+          await saveCodeShop(co, c.id, conn.shop_domain, { ...unlink, shopify_create_error: reason });
           results.push({ ...out, status: kind, reason });
         }
       }
