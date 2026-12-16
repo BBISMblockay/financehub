@@ -182,11 +182,14 @@ function allocateCredit(order,raw,catalog,{windowDays,ownHosts}) {
     // Only attach raw first-touch evidence to Shopify's sole captured visit.
     // A matching path across multiple visits does not establish chronology.
     //
-    // The list is channels that say nothing a raw reading could contradict. A channel that NAMES a
-    // platform is not one of them, so `Snapchat Social — Unspecified` is rescued by SNAPCHAT's own
-    // click id alone: a matching path does not establish that the order's landing evidence belongs
-    // to this visit, so any other raw channel replacing it would throw away a timestamped reading
-    // in favour of a coincidence.
+    // The list is channels a raw reading may replace outright. `Snapchat Social — Unspecified` is
+    // NOT added to it: it is rescued by SNAPCHAT's own click id alone, because a matching landing
+    // path does not establish that the order's landing evidence belongs to this visit, so any
+    // other raw channel replacing it would throw away a timestamped reading for a coincidence.
+    // `Meta Social — Unspecified` sits in the list and is replaceable by anything, which is the
+    // same looseness in a channel that has been there since the model was written and carries
+    // 16,000 orders a month -- not changed here, where the diff is Snapchat's. Reported, so that
+    // nobody reads this rule off the list rather than off these two lines.
     const vague=['Direct','Organic Search','Search — Unspecified','Meta Social — Unspecified','Other Tagged'].includes(c.channel);
     const ownRescue=c.channel==='Snapchat Social — Unspecified'&&rawC?.channel==='Snapchat Ads';
     if(rawC&&c.reason!=='Internal or checkout referral excluded'&&visits.length===1&&v.id===firstId&&j.lastVisit?.id===firstId&&path(v.landingPage)===path(raw.landing_path)&&(!c.channel||vague||ownRescue)) {c=rawC;evidence='single_visit_plus_order_landing';}
