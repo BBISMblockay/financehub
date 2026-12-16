@@ -172,6 +172,7 @@ const MUTATIONS = {
   plemaildrops: ['/affiliates/studio-next.js', "    S.affSel = new Set(ids);\n    // aff-email refuses", "    S.affSel = new Set(ids); S.plSel = new Set();\n    // aff-email refuses"],
   heldsaysaved: ['/affiliates/studio-next.js', "    if (queued === 'held') return", "    if (false) return"],
   custchipscreen: ['/affiliates/studio-next.js', "  if (custChipOn()) { el.innerHTML = peopleList(rows, true); renderCustomers(); return; }", "  if (custChipOn()) { S.peopleClassic = true; S.peopleSub = 'customers'; renderPeople(); return; }"],
+  emailsredrawall: ['/affiliates/studio-next.js', "  if (box && S.tab === 'program' && !S.creating) box.outerHTML = emailsCard(prog() || {});", "  if (S.tab === 'program') keepFields('programBody', () => renderProgram());"],
   custchipnocount: ['/affiliates/studio-next.js', "  if (chipN) chipN.textContent = c.kpi?.customers == null ? '—' : num(c.kpi.customers);", ''],
   peopletoolsall: ['/affiliates/studio-next.js', "${MANAGE ? btn('Add people', 'people-add') : ''}${btn('···', 'people-more'", "${btn('Affiliates and codes', 'people-classic', { k: 'affiliates' })}${MANAGE ? btn('Add people', 'people-add') : ''}${btn('···', 'people-more'"],
   copynocard: ['/affiliates/studio-next.js', "  if (!Array.isArray(S.d?.emailCopy) || !p?.id) return '';", "  return '';"],
@@ -4205,6 +4206,32 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
           const all = await em.evaluate(() => { const q = window.__QUERIES__.filter((x) => x.table === 'affiliate_email_templates' && x._op === 'insert').pop(); return q ? (Array.isArray(q.rows) ? q.rows[0] : q.rows) : null; });
           R.ok('All programs writes the company-wide row, and an invite stays on', !!all && all.kind === 'signup_invite' && all.program_id === null && all.subject === '{name}, rep {brand}?' && all.enabled === true);
           await em.close();
+        }
+        // The Emails card's read landing mid-edit must not redraw Settings
+        // under the person: the field being typed in was replaced, the cursor
+        // fell out of it and the next keys went nowhere.
+        {
+          const ed = await suite.open('/v2/affiliates/studio-next.html', { ...tables, affiliate_email_templates: [] }, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+          ed.on('pageerror', (e) => errors.push(e.message));
+          let release; const held = new Promise((r) => { release = r; });
+          await ed.route('**/functions/v1/affiliate-invite', async (route) => {
+            const b = JSON.parse(route.request().postData() || '{}');
+            if (b.action !== 'copy_defaults') return route.fulfill({ status: 404, body: '{}' });
+            await held;
+            return route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ kinds: [{ kind: 'earnings', name: 'You earned', required: false, tags: [], subject: 's', heading: 'h', body: 'b', cta: 'c' }] }) });
+          });
+          await closeDialog(ed);
+          await ed.click('#tabs [data-tab="program"]');
+          await ed.waitForSelector('#pSlug', { timeout: 8000 });
+          await ed.fill('#pSlug', 'held-edit');
+          release();
+          await ed.waitForSelector('#emailsList [data-act="copy-edit"]', { timeout: 5000 });
+          // ...and keeps typing: the cursor is still in the field.
+          await ed.keyboard.type('-2');
+          await ed.evaluate(() => document.activeElement?.blur());
+          await ed.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'affiliate_programs' && q._op === 'update' && q.patch?.slug === 'held-edit-2'), null, { timeout: 5000 }).catch(() => {});
+          R.ok('the Emails card loading leaves the cursor where the person is typing, and the edit saves', await ed.evaluate(() => window.__QUERIES__.some((q) => q.table === 'affiliate_programs' && q._op === 'update' && q.patch?.slug === 'held-edit-2')));
+          await ed.close();
         }
       }
       // A message write that fails after the person is archived is said,

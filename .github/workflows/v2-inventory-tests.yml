@@ -343,7 +343,7 @@ jobs:
         run: |
           set -u
           i=0
-          for m in homenotfirst dmmarksfirst pressnoline failnoretry lensnofilter tagnolens applyskip ovnoprog plnosort plnoemail plnoplat nextnoreturn nextarmearly blockapplynone blockapplysays blockbtnstate blockfailok personnoedit sentdmnoemail affemailjoined affeditlost plbulknone queuenewonly plemaildrops heldsaysaved copynocard copyscopeone copystoresall copytestaddr custchipscreen custchipnocount peopletoolsall; do
+          for m in homenotfirst dmmarksfirst pressnoline failnoretry lensnofilter tagnolens applyskip ovnoprog plnosort plnoemail plnoplat nextnoreturn nextarmearly blockapplynone blockapplysays blockbtnstate blockfailok personnoedit sentdmnoemail affemailjoined affeditlost plbulknone queuenewonly plemaildrops heldsaysaved copynocard copyscopeone copystoresall copytestaddr custchipscreen custchipnocount peopletoolsall emailsredrawall; do
             i=$((i + 1)); [ $(( (i - 1) % 20 )) = "${{ matrix.shard }}" ] || continue
             code=0
             SILO_TEST_SUITE_TIMEOUT_MS=360000 AFFILIATE_UI_MUTATION="$m" \

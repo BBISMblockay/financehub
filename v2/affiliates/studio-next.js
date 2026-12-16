@@ -3356,22 +3356,26 @@ async function ensureCopyDefs() {
   S.copyDefs = 'loading';
   try { S.copyDefs = (await invoke('affiliate-invite', { action: 'copy_defaults' })).kinds || []; }
   catch (e) { S.copyDefs = { error: e.message || String(e) }; }
-  if (S.tab === 'program') keepFields('programBody', () => renderProgram());
+  // Only the Emails card waits on this reply, so only it is redrawn: a whole
+  // Settings redraw replaced the field being typed in, and its edit then never
+  // fired the change that saves it.
+  const box = $('afEmails');
+  if (box && S.tab === 'program' && !S.creating) box.outerHTML = emailsCard(prog() || {});
 }
 function emailsCard(p) {
   if (!Array.isArray(S.d?.emailCopy) || !p?.id) return '';
   const defs = S.copyDefs;
   if (!Array.isArray(defs)) {
     if (defs === undefined) setTimeout(ensureCopyDefs, 0);
-    return card('Emails', `<p class="af-muted">${defs?.error ? esc(defs.error) : 'Loading…'}</p>`);
+    return `<div id="afEmails">${card('Emails', `<p class="af-muted">${defs?.error ? esc(defs.error) : 'Loading…'}</p>`)}</div>`;
   }
   const edited = defs.filter((d) => copyRow(d.kind, p.id) || copyRow(d.kind, null)).length;
-  return card('Emails', `<div id="emailsList">${table([
+  return `<div id="afEmails">` + card('Emails', `<div id="emailsList">${table([
     { left: true, h: 'Email', f: (d) => esc(d.name) },
     { left: true, h: 'Words', f: (d) => (copyRow(d.kind, p.id) ? pill('This program', 'accent') : copyRow(d.kind, null) ? pill('All programs', 'accent') : '<span class="af-muted">SILO</span>') },
     { left: true, h: 'Sends', f: (d) => (d.required ? '<span class="af-muted">Always</span>' : copyOn(d.kind, p.id) ? pill('On', 'pos') : pill('Off')) },
     { h: '', f: (d) => (MANAGE ? `<div class="af-rowacts">${btn('Edit', 'copy-edit', { k: d.kind }, 'ghost')}</div>` : '') },
-  ], defs, '')}</div>`, edited ? `${num(edited)} edited` : '');
+  ], defs, '')}</div>`, edited ? `${num(edited)} edited` : '') + '</div>';
 }
 function copyEditBody(d, p) {
   const scope = S.copyScope === 'all' ? 'all' : 'program';
