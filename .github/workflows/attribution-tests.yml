@@ -342,6 +342,12 @@ jobs:
           run chatgptloosehost v2/silo-attribution-model.js \
             "s@|chat..openai@|openai@" \
             'node --test scripts/tests/silo-attribution-chatgpt.test.mjs'
+          # The stored allocation's record of WHICH rules produced it, left on the version these
+          # rules replace. The same stored ChatGPT visit then gives a different channel under the
+          # same version, and a reconciliation cannot tell which number came from which rules.
+          run chatgptversionstale v2/silo-attribution-model.js \
+            "s@non-direct-v1.5';@non-direct-v1.3';@" \
+            'node --test scripts/tests/silo-attribution-chatgpt.test.mjs'
           # A spend platform with no logo: the Channels row draws the bullet fallback, which is
           # what Blake saw for Snapchat Ads.
           run nosnapmark v2/silo-attribution-visuals.js \

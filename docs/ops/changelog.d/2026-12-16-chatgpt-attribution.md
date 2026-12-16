@@ -24,6 +24,12 @@ what today's traffic needs and the paid rule is for the tagging the ads will car
 `v2/tests/browser/silo-attribution-chatgpt.test.js` drives a synthetic ChatGPT Paid → Organic
 Search order through the real page. Four mutations in `attribution-tests.yml`.
 
+`MODEL_VERSION` moves to `silo-last-non-direct-v1.5`, because the same stored ChatGPT visit gives
+a different channel before and after this: an allocation written under the old rules and one
+recalculated under these must not share a version, or a reconciliation cannot tell which number
+came from which. `v1.4` is #1763, open beside this one; both branches rewrite that line, so
+whichever merges second resolves a conflict there rather than silently lowering the version.
+
 Stored allocations are written at sync time, so the nightly's ~7-day re-cover is how far back
 this reaches on its own; older ChatGPT orders stay on `Other Tagged` until something
 re-decorates them.

@@ -10,7 +10,7 @@
 // the tagging the ads will carry, while the organic rule is what the real traffic needs today.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {allocate,classify} from '../../v2/silo-attribution-model.js';
+import {allocate,classify,MODEL_VERSION} from '../../v2/silo-attribution-model.js';
 import {analyzeJourneys} from '../../v2/silo-attribution-overview.js';
 import {journeyMap} from '../../v2/silo-attribution-journey-map.js';
 
@@ -67,6 +67,13 @@ test('a ChatGPT ad click, a return through Google Organic, and one sale counted 
   assert.equal(cell.net_cents,12500,'the revenue is on the handoff once, not once per touch');
   assert.equal(map.matrix.cells.reduce((t,c)=>t+c.count,0),1);
   assert.equal(map.eligible,1);
+  // The stored allocation records WHICH rules produced that channel. The same stored ChatGPT
+  // visit gives a different channel before and after this change, so an allocation written under
+  // the old rules and one recalculated under these must not share a version -- a reconciliation
+  // reading both could not otherwise tell which number came from which. Review cycle 1 on #1764.
+  assert.equal(report.orders[0].allocation.model_version,MODEL_VERSION);
+  assert.notEqual(MODEL_VERSION,'silo-last-non-direct-v1.3','ChatGPT changes channels, so it changes the version');
+  assert.notEqual(MODEL_VERSION,'silo-last-non-direct-v1.4','and v1.4 is the click-id PR beside this one, not this one');
 });
 
 test('an untagged ChatGPT referral is not paid',()=>{
