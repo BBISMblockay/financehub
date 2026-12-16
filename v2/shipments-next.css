@@ -259,6 +259,11 @@ table.ship-table {
 
 .ship-act { opacity: 0; transition: opacity 0.1s ease; }
 .ship-table tr:hover .ship-act, .ship-table tr:focus-within .ship-act { opacity: 1; }
+/* A hover-only control does not exist on a touch screen, and the row itself is
+   the drill-in, so show every action where there is no hover. */
+@media (hover: none) {
+  .ship-act { opacity: 1; }
+}
 
 .ship-empty {
   padding: 34px 16px;
@@ -453,3 +458,8 @@ table.ship-table {
 }
 
 .ship-pick-qty { width: 84px; height: 24px; flex-shrink: 0; }
+
+/* Flags on a drafted delivery: the press writes inventory, so an over-receipt
+   or a match to check has to read as a warning, not as another grey pill. */
+.ship-draft-row .ship-flag-check { border-color: var(--bcn-warn); color: var(--bcn-warn); }
+.ship-draft-row .ship-flag-over { border-color: var(--bcn-neg); color: var(--bcn-neg); }

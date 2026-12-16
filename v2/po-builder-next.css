@@ -322,6 +322,14 @@
 }
 
 .po-line-act-cell.is-open .po-line-menu { display: block; }
+/* On the last rows the menu would open past the scroller's edge and under the
+   sticky totals row, so it flips above the button instead. */
+.po-line-act-cell.is-up .po-line-menu { top: auto; bottom: 100%; }
+
+/* A hover-only control does not exist on a touch screen. */
+@media (hover: none) {
+  .po-line-more { opacity: 1; }
+}
 
 .po-line-menu .bcn-btn {
   display: flex;

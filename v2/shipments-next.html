@@ -121,7 +121,8 @@
     /* The same seven steps the PO Report shipment drawer offers. */
     const SHIPMENT_STATUSES = ['Not Shipped','Booked','Shipped','In Transit','Delayed','Delivered','Received'];
     const MOVING = new Set(['Shipped','In Transit','Delayed']);
-    const BOOKING_MODES = ['Sea','Air','Truck','Rail','Courier'];
+    const BOOKING_MODES = ['Ocean','Air','Truck','Rail','Parcel','Other'];
+    const BOOKING_STATUSES = ['Draft','Booked','In Transit','Delayed','Arrived','Closed','Cancelled'];
     const DAY = 86400000;
 
     const state = {
@@ -133,6 +134,8 @@
     let _co = null;
 
     const el = (id) => document.getElementById(id);
+    /* A URL a connected app stored is data. Only http(s) may reach an href. */
+    const safeUrl = (u) => (/^https?:\/\//i.test(String(u || '').trim()) ? String(u).trim() : '');
     const escapeHtml = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
     const num = (v) => { const n = Number(v); return Number.isFinite(n) ? n : 0; };
     const dateLabel = (d) => d ? String(d) : '—';
@@ -342,13 +345,20 @@
     function shipmentRow(s) {
       const po = poById(s.po_header_id);
       const d = effectiveDates(s);
-      const fromBooking = d.fromBooking;
+      const b = bookingById(s.booking_id);
+      /* Per date, not per booking: a booking with only an ETD must not make
+         the ETA cell read "from booking" while the parent row shows nothing. */
+      const etdFromBooking = Boolean(b && b.etd);
+      const etaFromBooking = Boolean(b && (b.ata || b.eta));
+      /* A PO outside what this account can read is not an unassigned shipment.
+         Say which it is, rather than misstate the data. */
+      const poLabel = po ? po.po_name : (s.po_header_id ? 'PO not visible to you' : 'No PO on this shipment');
       return `<tr class="ship-row-ship" data-shipment-row="${escapeHtml(s.id)}">
-        <td>${escapeHtml(po?.po_name || 'Unassigned shipment')} <span class="ship-sub">· ${escapeHtml(po?.factory_name || '—')}</span></td>
+        <td>${escapeHtml(poLabel)} <span class="ship-sub">· ${escapeHtml(po?.factory_name || '—')}</span></td>
         <td class="ship-sub bcn-mono">${escapeHtml([s.carrier, s.tracking_number].filter(Boolean).join(' · ') || '—')}</td>
         <td>${statusPill(s.shipment_status)}</td>
-        <td class="bcn-mono ship-sub">${fromBooking ? 'from booking' : escapeHtml(dateLabel(s.ship_date))}</td>
-        <td class="ship-date-cell">${fromBooking ? '<span class="ship-sub bcn-mono">from booking</span>' : etaCell(d.eta, Boolean(d.arrived))}</td>
+        <td class="bcn-mono ship-sub">${etdFromBooking ? 'from booking' : escapeHtml(dateLabel(s.ship_date))}</td>
+        <td class="ship-date-cell">${etaFromBooking ? '<span class="ship-sub bcn-mono">from booking</span>' : etaCell(d.eta, Boolean(d.arrived))}</td>
         <td class="num">${unitsFor(s.id).toLocaleString()}</td>
         <td style="text-align:right"><button class="bcn-btn bcn-btn--ghost ship-act" type="button" data-edit-shipment="${escapeHtml(s.id)}">Edit</button></td>
       </tr>`;
@@ -378,8 +388,8 @@
       el('stepCount').textContent = `${list.length} ${list.length === 1 ? 'change' : 'changes'} · last 14 days`;
       el('stepBody').innerHTML = list.map((c) => {
         const when = c.created_at ? new Date(c.created_at).toLocaleString() : '—';
-        const src = c.source_url
-          ? `<a href="${escapeHtml(c.source_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.source_label || 'Source')}</a>`
+        const src = safeUrl(c.source_url)
+          ? `<a href="${escapeHtml(safeUrl(c.source_url))}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.source_label || 'Source')}</a>`
           : (c.source_label ? escapeHtml(c.source_label) : '');
         return `<div class="ship-draft-row">
           <span class="sp">${escapeHtml(c.po_name || '—')} <span class="ship-sub bcn-mono">${escapeHtml(c.old_status || '—')} → ${escapeHtml(c.new_status || '—')}</span></span>
@@ -407,14 +417,32 @@
       el('kpiBookings').textContent = state.bookings.length.toLocaleString();
 
       const lateChip = el('chipLate');
+      if (!late.length && state.onlyLate) state.onlyLate = false;
       lateChip.hidden = !late.length;
       el('chipLateCount').textContent = String(late.length);
       lateChip.classList.toggle('is-active', state.onlyLate);
 
       const draftChip = el('chipDrafts');
+      if (!state.drafts.length && state.onlyDrafts) state.onlyDrafts = false;
       draftChip.hidden = !state.drafts.length;
       el('chipDraftsCount').textContent = String(state.drafts.length);
       draftChip.classList.toggle('is-active', state.onlyDrafts);
+    }
+
+    /* The same five flags PO Report shows. A person approving an AI-drafted
+       delivery is approving an inventory write, so an over-receipt or a match
+       to check has to be on the row, not behind a click. */
+    function receiptFlags(r) {
+      const flags = [];
+      const over = (r.over_receipt_lines || []).length;
+      const check = (r.lines_to_check || []).length;
+      const missing = (r.po_lines_not_in_this_receipt || []).length;
+      if (check) flags.push(['check', check + (check === 1 ? ' line to check' : ' lines to check')]);
+      if (over) flags.push(['over', over + (over === 1 ? ' line over ordered' : ' lines over ordered')]);
+      if (r.qty_basis === 'expected') flags.push(['check', 'Document counts, not a warehouse count']);
+      if (missing) flags.push(['', missing + ' PO ' + (missing === 1 ? 'line' : 'lines') + ' not in this delivery']);
+      if (r.suggested_po_status) flags.push(['', 'Sets PO to ' + r.suggested_po_status]);
+      return flags;
     }
 
     function renderDrafts() {
@@ -423,8 +451,12 @@
       if (!state.drafts.length) return;
       el('draftBody').innerHTML = state.drafts.map((d) => {
         const po = poById(d.po_header_id);
+        const lines = Array.isArray(d.lines) ? d.lines : [];
+        const units = num((d.totals || {}).units_receiving);
+        const flags = receiptFlags(d);
         return `<div class="ship-draft-row">
-          <span class="sp">${escapeHtml(po?.po_name || d.po_name || 'PO')} <span class="ship-sub">· ${escapeHtml(String(d.line_count ?? ''))} ${d.line_count != null ? 'lines' : ''} ${d.total_units != null ? `· ${num(d.total_units).toLocaleString()} units` : ''}</span></span>
+          <span class="sp">${escapeHtml(po?.po_name || d.po_name || 'PO')} <span class="ship-sub bcn-mono">· ${units.toLocaleString()} units · ${lines.length} ${lines.length === 1 ? 'line' : 'lines'}</span>
+            ${flags.map(([kind, text]) => `<span class="bcn-pill${kind ? ' ship-flag-' + kind : ''}">${escapeHtml(text)}</span>`).join('')}</span>
           <button class="bcn-btn bcn-btn--primary" type="button" data-confirm-receipt="${escapeHtml(d.draft_id)}">Confirm delivery</button>
           <button class="bcn-btn bcn-btn--ghost" type="button" data-discard-receipt="${escapeHtml(d.draft_id)}">Discard</button>
         </div>`;
@@ -561,8 +593,15 @@
 
       const confirmReceipt = t.closest?.('[data-confirm-receipt]');
       if (confirmReceipt) {
-        const { error } = await sb.rpc('silo_receiving_confirm_draft', { p_draft_id: confirmReceipt.getAttribute('data-confirm-receipt') });
-        if (error) setStatus(error.message, 'error', 6000); else { setStatus('Delivery confirmed', 'success', 2500); await loadAll(); }
+        const { data, error } = await sb.rpc('silo_receiving_confirm_draft', { p_draft_id: confirmReceipt.getAttribute('data-confirm-receipt') });
+        if (error) { setStatus(error.message, 'error', 6000); return; }
+        /* The RPC answers honestly: an already-answered draft changes nothing,
+           and the PO status runs under the caller's own RLS. Say which. */
+        if (data && data.changed === false) setStatus('That delivery was already answered.', 'info', 5000);
+        else if (data && data.po_status_requested && data.po_status_applied !== true) {
+          setStatus("Shipment recorded. The PO's status was not changed: your account may not change this purchase order.", 'warn', 9000);
+        } else setStatus('Delivery confirmed and the shipment recorded.', 'success', 3000);
+        await loadAll();
         return;
       }
       const discard = t.closest?.('[data-discard-receipt]');
@@ -571,6 +610,9 @@
         if (error) setStatus(error.message, 'error', 6000); else { setStatus('Draft discarded', 'success', 2500); await loadAll(); }
         return;
       }
+
+      const bookingRow = t.closest?.('[data-booking-row]');
+      if (bookingRow && !t.closest?.('[data-edit-booking]')) { openBooking(bookingRow.getAttribute('data-booking-row')); return; }
 
       if (t.closest?.('#chipLate')) { state.onlyLate = !state.onlyLate; render(); return; }
       if (t.closest?.('#chipDrafts')) { state.onlyDrafts = !state.onlyDrafts; render(); return; }
@@ -600,11 +642,29 @@
         const s = state.shipments.find((x) => String(x.id) === String(state.drawerShipmentId));
         if (!s) return;
         const rows = poLinesFor(s.po_header_id).filter((l) => (l.title_snapshot || 'Untitled') === pickAll.getAttribute('data-pick-all'));
-        const assigned = new Set(state.shipmentLines.filter((l) => String(l.shipment_id) === String(s.id)).map((l) => String(l.po_line_id)));
-        for (const l of rows) {
-          if (pickAll.checked && !assigned.has(String(l.id))) await setLineAssigned(l.id, true);
-          if (!pickAll.checked && assigned.has(String(l.id))) await setLineAssigned(l.id, false);
+        const mine = state.shipmentLines.filter((l) => String(l.shipment_id) === String(s.id));
+        const assigned = new Set(mine.map((l) => String(l.po_line_id)));
+        /* One round trip for the whole product, not one per SKU. */
+        if (pickAll.checked) {
+          const toAdd = rows.filter((l) => !assigned.has(String(l.id))).map((l) => {
+            const row = { shipment_id: s.id, po_line_id: l.id };
+            if (_co?.id) row.company_entity_id = _co.id;
+            return row;
+          });
+          if (toAdd.length) {
+            const { error } = await sb.from('incoming_shipment_lines').insert(toAdd);
+            if (error) { setStatus(error.message, 'error', 6000); return; }
+          }
+        } else {
+          const ids = rows.filter((l) => assigned.has(String(l.id)))
+            .map((l) => mine.find((m) => String(m.po_line_id) === String(l.id))?.id).filter(Boolean);
+          if (ids.length) {
+            const { error } = await sb.from('incoming_shipment_lines').delete().in('id', ids);
+            if (error) { setStatus(error.message, 'error', 6000); return; }
+          }
         }
+        await loadAll();
+        openShipment(s.id);
         return;
       }
       const statusSel = ev.target.closest?.('#statusFilter');
@@ -694,6 +754,7 @@
     }
 
     async function setLineQty(lineRowId, value) {
+      if (value !== '' && num(value) < 0) { setStatus('A quantity cannot be negative.', 'error', 4000); return; }
       const { error } = await sb.from('incoming_shipment_lines')
         .update({ qty: value === '' ? null : num(value) }).eq('id', lineRowId);
       if (error) { setStatus(error.message, 'error', 6000); return; }
@@ -741,7 +802,7 @@
           <div><label class="ship-field-label">ETD</label><input class="bcn-field bcn-field--mono" type="date" data-booking-field="etd" value="${escapeHtml(b.etd || '')}" /></div>
           <div><label class="ship-field-label">ETA</label><input class="bcn-field bcn-field--mono" type="date" data-booking-field="eta" value="${escapeHtml(b.eta || '')}" /></div>
           <div><label class="ship-field-label">Actual arrival</label><input class="bcn-field bcn-field--mono" type="date" data-booking-field="ata" value="${escapeHtml(b.ata || '')}" /></div>
-          <div><label class="ship-field-label">Status</label><input class="bcn-field" type="text" data-booking-field="status" value="${escapeHtml(b.status || '')}" /></div>
+          <div><label class="ship-field-label">Status</label><select class="bcn-field" data-booking-field="status">${BOOKING_STATUSES.map((st) => `<option value="${st}" ${st === (b.status || 'Draft') ? 'selected' : ''}>${st}</option>`).join('')}</select></div>
         </div>`;
     }
 

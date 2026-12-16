@@ -888,7 +888,10 @@
       clearTimeout(lineSaveTimers.get(lineId));
       lineSaveTimers.set(lineId,setTimeout(async()=>{
         try{ await saveLine(lineId,{silent:true}); }
-        catch(e){ console.error(e); setLineSaveState(lineId,'is-error','Error'); }
+        catch(e){ console.error(e); setLineSaveState(lineId,'is-error','Error');
+          /* The save state is a dot now, so the failure also has to be said:
+             a tooltip nobody hovers is not a message. */
+          setStatus('A line did not save. Open its \u22ef and press Save now.','error',8000); }
         finally{ lineSaveTimers.delete(lineId); }
       },650));
     }
@@ -1343,7 +1346,7 @@
        are the page's own, with the page's own data- attributes, so the click
        handlers below are untouched. */
     function closeLineMenus(except){
-      document.querySelectorAll('.po-line-act-cell.is-open').forEach(cell=>{ if(cell!==except) cell.classList.remove('is-open'); });
+      document.querySelectorAll('.po-line-act-cell.is-open').forEach(cell=>{ if(cell!==except){ cell.classList.remove('is-open'); cell.classList.remove('is-up'); } });
     }
     document.addEventListener('click',(ev)=>{
       const toggle=ev.target.closest?.('[data-line-menu]');
@@ -1352,9 +1355,22 @@
         const open=cell.classList.contains('is-open');
         closeLineMenus();
         cell.classList.toggle('is-open',!open);
+        if(!open){
+          /* Flip the menu above the button when the scroller has no room
+             below it, or it opens under the sticky totals row. */
+          const scroller=cell.closest('.bcn-matrix-scroll');
+          const menu=cell.querySelector('.po-line-menu');
+          if(scroller&&menu){
+            const room=scroller.getBoundingClientRect().bottom-cell.getBoundingClientRect().bottom;
+            cell.classList.toggle('is-up',room<menu.offsetHeight+12);
+          }
+        } else cell.classList.remove('is-up');
         return;
       }
-      closeLineMenus(ev.target.closest?.('.po-line-act-cell') || null);
+      /* Keep the menu open only while the press is still the toggle; any
+         action inside it closes the menu, since the row may be re-rendered. */
+      if(ev.target.closest?.('[data-line-save],[data-line-delete],[data-line-tracker]')) closeLineMenus();
+      else closeLineMenus(ev.target.closest?.('.po-line-act-cell') || null);
     });
     document.addEventListener('keydown',(ev)=>{ if(ev.key==='Escape') closeLineMenus(); });
     el.btnSaveHeader.addEventListener('click',async()=>{ try{ await saveHeader(); }catch(e){ console.error(e); alert(e.message||'Save failed'); } });
