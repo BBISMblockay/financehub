@@ -399,3 +399,29 @@ test('the loader proposes, reads and keeps the inferred source end to end',async
   const broken=await loadSpend(mockDb({channel:{data:null,error:{message:'nope'}}}),company,'2026-09-01','2026-09-30');
   assert.deepEqual(broken.mappedSources,[]);
 });
+
+// Blake, 2026-12-15, on the live page: "attribution page in 'Channels' missing snapchat ads
+// logo". Snapchat Ads had been a spend source since 2026-12-14 and platformMark() had never
+// heard of it, so the row drew the bullet fallback. Two ways that happens and both are checked
+// here: a platform the mark does not name, and a mark naming a symbol the sprite does not hold
+// -- a <use href> pointing at a missing id renders NOTHING and raises no error, so only reading
+// the sprite catches it.
+test('every spend platform has a logo, and every logo names a symbol the sprite holds',async()=>{
+  const {platformMark}=await import('../../v2/silo-attribution-visuals.js');
+  const {readFile}=await import('node:fs/promises');
+  const sprite=await readFile(new URL('../../assets/landing/integration-icons.svg',import.meta.url),'utf8');
+  const {SPEND_SOURCES}=await import('../../v2/silo-attribution-spend.js');
+  // Every id the mark can emit must exist in the sprite.
+  const source=await readFile(new URL('../../v2/silo-attribution-visuals.js',import.meta.url),'utf8');
+  const ids=[...source.matchAll(/\?'([a-z0-9-]+)'/g)].map(m=>m[1]);
+  assert.ok(ids.includes('snapchat-ads'),'platformMark should know Snapchat');
+  for(const id of ids) assert.ok(sprite.includes(`id="icon-${id}"`),`sprite is missing icon-${id}`);
+  // And the set of spend platforms with NO mark is pinned, not merely allowed. Adding a
+  // platform to SPEND_SOURCES then has to either map a logo or name itself here with a
+  // reason -- which is the step that was skipped when Snapchat Ads was added. A channel a
+  // COMPANY maps itself (a marketplace in shopify_channel_map) is not in SPEND_SOURCES and
+  // keeps the bullet on purpose: SILO ships no artwork for a name it has never seen.
+  const noMark=['Klaviyo SMS (flows)']; // no Klaviyo artwork anywhere in the repo yet.
+  const unmarked=SPEND_SOURCES.map(s=>s.channel).filter(c=>!/<use href=/.test(platformMark(c)));
+  assert.deepEqual([...new Set(unmarked)].sort(),noMark.sort(),'a spend platform gained or lost its logo');
+});
