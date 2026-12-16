@@ -5,13 +5,16 @@
 // 23% of those orders carry a landing URL Shopify truncated.
 //
 // Nothing branches on the version string; it is a record of which rules produced a stored
-// allocation. v1.5 is RESERVED by the ChatGPT change in the open PR beside this
-// one; this takes the next number either way, so neither merge moves the version backwards.
+// allocation.
+//
+// v1.5 (2026-12-16): ChatGPT is TWO channels, `ChatGPT Paid` and `ChatGPT Organic`, never one --
+// traffic that used to land on `Other Tagged` and, for an ad, on `Paid — Other`. That record is
+// the whole reason the version moves with the rules: the SAME stored visit gives a different
+// channel before and after such a change, and a reconciliation that saw one version on both could
+// not tell which rules produced which number.
 //
 // v1.4 (2026-12-16): Snapchat classifies as its own channel, and each VISIT carries the paid
 // click ids off its own landing page -- which is the only copy of them Shopify does not truncate.
-// Stored allocations carry this string, so it is how an order credited under older rules can be
-// told from one credited under these -- nothing branches on it, it is a record.
 export const MODEL_VERSION = 'silo-last-non-direct-v1.6';
 const DAY = 86400000;
 export const WINDOWS = [7,14,30,60];
@@ -79,6 +82,25 @@ export function classify(v, {ownHosts=[]}={}) {
     if(c.sccid&&own(/^(snapchat|snap)([-_]?ads)?$/))return result('Snapchat Ads','Snapchat click identifier on the visit');
     if(c.ttclid&&own(/^(tiktok|tik[-_]?tok)([-_]?ads)?$/))return result('TikTok Ads','TikTok click identifier on the visit');
   }
+  // ChatGPT. Two different things arrive from it and they must not share a row.
+  //
+  // PAID: an ad inside ChatGPT, tagged by hand on the destination URL. Measured on production
+  // over 68,600 orders (2026-11-16 to 2026-12-14) there is not one paid-tagged ChatGPT visit yet,
+  // so this rule is for the tagging the ads will carry rather than tagging already seen. Without
+  // it `utm_medium=paid` matches the generic paid test below and the sale is `Paid — Other`.
+  // The medium test is a substring, so `paid`, `paid_ai` and `paid-ai` -- the spellings the
+  // agency guides each recommend differently -- all land here.
+  //
+  // ORGANIC: what the 107 real ChatGPT visits in that window actually look like. Every one
+  // carries `utm_source=chatgpt.com` with Shopify's own `source: 'ChatGPT'` and either NO medium
+  // (86 visits) or `utm_medium=feed` (21, the product feed), and they were all `Other Tagged`.
+  // That is a citation or a feed placement, not an ad, and calling it paid would invent ad
+  // spend from an order. `feed` is named rather than matched loosely so a future paid feed
+  // placement cannot slip in as organic.
+  if(/^(chatgpt|chat-gpt|chatgpt\.com|openai|chat\.openai\.com)$/.test(s)) {
+    if(/paid|cpc|ppc/.test(m))return result('ChatGPT Paid','Explicit ChatGPT paid UTM');
+    if(!m||m==='feed'||m==='referral'||m==='organic')return result('ChatGPT Organic','ChatGPT source tag without paid evidence');
+  }
   if(/^(bing|microsoft|microsoftads)$/.test(s)&&/paid|cpc|ppc/.test(m))return result('Microsoft Ads','Explicit Microsoft paid UTM');
   if(s==='shopify_email'&&m==='email')return result('Shopify Email','Explicit Shopify email UTM');
   if(/sms/.test(m))return result('SMS — Other','SMS medium; provider not mapped');
@@ -105,6 +127,12 @@ export function classify(v, {ownHosts=[]}={}) {
   // take the revenue off the Snapchat Ads row again. The host is anchored for the same reason the
   // UTM is: `snapchat-tips.example` is somebody else's blog.
   if(!s&&/(^|\.)snapchat\.com$/.test(host))return result('Snapchat Social — Unspecified','Snapchat referral without paid evidence');
+  // An UNTAGGED ChatGPT referral: the referrer is the assistant itself and nothing says paid, so
+  // it is the organic case above arriving without its tag. Only the assistant's own hosts count
+  // as that evidence -- `openai.com` is the company's website, where a link in a blog post is an
+  // ordinary referral and crediting it to ChatGPT would be a guess. And `!s` for the reason the
+  // Snapchat rule above carries it: a visit tagged for another platform was that platform's.
+  if(!s&&/(^|\.)(chatgpt\.com|chat\.openai\.com)$/.test(host))return result('ChatGPT Organic','ChatGPT referral without paid evidence');
   if(s&&s!=='unknown'&&s!=='(not set)')return result('Other Tagged','Identified UTM source without a mapped medium');
   if(host)return result('Referral','External referral');
   return result(null,'No usable source evidence');
