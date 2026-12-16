@@ -291,7 +291,7 @@ assert.match(out.setupAuto, /^\.\.\/billing\.html#studioCard \| Automatic search
 assert.deepEqual(out.impHeads, ['Discount code', 'Rep name', 'Email', 'Commission %', 'In your store', ''], 'one grid, code first');
 assert.equal(out.impRows, 3, 'rows to type into, not a box to format by hand');
 assert.match(out.impNoCode, /SILO makes a code/, 'a row with no code still imports, with a code SILO makes');
-assert.deepEqual(out.impSearchQ, ['PAT'], 'the code column searches the store, once, debounced');
+assert.deepEqual(out.impSearchQ, ['', 'PAT'], 'focus lists the newest codes, then typing searches the store, once, debounced');
 assert.deepEqual(out.impSug, ['PAT1010% off', "PATIO5already Dana Hale's in SILO"], 'with what each code is, and who already holds one');
 assert.deepEqual(out.impPicked, ['PAT10', 'Pat Trails', 'taken over as is 10% off'], 'picking fills the row from the discount itself');
 assert.deepEqual(out.impPasted, ['PAT10|Pat Trails||', 'JO15|Jo Rivers|jo@rivers.test|15', '|Mina Alvarez|mina@alvarez.test|', '|||'],
