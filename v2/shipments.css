@@ -463,3 +463,12 @@ table.ship-table {
 .ship-draft-lines .bcn-table td.num, .ship-draft-lines .bcn-table th.num { text-align: right; }
 .ship-draft-lines .ship-sub { display: block; }
 .ship-var-over { color: var(--bcn-neg); }
+
+/* The booking picker and its "+ New", and the PO's other shipments. */
+.ship-booking-pick { display: flex; gap: 6px; align-items: center; }
+.ship-booking-pick .bcn-field { flex: 1 1 auto; min-width: 0; }
+.ship-booking-pick .bcn-btn { flex: 0 0 auto; }
+.ship-sibs { display: flex; flex-wrap: wrap; gap: 6px; }
+
+/* A unit figure inferred from the PO line rather than counted. */
+.ship-inferred { color: var(--bcn-ink-3); margin-left: 1px; cursor: help; }

@@ -26,6 +26,7 @@ const TABS = [
   ['purchasing/home', '/v2/purchasing.html'],
   ['purchasing/po-builder', '/v2/po-builder.html'],
   ['purchasing/po-report', '/v2/po-report.html'],
+  ['purchasing/shipments', '/v2/shipments.html'],
   ['purchasing/po-costing', '/v2/po-costing.html'],
   ['purchasing/factories', '/v2/factories.html'],
 ];
@@ -36,7 +37,7 @@ function nav() {
   return context.window.SiloNav;
 }
 
-r.test('the sidebar draws one Purchasing row; the other four stay tabs of it', () => {
+r.test('the sidebar draws one Purchasing row; the other five stay tabs of it', () => {
   const Nav = nav();
   r.eq(Nav.PURCHASING_ROW, ROW, 'PURCHASING_ROW');
   r.eq(Nav.PURCHASING_SUITE_PAGES.map((p) => p[0]), TABS.map((t) => t[0]), 'tab order');

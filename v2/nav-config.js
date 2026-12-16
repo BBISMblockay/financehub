@@ -261,6 +261,7 @@
     ['purchasing/home', 'Overview', 'purchasing.html'],
     ['purchasing/po-builder', 'PO Builder', 'po-builder.html'],
     ['purchasing/po-report', 'PO Report', 'po-report.html'],
+    ['purchasing/shipments', 'Shipments', 'shipments.html'],
     ['purchasing/po-costing', 'Landed Cost', 'po-costing.html'],
     ['purchasing/factories', 'Factories', 'factories.html'],
   ];
@@ -536,6 +537,7 @@
     { id: 'purchasing/po-builder', section: 'Purchasing', label: 'PO Builder', href: '/v2/po-builder.html', profiles: ['grandfathered', 'standard'], tabOf: PURCHASING_ROW },
     { id: 'purchasing/po-costing', section: 'Purchasing', label: 'PO Landed Cost', href: '/v2/po-costing.html', profiles: ['grandfathered', 'standard'], tabOf: PURCHASING_ROW },
     { id: 'purchasing/po-report', section: 'Purchasing', label: 'PO Report', href: '/v2/po-report.html', profiles: ['grandfathered', 'standard'], tabOf: PURCHASING_ROW },
+    { id: 'purchasing/shipments', section: 'Purchasing', label: 'Shipments', href: '/v2/shipments.html', profiles: ['grandfathered', 'standard'], tabOf: PURCHASING_ROW },
     { id: 'purchasing/factories', section: 'Purchasing', label: 'Factories', href: '/v2/factories.html', profiles: ['grandfathered', 'standard'], tabOf: PURCHASING_ROW },
 
     // The Inventory suite's sidebar row is its Overview (2026-11-16). The
