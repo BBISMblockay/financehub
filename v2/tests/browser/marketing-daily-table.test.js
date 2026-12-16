@@ -31,7 +31,7 @@ const kpi = (o) => Object.assign({
   campaign_name: 'Holiday', impressions: 1000, clicks: 50, spend: 100, conversions: 4,
   conversion_value: 400, reach: 500,
 }, o);
-const ready = () => /rows loaded|Load failed/.test(document.getElementById('statusText')?.textContent || '');
+const ready = () => /\d[\d,]* rows|Load failed/.test(document.getElementById('statusText')?.textContent || '');
 // Rows are newest first; the last row is the window total.
 // innerText would come back upper-cased: the header is styled text-transform.
 const head = (page, id) => page.$eval(`#${id}`, (n) => n.textContent.trim());
@@ -56,7 +56,7 @@ const grid = (page) => page.$$eval('#dailyBody tr', (tr) => tr.map((r) => [...r.
         { company_entity_id: CO, day_date: day(2), online_net_sales: 0, ad_spend: 200 },
       ],
     }), { ready });
-    R.eq(await head(page, 'dailyValueHead'), 'Online net sales (Shopify)', 'the column names Shopify');
+    R.eq(await head(page, 'dailyValueHead'), 'Net sales', 'the column names Shopify net sales');
     R.eq(await head(page, 'dailyRatioHead'), 'MER', 'and the ratio is MER');
     let rows = await grid(page);
     R.eq(rows.map((r) => r[4]), ['$1,000', '$0', '—', '$1,000'],
@@ -72,7 +72,7 @@ const grid = (page) => page.$$eval('#dailyBody tr', (tr) => tr.map((r) => [...r.
         kpi({ platform: 'ga4', day_date: day(1), spend: 0, conversions: 0, conversion_value: 800 }),
       ],
     }), { ready });
-    R.eq(await head(page, 'dailyValueHead'), 'Site revenue (GA4)', 'GA4 names the column');
+    R.eq(await head(page, 'dailyValueHead'), 'GA4 revenue', 'GA4 names the column');
     R.eq(await head(page, 'dailyRatioHead'), 'MER', 'GA4 site revenue ÷ spend is still MER');
     rows = await grid(page);
     R.eq(rows.map((r) => r[4]), ['$800', '—', '$800'],
@@ -86,7 +86,7 @@ const grid = (page) => page.$$eval('#dailyBody tr', (tr) => tr.map((r) => [...r.
         kpi({ day_date: day(2), spend: 200, conversion_value: 400 }),
       ],
     }), { ready });
-    R.eq(await head(page, 'dailyValueHead'), 'Conversion value (platform-attributed)',
+    R.eq(await head(page, 'dailyValueHead'), 'Attrib. value',
       'the column says the value is platform-attributed');
     R.eq(await head(page, 'dailyRatioHead'), 'ROAS', 'and calls the ratio ROAS, not MER');
     R.eq(await page.locator('#kpiMer').innerText(), '—', 'which is what the KPI band says too');

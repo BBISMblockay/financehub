@@ -110,11 +110,11 @@
           <span style="font-family:var(--bcn-mono);font-size:10px;text-transform:uppercase;letter-spacing:.12em;color:var(--bcn-ink-3)">Marketing</span>
         </div>
         <h1>Marketing Performance</h1>
-        <div class="bcn-header-sub">Online store · blended MER · synced nightly</div>
+        <div class="bcn-header-sub">Online store · nightly sync</div>
         <details class="silo-header-details">
-          <summary>About these numbers</summary>
-          <p>Blended ad spend against Shopify online net revenue — the ledger MER — with GA4 as the directional channel layer and Meta ad-level creative detail. "Blended" means across ad PLATFORMS, not across sales channels: retail is not measured here or anywhere else in SILO.</p>
-          <p><a href="/v2/integrations.html">Open Integrations</a> to manage connections.</p>
+          <summary>How this is measured</summary>
+          <p>Online store only. MER is Shopify net sales ÷ ad spend; ROAS uses each platform’s attributed value. Blended rolls paid platforms together — not retail or other channels. GA4 is directional; Meta adds ad-level creative detail.</p>
+          <p><a href="/v2/integrations.html">Integrations</a></p>
         </details>
       </div>
       <div class="bcn-header-actions" style="flex-wrap:wrap;justify-content:flex-end">
@@ -148,10 +148,10 @@
 
     <div class="bcn-kpi-band">
       <div class="bcn-kpi"><div class="bcn-kpi-label">Ad Spend</div><div id="kpiSpend" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiSpendDelta">Paid platforms</div></div>
-      <div class="bcn-kpi"><div class="bcn-kpi-label">Blended ROAS</div><div id="kpiRoas" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiRoasDelta">Platform-attributed value ÷ spend</div></div>
-      <div class="bcn-kpi"><div class="bcn-kpi-label">MER</div><div id="kpiMer" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiMerDelta">Online net sales ÷ ad spend</div></div>
-      <div class="bcn-kpi"><div class="bcn-kpi-label">Blended CPA</div><div id="kpiCpa" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiCpaDelta">Spend ÷ paid conversions</div></div>
-      <div class="bcn-kpi"><div class="bcn-kpi-label">Online Net Sales</div><div id="kpiOrganic" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiOrganicDelta">Shopify, online store</div></div>
+      <div class="bcn-kpi"><div class="bcn-kpi-label">Blended ROAS</div><div id="kpiRoas" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiRoasDelta" title="Platform-attributed conversion value ÷ spend">Attrib. value ÷ spend</div></div>
+      <div class="bcn-kpi"><div class="bcn-kpi-label">MER</div><div id="kpiMer" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiMerDelta" title="Shopify online net sales ÷ ad spend">Net sales ÷ spend</div></div>
+      <div class="bcn-kpi"><div class="bcn-kpi-label">Blended CPA</div><div id="kpiCpa" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiCpaDelta" title="Ad spend ÷ paid conversions">Per paid conversion</div></div>
+      <div class="bcn-kpi"><div class="bcn-kpi-label">Net Sales</div><div id="kpiOrganic" class="bcn-kpi-value">—</div><div class="bcn-kpi-delta" id="kpiOrganicDelta">Shopify online</div></div>
     </div>
 
     <div class="mo-content">
@@ -178,7 +178,7 @@
           <div class="bcn-card-header">
             <h2 id="dailyTitle">Daily spend vs. revenue</h2>
             <a class="mo-next" id="dailyReportsLink" style="margin-left:auto" href="/v3/dashboards.html"
-               title="Charted views, saved reports and scheduled dashboards live in Reports">Charts &amp; dashboards in Reports →</a>
+               title="Charts, saved reports, and scheduled dashboards live in Reports">Reports →</a>
           </div>
           <div class="bcn-card-body mo-scroll" style="padding:0;overflow:auto">
             <table class="mo-tbl mo-tbl--sticky">
@@ -766,30 +766,30 @@
     };
 
     el('kpiSpend').textContent = money(cur.paidSpend);
-    el('kpiSpendDelta').innerHTML = deltaLine(cur.paidSpend, prior?.paidSpend, `Paid platforms (${windowLabel()})`);
+    el('kpiSpendDelta').innerHTML = deltaLine(cur.paidSpend, prior?.paidSpend, `Paid · ${windowLabel()}`);
     el('kpiRoas').textContent = ratioFmt(cur.roas);
-    el('kpiRoasDelta').innerHTML = deltaLine(cur.roas, prior?.roas, 'Platform-attributed value ÷ spend');
+    el('kpiRoasDelta').innerHTML = deltaLine(cur.roas, prior?.roas, 'Attrib. value ÷ spend');
     if (cur.mer != null){
       el('kpiMer').textContent = ratioFmt(cur.mer);
-      const merFallback = cur.merFromGa4 ? 'GA4 site revenue ÷ ad spend'
+      const merFallback = cur.merFromGa4 ? 'GA4 revenue ÷ spend'
         : (cur.merDays.size < WINDOW_DAYS
-          ? `Online net ÷ spend (${cur.merDays.size}d overlap)` : 'Online net sales ÷ ad spend');
+          ? `Net ÷ spend (${cur.merDays.size}d overlap)` : 'Net sales ÷ spend');
       el('kpiMerDelta').innerHTML = deltaLine(cur.mer, prior?.mer, merFallback);
     } else {
       el('kpiMer').textContent = '—';
-      el('kpiMerDelta').textContent = 'Online net sales ÷ ad spend';
+      el('kpiMerDelta').textContent = 'Net sales ÷ spend';
     }
     el('kpiCpa').textContent = cur.cpa != null ? money(cur.cpa) : '—';
-    el('kpiCpaDelta').innerHTML = deltaLine(cur.cpa, prior?.cpa, 'Spend ÷ paid conversions');
+    el('kpiCpaDelta').innerHTML = deltaLine(cur.cpa, prior?.cpa, 'Per paid conversion');
     if (cur.onlineNet){
       el('kpiOrganic').textContent = money(cur.onlineNet);
       const salesFallback = (cur.capGa4 && cur.capOnline)
-        ? `GA4 sees ${Math.round(cur.capGa4/cur.capOnline*100)}% of it (${cur.capDays.size}d overlap)`
-        : `Shopify, online store (${windowLabel()})`;
+        ? `GA4 ${Math.round(cur.capGa4/cur.capOnline*100)}% of Shopify (${cur.capDays.size}d)`
+        : `Shopify online · ${windowLabel()}`;
       el('kpiOrganicDelta').innerHTML = deltaLine(cur.onlineNet, prior?.onlineNet ?? prior?.sales, salesFallback);
     } else {
       el('kpiOrganic').textContent = money(cur.ga4Revenue);
-      el('kpiOrganicDelta').innerHTML = deltaLine(cur.ga4Revenue, prior?.ga4Revenue ?? prior?.sales, 'GA4 site revenue (no Shopify data)');
+      el('kpiOrganicDelta').innerHTML = deltaLine(cur.ga4Revenue, prior?.ga4Revenue ?? prior?.sales, 'GA4 revenue (no Shopify)');
     }
   }
 
@@ -847,7 +847,7 @@
     const totalRoas = totalSpend ? totalValue/totalSpend : null;
     const priorRoas = priorSpend ? priorValue/priorSpend : null;
     el('platformBody').innerHTML = rowsHtml + `<tr class="mo-total">
-      <td colspan="2">Total (paid platforms)</td>
+      <td colspan="2">Paid total</td>
       <td>${money(totalSpend)}${cellDelta(totalSpend, showPrior ? priorSpend : null)}</td>
       <td>${numFmt(paidList.reduce((a,p)=>a+p.impr,0))}</td>
       <td>${numFmt(paidList.reduce((a,p)=>a+p.clicks,0))}</td>
@@ -872,9 +872,9 @@
     // day as GA4 revenue. A day the chosen source has no row for shows "—"
     // and stays out of the total; a day it reports as zero shows $0.
     const SRC = hasShopify ? 'shopify' : hasGa4 ? 'ga4' : 'platform';
-    el('dailyTitle').textContent = isFixedRange() ? `Daily spend vs. revenue — ${windowLabel()}` : `Daily spend vs. revenue — last ${WINDOW_DAYS} days`;
+    el('dailyTitle').textContent = isFixedRange() ? `Daily spend & revenue · ${windowLabel()}` : `Daily spend & revenue · ${WINDOW_DAYS}d`;
     el('dailyValueHead').textContent =
-      SRC === 'shopify' ? 'Online net sales (Shopify)' : SRC === 'ga4' ? 'Site revenue (GA4)' : 'Conversion value (platform-attributed)';
+      SRC === 'shopify' ? 'Net sales' : SRC === 'ga4' ? 'GA4 revenue' : 'Attrib. value';
     // Only a ledger revenue figure is MER. Platform-attributed value ÷ spend
     // is ROAS, and saying otherwise would contradict the KPI band, which
     // leaves MER blank in exactly this case.
@@ -1271,7 +1271,7 @@
     const capGa4 = ga4.filter(r => capDays.includes(r.day_date)).reduce((a,r)=>a+Number(r.conversion_value||0),0);
     const capOnline = capDays.reduce((a,d)=>a+shopByDay.get(d),0);
     el('captureNote').textContent = capOnline
-      ? `GA4 ${money(capGa4)} vs Shopify ${money(capOnline)} over the ${capDays.length}d both cover (${Math.round(capGa4/capOnline*100)}% capture)` : '';
+      ? `GA4 ${money(capGa4)} vs Shopify ${money(capOnline)} · ${capDays.length}d overlap · ${Math.round(capGa4/capOnline*100)}%` : '';
 
     el('channelBody').innerHTML = list.map(c => `<tr>
       <td>${esc(c.ch)}${c.ch === 'Unassigned' ? ' <span class="bcn-pill bcn-pill--neg mo-platform-pill">tagging gap</span>' : ''}</td>
@@ -1510,7 +1510,7 @@
       renderPagePosts(pagePosts);
       renderPageInsights(pageDays);
       await drill.reload();
-      setStatus(`${rows.length + adPerf.length} rows loaded.`);
+      setStatus(`${(rows.length + adPerf.length).toLocaleString()} rows`);
     } catch(e){
       console.error(e);
       setStatus(`Load failed: ${e.message}`);
