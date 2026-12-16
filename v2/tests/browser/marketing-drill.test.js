@@ -59,7 +59,7 @@ const TABLES = Object.assign({}, EMPTY, {
   marketing_kpis_daily: KPIS, meta_ad_performance_daily: ADPERF, meta_ad_creatives: CREATIVES,
 });
 
-const ready = () => /rows loaded|Load failed/.test(document.getElementById('statusText')?.textContent || '');
+const ready = () => /\d[\d,]* rows|Load failed/.test(document.getElementById('statusText')?.textContent || '');
 const names = (page) => page.$$eval('#mxBody tr[data-idx] .mx-name', (n) => n.map((x) => x.textContent.trim()));
 const q = (page) => page.evaluate(() => Object.fromEntries(new URLSearchParams(location.search)));
 const headers = (page) => page.$$eval('#mxHead th', (n) => n.map((x) => x.textContent.trim().replace(/[↓↑]\s*$/, '').trim()).filter(Boolean));
@@ -180,7 +180,7 @@ const clickRow = async (page, name) => {
 
     // ── 5. The old page's URL still lands on the drill ───────────────────
     page = await suite.open('/v2/marketing-explorer.html?days=7&platform=meta_ads&campaign=c1', TABLES, {
-      ready: () => /rows loaded|Load failed/.test(document.getElementById('statusText')?.textContent || ''),
+      ready: () => /\d[\d,]* rows|Load failed/.test(document.getElementById('statusText')?.textContent || ''),
     });
     await page.waitForURL(/marketing-overview\.html/, { timeout: 15000 });
     const params = await q(page);
