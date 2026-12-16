@@ -48,6 +48,14 @@ export function classify(v, {ownHosts=[]}={}) {
   // snapchat. `sourceType==='AD'` counts as the paid evidence too: Shopify says AD on every Snap
   // ad click measured, and a dropped or oddly spelled medium should not cost the row its revenue.
   if(/^(snapchat|snap)([-_]?ads)?$/.test(s)&&(/paid|cpc|ppc/.test(m)||type==='AD'))return result('Snapchat Ads','Explicit Snapchat paid UTM');
+  // The same Snap click id, on the VISIT rather than the order. A visit carries a timestamp, so
+  // this one takes part in last-non-direct properly instead of relying on the order-level raw
+  // landing evidence, which only ever reaches a journey of ONE visit -- an untagged Snap click
+  // that arrives after an earlier Meta visit was invisible until this rule. Below the UTM rules
+  // above it: a link tagged for another platform was that platform's click first.
+  // Snap's OWN tag beside the click id counts too: `utm_source=snapchat` with the medium dropped
+  // is `Other Tagged`, which only the single-visit upgrade could ever rescue.
+  if(v.sccid&&(!s||/^(snapchat|snap)([-_]?ads)?$/.test(s)))return result('Snapchat Ads','Snapchat click identifier on the visit');
   if(/^(bing|microsoft|microsoftads)$/.test(s)&&/paid|cpc|ppc/.test(m))return result('Microsoft Ads','Explicit Microsoft paid UTM');
   if(s==='shopify_email'&&m==='email')return result('Shopify Email','Explicit Shopify email UTM');
   if(/sms/.test(m))return result('SMS — Other','SMS medium; provider not mapped');

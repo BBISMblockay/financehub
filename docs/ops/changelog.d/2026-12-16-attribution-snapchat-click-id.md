@@ -35,5 +35,30 @@ Snap click from the next sync onward.
 tagged is a question about the campaigns, not about SILO, and the stored data cannot answer it
 because the dropping happened before the save. The Snap destination URLs are worth a look.
 
-Three new mutations: `dropsnapclickid`, `snapclickidignored` (stored but never read — the harder
-version of the same fault to see), `snapclickidvalue` (kept with its value).
+**Review cycle 1 found that half of this fix did nothing, and it was right.** The order's landing
+evidence only ever reaches a journey of ONE visit — `allocateCredit()` requires `visits.length === 1`
+before raw evidence may replace a visit's own classification, deliberately, because a matching path
+across several visits establishes no chronology. So a Meta visit followed by an untagged Snap ad
+click still credited Meta however plainly the order's own landing page said Snapchat. And
+`sanitizeVisit()` runs each visit's `landingPage` through `safeUrl()`, which drops the query, so the
+click id was gone from the visit before anything could read it.
+
+So the click id now rides on the VISIT as well:
+
+- `sanitizeVisit()` keeps `sccid:'present'` off the visit's own landing page (and the landing page
+  itself is still stripped, as before). A path that merely contains the word is not a click id —
+  the test pins `/sccid-guide`;
+- `classify()` credits `Snapchat Ads` from it, so the touch is TIMESTAMPED and takes part in
+  last-non-direct like any other. Snap's own `utm_source=snapchat` with a dropped medium counts
+  beside it; another platform's tag does not, because that link was that platform's click first;
+- and therefore the **journey dictionary** carries it: `CLASSIFY_FIELDS` gains `sccid`, the SQL
+  `COMBINATION` gains a sixth element and the decoder reads it. This is exactly what the recorder
+  guard in `silo-attribution-overview.test.mjs` exists for — it failed by name the moment
+  `classify()` read a sixth field, which is how the dictionary came to be updated at all rather
+  than every Snap click classifying against `undefined` with nothing failing.
+
+Six new mutations: `dropsnapclickid`, `snapclickidignored` (stored but never read — the harder
+version of the same fault to see), `snapclickidvalue` (kept with its value), `visitsccidstripped`,
+`visitsccidignored`, and `sccidnotindictionary` — that last one proved against the **real SQL** in
+the PGlite suite, because the dictionary is a query string and a field dropped from it is invisible
+to any test that rebuilds the payload in JavaScript.

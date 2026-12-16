@@ -284,6 +284,25 @@ jobs:
           run snapclickidvalue scripts/lib/shopify-attribution-evidence.mjs \
             "s@tracking.sccid = 'present';@tracking.sccid = v;@" \
             'node scripts/tests/shopify-attribution-evidence.test.mjs'
+          # The click id stripped off each VISIT, which is where it was until review cycle 1 of
+          # #1760: the order-level copy only ever reaches a journey of one visit, so a Snap click
+          # after an earlier Meta visit credits Meta.
+          run visitsccidstripped scripts/lib/shopify-attribution-evidence.mjs \
+            "s@const sccid = /\[?\&\]sccid=/i.test@const sccid = false \&\& /[?\&]sccid=/i.test@" \
+            'node scripts/tests/shopify-attribution-evidence.test.mjs'
+          # The visit rule removed while the field is still stored and still sent.
+          run visitsccidignored v2/silo-attribution-model.js \
+            "s@if(v.sccid\&\&(!s@if(false\&\&(!s@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # The field dropped from the journey DICTIONARY. The page would then classify every
+          # Snap click against `undefined` with nothing else failing -- which is the whole reason
+          # CLASSIFY_FIELDS and its recorder guard exist.
+          # Proved against the REAL SQL, not the unit suite's own encoder: the dictionary is a
+          # query STRING, so a field dropped from it is invisible to any test that rebuilds the
+          # payload in JavaScript. That is why this one runs the PGlite suite.
+          run sccidnotindictionary v2/silo-attribution-overview.js \
+            "s@, n->'sccid')\`;@)\`;@" \
+            'node scripts/tests/shopify-attribution-database.test.mjs'
           # A spend platform with no logo: the Channels row draws the bullet fallback, which is
           # what Blake saw for Snapchat Ads.
           run nosnapmark v2/silo-attribution-visuals.js \

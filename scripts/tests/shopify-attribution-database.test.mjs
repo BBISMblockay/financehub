@@ -123,9 +123,12 @@ if(report){
  const visit=(n,extra={})=>({id:'gid://shopify/CustomerVisit/'+n,occurredAt:`2026-09-0${n}T10:00:00Z`,source:'https://facebook.com/',sourceType:null,referrerUrl:'https://facebook.com/',landingPage:'https://shop.test/products/cap',utmParameters:{source:'facebook',medium:'paid',campaign:'fall',content:'ad-1',term:''},__typename:'CustomerVisit',...extra});
  // Visit 5 classifies from its referrer alone and visit 6 from its sourceType, so a field
  // dropped from the request changes a channel rather than nothing.
+ // Visit 7 carries nothing but Snapchat's stored click id, so the dictionary dropping that field
+ // changes a channel from Snapchat Ads to nothing at all rather than changing no test.
  const nodes=[visit(1),visit(2),visit(3,{__typename:'CustomerPageView'}),{occurredAt:'2026-09-04T10:00:00Z'},
   visit(5,{source:'',referrerUrl:'https://l.facebook.com/',utmParameters:{source:'',medium:'',campaign:'',content:'',term:''}}),
-  visit(6,{source:'',referrerUrl:'',sourceType:'SEO',utmParameters:{source:'',medium:'',campaign:'',content:'',term:''}})];
+  visit(6,{source:'',referrerUrl:'',sourceType:'SEO',utmParameters:{source:'',medium:'',campaign:'',content:'',term:''}}),
+  visit(7,{source:'',referrerUrl:'',sourceType:null,sccid:'present',utmParameters:{source:'',medium:'',campaign:'',content:'',term:''}})];
  // firstVisit and lastVisit are STALE copies that disagree with the nodes: journeyVisits() keeps
  // the last copy of a repeated id (Map.set), so the SQL dedup has to keep the last one too, or a
  // visit would classify differently in the page than it does here.
@@ -146,10 +149,10 @@ if(report){
  // outputs come from UTM fields this request deliberately does not send and nothing here uses.
  const shape=o=>journeyVisits(o).map(v=>{const c=classify(v,{ownHosts:['shop.test']});return {id:v.id,at:Date.parse(v.occurredAt),channel:c.channel,reason:c.reason};});
  assert.deepEqual(shape(decoded[0].evidence.order),shape(order),'the decoded journey must classify identically to the whole blob');
- assert.equal(shape(decoded[0].evidence.order).length,4,'four visits survive: a repeat, a non-visit moment and a moment without an id are dropped');
+ assert.equal(shape(decoded[0].evidence.order).length,5,'five visits survive: a repeat, a non-visit moment and a moment without an id are dropped');
  // Visit 1 keeps the nodes copy (Meta Ads, not the stale google firstVisit) and visit 2 keeps the
  // lastVisit copy (Redo SMS, not the nodes copy), in both the decoded journey and the whole blob.
- assert.deepEqual(shape(decoded[0].evidence.order).map(v=>v.channel),['Meta Ads','Redo SMS','Meta Social — Unspecified','Organic Search']);
+ assert.deepEqual(shape(decoded[0].evidence.order).map(v=>v.channel),['Meta Ads','Redo SMS','Meta Social — Unspecified','Organic Search','Snapchat Ads']);
  // And the cached classification the decoder attaches is that same call.
  for(const v of decoded[0].evidence.order.customerJourneySummary.moments.nodes){
   const direct=classify(v,{ownHosts:['shop.test']});
@@ -158,15 +161,16 @@ if(report){
  }
  assert.equal(answer[0].visit_id_prefix,'gid://shopify/CustomerVisit/','the shared id prefix is sent once, not 231,579 times');
  // Deduped in SQL, not left to the page: the repeats are what made this payload worth trimming.
- assert.equal(decoded[0].evidence.order.customerJourneySummary.moments.nodes.length,4,'the visits must already be deduped in SQL');
+ assert.equal(decoded[0].evidence.order.customerJourneySummary.moments.nodes.length,5,'the visits must already be deduped in SQL');
  assert.equal(decoded[0].evidence.order.customerJourneySummary.ready,true);
  assert.equal(decoded[0].evidence.order.customerJourneySummary.moments.pageInfo.hasNextPage,false);
  assert.deepEqual(decoded[0].evidence.own_hosts,['shop.test']);
  assert.equal(decoded[0].evidence.order.id,'gid://shopify/Order/1','the order gid is sent, not rebuilt from its key, so the identity check still checks something');
  // The five fields classify() reads, sent ONCE per distinct combination. Six visits of this one
  // order hold four surviving visits, which happen to differ from each other in every field.
- assert.ok(Array.isArray(answer[0].combinations)&&answer[0].combinations.length===4,'one dictionary entry per distinct combination, and these four visits differ in all four');
- assert.ok(answer[0].combinations.every(c=>c.length===5));
+ assert.ok(Array.isArray(answer[0].combinations)&&answer[0].combinations.length===5,'one dictionary entry per distinct combination, and these five visits differ in all of them');
+ assert.ok(answer[0].combinations.every(c=>c.length===6));
+ assert.equal(answer[0].combinations.filter(c=>c[5]==='present').length,1,'the stored visit click id travels in the dictionary');
  assert.deepEqual(answer[0].hostsets,[['shop.test']]);
  const text=JSON.stringify(answer[0]);
  for(const dropped of ['sourceName','__typename','firstVisit','lastVisit','landingPage','products/cap','fall','ad-1'])

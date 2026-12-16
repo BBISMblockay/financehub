@@ -35,7 +35,14 @@ export function landingEvidence(value) {
 export function sanitizeVisit(v) {
   if (!v?.id || v.__typename && v.__typename !== 'CustomerVisit') return null;
   const utm = v.utmParameters || {};
-  return { id:v.id, __typename:'CustomerVisit', occurredAt:v.occurredAt,
+  // `safeUrl` keeps origin+path and drops the query, so a visit's own parameters are gone by
+  // the time anything classifies it. That is deliberate for the rest of them -- the UTMs arrive
+  // separately, parsed by Shopify -- but it also dropped the ONE signal an untagged Snapchat ad
+  // click carries, and the order-level landing evidence only rescues a journey of a single
+  // visit. So the click id is lifted off each visit's landing page as a presence marker, with
+  // the uuid itself discarded exactly as in `landingEvidence()`.
+  const sccid = /[?&]sccid=/i.test(String(v.landingPage || '')) ? 'present' : undefined;
+  return { id:v.id, __typename:'CustomerVisit', occurredAt:v.occurredAt, ...(sccid ? {sccid} : {}),
     source: safeUrl(v.source).includes('://') ? safeUrl(v.source) : String(v.source || '').slice(0,256),
     sourceType:v.sourceType || null, landingPage:safeUrl(v.landingPage), referrerUrl:safeUrl(v.referrerUrl),
     utmParameters:Object.fromEntries(['source','medium','campaign','content','term'].map(k => [k,String(utm[k] || '').slice(0,512)])) };
