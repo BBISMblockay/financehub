@@ -5,7 +5,9 @@
 could have been read — `landingEvidence()` for the order's own landing URL and
 `clickIds()` for each visit's. Measured on production before the change: `ttclid`
 appeared **zero times in 16,418 orders** of stored evidence over a fortnight, while
-**23% of those orders carry a landing URL Shopify truncated at 255 characters** — and
+**23% of those orders (3,833) carry a landing URL Shopify truncated at 255 characters**
+(the 43% in the click-ids note beside this one is a different window and denominator —
+44,460 orders from 23 Nov to 6 Dec, against the 16,418 orders of the fortnight measured here) — and
 the UTMs sit at the end of the URL, so they are the first thing lost. That is the shape
 of TikTok's $155k of 30-day spend against 235 credited orders.
 

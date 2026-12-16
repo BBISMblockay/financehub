@@ -338,7 +338,7 @@ jobs:
             "s@if(c.ttclid&&own(@if(false\&\&own(@" \
             'node scripts/tests/silo-attribution-model.test.mjs'
           run ttclidorderlevelignored v2/silo-attribution-model.js \
-            "s@if(t.ttclid)return {channel:'TikTok Ads'@if(false)return {channel:'TikTok Ads'@" \
+            "s@if(t.ttclid&&(!s||@if(false\&\&(!s||@" \
             'node scripts/tests/silo-attribution-model.test.mjs'
           # Either source guard taken off: another platform's tagged link that happens to carry a
           # TikTok id would charge TikTok's ad row for that platform's click, which is the fault
@@ -346,7 +346,7 @@ jobs:
           # the Meta branch above it fires only where an ad identifier rides along, so nothing else
           # was holding a Meta-tagged landing URL.
           run ttclidbeatsothertag v2/silo-attribution-model.js \
-            "s@own(/\^(tiktok|tik_tok)(\[-_\]?ads)?\$/))return result('TikTok Ads'@own(/./))return result('TikTok Ads'@" \
+            "s@own(/\^(tiktok|tik\[-_\]?tok)(\[-_\]?ads)?\$/))return result('TikTok Ads'@own(/./))return result('TikTok Ads'@" \
             'node scripts/tests/silo-attribution-model.test.mjs'
           run ttclidorderbeatsothertag v2/silo-attribution-model.js \
             "s@if(t.ttclid&&(!s||@if(t.ttclid\&\&(true||@" \

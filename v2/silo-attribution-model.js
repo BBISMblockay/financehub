@@ -2,8 +2,10 @@
 // whose UTMs fell off the end of a truncated landing URL is paid evidence instead of nothing.
 // Measured before building it: `ttclid` appeared ZERO times in 16,418 orders of stored evidence
 // over a fortnight -- not because TikTok does not send it, but because nothing kept it -- while
-// 23% of those orders carry a landing URL Shopify truncated. Nothing branches on the string, it is a record of which rules
-// produced a stored allocation. v1.5 is RESERVED by the ChatGPT change in the open PR beside this
+// 23% of those orders carry a landing URL Shopify truncated.
+//
+// Nothing branches on the version string; it is a record of which rules produced a stored
+// allocation. v1.5 is RESERVED by the ChatGPT change in the open PR beside this
 // one; this takes the next number either way, so neither merge moves the version backwards.
 //
 // v1.4 (2026-12-16): Snapchat classifies as its own channel, and each VISIT carries the paid
@@ -75,7 +77,7 @@ export function classify(v, {ownHosts=[]}={}) {
     if(c.gclid||c.gbraid||c.wbraid){if(own(/^(google|googleads|google_ads|adwords)$/))return result('Google Ads','Google click identifier on the visit');}
     if(c.msclkid&&own(/^(bing|microsoft|microsoftads)$/))return result('Microsoft Ads','Microsoft click identifier on the visit');
     if(c.sccid&&own(/^(snapchat|snap)([-_]?ads)?$/))return result('Snapchat Ads','Snapchat click identifier on the visit');
-    if(c.ttclid&&own(/^(tiktok|tik_tok)([-_]?ads)?$/))return result('TikTok Ads','TikTok click identifier on the visit');
+    if(c.ttclid&&own(/^(tiktok|tik[-_]?tok)([-_]?ads)?$/))return result('TikTok Ads','TikTok click identifier on the visit');
   }
   if(/^(bing|microsoft|microsoftads)$/.test(s)&&/paid|cpc|ppc/.test(m))return result('Microsoft Ads','Explicit Microsoft paid UTM');
   if(s==='shopify_email'&&m==='email')return result('Shopify Email','Explicit Shopify email UTM');
@@ -123,7 +125,7 @@ function rawClassification(raw) {
   // where an ad identifier rides along, so without this a landing URL tagged
   // `utm_source=facebook&utm_medium=paid_social` that also carried a `ttclid` would charge
   // TikTok's row for Meta's click. Review cycle 1 found that by running `allocate()`.
-  if(t.ttclid&&(!s||/^(tiktok|tik_tok)([-_]?ads)?$/.test(s)))return {channel:'TikTok Ads',source:t.utm_source||'tiktok',medium:t.utm_medium||'paid',campaign:t.utm_campaign||t.utm_id||'',ad:t.ad_id||'',adset:t.adset_id||'',reason:'TikTok click identifier in order landing evidence'};
+  if(t.ttclid&&(!s||/^(tiktok|tik[-_]?tok)([-_]?ads)?$/.test(s)))return {channel:'TikTok Ads',source:t.utm_source||'tiktok',medium:t.utm_medium||'paid',campaign:t.utm_campaign||t.utm_id||'',ad:t.ad_id||'',adset:t.adset_id||'',reason:'TikTok click identifier in order landing evidence'};
   const c=classify({utmParameters:{source:t.utm_source,medium:t.utm_medium,campaign:t.utm_campaign||t.utm_id,content:t.utm_content,term:t.utm_term}});
   return c.channel&&c.channel!=='Direct'?c:null;
 }

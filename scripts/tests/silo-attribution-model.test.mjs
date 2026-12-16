@@ -308,6 +308,8 @@ console.log('Klaviyo channel checks passed');
     assert.equal(classify({utmParameters:{source:'tiktok_ads'},clicks:{ttclid:'present'}}).channel,'TikTok Ads');
     assert.equal(classify({utmParameters:{source:'tiktok-ads'},clicks:{ttclid:'present'}}).channel,'TikTok Ads',
       'a hand-tagged link spells it tiktok-ads as readily as tiktok, and the click id proves the ad');
+    assert.equal(classify({utmParameters:{source:'tik-tok'},clicks:{ttclid:'present'}}).channel,'TikTok Ads',
+      'and the brand itself is hyphenated as often as it is not');
     // Another platform's tag keeps the visit. NOT a Meta paid UTM, which the explicit Meta rule
     // settles long before the click ids are read -- an assertion like that passes with this whole
     // rule deleted, which is what review cycle 1 caught. These reach the `own()` guard itself.
