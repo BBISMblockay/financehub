@@ -307,9 +307,11 @@ console.log('Klaviyo channel checks passed');
     assert.equal(crossed.channel,'Snapchat Social — Unspecified','a Google landing on the same path is a coincidence, not this visit');
     assert.equal(crossed.evidence_type,'shopify_journey');
     assert.equal(upgraded.model_version,'silo-last-non-direct-v1.7','the stored allocation records WHICH rules credited it, so this moves with them');
-    // Snapchat's own paid UTM in the order landing rescues as well: the test is the raw channel,
-    // not the click id, which is why the rule is written as Snapchat's own EVIDENCE.
-    assert.equal(allocate(order,{landing_path:'/b',tracking:{utm_source:'snapchat',utm_medium:'paid_social'}}).channel,'Snapchat Ads');
+    // A paid UTM alone does NOT rescue. It is a first-touch tag that an earlier, differently-timed
+    // Snap landing on the same product path would carry just as well; only `ScCid`, which rides on
+    // the destination URL of the click that landed here, makes the evidence this visit's.
+    assert.equal(allocate(order,{landing_path:'/b',tracking:{utm_source:'snapchat',utm_medium:'paid_social'}}).channel,
+      'Snapchat Social — Unspecified','a paid UTM on the same path is first-touch, not this click');
     // And the known limit: another platform's click id beside `ScCid` outranks it in
     // `rawClassification()`, so the rescue does not fire and the order keeps the social channel.
     assert.equal(allocate(order,{landing_path:'/b',tracking:{sccid:'present',gclid:'present'}}).channel,'Snapchat Social — Unspecified');

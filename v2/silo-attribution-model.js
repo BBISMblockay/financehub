@@ -1,17 +1,19 @@
 // v1.7 (2026-12-16): a single-visit journey whose only visit is an untagged Snapchat referral is
 // rescued by Snapchat's own evidence in the order's landing. `Snapchat Social — Unspecified` was
 // not in the list of channels that upgrade, so such an order credited no ad money at all -- the
-// twin of the gap #1770 closed for TikTok, found while reviewing it. Snap's in-app browser OFTEN
+// twin of the gap #1770 closes for TikTok, found while reviewing it. Snap's in-app browser OFTEN
 // sends no referrer, and such a visit is `Direct` and was always rescued; this is the measured
 // remainder where Shopify did record `snapchat.com` as the visit's referrer or source and the
-// tags were lost -- 6 such orders in the window measured 2026-12-16. The number
-// skips ahead of #1764 (v1.5, ChatGPT) and #1770 (v1.6, TikTok's click id), both open beside this
-// one, so that no merge order moves the version backwards; nothing branches on the string.
+// tags were lost -- 6 such orders in the window measured 2026-12-16. The number skips ahead of
+// #1770 (v1.6, TikTok's click id), open beside this one, so that no merge order moves the version
+// backwards; nothing branches on the string, it is a record of which rules produced a stored
+// allocation, which is the whole reason it moves with them.
+//
+// v1.5 (2026-12-16): ChatGPT is TWO channels, `ChatGPT Paid` and `ChatGPT Organic`, never one --
+// traffic that used to land on `Other Tagged` and, for an ad, on `Paid — Other`.
 //
 // v1.4 (2026-12-16): Snapchat classifies as its own channel, and each VISIT carries the paid
 // click ids off its own landing page -- which is the only copy of them Shopify does not truncate.
-// Stored allocations carry this string, so it is how an order credited under older rules can be
-// told from one credited under these -- nothing branches on it, it is a record.
 export const MODEL_VERSION = 'silo-last-non-direct-v1.7';
 const DAY = 86400000;
 export const WINDOWS = [7,14,30,60];
@@ -78,6 +80,25 @@ export function classify(v, {ownHosts=[]}={}) {
     if(c.msclkid&&own(/^(bing|microsoft|microsoftads)$/))return result('Microsoft Ads','Microsoft click identifier on the visit');
     if(c.sccid&&own(/^(snapchat|snap)([-_]?ads)?$/))return result('Snapchat Ads','Snapchat click identifier on the visit');
   }
+  // ChatGPT. Two different things arrive from it and they must not share a row.
+  //
+  // PAID: an ad inside ChatGPT, tagged by hand on the destination URL. Measured on production
+  // over 68,600 orders (2026-11-16 to 2026-12-14) there is not one paid-tagged ChatGPT visit yet,
+  // so this rule is for the tagging the ads will carry rather than tagging already seen. Without
+  // it `utm_medium=paid` matches the generic paid test below and the sale is `Paid — Other`.
+  // The medium test is a substring, so `paid`, `paid_ai` and `paid-ai` -- the spellings the
+  // agency guides each recommend differently -- all land here.
+  //
+  // ORGANIC: what the 107 real ChatGPT visits in that window actually look like. Every one
+  // carries `utm_source=chatgpt.com` with Shopify's own `source: 'ChatGPT'` and either NO medium
+  // (86 visits) or `utm_medium=feed` (21, the product feed), and they were all `Other Tagged`.
+  // That is a citation or a feed placement, not an ad, and calling it paid would invent ad
+  // spend from an order. `feed` is named rather than matched loosely so a future paid feed
+  // placement cannot slip in as organic.
+  if(/^(chatgpt|chat-gpt|chatgpt\.com|openai|chat\.openai\.com)$/.test(s)) {
+    if(/paid|cpc|ppc/.test(m))return result('ChatGPT Paid','Explicit ChatGPT paid UTM');
+    if(!m||m==='feed'||m==='referral'||m==='organic')return result('ChatGPT Organic','ChatGPT source tag without paid evidence');
+  }
   if(/^(bing|microsoft|microsoftads)$/.test(s)&&/paid|cpc|ppc/.test(m))return result('Microsoft Ads','Explicit Microsoft paid UTM');
   if(s==='shopify_email'&&m==='email')return result('Shopify Email','Explicit Shopify email UTM');
   if(/sms/.test(m))return result('SMS — Other','SMS medium; provider not mapped');
@@ -104,6 +125,12 @@ export function classify(v, {ownHosts=[]}={}) {
   // take the revenue off the Snapchat Ads row again. The host is anchored for the same reason the
   // UTM is: `snapchat-tips.example` is somebody else's blog.
   if(!s&&/(^|\.)snapchat\.com$/.test(host))return result('Snapchat Social — Unspecified','Snapchat referral without paid evidence');
+  // An UNTAGGED ChatGPT referral: the referrer is the assistant itself and nothing says paid, so
+  // it is the organic case above arriving without its tag. Only the assistant's own hosts count
+  // as that evidence -- `openai.com` is the company's website, where a link in a blog post is an
+  // ordinary referral and crediting it to ChatGPT would be a guess. And `!s` for the reason the
+  // Snapchat rule above carries it: a visit tagged for another platform was that platform's.
+  if(!s&&/(^|\.)(chatgpt\.com|chat\.openai\.com)$/.test(host))return result('ChatGPT Organic','ChatGPT referral without paid evidence');
   if(s&&s!=='unknown'&&s!=='(not set)')return result('Other Tagged','Identified UTM source without a mapped medium');
   if(host)return result('Referral','External referral');
   return result(null,'No usable source evidence');
@@ -196,15 +223,21 @@ function allocateCredit(order,raw,catalog,{windowDays,ownHosts}) {
     // 16,000 orders a month -- not changed here, where the diff is Snapchat's. Reported, so that
     // nobody reads this rule off the list rather than off these two lines.
     //
-    // Two limits, both stated rather than fixed. The test is the raw CHANNEL, so Snapchat's own
-    // paid UTM in the order landing rescues as well as `ScCid` does -- intended, and the reason
-    // this says Snapchat's own evidence and not its click id. And where the order landing carries
-    // `ScCid` AND another platform's click id, `rawClassification()` ranks the other platform
-    // first, `ownRescue` is false, and the order still credits no ad money: rare (one URL carrying
-    // two ids) and left alone, because deciding it the other way would credit Snapchat for a link
-    // that was Google's click first.
+    // The rescue needs the CLICK ID, not merely a raw reading that names Snapchat. `ScCid` is on
+    // the destination URL of the very click that landed here, so a matching path makes it this
+    // visit's; a paid UTM is a first-touch tag that an earlier, differently-timed Snap landing on
+    // the same product path would carry just as well, and treating the two as one click is the
+    // same coincidence this guard exists to refuse. Review cycle 1 on #1771.
+    //
+    // One limit, stated rather than fixed: where the order landing carries `ScCid` AND another
+    // platform's click id, `rawClassification()` ranks the other platform first, so `rawC` is not
+    // Snapchat Ads and the order still credits no ad money. Rare (one URL carrying two ids), and
+    // deciding it the other way would credit Snapchat for a link that was Google's click first.
+    // `Meta Social — Unspecified` stays in the list below and is replaceable by anything, which is
+    // the same looseness in a channel that has been there since the model was written and carries
+    // 16,000 orders a month -- not changed here, where the diff is Snapchat's.
     const vague=['Direct','Organic Search','Search — Unspecified','Meta Social — Unspecified','Other Tagged'].includes(c.channel);
-    const ownRescue=c.channel==='Snapchat Social — Unspecified'&&rawC?.channel==='Snapchat Ads';
+    const ownRescue=c.channel==='Snapchat Social — Unspecified'&&rawC?.channel==='Snapchat Ads'&&!!tracking(raw?.tracking).sccid;
     if(rawC&&c.reason!=='Internal or checkout referral excluded'&&visits.length===1&&v.id===firstId&&j.lastVisit?.id===firstId&&path(v.landingPage)===path(raw.landing_path)&&(!c.channel||vague||ownRescue)) {c=rawC;evidence='single_visit_plus_order_landing';}
     return {v,c,evidence};
   });
