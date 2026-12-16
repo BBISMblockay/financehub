@@ -407,7 +407,7 @@ test('the loader proposes, reads and keeps the inferred source end to end',async
 // -- a <use href> pointing at a missing id renders NOTHING and raises no error, so only reading
 // the sprite catches it.
 test('every spend platform has a logo, and every logo names a symbol the sprite holds',async()=>{
-  const {platformMark,SPRITE}=await import('../../v2/silo-attribution-visuals.js');
+  const {platformMark,SPRITE,MARKS}=await import('../../v2/silo-attribution-visuals.js');
   const {readFile}=await import('node:fs/promises');
   // The sprite is found the way the BROWSER finds it -- by resolving the href platformMark
   // itself emits, relative to v2/. Hard-coding the path here would leave this test green while
@@ -416,14 +416,20 @@ test('every spend platform has a logo, and every logo names a symbol the sprite 
   const href=SPRITE.split('#')[0].split('?')[0];
   const sprite=await readFile(new URL(`../../v2/${href}`,import.meta.url),'utf8');
   const {SPEND_SOURCES}=await import('../../v2/silo-attribution-spend.js');
-  // Every id the mark can emit must exist in the sprite. The ids are read out of
-  // platformMark's own body, not the whole module: another function in this file picking
-  // between two quoted strings is not a logo.
-  const source=await readFile(new URL('../../v2/silo-attribution-visuals.js',import.meta.url),'utf8');
-  const body=source.slice(source.indexOf('export function platformMark'),source.indexOf('export function trendChart'));
-  const ids=[...body.matchAll(/\?'([a-z0-9-]+)'/g)].map(m=>m[1]);
+  // Every id the mark can emit must exist in the sprite. The ids come from MARKS, the mapping
+  // itself -- scraping this module's SOURCE for quoted strings failed open: an id carrying an
+  // underscore or a capital (snapchat_ads is the repo's own spelling elsewhere) matched no
+  // pattern, was never checked, and the cell went blank with the suite green.
+  const ids=MARKS.map(([,id])=>id);
   assert.ok(ids.includes('snapchat-ads'),'platformMark should know Snapchat');
-  for(const id of ids) assert.ok(sprite.includes(`id="icon-${id}"`),`sprite is missing icon-${id}`);
+  for(const id of ids){
+    assert.ok(sprite.includes(`id="icon-${id}"`),`sprite is missing icon-${id}`);
+  }
+  // And MARKS must be what the mark EMITS, not a list sitting beside it.
+  for(const [re,id] of MARKS){
+    const sample=re.source.replace(/^\^/,'')+' sample';
+    assert.match(platformMark(sample),new RegExp(`#icon-${id}\\b`),`${sample} should wear icon-${id}`);
+  }
   // And the set of spend platforms with NO mark is pinned, not merely allowed. Adding a
   // platform to SPEND_SOURCES then has to either map a logo or name itself here with a
   // reason -- which is the step that was skipped when Snapchat Ads was added. A channel a

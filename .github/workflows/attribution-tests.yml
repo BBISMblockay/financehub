@@ -242,7 +242,7 @@ jobs:
           # A spend platform with no logo: the Channels row draws the bullet fallback, which is
           # what Blake saw for Snapchat Ads.
           run nosnapmark v2/silo-attribution-visuals.js \
-            "s@/\^Snapchat/.test(channel)?'snapchat-ads':@@" \
+            "s@  \[/\^Snapchat/,'snapchat-ads'\],@@" \
             'node --test scripts/tests/silo-attribution-spend.test.mjs'
           # A mark naming a symbol the sprite does not hold. <use href> on a missing id draws
           # NOTHING and raises no error, so only reading the sprite file can see it.
@@ -251,8 +251,11 @@ jobs:
             'node --test scripts/tests/silo-attribution-spend.test.mjs'
           # The sprite's own cache key dropped: a browser holding the previous sprite resolves a
           # new id against the old file and draws a BLANK cell, not even the bullet.
+          # Key-agnostic on purpose: the comment above SPRITE tells the next person to bump the
+          # key, and a sed naming today's key would then match nothing and red the step on a
+          # correct change.
           run spritenocachekey v2/silo-attribution-visuals.js \
-            's@?v=20261216a@@' \
+            's@?v=[0-9a-z]*@@' \
             'node --test scripts/tests/silo-attribution-spend.test.mjs'
           exit $fail
 
