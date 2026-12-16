@@ -2241,7 +2241,7 @@ async function huntHidden() {
 }
 // Reads only; returns null when the scan tables are not there yet (a
 // database before the migration), so the caller falls back to the full list.
-async function readHunt(tier) {
+async function readHunt(tier, keptKeys = []) {
   await reviewReady();
   const finds = (t) => huntTier(db.from('affiliate_customer_social').select('customer_key', { count: 'exact', head: true })
     .eq('company_entity_id', CO), t);
@@ -2270,6 +2270,16 @@ async function readHunt(tier) {
     recent = r.error ? [] : (r.data || []);
   }
   const keys = (hits.data || []).map((r) => r.customer_key);
+  // Finds pressed this visit that left this tier: re-read like any other
+  // row, so the list shows them as stored now, and a customer erased since
+  // never comes back from a copy the page kept.
+  const listed0 = new Set(keys);
+  const extra = keptKeys.filter((k) => !listed0.has(k));
+  let keptSocial = [];
+  if (extra.length) {
+    const r = await db.from('affiliate_customer_social').select(socialCols()).eq('company_entity_id', CO).in('customer_key', extra);
+    keptSocial = r.error ? [] : (r.data || []);
+  }
   let rows = [];
   if (keys.length) {
     const p = await db.from('company_customer_profiles').select(CUST_COLS).eq('company_entity_id', CO)
@@ -2279,19 +2289,24 @@ async function readHunt(tier) {
     const at = new Map(keys.map((k, i) => [k, i]));
     rows = (p.data || []).sort((a, b) => at.get(a.customer_key) - at.get(b.customer_key));
   }
+  let keptRows = [];
+  if (keptSocial.length) {
+    const p = await db.from('company_customer_profiles').select(CUST_COLS).eq('company_entity_id', CO)
+      .in('customer_key', keptSocial.map((r) => r.customer_key))
+      .or(`email_consent_state.is.null,email_consent_state.not.in.(${HUNT_NEVER.join(',')})`);
+    keptRows = p.error ? [] : (p.data || []);
+  }
   // The list never shows a customer erased since their search, so
   // neither do the tab counts. A failed read leaves the stored counts.
   let hidden = [];
   try { hidden = await huntHidden(); } catch (_) { hidden = []; }
   return {
-    scan: sc, rows, recent,
-    social: Object.fromEntries((hits.data || []).map((r) => [r.customer_key, r])),
+    scan: sc, rows, recent, keptRows,
+    social: Object.fromEntries([...keptSocial, ...(hits.data || [])].map((r) => [r.customer_key, r])),
     // NULL means the count did not come back, never zero.
     counts: huntCounts({ top: top.count ?? null, check: check.count ?? null, more: more.count ?? null, shortlisted: listed.count ?? null, archive: archived.count ?? null }, hidden),
   };
 }
-// One decision on many finds (affiliate_customer_social_review), in parts
-// the function accepts. Returns how many rows changed.
 // Remember pressed finds so the list keeps them in place, labelled with
 // what happened. `undo` only where it is honest: Not a fit comes back with
 // one more press; Not them, Do not contact and Reach out left other records.
@@ -2300,9 +2315,11 @@ function custKeep(c, keys, label, tone, undo) {
   for (const k of keys) {
     const at = c.rows.findIndex((x) => x.customer_key === k);
     if (at < 0) continue;
-    c.kept.set(k, { row: c.rows[at], social: c.social[k], at, label, tone, undo });
+    c.kept.set(k, { at, label, tone, undo });
   }
 }
+// One decision on many finds (affiliate_customer_social_review), in parts
+// the function accepts. Returns how many rows changed.
 async function markCustomers(keys, review) {
   let n = 0;
   for (const part of chunk(keys, 500)) n += Number(must(await db.rpc('affiliate_customer_social_review', { p_keys: part, p_review: review })) || 0);
@@ -2312,11 +2329,16 @@ function applyHunt(c, h) {
   c.scanReady = true; c.scan = h.scan; c.social = h.social; c.rows = h.rows; c.total = h.rows.length; c.hunt = h;
   // A find pressed this visit stays where it was, with what the press did,
   // until the tab or the list changes (Blake 2026-12-16).
+  // Only the fresh read of each one: a find whose customer did not come
+  // back (erased since, or its find gone) is dropped, never shown from the
+  // copy taken at the press.
   const here = new Set(c.rows.map((x) => x.customer_key));
+  const fresh = new Map((h.keptRows || []).map((x) => [x.customer_key, x]));
   for (const [k, e] of [...(c.kept || new Map())].sort((a, b) => a[1].at - b[1].at)) {
     if (here.has(k)) continue;
-    c.rows = [...c.rows.slice(0, e.at), e.row, ...c.rows.slice(e.at)];
-    c.social = { ...c.social, [k]: e.social };
+    const row = fresh.get(k);
+    if (!row || !c.social[k]) { c.kept.delete(k); continue; }
+    c.rows = [...c.rows.slice(0, e.at), row, ...c.rows.slice(e.at)];
   }
   const inView = new Set(c.rows.map((x) => x.customer_key));
   for (const k of [...c.sel]) if (!inView.has(k)) c.sel.delete(k);
@@ -2334,7 +2356,7 @@ function pollScan() {
       if (cc.view === 'hunt') {
         // A filter or tier change while this read was out owns the view.
         const seq = custSeq;
-        const h = await readHunt(cc.huntTier);
+        const h = await readHunt(cc.huntTier, [...(cc.kept?.keys() || [])]);
         if (h && seq === custSeq && cc.view === 'hunt') applyHunt(cc, h);
       } else await loadSocial(cc, cc.rows.map((x) => x.customer_key));
     } catch (_) { /* next tick tries again */ }
@@ -2398,7 +2420,7 @@ async function loadCustomers(force = false) {
         try { got = scanTermsFromRead(await db.from('entities').select('meta').eq('id', CO).maybeSingle()); } catch (_) { got = null; }
         if (c.scanTerms === null) c.scanTerms = got;
       }
-      const h = await readHunt(c.huntTier);
+      const h = await readHunt(c.huntTier, [...(c.kept?.keys() || [])]);
       if (!mine()) return;
       if (h) { applyHunt(c, h); c.loaded = true; return; }
       // No scan tables yet: the plain list, with no Hunt to offer.
@@ -7665,7 +7687,7 @@ const A = {
       filters: { sort: spec.sort, minOrders: spec.minOrders, consent: spec.consent, from: spec.from, to: c.to || null },
     });
     if (c.view === 'hunt') {
-      const h = await readHunt(c.huntTier).catch(() => null);
+      const h = await readHunt(c.huntTier, [...(c.kept?.keys() || [])]).catch(() => null);
       if (h) applyHunt(c, h);
     } else await loadSocial(c, c.rows.map((x) => x.customer_key)).catch(() => {});
     if (!c.scan || c.scan.status !== 'running') c.scan = { status: 'running', requested: 0, checked: 0, found: 0 };

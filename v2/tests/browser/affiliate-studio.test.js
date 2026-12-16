@@ -19,6 +19,7 @@
  *   AFFILIATE_UI_MUTATION=custnotkept   a customer find pressed this visit drops off the list
  *   AFFILIATE_UI_MUTATION=custnoundo    Not a fit on a customer find has no Undo
  *   AFFILIATE_UI_MUTATION=custallnarrow the All chip leaves finds out
+ *   AFFILIATE_UI_MUTATION=keptredacted  a kept find comes back after its customer was erased
  *   AFFILIATE_UI_MUTATION=custkeepnoop  a find Not a fit could not change is labelled Not a fit
  *   AFFILIATE_UI_MUTATION=blocksalwayson SILO's coupon list is copied in switched ON
  *   AFFILIATE_UI_MUTATION=blocksnoapply  a rule is switched on and the ledger is left until tonight
@@ -390,8 +391,9 @@ const MUTATIONS = {
   huntlanding: ['/affiliates/studio.js', "  view: 'hunt', huntTier: 'top', hunt: null,", "  view: 'all', huntTier: 'top', hunt: null,"],
   // Statuses in place (Blake 2026-12-16).
   discnotkept: ['/affiliates/studio.js', "(inGroup(g, filter) || keptHere(g))", "inGroup(g, filter)"],
-  custnotkept: ['/affiliates/studio.js', "    if (here.has(k)) continue;\n    c.rows = [", "    continue;\n    c.rows = ["],
+  custnotkept: ['/affiliates/studio.js', "    if (here.has(k)) continue;\n    const row = fresh.get(k);", "    continue;\n    const row = fresh.get(k);"],
   custnoundo: ['/affiliates/studio.js', "MANAGE && kept.undo ? btn('Undo'", "false ? btn('Undo'"],
+  keptredacted: ['/affiliates/studio.js', "      .in('customer_key', keptSocial.map((r) => r.customer_key))\n      .or(`email_consent_state.is.null,email_consent_state.not.in.(${HUNT_NEVER.join(',')})`);", "      .in('customer_key', keptSocial.map((r) => r.customer_key));"],
   custkeepnoop: ['/affiliates/studio.js', "    if (n) custKeep(c, changes,", "    if (n) custKeep(c, keys,"],
   custallnarrow: ['/affiliates/studio.js', "if (t === 'all') return q.in('status', ['found', 'below', 'no_count', 'rejected']);", "if (t === 'all') return q.in('status', ['found']);"],
   nothemrpc: ['/affiliates/studio.js', "    must(await db.rpc('affiliate_customer_social_reject', { p_id: id }));\n", ''],
@@ -5761,6 +5763,25 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         R.has(rowsMix['Una Under'] || '', 'Not a fit · Archive', 'a find the press changed is labelled with it');
         R.ok('a Do not contact find the press could not change keeps its own stage, with no Undo', !/Not a fit/.test(rowsMix['Cy Check'] || '') && /Archive/.test(rowsMix['Cy Check'] || '')
           && !(await pg.$('#customersBody [data-act="cust-undo"][data-k="check@buyer.invalid"]')));
+        await pg.close();
+      }
+      // Blake 2026-12-16 on #1768: a kept find is re-read, never shown from a
+      // copy. A customer erased between the page load and the press drops out.
+      {
+        const applyReview = `(a) => { const t = window.__FIXTURE_TABLES__.affiliate_customer_social; let n = 0;
+          for (const r of t) if ((a.p_keys || []).includes(r.customer_key)) { r.review = a.p_review; n += 1; } return n; }`;
+        const pg = await suite.open('/v2/affiliates/index.html', fx({ status: 'done', finished_at: now }), { ready, rpc: { can_manage_affiliate_programs: true, affiliate_customer_social_review: applyReview } });
+        pg.on('pageerror', (e) => errors.push(`customer-kept-erased: ${e.message}`));
+        await toClassic(pg, 'customers');
+        await pg.waitForFunction(() => /Lou Loyal/.test(document.querySelector('#customersBody table')?.textContent || ''), null, { timeout: 5000 });
+        await pg.click('#customersBody [data-act="cust-pick"][data-k="loyal@buyer.invalid"]');
+        await pg.evaluate(() => { const t = window.__FIXTURE_TABLES__.company_customer_profiles; const i = t.findIndex((r) => r.customer_key === 'loyal@buyer.invalid'); t[i] = { ...t[i], email_consent_state: 'redacted' }; });
+        await pg.waitForSelector('#customersBody [data-act="cust-review"][data-s="not_fit"]', { timeout: 5000 });
+        await pg.click('#customersBody [data-act="cust-review"][data-s="not_fit"]');
+        await pg.waitForFunction(() => window.__FIXTURE_TABLES__.affiliate_customer_social.find((r) => r.id === 'cs1')?.review === 'not_fit'
+          && /Not a fit/.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+        await pg.waitForTimeout(400);
+        R.ok('a find whose customer was erased since is not brought back from a kept copy', !/Lou Loyal/.test(await text(pg, '#customersBody')));
         await pg.close();
       }
       // Discovery: a creator pressed Not a fit stays on New, saying so,
