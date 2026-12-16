@@ -34,6 +34,13 @@ export function classify(v, {ownHosts=[]}={}) {
   if(/^(google|googleads|google_ads|adwords)$/.test(s)&&/paid|cpc|ppc/.test(m))return result('Google Ads','Explicit Google paid UTM');
   if(s==='google'&&m==='product_sync')return result('Google Organic Shopping','Google product_sync UTM');
   if(/^(tiktok|tik_tok)$/.test(s)&&/paid|cpc|ppc/.test(m))return result('TikTok Ads','Explicit TikTok paid UTM');
+  // Snapchat. Measured on production 2026-12-16 over the 40,000 most recently fetched orders:
+  // every Snap visit in the journeys carries utm_source=snapchat, utm_medium=paid_social and
+  // sourceType AD -- 68 of them. Without this rule `paid_social` matched the generic paid test
+  // below and they were all filed as `Paid — Other`, while the Snapchat Ads row carried the
+  // spend, so that row showed money out and no revenue. The channel NAME has to be the spend
+  // source's own string ('Snapchat Ads' in SPEND_SOURCES) or the report draws two rows.
+  if(/^(snapchat|snap|snapchat_ads|snapads)$/.test(s)&&/paid|cpc|ppc/.test(m))return result('Snapchat Ads','Explicit Snapchat paid UTM');
   if(/^(bing|microsoft|microsoftads)$/.test(s)&&/paid|cpc|ppc/.test(m))return result('Microsoft Ads','Explicit Microsoft paid UTM');
   if(s==='shopify_email'&&m==='email')return result('Shopify Email','Explicit Shopify email UTM');
   if(/sms/.test(m))return result('SMS — Other','SMS medium; provider not mapped');
@@ -49,6 +56,10 @@ export function classify(v, {ownHosts=[]}={}) {
   if(/google|bing|yahoo|duckduckgo/.test(s+' '+source)||/(^|\.)(google|bing|yahoo)\./.test(host))return result('Search — Unspecified','Search referral without paid or organic source type');
   if(/facebook|instagram|m\.facebook|l\.facebook/.test(s+' '+source+' '+host))return result('Meta Social — Unspecified','Meta referral without evidence separating paid and organic');
   if(/tiktok/.test(s+' '+source+' '+host))return result('TikTok Social — Unspecified','TikTok referral without paid evidence');
+  // A snapchat.com referrer with no UTM at all: six such visits in the same sample, which used
+  // to read as a bare `Referral`. Below the UTM rules on purpose -- a Meta-tagged link shared
+  // through Snapchat (three visits, utm_source=facebook) is still Meta's click.
+  if(/snapchat/.test(s+' '+source+' '+host))return result('Snapchat Social — Unspecified','Snapchat referral without paid evidence');
   if(s&&s!=='unknown'&&s!=='(not set)')return result('Other Tagged','Identified UTM source without a mapped medium');
   if(host)return result('Referral','External referral');
   return result(null,'No usable source evidence');

@@ -134,3 +134,41 @@ console.log('Klaviyo channel checks passed');
   assert.equal(commerceChannelOf(catalog,'2329312'),null,'with no commerce_channel read, an app id falls to the universal defaults');
   assert.equal(commerceChannelOf(catalog,'pos'),'Retail (POS)','and a universal source name still works');
 }
+
+// ── every platform SILO buys on must be classifiable, not just drawable ──────────────
+//
+// Blake, 2026-12-16: "Snapchat not showing revenue". Snapchat Ads was added to SPEND_SOURCES on
+// 2026-12-14 and classify() had no rule for it, so `utm_medium=paid_social` matched the generic
+// paid test and every Snap visit was filed as `Paid — Other`. The Snapchat row then carried the
+// spend with no sales under it -- money out, no revenue, and the checks card blaming its
+// tracking links. The logo guard in silo-attribution-spend.test.mjs pins the MARK for each spend
+// platform; this pins the CHANNEL, which is the half that decides the money.
+//
+// Each tagging below is the real one, read off production: the 40,000 most recently fetched
+// orders for the largest store, counted per utm_source/utm_medium pair.
+{
+  const {SPEND_SOURCES}=await import('../../v2/silo-attribution-spend.js');
+  const TAGGING={
+    'Meta Ads':{utmParameters:{source:'facebook',medium:'paid_social'}},         // 898 orders
+    'Google Ads':{utmParameters:{source:'google',medium:'cpc'}},                 // 556 orders
+    'TikTok Ads':{utmParameters:{source:'tiktok',medium:'paid'}},                //   8 orders
+    'Snapchat Ads':{utmParameters:{source:'snapchat',medium:'paid_social'}},     //  12 orders, 68 visits
+    'Redo Email':{utmParameters:{source:'redo',medium:'email'}},                 // 763 orders
+    'Redo SMS':{utmParameters:{source:'redo',medium:'sms'}},                     // 548 orders
+  };
+  for(const [channel,visit] of Object.entries(TAGGING)){
+    assert.equal(classify(visit).channel,channel,`${channel} must classify under its own spend-row name`);
+  }
+  // A spend platform with no tagging here is a row that can show money and never revenue, so the
+  // set is pinned: adding one to SPEND_SOURCES forces either a rule and a fixture, or a named
+  // exemption with a reason.
+  const unclassifiable=['Klaviyo SMS (flows)']; // spend is flows only; classify() credits all Klaviyo SMS to 'Klaviyo SMS'.
+  const missing=SPEND_SOURCES.map(s=>s.channel).filter(c=>!TAGGING[c]);
+  assert.deepEqual([...new Set(missing)].sort(),unclassifiable.sort(),'a spend platform gained or lost its classify() rule');
+  // And the rules stay in the right order: an explicit Meta tag on a link shared through
+  // Snapchat is still Meta's click, not Snapchat's.
+  assert.equal(classify({utmParameters:{source:'facebook',medium:'paid'},referrerUrl:'https://www.snapchat.com/'}).channel,'Meta Ads');
+  assert.equal(classify({source:'https://snapchat.com/',referrerUrl:'https://snapchat.com/'}).channel,'Snapchat Social — Unspecified');
+  // The generic bucket still exists for a platform SILO does not buy on.
+  assert.equal(classify({utmParameters:{source:'rokt',medium:'paid'}}).channel,'Paid — Other');
+}

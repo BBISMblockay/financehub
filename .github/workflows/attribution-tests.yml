@@ -239,6 +239,19 @@ jobs:
             'node --test scripts/tests/silo-attribution-overview.test.mjs'
           run dayignorestop v2/silo-attribution-report.js 's@,{stop:stopped,budget}@@' \
             'node scripts/tests/silo-attribution-report.test.mjs'
+          # Snapchat classified as nobody: the spend row carries money and the revenue goes to
+          # `Paid — Other`, which is "Snapchat not showing revenue".
+          run snapchatunmapped v2/silo-attribution-model.js \
+            "s@  if(/\^(snapchat|snap|snapchat_ads|snapads)\$/.test(s)@  if(false\&\&/^(snapchat|snap|snapchat_ads|snapads)$/.test(s)@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # Credited under a name the spend row does not use: two rows, each with half the story.
+          run snapchatwrongname v2/silo-attribution-model.js \
+            "s@result('Snapchat Ads','Explicit Snapchat paid UTM')@result('Snapchat','Explicit Snapchat paid UTM')@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # A snapchat.com referrer with no UTM back to a bare Referral.
+          run snapchatreferral v2/silo-attribution-model.js \
+            "s@  if(/snapchat/.test(s+' '+source+' '+host))@  if(false\&\&/snapchat/.test(s+' '+source+' '+host))@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
           # A spend platform with no logo: the Channels row draws the bullet fallback, which is
           # what Blake saw for Snapchat Ads.
           run nosnapmark v2/silo-attribution-visuals.js \
