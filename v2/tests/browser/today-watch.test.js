@@ -52,6 +52,16 @@ const MUTATIONS = {
   baselabel: ['/today-canvas.js', "if (rows.some(function (r) { return num(r.last_year) !== null; })) lg.appendChild(el('span', 'tc-legend-ly', base));", "if (rows.some(function (r) { return num(r.last_year) !== null; })) lg.appendChild(el('span', 'tc-legend-ly', 'same week last year'));"],
   // A cold first read that times out is reported as unreadable.
   noretry: ['/today-canvas.js', "    if (r.error && /statement timeout/i.test(r.error.message || '')) r = await S.db.rpc('chat_run_readonly_query', { query: query, p_offset: 0 });\n", ''],
+  // Day to day: stake alone decides the lead again.
+  nonovelty: ['/today-canvas.js', "    return typeof n === 'number' && isFinite(n) ? n : 1;", '    return 1;'],
+  // A story that already led unchanged keeps leading.
+  noledhalving: ['/today-loop.js', '    return 0.3 * Math.pow(0.5, led);', '    return 0.3;'],
+  // Leading today counts against it at once, so the lead flips on a re-read.
+  leadflip: ['/today-loop.js', "    var led = Math.max(0, cur.l - (cur.ld === today() ? 1 : 0));", '    var led = cur.l;'],
+  // What moved before this visit is not shown.
+  nosince: ['/today-canvas.js', '    if (since) foot.appendChild(since);\n', ''],
+  // An unchanged story does not say since when.
+  nounchanged: ['/today-canvas.js', '        c.appendChild(u);\n', ''],
   noreload: ['/today-canvas.js', "    status(areaLabel(o.area_key) + ' is watched now.', 'success');\n    await reload();", "    status(areaLabel(o.area_key) + ' is watched now.', 'success');"],
 };
 const MUT = process.env.TODAY_WATCH_MUTATION || '';
@@ -108,6 +118,12 @@ const ANSWERS = (args) => {
   if (s.includes('DOWNTEST')) {
     return [['Nov 23', 104, 100], ['Nov 30', 98, 101], ['Dec 7', 70, 100]]
       .map((r) => ({ label: r[0], value: r[1], last_year: r[2], base_label: '4-week average', fired: r[1] <= 0.8 * r[2] }));
+  }
+  if (s.includes('BIGSTORY')) {
+    return [{ headline: 'Big story.', stake_usd: 100000, stake_label: '$100,000', watch: 'w-big', open_href: '/v2/inventory.html', day: '2026-12-07', value: 1, last_year: 1 }];
+  }
+  if (s.includes('SMALLSTORY')) {
+    return [{ headline: 'Smaller story.', stake_usd: 60000, stake_label: '$60,000', watch: 'w-small', open_href: '/v2/sales.html', day: '2026-12-07', value: 1, last_year: 1 }];
   }
   if (s.includes('COLDTEST')) {
     window.__cold = (window.__cold || 0) + 1;
@@ -342,6 +358,73 @@ const ringArea = (k) => `.tr-ring [data-area="${k}"]`;
     R.ok('never "+-"', !seo.includes('+-'), seo);
     R.has(await text(p8, '[data-backtest="seo.clicks_drop"] .tc-legend'), '4-week average');
     await p8.close();
+
+    // ── 8: day to day ─────────────────────────────────────────────────
+    const lead = (page) => page.evaluate(() => { const n = document.querySelector('[data-head] [data-check]'); return n ? n.getAttribute('data-check') : null; });
+    const T9 = () => {
+      const t = BASE();
+      t.silo_today_checks[0].query = "select 'BIGSTORY' as m from t where company_entity_id = {{company}}";
+      t.silo_today_checks[1].query = "select 'SMALLSTORY' as m from t where company_entity_id = {{company}}";
+      return t;
+    };
+    // What this person saw before: per check, the value (as its digest), hours ago, days it led and when it last led.
+    const visit = async (tables, seen) => {
+      const p = await suite.open('/v2/today.html', tables, { cachedCompany: CO, ready: READY, rpc: RPC });
+      if (seen) {
+        await p.evaluate(([co, seen]) => {
+          const day = (n) => { const d = new Date(Date.now() - n * 864e5); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); };
+          const m = {};
+          Object.entries(seen).forEach(([k, v]) => { m[k] = { d: window.SiloTodayLoop._digest(v.w), t: Date.now() - v.h * 3600e3, l: v.l || 0, ld: v.ld === undefined ? '' : day(v.ld) }; });
+          localStorage.setItem('silo.today.canvas.seen.v1', JSON.stringify({ [co]: m }));
+        }, [CO.id, seen]);
+        await p.reload();
+        await until(p, () => !!document.querySelector('[data-clock]') && /^Read /.test(document.querySelector('[data-clock]').textContent), null, 8000);
+      }
+      await until(p, () => !!document.querySelector('[data-head] [data-check]'), null, 8000);
+      return p;
+    };
+
+    R.test('first visit: the biggest stake leads', async () => {});
+    const d1 = await visit(T9(), null);
+    R.eq(await lead(d1), 'stock.runway');
+    await d1.close();
+
+    R.test('seen yesterday and unchanged: says since when, and the bigger stake still leads', async () => {});
+    const d2 = await visit(T9(), { 'stock.runway': { w: 'w-big', h: 30 }, 'sales.pace': { w: 'w-small', h: 30 } });
+    R.eq(await lead(d2), 'stock.runway');
+    R.has(await text(d2, '[data-head] [data-unchanged]'), 'Unchanged since');
+    R.test('the story it led with stays the lead for the rest of the visit', async () => {});
+    await d2.evaluate(() => window.SiloToday.refresh());
+    await d2.waitForTimeout(300);
+    R.eq(await lead(d2), 'stock.runway', 'no flip on a re-read');
+    await d2.close();
+
+    R.test('a story that already led unchanged hands the lead on', async () => {});
+    const d3 = await visit(T9(), { 'stock.runway': { w: 'w-big', h: 30, l: 1, ld: 1 }, 'sales.pace': { w: 'w-small', h: 30 } });
+    R.eq(await lead(d3), 'sales.pace', '100,000 x 0.15 under 60,000 x 0.3');
+    await d3.close();
+
+    R.test('what moved since the last visit leads, and is one press away', async () => {});
+    const d4 = await visit(T9(), { 'stock.runway': { w: 'w-big', h: 30 }, 'sales.pace': { w: 'w-small-old', h: 30 } });
+    R.eq(await lead(d4), 'sales.pace', 'moved beats a bigger story already seen');
+    R.has(await text(d4, '[data-since]'), 'Sales moved');
+    await shot(d4, 'since');
+    R.eq(await d4.locator('[data-head] [data-unchanged]').count(), 0, 'a moved story never says unchanged');
+    await press(d4, '[data-head] .tc-nav [aria-label="Next"]');
+    await until(d4, () => document.querySelector('[data-head] [data-check]').getAttribute('data-check') === 'stock.runway');
+    await press(d4, '[data-since-key="sales.pace"]');
+    await until(d4, () => document.querySelector('[data-head] [data-check]').getAttribute('data-check') === 'sales.pace');
+    R.ok('the chip brings it back to the centre', true);
+    await d4.close();
+
+    R.test('a story new since the last visit, and one gone quiet, are named', async () => {});
+    const t9g = T9();
+    t9g.silo_today_checks[0].query = "select 'STOCKCHK' as m from t where company_entity_id = {{company}}";
+    const d5 = await visit(t9g, { 'stock.runway': { w: 'w-big', h: 30 } });
+    const since = await text(d5, '[data-since]');
+    R.has(since, 'Sales fired');
+    R.has(since, 'Stock went quiet');
+    await d5.close();
   } catch (e) {
     R.ok('suite ran without throwing', false, String((e && e.stack) || e));
   } finally {
