@@ -9,6 +9,7 @@ on:
       - 'v2/tests/browser/*attribution*'
       - 'supabase/migrations/*attribution*'
       - 'supabase/migrations/*order_lines_product_type_index*'
+      - 'supabase/migrations/*order_lines_title_in_index*'
       - 'supabase/verify_v2_schema.d/order_lines_product_type_index.sql'
       - 'v2/tests/unit/marketing-suite-ux.test.js'
       - '.github/workflows/*attribution*'
@@ -59,7 +60,7 @@ jobs:
           # tab's journey map and must fail the suite that claims it. The map is read-only
           # arithmetic over journeys the page already decoded, so a wrong cut of it is silent:
           # a picture that is merely plausible.
-          run(){ cp "$2" /tmp/orig.js; sed -i "$3" "$2"; if node scripts/tests/silo-attribution-journey-map.test.mjs >/tmp/mutation.log 2>&1; then echo "MUTATION $1 PASSED"; fail=1; else echo "mutation $1 caught"; fi; cp /tmp/orig.js "$2"; }
+          run(){ cp "$2" /tmp/orig.js; sed -i "$3" "$2"; if cmp -s "$2" /tmp/orig.js; then echo "MUTATION $1 MATCHED NOTHING"; fail=1; cp /tmp/orig.js "$2"; return; fi; if node scripts/tests/silo-attribution-journey-map.test.mjs >/tmp/mutation.log 2>&1; then echo "MUTATION $1 PASSED"; fail=1; else echo "mutation $1 caught"; fi; cp /tmp/orig.js "$2"; }
           # A lane timed from the channel's FIRST visit, not its last, makes every returning
           # channel look slow and swaps the quickest/slowest callouts.
           run lanefirsttouch v2/silo-attribution-journey-map.js 's/for(const t of j.touches)lastSeen.set(t.channel,j.created-t.time);/for(const t of j.touches)if(!lastSeen.has(t.channel))lastSeen.set(t.channel,j.created-t.time);/'
@@ -99,7 +100,7 @@ jobs:
         run: |
           set -u
           fail=0
-          run(){ cp "$2" /tmp/orig.js; sed -i "$3" "$2"; if node --test scripts/tests/silo-attribution-pool.test.mjs >/tmp/mutation.log 2>&1; then echo "MUTATION $1 PASSED"; fail=1; else echo "mutation $1 caught"; fi; cp /tmp/orig.js "$2"; }
+          run(){ cp "$2" /tmp/orig.js; sed -i "$3" "$2"; if cmp -s "$2" /tmp/orig.js; then echo "MUTATION $1 MATCHED NOTHING"; fail=1; cp /tmp/orig.js "$2"; return; fi; if node --test scripts/tests/silo-attribution-pool.test.mjs >/tmp/mutation.log 2>&1; then echo "MUTATION $1 PASSED"; fail=1; else echo "mutation $1 caught"; fi; cp /tmp/orig.js "$2"; }
           # Back to lock-step waves: correct, in order, under the cap, and idle for as long as
           # each wave's slowest request takes. That is the fault this file exists to fix.
           run lockstep v2/silo-attribution-pool.js \
@@ -110,7 +111,10 @@ jobs:
             's@{length:Math.max(1,Math.min(limit,items.length))}@{length:items.length}@'
           # Results in FINISHING order silently reorder the period: the ledger and the journey
           # read both concatenate these into one report.
-          run finishorder v2/silo-attribution-pool.js 's@out\[i\]=await work(items\[i\],i);@out[done]=await work(items[i],i);@'
+          # (The sed must track this line: #1741 added the third argument and the old pattern
+          # became a silent no-op, so the mutation reported PASSED on a suite that never changed.)
+          run finishorder v2/silo-attribution-pool.js \
+            's@out\[i\]=await work(items\[i\],i,@out[done]=await work(items[i],i,@'
           # Progress counted on STARTS tells the person 31 of 31 days are read while four are
           # still in flight.
           run startprogress v2/silo-attribution-pool.js 's@onDone?.(done,items.length);@onDone?.(next,items.length);@'
@@ -158,7 +162,7 @@ jobs:
         run: |
           set -u
           fail=0
-          run(){ cp "$2" /tmp/orig.js; sed -i "$3" "$2"; if node --test scripts/tests/silo-attribution-next-checks.test.mjs >/tmp/mutation.log 2>&1; then echo "MUTATION $1 PASSED"; fail=1; else echo "mutation $1 caught"; fi; cp /tmp/orig.js "$2"; }
+          run(){ cp "$2" /tmp/orig.js; sed -i "$3" "$2"; if cmp -s "$2" /tmp/orig.js; then echo "MUTATION $1 MATCHED NOTHING"; fail=1; cp /tmp/orig.js "$2"; return; fi; if node --test scripts/tests/silo-attribution-next-checks.test.mjs >/tmp/mutation.log 2>&1; then echo "MUTATION $1 PASSED"; fail=1; else echo "mutation $1 caught"; fi; cp /tmp/orig.js "$2"; }
           # Advice on a period with too few orders, or too little visit history, is the one
           # failure mode that cannot be spotted by reading the card.
           run nocoverageblock v2/silo-attribution-next-checks.js 's@  if(eligible<MIN_ELIGIBLE||share<MIN_COVERAGE){@  if(false){@'
@@ -193,7 +197,7 @@ jobs:
         run: |
           set -u
           fail=0
-          run(){ cp "$2" /tmp/orig.js; sed -i "$3" "$2"; if $4 >/tmp/mutation.log 2>&1; then echo "MUTATION $1 PASSED"; fail=1; else echo "mutation $1 caught"; fi; cp /tmp/orig.js "$2"; }
+          run(){ cp "$2" /tmp/orig.js; sed -i "$3" "$2"; if cmp -s "$2" /tmp/orig.js; then echo "MUTATION $1 MATCHED NOTHING"; fail=1; cp /tmp/orig.js "$2"; return; fi; if $4 >/tmp/mutation.log 2>&1; then echo "MUTATION $1 PASSED"; fail=1; else echo "mutation $1 caught"; fi; cp /tmp/orig.js "$2"; }
           # The journeys batch back outside the retry.
           run journeysnoretry v2/silo-attribution-overview.js \
             's@await retrying(@await (async f=>f())(@' \
@@ -206,6 +210,20 @@ jobs:
           run daynoretry v2/silo-attribution-report.js \
             's@await retrying(@await (async f=>f())(@' \
             'node scripts/tests/silo-attribution-report.test.mjs'
+          # The title back out of the index-only scan and into a per-order probe: correct, and
+          # 8,704ms for a 30-day category plus a title on the largest store.
+          run titleprobe v2/silo-attribution-product-scope.js \
+            's@and ${categoryPredicate}${titlePredicate ? `@and ${categoryPredicate}${false ? `@' \
+            'node scripts/tests/silo-attribution-product-scope.test.mjs'
+          # The superseded index left in place: a second index on every synced line that answers
+          # nothing the new one does not.
+          run keepoldindex supabase/migrations/20261215220000_order_lines_title_in_index.sql \
+            's@^drop index if exists@-- drop index if exists@' \
+            'node scripts/tests/silo-attribution-product-scope-database.test.mjs'
+          # `title` dropped from the index: the filter goes back to the table per order again.
+          run notitleinindex supabase/migrations/20261215220000_order_lines_title_in_index.sql \
+            's@  include (title);@  ;@' \
+            'node scripts/tests/silo-attribution-product-scope-database.test.mjs'
           # And the product match, which is one statement near 1.7s on the largest category.
           run matchnoretry v2/silo-attribution-product-scope.js \
             's@await retrying(@await (async f=>f())(@' \
@@ -242,6 +260,11 @@ jobs:
       - name: Install Chromium
         working-directory: v2/tests
         run: npx playwright install --with-deps chromium
+      # Five mutations below are checked with the PGlite suite, which lives in another
+      # package. Without this the suite dies on a missing module, exits non-zero, and every
+      # one of them reports "caught" whatever the source says -- which is how paddedoption's
+      # sed went stale unnoticed after #1737's review cycle 2 reworded the line it targets.
+      - run: npm ci --prefix scripts/tests/finance-db
       - run: node v2/tests/browser/silo-attribution-overview.test.js
       - run: node v2/tests/browser/silo-attribution-ai-summary.test.js
       # Each mutation breaks one of the 2026-12-07 streamline's guarantees and
@@ -250,7 +273,7 @@ jobs:
         run: |
           set -u
           fail=0
-          run(){ cp "$2" /tmp/orig.js; sed -i "$3" "$2"; \
+          run(){ cp "$2" /tmp/orig.js; sed -i "$3" "$2"; if cmp -s "$2" /tmp/orig.js; then echo "MUTATION $1 MATCHED NOTHING"; fail=1; cp /tmp/orig.js "$2"; return; fi; \
             if node "$4" >/tmp/mutation.log 2>&1; then echo "MUTATION $1 PASSED"; fail=1; else echo "mutation $1 caught"; fi; \
             cp /tmp/orig.js "$2"; }
           run loadedflag v2/silo-attribution-ai-summary.js \
@@ -372,12 +395,18 @@ jobs:
           run categoryperiodfirst v2/silo-attribution-product-scope.js \
             's@  if (!cat) {@  if (true) {@' \
             scripts/tests/silo-attribution-product-scope.test.mjs
-          # ---- Review cycle 1 on #1737 -----------------------------------------------------
-          # The range gate dropped for anything carrying a category: with a title riding along,
-          # the title is checked once per order the category left, so a broad category over a
-          # year reaches the 8s ceiling instead of being refused.
+          # ---- Review cycle 1 on #1737, re-aimed by 20261215220000 -------------------------
+          # The gate the two mutations below pin used to ride on "anything carrying a category",
+          # because a title over a category was checked once per order the category left. With
+          # `title` in the index (20261215220000) that probe is gone and the category shapes are
+          # ungated ON PURPOSE -- see `titleprobe`, which fails if the probe comes back. What is
+          # still gated is the TITLE-ONLY path, the one that really does pay a probe per order
+          # in the range, so that is what these now guard.
+          #
+          # The period CTE left ungated on the title-only path: a year (336,131 ledger entries,
+          # measured 40.5s) runs the per-order probe instead of being refused in 212ms.
           run gatedropsontitle v2/silo-attribution-product-scope.js \
-            's@  const gated = Boolean(q);@  const gated = false;@' \
+            's@with \${size}, \${period(true)}@with \${size}, \${period(false)}@' \
             scripts/tests/silo-attribution-product-scope.test.mjs
           # A category that matched NOTHING told the person to "narrow the search": array_agg
           # over no rows is NULL, the same shape as an answer too big to carry.
@@ -387,7 +416,7 @@ jobs:
           # A padded type offered as an option: it comes back trimmed and matches nothing --
           # the same fault as the catalogue's wording, from the other end.
           run paddedoption v2/silo-attribution-product-scope.js \
-            's@where product_type is not null and product_type = btrim(product_type) and product_type@where product_type is not null and product_type@' \
+            's@^  and product_type !~ .*@@' \
             scripts/tests/silo-attribution-product-scope-database.test.mjs
           # ---- Review cycle 2 on #1737 -----------------------------------------------------
           # The padding guard narrowed to btrim's whitespace: trim() also strips a tab, a
@@ -395,10 +424,11 @@ jobs:
           run btrimonly v2/silo-attribution-product-scope.js \
             's@  and product_type !~ .*@  and product_type = btrim(product_type)@' \
             scripts/tests/silo-attribution-product-scope-database.test.mjs
-          # The gate taken off the LINES cte: a refused range still scans the whole category
-          # (345,549 index entries for one type) before the query can answer too_wide.
+          # The refusal not reported: the period CTE is still gated, so a wide range matches
+          # nothing, but `too_wide` comes back false and the page reads a skipped join as "no
+          # orders have that product" instead of "shorten the date range".
           run scanbeforerefusal v2/silo-attribution-product-scope.js \
-            "s@    and \${categoryPredicate}\${gated ? \`@    and \${categoryPredicate}\${false ? \`@" \
+            "s@(select n from size) > \${MAX_PERIOD_ORDERS}\`)@false\`)@" \
             scripts/tests/silo-attribution-product-scope.test.mjs
           # A category list that arrives after the store changed, drawn anyway.
           run stalelist v2/silo-attribution-report.js \
