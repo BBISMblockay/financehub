@@ -3,13 +3,14 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>SILO · PO builder</title>
+  <title>SILO · PO Builder</title>
   <link rel="stylesheet" href="beacon.css" />
   <link rel="stylesheet" href="silo-brand.css" />
   <link rel="stylesheet" href="beacon-mirrors-unified.css" />
   <link rel="stylesheet" href="v2-mobile.css" />
   <link rel="stylesheet" href="purchasing-suite.css" />
   <link rel="stylesheet" href="po-workbench.css" />
+  <link rel="stylesheet" href="po-builder-shell.css" />
   <script src="v2-shell.js" defer></script>
   <script src="../pages/config.js"></script>
   <script src="../pages/po-costing-lib.js"></script>
@@ -20,17 +21,6 @@
   <script src="purchasing-suite.js"></script>
   <script src="silo-chrome.js"></script>
   <style>
-    /* The header, KPI band and their sub-lines are Beacon's own sizes here,
-       as on the Purchasing overview. They used to be shrunk and the
-       sub-lines hidden, which left this page looking like a different
-       product from the rest of the suite -- and left the delta lines the
-       page still writes (kpiUnitsSub, costingPhaseMeta) invisible. */
-
-    /* Header collapse */
-    .po-header-card--collapsed .bcn-card-body { display: none; }
-    #btnToggleHeader { color: rgba(255,255,255,.7); border-color: rgba(255,255,255,.2); font-size: 11px; height: 28px; padding: 0 10px; }
-    #btnToggleHeader:hover { color: #fff; background: rgba(255,255,255,.1); }
-
     /* What the shipments say about arrival, beside the planned date. */
     .po-arrival-hint { margin-top: 4px; font-size: 10px; line-height: 1.4; color: var(--bcn-ink-3); }
     .po-arrival-hint--late { color: var(--bcn-warn); }
@@ -42,12 +32,7 @@
       <header class="bcn-header">
         <div style="flex:1;min-width:0;">
           <h1 class="bcn-header-title">PO Builder</h1>
-          <p class="bcn-header-sub">Write a purchase order and its lines.</p>
         </div>
-        <!-- The cross-tab links that used to sit here (REPORT, LANDED COST)
-             are gone: the suite strip above is the way across. #btnCosting
-             stays, moved into the PO card below, because it is not a tab --
-             it carries ?po_id= to the open PO. -->
         <div class="bcn-header-actions">
           <button id="btnTogglePoDrawer" class="bcn-btn bcn-btn--ghost" type="button">PO list <span class="bcn-pill bcn-pill--accent" id="poCount">0</span></button>
           <button id="btnPriorFob" class="bcn-btn bcn-btn--ghost" type="button" title="Apply prior FOB by SKU">Prior FOB</button>
@@ -58,52 +43,58 @@
 
       <div class="bcn-status" id="poStatus" hidden></div>
 
-      <section class="bcn-kpi-band" aria-label="PO totals">
-        <div class="bcn-kpi">
-          <div class="bcn-kpi-label">TOTAL UNITS</div>
-          <div class="bcn-kpi-value bcn-mono" id="kpiUnits">0</div>
-          <div class="bcn-kpi-delta bcn-mono" id="kpiUnitsSub">—</div>
+      <!-- One bar for the open PO: who it is, what it adds up to, what you can
+           do to it. It carries every id the KPI band, the filter bar and the
+           dark card header carried, so no script changed. -->
+      <section class="po-bar" aria-label="Open purchase order">
+        <div class="po-bar-id">
+          <h2 id="detailTitle">No PO selected</h2>
+          <div class="po-bar-meta">
+            <span class="po-bar-v" id="ctxFactory">—</span>
+            <span class="po-bar-sep">·</span>
+            <span class="po-bar-v" id="ctxBucket">—</span>
+            <span class="po-bar-sep">·</span>
+            <span>Req ship <span class="po-bar-v" id="ctxShip">—</span></span>
+            <span id="detailStatusWrap"></span>
+            <span id="arrivalFromShipments" class="po-arrival-hint" hidden></span>
+            <span hidden id="ctxPoName">—</span>
+            <span hidden id="ctxLineMeta">0 lines</span>
+          </div>
         </div>
-        <div class="bcn-kpi">
-          <div class="bcn-kpi-label">RETAIL VALUE</div>
-          <div class="bcn-kpi-value bcn-mono" id="kpiRetail">$0.00</div>
-          <div class="bcn-kpi-delta bcn-mono" id="kpiRetailSub">Extended retail</div>
-        </div>
-        <div class="bcn-kpi">
-          <div class="bcn-kpi-label">FOB COST</div>
-          <div class="bcn-kpi-value bcn-mono" id="kpiCost">$0.00</div>
-          <div class="bcn-kpi-delta bcn-mono" id="kpiCostSub">Estimated FOB</div>
-        </div>
-        <div class="bcn-kpi">
-          <div class="bcn-kpi-label">LANDED (SAVED)</div>
-          <div class="bcn-kpi-value bcn-mono" id="kpiLanded">—</div>
-          <div class="bcn-kpi-delta" id="costingPhaseMeta">Open landed cost after lines</div>
-        </div>
-      </section>
 
-      <section class="bcn-filter-bar" aria-label="Active PO">
-        <div class="bcn-filter">
-          <span class="bcn-filter-k">PO</span>
-          <span class="bcn-filter-v" id="ctxPoName">—</span>
+        <div class="po-bar-stats">
+          <div class="po-bar-stat">
+            <span class="k">Units</span>
+            <span class="v" id="kpiUnits">0</span>
+            <span class="s" id="kpiUnitsSub">—</span>
+          </div>
+          <div class="po-bar-stat">
+            <span class="k">Retail</span>
+            <span class="v" id="kpiRetail">$0.00</span>
+            <span class="s">&nbsp;</span>
+          </div>
+          <div class="po-bar-stat">
+            <span class="k">FOB</span>
+            <span class="v" id="kpiCost">$0.00</span>
+            <span class="s">&nbsp;</span>
+          </div>
+          <div class="po-bar-stat">
+            <span class="k">Landed</span>
+            <span class="v" id="kpiLanded">—</span>
+            <span class="s" id="costingPhaseMeta">—</span>
+          </div>
         </div>
-        <div class="bcn-filter">
-          <span class="bcn-filter-k">FACTORY</span>
-          <span class="bcn-filter-v" id="ctxFactory">—</span>
-        </div>
-        <div class="bcn-filter">
-          <span class="bcn-filter-k">REQ SHIP</span>
-          <span class="bcn-filter-v" id="ctxShip">—</span>
-        </div>
-        <div class="bcn-filter">
-          <span class="bcn-filter-k">BUCKET</span>
-          <span class="bcn-filter-v" id="ctxBucket">—</span>
-        </div>
-        <div class="bcn-filter-meta">
-          <span id="ctxLineMeta">0 lines</span> · <span id="detailStatusWrap"></span>
+
+        <div class="po-bar-actions">
+          <button id="btnToggleHeader" class="bcn-btn bcn-btn--ghost" type="button" title="The PO's own fields">Edit details</button>
+          <a id="btnCosting" class="bcn-btn bcn-btn--ghost" href="/v2/po-costing.html">Landed cost</a>
+          <button id="btnGeneratePdf" class="bcn-btn bcn-btn--ghost" type="button" disabled>PDF</button>
+          <button id="btnDuplicatePO" class="bcn-btn bcn-btn--ghost" type="button" disabled>Duplicate</button>
         </div>
       </section>
 
       <div id="poDrawerBackdrop" class="po-drawer-backdrop" aria-hidden="true"></div>
+      <div id="poHeaderBackdrop" class="po-header-backdrop" aria-hidden="true"></div>
       <aside id="poDrawer" class="po-drawer" aria-label="Purchase orders" aria-hidden="true">
         <div class="po-drawer-head">
           <span class="po-drawer-label">PURCHASING</span>
@@ -131,15 +122,10 @@
 
       <div class="po-builder-main">
         <section class="bcn-card po-header-card">
-          <header class="bcn-card-header bcn-card-header--dark">
-            <span class="bcn-pill bcn-pill--dark">HEADER</span>
-            <h2 id="detailTitle">No PO selected</h2>
+          <header class="bcn-card-header">
+            <h2>PO details</h2>
             <div style="flex:1"></div>
-            <a id="btnCosting" class="bcn-btn bcn-btn--ghost bcn-btn--mono" href="/v2/po-costing.html" style="color:#fff;border-color:rgba(255,255,255,.2);">LANDED COST</a>
-            <button id="btnToggleHeader" class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" title="Toggle header fields">▲ COLLAPSE</button>
-            <button id="btnSaveHeader" class="bcn-btn bcn-btn--primary bcn-btn--mono" type="button" disabled>SAVE</button>
-            <button id="btnGeneratePdf" class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" disabled style="color:#fff;border-color:rgba(255,255,255,.2);">PDF</button>
-            <button id="btnDuplicatePO" class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" disabled style="color:#fff;border-color:rgba(255,255,255,.2);">DUPLICATE</button>
+            <button id="btnCloseHeader" class="bcn-btn bcn-btn--ghost" type="button" aria-label="Close">Close</button>
           </header>
           <div class="bcn-card-body">
             <div class="po-fields-grid">
@@ -162,10 +148,6 @@
               <div class="bcn-field-group">
                 <label class="bcn-label">Expected arrival</label>
                 <input id="expectedArrivalDate" class="bcn-field bcn-field--mono" type="date" />
-                <!-- What the shipments logged on this PO say, from v_po_arrival
-                     through v_po_header_summary. Read-only on purpose: this
-                     field stays the PLAN, and the gap is the signal. -->
-                <div id="arrivalFromShipments" class="po-arrival-hint" hidden></div>
               </div>
               <div class="bcn-field-group">
                 <label class="bcn-label">Date bucket</label>
@@ -192,20 +174,20 @@
             </div>
           </div>
           <footer class="bcn-card-foot">
-            <button id="btnAddCatalogLine" class="bcn-btn bcn-btn--mono" type="button" disabled>CATALOG LINE</button>
-            <button id="btnBulkSku" class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" disabled>BULK SKU</button>
-            <button id="btnImportLines" class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" disabled>IMPORT</button>
-            <button id="btnAddManualLine" class="bcn-btn bcn-btn--ghost bcn-btn--mono" type="button" disabled>MANUAL LINE</button>
+            <button id="btnSaveHeader" class="bcn-btn bcn-btn--primary" type="button" disabled>Save</button>
           </footer>
         </section>
 
         <section class="bcn-card po-lines-card">
           <header class="bcn-card-header">
-            <span class="bcn-pill bcn-pill--accent">MATRIX</span>
-            <h2>PO lines</h2>
-            <span class="bcn-card-meta" id="linesCardMeta">Auto-save on edit · save button is backup</span>
-            <div style="flex:1"></div>
-            <span class="bcn-card-meta">Sort · click column headers</span>
+            <h2>Lines</h2>
+            <span class="bcn-card-meta" id="linesCardMeta"></span>
+            <div class="po-lines-toolbar">
+              <button id="btnAddCatalogLine" class="bcn-btn bcn-btn--primary" type="button" disabled>+ Catalog line</button>
+              <button id="btnBulkSku" class="bcn-btn bcn-btn--ghost" type="button" disabled>Bulk SKU</button>
+              <button id="btnImportLines" class="bcn-btn bcn-btn--ghost" type="button" disabled>Import</button>
+              <button id="btnAddManualLine" class="bcn-btn bcn-btn--ghost" type="button" disabled>Manual</button>
+            </div>
           </header>
           <div class="bcn-matrix-scroll">
             <table class="bcn-table po-lines-table">
@@ -226,6 +208,15 @@
                 </tr>
               </thead>
               <tbody id="linesTbody"></tbody>
+              <tfoot hidden id="linesTfoot">
+                <tr>
+                  <td colspan="8" id="footLabel">Total</td>
+                  <td class="po-line-num-cell" id="footUnits">0</td>
+                  <td class="po-line-num-cell" id="footRetail">$0.00</td>
+                  <td></td>
+                  <td></td>
+                </tr>
+              </tfoot>
             </table>
           </div>
         </section>
@@ -379,8 +370,14 @@
     function num(v){ const n=Number(String(v ?? '').replace(/[^0-9.-]/g,'')); return Number.isFinite(n) ? n : 0; }
 
     const headerCard = document.querySelector('.po-header-card');
-    function collapseHeader(){ headerCard.classList.add('po-header-card--collapsed'); if(el.btnToggleHeader) el.btnToggleHeader.textContent='▼ EDIT'; }
-    function expandHeader(){ headerCard.classList.remove('po-header-card--collapsed'); if(el.btnToggleHeader) el.btnToggleHeader.textContent='▲ COLLAPSE'; }
+    headerCard.classList.add('po-header-card--collapsed');
+    function syncHeaderBackdrop(){
+      const back=document.getElementById('poHeaderBackdrop');
+      const open=!headerCard.classList.contains('po-header-card--collapsed');
+      if(back){ back.classList.toggle('is-open',open); back.setAttribute('aria-hidden',open?'false':'true'); }
+    }
+    function collapseHeader(){ headerCard.classList.add('po-header-card--collapsed'); if(el.btnToggleHeader) el.btnToggleHeader.textContent='Edit details'; syncHeaderBackdrop(); }
+    function expandHeader(){ headerCard.classList.remove('po-header-card--collapsed'); if(el.btnToggleHeader) el.btnToggleHeader.textContent='Close details'; syncHeaderBackdrop(); }
 
     function currentFormData(){
       return { po_name: el.poName.value.trim() || null, factory_id: el.factoryId.value || null, order_date: el.orderDate.value || null, req_ship_date: el.reqShipDate.value || null, expected_arrival_date: el.expectedArrivalDate.value || null, date_bucket: el.dateBucket.value.trim() || null, status: el.status.value || 'Draft', wholesale_triggered: !!el.wholesaleTriggered.checked, is_new_product_po: !!el.isNewProductPO.checked, notes: el.notes.value.trim() || null, internal_notes: el.internalNotes.value.trim() || null };
@@ -565,9 +562,10 @@
       const slipText = slip == null || !Number.isFinite(slip)
         ? ''
         : slip === 0 ? ' · on plan'
-        : slip > 0 ? ` · ${slip} day${slip === 1 ? '' : 's'} later than planned`
-        : ` · ${Math.abs(slip)} day${Math.abs(slip) === 1 ? '' : 's'} earlier than planned`;
-      hint.textContent = `Shipments say ${po.current_eta}${slipText} (${count} shipment${count === 1 ? '' : 's'} logged). This field stays the plan.`;
+        : slip > 0 ? ` · +${slip}d`
+        : ` · −${Math.abs(slip)}d`;
+      hint.textContent = `Shipments say ${po.current_eta}${slipText}`;
+      hint.title = `${count} shipment${count === 1 ? '' : 's'} logged. The expected arrival field stays the plan.`;
       hint.hidden = false;
       hint.classList.toggle('po-arrival-hint--late', Number.isFinite(slip) && slip > 0);
     }
@@ -615,10 +613,10 @@
       renderLineSortMarks();
       const linesMeta=document.getElementById('linesCardMeta');
       if(linesMeta) linesMeta.textContent=state.currentPO?.is_new_product_po
-        ? 'Auto-save on edit · products sync to the Pipeline automatically'
-        : 'Auto-save on edit · save button is backup';
+        ? 'Products sync to the Pipeline automatically'
+        : '';
 
-      if(!rows.length){ el.linesTbody.innerHTML='<tr><td colspan="12" class="bcn-empty">No lines — use catalog, bulk SKU, import, or manual add</td></tr>'; }
+      if(!rows.length){ el.linesTbody.innerHTML='<tr><td colspan="12" class="bcn-empty">No lines yet</td></tr>'; }
       else {
         el.linesTbody.innerHTML=rows.map(line=>`<tr data-line-row="${line.id}">
           <td class="bcn-th-left po-line-text-cell">${lineTextField('product_type_snapshot', line.id, line.product_type_snapshot)}</td>
@@ -632,7 +630,7 @@
           <td class="po-line-num-cell"><input class="po-line-input po-line-input--num" type="number" min="0" step="1" data-line-field="qty" data-line-id="${line.id}" value="${Number(line.qty||0)}"></td>
           <td class="td-total po-line-num-cell" data-line-retail-value="${line.id}">${money(line.retail_value||0)}</td>
           <td class="bcn-th-left po-line-text-cell"><textarea class="po-line-input po-line-input--text po-line-input--notes" rows="1" data-line-field="line_notes" data-line-id="${line.id}">${escapeHtml(line.line_notes||'')}</textarea></td>
-          <td><div class="po-line-actions"><span class="line-autosave-state" data-line-save-state="${line.id}">Saved</span><button class="bcn-btn bcn-btn--ghost bcn-btn--mono line-save-btn" data-line-save="${line.id}">Save</button>${state.currentPO?.is_new_product_po ? '' : `<button class="bcn-btn bcn-btn--ghost bcn-btn--mono" data-line-tracker="${line.id}" title="Add this product, every size line summed, to the Products Pipeline">→ TRK</button>`}<button class="bcn-btn bcn-btn--danger bcn-btn--mono line-delete-btn" data-line-delete="${line.id}">Del</button></div></td>
+          <td class="po-line-act-cell"><div class="po-line-actions"><span class="po-line-dot is-saved" data-line-save-state="${line.id}" role="img" aria-label="Saved" title="Saved"></span><button class="bcn-btn bcn-btn--ghost po-line-more" type="button" data-line-menu="${line.id}" aria-label="Line actions">⋯</button></div><div class="po-line-menu"><button class="bcn-btn line-save-btn" type="button" data-line-save="${line.id}">Save now</button>${state.currentPO?.is_new_product_po ? '' : `<button class="bcn-btn" type="button" data-line-tracker="${line.id}" title="Add this product, every size line summed, to the Products Pipeline">Add to Pipeline</button>`}<button class="bcn-btn bcn-btn--danger line-delete-btn" type="button" data-line-delete="${line.id}">Delete line</button></div></td>
         </tr>`).join('');
         fitPoLineTextareas(el.linesTbody);
       }
@@ -846,7 +844,8 @@
       if(!node) return;
       node.classList.remove('is-saving','is-saved','is-error');
       if(status) node.classList.add(status);
-      node.textContent=label || '';
+      node.title=label || '';
+      node.setAttribute('aria-label', label || '');
     }
 
     function updateLineTotalsFromState(){
@@ -857,7 +856,21 @@
       el.kpiUnits.textContent=totalUnits.toLocaleString();
       el.kpiRetail.textContent=money(totalRetail);
       el.kpiCost.textContent=money(totalCost);
+      renderLineTotalsRow(rows.length, totalUnits, totalRetail);
       syncLineMeta();
+    }
+
+    /* The sticky totals row. Same numbers as the bar, kept beside the lines so
+       a long PO does not have to be scrolled back up to read its total. */
+    function renderLineTotalsRow(lineCount, totalUnits, totalRetail){
+      const foot=document.getElementById('linesTfoot');
+      if(!foot) return;
+      foot.hidden=!lineCount;
+      if(!lineCount) return;
+      const set=(id,v)=>{ const n=document.getElementById(id); if(n) n.textContent=v; };
+      set('footLabel', `Total · ${lineCount} line${lineCount===1?'':'s'}`);
+      set('footUnits', Number(totalUnits||0).toLocaleString());
+      set('footRetail', money(totalRetail||0));
     }
 
     function updateRetailPreview(lineId){
@@ -876,7 +889,10 @@
       clearTimeout(lineSaveTimers.get(lineId));
       lineSaveTimers.set(lineId,setTimeout(async()=>{
         try{ await saveLine(lineId,{silent:true}); }
-        catch(e){ console.error(e); setLineSaveState(lineId,'is-error','Error'); }
+        catch(e){ console.error(e); setLineSaveState(lineId,'is-error','Error');
+          /* The save state is a dot now, so the failure also has to be said:
+             a tooltip nobody hovers is not a message. */
+          setStatus('A line did not save. Open its \u22ef and press Save now.','neg',8000); }
         finally{ lineSaveTimers.delete(lineId); }
       },650));
     }
@@ -1324,6 +1340,40 @@
     if(btnPriorFob) btnPriorFob.addEventListener('click', async()=>{ try{ await applyPriorFobToLines(); }catch(e){ console.error(e); alert(e.message||'Prior FOB failed'); } });
     el.btnNewPO.addEventListener('click',()=>{ resetEditorForNew(); setPoDrawerOpen(false); });
     el.btnToggleHeader.addEventListener('click',()=>{ headerCard.classList.contains('po-header-card--collapsed') ? expandHeader() : collapseHeader(); });
+    document.getElementById('btnCloseHeader')?.addEventListener('click',()=>collapseHeader());
+    document.getElementById('poHeaderBackdrop')?.addEventListener('click',()=>collapseHeader());
+
+    /* One ⋯ per row instead of four controls on every row. The buttons inside
+       are the page's own, with the page's own data- attributes, so the click
+       handlers below are untouched. */
+    function closeLineMenus(except){
+      document.querySelectorAll('.po-line-act-cell.is-open').forEach(cell=>{ if(cell!==except){ cell.classList.remove('is-open'); cell.classList.remove('is-up'); } });
+    }
+    document.addEventListener('click',(ev)=>{
+      const toggle=ev.target.closest?.('[data-line-menu]');
+      if(toggle){
+        const cell=toggle.closest('.po-line-act-cell');
+        const open=cell.classList.contains('is-open');
+        closeLineMenus();
+        cell.classList.toggle('is-open',!open);
+        if(!open){
+          /* Flip the menu above the button when the scroller has no room
+             below it, or it opens under the sticky totals row. */
+          const scroller=cell.closest('.bcn-matrix-scroll');
+          const menu=cell.querySelector('.po-line-menu');
+          if(scroller&&menu){
+            const room=scroller.getBoundingClientRect().bottom-cell.getBoundingClientRect().bottom;
+            cell.classList.toggle('is-up',room<menu.offsetHeight+12);
+          }
+        } else cell.classList.remove('is-up');
+        return;
+      }
+      /* Keep the menu open only while the press is still the toggle; any
+         action inside it closes the menu, since the row may be re-rendered. */
+      if(ev.target.closest?.('[data-line-save],[data-line-delete],[data-line-tracker]')) closeLineMenus();
+      else closeLineMenus(ev.target.closest?.('.po-line-act-cell') || null);
+    });
+    document.addEventListener('keydown',(ev)=>{ if(ev.key==='Escape') closeLineMenus(); });
     el.btnSaveHeader.addEventListener('click',async()=>{ try{ await saveHeader(); }catch(e){ console.error(e); alert(e.message||'Save failed'); } });
     el.btnGeneratePdf.addEventListener('click',()=>{ try{ generateVendorPdf(); }catch(e){ console.error(e); alert(e.message||'PDF generation failed'); } });
     el.btnDuplicatePO.addEventListener('click',async()=>{ try{ await duplicateCurrentPO(); }catch(e){ console.error(e); alert(e.message||'Duplicate failed'); } });
@@ -1377,7 +1427,7 @@
     }
 
     async function boot(){
-      renderStatusOptions(); resetEditorForNew();
+      renderStatusOptions(); resetEditorForNew(); collapseHeader();
       // Unconditional. This guard used to sit behind a REQUIRE_AUTH flag that
       // nothing ever set, so the page built itself for anyone with the URL,
       // and its redirect preferred REDIRECT_TO -- which is where login sends

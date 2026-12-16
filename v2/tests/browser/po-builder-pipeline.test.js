@@ -159,6 +159,9 @@ const status = (page) => page.$eval('#poStatus', (el) => el.textContent);
       R.eq(restockWrites.length, 0, 'product_tracker writes from a restock edit');
       R.eq(restockTrk, 3, '-> TRK on each restock line');
     });
+    // Add to Pipeline moved into the row's overflow menu when the PO Builder
+    // shell was promoted (2026-12-16); the handler and the id are unchanged.
+    await page.click('[data-line-menu]');
     await page.click('[data-line-tracker]');
     await waitForWrite(page, 'product_tracker', 'insert');
     w = await writes(page, 'product_tracker');
