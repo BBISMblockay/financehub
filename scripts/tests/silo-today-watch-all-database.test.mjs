@@ -18,10 +18,11 @@ import { splitSqlStatements } from '../lib/sql-statements.mjs';
 const CANVAS = new URL('../../supabase/migrations/20261213090000_silo_today_canvas.sql', import.meta.url);
 const WATCH = new URL('../../supabase/migrations/20261215120000_silo_today_watch.sql', import.meta.url);
 const MIGRATION = new URL('../../supabase/migrations/20261216090000_silo_today_watch_all.sql', import.meta.url);
+const FAST = new URL('../../supabase/migrations/20261216120000_silo_today_watch_customers_fast.sql', import.meta.url);
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_today_watch_all.sql', import.meta.url);
 
 const MUT = process.env.SILO_TODAY_WATCH_ALL_MUTATION || '';
-const MUTS = ['readyshape', 'seopartial', 'teamall', 'cashnobank', 'customersfloor', 'polateonly', 'closelocked', 'costall'];
+const MUTS = ['readyshape', 'seopartial', 'teamall', 'cashnobank', 'customersfloor', 'polateonly', 'closelocked', 'costall', 'nofast'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -135,10 +136,16 @@ test('A  applies twice; nine shipped offers, one per area; a ready query keeps t
   for (const s of splitSqlStatements(await readFile(WATCH, 'utf8'))) if (s.text.trim()) await db.exec(s.text);
   const sql = mutate(await readFile(MIGRATION, 'utf8'));
   for (let i = 0; i < 2; i++) for (const s of splitSqlStatements(sql)) if (s.text.trim()) await db.exec(s.text);
+  if (MUT !== 'nofast') for (let i = 0; i < 2; i++) for (const s of splitSqlStatements(await readFile(FAST, 'utf8'))) if (s.text.trim()) await db.exec(s.text);
   const o = await rows('select * from public.silo_today_watch_offers where company_entity_id is null order by area_key');
   assert.equal(o.length, 9);
   assert.deepEqual(o.map((x) => x.area_key), ['affiliates', 'cash', 'close', 'cost', 'customers', 'purchasing', 'returns', 'seo', 'team']);
   for (const x of o) offers[x.area_key] = x;
+  // A DATE bound on a timestamptz column is not an index range: every row of the company is read.
+  for (const q of [offers.customers.check_query, offers.customers.backtest_query]) {
+    assert.ok(!/\(select last_wk [-+] \d+ from b\)/.test(q), 'customers bounds are timestamptz');
+    assert.equal((q.match(/::timestamptz from b\)/g) || []).length, 4);
+  }
   for (const x of o.filter((y) => y.area_key !== 'returns')) {
     assert.ok(x.ready_query && x.connect_label && /^\/v2\//.test(x.connect_href), x.offer_key + ' says what it needs');
   }
