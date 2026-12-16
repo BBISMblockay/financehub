@@ -369,6 +369,13 @@
                   <p id="signupPwRules" class="mt-1.5 text-xs text-slate-500 leading-relaxed"></p>
                 </div>
 
+                <!-- A refusal has to land where the person is LOOKING. This form
+                     is in a <dialog>, so the page-level #status sits BEHIND it
+                     and a refused password read as "Create account did
+                     nothing" (found walking a live signup, 2026-12-15). -->
+                <div id="signupStatus" role="alert" aria-live="polite"
+                     class="hidden rounded-xl border px-3.5 py-3 text-sm font-medium"></div>
+
                 <button id="btnSignup" type="submit"
                         class="w-full rounded-xl bg-slate-900 text-white py-2.5 font-semibold tracking-tight shadow-sm hover:bg-slate-800 active:bg-slate-950 disabled:opacity-60 disabled:cursor-not-allowed disabled:translate-y-0 disabled:shadow-none flex items-center justify-center gap-2">
                   Create account
@@ -487,7 +494,29 @@
         statusEl.textContent = msg;
       }
 
+      /* The same refusal, inside the signup dialog, because the page behind it
+         is not visible while that dialog is open. The page-level copy is still
+         written, so closing the dialog does not lose the reason. */
+      function showSignupStatus(msg, type = "error") {
+        const box = document.getElementById("signupStatus");
+        const dlg = document.getElementById("dlgSignup");
+        if (box && dlg && dlg.open) {
+          box.classList.remove("hidden");
+          box.className =
+            "rounded-xl border px-3.5 py-3 text-sm font-medium " +
+            (type === "error"
+              ? "border-rose-200 bg-rose-50 text-rose-800"
+              : type === "success"
+                ? "border-emerald-200 bg-emerald-50 text-emerald-800"
+                : "border-slate-200 bg-slate-50 text-slate-700");
+          box.textContent = msg;
+        }
+        showStatus(msg, type);
+      }
+
       function clearStatus() {
+        const box = document.getElementById("signupStatus");
+        if (box) { box.classList.add("hidden"); box.textContent = ""; }
         statusEl.classList.add("hidden");
         statusEl.textContent = "";
         document.getElementById("resendRow")?.classList.add("hidden");
@@ -1150,11 +1179,11 @@
         const email = document.getElementById("email3").value.trim();
         const password = document.getElementById("password3").value;
 
-        if (!email || !password) return showStatus("Email and password are required.", "error");
+        if (!email || !password) return showSignupStatus("Email and password are required.");
         const pwVerdict = window.SiloPasswordPolicy
           ? window.SiloPasswordPolicy.check(password)
           : { ok: password.length >= 10, message: "Password must be at least 10 characters." };
-        if (!pwVerdict.ok) return showStatus(pwVerdict.message, "error");
+        if (!pwVerdict.ok) return showSignupStatus(pwVerdict.message);
 
         setLoading(btnSignup, true, "Create account");
         try {
@@ -1224,7 +1253,9 @@
         } catch (err) {
           const said = window.SiloPasswordPolicy
             ? window.SiloPasswordPolicy.explain(err) : (err?.message || "");
-          showStatus(said || "Signup failed.", "error");
+          // The dialog is still open on this path -- a server refusal of the
+          // password lands here, and it is the one the person must read.
+          showSignupStatus(said || "Signup failed.");
         } finally {
           setLoading(btnSignup, false, "Create account");
         }

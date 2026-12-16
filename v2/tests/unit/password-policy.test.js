@@ -25,16 +25,26 @@ const P = loadPages(['password-policy.js']).SiloPasswordPolicy;
 const REPO = path.resolve(__dirname, '..', '..', '..');
 const read = (...p) => fs.readFileSync(path.join(REPO, ...p), 'utf8');
 
-r.test('the rules are a sentence a person can act on, and name BOTH rules', () => {
+// Every rule the server enforces, in one password: short enough to read, and
+// the thing a passphrase alone does not satisfy.
+const GOOD = 'Orange-Harbor-Lantern-2026!';
+
+r.test('the rules are a sentence a person can act on, and name EVERY rule', () => {
   r.truthy(typeof P.RULES === 'string' && P.RULES.length > 20, P.RULES);
   r.truthy(P.RULES.includes(String(P.MIN)), 'the rules must name the minimum: ' + P.RULES);
   r.truthy(/breach|leak/i.test(P.RULES),
     'a leaked password is refused, and that is not guessable: ' + P.RULES);
+  // The 2026-12-15 defect: the rules advertised a long phrase while the server
+  // demanded a capital, a number and a symbol. Every class the check enforces
+  // has to be stated before it is enforced, or the line is worse than silence.
+  for (const c of P.CLASSES) {
+    r.truthy(P.RULES.includes(c.want), 'the rules never mention ' + c.want + ': ' + P.RULES);
+  }
 });
 
 r.test('the check agrees with the number the rules state', () => {
   // A page that says 10 and accepts 9 is the original bug with a new number.
-  r.eq(P.check('x'.repeat(P.MIN)).ok, true);
+  r.eq(P.check(GOOD).ok, true);
   r.eq(P.check('x'.repeat(P.MIN - 1)).ok, false);
   r.truthy(P.check('x'.repeat(P.MIN - 1)).message.includes(String(P.MIN)),
     P.check('x'.repeat(P.MIN - 1)).message);
@@ -43,6 +53,23 @@ r.test('the check agrees with the number the rules state', () => {
   r.eq(P.check('').ok, false);
   r.eq(P.check(undefined).ok, false);
   r.eq(P.check(null).ok, false);
+});
+
+r.test('a long passphrase is refused for the reason it is actually refused for', () => {
+  // The real signup, 2026-12-15: 31 characters, no capital, no symbol. The
+  // page passed it and the server refused it, and what the person was shown
+  // was "at least 10 characters" over a password three times that long.
+  const verdict = P.check('orange-harbor-lantern-2026-demo');
+  r.eq(verdict.ok, false);
+  r.truthy(!/10 characters/.test(verdict.message),
+    'a 31-character password must never be refused for its length: ' + verdict.message);
+  r.truthy(/capital/.test(verdict.message), verdict.message);
+  // Only what is actually missing is named, not the whole list again.
+  r.truthy(!/a number/.test(verdict.message), verdict.message);
+  // Every class is enforced, one at a time.
+  r.eq(P.check('ORANGE-HARBOR-2026!').ok, false);
+  r.eq(P.check('Orange-Harbor-Lantern!').ok, false);
+  r.eq(P.check('OrangeHarborLantern2026').ok, false);
 });
 
 r.test('the minimum is at least what Supabase Auth is configured with', () => {
@@ -54,6 +81,19 @@ r.test('the minimum is at least what Supabase Auth is configured with', () => {
 r.test('Supabase’s own refusals are rewritten as the rule they broke', () => {
   const short = P.explain({ code: 'weak_password', message: 'Password should be at least 10 characters.' });
   r.truthy(short.includes(String(P.MIN)), short);
+  // The server says WHICH rule broke; flattening every weak_password into the
+  // length is what made a 31-character passphrase unanswerable.
+  const chars = P.explain({
+    code: 'weak_password',
+    message: 'Password should contain at least one character of each: abcdefghijklmnopqrstuvwxyz, ABC…',
+    weak_password: { reasons: ['characters'] },
+  });
+  r.truthy(!/10 characters/.test(chars), 'a missing symbol is not a missing character count: ' + chars);
+  for (const c of P.CLASSES) r.truthy(chars.includes(c.want), chars);
+  const byLength = P.explain({
+    code: 'weak_password', message: 'Password is too short.', weak_password: { reasons: ['length'] },
+  });
+  r.truthy(byLength.includes(String(P.MIN)), byLength);
   const leaked = P.explain({ message: 'This password has been leaked in a data breach.' });
   r.truthy(/data breach/i.test(leaked), leaked);
   r.truthy(/different one|long phrase/i.test(leaked),
