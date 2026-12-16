@@ -431,6 +431,7 @@
         return `<div class="ship-draft-row">
           <span class="sp">${escapeHtml(c.po_name || '—')} <span class="ship-sub bcn-mono">${escapeHtml(c.old_status || '—')} → ${escapeHtml(c.new_status || '—')}</span></span>
           <span class="ship-sub">${escapeHtml(c.via_app || 'an AI connection')}${c.requested_by_email ? ' · ' + escapeHtml(c.requested_by_email) : ''}${src ? ' · ' + src : ''}</span>
+          <span class="ship-sub ship-step-why" title="Why the step was set">${c.reason ? escapeHtml(c.reason) : '\u2014'}</span>
           <span class="ship-sub bcn-mono">${escapeHtml(when)}</span>
         </div>`;
       }).join('');

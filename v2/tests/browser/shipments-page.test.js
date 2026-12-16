@@ -22,6 +22,7 @@
  *   SHIPMENTS_PAGE_MUTATION=confirmsays   a refused PO status still reads as done
  *   SHIPMENTS_PAGE_MUTATION=modes         the booking modes are not the CHECK's
  *   SHIPMENTS_PAGE_MUTATION=stampco       an assigned line is written with no company
+ *   SHIPMENTS_PAGE_MUTATION=stepwhy       the reason for an AI-set step is dropped
  *   SHIPMENTS_PAGE_MUTATION=deeplink      ?receipt= lands on an unopened strip
  */
 'use strict';
@@ -54,6 +55,7 @@ const MUTATIONS = {
   draftflags: [PAGE, 'const flags = receiptFlags(d);', 'const flags = [];'],
   confirmsays: [PAGE, 'else if (data && data.po_status_requested && data.po_status_applied !== true) {', 'else if (false) {'],
   modes: [PAGE, "const BOOKING_MODES = ['Ocean','Air','Truck','Rail','Parcel','Other'];", "const BOOKING_MODES = ['Sea','Courier'];"],
+  stepwhy: [PAGE, "${c.reason ? escapeHtml(c.reason) : '\\u2014'}", ''],
   deeplink: [PAGE, 'state.openDrafts.add(String(wanted));', ''],
   stampco: [PAGE, '        if (_co?.id) payload.company_entity_id = _co.id;\n        const { error } = await sb.from(\'incoming_shipment_lines\').insert(payload);',
     '        const { error } = await sb.from(\'incoming_shipment_lines\').insert(payload);'],
@@ -198,6 +200,7 @@ const RPC = {
     /* A URL a connected app stored. Only http(s) may reach an href. */
     source_url: 'javascript:alert(2)',
     source_label: 'factory message',
+    reason: 'Factory confirmed handover',
     created_at: '2027-02-01T09:00:00Z',
   }],
   /* The suite moves this answer with window.__CONFIRM__ before pressing. */
@@ -429,6 +432,8 @@ const grabCsv = (p) => p.evaluate(() => {
     const steps = await text(page, '#stepBody');
     r.ok('each change says what moved, and who asked for it',
       /PO-2044/.test(steps || '') && /Shipped/.test(steps || '') && /Claude/.test(steps || ''), JSON.stringify(steps));
+    r.ok('and why it was set, which is the point of an audit card',
+      /Factory confirmed handover/.test(steps || ''), JSON.stringify(steps));
 
     console.log('\n-- the booking vocabulary is the one the database allows --');
     await page.click('[data-booking-row="bk-1"]');

@@ -385,6 +385,9 @@ table.ship-table {
 }
 .ship-draft-row:first-of-type { border-top: 0; }
 .ship-draft-row .sp { flex: 1; min-width: 0; }
+/* Why a connected AI set that step: its own column, wrapping rather than
+   pushing the time off the row. */
+.ship-step-why { flex: 0 1 260px; min-width: 0; overflow-wrap: anywhere; }
 
 /* ---- The product picker in the shipment drawer -------------------------- */
 
