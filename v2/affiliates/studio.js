@@ -2310,12 +2310,12 @@ async function readHunt(tier, keptKeys = []) {
 // Remember pressed finds so the list keeps them in place, labelled with
 // what happened. `undo` only where it is honest: Not a fit comes back with
 // one more press; Not them, Do not contact and Reach out left other records.
-function custKeep(c, keys, label, tone, undo) {
+function custKeep(c, keys, label, tone, undo, holds) {
   c.kept ||= new Map();
   for (const k of keys) {
     const at = c.rows.findIndex((x) => x.customer_key === k);
     if (at < 0) continue;
-    c.kept.set(k, { at, label, tone, undo });
+    c.kept.set(k, { at, label, tone, undo, holds });
   }
 }
 // One decision on many finds (affiliate_customer_social_review), in parts
@@ -2335,9 +2335,13 @@ function applyHunt(c, h) {
   const here = new Set(c.rows.map((x) => x.customer_key));
   const fresh = new Map((h.keptRows || []).map((x) => [x.customer_key, x]));
   for (const [k, e] of [...(c.kept || new Map())].sort((a, b) => a[1].at - b[1].at)) {
+    // The label stands only while the stored find agrees with it: a press
+    // the database did not apply to this row (already Do not contact in
+    // another tab, a swallowed failure) never reads as done.
+    if (!c.social[k] || (e.holds && !e.holds(c.social[k]))) { c.kept.delete(k); continue; }
     if (here.has(k)) continue;
     const row = fresh.get(k);
-    if (!row || !c.social[k]) { c.kept.delete(k); continue; }
+    if (!row) { c.kept.delete(k); continue; }
     c.rows = [...c.rows.slice(0, e.at), row, ...c.rows.slice(e.at)];
   }
   const inView = new Set(c.rows.map((x) => x.customer_key));
@@ -7482,7 +7486,7 @@ const A = {
     // a no-op row keeps its real stage.
     const changes = keys.filter((k) => { const r = c.social[k]; if (!r) return false; return to ? !['not_fit', 'suppressed'].includes(r.review) : r.review === 'not_fit'; });
     const n = await markCustomers(keys, to || null);
-    if (n) custKeep(c, changes, to ? 'Not a fit · Archive' : 'Restored', to ? 'neg' : 'pos', Boolean(to));
+    if (n) custKeep(c, changes, to ? 'Not a fit · Archive' : 'Restored', to ? 'neg' : 'pos', Boolean(to), to ? ((r) => r.review === 'not_fit') : ((r) => r.review == null));
     c.sel.clear();
     loadCustomers(true);
     if (!to) return `${num(n)} restored to the working lists.${n < keys.length ? ` ${num(keys.length - n)} were not Not a fit, so they stay.` : ''}`;
@@ -7498,7 +7502,7 @@ const A = {
     let done = 0; let failed = 0;
     const ok = [];
     for (const id of ids) { try { must(await db.rpc('affiliate_customer_social_reject', { p_id: id })); done += 1; ok.push(id); } catch (_) { failed += 1; } }
-    custKeep(c, [...c.sel].filter((k) => ok.includes(c.social[k]?.id)), 'Not them · Archive', 'neg', false);
+    custKeep(c, [...c.sel].filter((k) => ok.includes(c.social[k]?.id)), 'Not them · Archive', 'neg', false, (r) => r.status === 'rejected');
     c.sel.clear();
     loadCustomers(true);
     return `${num(done)} marked Not them and moved to Archive. They will not be searched again.${failed ? ` ${num(failed)} could not be changed.` : ''}`;
@@ -7530,7 +7534,7 @@ const A = {
     }
     const done = listed.length;
     if (custReview && listed.length) await markCustomers(listed, 'suppressed').catch(() => {});
-    custKeep(c, listed, 'Do not contact · Archive', 'neg', false);
+    custKeep(c, listed, 'Do not contact · Archive', 'neg', false, (r) => r.review === 'suppressed');
     c.sel.clear();
     loadCustomers(true);
     return `${num(done)} added to the do-not-contact list and moved to Archive.${failed ? ` ${num(failed)} could not be added.` : ''}`;
@@ -7651,7 +7655,7 @@ const A = {
     // Everyone now in a program (new, finished, or already there) moves to
     // Shortlisted. A failure here leaves them on the working list, no worse.
     if (custReview && done.length) await markCustomers(done, 'shortlisted').catch(() => {});
-    custKeep(c, done, 'Reaching out', 'warn', false);
+    custKeep(c, done, 'Reaching out', 'warn', false, (r) => r.review === 'shortlisted');
     c.sel.clear();
     loadCustomers(true);
     const bits = [`${num(added)} draft${added === 1 ? '' : 's'} created in ${p.name}`];
@@ -7701,7 +7705,7 @@ const A = {
     const on = S.custFiltOpen === undefined ? custFiltersOn(c, spec).length > 0 : !!S.custFiltOpen;
     S.custFiltOpen = !on; renderCustomers(); return null;
   },
-  'cust-view': ({ k }) => { const c = custState(); c.view = k === 'all' ? 'all' : 'hunt'; c.sel.clear(); c.page = 0; loadCustomers(true); return null; },
+  'cust-view': ({ k }) => { const c = custState(); c.kept = new Map(); c.view = k === 'all' ? 'all' : 'hunt'; c.sel.clear(); c.page = 0; loadCustomers(true); return null; },
   'cust-undo': async ({ k }) => {
     const c = custState();
     const n = await markCustomers([k], null);
@@ -7710,7 +7714,7 @@ const A = {
     return n ? 'Put back on the working list.' : 'That find was already back on the working list.';
   },
   'cust-hunt-tier': ({ k }) => { const c = custState(); c.kept = new Map(); c.huntTier = ['check', 'more', ...(custReview ? HUNT_DONE : [])].includes(k) ? k : 'top'; c.sel.clear(); loadCustomers(true); return null; },
-  'cust-page': ({ p }) => { const c = custState(); c.page = Math.max(0, Number(p) || 0); loadCustomers(true); return null; },
+  'cust-page': ({ p }) => { const c = custState(); c.kept = new Map(); c.page = Math.max(0, Number(p) || 0); loadCustomers(true); return null; },
   'prospect-show-all': () => { S.prospectShowAll = true; render(); scrollWorkflowTo('afCreatorsList'); return null; },
   'prospect-show-fewer': () => { S.prospectShowAll = false; render(); scrollWorkflowTo('afCreatorsList'); return null; },
   // `stay` is set by a press from the Outreach line: a message drafted there

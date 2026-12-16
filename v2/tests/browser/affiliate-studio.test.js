@@ -19,8 +19,8 @@
  *   AFFILIATE_UI_MUTATION=custnotkept   a customer find pressed this visit drops off the list
  *   AFFILIATE_UI_MUTATION=custnoundo    Not a fit on a customer find has no Undo
  *   AFFILIATE_UI_MUTATION=custallnarrow the All chip leaves finds out
+ *   AFFILIATE_UI_MUTATION=keptstalelabel a kept label survives a reload that shows the press did not apply
  *   AFFILIATE_UI_MUTATION=keptredacted  a kept find comes back after its customer was erased
- *   AFFILIATE_UI_MUTATION=custkeepnoop  a find Not a fit could not change is labelled Not a fit
  *   AFFILIATE_UI_MUTATION=blocksalwayson SILO's coupon list is copied in switched ON
  *   AFFILIATE_UI_MUTATION=blocksnoapply  a rule is switched on and the ledger is left until tonight
  *   AFFILIATE_UI_MUTATION=blockspaidlabel commission already paid out reads as not paid
@@ -393,8 +393,8 @@ const MUTATIONS = {
   discnotkept: ['/affiliates/studio.js', "(inGroup(g, filter) || keptHere(g))", "inGroup(g, filter)"],
   custnotkept: ['/affiliates/studio.js', "    if (here.has(k)) continue;\n    const row = fresh.get(k);", "    continue;\n    const row = fresh.get(k);"],
   custnoundo: ['/affiliates/studio.js', "MANAGE && kept.undo ? btn('Undo'", "false ? btn('Undo'"],
+  keptstalelabel: ['/affiliates/studio.js', "    if (!c.social[k] || (e.holds && !e.holds(c.social[k]))) { c.kept.delete(k); continue; }", "    if (!c.social[k]) { c.kept.delete(k); continue; }"],
   keptredacted: ['/affiliates/studio.js', "      .in('customer_key', keptSocial.map((r) => r.customer_key))\n      .or(`email_consent_state.is.null,email_consent_state.not.in.(${HUNT_NEVER.join(',')})`);", "      .in('customer_key', keptSocial.map((r) => r.customer_key));"],
-  custkeepnoop: ['/affiliates/studio.js', "    if (n) custKeep(c, changes,", "    if (n) custKeep(c, keys,"],
   custallnarrow: ['/affiliates/studio.js', "if (t === 'all') return q.in('status', ['found', 'below', 'no_count', 'rejected']);", "if (t === 'all') return q.in('status', ['found']);"],
   nothemrpc: ['/affiliates/studio.js', "    must(await db.rpc('affiliate_customer_social_reject', { p_id: id }));\n", ''],
   tierpill: ['/affiliates/studio.js', "bcn-pill--${v.trust === 'likely' ? 'pos' : 'warn'} af-score-pill\" title=\"${esc(v.tip || v.why || '')}\">${esc(v.pill)}", "bcn-pill--pos af-score-pill\" title=\"\">Likely"],
@@ -5721,8 +5721,14 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       // where it was with what the press did, Not a fit has an Undo, and
       // All lists every find with its stage.
       {
+        // The real RPC's rule: Not a fit never touches Do not contact or a
+        // row already Not a fit; Restore moves only Not a fit.
         const applyReview = `(a) => { const t = window.__FIXTURE_TABLES__.affiliate_customer_social; let n = 0;
-          for (const r of t) if ((a.p_keys || []).includes(r.customer_key)) { r.review = a.p_review; n += 1; } return n; }`;
+          for (const r of t) {
+            if (!(a.p_keys || []).includes(r.customer_key)) continue;
+            if (a.p_review == null ? r.review !== 'not_fit' : (r.review === a.p_review || r.review === 'suppressed')) continue;
+            r.review = a.p_review; n += 1;
+          } return n; }`;
         const pg = await suite.open('/v2/affiliates/index.html', fx({ status: 'done', finished_at: now }), { ready, rpc: { can_manage_affiliate_programs: true, affiliate_customer_social_review: applyReview } });
         pg.on('pageerror', (e) => errors.push(`customer-kept: ${e.message}`));
         await toClassic(pg, 'customers');
@@ -5763,6 +5769,23 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         R.has(rowsMix['Una Under'] || '', 'Not a fit · Archive', 'a find the press changed is labelled with it');
         R.ok('a Do not contact find the press could not change keeps its own stage, with no Undo', !/Not a fit/.test(rowsMix['Cy Check'] || '') && /Archive/.test(rowsMix['Cy Check'] || '')
           && !(await pg.$('#customersBody [data-act="cust-undo"][data-k="check@buyer.invalid"]')));
+        await pg.evaluate(() => { for (const id of ['cs1', 'cs2']) window.__FIXTURE_TABLES__.affiliate_customer_social.find((r) => r.id === id).review = null; });
+        await pg.click('#customersBody [data-act="cust-hunt-tier"][data-k="all"]');
+        // Wait for the reload itself: Una reads Under the bar again only once it lands.
+        await pg.waitForFunction(() => [...document.querySelectorAll('#customersBody tbody tr')].some((tr) => /Una Under/.test(tr.textContent) && /Under the bar/.test(tr.textContent)), null, { timeout: 5000 });
+        await pg.click('#customersBody [data-act="cust-pick"][data-k="loyal@buyer.invalid"]');
+        await pg.click('#customersBody [data-act="cust-pick"][data-k="under@buyer.invalid"]');
+        // A NEW row object: the fixture hands the page its own objects, so an
+        // edit in place would change what the page already holds too.
+        await pg.evaluate(() => { const t = window.__FIXTURE_TABLES__.affiliate_customer_social; const i = t.findIndex((r) => r.id === 'cs1'); t[i] = { ...t[i], review: 'suppressed' }; });
+        await pg.waitForSelector('#customersBody [data-act="cust-review"][data-s="not_fit"]', { timeout: 5000 });
+        await pg.click('#customersBody [data-act="cust-review"][data-s="not_fit"]');
+        await pg.waitForFunction(() => window.__FIXTURE_TABLES__.affiliate_customer_social.find((r) => r.id === 'cs2')?.review === 'not_fit'
+          && /Not a fit · Archive/.test(document.querySelector('#customersBody table')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+        await pg.waitForTimeout(400);
+        const rowsStale = await pg.evaluate(() => Object.fromEntries([...document.querySelectorAll('#customersBody tbody tr')].map((tr) => [tr.textContent.match(/Lou Loyal|Cy Check|Una Under/)?.[0], tr.textContent])));
+        R.ok('a find made Do not contact elsewhere never reads Not a fit after the reload', !/Not a fit/.test(rowsStale['Lou Loyal'] || '') && /Archive/.test(rowsStale['Lou Loyal'] || '')
+          && !(await pg.$('#customersBody [data-act="cust-undo"][data-k="loyal@buyer.invalid"]')));
         await pg.close();
       }
       // Blake 2026-12-16 on #1768: a kept find is re-read, never shown from a
