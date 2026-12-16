@@ -135,7 +135,7 @@
  *   AFFILIATE_UI_MUTATION=exportoneprog  Export claims only the program last picked
  *   AFFILIATE_UI_MUTATION=peoplescope People reads only the program picked
  *   AFFILIATE_UI_MUTATION=peopletwice somebody in two programs is two Discovery cards
- *   AFFILIATE_UI_MUTATION=pickershown the program picker still shows on People
+ *   AFFILIATE_UI_MUTATION=pickershown a one-program workspace still shows the Program switcher
  *   AFFILIATE_UI_MUTATION=ctxprog     a People button works in the picked program, not its row's
  *   AFFILIATE_UI_MUTATION=draftownprog a drafted message is filed under the picked program
  *   AFFILIATE_UI_MUTATION=drafttemplate a drafted message uses the picked program's wording
@@ -330,7 +330,7 @@ const MUTATIONS = {
   exportoneprog: ['/affiliates/studio.js', '    const jobs = companyMulti()\n', '    const jobs = false\n'],
   peoplescope: ['/affiliates/studio.js', "  const company = companyScope();\n  if (!company && isAll()) return loadAllData(gen);", "  const company = false;\n  if (isAll()) return loadAllData(gen);"],
   peopletwice: ['/affiliates/studio.js', "  const allPeople = dropClosedRows(groupPeople(d.prospects, d.suppressions), S.programs.filter((y) => y.status === 'closed').map((y) => y.id));", '  const allPeople = d.prospects.map((x) => ({ key: x.id, x, rows: [x], programIds: [x.program_id], suppressed: x.status === \'suppressed\' }));'],
-  pickershown: ['/affiliates/index.html', '    #programSel[hidden] { display: none; }\n', ''],
+  pickershown: ['/affiliates/index.html', '    .af-progsel[hidden] { display: none; }\n', ''],
   ctxprog: ['/affiliates/studio.js', '    if (pg && pg !== S.programId) { S.programId = pg;', '    if (false) { S.programId = pg;'],
   draftownprog: ['/affiliates/studio.js', "      company_entity_id: CO, program_id: x.program_id, prospect_id: id, channel: path.channel,", "      company_entity_id: CO, program_id: S.programId, prospect_id: id, channel: path.channel,"],
   drafttemplate: ['/affiliates/studio.js', '  const p = progOf(x) || prog();\n  return x?.source', '  const p = prog();\n  return x?.source'],
@@ -971,6 +971,9 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         { ad_id: 'ad2', ad_name: 'Catalog', title: 'All releases', body: 'x', image_path: `test-company/${'cd34'.repeat(16)}.jpg`, image_shared_by: 9, recent_spend: 90, last_day: '2026-11-08' },
         { ad_id: 'ad3', ad_name: 'No picture', title: 'Text only', body: 'y', image_path: null, recent_spend: 10, last_day: '2026-11-08' }] } });
     page.on('pageerror', (e) => errors.push(e.message));
+    // One program: nothing to switch between, so no Program switcher.
+    await page.waitForFunction(() => (document.getElementById('programSel')?.options.length || 0) > 0, null, { timeout: 8000 }).catch(() => {});
+    R.ok('a workspace with one program shows no Program switcher', await page.evaluate(() => !document.getElementById('programSel')?.offsetParent));
     if (process.env.UNIFY_SHOT) {
       const dir = process.env.UNIFY_SHOT;
       await page.setViewportSize({ width: 1360, height: 900 });
