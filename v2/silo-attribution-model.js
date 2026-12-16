@@ -1,8 +1,15 @@
+// v1.7 (2026-12-16): a single-visit journey whose only visit is an untagged Snapchat referral is
+// rescued by Snapchat's own click id in the order's landing evidence. `Snapchat Social —
+// Unspecified` was not in the list of channels that upgrade, so such an order credited no ad money
+// at all -- the twin of the gap #1770 closed for TikTok, found while reviewing it. The number
+// skips ahead of #1764 (v1.5, ChatGPT) and #1770 (v1.6, TikTok's click id), both open beside this
+// one, so that no merge order moves the version backwards; nothing branches on the string.
+//
 // v1.4 (2026-12-16): Snapchat classifies as its own channel, and each VISIT carries the paid
 // click ids off its own landing page -- which is the only copy of them Shopify does not truncate.
 // Stored allocations carry this string, so it is how an order credited under older rules can be
 // told from one credited under these -- nothing branches on it, it is a record.
-export const MODEL_VERSION = 'silo-last-non-direct-v1.4';
+export const MODEL_VERSION = 'silo-last-non-direct-v1.7';
 const DAY = 86400000;
 export const WINDOWS = [7,14,30,60];
 const ignoreHosts = /(^|\.)(paypal\.com|shopify\.com|shop\.app|klarna\.com|affirm\.com|afterpay\.com|shopifypay\.com)$/;
@@ -174,7 +181,15 @@ function allocateCredit(order,raw,catalog,{windowDays,ownHosts}) {
     if(c.channel==='Meta Social — Unspecified'&&mappedAd&&(!/^\d+$/.test(c.campaign)||mappedAd.campaign_id===c.campaign))c={...c,channel:'Meta Ads',reason:'Meta social UTM identifies a stored ad'};
     // Only attach raw first-touch evidence to Shopify's sole captured visit.
     // A matching path across multiple visits does not establish chronology.
-    if(rawC&&c.reason!=='Internal or checkout referral excluded'&&visits.length===1&&v.id===firstId&&j.lastVisit?.id===firstId&&path(v.landingPage)===path(raw.landing_path)&&(!c.channel||['Direct','Organic Search','Search — Unspecified','Meta Social — Unspecified','Other Tagged'].includes(c.channel))) {c=rawC;evidence='single_visit_plus_order_landing';}
+    //
+    // The list is channels that say nothing a raw reading could contradict. A channel that NAMES a
+    // platform is not one of them, so `Snapchat Social — Unspecified` is rescued by SNAPCHAT's own
+    // click id alone: a matching path does not establish that the order's landing evidence belongs
+    // to this visit, so any other raw channel replacing it would throw away a timestamped reading
+    // in favour of a coincidence.
+    const vague=['Direct','Organic Search','Search — Unspecified','Meta Social — Unspecified','Other Tagged'].includes(c.channel);
+    const ownRescue=c.channel==='Snapchat Social — Unspecified'&&rawC?.channel==='Snapchat Ads';
+    if(rawC&&c.reason!=='Internal or checkout referral excluded'&&visits.length===1&&v.id===firstId&&j.lastVisit?.id===firstId&&path(v.landingPage)===path(raw.landing_path)&&(!c.channel||vague||ownRescue)) {c=rawC;evidence='single_visit_plus_order_landing';}
     return {v,c,evidence};
   });
   const qualifying=candidates.filter(x=>x.c.channel&&x.c.channel!=='Direct');

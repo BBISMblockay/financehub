@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {allocate,classify,cents,salesChannelOf,commerceChannelOf} from '../../v2/silo-attribution-model.js';
+import {allocate,classify,cents,salesChannelOf,commerceChannelOf,MODEL_VERSION} from '../../v2/silo-attribution-model.js';
 import {buildCatalog} from '../lib/silo-attribution-catalog.mjs';
 import {clickIds} from '../lib/shopify-attribution-evidence.mjs';
 const visit=(id,source,medium='',campaign='',time='2026-09-20T10:00:00Z')=>({id,occurredAt:time,source:source==='direct'?'direct':'an unknown source',landingPage:'https://www.baseballism.com/collections/caps',utmParameters:source==='direct'?null:{source,medium,campaign},__typename:'CustomerVisit'});
@@ -288,5 +288,24 @@ console.log('Klaviyo channel checks passed');
     assert.equal(a.channel,'Google Ads');
     assert.equal(a.visit_id,'v2');
     assert.equal(a.evidence_type,'shopify_journey');
+  }
+  // THE SINGLE-VISIT SNAPCHAT RESCUE. Snap's in-app browser sends the referrer, so a tag-stripped
+  // ad click classifies `Snapchat Social — Unspecified` -- which was not in the list of channels
+  // the order's own landing evidence may upgrade, so an order whose landing carried `ScCid` still
+  // credited no ad money. The twin of the gap closed for TikTok in #1770.
+  {
+    const snap={id:'v1',occurredAt:'2026-11-02T10:00:00Z',landingPage:'https://shop.test/b',referrerUrl:'https://www.snapchat.com/',utmParameters:{},__typename:'CustomerVisit'};
+    const order={id:'gid://shopify/Order/13',name:'#13',createdAt:'2026-11-02T12:00:00Z',sourceName:'web',
+      customerJourneySummary:{ready:true,firstVisit:snap,lastVisit:snap,moments:{nodes:[snap],pageInfo:{hasNextPage:false}}}};
+    assert.equal(allocate(order,{landing_path:'/b',tracking:{}}).channel,'Snapchat Social — Unspecified','unchanged with nothing to read');
+    const upgraded=allocate(order,{landing_path:'/b',tracking:{sccid:'present'}});
+    assert.equal(upgraded.channel,'Snapchat Ads');
+    assert.equal(upgraded.evidence_type,'single_visit_plus_order_landing');
+    // ONLY by Snapchat's own id. A channel that names a platform is a timestamped reading, and a
+    // matching path does not establish that the order's landing evidence belongs to this visit.
+    const crossed=allocate(order,{landing_path:'/b',tracking:{gclid:'present'}});
+    assert.equal(crossed.channel,'Snapchat Social — Unspecified','a Google landing on the same path is a coincidence, not this visit');
+    assert.equal(crossed.evidence_type,'shopify_journey');
+    assert.equal(upgraded.model_version,MODEL_VERSION);
   }
 }

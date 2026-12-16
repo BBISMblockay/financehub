@@ -325,6 +325,16 @@ jobs:
           run legacysccidnotindictionary v2/silo-attribution-overview.js \
             "s@, n->'clicks', n->'sccid')\`;@, n->'clicks')\`;@" \
             'node scripts/tests/shopify-attribution-database.test.mjs'
+          # The single-visit Snapchat rescue, both halves. Drop it and an untagged Snap in-app
+          # click whose order landing carries `ScCid` credits no ad money at all; widen it into
+          # the vague list and ANY raw channel replaces a timestamped visit that names a platform
+          # -- a Google click id landing on the same path would take it.
+          run snapunspecifiednotupgraded v2/silo-attribution-model.js \
+            "s@||ownRescue)@)@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          run snapunspecifiedrescuedbyanything v2/silo-attribution-model.js \
+            "s@rawC?.channel==='Snapchat Ads';@!!rawC;@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
           # A spend platform with no logo: the Channels row draws the bullet fallback, which is
           # what Blake saw for Snapchat Ads.
           run nosnapmark v2/silo-attribution-visuals.js \
