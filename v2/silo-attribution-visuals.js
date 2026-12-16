@@ -1,8 +1,13 @@
 // Presentation only: consumes reconciled results; never changes attribution.
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+export const SPRITE='../assets/landing/integration-icons.svg?v=20261216a';
 export function platformMark(channel) {
   const key=/^Meta/.test(channel)?'meta':/^Redo/.test(channel)?'redo':/^Google Ads/.test(channel)?'google-ads':/^TikTok/.test(channel)?'tiktok':/^Snapchat/.test(channel)?'snapchat-ads':/^Shop/.test(channel)?'shopify':null;
-  return key?`<svg class="attr-logo" aria-hidden="true"><use href="../assets/landing/integration-icons.svg#icon-${key}"></use></svg>`:'<span class="attr-fallback" aria-hidden="true">•</span>';
+  // The sprite carries its own cache key. A page version bump busts the entry module and
+  // nothing else, so a browser holding the previous sprite would resolve a NEW id against an
+  // OLD file -- and <use> on a missing id draws nothing at all, which is worse than the bullet
+  // it replaces. Bump this whenever a symbol is added.
+  return key?`<svg class="attr-logo" aria-hidden="true"><use href="${SPRITE}#icon-${key}"></use></svg>`:'<span class="attr-fallback" aria-hidden="true">•</span>';
 }
 export function trendChart(report){
  const money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:report.currency,maximumFractionDigits:0}).format(n/100);

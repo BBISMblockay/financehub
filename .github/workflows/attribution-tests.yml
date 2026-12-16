@@ -249,6 +249,11 @@ jobs:
           run spritemissingsymbol assets/landing/integration-icons.svg \
             's@id="icon-snapchat-ads"@id="icon-snapchat"@' \
             'node --test scripts/tests/silo-attribution-spend.test.mjs'
+          # The sprite's own cache key dropped: a browser holding the previous sprite resolves a
+          # new id against the old file and draws a BLANK cell, not even the bullet.
+          run spritenocachekey v2/silo-attribution-visuals.js \
+            's@?v=20261216a@@' \
+            'node --test scripts/tests/silo-attribution-spend.test.mjs'
           exit $fail
 
   # The two browser suites over the page itself. They existed and NO workflow ran
