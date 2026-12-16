@@ -15,6 +15,7 @@
   'use strict';
 
   var SEEN_KEY = 'silo.today.canvas.seen.v1';
+  var FRESH_MS = 12 * 3600 * 1000;   // seen within this long: still today's news
   var BANNER_MS = 9000;
   var BANNER_MAX = 3;
 
@@ -40,7 +41,7 @@
     return ('0000000' + h1.toString(16)).slice(-8) + ('0000000' + h2.toString(16)).slice(-8);
   }
 
-  var B = { host: null, prev: null, company: '', moved: {}, onReveal: null };
+  var B = { host: null, prev: null, start: undefined, company: '', moved: {}, onReveal: null };
 
   function bannersMount(host, company, onReveal) {
     B.host = host;
@@ -50,11 +51,28 @@
     host.setAttribute('aria-live', 'polite');
   }
 
+  /* Per check: d = digest of its `watch` value, t = when this person first
+   * saw that value, l = days it has led Today with that value, ld = the last
+   * such day. A bare string is the older form: a value seen long ago. */
+  function rec(v) {
+    if (typeof v === 'string') return { d: v, t: 0, l: 0, ld: '' };
+    if (!v || typeof v !== 'object' || typeof v.d !== 'string') return null;
+    return { d: v.d, t: Number(v.t) || 0, l: Math.max(0, Number(v.l) || 0), ld: typeof v.ld === 'string' ? v.ld : '' };
+  }
   function readSeen() {
     try {
       var all = JSON.parse(localStorage.getItem(SEEN_KEY) || '{}');
-      return all && typeof all === 'object' && all[B.company] && typeof all[B.company] === 'object' ? all[B.company] : null;
+      var mine = all && typeof all === 'object' && all[B.company] && typeof all[B.company] === 'object' ? all[B.company] : null;
+      if (!mine) return null;
+      var out = {};
+      Object.keys(mine).forEach(function (k) { var r = rec(mine[k]); if (r) out[k] = r; });
+      return out;
     } catch (e) { return null; }
+  }
+  function today() { var d = new Date(); return d.getFullYear() + '-' + (d.getMonth() + 1) + '-' + d.getDate(); }
+  function visitStart() {
+    if (B.start === undefined) { if (!B.company) return null; B.start = readSeen(); }
+    return B.start;
   }
   function writeSeen(map) {
     try {
@@ -72,13 +90,13 @@
     var now = {};
     stories.forEach(function (s) { now[s.check.check_key] = digest(s.rows[0].watch); });
     var firstRead = B.prev === null;
-    var before = firstRead ? readSeen() : B.prev;
+    var before = firstRead ? visitStart() : B.prev;
     var events = [];
     if (before) {
       stories.forEach(function (s) {
         var k = s.check.check_key;
         if (!(k in before)) events.push({ kind: 'new', s: s });
-        else if (before[k] !== now[k]) events.push({ kind: 'moved', s: s });
+        else if (before[k].d !== now[k]) events.push({ kind: 'moved', s: s });
       });
       Object.keys(before).forEach(function (k) {
         if (k in now || failedKeys[k]) return;
@@ -88,8 +106,11 @@
     events.forEach(function (e) { if (e.s && e.kind !== 'gone') B.moved[e.s.check.check_key] = true; });
     // Keep the last answer of a check that failed this time, so it is not
     // reported as new when it answers again.
-    var keep = {};
-    Object.keys(now).forEach(function (k) { keep[k] = now[k]; });
+    var keep = {}, at = Date.now();
+    Object.keys(now).forEach(function (k) {
+      var b = before && before[k];
+      keep[k] = b && b.d === now[k] ? b : { d: now[k], t: at, l: 0, ld: '' };
+    });
     if (before) Object.keys(failedKeys).forEach(function (k) { if (k in before) keep[k] = before[k]; });
     B.prev = keep;
     writeSeen(keep);
@@ -97,6 +118,37 @@
   }
 
   function isMoved(checkKey) { return !!B.moved[checkKey]; }
+
+  /* How new a story is to this person, against what they had seen when this
+   * visit began: new 1.0, moved 0.8, seen within 12 hours 0.8, seen before
+   * and unchanged 0.3 -- halved for every earlier day it led Today with that
+   * same value, so an unchanged story hands the lead on. */
+  function novelty(checkKey, watch) {
+    var start = visitStart();
+    var r = start && start[checkKey];
+    if (!r) return 1;
+    if (r.d !== digest(watch)) return 0.8;
+    if (Date.now() - r.t < FRESH_MS) return 0.8;
+    var cur = (B.prev && B.prev[checkKey]) || r;
+    var led = Math.max(0, cur.l - (cur.ld === today() ? 1 : 0));
+    return 0.3 * Math.pow(0.5, led);
+  }
+  /* When this person first saw this story's present value, if it was before
+   * this visit and has not changed since; otherwise null. */
+  function unchangedSince(checkKey, watch) {
+    var start = visitStart();
+    var r = start && start[checkKey];
+    if (!r || !r.t || r.d !== digest(watch) || Date.now() - r.t < FRESH_MS) return null;
+    return new Date(r.t);
+  }
+  /* The story Today led with on this visit: counted once a day. */
+  function markLead(checkKey) {
+    var r = B.prev && B.prev[checkKey];
+    if (!r || r.ld === today()) return;
+    r.l = (r.l || 0) + 1;
+    r.ld = today();
+    writeSeen(B.prev);
+  }
 
   function show(result, titleOf) {
     if (!B.host || !result.events.length) return;
@@ -163,6 +215,7 @@
 
   window.SiloTodayLoop = {
     bannersMount: bannersMount, observe: observe, show: show, isMoved: isMoved, showLive: showLive,
+    novelty: novelty, unchangedSince: unchangedSince, markLead: markLead,
     _digest: digest
   };
 })();

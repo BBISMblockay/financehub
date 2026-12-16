@@ -50,7 +50,7 @@ const MUTATIONS = {
   nofitviz: ['/today-canvas.js', '    fitViz(head);\n', ''],
   // The owning page replaces Today instead of opening beside it.
   sametab: ['/today-canvas.js', "    if (href) { b.href = href; b.target = '_blank'; b.rel = 'noopener'; } else { b.type = 'button'; b.addEventListener('click', fn); }\n    return b;", "    if (href) { b.href = href; } else { b.type = 'button'; b.addEventListener('click', fn); }\n    return b;"],
-  norank: ['/today-canvas.js', '      if (sa !== null && sb !== null && sa !== sb) return sb - sa;\n      if (sa !== null && sb === null) return -1;\n      if (sa === null && sb !== null) return 1;\n', ''],
+  norank: ['/today-canvas.js', '      if (sa !== null && sb !== null && sa * na !== sb * nb) return sb * nb - sa * na;\n      if (sa !== null && sb === null) return -1;\n      if (sa === null && sb !== null) return 1;\n', ''],
   noscope: ['/today-canvas.js', "return String(query).split('{{company}}').join(companyLiteral());",
     'companyLiteral(); return String(query);'],
   keysraw: ['/today-canvas.js', `.split("'").join("''")`, ''],

@@ -710,14 +710,22 @@
     return S.checks.map(function (c) { return S.entries[c.check_key]; })
       .filter(function (e) { return e && !e.pending && !e.failed && !e.broken && e.rows.length; });
   }
-  /* Biggest stake first; a check with no stake after every check with one,
-   * in the order its slot gives. No weight, no hand tuning. */
+  /* Stake times how new it is to this person (today-loop's novelty: new 1,
+   * moved 0.8, seen and unchanged 0.3, less for each day it already led), so
+   * a story that led yesterday unchanged hands the lead on. A check with no
+   * stake comes after every check with one, by novelty, then slot. */
+  function fresh(e) {
+    var n = LOOP() && LOOP().novelty ? LOOP().novelty(e.check.check_key, e.rows[0].watch) : 1;
+    return typeof n === 'number' && isFinite(n) ? n : 1;
+  }
   function ranked() {
     return drawn().slice().sort(function (a, b) {
       var sa = num(a.rows[0].stake_usd), sb = num(b.rows[0].stake_usd);
-      if (sa !== null && sb !== null && sa !== sb) return sb - sa;
+      var na = fresh(a), nb = fresh(b);
+      if (sa !== null && sb !== null && sa * na !== sb * nb) return sb * nb - sa * na;
       if (sa !== null && sb === null) return -1;
       if (sa === null && sb !== null) return 1;
+      if (na !== nb) return nb - na;
       return (a.check.slot || 0) - (b.check.slot || 0);
     });
   }
@@ -1623,6 +1631,14 @@
     var words = (k === '_other' ? '' : areaLabel(k) + ' · ') + entry.check.title;
     var c = ctx(list[0] === entry ? 'neg' : 'warn', words);
     if (LOOP() && LOOP().isMoved(entry.check.check_key)) c.appendChild(el('span', 'tc-moved bcn-mono', 'Moved'));
+    else {
+      var was = LOOP() && LOOP().unchangedSince ? LOOP().unchangedSince(entry.check.check_key, row.watch) : null;
+      if (was) {
+        var u = el('span', 'tc-moved tc-moved--same bcn-mono', 'Unchanged since ' + was.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }));
+        u.setAttribute('data-unchanged', '');
+        c.appendChild(u);
+      }
+    }
     box.appendChild(c);
     var d = decisionState(entry);
     if (d && !d.holds) box.appendChild(el('div', 'tc-reopened', 'Reopened: this has moved since it was left on ' + dayLabel(d.mark.created_at) + '.'));
@@ -2195,9 +2211,36 @@
     if (keepScroll) head.scrollTop = keepScroll;
     var foot = stage.querySelector('[data-rest]');
     foot.textContent = '';
+    var since = sinceChips();
+    if (since) foot.appendChild(since);
     var left = ranked().length - list.length;
     if (left) foot.appendChild(el('div', 'tc-quiet bcn-mono', left + (left === 1 ? ' story is' : ' stories are') + ' left until it moves.'));
     if (broke && broke < all.length) foot.appendChild(el('div', 'tc-quiet bcn-mono', broke + (broke === 1 ? ' check' : ' checks') + ' could not be read and ' + (broke === 1 ? 'is' : 'are') + ' not on this page.'));
+  }
+
+  /* Since you were here: what fired, moved or went quiet before this visit,
+   * up to three. A press brings it to the centre. */
+  function sinceChips() {
+    if (!S.since || !S.since.length) return null;
+    var row = el('div', 'tc-since tc-chips');
+    row.setAttribute('data-since', '');
+    S.since.forEach(function (x) {
+      var c = S.checks.filter(function (k) { return k.check_key === x.key; })[0];
+      if (!c) return;
+      var area = isArea(c.area_key) ? c.area_key : null;
+      var mark = x.kind === 'new' ? '↑ ' : x.kind === 'moved' ? '● ' : '✓ ';
+      var word = x.kind === 'new' ? ' fired' : x.kind === 'moved' ? ' moved' : ' went quiet';
+      var b = el('button', 'tc-chip bcn-mono tc-since-' + x.kind, mark + (area ? areaLabel(area) : c.title) + word);
+      b.type = 'button';
+      b.setAttribute('data-since-key', x.key);
+      b.addEventListener('click', function () {
+        var on = live().some(function (e) { return e.check.check_key === x.key; });
+        if (x.kind !== 'gone' && on) go('story', x.key);
+        else if (area) pressArea(area);
+      });
+      row.appendChild(b);
+    });
+    return row.children.length ? row : null;
   }
 
   /* Every press lands here: the centre changes and the ring turns to it. */
@@ -2966,6 +3009,14 @@
       else if (e.rows.length) answered.push({ check: e.check, rows: e.rows });
     });
     var result = LOOP().observe(answered, failed);
+    if (result.sinceLastVisit) {
+      // What moved since the last visit stays on the page for this visit.
+      S.since = result.events.slice(0, 3).map(function (e) {
+        return e.kind === 'gone' ? { kind: 'gone', key: e.key } : { kind: e.kind, key: e.s.check.check_key };
+      });
+      var lead = live()[0];
+      if (lead && LOOP().markLead) LOOP().markLead(lead.check.check_key);
+    }
     LOOP().show(result, function (key) {
       var c = S.checks.filter(function (x) { return x.check_key === key; })[0];
       return c ? c.title : null;
