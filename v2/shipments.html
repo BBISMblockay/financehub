@@ -57,6 +57,7 @@
           <div class="ship-bar-right">
             <button class="ship-chip ship-chip--warn" id="chipDrafts" type="button" hidden>Drafted deliveries <span class="ct" id="chipDraftsCount">0</span></button>
             <button class="ship-chip ship-chip--neg" id="chipLate" type="button" hidden>Late <span class="ct" id="chipLateCount">0</span></button>
+            <button class="ship-chip" id="chipUnassigned" type="button" hidden>No products assigned <span class="ct" id="chipUnassignedCount">0</span></button>
           </div>
         </div>
 
@@ -126,7 +127,7 @@
     const DAY = 86400000;
 
     const state = {
-      scope: 'transit', search: '', onlyLate: false, openDrafts: new Set(),
+      scope: 'transit', search: '', onlyLate: false, onlyUnassigned: false, openDrafts: new Set(), otherShipments: [], attachBookingTo: null,
       shipments: [], shipmentLines: [], bookings: [], poRows: [], poLines: [],
       drafts: [], appSteps: [], status: '', expanded: new Set(),
       drawerShipmentId: null, drawerBookingId: null,
@@ -163,7 +164,9 @@
         co(sb.from('incoming_shipments').select('*')).order('created_at', { ascending: true }),
         co(sb.from('incoming_shipment_lines').select('*')),
         co(sb.from('v_shipment_booking_summary').select('*')).order('effective_eta', { ascending: true, nullsFirst: false }),
-        co(sb.from('v_po_header_summary').select('*')).order('created_at', { ascending: false }).limit(300),
+        /* NOT co(): v_po_header_summary exposes no company column to filter on.
+           It is security_invoker, so its rows are already the caller's. */
+        sb.from('v_po_header_summary').select('*').order('created_at', { ascending: false }).limit(300),
       ]);
       for (const r of [ships, lines, bookings, pos]) if (r.error) throw r.error;
       state.shipments = ships.data || [];
@@ -215,6 +218,13 @@
 
     /* A line with no qty of its own carries the PO line's whole quantity,
        which is what the null means (20260818210000). */
+    /* True when any line on this shipment leaves qty blank, so its unit figure
+       is the PO line's whole quantity rather than a count of what shipped. PO
+       Report marks that with a star; an unmarked number reads as counted. */
+    function unitsInferred(shipmentId) {
+      return state.shipmentLines.some((l) => String(l.shipment_id) === String(shipmentId) && l.qty == null);
+    }
+
     function unitsFor(shipmentId) {
       return state.shipmentLines
         .filter((l) => String(l.shipment_id) === String(shipmentId))
@@ -270,6 +280,7 @@
       return state.shipments.filter((s) => {
         if (!inScope(s) || !matchesSearch(s)) return false;
         if (state.onlyLate && !isLate(s)) return false;
+        if (state.onlyUnassigned && state.shipmentLines.some((l) => String(l.shipment_id) === String(s.id))) return false;
         return true;
       });
     }
@@ -299,6 +310,7 @@
       /* Before anything is drawn: a filter whose chip is about to disappear
          must not survive into the rows. */
       if (state.onlyLate && !state.shipments.some(isLate)) state.onlyLate = false;
+      if (state.onlyUnassigned && !state.shipments.some((x) => !state.shipmentLines.some((l) => String(l.shipment_id) === String(x.id)))) state.onlyUnassigned = false;
       const rows = visibleShipments();
       const byBooking = new Map();
       for (const s of rows) {
@@ -380,7 +392,9 @@
         <td>${statusPill(s.shipment_status)}</td>
         <td class="bcn-mono ship-sub">${etdFromBooking ? 'from booking' : escapeHtml(dateLabel(s.ship_date))}</td>
         <td class="ship-date-cell">${etaFromBooking ? '<span class="ship-sub bcn-mono">from booking</span>' : etaCell(d.eta, Boolean(d.arrived))}</td>
-        <td class="num">${unitsFor(s.id).toLocaleString()}</td>
+        <td class="num">${state.shipmentLines.some((l) => String(l.shipment_id) === String(s.id))
+          ? unitsFor(s.id).toLocaleString() + (unitsInferred(s.id) ? '<span class="ship-inferred" title="A line on this shipment has no quantity, so this is the PO line\u2019s whole quantity, not a count">*</span>' : '')
+          : '<span class="ship-sub">\u2014</span>'}</td>
         <td style="text-align:right"><button class="bcn-btn bcn-btn--ghost ship-act" type="button" data-edit-shipment="${escapeHtml(s.id)}">Edit</button></td>
       </tr>`;
     }
@@ -441,6 +455,12 @@
       lateChip.hidden = !late.length;
       el('chipLateCount').textContent = String(late.length);
       lateChip.classList.toggle('is-active', state.onlyLate);
+
+      const unassigned = all.filter((s) => !state.shipmentLines.some((l) => String(l.shipment_id) === String(s.id)));
+      const unChip = el('chipUnassigned');
+      unChip.hidden = !unassigned.length;
+      el('chipUnassignedCount').textContent = String(unassigned.length);
+      unChip.classList.toggle('is-active', state.onlyUnassigned);
 
       const draftChip = el('chipDrafts');
       draftChip.hidden = !state.drafts.length;
@@ -537,6 +557,11 @@
       state.drawerShipmentId = id;
       state.drawerBookingId = null;
       const po = poById(s.po_header_id);
+      /* PO Report's drawer is per PO and lists every shipment on it. Here each
+         shipment has its own drawer, so the PO's others are offered as links. */
+      state.otherShipments = s.po_header_id
+        ? state.shipments.filter((o) => String(o.po_header_id) === String(s.po_header_id) && String(o.id) !== String(s.id))
+        : [];
       el('drawerTitle').textContent = po?.po_name || 'Shipment';
       el('drawerUpdated').textContent = s.updated_at ? `Updated ${new Date(s.updated_at).toLocaleString()}` : '';
       const options = state.bookings.slice()
@@ -551,8 +576,12 @@
           <div><label class="ship-field-label">Ship date</label><input class="bcn-field bcn-field--mono" type="date" data-ship-field="ship_date" value="${escapeHtml(s.ship_date || '')}" /></div>
           <div><label class="ship-field-label">ETA</label><input class="bcn-field bcn-field--mono" type="date" data-ship-field="eta" value="${escapeHtml(s.eta || '')}" /></div>
           <div><label class="ship-field-label">Received</label><input class="bcn-field bcn-field--mono" type="date" data-ship-field="received_date" value="${escapeHtml(s.received_date || '')}" /></div>
-          <div><label class="ship-field-label">Booking</label><select class="bcn-field" data-ship-field="booking_id"><option value="">— No booking —</option>${options}</select></div>
+          <div><label class="ship-field-label">Booking</label>
+            <div class="ship-booking-pick"><select class="bcn-field" data-ship-field="booking_id"><option value="">— No booking —</option>${options}</select>
+            <button class="bcn-btn bcn-btn--ghost bcn-mono" type="button" data-new-booking-for="${escapeHtml(s.id)}">+ New</button></div></div>
         </div>
+        ${state.otherShipments.length ? `<div class="ship-grid ship-grid--1"><div><label class="ship-field-label">Other shipments on this PO</label>
+          <div class="ship-sibs">${state.otherShipments.map((o) => `<button class="bcn-btn bcn-btn--ghost bcn-mono" type="button" data-edit-shipment="${escapeHtml(o.id)}">${escapeHtml(o.shipment_status || 'Shipment')} · ${escapeHtml(dateLabel(effectiveDates(o).eta))}</button>`).join('')}</div></div></div>` : ''}
         <div class="ship-grid ship-grid--1">
           <div><label class="ship-field-label">Notes</label><input class="bcn-field" type="text" data-ship-field="notes" value="${escapeHtml(s.notes || '')}" /></div>
         </div>
@@ -608,7 +637,18 @@
 
     /* ---- wiring --------------------------------------------------------- */
 
-    document.addEventListener('click', async (ev) => {
+    /* Every branch below may await a reload, and a throw there would otherwise
+       be an unhandled rejection: a stale list, buttons left disabled, and not a
+       word to the person. */
+    document.addEventListener('click', (ev) => {
+      onClick(ev).catch((err) => {
+        console.error(err);
+        el('draftBody')?.querySelectorAll('button').forEach((b) => { b.disabled = false; });
+        setStatus(err?.message || 'That did not go through. Try again.', 'neg', 6000);
+      });
+    });
+
+    async function onClick(ev) {
       const t = ev.target;
       const scope = t.closest?.('[data-scope]');
       if (scope) {
@@ -691,6 +731,7 @@
       if (bookingRow && !t.closest?.('[data-edit-booking]')) { openBooking(bookingRow.getAttribute('data-booking-row')); return; }
 
       if (t.closest?.('#chipLate')) { state.onlyLate = !state.onlyLate; render(); return; }
+      if (t.closest?.('#chipUnassigned')) { state.onlyUnassigned = !state.onlyUnassigned; render(); return; }
       /* A drafted delivery has no shipment yet -- confirming it is what creates
          one -- so this cannot filter the list. It jumps to the strip. */
       if (t.closest?.('#chipDrafts')) { el('draftCard').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); return; }
@@ -698,6 +739,8 @@
       if (t.closest?.('#btnExport')) { exportCsv(); return; }
       if (t.closest?.('#btnNewBooking')) { openNewBooking(); return; }
       if (t.closest?.('#btnCreateBooking')) { await createBooking(); return; }
+      const newFor = t.closest?.('[data-new-booking-for]');
+      if (newFor) { openNewBooking(newFor.getAttribute('data-new-booking-for')); return; }
       if (t.closest?.('#btnNewShipment')) { openNewShipment(); return; }
       if (t.closest?.('#btnCreateShipment')) { await createShipment(); return; }
 
@@ -708,9 +751,16 @@
         openShipment(state.drawerShipmentId);
         return;
       }
+    }
+
+    document.addEventListener('change', (ev) => {
+      onChange(ev).catch((err) => {
+        console.error(err);
+        setStatus(err?.message || 'That did not save. Try again.', 'neg', 6000);
+      });
     });
 
-    document.addEventListener('change', async (ev) => {
+    async function onChange(ev) {
       const pickLine = ev.target.closest?.('[data-pick-line]');
       if (pickLine) { await setLineAssigned(pickLine.getAttribute('data-pick-line'), pickLine.checked); return; }
       const pickQty = ev.target.closest?.('[data-pick-qty]');
@@ -757,7 +807,7 @@
       if (bf && state.drawerBookingId && state.drawerBookingId !== '__new__') {
         await saveBooking({ [bf.dataset.bookingField]: bf.value || null });
       }
-    });
+    }
 
     el('search').addEventListener('input', (ev) => { state.search = ev.target.value; render(); });
     document.addEventListener('keydown', (ev) => { if (ev.key === 'Escape') closeDrawer(); });
@@ -886,8 +936,11 @@
 
     /* A new booking is the same drawer with nothing in it, so there is one
        shape to learn. No prompt(): this app never uses one. */
-    function openNewBooking() {
+    function openNewBooking(attachToShipmentId) {
       state.drawerBookingId = '__new__';
+      /* Kept, so Create can put this shipment on the booking it just made --
+         what PO Report's "+ New booking" inside the drawer does. */
+      state.attachBookingTo = attachToShipmentId || null;
       state.drawerShipmentId = null;
       el('drawerTitle').textContent = 'New booking';
       el('drawerUpdated').textContent = '';
@@ -909,11 +962,22 @@
       });
       if (!payload.booking_ref) { setStatus('A booking needs a reference.', 'neg', 4000); return; }
       if (_co?.id) payload.company_entity_id = _co.id;
-      const { error } = await sb.from('shipment_bookings').insert(payload);
+      const { data, error } = await sb.from('shipment_bookings').insert(payload).select('id').single();
       if (error) { setStatus(error.message, 'neg', 6000); return; }
       setStatus('Booking created', 'pos', 2000);
-      closeDrawer();
+      /* One step, as PO Report's drawer does it: the shipment this was started
+         from goes onto the new booking. */
+      const attachTo = state.attachBookingTo;
+      state.attachBookingTo = null;
+      if (attachTo && data?.id) {
+        const { error: attachErr } = await sb.from('incoming_shipments')
+          .update({ booking_id: data.id }).eq('id', attachTo);
+        if (attachErr) setStatus(`Booking created, but the shipment was not put on it: ${attachErr.message}`, 'warn', 9000);
+      }
       await loadAll();
+      if (attachTo) openShipment(attachTo);
+      else if (data?.id) openBooking(data.id);
+      else closeDrawer();
     }
 
     function exportCsv() {
