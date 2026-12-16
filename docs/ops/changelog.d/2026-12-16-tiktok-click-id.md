@@ -16,6 +16,14 @@ only where no other platform's tag claims the visit. The value itself is dropped
 id is a person's identifier and the model needs to know only that the click happened.
 `MODEL_VERSION` → `silo-last-non-direct-v1.6`.
 
+Review cycle 1 found that the order-level rule had no source guard where the visit-level
+one did, so a landing URL tagged `utm_source=facebook&utm_medium=paid_social` that also
+carried a `ttclid` charged TikTok's row for Meta's click (the Meta branch above it fires
+only where an ad identifier rides along). It now carries the same guard. The same cycle
+added the hyphenated hand-tagged spellings and put `TikTok Social — Unspecified` into the
+list of channels the order's own landing evidence may rescue on a single-visit journey —
+without it, a tag-stripped in-app click could not be upgraded by the id at all.
+
 Forward-looking: the id was never stored, so no past order can be re-credited from it.
 The journey dictionary needed no new element — `clicks` already travels whole, and a test
 now pins that every key of it does.

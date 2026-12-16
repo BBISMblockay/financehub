@@ -340,10 +340,21 @@ jobs:
           run ttclidorderlevelignored v2/silo-attribution-model.js \
             "s@if(t.ttclid)return {channel:'TikTok Ads'@if(false)return {channel:'TikTok Ads'@" \
             'node scripts/tests/silo-attribution-model.test.mjs'
-          # The source guard taken off: a Meta-tagged link that happens to carry a TikTok id would
-          # charge TikTok's ad row for Meta's click, which is the fault #1755 fixed for Snapchat.
+          # Either source guard taken off: another platform's tagged link that happens to carry a
+          # TikTok id would charge TikTok's ad row for that platform's click, which is the fault
+          # #1755 fixed for Snapchat. The order-level one is review cycle 1's find on this PR --
+          # the Meta branch above it fires only where an ad identifier rides along, so nothing else
+          # was holding a Meta-tagged landing URL.
           run ttclidbeatsothertag v2/silo-attribution-model.js \
-            "s@if(c.ttclid&&own(/\^(tiktok|tik_tok|tiktokads|tiktok_ads)\$/)@if(c.ttclid\&\&own(/./)@" \
+            "s@own(/\^(tiktok|tik_tok)(\[-_\]?ads)?\$/))return result('TikTok Ads'@own(/./))return result('TikTok Ads'@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          run ttclidorderbeatsothertag v2/silo-attribution-model.js \
+            "s@if(t.ttclid&&(!s||@if(t.ttclid\&\&(true||@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # And the channel a tag-stripped TikTok in-app click lands on, left out of the list of
+          # channels the order's own landing evidence may rescue: the upgrade silently stops.
+          run tiktokunspecifiednotupgraded v2/silo-attribution-model.js \
+            "s@'Meta Social — Unspecified','TikTok Social — Unspecified',@'Meta Social — Unspecified',@" \
             'node scripts/tests/silo-attribution-model.test.mjs'
           # Every key of `clicks` travels in the journey dictionary, not a named few: narrowed to
           # the ids that existed when it was written, a new one is invisible to the page alone.

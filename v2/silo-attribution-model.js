@@ -2,10 +2,9 @@
 // whose UTMs fell off the end of a truncated landing URL is paid evidence instead of nothing.
 // Measured before building it: `ttclid` appeared ZERO times in 16,418 orders of stored evidence
 // over a fortnight -- not because TikTok does not send it, but because nothing kept it -- while
-// 23% of those orders carry a landing URL Shopify truncated. v1.5 is the ChatGPT change in the PR
-// beside this one; this takes the next number so that whichever of the two merges second does not
-// move the version backwards. Nothing branches on the string, it is a record of which rules
-// produced a stored allocation.
+// 23% of those orders carry a landing URL Shopify truncated. Nothing branches on the string, it is a record of which rules
+// produced a stored allocation. v1.5 is RESERVED by the ChatGPT change in the open PR beside this
+// one; this takes the next number either way, so neither merge moves the version backwards.
 //
 // v1.4 (2026-12-16): Snapchat classifies as its own channel, and each VISIT carries the paid
 // click ids off its own landing page -- which is the only copy of them Shopify does not truncate.
@@ -76,7 +75,7 @@ export function classify(v, {ownHosts=[]}={}) {
     if(c.gclid||c.gbraid||c.wbraid){if(own(/^(google|googleads|google_ads|adwords)$/))return result('Google Ads','Google click identifier on the visit');}
     if(c.msclkid&&own(/^(bing|microsoft|microsoftads)$/))return result('Microsoft Ads','Microsoft click identifier on the visit');
     if(c.sccid&&own(/^(snapchat|snap)([-_]?ads)?$/))return result('Snapchat Ads','Snapchat click identifier on the visit');
-    if(c.ttclid&&own(/^(tiktok|tik_tok|tiktokads|tiktok_ads)$/))return result('TikTok Ads','TikTok click identifier on the visit');
+    if(c.ttclid&&own(/^(tiktok|tik_tok)([-_]?ads)?$/))return result('TikTok Ads','TikTok click identifier on the visit');
   }
   if(/^(bing|microsoft|microsoftads)$/.test(s)&&/paid|cpc|ppc/.test(m))return result('Microsoft Ads','Explicit Microsoft paid UTM');
   if(s==='shopify_email'&&m==='email')return result('Shopify Email','Explicit Shopify email UTM');
@@ -119,8 +118,12 @@ function rawClassification(raw) {
   // Meta deliberately: a link carrying another platform's click id was that platform's click
   // first, and a Snap-shared Meta link is the case already measured.
   if(t.sccid)return {channel:'Snapchat Ads',source:t.utm_source||'snapchat',medium:t.utm_medium||'paid',campaign:t.utm_campaign||t.utm_id||'',ad:t.ad_id||'',adset:t.adset_id||'',reason:'Snapchat click identifier in order landing evidence'};
-  // TikTok's own click id, read the same way and below the same platforms, for the same reason.
-  if(t.ttclid)return {channel:'TikTok Ads',source:t.utm_source||'tiktok',medium:t.utm_medium||'paid',campaign:t.utm_campaign||t.utm_id||'',ad:t.ad_id||'',adset:t.adset_id||'',reason:'TikTok click identifier in order landing evidence'};
+  // TikTok's own click id, read the same way and below the same platforms -- and with the source
+  // guard the VISIT rule carries, which `t.sccid` above does not. The Meta branch above fires only
+  // where an ad identifier rides along, so without this a landing URL tagged
+  // `utm_source=facebook&utm_medium=paid_social` that also carried a `ttclid` would charge
+  // TikTok's row for Meta's click. Review cycle 1 found that by running `allocate()`.
+  if(t.ttclid&&(!s||/^(tiktok|tik_tok)([-_]?ads)?$/.test(s)))return {channel:'TikTok Ads',source:t.utm_source||'tiktok',medium:t.utm_medium||'paid',campaign:t.utm_campaign||t.utm_id||'',ad:t.ad_id||'',adset:t.adset_id||'',reason:'TikTok click identifier in order landing evidence'};
   const c=classify({utmParameters:{source:t.utm_source,medium:t.utm_medium,campaign:t.utm_campaign||t.utm_id,content:t.utm_content,term:t.utm_term}});
   return c.channel&&c.channel!=='Direct'?c:null;
 }
@@ -186,7 +189,7 @@ function allocateCredit(order,raw,catalog,{windowDays,ownHosts}) {
     if(c.channel==='Meta Social — Unspecified'&&mappedAd&&(!/^\d+$/.test(c.campaign)||mappedAd.campaign_id===c.campaign))c={...c,channel:'Meta Ads',reason:'Meta social UTM identifies a stored ad'};
     // Only attach raw first-touch evidence to Shopify's sole captured visit.
     // A matching path across multiple visits does not establish chronology.
-    if(rawC&&c.reason!=='Internal or checkout referral excluded'&&visits.length===1&&v.id===firstId&&j.lastVisit?.id===firstId&&path(v.landingPage)===path(raw.landing_path)&&(!c.channel||['Direct','Organic Search','Search — Unspecified','Meta Social — Unspecified','Other Tagged'].includes(c.channel))) {c=rawC;evidence='single_visit_plus_order_landing';}
+    if(rawC&&c.reason!=='Internal or checkout referral excluded'&&visits.length===1&&v.id===firstId&&j.lastVisit?.id===firstId&&path(v.landingPage)===path(raw.landing_path)&&(!c.channel||['Direct','Organic Search','Search — Unspecified','Meta Social — Unspecified','TikTok Social — Unspecified','Other Tagged'].includes(c.channel))) {c=rawC;evidence='single_visit_plus_order_landing';}
     return {v,c,evidence};
   });
   const qualifying=candidates.filter(x=>x.c.channel&&x.c.channel!=='Direct');
