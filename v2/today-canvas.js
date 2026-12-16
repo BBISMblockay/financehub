@@ -151,8 +151,16 @@
     });
     return 'array[' + list.join(', ') + ']::text[]';
   }
-  async function run(query) {
+  /* One read. A statement timeout is tried ONCE more: the first, cancelled
+   * read has pulled the table's pages into cache, so a cold first visit is
+   * not reported as a check that "could not be read". */
+  async function readOnly(query) {
     var r = await S.db.rpc('chat_run_readonly_query', { query: query, p_offset: 0 });
+    if (r.error && /statement timeout/i.test(r.error.message || '')) r = await S.db.rpc('chat_run_readonly_query', { query: query, p_offset: 0 });
+    return r;
+  }
+  async function run(query) {
+    var r = await readOnly(query);
     if (r.error) throw new Error(r.error.message || 'Query failed');
     if (!Array.isArray(r.data)) throw new Error('Unexpected response');
     // A full page is a TRUNCATED answer, and a truncated story is a wrong one.
@@ -2251,7 +2259,7 @@
     return out;
   }
   async function runAny(query) {
-    var r = await S.db.rpc('chat_run_readonly_query', { query: query, p_offset: 0 });
+    var r = await readOnly(query);
     if (r.error) throw new Error(r.error.message || 'Query failed');
     if (!Array.isArray(r.data)) throw new Error('Unexpected response');
     return r.data;

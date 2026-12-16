@@ -50,6 +50,8 @@ const MUTATIONS = {
   pctsign: ['/today-canvas.js', "(pct > 0 ? '+' : '') + pct + '%'", "'+' + pct + '%'"],
   // The baseline named as last year when it is not.
   baselabel: ['/today-canvas.js', "if (rows.some(function (r) { return num(r.last_year) !== null; })) lg.appendChild(el('span', 'tc-legend-ly', base));", "if (rows.some(function (r) { return num(r.last_year) !== null; })) lg.appendChild(el('span', 'tc-legend-ly', 'same week last year'));"],
+  // A cold first read that times out is reported as unreadable.
+  noretry: ['/today-canvas.js', "    if (r.error && /statement timeout/i.test(r.error.message || '')) r = await S.db.rpc('chat_run_readonly_query', { query: query, p_offset: 0 });\n", ''],
   noreload: ['/today-canvas.js', "    status(areaLabel(o.area_key) + ' is watched now.', 'success');\n    await reload();", "    status(areaLabel(o.area_key) + ' is watched now.', 'success');"],
 };
 const MUT = process.env.TODAY_WATCH_MUTATION || '';
@@ -106,6 +108,11 @@ const ANSWERS = (args) => {
   if (s.includes('DOWNTEST')) {
     return [['Nov 23', 104, 100], ['Nov 30', 98, 101], ['Dec 7', 70, 100]]
       .map((r) => ({ label: r[0], value: r[1], last_year: r[2], base_label: '4-week average', fired: r[1] <= 0.8 * r[2] }));
+  }
+  if (s.includes('COLDTEST')) {
+    window.__cold = (window.__cold || 0) + 1;
+    if (window.__cold === 1) return { __error: { message: 'canceling statement due to statement timeout' } };
+    return [{ label: 'Now', value: 3, fired: false }];
   }
   if (s.includes('BADTEST')) return { __error: { message: 'canceling statement due to statement timeout' } };
   if (s.includes('STOCKCHK')) return [];
@@ -273,7 +280,18 @@ const ringArea = (k) => `.tr-ring [data-area="${k}"]`;
     await press(p7, ringArea('returns'));
     await until(p7, () => /could not be read/.test((document.querySelector('[data-backtest]') || {}).textContent || ''));
     R.ok('said so', true);
+    const tries = await p7.evaluate(() => (window.__QUERIES__ || []).filter((q) => q.table === 'rpc:chat_run_readonly_query' && String(q.args.query).includes('BADTEST')).length);
+    R.eq(tries, 2, 'a timeout is tried once more, never looped');
     await p7.close();
+
+    R.test('a read that times out cold is tried once more and answers', async () => {});
+    const t7c = BASE();
+    t7c.silo_today_watch_offers[0].backtest_query = "select 'COLDTEST' as m from t where company_entity_id = {{company}}";
+    const p7c = await suite.open('/v2/today.html', t7c, { cachedCompany: CO, ready: READY, rpc: RPC });
+    await press(p7c, ringArea('returns'));
+    await until(p7c, () => !!document.querySelector('[data-backtest] .tc-chips') && !/Testing/.test(document.querySelector('[data-backtest]').textContent));
+    R.has(await text(p7c, '[data-backtest]'), 'quiet now');
+    await p7c.close();
 
     // ── 7: every area watchable ───────────────────────────────────────
     R.test('an area whose data is not here offers the step that brings it, and no watcher', async () => {});
