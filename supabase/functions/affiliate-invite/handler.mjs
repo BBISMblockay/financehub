@@ -53,7 +53,7 @@
 //                                                   starts on the import day; nothing is backdated
 import { sha256hex, randomToken, sendAffiliateMail, renderMail, escapeHtml, formatMoney, affiliateLink, storeLinkFor, loadMailCopy, applyMailCopy, renderCopySample, sendTestMail, COPY_DEFAULTS } from './affiliate-mail.mjs';
 import { ensureShopifyAccessToken } from './shopify-auth-lib.mjs';
-import { pickConnection, pickStores, canMakeCodes, makeCode, endCode, pauseCode, resumeCode, codeWindow, setCodeWindow, storeMatches, productIdForPath, lookupCode, listCodes } from './shopify-codes.mjs';
+import { pickConnection, pickStores, canMakeCodes, makeCode, endCode, pauseCode, resumeCode, codeWindow, setCodeWindow, storeMatches, productIdForPath, lookupCode, listCodes, SILO_TITLE } from './shopify-codes.mjs';
 import { IMPORT_MAX, normalizeRows, codesToLookUp, emailsToMatch, buildPlan, codeInsert, affiliateInsert, prospectInsert, nextFreeCode } from './import-reps.mjs';
 
 // Mail that was not sent ON PURPOSE (see affiliate-mail.mjs): never retried.
@@ -251,7 +251,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       if (tz) tzs.set(co, tz);
     }
     if (!progs.has(programId)) {
-      const { data } = await service.from('affiliate_programs').select('id, store_url, shop_domains')
+      const { data } = await service.from('affiliate_programs').select('id, store_url, shop_domains, default_discount_percent')
         .eq('id', programId).eq('company_entity_id', co).maybeSingle();
       progs.set(programId, data);
     }
@@ -350,7 +350,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
    */
   async function codeShops(co, codeId) {
     const { data, error } = await service.from('affiliate_code_shops')
-      .select('id, code_id, shop_domain, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at, shopify_end_error')
+      .select('id, code_id, shop_domain, shopify_discount_id, brand_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at, shopify_end_error')
       .eq('company_entity_id', co).eq('code_id', codeId);
     if (error) throw new Error(error.message);
     const by = new Map();
@@ -1463,7 +1463,11 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         examined.push(c.id);
         continue;
       }
-      const missing = st.stores.filter((conn) => !shopDiscountId(c, shops, conn));
+      // A store whose discount with this text is the brand's own (an import
+      // from another affiliate app) is connected, not missing: it already
+      // works at that checkout, and SILO never makes a second one there.
+      const missing = st.stores.filter((conn) => !shopDiscountId(c, shops, conn)
+        && !shops.get(String(conn.shop_domain || '').toLowerCase())?.brand_discount_id);
       // Still ON, or last switch-off refused, in a store while its rep is
       // paused or ended.
       const rep = repStatus.get(c.affiliate_id);
@@ -1529,19 +1533,24 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         const out = { code_id: c.id, code: c.code, shop: conn.shop_domain };
         try {
           let id = null; let how = null;
-          if (c.adopted_at) {
-            const found = await lookupCode(conn, c.code, fetchImpl);
-            if (found?.shopify_discount_id && found.basic && !found.many_codes) { id = found.shopify_discount_id; how = 'adopted'; }
-            else {
-              const why = found
-                ? `${c.code} in ${conn.shop_domain} is not a single-code percentage discount SILO can switch`
-                : `${c.code} is not in ${conn.shop_domain}; this code was taken over from your own Shopify, so SILO does not create it there`;
-              await saveCodeShop(co, c.id, conn.shop_domain, { shopify_create_error: why.slice(0, 240) });
-              results.push({ ...out, status: 'not_found', reason: why });
-              continue;
-            }
+          // What this store already holds under the code's text. The brand's
+          // own discount there (an imported code from another app) is
+          // CONNECTED, not replaced: it counts as the code being in that
+          // store, and SILO never switches it (Blake 2026-12-16: "fine to
+          // create in all stores, but migrated if already live should connect
+          // that"). A store without it gets SILO's own code.
+          const found = await lookupCode(conn, c.code, fetchImpl);
+          const silos = found?.basic && String(found.title || '').startsWith(SILO_TITLE);
+          if (found && c.adopted_at && found.basic && !found.many_codes) { id = found.shopify_discount_id; how = 'adopted'; }
+          else if (found && !silos) {
+            await saveCodeShop(co, c.id, conn.shop_domain, { brand_discount_id: found.shopify_discount_id, shopify_create_error: null });
+            results.push({ ...out, status: 'connected', brand_discount_id: found.shopify_discount_id });
+            continue;
           } else {
-            const made = await makeCode(conn, { ...c, affiliate: a?.display_name }, tz, fetchImpl, sched);
+            // A code SILO did not price (an import) gives what the program
+            // gives; its own percent, where it has one, wins.
+            const pct = Number(c.discount_percent) > 0 ? c.discount_percent : caches.progs.get(c.program_id)?.default_discount_percent;
+            const made = await makeCode(conn, { ...c, discount_percent: pct, affiliate: a?.display_name }, tz, fetchImpl, sched);
             id = made.id; how = made.adopted ? 'adopted' : 'created';
           }
           await saveCodeShop(co, c.id, conn.shop_domain, { shopify_discount_id: id, shopify_created_at: now().toISOString(),
