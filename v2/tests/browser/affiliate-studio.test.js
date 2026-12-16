@@ -15,6 +15,10 @@
  *   - the affiliate pages carry no SILO navigation.
  *
  * Mutations (each must fail at least one assertion):
+ *   AFFILIATE_UI_MUTATION=discnotkept   a Discovery creator pressed this visit drops off the list
+ *   AFFILIATE_UI_MUTATION=custnotkept   a customer find pressed this visit drops off the list
+ *   AFFILIATE_UI_MUTATION=custnoundo    Not a fit on a customer find has no Undo
+ *   AFFILIATE_UI_MUTATION=custallnarrow the All chip leaves finds out
  *   AFFILIATE_UI_MUTATION=blocksalwayson SILO's coupon list is copied in switched ON
  *   AFFILIATE_UI_MUTATION=blocksnoapply  a rule is switched on and the ledger is left until tonight
  *   AFFILIATE_UI_MUTATION=blockspaidlabel commission already paid out reads as not paid
@@ -383,6 +387,11 @@ const MUTATIONS = {
   huntnolive: ['/affiliates/studio.js', "  const live = running\n    ? `<div class=\"af-hunt-live\"", "  const live = false\n    ? `<div class=\"af-hunt-live\""],
   huntrecent: ['/affiliates/studio.js', "  if (sc?.status === 'running') {\n    const r = await", "  if (false) {\n    const r = await"],
   huntlanding: ['/affiliates/studio.js', "  view: 'hunt', huntTier: 'top', hunt: null,", "  view: 'all', huntTier: 'top', hunt: null,"],
+  // Statuses in place (Blake 2026-12-16).
+  discnotkept: ['/affiliates/studio.js', "(inGroup(g, filter) || keptHere(g))", "inGroup(g, filter)"],
+  custnotkept: ['/affiliates/studio.js', "    if (here.has(k)) continue;\n    c.rows = [", "    continue;\n    c.rows = ["],
+  custnoundo: ['/affiliates/studio.js', "MANAGE && kept.undo ? btn('Undo'", "false ? btn('Undo'"],
+  custallnarrow: ['/affiliates/studio.js', "if (t === 'all') return q.in('status', ['found', 'below', 'no_count', 'rejected']);", "if (t === 'all') return q.in('status', ['found']);"],
   nothemrpc: ['/affiliates/studio.js', "    must(await db.rpc('affiliate_customer_social_reject', { p_id: id }));\n", ''],
   tierpill: ['/affiliates/studio.js', "bcn-pill--${v.trust === 'likely' ? 'pos' : 'warn'} af-score-pill\" title=\"${esc(v.tip || v.why || '')}\">${esc(v.pill)}", "bcn-pill--pos af-score-pill\" title=\"\">Likely"],
   socialevidence: ['/affiliates/studio.js', "customerProspectRow({ customer: x, social: c.social[x.customer_key] || null })", 'customerProspectRow({ customer: x })'],
@@ -5700,6 +5709,73 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         const chk = await text(pg, '#customersBody table');
         R.ok('"Check" holds the finds over the bar the score is not sure of', /Cy Check/.test(chk) && !/Lou Loyal/.test(chk) && !/Una Under/.test(chk));
         R.has(chk, 'Check 30', 'with their score');
+        await pg.close();
+      }
+
+      // Statuses in place (Blake 2026-12-16: "ensure we don't have to jump
+      // from queue to queue to see said statuses"): a find pressed stays
+      // where it was with what the press did, Not a fit has an Undo, and
+      // All lists every find with its stage.
+      {
+        const applyReview = `(a) => { const t = window.__FIXTURE_TABLES__.affiliate_customer_social; let n = 0;
+          for (const r of t) if ((a.p_keys || []).includes(r.customer_key)) { r.review = a.p_review; n += 1; } return n; }`;
+        const pg = await suite.open('/v2/affiliates/index.html', fx({ status: 'done', finished_at: now }), { ready, rpc: { can_manage_affiliate_programs: true, affiliate_customer_social_review: applyReview } });
+        pg.on('pageerror', (e) => errors.push(`customer-kept: ${e.message}`));
+        await toClassic(pg, 'customers');
+        await pg.waitForFunction(() => /Lou Loyal/.test(document.querySelector('#customersBody table')?.textContent || ''), null, { timeout: 5000 });
+        await pg.click('#customersBody [data-act="cust-pick"][data-k="loyal@buyer.invalid"]');
+        await pg.waitForSelector('#customersBody [data-act="cust-review"][data-s="not_fit"]', { timeout: 5000 });
+        await pg.click('#customersBody [data-act="cust-review"][data-s="not_fit"]');
+        await pg.waitForFunction(() => window.__FIXTURE_TABLES__.affiliate_customer_social.find((r) => r.id === 'cs1')?.review === 'not_fit'
+          && /Not a fit · Archive/.test(document.querySelector('#customersBody table')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+        const kept = await pg.evaluate(() => [...document.querySelectorAll('#customersBody tbody tr')].map((tr) => tr.textContent).find((t) => /Lou Loyal/.test(t)) || '');
+        R.has(kept, 'Not a fit · Archive', 'a find marked Not a fit stays on the list it was on, saying where it went');
+        R.ok('with an Undo', !!(await pg.$('#customersBody [data-act="cust-undo"][data-k="loyal@buyer.invalid"]')));
+        R.ok('the success line is still in view', await pg.evaluate(() => { const el = document.getElementById('status'); const r = el?.getBoundingClientRect(); return !!el && !el.hidden && r.bottom > 0 && r.top < innerHeight; }));
+        await pg.click('#customersBody [data-act="cust-undo"][data-k="loyal@buyer.invalid"]');
+        await pg.waitForFunction(() => window.__FIXTURE_TABLES__.affiliate_customer_social.find((r) => r.id === 'cs1')?.review === null
+          && !document.querySelector('#customersBody [data-act="cust-undo"]'), null, { timeout: 5000 }).catch(() => {});
+        R.eq(await pg.evaluate(() => window.__FIXTURE_TABLES__.affiliate_customer_social.find((r) => r.id === 'cs1')?.review), null, 'Undo puts the find back on the working list');
+        R.ok('and the row reads as a working find again', /Likely/.test(await pg.evaluate(() => [...document.querySelectorAll('#customersBody tbody tr')].map((tr) => tr.textContent).find((t) => /Lou Loyal/.test(t)) || '')));
+        // All: every find, whatever stage, with its stage in a column.
+        await pg.evaluate(() => { window.__FIXTURE_TABLES__.affiliate_customer_social.find((r) => r.id === 'cs3').review = 'not_fit'; });
+        R.ok('the finds list has an All chip', !!(await pg.$('#customersBody [data-act="cust-hunt-tier"][data-k="all"]')));
+        await pg.click('#customersBody [data-act="cust-hunt-tier"][data-k="all"]');
+        await pg.waitForFunction(() => { const t = document.querySelector('#customersBody table')?.textContent || ''; return /Lou Loyal/.test(t) && /Cy Check/.test(t) && /Una Under/.test(t); }, null, { timeout: 5000 }).catch(() => {});
+        const rowsAll = await pg.evaluate(() => Object.fromEntries([...document.querySelectorAll('#customersBody tbody tr')].map((tr) => [tr.textContent.match(/Lou Loyal|Cy Check|Una Under/)?.[0], tr.textContent])));
+        R.ok('All lists every find', !!rowsAll['Lou Loyal'] && !!rowsAll['Cy Check'] && !!rowsAll['Una Under']);
+        R.has(rowsAll['Lou Loyal'] || '', 'Likely', 'each with its stage: Likely');
+        R.has(rowsAll['Cy Check'] || '', 'Archive', 'Archive');
+        R.has(rowsAll['Una Under'] || '', 'Under the bar', 'Under the bar');
+        await pg.close();
+      }
+      // Discovery: a creator pressed Not a fit stays on New, saying so,
+      // until the filter changes.
+      {
+        const pg = await suite.open('/v2/affiliates/index.html', tables, { ready, rpc: { can_manage_affiliate_programs: true } });
+        pg.on('pageerror', (e) => errors.push(`discovery-kept: ${e.message}`));
+        await pg.evaluate(() => { window.__FIXTURE_UPDATE_RETURNS__ = (table, patch, filters) => {
+          if (table !== 'affiliate_prospects') return undefined;
+          const id = (filters || []).find((f) => f.col === 'id')?.val;
+          const row = window.__FIXTURE_TABLES__.affiliate_prospects.find((r) => r.id === id);
+          if (row) Object.assign(row, patch);
+          return undefined;
+        }; });
+        await toDiscovery(pg);
+        await pg.click('#prospectsBody [data-act="prospect-filter"][data-f="new"]');
+        await pg.click('#prospectsBody [data-act="prospect-more"][data-id="p1"]');
+        await pg.waitForSelector('#afDialogBody [data-act="prospect-status"][data-s="rejected"][data-id="p1"]', { timeout: 5000 });
+        await pg.click('#afDialogBody [data-act="prospect-status"][data-s="rejected"][data-id="p1"]');
+        await closeDialog(pg);
+        await pg.waitForFunction(() => window.__FIXTURE_TABLES__.affiliate_prospects.find((r) => r.id === 'p1')?.status === 'rejected'
+          && /rejected/i.test(document.getElementById('status')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+        await pg.waitForTimeout(300);
+        R.ok('a creator marked Not a fit stays on the list they were on', !!(await pg.$('#prospectsBody [data-act="prospect-more"][data-id="p1"]')));
+        R.ok('and their row says where they went', /archiv|not a fit|rejected/i.test(await pg.evaluate(() => document.querySelector('#prospectsBody [data-act="prospect-more"][data-id="p1"]')?.closest('tr, article, .af-item')?.textContent || '')));
+        await pg.click('#prospectsBody [data-act="prospect-filter"][data-f="approved"]');
+        await pg.click('#prospectsBody [data-act="prospect-filter"][data-f="new"]');
+        await pg.waitForFunction(() => document.querySelector('#prospectsBody [data-act="prospect-filter"][data-f="new"]')?.getAttribute('aria-checked') === 'true', null, { timeout: 5000 }).catch(() => {});
+        R.ok('changing the filter shows the list as stored', !(await pg.$('#prospectsBody [data-act="prospect-more"][data-id="p1"]')));
         await pg.close();
       }
 

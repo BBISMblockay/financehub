@@ -1227,7 +1227,7 @@ async function reload() {
 // the one picked), so crossing that line reads again.
 async function goTab(t) {
   const was = companyScope();
-  if (S.tab !== t) { S.pressed = null; S.kept = new Set(); }
+  if (S.tab !== t) { S.pressed = null; S.kept = new Set(); S.dKept = new Set(); if (S.cust) S.cust.kept = new Map(); }
   S.tab = t;
   if (was !== companyScope()) { S.sel.clear(); paintSkeleton(t); await loadProgramData(); }
 }
@@ -2185,12 +2185,22 @@ async function loadSocial(c, keys) {
 // lists don't just grow on working queues") hold the finds already decided:
 // added to a program, or Not a fit / Not them / Do not contact. The three
 // working tabs hold only the undecided.
-const HUNT_TIERS = { top: ['found'], check: ['found'], more: ['below', 'no_count'], shortlisted: [], archive: [] };
-const HUNT_DONE = ['shortlisted', 'archive'];
+const HUNT_TIERS = { top: ['found'], check: ['found'], more: ['below', 'no_count'], shortlisted: [], archive: [], all: [] };
+const HUNT_DONE = ['shortlisted', 'archive', 'all'];
+// Where one find stands, for the Stage column: the same rules the tabs use.
+function huntStage(r) {
+  if (!r) return '';
+  if (r.status === 'rejected' || ['not_fit', 'suppressed'].includes(r.review)) return 'Archive';
+  if (r.review === 'shortlisted') return 'Reaching out';
+  if (r.status === 'found') return Number(r.match_score) >= LIKELY_SCORE ? 'Likely' : 'Check';
+  return 'Under the bar';
+}
 function huntTier(q, tier) {
   const t = HUNT_TIERS[tier] && (custReview || !HUNT_DONE.includes(tier)) ? tier : 'top';
   if (t === 'shortlisted') return q.eq('review', 'shortlisted').neq('status', 'rejected');
   if (t === 'archive') return q.or('status.eq.rejected,review.eq.not_fit,review.eq.suppressed');
+  // Every find, whatever stage, with its stage in a column.
+  if (t === 'all') return q.in('status', ['found', 'below', 'no_count', 'rejected']);
   q = q.in('status', HUNT_TIERS[t]);
   if (custReview) q = q.is('review', null);
   if (t === 'top') return q.gte('match_score', LIKELY_SCORE);
@@ -2282,6 +2292,17 @@ async function readHunt(tier) {
 }
 // One decision on many finds (affiliate_customer_social_review), in parts
 // the function accepts. Returns how many rows changed.
+// Remember pressed finds so the list keeps them in place, labelled with
+// what happened. `undo` only where it is honest: Not a fit comes back with
+// one more press; Not them, Do not contact and Reach out left other records.
+function custKeep(c, keys, label, tone, undo) {
+  c.kept ||= new Map();
+  for (const k of keys) {
+    const at = c.rows.findIndex((x) => x.customer_key === k);
+    if (at < 0) continue;
+    c.kept.set(k, { row: c.rows[at], social: c.social[k], at, label, tone, undo });
+  }
+}
 async function markCustomers(keys, review) {
   let n = 0;
   for (const part of chunk(keys, 500)) n += Number(must(await db.rpc('affiliate_customer_social_review', { p_keys: part, p_review: review })) || 0);
@@ -2289,6 +2310,14 @@ async function markCustomers(keys, review) {
 }
 function applyHunt(c, h) {
   c.scanReady = true; c.scan = h.scan; c.social = h.social; c.rows = h.rows; c.total = h.rows.length; c.hunt = h;
+  // A find pressed this visit stays where it was, with what the press did,
+  // until the tab or the list changes (Blake 2026-12-16).
+  const here = new Set(c.rows.map((x) => x.customer_key));
+  for (const [k, e] of [...(c.kept || new Map())].sort((a, b) => a[1].at - b[1].at)) {
+    if (here.has(k)) continue;
+    c.rows = [...c.rows.slice(0, e.at), e.row, ...c.rows.slice(e.at)];
+    c.social = { ...c.social, [k]: e.social };
+  }
   const inView = new Set(c.rows.map((x) => x.customer_key));
   for (const k of [...c.sel]) if (!inView.has(k)) c.sel.delete(k);
 }
@@ -2499,7 +2528,11 @@ function huntBody({ c, spec, filters, running, socialCell, consentCell, pickable
     : '';
   const counts = c.hunt?.counts || {};
   const tierList = [['top', `Likely · ${bar}+`, counts.top], ['check', `Check · ${bar}+`, counts.check], ['more', 'Under the bar', counts.more]];
-  if (custReview) tierList.push(['shortlisted', 'Reaching out', counts.shortlisted], ['archive', 'Archive', counts.archive]);
+  if (custReview) {
+    const parts = ['top', 'check', 'more', 'shortlisted', 'archive'].map((k) => counts[k]);
+    tierList.push(['shortlisted', 'Reaching out', counts.shortlisted], ['archive', 'Archive', counts.archive],
+      ['all', 'All', parts.some((n) => n == null) ? null : parts.reduce((a, n) => a + n, 0)]);
+  }
   const tiers = subtabs('Finds', tierList, 'cust-hunt-tier', c.huntTier);
   // Sort by a column header, as on Discovery: numbers biggest first, words A to Z.
   const SORT = {
@@ -2527,6 +2560,12 @@ function huntBody({ c, spec, filters, running, socialCell, consentCell, pickable
     { left: true, h: 'Account', sort: 'match', f: socialCell },
     // Everyone found is listed; this tag decides email or DM.
     { left: true, h: 'Status', f: consentCell },
+    ...(custReview ? [{ left: true, h: 'Stage', f: (x) => {
+      const kept = c.kept?.get(x.customer_key);
+      if (kept) return `<span class="af-kept">${pill(kept.label, kept.tone)}${MANAGE && kept.undo ? btn('Undo', 'cust-undo', { k: x.customer_key }, 'ghost') : ''}</span>`;
+      const st = huntStage(c.social[x.customer_key]);
+      return st ? pill(st, st === 'Archive' ? 'neg' : st === 'Reaching out' ? 'warn' : 'accent') : '';
+    } }] : []),
     { num: true, h: 'Orders', sort: 'orders', f: (x) => num(x.order_count) },
     { num: true, h: 'Lifetime spend', sort: 'spend', f: (x) => custMoney(x.lifetime_spend) },
     { h: 'Last order', sort: 'last', f: (x) => fmtDate(x.last_order_at) },
@@ -3771,7 +3810,11 @@ function renderProspects() {
   const fromQuery = (x) => String(x.evidence?.last_seen_query || x.evidence?.query || '').trim();
   const queries = [...new Set(people.filter((g) => inGroup(g, filter)).flatMap((g) => g.rows.map(fromQuery)).filter(Boolean))].slice(0, 30);
   if (S.prospectQuery && !queries.includes(S.prospectQuery)) S.prospectQuery = '';
-  const list = people.filter((g) => inGroup(g, filter) && (!S.prospectQuery || g.rows.some((x) => fromQuery(x) === S.prospectQuery)));
+  // A person pressed this visit stays where they were, showing their new
+  // status, until the filter or the tab changes (Blake 2026-12-16: no hopping
+  // from queue to queue to see what a press did).
+  const keptHere = (g) => g.rows.some((x) => S.dKept?.has(x.id));
+  const list = people.filter((g) => (inGroup(g, filter) || keptHere(g)) && (!S.prospectQuery || g.rows.some((x) => fromQuery(x) === S.prospectQuery)));
   // Sort by a column header; numbers start biggest first, words A to Z.
   const SORT = {
     creator: (g) => String(g.x.display_name || g.x.handle || '').toLowerCase(),
@@ -7160,12 +7203,12 @@ const A = {
     return null;
   },
   'aff-filter': ({ f }) => { S.affFilter = f === 'ended' ? 'ended' : 'current'; keepFields('affiliatesBody', render); return null; },
-  'prospect-filter': ({ f }) => { S.prospectFilter = f; S.prospectShowAll = false; S.sel.clear(); render(); scrollWorkflowTo('afCreatorsList'); return null; },
+  'prospect-filter': ({ f }) => { S.prospectFilter = f; S.prospectShowAll = false; S.sel.clear(); S.dKept = new Set(); render(); scrollWorkflowTo('afCreatorsList'); return null; },
   'prospect-pick': ({ id }) => { if (S.sel.has(id)) S.sel.delete(id); else S.sel.add(id); render(); return null; },
   // Every prospect in the view, not only the cards on screen.
   'prospect-select-all': () => { for (const id of S.viewIds || []) S.sel.add(id); render(); return null; },
   'prospect-select-none': () => { S.sel.clear(); render(); return null; },
-  'prospect-bulk': async ({ s }) => bulkProspects(pickedProspectRows(s), s),
+  'prospect-bulk': async ({ s }) => { const ids = pickedProspectRows(s); for (const id of ids) (S.dKept ||= new Set()).add(id); return bulkProspects(ids, s); },
   // Push the people ticked into another program, shortlisted there.
   'prospect-bulk-assign': async ({ to }) => {
     const p = S.programs.find((x) => x.id === to);
@@ -7412,6 +7455,7 @@ const A = {
     const keys = [...c.sel];
     if (!keys.length) return 'Tick at least one customer.';
     const n = await markCustomers(keys, to || null);
+    custKeep(c, keys, to ? 'Not a fit · Archive' : 'Restored', to ? 'neg' : 'pos', Boolean(to));
     c.sel.clear();
     loadCustomers(true);
     if (!to) return `${num(n)} restored to the working lists.${n < keys.length ? ` ${num(keys.length - n)} were not Not a fit, so they stay.` : ''}`;
@@ -7425,7 +7469,9 @@ const A = {
     const ids = [...c.sel].map((k) => c.social[k]).filter((r) => r?.id && ['found', 'below', 'no_count', 'ambiguous'].includes(r.status)).map((r) => r.id);
     if (!ids.length) return 'None of the ticked finds has an account to reject.';
     let done = 0; let failed = 0;
-    for (const id of ids) { try { must(await db.rpc('affiliate_customer_social_reject', { p_id: id })); done += 1; } catch (_) { failed += 1; } }
+    const ok = [];
+    for (const id of ids) { try { must(await db.rpc('affiliate_customer_social_reject', { p_id: id })); done += 1; ok.push(id); } catch (_) { failed += 1; } }
+    custKeep(c, [...c.sel].filter((k) => ok.includes(c.social[k]?.id)), 'Not them · Archive', 'neg', false);
     c.sel.clear();
     loadCustomers(true);
     return `${num(done)} marked Not them and moved to Archive. They will not be searched again.${failed ? ` ${num(failed)} could not be changed.` : ''}`;
@@ -7457,6 +7503,7 @@ const A = {
     }
     const done = listed.length;
     if (custReview && listed.length) await markCustomers(listed, 'suppressed').catch(() => {});
+    custKeep(c, listed, 'Do not contact · Archive', 'neg', false);
     c.sel.clear();
     loadCustomers(true);
     return `${num(done)} added to the do-not-contact list and moved to Archive.${failed ? ` ${num(failed)} could not be added.` : ''}`;
@@ -7577,6 +7624,7 @@ const A = {
     // Everyone now in a program (new, finished, or already there) moves to
     // Shortlisted. A failure here leaves them on the working list, no worse.
     if (custReview && done.length) await markCustomers(done, 'shortlisted').catch(() => {});
+    custKeep(c, done, 'Reaching out', 'warn', false);
     c.sel.clear();
     loadCustomers(true);
     const bits = [`${num(added)} draft${added === 1 ? '' : 's'} created in ${p.name}`];
@@ -7627,7 +7675,14 @@ const A = {
     S.custFiltOpen = !on; renderCustomers(); return null;
   },
   'cust-view': ({ k }) => { const c = custState(); c.view = k === 'all' ? 'all' : 'hunt'; c.sel.clear(); c.page = 0; loadCustomers(true); return null; },
-  'cust-hunt-tier': ({ k }) => { const c = custState(); c.huntTier = ['check', 'more', ...(custReview ? HUNT_DONE : [])].includes(k) ? k : 'top'; c.sel.clear(); loadCustomers(true); return null; },
+  'cust-undo': async ({ k }) => {
+    const c = custState();
+    const n = await markCustomers([k], null);
+    c.kept?.delete(k);
+    loadCustomers(true);
+    return n ? 'Put back on the working list.' : 'That find was already back on the working list.';
+  },
+  'cust-hunt-tier': ({ k }) => { const c = custState(); c.kept = new Map(); c.huntTier = ['check', 'more', ...(custReview ? HUNT_DONE : [])].includes(k) ? k : 'top'; c.sel.clear(); loadCustomers(true); return null; },
   'cust-page': ({ p }) => { const c = custState(); c.page = Math.max(0, Number(p) || 0); loadCustomers(true); return null; },
   'prospect-show-all': () => { S.prospectShowAll = true; render(); scrollWorkflowTo('afCreatorsList'); return null; },
   'prospect-show-fewer': () => { S.prospectShowAll = false; render(); scrollWorkflowTo('afCreatorsList'); return null; },
@@ -7635,6 +7690,7 @@ const A = {
   // belongs in that same line, so the page must not jump to People under the
   // person who pressed.
   'prospect-status': async ({ id, s, stay }) => {
+    (S.dKept ||= new Set()).add(id);
     await updateRows('affiliate_prospects', { status: s, reviewed_by: me.id, reviewed_at: new Date().toISOString(), changed_by: me.id }, { id });
     if (s !== 'approved') return `Creator ${s}.`;
     // Someone added by hand or who applied is emailed their invite on approval.
@@ -7646,6 +7702,7 @@ const A = {
     return live ? 'Already reaching out to them.' : 'Their message is written and queued to send on Outreach.';
   },
   'prospect-suppress': async ({ id }) => {
+    (S.dKept ||= new Set()).add(id);
     const x = S.d.prospectById[id];
     const rows = [];
     if (x.contact_email) rows.push({ kind: 'email', value_normalized: x.contact_email });
