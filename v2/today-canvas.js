@@ -222,7 +222,9 @@
       S.db.from('silo_today_checks').select('check_key, drill_by, drill_query').eq('active', true).not('drill_query', 'is', null),
       // Watchers SILO offers for an area, and what this person paused. Both
       // their own reads: before the tables exist there are none of either.
-      S.db.from('silo_today_watch_offers').select('offer_key, company_entity_id, area_key, rule, cadence, check_title, backtest_query').eq('active', true),
+      // '*': what an offer needs (ready_query, connect_*) arrived later, and
+      // naming a column that is not there yet would lose every offer.
+      S.db.from('silo_today_watch_offers').select('*').eq('active', true),
       S.db.from('silo_today_watch_mutes').select('id, check_key, until')
     ]);
     if (res[0].error) throw new Error(res[0].error.message || 'Checks could not be read');
@@ -1804,6 +1806,23 @@
       var o = offerFor(area);
       if (!o) return;
       var st = S.watch[o.offer_key] || (S.watch[o.offer_key] = { phase: 'testing' });
+      // Offered only where this reader's workspace has the data: otherwise
+      // the one step that brings it, and no watcher that could only be wrong.
+      if (o.ready_query && st.ready === undefined) { st.ready = 'checking'; ready(o); }
+      if (st.ready === 'checking') {
+        var ck = el('div', 'tc-chips');
+        ck.appendChild(el('span', 'tc-chip bcn-mono tc-shimmer', 'Checking your data…'));
+        box.appendChild(ck);
+        return;
+      }
+      if (st.ready === 'no') {
+        var need = el('div', 'tc-row tc-needs');
+        need.setAttribute('data-needs', o.offer_key);
+        need.appendChild(el('span', 'tc-muted', String(o.connect_label || 'Nothing here to watch yet.')));
+        if (hrefOk(o.connect_href)) need.appendChild(ghost('Open ' + pageName(o.connect_href) + ' →', null, o.connect_href));
+        box.appendChild(need);
+        return;
+      }
       if (st.phase === 'testing' && !st.started) { st.started = true; backtest(o); }
       var rule = el('div', 'tc-rule');
       rule.setAttribute('data-offer', o.offer_key);
@@ -1852,6 +1871,14 @@
     box.appendChild(menu);
   }
   function go2home() { S.focus = null; go('story'); }
+  async function ready(o) {
+    var st = S.watch[o.offer_key];
+    try {
+      var rows = await runAny(fill(o.ready_query));
+      st.ready = rows && rows.length ? 'yes' : 'no';
+    } catch (e) { st.ready = 'yes'; }   // could not tell: offer it, and let its own test speak
+    render();
+  }
   async function backtest(o) {
     var st = S.watch[o.offer_key];
     try {
@@ -1867,9 +1894,14 @@
     if (st.phase === 'testing') { chips.appendChild(el('span', 'tc-chip bcn-mono tc-shimmer', 'Testing on your history…')); sh.appendChild(chips); return sh; }
     if (st.phase === 'failed' || !st.rows) { sh.appendChild(el('div', 'tc-muted', 'Its test on your history could not be read just now.')); return sh; }
     var rows = st.rows, fired = rows.filter(function (r) { return r.fired === true || r.fired === 't'; });
-    chips.appendChild(el('span', 'tc-chip bcn-mono', 'Tested on the last ' + rows.length + ' weeks'));
+    // A rule over state SILO keeps no history of is read NOW, and says so.
+    var now = rows.length === 1;
+    var base = (rows.filter(function (r) { return r.base_label; })[0] || {}).base_label || 'same week last year';
+    chips.appendChild(el('span', 'tc-chip bcn-mono', now ? 'Read on your data now' : 'Tested on the last ' + rows.length + ' weeks'));
     chips.appendChild(el('span', 'tc-chip bcn-mono' + (fired.length ? ' tc-chip--neg' : ''),
-      fired.length ? 'would have told you ' + (fired.length === 1 ? 'once' : fired.length + ' times') : 'would have stayed quiet'));
+      now ? (fired.length ? 'would tell you now' : 'quiet now')
+        : fired.length ? 'would have told you ' + (fired.length === 1 ? 'once' : fired.length + ' times') : 'would have stayed quiet'));
+    if (now && rows[0].note) chips.appendChild(el('span', 'tc-chip bcn-mono', String(rows[0].note)));
     sh.appendChild(chips);
     var vals = [];
     rows.forEach(function (r) { [r.value, r.last_year].forEach(function (v) { if (num(v) !== null) vals.push(num(v)); }); });
@@ -1882,13 +1914,16 @@
       var bh = (y1 - y0) * v / max, x = x0 + i * bw + bw * 0.18, w = bw * 0.64;
       put('rect', { x: x, y: y1 - bh, width: w, height: Math.max(0, bh), rx: 2, class: f ? 'tc-bt-bar tc-bt-bar--fired' : 'tc-bt-bar' });
       if (ly !== null && ly > 0) put('line', { x1: x - 2, x2: x + w + 2, y1: y1 - (y1 - y0) * ly / max, y2: y1 - (y1 - y0) * ly / max, class: 'tc-bt-ly' });
-      if (f && ly) put('text', { x: x + w / 2, y: y1 - bh - 6, class: 'tc-bt-pct', style: 'text-anchor:middle' }).textContent = '+' + Math.round((v / ly - 1) * 100) + '%';
+      if (f && ly && !now) {
+        var pct = Math.round((v / ly - 1) * 100);
+        put('text', { x: x + w / 2, y: y1 - bh - 6, class: 'tc-bt-pct', style: 'text-anchor:middle' }).textContent = (pct > 0 ? '+' : '') + pct + '%';
+      }
       put('text', { x: x + w / 2, y: h - 8, class: 'tc-ax', style: 'text-anchor:middle' }).textContent = String(r.label || '');
     });
     sh.appendChild(svgEl);
     var lg = el('div', 'tc-legend bcn-mono');
-    lg.appendChild(el('span', null, 'each week'));
-    lg.appendChild(el('span', 'tc-legend-ly', 'same week last year'));
+    lg.appendChild(el('span', null, now ? 'now' : 'each week'));
+    if (rows.some(function (r) { return num(r.last_year) !== null; })) lg.appendChild(el('span', 'tc-legend-ly', base));
     if (fired.length) lg.appendChild(el('span', 'tc-legend-fired', 'would have told you'));
     sh.appendChild(lg);
     return sh;

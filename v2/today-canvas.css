@@ -628,3 +628,6 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
 .tc-focus table.bcn-table.tc-table th { font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
 .tc-focus table.bcn-table.tc-table td.bcn-num { font-family: var(--bcn-mono); text-align: right; }
 .tc-focus .tc-viz { display: block; width: 100%; height: auto; }
+
+/* An area whose data is not here yet: the one step that brings it. */
+.tc-needs { gap: 10px; }

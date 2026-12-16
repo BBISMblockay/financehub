@@ -40,6 +40,16 @@ const MUTATIONS = {
   // Watch offered without the test on history.
   notest: ['/today-canvas.js', "      box.appendChild(backtestSheet(o, st));\n      return;", '      return;'],
   // A started watch not read back: the area stays dashed until a reload.
+  // An area without its data still offers a watcher that could only be wrong.
+  noready: ['/today-canvas.js', "      if (o.ready_query && st.ready === undefined) { st.ready = 'checking'; ready(o); }", ''],
+  // The step that brings the data is not offered.
+  noconnect: ['/today-canvas.js', "        if (hrefOk(o.connect_href)) need.appendChild(ghost('Open ' + pageName(o.connect_href) + ' →', null, o.connect_href));", ''],
+  // A reading of today called a test on weeks of history.
+  nownotweeks: ['/today-canvas.js', '    var now = rows.length === 1;', '    var now = false;'],
+  // A drop labelled as a rise.
+  pctsign: ['/today-canvas.js', "(pct > 0 ? '+' : '') + pct + '%'", "'+' + pct + '%'"],
+  // The baseline named as last year when it is not.
+  baselabel: ['/today-canvas.js', "if (rows.some(function (r) { return num(r.last_year) !== null; })) lg.appendChild(el('span', 'tc-legend-ly', base));", "if (rows.some(function (r) { return num(r.last_year) !== null; })) lg.appendChild(el('span', 'tc-legend-ly', 'same week last year'));"],
   noreload: ['/today-canvas.js', "    status(areaLabel(o.area_key) + ' is watched now.', 'success');\n    await reload();", "    status(areaLabel(o.area_key) + ' is watched now.', 'success');"],
 };
 const MUT = process.env.TODAY_WATCH_MUTATION || '';
@@ -90,6 +100,12 @@ const ANSWERS = (args) => {
     return [['Sep 21', 130, 164], ['Sep 28', 178, 182], ['Oct 5', 171, 219], ['Oct 12', 208, 214], ['Oct 19', 149, 203], ['Oct 26', 102, 209],
       ['Nov 2', 137, 155], ['Nov 9', 175, 167], ['Nov 16', 360, 202], ['Nov 23', 522, 469], ['Nov 30', 689, 691], ['Dec 7', 835, 666]]
       .map((r) => ({ label: r[0], value: r[1], last_year: r[2], fired: r[1] >= 1.25 * r[2] && r[2] >= 20 }));
+  }
+  if (s.includes('READYOK')) return [{ ok: 1 }];
+  if (s.includes('NOWTEST')) return [{ label: 'Now', value: 60, fired: true, note: '60% costed' }];
+  if (s.includes('DOWNTEST')) {
+    return [['Nov 23', 104, 100], ['Nov 30', 98, 101], ['Dec 7', 70, 100]]
+      .map((r) => ({ label: r[0], value: r[1], last_year: r[2], base_label: '4-week average', fired: r[1] <= 0.8 * r[2] }));
   }
   if (s.includes('BADTEST')) return { __error: { message: 'canceling statement due to statement timeout' } };
   if (s.includes('STOCKCHK')) return [];
@@ -258,6 +274,56 @@ const ringArea = (k) => `.tr-ring [data-area="${k}"]`;
     await until(p7, () => /could not be read/.test((document.querySelector('[data-backtest]') || {}).textContent || ''));
     R.ok('said so', true);
     await p7.close();
+
+    // ── 7: every area watchable ───────────────────────────────────────
+    R.test('an area whose data is not here offers the step that brings it, and no watcher', async () => {});
+    const t8 = BASE();
+    t8.silo_board_areas.push(
+      { area_key: 'seo', label: 'Search', slot: 40, open_href: '/v2/seo-overview.html', active: true },
+      { area_key: 'cash', label: 'Cash', slot: 110, open_href: '/v2/cash.html', active: true },
+      { area_key: 'cost', label: 'Product cost', slot: 120, open_href: '/v2/product-margin.html', active: true });
+    t8.silo_today_watch_offers.push(
+      { offer_key: 'cash.below_bills', company_entity_id: null, area_key: 'cash', active: true, rule: 'Tell me when the bank holds less than the bills due in 14 days.',
+        cadence: 'every day', check_title: 'Bank below bills', backtest_query: "select 'NOWTEST' as m from t where company_entity_id = {{company}}",
+        ready_query: "select 'NOTREADY' as m from t where company_entity_id = {{company}}", connect_label: 'Needs a bank account you can see', connect_href: '/v2/transactions.html' },
+      { offer_key: 'cost.costed_share', company_entity_id: null, area_key: 'cost', active: true, rule: 'Tell me when SILO has a cost for under 80% of last week\'s sales.',
+        cadence: 'every week', check_title: 'Sales without a cost', backtest_query: "select 'NOWTEST' as m from t where company_entity_id = {{company}}",
+        ready_query: "select 'READYOK' as m from t where company_entity_id = {{company}}", connect_label: 'Needs products in SILO', connect_href: '/v2/products.html' },
+      { offer_key: 'seo.clicks_drop', company_entity_id: null, area_key: 'seo', active: true, rule: 'Tell me when search clicks fall 20% under their 4-week average.',
+        cadence: 'every week', check_title: 'Search clicks down', backtest_query: "select 'DOWNTEST' as m from t where company_entity_id = {{company}}" });
+    const p8 = await suite.open('/v2/today.html', t8, { cachedCompany: CO, ready: READY, rpc: RPC });
+    R.has(await p8.evaluate(() => document.body.textContent), 'Watching 2 of 7 areas');
+    await press(p8, ringArea('cash'));
+    await until(p8, () => !!document.querySelector('[data-needs="cash.below_bills"]'));
+    R.has(await text(p8, '[data-needs="cash.below_bills"]'), 'Needs a bank account you can see');
+    R.eq(await p8.getAttribute('[data-needs="cash.below_bills"] a', 'href'), '/v2/transactions.html', 'the page that brings it');
+    R.eq(await p8.locator('[data-watch="cash.below_bills"]').count(), 0, 'no Watch on data that is not here');
+    R.ok('its test on history never ran', !(await p8.evaluate(() => (window.__QUERIES__ || []).some((q) => q.table === 'rpc:chat_run_readonly_query' && String(q.args.query).includes('NOWTEST')))));
+    await shot(p8, 'needs');
+
+    R.test('a rule over today\'s state is read on the data now, not dressed up as weeks of history', async () => {});
+    await press(p8, '[data-area-focus] .tc-back');
+    await press(p8, ringArea('cost'));
+    await until(p8, () => !!document.querySelector('[data-backtest="cost.costed_share"] svg'));
+    const nowChips = await text(p8, '[data-backtest="cost.costed_share"] .tc-chips');
+    R.has(nowChips, 'Read on your data now');
+    R.has(nowChips, 'would tell you now');
+    R.has(nowChips, '60% costed');
+    R.ok('no weeks claimed', !/weeks|would have told/.test(nowChips), nowChips);
+    R.eq(await p8.locator('[data-watch="cost.costed_share"]').count(), 1, 'its data is here, so it is offered');
+    await shot(p8, 'now');
+
+    R.test('a rule that watches for a drop shows the drop against its own baseline', async () => {});
+    await press(p8, '[data-area-focus] .tc-back');
+    await press(p8, ringArea('seo'));
+    await until(p8, () => !!document.querySelector('[data-backtest="seo.clicks_drop"] svg'));
+    const seo = await text(p8, '[data-backtest="seo.clicks_drop"]');
+    R.has(seo, 'Tested on the last 3 weeks');
+    R.has(seo, 'would have told you once');
+    R.has(seo, '-30%');
+    R.ok('never "+-"', !seo.includes('+-'), seo);
+    R.has(await text(p8, '[data-backtest="seo.clicks_drop"] .tc-legend'), '4-week average');
+    await p8.close();
   } catch (e) {
     R.ok('suite ran without throwing', false, String((e && e.stack) || e));
   } finally {
