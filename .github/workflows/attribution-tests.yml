@@ -36,6 +36,7 @@ jobs:
       - run: node scripts/tests/shopify-attribution-append-database.test.mjs
       - run: python3 scripts/tests/shopify-attribution-append-concurrency.py
       - run: node scripts/tests/silo-attribution-model.test.mjs
+      - run: node --test scripts/tests/silo-attribution-chatgpt.test.mjs
       - run: node scripts/tests/silo-attribution-report.test.mjs
       - run: node --test scripts/tests/silo-attribution-period.test.mjs
       - run: node --test scripts/tests/silo-attribution-overview.test.mjs
@@ -284,15 +285,25 @@ jobs:
           run snapclickidvalue scripts/lib/shopify-attribution-evidence.mjs \
             "s@tracking.sccid = 'present';@tracking.sccid = v;@" \
             'node scripts/tests/shopify-attribution-evidence.test.mjs'
-          # The click id stripped off each VISIT, which is where it was until review cycle 1 of
-          # #1760: the order-level copy only ever reaches a journey of one visit, so a Snap click
-          # after an earlier Meta visit credits Meta.
-          run visitsccidstripped scripts/lib/shopify-attribution-evidence.mjs \
-            "s@const sccid = /\[?\&\]sccid=/i.test@const sccid = false \&\& /[?\&]sccid=/i.test@" \
+          # The click ids stripped off each VISIT, which is where they were until 2026-12-16: the
+          # ORDER's landing_site is cut at 255 characters and a click id sits at the end of the
+          # URL, and even an intact one reaches the model only on a one-visit journey.
+          run visitclicksstripped scripts/lib/shopify-attribution-evidence.mjs \
+            "s@  const clicks = clickIds(v.landingPage);@  const clicks = undefined;@" \
             'node scripts/tests/shopify-attribution-evidence.test.mjs'
-          # The visit rule removed while the field is still stored and still sent.
-          run visitsccidignored v2/silo-attribution-model.js \
-            "s@if(v.sccid\&\&(!s@if(false\&\&(!s@" \
+          # The visit rules removed while the ids are still stored and still sent.
+          run visitclicksignored v2/silo-attribution-model.js \
+            "s@  if(c){@  if(false){@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # `fbclid` counted as a paid click. Meta sets it on ANY link, organic posts and shares
+          # included, so this would start charging the Meta ad row for organic traffic -- which is
+          # why `rawClassification()` never credited Meta on it alone either.
+          run fbclidaspaid scripts/lib/shopify-attribution-evidence.mjs \
+            "s@msclkid:'microsoft', sccid:'snapchat' };@msclkid:'microsoft', sccid:'snapchat', fbclid:'meta' };@" \
+            'node scripts/tests/shopify-attribution-evidence.test.mjs'
+          # A platform's click id out-ranking ANOTHER platform's explicit paid UTM.
+          run clickidbeatsutm v2/silo-attribution-model.js \
+            "s@    const own=re=>!s||re.test(s);@    const own=re=>true;@" \
             'node scripts/tests/silo-attribution-model.test.mjs'
           # The field dropped from the journey DICTIONARY. The page would then classify every
           # Snap click against `undefined` with nothing else failing -- which is the whole reason
@@ -300,9 +311,43 @@ jobs:
           # Proved against the REAL SQL, not the unit suite's own encoder: the dictionary is a
           # query STRING, so a field dropped from it is invisible to any test that rebuilds the
           # payload in JavaScript. That is why this one runs the PGlite suite.
-          run sccidnotindictionary v2/silo-attribution-overview.js \
-            "s@, n->'sccid')\`;@)\`;@" \
+          run clicksnotindictionary v2/silo-attribution-overview.js \
+            "s@, n->'clicks', n->'sccid')\`;@, n->'sccid')\`;@" \
             'node scripts/tests/shopify-attribution-database.test.mjs'
+          # THE TRANSITION, both halves. Evidence ingested under v1.3 carries a bare `sccid` on
+          # the visit and no `clicks`, and it is NEVER rewritten -- the collector re-derives
+          # allocations from what is stored. Drop the legacy marker from the classifier, or from
+          # the dictionary that feeds it, and a Snap click already in the database silently stops
+          # being paid evidence: a Meta-then-Snap order hands itself back to Meta with no new
+          # Shopify event behind the change. Review cycle 1 on #1763.
+          run legacysccidignored v2/silo-attribution-model.js \
+            "s@:(v.sccid?{sccid:v.sccid}:null);@:null;@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          run legacysccidnotindictionary v2/silo-attribution-overview.js \
+            "s@, n->'clicks', n->'sccid')\`;@, n->'clicks')\`;@" \
+            'node scripts/tests/shopify-attribution-database.test.mjs'
+          # ChatGPT paid traffic filed as `Paid — Other`, which is where it went before
+          # 2026-12-16: the ad's spend has no row of its own to disagree with yet, so nothing
+          # else would have noticed.
+          run chatgptunmapped v2/silo-attribution-model.js \
+            "s@if(/paid|cpc|ppc/.test(m))return result('ChatGPT Paid'@if(false)return result('ChatGPT Paid'@" \
+            'node --test scripts/tests/silo-attribution-chatgpt.test.mjs'
+          # The organic case folded into the paid one. An ad impression inferred from a citation
+          # is spend invented out of an order, which is the thing Blake ruled out by name.
+          run chatgptorganicaspaid v2/silo-attribution-model.js \
+            "s@if(!m||m==='feed'||m==='referral'||m==='organic')return result('ChatGPT Organic'@if(true)return result('ChatGPT Paid'@" \
+            'node --test scripts/tests/silo-attribution-chatgpt.test.mjs'
+          # The company's own website read as the assistant: a link in an openai.com blog post is
+          # an ordinary referral, and crediting it to ChatGPT is a guess about where someone was.
+          run chatgptloosehost v2/silo-attribution-model.js \
+            "s@|chat..openai@|openai@" \
+            'node --test scripts/tests/silo-attribution-chatgpt.test.mjs'
+          # The stored allocation's record of WHICH rules produced it, left on the version these
+          # rules replace. The same stored ChatGPT visit then gives a different channel under the
+          # same version, and a reconciliation cannot tell which number came from which rules.
+          run chatgptversionstale v2/silo-attribution-model.js \
+            "s@non-direct-v1.5';@non-direct-v1.3';@" \
+            'node --test scripts/tests/silo-attribution-chatgpt.test.mjs'
           # A spend platform with no logo: the Channels row draws the bullet fallback, which is
           # what Blake saw for Snapchat Ads.
           run nosnapmark v2/silo-attribution-visuals.js \
@@ -351,6 +396,7 @@ jobs:
       - run: npm ci --prefix scripts/tests/finance-db
       - run: node v2/tests/browser/silo-attribution-overview.test.js
       - run: node v2/tests/browser/silo-attribution-ai-summary.test.js
+      - run: node v2/tests/browser/silo-attribution-chatgpt.test.js
       # Each mutation breaks one of the 2026-12-07 streamline's guarantees and
       # must fail the suite that claims it.
       - name: Streamline mutations
@@ -578,4 +624,11 @@ jobs:
           run scopedidlefinding v2/silo-attribution-together.js \
             's@  const idle=report.scoped?null:named.find@  const idle=named.find@' \
             scripts/tests/silo-attribution-overview.test.mjs
+          # ChatGPT's two channels, on the PAGE rather than in the model's own suite: the grid,
+          # the order dialog and the channel table all read the classified touches, so a rule
+          # that exists but never reaches the browser's copy of the module would still draw
+          # `Paid -- Other` where the handoff should be.
+          run chatgptnotonthepage v2/silo-attribution-model.js \
+            "s@if(/^(chatgpt|chat-gpt@if(/^(zzchatgpt|chat-gpt@" \
+            v2/tests/browser/silo-attribution-chatgpt.test.js
           exit $fail

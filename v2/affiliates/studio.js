@@ -35,6 +35,8 @@ const plural = (n, one, many = `${one}s`) => `${num(n)} ${Number(n) === 1 ? one 
 
 function setStatus(msg, type = 'info', ms = 0) {
   const el = $('status');
+  // It floats over the page now, so a press dismisses it.
+  if (!el.dataset.dismiss) { el.dataset.dismiss = '1'; el.addEventListener('click', () => { el.hidden = true; }); }
   el.className = `bcn-status bcn-status--${type}`;
   el.textContent = msg;
   el.hidden = false;

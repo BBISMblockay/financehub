@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {collectDay,fetchJourney,fetchJourneys,fetchLandingSites,fetchSalesDay,validateDay,landingEvidence,sanitizeVisit,dayRange,sanitizeDiscountCodes,planReuse,reusableEvidence} from '../lib/shopify-attribution-evidence.mjs';
+import {collectDay,fetchJourney,fetchJourneys,fetchLandingSites,fetchSalesDay,validateDay,landingEvidence,sanitizeVisit,clickIds,dayRange,sanitizeDiscountCodes,planReuse,reusableEvidence} from '../lib/shopify-attribution-evidence.mjs';
 import {shopifyql,shopifyGraphql} from '../lib/shopify-sync-core.mjs';
 const day='2026-09-01',conn={id:'c',shop_domain:'test.myshopify.com'};
 const visit={id:'v1',__typename:'CustomerVisit',occurredAt:'2026-09-01T01:00:00Z',source:'https://facebook.com/?email=secret',utmParameters:{source:'facebook',medium:'paid'},landingPage:'https://shop.test/p?utm_contact=secret'};
@@ -23,10 +23,20 @@ assert.equal(landingEvidence('/p?ScCid=x').tracking.ScCid,undefined,'the mixed-c
 // The same id on a VISIT's own landing page. `safeUrl()` drops the query, which is right for
 // everything Shopify parses out for us and wrong for this one -- and the order-level copy only
 // reaches a journey of a single visit.
-assert.equal(sanitizeVisit({id:'v1',__typename:'CustomerVisit',landingPage:'https://s.test/c?ScCid=7b3a7917'}).sccid,'present','a visit keeps the Snap click id as a marker');
-assert.equal(sanitizeVisit({id:'v1',__typename:'CustomerVisit',landingPage:'https://s.test/c?sccid=abc&utm_source=snapchat'}).sccid,'present','lowercase too');
-assert.equal(sanitizeVisit({id:'v1',__typename:'CustomerVisit',landingPage:'https://s.test/c'}).sccid,undefined,'a visit without one carries no key at all');
-assert.equal(sanitizeVisit({id:'v1',__typename:'CustomerVisit',landingPage:'https://s.test/sccid-guide'}).sccid,undefined,'a path that merely contains the word is not a click id');
+assert.deepEqual(sanitizeVisit({id:'v1',__typename:'CustomerVisit',landingPage:'https://s.test/c?ScCid=7b3a7917'}).clicks,{sccid:'present'},'a visit keeps the Snap click id as a marker');
+assert.deepEqual(sanitizeVisit({id:'v1',__typename:'CustomerVisit',landingPage:'https://s.test/c?sccid=abc&utm_source=snapchat'}).clicks,{sccid:'present'},'lowercase too');
+assert.equal(sanitizeVisit({id:'v1',__typename:'CustomerVisit',landingPage:'https://s.test/c'}).clicks,undefined,'a visit without one carries no key at all');
+assert.equal(sanitizeVisit({id:'v1',__typename:'CustomerVisit',landingPage:'https://s.test/sccid-guide'}).clicks,undefined,'a path that merely contains the word is not a click id');
+// Google's and Microsoft's, which the ORDER's 255-character landing_site loses just as readily.
+assert.deepEqual(clickIds('https://s.test/p?GCLID=1&utm_source=google'),{gclid:'present'},'case folded, value dropped');
+assert.deepEqual(clickIds('https://s.test/p?gbraid=1'),{gbraid:'present'});
+assert.deepEqual(clickIds('https://s.test/p?wbraid=1&msclkid=2'),{wbraid:'present',msclkid:'present'});
+assert.deepEqual(clickIds('https://s.test/p?ScCid=7&gclid=a'),{sccid:'present',gclid:'present'},'a URL carrying two keeps both');
+// fbclid is deliberately absent: Meta sets it on ANY link click, organic posts included.
+assert.equal(clickIds('https://s.test/p?fbclid=x'),undefined,'fbclid is not a paid click id');
+assert.equal(clickIds('https://s.test/p'),undefined);
+assert.equal(clickIds(''),undefined);
+assert.equal(clickIds(null),undefined);
 assert.equal(sanitizeVisit({id:'v1',__typename:'CustomerVisit',landingPage:'https://s.test/c?ScCid=7b3a7917'}).landingPage,'https://s.test/c','the landing page itself is still stripped of its query');
 assert.deepEqual(sanitizeDiscountCodes(['TEAM50',' TEAM50 ','',null,'PRESTON30']),['TEAM50','PRESTON30'],'codes are trimmed and de-duplicated');
 assert.deepEqual(sanitizeDiscountCodes(Array(25).fill().map((_,i)=>'C'+i)).length,20,'a code list is capped');

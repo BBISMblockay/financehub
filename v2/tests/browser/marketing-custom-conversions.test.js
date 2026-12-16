@@ -41,7 +41,7 @@ const R = createReporter('marketing-custom-conversions');
       custom_conversion_id:'987654321', conversions:207, conversion_value:0,
     }, over);
 
-    const ready = () => document.getElementById('statusText')?.textContent.includes('rows loaded.');
+    const ready = () => /\d[\d,]* rows/.test(document.getElementById('statusText')?.textContent || '');
 
     // ── 1 + 2 ───────────────────────────────────────────────────────────────
     const page = await suite.open('/v2/marketing-overview.html', Object.assign({}, base, {
@@ -98,7 +98,7 @@ const R = createReporter('marketing-custom-conversions');
       ready,
       missingColumns: { marketing_kpis_daily: ['reach', 'frequency'], meta_ad_performance_daily: ['reach', 'frequency'] },
     });
-    R.has(await old.textContent('#statusText'), 'rows loaded.', 'the page still loads without the new columns');
+    R.ok('the page still loads without the new columns', /\d[\d,]* rows/.test(await old.textContent('#statusText') || ''));
     await old.click('[data-tab="campaigns"]');
     await old.waitForFunction(() => document.querySelectorAll('#mxBody tr[data-idx]').length > 0);
     await old.locator('#mxBody tr[data-idx]', { hasText: 'Meta Ads' }).click();
@@ -109,7 +109,7 @@ const R = createReporter('marketing-custom-conversions');
     const page2 = await suite.open('/v2/marketing-overview.html', base, { ready });
     await page2.click('[data-tab="funnel"]');
     R.has(await page2.locator('#customConvBody').innerText(), 'No custom conversions');
-    R.has(await page2.textContent('#statusText'), 'rows loaded.', 'the rest of the page still loaded');
+    R.ok('the rest of the page still loaded', /\d[\d,]* rows/.test(await page2.textContent('#statusText') || ''));
     await page2.close();
 
   } finally {

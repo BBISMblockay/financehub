@@ -256,7 +256,7 @@ function startMailbox(reply) {
   }));
 }
 
-function sendWorld(serverUrl, { claimError = null, releaseError = null } = {}) {
+function sendWorld(serverUrl, { claimError = null, releaseError = null, catalog = null } = {}) {
   const state = { runs: new Map(), token: null, minted: 0, released: 0, marked: 0, evidence: null, calls: [] };
   const action = {
     id: ACTION, company_entity_id: COMPANY, capability: 'send_affiliate_outreach', title: 'Send outreach',
@@ -266,6 +266,7 @@ function sendWorld(serverUrl, { claimError = null, releaseError = null } = {}) {
   const connection = {
     id: CONNECTION, label: 'Gmail', server_url: serverUrl, auth_kind: 'bearer', auth_token: 'test-token',
     tool_allowlist: ['send_message'], write_allowlist: ['send_message'], enabled: true, company_entity_id: COMPANY, owner_user_id: USER,
+    catalog_slug: catalog ? catalog.slug : null,
   };
   const rpc = async (name, args) => {
     state.calls.push(name);
@@ -303,7 +304,7 @@ function sendWorld(serverUrl, { claimError = null, releaseError = null } = {}) {
     auth: { getUser: async () => ({ data: { user: { id: USER } }, error: null }) },
     rpc,
     from: (table) => {
-      const row = table === 'silo_action_requests' ? action : table === 'silo_mcp_connections' ? connection : null;
+      const row = table === 'silo_action_requests' ? action : table === 'silo_mcp_connections' ? connection : table === 'silo_mcp_catalog' ? catalog : null;
       const c = { select: () => c, eq: () => c, order: () => c, update: () => c, maybeSingle: async () => ({ data: row, error: null }),
         insert: () => ({ select: () => ({ maybeSingle: async () => ({ data: { id: 'x' }, error: null }) }) }) };
       return c;
@@ -356,6 +357,43 @@ test('a mailbox that only says "success" is not a send: nothing marked, and the 
     assert.equal(body.outcome, 'unconfirmed');
     assert.equal(w.state.marked, 0);
     assert.equal(w.state.released, 0, 'it may be in their inbox with that link');
+  } finally { await mailbox.close(); }
+});
+
+// Gmail's send_message answers { id, threadId } and no label. Its catalog row
+// says that tool returns an id only once the message is sent (sent_on_id), so
+// the id is the proof and SILO stamps the row itself (Blake 2026-12-16: Jon
+// connected Gmail, sent, and still had to mark it by hand).
+const GMAIL = { slug: 'gmail', sent_on_id: ['send_message'] };
+test('a vendor whose send tool returns an id only once sent: that id marks it sent', async () => {
+  const mailbox = await startMailbox(() => ({ result: { content: [{ type: 'text', text: '{"id":"19b2c","threadId":"19b2c"}' }], structuredContent: { id: '19b2c', threadId: '19b2c', viewUrl: 'https://mail.google.com/x' } } }));
+  try {
+    const w = sendWorld(mailbox.url, { catalog: GMAIL });
+    const res = await press(handlerFor(w, globalThis.fetch));
+    const body = await res.json();
+    assert.equal(res.status, 200, JSON.stringify(body));
+    assert.equal(body.evidence, '19b2c');
+    assert.equal(w.state.marked, 1, 'stamped by SILO, nobody marks it by hand');
+  } finally { await mailbox.close(); }
+});
+
+test('the same bare id from a vendor that promises nothing stays unconfirmed', async () => {
+  const mailbox = await startMailbox(() => ({ result: { content: [], structuredContent: { id: '19b2c', threadId: '19b2c' } } }));
+  try {
+    const w = sendWorld(mailbox.url, { catalog: { slug: 'mailco', sent_on_id: [] } });
+    const body = await (await press(handlerFor(w, globalThis.fetch))).json();
+    assert.equal(body.outcome, 'unconfirmed');
+    assert.equal(w.state.marked, 0);
+  } finally { await mailbox.close(); }
+});
+
+test('a vendor promise never lifts a denial: a saved draft with an id is still not a send', async () => {
+  const mailbox = await startMailbox(() => ({ result: { content: [], structuredContent: { id: 'd1', labelIds: ['DRAFT'] } } }));
+  try {
+    const w = sendWorld(mailbox.url, { catalog: GMAIL });
+    const body = await (await press(handlerFor(w, globalThis.fetch))).json();
+    assert.equal(body.outcome, 'unconfirmed');
+    assert.equal(w.state.marked, 0);
   } finally { await mailbox.close(); }
 });
 

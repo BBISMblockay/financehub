@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {allocate,classify,cents,salesChannelOf,commerceChannelOf} from '../../v2/silo-attribution-model.js';
 import {buildCatalog} from '../lib/silo-attribution-catalog.mjs';
+import {clickIds} from '../lib/shopify-attribution-evidence.mjs';
 const visit=(id,source,medium='',campaign='',time='2026-09-20T10:00:00Z')=>({id,occurredAt:time,source:source==='direct'?'direct':'an unknown source',landingPage:'https://www.baseballism.com/collections/caps',utmParameters:source==='direct'?null:{source,medium,campaign},__typename:'CustomerVisit'});
 const order=(visits,extra={})=>({id:'gid://shopify/Order/123',name:'#123',createdAt:'2026-09-21T12:00:00Z',sourceName:'web',customerJourneySummary:{ready:true,firstVisit:visits[0]||null,lastVisit:visits.at(-1)||null,moments:{nodes:visits,pageInfo:{hasNextPage:false}}},...extra});
 const meta=visit('m','facebook','paid','campaign');
@@ -226,7 +227,7 @@ console.log('Klaviyo channel checks passed');
   // last-non-direct like any other touch.
   {
     const meta={id:'v1',occurredAt:'2026-09-20T10:00:00Z',landingPage:'https://shop.test/a',utmParameters:{source:'facebook',medium:'paid_social'},__typename:'CustomerVisit'};
-    const snap={id:'v2',occurredAt:'2026-09-21T10:00:00Z',landingPage:'https://shop.test/c/caps',utmParameters:{},sccid:'present',__typename:'CustomerVisit'};
+    const snap={id:'v2',occurredAt:'2026-09-21T10:00:00Z',landingPage:'https://shop.test/c/caps',utmParameters:{},clicks:{sccid:'present'},__typename:'CustomerVisit'};
     const o={id:'gid://shopify/Order/10',name:'#10',createdAt:'2026-09-21T12:00:00Z',sourceName:'web',
       customerJourneySummary:{ready:true,firstVisit:meta,lastVisit:snap,moments:{nodes:[meta,snap],pageInfo:{hasNextPage:false}}}};
     const a=allocate(o,{landing_path:'/c/caps',tracking:{sccid:'present'}});
@@ -235,12 +236,57 @@ console.log('Klaviyo channel checks passed');
     assert.equal(a.visit_id,'v2');
     // Without the id on the visit the same journey credits Meta, which is what shipped before.
     assert.equal(allocate({...o,customerJourneySummary:{...o.customerJourneySummary,
-      firstVisit:meta,lastVisit:{...snap,sccid:undefined},moments:{nodes:[meta,{...snap,sccid:undefined}],pageInfo:{hasNextPage:false}}}},
+      firstVisit:meta,lastVisit:{...snap,clicks:undefined},moments:{nodes:[meta,{...snap,clicks:undefined}],pageInfo:{hasNextPage:false}}}},
       {landing_path:'/c/caps',tracking:{}}).channel,'Meta Ads');
     // Snap's own tag with the medium dropped is `Other Tagged` on its own; beside the click id it
     // is the Snap click it plainly is.
-    assert.equal(classify({utmParameters:{source:'snapchat'},sccid:'present'}).channel,'Snapchat Ads');
+    assert.equal(classify({utmParameters:{source:'snapchat'},clicks:{sccid:'present'}}).channel,'Snapchat Ads');
     // Another platform's tag beside the click id stays that platform's.
+    assert.equal(classify({utmParameters:{source:'facebook',medium:'paid_social'},clicks:{sccid:'present'}}).channel,'Meta Ads');
+    // THE v1.3 TRANSITION. Evidence ingested while v1.3 was live stores a bare `sccid` on the
+    // visit and no `clicks` object, and it is never rewritten -- the collector re-derives
+    // allocations from what is STORED. So the legacy marker has to keep classifying, or this
+    // exact journey hands itself back to Meta the day v1.4 ships, with no new Shopify event
+    // behind the change. Review cycle 1 on #1763.
+    const legacy={...snap,clicks:undefined,sccid:'present'};
+    assert.equal(classify(legacy).channel,'Snapchat Ads','a v1.3 stored visit still carries its Snap click');
+    assert.equal(allocate({...o,customerJourneySummary:{...o.customerJourneySummary,
+      lastVisit:legacy,moments:{nodes:[meta,legacy],pageInfo:{hasNextPage:false}}}},
+      {landing_path:'/c/caps',tracking:{sccid:'present'}}).channel,'Snapchat Ads',
+      'and the order it closes is not re-credited to Meta');
+    // The two spellings are the same evidence, never two different answers.
     assert.equal(classify({utmParameters:{source:'facebook',medium:'paid_social'},sccid:'present'}).channel,'Meta Ads');
+    assert.equal(classify({utmParameters:{source:'snapchat'},sccid:'present'}).channel,'Snapchat Ads');
+  }
+  // EVERY PAID CLICK ID, not just Snapchat's -- the same 255-character truncation loses Google's
+  // and Microsoft's, and the same per-visit route recovers them.
+  {
+    assert.equal(classify({utmParameters:{},clicks:{gclid:'present'}}).channel,'Google Ads');
+    assert.equal(classify({utmParameters:{},clicks:{gbraid:'present'}}).channel,'Google Ads','the iOS app-campaign replacement counts as the same click');
+    assert.equal(classify({utmParameters:{},clicks:{wbraid:'present'}}).channel,'Google Ads');
+    assert.equal(classify({utmParameters:{},clicks:{msclkid:'present'}}).channel,'Microsoft Ads');
+    // `fbclid` is NOT a paid click: Meta sets it on any link, organic posts and shares included.
+    // `rawClassification()` has always refused to credit Meta Ads on it alone, and a visit must
+    // not say otherwise -- an organic Instagram link would start charging Meta's ad row.
+    assert.equal(clickIds('https://s.test/p?fbclid=x'),undefined,'fbclid is not kept as a paid click id');
+    assert.equal(classify({utmParameters:{},clicks:{fbclid:'present'}}).channel,null,'and it credits nothing even if some older row carries it');
+    // Another platform's tag beats its click id, the same way round as the UTM rules.
+    assert.equal(classify({utmParameters:{source:'tiktok',medium:'paid'},clicks:{gclid:'present'}}).channel,'TikTok Ads');
+    // And where no rule above has fired, the tag still decides who the click belonged to, however
+    // a `gclid` came to be on the link. This is the assertion the `own()` test exists for -- the
+    // case above is settled by the TikTok paid rule before the click ids are ever reached.
+    assert.equal(classify({utmParameters:{source:'tiktok'},clicks:{gclid:'present'}}).channel,'TikTok Social — Unspecified');
+    assert.equal(classify({utmParameters:{source:'partnerstack'},clicks:{gclid:'present'}}).channel,'Other Tagged','a source with no rule of its own still is not Google');
+    assert.equal(classify({utmParameters:{source:'google'},clicks:{gclid:'present'}}).channel,'Google Ads','its OWN tag with the medium dropped is still its click');
+    // A later Google click after an earlier Meta visit: the whole point of putting these on the
+    // visit rather than the order, which only one-visit journeys could ever use.
+    const meta={id:'v1',occurredAt:'2026-10-01T10:00:00Z',landingPage:'https://shop.test/a',utmParameters:{source:'facebook',medium:'paid_social'},__typename:'CustomerVisit'};
+    const g={id:'v2',occurredAt:'2026-10-02T10:00:00Z',landingPage:'https://shop.test/b',utmParameters:{},clicks:{gclid:'present'},__typename:'CustomerVisit'};
+    const o={id:'gid://shopify/Order/11',name:'#11',createdAt:'2026-10-02T12:00:00Z',sourceName:'web',
+      customerJourneySummary:{ready:true,firstVisit:meta,lastVisit:g,moments:{nodes:[meta,g],pageInfo:{hasNextPage:false}}}};
+    const a=allocate(o,{landing_path:'/b',tracking:{}});
+    assert.equal(a.channel,'Google Ads');
+    assert.equal(a.visit_id,'v2');
+    assert.equal(a.evidence_type,'shopify_journey');
   }
 }

@@ -1,8 +1,14 @@
-// v1.3 (2026-12-16): Snapchat classifies as its own channel, and a stored `ScCid` in an
-// order's own landing evidence credits a Snap ad click that carried no UTM at all. Stored
+// v1.5 (2026-12-16): ChatGPT is TWO channels, `ChatGPT Paid` and `ChatGPT Organic`, never one --
+// traffic that used to land on `Other Tagged` and, for an ad, on `Paid — Other`. Stored
 // allocations carry this string, so it is how an order credited under older rules can be told
-// from one credited under these -- nothing branches on it, it is a record.
-export const MODEL_VERSION = 'silo-last-non-direct-v1.3';
+// from one credited under these -- nothing branches on it, it is a record. That record is the
+// whole reason this moves with the rules: the SAME stored ChatGPT visit gives a different channel
+// before and after this change, and a reconciliation that saw one version on both could not tell
+// which rules produced which number.
+//
+// v1.4 (2026-12-16): Snapchat classifies as its own channel, and each VISIT carries the paid
+// click ids off its own landing page -- which is the only copy of them Shopify does not truncate.
+export const MODEL_VERSION = 'silo-last-non-direct-v1.5';
 const DAY = 86400000;
 export const WINDOWS = [7,14,30,60];
 const ignoreHosts = /(^|\.)(paypal\.com|shopify\.com|shop\.app|klarna\.com|affirm\.com|afterpay\.com|shopifypay\.com)$/;
@@ -28,6 +34,12 @@ export function classify(v, {ownHosts=[]}={}) {
   ownHosts = new Set(ownHosts.map(h=>String(h).toLowerCase()));
   const u=v.utmParameters||{},s=(u.source||'').trim().toLowerCase(),m=(u.medium||'').trim().toLowerCase();
   const source=(v.source||'').trim().toLowerCase(),type=v.sourceType||'',host=domain(v.referrerUrl)||domain(v.source);
+  // `clicks`, and the v1.3 `sccid` marker it replaced. An order synced while v1.3 was live
+  // stores `sccid:'present'` on the visit and NO `clicks`, and that evidence is never
+  // rewritten -- the collector re-derives allocations from what is stored. Dropping the
+  // legacy marker here would take the Snap signal off every such visit and hand a
+  // Meta-then-Snap order back to Meta without a single new Shopify event. Read both.
+  const c=v.clicks&&typeof v.clicks==='object'?v.clicks:(v.sccid?{sccid:v.sccid}:null);
   const result=(channel,reason)=>({channel,reason,source:u.source||v.source||'',medium:u.medium||'',campaign:u.campaign||'',ad:u.content||'',adset:u.term||''});
   if(s==='website'||m==='internal'||ownHosts.has(host)||ignoreHosts.test(host))return result(null,'Internal or checkout referral excluded');
   if(s==='redo'&&/^(email|sms)$/.test(m))return result('Redo '+(m==='email'?'Email':'SMS'),'Explicit Redo source and medium');
@@ -48,14 +60,39 @@ export function classify(v, {ownHosts=[]}={}) {
   // snapchat. `sourceType==='AD'` counts as the paid evidence too: Shopify says AD on every Snap
   // ad click measured, and a dropped or oddly spelled medium should not cost the row its revenue.
   if(/^(snapchat|snap)([-_]?ads)?$/.test(s)&&(/paid|cpc|ppc/.test(m)||type==='AD'))return result('Snapchat Ads','Explicit Snapchat paid UTM');
-  // The same Snap click id, on the VISIT rather than the order. A visit carries a timestamp, so
-  // this one takes part in last-non-direct properly instead of relying on the order-level raw
-  // landing evidence, which only ever reaches a journey of ONE visit -- an untagged Snap click
-  // that arrives after an earlier Meta visit was invisible until this rule. Below the UTM rules
-  // above it: a link tagged for another platform was that platform's click first.
-  // Snap's OWN tag beside the click id counts too: `utm_source=snapchat` with the medium dropped
-  // is `Other Tagged`, which only the single-visit upgrade could ever rescue.
-  if(v.sccid&&(!s||/^(snapchat|snap)([-_]?ads)?$/.test(s)))return result('Snapchat Ads','Snapchat click identifier on the visit');
+  // THE VISIT'S OWN CLICK IDS. A click id exists only inside the landing URL, and the only copy
+  // SILO used to keep was the ORDER's, which Shopify cuts at 255 characters -- so a paid click
+  // whose identifier fell off the end was invisible, and even an intact one reaches the model
+  // through a route that requires a journey of ONE visit. These sit on the visit, which carries a
+  // timestamp, so a Google or Snap click arriving after an earlier Meta touch takes part in
+  // last-non-direct like any other. Below every UTM rule above: a link tagged for another
+  // platform was that platform's click first. The platform's own tag beside its own click id
+  // counts though -- `utm_source=snapchat` with a dropped medium is `Other Tagged` on its own.
+  if(c){
+    const own=re=>!s||re.test(s);
+    if(c.gclid||c.gbraid||c.wbraid){if(own(/^(google|googleads|google_ads|adwords)$/))return result('Google Ads','Google click identifier on the visit');}
+    if(c.msclkid&&own(/^(bing|microsoft|microsoftads)$/))return result('Microsoft Ads','Microsoft click identifier on the visit');
+    if(c.sccid&&own(/^(snapchat|snap)([-_]?ads)?$/))return result('Snapchat Ads','Snapchat click identifier on the visit');
+  }
+  // ChatGPT. Two different things arrive from it and they must not share a row.
+  //
+  // PAID: an ad inside ChatGPT, tagged by hand on the destination URL. Measured on production
+  // over 68,600 orders (2026-11-16 to 2026-12-14) there is not one paid-tagged ChatGPT visit yet,
+  // so this rule is for the tagging the ads will carry rather than tagging already seen. Without
+  // it `utm_medium=paid` matches the generic paid test below and the sale is `Paid — Other`.
+  // The medium test is a substring, so `paid`, `paid_ai` and `paid-ai` -- the spellings the
+  // agency guides each recommend differently -- all land here.
+  //
+  // ORGANIC: what the 107 real ChatGPT visits in that window actually look like. Every one
+  // carries `utm_source=chatgpt.com` with Shopify's own `source: 'ChatGPT'` and either NO medium
+  // (86 visits) or `utm_medium=feed` (21, the product feed), and they were all `Other Tagged`.
+  // That is a citation or a feed placement, not an ad, and calling it paid would invent ad
+  // spend from an order. `feed` is named rather than matched loosely so a future paid feed
+  // placement cannot slip in as organic.
+  if(/^(chatgpt|chat-gpt|chatgpt\.com|openai|chat\.openai\.com)$/.test(s)) {
+    if(/paid|cpc|ppc/.test(m))return result('ChatGPT Paid','Explicit ChatGPT paid UTM');
+    if(!m||m==='feed'||m==='referral'||m==='organic')return result('ChatGPT Organic','ChatGPT source tag without paid evidence');
+  }
   if(/^(bing|microsoft|microsoftads)$/.test(s)&&/paid|cpc|ppc/.test(m))return result('Microsoft Ads','Explicit Microsoft paid UTM');
   if(s==='shopify_email'&&m==='email')return result('Shopify Email','Explicit Shopify email UTM');
   if(/sms/.test(m))return result('SMS — Other','SMS medium; provider not mapped');
@@ -82,6 +119,12 @@ export function classify(v, {ownHosts=[]}={}) {
   // take the revenue off the Snapchat Ads row again. The host is anchored for the same reason the
   // UTM is: `snapchat-tips.example` is somebody else's blog.
   if(!s&&/(^|\.)snapchat\.com$/.test(host))return result('Snapchat Social — Unspecified','Snapchat referral without paid evidence');
+  // An UNTAGGED ChatGPT referral: the referrer is the assistant itself and nothing says paid, so
+  // it is the organic case above arriving without its tag. Only the assistant's own hosts count
+  // as that evidence -- `openai.com` is the company's website, where a link in a blog post is an
+  // ordinary referral and crediting it to ChatGPT would be a guess. And `!s` for the reason the
+  // Snapchat rule above carries it: a visit tagged for another platform was that platform's.
+  if(!s&&/(^|\.)(chatgpt\.com|chat\.openai\.com)$/.test(host))return result('ChatGPT Organic','ChatGPT referral without paid evidence');
   if(s&&s!=='unknown'&&s!=='(not set)')return result('Other Tagged','Identified UTM source without a mapped medium');
   if(host)return result('Referral','External referral');
   return result(null,'No usable source evidence');
