@@ -399,3 +399,46 @@ test('the loader proposes, reads and keeps the inferred source end to end',async
   const broken=await loadSpend(mockDb({channel:{data:null,error:{message:'nope'}}}),company,'2026-09-01','2026-09-30');
   assert.deepEqual(broken.mappedSources,[]);
 });
+
+// Blake, 2026-12-15, on the live page: "attribution page in 'Channels' missing snapchat ads
+// logo". Snapchat Ads had been a spend source since 2026-12-14 and platformMark() had never
+// heard of it, so the row drew the bullet fallback. Two ways that happens and both are checked
+// here: a platform the mark does not name, and a mark naming a symbol the sprite does not hold
+// -- a <use href> pointing at a missing id renders NOTHING and raises no error, so only reading
+// the sprite catches it.
+test('every spend platform has a logo, and every logo names a symbol the sprite holds',async()=>{
+  const {platformMark,SPRITE,MARKS}=await import('../../v2/silo-attribution-visuals.js');
+  const {readFile}=await import('node:fs/promises');
+  // The sprite is found the way the BROWSER finds it -- by resolving the href platformMark
+  // itself emits, relative to v2/. Hard-coding the path here would leave this test green while
+  // every logo 404s, which is the silent failure it exists to stop. (There is a second copy of
+  // this sprite under assets/landing-v2/, referenced by index.html, so the path matters.)
+  const href=SPRITE.split('#')[0].split('?')[0];
+  const sprite=await readFile(new URL(`../../v2/${href}`,import.meta.url),'utf8');
+  const {SPEND_SOURCES}=await import('../../v2/silo-attribution-spend.js');
+  // Every id the mark can emit must exist in the sprite. The ids come from MARKS, the mapping
+  // itself -- scraping this module's SOURCE for quoted strings failed open: an id carrying an
+  // underscore or a capital (snapchat_ads is the repo's own spelling elsewhere) matched no
+  // pattern, was never checked, and the cell went blank with the suite green.
+  const ids=MARKS.map(([,id])=>id);
+  assert.ok(ids.includes('snapchat-ads'),'platformMark should know Snapchat');
+  for(const id of ids){
+    assert.ok(sprite.includes(`id="icon-${id}"`),`sprite is missing icon-${id}`);
+  }
+  // And MARKS must be what the mark EMITS, not a list sitting beside it.
+  for(const [re,id] of MARKS){
+    const sample=re.source.replace(/^\^/,'')+' sample';
+    assert.match(platformMark(sample),new RegExp(`#icon-${id}\\b`),`${sample} should wear icon-${id}`);
+  }
+  // And the set of spend platforms with NO mark is pinned, not merely allowed. Adding a
+  // platform to SPEND_SOURCES then has to either map a logo or name itself here with a
+  // reason -- which is the step that was skipped when Snapchat Ads was added. A channel a
+  // COMPANY maps itself (a marketplace in shopify_channel_map) is not in SPEND_SOURCES and
+  // keeps the bullet on purpose: SILO ships no artwork for a name it has never seen.
+  const noMark=['Klaviyo SMS (flows)']; // no Klaviyo artwork anywhere in the repo yet.
+  const unmarked=SPEND_SOURCES.map(s=>s.channel).filter(c=>!/<use href=/.test(platformMark(c)));
+  assert.deepEqual([...new Set(unmarked)].sort(),noMark.sort(),'a spend platform gained or lost its logo');
+  // A new symbol with a stale cache key is a BLANK cell, not a bullet: the browser resolves the
+  // new id against the sprite it already holds. So the key has to move with the artwork.
+  assert.match(SPRITE,/\?v=\d{8}/,'the sprite href needs a cache key');
+});

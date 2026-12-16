@@ -12,6 +12,8 @@ on:
       - 'supabase/migrations/*order_lines_title_in_index*'
       - 'supabase/verify_v2_schema.d/order_lines_product_type_index.sql'
       - 'v2/tests/unit/marketing-suite-ux.test.js'
+      # The channel logos: the mark lives in v2/*attribution* above, the artwork does not.
+      - 'assets/landing/integration-icons.svg'
       - '.github/workflows/*attribution*'
   workflow_dispatch:
 permissions:
@@ -237,6 +239,24 @@ jobs:
             'node --test scripts/tests/silo-attribution-overview.test.mjs'
           run dayignorestop v2/silo-attribution-report.js 's@,{stop:stopped,budget}@@' \
             'node scripts/tests/silo-attribution-report.test.mjs'
+          # A spend platform with no logo: the Channels row draws the bullet fallback, which is
+          # what Blake saw for Snapchat Ads.
+          run nosnapmark v2/silo-attribution-visuals.js \
+            "s@  \[/\^Snapchat/,'snapchat-ads'\],@@" \
+            'node --test scripts/tests/silo-attribution-spend.test.mjs'
+          # A mark naming a symbol the sprite does not hold. <use href> on a missing id draws
+          # NOTHING and raises no error, so only reading the sprite file can see it.
+          run spritemissingsymbol assets/landing/integration-icons.svg \
+            's@id="icon-snapchat-ads"@id="icon-snapchat"@' \
+            'node --test scripts/tests/silo-attribution-spend.test.mjs'
+          # The sprite's own cache key dropped: a browser holding the previous sprite resolves a
+          # new id against the old file and draws a BLANK cell, not even the bullet.
+          # Key-agnostic on purpose: the comment above SPRITE tells the next person to bump the
+          # key, and a sed naming today's key would then match nothing and red the step on a
+          # correct change.
+          run spritenocachekey v2/silo-attribution-visuals.js \
+            's@?v=[0-9a-z]*@@' \
+            'node --test scripts/tests/silo-attribution-spend.test.mjs'
           exit $fail
 
   # The two browser suites over the page itself. They existed and NO workflow ran

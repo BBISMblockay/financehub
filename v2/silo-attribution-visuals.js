@@ -1,8 +1,26 @@
 // Presentation only: consumes reconciled results; never changes attribution.
 const escape=value=>String(value??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// The sprite carries its own cache key, bumped whenever a symbol is added. What that does and
+// does not cover, precisely: it stops a browser running the NEW module from resolving a new id
+// against a sprite it already holds, which would draw NOTHING -- worse than the bullet. It does
+// nothing for a browser still running the OLD module, which never asks for the new id at all and
+// shows the bullet as before; the module graph is imported with bare specifiers, so only the
+// entry module is versioned and that case rests on Pages revalidating the file.
+export const SPRITE='../assets/landing/integration-icons.svg?v=20261216a';
+// Which channels wear which logo, as DATA, so a test can check every id against the sprite
+// without reading this file's source. Matched in order; first hit wins. `Shop` last, because it
+// is the broadest prefix here.
+export const MARKS=[
+  [/^Meta/,'meta'],
+  [/^Redo/,'redo'],
+  [/^Google Ads/,'google-ads'],
+  [/^TikTok/,'tiktok'],
+  [/^Snapchat/,'snapchat-ads'],
+  [/^Shop/,'shopify'],
+];
 export function platformMark(channel) {
-  const key=/^Meta/.test(channel)?'meta':/^Redo/.test(channel)?'redo':/^Google Ads/.test(channel)?'google-ads':/^TikTok/.test(channel)?'tiktok':/^Shop/.test(channel)?'shopify':null;
-  return key?`<svg class="attr-logo" aria-hidden="true"><use href="../assets/landing/integration-icons.svg#icon-${key}"></use></svg>`:'<span class="attr-fallback" aria-hidden="true">•</span>';
+  const key=MARKS.find(([re])=>re.test(channel))?.[1]||null;
+  return key?`<svg class="attr-logo" aria-hidden="true"><use href="${SPRITE}#icon-${key}"></use></svg>`:'<span class="attr-fallback" aria-hidden="true">•</span>';
 }
 export function trendChart(report){
  const money=n=>new Intl.NumberFormat('en-US',{style:'currency',currency:report.currency,maximumFractionDigits:0}).format(n/100);
