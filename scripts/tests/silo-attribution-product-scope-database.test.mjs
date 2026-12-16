@@ -29,6 +29,9 @@ import {
 } from '../../v2/silo-attribution-product-scope.js';
 
 const MIGRATION = readFileSync('supabase/migrations/20261215190000_order_lines_product_type_index.sql', 'utf8');
+// 20261215220000 replaces that index with the same keys plus `title` as an INCLUDE column, so
+// the title can be checked inside the one index-only scan instead of once per matched order.
+const MIGRATION_TITLE = readFileSync('supabase/migrations/20261215220000_order_lines_title_in_index.sql', 'utf8');
 const VERIFY = readFileSync('supabase/verify_v2_schema.d/order_lines_product_type_index.sql', 'utf8');
 const CO = '00000000-0000-4000-a000-000000000001';
 const STORE = '00000000-0000-4000-a000-000000000002';
@@ -51,6 +54,7 @@ await db.exec(`
   create table products_master(company_entity_id uuid, product_type text);
 `);
 await db.exec(MIGRATION);
+await db.exec(MIGRATION_TITLE);
 
 // Three days, two orders each. Order 6 is on a day OUTSIDE the period.
 const ledger = (ids) => `'${JSON.stringify(ids.map((id) => ({ order_id: String(id), net_cents: 100, total_cents: 100 })))}'::jsonb`;
@@ -168,14 +172,16 @@ await test('a filter that matches nothing says so, and is not read as "too many"
   assert.equal(result.orderIds.size, 0);
 });
 
-await test('a category with a title is still bounded by the range', async () => {
-  // The title costs one row per order the category left, so the gate the category path drops
-  // comes back as soon as a title rides along (review cycle 1). A range over the cap skips the
-  // join entirely and says too_wide, rather than running until the 8s timeout.
+await test('a category with a title is no longer bounded by the range', async () => {
+  // The gate existed for the per-order title probe. With `title` in the index the scan is
+  // bounded by the CATEGORY, not the period, so a long range is served rather than refused --
+  // Blake, 2026-12-15: "timeouts, if you do product title plus category combo".
   const wide = matchingOrdersQuery(CO, STORE, { start: '2020-01-01', end: '2026-12-31', title: 'Tee', category: 'T-Shirts' });
   const row = await one(wide);
-  assert.equal(row.too_wide, false, 'this fixture is nowhere near the cap');
-  assert.ok(Number(row.period_orders) > 0, 'and the range is measured, so the page can say how big it is');
+  assert.equal(row.too_wide, false);
+  assert.equal(row.period_orders, null, 'nothing gates on the range, so the range is not measured');
+  // Order 6 sits outside PERIOD and inside this one, so the wider range really is wider.
+  assert.deepEqual(row.order_ids, ['1', '3', '5', '6']);
 });
 
 await test('past the sample cap the ids still come back and the titles do not', async () => {
@@ -190,21 +196,53 @@ await test('past the sample cap the ids still come back and the titles do not', 
   assert.equal(row.titles, null, 'titles are read past the cap that exists to stop reading them');
 });
 
+const IDX = 'shopify_order_lines_co_conn_type_order_title_idx';
+const KEYS = '(company_entity_id, connection_id, product_type, order_id)';
+
 await test('the verify fragment notices the index, and notices it missing', async () => {
   assert.equal((await one(VERIFY)).shopify_order_lines_product_type_index, 'ok');
-  await db.exec('drop index shopify_order_lines_co_conn_type_order_idx;');
+  await db.exec(`drop index ${IDX};`);
   assert.match((await one(VERIFY)).shopify_order_lines_product_type_index, /^MISSING: /);
-  await db.exec('create index shopify_order_lines_co_conn_type_order_idx on public.shopify_order_lines (company_entity_id, connection_id, product_type, order_id);');
+  await db.exec(`create index ${IDX} on public.shopify_order_lines ${KEYS} include (title);`);
   assert.equal((await one(VERIFY)).shopify_order_lines_product_type_index, 'ok');
   // The column order IS the check: order_id anywhere but last stops both reads being index-only.
-  await db.exec('drop index shopify_order_lines_co_conn_type_order_idx;');
-  await db.exec('create index shopify_order_lines_co_conn_type_order_idx on public.shopify_order_lines (company_entity_id, connection_id, order_id, product_type);');
+  await db.exec(`drop index ${IDX};`);
+  await db.exec(`create index ${IDX} on public.shopify_order_lines (company_entity_id, connection_id, order_id, product_type) include (title);`);
   assert.match((await one(VERIFY)).shopify_order_lines_product_type_index, /^BROKEN: /);
+  // And `title` left out of the index is the fault this migration exists to fix: the filter
+  // would go back to the table once per order the category left.
+  await db.exec(`drop index ${IDX};`);
+  await db.exec(`create index ${IDX} on public.shopify_order_lines ${KEYS};`);
+  assert.match((await one(VERIFY)).shopify_order_lines_product_type_index, /^BROKEN: /);
+  await db.exec(`drop index ${IDX};`);
+  await db.exec(`create index ${IDX} on public.shopify_order_lines ${KEYS} include (title);`);
+  // The superseded index coming back means the page pays for a second index on every synced
+  // line, and that one answers nothing this one does not.
+  await db.exec('create index shopify_order_lines_co_conn_type_order_idx on public.shopify_order_lines ' + KEYS + ';');
+  assert.match((await one(VERIFY)).shopify_order_lines_product_type_index, /^BROKEN: /);
+  await db.exec('drop index shopify_order_lines_co_conn_type_order_idx;');
+  assert.equal((await one(VERIFY)).shopify_order_lines_product_type_index, 'ok');
 });
 
-await test('the migration is idempotent', async () => {
+await test('re-applying them in version order lands on the newest declared state', async () => {
   await db.exec(MIGRATION);
+  await db.exec(MIGRATION_TITLE);
   await db.exec(MIGRATION);
+  await db.exec(MIGRATION_TITLE);
+  // MIGRATION recreates the index MIGRATION_TITLE drops, so the end state has to be the one
+  // the newest migration declares -- run them in version order, which is what the applier does.
+  assert.equal((await one(VERIFY)).shopify_order_lines_product_type_index, 'ok');
+});
+
+await test('re-applying the older migration ALONE is the one state verify calls broken', async () => {
+  // auto-apply-migrations.yml names a file in its job summary when an apply fails, so somebody
+  // re-running 20261215190000 by itself is the realistic recovery mistake: it brings the
+  // superseded index back beside the new one. Verify says so by name, and re-applying the
+  // newer file -- which is what the header tells them to do -- is the whole fix.
+  await db.exec(MIGRATION);
+  assert.match((await one(VERIFY)).shopify_order_lines_product_type_index, /^BROKEN: /);
+  await db.exec(MIGRATION_TITLE);
+  assert.equal((await one(VERIFY)).shopify_order_lines_product_type_index, 'ok');
 });
 
 console.log(`\nAttribution product scope (database): ${passed} checks passed`);

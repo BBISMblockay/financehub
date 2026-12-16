@@ -26,11 +26,14 @@ export const MAX_SCOPED_ORDERS = 25000;
 /** A sample title per order feeds the Orders tab's Product column. Worth
     carrying for a result somebody will read, not for twenty thousand rows. */
 export const MAX_SAMPLE_TITLES = 2000;
-/** The match costs one index probe per order in the period, so the range is
-    what decides whether it fits the 8s statement timeout. Measured above: 71k
-    ledger entries ran in 1.3-3.9s, 336k in 40.5s. 80,000 keeps the common
-    month comfortably inside the ceiling and refuses the ranges that cannot
-    finish. Not a store size -- a count of orders in the chosen range. */
+/** Gates the TITLE-ONLY shape alone. That one costs an index probe per order in
+    the period, so the range is what decides whether it finishes: measured above,
+    71k ledger entries ran in 1.3-3.9s and 336k in 40.5s, against the report
+    engine's own 30s ceiling (chat_run_readonly_query sets statement_timeout to
+    30s; the 8s on `authenticated` caps the page's plain table reads, not this).
+    80,000 keeps the common month comfortably inside it and refuses the ranges
+    that cannot finish. Not a store size -- a count of orders in the chosen
+    range. Both CATEGORY shapes are deliberately ungated; see below. */
 export const MAX_PERIOD_ORDERS = 80000;
 
 function escLiteral(value) {
@@ -69,7 +72,9 @@ export function sanitizeCategory(raw) {
  *
  * Reading them is not a `select distinct` over 2.6M lines (8.4s, measured 2026-12-11): it is a
  * LOOSE INDEX SCAN -- one index probe for the first type, then one more for each next type --
- * over `shopify_order_lines_co_conn_type_order_idx` (20261215). 91 types, 91 probes.
+ * over `shopify_order_lines_co_conn_type_order_title_idx` (20261215190000, `title` added by
+ * 20261215220000 -- an INCLUDE column, so the key columns and this plan are unchanged). 91
+ * types, 91 probes.
  */
 export function productTypesQuery(companyId, connectionId) {
   if (!ISO_UUID.test(companyId) || !ISO_UUID.test(connectionId)) throw Error('Invalid product-scope filters');
@@ -102,7 +107,7 @@ order by 1`;
  * TWO SHAPES, because the two filters have opposite cost.
  *
  * A CATEGORY is an equality on an indexed column, so it is read from the LINES side first:
- * `shopify_order_lines_co_conn_type_order_idx` (20261215) answers "which orders ever bought
+ * `shopify_order_lines_co_conn_type_order_title_idx` (20261215190000/220000) answers "which orders ever bought
  * this type" with an index-only scan, and the period -- read inside the query from the same day
  * ledger the report reads -- narrows it by a hash join. Measured on production, Baseballism's
  * largest store: 6.8s as a filtered read of the connection's 2.5M lines, 23k cost as an
@@ -114,8 +119,12 @@ order by 1`;
  * lossy bitmap heap scan). It stays PERIOD-FIRST -- one index probe per order in the range --
  * which is 1.3-3.9s for a month and 40.5s for a year, so that path keeps the size gate below.
  *
- * With BOTH, the category runs first and the title is then checked on the orders that survived,
- * which is a handful of probes rather than a scan.
+ * With BOTH, there is no second step: `title` rides in that index as an INCLUDE column
+ * (20261215220000), so the category and the title are asked of the same index tuple in ONE
+ * index-only scan. The per-order `exists` probe this replaced is the 8.7s Blake hit; the range
+ * gate went with it, because the probe it bounded is gone. The `period` CTE still expands the
+ * ledger over the range -- that part is sized by the period, exactly as it is on the
+ * category-only path that already shipped -- but nothing is paid PER ORDER any more.
  *
  * Titles for the Orders tab's Product column are read LAST and only when there are few enough to
  * be worth reading: the `(select n from stats) <= MAX_SAMPLE_TITLES` gate is an uncorrelated
@@ -185,35 +194,42 @@ select ${periodOrders} as period_orders,
   group by l.order_id
 )${tail('(select n from size)', `(select n from size) > ${MAX_PERIOD_ORDERS}`)}`;
   }
-  // Category: the lines side first, through the type index.
+  // Category, with or without a title: the lines side first, through the type index, and BOTH
+  // predicates answered in that one index-only scan.
   //
-  // WITH A TITLE TOO the range still decides the cost, and the gate still applies. The title is
-  // checked once per order the category left -- "T-Shirts" alone is 345,549 lines and about a
-  // seventh of that store, so over a long range the orders that survive are tens of thousands,
-  // each wanting its row for `title`. Dropping the gate for anything carrying a category would
-  // turn the refusal this PR keeps into the timeout it set out to remove.
-  const gated = Boolean(q);
-  // The gate sits on BOTH CTEs. `lines` carries no period predicate -- that is the point of
-  // reading it from the type index -- so gating only `period` would still scan the whole
-  // category (345,549 index entries for "T-Shirts" on the store measured) before the query
-  // could answer too_wide. Two one-time filters, nothing read (review cycle 2).
-  return `with ${gated ? `${size}, ` : ''}${period(gated)}, lines as materialized (
+  // The title used to be an `exists` over `period join lines`, checked once per order the
+  // category left, because `title` was not in the index. On the largest store a 30-day
+  // "T-Shirts" + "vintage" cost 16,272 probes of shopify_order_lines and ~83,000 buffers --
+  // 8,704ms of the 8,704ms. `title` is now an INCLUDE column of that index (migration
+  // 20261215220000), so the filter reads it from the index tuple instead of the heap:
+  //
+  //   Index Only Scan using shopify_order_lines_co_conn_type_order_title_idx
+  //     Index Cond: (company = ... AND connection = ... AND product_type = 'T-Shirts')
+  //     Filter: (title ~~* '%vintage%')
+  //
+  // The two shapes agree by construction: the `exists` wanted the type AND the title on ONE
+  // line, which is exactly what this scan asks of a line. The PGlite suite proves it on real
+  // tables, including the order whose type and title sit on different lines.
+  //
+  // So the gate goes with the probe it existed for. The LINES side is bounded by the category
+  // and not by the period -- the index carries no date, so "T-Shirts" is the same 345,549
+  // entries over a year as over a month -- and a title over a category is now served rather
+  // than refused, which is what Blake asked for. What is still sized by the range is the
+  // `period` CTE expanding the ledger, which is the category-only path's exposure too and is
+  // not new here. `period_orders` is `null` and `too_wide` is `false` for the same reason that
+  // path reports them that way: nothing gates on the range, so the range is not measured
+  // (212ms for a year spent on a number this path cannot display).
+  return `with ${period(false)}, lines as materialized (
   select distinct l.order_id
   from public.shopify_order_lines l
   where ${scope}
-    and ${categoryPredicate}${gated ? `
-    and (select n from size) <= ${MAX_PERIOD_ORDERS}` : ''}
+    and ${categoryPredicate}${titlePredicate ? `
+    and ${titlePredicate}` : ''}
 ), matched as materialized (
   select p.order_id
   from period p
-  join lines on lines.order_id = p.order_id${titlePredicate ? `
-  where exists (
-    select 1 from public.shopify_order_lines l
-    where ${scope} and l.order_id = p.order_id
-      and ${categoryPredicate} and ${titlePredicate}
-  )` : ''}
-)${tail(gated ? '(select n from size)' : 'null::int',
-        gated ? `(select n from size) > ${MAX_PERIOD_ORDERS}` : 'false')}`;
+  join lines on lines.order_id = p.order_id
+)${tail('null::int', 'false')}`;
 }
 
 /** Rebuild channel rollups from a filtered order list. Net is the sum of those
@@ -264,11 +280,9 @@ async function readOneRow(db, query) {
   // Cancelled, not wrong: the match is one statement near 1.7s on the largest category measured,
   // which finishes until the database is busy. retrying() repeats only a CANCEL.
   //
-  // ONE retry here, not two. The category shape carries no range gate -- `too_wide` is only
-  // measured on the title-only shape -- so a category over a long enough range cancels every
-  // time, deterministically, and every extra attempt is another 8 seconds the person waits
-  // before the page can say "Product filter failed - showing the full period."
-  // (#1741 review cycle 1.)
+  // ONE retry here, not two. This is a single statement the person is watching, and the page
+  // has an honest answer for it failing -- "Product filter failed - showing the full period."
+  // Every extra attempt is another deadline before they see that. (#1741 review cycle 1.)
   const data = await retrying(async () => {
     const { data: d, error } = await db.rpc('chat_run_readonly_query', { query, p_offset: 0 });
     if (error) throw error;
