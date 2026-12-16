@@ -1007,17 +1007,27 @@
       const cell = (v) => {
         const s = String(v ?? '');
         /* Formula-like text is prefixed for spreadsheet safety, as the PO
-           Report export did. */
-        const safe = /^[=+\-@]/.test(s) ? `'${s}` : s;
+           Report export did -- INCLUDING a formula behind leading whitespace
+           or a tab, which the spreadsheet strips before evaluating. */
+        const safe = /^(?:\s*[=+@-]|[\t\r\n])/.test(s) ? `'${s}` : s;
         return `"${safe.replace(/"/g, '""')}"`;
       };
       /* A shipment with nothing assigned has no unit figure -- the table shows
          none either. A 0 would read as "nothing shipped", which is a count. */
-      const unitCell = (s) => (state.shipmentLines.some((l) => String(l.shipment_id) === String(s.id))
-        ? unitsFor(s.id) : '');
+      /* A blank-qty line means the whole PO line, so without that PO line the
+         figure is UNKNOWN -- not a count, and not a zero. That happens when
+         the po_lines read is truncated or the line is outside what this
+         account may read, and the retired export said so too. */
+      const unknownUnits = (s) => state.shipmentLines.some((l) => String(l.shipment_id) === String(s.id)
+        && l.qty == null && !state.poLines.some((p) => String(p.id) === String(l.po_line_id)));
+      const unitCell = (s) => {
+        if (unknownUnits(s)) return '';
+        return state.shipmentLines.some((l) => String(l.shipment_id) === String(s.id)) ? unitsFor(s.id) : '';
+      };
       const basis = (s) => {
         const lines = state.shipmentLines.filter((l) => String(l.shipment_id) === String(s.id));
         if (!lines.length) return 'unassigned';
+        if (unknownUnits(s)) return 'unknown';
         return lines.some((l) => l.qty == null) ? 'includes whole PO lines' : 'assigned';
       };
       const productsOn = (s) => state.shipmentLines
@@ -1049,9 +1059,14 @@
            would misstate what was exported. */
         if (anyShipment.has(String(b.booking_id))) continue;
         body.push(['', '', '', '', '', b.booking_ref, b.forwarder, b.mode, b.container_ref,
-          b.po_count, b.origin_port, b.destination_port, b.status, b.carrier, '', b.etd,
-          b.eta, b.ata, b.etd, b.ata || b.eta, b.ata, 'booking', 0, '',
-          num(b.assigned_units), 'booking total', b.notes].map(cell).join(','));
+          b.po_count, b.origin_port, b.destination_port, b.status, b.carrier, '',
+          /* No shipment rides on it, so the shipment's own date columns stay
+             EMPTY -- a received_date here would be a delivery that never was.
+             The booking's dates go in the effective columns, where they are
+             what any shipment put on it would travel on. */
+          '', '', '', b.etd, b.ata || b.eta, b.ata, 'booking', 0, '',
+          b.assigned_units == null ? '' : num(b.assigned_units), 'no shipment on this booking',
+          b.notes].map(cell).join(','));
       }
       const blob = new Blob([[head.join(','), ...body].join('\n')], { type: 'text/csv' });
       const a = document.createElement('a');

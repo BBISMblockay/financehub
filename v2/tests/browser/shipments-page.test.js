@@ -40,8 +40,12 @@ const MUTATIONS = {
   inferred: [PAGE, 'return state.shipmentLines.some((l) => String(l.shipment_id) === String(shipmentId) && l.qty == null);', 'return false;'],
   search: [PAGE, 's.carrier, s.tracking_number, s.notes,', 's.notes,'],
   statusfilter: [PAGE, 'if (state.status && st !== state.status) return false;', ''],
-  csvsafety: [PAGE, "const safe = /^[=+\\-@]/.test(s) ? `'${s}` : s;", 'const safe = s;'],
-  csvunits: [PAGE, '        ? unitsFor(s.id) : \'\');', '        ? unitsFor(s.id) : 0);'],
+  csvsafety: [PAGE, "const safe = /^(?:\\s*[=+@-]|[\\t\\r\\n])/.test(s) ? `'${s}` : s;", 'const safe = s;'],
+  csvlead: [PAGE, "const safe = /^(?:\\s*[=+@-]|[\\t\\r\\n])/.test(s) ? `'${s}` : s;", "const safe = /^[=+\\-@]/.test(s) ? `'${s}` : s;"],
+  csvunknown: [PAGE, '        && l.qty == null && !state.poLines.some((p) => String(p.id) === String(l.po_line_id)));', '        && false);'],
+  csvbookingdates: [PAGE, "          '', '', '', b.etd, b.ata || b.eta, b.ata, 'booking', 0, '',", "          b.etd, b.eta, b.ata, b.etd, b.ata || b.eta, b.ata, 'booking', 0, '',"],
+  csvunits: [PAGE, "return state.shipmentLines.some((l) => String(l.shipment_id) === String(s.id)) ? unitsFor(s.id) : '';",
+    'return unitsFor(s.id);'],
   csvcolumns: [PAGE, "'effective_arrival', 'dates_from',", "'dates_from',"],
   draftby: [PAGE, '        <p class="ship-sub">${by}</p>', ''],
   draftread: [PAGE, '} else if (state.draftsRead) {', '} else if (true) {'],
@@ -121,9 +125,11 @@ const tables = () => ({
     }),
     /* Nothing rides on this one: it still has to be reachable and exportable. */
     booking('bk-3', 'BK-0199', {
-      forwarder: 'Nothing yet', container_ref: 'TBD', etd: null, eta: null, ata: null,
-      effective_eta: null, status: 'Draft', po_count: 0, shipment_count: 0,
-      po_names: null, assigned_units: 0,
+      /* Dates but no shipment: the export must keep them in the EFFECTIVE
+         columns, never in a shipment's own. */
+      forwarder: 'Nothing yet', container_ref: 'TBD', etd: d(2), eta: d(30), ata: null,
+      effective_eta: d(30), status: 'Draft', po_count: 0, shipment_count: 0,
+      po_names: null, assigned_units: null,
     }),
   ],
   incoming_shipments: [
@@ -135,11 +141,17 @@ const tables = () => ({
     ship('s4', 'po-2061', 'Delayed', { carrier: 'DHL', tracking_number: '7729104466', ship_date: d(-30), eta: d(-5) }),
     /* Nothing assigned at all, so its unit figure would mean nothing. */
     ship('s5', 'po-2044', 'Booked', { carrier: 'ONE', tracking_number: '5550001' }),
+    /* A note whose formula hides behind a tab, which a spreadsheet strips
+       before evaluating, and a line pointing at a PO line this read does not
+       carry -- so its unit figure is unknown, not a count. */
+    ship('s6', 'po-2041', 'Shipped', { carrier: 'ONE', tracking_number: '5550002',
+      notes: '\t=HYPERLINK("http://example.invalid","click")' }),
   ],
   incoming_shipment_lines: [
     { id: 'l1', shipment_id: 's1', po_line_id: 'p1', qty: 1840, company_entity_id: CO },
     /* Blank qty: the whole PO line, and the figure is inferred, not counted. */
     { id: 'l4', shipment_id: 's4', po_line_id: 'p4', qty: null, company_entity_id: CO },
+    { id: 'l6', shipment_id: 's6', po_line_id: 'p-out-of-reach', qty: null, company_entity_id: CO },
   ],
   po_lines: [
     pl('p1', 'po-2041', 'CLT-YS', 'Youth S', 1840, 'Classic Logo Tee'),
@@ -321,6 +333,18 @@ const grabCsv = (p) => p.evaluate(() => {
     r.ok('a blank assignment exports as the whole PO line, not a count',
       /whole line/.test(r4.assigned_products) && r4.quantity_basis === 'includes whole PO lines',
       JSON.stringify([r4.assigned_products, r4.quantity_basis]));
+    const r6 = rowFor('s6');
+    r.ok('a whole-PO-line assignment whose PO line is out of reach is unknown, not a count',
+      r6.units === '' && r6.quantity_basis === 'unknown', JSON.stringify([r6.units, r6.quantity_basis]));
+    r.ok('a formula hiding behind a tab cannot run either',
+      /"'\t=HYPERLINK/.test(full), JSON.stringify((full.match(/.{0,6}=HYPERLINK/) || [])[0]));
+    const bookingRow = fullRows.find((l) => /BK-0199/.test(l)).split('","').map((c) => c.replace(/^"|"$/g, ''));
+    const bk3 = Object.fromEntries(head.map((h, i) => [h, bookingRow[i]]));
+    r.ok('a booking nothing rides on exports no shipment dates of its own',
+      bk3.ship_date === '' && bk3.eta === '' && bk3.received_date === ''
+      && bk3.effective_etd === d(2) && bk3.effective_eta === d(30), JSON.stringify(bk3));
+    r.ok('and no unit figure where it has none',
+      bk3.units === '' && bk3.quantity_basis === 'no shipment on this booking', JSON.stringify([bk3.units, bk3.quantity_basis]));
     const r5 = rowFor('s5');
     r.ok('a shipment with nothing assigned exports no unit figure, not a zero',
       r5.units === '' && r5.quantity_basis === 'unassigned', JSON.stringify([r5.units, r5.quantity_basis]));

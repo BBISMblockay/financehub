@@ -12,6 +12,7 @@
  *            PO_BOOKING_MUTATION=no-conflict(the conflict badge is dropped)
  *            PO_BOOKING_MUTATION=no-slip    (the slip label is dropped)
  *            PO_BOOKING_MUTATION=no-link    (the tab strip keeps no way across)
+ *            PO_BOOKING_MUTATION=no-forward (an AI's confirm link stops forwarding)
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -27,6 +28,11 @@ const mutations = {
   'own-eta': ['ETA ${dateLabel(eff.booking.ata || eff.booking.eta)}', 'ETA ${dateLabel(s.eta)}'],
   'no-ata': ['ETA ${dateLabel(eff.booking.ata || eff.booking.eta)}', 'ETA ${dateLabel(eff.booking.eta)}'],
   'no-link': ['<a class="bcn-tab po-report-tab-out" href="/v2/shipments.html">', '<a class="bcn-tab po-report-tab-out">'],
+  /* The confirm_in_silo link every AI connection is handed points at
+     /v2/po-report.html?receipt=<id> (20261117220000). Dropping the forward,
+     or moving it after loadData's early return, strands every link already
+     sent out on a report with no delivery on it. */
+  'no-forward': ["location.replace(`/v2/shipments.html?receipt=${encodeURIComponent(wanted)}`);", 'void 0;'],
   'no-conflict': ['${r.status_conflicts_with_shipments ?', '${false ?'],
   'no-slip': ['${escapeHtml(ARRIVAL_STATE_LABEL[r.arrival_state] || \'—\')}${arrivalSlipLabel(r)}', '${escapeHtml(ARRIVAL_STATE_LABEL[r.arrival_state] || \'—\')}'],
 };
@@ -46,6 +52,9 @@ if(process.env.PO_BOOKING_MUTATION) {
     await page.route('**/*', route => {
       const url = new URL(route.request().url());
       if(url.pathname === '/v2/po-report.html') return route.fulfill({ contentType: 'text/html', body: source.replace(/<script\b[^>]*src=[^>]*>[\s\S]*?<\/script>/g, '') });
+      // The page an AI connection's ?receipt= link is forwarded to. Its own
+      // behaviour is shipments-page.test.js's; here only that we arrive.
+      if(url.pathname === '/v2/shipments.html') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Shipments</title>' });
       if(url.hostname === 'fixture.test' && url.pathname.endsWith('.css')) {
         const file = path.join(root, url.pathname);
         if(fs.existsSync(file)) return route.fulfill({ contentType: 'text/css', body: fs.readFileSync(file) });
@@ -248,7 +257,17 @@ if(process.env.PO_BOOKING_MUTATION) {
     assert.equal(await page.locator('.po-ship-booking-note a').first().getAttribute('href'), '/v2/shipments.html',
       'and it links to where the dates are filled in now');
 
+    // -- An AI connection's confirm link still reaches the delivery ---------
+    // 20261117220000 hands every connection /v2/po-report.html?receipt=<id>,
+    // and those links are already out there, so this page forwards them. Last,
+    // because it navigates away.
+    await page.goto('https://fixture.test/v2/po-report.html?receipt=draft-7');
+    await page.waitForFunction(() => location.pathname === '/v2/shipments.html');
+    assert.equal(new URL(page.url()).pathname + new URL(page.url()).search,
+      '/v2/shipments.html?receipt=draft-7',
+      "an AI connection's confirm link lands on the page that holds the delivery");
+
     assert.deepEqual(errors, []);
-    console.log('PASS po-report arrival: one link out and no retired tab left behind, plan-vs-shipments on the PO card, attach/create/no-dates from the drawer');
+    console.log('PASS po-report arrival: one link out and no retired tab left behind, plan-vs-shipments on the PO card, attach/create/no-dates from the drawer, the AI confirm link forwarding');
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

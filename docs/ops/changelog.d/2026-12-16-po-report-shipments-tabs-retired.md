@@ -16,7 +16,7 @@ shipment drawer reached from each PO — still the only place on that page a shi
 booking. Removing those would have been a behaviour change, not a de-duplication.
 
 Coverage moved with the behaviour rather than being deleted with the panels. New
-`v2/tests/browser/shipments-page.test.js` (50 checks, 17 mutations) drives the real
+`v2/tests/browser/shipments-page.test.js` (54 checks, 20 mutations) drives the real
 `/v2/shipments.html` over the in-memory SDK and pins what the three retired `po-report-*` suites
 pinned: booking grouping with a group for the loose shipments and one for a booking nothing rides
 on, the booking's dates deciding what a shipment travels on, units (an assignment wins, a blank
@@ -32,7 +32,12 @@ arrival, the booking's forwarder / mode / ports / PO count, the dates the shipme
 on with `dates_from`, the assigned products and the quantity basis), a shipment with nothing
 assigned exports an empty units cell rather than a 0, each drafted delivery states whose connection
 drafted it and from which document, and a drafted-deliveries read that FAILED is no longer reported
-as "already answered" — all four found in review. `v2/tests/browser/po-report-arrival.test.js` (5 mutations) keeps what stayed
+as "already answered" — all four found in review. A second pass added
+the rest: the formula guard now matches the one PO Report's export used, so a formula behind a tab
+or leading space is prefixed too; a booking nothing rides on keeps its dates in the effective
+columns rather than writing a `received_date` for a delivery that never happened; a whole-PO-line
+assignment whose PO line is out of reach exports `unknown` rather than a 0; and the retired panels'
+CSS went with them. `v2/tests/browser/po-report-arrival.test.js` (6 mutations, one of them the forward itself) keeps what stayed
 on PO Report. `po-report-shipments`, `po-report-bookings` and `po-report-drafted-receipts` are
 deleted; the workflow runs the two new suites in their place.
 
