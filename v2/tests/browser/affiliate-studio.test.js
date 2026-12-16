@@ -19,6 +19,7 @@
  *   AFFILIATE_UI_MUTATION=custnotkept   a customer find pressed this visit drops off the list
  *   AFFILIATE_UI_MUTATION=custnoundo    Not a fit on a customer find has no Undo
  *   AFFILIATE_UI_MUTATION=custallnarrow the All chip leaves finds out
+ *   AFFILIATE_UI_MUTATION=custkeepnoop  a find Not a fit could not change is labelled Not a fit
  *   AFFILIATE_UI_MUTATION=blocksalwayson SILO's coupon list is copied in switched ON
  *   AFFILIATE_UI_MUTATION=blocksnoapply  a rule is switched on and the ledger is left until tonight
  *   AFFILIATE_UI_MUTATION=blockspaidlabel commission already paid out reads as not paid
@@ -391,6 +392,7 @@ const MUTATIONS = {
   discnotkept: ['/affiliates/studio.js', "(inGroup(g, filter) || keptHere(g))", "inGroup(g, filter)"],
   custnotkept: ['/affiliates/studio.js', "    if (here.has(k)) continue;\n    c.rows = [", "    continue;\n    c.rows = ["],
   custnoundo: ['/affiliates/studio.js', "MANAGE && kept.undo ? btn('Undo'", "false ? btn('Undo'"],
+  custkeepnoop: ['/affiliates/studio.js', "    if (n) custKeep(c, changes,", "    if (n) custKeep(c, keys,"],
   custallnarrow: ['/affiliates/studio.js', "if (t === 'all') return q.in('status', ['found', 'below', 'no_count', 'rejected']);", "if (t === 'all') return q.in('status', ['found']);"],
   nothemrpc: ['/affiliates/studio.js', "    must(await db.rpc('affiliate_customer_social_reject', { p_id: id }));\n", ''],
   tierpill: ['/affiliates/studio.js', "bcn-pill--${v.trust === 'likely' ? 'pos' : 'warn'} af-score-pill\" title=\"${esc(v.tip || v.why || '')}\">${esc(v.pill)}", "bcn-pill--pos af-score-pill\" title=\"\">Likely"],
@@ -5738,7 +5740,7 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         R.eq(await pg.evaluate(() => window.__FIXTURE_TABLES__.affiliate_customer_social.find((r) => r.id === 'cs1')?.review), null, 'Undo puts the find back on the working list');
         R.ok('and the row reads as a working find again', /Likely/.test(await pg.evaluate(() => [...document.querySelectorAll('#customersBody tbody tr')].map((tr) => tr.textContent).find((t) => /Lou Loyal/.test(t)) || '')));
         // All: every find, whatever stage, with its stage in a column.
-        await pg.evaluate(() => { window.__FIXTURE_TABLES__.affiliate_customer_social.find((r) => r.id === 'cs3').review = 'not_fit'; });
+        await pg.evaluate(() => { window.__FIXTURE_TABLES__.affiliate_customer_social.find((r) => r.id === 'cs3').review = 'suppressed'; });
         R.ok('the finds list has an All chip', !!(await pg.$('#customersBody [data-act="cust-hunt-tier"][data-k="all"]')));
         await pg.click('#customersBody [data-act="cust-hunt-tier"][data-k="all"]');
         await pg.waitForFunction(() => { const t = document.querySelector('#customersBody table')?.textContent || ''; return /Lou Loyal/.test(t) && /Cy Check/.test(t) && /Una Under/.test(t); }, null, { timeout: 5000 }).catch(() => {});
@@ -5747,6 +5749,18 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         R.has(rowsAll['Lou Loyal'] || '', 'Likely', 'each with its stage: Likely');
         R.has(rowsAll['Cy Check'] || '', 'Archive', 'Archive');
         R.has(rowsAll['Una Under'] || '', 'Under the bar', 'Under the bar');
+        // Review of #1768: Not a fit on a mixed selection labels only the finds
+        // it changed. Do not contact is final, so that row keeps its stage.
+        await pg.click('#customersBody [data-act="cust-pick"][data-k="check@buyer.invalid"]');
+        await pg.click('#customersBody [data-act="cust-pick"][data-k="under@buyer.invalid"]');
+        await pg.waitForSelector('#customersBody [data-act="cust-review"][data-s="not_fit"]', { timeout: 5000 });
+        await pg.click('#customersBody [data-act="cust-review"][data-s="not_fit"]');
+        await pg.waitForFunction(() => window.__FIXTURE_TABLES__.affiliate_customer_social.find((r) => r.id === 'cs2')?.review === 'not_fit'
+          && /Not a fit · Archive/.test(document.querySelector('#customersBody table')?.textContent || ''), null, { timeout: 5000 }).catch(() => {});
+        const rowsMix = await pg.evaluate(() => Object.fromEntries([...document.querySelectorAll('#customersBody tbody tr')].map((tr) => [tr.textContent.match(/Lou Loyal|Cy Check|Una Under/)?.[0], tr.textContent])));
+        R.has(rowsMix['Una Under'] || '', 'Not a fit · Archive', 'a find the press changed is labelled with it');
+        R.ok('a Do not contact find the press could not change keeps its own stage, with no Undo', !/Not a fit/.test(rowsMix['Cy Check'] || '') && /Archive/.test(rowsMix['Cy Check'] || '')
+          && !(await pg.$('#customersBody [data-act="cust-undo"][data-k="check@buyer.invalid"]')));
         await pg.close();
       }
       // Discovery: a creator pressed Not a fit stays on New, saying so,

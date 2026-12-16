@@ -7454,8 +7454,13 @@ const A = {
     const c = custState();
     const keys = [...c.sel];
     if (!keys.length) return 'Tick at least one customer.';
+    // Which ticked finds the press can change, by the RPC's own rule: Not a
+    // fit never touches Do not contact or one already Not a fit; Restore only
+    // moves a Not a fit. Only those are labelled with what the press did, so
+    // a no-op row keeps its real stage.
+    const changes = keys.filter((k) => { const r = c.social[k]; if (!r) return false; return to ? !['not_fit', 'suppressed'].includes(r.review) : r.review === 'not_fit'; });
     const n = await markCustomers(keys, to || null);
-    custKeep(c, keys, to ? 'Not a fit · Archive' : 'Restored', to ? 'neg' : 'pos', Boolean(to));
+    if (n) custKeep(c, changes, to ? 'Not a fit · Archive' : 'Restored', to ? 'neg' : 'pos', Boolean(to));
     c.sel.clear();
     loadCustomers(true);
     if (!to) return `${num(n)} restored to the working lists.${n < keys.length ? ` ${num(keys.length - n)} were not Not a fit, so they stay.` : ''}`;
