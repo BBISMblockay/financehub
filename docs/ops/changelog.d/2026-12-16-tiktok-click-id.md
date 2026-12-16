@@ -22,9 +22,13 @@ Review cycle 1 found that the order-level rule had no source guard where the vis
 one did, so a landing URL tagged `utm_source=facebook&utm_medium=paid_social` that also
 carried a `ttclid` charged TikTok's row for Meta's click (the Meta branch above it fires
 only where an ad identifier rides along). It now carries the same guard. The same cycle
-added the hyphenated hand-tagged spellings and put `TikTok Social — Unspecified` into the
-list of channels the order's own landing evidence may rescue on a single-visit journey —
-without it, a tag-stripped in-app click could not be upgraded by the id at all.
+added the hyphenated hand-tagged spellings and let TikTok's own click id rescue a
+`TikTok Social — Unspecified` visit on a single-visit journey — without that, a
+tag-stripped in-app click could not be upgraded by the id at all. Cycle 2 then narrowed
+that rescue to TikTok's own id: put in the generic list, ANY order-level evidence
+replaced the visit, so a later tiktok.com visit to `/b` against an earlier Google click
+id landing on `/b` became Google Ads. A matching path does not establish that the
+order's landing evidence belongs to the visit.
 
 Forward-looking: the id was never stored, so no past order can be re-credited from it.
 The journey dictionary needed no new element — `clicks` already travels whole, and a test

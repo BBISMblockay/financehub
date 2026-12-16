@@ -354,7 +354,13 @@ jobs:
           # And the channel a tag-stripped TikTok in-app click lands on, left out of the list of
           # channels the order's own landing evidence may rescue: the upgrade silently stops.
           run tiktokunspecifiednotupgraded v2/silo-attribution-model.js \
-            "s@'Meta Social — Unspecified','TikTok Social — Unspecified',@'Meta Social — Unspecified',@" \
+            "s@||ownRescue)@)@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # And that rescue widened into the vague list, where ANY raw channel replaces a
+          # timestamped visit that names a platform: a later tiktok.com visit to /b against an
+          # earlier Google click id landing on /b becomes Google Ads. Review cycle 2 on #1770.
+          run tiktokunspecifiedrescuedbyanything v2/silo-attribution-model.js \
+            "s@rawC?.channel==='TikTok Ads';@!!rawC;@" \
             'node scripts/tests/silo-attribution-model.test.mjs'
           # Every key of `clicks` travels in the journey dictionary, not a named few: narrowed to
           # the ids that existed when it was written, a new one is invisible to the page alone.

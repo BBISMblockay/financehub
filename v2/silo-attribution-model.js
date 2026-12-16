@@ -191,7 +191,16 @@ function allocateCredit(order,raw,catalog,{windowDays,ownHosts}) {
     if(c.channel==='Meta Social — Unspecified'&&mappedAd&&(!/^\d+$/.test(c.campaign)||mappedAd.campaign_id===c.campaign))c={...c,channel:'Meta Ads',reason:'Meta social UTM identifies a stored ad'};
     // Only attach raw first-touch evidence to Shopify's sole captured visit.
     // A matching path across multiple visits does not establish chronology.
-    if(rawC&&c.reason!=='Internal or checkout referral excluded'&&visits.length===1&&v.id===firstId&&j.lastVisit?.id===firstId&&path(v.landingPage)===path(raw.landing_path)&&(!c.channel||['Direct','Organic Search','Search — Unspecified','Meta Social — Unspecified','TikTok Social — Unspecified','Other Tagged'].includes(c.channel))) {c=rawC;evidence='single_visit_plus_order_landing';}
+    //
+    // The list is channels that say nothing a raw reading could contradict. A channel that NAMES a
+    // platform is not one of them, so `TikTok Social — Unspecified` is rescued only by TikTok's own
+    // click id: a matching path does not establish that the order's landing evidence belongs to
+    // this visit, so any other raw channel replacing it would throw away a timestamped reading in
+    // favour of a coincidence. Review cycle 2 on #1770 caught exactly that -- a later tiktok.com
+    // visit to /b against an earlier Google `gclid` landing on /b became Google Ads.
+    const vague=['Direct','Organic Search','Search — Unspecified','Meta Social — Unspecified','Other Tagged'].includes(c.channel);
+    const ownRescue=c.channel==='TikTok Social — Unspecified'&&rawC?.channel==='TikTok Ads';
+    if(rawC&&c.reason!=='Internal or checkout referral excluded'&&visits.length===1&&v.id===firstId&&j.lastVisit?.id===firstId&&path(v.landingPage)===path(raw.landing_path)&&(!c.channel||vague||ownRescue)) {c=rawC;evidence='single_visit_plus_order_landing';}
     return {v,c,evidence};
   });
   const qualifying=candidates.filter(x=>x.c.channel&&x.c.channel!=='Direct');

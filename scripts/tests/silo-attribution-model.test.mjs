@@ -353,5 +353,11 @@ console.log('Klaviyo channel checks passed');
     const upgraded=allocate(one,{landing_path:'/b',tracking:{ttclid:'present'}});
     assert.equal(upgraded.channel,'TikTok Ads');
     assert.equal(upgraded.evidence_type,'single_visit_plus_order_landing');
+    // But ONLY by TikTok's own click id. A channel that names a platform is a timestamped reading,
+    // and a matching path does not establish that the order's landing evidence belongs to this
+    // visit -- so another platform's raw evidence on the same path must not take the visit.
+    const crossed=allocate(one,{landing_path:'/b',tracking:{gclid:'present'}});
+    assert.equal(crossed.channel,'TikTok Social — Unspecified','a Google landing on the same path is a coincidence, not this visit');
+    assert.equal(crossed.evidence_type,'shopify_journey');
   }
 }
