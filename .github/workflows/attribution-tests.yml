@@ -298,7 +298,7 @@ jobs:
           # included, so this would start charging the Meta ad row for organic traffic -- which is
           # why `rawClassification()` never credited Meta on it alone either.
           run fbclidaspaid scripts/lib/shopify-attribution-evidence.mjs \
-            "s@msclkid:'microsoft', sccid:'snapchat' };@msclkid:'microsoft', sccid:'snapchat', fbclid:'meta' };@" \
+            "s@ttclid:'tiktok' };@ttclid:'tiktok', fbclid:'meta' };@" \
             'node scripts/tests/shopify-attribution-evidence.test.mjs'
           # A platform's click id out-ranking ANOTHER platform's explicit paid UTM.
           run clickidbeatsutm v2/silo-attribution-model.js \
