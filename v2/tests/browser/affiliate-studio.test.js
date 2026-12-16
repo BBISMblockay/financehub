@@ -330,6 +330,9 @@ const MUTATIONS = {
   exportoneprog: ['/affiliates/studio.js', '    const jobs = companyMulti()\n', '    const jobs = false\n'],
   peoplescope: ['/affiliates/studio.js', "  const company = companyScope();\n  if (!company && isAll()) return loadAllData(gen);", "  const company = false;\n  if (isAll()) return loadAllData(gen);"],
   peopletwice: ['/affiliates/studio.js', "  const allPeople = dropClosedRows(groupPeople(d.prospects, d.suppressions), S.programs.filter((y) => y.status === 'closed').map((y) => y.id));", '  const allPeople = d.prospects.map((x) => ({ key: x.id, x, rows: [x], programIds: [x.program_id], suppressed: x.status === \'suppressed\' }));'],
+  // The short code's chip goes back to plain text; the one-press button is never drawn.
+  shortchipplain: ['/affiliates/studio.js', "(MANAGE && c.status === 'active' && codeStoreTag(c)\n", "(false\n"],
+  fillallnone: ['/affiliates/studio.js', "${MANAGE && shortCodes.length ? btn(", "${false ? btn("],
   brandnotcounted: ['/affiliates/studio.js', " && !byShop[d]?.brand_discount_id);", ");"],
   pickershown: ['/affiliates/index.html', '    .af-progsel[hidden] { display: none; }\n', ''],
   ctxprog: ['/affiliates/studio.js', '    if (pg && pg !== S.programId) { S.programId = pg;', '    if (false) { S.programId = pg;'],
@@ -993,6 +996,30 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       const pills = await text(im, '#affiliatesBody');
       R.ok('a code live in one store as the brand\'s own discount counts as being in that store', /PAT10/.test(pills) && !/of 2 stores/.test(pills));
       await im.close();
+    }
+    // A live code short of a store: the chip itself adds it to the rest, and
+    // the table has one press for every such code (Blake 2026-12-16: "its not
+    // evident here").
+    {
+      const two = ['a.myshopify.com', 'b.myshopify.com'];
+      const sh = await suite.open('/v2/affiliates/index.html', { ...tables,
+        affiliate_programs: [{ ...tables.affiliate_programs[0], shop_domains: two }],
+        affiliate_code_shops: [
+          { id: 'cs2', company_entity_id: CO, code_id: 'c1', shop_domain: two[1], shopify_discount_id: 'gid://shopify/DiscountCodeNode/99' }] },
+      { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true },
+        edge: { 'affiliate-invite': { status: 200, body: { results: [{ code_id: 'c1', code: 'PAT10', shop: two[0], filled: true, status: 'created' }] } } } });
+      sh.on('pageerror', (e) => errors.push(e.message));
+      await closeDialog(sh);
+      await toClassic(sh, 'affiliates');
+      await sh.waitForSelector('#affiliatesBody .af-code-pill', { timeout: 8000 });
+      R.ok('a code short of a store is a pressable chip', await sh.evaluate(() => Boolean(document.querySelector('#affiliatesBody button.af-code-pill[data-act="code-make"][data-id="c1"]'))));
+      const all = sh.locator('[data-act="code-fill-all"]');
+      R.ok('the table offers one press for every short code', (await all.count()) === 1 && /Add to all stores \(1\)/.test(await all.innerText()));
+      await all.click();
+      await sh.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.body?.action === 'create_shopify_codes'), null, { timeout: 5000 }).catch(() => {});
+      const made = await sh.evaluate(() => (window.__EDGE_CALLS__ || []).map((c) => c.body).find((b) => b?.action === 'create_shopify_codes'));
+      R.eq(made?.code_ids, ['c1'], 'that press asks SILO to add the short code to the rest');
+      await sh.close();
     }
     if (process.env.UNIFY_SHOT) {
       const dir = process.env.UNIFY_SHOT;
