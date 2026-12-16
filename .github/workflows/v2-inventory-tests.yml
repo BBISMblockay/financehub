@@ -586,7 +586,7 @@ jobs:
     # The canvas guards alone run ~17 minutes (one full page suite per
     # mutation); with the stage-loop and live-figure guards the job passed 20
     # and was cancelled on main and on every branch from 2026-12-14 08:10.
-    timeout-minutes: 40
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
