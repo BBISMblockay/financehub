@@ -16,14 +16,25 @@ Measured on production, the 40,000 most recently fetched orders for the largest 
 | `snapchat.com` referrer, no UTM at all | read as a bare `Referral` | 6 visits |
 | `snapchat.com` referrer, `utm_source=facebook&utm_medium=paid` | a Meta-tagged link shared on Snap | 3 visits |
 
-Two rules in `v2/silo-attribution-model.js`, page-only — no migration, no stored data, nothing
-re-synced:
+Two rules in `v2/silo-attribution-model.js`, no migration and nothing deployed:
 
-- `snapchat` / `snap` / `snapchat_ads` / `snapads` with a paid medium → **`Snapchat Ads`**, which
-  is the spend source's own string, so the spend and the revenue land on ONE row;
-- a `snapchat` referrer with no paid evidence → `Snapchat Social — Unspecified`, matching the Meta
-  and TikTok unspecified rules. It sits **below** the UTM rules deliberately: the third row above
-  is still Meta's click.
+- `snapchat` / `snap` / `snapchat-ads` / `snapchat_ads` / `snapads` with a paid medium **or
+  `sourceType=AD`** → **`Snapchat Ads`**, which is the spend source's own string, so the spend and
+  the revenue land on ONE row;
+- an **untagged** `snapchat.com` referrer → `Snapchat Social — Unspecified`, matching the Meta and
+  TikTok unspecified rules. The `!s` and the anchored host are both load-bearing: review cycle 1
+  caught the first version catching *tagged* Snap visits, which parked them on a channel that is
+  not in the single-visit raw-landing allowlist, so the order-landing upgrade could no longer
+  rescue them — the PR's own symptom, in a new place. The third row of the table above is still
+  Meta's click.
+
+**History does not fix itself.** The report reads each order's channel from
+`evidence->'allocations'-><window>->>'channel'`, written at SYNC time by `allocationWindows()`
+(`scripts/shopify-attribution-sync.mjs`), which imports this same model file. So the new rules
+cover every order the nightly re-decorates — about the last 7 days — and a Snap-sourced order
+older than that keeps its stored `Paid — Other` until something re-writes it. No backfill ships
+here; `MODEL_VERSION` is bumped to `silo-last-non-direct-v1.2` so a stale allocation can be told
+from a current one.
 
 Snap's click id (`ScCid`) is **not** available — `landingEvidence()`'s allowlist in
 `scripts/lib/shopify-attribution-evidence.mjs` drops it, so there is no click-id path to add
@@ -37,4 +48,5 @@ that exemption. One exemption stands, `Klaviyo SMS (flows)`: its spend is flows 
 `classify()` credits all Klaviyo SMS to `Klaviyo SMS`. The companion guard for the LOGO lives in
 `silo-attribution-spend.test.mjs`; this one is for the money.
 
-Three new mutations: `snapchatunmapped`, `snapchatwrongname`, `snapchatreferral`.
+Seven new mutations: `snapchatunmapped`, `snapchathyphen`, `snapchatnoadtype`,
+`snapchatwrongname`, `snapchatreferral`, `snapchattaggedreferral`, `snapchatloosehost`.

@@ -242,7 +242,15 @@ jobs:
           # Snapchat classified as nobody: the spend row carries money and the revenue goes to
           # `Paid — Other`, which is "Snapchat not showing revenue".
           run snapchatunmapped v2/silo-attribution-model.js \
-            "s@  if(/\^(snapchat|snap|snapchat_ads|snapads)\$/.test(s)@  if(false\&\&/^(snapchat|snap|snapchat_ads|snapads)$/.test(s)@" \
+            "s@  if(/\^(snapchat|snap)(\[-_\]?ads)?\$/.test(s)@  if(false\&\&/^(snapchat|snap)([-_]?ads)?$/.test(s)@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # The hand-typed spellings (snapchat-ads, snapads) back to Paid — Other.
+          run snapchathyphen v2/silo-attribution-model.js \
+            "s@(snapchat|snap)(\[-_\]?ads)?\$/@(snapchat|snap)$/@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # An ad click whose medium was dropped: Shopify still says sourceType AD.
+          run snapchatnoadtype v2/silo-attribution-model.js \
+            "s@||type==='AD')@)@" \
             'node scripts/tests/silo-attribution-model.test.mjs'
           # Credited under a name the spend row does not use: two rows, each with half the story.
           run snapchatwrongname v2/silo-attribution-model.js \
@@ -250,7 +258,16 @@ jobs:
             'node scripts/tests/silo-attribution-model.test.mjs'
           # A snapchat.com referrer with no UTM back to a bare Referral.
           run snapchatreferral v2/silo-attribution-model.js \
-            "s@  if(/snapchat/.test(s+' '+source+' '+host))@  if(false\&\&/snapchat/.test(s+' '+source+' '+host))@" \
+            "s@if(!s\&\&/(^|@if(false\&\&/(^|@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # The referral rule catching TAGGED visits too, which parks them on a channel the
+          # order-landing upgrade cannot replace -- the PR's own symptom, re-introduced.
+          run snapchattaggedreferral v2/silo-attribution-model.js \
+            "s@if(!s\&\&/(^|@if(/(^|@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # And the host unanchored: somebody else's blog credited to Snapchat.
+          run snapchatloosehost v2/silo-attribution-model.js \
+            "s@.test(host))return result('Snapchat Social@.test(host)||/snapchat/.test(host))return result('Snapchat Social@" \
             'node scripts/tests/silo-attribution-model.test.mjs'
           # A spend platform with no logo: the Channels row draws the bullet fallback, which is
           # what Blake saw for Snapchat Ads.
