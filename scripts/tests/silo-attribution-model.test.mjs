@@ -171,4 +171,27 @@ console.log('Klaviyo channel checks passed');
   assert.equal(classify({source:'https://snapchat.com/',referrerUrl:'https://snapchat.com/'}).channel,'Snapchat Social — Unspecified');
   // The generic bucket still exists for a platform SILO does not buy on.
   assert.equal(classify({utmParameters:{source:'rokt',medium:'paid'}}).channel,'Paid — Other');
+  // Spellings a person types by hand, and the AD source type standing in for a medium that was
+  // dropped. Each of these used to be `Paid — Other` or `Other Tagged`, which is money on the
+  // Snapchat row with no revenue under it.
+  assert.equal(classify({utmParameters:{source:'snapchat-ads',medium:'paid_social'}}).channel,'Snapchat Ads');
+  assert.equal(classify({utmParameters:{source:'snapads',medium:'cpc'}}).channel,'Snapchat Ads');
+  assert.equal(classify({utmParameters:{source:'snapchat',medium:''},sourceType:'AD'}).channel,'Snapchat Ads');
+  // Somebody else's blog is not Snapchat, however the domain reads.
+  assert.equal(classify({referrerUrl:'https://snapchat-tips.example/post'}).channel,'Referral');
+  // THE ONE THAT BITES. A snapchat-TAGGED visit whose medium is missing has to stay in a channel
+  // the single-visit raw-landing upgrade may replace -- otherwise the order's own landing
+  // evidence, which carries the paid_social tag, can never reach it and the revenue stays off
+  // the Snapchat Ads row. Found by review cycle 1; it is the PR's own symptom, re-introduced.
+  // (The referrer is Snapchat's own domain here on purpose: that is the only shape where the
+  // referral rule below could out-rank `Other Tagged`, so a case without it proves nothing.)
+  assert.equal(classify({utmParameters:{source:'snapchat',medium:'referral'},referrerUrl:'https://www.snapchat.com/'}).channel,'Other Tagged');
+  {
+    const v={id:'v1',occurredAt:'2026-09-21T10:00:00Z',landingPage:'https://shop.test/c/caps',referrerUrl:'https://www.snapchat.com/',utmParameters:{source:'snapchat',medium:'referral'},__typename:'CustomerVisit'};
+    const o={id:'gid://shopify/Order/1',name:'#1',createdAt:'2026-09-21T12:00:00Z',sourceName:'web',
+      customerJourneySummary:{ready:true,firstVisit:v,lastVisit:v,moments:{nodes:[v],pageInfo:{hasNextPage:false}}}};
+    const a=allocate(o,{landing_path:'/c/caps',tracking:{utm_source:'snapchat',utm_medium:'paid_social'}});
+    assert.equal(a.channel,'Snapchat Ads','the order landing upgrades a single untagged-medium Snap visit');
+    assert.equal(a.evidence_type,'single_visit_plus_order_landing');
+  }
 }

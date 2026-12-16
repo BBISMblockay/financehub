@@ -1,4 +1,7 @@
-export const MODEL_VERSION = 'silo-last-non-direct-v1.1';
+// v1.2 (2026-12-16): Snapchat classifies as its own channel. Stored allocations carry this
+// string, so it is how a Snap order credited under the old rules can be told from one credited
+// under these -- nothing branches on it, it is a record.
+export const MODEL_VERSION = 'silo-last-non-direct-v1.2';
 const DAY = 86400000;
 export const WINDOWS = [7,14,30,60];
 const ignoreHosts = /(^|\.)(paypal\.com|shopify\.com|shop\.app|klarna\.com|affirm\.com|afterpay\.com|shopifypay\.com)$/;
@@ -40,7 +43,10 @@ export function classify(v, {ownHosts=[]}={}) {
   // below and they were all filed as `Paid — Other`, while the Snapchat Ads row carried the
   // spend, so that row showed money out and no revenue. The channel NAME has to be the spend
   // source's own string ('Snapchat Ads' in SPEND_SOURCES) or the report draws two rows.
-  if(/^(snapchat|snap|snapchat_ads|snapads)$/.test(s)&&/paid|cpc|ppc/.test(m))return result('Snapchat Ads','Explicit Snapchat paid UTM');
+  // `([-_]?ads)?` because a hand-tagged link spells it snapchat-ads or snapads as readily as
+  // snapchat. `sourceType==='AD'` counts as the paid evidence too: Shopify says AD on every Snap
+  // ad click measured, and a dropped or oddly spelled medium should not cost the row its revenue.
+  if(/^(snapchat|snap)([-_]?ads)?$/.test(s)&&(/paid|cpc|ppc/.test(m)||type==='AD'))return result('Snapchat Ads','Explicit Snapchat paid UTM');
   if(/^(bing|microsoft|microsoftads)$/.test(s)&&/paid|cpc|ppc/.test(m))return result('Microsoft Ads','Explicit Microsoft paid UTM');
   if(s==='shopify_email'&&m==='email')return result('Shopify Email','Explicit Shopify email UTM');
   if(/sms/.test(m))return result('SMS — Other','SMS medium; provider not mapped');
@@ -56,10 +62,17 @@ export function classify(v, {ownHosts=[]}={}) {
   if(/google|bing|yahoo|duckduckgo/.test(s+' '+source)||/(^|\.)(google|bing|yahoo)\./.test(host))return result('Search — Unspecified','Search referral without paid or organic source type');
   if(/facebook|instagram|m\.facebook|l\.facebook/.test(s+' '+source+' '+host))return result('Meta Social — Unspecified','Meta referral without evidence separating paid and organic');
   if(/tiktok/.test(s+' '+source+' '+host))return result('TikTok Social — Unspecified','TikTok referral without paid evidence');
-  // A snapchat.com referrer with no UTM at all: six such visits in the same sample, which used
-  // to read as a bare `Referral`. Below the UTM rules on purpose -- a Meta-tagged link shared
+  // A snapchat.com referrer with NO UTM at all: six such visits in the same sample, which used to
+  // read as a bare `Referral`. Below the UTM rules on purpose -- a Meta-tagged link shared
   // through Snapchat (three visits, utm_source=facebook) is still Meta's click.
-  if(/snapchat/.test(s+' '+source+' '+host))return result('Snapchat Social — Unspecified','Snapchat referral without paid evidence');
+  //
+  // `!s` is load-bearing, not tidiness. A snapchat-TAGGED visit whose medium is missing falls to
+  // `Other Tagged`, which the single-visit raw-landing upgrade below is allowed to replace with
+  // the order's own landing evidence -- often the very `paid_social` tag that makes it Snapchat
+  // Ads. Catching tagged visits here would park them on a channel that upgrade cannot touch, and
+  // take the revenue off the Snapchat Ads row again. The host is anchored for the same reason the
+  // UTM is: `snapchat-tips.example` is somebody else's blog.
+  if(!s&&/(^|\.)snapchat\.com$/.test(host))return result('Snapchat Social — Unspecified','Snapchat referral without paid evidence');
   if(s&&s!=='unknown'&&s!=='(not set)')return result('Other Tagged','Identified UTM source without a mapped medium');
   if(host)return result('Referral','External referral');
   return result(null,'No usable source evidence');
