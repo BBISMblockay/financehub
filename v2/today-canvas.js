@@ -59,6 +59,7 @@
   ];
 
   var S = {
+    prep: [], prepSel: null, grant: null, prepOff: true, bgSources: {},
     db: null, company: null, root: null, functionsUrl: '',
     checks: [], checksAll: [], offers: [], mutes: [], watch: {}, menu: null, entries: {}, types: {}, caps: [], marks: [], cards: {},
     history: [], drafts: {}, userId: null, anonKey: '', readAt: null, linking: false,
@@ -2007,6 +2008,118 @@
   function showBlind() { try { return localStorage.getItem(blindKey()) !== 'off'; } catch (e) { return true; } }
   function setShowBlind(on) { try { localStorage.setItem(blindKey(), on ? 'on' : 'off'); } catch (e) { /* private mode */ } render(); }
 
+  /* ------------------------------------------- prepared while you were away
+   * What SILO looked into while Today was closed, for the person who turned
+   * it on: the change, what it read (as them), what it found, and the one
+   * move when SILO has one. Shown only while their access is live (RLS). */
+  function prepSeenKey() { return 'silo.today.prepseen.v1.' + ((S.company && S.company.id) || ''); }
+  async function loadPrep() {
+    var g = await S.db.from('silo_delegate_grants').select('id, expires_at')
+      .is('revoked_at', null).gt('expires_at', new Date().toISOString()).order('created_at', { ascending: false }).limit(1);
+    // Before 20261217040000 there is no switch and nothing prepared.
+    if (g.error) { S.prepOff = true; S.grant = null; S.prep = []; return; }
+    S.prepOff = false;
+    S.grant = Array.isArray(g.data) && g.data[0] ? g.data[0] : null;
+    if (!Object.keys(S.bgSources).length) {
+      var src = await S.db.from('silo_bg_sources').select('source_key, label, open_href');
+      (src && !src.error && Array.isArray(src.data) ? src.data : []).forEach(function (x) { S.bgSources[x.source_key] = x; });
+    }
+    var w = await S.db.from('silo_bg_work').select('id, source_key, record_id, headline, answer, evidence, action, created_at')
+      .eq('status', 'ready').order('created_at', { ascending: false }).limit(8);
+    S.prep = !w.error && Array.isArray(w.data) ? w.data : [];
+  }
+  function prepById(id) { return S.prep.filter(function (w) { return w.id === id; })[0] || null; }
+  function prepHref(w) {
+    var src = S.bgSources[w.source_key];
+    var h = src && src.open_href ? String(src.open_href).replace('{{id}}', encodeURIComponent(w.record_id)) : null;
+    return h && hrefOk(h) ? h : null;
+  }
+  function clip(t, n) { t = String(t || ''); return t.length > n ? t.slice(0, n - 1) + '…' : t; }
+  function focusPrep(w) {
+    var box = el('div', 'tc-focus-prep');
+    box.setAttribute('data-prep-focus', w.id);
+    box.appendChild(back());
+    var src = S.bgSources[w.source_key] || {};
+    box.appendChild(ctx('warn', (src.label || 'Change') + ' · SILO looked ' + ago(w.created_at)));
+    box.appendChild(headline(w.headline, null));
+    if (w.answer) box.appendChild(el('p', 'tc-prep-why', w.answer));
+    var ev = Array.isArray(w.evidence) ? w.evidence : [];
+    if (ev.length) {
+      var tr = el('div', 'tc-prep-trace bcn-mono');
+      tr.setAttribute('data-prep-trace', '');
+      ev.forEach(function (e) {
+        var n = Number(e.count) || 0;
+        tr.appendChild(el('div', null, '› read ' + (e.label || e.tool) + ' · ' + n + (n === 1 ? ' row' : ' rows')));
+      });
+      box.appendChild(tr);
+      var first = ev.filter(function (e) { return Array.isArray(e.rows) && e.rows.length; })[0];
+      if (first) { var t = DRAW.table(first.rows); if (t) box.appendChild(t); }
+    }
+    if (w.action && w.action.capability) {
+      var mv = el('div', 'tc-prep-move');
+      mv.setAttribute('data-prep-move', w.action.capability);
+      mv.appendChild(el('div', 'tc-prep-who bcn-mono', "SILO'S MOVE"));
+      mv.appendChild(draftSheet({ kind: 'record_write', value: w.action.value || '', subject: w.action.title || '' }));
+      box.appendChild(mv);
+    }
+    var row = el('div', 'tc-row');
+    var href = prepHref(w);
+    if (href) row.appendChild(primary('Open ' + pageName(href) + ' →', null, href));
+    box.appendChild(row);
+    return box;
+  }
+  /* A quiet Today offers one or two of these as next steps: what SILO found,
+   * each opening its evidence here and its record in a new tab. */
+  function prepNext() {
+    if (!S.prep.length) return null;
+    var box = el('div', 'tc-prep-next');
+    box.setAttribute('data-prep-next', '');
+    S.prep.slice(0, 2).forEach(function (w) {
+      var r = el('div', 'tc-prep-step');
+      var b = el('button', 'tc-prep-step-h', w.headline);
+      b.type = 'button';
+      b.setAttribute('data-prep-key', w.id);
+      b.addEventListener('click', function () { go('prep', w.id); });
+      r.appendChild(b);
+      var href = prepHref(w);
+      if (href) r.appendChild(ghost('Open ' + pageName(href) + ' →', null, href));
+      box.appendChild(r);
+    });
+    return box;
+  }
+  function prepChips() {
+    if (!S.prep.length) return null;
+    var row = el('div', 'tc-since tc-chips');
+    row.setAttribute('data-prep-chips', '');
+    S.prep.slice(0, 3).forEach(function (w) {
+      var src = S.bgSources[w.source_key] || {};
+      var b = el('button', 'tc-chip bcn-mono', '◆ ' + (src.label || 'Change') + ': ' + clip(w.headline, 44));
+      b.type = 'button';
+      b.setAttribute('data-prep-key', w.id);
+      b.addEventListener('click', function () { go('prep', w.id); });
+      row.appendChild(b);
+    });
+    return row;
+  }
+  function renderBgToggle() {
+    var t = S.root && S.root.querySelector('[data-bg-toggle]');
+    if (!t) return;
+    t.hidden = S.prepOff;
+    var on = !!S.grant;
+    t.setAttribute('aria-pressed', on ? 'true' : 'false');
+    t.textContent = '';
+    t.appendChild(el('i', 'tc-sw' + (on ? ' tc-sw--on' : '')));
+    t.appendChild(document.createTextNode(on ? 'Working while you\'re away · until ' + dayLabel(S.grant.expires_at) : 'Work while I\'m away'));
+    if (S.bgErr) t.title = S.bgErr; else t.removeAttribute('title');
+  }
+  async function setBg(on) {
+    var r = on ? await S.db.rpc('silo_delegate_grant_start', { p_days: 14 }) : await S.db.rpc('silo_delegate_grant_stop');
+    S.bgErr = r && r.error ? 'Could not ' + (on ? 'turn it on' : 'turn it off') + ': ' + r.error.message : null;
+    try { await loadPrep(); } catch (e) { /* drawn as it was */ }
+    if (S.mode === 'prep' && !prepById(S.prepSel)) S.mode = 'story';
+    render();
+  }
+
   function focusGap(key) {
     var def = S.handoffs[key];
     var h = S.hand[key];
@@ -2161,9 +2274,11 @@
     renderClock();
     renderBreaks();
     renderBlindToggle();
+    renderBgToggle();
     renderDone();
     var list = live();
     if (S.mode === 'gap' && !S.handoffs[S.gap]) S.mode = 'story';
+    if (S.mode === 'prep' && !prepById(S.prepSel)) S.mode = 'story';
     if (S.mode === 'area' && !isArea(S.focus)) S.mode = 'story';
     // A story someone has open stays while a re-read lands: until its own
     // check answers, absence proves nothing.
@@ -2175,6 +2290,7 @@
     if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
     else if (S.mode === 'ask' && S.ask) { id = 'ask:' + S.ask.at + ':' + S.ask.phase; node = focusAsk(S.ask); }
     else if (S.mode === 'kept') { id = 'kept:' + S.keptSel; node = focusKept(S.keptSel); }
+    else if (S.mode === 'prep') { id = 'prep:' + S.prepSel; node = focusPrep(prepById(S.prepSel)); }
     else if (S.mode === 'area') { id = 'area:' + S.focus; node = focusArea(S.focus); }
     else if (list.length) {
       var e = current();
@@ -2190,6 +2306,8 @@
         : quiet ? 'Everything here has been left, and nothing has moved since.'
         : 'Nothing these checks watch needs you right now.', null));
       if (broke && broke === all.length) node.classList.add('tc-focus-empty--bad');
+      var nx = !pending && prepNext();
+      if (nx) node.appendChild(nx);
       var tr = trouble();
       if (!pending && tr.length) {
         var row = el('div', 'tc-row');
@@ -2213,6 +2331,8 @@
     foot.textContent = '';
     var since = sinceChips();
     if (since) foot.appendChild(since);
+    var pc = id !== 'empty' && prepChips();
+    if (pc) foot.appendChild(pc);
     var left = ranked().length - list.length;
     if (left) foot.appendChild(el('div', 'tc-quiet bcn-mono', left + (left === 1 ? ' story is' : ' stories are') + ' left until it moves.'));
     if (broke && broke < all.length) foot.appendChild(el('div', 'tc-quiet bcn-mono', broke + (broke === 1 ? ' check' : ' checks') + ' could not be read and ' + (broke === 1 ? 'is' : 'are') + ' not on this page.'));
@@ -2251,6 +2371,7 @@
     if (mode === 'area') S.focus = key;
     if (mode === 'gap') S.gap = key;
     if (mode === 'kept') S.keptSel = key;
+    if (mode === 'prep') S.prepSel = key;
     var calm = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (document.startViewTransition && !calm) {
       // A press that lands before the last cross-over ends skips it; that is
@@ -2882,6 +3003,12 @@
     bt.setAttribute('data-blind-toggle', '');
     bt.addEventListener('click', function () { setShowBlind(!showBlind()); });
     right.insertBefore(bt, br);
+    var bg = el('button', 'tc-blind-tog');
+    bg.type = 'button';
+    bg.hidden = true;
+    bg.setAttribute('data-bg-toggle', '');
+    bg.addEventListener('click', function () { setBg(!S.grant); });
+    right.insertBefore(bg, bt);
     var db = el('button', 'tc-donebtn');
     db.type = 'button';
     db.setAttribute('data-done', '');
@@ -3027,7 +3154,7 @@
     if (S.reading) return;
     S.reading = true;
     try {
-      await Promise.all([runChecks(), runPulses(), runHandoffs(), runKeptAll()].concat(Object.keys(S.loops || {}).map(runLoop)));
+      await Promise.all([runChecks(), runPulses(), runHandoffs(), runKeptAll(), loadPrep().catch(function () { S.prep = []; })].concat(Object.keys(S.loops || {}).map(runLoop)));
       announce();
       render();
       await loadCards();
@@ -3062,6 +3189,12 @@
     render();
     await refresh();
     subscribeLive();
+    // What SILO prepared since the last visit leads, once.
+    var seen = 0;
+    try { seen = Number(localStorage.getItem(prepSeenKey())) || 0; } catch (e) { seen = 0; }
+    var fresh = S.prep.filter(function (w) { return new Date(w.created_at).getTime() > seen; })[0];
+    try { localStorage.setItem(prepSeenKey(), String(Date.now())); } catch (e) { /* this visit */ }
+    if (fresh && S.mode === 'story' && !S.cur) go('prep', fresh.id);
     // Outcomes arrive later than the press (a ship date, a status someone
     // else changes), so the page reads again every five minutes -- never
     // while the tab is hidden, and never on top of a read already running.

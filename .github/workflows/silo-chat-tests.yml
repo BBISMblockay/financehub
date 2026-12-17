@@ -128,6 +128,10 @@ on:
       # silo-chat ships a copy of this file (report-params-lib.mjs); the copy
       # check must run when the original changes.
       - 'v3/js/report-params.js'
+      # Today, working while you're away (20261217040000): the background
+      # runner reads only through the person's grant and its declared tools.
+      - 'supabase/functions/silo-today-background/**'
+      - 'scripts/tests/today-background-runner.test.mjs'
       - '.github/workflows/silo-chat-tests.yml'
   pull_request:
     paths: *prompt_paths
@@ -541,6 +545,24 @@ jobs:
             if PROMPT_WARM_MUTATION="$m" node --test scripts/tests/ask-silo-prompt-warm-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: Run the Today background runner's assertions
+        run: node --test scripts/tests/today-background-runner.test.mjs
+      - name: The background runner's guards, removed, must break it
+        run: |
+          set -u
+          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/today-background-runner.test.mjs','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the runner suite"; exit 1; fi
+          for m in $names; do
+            out="$(TODAY_BG_RUNNER_MUTATION="$m" node --test scripts/tests/today-background-runner.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'could not find its target'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
             fi
             echo "$m failed the suite, as it must"
           done
