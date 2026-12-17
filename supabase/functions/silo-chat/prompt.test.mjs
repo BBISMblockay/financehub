@@ -208,6 +208,17 @@ test('candidate search data stays with its verified storefront and property', ()
   seoOnly('never combine overlapping URL-prefix/domain properties');
   seoOnly('Aggregate the search rows to one candidate/window before joining');
 });
+test('decision-driving gaps trigger a permitted alternative, not a causal claim', () => {
+  for (const prompt of Object.values(ASSEMBLED)) {
+    has(prompt, "ONE SOURCE'S GAP IS NOT A BUSINESS FINDING");
+    has(prompt, 'check the catalog for a relevant alternative the user can read');
+    has(prompt, 'SAME period and population');
+    has(prompt, 'Do not splice days, blend definitions, or silently substitute');
+    has(prompt, 'on-site behavior, and platform-attributed events separate');
+    has(prompt, 'coincident movement into a cause');
+  }
+});
+
 test('window coverage uses weighted totals and discloses missing measurement', () => {
   seoOnly('never average daily percentages');
   seoOnly('any included share is null or any day is locally truncated');
