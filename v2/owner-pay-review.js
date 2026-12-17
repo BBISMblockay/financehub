@@ -85,20 +85,22 @@
       value:dollars(amount,p.basis==='hourly'||!Number.isInteger(amount)?2:0)+(p.basis==='hourly'?'/hr':''),
       detail:(verification?'If active · ':'')+reason
     });
-    if(eligible(p.existing_base))return offer(p.existing_base,'Workbook proposal · not approved');
+    const baseline=eligible(p.cpi_base)?p.cpi_base:p.base;
+    const beatsBaseline=amount=>eligible(amount) && amount>baseline;
+    if(beatsBaseline(p.existing_base))return offer(p.existing_base,'Workbook proposal · not approved');
     const broad=marketPresentation(p).broadRetail;
     const validTarget=!broad && num(p.target) && p.target>0;
-    if(validTarget && p.base>=p.target)return offer(p.base,'Keep base · at or above market target');
     if(validTarget && num(p.market_low) && p.market_low>0 && p.base<p.market_low &&
-       eligible(p.floor_base) && p.floor_base>p.base && p.floor_base<=Math.min(p.market_low,p.target))
+       beatsBaseline(p.floor_base) && p.floor_base<=Math.min(p.market_low,p.target))
       return offer(p.floor_base,'Phase 1 · staged move toward market floor');
     if(validTarget && num(p.market_low) && p.market_low>0 && p.base>=p.market_low &&
-       eligible(p.option_base) && p.option_base>p.base && p.option_base<=p.target)
+       beatsBaseline(p.option_base) && p.option_base<=p.target)
       return offer(p.option_base,'Phase 2 · workbook market adjustment');
-    if(eligible(p.cpi_base) && p.cpi_base>p.base){
-      if(broad)return offer(p.cpi_base,'CPI only · no role-specific market target');
-      if(validTarget)return offer(p.cpi_base,'CPI only · no staged market adjustment on file');
-      return offer(p.cpi_base,'CPI only · no market target on file');
+    if(baseline>p.base){
+      if(broad)return offer(baseline,'CPI only · no role-specific market target');
+      if(validTarget && p.base>=p.target)return offer(baseline,'CPI only · no market catch-up needed');
+      if(validTarget)return offer(baseline,'CPI only · no larger supported market adjustment');
+      return offer(baseline,'CPI only · no market target on file');
     }
     return offer(p.base,'Keep base · no supported adjustment on file');
   }
