@@ -78,8 +78,8 @@ const C3 = 'cccccccc-0000-4000-8000-000000000003'; // shop one, workspace A, syn
 const C4 = 'cccccccc-0000-4000-8000-000000000004'; // shop one, workspace A, inactive
 const C5 = 'cccccccc-0000-4000-8000-000000000005'; // another shop entirely
 const SHOP = 'one.myshopify.com';
-// THE FIXTURE'S DAYS MOVE WITH THE CLOCK. `claim_due_sales_days` only hands out a day inside the
-// live horizon (`current_date - 3 .. current_date + 1`, migration 20261214170000), so a hardcoded
+// THE FIXTURE'S DAYS MOVE WITH THE CLOCK. `shopify_claim_live_refresh` only hands out a day inside
+// the live horizon (`current_date - 3 .. current_date + 1`, migration 20261214170000), so a hardcoded
 // date walks out of that window as soon as the calendar passes it: this suite was green on
 // 2026-12-16 with DAY = '2026-12-13' and went red at the UTC midnight after it, on code that had
 // not changed, because 12-13 became `current_date - 4` and every claim returned nothing. Seven of
@@ -90,9 +90,13 @@ const [{ day: DAY, prev: PREV }] = (await db.query(
 
 const rows = async (sql, params = []) => (await db.query(sql, params)).rows;
 const one = async (sql, params = []) => (await rows(sql, params))[0];
-const ymd = (v) => (v instanceof Date
-  ? new Date(v.getTime() - v.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
-  : String(v || '').slice(0, 10));
+// A `date` column comes back as a Date at UTC midnight, so its calendar day is its UTC day and
+// nothing else: render it straight. Shifting it by the HOST's offset first moved it a day
+// backwards on any host behind UTC, so four of these checks failed under
+// `TZ=America/Los_Angeles` -- B, F and both M -- while UTC and Tokyo passed. Found by review
+// cycle 1 on #1775, in the file whose whole subject is reading one clock consistently. Verified
+// in all three zones, not reasoned about: this is the kind of thing that is wrong both ways.
+const ymd = (v) => (v instanceof Date ? v.toISOString().slice(0, 10) : String(v || '').slice(0, 10));
 
 // ---------------------------------------------------------------------------
 // Only what the migration is entitled to assume exists.
