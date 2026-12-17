@@ -22,7 +22,7 @@
     const employer=String(form.employer || '').trim(), date=dateLabel(form.date || '');
     if ((!provisional && (!date || !employer)) || employer.length>100) return null;
     const benefitYear=date ? Number(form.date.slice(0,4)) : null;
-    let medical=null, match=null;
+    let medical=null;
     if (form.medical === true) {
       const plan=String(form.plan || '').trim(), premium=cents(form.premium || '');
       const months=Number(form.months);
@@ -33,17 +33,18 @@
       const employerCents=Math.round(premium*months/2);
       medical={plan,months,employerCents,employeeCents:premium*months-employerCents};
     }
-    if (form.retirement === true) {
-      match=cents(form.match || '');
-      if (match===null) return null;
-    }
     return {name:p.name,position:p.position,employer:employer || 'Legal employer pending',date:date || 'To be confirmed',benefitYear,basis:p.basis,base:p.base,
-      amount:p.decision.new_base,signer:String(form.signer || '').trim().slice(0,100),medical,match};
+      amount:p.decision.new_base,signer:String(form.signer || '').trim().slice(0,100),medical};
   }
   function sameDecision(a,b) {
     return a?.id === b?.id && a?.basis===b?.basis && a?.base===b?.base &&
       a?.decision?.version===b?.decision?.version && a?.decision?.new_base===b?.decision?.new_base &&
       a?.decision?.choice===b?.decision?.choice && a?.decision?.confirmed_active===b?.decision?.confirmed_active;
+  }
+  function retirementPolicy(year) {
+    return year===2027
+      ? 'If you participate in the 401(k) plan, the employer match is up to 4%, subject to eligible contributions and plan terms.'
+      : 'If you participate in the 401(k) plan, see your plan documents for employer matching terms.';
   }
   const money=n=>n.toLocaleString('en-US',{style:'currency',currency:'USD'});
   function el(tag, text, cls) {
@@ -92,15 +93,14 @@
     benefits.append(el('h3','Benefits Participation'),
       el('p','The information below applies if you participate. It does not confirm enrollment or eligibility.'));
     if(data.benefitYear===2027)benefits.append(el('p','For 2027 medical coverage, the company and participating employees each pay 50% of the premium.'));
-    benefits.append(el('p','If you participate in the 401(k) plan, any employer match is based on eligible contributions and plan terms.'));
-    if(data.medical || data.match!==null){
+    benefits.append(el('p',retirementPolicy(data.benefitYear)));
+    if(data.medical){
       const reference=el('table',null,'opr-letter-table');
       if(data.medical){
         row(reference,'Medical plan and period used for this estimate',data.medical.plan+' · '+data.medical.months+' month(s)');
         row(reference,'Estimated employer medical share (50%)',money(data.medical.employerCents/100));
         row(reference,'Estimated employee medical share (50%)',money(data.medical.employeeCents/100));
       }
-      if(data.match!==null)row(reference,'Employer 401(k) match amount on file for '+data.benefitYear,money(data.match/100));
       benefits.append(reference);
     }
     out.append(benefits);
@@ -135,11 +135,9 @@
     const plan=reading('letter medical plan and tier');
     const premium=reading('letter full monthly medical premium');
     const months=reading('letter covered months');
-    const match=reading('letter verified employer 401(k) match');
     if(date.startsWith('2027-') && reading('letter medical enrollment').toLowerCase()==='confirmed' &&
        plan && plan.length<=120 && (cents(premium)??0)>0 && /^(?:[1-9]|1[0-2])$/.test(months))
       Object.assign(fact,{medical:true,plan,premium,months});
-    if(match && cents(match)!==null)Object.assign(fact,{retirement:true,match});
     return fact;
   }
   function sameLetterFacts(a,b) {return JSON.stringify(letterFacts(a))===JSON.stringify(letterFacts(b));}
@@ -151,15 +149,18 @@
       version:Number(read('letter benefits version')||0),
       medical:fact.medical?'yes':status==='not participating'?'no':'unknown',
       plan:fact.plan||'',premium:fact.premium||'',months:fact.months||'',
-      match:fact.match??'',source:read('letter benefits source')
+      source:read('letter benefits source')
     };
   }
   function mountBenefitsEditor(p, saveChange) {
     const initial=benefitsEditorState(p);
     if(!initial)return null;
     const panel=el('details',null,'opr-benefits-editor');
-    panel.append(el('summary','Benefits for the letter'));
-    const form=el('form'), notice=el('p','Use the enrollment or payroll record as the source. This does not change plan elections or payroll.','opr-muted');
+    const summary=el('summary');
+    summary.append(el('span','Benefits for the letter'),
+      el('span',initial.medical==='yes'?'Participating':initial.medical==='no'?'Not participating':'Not verified','opr-benefits-state'));
+    panel.append(summary);
+    const form=el('form'), notice=el('p','For the letter only. Use the enrollment record and full monthly premium before the 50/50 split.','opr-muted');
     notice.setAttribute('role','status');
     form.append(notice);
     function field(parent,label,input){
@@ -177,12 +178,13 @@
     const medical=el('fieldset',null,'opr-letter-fields');
     medical.append(el('legend','Medical premium inputs'));
     const plan=input(medical,'Plan and tier','text',initial.plan,{maxLength:120,required:true});
-    const premium=input(medical,'Full monthly premium (before the 50/50 split)','number',initial.premium,{min:.01,max:100000,step:.01,required:true});
-    const months=input(medical,'Months covered in 2027','number',initial.months,{min:1,max:12,step:1,required:true});
-    form.append(medical);
+    const pair=el('div',null,'opr-benefits-pair');
+    const premium=input(pair,'Full monthly premium','number',initial.premium,{min:.01,max:100000,step:.01,required:true});
+    const months=input(pair,'Months covered in 2027','number',initial.months,{min:1,max:12,step:1,required:true});
+    medical.append(pair);form.append(medical);
     function update(){medical.disabled=medical.hidden=selection.value!=='yes';}
     selection.onchange=update;update();
-    const match=input(form,'Verified employer 401(k) match for 2027 (optional)','number',initial.match,{min:0,max:100000,step:.01});
+    form.append(el('p',retirementPolicy(2027),'opr-muted'));
     const source=input(form,'Source reference (no member IDs)','text',initial.source,{maxLength:160,required:true});
     const button=el('button','Save benefit details','bcn-btn bcn-btn--primary');button.type='submit';form.append(button);
     form.onsubmit=async event=>{
@@ -197,7 +199,7 @@
         const result=await saveChange({
           p_expected:initial.version,p_medical:selection.value,p_plan:yes?plan.value.trim():null,
           p_premium:yes?Number(premium.value):null,p_months:yes?Number(months.value):null,
-          p_match:match.value===''?null:Number(match.value),p_source:sourceText
+          p_match:null,p_source:sourceText
         });
         if(panel.isConnected && typeof result==='string')notice.textContent=result;
       } catch (_) {if(panel.isConnected)notice.textContent='Could not save benefit details. Nothing was changed.';}
@@ -221,9 +223,7 @@
       el('p',ready?.medical
         ? '2027 medical: full monthly premium × verified covered months × 50% employer share. The employee share is the remainder.'
         : '2027 medical: full monthly premium × covered months × 50% per side. Omitted from this letter until enrollment, plan and rate are verified.'),
-      el('p',ready?.match!==null && ready?.match!==undefined
-        ? '401(k): verified employer match for the letter year, not the plan maximum.'
-        : '401(k): omitted until the employer match for the letter year is verified.'));
+      el('p',retirementPolicy(ready?.benefitYear || draft?.benefitYear)));
     shell.append(bar,actions,note,body,reference);
     const draft=ready||model(p,facts,{provisional:true});
     let branding=null;
