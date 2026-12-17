@@ -399,13 +399,35 @@
     };
     n.append(go);
   }
+  function personNavigation() {
+    const nav=node('nav',null,'opr-person-nav');
+    nav.setAttribute('aria-label','Person navigation');
+    for(const [label,delta] of [['Previous',-1],['Next',1]]){
+      const target=nextPerson(delta,false);
+      const button=node('button',label,'bcn-btn');
+      button.type='button';button.disabled=target<0;
+      button.onclick=()=>{
+        if(busy || target<0)return;
+        personIndex=target;show();
+        const header=id('content').querySelector('.opr-person-head h2');
+        header?.focus({preventScroll:true});
+        header?.scrollIntoView({block:'nearest'});
+      };
+      nav.append(button);
+    }
+    return nav;
+  }
   function drawPerson(out) {
     const p=review.people[personIndex], card=node('section',null,'bcn-card opr-card');
     if(!p)return;
     const band=node('div',null,'bcn-card-header bcn-card-header--dark opr-person-head');
     const heading=node('div',null,'opr-person-heading');
-    heading.append(titleWithAvatar(p,'h2'),node('div',[p.position,rosterDepartment(p),rosterEmployer(p),p.location,p.basis==='hourly'?'Hourly':'Salary'].filter(Boolean).join(' · '),'bcn-card-meta'));
-    band.append(heading,node('span',(personIndex+1)+' of '+review.people.length,'bcn-card-meta'));
+
+    const personName=titleWithAvatar(p,'h2');personName.tabIndex=-1;
+    heading.append(personName,node('div',[p.position,rosterDepartment(p),rosterEmployer(p),p.location,p.basis==='hourly'?'Hourly':'Salary'].filter(Boolean).join(' · '),'bcn-card-meta'));
+    const controls=node('div',null,'opr-person-controls');
+    controls.append(node('span',(personIndex+1)+' of '+review.people.length,'bcn-card-meta'),personNavigation());
+    band.append(heading,controls);
     card.append(band);
     const strip=node('div',null,'bcn-kpi-band opr-strip opr-person-kpis');
     stat(strip,'Current base',money(p,p.base));
@@ -464,15 +486,7 @@
       };
       decision.append(form);
     } else if(p.decision?.note) decision.append(node('p',p.decision.note,'opr-note'));
-    const nav=node('div',null,'opr-fields');
-
-    for(const [label,delta] of [['Previous',-1],['Next',1]]){
-      const target=nextPerson(delta,false);
-      const b=node('button',label,'bcn-btn');b.type='button';b.disabled=target<0;
-      b.onclick=()=>{if(!busy && target>=0){personIndex=target;show();}};nav.append(b);
-    }
     drawSupport(p,support);
-    card.append(nav);
     out.append(card);
     appendLastReview(p,decision);
     const letter=letterSection(p);
