@@ -1,0 +1,34 @@
+name: Owner pay review tests
+on:
+  pull_request:
+    paths:
+      - 'v2/owner-pay-review.*'
+      - 'supabase/**/20261217190000_private_owner_pay_review.sql'
+      - 'supabase/verify_v2_schema.d/private_owner_pay_review.sql'
+      - 'scripts/tests/owner-pay-review-database.test.mjs'
+      - 'scripts/tests/finance-db/package*.json'
+      - '.github/workflows/owner-pay-review-tests.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'v2/owner-pay-review.*'
+      - 'supabase/**/20261217190000_private_owner_pay_review.sql'
+      - 'supabase/verify_v2_schema.d/private_owner_pay_review.sql'
+      - 'scripts/tests/owner-pay-review-database.test.mjs'
+      - 'scripts/tests/finance-db/package*.json'
+      - '.github/workflows/owner-pay-review-tests.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  review:
+    runs-on: ubuntu-latest
+    timeout-minutes: 6
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm install --prefix scripts/tests/finance-db --no-audit --no-fund
+      - run: node --check v2/owner-pay-review.js
+      - run: node scripts/tests/owner-pay-review-database.test.mjs
