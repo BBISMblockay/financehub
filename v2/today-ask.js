@@ -144,7 +144,7 @@
   /* -------------------------------------------------------- the picture */
 
   function num(v) {
-    if (v === null || v === undefined || v === '' || typeof v === 'boolean') return null;
+    if ((typeof v !== 'number' && typeof v !== 'string') || (typeof v === 'string' && !v.trim())) return null;
     var n = Number(v);
     return isFinite(n) ? n : null;
   }
@@ -156,7 +156,7 @@
   /* Each column's kind from its values: number, date, text. A column with no
    * value at all is left out of the picture. */
   function profile(rows) {
-    var cols = rows.length ? Object.keys(rows[0]) : [];
+    var cols = rows.length ? Object.keys(rows[0]).filter(function (c) { return /\p{L}/u.test(c); }) : [];
     return cols.map(function (c) {
       var vals = rows.map(function (r) { return r[c]; }).filter(function (v) { return v !== null && v !== undefined && v !== ''; });
       var kind = !vals.length ? 'empty'
@@ -172,11 +172,24 @@
    *   a label + one or two numbers   -> bars (a second number named like a
    *                                     comparison is drawn as its shadow)
    *   anything else                  -> a table */
-  function plan(rows) {
+  function plan(rows, beacon) {
     if (!Array.isArray(rows) || !rows.length) return { kind: 'none' };
-    var p = profile(rows);
+    // Positional result rows cannot name a metric (Object.keys would name them "0", "1", …).
+    if (rows.some(function (r) { return !r || typeof r !== 'object' || Array.isArray(r); })) return { kind: 'unlabeled' };
+    var p = profile(rows).filter(function (c) { return c.kind !== 'empty'; });
+    if (!p.length) return { kind: 'unlabeled' };
     var nums = p.filter(function (c) { return c.kind === 'number'; });
     var labels = p.filter(function (c) { return c.kind === 'text' || c.kind === 'date'; });
+    if (beacon && rows.length > 1 && rows.length <= 20) {
+      var platform = labels.find(function (c) { return /^(?:ad[_ ]?|source[_ ]?)?platform$/i.test(c.name); });
+      var spend = nums.find(function (c) { return /^(?:(?:total|ad|paid)[_ ])?spend(?:[_ ]usd)?$/i.test(c.name); });
+      if (platform && spend && rows.every(function (r) {
+        var value = num(r[spend.name]);
+        return typeof r[platform.name] === 'string' && r[platform.name].trim() && value !== null && value >= 0;
+      }) && new Set(rows.map(function (r) { return r[platform.name].trim().toLowerCase(); })).size === rows.length) {
+        return { kind: 'platform_spend', label: platform.name, value: spend.name };
+      }
+    }
     if (rows.length === 1 && nums.length) return { kind: 'figures', cols: nums.slice(0, 4).map(function (c) { return c.name; }) };
     if (rows.length >= 2 && rows.length <= 31 && labels.length >= 1 && nums.length >= 1 && nums.length <= 2) {
       var a = nums[0].name, b = nums[1] ? nums[1].name : null;

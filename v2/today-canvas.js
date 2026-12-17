@@ -2795,7 +2795,7 @@
     a.phase = 'done';
     var sql = ASK().pictureQuery(res);
     if (sql) {
-      try { a.rows = await runAny(sql); a.plan = ASK().plan(a.rows); }
+      try { a.rows = await runAny(sql); a.plan = ASK().plan(a.rows, S.preview); }
       catch (e) { a.rowsError = String((e && e.message) || e); }
     }
     if (S.ask !== a) return;
@@ -2826,6 +2826,28 @@
   function askPicture(p, rows) {
     var A = ASK();
     if (!p || p.kind === 'none') return el('div', 'tc-muted', 'The answer’s query came back with no rows.');
+    if (p.kind === 'unlabeled') return el('div', 'tc-muted', 'No labeled fields to visualize.');
+    if (p.kind === 'platform_spend') {
+      var chart = el('figure', 'tc-spend-chart');
+      chart.appendChild(el('figcaption', null, 'Ad spend by platform'));
+      var list = el('ul');
+      var sorted = rows.slice().sort(function (a, b) { return A.num(b[p.value]) - A.num(a[p.value]); });
+      var maxSpend = Math.max(1, A.num(sorted[0][p.value]));
+      sorted.forEach(function (r) {
+        var item = el('li');
+        item.appendChild(el('span', null, r[p.label]));
+        var track = el('span', 'tc-spend-track');
+        track.setAttribute('aria-hidden', 'true');
+        var bar = el('i');
+        bar.style.width = (A.num(r[p.value]) * 100 / maxSpend) + '%';
+        track.appendChild(bar);
+        item.appendChild(track);
+        item.appendChild(el('b', 'bcn-mono', A.fmt(r[p.value], p.value)));
+        list.appendChild(item);
+      });
+      chart.appendChild(list);
+      return chart;
+    }
     if (p.kind === 'figures') {
       var f = el('div', 'tc-figs');
       p.cols.forEach(function (c) {
@@ -3120,7 +3142,7 @@
     if (!ASK()) return Promise.resolve();
     return Promise.all(S.kept.map(function (k) {
       if (!k.sql) { S.keptData[k.id] = { error: 'Nothing to re-read: its report holds no query.', at: Date.now() }; return null; }
-      return runAny(k.sql).then(function (rows) { S.keptData[k.id] = { rows: rows, plan: ASK().plan(rows), at: Date.now() }; },
+      return runAny(k.sql).then(function (rows) { S.keptData[k.id] = { rows: rows, plan: ASK().plan(rows, S.preview), at: Date.now() }; },
         function (e) { S.keptData[k.id] = { error: String((e && e.message) || e), at: Date.now() }; });
     }));
   }

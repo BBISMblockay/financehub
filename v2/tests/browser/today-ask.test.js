@@ -152,6 +152,9 @@ const ANSWERS = (args) => {
     headline: '4 launches in the next 14 days have nothing linked.' }];
   if (s.includes('SCHEDULED')) return [{ record_id: 'b2' }, { record_id: 'b4' }];
   if (s.includes('HALFMATCH')) return [{ record_id: 'b2' }, { record_id: 'zz-not-in-list' }];
+  if (s.includes('UNLABELEDEVIDENCE')) return [{ '0': 2, '1': 0, '2': 2, '3': 6 }];
+  if (s.includes('SPENDBYPLATFORM')) return [{ platform: 'TikTok Ads', spend: 123 }, { platform: 'Meta Ads', spend: 580 }];
+  if (s.includes('LABELEDSPENDTOTAL')) return [{ total_spend: 703 }];
   if (s.includes('MONDAYTOTAL')) return [{ orders: 925, net_sales: 50705, orders_ly: 1304 }];
   return [];
 };
@@ -489,7 +492,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       function channels(s) { return (s.match(/\d+(\.\d+)?/g) || []).slice(0, 3).map(Number); }
       function lum(c) { return c.map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055)**2.4; })
         .reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0); }
-      return ['.tc-canvas-submit', '[data-pin]', '[data-send]', '.tc-ask-work summary'].every(sel => {
+      return ['.tc-canvas-submit', '[data-keep]', '[data-pin]', '[data-send]', '.tc-ask-work summary'].every(sel => {
         const style = getComputedStyle(document.querySelector(sel));
         const fg = lum(channels(style.color)), bg = lum(channels(style.backgroundColor));
         return (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05) >= 4.5;
@@ -525,6 +528,34 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       return r.width > 0 && r.right <= window.innerWidth && r.left >= 0;
     }));
     await inline.close();
+
+    R.test('Beacon keeps unlabeled evidence in Show work and only charts named metrics', () => {});
+    const spend = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
+      cachedCompany: CO, ready: READY, rpc: RPC,
+      edge: { 'silo-chat': [
+        { body: { answer: 'Ad spend was $703.', queries_run: ['select UNLABELEDEVIDENCE from t'], successful_query_indices: [0] } },
+        { body: { answer: 'Here is spend by platform.', queries_run: ['select SPENDBYPLATFORM from t'], successful_query_indices: [0] } },
+        { body: { answer: 'Ad spend totaled $703.', queries_run: ['select LABELEDSPENDTOTAL from t'], successful_query_indices: [0] } },
+      ] },
+    });
+    await askIt(spend, 'ad spend last 30 days');
+    await spend.getByText('No labeled fields to visualize.', { exact: true }).waitFor();
+    R.eq(await spend.locator('[data-ask] .tc-fig-tile').count(), 0, 'numeric positions are not KPIs');
+    await spend.getByText('Show work', { exact: true }).click();
+    R.has(await text(spend, '[data-ask] .tc-ask-work pre'), 'UNLABELEDEVIDENCE', 'the successful evidence is preserved');
+    await askIt(spend, 'show spend by platform');
+    await spend.locator('.tc-spend-chart').waitFor();
+    R.has(await text(spend, '.tc-spend-chart li:first-child'), 'Meta Ads');
+    R.has(await text(spend, '.tc-spend-chart li:first-child'), '$580');
+    await shot(spend, 'beacon-platform-spend');
+    await spend.setViewportSize({ width: 390, height: 844 });
+    R.ok('spend chart fits on mobile', await spend.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1));
+    await askIt(spend, 'just give me the total spend');
+    await spend.locator('[data-ask] .tc-fig-tile').waitFor();
+    R.eq(await text(spend, '[data-ask] .tc-fig-tile b'), '$703');
+    const height = await spend.locator('[data-ask] .tc-fig-tile').evaluate(e => e.getBoundingClientRect().height);
+    R.ok('the named KPI is compact', height < 55, String(height));
+    await spend.close();
 
     // ── 11: phone ──────────────────────────────────────────────────────
     R.test('at 390px: the answer fits, the press spans the screen', async () => {});
