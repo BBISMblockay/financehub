@@ -2826,14 +2826,25 @@
     a.lit = areasRead(S.preview ? (res.good || []).map(function (i) { return res.queries[i]; }) : res.queries);
     a.phase = 'done';
     var sql = ASK().pictureQuery(res);
+    // The completed answer is ready now. A separate, permission-checked read
+    // for its chart should never keep Beacon on the loading screen.
+    var progressive = !!(S.preview && sql);
+    function stillViewing() {
+      return S.ask === a && (a.drill ? !!(S.drill && S.drill.ask === a) : S.mode === 'ask');
+    }
+    if (progressive && stillViewing()) {
+      a.picturePending = true;
+      render();
+    }
     if (sql) {
       try { a.rows = await runAny(sql); a.plan = ASK().plan(a.rows, S.preview); }
       catch (e) { a.rowsError = String((e && e.message) || e); }
     }
-    if (S.ask !== a) return;
+    a.picturePending = false;
+    if (S.ask !== a || (progressive && !stillViewing())) return;
     if (a.drill && S.drill && a.drill === S.drill.check + '|' + S.drill.key) S.drill.narrow = narrowOf(S.drill, a.rows);
     a.lit.forEach(function (k) { if (RING()) RING().ping(k); });
-    if (S.drill && S.drill.ask === a) render(); else go('ask', null);
+    if (progressive || (S.drill && S.drill.ask === a)) render(); else go('ask', null);
   }
   /* An answer about an open drill narrows THAT list when its rows name some
    * of the drill's own records -- by a column whose values are all record
@@ -3183,7 +3194,11 @@
       ev.appendChild(how);
     }
     if (S.preview && (a.res.queries.length || a.res.reports?.length || a.res.sources?.length)) ev.appendChild(showAskWork(a));
-    if (a.rowsError) ev.appendChild(el('div', 'tc-muted', 'The picture could not be read: ' + a.rowsError));
+    if (a.picturePending) {
+      var loadingEvidence = el('div', 'tc-muted', 'Loading the evidence…');
+      loadingEvidence.setAttribute('role', 'status');
+      ev.appendChild(loadingEvidence);
+    } else if (a.rowsError) ev.appendChild(el('div', 'tc-muted', 'The picture could not be read: ' + a.rowsError));
     else if (a.plan) { W = window.innerWidth > 760 ? 640 : 380; ev.appendChild(askPicture(a.plan, a.rows)); }
     var rest = parts.rest.slice(parts.rest[0] && parts.rest[0].length < 220 ? 1 : 0);
     if (!S.preview && rest.length) {

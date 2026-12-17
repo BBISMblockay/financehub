@@ -495,6 +495,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await inline.locator('.tc-ask-dock, .silo-ask-dock-body').count(), 0, 'no separate Ask page');
     await askIt(inline, 'sales for Dec 8–14 vs prior year');
     await until(inline, () => !!document.querySelector('[data-ask="done"] .tc-beacon-answer table'));
+    await inline.locator('[data-ask="done"] svg.tc-viz').waitFor();
     R.ok('formatted reply and chart keep the same focus area', await inline.locator('[data-ask="done"] svg.tc-viz').isVisible());
     if (!bundles) R.ok('the shared Markdown safety policy is applied', await inline.evaluate(() =>
       window.__ASK_PURIFY__.FORBID_TAGS.includes('img') && window.__ASK_PURIFY__.FORBID_ATTR.includes('style')));
@@ -567,6 +568,23 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await inline.getByRole('region', { name: 'Gmail email preview' }).count(), 0, 'HTML draft remains the generic review');
     R.eq(await inline.evaluate(() => window.__EDGE_CALLS__.filter(c => c.name === 'silo-action-run').length), 1, 'never send the fallback without a press');
     await inline.close();
+
+    R.test('Beacon shows the finished answer while its evidence is loading', () => {});
+    const progressive = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
+      cachedCompany: CO, ready: READY, rpc: RPC, edge: { 'silo-chat': { body: SALES_ANSWER } }
+    });
+    await progressive.evaluate(() => {
+      const chart = window.__FIXTURE_RPC__.chat_run_readonly_query;
+      window.__FIXTURE_RPC__.chat_run_readonly_query = (args) => String(args?.query || '').includes('WEEKSALES')
+        ? { __delay: 2400, rows: chart(args) } : chart(args);
+    });
+    await askIt(progressive, 'Show sales');
+    await progressive.locator('[data-ask="done"] .tc-beacon-answer').waitFor();
+    R.eq(await progressive.getByText('Loading the evidence…', { exact: true }).count(), 1, 'answer is visible before the delayed chart');
+    R.eq(await progressive.locator('[data-ask] svg.tc-viz').count(), 0, 'no pretend or stale chart');
+    await progressive.locator('[data-ask] svg.tc-viz').waitFor();
+    R.eq(await progressive.getByText('Loading the evidence…', { exact: true }).count(), 0, 'evidence finishes underneath');
+    await progressive.close();
 
     R.test('Beacon keeps unlabeled evidence in Show work and only charts named metrics', () => {});
     const spend = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
