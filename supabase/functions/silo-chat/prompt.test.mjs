@@ -768,7 +768,7 @@ test('marketing and launch questions select marketing', () => {
 });
 test('a mixed question selects both, in a fixed order', () => {
   eq(pick([user('How did the Sonic launch do in Google search and on Meta ads?')]), ['marketing', 'seo'], 'mixed');
-  eq(GUIDANCE_ORDER, ['marketing', 'seo', 'affiliates'], 'render order');
+  eq(GUIDANCE_ORDER, ['marketing', 'seo', 'affiliate_metrics', 'affiliates'], 'render order');
 });
 test('"simplify that" keeps the previous turn\'s guidance', () => {
   eq(pick([
@@ -879,11 +879,27 @@ test('the handler decides tools from authorization, never from selected guidance
   has(SRC, 'const guidance = selectGuidance({ history, conceptsEnabled, workflow: activeWorkflow });', 'index.ts');
 });
 
+test('Affiliate tracking and payout eligibility reach ordinary Ask SILO and Beacon, not only Studio', () => {
+  const question = assemble([user('How is affiliate tracking going?')]);
+  eq(question.guidance.includes('affiliates'), false, 'does not depend on requesting the Studio workflow');
+  const fromStudio = buildSystemPrompt({ guidance: selectGuidance({ workflow: 'affiliate_studio' }) });
+  eq(question.guidance, ['affiliate_metrics'], 'topic selects the measured-data rules');
+  const blocks = buildSystemBlocks({ guidance: question.guidance });
+  for (const sys of [question.text, blocks.map(b => b.text).join('\n'), fromStudio]) {
+    has(sys, 'Leave code-only redemptions out of journey counts', 'redemptions do not manufacture journeys');
+    has(sys, 'program\'s link-credit settings separately', 'link usage is not payout credit');
+    has(sys, 'Count test, leaked or otherwise non-paying usage separately when evidenced', 'split actual cohorts');
+    has(sys, 'An in-window match is not proof an order earns commission', 'in-window alone is not eligibility');
+    has(sys, 'match the same program, order and affiliate cohort', 'reconcile eligible orders to their ledger');
+    has(sys, 'not a backlog, missing rates or an unpaid balance', 'no invented cause or liability');
+  }
+});
+
 test('Affiliate Studio guidance comes from where it was asked, never from wording, and adds no tool', () => {
-  eq(selectGuidance({ history: [user('who should we shortlist for the launch?')], workflow: 'affiliate_studio' }), ['marketing', 'affiliates'], 'from Studio');
-  eq(selectGuidance({ history: [user('which affiliates sold the most?')] }), [], 'the same words elsewhere select nothing new');
-  eq(selectGuidance({ history: [user('top affiliates')], workflow: 'toString' }), [], 'an inherited key is not a workflow');
-  eq(selectGuidance({ history: [user('top affiliates')], workflow: 'product_concept' }), [], 'the concept workflow is not this one');
+  eq(selectGuidance({ history: [user('who should we shortlist for the launch?')], workflow: 'affiliate_studio' }), ['marketing', 'affiliate_metrics', 'affiliates'], 'from Studio');
+  eq(selectGuidance({ history: [user('which affiliates sold the most?')] }), ['affiliate_metrics'], 'ordinary chat gets metrics guidance, not the Studio people protocol');
+  eq(selectGuidance({ history: [user('top affiliates')], workflow: 'toString' }), ['affiliate_metrics'], 'an inherited key is not a workflow');
+  eq(selectGuidance({ history: [user('top affiliates')], workflow: 'product_concept' }), ['affiliate_metrics'], 'the concept workflow is not this one');
   const sys = buildSystemPrompt({ guidance: ['affiliates'] });
   has(sys, 'AFFILIATE STUDIO -- this question was asked from Affiliate Studio');
   has(sys, 'silo-people');

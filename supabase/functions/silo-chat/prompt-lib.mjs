@@ -301,19 +301,25 @@ Column names that have burned real rounds in this flow -- use these directly:
  *  no tools behind it, so it can only say the workflow exists. */
 export const CONCEPT_MODE_HINT = `Product Concepts: you have access to a structured product-concept workflow, but it is NOT active in this chat, so you currently have no tools to create, revise or approve a concept. If the user asks you to draft, save, revise or approve a product concept, do not improvise one in prose as though it were saved -- ask them whether they want to start it -- a one-click button to do so is shown beneath your answer, so end with that offer rather than a lecture about where to click. Make clear nothing is saved until they start it. Answering an ordinary data question is unaffected.`;
 
+export const AFFILIATE_METRICS_GUIDANCE = `AFFILIATE TRACKING IS NOT PAYOUT ELIGIBILITY. For any affiliate readout, including Studio, Ask SILO and Beacon:
+- Report code redemptions separately from tracked affiliate-link visits and link-credit orders. A coupon redemption is not a marketing journey or proof a creator drove the order. Leave code-only redemptions out of journey counts, even if the same order has ordinary marketing visits. Low link-credit volume is not proof of low link usage: check measured visit coverage and the program's link-credit settings separately.
+- Use the workspace's actual programs, code and affiliate settings, payout blocks and recorded attribution basis. Count test, leaked or otherwise non-paying usage separately when evidenced; do not assume every coupon source is blocked or infer test status from low payouts. An in-window match is not proof an order earns commission. Blocked-source rows remain visible for tracking but are not new commissionable sales; already-approved amounts can still exist.
+- Before calling accrual or payouts behind, match the same program, order and affiliate cohort to the actual eligibility and ledger records. Separate accrued, on hold, approved and paid; only call a payment settled if there is payout evidence. If eligibility or ledger coverage cannot be established, report that gap in the evidence, not a backlog, missing rates or an unpaid balance.`;
+
 // ── selection ──────────────────────────────────────────────────────────────
 
 /** Topic signals. Generous on purpose: the cost of a false positive is some
  *  prompt tokens, the cost of a false negative is a dropped safeguard. Ordinary
  *  sales / inventory / purchasing questions should match neither. */
 export const GUIDANCE_SIGNALS = {
+  affiliate_metrics: /\b(affiliates?|commission(?:s|able)?|(?:referral|creator) (?:codes?|links?|payouts?)|(?:coupon|code) (?:leaks?|redemptions?)|payout blocks?)\b/i,
   marketing: /\b(marketing|campaigns?|ads?|ad (?:spend|set|sets|account|platforms?|creative)|advertis\w*|paid (?:media|social|search)|spend|roas|mer|cac|cpa|cpm|cpc|cost per \w+|meta(?![-\s_]*(?:descriptions?|titles?|tags?|robots))|facebook|instagram|tiktok|google ads|ga4|pmax|creatives?|launch\w*|promo\w*|promotions?|black friday|cyber monday|bfcm|email|sms|klaviyo|subscribers?|leads?|lead[- ]gen\w*|attribut\w*|conversions?|funnel|audiences?|influencers?|collabs?|(?:new|next|product|limited) drops?|(?:business|company) (?:review|health|performance)|days of business|how(?:'s| is| was| did) (?:the |our )?(?:business|company)|how (?:are|were) we doing|how did we do|(?:suggest|recommend)\w* improvements?|what should we (?:change|improve|fix|do differently))\b/i,
   seo: /\b(seo|search engines?|search console|google search|organic|serps?|rankings?|ranks? (?:for|on)|keywords?|search (?:terms?|quer(?:y|ies)|traffic|performance|visibility|results?)|impressions?|ctr|click[- ]?through|meta[-\s_]*(?:descriptions?|titles?|tags?|robots)|title[-\s_]*tags?|h1s?|home ?pages?|canonical\w*|structured data|alt text|index(?:ed|ing)|crawl\w*|landing pages?|collection pages?|collections?|storefront|web ?pages?|product pages?|site (?:pages?|traffic|visits?)|competitors?|backlinks?|on-page|sessions?|traffic|visitors?)\b/i,
 };
 
 /** Order the modules render in. Concept is not here: it is never selected by
  *  text, only by the handler's authorization decision. */
-export const GUIDANCE_ORDER = ['marketing', 'seo', 'affiliates'];
+export const GUIDANCE_ORDER = ['marketing', 'seo', 'affiliate_metrics', 'affiliates'];
 
 /** Modules chosen by where the question was asked (the request's workflow),
  *  never by its wording. Text only: no workflow adds a tool. */
@@ -352,10 +358,11 @@ export function selectGuidance({ history = [], conceptsEnabled = false, workflow
   }
   if (conceptsEnabled === true) picked.add('marketing');
   if (typeof workflow === 'string' && Object.prototype.hasOwnProperty.call(WORKFLOW_GUIDANCE, workflow)) picked.add(WORKFLOW_GUIDANCE[workflow]);
+  if (picked.has('affiliates')) picked.add('affiliate_metrics');
   return GUIDANCE_ORDER.filter((k) => picked.has(k));
 }
 
-const MODULE_TEXT = { marketing: MARKETING_GUIDANCE, seo: SEO_GUIDANCE, affiliates: AFFILIATE_GUIDANCE };
+const MODULE_TEXT = { marketing: MARKETING_GUIDANCE, seo: SEO_GUIDANCE, affiliate_metrics: AFFILIATE_METRICS_GUIDANCE, affiliates: AFFILIATE_GUIDANCE };
 
 // ── assembly ───────────────────────────────────────────────────────────────
 
