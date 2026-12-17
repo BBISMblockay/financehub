@@ -152,17 +152,23 @@
       source:read('letter benefits source')
     };
   }
-  function mountBenefitsEditor(p, saveChange) {
+  function mountBenefitsEditor(p, saveChange, readRates) {
     const initial=benefitsEditorState(p);
     if(!initial)return null;
-    const panel=el('details',null,'opr-benefits-editor');
-    const summary=el('summary');
-    summary.append(el('span','Benefits for the letter'),
-      el('span',initial.medical==='yes'?'Participating':initial.medical==='no'?'Not participating':'Not verified','opr-benefits-state'));
-    panel.append(summary);
+    const labels={unknown:'Not verified',yes:'Participating',no:'Not participating'};
+    const panel=el('section',null,'opr-benefits-editor opr-benefits-inline');
+    panel.setAttribute('aria-label','Benefits for the letter');
+    const caption=el('div');
+    caption.append(el('strong','Benefits for the letter'),
+      el('span','Medical · '+labels[initial.medical],'opr-benefits-state'));
+    const edit=el('button','Edit','bcn-btn');edit.type='button';
+    edit.setAttribute('aria-label','Edit benefits for the letter');
+    const dialog=el('dialog',null,'opr-benefits-dialog');
+    const heading=el('h3','Edit benefits for the letter');heading.id='opr-benefits-title';
+    dialog.setAttribute('aria-labelledby',heading.id);
     const form=el('form'), notice=el('p','For the letter only. Use the enrollment record and full monthly premium before the 50/50 split.','opr-muted');
     notice.setAttribute('role','status');
-    form.append(notice);
+    form.append(heading,notice);
     function field(parent,label,input){
       const wrap=el('label',label,'opr-label');wrap.append(input);parent.append(wrap);return input;
     }
@@ -170,42 +176,89 @@
       const c=el('input',null,'bcn-field');
       c.type=type;c.value=value;Object.assign(c,options);return field(parent,label,c);
     }
-    const selection=el('select',null,'bcn-field');
-    for(const [value,label] of [['unknown','Not verified'],['yes','Participating'],['no','Not participating']]){
-      const option=el('option',label);option.value=value;selection.append(option);
+    const choices=el('fieldset',null,'opr-benefits-choice');
+    choices.append(el('legend','Medical participation'));
+    const buttons=el('div',null,'opr-benefits-radios');
+    const radios=[];
+    let medicalStatus=initial.medical;
+    for(const [value,label] of Object.entries(labels)){
+      const radio=el('input');radio.type='radio';radio.name='opr-medical-participation';radio.value=value;
+      radio.checked=value===medicalStatus;radios.push(radio);
+      const labelNode=el('label');labelNode.append(radio,el('span',label));buttons.append(labelNode);
+      radio.onchange=()=>{if(radio.checked){medicalStatus=value;update();}};
     }
-    selection.value=initial.medical;field(form,'Medical participation',selection);
+    choices.append(buttons);form.append(choices);
     const medical=el('fieldset',null,'opr-letter-fields');
     medical.append(el('legend','Medical premium inputs'));
-    const plan=input(medical,'Plan and tier','text',initial.plan,{maxLength:120,required:true});
+    const plan=el('select',null,'bcn-field');plan.required=true;
+    field(medical,'Plan and coverage tier',plan);
     const pair=el('div',null,'opr-benefits-pair');
-    const premium=input(pair,'Full monthly premium','number',initial.premium,{min:.01,max:100000,step:.01,required:true});
+    const premium=el('output',null,'opr-catalog-premium');
+    field(pair,'Full monthly premium',premium);
     const months=input(pair,'Months covered in 2027','number',initial.months,{min:1,max:12,step:1,required:true});
     medical.append(pair);form.append(medical);
-    function update(){medical.disabled=medical.hidden=selection.value!=='yes';}
-    selection.onchange=update;update();
+    let rateByPlan=new Map();
+    function showPremium(){const rate=rateByPlan.get(plan.value);premium.textContent=rate===undefined?'Select a plan and tier':money(rate);}
+    plan.onchange=showPremium;
+    function setRates(rows){
+      rateByPlan=new Map((Array.isArray(rows)?rows:[]).flatMap(row=>
+        typeof row.plan_tier==='string' && Number.isFinite(Number(row.full_monthly_premium)) && Number(row.full_monthly_premium)>0
+          ? [[row.plan_tier,Number(row.full_monthly_premium)]]:[]));
+      const empty=el('option',rateByPlan.size?'Choose plan and tier':'No cycle rates on file');empty.value='';
+      plan.replaceChildren(empty);
+      for(const label of rateByPlan.keys()){const option=el('option',label);option.value=label;plan.append(option);}
+      plan.value=rateByPlan.has(initial.plan)?initial.plan:'';
+      showPremium();
+    }
+    function update(){medical.disabled=medical.hidden=medicalStatus!=='yes';}
+    update();
     form.append(el('p',retirementPolicy(2027),'opr-muted'));
     const source=input(form,'Source reference (no member IDs)','text',initial.source,{maxLength:160,required:true});
-    const button=el('button','Save benefit details','bcn-btn bcn-btn--primary');button.type='submit';form.append(button);
+    const actions=el('div',null,'opr-benefits-actions');
+    const cancel=el('button','Cancel','bcn-btn');cancel.type='button';
+    const button=el('button','Save benefit details','bcn-btn bcn-btn--primary');button.type='submit';
+    actions.append(cancel,button);form.append(actions);
+    let request=0;
+    edit.onclick=async()=>{
+      if(dialog.open || typeof dialog.showModal!=='function')return;
+      const ticket=++request;
+      medicalStatus=initial.medical;radios.forEach(radio=>{radio.checked=radio.value===medicalStatus;});
+      months.value=initial.months;source.value=initial.source;setRates([]);
+      update();dialog.showModal();
+      button.disabled=true;notice.textContent='Loading the cycle rate table…';
+      let loaded=false;
+      try {
+        const rows=await readRates();
+        if(ticket!==request || !dialog.open)return;
+        loaded=Array.isArray(rows) && rows.length>0;setRates(rows);
+      } catch (_) { /* Do not calculate without a cycle rate. */ }
+      if(ticket!==request || !dialog.open)return;
+      button.disabled=false;
+      notice.textContent=loaded?'Select the plan and tier from the enrollment record. The premium comes from the cycle rate table.'
+        :'No cycle rates available. You can still save Not participating or Not verified.';
+    };
+    cancel.onclick=()=>dialog.close();
+    dialog.addEventListener('cancel',event=>{if(cancel.disabled)event.preventDefault();});
+    dialog.addEventListener('close',()=>{request++;edit.focus();});
     form.onsubmit=async event=>{
       event.preventDefault();
       if(button.disabled)return;
-      const yes=selection.value==='yes', sourceText=source.value.trim();
-      if(!sourceText || (yes && !plan.value.trim())){
+      const yes=medicalStatus==='yes', sourceText=source.value.trim(), monthly=rateByPlan.get(plan.value);
+      if(!sourceText || (yes && monthly===undefined)){
         notice.textContent='Enter the source reference and, if participating, the plan and tier.';return;
       }
-      button.disabled=true;
+      button.disabled=cancel.disabled=true;
       try {
         const result=await saveChange({
-          p_expected:initial.version,p_medical:selection.value,p_plan:yes?plan.value.trim():null,
-          p_premium:yes?Number(premium.value):null,p_months:yes?Number(months.value):null,
+          p_expected:initial.version,p_medical:medicalStatus,p_plan:yes?plan.value.trim():null,
+          p_premium:yes?monthly:null,p_months:yes?Number(months.value):null,
           p_match:null,p_source:sourceText
         });
         if(panel.isConnected && typeof result==='string')notice.textContent=result;
       } catch (_) {if(panel.isConnected)notice.textContent='Could not save benefit details. Nothing was changed.';}
-      finally {if(panel.isConnected)button.disabled=false;}
+      finally {if(panel.isConnected)button.disabled=cancel.disabled=false;}
     };
-    panel.append(form);return panel;
+    dialog.append(form);panel.append(caption,edit,dialog);return panel;
   }
   // A saved eligible decision builds the letter with no second form.
   function mount(p, recheck, brandingReady) {

@@ -68,7 +68,7 @@ console.log('PASS: automatic letter metadata, verified benefits only, and stale 
 
 function stubNode(tag){
   return {tag, children:[], isConnected:true, textContent:'', classList:{add(){},remove(){}},
-    append(...nodes){this.children.push(...nodes);}, replaceChildren(){this.children=[];}, remove(){}, setAttribute(){}};
+    append(...nodes){this.children.push(...nodes);}, replaceChildren(){this.children=[];}, remove(){}, setAttribute(){}, addEventListener(){}, showModal(){this.open=true;}, close(){this.open=false;}, focus(){}};
 }
 let printed=0;
 const ui={print(){printed++;}}, doc={createElement:stubNode,body:stubNode('body')};
@@ -119,18 +119,24 @@ assert.ok(!holdContent.includes('New base pay')&&!holdContent.includes('Previous
 console.log('PASS: employee letter copy distinguishes a pay change from unchanged pay');
 
 let savedBenefitArgs;
-const benefitEditor=ui.SiloPayLetter.mountBenefitsEditor(recorded,async args=>{savedBenefitArgs=args;});
+const benefitEditor=ui.SiloPayLetter.mountBenefitsEditor(recorded,async args=>{savedBenefitArgs=args;},async()=>[{plan_tier:'Sample Employee + Spouse',full_monthly_premium:500.01}]);
 assert.ok(benefitEditor);
-assert.deepEqual(all(benefitEditor).find(el=>el.tag==='summary').children.map(el=>el.textContent),['Benefits for the letter','Participating']);
+assert.ok(all(benefitEditor).some(el=>el.textContent==='Medical · Participating'));
+const editButton=all(benefitEditor).find(el=>el.tag==='button' && el.textContent==='Edit');
+const benefitDialog=all(benefitEditor).find(el=>el.tag==='dialog');
+assert.ok(!benefitDialog.open);
+await editButton.onclick();assert.equal(benefitDialog.open,true);
 const editForm=all(benefitEditor).find(el=>el.tag==='form');
 assert.equal(all(mounted).filter(el=>el.tag==='input').length,0);
-const select=all(benefitEditor).find(el=>el.tag==='select');
-const editFields=all(benefitEditor).filter(el=>el.tag==='input');
-editFields[3].value='Fictional enrollment export';
+assert.equal(all(benefitEditor).filter(el=>el.tag==='select').length,1);
+assert.equal(all(benefitEditor).find(el=>el.tag==='output').textContent,'$500.01');
+const optOut=all(benefitEditor).find(el=>el.type==='radio' && el.value==='no');
+const editFields=all(benefitEditor).filter(el=>el.tag==='input' && el.type!=='radio');
+editFields[1].value='Fictional enrollment export';
 await editForm.onsubmit({preventDefault(){}});
 assert.deepEqual(savedBenefitArgs,{p_expected:0,p_medical:'yes',p_plan:'Sample Employee + Spouse',p_premium:500.01,p_months:1,p_match:null,p_source:'Fictional enrollment export'});
-select.value='no';select.onchange();
-assert.equal(all(benefitEditor).find(el=>el.tag==='fieldset').disabled,true);
+optOut.checked=true;optOut.onchange();
+assert.equal(all(benefitEditor).find(el=>el.className==='opr-letter-fields').disabled,true);
 await editForm.onsubmit({preventDefault(){}});
 assert.equal(savedBenefitArgs.p_plan,null);
 assert.equal(savedBenefitArgs.p_premium,null);
@@ -142,8 +148,12 @@ assert.ok(all(mounted).some(el=>el.textContent.includes('employer match is up to
 assert.ok(all(mounted).every(el=>el.textContent!=='$1,000.00'));
 assert.ok(content.some(text=>text.includes('employer match is up to 4%')));
 assert.ok(all(benefitEditor).some(el=>el.textContent.includes('employer match is up to 4%')));
-assert.equal(all(benefitEditor).filter(el=>el.tag==='input').length,4);
+assert.equal(editFields.length,2);
 console.log('PASS: 2027 401(k) cap is policy, never a dollar amount or per-person input');
 
 assert.ok(all(benefitEditor).some(el=>el.className==='opr-benefits-pair'));
 console.log('PASS: benefits header shows participation and groups premium inputs');
+
+all(benefitEditor).find(el=>el.textContent==='Cancel').onclick();assert.equal(benefitDialog.open,false);
+await editButton.onclick();assert.equal(editFields[1].value,'');
+console.log('PASS: compact benefits dialog, radio controls, cancel discards unsaved edits');

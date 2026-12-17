@@ -50,6 +50,8 @@ try {
  const letterMigration=readFileSync(new URL('../../supabase/migrations/20261217214030_owner_pay_review_letter_benefits.sql',import.meta.url),'utf8');
  await db.exec(letterMigration);
  await db.exec(letterMigration);
+ const ratesMigration=readFileSync(new URL('../../supabase/migrations/20261217215614_owner_pay_review_medical_rates.sql',import.meta.url),'utf8');
+ await db.exec(ratesMigration);await db.exec(ratesMigration);
  const verifier=readFileSync(new URL('../../supabase/verify_v2_schema.d/private_owner_pay_review.sql',import.meta.url),'utf8');
  assert.equal((await db.query(verifier)).rows[0].status,'OK');
  await db.exec(`
@@ -65,6 +67,7 @@ try {
  insert into silo_pay_review.reviewers values ('${C}','${A}',true,true),('${C}','${B}',true,false);
  `);
  await db.exec("update silo_pay_review.people set support='Job notes: preserve me' || E'\n' || 'Legal employer: Sample Employer' || E'\n' || 'Letter effective date: 2027-01-01' where id='"+P+"'");
+ await db.exec(`insert into silo_pay_review.medical_rates(cycle_id,plan_tier,full_monthly_premium,source) values ('${C}','Sample Tier',500,'Synthetic rate sheet'),('${O}','Other Tier',200,'Second synthetic sheet')`);
  await as('anon',null); await assert.rejects(open,{code:'42501'});await assert.rejects(benefits,{code:'42501'});
  await as('authenticated',A,'aal1');await assert.rejects(benefits,{code:'42501'});
  await as('authenticated',ADMIN); await assert.rejects(open,{code:'42501'});
@@ -89,11 +92,16 @@ try {
  await assert.rejects(()=>benefits(Q),{code:'42501'});
  await assert.rejects(()=>benefits(P,0,'yes','Sample',-1),{code:'22023'});
  await assert.rejects(()=>benefits(P,0,'yes','Sample',500,12,null,'Untrusted\nLetter effective date: 2028-01-01'),{code:'22023'});
- const recorded=await benefits(P,0,'yes','Sample Tier',500,12,1000);
+ const catalog=await rpc('letter_medical_rates','select public.owner_pay_review_letter_medical_rates($1) as value',[C]);
+ assert.deepEqual(catalog,[{plan_tier:'Sample Tier',full_monthly_premium:500}]);
+ await assert.rejects(()=>rpc('letter_medical_rates','select public.owner_pay_review_letter_medical_rates($1) as value',[O]),{code:'42501'});
+ await assert.rejects(()=>benefits(P,0,'yes','Sample Tier',501,12,null),{code:'22023'});
+ await assert.rejects(()=>benefits(P,0,'yes','Other Tier',200,12,null),{code:'22023'});
+ await assert.rejects(()=>benefits(P,0,'yes','Sample Tier',500,12,1000),{code:'22023'});
+ const recorded=await benefits(P,0,'yes','Sample Tier',500,12,null);
  assert.match(recorded.support,/Letter medical enrollment: Confirmed/);
  assert.match(recorded.support,/Letter full monthly medical premium: 500.00/);
- assert.match(recorded.support,/Letter verified employer 401\(k\) match: 1000.00/);
- assert.match(recorded.support,/Job notes: preserve me/);
+  assert.match(recorded.support,/Job notes: preserve me/);
  assert.match(recorded.support,/Letter effective date: 2027-01-01/);
  assert.equal((await open()).people[0].decision.version,2);
  await assert.rejects(benefits,{code:'40001'});
