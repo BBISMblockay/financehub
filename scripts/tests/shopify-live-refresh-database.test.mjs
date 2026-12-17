@@ -79,6 +79,9 @@ const C4 = 'cccccccc-0000-4000-8000-000000000004'; // shop one, workspace A, ina
 const C5 = 'cccccccc-0000-4000-8000-000000000005'; // another shop entirely
 const SHOP = 'one.myshopify.com';
 const DAY = '2026-12-13';
+// A day the live claim can reach: it claims only current_date - 3 .. + 1, so
+// a fixed date here stopped being claimable three days after it was written.
+const LIVE_DAY = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
 
 const rows = async (sql, params = []) => (await db.query(sql, params)).rows;
 const one = async (sql, params = []) => (await rows(sql, params))[0];
@@ -329,7 +332,7 @@ if (MUT === 'staleoverwrites') {
 await db.exec(sql4);
 await db.exec(sql4);
 
-const record = (webhookId, days = [DAY], topic = 'orders/create', shop = SHOP) =>
+const record = (webhookId, days = [LIVE_DAY], topic = 'orders/create', shop = SHOP) =>
   one('select public.shopify_webhook_record($1,$2,$3,$4,$5) as out',
     [shop, topic, webhookId, new Date().toISOString(), days]);
 const claim = (owner, limit = 5, lease = 120) =>
@@ -385,7 +388,7 @@ check('B a delivery marks the day for every LIVE connection to that shop and no 
   assert.equal(Number(out.recorded), 2);
   const due = await dueDays();
   assert.deepEqual(due.map((d) => d.connection_id).sort(), [C1, C2].sort());
-  assert.equal(ymd(due[0].day_date), DAY);
+  assert.equal(ymd(due[0].day_date), LIVE_DAY);
   const stamped = await rows('select connection_id from public.shopify_live_state where last_webhook_at is not null order by connection_id');
   assert.deepEqual(stamped.map((r) => r.connection_id).sort(), [C1, C2].sort());
   const inMeta = await rows(`select id from public.shopify_connections where meta ? 'last_webhook_at'`);
@@ -393,7 +396,7 @@ check('B a delivery marks the day for every LIVE connection to that shop and no 
 });
 
 check('B a shop nobody has connected is recorded as nothing, not as an error', async () => {
-  const { out } = await record('delivery-stranger', [DAY], 'orders/create', 'nobody.myshopify.com');
+  const { out } = await record('delivery-stranger', [LIVE_DAY], 'orders/create', 'nobody.myshopify.com');
   assert.equal(Number(out.connections), 0);
   assert.equal(Number(out.recorded), 0);
 });
@@ -412,7 +415,7 @@ check('C a retried delivery records nothing and moves no day', async () => {
 
 check('C a delivery while that day is already being rebuilt asks for no second rebuild', async () => {
   // Nothing claimed: this is the delivery that should start a rebuild.
-  const first = await record('delivery-kick-1', [DAY]);
+  const first = await record('delivery-kick-1', [LIVE_DAY]);
   assert.equal(first.out.kick, true);
   // Now one is in flight, holding the lease...
   const held = await claim('runner-kick');
@@ -420,7 +423,7 @@ check('C a delivery while that day is already being rebuilt asks for no second r
   // ...and the next order of the same drop arrives. It is news -- the day
   // stays dirty and will be rebuilt again -- but it must not ask for a second
   // run that can only claim nothing.
-  const second = await record('delivery-kick-2', [DAY]);
+  const second = await record('delivery-kick-2', [LIVE_DAY]);
   assert.ok(Number(second.out.recorded) >= 1, 'the second order was not recorded');
   assert.equal(second.out.kick, false, 'a drop of 400 orders would become 400 calls that can claim nothing');
   // Clean up: give the days back for the checks that follow.
@@ -443,14 +446,14 @@ check('D an expired lease is claimable again', async () => {
 
 // E ── settling -------------------------------------------------------------
 check('E settling as the wrong owner clears nothing', async () => {
-  const { out } = await finish(C1, DAY, 'somebody-else', true);
+  const { out } = await finish(C1, LIVE_DAY, 'somebody-else', true);
   assert.equal(out, false);
   const due = await dueDays();
   assert.equal(due.length, 2, 'a day was settled by a runner that did not hold it');
 });
 
 check('E settling well clears the day and stamps the live-state row', async () => {
-  const { out } = await finish(C1, DAY, 'runner-three', true);
+  const { out } = await finish(C1, LIVE_DAY, 'runner-three', true);
   assert.equal(out, true);
   const due = await dueDays();
   assert.deepEqual(due.map((d) => d.connection_id), [C2]);
@@ -461,7 +464,7 @@ check('E settling well clears the day and stamps the live-state row', async () =
 check('E a failure leaves the day due, with its reason', async () => {
   // C2's day is still leased to runner-three, which claimed both and settled
   // only C1 -- so this is that same runner reporting its second day failed.
-  const { out } = await finish(C2, DAY, 'runner-three', false, 'Shopify said 429');
+  const { out } = await finish(C2, LIVE_DAY, 'runner-three', false, 'Shopify said 429');
   assert.equal(out, true);
   const row = await one('select last_error, attempts, claimed_by from public.shopify_live_refresh_days where connection_id = $1', [C2]);
   assert.match(row.last_error, /429/);
