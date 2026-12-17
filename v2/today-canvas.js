@@ -2931,19 +2931,47 @@
       if (rows.length > 31) wrap.appendChild(el('div', 'tc-muted bcn-mono', 'First 31 of ' + rows.length + ' rows drawn.'));
       return wrap;
     }
+    function healthKey(c) { return String(c).trim().toLowerCase().replace(/\s+/g, '_'); }
+    var healthCols = p.cols.map(healthKey);
+    var health = S.preview && ['feed', 'state', 'severity', 'detail'].every(function (k) { return healthCols.indexOf(k) >= 0; })
+      && ['integration', 'connection', 'connection_label'].some(function (k) { return healthCols.indexOf(k) >= 0; });
+    var states = { stale: 'warn', delayed: 'warn', ok: 'ok', fresh: 'ok', healthy: 'ok', failed: 'action', error: 'action', disconnected: 'action' };
+    var severities = { ok: 'ok', warn: 'warn', action: 'action' };
     var t = el('table', 'bcn-table tc-table tc-drill-t');
+    if (health) t.classList.add('tc-feed-health');
     var hr = el('tr');
-    p.cols.forEach(function (c) { hr.appendChild(el('th', null, A.words(c))); });
+    p.cols.forEach(function (c) {
+      var cell = el('th', null, A.words(c));
+      if (health && healthKey(c) === 'detail') cell.classList.add('tc-health-detail');
+      hr.appendChild(cell);
+    });
     var th = el('thead'); th.appendChild(hr); t.appendChild(th);
     var tb = el('tbody');
     rows.slice(0, 12).forEach(function (r) {
       var tr = el('tr');
-      p.cols.forEach(function (c) { tr.appendChild(el('td', A.num(r[c]) !== null ? 'bcn-mono tc-n' : null, A.fmt(r[c], c))); });
+      p.cols.forEach(function (c) {
+        var k = health ? healthKey(c) : '', value = A.fmt(r[c], c);
+        var cell = el('td', A.num(r[c]) !== null ? 'bcn-mono tc-n' : null);
+        var tones = k === 'state' ? states : k === 'severity' ? severities : null;
+        var verdict = typeof r[c] === 'string' ? r[c].trim().toLowerCase() : '';
+        if (tones && Object.prototype.hasOwnProperty.call(tones, verdict)) {
+          cell.appendChild(el('span', 'tc-health-badge tc-health-badge--' + tones[verdict], value));
+        } else cell.textContent = value;
+        if (k === 'detail') cell.classList.add('tc-health-detail');
+        tr.appendChild(cell);
+      });
       tb.appendChild(tr);
     });
     t.appendChild(tb);
     var box = el('div');
-    box.appendChild(t);
+    if (health) {
+      var scroll = el('div', 'tc-feed-health-scroll');
+      scroll.tabIndex = 0;
+      scroll.setAttribute('role', 'region');
+      scroll.setAttribute('aria-label', 'Integration feed health');
+      scroll.appendChild(t);
+      box.appendChild(scroll);
+    } else box.appendChild(t);
     if (rows.length > 12) box.appendChild(el('div', 'tc-muted bcn-mono', 'First 12 of ' + rows.length + ' rows.'));
     return box;
   }

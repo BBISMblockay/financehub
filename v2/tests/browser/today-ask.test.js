@@ -155,6 +155,15 @@ const ANSWERS = (args) => {
   if (s.includes('UNLABELEDEVIDENCE')) return [{ '0': 2, '1': 0, '2': 2, '3': 6 }];
   if (s.includes('SPENDBYPLATFORM')) return [{ platform: 'TikTok Ads', spend: 123 }, { platform: 'Meta Ads', spend: 580 }];
   if (s.includes('LABELEDSPENDTOTAL')) return [{ total_spend: 703 }];
+  if (s.includes('FEEDHEALTH')) return [
+    { feed: 'inventory', integration: 'shopify', connection: 'online-store.example.test',
+      state: 'stale', severity: 'action', detail: 'Last sync Dec 14. ' + 'LongUnbrokenDetail'.repeat(12) + ' Full reason remains visible.' },
+    { feed: 'sales', integration: 'shopify', connection: 'retail.example.test',
+      state: 'ok', severity: 'ok', detail: 'Last sync Dec 17.' },
+    { feed: 'catalog', integration: 'shopify', connection: 'other.example.test',
+      state: 'unknown', severity: 'unknown', detail: 'Not measured.' }
+  ];
+  if (s.includes('OTHERSTATE')) return [{ name: 'Vendor review', state: 'stale', severity: 'action', detail: 'Internal milestone.' }];
   if (s.includes('MONDAYTOTAL')) return [{ orders: 925, net_sales: 50705, orders_ly: 1304 }];
   return [];
 };
@@ -584,6 +593,33 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     const height = await spend.locator('[data-ask] .tc-fig-tile').evaluate(e => e.getBoundingClientRect().height);
     R.ok('the named KPI is compact', height < 55, String(height));
     await spend.close();
+
+    R.test('Beacon feed-health evidence makes stale and action distinct, with uncut details', () => {});
+    const health = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
+      cachedCompany: CO, ready: READY, rpc: RPC,
+      edge: { 'silo-chat': [
+        { body: { answer: 'Online inventory is stale.', queries_run: ['select FEEDHEALTH from t'], successful_query_indices: [0] } },
+        { body: { answer: 'Here is vendor status.', queries_run: ['select OTHERSTATE from t'], successful_query_indices: [0] } },
+      ] },
+    });
+    await askIt(health, 'is online inventory delayed?');
+    const healthTable = health.getByRole('region', { name: 'Integration feed health' });
+    await healthTable.waitFor();
+    R.eq(await healthTable.locator('.tc-health-badge--warn').innerText(), 'Stale');
+    R.eq(await healthTable.locator('.tc-health-badge--action').innerText(), 'Action');
+    R.eq(await healthTable.locator('.tc-health-badge--ok').count(), 2);
+    R.eq(await healthTable.locator('tbody tr').last().locator('.tc-health-badge').count(), 0, 'unknown states get no misleading status treatment');
+    const detail = healthTable.locator('tbody .tc-health-detail').first();
+    R.has(await detail.innerText(), 'Full reason remains visible.');
+    R.eq(await detail.evaluate(e => getComputedStyle(e).whiteSpace), 'normal', 'details wrap instead of truncating');
+    await shot(health, 'beacon-feed-health');
+    await health.setViewportSize({ width: 390, height: 844 });
+    R.ok('health table scrolls inside its region without expanding the page', await healthTable.evaluate(e =>
+      e.scrollWidth > e.clientWidth && document.documentElement.scrollWidth <= window.innerWidth + 1));
+    await askIt(health, 'show vendor status');
+    await health.getByText('Internal milestone.', { exact: true }).waitFor();
+    R.eq(await health.locator('.tc-health-badge').count(), 0, 'ordinary evidence tables keep their original rendering');
+    await health.close();
 
     // ── 11: phone ──────────────────────────────────────────────────────
     R.test('at 390px: the answer fits, the press spans the screen', async () => {});

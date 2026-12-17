@@ -332,6 +332,21 @@ async function loadConnections() {
   return (data || []).filter(connectionReadyForSync);
 }
 
+async function syncInventory(connection, results) {
+  const jobId = await startJob(connection, 'inventory_snapshot');
+  try {
+    const result = await runInventorySnapshot(supabase, connection, { batchId: BATCH_ID });
+    await finishJob(jobId, 'success', result);
+    results.jobs.push(result);
+    record(connection, 'inventory_snapshot', 'success');
+    console.log(`[ok] ${connection.shop_domain} inventory_snapshot: ${result.inventory_rows_upserted} rows`);
+  } catch (err) {
+    await finishJob(jobId, 'error', { error: err.message || String(err) });
+    record(connection, 'inventory_snapshot', 'error', err.message || String(err));
+    throw err;
+  }
+}
+
 async function syncConnection(connection) {
   const results = { shop_domain: connection.shop_domain, jobs: [] };
   // A client-credentials connection (the store's own Dev Dashboard app) holds a
@@ -422,7 +437,18 @@ async function syncConnection(connection) {
     } catch (err) {
       await finishJob(jobId, 'error', { error: err.message || String(err) });
       record(connection, 'incremental_sales', 'error', err.message || String(err));
-      throw err;
+      // Inventory reads Shopify directly, independently of the sales rollup.
+      // Keep sales red while taking this store's already-scheduled snapshot.
+      results.error = String(err);
+      if (stageEnabled('inventory_snapshot')) {
+        try {
+          await syncInventory(connection, results);
+        } catch (inventoryError) {
+          results.inventory_error = String(inventoryError);
+          console.error(`[error] ${connection.shop_domain} inventory_snapshot: ${inventoryError.message || inventoryError}`);
+        }
+      }
+      return results;
     }
   }
 
@@ -710,20 +736,7 @@ async function syncConnection(connection) {
     }
   }
 
-  if (stageEnabled('inventory_snapshot')) {
-    const jobId = await startJob(connection, 'inventory_snapshot');
-    try {
-      const result = await runInventorySnapshot(supabase, connection, { batchId: BATCH_ID });
-      await finishJob(jobId, 'success', result);
-      results.jobs.push(result);
-      record(connection, 'inventory_snapshot', 'success');
-      console.log(`[ok] ${connection.shop_domain} inventory_snapshot: ${result.inventory_rows_upserted} rows`);
-    } catch (err) {
-      await finishJob(jobId, 'error', { error: err.message || String(err) });
-      record(connection, 'inventory_snapshot', 'error', err.message || String(err));
-      throw err;
-    }
-  }
+  if (stageEnabled('inventory_snapshot')) await syncInventory(connection, results);
 
   if (stageEnabled('catalog_sync')) {
     const jobId = await startJob(connection, 'catalog_sync');
@@ -837,7 +850,12 @@ async function main() {
       continue;
     }
     try {
-      allResults.push(await syncConnection(connection));
+      const result = await syncConnection(connection);
+      if (result.error) {
+        hadError = true;
+        console.error(`[error] ${connection.shop_domain}: ${result.error}`);
+      }
+      allResults.push(result);
     } catch (err) {
       hadError = true;
       console.error(`[error] ${connection.shop_domain}: ${err.message || err}`);
