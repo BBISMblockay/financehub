@@ -1,14 +1,21 @@
+// v1.6 (2026-12-16): TikTok's `ttclid` joins the click ids a visit carries, so a TikTok ad click
+// whose UTMs fell off the end of a truncated landing URL is paid evidence instead of nothing.
+// Measured before building it: `ttclid` appeared ZERO times in 16,418 orders of stored evidence
+// over a fortnight -- not because TikTok does not send it, but because nothing kept it -- while
+// 23% of those orders carry a landing URL Shopify truncated.
+//
+// Nothing branches on the version string; it is a record of which rules produced a stored
+// allocation.
+//
 // v1.5 (2026-12-16): ChatGPT is TWO channels, `ChatGPT Paid` and `ChatGPT Organic`, never one --
-// traffic that used to land on `Other Tagged` and, for an ad, on `Paid — Other`. Stored
-// allocations carry this string, so it is how an order credited under older rules can be told
-// from one credited under these -- nothing branches on it, it is a record. That record is the
-// whole reason this moves with the rules: the SAME stored ChatGPT visit gives a different channel
-// before and after this change, and a reconciliation that saw one version on both could not tell
-// which rules produced which number.
+// traffic that used to land on `Other Tagged` and, for an ad, on `Paid — Other`. That record is
+// the whole reason the version moves with the rules: the SAME stored visit gives a different
+// channel before and after such a change, and a reconciliation that saw one version on both could
+// not tell which rules produced which number.
 //
 // v1.4 (2026-12-16): Snapchat classifies as its own channel, and each VISIT carries the paid
 // click ids off its own landing page -- which is the only copy of them Shopify does not truncate.
-export const MODEL_VERSION = 'silo-last-non-direct-v1.5';
+export const MODEL_VERSION = 'silo-last-non-direct-v1.6';
 const DAY = 86400000;
 export const WINDOWS = [7,14,30,60];
 const ignoreHosts = /(^|\.)(paypal\.com|shopify\.com|shop\.app|klarna\.com|affirm\.com|afterpay\.com|shopifypay\.com)$/;
@@ -73,6 +80,7 @@ export function classify(v, {ownHosts=[]}={}) {
     if(c.gclid||c.gbraid||c.wbraid){if(own(/^(google|googleads|google_ads|adwords)$/))return result('Google Ads','Google click identifier on the visit');}
     if(c.msclkid&&own(/^(bing|microsoft|microsoftads)$/))return result('Microsoft Ads','Microsoft click identifier on the visit');
     if(c.sccid&&own(/^(snapchat|snap)([-_]?ads)?$/))return result('Snapchat Ads','Snapchat click identifier on the visit');
+    if(c.ttclid&&own(/^(tiktok|tik[-_]?tok)([-_]?ads)?$/))return result('TikTok Ads','TikTok click identifier on the visit');
   }
   // ChatGPT. Two different things arrive from it and they must not share a row.
   //
@@ -140,6 +148,12 @@ function rawClassification(raw) {
   // Meta deliberately: a link carrying another platform's click id was that platform's click
   // first, and a Snap-shared Meta link is the case already measured.
   if(t.sccid)return {channel:'Snapchat Ads',source:t.utm_source||'snapchat',medium:t.utm_medium||'paid',campaign:t.utm_campaign||t.utm_id||'',ad:t.ad_id||'',adset:t.adset_id||'',reason:'Snapchat click identifier in order landing evidence'};
+  // TikTok's own click id, read the same way and below the same platforms -- and with the source
+  // guard the VISIT rule carries, which `t.sccid` above does not. The Meta branch above fires only
+  // where an ad identifier rides along, so without this a landing URL tagged
+  // `utm_source=facebook&utm_medium=paid_social` that also carried a `ttclid` would charge
+  // TikTok's row for Meta's click. Review cycle 1 found that by running `allocate()`.
+  if(t.ttclid&&(!s||/^(tiktok|tik[-_]?tok)([-_]?ads)?$/.test(s)))return {channel:'TikTok Ads',source:t.utm_source||'tiktok',medium:t.utm_medium||'paid',campaign:t.utm_campaign||t.utm_id||'',ad:t.ad_id||'',adset:t.adset_id||'',reason:'TikTok click identifier in order landing evidence'};
   const c=classify({utmParameters:{source:t.utm_source,medium:t.utm_medium,campaign:t.utm_campaign||t.utm_id,content:t.utm_content,term:t.utm_term}});
   return c.channel&&c.channel!=='Direct'?c:null;
 }
@@ -205,7 +219,16 @@ function allocateCredit(order,raw,catalog,{windowDays,ownHosts}) {
     if(c.channel==='Meta Social — Unspecified'&&mappedAd&&(!/^\d+$/.test(c.campaign)||mappedAd.campaign_id===c.campaign))c={...c,channel:'Meta Ads',reason:'Meta social UTM identifies a stored ad'};
     // Only attach raw first-touch evidence to Shopify's sole captured visit.
     // A matching path across multiple visits does not establish chronology.
-    if(rawC&&c.reason!=='Internal or checkout referral excluded'&&visits.length===1&&v.id===firstId&&j.lastVisit?.id===firstId&&path(v.landingPage)===path(raw.landing_path)&&(!c.channel||['Direct','Organic Search','Search — Unspecified','Meta Social — Unspecified','Other Tagged'].includes(c.channel))) {c=rawC;evidence='single_visit_plus_order_landing';}
+    //
+    // The list is channels that say nothing a raw reading could contradict. A channel that NAMES a
+    // platform is not one of them, so `TikTok Social — Unspecified` is rescued only by TikTok's own
+    // click id: a matching path does not establish that the order's landing evidence belongs to
+    // this visit, so any other raw channel replacing it would throw away a timestamped reading in
+    // favour of a coincidence. Review cycle 2 on #1770 caught exactly that -- a later tiktok.com
+    // visit to /b against an earlier Google `gclid` landing on /b became Google Ads.
+    const vague=['Direct','Organic Search','Search — Unspecified','Meta Social — Unspecified','Other Tagged'].includes(c.channel);
+    const ownRescue=c.channel==='TikTok Social — Unspecified'&&rawC?.channel==='TikTok Ads'&&!!tracking(raw?.tracking).ttclid;
+    if(rawC&&c.reason!=='Internal or checkout referral excluded'&&visits.length===1&&v.id===firstId&&j.lastVisit?.id===firstId&&path(v.landingPage)===path(raw.landing_path)&&(!c.channel||vague||ownRescue)) {c=rawC;evidence='single_visit_plus_order_landing';}
     return {v,c,evidence};
   });
   const qualifying=candidates.filter(x=>x.c.channel&&x.c.channel!=='Direct');

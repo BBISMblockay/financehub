@@ -154,7 +154,7 @@ function startMailbox(reply) {
   }));
 }
 
-function sendWorld(serverUrl, { claimError = null, claimTo = 'ada@creator.example' } = {}) {
+function sendWorld(serverUrl, { claimError = null, claimTo = 'ada@creator.example', connectionPatch = {} } = {}) {
   const state = { runs: new Map(), row: 'queued', evidence: null, settles: [], calls: [] };
   const action = {
     id: ACTION, company_entity_id: COMPANY, capability: 'send_affiliate_message', title: 'Email',
@@ -164,6 +164,7 @@ function sendWorld(serverUrl, { claimError = null, claimTo = 'ada@creator.exampl
   const connection = {
     id: CONNECTION, label: 'Gmail', server_url: serverUrl, auth_kind: 'bearer', auth_token: 'test-token',
     tool_allowlist: ['send_message'], write_allowlist: ['send_message'], enabled: true, company_entity_id: COMPANY, owner_user_id: USER,
+    ...connectionPatch,
   };
   const rpc = async (name, args) => {
     state.calls.push(name);
@@ -190,6 +191,9 @@ function sendWorld(serverUrl, { claimError = null, claimTo = 'ada@creator.exampl
         if (args.p_outcome === 'sent' && !args.p_evidence) return { data: null, error: { message: 'evidence_required' } };
         state.row = args.p_outcome; state.evidence = args.p_evidence; state.settles.push(args.p_outcome);
         return { data: { state: args.p_outcome }, error: null };
+      case 'silo_action_release_unstarted':
+        state.released = (state.released || []).concat(args);
+        return { data: true, error: null };
       default: return { data: null, error: null };
     }
   };
@@ -263,4 +267,48 @@ test('a claim the database refuses sends nothing and settles the run', async () 
     assert.equal(mailbox.sent.length, 0);
     assert.equal([...w.state.runs.values()][0].outcome, 'error');
   } finally { await mailbox.close(); }
+});
+
+// Live 2026-12-17 00:03: a press refused before any run started left the card
+// 'approved', and the one-open-per-target index then refused every retry.
+test('a send refused before anything started releases its card, and nothing is sent', async () => {
+  const mailbox = await startMailbox(SENT);
+  try {
+    const w = sendWorld(mailbox.url, { connectionPatch: { auth_token: null } });
+    const res = await press(handlerFor(w, globalThis.fetch));
+    const body = await res.json();
+    assert.equal(res.status, 409, JSON.stringify(body));
+    assert.match(body.error, /signing in again/);
+    assert.equal(mailbox.sent.length, 0);
+    assert.equal(w.state.runs.size, 0, 'no run was started');
+    assert.equal(w.state.released?.length, 1, 'the card is released so the next Send can raise a new one');
+    assert.equal(w.state.released[0].p_action_id, ACTION);
+    assert.match(w.state.released[0].p_error, /signing in again/);
+  } finally { await mailbox.close(); }
+});
+test('a send that did go out never asks for a release', async () => {
+  const mailbox = await startMailbox(SENT);
+  try {
+    const w = sendWorld(mailbox.url);
+    await press(handlerFor(w, globalThis.fetch));
+    assert.equal(mailbox.sent.length, 1);
+    assert.equal(w.state.released, undefined);
+  } finally { await mailbox.close(); }
+});
+test('a card already waiting for the same message is said in plain words, never the database text', async () => {
+  const db = fakeDb({ tables: { ...TABLES, silo_action_requests: (st) => (st.op === 'insert' ? [] : []) } });
+  const client = db.makeClient();
+  const from = client.from.bind(client);
+  client.from = (table) => {
+    const b = from(table);
+    if (table !== 'silo_action_requests') return b;
+    const ins = b.insert;
+    b.insert = (payload) => { ins(payload); return { select: () => ({ maybeSingle: async () => ({ data: null, error: { code: '23505', message: 'duplicate key value violates unique constraint "silo_action_requests_one_open_per_target"' } }) }) }; };
+    return b;
+  };
+  const res = await draft({ makeClient: () => client, writes: db.writes });
+  const out = await res.json();
+  assert.equal(res.status, 409);
+  assert.doesNotMatch(out.error, /duplicate key|constraint|one_open/);
+  assert.match(out.error, /already waiting/);
 });

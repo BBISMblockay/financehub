@@ -141,6 +141,7 @@
     // to gain a drag handle.
     let editable = !!options.editable;
     const onLayoutChange = options.onLayoutChange || function () {};
+    const readerPresentation = options.readerPresentation === true;
     /** Called when a reader clicks a point or a dimension cell. The page
         turns it into a filter or a drill-through; the renderer has no
         opinion about which. */
@@ -708,7 +709,12 @@
         body.innerHTML = '<div class="dw-chart" data-role="chart"></div>';
         const host = body.querySelector('[data-role="chart"]');
         const chart = echarts.init(host, null, { renderer: 'canvas' });
-        const option = window.SiloChart.optionFor(widget.visual_type, shaped, drawCfg);
+        // Shorter, human-facing labels only. Series IDs, units, data,
+        // drill dimensions and the stored visual_config remain untouched.
+        const chartCfg = readerPresentation
+          ? Object.assign({}, drawCfg, { readerSeriesLabels: widget.report_columns_metadata || {} })
+          : drawCfg;
+        const option = window.SiloChart.optionFor(widget.visual_type, shaped, chartCfg);
         chart.setOption(option, true);
         // Click-to-filter and drill-through both start here: a click on a
         // point hands the page the dimension VALUE it was drawn from. The
@@ -997,6 +1003,7 @@
         const lay = w.layout || {};
         const el = document.createElement('div');
         el.className = 'grid-stack-item';
+        el.dataset.readerKind = w.visual_type;
         el.setAttribute('gs-id', w.id);
         el.setAttribute('gs-x', String(lay.x ?? 0));
         el.setAttribute('gs-y', String(lay.y ?? 0));
@@ -1048,6 +1055,7 @@
       const lay = w.layout || {};
       const el = document.createElement('div');
       el.className = 'grid-stack-item';
+      el.dataset.readerKind = w.visual_type;
       el.setAttribute('gs-id', w.id);
       el.setAttribute('gs-w', String(lay.w ?? 6));
       el.setAttribute('gs-h', String(lay.h ?? 4));
@@ -1106,6 +1114,7 @@
       applyConstraints(w);
       const el = tileEl(id);
       if (el) {
+        el.dataset.readerKind = w.visual_type;
         el.querySelector('.dw-title').textContent = w.title || w.report_title || 'Untitled';
         const badge = el.querySelector('.dw-type-badge');
         if (badge) badge.innerHTML = editable

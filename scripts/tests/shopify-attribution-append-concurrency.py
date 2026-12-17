@@ -93,7 +93,17 @@ def count(table):
     return int(sql(f'select count(*) from {table};'))
 
 try:
-    docker('run', '--detach', '--rm', '--name', NAME, '--network', 'none', '--tmpfs', '/var/lib/postgresql/data:rw', '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', IMAGE)
+    try:
+        docker('run', '--detach', '--rm', '--name', NAME, '--network', 'none', '--tmpfs', '/var/lib/postgresql/data:rw', '-e', 'POSTGRES_HOST_AUTH_METHOD=trust', IMAGE)
+    except subprocess.CalledProcessError as failure:
+        # `capture_output=True` means docker's reason for refusing lives in stderr and NOWHERE
+        # else, and CalledProcessError prints only the exit code -- so a container that will not
+        # start reaches CI as "returned non-zero exit status 125" and nothing to act on. Seen
+        # twice on 2026-12-16, and the re-run was spent learning only that it happened again.
+        # Only this call: the readiness loop below catches CalledProcessError deliberately, to
+        # retry while Postgres is still booting.
+        raise AssertionError('docker run failed (exit %d): %s' % (
+            failure.returncode, (failure.stderr or failure.stdout or '').strip() or 'no output')) from None
     for _ in range(60):
         try:
             logs = docker('logs', NAME)
