@@ -366,7 +366,8 @@
         ambiguous:'Review not linked · Name match needs confirmation',
         unavailable:'Performance review unavailable for this session',
       };
-      section.append(node('span',labels[result.state],'opr-muted'));
+      const notLinked=result.state==='unmatched' || result.state==='ambiguous';
+      section.append(node('span',labels[result.state],notLinked?'bcn-kpi-delta--neg':'opr-muted'));
     }
     support.append(section);
   }
