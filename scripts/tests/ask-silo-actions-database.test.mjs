@@ -51,6 +51,9 @@
 //   ASK_SILO_ACTIONS_MUTATION=recoveranything   a failed action can be "recovered" into a success
 //   ASK_SILO_ACTIONS_MUTATION=defaultcredential a token can be kept as a tool default, where the person can read it
 //   ASK_SILO_ACTIONS_MUTATION=anydefault        a default can be stored for a tool the workspace never allowed
+//   ASK_SILO_ACTIONS_MUTATION=releasestarted    a card whose run started can be released (20261217010000)
+//   ASK_SILO_ACTIONS_MUTATION=startreleased     a released card can still start a run
+//   ASK_SILO_ACTIONS_MUTATION=sweepanykind      the sweep releases a PO email card that claims before its run
 //
 // Run: node --test scripts/tests/ask-silo-actions-database.test.mjs
 import assert from 'node:assert/strict';
@@ -4115,6 +4118,88 @@ await test('AU: the launch rule reads the workspace’s day too', async () => {
   await setTz('America/Los_Angeles');
   await asSuper();
   await db.query('delete from public.launch_calendar where id = $1', [ROW]);
+});
+
+// 20261217010000 (live 2026-12-17 00:03): a card the runner refused before any
+// run started stayed 'approved' and the one-open index blocked every retry.
+let releaseSql = await readFile(new URL('../../supabase/migrations/20261217010000_silo_action_release_unstarted.sql', import.meta.url), 'utf8');
+const releaseMutate = (from, to) => {
+  assert.ok(releaseSql.includes(from), `mutation ${MUT}: pattern not found in 20261217010000`);
+  releaseSql = releaseSql.split(from).join(to);
+};
+switch (MUT) {
+  case 'releasestarted': releaseMutate("     and public.silo_action_unstarted_releasable(r.capability)\n     and not exists (select 1 from public.silo_action_runs x where x.action_request_id = r.id);",
+    "     and public.silo_action_unstarted_releasable(r.capability);"); break;
+  case 'startreleased': releaseMutate("    if not found then\n      return json_build_object('run_id', null, 'acquired', false, 'outcome', 'not_open');\n    end if;", ''); break;
+  case 'sweepanykind': releaseMutate("       and r.updated_at < now() - interval '5 minutes'\n       and public.silo_action_unstarted_releasable(r.capability)",
+    "       and r.updated_at < now() - interval '5 minutes'"); break;
+}
+await asSuper();
+await db.exec(releaseSql);
+await db.exec(releaseSql);
+
+await test('AV: a card refused before any run started is released, and only that card', async () => {
+  let n = 0;
+  const card = async (capability, { by = UA, ago = '0 minutes' } = {}) => {
+    n += 1;
+    await asSuper();
+    return (await one(`insert into public.silo_action_requests
+        (company_entity_id, requested_by, capability, title, detail, connection_id, status, approved_by, approved_at, updated_at)
+      values ($1, $2, $3, 'Card', jsonb_build_object('tool', 'send_message', 'arguments', jsonb_build_object('n', $4::int)), $5,
+              'approved', $2, now(), now() - $6::interval) returning id`, [A, by, capability, n, saved.id, ago])).id;
+  };
+  const status = async (id) => { await asSuper(); return (await one('select status, settled_at from public.silo_action_requests where id = $1', [id])); };
+
+  // Refused before the run: released, settled failed, the reason kept.
+  const a = await card('call_connected_tool');
+  await as(UA, A);
+  assert.equal((await one(`select public.silo_action_release_unstarted($1, 'Gmail needs signing in again.') as r`, [a])).r, true);
+  const sa = await status(a);
+  assert.equal(sa.status, 'failed');
+  assert.ok(sa.settled_at, 'settled, so it no longer counts as open');
+
+  // A released card can never then start a run.
+  await asService();
+  const late = await one(`select public.silo_action_run_start($1, $2, $3, 'send_message', $4) as r`, [A, a, saved.id, `action:${a}`]);
+  assert.equal(late.r.run_id, null, 'a run on a released card is refused');
+
+  // A started card is never released.
+  const b = await card('call_connected_tool');
+  await asService();
+  const started = await one(`select public.silo_action_run_start($1, $2, $3, 'send_message', $4) as r`, [A, b, saved.id, `action:${b}`]);
+  assert.equal(started.r.acquired, true);
+  await asSuper();
+  await db.query(`update public.silo_action_requests set status = 'approved' where id = $1`, [b]);
+  await as(UA, A);
+  assert.equal((await one('select public.silo_action_release_unstarted($1, null) as r', [b])).r, false, 'a run exists: something may have left SILO');
+  assert.equal((await status(b)).status, 'approved');
+
+  // Only the approver, only in their workspace, only kinds that start with a run.
+  const c = await card('call_connected_tool');
+  await as(UC, A);
+  assert.equal((await one('select public.silo_action_release_unstarted($1, null) as r', [c])).r, false, 'not the approver');
+  await as(UB, B);
+  assert.equal((await one('select public.silo_action_release_unstarted($1, null) as r', [c])).r, false, 'not this workspace');
+  const po = await card('send_po_email');
+  await as(UA, A);
+  assert.equal((await one('select public.silo_action_release_unstarted($1, null) as r', [po])).r, false, 'a PO email claims before its run');
+  assert.equal((await status(c)).status, 'approved');
+
+  // The sweep: stranded for 5 minutes with no run, of a kind that starts with one.
+  const old = await card('call_connected_tool', { ago: '10 minutes' });
+  const fresh = await card('call_connected_tool', { ago: '1 minute' });
+  const oldPo = await card('send_po_email', { ago: '10 minutes' });
+  await as(UA, A);
+  await one('select public.silo_action_expire_overdue() as n');
+  assert.equal((await status(old)).status, 'failed', 'a stranded card clears itself');
+  assert.equal((await status(fresh)).status, 'approved', 'one that may still be starting is left alone');
+  assert.equal((await status(oldPo)).status, 'approved', 'a PO email is not this sweep’s to settle');
+
+  await asSuper();
+  await db.exec('set role anon;');
+  const anonCall = await fails('select public.silo_action_release_unstarted($1, null)', [c]);
+  await asSuper();
+  assert.ok(anonCall && /permission denied/i.test(anonCall), 'anon cannot call it');
 });
 
 await db.close();
