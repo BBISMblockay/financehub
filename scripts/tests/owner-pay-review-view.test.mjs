@@ -141,8 +141,12 @@ assert.equal(api.recommendationFor({...salary,existing_base:55000}).value,'$62,5
 assert.equal(api.recommendationFor({...salary,existing_base:67500,verify_active:true}).detail,'If active · Workbook proposal · not approved');
 assert.equal(api.recommendationFor({...salary,existing_base:67500,verify_active:true,decision:{confirmed_active:true}}).value,'$67,500');
 assert.deepEqual(api.recommendationFor({...salary,market_low:55000}),{value:'$71,000',detail:'Phase 2 · workbook market adjustment'});
-assert.deepEqual(api.recommendationFor({...salary,target:58000}),{value:'$60,000',detail:'Keep base · at or above market target'});
-assert.deepEqual(api.recommendationFor({...salary,floor_base:64000,option_base:95000}),{value:'$62,220',detail:'CPI only · no staged market adjustment on file'});
+assert.deepEqual(api.recommendationFor({...salary,target:59800}),{value:'$62,220',detail:'CPI only · no market catch-up needed'});
+assert.deepEqual(api.recommendationFor({...salary,target:60000}),{value:'$62,220',detail:'CPI only · no market catch-up needed'});
+assert.deepEqual(api.recommendationFor({...salary,target:59800,cpi_base:null}),{value:'$60,000',detail:'Keep base · no supported adjustment on file'});
+assert.equal(api.recommendationFor({...salary,floor_base:61200,existing_base:61900}).value,'$62,220');
+assert.equal(api.recommendationFor({...salary,market_low:55000,option_base:62220}).detail,'CPI only · no larger supported market adjustment');
+assert.deepEqual(api.recommendationFor({...salary,floor_base:64000,option_base:95000}),{value:'$62,220',detail:'CPI only · no larger supported market adjustment'});
 assert.deepEqual(api.recommendationFor({basis:'hourly',base:20,cpi_base:20.74,verify_active:true}),{value:'$20.74/hr',detail:'If active · CPI only · no market target on file'});
 assert.deepEqual(api.recommendationFor({...salary,position:'Store Manager',support:'Market research job title: First-Line Supervisors of Retail Sales Workers (BLS 41-1011)'}),{value:'$62,220',detail:'CPI only · no role-specific market target'});
 assert.equal(api.recommendationFor({basis:'hourly',base:null,cpi_base:22}).value,'Not set');
