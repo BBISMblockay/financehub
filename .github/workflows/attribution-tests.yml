@@ -273,12 +273,12 @@ jobs:
           # Snap's click id dropped at the point of storage, which is where it was dropped until
           # 2026-12-16: every untagged Snap ad click then reaches the model as nothing at all.
           run dropsnapclickid scripts/lib/shopify-attribution-evidence.mjs \
-            "s@if (/\^sccid\$/i.test(k)) tracking.sccid = 'present';@@" \
+            "s@tracking.sccid = 'present';@;@" \
             'node scripts/tests/shopify-attribution-evidence.test.mjs'
           # The click id STORED but not read: the evidence is there and the order still credits
           # nothing, which is the harder version of the same fault to see.
           run snapclickidignored v2/silo-attribution-model.js \
-            "s@if(t.sccid)return {channel:'Snapchat Ads'@if(false)return {channel:'Snapchat Ads'@" \
+            "s@if(t.sccid&&(!s||@if(false\&\&(!s||@" \
             'node scripts/tests/silo-attribution-model.test.mjs'
           # The click id kept WITH its value. A click identifier is a person's identifier; every
           # other one here is reduced to 'present' and this one must be too.
