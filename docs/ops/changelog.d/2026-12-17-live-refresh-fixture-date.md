@@ -14,6 +14,13 @@ as a Date at UTC midnight, so on any host behind UTC it read a day early. Four c
 failed under `TZ=America/Los_Angeles` and passed in UTC and in Tokyo; all 27 now pass in
 all three.
 
+Cycle 2 closed the last of the same mix: the two horizon checks took "today" from the
+host's UTC clock while the horizon is judged against the database's `current_date`, which
+follows the host's local zone. And the `swapanyday` mutation's pattern had gone stale when
+the swap's DELETE gained its stale-day clause, so it THREW before any check ran — which the
+workflow, requiring only a non-zero exit, reported as caught. A mutation that cannot run
+reads exactly like a mutation that caught the bug; it fails a real check again now.
+
 It reads both fixture days from the database now (`current_date - 1` and `- 2`), which is
 the same clock the horizon is judged against. All 27 pass.
 

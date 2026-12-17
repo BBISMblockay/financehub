@@ -325,7 +325,12 @@ if (MUT === 'swapanyshop') {
   mutate4("     and d.shop_domain = p_shop\n     and d.source = p_source\n", '');
 }
 if (MUT === 'swapanyday') {
-  mutate4("     and d.day_date >= p_start\n     and d.day_date <= p_end;", ';');
+  // The window bound on the swap's DELETE. Its pattern went stale when that statement gained the
+  // stale-day clause, and `mutate4` then THREW before a single check ran -- which the workflow,
+  // requiring only a non-zero exit, reported as "swapanyday failed the suite, as it must". A
+  // mutation that cannot run reads exactly like a mutation that caught the bug. Cycle 2 on #1775.
+  mutate4("     and d.day_date >= p_start\n     and d.day_date <= p_end\n     and not (d.day_date = any (v_stale));",
+    "     and not (d.day_date = any (v_stale));");
 }
 if (MUT === 'stagestays') {
   mutate4('  delete from public.sales_by_day_rebuild s where s.token = p_token;',
@@ -761,7 +766,7 @@ check('M a day outside the live horizon is never claimed, and today\'s still is'
   // behind a backlog that can only end in WORKER_RESOURCE_LIMIT.
   await db.query('delete from public.shopify_live_refresh_days');
   const old = '2026-09-01';
-  const today = new Date().toISOString().slice(0, 10);
+  const { today } = await one("select (current_date)::text as today");
   await db.query(`insert into public.shopify_live_refresh_days
       (connection_id, day_date, company_entity_id, dirty_at)
     values ($1, $2::date, $3, now() - interval '2 days'),
@@ -783,7 +788,7 @@ check('M a dirty day nothing can claim is pruned, and is not counted as pending'
   // dirty for ever: one row per historical day ever touched, and days_pending
   // reporting a backlog that can never drain on the view a page reads.
   await db.query('delete from public.shopify_live_refresh_days');
-  const today = new Date().toISOString().slice(0, 10);
+  const { today } = await one("select (current_date)::text as today");
   await db.query(`insert into public.shopify_live_refresh_days
       (connection_id, day_date, company_entity_id, dirty_at)
     values ($1, (current_date - 40)::date, $2, now()),
