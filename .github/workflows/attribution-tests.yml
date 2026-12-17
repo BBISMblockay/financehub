@@ -335,6 +335,12 @@ jobs:
           run ttclidnotinorderlanding scripts/lib/shopify-attribution-evidence.mjs \
             "s@tracking.ttclid = 'present';@tracking.ttclid = undefined;@" \
             'node scripts/tests/shopify-attribution-evidence.test.mjs'
+          run ttclidblankorder scripts/lib/shopify-attribution-evidence.mjs \
+            's@\&\& v.trim()) tracking.ttclid@) tracking.ttclid@' \
+            'node scripts/tests/shopify-attribution-evidence.test.mjs'
+          run ttclidblankvisit scripts/lib/shopify-attribution-evidence.mjs \
+            "s@ \&\& (key !== 'ttclid' || v.trim())@@" \
+            'node scripts/tests/shopify-attribution-evidence.test.mjs'
           run ttclidignored v2/silo-attribution-model.js \
             "s@if(c.ttclid&&own(@if(false\&\&own(@" \
             'node scripts/tests/silo-attribution-model.test.mjs'
@@ -361,7 +367,10 @@ jobs:
           # timestamped visit that names a platform: a later tiktok.com visit to /b against an
           # earlier Google click id landing on /b becomes Google Ads. Review cycle 2 on #1770.
           run tiktokunspecifiedrescuedbyanything v2/silo-attribution-model.js \
-            "s@rawC?.channel==='TikTok Ads';@!!rawC;@" \
+            "s@rawC?.channel==='TikTok Ads'\&\&!!tracking(raw?.tracking).ttclid;@!!rawC;@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          run tiktokrescuewithoutclickid v2/silo-attribution-model.js \
+            "s@\&\&!!tracking(raw?.tracking).ttclid;@;@" \
             'node scripts/tests/silo-attribution-model.test.mjs'
           # Every key of `clicks` travels in the journey dictionary, not a named few: narrowed to
           # the ids that existed when it was written, a new one is invisible to the page alone.

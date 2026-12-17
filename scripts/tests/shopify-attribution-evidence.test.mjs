@@ -36,6 +36,13 @@ assert.deepEqual(clickIds('https://s.test/p?ScCid=7&gclid=a'),{sccid:'present',g
 assert.deepEqual(clickIds('https://s.test/p?ttclid=abc'),{ttclid:'present'},'TikTok ad clicks carry ttclid');
 assert.deepEqual(clickIds('https://s.test/p?TTCLID=abc'),{ttclid:'present'},'case folded like the rest');
 assert.deepEqual(landingEvidence('https://s.test/p?TTCLID=abc').tracking,{ttclid:'present'},'and the order-level copy keeps it too');
+const truncatedAtTikTokId = 'https://s.test/p?other=' + 'x'.repeat(224) + '&ttclid=';
+assert.equal(truncatedAtTikTokId.length, 255, 'fixture ends exactly at Shopify’s 255-character cutoff');
+for (const url of ['https://s.test/p?ttclid', 'https://s.test/p?ttclid=', 'https://s.test/p?TTCLID=%20%09', truncatedAtTikTokId]) {
+  assert.equal(clickIds(url), undefined, 'without a value there is no visit evidence');
+  assert.deepEqual(landingEvidence(url).tracking, {}, 'without a value there is no order evidence');
+}
+assert.deepEqual(clickIds('https://s.test/p?ttclid=&TTCLID=abc'), {ttclid:'present'}, 'one usable id is enough');
 assert.equal(clickIds('https://s.test/p?fbclid=x'),undefined,'fbclid is not a paid click id');
 assert.equal(clickIds('https://s.test/p'),undefined);
 assert.equal(clickIds(''),undefined);

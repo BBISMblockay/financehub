@@ -359,5 +359,8 @@ console.log('Klaviyo channel checks passed');
     const crossed=allocate(one,{landing_path:'/b',tracking:{gclid:'present'}});
     assert.equal(crossed.channel,'TikTok Social — Unspecified','a Google landing on the same path is a coincidence, not this visit');
     assert.equal(crossed.evidence_type,'shopify_journey');
+    const paidUtmOnly=allocate(one,{landing_path:'/b',tracking:{utm_source:'tiktok',utm_medium:'paid_social'}});
+    assert.equal(paidUtmOnly.channel,'TikTok Social — Unspecified','a paid UTM on the same path is first-touch, not this click');
+    assert.equal(paidUtmOnly.evidence_type,'shopify_journey');
   }
 }

@@ -227,7 +227,7 @@ function allocateCredit(order,raw,catalog,{windowDays,ownHosts}) {
     // favour of a coincidence. Review cycle 2 on #1770 caught exactly that -- a later tiktok.com
     // visit to /b against an earlier Google `gclid` landing on /b became Google Ads.
     const vague=['Direct','Organic Search','Search — Unspecified','Meta Social — Unspecified','Other Tagged'].includes(c.channel);
-    const ownRescue=c.channel==='TikTok Social — Unspecified'&&rawC?.channel==='TikTok Ads';
+    const ownRescue=c.channel==='TikTok Social — Unspecified'&&rawC?.channel==='TikTok Ads'&&!!tracking(raw?.tracking).ttclid;
     if(rawC&&c.reason!=='Internal or checkout referral excluded'&&visits.length===1&&v.id===firstId&&j.lastVisit?.id===firstId&&path(v.landingPage)===path(raw.landing_path)&&(!c.channel||vague||ownRescue)) {c=rawC;evidence='single_visit_plus_order_landing';}
     return {v,c,evidence};
   });

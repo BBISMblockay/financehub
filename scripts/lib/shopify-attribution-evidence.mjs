@@ -31,7 +31,8 @@ export function landingEvidence(value) {
       // TikTok appends `ttclid` to an ad click's landing URL (ads.tiktok.com, "About TikTok
       // Click ID"). Case-folded like `sccid` because the readers of this object lowercase
       // their keys, and the value dropped for the same reason: it identifies a person.
-      if (/^ttclid$/i.test(k)) tracking.ttclid = 'present';
+      // A blank value (including a landing URL cut off just after '=') proves nothing.
+      if (/^ttclid$/i.test(k) && v.trim()) tracking.ttclid = 'present';
     }
     return { landing_path: u.pathname, tracking, landing_truncated: String(value || '').length >= 255 };
   } catch { return { landing_path: '', tracking: {}, landing_truncated: false }; }
@@ -50,9 +51,9 @@ const CLICK_IDS = { gclid:'google', gbraid:'google', wbraid:'google', msclkid:'m
 export function clickIds(landingPage) {
   const out = {};
   try {
-    for (const [k] of new URL(landingPage || '/', 'https://invalid.local').searchParams) {
+    for (const [k,v] of new URL(landingPage || '/', 'https://invalid.local').searchParams) {
       const key = k.toLowerCase();
-      if (CLICK_IDS[key]) out[key] = 'present';
+      if (CLICK_IDS[key] && (key !== 'ttclid' || v.trim())) out[key] = 'present';
     }
   } catch { return undefined; }
   return Object.keys(out).length ? out : undefined;
