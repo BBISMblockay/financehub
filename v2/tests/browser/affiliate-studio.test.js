@@ -245,6 +245,11 @@ const MUTATIONS = {
   // A store whose list HAS been read and holds no match must not fall back to
   // the company-wide list, which offers handles that store cannot use.
   storeunread: ['/affiliates/studio.js', "    return (seen.error || !seen.data || !seen.data.length) ? null : [];", '    return null;'],
+  // Which code a rep's links apply: the one the brand named, else the one
+  // added most recently. By start date, a replacement adopted today with an
+  // earlier start loses to the code it replaced -- the 2026-12-17 fault.
+  linkstarts: ['/affiliates/studio-core.js', "const rank = (c) => [c.is_link_code ? 0 : 1, String(c.created_at || ''), String(c.code || '')];",
+    "const rank = (c) => [c.is_link_code ? 0 : 1, String(c.starts_on || ''), String(c.code || '')];"],
   // The media is taken out of flow so a percentage height resolves; laid out
   // in the grid cell instead, a tall photo stands outside its tile.
   tilefree: ['/affiliates/index.html', `    .af-studio .af-ctile-media > img, .af-studio .af-ctile-media > video {
@@ -1045,6 +1050,45 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
       const inView = await sh.evaluate(() => { const el = document.getElementById('status'); if (!el || el.hidden) return false; const r = el.getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= window.innerHeight; });
       R.ok('a press\'s result stays in view after scrolling', inView);
       await sh.close();
+    }
+    // Which code the rep's links use, and pausing ONE code (2026-12-17: a
+    // rep asked for a new code, an admin added it beside the old one, and the
+    // portal went on handing out the old one because it started later).
+    {
+      const codes = [
+        { id: 'c1', company_entity_id: CO, program_id: PROG, affiliate_id: AFF, code: 'PAT10', starts_on: '2026-10-01', ends_on: null, status: 'active', created_at: '2026-10-01T00:00:00Z', is_link_code: false, paused_at: null, shopify_discount_id: 'gid://shopify/DiscountCodeNode/1' },
+        // Added later, starting EARLIER: the replacement.
+        { id: 'c2', company_entity_id: CO, program_id: PROG, affiliate_id: AFF, code: 'PATNEW', starts_on: '2026-09-01', ends_on: null, status: 'active', created_at: '2026-10-02T00:00:00Z', is_link_code: false, paused_at: null, shopify_discount_id: 'gid://shopify/DiscountCodeNode/2' },
+      ];
+      const lc = await suite.open('/v2/affiliates/index.html', { ...tables, affiliate_codes: codes },
+        { ready, rpc: { can_manage_affiliate_programs: true },
+          edge: { 'affiliate-invite': { status: 200, body: { results: [{ code_id: 'c2', code: 'PATNEW', status: 'paused' }] } } } });
+      lc.on('pageerror', (e) => errors.push(e.message));
+      await openRecords(lc);
+      await recTab(lc, 'codes');
+      await lc.waitForSelector('#recordsBody [data-act="code-link"], #recordsBody .bcn-table', { timeout: 8000 });
+      const rowOf = (code) => lc.evaluate((c) => {
+        const tr = [...document.querySelectorAll('#recordsBody tr')].find((r) => (r.textContent || '').includes(c));
+        return tr ? tr.innerText : '';
+      }, code);
+      R.ok('the newest code is the one the links use', /links use this/i.test(await rowOf('PATNEW')));
+      R.ok('and the code it replaced offers the switch instead', /Use for links/i.test(await rowOf('PAT10')));
+      const useFor = await lc.$('#recordsBody [data-act="code-link"][data-id="c1"]');
+      if (useFor) {
+        await useFor.click();
+        const named = await lc.waitForFunction(() => (window.__QUERIES__ || []).some((q) => q.table === 'affiliate_codes' && q._op === 'update' && q.patch && q.patch.is_link_code === true), null, { timeout: 5000 }).then(() => true).catch(() => false);
+        R.ok('pressing it names that code for the rep\'s links', named);
+      } else {
+        R.ok('pressing it names that code for the rep\'s links', false);
+      }
+      // Pause: the code goes off at checkout and SILO records the pause, with
+      // Retire still the way to end a code for good.
+      await lc.click('#recordsBody [data-act="code-pause"][data-id="c2"]');
+      await lc.waitForFunction(() => (window.__QUERIES__ || []).some((q) => q.table === 'affiliate_codes' && q._op === 'update' && q.patch && q.patch.paused_at), null, { timeout: 5000 });
+      await lc.waitForFunction(() => (window.__EDGE_CALLS__ || []).some((c) => c.body && c.body.action === 'set_shopify_codes_active' && c.body.active === false), null, { timeout: 5000 });
+      const sent = await lc.evaluate(() => (window.__EDGE_CALLS__ || []).map((c) => c.body).filter((b) => b && b.action === 'set_shopify_codes_active').pop());
+      R.eq(sent.code_ids, ['c2'], 'pausing one code switches off that code alone in Shopify');
+      await lc.close();
     }
     if (process.env.UNIFY_SHOT) {
       const dir = process.env.UNIFY_SHOT;

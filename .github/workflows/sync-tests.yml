@@ -3202,6 +3202,27 @@ jobs:
         run: node scripts/tests/affiliate-payout-blocks-database.test.mjs
       - name: Affiliate email copy database (real PostgreSQL)
         run: node scripts/tests/affiliate-email-copy-database.test.mjs
+      # Which code a rep's links apply, and a code paused on its own. The fix
+      # is text surgery on a LIVE function definition, so the suite applies the
+      # migration twice against stand-ins and checks all three copies of the
+      # rule (SQL, edge function, Studio) agree.
+      - name: Affiliate link code and per-code pause (real PostgreSQL)
+        run: node scripts/tests/affiliate-code-link-pause-database.test.mjs
+      - name: The link-code guards, removed, must break them
+        run: |
+          set -u
+          for m in startsorder nopausefilter notrigger noindex jsstarts; do
+            out="$(LINKCODE_DB_MUTATION="$m" node scripts/tests/affiliate-code-link-pause-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'could not find its target'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
       # Today, live figures: a pulse is SQL that runs on every reader's page
       # and re-runs each time an order lands; its numbers are acted on.
       - name: Execute Today live-figure regressions

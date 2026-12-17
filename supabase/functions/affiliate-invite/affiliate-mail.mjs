@@ -360,6 +360,27 @@ ${buttons.length ? `<p style="margin:22px 0 0">${buttons.map(btn).join('')}</p>`
   return { html, text };
 }
 
+// ── Which code the links use ──────────────────────────────────────────────
+// ONE rule, kept the same in v2/affiliates/studio-core.js (linkCodeRow) and in
+// the portal feed (20261217223500), because the rep reading their link and the
+// admin reading the screen must see the same code.
+//
+// Live: active, not paused on its own, inside its own dates on the company's
+// calendar day. Among those the code the brand NAMED wins, else the most
+// recently ADDED one. Never the latest start date.
+export function pickLinkCode(codes, today) {
+  const live = (codes || []).filter((c) => c && c.status === 'active' && !c.paused_at
+    && String(c.starts_on || '') <= today && (!c.ends_on || String(c.ends_on) >= today));
+  if (!live.length) return null;
+  return live.slice().sort((a, b) => {
+    const ax = a.is_link_code ? 0 : 1; const bx = b.is_link_code ? 0 : 1;
+    if (ax !== bx) return ax - bx;
+    const ay = String(a.created_at || ''); const by = String(b.created_at || '');
+    if (ay !== by) return ay < by ? 1 : -1;   // newest added first
+    return String(a.code || '') < String(b.code || '') ? -1 : 1;
+  })[0];
+}
+
 // ── Affiliate links ───────────────────────────────────────────────────────
 // The brand's own store, through Shopify's /discount/CODE address so the
 // affiliate's code is applied at checkout, then on to the page. The UTMs ride
