@@ -156,6 +156,19 @@ window.__QUERIES__ = [];
           var a = num ? nv : String(v), b = num ? nf : String(val);
           return op === 'lt' ? a < b : op === 'gt' ? a > b : op === 'lte' ? a <= b : a >= b;
         }
+        // "col.not.in.(a,b)" / "col.not.eq.x" inside or(). NULL is never
+        // matched by not.in, as in SQL.
+        if (op === 'not') {
+          var di = String(val).indexOf('.');
+          var inner = di === -1 ? '' : String(val).slice(0, di), rest = String(val).slice(di + 1);
+          if (inner === 'in') {
+            if (v === null || v === undefined) return false;
+            // No backslashes: this source is injected from a template string.
+            var listed = rest.charAt(0) === '(' && rest.charAt(rest.length - 1) === ')' ? rest.slice(1, -1) : rest;
+            return listed.split(',').indexOf(String(v)) === -1;
+          }
+          if (inner) return !matchOne(r, col, inner, rest);
+        }
         return true;
       }
 

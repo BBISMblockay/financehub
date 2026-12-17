@@ -279,7 +279,7 @@ assert.deepEqual(out.errors, [], 'no page errors');
 assert.deepEqual(out.picker, ['All programs*', 'Starting Lineup', 'closed:Test Program'], 'All first and picked, closed program last');
 assert.deepEqual(out.segs, ['Found 2', 'Reaching out 2', 'Archive 1', 'All 5'], 'signed up is not in Discovery; the person with an open row counts once');
 assert.match(out.archiveText, /Not Fit/); assert.doesNotMatch(out.archiveText, /New One/);
-assert.deepEqual(out.tiers, ['Likely · 750+ 1', 'Check · 750+ 1', 'Under the bar', 'Reaching out 1', 'Archive 1']);
+assert.deepEqual(out.tiers, ['Likely · 750+ 1', 'Check · 750+ 1', 'Under the bar', 'Reaching out 1', 'Archive 1', 'All 4']);
 assert.equal(out.pills.length, 1);
 assert.match(out.pills[0], /^Likely 90% \| 90% sure .*city.*70% and up is Likely/);
 assert.deepEqual(out.bulk, ['Reach out', 'Not a fit', 'Not them', 'Do not contact', 'Clear']);
