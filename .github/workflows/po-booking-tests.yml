@@ -12,7 +12,10 @@ on:
       - 'v2/launch-calendar.html'
       - 'v2/v2/launch-calendar2.html'
       - 'v2/underwriting/**'
-      - 'v2/tests/browser/po-report-*.test.js'
+      - 'v2/tests/browser/po-report-arrival.test.js'
+      - 'v2/shipments.html'
+      - 'v2/shipments.css'
+      - 'v2/tests/browser/shipments-page.test.js'
       - 'supabase/migrations/*shipment_bookings*'
       - 'supabase/migrations/*receiving_write_scope*'
       - 'supabase/migrations/*po_status_write_scope*'
@@ -63,36 +66,39 @@ jobs:
             fi
           done
 
-      - name: PO Report shipment overview still behaves
-        run: node v2/tests/browser/po-report-shipments.test.js
+      # /v2/shipments.html owns shipments and bookings now. This suite is the
+      # coverage the three po-report-* suites held, against the page a person
+      # actually works in.
+      - name: The shipments page behaves
+        run: node v2/tests/browser/shipments-page.test.js
 
-      - name: PO Report bookings
-        run: node v2/tests/browser/po-report-bookings.test.js
-
-      - name: Each booking behaviour, removed one at a time, must break it
+      - name: Each shipments-page behaviour, removed one at a time, must break it
         run: |
           set -u
-          for m in own-dates no-ata no-conflict no-slip; do
+          for m in bookingdates blankqty inferred search searchassigned searchloosecontainer bookingcsv statusfilter csvsafety csvlead \
+                   csvunits csvunknown csvbookingdates csvcolumns exportfilter \
+                   emptybooking draftflags draftby draftread confirmsays modes stampco \
+                   stepwhy deeplink incomingdate incomingsamespo incomingfilename; do
             echo "--- $m ---"
-            if PO_BOOKING_MUTATION="$m" node v2/tests/browser/po-report-bookings.test.js; then
+            if SHIPMENTS_PAGE_MUTATION="$m" node v2/tests/browser/shipments-page.test.js; then
               echo "::error::mutation $m did not fail the suite -- the behaviour it removes is untested"
               exit 1
             fi
           done
 
-      # 20261117220000: a delivery a connected AI drafted, waiting for a person.
-      # Proves the variance and the AI's own doubts are on screen, that a PO
-      # status the person may not change is reported rather than swallowed, and
-      # that the tab is unchanged where the RPCs are not applied yet.
-      - name: PO Report drafted deliveries
-        run: node v2/tests/browser/po-report-drafted-receipts.test.js
+      # What stayed on PO Report once the two freight tabs became one link: the
+      # PO card's plan beside what the shipments say, and the per-PO shipment
+      # drawer, which is still the only place on that page a shipment is put on
+      # a booking.
+      - name: PO Report arrival and the shipment drawer
+        run: node v2/tests/browser/po-report-arrival.test.js
 
-      - name: Each drafted-delivery behaviour, removed one at a time, must break it
+      - name: Each arrival behaviour, removed one at a time, must break it
         run: |
           set -u
-          for m in always-visible no-variance silent-po no-source-text hard-fail no-step-card step-hard-fail step-always; do
+          for m in own-eta no-ata no-conflict no-slip no-link no-forward; do
             echo "--- $m ---"
-            if PO_RECEIPT_MUTATION="$m" node v2/tests/browser/po-report-drafted-receipts.test.js; then
+            if PO_BOOKING_MUTATION="$m" node v2/tests/browser/po-report-arrival.test.js; then
               echo "::error::mutation $m did not fail the suite -- the behaviour it removes is untested"
               exit 1
             fi
