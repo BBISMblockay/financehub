@@ -1328,6 +1328,40 @@
   }
 
   /* What a prepared card will do, shown in full before anyone presses. */
+  function beaconGmailDraft(a) {
+    var args = a.arguments;
+    if (!S.preview || a.kind !== 'tool_call' || a.tool !== 'send_message'
+      || !/^gmail$/i.test(String(a.via || '').trim()) || !args || typeof args !== 'object' || Array.isArray(args)) return null;
+    // The plain preview must not hide a send option, HTML alternative or attachment.
+    var known = ['to', 'subject', 'cc', 'bcc', 'body', 'htmlBody', 'attachments'];
+    if (Object.keys(args).some(function (key) { return known.indexOf(key) < 0; })
+      || (args.htmlBody != null && args.htmlBody !== '')
+      || (args.attachments != null && !(Array.isArray(args.attachments) && !args.attachments.length))) return null;
+    function recipient(value) {
+      if (typeof value === 'string') return value;
+      if (Array.isArray(value) && value.every(function (v) { return typeof v === 'string'; })) return value.join(', ');
+      return value == null ? '' : null;
+    }
+    var to = recipient(args.to), cc = recipient(args.cc), bcc = recipient(args.bcc);
+    if (!to || !to.trim() || cc === null || bcc === null
+      || typeof args.body !== 'string' || !args.body.trim()
+      || (args.subject != null && typeof args.subject !== 'string')) return null;
+    var sh = el('section', 'tc-sheet tc-sheet--draft tc-email-draft');
+    sh.setAttribute('aria-label', 'Gmail email preview');
+    var hd = el('dl', 'tc-email-head');
+    function field(label, value) {
+      if (!value.trim()) return;
+      hd.appendChild(el('dt', null, label));
+      hd.appendChild(el('dd', null, value));
+    }
+    field('To', to);
+    field('Subject', args.subject || '(No subject)');
+    field('Cc', cc);
+    field('Bcc', bcc);
+    sh.appendChild(hd);
+    sh.appendChild(el('div', 'tc-email-body', args.body));
+    return sh;
+  }
   function draftSheet(a) {
     var sh = el('div', 'tc-sheet tc-sheet--draft');
     var hd = el('div', 'tc-sheet-hd');
@@ -3032,30 +3066,57 @@
       box.appendChild(answer);
       if (a.previous && a.previous.length) {
         var earlier = el('details', 'tc-more tc-ask-earlier');
-        earlier.appendChild(el('summary', null, 'Earlier in this conversation'));
-        a.previous.forEach(function (m) {
-          var line = el('p');
-          line.appendChild(el('strong', null, m.role === 'user' ? 'You: ' : 'SILO: '));
-          line.appendChild(document.createTextNode(m.content.slice(0, 1000)));
-          earlier.appendChild(line);
+        var earlierLabel = el('summary');
+        earlier.appendChild(earlierLabel);
+        var opened = a.historyOpen || (a.historyOpen = { list: false, turns: Object.create(null) });
+        earlier.open = opened.list;
+        earlier.addEventListener('toggle', function () { opened.list = earlier.open; });
+        var pairs = 0;
+        a.previous.forEach(function (m, i) {
+          var reply = a.previous[i + 1];
+          if (m.role !== 'user' || !reply || reply.role !== 'assistant') return;
+          var turn = el('details', 'tc-ask-turn');
+          turn.appendChild(el('summary', null, m.content));
+          var body = el('article', 'tc-beacon-answer tc-prior-answer');
+          turn.appendChild(body);
+          function showPrior() {
+            if (!turn.open || body.hasChildNodes()) return;
+            if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(body, reply.content);
+            else body.textContent = A.plain(reply.content);
+            if (reply.content.length >= 4000) body.appendChild(el('p', 'tc-muted', 'Earlier answers are kept up to 4,000 characters.'));
+          }
+          turn.open = !!opened.turns[i];
+          showPrior();
+          turn.addEventListener('toggle', function () { opened.turns[i] = turn.open; showPrior(); });
+          earlier.appendChild(turn);
+          pairs++;
         });
-        box.appendChild(earlier);
+        if (pairs) {
+          earlierLabel.textContent = 'Earlier in this conversation (' + pairs + ')';
+          box.appendChild(earlier);
+        }
       }
     } else box.appendChild(headline(parts.lead || 'SILO answered.', parts.rest[0] && parts.rest[0].length < 220 ? parts.rest[0] : null));
     // The engine drafted something a connected tool or SILO can carry out:
     // that is the press. Otherwise the answer itself is what can be kept.
     var acts = a.res.actions || [];
-    var cardEl = null;
+    var cardEl = null, mailPreview = false;
     acts.slice(0, 1).forEach(function (act) {
       var st = a.acts['card:' + act.id];
       if (st && st.state === 'done') { box.appendChild(el('div', 'tc-done-state', '✓ ' + (st.message || 'Done.'))); return; }
       if (st && st.state === 'failed') box.appendChild(el('div', 'tc-reopened tc-reopened--bad', 'Not done: ' + st.error));
-      cardEl = draftSheet(act);
-      var lab = act.to && act.via ? 'Send from ' + act.via : 'Approve';
+      var mail = beaconGmailDraft(act);
+      mailPreview = !!mail;
+      cardEl = mail || draftSheet(act);
+      var lab = mail ? 'Send from Gmail' : (act.to && act.via ? 'Send from ' + act.via : 'Approve');
       var p = primary(st && st.state === 'running' ? 'Carrying it out…' : lab, function () { runCard(a, act); });
       if (st && st.state === 'running') p.disabled = true;
       p.appendChild(el('kbd', null, '↵'));
-      row.appendChild(p);
+      if (mail) {
+        var footer = el('div', 'tc-row tc-email-actions');
+        footer.appendChild(p);
+        mail.appendChild(footer);
+      } else row.appendChild(p);
     });
     var sql = A.pictureQuery(a.res);
     if (sql && !a.rowsError) {
@@ -3072,13 +3133,15 @@
       if (a.saved.pinned) pin.disabled = true;
       row.appendChild(pin);
     }
-    var send = ghost('Send to someone', function () {
-      var inp = S.root.querySelector('.tc-cmd input');
-      if (inp) { inp.value = 'Email this answer to '; inp.focus(); }
-    });
-    send.setAttribute('data-send', '');
-    row.appendChild(send);
-    box.appendChild(row);
+    if (!mailPreview) {
+      var send = ghost('Send to someone', function () {
+        var inp = S.root.querySelector('.tc-cmd input');
+        if (inp) { inp.value = 'Email this answer to '; inp.focus(); }
+      });
+      send.setAttribute('data-send', '');
+      row.appendChild(send);
+    }
+    if (row.children.length) box.appendChild(row);
 
     var ev = el('div', 'tc-sheet tc-sheet--story tc-sheet--ask');
     if (cardEl) ev.appendChild(cardEl);

@@ -469,8 +469,14 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
           answer: '**Online only · Dec 8–14.** Net sales were $4,500.\n\n| Channel | Net sales |\n|---|---:|\n| Online | $4,500 |',
           queries_run: [SALES_ANSWER.queries_run[0] + " and sales_channel = 'online'"] } },
         { body: { answer: 'Review your Gmail draft before sending.',
-          proposed_actions: [{ id: 'beacon-send', title: 'Send the answer', to: 'buyer@example.com',
-            subject: 'Sales summary', body: 'Online sales were $4,500.', via: 'Gmail' }] } },
+          proposed_actions: [{ id: 'beacon-send', kind: 'tool_call', tool: 'send_message', title: 'Send the answer',
+            via: 'Gmail', to: 'summary-only@example.com', subject: 'Different summary title',
+            arguments: { to: ['buyer@example.com'], cc: [], bcc: ['review@example.com'], subject: 'Sales summary',
+              body: 'Online sales were $4,500.\n\n- First line\n- Second line', attachments: [] } }] } },
+        { body: { answer: 'Review the alternate email.',
+          proposed_actions: [{ id: 'beacon-html', kind: 'tool_call', tool: 'send_message', title: 'Send HTML',
+            via: 'Gmail', arguments: { to: ['buyer@example.com'], subject: 'HTML draft',
+              body: 'Plain alternative', htmlBody: '<p>Different HTML body</p>' } }] } },
       ], 'silo-action-run': { body: { ok: true, status: 'done', message: 'Sent from Gmail' } } }
     });
     await until(inline, () => !!(window.marked && window.DOMPurify));
@@ -506,6 +512,16 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     const resumed = await inline.evaluate(() => window.__EDGE_CALLS__.find(c => c.name === 'silo-chat')?.body);
     R.ok('tab reload restored the same conversation id and original user question',
       !!originalId && resumed?.conversation_id === originalId && resumed.history?.[0]?.content === 'sales for Dec 8–14 vs prior year');
+    const earlier = inline.locator('.tc-ask-earlier');
+    R.eq(await earlier.evaluate(e => e.open), false, 'history is quiet by default');
+    await earlier.locator(':scope > summary').click();
+    const turn = earlier.locator('.tc-ask-turn').first();
+    R.eq(await turn.locator('summary').innerText(), 'sales for Dec 8–14 vs prior year');
+    R.eq(await turn.locator('.tc-prior-answer strong').count(), 0, 'collapsed turn has not rendered old answer markup');
+    await turn.locator('summary').click();
+    await turn.locator('.tc-prior-answer strong').first().waitFor();
+    R.ok('the previous answer uses the same safe renderer', await turn.locator('.tc-prior-answer table').isVisible());
+    R.eq(await turn.locator('.tc-prior-answer img, .tc-prior-answer [onerror]').count(), 0);
     R.eq(new URL(inline.url()).pathname, '/v2/today.html');
     R.eq(inline.frames().length, 1);
     // First fixture after reload is the sales answer; next is the filtered
@@ -515,8 +531,16 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await shot(inline, 'beacon-inline');
     await askIt(inline, 'send this to my email');
     await until(inline, () => !!document.querySelector('[data-ask="done"] .tc-sheet--draft'));
-    R.ok('Gmail recipient is visible on the canvas before approval',
-      (await text(inline, '[data-ask] .tc-sheet--draft')).includes('buyer@example.com'));
+    const mail = inline.getByRole('region', { name: 'Gmail email preview' });
+    R.ok('exact recipient, subject and blind copy are shown before approval',
+      (await mail.innerText()).includes('buyer@example.com') && (await mail.innerText()).includes('Sales summary')
+      && (await mail.innerText()).includes('review@example.com') && !(await mail.innerText()).includes('summary-only@example.com'));
+    const body = mail.locator('.tc-email-body');
+    R.has(await body.textContent(), '\n\n- First line\n- Second line', 'email body keeps the exact line breaks');
+    R.eq(await body.evaluate(e => getComputedStyle(e).whiteSpace), 'pre-wrap');
+    R.eq(await mail.getByRole('button', { name: /Send from Gmail/ }).count(), 1, 'approval belongs with the exact preview');
+    R.eq(await inline.locator('[data-ask] [data-send]').count(), 0, 'no competing send button');
+    await shot(inline, 'beacon-gmail-preview');
     R.eq(await inline.evaluate(() => window.__EDGE_CALLS__.filter(c => c.name === 'silo-action-run').length), 0);
     await inline.getByRole('button', { name: /Send from Gmail/ }).click();
     await until(inline, () => (document.querySelector('[data-ask] .tc-done-state')?.textContent || '').includes('Sent from Gmail'));
@@ -527,6 +551,10 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       const r = document.querySelector('.tc-canvas-submit').getBoundingClientRect();
       return r.width > 0 && r.right <= window.innerWidth && r.left >= 0;
     }));
+    await askIt(inline, 'preview the alternate email');
+    await until(inline, () => (document.querySelector('[data-ask] .tc-sheet--draft')?.textContent || '').includes('Different HTML body'));
+    R.eq(await inline.getByRole('region', { name: 'Gmail email preview' }).count(), 0, 'HTML draft remains the generic review');
+    R.eq(await inline.evaluate(() => window.__EDGE_CALLS__.filter(c => c.name === 'silo-action-run').length), 1, 'never send the fallback without a press');
     await inline.close();
 
     R.test('Beacon keeps unlabeled evidence in Show work and only charts named metrics', () => {});

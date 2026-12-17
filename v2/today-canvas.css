@@ -753,6 +753,24 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
 .tc-preview-beacon .tc-focus-ask summary:focus-visible { outline: 2px solid var(--bcn-accent); outline-offset: 2px; }
 .tc-beacon-answer { max-width: 100%; padding: 0 0 10px; line-height: 1.6; color: var(--bcn-ink); overflow-wrap: anywhere; white-space: pre-wrap; }
 .tc-beacon-answer.tc-answer--markdown { white-space: normal; }
+.tc-preview-beacon .tc-ask-earlier { margin-block: 4px 10px; }
+.tc-preview-beacon .tc-ask-turn { margin: 5px 0 0 12px; border-inline-start: 2px solid var(--bcn-accent-border); padding: 4px 0 4px 9px; }
+.tc-preview-beacon .tc-ask-turn > summary { color: var(--bcn-ink); overflow-wrap: anywhere; }
+.tc-preview-beacon .tc-ask-turn .tc-prior-answer { margin-top: 7px; padding: 0; font-size: 13.5px; }
+.tc-preview-beacon .tc-email-draft {
+  max-width: 46rem; min-width: 0; padding: 14px 16px; border-radius: 12px;
+  background: var(--bcn-surface); color: var(--bcn-ink);
+}
+.tc-preview-beacon .tc-email-head {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 12px;
+  margin: 0; padding-bottom: 10px; border-bottom: 1px solid var(--bcn-border);
+}
+.tc-preview-beacon .tc-email-head dt { color: var(--bcn-ink-2); font-weight: 600; }
+.tc-preview-beacon .tc-email-head dd { margin: 0; overflow-wrap: anywhere; }
+.tc-preview-beacon .tc-email-body { white-space: pre-wrap; overflow-wrap: anywhere; text-align: left; padding: 12px 0; line-height: 1.55; }
+.tc-preview-beacon .tc-email-actions { margin: 0; }
+.tc-preview-beacon .tc-email-actions [data-primary]:not(:disabled) { border-color: #075ca8; background: #075ca8; color: #fff; }
+.tc-preview-beacon .tc-email-actions [data-primary]:not(:disabled):hover { background: #064b8a; border-color: #064b8a; }
 .tc-beacon-answer > :first-child { margin-top: 0; }
 .tc-beacon-answer table { display: block; max-width: 100%; overflow: auto; border-collapse: collapse; }
 .tc-beacon-answer th, .tc-beacon-answer td { padding: 8px 12px; border-bottom: 1px solid var(--bcn-border); text-align: start; }
