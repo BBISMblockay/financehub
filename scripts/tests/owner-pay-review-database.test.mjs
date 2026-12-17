@@ -58,6 +58,8 @@ try {
  await db.exec(ratesMigration);await db.exec(ratesMigration);
  const participationMigration=readFileSync(new URL('../../supabase/migrations/20261217221200_owner_pay_review_benefit_participation.sql',import.meta.url),'utf8');
  await db.exec(participationMigration);await db.exec(participationMigration);
+ const decisionRevision=readFileSync(new URL('../../supabase/migrations/20261217230610_owner_pay_review_decision_revision.sql',import.meta.url),'utf8');
+ await db.exec(decisionRevision);await db.exec(decisionRevision);
  const verifier=readFileSync(new URL('../../supabase/verify_v2_schema.d/private_owner_pay_review.sql',import.meta.url),'utf8');
  assert.equal((await db.query(verifier)).rows[0].status,'OK');
  await db.exec(`
@@ -144,5 +146,17 @@ try {
  await db.exec(`update public.profiles set active_company_id='${CO}' where id='${A}'; delete from silo_pay_review.reviewers where user_id='${A}';`);
  await as('authenticated',A); await assert.rejects(open,{code:'42501'});
  await as('authenticated',B); assert.equal((await save(P,'defer',false,2,'Need documentation')).new_base,null);
+ await db.exec('reset role');
+ // Synthetic admin reset is outside the app and removes no audit snapshots.
+ await db.query('delete from silo_pay_review.decisions where cycle_id=$1 and person_id=$2',[C,P]);
+ await as('authenticated',B);
+ const cleared=(await open()).people[0];
+ assert.equal(cleared.decision,null);assert.equal(cleared.decision_revision,-3);
+ await assert.rejects(()=>save(P,'hold',true,0),{code:'40001'});
+ await assert.rejects(()=>save(P,'hold',true,3),{code:'40001'});
+ assert.equal((await save(P,'hold',true,-3,'Fresh decision')).version,4);
+ await db.exec('reset role');
+ assert.equal(await query('select count(*)::integer as value from silo_pay_review.decision_versions'),4);
+ console.log('PASS: cleared row is blank, stale tabs fail, next save appends without overwriting history');
  console.log('PASS: replay, anonymous/admin denial, strict MFA, tenant isolation, private table grants, decisions, conflicts, export audit, and revocation.');
 } finally { await db.close(); }
