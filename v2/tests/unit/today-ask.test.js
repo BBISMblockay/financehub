@@ -64,5 +64,19 @@ t('money reads as money, a null never as $0', () => {
   assert.equal(A.fmt('', 'amount'), '—');
 });
 
+t('positional evidence is never a KPI, and named zero is still a value', () => {
+  assert.equal(A.plan([[2, 0, 2, 6]], true).kind, 'unlabeled');
+  assert.equal(A.plan([{ '0': 2, '1': 0, '2': 2, '3': 6 }], true).kind, 'unlabeled');
+  assert.deepEqual(A.plan([{ '0': 2, total_spend: 0 }], true), { kind: 'figures', cols: ['total_spend'] });
+  for (const value of [[], {}, ' ', true]) assert.equal(A.num(value), null);
+});
+t('Beacon shows only explicitly labeled platform spend as a platform chart', () => {
+  const rows = [{ platform: 'Meta', spend: 500, roas: 3 }, { platform: 'TikTok', spend: 0, roas: 1 }];
+  assert.deepEqual(A.plan(rows, true), { kind: 'platform_spend', label: 'platform', value: 'spend' });
+  assert.equal(A.plan(rows).kind, 'bars');
+  assert.notEqual(A.plan([{ platform: 'A', spend: 5 }, { platform: 'A', spend: 3 }], true).kind, 'platform_spend');
+  assert.notEqual(A.plan([{ platform: 'A', spend: 5 }, { platform: 'B', spend: null }], true).kind, 'platform_spend');
+});
+
 console.log(`today-ask unit: ${pass}/${pass + fail} passed`);
 process.exit(fail ? 1 : 0);
