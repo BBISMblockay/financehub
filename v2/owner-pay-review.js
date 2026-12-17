@@ -13,7 +13,7 @@
   const labels = { hold:'Hold current pay', cpi:'Cost-of-living only', floor:'Market floor', option:'Market option',
     existing:'Confirm workbook entry', custom:'Custom base', defer:'Defer' };
   let db, review, personIndex = 0, summary = true, life = 0, busy = false;
-  let payBasisFilter = '', departmentFilter = '';
+  let payBasisFilter = '', departmentFilter = '', activeCompanyId = '', viewerProfileId = '';
 
   function wipe(message) {
     life++;
@@ -21,7 +21,7 @@
     busy = false;
     summary = true;
     personIndex = 0;
-    payBasisFilter = departmentFilter = '';
+    payBasisFilter = departmentFilter = activeCompanyId = viewerProfileId = '';
     id('review').hidden = true;
     id('step-up').hidden = true;
     id('content').replaceChildren();
@@ -141,9 +141,11 @@
       const first=ps.findIndex(p=>inReviewList(p)&&!p.decision);
       if(first>=0){personIndex=first;summary=false;show();}
     };
-    const fields=node('div',null,'opr-fields');fields.append(filter,dept,next);card.append(fields);
-    const table=node('table',null,'bcn-table'), thead=node('thead'), head=node('tr'), tbody=node('tbody');
-    ['Employee','Pay basis','Current','Proposed decision','Status'].forEach(l=>{const h=node('th',l);h.scope='col';if (l==='Employee' || l==='Pay basis' || l==='Status') h.className='bcn-th-left';head.append(h);});
+    const fields=node('div',null,'opr-fields opr-summary-fields');fields.append(filter,dept,next);card.append(fields);
+    const table=node('table',null,'bcn-table opr-roster'), thead=node('thead'), head=node('tr'), tbody=node('tbody');
+    [['Employee','left'],['Job title','left'],['Pay basis','left'],['Current','money'],['Proposed decision','money'],['Status','left']].forEach(([label,kind])=>{
+      const h=node('th',label,kind==='left'?'bcn-th-left':null);h.scope='col';head.append(h);
+    });
     thead.append(head);table.append(thead,tbody);
     const fill=()=>{
       tbody.replaceChildren();
@@ -152,13 +154,15 @@
         const row=node('tr'), who=node('td'), b=node('button',null,'bcn-btn bcn-btn--ghost opr-name');
         b.type='button';b.append(titleWithAvatar(p));b.onclick=()=>{if(!busy){personIndex=i;summary=false;show();}};
         who.append(b);
-        const roleLine=[p.position,rosterDepartment(p)].filter(Boolean).join(' · ');
-        if (roleLine) who.append(node('span',roleLine,'opr-roster-title'));
+        const position=node('td',null,'opr-roster-title');
+        const title=node('span',p.position || '—');
+        if (p.position) title.title = p.position;
+        position.append(title);
         const status=node('td');
         status.append(node('span',p.decision?labels[p.decision.choice]:'Not decided',
           'bcn-pill'+(p.decision?.choice==='defer'?' bcn-pill--accent':p.decision?' bcn-pill--pos':'')));
-        row.append(who,node('td',p.basis==='salary'?'Salary':'Hourly'),node('td',money(p,p.base)),
-          node('td',money(p,p.decision?.new_base)),status);
+        row.append(who,position,node('td',p.basis==='salary'?'Salary':'Hourly'),node('td',money(p,p.base),'bcn-num opr-roster-money'),
+          node('td',money(p,p.decision?.new_base),'bcn-num opr-roster-money'),status);
         tbody.append(row);
       });
     };
@@ -169,7 +173,7 @@
       fill();
       if (!tbody.children.length) {
         const row=node('tr'), empty=node('td','No people match these filters.');
-        empty.colSpan=5;row.append(empty);tbody.append(row);
+        empty.colSpan=6;row.append(empty);tbody.append(row);
       }
     };
     filter.onchange=dept.onchange=updateList;updateList();
@@ -182,7 +186,7 @@
     const keys = new Map([
       ['review band',''], ['match basis','Match basis'], ['paycom location','Paycom location'],
       ['workbook notes','Job notes'], ['job notes','Job notes'], ['market geography','Market geography'],
-      ['market occupation','Market occupation'], ['125% of p50','125% of P50'],
+      ['market occupation','Market research job title'], ['market research job title','Market research job title'], ['125% of p50','125% of P50'],
       ['phase 1 increase','Phase 1 increase'], ['optional phase 2 increase','Optional Phase 2 increase'],
       ['cpi rate','CPI rate'], ['source','Source'], ['department','Department']
     ]);
@@ -244,7 +248,7 @@
       }
       support.append(section);
     }
-    facts('Benchmark match',['Match basis','Paycom location','Market occupation','Market geography']);
+    facts('Benchmark match',['Market research job title','Match basis','Paycom location','Market geography']);
     const notes = fields.get('Job notes');
     const more = [...(notes ? [notes] : []),...extra];
     if (more.length) {
@@ -254,6 +258,38 @@
     }
     facts('Pay planning context',['Policy target','125% of P50','CPI rate','Phase 1 increase','Optional Phase 2 increase']);
     if (fields.get('Source')) support.append(node('p','Source: '+fields.get('Source'),'opr-support-source opr-muted'));
+  }
+  const reviewIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+  async function lastFinishedReview(client, company, profile, name) {
+    if (!reviewIdPattern.test(company) || !reviewIdPattern.test(profile) || !name) return null;
+    // Exact names are not safe to resolve if the employee directory hides
+    // possible duplicates. Require the same full-directory role as Team
+    // Reviews; all reads here still run under the caller's existing RLS.
+    const role = await client.from('profiles').select('role').eq('id',profile).maybeSingle();
+    if (role.error || !['owner','executive'].includes(String(role.data?.role||'').toLowerCase())) return null;
+    const exact = String(name).trim().replace(/[\\%_]/g, '\\$&');
+    if (!exact) return null;
+    const employees = await client.from('employees').select('id').eq('company_entity_id',company).ilike('name',exact).limit(2);
+    if (employees.error || employees.data?.length !== 1 || !reviewIdPattern.test(employees.data[0].id)) return null;
+    const latest = await client.from('reviews').select('id').eq('company_entity_id',company)
+      .eq('employee_id',employees.data[0].id).eq('status','finished')
+      .order('employee_signed_at',{ascending:false,nullsFirst:false})
+      .order('updated_at',{ascending:false}).order('id',{ascending:false}).limit(1).maybeSingle();
+    return !latest.error && reviewIdPattern.test(latest.data?.id || '') ? latest.data.id : null;
+  }
+  async function appendLastReview(p, support) {
+    const ticket=life;
+    try {
+      const linkId=await lastFinishedReview(db,activeCompanyId,viewerProfileId,p.name);
+      if (!linkId || ticket!==life || !support.isConnected) return;
+      const section=node('section',null,'opr-support-section');
+      const link=node('a','Open latest finished review','bcn-btn');
+      link.href='/v2/review-editor.html?id='+encodeURIComponent(linkId);
+      link.target='_blank';
+      link.rel='noopener noreferrer';
+      section.append(node('h4','Performance review'),link);
+      support.append(section);
+    } catch (_) { /* optional: don't make compensation depend on review lookup */ }
   }
   function field(form,label,input) {const l=node('label',label,'opr-label');l.append(input);form.append(l);}
   function drawPerson(out) {
@@ -324,6 +360,7 @@
     drawSupport(p,support);
     card.append(nav);
     out.append(card);
+    appendLastReview(p,support);
   }
   function csvCell(v) {
     let s=String(v??'');if (typeof v==='string'&&/^\s*[=+@-]/.test(s))s="'"+s;
@@ -361,8 +398,10 @@
         else text('gate','Set up two-step verification in your SILO account settings, then reopen this link.');
         return;
       }
-      await cfg.ensureActiveCompany?.(db);
+      const company = await cfg.ensureActiveCompany?.(db);
       if(ticket!==life)return;
+      activeCompanyId=String(company?.id || '');
+      viewerProfileId=String(session.user?.id || '');
       const result=await db.rpc('owner_pay_review_open',{p_cycle:cycle});
       if(ticket!==life)return;
       if(result.error || !Array.isArray(result.data?.people)){text('gate','This review is unavailable to your account in the active workspace.');return;}
