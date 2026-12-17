@@ -211,6 +211,16 @@ const emit = (page) => page.evaluate((co) => window.__EMIT__('silo_today_events'
     const band = await page.$('.tc-pulse--stale');
     R.ok('the band is there, marked stale', !!band);
     R.eq(band ? (await band.textContent()).trim() : '', 'Could not be read just now.', 'no figures, and no claim of last figures');
+    R.test('the opt-in canvas keeps live figures with the full ring closed', () => {});
+    const preview = await suite.open('/v2/today.html?canvas=beacon', TABLES,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS } });
+    R.eq((await figs(preview)).join('|'), '$130,969|2,156|$113,913|—');
+    R.ok('overlay starts closed', await preview.evaluate(() => !document.querySelector('#tc-beacon-map').open));
+    await preview.evaluate(() => { window.__SALE__ = 1; });
+    await emit(preview);
+    await preview.waitForFunction(() => document.querySelector('[data-pulse]').textContent.includes('$131,183'));
+    R.eq((await figs(preview)).join('|'), '$131,183|2,159|$113,913|—', 'same subscribed totals, live in the preview');
+    await preview.close();
   } catch (err) {
     R.ok('suite ran without throwing', false, err && err.stack);
   } finally {

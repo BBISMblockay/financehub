@@ -2378,6 +2378,24 @@
     // check answers, absence proves nothing.
     var hold = S.mode === 'story' && S.cur && pending && !list.some(function (e) { return e.check.check_key === S.cur; });
     if (RING()) RING().draw(ringModel());
+    if (S.preview) {
+      var busy = !!(S.ask && S.ask.phase === 'reading');
+      var mark = S.root.querySelector('[data-canvas-map] .tc-mini-ring');
+      if (mark) {
+        mark.classList.toggle('tc-mini-ring--busy', busy);
+        if (S.logo && !mark.querySelector('img')) {
+          var logo = el('img');
+          logo.alt = '';
+          logo.referrerPolicy = 'no-referrer';
+          logo.src = S.logo;
+          mark.textContent = '';
+          mark.appendChild(logo);
+          logo.addEventListener('error', function () { mark.textContent = 'S'; }, { once: true });
+        }
+      }
+      var cmdMark = S.root.querySelector('.tc-cmd .tc-mini-ring');
+      if (cmdMark) cmdMark.classList.toggle('tc-mini-ring--busy', busy);
+    }
     if (hold) return;
 
     var id, node;
@@ -2409,6 +2427,10 @@
     // The split between the ring and the work moves with what is shown: a
     // story's evidence takes room from the ring, a hand-off gives it back.
     stage.setAttribute('data-weight', /^(gap|empty)/.test(id) ? 'map' : /^area:/.test(id) ? 'even' : 'work');
+    if (S.preview) {
+      var greet = S.root.querySelector('[data-canvas-greeting]');
+      if (greet) greet.hidden = !/^(story:|empty$)/.test(id) || !!S.drill;
+    }
     var keepScroll = head.firstChild && head.getAttribute('data-id') === id ? head.scrollTop : 0;
     head.textContent = '';
     if (S.lastId !== id) node.classList.add('tc-swap');
@@ -2533,7 +2555,8 @@
     S.ask = a;
     if (d) { d.ask = a; d.narrow = null; render(); }
     else go('ask', null);
-    sweep(a);
+    // The preview gets an activity indicator, not a pretend per-area read.
+    if (!S.preview) sweep(a);
     ASK().send({ db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
       question: asked, history: S.askLog.slice(-ASK_TURNS), cancelled: function () { return S.ask !== a; } })
       .then(function (res) { if (res && S.ask === a) return answered(a, res, asked); })
@@ -2581,7 +2604,7 @@
     a.res = res;
     if (!res.ok) { a.phase = 'failed'; render(); return; }
     S.askLog.push({ role: 'user', content: asked }, { role: 'assistant', content: res.answer.slice(0, 4000) });
-    a.lit = areasRead(res.queries);
+    a.lit = areasRead(S.preview ? (res.good || []).map(function (i) { return res.queries[i]; }) : res.queries);
     a.phase = 'done';
     var sql = ASK().pictureQuery(res);
     if (sql) {
@@ -2748,8 +2771,9 @@
     if (a.phase === 'reading') {
       box.appendChild(el('h2', 'tc-headline tc-shimmer', 'SILO is reading the business…'));
       var sh = el('div', 'tc-sheet tc-sheet--busy');
-      sh.appendChild(el('span', 'tc-spin'));
-      sh.appendChild(el('span', null, 'Asking across ' + S.areas.length + ' areas. Answers that run deep take a minute.'));
+      sh.appendChild(S.preview ? miniRing(true) : el('span', 'tc-spin'));
+      sh.appendChild(el('span', null, S.preview ? 'Checking sources for this question…'
+        : 'Asking across ' + S.areas.length + ' areas. Answers that run deep take a minute.'));
       box.appendChild(sh);
       row.appendChild(ghost('Stop', function () { S.ask = null; go('story', null); }));
       box.appendChild(row);
@@ -3056,11 +3080,21 @@
     if (!wrap) return;
     if (window.innerWidth <= 760) { wrap.style.height = ''; return; }
     var top = wrap.getBoundingClientRect().top + window.scrollY;
+    if (S.preview) { wrap.style.height = Math.max(390, window.innerHeight - top) + 'px'; return; }
     wrap.style.height = Math.max(600, window.innerHeight - top) + 'px';
+  }
+
+  function miniRing(busy) {
+    var m = el('span', 'tc-mini-ring' + (busy ? ' tc-mini-ring--busy' : ''), 'S');
+    m.setAttribute('aria-hidden', 'true');
+    return m;
   }
 
   function shell(root) {
     root.textContent = '';
+    root.classList.toggle('tc-preview-beacon', S.preview);
+    var mapDialog = null;
+    var mapOpen = null;
     var bar = el('div', 'tc-bar-top');
     var left = el('div', 'tc-bar-l');
     var liveEl = el('div', 'tc-live');
@@ -3109,14 +3143,63 @@
     });
     right.appendChild(db);
     right.appendChild(pop);
+    if (S.preview && RING()) {
+      mapOpen = el('button', 'tc-map-open');
+      mapOpen.type = 'button';
+      mapOpen.setAttribute('data-canvas-map', '');
+      mapOpen.setAttribute('aria-label', 'Open business loop');
+      mapOpen.setAttribute('aria-haspopup', 'dialog');
+      mapOpen.setAttribute('aria-controls', 'tc-beacon-map');
+      mapOpen.setAttribute('aria-expanded', 'false');
+      mapOpen.title = 'Business loop';
+      mapOpen.appendChild(miniRing(false));
+      right.appendChild(mapOpen);
+    }
     bar.appendChild(right);
     root.appendChild(bar);
+
+    if (S.preview) {
+      var greet = el('h2', 'tc-canvas-greeting', S.firstName ? 'Hello, ' + S.firstName : 'Hello');
+      greet.setAttribute('data-canvas-greeting', '');
+      root.appendChild(greet);
+    }
 
     var stage = el('div', 'tc-field');
     stage.setAttribute('data-stage', '');
     var ring = el('div', 'tc-ringhost');
     ring.setAttribute('data-ring', '');
-    stage.appendChild(ring);
+    if (mapOpen) {
+      mapDialog = el('dialog', 'tc-map-dialog');
+      mapDialog.id = 'tc-beacon-map';
+      mapDialog.setAttribute('aria-labelledby', 'tc-beacon-map-title');
+      var mapHead = el('div', 'tc-map-head');
+      var mapTitle = el('h2', null, 'Business loop');
+      mapTitle.id = 'tc-beacon-map-title';
+      var close = el('button', 'bcn-btn bcn-btn--ghost', 'Close');
+      close.type = 'button';
+      close.autofocus = true;
+      close.setAttribute('data-canvas-map-close', '');
+      close.addEventListener('click', function () { mapDialog.close(); });
+      mapHead.appendChild(mapTitle);
+      mapHead.appendChild(close);
+      mapDialog.appendChild(mapHead);
+      mapDialog.appendChild(ring);
+      root.appendChild(mapDialog);
+      mapOpen.addEventListener('click', function () {
+        if (mapDialog.open) return;
+        mapDialog.showModal();
+        mapOpen.setAttribute('aria-expanded', 'true');
+        close.focus({ preventScroll: true });
+        // The map was display:none while closed. Recompute its geometry
+        // without rebuilding the canvas or running an Ask.
+        RING().draw(ringModel());
+      });
+      mapDialog.addEventListener('close', function () {
+        if (mapDialog.open) return;
+        mapOpen.setAttribute('aria-expanded', 'false');
+        mapOpen.focus({ preventScroll: true });
+      });
+    } else stage.appendChild(ring);
     var focus = el('main', 'tc-focus');
     focus.setAttribute('data-head', '');
     focus.setAttribute('aria-live', 'polite');
@@ -3132,6 +3215,7 @@
     bottom.appendChild(now);
     var form = el('form', 'tc-cmd');
     form.setAttribute('role', 'search');
+    if (S.preview) form.appendChild(miniRing(false));
     var input = el('input');
     input.type = 'text';
     input.name = 'q';
@@ -3139,6 +3223,12 @@
     input.setAttribute('aria-label', 'Ask SILO');
     input.autocomplete = 'off';
     form.appendChild(input);
+    if (S.preview) {
+      var send = el('button', 'tc-canvas-submit bcn-btn bcn-btn--dark', '↑');
+      send.type = 'submit';
+      send.setAttribute('aria-label', 'Ask SILO');
+      form.appendChild(send);
+    }
     var kb = el('button', 'tc-cmd-k', /Mac|iP/.test(navigator.platform || '') ? '⌘K' : 'Ctrl K');
     kb.type = 'button';
     kb.setAttribute('data-pal-open', '');
@@ -3184,13 +3274,16 @@
     root.appendChild(banners);
     if (RING()) {
       RING().mount(ring, {
-        onArea: pressArea,
-        onGap: function (k) { go('gap', k); },
+        onArea: function (k) { if (mapDialog && mapDialog.open) mapDialog.close(); pressArea(k); },
+        onGap: function (k) { if (mapDialog && mapDialog.open) mapDialog.close(); go('gap', k); },
       });
     }
     if (LOOP()) LOOP().bannersMount(banners, S.company && S.company.id, function (key) { go('story', key); });
 
     document.addEventListener('keydown', function (ev) {
+      // The native dialog handles Escape and traps focus. Do not run
+      // Today's shortcuts behind it (Escape otherwise resets the drill).
+      if (mapDialog && mapDialog.open) return;
       if ((ev.metaKey || ev.ctrlKey) && String(ev.key).toLowerCase() === 'k') { ev.preventDefault(); palOpen(true); return; }
       var palEl = S.root.querySelector('[data-pal]');
       if (palEl && !palEl.hidden) { if (ev.key === 'Escape') { ev.preventDefault(); palOpen(false); } return; }
@@ -3252,9 +3345,15 @@
     S.functionsUrl = String(opts.functionsUrl || '').replace(/\/$/, '');
     S.anonKey = String(opts.anonKey || '');
     S.root = document.getElementById('tc-root');
+    S.preview = opts.beaconPreview === true
+      && typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function';
+    S.firstName = S.preview ? String(opts.profileName || '').trim().split(/\s+/)[0].slice(0, 32) : '';
     try {
       var u = await S.db.auth.getUser();
-      S.userId = u && u.data && u.data.user ? u.data.user.id : null;
+      var user = u && u.data && u.data.user;
+      S.userId = user ? user.id : null;
+      var m = user && user.user_metadata || {};
+      if (S.preview && !S.firstName) S.firstName = String(m.given_name || m.full_name || m.name || '').trim().split(/\s+/)[0].slice(0, 32);
     } catch (e) { S.userId = null; }
     shell(S.root);
     fit();
