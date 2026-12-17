@@ -889,6 +889,9 @@ test('Affiliate tracking and payout eligibility reach ordinary Ask SILO and Beac
     has(sys, 'Affiliate Studio is native SILO data', 'native feature, not a connector');
     has(sys, 'A missing watcher says nothing about feature availability', 'watching is not availability');
     has(sys, 'affiliate_commission_ledger', 'read native ledger');
+    has(sys, 'Exclude programs whose reporting_test_only is true from every live metric', 'test history is opt-in');
+    has(sys, 'Do not exclude an ordinary closed program solely because it is closed', 'real closed liabilities remain in scope');
+    has(sys, 'An attribution subtotal, a positive commission rate, an eligible base, or a gap between sales and accruals is not a payable balance', 'no liability from attribution');
     has(sys, 'never substitute all Shopify discount codes for affiliate codes', 'no site-wide coupon proxy');
     has(sys, 'Leave code-only redemptions out of journey counts', 'redemptions do not manufacture journeys');
     has(sys, 'program\'s link-credit settings separately', 'link usage is not payout credit');

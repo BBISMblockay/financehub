@@ -1809,3 +1809,15 @@ export function sortRowsBy(rows, key, dir) {
     return x < y ? -dir : x > y ? dir : i - j;
   }).map(([r]) => r);
 }
+
+// Reporting only. Never use this scope to change a payout queue or ledger.
+export function affiliateReportingScope(programs, data, includeTestHistory = false) {
+  const excluded = new Set(includeTestHistory ? [] : programs.filter((p) =>
+    p.status === 'closed' && p.reporting_test_only === true).map((p) => p.id));
+  if (!excluded.size) return { programs, data };
+  const report = { ...data };
+  for (const [key, rows] of Object.entries(data || {})) {
+    if (Array.isArray(rows)) report[key] = rows.filter((row) => !excluded.has(row?.program_id));
+  }
+  return { programs: programs.filter((p) => !excluded.has(p.id)), data: data ? report : data };
+}

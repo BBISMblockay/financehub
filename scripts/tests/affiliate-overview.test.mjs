@@ -231,4 +231,21 @@ await t('owed keeps a negative adjustment and ignores other currencies', () => {
   assert.equal(C.ovUnpaid(BAL, 'CAD'), 9999);
 });
 
+await t('live reporting omits explicitly marked closed test history, without changing the source ledger', () => {
+  const programs = [
+    { id: 't', status: 'closed', reporting_test_only: true },
+    { id: 'c', status: 'closed' },
+    { id: 'l', status: 'active', reporting_test_only: false },
+  ];
+  const rows = programs.map((p) => ({ program_id: p.id, currency: 'USD', earned_cents: 441, paid_cents: 0 }));
+  const data = { balances: rows, ovLedger: rows, ovAttributions: rows, healthByProgram: rows, codes: rows, payouts: rows, missing: null };
+  const live = C.affiliateReportingScope(programs, data);
+  assert.deepEqual(live.programs.map((p) => p.id), ['c', 'l']);
+  for (const key of Object.keys(data).filter((k) => k !== 'missing')) assert.deepEqual(live.data[key], rows.slice(1));
+  assert.equal(live.data.missing, null);
+  assert.equal(C.ovUnpaid(live.data.balances, 'USD'), 882);
+  assert.equal(C.ovUnpaid(data.balances, 'USD'), 1323);
+  assert.deepEqual(C.affiliateReportingScope(programs, data, true), { programs, data });
+});
+
 console.log(`\n1..${n}`);
