@@ -32,7 +32,24 @@ assert.deepEqual(clickIds('https://s.test/p?GCLID=1&utm_source=google'),{gclid:'
 assert.deepEqual(clickIds('https://s.test/p?gbraid=1'),{gbraid:'present'});
 assert.deepEqual(clickIds('https://s.test/p?wbraid=1&msclkid=2'),{wbraid:'present',msclkid:'present'});
 assert.deepEqual(clickIds('https://s.test/p?ScCid=7&gclid=a'),{sccid:'present',gclid:'present'},'a URL carrying two keeps both');
+const truncatedAtSnapId = 'https://s.test/p?other=' + 'x'.repeat(225) + '&ScCid=';
+assert.equal(truncatedAtSnapId.length, 255, 'fixture ends at the order landing cutoff');
+for (const url of ['https://s.test/p?ScCid', 'https://s.test/p?ScCid=', 'https://s.test/p?sccid=%20%09', truncatedAtSnapId]) {
+  assert.deepEqual(landingEvidence(url).tracking, {}, 'without a value there is no Snap order evidence');
+  assert.equal(clickIds(url), undefined, 'without a value there is no Snap visit evidence');
+}
+assert.deepEqual(clickIds('https://s.test/p?ScCid=%20&sccid=abc'), {sccid:'present'},'one usable Snap id is enough');
 // fbclid is deliberately absent: Meta sets it on ANY link click, organic posts included.
+assert.deepEqual(clickIds('https://s.test/p?ttclid=abc'),{ttclid:'present'},'TikTok ad clicks carry ttclid');
+assert.deepEqual(clickIds('https://s.test/p?TTCLID=abc'),{ttclid:'present'},'case folded like the rest');
+assert.deepEqual(landingEvidence('https://s.test/p?TTCLID=abc').tracking,{ttclid:'present'},'and the order-level copy keeps it too');
+const truncatedAtTikTokId = 'https://s.test/p?other=' + 'x'.repeat(224) + '&ttclid=';
+assert.equal(truncatedAtTikTokId.length, 255, 'fixture ends exactly at Shopify’s 255-character cutoff');
+for (const url of ['https://s.test/p?ttclid', 'https://s.test/p?ttclid=', 'https://s.test/p?TTCLID=%20%09', truncatedAtTikTokId]) {
+  assert.equal(clickIds(url), undefined, 'without a value there is no visit evidence');
+  assert.deepEqual(landingEvidence(url).tracking, {}, 'without a value there is no order evidence');
+}
+assert.deepEqual(clickIds('https://s.test/p?ttclid=&TTCLID=abc'), {ttclid:'present'}, 'one usable id is enough');
 assert.equal(clickIds('https://s.test/p?fbclid=x'),undefined,'fbclid is not a paid click id');
 assert.equal(clickIds('https://s.test/p'),undefined);
 assert.equal(clickIds(''),undefined);

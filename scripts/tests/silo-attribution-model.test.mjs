@@ -289,6 +289,81 @@ console.log('Klaviyo channel checks passed');
     assert.equal(a.visit_id,'v2');
     assert.equal(a.evidence_type,'shopify_journey');
   }
+  // TIKTOK'S OWN CLICK ID. Measured before this was built: `ttclid` appeared zero times in 16,418
+  // orders of stored evidence, because nothing kept it -- while 23% of those orders carry a
+  // landing URL Shopify truncated at 255 characters, which is where the UTMs live. That is the
+  // shape of TikTok's $155k of 30-day spend against 235 credited orders.
+  {
+    assert.deepEqual(clickIds('https://s.test/p?TTCLID=abc'),{ttclid:'present'},'case folded, value dropped');
+    assert.equal(classify({utmParameters:{},clicks:{ttclid:'present'}}).channel,'TikTok Ads');
+    // The case this exists for: TikTok's in-app browser sends the referrer but the tags are gone,
+    // so without the click id the visit is `TikTok Social — Unspecified` and carries no ad money.
+    // That referral rule sits BELOW the click ids, which is what makes the id decide.
+    assert.equal(classify({utmParameters:{},referrerUrl:'https://www.tiktok.com/',clicks:{ttclid:'present'}}).channel,
+      'TikTok Ads','a referral WITH the click id is the ad click, not unspecified social');
+    assert.equal(classify({utmParameters:{},referrerUrl:'https://www.tiktok.com/'}).channel,
+      'TikTok Social — Unspecified','and without it nothing has changed');
+    // Its own tag with the medium dropped is still its click; another platform's tag is not.
+    assert.equal(classify({utmParameters:{source:'tiktok'},clicks:{ttclid:'present'}}).channel,'TikTok Ads');
+    assert.equal(classify({utmParameters:{source:'tiktok_ads'},clicks:{ttclid:'present'}}).channel,'TikTok Ads');
+    assert.equal(classify({utmParameters:{source:'tiktok-ads'},clicks:{ttclid:'present'}}).channel,'TikTok Ads',
+      'a hand-tagged link spells it tiktok-ads as readily as tiktok, and the click id proves the ad');
+    assert.equal(classify({utmParameters:{source:'tik-tok'},clicks:{ttclid:'present'}}).channel,'TikTok Ads',
+      'and the brand itself is hyphenated as often as it is not');
+    // Another platform's tag keeps the visit. NOT a Meta paid UTM, which the explicit Meta rule
+    // settles long before the click ids are read -- an assertion like that passes with this whole
+    // rule deleted, which is what review cycle 1 caught. These reach the `own()` guard itself.
+    assert.equal(classify({utmParameters:{source:'snapchat'},clicks:{ttclid:'present'}}).channel,
+      'Other Tagged','another platform\'s tag is not TikTok\'s click');
+    assert.equal(classify({utmParameters:{source:'partnerstack'},clicks:{ttclid:'present'}}).channel,
+      'Other Tagged','and nor is a source with no rule of its own');
+    // A later TikTok click after an earlier Meta touch, which is the whole reason the ids sit on
+    // the VISIT: `allocateCredit()` applies the order's own landing evidence only to a journey of
+    // one visit, so an order-level id alone would leave this crediting Meta.
+    const meta={id:'v1',occurredAt:'2026-11-01T10:00:00Z',landingPage:'https://shop.test/a',utmParameters:{source:'facebook',medium:'paid_social'},__typename:'CustomerVisit'};
+    const tt={id:'v2',occurredAt:'2026-11-02T10:00:00Z',landingPage:'https://shop.test/b',utmParameters:{},clicks:{ttclid:'present'},__typename:'CustomerVisit'};
+    const order={id:'gid://shopify/Order/12',name:'#12',createdAt:'2026-11-02T12:00:00Z',sourceName:'web',
+      customerJourneySummary:{ready:true,firstVisit:meta,lastVisit:tt,moments:{nodes:[meta,tt],pageInfo:{hasNextPage:false}}}};
+    const later=allocate(order,{landing_path:'/b',tracking:{}});
+    assert.equal(later.channel,'TikTok Ads');
+    assert.equal(later.visit_id,'v2');
+    // And the ORDER's own landing evidence credits it where Shopify captured no visit at all,
+    // the same backstop Snapchat's id has.
+    const none={...order,customerJourneySummary:{ready:true,firstVisit:null,lastVisit:null,moments:{nodes:[],pageInfo:{hasNextPage:false}}}};
+    const fallback=allocate(none,{landing_path:'/b',tracking:{ttclid:'present'}});
+    assert.equal(fallback.channel,'TikTok Ads');
+    assert.equal(fallback.evidence_type,'order_landing_first_touch');
+    // Below Google and Meta there too: a link carrying two ids was the other platform's click.
+    assert.equal(allocate(none,{landing_path:'/b',tracking:{ttclid:'present',gclid:'present'}}).channel,'Google Ads');
+    // AND the order-level rule carries the visit rule's source guard. The Meta branch above it
+    // fires only where an ad identifier rides along, so a landing URL tagged for Meta that also
+    // carried a `ttclid` charged TikTok's row for Meta's click until review cycle 1 ran this.
+    assert.equal(allocate(none,{landing_path:'/b',tracking:{utm_source:'facebook',utm_medium:'paid_social',ttclid:'present'}}).channel,
+      'Meta Ads','a Meta-tagged landing URL is Meta\'s click, click id or not');
+    assert.equal(allocate(none,{landing_path:'/b',tracking:{utm_source:'snapchat',utm_medium:'paid_social',ttclid:'present'}}).channel,
+      'Snapchat Ads','and so is any other platform\'s');
+    assert.equal(allocate(none,{landing_path:'/b',tracking:{utm_source:'tiktok-ads',ttclid:'present'}}).channel,
+      'TikTok Ads','its own tag with the medium dropped is still its click, here too');
+    // The single-visit upgrade: a visit from TikTok's in-app browser sends the referrer but no
+    // tags, so it classifies `TikTok Social — Unspecified` and carried no ad money -- and that
+    // channel was not in the allowlist that lets the ORDER's landing evidence rescue it.
+    const stripped={id:'v1',occurredAt:'2026-11-02T10:00:00Z',landingPage:'https://shop.test/b',referrerUrl:'https://www.tiktok.com/',utmParameters:{},__typename:'CustomerVisit'};
+    const one={...order,customerJourneySummary:{ready:true,firstVisit:stripped,lastVisit:stripped,moments:{nodes:[stripped],pageInfo:{hasNextPage:false}}}};
+    assert.equal(allocate(one,{landing_path:'/b',tracking:{}}).channel,'TikTok Social — Unspecified','unchanged with nothing to read');
+    const upgraded=allocate(one,{landing_path:'/b',tracking:{ttclid:'present'}});
+    assert.equal(upgraded.channel,'TikTok Ads');
+    assert.equal(upgraded.evidence_type,'single_visit_plus_order_landing');
+    // But ONLY by TikTok's own click id. A channel that names a platform is a timestamped reading,
+    // and a matching path does not establish that the order's landing evidence belongs to this
+    // visit -- so another platform's raw evidence on the same path must not take the visit.
+    const crossed=allocate(one,{landing_path:'/b',tracking:{gclid:'present'}});
+    assert.equal(crossed.channel,'TikTok Social — Unspecified','a Google landing on the same path is a coincidence, not this visit');
+    assert.equal(crossed.evidence_type,'shopify_journey');
+    const paidUtmOnly=allocate(one,{landing_path:'/b',tracking:{utm_source:'tiktok',utm_medium:'paid_social'}});
+    assert.equal(paidUtmOnly.channel,'TikTok Social — Unspecified','a paid UTM on the same path is first-touch, not this click');
+    assert.equal(paidUtmOnly.evidence_type,'shopify_journey');
+    assert.equal(allocate(one,{landing_path:'/b',tracking:{sccid:'present'}}).channel,'TikTok Social — Unspecified','Snapchat click evidence is not TikTok evidence');
+  }
   // THE SINGLE-VISIT SNAPCHAT RESCUE. Snap's in-app browser sends the referrer, so a tag-stripped
   // ad click classifies `Snapchat Social — Unspecified` -- which was not in the list of channels
   // the order's own landing evidence may upgrade, so an order whose landing carried `ScCid` still
@@ -305,8 +380,20 @@ console.log('Klaviyo channel checks passed');
     // matching path does not establish that the order's landing evidence belongs to this visit.
     const crossed=allocate(order,{landing_path:'/b',tracking:{gclid:'present'}});
     assert.equal(crossed.channel,'Snapchat Social — Unspecified','a Google landing on the same path is a coincidence, not this visit');
+    assert.equal(allocate(order,{landing_path:'/b',tracking:{ttclid:'present'}}).channel,'Snapchat Social — Unspecified','TikTok click evidence is not Snapchat evidence');
     assert.equal(crossed.evidence_type,'shopify_journey');
     assert.equal(upgraded.model_version,'silo-last-non-direct-v1.7','the stored allocation records WHICH rules credited it, so this moves with them');
+    // A raw click ID on a URL explicitly tagged for another platform must not replace the
+    // timestamped Snapchat referral. This is the same source guard as on the visit.
+    const none={...order,customerJourneySummary:{ready:true,firstVisit:null,lastVisit:null,moments:{nodes:[],pageInfo:{hasNextPage:false}}}};
+    for(const [source,channel] of [['facebook','Meta Ads'],['tiktok','TikTok Ads']]) {
+      const tracking={utm_source:source,utm_medium:'paid_social',sccid:'present'};
+      assert.equal(allocate(none,{landing_path:'/b',tracking}).channel,channel,'the explicitly tagged campaign keeps its click');
+      assert.equal(allocate(order,{landing_path:'/b',tracking}).channel,'Snapchat Social — Unspecified','another paid platform cannot rescue a timestamped Snap referral');
+    }
+    assert.equal(allocate(none,{landing_path:'/b',tracking:{utm_source:'snapchat-ads',sccid:'present'}}).channel,
+      'Snapchat Ads','Snapchat’s own source tag can still use its click id with no medium');
+
     // A paid UTM alone does NOT rescue. It is a first-touch tag that an earlier, differently-timed
     // Snap landing on the same product path would carry just as well; only `ScCid`, which rides on
     // the destination URL of the click that landed here, makes the evidence this visit's.

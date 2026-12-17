@@ -4,13 +4,22 @@
 // twin of the gap #1770 closes for TikTok, found while reviewing it. Snap's in-app browser OFTEN
 // sends no referrer, and such a visit is `Direct` and was always rescued; this is the measured
 // remainder where Shopify did record `snapchat.com` as the visit's referrer or source and the
-// tags were lost -- 6 such orders in the window measured 2026-12-16. The number skips ahead of
-// #1770 (v1.6, TikTok's click id), open beside this one, so that no merge order moves the version
-// backwards; nothing branches on the string, it is a record of which rules produced a stored
-// allocation, which is the whole reason it moves with them.
+// tags were lost -- 6 such orders in the window measured 2026-12-16. This layers on v1.6.
+//
+// v1.6 (2026-12-16): TikTok's `ttclid` joins the click ids a visit carries, so a TikTok ad click
+// whose UTMs fell off the end of a truncated landing URL is paid evidence instead of nothing.
+// Measured before building it: `ttclid` appeared ZERO times in 16,418 orders of stored evidence
+// over a fortnight -- not because TikTok does not send it, but because nothing kept it -- while
+// 23% of those orders carry a landing URL Shopify truncated.
+//
+// Nothing branches on the version string; it is a record of which rules produced a stored
+// allocation.
 //
 // v1.5 (2026-12-16): ChatGPT is TWO channels, `ChatGPT Paid` and `ChatGPT Organic`, never one --
-// traffic that used to land on `Other Tagged` and, for an ad, on `Paid — Other`.
+// traffic that used to land on `Other Tagged` and, for an ad, on `Paid — Other`. That record is
+// the whole reason the version moves with the rules: the SAME stored visit gives a different
+// channel before and after such a change, and a reconciliation that saw one version on both could
+// not tell which rules produced which number.
 //
 // v1.4 (2026-12-16): Snapchat classifies as its own channel, and each VISIT carries the paid
 // click ids off its own landing page -- which is the only copy of them Shopify does not truncate.
@@ -79,6 +88,7 @@ export function classify(v, {ownHosts=[]}={}) {
     if(c.gclid||c.gbraid||c.wbraid){if(own(/^(google|googleads|google_ads|adwords)$/))return result('Google Ads','Google click identifier on the visit');}
     if(c.msclkid&&own(/^(bing|microsoft|microsoftads)$/))return result('Microsoft Ads','Microsoft click identifier on the visit');
     if(c.sccid&&own(/^(snapchat|snap)([-_]?ads)?$/))return result('Snapchat Ads','Snapchat click identifier on the visit');
+    if(c.ttclid&&own(/^(tiktok|tik[-_]?tok)([-_]?ads)?$/))return result('TikTok Ads','TikTok click identifier on the visit');
   }
   // ChatGPT. Two different things arrive from it and they must not share a row.
   //
@@ -146,8 +156,15 @@ function rawClassification(raw) {
   // always: Shopify does sometimes record `snapchat.com` as the visit's source, which classifies
   // `Snapchat Social — Unspecified` instead, and the upgrade above has to allow for that too. Below Google and
   // Meta deliberately: a link carrying another platform's click id was that platform's click
-  // first, and a Snap-shared Meta link is the case already measured.
-  if(t.sccid)return {channel:'Snapchat Ads',source:t.utm_source||'snapchat',medium:t.utm_medium||'paid',campaign:t.utm_campaign||t.utm_id||'',ad:t.ad_id||'',adset:t.adset_id||'',reason:'Snapchat click identifier in order landing evidence'};
+  // first, and a Snap-shared Meta link is the case already measured. Its source must not
+  // contradict Snapchat, just as in the visit classifier.
+  if(t.sccid&&(!s||/^(snapchat|snap)([-_]?ads)?$/.test(s)))return {channel:'Snapchat Ads',source:t.utm_source||'snapchat',medium:t.utm_medium||'paid',campaign:t.utm_campaign||t.utm_id||'',ad:t.ad_id||'',adset:t.adset_id||'',reason:'Snapchat click identifier in order landing evidence'};
+  // TikTok's own click id, read the same way and below the same platforms -- with the source
+  // guard the visit rule carries. The Meta branch above fires only
+  // where an ad identifier rides along, so without this a landing URL tagged
+  // `utm_source=facebook&utm_medium=paid_social` that also carried a `ttclid` would charge
+  // TikTok's row for Meta's click. Review cycle 1 found that by running `allocate()`.
+  if(t.ttclid&&(!s||/^(tiktok|tik[-_]?tok)([-_]?ads)?$/.test(s)))return {channel:'TikTok Ads',source:t.utm_source||'tiktok',medium:t.utm_medium||'paid',campaign:t.utm_campaign||t.utm_id||'',ad:t.ad_id||'',adset:t.adset_id||'',reason:'TikTok click identifier in order landing evidence'};
   const c=classify({utmParameters:{source:t.utm_source,medium:t.utm_medium,campaign:t.utm_campaign||t.utm_id,content:t.utm_content,term:t.utm_term}});
   return c.channel&&c.channel!=='Direct'?c:null;
 }
@@ -214,31 +231,14 @@ function allocateCredit(order,raw,catalog,{windowDays,ownHosts}) {
     // Only attach raw first-touch evidence to Shopify's sole captured visit.
     // A matching path across multiple visits does not establish chronology.
     //
-    // The list is channels a raw reading may replace outright. `Snapchat Social — Unspecified` is
-    // NOT added to it: it is rescued by SNAPCHAT's own click id alone, because a matching landing
-    // path does not establish that the order's landing evidence belongs to this visit, so any
-    // other raw channel replacing it would throw away a timestamped reading for a coincidence.
-    // `Meta Social — Unspecified` sits in the list and is replaceable by anything, which is the
-    // same looseness in a channel that has been there since the model was written and carries
-    // 16,000 orders a month -- not changed here, where the diff is Snapchat's. Reported, so that
-    // nobody reads this rule off the list rather than off these two lines.
-    //
-    // The rescue needs the CLICK ID, not merely a raw reading that names Snapchat. `ScCid` is on
-    // the destination URL of the very click that landed here, so a matching path makes it this
-    // visit's; a paid UTM is a first-touch tag that an earlier, differently-timed Snap landing on
-    // the same product path would carry just as well, and treating the two as one click is the
-    // same coincidence this guard exists to refuse. Review cycle 1 on #1771.
-    //
-    // One limit, stated rather than fixed: where the order landing carries `ScCid` AND another
-    // platform's click id, `rawClassification()` ranks the other platform first, so `rawC` is not
-    // Snapchat Ads and the order still credits no ad money. Rare (one URL carrying two ids), and
-    // deciding it the other way would credit Snapchat for a link that was Google's click first.
-    // `Meta Social — Unspecified` stays in the list below and is replaceable by anything, which is
-    // the same looseness in a channel that has been there since the model was written and carries
-    // 16,000 orders a month -- not changed here, where the diff is Snapchat's.
+    // Snap and TikTok each name a platform. A matching raw landing path alone cannot
+    // tie first-touch data to this visit, and a paid UTM is not a click identifier.
+    // Require the classified platform AND its own click ID; when another platform's
+    // evidence wins raw classification, leave the timestamped visit alone.
     const vague=['Direct','Organic Search','Search — Unspecified','Meta Social — Unspecified','Other Tagged'].includes(c.channel);
-    const ownRescue=c.channel==='Snapchat Social — Unspecified'&&rawC?.channel==='Snapchat Ads'&&!!tracking(raw?.tracking).sccid;
-    if(rawC&&c.reason!=='Internal or checkout referral excluded'&&visits.length===1&&v.id===firstId&&j.lastVisit?.id===firstId&&path(v.landingPage)===path(raw.landing_path)&&(!c.channel||vague||ownRescue)) {c=rawC;evidence='single_visit_plus_order_landing';}
+    const ownSnapRescue=c.channel==='Snapchat Social — Unspecified'&&rawC?.channel==='Snapchat Ads'&&!!tracking(raw?.tracking).sccid;
+    const ownTikTokRescue=c.channel==='TikTok Social — Unspecified'&&rawC?.channel==='TikTok Ads'&&!!tracking(raw?.tracking).ttclid;
+    if(rawC&&c.reason!=='Internal or checkout referral excluded'&&visits.length===1&&v.id===firstId&&j.lastVisit?.id===firstId&&path(v.landingPage)===path(raw.landing_path)&&(!c.channel||vague||ownSnapRescue||ownTikTokRescue)) {c=rawC;evidence='single_visit_plus_order_landing';}
     return {v,c,evidence};
   });
   const qualifying=candidates.filter(x=>x.c.channel&&x.c.channel!=='Direct');

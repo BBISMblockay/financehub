@@ -299,7 +299,7 @@ jobs:
           # included, so this would start charging the Meta ad row for organic traffic -- which is
           # why `rawClassification()` never credited Meta on it alone either.
           run fbclidaspaid scripts/lib/shopify-attribution-evidence.mjs \
-            "s@msclkid:'microsoft', sccid:'snapchat' };@msclkid:'microsoft', sccid:'snapchat', fbclid:'meta' };@" \
+            "s@ttclid:'tiktok' };@ttclid:'tiktok', fbclid:'meta' };@" \
             'node scripts/tests/shopify-attribution-evidence.test.mjs'
           # A platform's click id out-ranking ANOTHER platform's explicit paid UTM.
           run clickidbeatsutm v2/silo-attribution-model.js \
@@ -326,12 +326,74 @@ jobs:
           run legacysccidnotindictionary v2/silo-attribution-overview.js \
             "s@, n->'clicks', n->'sccid')\`;@, n->'clicks')\`;@" \
             'node scripts/tests/shopify-attribution-database.test.mjs'
+          # TIKTOK'S CLICK ID, the gap measured 2026-12-16: `ttclid` was in no allowlist, so a
+          # TikTok ad click whose UTMs fell off the end of a truncated landing URL credited
+          # nothing. Drop it from the capture, or from either classifier, and that returns.
+          run ttclidunmapped scripts/lib/shopify-attribution-evidence.mjs \
+            "s@, ttclid:'tiktok' };@ };@" \
+            'node scripts/tests/shopify-attribution-evidence.test.mjs'
+          run ttclidnotinorderlanding scripts/lib/shopify-attribution-evidence.mjs \
+            "s@tracking.ttclid = 'present';@tracking.ttclid = undefined;@" \
+            'node scripts/tests/shopify-attribution-evidence.test.mjs'
+          run ttclidblankorder scripts/lib/shopify-attribution-evidence.mjs \
+            's@\&\& v.trim()) tracking.ttclid@) tracking.ttclid@' \
+            'node scripts/tests/shopify-attribution-evidence.test.mjs'
+          run ttclidblankvisit scripts/lib/shopify-attribution-evidence.mjs \
+            "s@ \&\& (key !== 'ttclid' || v.trim())@@" \
+            'node scripts/tests/shopify-attribution-evidence.test.mjs'
+          run ttclidignored v2/silo-attribution-model.js \
+            "s@if(c.ttclid&&own(@if(false\&\&own(@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          run ttclidorderlevelignored v2/silo-attribution-model.js \
+            "s@if(t.ttclid&&(!s||@if(false\&\&(!s||@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # Either source guard taken off: another platform's tagged link that happens to carry a
+          # TikTok id would charge TikTok's ad row for that platform's click, which is the fault
+          # #1755 fixed for Snapchat. The order-level one is review cycle 1's find on this PR --
+          # the Meta branch above it fires only where an ad identifier rides along, so nothing else
+          # was holding a Meta-tagged landing URL.
+          run ttclidbeatsothertag v2/silo-attribution-model.js \
+            "s@own(/\^(tiktok|tik\[-_\]?tok)(\[-_\]?ads)?\$/))return result('TikTok Ads'@own(/./))return result('TikTok Ads'@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          run ttclidorderbeatsothertag v2/silo-attribution-model.js \
+            "s@if(t.ttclid&&(!s||@if(t.ttclid\&\&(true||@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # And the channel a tag-stripped TikTok in-app click lands on, left out of the list of
+          # channels the order's own landing evidence may rescue: the upgrade silently stops.
+          run tiktokunspecifiednotupgraded v2/silo-attribution-model.js \
+            "s@||ownTikTokRescue)@)@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # And that rescue widened into the vague list, where ANY raw channel replaces a
+          # timestamped visit that names a platform: a later tiktok.com visit to /b against an
+          # earlier Google click id landing on /b becomes Google Ads. Review cycle 2 on #1770.
+          run tiktokunspecifiedrescuedbyanything v2/silo-attribution-model.js \
+            "s@rawC?.channel==='TikTok Ads'\&\&!!tracking(raw?.tracking).ttclid;@!!rawC;@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          run tiktokrescuewithoutclickid v2/silo-attribution-model.js \
+            "s@\&\&!!tracking(raw?.tracking).ttclid;@;@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # Every key of `clicks` travels in the journey dictionary, not a named few: narrowed to
+          # the ids that existed when it was written, a new one is invisible to the page alone.
+          run ttclidnotinjourney v2/silo-attribution-overview.js \
+            "s@n->'clicks',@jsonb_build_object('sccid', n->'clicks'->'sccid'),@" \
+            'node scripts/tests/shopify-attribution-database.test.mjs'
+          # An empty or truncated value is not Snap ad evidence. An explicit source for
+          # another platform must also keep its own credit even if the URL carries ScCid.
+          run sccidblankorder scripts/lib/shopify-attribution-evidence.mjs \
+            's@&& v.trim()) tracking.sccid@) tracking.sccid@' \
+            'node scripts/tests/shopify-attribution-evidence.test.mjs'
+          run sccidblankvisit scripts/lib/shopify-attribution-evidence.mjs \
+            "s@ && (key !== 'sccid' || v.trim())@@" \
+            'node scripts/tests/shopify-attribution-evidence.test.mjs'
+          run sccidorderbeatsothertag v2/silo-attribution-model.js \
+            "s@if(t.sccid&&(!s||@if(t.sccid\&\&(true||@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
           # The single-visit Snapchat rescue, both halves. Drop it and an untagged Snap in-app
           # click whose order landing carries `ScCid` credits no ad money at all; widen it into
           # the vague list and ANY raw channel replaces a timestamped visit that names a platform
           # -- a Google click id landing on the same path would take it.
           run snapunspecifiednotupgraded v2/silo-attribution-model.js \
-            "s@||ownRescue)@)@" \
+            "s@||ownSnapRescue@@" \
             'node scripts/tests/silo-attribution-model.test.mjs'
           run snapunspecifiedrescuedbyanything v2/silo-attribution-model.js \
             "s@rawC?.channel==='Snapchat Ads'&&@!!rawC\&\&@" \
