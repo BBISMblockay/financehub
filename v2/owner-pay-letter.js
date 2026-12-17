@@ -144,29 +144,31 @@
   function benefitsEditorState(p) {
     const read=rosterFacts(p), fact=letterFacts(p);
     if (!fact.date.startsWith('2027-'))return null;
-    const status=read('letter medical enrollment').toLowerCase();
+    const currentYear=read('letter benefit year')==='2027';
+    const status=currentYear?read('letter medical enrollment').toLowerCase():'';
+    const retirement=currentYear?read('letter 401(k) participation').toLowerCase():'';
+    const statusValue=value=>({participating:'yes','not participating':'no','not eligible':'ineligible'})[value]||'unknown';
     return {
       version:Number(read('letter benefits version')||0),
-      medical:fact.medical?'yes':status==='not participating'?'no':'unknown',
-      plan:fact.plan||'',premium:fact.premium||'',months:fact.months||'',
-      source:read('letter benefits source')
+      medical:fact.medical?'yes':statusValue(status),retirement:statusValue(retirement),
+      plan:fact.plan||'',months:fact.months||''
     };
   }
   function mountBenefitsEditor(p, saveChange, readRates) {
     const initial=benefitsEditorState(p);
     if(!initial)return null;
-    const labels={unknown:'Not verified',yes:'Participating',no:'Not participating'};
+    const labels={unknown:'Not verified',yes:'Participating',no:'Not participating',ineligible:'Not eligible'};
     const panel=el('section',null,'opr-benefits-editor opr-benefits-inline');
     panel.setAttribute('aria-label','Benefits for the letter');
     const caption=el('div');
     caption.append(el('strong','Benefits for the letter'),
-      el('span','Medical · '+labels[initial.medical],'opr-benefits-state'));
+      el('span','Medical · '+labels[initial.medical]+' / 401(k) · '+labels[initial.retirement],'opr-benefits-state'));
     const edit=el('button','Edit','bcn-btn');edit.type='button';
     edit.setAttribute('aria-label','Edit benefits for the letter');
     const dialog=el('dialog',null,'opr-benefits-dialog');
     const heading=el('h3','Edit benefits for the letter');heading.id='opr-benefits-title';
     dialog.setAttribute('aria-labelledby',heading.id);
-    const form=el('form'), notice=el('p','For the letter only. Use the enrollment record and full monthly premium before the 50/50 split.','opr-muted');
+    const form=el('form'), notice=el('p','Leave participation as Not verified until you know. This does not change enrollment or payroll.','opr-muted');
     notice.setAttribute('role','status');
     form.append(heading,notice);
     function field(parent,label,input){
@@ -176,30 +178,39 @@
       const c=el('input',null,'bcn-field');
       c.type=type;c.value=value;Object.assign(c,options);return field(parent,label,c);
     }
-    const choices=el('fieldset',null,'opr-benefits-choice');
-    choices.append(el('legend','Medical participation'));
-    const buttons=el('div',null,'opr-benefits-radios');
-    const radios=[];
-    let medicalStatus=initial.medical;
-    for(const [value,label] of Object.entries(labels)){
-      const radio=el('input');radio.type='radio';radio.name='opr-medical-participation';radio.value=value;
-      radio.checked=value===medicalStatus;radios.push(radio);
-      const labelNode=el('label');labelNode.append(radio,el('span',label));buttons.append(labelNode);
-      radio.onchange=()=>{if(radio.checked){medicalStatus=value;update();}};
+    let medicalStatus=initial.medical, retirementStatus=initial.retirement, medicalTouched=false;
+    function participationGroup(title,name,initialStatus,onChange){
+      const choices=el('fieldset',null,'opr-benefits-choice');
+      choices.append(el('legend',title));
+      const buttons=el('div',null,'opr-benefits-radios'), radios=[];
+      for(const [value,label] of Object.entries(labels)){
+        const radio=el('input');radio.type='radio';radio.name=name;radio.value=value;
+        radio.checked=value===initialStatus;radios.push(radio);
+        const labelNode=el('label');labelNode.append(radio,el('span',label));buttons.append(labelNode);
+        radio.onchange=()=>{if(radio.checked)onChange(value);};
+      }
+      choices.append(buttons);return {choices,radios};
     }
-    choices.append(buttons);form.append(choices);
+    const medGroup=participationGroup('Medical participation','opr-medical-participation',initial.medical,value=>{
+      medicalStatus=value;medicalTouched=true;update();
+    });
+    const retirementGroup=participationGroup('401(k) participation','opr-retirement-participation',initial.retirement,value=>{
+      retirementStatus=value;
+    });
+    form.append(medGroup.choices);
     const medical=el('fieldset',null,'opr-letter-fields');
     medical.append(el('legend','Medical premium inputs'));
-    const plan=el('select',null,'bcn-field');plan.required=true;
+    const plan=el('select',null,'bcn-field');plan.required=false;
     field(medical,'Plan and coverage tier',plan);
     const pair=el('div',null,'opr-benefits-pair');
     const premium=el('output',null,'opr-catalog-premium');
     field(pair,'Full monthly premium',premium);
-    const months=input(pair,'Months covered in 2027','number',initial.months,{min:1,max:12,step:1,required:true});
+    const months=input(pair,'Months covered in 2027','number',initial.months,{min:1,max:12,step:1});
     medical.append(pair);form.append(medical);
     let rateByPlan=new Map();
     function showPremium(){const rate=rateByPlan.get(plan.value);premium.textContent=rate===undefined?'Select a plan and tier':money(rate);}
-    plan.onchange=showPremium;
+    plan.onchange=()=>{medicalTouched=true;showPremium();};
+    months.oninput=()=>{medicalTouched=true;};
     function setRates(rows){
       rateByPlan=new Map((Array.isArray(rows)?rows:[]).flatMap(row=>
         typeof row.plan_tier==='string' && Number.isFinite(Number(row.full_monthly_premium)) && Number(row.full_monthly_premium)>0
@@ -212,8 +223,7 @@
     }
     function update(){medical.disabled=medical.hidden=medicalStatus!=='yes';}
     update();
-    form.append(el('p',retirementPolicy(2027),'opr-muted'));
-    const source=input(form,'Source reference (no member IDs)','text',initial.source,{maxLength:160,required:true});
+    form.append(retirementGroup.choices,el('p',retirementPolicy(2027),'opr-muted'));
     const actions=el('div',null,'opr-benefits-actions');
     const cancel=el('button','Cancel','bcn-btn');cancel.type='button';
     const button=el('button','Save benefit details','bcn-btn bcn-btn--primary');button.type='submit';
@@ -222,8 +232,10 @@
     edit.onclick=async()=>{
       if(dialog.open || typeof dialog.showModal!=='function')return;
       const ticket=++request;
-      medicalStatus=initial.medical;radios.forEach(radio=>{radio.checked=radio.value===medicalStatus;});
-      months.value=initial.months;source.value=initial.source;setRates([]);
+      medicalStatus=initial.medical;retirementStatus=initial.retirement;medicalTouched=false;
+      medGroup.radios.forEach(radio=>{radio.checked=radio.value===medicalStatus;});
+      retirementGroup.radios.forEach(radio=>{radio.checked=radio.value===retirementStatus;});
+      months.value=initial.months;setRates([]);
       update();dialog.showModal();
       button.disabled=true;notice.textContent='Loading the cycle rate table…';
       let loaded=false;
@@ -234,8 +246,8 @@
       } catch (_) { /* Do not calculate without a cycle rate. */ }
       if(ticket!==request || !dialog.open)return;
       button.disabled=false;
-      notice.textContent=loaded?'Select the plan and tier from the enrollment record. The premium comes from the cycle rate table.'
-        :'No cycle rates available. You can still save Not participating or Not verified.';
+      notice.textContent=loaded?'If changing medical to Participating, choose the plan and tier. The rate fills in automatically.'
+        :'No medical rates on file. You can still edit 401(k) or set medical to a non-participating status.';
     };
     cancel.onclick=()=>dialog.close();
     dialog.addEventListener('cancel',event=>{if(cancel.disabled)event.preventDefault();});
@@ -243,16 +255,18 @@
     form.onsubmit=async event=>{
       event.preventDefault();
       if(button.disabled)return;
-      const yes=medicalStatus==='yes', sourceText=source.value.trim(), monthly=rateByPlan.get(plan.value);
-      if(!sourceText || (yes && monthly===undefined)){
-        notice.textContent='Enter the source reference and, if participating, the plan and tier.';return;
+      const medicalChange=medicalTouched?medicalStatus:null;
+      const retirementChange=retirementStatus===initial.retirement?null:retirementStatus;
+      if(medicalChange===null && retirementChange===null){dialog.close();return;}
+      const yes=medicalChange==='yes', monthly=rateByPlan.get(plan.value), covered=Number(months.value);
+      if(yes && (monthly===undefined || !Number.isInteger(covered) || covered<1 || covered>12)){
+        notice.textContent='Select a plan and tier and enter 1–12 covered months.';return;
       }
       button.disabled=cancel.disabled=true;
       try {
         const result=await saveChange({
-          p_expected:initial.version,p_medical:medicalStatus,p_plan:yes?plan.value.trim():null,
-          p_premium:yes?monthly:null,p_months:yes?Number(months.value):null,
-          p_match:null,p_source:sourceText
+          p_expected:initial.version,p_medical:medicalChange,p_plan:yes?plan.value.trim():null,
+          p_premium:yes?monthly:null,p_months:yes?covered:null,p_retirement:retirementChange
         });
         if(panel.isConnected && typeof result==='string')notice.textContent=result;
       } catch (_) {if(panel.isConnected)notice.textContent='Could not save benefit details. Nothing was changed.';}
