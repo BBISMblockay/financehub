@@ -440,7 +440,7 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
       // A card this press approved and then refused before any run started
       // (an expired sign-in, a switched-off app) is settled failed, so it does
       // not sit 'approved' and block the next Send of the same thing
-      // (20261217010000). The database decides: it releases only a card with
+      // (20261217013000). The database decides: it releases only a card with
       // no run at all, approved by this person, of a kind that starts with one.
       await releaseUnstarted(caller, actionId, error instanceof Refusal ? error.message : null);
       if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
@@ -467,7 +467,7 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
  * ADDED so the card can say "Reported to SILO", and a ticket that could not be
  * filed leaves the response exactly as the run wrote it.
  */
-// Fail-soft: before 20261217010000 the function is not there, and a missed
+// Fail-soft: before 20261217013000 the function is not there, and a missed
 // release leaves things exactly as they were (the sweep catches it later).
 export async function releaseUnstarted(caller, actionId, why) {
   try {

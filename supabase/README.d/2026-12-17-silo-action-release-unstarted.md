@@ -1,3 +1,3 @@
-## silo_action_release_unstarted (20261217010000)
+## silo_action_release_unstarted (20261217013000)
 
 A card the runner approved and then refused before `silo_action_run_start` (an expired sign-in, a switched-off app) is settled `failed` by `silo_action_release_unstarted(id, why)`, called as the approver. It releases only a card that is `approved`, has no `silo_action_runs` row, and is one of the kinds whose first side effect is the run (`silo_action_unstarted_releasable`). `silo_action_expire_overdue_for` also fails such a card after 5 minutes with no run. `silo_action_run_start` now refuses a card that is no longer approved or running; both take the card's row lock.

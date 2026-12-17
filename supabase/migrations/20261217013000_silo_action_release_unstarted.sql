@@ -1,4 +1,4 @@
--- 20261217010000: A CARD THAT STOPPED BEFORE ANYTHING STARTED MUST NOT BLOCK ITS RETRY.
+-- 20261217013000: A CARD THAT STOPPED BEFORE ANYTHING STARTED MUST NOT BLOCK ITS RETRY.
 --
 -- Found live 2026-12-17 00:03 (Test Company, Email affiliates): the runner
 -- approved a send_affiliate_message card, then refused it while renewing the

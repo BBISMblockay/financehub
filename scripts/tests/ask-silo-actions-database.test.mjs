@@ -51,7 +51,7 @@
 //   ASK_SILO_ACTIONS_MUTATION=recoveranything   a failed action can be "recovered" into a success
 //   ASK_SILO_ACTIONS_MUTATION=defaultcredential a token can be kept as a tool default, where the person can read it
 //   ASK_SILO_ACTIONS_MUTATION=anydefault        a default can be stored for a tool the workspace never allowed
-//   ASK_SILO_ACTIONS_MUTATION=releasestarted    a card whose run started can be released (20261217010000)
+//   ASK_SILO_ACTIONS_MUTATION=releasestarted    a card whose run started can be released (20261217013000)
 //   ASK_SILO_ACTIONS_MUTATION=startreleased     a released card can still start a run
 //   ASK_SILO_ACTIONS_MUTATION=sweepanykind      the sweep releases a PO email card that claims before its run
 //
@@ -71,6 +71,7 @@ const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim',
   'targetsstuck', 'undorace', 'legacyundo', 'legacypropose', 'undoclaimsput',
   'keeptargetgrants',
   'expireanycompany', 'expirelive', 'expireinflight', 'expireanon',
+  'releasestarted', 'startreleased', 'sweepanykind',
   'routineclientwrites', 'routinecadencesql',
   'rulelockedtoitem', 'rulenodedupe', 'rulenolease', 'rulenocap', 'ruleauthorityperrecord',
   'rulevaluenotoffered', 'ruleceiling', 'ruleownergone', 'ruleraisegrant', 'ruleauthoritygrant',
@@ -4120,11 +4121,11 @@ await test('AU: the launch rule reads the workspace’s day too', async () => {
   await db.query('delete from public.launch_calendar where id = $1', [ROW]);
 });
 
-// 20261217010000 (live 2026-12-17 00:03): a card the runner refused before any
+// 20261217013000 (live 2026-12-17 00:03): a card the runner refused before any
 // run started stayed 'approved' and the one-open index blocked every retry.
-let releaseSql = await readFile(new URL('../../supabase/migrations/20261217010000_silo_action_release_unstarted.sql', import.meta.url), 'utf8');
+let releaseSql = await readFile(new URL('../../supabase/migrations/20261217013000_silo_action_release_unstarted.sql', import.meta.url), 'utf8');
 const releaseMutate = (from, to) => {
-  assert.ok(releaseSql.includes(from), `mutation ${MUT}: pattern not found in 20261217010000`);
+  assert.ok(releaseSql.includes(from), `mutation ${MUT}: pattern not found in 20261217013000`);
   releaseSql = releaseSql.split(from).join(to);
 };
 switch (MUT) {
