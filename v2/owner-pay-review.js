@@ -273,7 +273,9 @@
     thead.append(headers);tbody.append(values);table.append(thead,tbody);
     const scroll = node('div',null,'opr-market-scroll');
     scroll.append(table);
-    band.append(marketHeading,scroll);
+    band.append(marketHeading,market.some(([,value])=>value!=='—')
+      ? scroll
+      : node('p','No market percentiles on file.','opr-muted opr-market-empty'));
     if(fields.get('125% of P50'))band.append(node('p','25% above median: '+fields.get('125% of P50')+' (reference only)','opr-market-reference'));
     support.append(band);
     function facts(title, names, explanations={}, variant='') {
@@ -504,7 +506,7 @@
           show();text('notice','Benefit details saved. The letter now reflects them.');
         } finally {if(session===life)busy=false;}
       });
-      if(editor)decision.append(editor);
+      if(editor)support.append(editor);
     }
     const letter=letterSection(p);
     if(letter)out.append(letter);

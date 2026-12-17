@@ -167,3 +167,10 @@
   .opr-person-controls { flex: 1 0 100%; justify-content: space-between; }
   .opr-person-nav .bcn-btn { min-height: 44px; }
 }
+
+.opr-person-head .opr-person-nav .bcn-btn:not(:disabled) {
+  color: var(--bcn-band-ink); background: var(--bcn-band-hi); border-color: var(--bcn-band-ink-2);
+}
+.opr-person-head .opr-person-nav .bcn-btn:disabled {
+  color: var(--bcn-band-ink-2); background: transparent; opacity: .7;
+}

@@ -156,8 +156,11 @@
     const initial=benefitsEditorState(p);
     if(!initial)return null;
     const panel=el('details',null,'opr-benefits-editor');
-    panel.append(el('summary','Benefits for the letter'));
-    const form=el('form'), notice=el('p','Use the enrollment or payroll record as the source. This does not change plan elections or payroll.','opr-muted');
+    const summary=el('summary');
+    summary.append(el('span','Benefits for the letter'),
+      el('span',initial.medical==='yes'?'Participating':initial.medical==='no'?'Not participating':'Not verified','opr-benefits-state'));
+    panel.append(summary);
+    const form=el('form'), notice=el('p','For the letter only. Use the enrollment record and full monthly premium before the 50/50 split.','opr-muted');
     notice.setAttribute('role','status');
     form.append(notice);
     function field(parent,label,input){
@@ -175,9 +178,10 @@
     const medical=el('fieldset',null,'opr-letter-fields');
     medical.append(el('legend','Medical premium inputs'));
     const plan=input(medical,'Plan and tier','text',initial.plan,{maxLength:120,required:true});
-    const premium=input(medical,'Full monthly premium (before the 50/50 split)','number',initial.premium,{min:.01,max:100000,step:.01,required:true});
-    const months=input(medical,'Months covered in 2027','number',initial.months,{min:1,max:12,step:1,required:true});
-    form.append(medical);
+    const pair=el('div',null,'opr-benefits-pair');
+    const premium=input(pair,'Full monthly premium','number',initial.premium,{min:.01,max:100000,step:.01,required:true});
+    const months=input(pair,'Months covered in 2027','number',initial.months,{min:1,max:12,step:1,required:true});
+    medical.append(pair);form.append(medical);
     function update(){medical.disabled=medical.hidden=selection.value!=='yes';}
     selection.onchange=update;update();
     form.append(el('p',retirementPolicy(2027),'opr-muted'));

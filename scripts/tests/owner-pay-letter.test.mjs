@@ -121,7 +121,7 @@ console.log('PASS: employee letter copy distinguishes a pay change from unchange
 let savedBenefitArgs;
 const benefitEditor=ui.SiloPayLetter.mountBenefitsEditor(recorded,async args=>{savedBenefitArgs=args;});
 assert.ok(benefitEditor);
-assert.equal(all(benefitEditor).find(el=>el.tag==='summary').textContent,'Benefits for the letter');
+assert.deepEqual(all(benefitEditor).find(el=>el.tag==='summary').children.map(el=>el.textContent),['Benefits for the letter','Participating']);
 const editForm=all(benefitEditor).find(el=>el.tag==='form');
 assert.equal(all(mounted).filter(el=>el.tag==='input').length,0);
 const select=all(benefitEditor).find(el=>el.tag==='select');
@@ -144,3 +144,6 @@ assert.ok(content.some(text=>text.includes('employer match is up to 4%')));
 assert.ok(all(benefitEditor).some(el=>el.textContent.includes('employer match is up to 4%')));
 assert.equal(all(benefitEditor).filter(el=>el.tag==='input').length,4);
 console.log('PASS: 2027 401(k) cap is policy, never a dollar amount or per-person input');
+
+assert.ok(all(benefitEditor).some(el=>el.className==='opr-benefits-pair'));
+console.log('PASS: benefits header shows participation and groups premium inputs');
