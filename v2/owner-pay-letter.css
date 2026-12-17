@@ -1,0 +1,27 @@
+.opr-letter-panel { margin-top: 14px; border: 1px solid var(--bcn-border-strong); border-radius: var(--bcn-radius); color: var(--bcn-ink); background: var(--bcn-bg); }
+.opr-letter-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 12px 16px; border-bottom: 1px solid var(--bcn-border); background: var(--bcn-surface); }
+.opr-letter-bar h2 { margin: 0; font-size: 17px; }
+.opr-letter-form, .opr-letter-panel p[role=status] { padding-inline: 16px; }
+.opr-letter-panel p[role=status]:empty, .opr-letter-page:empty { display: none; }
+.opr-letter-fields { border: 1px solid var(--bcn-border); min-width: 0; }
+.opr-letter-form .opr-fields { padding-inline: 0; }
+.opr-letter-form label:has(input[type=checkbox]) { display: flex; flex-direction: row-reverse; justify-content: flex-end; align-items: center; gap: 7px; }
+.opr-letter-page { margin: 12px 16px 18px; padding: clamp(12px,4vw,28px); background: var(--bcn-surface); border: 1px solid var(--bcn-border-strong); }
+.opr-letter-page h2 { margin: 2px 0 8px; font-size: 22px; }
+.opr-letter-page h3 { margin-block: 16px 7px; font-size: 16px; }
+.opr-letter-employer { margin: 0; font-weight: 650; }
+.opr-letter-table { width: 100%; border-collapse: collapse; }
+.opr-letter-table th, .opr-letter-table td { padding: 7px 8px; border-bottom: 1px solid var(--bcn-border); vertical-align: top; }
+.opr-letter-table th { width: 56%; text-align: left; font-weight: 550; }
+.opr-letter-table td { text-align: right; }
+
+.opr-letter-print-root { display: none; }
+@media print {
+  .opr-letter-panel { display: none !important; }
+  body.opr-letter-printing > :not(.opr-letter-print-root) { display: none !important; }
+  body.opr-letter-printing { background: white !important; color: black !important; }
+  body.opr-letter-printing .opr-letter-print-root { display: block; margin: 0; border: 0; overflow: visible; background: white; color: black; }
+  body.opr-letter-printing .opr-letter-table tr { break-inside: avoid; }
+}
+
+.opr-pay-explanation { display: block; margin-top: 2px; color: var(--bcn-ink-2); font-size: 11px; line-height: 1.4; }

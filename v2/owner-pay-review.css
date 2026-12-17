@@ -75,3 +75,11 @@
 .opr .bcn-table.opr-roster td.opr-roster-money { text-align: right; }
 .opr-roster-title > span, .opr-roster .opr-name .opr-person-name > span:last-child { display: block; overflow: hidden; text-overflow: ellipsis; }
 .opr-roster .opr-name, .opr-roster .opr-name .opr-person-name { max-width: 100%; min-width: 0; }
+
+/* Give the person being reviewed a larger face without expanding roster rows. */
+.opr-person-heading { position: relative; padding-left: 58px; min-height: 46px; display: flex; flex-direction: column; justify-content: center; }
+.opr-person-head .opr-person-name .bcn-avatar { width: 46px; height: 46px; position: absolute; inset: 50% auto auto 0; transform: translateY(-50%); font-size: 15px; }
+@media (max-width: 640px) {
+  .opr-person-heading { min-height: 42px; padding-left: 51px; }
+  .opr-person-head .opr-person-name .bcn-avatar { width: 42px; height: 42px; }
+}
