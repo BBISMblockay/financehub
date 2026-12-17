@@ -7576,10 +7576,23 @@ const A = {
     // Consent as it is NOW, not as it was when the list loaded: a sync can
     // turn somebody unsubscribed while the page is open, and they must never
     // get an email draft. A failed read stops the press (fails closed).
-    const picked0 = c.rows.filter((x) => c.sel.has(x.customer_key));
+    const selected = c.rows.filter((x) => c.sel.has(x.customer_key));
+    // Hunt keeps archived rows in view, but seeing one is not permission to
+    // reach out. Preserve the user's selection snapshot and re-check the
+    // stage in storage so a find archived in another tab stays archived.
+    const checkStage = c.view === 'hunt' && custReview;
+    const picked0 = checkStage ? selected.filter((x) => huntStage(c.social[x.customer_key]) !== 'Archive') : selected;
     const nowConsent = new Map();
+    const nowSocial = new Map();
+    let skippedArchive = selected.length - picked0.length;
     for (let i = 0; i < picked0.length; i += 150) {
       const part = picked0.slice(i, i + 150).map((x) => x.customer_key);
+      if (checkStage) {
+        const r = await db.from('affiliate_customer_social').select(socialCols())
+          .eq('company_entity_id', CO).in('customer_key', part);
+        if (r.error) throw new Error('Could not re-check the stage of these finds, so nothing was added. Try again.');
+        for (const row of r.data || []) nowSocial.set(row.customer_key, row);
+      }
       const r = await db.from('company_customer_profiles').select('customer_key, email_consent_state')
         .eq('company_entity_id', CO).in('customer_key', part);
       if (r.error) throw new Error('Could not re-check their email consent, so nothing was added. Try again.');
@@ -7591,14 +7604,17 @@ const A = {
     let added = 0; let resumed = 0; let skippedSup = 0; let skippedDupe = 0; let failed = 0; let noWay = picked0.length - picked.length; let dms = 0;
     const done = [];
     for (const x of picked) {
+      const social = checkStage ? nowSocial.get(x.customer_key) : c.social[x.customer_key];
+      if (checkStage && !social) { noWay += 1; continue; }
+      if (checkStage && huntStage(social) === 'Archive') { skippedArchive += 1; continue; }
       if (x.email_lc && customerSuppressed(x.email_lc, sup)) { skippedSup += 1; continue; }
       // The consent tag decides the path: email where it allows, otherwise a
       // DM to the matched account, which SILO never sends. Nobody
       // unsubscribed ever gets an email draft.
-      const path = customerContactPath(x, c.social[x.customer_key] || null, sup);
+      const path = customerContactPath(x, social || null, sup);
       if (!path) { noWay += 1; continue; }
       try {
-        const row = customerProspectRow({ customer: x, social: c.social[x.customer_key] || null });
+        const row = customerProspectRow({ customer: x, social: social || null });
         let id = pid.get(x.email_lc) || null;
         let fresh = false;
         if (!id) {
@@ -7657,7 +7673,7 @@ const A = {
     // Everyone now in a program (new, finished, or already there) moves to
     // Shortlisted. A failure here leaves them on the working list, no worse.
     if (custReview && done.length) await markCustomers(done, 'shortlisted').catch(() => {});
-    custKeep(c, done, 'Reaching out', 'warn', false, (r) => r.review === 'shortlisted');
+    custKeep(c, done, 'Reaching out', 'warn', false, (r) => huntStage(r) === 'Reaching out');
     c.sel.clear();
     loadCustomers(true);
     const bits = [`${num(added)} draft${added === 1 ? '' : 's'} created in ${p.name}`];
@@ -7665,9 +7681,10 @@ const A = {
     if (skippedDupe) bits.push(`${num(skippedDupe)} already in the program`);
     if (dms) bits.push(`${num(dms)} unsubscribed, so a DM to send by hand`);
     if (skippedSup) bits.push(`${num(skippedSup)} on your do-not-contact list`);
+    if (skippedArchive) bits.push(`${num(skippedArchive)} archived, not added`);
     if (noWay) bits.push(`${num(noWay)} with no way to reach them`);
     if (failed) bits.push(`${num(failed)} could not be added`);
-    return `${bits.join(' · ')}. They are queued to send on Outreach.`;
+    return `${bits.join(' · ')}.${added || resumed ? ' They are queued to send on Outreach.' : ''}`;
   },
   // "Not them": a find that is somebody else. The database keeps the row, so
   // that customer is never searched again for this company.

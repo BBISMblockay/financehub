@@ -5,4 +5,5 @@
 - Customer finds gain an All chip and a Stage column (Likely, Check, Under the bar, Reaching out, Archive).
 - A kept row is re-read on every reload, never shown from a copy, so a customer erased since drops out.
 - A kept label is dropped on reload when the stored find disagrees with it, so Do not contact never reads Not a fit.
-- Static files only. Mutations: discnotkept, custnotkept, custnoundo, custallnarrow, keptredacted, keptstalelabel. The v2 test harness now evaluates `col.not.in.(…)` inside `or()`.
+- Hunt outreach checks each selected find’s current stage; archived finds are skipped without drafting or reopening them. Restore remains separate.
+- Static files only. Mutations: discnotkept, custnotkept, custnoundo, custallnarrow, keptredacted, keptstalelabel, reacharchive. The v2 test harness now evaluates `col.not.in.(…)` inside `or()`.

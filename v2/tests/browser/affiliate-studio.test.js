@@ -21,6 +21,7 @@
  *   AFFILIATE_UI_MUTATION=custallnarrow the All chip leaves finds out
  *   AFFILIATE_UI_MUTATION=keptstalelabel a kept label survives a reload that shows the press did not apply
  *   AFFILIATE_UI_MUTATION=keptredacted  a kept find comes back after its customer was erased
+ *   AFFILIATE_UI_MUTATION=reacharchive  a find archived while selected is still added to outreach
  *   AFFILIATE_UI_MUTATION=blocksalwayson SILO's coupon list is copied in switched ON
  *   AFFILIATE_UI_MUTATION=blocksnoapply  a rule is switched on and the ledger is left until tonight
  *   AFFILIATE_UI_MUTATION=blockspaidlabel commission already paid out reads as not paid
@@ -396,11 +397,12 @@ const MUTATIONS = {
   custnotkept: ['/affiliates/studio.js', "    if (here.has(k)) continue;\n    const row = fresh.get(k);", "    continue;\n    const row = fresh.get(k);"],
   custnoundo: ['/affiliates/studio.js', "MANAGE && kept.undo ? btn('Undo'", "false ? btn('Undo'"],
   keptstalelabel: ['/affiliates/studio.js', "    if (!c.social[k] || (e.holds && !e.holds(c.social[k]))) { c.kept.delete(k); continue; }", "    if (!c.social[k]) { c.kept.delete(k); continue; }"],
+  reacharchive: ['/affiliates/studio.js', "      if (checkStage && huntStage(social) === 'Archive') { skippedArchive += 1; continue; }", "      if (false) { skippedArchive += 1; continue; }"],
   keptredacted: ['/affiliates/studio.js', "      .in('customer_key', keptSocial.map((r) => r.customer_key))\n      .or(`email_consent_state.is.null,email_consent_state.not.in.(${HUNT_NEVER.join(',')})`);", "      .in('customer_key', keptSocial.map((r) => r.customer_key));"],
   custallnarrow: ['/affiliates/studio.js', "if (t === 'all') return q.in('status', ['found', 'below', 'no_count', 'rejected']);", "if (t === 'all') return q.in('status', ['found']);"],
   nothemrpc: ['/affiliates/studio.js', "    must(await db.rpc('affiliate_customer_social_reject', { p_id: id }));\n", ''],
   tierpill: ['/affiliates/studio.js', "bcn-pill--${v.trust === 'likely' ? 'pos' : 'warn'} af-score-pill\" title=\"${esc(v.tip || v.why || '')}\">${esc(v.pill)}", "bcn-pill--pos af-score-pill\" title=\"\">Likely"],
-  socialevidence: ['/affiliates/studio.js', "customerProspectRow({ customer: x, social: c.social[x.customer_key] || null })", 'customerProspectRow({ customer: x })'],
+  socialevidence: ['/affiliates/studio.js', "customerProspectRow({ customer: x, social: social || null })", 'customerProspectRow({ customer: x })'],
   // A prospect whose message never landed is finished on a retry.
   custnoresume: ['/affiliates/studio.js',
     "          const has = drafted.has(id) || (must(await db.from('affiliate_outreach_drafts').select('id')",
@@ -5796,6 +5798,45 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
         const rowsStale = await pg.evaluate(() => Object.fromEntries([...document.querySelectorAll('#customersBody tbody tr')].map((tr) => [tr.textContent.match(/Lou Loyal|Cy Check|Una Under/)?.[0], tr.textContent])));
         R.ok('a find made Do not contact elsewhere never reads Not a fit after the reload', !/Not a fit/.test(rowsStale['Lou Loyal'] || '') && /Archive/.test(rowsStale['Lou Loyal'] || '')
           && !(await pg.$('#customersBody [data-act="cust-undo"][data-k="loyal@buyer.invalid"]')));
+        await pg.close();
+      }
+      // The All lens shows archived finds alongside eligible ones. It
+      // must not let a mixed outreach press undo Archive, including a find
+      // archived in another tab after the selection was made.
+      {
+        const archiveFx = fx({ status: 'done', finished_at: now });
+        archiveFx.affiliate_customer_social = SOCIAL.map((r) => r.id === 'cs3' ? { ...r, review: 'not_fit' } : r);
+        const pg = await suite.open('/v2/affiliates/index.html', archiveFx, { ready, rpc: { can_manage_affiliate_programs: true, affiliate_customer_social_review: 1 } });
+        pg.on('pageerror', (e) => errors.push(`customer-archive-outreach: ${e.message}`));
+        await toClassic(pg, 'customers');
+        await pg.waitForSelector('#customersBody [data-act="cust-hunt-tier"][data-k="all"]');
+        await pg.click('#customersBody [data-act="cust-hunt-tier"][data-k="all"]');
+        for (const key of ['check@buyer.invalid', 'under@buyer.invalid', 'loyal@buyer.invalid']) {
+          await pg.click(`#customersBody [data-act="cust-pick"][data-k="${key}"]`);
+        }
+        await pg.evaluate(() => {
+          const t = window.__FIXTURE_TABLES__.affiliate_customer_social;
+          const i = t.findIndex((r) => r.id === 'cs2');
+          t[i] = { ...t[i], review: 'not_fit' };
+        });
+        await pg.click('#customersBody [data-act="cust-add"]');
+        await pg.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'rpc:affiliate_customer_social_review'
+          && q.args?.p_review === 'shortlisted'), null, { timeout: 5000 }).catch(() => {});
+        const actions = await pg.evaluate(() => {
+          const q = window.__QUERIES__;
+          const inserted = (table, key) => q.filter((x) => x.table === table && x._op === 'insert')
+            .flatMap((x) => [x.rows].flat()).map((r) => r?.[key]);
+          return {
+            prospects: inserted('affiliate_prospects', 'contact_email'),
+            drafts: inserted('affiliate_outreach_drafts', 'recipient_email'),
+            shortlisted: q.filter((x) => x.table === 'rpc:affiliate_customer_social_review' && x.args?.p_review === 'shortlisted')
+              .flatMap((x) => x.args.p_keys),
+          };
+        });
+        R.eq(actions.prospects, ['loyal@buyer.invalid'], 'only the working find gets a prospect on mixed All outreach');
+        R.eq(actions.drafts, ['loyal@buyer.invalid'], 'neither the visible nor the newly archived find gets a draft');
+        R.eq(actions.shortlisted, ['loyal@buyer.invalid'], 'outreach never overwrites either archive state');
+        R.has(await text(pg, '#status'), '2 archived, not added', 'the result reports the archived selections');
         await pg.close();
       }
       // Blake 2026-12-16 on #1768: a kept find is re-read, never shown from a
