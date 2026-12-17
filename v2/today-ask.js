@@ -47,6 +47,8 @@
       answer: ok ? String(data.answer || '') : '',
       queries: queries,
       good: good,
+      reports: ok && Array.isArray(data.silo_reports_used) ? data.silo_reports_used.slice(0, 16) : [],
+      sources: ok && Array.isArray(data.sources) ? data.sources.slice(0, 16) : [],
       actions: ok && Array.isArray(data.proposed_actions) ? data.proposed_actions.filter(function (a) { return a && a.id; }) : [],
       error: ok ? null : String(data.error || ('SILO answered ' + status)),
       retryable: !ok && data.retryable !== false && !data.credit_exhausted && !data.provider_spend_limit && !data.company_changed,
@@ -209,7 +211,7 @@
   }
 
   global.SiloTodayAsk = {
-    send: send, normalise: normalise, pictureQuery: pictureQuery,
+    send: send, normalise: normalise, pictureQuery: pictureQuery, newConversationId: uuid,
     plain: plain, split: split, profile: profile, plan: plan,
     fmt: fmt, shortFmt: shortFmt, labelOf: labelOf, words: words, num: num
   };
