@@ -34,7 +34,8 @@
       medical={plan,months,employerCents,employeeCents:premium*months-employerCents};
     }
     return {name:p.name,position:p.position,employer:employer || 'Legal employer pending',date:date || 'To be confirmed',benefitYear,basis:p.basis,base:p.base,
-      amount:p.decision.new_base,signer:String(form.signer || '').trim().slice(0,100),medical};
+      amount:p.decision.new_base,signer:String(form.signer || '').trim().slice(0,100),medical,
+      retirement:benefitYear===2027 && form.retirement==='yes'};
   }
   function sameDecision(a,b) {
     return a?.id === b?.id && a?.basis===b?.basis && a?.base===b?.base &&
@@ -42,10 +43,8 @@
       a?.decision?.choice===b?.decision?.choice && a?.decision?.confirmed_active===b?.decision?.confirmed_active;
   }
   const RETIREMENT_MAX_PERCENT=4, HOURLY_FTE_HOURS=2080;
-  function retirementReference(p, ready) {
+  function retirementEstimate(ready) {
     if(ready?.benefitYear!==2027 || !['salary','hourly'].includes(ready.basis))return null;
-    const status=benefitsEditorState(p)?.retirement;
-    if(status==='no' || status==='ineligible')return null;
     const baseCents=cents(String(ready.amount));
     if(!baseCents)return null;
     const hourly=ready.basis==='hourly';
@@ -106,14 +105,24 @@
       el('p','The information below applies if you participate. It does not confirm enrollment or eligibility.'));
     if(data.benefitYear===2027)benefits.append(el('p','For 2027 medical coverage, the company and participating employees each pay 50% of the premium.'));
     benefits.append(el('p',retirementPolicy(data.benefitYear)));
-    if(data.medical){
+    const match=data.retirement?retirementEstimate(data):null;
+    if(data.medical || match){
       const reference=el('table',null,'opr-letter-table');
       if(data.medical){
         row(reference,'Medical plan and period used for this estimate',data.medical.plan+' · '+data.medical.months+' month(s)');
         row(reference,'Estimated employer medical share (50%)',money(data.medical.employerCents/100));
         row(reference,'Estimated employee medical share (50%)',money(data.medical.employeeCents/100));
       }
+      if(match)row(reference,'Estimated maximum annual employer 401(k) match',money(match.maxCents/100));
       benefits.append(reference);
+    }
+    if(match){
+      const basis=match.hourly
+        ? money(data.amount)+' per hour × '+HOURLY_FTE_HOURS.toLocaleString('en-US')+
+          ' hours for a full-time year ('+money(match.annualCents/100)+' in annualized base pay)'
+        : money(match.annualCents/100)+' in annual base salary';
+      benefits.append(el('p','This estimate uses '+RETIREMENT_MAX_PERCENT+'% of '+basis+
+        '. It is not a guaranteed contribution; your actual match depends on eligible pay, your contributions, and the plan terms.'));
     }
     out.append(benefits);
     out.append(el('p','Please keep this letter for your records. Your manager can walk through the pay decision with you, and Human Resources can help with questions about your benefit elections or payroll deductions.'),
@@ -144,6 +153,7 @@
     const date=dateLabel(rawDate)?rawDate:'';
     const fact={employer:employer.length<=100?employer:'',date};
     if(!date || reading('letter benefit year')!==date.slice(0,4))return fact;
+    if(date.startsWith('2027-') && reading('letter 401(k) participation').toLowerCase()==='participating')fact.retirement='yes';
     const plan=reading('letter medical plan and tier');
     const premium=reading('letter full monthly medical premium');
     const months=reading('letter covered months');
@@ -304,8 +314,10 @@
         ? '2027 medical: full monthly premium × verified covered months × 50% employer share. The employee share is the remainder.'
         : '2027 medical: full monthly premium × covered months × 50% per side. Omitted from this letter until enrollment, plan and rate are verified.'),
       el('p',retirementPolicy(ready?.benefitYear || draft?.benefitYear)));
-    // Only the article is printed. This estimate is reviewer context, not a letter fact.
-    const match=retirementReference(p,ready);
+    // The reviewer can see the potential amount before participation is verified;
+    // the employee letter uses the amount only for marked participants.
+    const status=benefitsEditorState(p)?.retirement;
+    const match=status==='no' || status==='ineligible'?null:retirementEstimate(ready);
     if(match){
       reference.open=true;
       const basis=match.hourly
@@ -313,7 +325,8 @@
         : 'Saved annual base pay';
       reference.append(el('p','Estimated maximum employer 401(k) match: '+money(match.maxCents/100)+' per year.'),
         el('p',basis+' = '+money(match.annualCents/100)+' annual base pay; × '+RETIREMENT_MAX_PERCENT+
-          '%. Actual match depends on eligibility, eligible pay, and employee contributions. This estimate is not included in the letter.','opr-muted'));
+          '%. Actual match depends on eligibility, eligible pay, and employee contributions. '+
+          (ready?.retirement?'Included as an estimate in the employee letter.':'Not printed until marked Participating.'),'opr-muted'));
     }
     shell.append(bar,actions,note,body,reference);
     let branding=null;

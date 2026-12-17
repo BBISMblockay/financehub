@@ -153,15 +153,15 @@ assert.ok(all(mounted).some(el=>el.textContent.includes('employer match is up to
 assert.ok(all(mounted).every(el=>el.textContent!=='$1,000.00'));
 console.log('PASS: independent benefits status, no required source field, no match amount, and Cancel resets state');
 
-// Match is an internal scenario, calculated on the saved pay, not a letter line.
-const hourly={...recorded,basis:'hourly',decision:{...recorded.decision,new_base:30.07}};
+// Unverified participation is reviewer context only.
+const hourly={...recorded,basis:'hourly',decision:{...recorded.decision,new_base:32.59}};
 const hr=ui.SiloPayLetter.mount(hourly,async()=>hourly);
 const hrRef=all(hr).find(el=>el.tag==='details');
 const hrLetter=all(hr).find(el=>el.className==='opr-letter-page');
 assert.equal(hrRef.open,true);
-assert.ok(all(hrRef).some(el=>el.textContent.includes('$2,501.82')));
-assert.ok(all(hrRef).some(el=>el.textContent.includes('2,080 hours') && el.textContent.includes('$62,545.60')));
-assert.ok(all(hrLetter).every(el=>!el.textContent.includes('$2,501.82')));
+assert.ok(all(hrRef).some(el=>el.textContent.includes('$2,711.49')));
+assert.ok(all(hrRef).some(el=>el.textContent.includes('2,080 hours') && el.textContent.includes('$67,787.20')));
+assert.ok(all(hrLetter).every(el=>!el.textContent.includes('$2,711.49')));
 const salaryRef=all(mounted).find(el=>el.tag==='details');
 assert.ok(all(salaryRef).some(el=>el.textContent.includes('$2,060.00')));
 for(const status of ['Not eligible','Not participating']){
@@ -171,3 +171,27 @@ for(const status of ['Not eligible','Not participating']){
 }
 assert.ok(all(ui.SiloPayLetter.mount(p,async()=>p)).some(el=>el.textContent.startsWith('Not ready to print')));
 console.log('PASS: 2,080-hour and salary match estimates stay outside the letter; known exclusions and missing dates show no estimate');
+
+const participating={...hourly,support:hourly.support+'\nLetter 401(k) participation: Participating'};
+const optedOut={...hourly,support:hourly.support+'\nLetter 401(k) participation: Not participating'};
+assert.equal(sameLetterFacts(participating,optedOut),false);
+assert.equal(sameLetterFacts(participating,hourly),false);
+let printedPdf=[];
+ui.print=()=>{ printedPdf=all(doc.body.children.at(-1)).map(n=>n.textContent); };
+const final=ui.SiloPayLetter.mount(participating,async()=>participating);
+const finalLetter=all(final).find(el=>el.className==='opr-letter-page');
+assert.ok(all(finalLetter).some(el=>el.textContent==='Estimated maximum annual employer 401(k) match'));
+assert.ok(all(finalLetter).some(el=>el.textContent==='$2,711.49'));
+assert.ok(all(finalLetter).some(el=>el.textContent.includes('2,080 hours') && el.textContent.includes('not a guaranteed contribution')));
+await all(final).find(el=>el.tag==='button').onclick();
+assert.ok(printedPdf.includes('$2,711.49'));
+assert.ok(!printedPdf.includes('Benefit calculation reference'));
+printedPdf=[];
+const changed=ui.SiloPayLetter.mount(participating,async()=>optedOut);
+await all(changed).find(el=>el.tag==='button').onclick();
+assert.deepEqual(printedPdf,[]);
+const salaryParticipant={...recorded,support:recorded.support+'\nLetter 401(k) participation: Participating'};
+const salaryLetter=all(ui.SiloPayLetter.mount(salaryParticipant,async()=>salaryParticipant)).find(el=>el.className==='opr-letter-page');
+assert.ok(all(salaryLetter).some(el=>el.textContent==='$2,060.00'));
+assert.ok(all(salaryLetter).every(el=>!el.textContent.includes('2,080 hours')));
+console.log('PASS: participant PDF shows estimates for hourly and salaried pay; an updated election prevents printing stale figures');
