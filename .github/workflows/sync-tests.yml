@@ -195,6 +195,7 @@ on:
       # only the copy runs no check at all.
       - 'supabase/functions/report-email-deliver/**'
       - 'scripts/shopify-sync.mjs'
+      - 'scripts/tests/shopify-inventory-stage-isolation.test.mjs'
       - 'scripts/lib/shopify-sync-core.mjs'
       - 'scripts/lib/shopify-scopes.mjs'
       - 'scripts/lib/sync-plan.mjs'
@@ -948,6 +949,9 @@ jobs:
       # history actions all refuse a store whose orders another company holds.
       - name: Shopify tenant guard
         run: node scripts/tests/shopify-tenant-guard.test.mjs
+
+      - name: Shopify inventory stage isolation
+        run: node --test scripts/tests/shopify-inventory-stage-isolation.test.mjs
 
       # Shopify customers (marketing consent, 20261124020000): consent is a
       # STATE and an absent one is NOT "not subscribed"; the walk is
