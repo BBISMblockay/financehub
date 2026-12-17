@@ -50,7 +50,6 @@
 }
 .opr-card-header .bcn-card-meta, .opr-person-head .bcn-card-meta { color: var(--bcn-band-ink-2); }
 
-.opr-roster-title { display: block; margin: 2px 0 0 31px; max-width: 23rem; color: var(--bcn-ink-2); white-space: normal; font-size: 12px; }
 .opr-support-section { border-top: 1px solid var(--bcn-border); padding-block: 10px; }
 .opr-support h4 { margin: 0 0 6px; font-size: 12px; font-weight: 650; }
 .opr-support h4 .opr-muted { font-weight: 400; }
@@ -61,3 +60,18 @@
 .opr-support-facts dt { color: var(--bcn-ink-2); }
 .opr-support-facts dd { margin: 0; overflow-wrap: anywhere; }
 .opr-support-source { margin: 4px 0 0; font-size: 11px; }
+
+/* Keep summary rows on one line. The complete title stays on the person page
+   and in the CSV; only the compact table cell can ellipsize. */
+.opr-summary-fields .bcn-field { width: auto; max-width: 100%; min-width: 116px; }
+.opr .bcn-table.opr-roster { table-layout: fixed; min-width: 680px; }
+.opr .bcn-table.opr-roster th:first-child { width: 24%; }
+.opr .bcn-table.opr-roster th:nth-child(2) { width: 27%; }
+.opr .bcn-table.opr-roster th:nth-child(3) { width: 10%; }
+.opr .bcn-table.opr-roster th:nth-child(4) { width: 12%; }
+.opr .bcn-table.opr-roster th:nth-child(5) { width: 14%; }
+.opr .bcn-table.opr-roster th:last-child { width: 13%; }
+.opr .bcn-table.opr-roster td { text-align: left; padding-block: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.opr .bcn-table.opr-roster td.opr-roster-money { text-align: right; }
+.opr-roster-title > span, .opr-roster .opr-name .opr-person-name > span:last-child { display: block; overflow: hidden; text-overflow: ellipsis; }
+.opr-roster .opr-name, .opr-roster .opr-name .opr-person-name { max-width: 100%; min-width: 0; }
