@@ -828,3 +828,10 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
 }
 .tc-preview-beacon .tc-health-badge--action { border-color: var(--bcn-neg-border); background: var(--bcn-neg-soft); }
 .tc-preview-beacon .tc-health-badge--ok { border-color: var(--bcn-pos); background: var(--bcn-pos-soft); }
+
+/* Keep alternate mail payloads readable without treating them as safe HTML. */
+.tc-preview-beacon .tc-email-fallback-title { margin: 0 0 10px; color: var(--bcn-ink); font-size: 14px; }
+.tc-preview-beacon .tc-email-fallback .tc-email-head { grid-template-columns: minmax(0, min(32%, 9rem)) minmax(0, 1fr); text-align: left; }
+.tc-preview-beacon .tc-email-fallback .tc-email-head dt, .tc-preview-beacon .tc-email-fallback .tc-email-head dd { white-space: pre-wrap; overflow-wrap: anywhere; }
+.tc-preview-beacon .tc-email-payload { margin: 10px 0; color: var(--bcn-ink); }
+.tc-preview-beacon .tc-email-payload .tc-email-body { padding: 4px 0 8px; }

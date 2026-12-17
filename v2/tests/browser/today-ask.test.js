@@ -485,7 +485,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
         { body: { answer: 'Review the alternate email.',
           proposed_actions: [{ id: 'beacon-html', kind: 'tool_call', tool: 'send_message', title: 'Send HTML',
             via: 'Gmail', arguments: { to: ['buyer@example.com'], subject: 'HTML draft',
-              body: 'Plain alternative', htmlBody: '<p>Different HTML body</p>' } }] } },
+              body: 'Plain alternative\n\nSecond paragraph.', htmlBody: '<p>Different HTML body</p>' } }] } },
       ], 'silo-action-run': { body: { ok: true, status: 'done', message: 'Sent from Gmail' } } }
     });
     await until(inline, () => !!(window.marked && window.DOMPurify));
@@ -562,7 +562,15 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     }));
     await askIt(inline, 'preview the alternate email');
     await until(inline, () => (document.querySelector('[data-ask] .tc-sheet--draft')?.textContent || '').includes('Different HTML body'));
-    R.eq(await inline.getByRole('region', { name: 'Gmail email preview' }).count(), 0, 'HTML draft remains the generic review');
+    R.eq(await inline.getByRole('region', { name: 'Gmail email preview' }).count(), 0, 'HTML draft is not the plain preview');
+    const fallbackMail = inline.getByRole('region', { name: 'Review email fields' });
+    R.ok('alternate payload stays inside a readable email card', await fallbackMail.isVisible());
+    R.eq(await fallbackMail.locator('.tc-email-payload .tc-email-body').first().textContent(), 'Plain alternative\n\nSecond paragraph.');
+    R.eq(await fallbackMail.locator('.tc-email-payload .tc-email-body').first().evaluate(e => getComputedStyle(e).textAlign), 'left');
+    R.eq(await fallbackMail.locator('.tc-email-payload .tc-email-body').last().textContent(), '<p>Different HTML body</p>');
+    R.eq(await fallbackMail.locator('.tc-email-payload .tc-email-body p').count(), 0, 'HTML alternative is literal source');
+    R.eq(await fallbackMail.getByRole('button', { name: /Send from Gmail/ }).count(), 1, 'exact send is reviewed in its field card');
+    R.ok('fallback wraps within the phone viewport', await inline.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     R.eq(await inline.evaluate(() => window.__EDGE_CALLS__.filter(c => c.name === 'silo-action-run').length), 1, 'never send the fallback without a press');
     await inline.close();
 

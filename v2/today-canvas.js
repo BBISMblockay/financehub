@@ -1362,6 +1362,42 @@
     sh.appendChild(el('div', 'tc-email-body', args.body));
     return sh;
   }
+  // Preserve every argument on connected email fallbacks. Rich/alternate
+  // payloads are displayed as text, never rendered or rewritten for Gmail.
+  function beaconMailFields(a) {
+    var args = a.arguments;
+    if (!S.preview || a.kind !== 'tool_call' || !args || typeof args !== 'object' || Array.isArray(args)) return null;
+    var gmail = /^gmail$/i.test(String(a.via || '').trim());
+    var sends = gmail && a.tool === 'send_message';
+    var drafts = gmail && (a.tool === 'create_draft' || a.tool === 'update_draft');
+    var mailShape = Object.hasOwn(args, 'subject') && (Object.hasOwn(args, 'to') || Object.hasOwn(args, 'recipient'))
+      && (Object.hasOwn(args, 'body') || Object.hasOwn(args, 'htmlBody') || Object.hasOwn(args, 'html_body'));
+    if (!sends && !drafts && !mailShape) return null;
+    var sh = el('section', 'tc-sheet tc-sheet--draft tc-email-draft tc-email-fallback');
+    sh.setAttribute('aria-label', 'Review email fields');
+    var heading = sends ? 'Review Gmail send' : drafts ? 'Review Gmail draft' : 'Review email action';
+    sh.appendChild(el('h3', 'tc-email-fallback-title', heading));
+    var hd = el('dl', 'tc-email-head'), bodies = [];
+    var order = ['to','recipient','subject','cc','bcc'];
+    var labels = { to: 'To', recipient: 'Recipient', subject: 'Subject', cc: 'Cc', bcc: 'Bcc' };
+    var keys = Object.keys(args);
+    order.filter(function (k) { return keys.includes(k); }).concat(keys.filter(function (k) { return !order.includes(k); })).forEach(function (k) {
+      var v = args[k];
+      var value = typeof v === 'string' ? v : JSON.stringify(v);
+      if (k === 'body' || k === 'htmlBody' || k === 'html_body') {
+        var section = el('div', 'tc-email-payload');
+        section.appendChild(el('b', null, k === 'body' ? 'Message' : 'HTML source'));
+        section.appendChild(el('div', 'tc-email-body', value));
+        bodies.push(section);
+      } else {
+        hd.appendChild(el('dt', null, Object.hasOwn(labels, k) ? labels[k] : k.replace(/_/g, ' ')));
+        hd.appendChild(el('dd', null, value));
+      }
+    });
+    if (hd.children.length) sh.appendChild(hd);
+    bodies.forEach(function (b) { sh.appendChild(b); });
+    return { node: sh, label: sends ? 'Send from Gmail' : drafts ? (a.tool === 'create_draft' ? 'Save Gmail draft' : 'Update Gmail draft') : 'Approve email action' };
+  }
   function draftSheet(a) {
     var sh = el('div', 'tc-sheet tc-sheet--draft');
     var hd = el('div', 'tc-sheet-hd');
@@ -3133,17 +3169,18 @@
       var st = a.acts['card:' + act.id];
       if (st && st.state === 'done') { box.appendChild(el('div', 'tc-done-state', '✓ ' + (st.message || 'Done.'))); return; }
       if (st && st.state === 'failed') box.appendChild(el('div', 'tc-reopened tc-reopened--bad', 'Not done: ' + st.error));
-      var mail = beaconGmailDraft(act);
+      var plainMail = beaconGmailDraft(act);
+      var mail = plainMail ? { node: plainMail, label: 'Send from Gmail' } : beaconMailFields(act);
       mailPreview = !!mail;
-      cardEl = mail || draftSheet(act);
-      var lab = mail ? 'Send from Gmail' : (act.to && act.via ? 'Send from ' + act.via : 'Approve');
+      cardEl = mail ? mail.node : draftSheet(act);
+      var lab = mail ? mail.label : (act.to && act.via ? 'Send from ' + act.via : 'Approve');
       var p = primary(st && st.state === 'running' ? 'Carrying it out…' : lab, function () { runCard(a, act); });
       if (st && st.state === 'running') p.disabled = true;
       p.appendChild(el('kbd', null, '↵'));
       if (mail) {
         var footer = el('div', 'tc-row tc-email-actions');
         footer.appendChild(p);
-        mail.appendChild(footer);
+        mail.node.appendChild(footer);
       } else row.appendChild(p);
     });
     var sql = A.pictureQuery(a.res);
