@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 const src=readFileSync(new URL('../../v2/owner-pay-review.js',import.meta.url),'utf8');
 const stop=src.indexOf("  if(!cfg.SUPABASE_URL||!cfg.SUPABASE_ANON_KEY");
 assert.ok(stop>0,'bootstrap seam');
-const api=Function('window','return '+src.slice(0,stop)+"return {supportDetails,nativeAvatarUrl,rosterDepartment,lastFinishedReview,filterFixtures:(people,basis,dept)=>{payBasisFilter=basis;departmentFilter=dept;return people.filter(inReviewList);}};})();")({location:{search:''}});
+const api=Function('window','return '+src.slice(0,stop)+"return {supportDetails,nativeAvatarUrl,rosterDepartment,rosterEmployer,lastFinishedReview,filterFixtures:(people,basis,dept,employer='')=>{payBasisFilter=basis;departmentFilter=dept;employerFilter=employer;return people.filter(inReviewList);}};})();")({location:{search:''}});
 
 const a = {
   basis:'salary', base:90000, market_low:50000, market_mid:70000, target:70000,
@@ -63,3 +63,14 @@ for(const c of [clientFixture('manager'),clientFixture('owner',[]),clientFixture
 assert.equal(await api.lastFinishedReview(clientFixture('executive',[{id:emp}],null),company,viewer,'Sample Name'),null);
 assert.equal(api.supportDetails({support:'Market occupation: Cashiers'}).fields.get('Market research job title'),'Cashiers');
 console.log('PASS: completed review links preserve role, scope and ambiguity checks');
+
+const employerFixtures=[
+  {basis:'salary',support:'Job function: Finance\nLegal employer: Baseballism Inc.'},
+  {basis:'salary',support:'Job function: Finance\nLegal employer: Washington Park Ventures, LLC'},
+  {basis:'hourly',support:'Paycom location: Washington Park Ventures'}
+];
+assert.equal(api.rosterEmployer(employerFixtures[2]),'');
+assert.equal(api.rosterEmployer(employerFixtures[1]),'Washington Park Ventures, LLC');
+assert.deepEqual(api.filterFixtures(employerFixtures,'salary','department:Finance','employer:Baseballism Inc.'),[employerFixtures[0]]);
+assert.deepEqual(api.filterFixtures(employerFixtures,'','','missing:'),[employerFixtures[2]]);
+console.log('PASS: legal employer is distinct from Paycom location and composes with other filters');
