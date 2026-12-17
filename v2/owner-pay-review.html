@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -16,22 +16,29 @@
 <script defer src="owner-pay-review.js"></script>
 </head>
 <body class="opr">
-<header class="opr-shell"><span class="opr-mark">SILO</span><span>Finance / Compensation review</span><span class="opr-private">Private</span></header>
-<main class="opr-frame">
-  <p class="opr-kicker">CONFIDENTIAL · OWNER REVIEW</p>
-  <h1 id="cycle-title">Compensation review</h1>
+<header class="opr-shell">
+  <div class="opr-brand"><img src="../assets/silo-icon.png" width="27" height="27" alt=""><span>SILO</span></div>
+  <span class="opr-breadcrumb">Finance <span aria-hidden="true">/</span> Owner review</span>
+  <span class="bcn-pill bcn-pill--dark opr-private">Private review</span>
+</header>
+<main class="silo-main opr-frame">
+  <header class="bcn-header">
+    <div>
+      <div class="bcn-header-title"><h1 id="cycle-title">Compensation review</h1></div>
+      <div class="bcn-header-sub">Review pay decisions. Nothing is sent to payroll.</div>
+    </div>
+  </header>
   <div id="gate" role="status">Verifying access…</div>
   <form id="step-up" hidden>
-    <label for="code">Authenticator code</label>
-    <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required>
-    <button class="opr-primary">Verify</button>
+    <label for="code" class="opr-label">Authenticator code</label>
+    <input class="bcn-field" id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="8" required>
+    <button class="bcn-btn bcn-btn--primary">Verify</button>
   </form>
   <div id="review" hidden>
-    <p class="opr-muted">Record decisions for this review. Nothing is sent to payroll.</p>
-    <div class="opr-toolbar">
-      <button type="button" id="show-summary" aria-pressed="true">Summary</button>
-      <button type="button" id="show-person" aria-pressed="false">Review people</button>
-      <button type="button" id="export" hidden>Export review CSV</button>
+    <div class="bcn-tabs opr-toolbar" role="group" aria-label="Review views">
+      <button type="button" class="bcn-tab bcn-tab--active" id="show-summary" aria-pressed="true">Summary</button>
+      <button type="button" class="bcn-tab" id="show-person" aria-pressed="false">Review people</button>
+      <button type="button" class="bcn-btn" id="export" hidden>Export review CSV</button>
     </div>
     <div id="notice" role="status" class="opr-muted"></div>
     <div id="content"></div>

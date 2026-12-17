@@ -54,14 +54,16 @@
     return wrap;
   }
   function stat(parent,label,value) {
-    const a = node('div',null,'opr-stat');
-    a.append(node('strong',value),node('span',label));
+    const a = node('div',null,'bcn-kpi');
+    a.append(node('span',label,'bcn-kpi-label'),node('strong',value,'bcn-kpi-value'));
     parent.append(a);
   }
   function show() {
     if (!review) return;
     id('show-summary').setAttribute('aria-pressed',String(summary));
     id('show-person').setAttribute('aria-pressed',String(!summary));
+    id('show-summary').classList.toggle('bcn-tab--active',summary);
+    id('show-person').classList.toggle('bcn-tab--active',!summary);
     id('export').hidden = !review.can_export;
     id('show-person').disabled = !review.people.length;
     const content = id('content');
@@ -70,7 +72,7 @@
     else drawPerson(content);
   }
   function drawSummary(out) {
-    const strip = node('div',null,'opr-strip');
+    const strip = node('div',null,'bcn-kpi-band opr-strip');
     const ps = review.people;
     const approved = ps.filter(p=>num(p.decision?.new_base));
     const annual = approved.filter(p=>p.basis==='salary').reduce((s,p)=>s+p.decision.new_base-p.base,0);
@@ -79,49 +81,63 @@
     stat(strip,'Annual salary change',dollars(Math.round(annual*100)/100,2));
     stat(strip,'Combined hourly changes · not payroll cost',dollars(Math.round(hourly*100)/100,2)+'/hr');
     out.append(strip);
-    const card=node('section',null,'opr-card');
-    card.append(node('h2','Roster overview'));
-    if(!ps.length) { card.append(node('p','No roster has been loaded for this cycle.')); out.append(card); return; }
-    card.append(node('p','Use the queue to open any person. The summary reflects saved decisions, not proposed scenarios.','opr-muted'));
-    const filter=node('select'); filter.setAttribute('aria-label','Filter by pay basis');
+    const card=node('section',null,'bcn-card opr-card');
+    const headband=node('div',null,'bcn-card-header bcn-card-header--dark');
+    headband.append(node('h2','Roster overview'));
+    card.append(headband);
+    if(!ps.length) { card.append(node('p','No roster has been loaded for this cycle.','bcn-card-body')); out.append(card); return; }
+
+    const filter=node('select',null,'bcn-field'); filter.setAttribute('aria-label','Filter by pay basis');
     [['','All staff'],['salary','Salary'],['hourly','Hourly']].forEach(([value,label])=>{
       const o=node('option',label);o.value=value;filter.append(o);
     });
-    const next=node('button','Review next undecided'); next.type='button';
+    const next=node('button','Review next undecided','bcn-btn bcn-btn--primary'); next.type='button';
     const fi=ps.findIndex(p=>!p.decision); next.disabled=fi<0;
     next.onclick=()=>{personIndex=fi;summary=false;show();};
     const fields=node('div',null,'opr-fields');fields.append(filter,next);card.append(fields);
-    const table=node('table'), thead=node('thead'), head=node('tr'), tbody=node('tbody');
-    ['Employee','Pay basis','Current','Proposed decision','Status'].forEach(l=>{const h=node('th',l);h.scope='col';head.append(h);});
+    const table=node('table',null,'bcn-table'), thead=node('thead'), head=node('tr'), tbody=node('tbody');
+    ['Employee','Pay basis','Current','Proposed decision','Status'].forEach(l=>{const h=node('th',l);h.scope='col';if (l==='Employee' || l==='Pay basis' || l==='Status') h.className='bcn-th-left';head.append(h);});
     thead.append(head);table.append(thead,tbody);
     const fill=()=>{
       tbody.replaceChildren();
       ps.forEach((p,i)=>{
         if(filter.value && p.basis!==filter.value)return;
-        const row=node('tr'), who=node('td'), b=node('button',null,'opr-name');
+        const row=node('tr'), who=node('td'), b=node('button',null,'bcn-btn bcn-btn--ghost opr-name');
         b.type='button';b.append(titleWithAvatar(p));b.onclick=()=>{if(!busy){personIndex=i;summary=false;show();}};
         who.append(b);
+        const status=node('td');
+        status.append(node('span',p.decision?labels[p.decision.choice]:'Not decided',
+          'bcn-pill'+(p.decision?.choice==='defer'?' bcn-pill--accent':p.decision?' bcn-pill--pos':'')));
         row.append(who,node('td',p.basis==='salary'?'Salary':'Hourly'),node('td',money(p,p.base)),
-          node('td',money(p,p.decision?.new_base)),node('td',p.decision?labels[p.decision.choice]:'Not decided'));
+          node('td',money(p,p.decision?.new_base)),status);
         tbody.append(row);
       });
     };
     filter.onchange=fill;fill();
-    const wrap=node('div',null,'opr-table-wrap');wrap.append(table);card.append(wrap);out.append(card);
+    const wrap=node('div',null,'bcn-matrix-scroll opr-table-wrap');wrap.append(table);card.append(wrap);out.append(card);
   }
   function field(form,label,input) {const l=node('label',label,'opr-label');l.append(input);form.append(l);}
   function drawPerson(out) {
-    const p=review.people[personIndex], card=node('section',null,'opr-card');
+    const p=review.people[personIndex], card=node('section',null,'bcn-card opr-card');
     if(!p)return;
-    card.append(node('p',(personIndex+1)+' of '+review.people.length+(p.verify_active?' · Active status unverified':''),'opr-muted'),
-      titleWithAvatar(p,'h2'),node('p',[p.position,p.location,p.basis==='hourly'?'Hourly':'Salary'].filter(Boolean).join(' · '),'opr-muted'));
-    const strip=node('div',null,'opr-strip');
+    const band=node('div',null,'bcn-card-header bcn-card-header--dark opr-person-head');
+    const heading=node('div',null,'opr-person-heading');
+    heading.append(titleWithAvatar(p,'h2'),node('div',[p.position,p.location,p.basis==='hourly'?'Hourly':'Salary'].filter(Boolean).join(' · '),'bcn-card-meta'));
+    band.append(heading,node('span',(personIndex+1)+' of '+review.people.length,'bcn-card-meta'));
+    card.append(band);
+    const strip=node('div',null,'bcn-kpi-band opr-strip');
     stat(strip,'Current base',money(p,p.base));stat(strip,'Market floor · P25',money(p,p.market_low));stat(strip,'Market median · P50',money(p,p.market_mid));
     card.append(strip);
-    if (p.verify_active) card.append(node('div','Confirm active employment before recording any raise.','opr-warn'));
-    if (p.decision) card.append(node('p','Saved: '+labels[p.decision.choice]+(num(p.decision.new_base)?' · '+money(p,p.decision.new_base):'')));
+    const grid=node('div',null,'opr-review-grid');
+    const decision=node('div',null,'bcn-card-body opr-decision');
+    const support=node('aside',null,'bcn-card-body opr-support');
+    decision.append(node('h3','Decision'));
+    grid.append(decision,support);
+    card.append(grid);
+    if (p.verify_active) decision.append(node('div','Confirm active employment before recording any raise.','opr-warn'));
+    if (p.decision) decision.append(node('p','Saved: '+labels[p.decision.choice]+(num(p.decision.new_base)?' · '+money(p,p.decision.new_base):''),'opr-muted'));
     if(review.can_decide){
-      const form=node('form'), choice=node('select'), amount=node('input'), note=node('textarea');
+      const form=node('form'), choice=node('select',null,'bcn-field'), amount=node('input',null,'bcn-field'), note=node('textarea',null,'bcn-field');
       const z=node('option','Select one');z.value='';choice.append(z);choice.required=true;
       [['hold',p.base],['cpi',p.cpi_base],['floor',p.floor_base],['option',p.option_base],['existing',p.existing_base],['custom',null],['defer',null]].forEach(([k,n])=>{
         if(!num(n)&&!['custom','defer'].includes(k))return;
@@ -136,7 +152,7 @@
       choice.onchange=update;update();
       const verified=node('input');verified.type='checkbox';verified.checked=p.decision?.confirmed_active===true;
       if(p.verify_active) field(form,'I confirmed this person is active and eligible.',verified);
-      const save=node('button','Save & next','opr-primary');save.type='submit';form.append(save);
+      const save=node('button','Save & next','bcn-btn bcn-btn--primary');save.type='submit';form.append(save);
       form.onsubmit=async e=>{
         e.preventDefault();if(busy)return;
         busy=true;save.disabled=true;
@@ -158,15 +174,16 @@
         } catch (_) { if(ticket===life)text('notice','Decision not saved. Try again.'); }
           finally{if(ticket===life){busy=false;save.disabled=false;}}
       };
-      card.append(form);
-    } else if(p.decision?.note) card.append(node('p',p.decision.note,'opr-note'));
+      decision.append(form);
+    } else if(p.decision?.note) decision.append(node('p',p.decision.note,'opr-note'));
     const nav=node('div',null,'opr-fields');
     for(const [label,delta] of [['Previous',-1],['Next',1]]){
-      const b=node('button',label);b.type='button';b.disabled=!review.people[personIndex+delta];
+      const b=node('button',label,'bcn-btn');b.type='button';b.disabled=!review.people[personIndex+delta];
       b.onclick=()=>{if(!busy){personIndex+=delta;show();}};nav.append(b);
     }
-    card.append(nav,node('h3','Supporting details'),node('p',p.support||'No supporting notes recorded.','opr-note'));
-    if(num(p.target))card.append(node('p','Policy target: '+money(p,p.target)));
+    support.append(node('h3','Supporting details'),node('p',p.support||'No supporting notes recorded.','opr-note'));
+    if(num(p.target))support.append(node('p','Policy target: '+money(p,p.target)));
+    card.append(nav);
     out.append(card);
   }
   function csvCell(v) {
