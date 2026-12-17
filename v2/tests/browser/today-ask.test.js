@@ -40,6 +40,7 @@ const { createReporter } = require('../lib/assert');
 const R = createReporter('today-ask');
 
 const MUTATIONS = {
+  mapescape: ['/today-canvas.js', '      if (mapDialog && mapDialog.open) return;\n', ''],
   // The open story put after the hand-offs, where the cap can cut it.
   openlast: ['/today-canvas.js', "    if (!out.length) return '';", "    out.push(out.shift());\n    if (!out.length) return '';"],
   // The question sent bare, without what Today shows.
@@ -399,6 +400,42 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     const ins = await full.evaluate(() => (window.__QUERIES__ || []).filter((q) => (q.table === 'silo_today_kept' || q.table === 'silo_chat_saved_reports') && q._op === 'insert').length);
     R.eq(ins, 0, 'refused before anything is written');
     await full.close();
+
+    // Feature-opt-in exercises the actual page, not a separate mockup.
+    R.test('Beacon preview ring closes without resetting an Ask chart or draft', () => {});
+    const preview = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
+      cachedCompany: CO, ready: READY, rpc: RPC, edge: { 'silo-chat': { body: SALES_ANSWER } }
+    });
+    R.eq(await text(preview, '[data-canvas-greeting]'), 'Hello, Jenny', 'use the signed-in profile name');
+    await preview.fill('.tc-cmd input', 'how did sales do this week vs last year?');
+    await preview.click('.tc-canvas-submit');
+    await until(preview, () => !!document.querySelector('[data-ask="done"] svg.tc-viz'));
+    R.ok('the original report controls are still present', await preview.locator('[data-ask] [data-keep]').count() === 1);
+    const heading = await text(preview, '[data-ask] .tc-headline');
+    const points = await preview.locator('[data-ask] svg.tc-viz rect').count();
+    await preview.fill('.tc-cmd input', 'Narrow this to Oregon');
+    await preview.evaluate(() => { window.__beforeRing = document.querySelector('[data-ask] svg.tc-viz'); });
+    await preview.click('[data-canvas-map]');
+    await until(preview, () => document.querySelector('#tc-beacon-map').open);
+    R.eq(await preview.locator('[data-canvas-map]').getAttribute('aria-expanded'), 'true');
+    R.ok('the real business ring is visible in the modal', await preview.locator('#tc-beacon-map svg.tr-ring').isVisible());
+    await preview.keyboard.press('Escape');
+    await until(preview, () => !document.querySelector('#tc-beacon-map').open
+      && document.activeElement === document.querySelector('[data-canvas-map]'));
+    R.eq(await text(preview, '[data-ask] .tc-headline'), heading, 'Escape does not return to Today');
+    R.eq(await preview.locator('[data-ask] svg.tc-viz rect').count(), points);
+    R.eq(await preview.locator('.tc-cmd input').inputValue(), 'Narrow this to Oregon', 'the unsent input survives Escape');
+    R.ok('same chart DOM; not a fresh investigation', await preview.evaluate(() =>
+      window.__beforeRing === document.querySelector('[data-ask] svg.tc-viz')
+      && window.__EDGE_CALLS__.filter((c) => c.name === 'silo-chat').length === 1));
+    await preview.setViewportSize({ width: 390, height: 844 });
+    await preview.click('[data-canvas-map]');
+    await until(preview, () => document.querySelector('#tc-beacon-map').open);
+    R.ok('the original list is reachable on phone', await preview.locator('#tc-beacon-map .tr-list [data-area]').first().isVisible());
+    await preview.locator('#tc-beacon-map .tr-list [data-area="ap"]').click();
+    await until(preview, () => !document.querySelector('#tc-beacon-map').open && !document.querySelector('[data-ask]'));
+    R.ok('only deliberate node selection changes the work', true);
+    await preview.close();
 
     // ── 11: phone ──────────────────────────────────────────────────────
     R.test('at 390px: the answer fits, the press spans the screen', async () => {});
