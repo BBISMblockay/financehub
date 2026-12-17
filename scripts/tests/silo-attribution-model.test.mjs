@@ -362,5 +362,45 @@ console.log('Klaviyo channel checks passed');
     const paidUtmOnly=allocate(one,{landing_path:'/b',tracking:{utm_source:'tiktok',utm_medium:'paid_social'}});
     assert.equal(paidUtmOnly.channel,'TikTok Social — Unspecified','a paid UTM on the same path is first-touch, not this click');
     assert.equal(paidUtmOnly.evidence_type,'shopify_journey');
+    assert.equal(allocate(one,{landing_path:'/b',tracking:{sccid:'present'}}).channel,'TikTok Social — Unspecified','Snapchat click evidence is not TikTok evidence');
+  }
+  // THE SINGLE-VISIT SNAPCHAT RESCUE. Snap's in-app browser sends the referrer, so a tag-stripped
+  // ad click classifies `Snapchat Social — Unspecified` -- which was not in the list of channels
+  // the order's own landing evidence may upgrade, so an order whose landing carried `ScCid` still
+  // credited no ad money. The twin of the gap closed for TikTok in #1770.
+  {
+    const snap={id:'v1',occurredAt:'2026-11-02T10:00:00Z',landingPage:'https://shop.test/b',referrerUrl:'https://www.snapchat.com/',utmParameters:{},__typename:'CustomerVisit'};
+    const order={id:'gid://shopify/Order/13',name:'#13',createdAt:'2026-11-02T12:00:00Z',sourceName:'web',
+      customerJourneySummary:{ready:true,firstVisit:snap,lastVisit:snap,moments:{nodes:[snap],pageInfo:{hasNextPage:false}}}};
+    assert.equal(allocate(order,{landing_path:'/b',tracking:{}}).channel,'Snapchat Social — Unspecified','unchanged with nothing to read');
+    const upgraded=allocate(order,{landing_path:'/b',tracking:{sccid:'present'}});
+    assert.equal(upgraded.channel,'Snapchat Ads');
+    assert.equal(upgraded.evidence_type,'single_visit_plus_order_landing');
+    // ONLY by Snapchat's own id. A channel that names a platform is a timestamped reading, and a
+    // matching path does not establish that the order's landing evidence belongs to this visit.
+    const crossed=allocate(order,{landing_path:'/b',tracking:{gclid:'present'}});
+    assert.equal(crossed.channel,'Snapchat Social — Unspecified','a Google landing on the same path is a coincidence, not this visit');
+    assert.equal(allocate(order,{landing_path:'/b',tracking:{ttclid:'present'}}).channel,'Snapchat Social — Unspecified','TikTok click evidence is not Snapchat evidence');
+    assert.equal(crossed.evidence_type,'shopify_journey');
+    assert.equal(upgraded.model_version,'silo-last-non-direct-v1.7','the stored allocation records WHICH rules credited it, so this moves with them');
+    // A raw click ID on a URL explicitly tagged for another platform must not replace the
+    // timestamped Snapchat referral. This is the same source guard as on the visit.
+    const none={...order,customerJourneySummary:{ready:true,firstVisit:null,lastVisit:null,moments:{nodes:[],pageInfo:{hasNextPage:false}}}};
+    for(const [source,channel] of [['facebook','Meta Ads'],['tiktok','TikTok Ads']]) {
+      const tracking={utm_source:source,utm_medium:'paid_social',sccid:'present'};
+      assert.equal(allocate(none,{landing_path:'/b',tracking}).channel,channel,'the explicitly tagged campaign keeps its click');
+      assert.equal(allocate(order,{landing_path:'/b',tracking}).channel,'Snapchat Social — Unspecified','another paid platform cannot rescue a timestamped Snap referral');
+    }
+    assert.equal(allocate(none,{landing_path:'/b',tracking:{utm_source:'snapchat-ads',sccid:'present'}}).channel,
+      'Snapchat Ads','Snapchat’s own source tag can still use its click id with no medium');
+
+    // A paid UTM alone does NOT rescue. It is a first-touch tag that an earlier, differently-timed
+    // Snap landing on the same product path would carry just as well; only `ScCid`, which rides on
+    // the destination URL of the click that landed here, makes the evidence this visit's.
+    assert.equal(allocate(order,{landing_path:'/b',tracking:{utm_source:'snapchat',utm_medium:'paid_social'}}).channel,
+      'Snapchat Social — Unspecified','a paid UTM on the same path is first-touch, not this click');
+    // And the known limit: another platform's click id beside `ScCid` outranks it in
+    // `rawClassification()`, so the rescue does not fire and the order keeps the social channel.
+    assert.equal(allocate(order,{landing_path:'/b',tracking:{sccid:'present',gclid:'present'}}).channel,'Snapchat Social — Unspecified');
   }
 }

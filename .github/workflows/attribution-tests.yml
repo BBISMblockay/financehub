@@ -273,12 +273,12 @@ jobs:
           # Snap's click id dropped at the point of storage, which is where it was dropped until
           # 2026-12-16: every untagged Snap ad click then reaches the model as nothing at all.
           run dropsnapclickid scripts/lib/shopify-attribution-evidence.mjs \
-            "s@if (/\^sccid\$/i.test(k)) tracking.sccid = 'present';@@" \
+            "s@tracking.sccid = 'present';@;@" \
             'node scripts/tests/shopify-attribution-evidence.test.mjs'
           # The click id STORED but not read: the evidence is there and the order still credits
           # nothing, which is the harder version of the same fault to see.
           run snapclickidignored v2/silo-attribution-model.js \
-            "s@if(t.sccid)return {channel:'Snapchat Ads'@if(false)return {channel:'Snapchat Ads'@" \
+            "s@if(t.sccid&&(!s||@if(false\&\&(!s||@" \
             'node scripts/tests/silo-attribution-model.test.mjs'
           # The click id kept WITH its value. A click identifier is a person's identifier; every
           # other one here is reduced to 'present' and this one must be too.
@@ -361,7 +361,7 @@ jobs:
           # And the channel a tag-stripped TikTok in-app click lands on, left out of the list of
           # channels the order's own landing evidence may rescue: the upgrade silently stops.
           run tiktokunspecifiednotupgraded v2/silo-attribution-model.js \
-            "s@||ownRescue)@)@" \
+            "s@||ownTikTokRescue)@)@" \
             'node scripts/tests/silo-attribution-model.test.mjs'
           # And that rescue widened into the vague list, where ANY raw channel replaces a
           # timestamped visit that names a platform: a later tiktok.com visit to /b against an
@@ -377,6 +377,33 @@ jobs:
           run ttclidnotinjourney v2/silo-attribution-overview.js \
             "s@n->'clicks',@jsonb_build_object('sccid', n->'clicks'->'sccid'),@" \
             'node scripts/tests/shopify-attribution-database.test.mjs'
+          # An empty or truncated value is not Snap ad evidence. An explicit source for
+          # another platform must also keep its own credit even if the URL carries ScCid.
+          run sccidblankorder scripts/lib/shopify-attribution-evidence.mjs \
+            's@&& v.trim()) tracking.sccid@) tracking.sccid@' \
+            'node scripts/tests/shopify-attribution-evidence.test.mjs'
+          run sccidblankvisit scripts/lib/shopify-attribution-evidence.mjs \
+            "s@ && (key !== 'sccid' || v.trim())@@" \
+            'node scripts/tests/shopify-attribution-evidence.test.mjs'
+          run sccidorderbeatsothertag v2/silo-attribution-model.js \
+            "s@if(t.sccid&&(!s||@if(t.sccid\&\&(true||@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # The single-visit Snapchat rescue, both halves. Drop it and an untagged Snap in-app
+          # click whose order landing carries `ScCid` credits no ad money at all; widen it into
+          # the vague list and ANY raw channel replaces a timestamped visit that names a platform
+          # -- a Google click id landing on the same path would take it.
+          run snapunspecifiednotupgraded v2/silo-attribution-model.js \
+            "s@||ownSnapRescue@@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          run snapunspecifiedrescuedbyanything v2/silo-attribution-model.js \
+            "s@rawC?.channel==='Snapchat Ads'&&@!!rawC\&\&@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
+          # And the click id dropped from that rescue, leaving a raw reading that merely NAMES
+          # Snapchat: a paid UTM is a first-touch tag an earlier Snap landing on the same product
+          # path carries just as well, so the two would be treated as one click. Cycle 1 on #1771.
+          run snaprescuewithoutclickid v2/silo-attribution-model.js \
+            "s@&&!!tracking(raw?.tracking).sccid;@;@" \
+            'node scripts/tests/silo-attribution-model.test.mjs'
           # ChatGPT paid traffic filed as `Paid — Other`, which is where it went before
           # 2026-12-16: the ad's spend has no row of its own to disagree with yet, so nothing
           # else would have noticed.
@@ -397,7 +424,7 @@ jobs:
           # rules replace. The same stored ChatGPT visit then gives a different channel under the
           # same version, and a reconciliation cannot tell which number came from which rules.
           run chatgptversionstale v2/silo-attribution-model.js \
-            "s@non-direct-v1.6';@non-direct-v1.3';@" \
+            "s@non-direct-v1.7';@non-direct-v1.3';@" \
             'node --test scripts/tests/silo-attribution-chatgpt.test.mjs'
           # A spend platform with no logo: the Channels row draws the bullet fallback, which is
           # what Blake saw for Snapchat Ads.

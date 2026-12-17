@@ -27,7 +27,7 @@ export function landingEvidence(value) {
       // spelling is mixed case and the readers of this object lowercase their keys; the
       // VALUE is dropped, as with every other click id here, because the model needs to know
       // only that the click happened.
-      if (/^sccid$/i.test(k)) tracking.sccid = 'present';
+      if (/^sccid$/i.test(k) && v.trim()) tracking.sccid = 'present';
       // TikTok appends `ttclid` to an ad click's landing URL (ads.tiktok.com, "About TikTok
       // Click ID"). Case-folded like `sccid` because the readers of this object lowercase
       // their keys, and the value dropped for the same reason: it identifies a person.
@@ -53,7 +53,7 @@ export function clickIds(landingPage) {
   try {
     for (const [k,v] of new URL(landingPage || '/', 'https://invalid.local').searchParams) {
       const key = k.toLowerCase();
-      if (CLICK_IDS[key] && (key !== 'ttclid' || v.trim())) out[key] = 'present';
+      if (CLICK_IDS[key] && (key !== 'ttclid' || v.trim()) && (key !== 'sccid' || v.trim())) out[key] = 'present';
     }
   } catch { return undefined; }
   return Object.keys(out).length ? out : undefined;
