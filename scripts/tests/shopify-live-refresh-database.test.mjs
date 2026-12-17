@@ -78,16 +78,25 @@ const C3 = 'cccccccc-0000-4000-8000-000000000003'; // shop one, workspace A, syn
 const C4 = 'cccccccc-0000-4000-8000-000000000004'; // shop one, workspace A, inactive
 const C5 = 'cccccccc-0000-4000-8000-000000000005'; // another shop entirely
 const SHOP = 'one.myshopify.com';
-const DAY = '2026-12-13';
-// A day the live claim can reach: it claims only current_date - 3 .. + 1, so
-// a fixed date here stopped being claimable three days after it was written.
-const LIVE_DAY = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+// THE FIXTURE'S DAYS MOVE WITH THE CLOCK. `shopify_claim_live_refresh` only hands out a day inside
+// the live horizon (`current_date - 3 .. current_date + 1`, migration 20261214170000), so a hardcoded
+// date walks out of that window as soon as the calendar passes it: this suite was green on
+// 2026-12-16 with DAY = '2026-12-13' and went red at the UTC midnight after it, on code that had
+// not changed, because 12-13 became `current_date - 4` and every claim returned nothing. Seven of
+// 27 checks failed and the fault looked like whichever PR merged next. Read both days from the
+// DATABASE, which is the same clock the horizon is judged against.
+const [{ day: DAY, prev: PREV }] = (await db.query(
+  "select (current_date - 1)::text as day, (current_date - 2)::text as prev")).rows;
 
 const rows = async (sql, params = []) => (await db.query(sql, params)).rows;
 const one = async (sql, params = []) => (await rows(sql, params))[0];
-const ymd = (v) => (v instanceof Date
-  ? new Date(v.getTime() - v.getTimezoneOffset() * 60000).toISOString().slice(0, 10)
-  : String(v || '').slice(0, 10));
+// A `date` column comes back as a Date at UTC midnight, so its calendar day is its UTC day and
+// nothing else: render it straight. Shifting it by the HOST's offset first moved it a day
+// backwards on any host behind UTC, so four of these checks failed under
+// `TZ=America/Los_Angeles` -- B, F and both M -- while UTC and Tokyo passed. Found by review
+// cycle 1 on #1775, in the file whose whole subject is reading one clock consistently. Verified
+// in all three zones, not reasoned about: this is the kind of thing that is wrong both ways.
+const ymd = (v) => (v instanceof Date ? v.toISOString().slice(0, 10) : String(v || '').slice(0, 10));
 
 // ---------------------------------------------------------------------------
 // Only what the migration is entitled to assume exists.
@@ -316,7 +325,12 @@ if (MUT === 'swapanyshop') {
   mutate4("     and d.shop_domain = p_shop\n     and d.source = p_source\n", '');
 }
 if (MUT === 'swapanyday') {
-  mutate4("     and d.day_date >= p_start\n     and d.day_date <= p_end;", ';');
+  // The window bound on the swap's DELETE. Its pattern went stale when that statement gained the
+  // stale-day clause, and `mutate4` then THREW before a single check ran -- which the workflow,
+  // requiring only a non-zero exit, reported as "swapanyday failed the suite, as it must". A
+  // mutation that cannot run reads exactly like a mutation that caught the bug. Cycle 2 on #1775.
+  mutate4("     and d.day_date >= p_start\n     and d.day_date <= p_end\n     and not (d.day_date = any (v_stale));",
+    "     and not (d.day_date = any (v_stale));");
 }
 if (MUT === 'stagestays') {
   mutate4('  delete from public.sales_by_day_rebuild s where s.token = p_token;',
@@ -332,7 +346,7 @@ if (MUT === 'staleoverwrites') {
 await db.exec(sql4);
 await db.exec(sql4);
 
-const record = (webhookId, days = [LIVE_DAY], topic = 'orders/create', shop = SHOP) =>
+const record = (webhookId, days = [DAY], topic = 'orders/create', shop = SHOP) =>
   one('select public.shopify_webhook_record($1,$2,$3,$4,$5) as out',
     [shop, topic, webhookId, new Date().toISOString(), days]);
 const claim = (owner, limit = 5, lease = 120) =>
@@ -388,7 +402,7 @@ check('B a delivery marks the day for every LIVE connection to that shop and no 
   assert.equal(Number(out.recorded), 2);
   const due = await dueDays();
   assert.deepEqual(due.map((d) => d.connection_id).sort(), [C1, C2].sort());
-  assert.equal(ymd(due[0].day_date), LIVE_DAY);
+  assert.equal(ymd(due[0].day_date), DAY);
   const stamped = await rows('select connection_id from public.shopify_live_state where last_webhook_at is not null order by connection_id');
   assert.deepEqual(stamped.map((r) => r.connection_id).sort(), [C1, C2].sort());
   const inMeta = await rows(`select id from public.shopify_connections where meta ? 'last_webhook_at'`);
@@ -396,7 +410,7 @@ check('B a delivery marks the day for every LIVE connection to that shop and no 
 });
 
 check('B a shop nobody has connected is recorded as nothing, not as an error', async () => {
-  const { out } = await record('delivery-stranger', [LIVE_DAY], 'orders/create', 'nobody.myshopify.com');
+  const { out } = await record('delivery-stranger', [DAY], 'orders/create', 'nobody.myshopify.com');
   assert.equal(Number(out.connections), 0);
   assert.equal(Number(out.recorded), 0);
 });
@@ -415,7 +429,7 @@ check('C a retried delivery records nothing and moves no day', async () => {
 
 check('C a delivery while that day is already being rebuilt asks for no second rebuild', async () => {
   // Nothing claimed: this is the delivery that should start a rebuild.
-  const first = await record('delivery-kick-1', [LIVE_DAY]);
+  const first = await record('delivery-kick-1', [DAY]);
   assert.equal(first.out.kick, true);
   // Now one is in flight, holding the lease...
   const held = await claim('runner-kick');
@@ -423,7 +437,7 @@ check('C a delivery while that day is already being rebuilt asks for no second r
   // ...and the next order of the same drop arrives. It is news -- the day
   // stays dirty and will be rebuilt again -- but it must not ask for a second
   // run that can only claim nothing.
-  const second = await record('delivery-kick-2', [LIVE_DAY]);
+  const second = await record('delivery-kick-2', [DAY]);
   assert.ok(Number(second.out.recorded) >= 1, 'the second order was not recorded');
   assert.equal(second.out.kick, false, 'a drop of 400 orders would become 400 calls that can claim nothing');
   // Clean up: give the days back for the checks that follow.
@@ -446,14 +460,14 @@ check('D an expired lease is claimable again', async () => {
 
 // E ── settling -------------------------------------------------------------
 check('E settling as the wrong owner clears nothing', async () => {
-  const { out } = await finish(C1, LIVE_DAY, 'somebody-else', true);
+  const { out } = await finish(C1, DAY, 'somebody-else', true);
   assert.equal(out, false);
   const due = await dueDays();
   assert.equal(due.length, 2, 'a day was settled by a runner that did not hold it');
 });
 
 check('E settling well clears the day and stamps the live-state row', async () => {
-  const { out } = await finish(C1, LIVE_DAY, 'runner-three', true);
+  const { out } = await finish(C1, DAY, 'runner-three', true);
   assert.equal(out, true);
   const due = await dueDays();
   assert.deepEqual(due.map((d) => d.connection_id), [C2]);
@@ -464,7 +478,7 @@ check('E settling well clears the day and stamps the live-state row', async () =
 check('E a failure leaves the day due, with its reason', async () => {
   // C2's day is still leased to runner-three, which claimed both and settled
   // only C1 -- so this is that same runner reporting its second day failed.
-  const { out } = await finish(C2, LIVE_DAY, 'runner-three', false, 'Shopify said 429');
+  const { out } = await finish(C2, DAY, 'runner-three', false, 'Shopify said 429');
   assert.equal(out, true);
   const row = await one('select last_error, attempts, claimed_by from public.shopify_live_refresh_days where connection_id = $1', [C2]);
   assert.match(row.last_error, /429/);
@@ -678,11 +692,11 @@ check('N a day already rebuilt from a NEWER fetch is left exactly as it is', asy
   // two-day window.
   await stage(TOKEN, [
     salesRow({ row_hash: 'h-stale', total_sales: 87750 }),
-    salesRow({ row_hash: 'h-yesterday-new', day_date: '2026-12-12', total_sales: 480 }),
+    salesRow({ row_hash: 'h-yesterday-new', day_date: PREV, total_sales: 480 }),
   ]);
   const { out } = await one(
     'select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date,$7::timestamptz) as out',
-    [TOKEN, A, SHOP, 'shopify_api', '2026-12-12', DAY, STAMP],
+    [TOKEN, A, SHOP, 'shopify_api', PREV, DAY, STAMP],
   );
   assert.deepEqual(out.superseded_days, [DAY], 'the overtaken day was not reported');
 
@@ -752,7 +766,7 @@ check('M a day outside the live horizon is never claimed, and today\'s still is'
   // behind a backlog that can only end in WORKER_RESOURCE_LIMIT.
   await db.query('delete from public.shopify_live_refresh_days');
   const old = '2026-09-01';
-  const today = new Date().toISOString().slice(0, 10);
+  const { today } = await one("select (current_date)::text as today");
   await db.query(`insert into public.shopify_live_refresh_days
       (connection_id, day_date, company_entity_id, dirty_at)
     values ($1, $2::date, $3, now() - interval '2 days'),
@@ -774,7 +788,7 @@ check('M a dirty day nothing can claim is pruned, and is not counted as pending'
   // dirty for ever: one row per historical day ever touched, and days_pending
   // reporting a backlog that can never drain on the view a page reads.
   await db.query('delete from public.shopify_live_refresh_days');
-  const today = new Date().toISOString().slice(0, 10);
+  const { today } = await one("select (current_date)::text as today");
   await db.query(`insert into public.shopify_live_refresh_days
       (connection_id, day_date, company_entity_id, dirty_at)
     values ($1, (current_date - 40)::date, $2, now()),
