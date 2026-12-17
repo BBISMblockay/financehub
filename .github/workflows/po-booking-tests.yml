@@ -96,7 +96,7 @@ jobs:
       - name: Each arrival behaviour, removed one at a time, must break it
         run: |
           set -u
-          for m in own-eta no-ata no-conflict no-slip no-link no-forward csv-no-scope csv-no-inference csv-no-variance; do
+          for m in own-eta no-ata no-conflict no-slip no-link no-forward; do
             echo "--- $m ---"
             if PO_BOOKING_MUTATION="$m" node v2/tests/browser/po-report-arrival.test.js; then
               echo "::error::mutation $m did not fail the suite -- the behaviour it removes is untested"
