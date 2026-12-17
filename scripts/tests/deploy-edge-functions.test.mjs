@@ -195,5 +195,24 @@ test('a diff that cannot be read stops the run instead of reading as "nothing ch
     'the summary cannot tell a failed diff from a push that changed no function');
 });
 
+test('deploy routing can opt into hosted ARM without changing release serialization', () => {
+  const apply = read('.github/workflows/auto-apply-migrations.yml');
+  const probe = read('.github/workflows/release-runner-probe.yml');
+  ok(/group: auto-apply-migrations\s+cancel-in-progress: false/.test(apply), 'release serialization changed');
+  ok(/SILO_RELEASE_ARM == 'true' && 'ubuntu-24\.04-arm' \|\| 'ubuntu-latest'/.test(apply), 'missing safe fallback');
+  ok(/node scripts\/report-release-queue\.mjs/.test(apply), 'missing queue timing');
+  ok(/workflow_dispatch:/.test(probe) && /github\.ref == 'refs\/heads\/main'/.test(probe), 'probe is not manual main-only');
+  ok(/ubuntu-latest, ubuntu-24\.04-arm/.test(probe), 'probe must compare both pools');
+  ok(!/SUPABASE_ACCESS_TOKEN|SUPABASE_PROJECT_REF|db push|functions deploy/.test(probe), 'probe must never touch production');
+});
+
+test('only superseded read-only checks on an identical ref can be canceled', () => {
+  for (const name of ['migration-versions', 'owner-pay-review-tests']) {
+    const wf = read('.github/workflows/' + name + '.yml');
+    ok(wf.includes('group: ' + name + '-${{ github.event_name }}-${{ github.ref }}'), 'missing ref isolation');
+    ok(/cancel-in-progress: true/.test(wf), 'stale test runs still compete for runners');
+  }
+});
+
 console.log(`\n${count - failures}/${count} checks passed`);
 process.exit(failures ? 1 : 0);
