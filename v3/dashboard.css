@@ -1809,3 +1809,179 @@ body.is-report-view, .is-report-view .silo-app, .is-report-view .silo-main { hei
 }
 .v3-preview-email-row { display: grid; grid-template-columns: 1fr minmax(280px, 380px); }
 @media (max-width: 900px) { .v3-preview-email-row { grid-template-columns: 1fr; } .res-panel { border-left: 0; border-top: 1px solid var(--bcn-border); max-width: none; } }
+
+/* Saved dashboard, screen reader only. GridStack still owns the authored
+   coordinates for Edit; this flow never writes or resizes its nodes.
+   Standalone report previews, the builder, and Print keep their existing CSS. */
+@media screen {
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) {
+    --reader-gutter: clamp(14px, 2.2vw, 30px);
+    --reader-divider: color-mix(in srgb, var(--bcn-border) 72%, transparent);
+    --reader-row: color-mix(in srgb, var(--bcn-surface-2, var(--bcn-sunken)) 70%, var(--bcn-surface));
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-header {
+    gap: 10px 20px; padding: 14px var(--reader-gutter) 12px;
+    border-bottom: 1px solid var(--reader-divider);
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-header-title { min-width: 0; flex-wrap: wrap; gap: 6px 10px; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #headerName {
+    font-size: clamp(19px, 2.1vw, 28px); font-weight: 700; letter-spacing: -.025em;
+    white-space: normal; overflow-wrap: anywhere; line-height: 1.2;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-header .bcn-header-actions {
+    display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 5px; margin-inline-start: auto;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-header .bcn-btn:not([hidden]) {
+    min-height: 32px; border: 1px solid var(--reader-divider); border-radius: 7px;
+    background: var(--bcn-surface); color: var(--bcn-ink-2); padding-inline: 10px;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-header #btnEdit:not([hidden]),
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-header .bcn-btn[aria-pressed="true"] {
+    color: var(--bcn-accent); background: var(--bcn-accent-soft); border-color: var(--bcn-accent-border);
+  }
+
+  /* Applied values + saved views form the toolbar. Expanding Filters
+     reveals the existing editor below; exact dates, reach and pending
+     status remain visible, even when no field editor is open. */
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-slicer-bar:not([hidden]) {
+    display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-areas: "toggle chips actions" "fields fields fields";
+    align-items: center; gap: 0 10px; border: 0; border-bottom: 1px solid var(--reader-divider);
+    border-radius: 0; background: var(--bcn-surface); padding: 9px var(--reader-gutter);
+    margin: 0;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-slicer-row { display: contents; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-slicer-toggle {
+    grid-area: toggle; align-self: center; min-height: 32px; margin: 0;
+    border: 1px solid var(--reader-divider); border-radius: 7px;
+    background: var(--bcn-surface); padding: 0 10px; color: var(--bcn-ink);
+    font-family: var(--bcn-font); font-size: 12px; text-transform: none; letter-spacing: 0;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-filter-chips {
+    grid-area: chips; min-width: 0; gap: 5px; margin: 0; align-items: center;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-filter-chip {
+    max-width: 100%; border-radius: 6px; padding: 5px 8px; gap: 5px;
+    flex-wrap: wrap; overflow-wrap: anywhere; background: var(--reader-row);
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-filter-chip-val {
+    font-family: var(--bcn-font); font-variant-numeric: tabular-nums;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-filter-chip-note { color: var(--bcn-ink-3); }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-slicer-actions {
+    grid-area: actions; margin: 0; gap: 5px; flex-wrap: wrap;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-slicer-fields:not([hidden]) {
+    grid-area: fields; margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--reader-divider);
+  }
+  /* The schedule pane is a sibling of the canvas. Its explicit grid
+     track otherwise reserves up to 380px even while the pane is hidden. */
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #previewEmailRow {
+    flex: 1; min-height: 0;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #previewEmailRow:has(> #reportEmailHost[hidden]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #canvas {
+    min-width: 0; padding: 15px var(--reader-gutter) 28px;
+  }
+
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid:not([hidden]) {
+    display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px;
+    height: auto !important; min-height: 0 !important; align-items: stretch;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > .grid-stack-item {
+    grid-column: span 6; position: relative !important; inset: auto !important;
+    width: auto !important; height: auto !important; transform: none !important; min-width: 0 !important;
+    min-height: 0 !important;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > .grid-stack-item[hidden] { display: none !important; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > :is(
+    [gs-w="7"], [gs-w="8"], [gs-w="9"], [gs-w="10"], [gs-w="11"], [gs-w="12"],
+    [data-reader-kind="section"], [data-reader-kind="table"], [data-reader-kind="matrix"], [data-reader-kind="answer"]
+  ) { grid-column: 1 / -1; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > [data-reader-kind="kpi"] { grid-column: span 3; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > .grid-stack-item > .grid-stack-item-content {
+    position: relative !important; inset: auto !important; height: 100% !important;
+    min-width: 0; border: 1px solid var(--reader-divider); border-radius: 9px; box-shadow: none;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > [data-reader-kind="section"] > .grid-stack-item-content {
+    border: 0; background: transparent;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > [data-reader-kind="section"] .dw {
+    min-height: 0; background: transparent; height: auto;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > [data-reader-kind="section"] :is(.dw-head, .dw-body) {
+    padding: 4px 0; font-size: 12px;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-head { padding: 12px 14px 6px; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-title {
+    font-size: 14px; font-weight: 650; white-space: normal; overflow-wrap: anywhere;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-sub {
+    font-family: var(--bcn-font); font-size: 11px; white-space: normal; overflow-wrap: anywhere;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-body { padding: 8px 14px 12px; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-chart {
+    height: clamp(240px, 23vw, 345px); min-height: 240px;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > [data-reader-kind="kpi"] > .grid-stack-item-content {
+    border-width: 1px 0; border-radius: 0; background: transparent;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > [data-reader-kind="kpi"] .dw-head {
+    padding: 6px 9px 3px; gap: 5px;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > [data-reader-kind="kpi"] .dw-title { font-size: 12px; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > [data-reader-kind="kpi"] .dw-body {
+    padding: 4px 9px 8px; min-width: 0;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-kpi {
+    height: auto; min-width: 0; display: flex; flex-flow: row wrap;
+    align-items: baseline; justify-content: space-between; gap: 4px 8px; padding: 0;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-kpi-label {
+    flex: 1 1 6ch; overflow: visible; white-space: normal; overflow-wrap: anywhere;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-kpi-value {
+    font-family: var(--bcn-font); font-size: clamp(16px, 1.55vw, 22px);
+    max-width: 100%; overflow-wrap: anywhere; white-space: normal; line-height: 1.2;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-kpi-delta { flex: 1 1 100%; flex-wrap: wrap; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-table-tools {
+    min-height: 33px; gap: 8px; flex-wrap: wrap; justify-content: flex-end; padding-bottom: 7px;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-table-search {
+    flex: 0 1 220px; height: 30px; font-size: 12px; border-radius: 6px;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-csv { height: 30px; padding-inline: 10px; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-table-wrap {
+    max-height: min(62vh, 680px); overflow: auto;
+    border: 1px solid var(--reader-divider); border-radius: 7px;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-table { font-size: 12px; border-collapse: separate; border-spacing: 0; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-table :is(th, td) {
+    border-bottom: 1px solid var(--reader-divider); padding: 7px 11px; line-height: 1.45;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-table thead th {
+    background: var(--reader-row); font-size: 11px; font-family: var(--bcn-font);
+    text-transform: none; letter-spacing: 0; color: var(--bcn-ink-2);
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-table .dw-num { font-family: var(--bcn-font); font-variant-numeric: tabular-nums; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-table tbody tr:hover { background: var(--reader-row); }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-table th.is-sorted { color: var(--bcn-accent); }
+}
+@media screen and (max-width: 1050px) {
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > [data-reader-kind="kpi"] { grid-column: span 6; }
+}
+@media screen and (max-width: 760px) {
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-header .bcn-header-actions { justify-content: flex-start; margin-inline-start: 0; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-slicer-bar:not([hidden]) {
+    grid-template-columns: auto minmax(0, 1fr);
+    grid-template-areas: "toggle actions" "chips chips" "fields fields"; row-gap: 5px;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-slicer-actions { justify-content: flex-end; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > .grid-stack-item:not([data-reader-kind="kpi"]) { grid-column: 1 / -1; }
+}
+@media screen and (max-width: 360px) {
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > [data-reader-kind="kpi"] { grid-column: 1 / -1; }
+}

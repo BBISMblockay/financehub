@@ -627,6 +627,10 @@
 
   function axisChartOption(kind, shaped, t, config) {
     const cfg = config || {};
+    const readerLabels = cfg.readerSeriesLabels;
+    // Read-only formatting. ECharts still keys selection, tooltip semantics
+    // and series lookup by the original field, even with equal labels.
+    const seriesLabel = (name) => readerLabels ? columnLabel(name, readerLabels) : name;
     // Stacking only makes sense when every series measures the same
     // KIND of thing. Dollars stacked on a ratio draws a number that
     // does not exist.
@@ -856,7 +860,7 @@
           fontWeight: 600,
           fontFamily: SANS,
           color: colour,
-          formatter: (p) => `${columnLabel(sr.field)}  ${compact(p.value, sr.semantic || shaped.semantic)}`,
+          formatter: (p) => `${columnLabel(sr.field, readerLabels)}  ${compact(p.value, sr.semantic || shaped.semantic)}`,
         } : { show: false },
         // Only fill under a single line. Stacked translucent fills across
         // several series read as one muddy shape. The fill FADES to the
@@ -886,7 +890,7 @@
           // Every series at that x, each formatted by its OWN semantic --
           // dollars as dollars and a ratio as a ratio, in one tooltip.
           return head + arr.map((p) => `<div style="display:flex;gap:8px;justify-content:space-between">
-              <span>${p.marker || ''}${multi ? esc(p.seriesName) : ''}</span>
+              <span>${p.marker || ''}${multi ? esc(seriesLabel(p.seriesName)) : ''}</span>
               <span style="font-weight:700">${esc(formatValue(p.value, semanticByField[p.seriesName] || shaped.semantic))}</span>
             </div>`).join('');
         },
@@ -897,6 +901,7 @@
       legend: (multi && !directLabels && cfg.legend !== 'off') ? {
         type: 'scroll', top: 0, left: 'center',
         icon: 'circle',
+        ...(readerLabels ? { formatter: seriesLabel } : {}),
         textStyle: { color: t.ink2, fontSize: 11, fontFamily: SANS },
         itemWidth: 8, itemHeight: 8, itemGap: 16,
       } : undefined,
