@@ -13,11 +13,13 @@
   const labels = { hold:'Hold current pay', cpi:'Cost-of-living only', floor:'Market floor', option:'Market option',
     existing:'Confirm workbook entry', custom:'Custom base', defer:'Defer' };
   let db, review, personIndex = 0, summary = true, life = 0, busy = false;
+  let letterBranding=null;
   let payBasisFilter = '', departmentFilter = '', employerFilter = '', activeCompanyId = '', viewerProfileId = '';
 
   function wipe(message) {
     life++;
     review = null;
+    letterBranding=null;
     busy = false;
     summary = true;
     personIndex = 0;
@@ -236,6 +238,7 @@
           continued = undefined;
           continue;
         }
+        if (key === 'letter effective date' || key.startsWith('letter ')) { continued=undefined; continue; }
         if (keys.has(key)) {
           continued = keys.get(key);
           if (continued) fields.set(continued,[fields.get(continued),val].filter(Boolean).join('\n'));
@@ -379,7 +382,7 @@
       if (error || !Array.isArray(data?.people))return null;
       const fresh=data.people.find(row=>row.id===original.id);
       return letters.eligible(data,fresh) && letters.sameDecision(original,fresh) ? fresh : null;
-    });
+    },letterBranding);
   }
   function reviewLetterNotice(p, savedIndex) {
     if (!window.SiloPayLetter?.eligible(review,p)) {text('notice','Decision saved.');return;}
@@ -517,7 +520,17 @@
       const result=await db.rpc('owner_pay_review_open',{p_cycle:cycle});
       if(ticket!==life)return;
       if(result.error || !Array.isArray(result.data?.people)){text('gate','This review is unavailable to your account in the active workspace.');return;}
-      review=result.data; text('cycle-title',review.title);text('gate','');id('review').hidden=false;show();
+      review=result.data;
+      const companyId=activeCompanyId, letters=window.SiloPayLetter;
+      if(review.can_export && companyId && !company?._staleReconcile && letters?.logoUrl){
+        letterBranding=(async()=>{
+          const brand=await db.from('company_settings').select('logo_url').eq('company_entity_id',companyId).maybeSingle();
+          if(brand.error || ticket!==life || activeCompanyId!==companyId)return null;
+          const url=letters.logoUrl(brand.data?.logo_url,cfg.SUPABASE_URL,companyId);
+          return url?{url}:null;
+        })().catch(()=>null);
+      }
+      text('cycle-title',review.title);text('gate','');id('review').hidden=false;show();
     } catch (_) { if(ticket===life)text('gate','This review could not be opened. Reload and try again.'); }
   }
   if(!cfg.SUPABASE_URL||!cfg.SUPABASE_ANON_KEY||!window.supabase){wipe('SILO is unavailable.');return;}

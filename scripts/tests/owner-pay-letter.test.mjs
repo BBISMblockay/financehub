@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 const window={};
 Function('window',readFileSync(new URL('../../v2/owner-pay-letter.js',import.meta.url),'utf8'))(window);
-const { eligible, model, sameDecision }=window.SiloPayLetter;
+const { eligible, model, sameDecision, letterFacts, sameLetterFacts }=window.SiloPayLetter;
 const p={id:'person',name:'A Sample',position:'Example',basis:'salary',base:50000,
   decision:{choice:'cpi',new_base:51500,version:3,confirmed_active:false}};
 const review={can_export:true};
@@ -35,3 +35,66 @@ assert.equal(model(p,{...medical,date:'2028-01-15'}),null);
 assert.equal(model(p,{...medical,months:'0'}),null);
 assert.equal(model(p,{...medical,plan:''}),null);
 console.log('PASS: saved decisions, owner-only access, changed decision handling, opt-in medical rounding and no assumed match');
+
+const recorded={...p,support:[
+  'Legal employer: Verified Sample Employer',
+  'Letter effective date: 2027-01-01',
+  'Letter benefit year: 2027',
+  'Letter medical enrollment: Confirmed',
+  'Letter medical plan and tier: Sample Employee + Spouse',
+  'Letter full monthly medical premium: 500.01',
+  'Letter covered months: 1',
+  'Letter verified employer 401(k) match: 1000.00',
+].join('\n')};
+const auto=model(recorded,letterFacts(recorded));
+assert.equal(auto.date,'January 1, 2027');
+assert.equal(auto.employer,'Verified Sample Employer');
+assert.equal(auto.medical.employerCents,25001);
+assert.equal(auto.medical.employeeCents,25000);
+assert.equal(auto.match,100000);
+const withNoElection={...recorded,support:recorded.support.replace('enrollment: Confirmed','enrollment: Unverified')};
+assert.equal(model(withNoElection,letterFacts(withNoElection)).medical,null);
+const wrongYear={...recorded,support:recorded.support.replace('benefit year: 2027','benefit year: 2026')};
+assert.equal(model(wrongYear,letterFacts(wrongYear)).match,null);
+assert.equal(model(wrongYear,letterFacts(wrongYear)).medical,null);
+assert.equal(model(p,letterFacts(p)),null);
+const payOnly={...p,support:'Legal employer: Verified Sample Employer\nLetter effective date: 2027-01-01'};
+assert.equal(model(payOnly,letterFacts(payOnly)).medical,null);
+assert.equal(model(payOnly,letterFacts(payOnly)).match,null);
+assert.equal(sameLetterFacts(recorded,structuredClone(recorded)),true);
+assert.equal(sameLetterFacts(recorded,{...recorded,support:recorded.support.replace('effective date: 2027-01-01','effective date: 2027-01-02')}),false);
+assert.equal(letterFacts({...recorded,support:recorded.support+'\nLegal employer: Duplicate'}).employer,'');
+console.log('PASS: automatic letter metadata, verified benefits only, and stale metadata rejection');
+
+function stubNode(tag){
+  return {tag, children:[], isConnected:true, textContent:'', classList:{add(){},remove(){}},
+    append(...nodes){this.children.push(...nodes);}, replaceChildren(){this.children=[];}, remove(){}, setAttribute(){}};
+}
+let printed=0;
+const ui={print(){printed++;}}, doc={createElement:stubNode,body:stubNode('body')};
+Function('window','document',readFileSync(new URL('../../v2/owner-pay-letter.js',import.meta.url),'utf8'))(ui,doc);
+const all=(item)=>[item,...item.children.flatMap(all)];
+const mounted=ui.SiloPayLetter.mount(recorded,async()=>structuredClone(recorded));
+assert.equal(all(mounted).filter(el=>el.tag==='input').length,0);
+const printButton=all(mounted).find(el=>el.tag==='button');
+assert.equal(printButton.disabled,false);
+assert.ok(all(mounted).some(el=>el.textContent==='January 1, 2027'));
+assert.ok(all(mounted).some(el=>el.textContent==='Employer medical contribution for that period (50%)'));
+await printButton.onclick();
+assert.equal(printed,1);
+const stale=ui.SiloPayLetter.mount(recorded,async()=>wrongYear);
+await all(stale).find(el=>el.tag==='button').onclick();
+assert.equal(printed,1,'changed benefits must not print the old preview');
+assert.ok(all(stale).some(el=>el.textContent.includes('Reopen the review')));
+console.log('PASS: no letter inputs, immediate print readiness, and stale benefits fail closed');
+
+const companyId='d9420b1f-5f9c-41f8-b31e-58fba989d2bb',origin='https://sample.supabase.co';
+const workspaceLogo=origin+'/storage/v1/object/public/company-logos/'+companyId+'/logo-1796078061320.webp';
+assert.equal(ui.SiloPayLetter.logoUrl(workspaceLogo,origin,companyId),workspaceLogo);
+for(const invalid of [workspaceLogo+'?token=unexpected',workspaceLogo.replace('.webp','.svg'),workspaceLogo.replace('sample','remote'),workspaceLogo.replace('/company-logos/','/avatars/'),workspaceLogo.replace(companyId,'different-workspace')])
+  assert.equal(ui.SiloPayLetter.logoUrl(invalid,origin,companyId),'');
+const branded=ui.SiloPayLetter.mount(recorded,async()=>recorded,Promise.resolve({url:workspaceLogo}));
+await Promise.resolve();
+assert.ok(all(branded).some(el=>el.tag==='img' && el.src===workspaceLogo && el.referrerPolicy==='no-referrer'));
+assert.ok(all(branded).some(el=>el.textContent==='Verified Sample Employer'));
+console.log('PASS: letterhead preserves legal employer and allows only own workspace logo');

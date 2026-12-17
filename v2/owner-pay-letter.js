@@ -57,10 +57,28 @@
     th.scope='row';
     tr.append(th,el('td',right));table.append(tr);
   }
-  function draw(out, data) {
+  function logoUrl(value, storageBase, companyId) {
+    if(!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(companyId || ''))return '';
+    try {
+      const u=new URL(value), base=new URL(storageBase);
+      const prefix='/storage/v1/object/public/company-logos/'+companyId+'/';
+      if(u.protocol!=='https:' || u.origin!==base.origin || u.username || u.password || u.search || u.hash ||
+         !u.pathname.startsWith(prefix) || !/^logo-\d+\.(?:png|jpe?g|webp)$/i.test(u.pathname.slice(prefix.length)))return '';
+      return u.href;
+    } catch (_) {return '';}
+  }
+  function draw(out, data, branding) {
     out.replaceChildren();
-    out.append(el('p',data.employer,'opr-letter-employer'),el('h2','Compensation letter'),
-      el('p','Confidential'),el('p','Dear '+data.name+','),
+
+    const masthead=el('header',null,'opr-letter-masthead'), identity=el('div',null,'opr-letter-identity');
+    if(branding?.url){
+      const image=el('img',null,'opr-letter-logo');
+      image.alt='';image.referrerPolicy='no-referrer';image.onerror=()=>image.remove();image.src=branding.url;
+      masthead.append(image);
+    }
+    identity.append(el('p',data.employer,'opr-letter-employer'),el('p','Private & confidential','opr-letter-classification'));
+    masthead.append(identity);
+    out.append(masthead,el('h2','Compensation letter'),el('p','Dear '+data.name+','),
       el('p','Thank you for your work. This letter confirms your base pay after your compensation review.'));
     const pay=el('table',null,'opr-letter-table');
     const suffix=data.basis==='hourly'?' per hour':' per year';
@@ -88,79 +106,95 @@
     document.body.classList.remove('opr-letter-printing');
     if(printRoot){printRoot.replaceChildren();printRoot.remove();printRoot=null;}
   }
-  // An approved decision is the source of the draft. Opening the person
-  // builds it in place; no second draft record, save or click is needed.
-  function mount(p, recheck) {
+  // Letter facts come from the private, authorized roster payload. Repeated
+  // labels fail closed; never guess coverage or reuse a prior year's benefits.
+  function letterFacts(p) {
+    const fields=new Map();
+    for(const line of String(p?.support || '').split(/\r?\n/)){
+      const m=line.match(/^([^:\n]+):\s*(.*)$/);
+      if(!m)continue;
+      const key=m[1].trim().toLowerCase();
+      fields.set(key,fields.has(key)?'':m[2].trim());
+    }
+    const reading=key=>fields.get(key)||'';
+    const employer=reading('legal employer');
+    const rawDate=reading('letter effective date');
+    const date=dateLabel(rawDate)?rawDate:'';
+    const fact={employer:employer.length<=100?employer:'',date};
+    if(!date || reading('letter benefit year')!==date.slice(0,4))return fact;
+    const plan=reading('letter medical plan and tier');
+    const premium=reading('letter full monthly medical premium');
+    const months=reading('letter covered months');
+    const match=reading('letter verified employer 401(k) match');
+    if(date.startsWith('2027-') && reading('letter medical enrollment').toLowerCase()==='confirmed' &&
+       plan && plan.length<=120 && (cents(premium)??0)>0 && /^(?:[1-9]|1[0-2])$/.test(months))
+      Object.assign(fact,{medical:true,plan,premium,months});
+    if(match && cents(match)!==null)Object.assign(fact,{retirement:true,match});
+    return fact;
+  }
+  function sameLetterFacts(a,b) {return JSON.stringify(letterFacts(a))===JSON.stringify(letterFacts(b));}
+  // A saved eligible decision builds the letter with no second form.
+  function mount(p, recheck, brandingReady) {
     const shell=el('section',null,'opr-letter-panel');
     const bar=el('div',null,'opr-letter-bar');
-    bar.append(el('h2','Compensation letter'));
-    bar.append(el('span','Built from the saved decision','bcn-pill'));
-    const form=el('form',null,'opr-letter-form');
+    bar.append(el('h2','Compensation letter'),el('span','Built from the saved decision','bcn-pill'));
     const body=el('article',null,'opr-letter-page');
     const note=el('p',null,'opr-muted');note.setAttribute('role','status');
-    function field(label, type, attrs, parent=form) {
-      const wrap=el('label',label,'opr-label');
-      const input=el('input',null,type==='checkbox'?null:'bcn-field');
-      input.type=type;
-      for (const [k,v] of Object.entries(attrs||{})) input[k]=v;
-      wrap.append(input);parent.append(wrap);return input;
-    }
-    const employer=field('Legal employer name','text',{required:true,maxLength:100});
-    const date=field('Pay effective date','date',{required:true});
-    const signer=field('Signer name and title (optional)','text',{maxLength:100});
-    const medical=field('Confirmed medical enrollment using the 2027 50/50 rate','checkbox');
-    const medicalFields=el('fieldset',null,'opr-letter-fields');
-    medicalFields.hidden=true;medicalFields.disabled=true;
-    const plan=field('Confirmed plan and tier','text',{required:true,maxLength:120},medicalFields);
-    const premium=field('Full monthly premium (employee + employer)','number',{required:true,min:.01,max:100000,step:.01},medicalFields);
-    const months=field('Covered months in 2027','number',{required:true,min:1,max:12,step:1},medicalFields);
-    form.append(medicalFields);
-    const retirement=field('I have a verified annual employer 401(k) match amount','checkbox');
-    const retirementFields=el('fieldset',null,'opr-letter-fields');
-    retirementFields.hidden=true;retirementFields.disabled=true;
-    const match=field('Employer match for the letter year (not the maximum)','number',{required:true,min:0,max:100000,step:.01},retirementFields);
-    form.append(retirementFields);
     const actions=el('div',null,'opr-fields');
-    const print=el('button','Print / Save PDF','bcn-btn bcn-btn--primary');print.type='button';print.disabled=true;
-    actions.append(print);form.append(actions);
-    shell.append(bar,form,note,body);
-    const values=()=>({employer:employer.value,date:date.value,signer:signer.value,medical:medical.checked,plan:plan.value,premium:premium.value,months:months.value,retirement:retirement.checked,match:match.value});
-    let ready=null, printing=false;
-    function renderDraft() {
-      medicalFields.hidden=medicalFields.disabled=!medical.checked;
-      retirementFields.hidden=retirementFields.disabled=!retirement.checked;
-      const input=values();
-      ready=model(p,input);
-      const draft=ready || model(p,input,{provisional:true}) ||
-        model(p,{employer:input.employer,date:input.date,signer:input.signer},{provisional:true});
-      if(draft)draw(body,draft);
-      print.disabled=printing || !ready;
-      note.textContent=ready ? 'Ready to print. Nothing is sent or changed in payroll.'
-        : 'Draft ready to review. Confirm the employer, effective date and any benefits you chose to include before printing.';
-    }
-    form.oninput=form.onchange=renderDraft;
-    form.onsubmit=ev=>ev.preventDefault();
-    renderDraft();
+    const print=el('button','Print / Save PDF','bcn-btn bcn-btn--primary');print.type='button';
+    actions.append(print);
+    const facts=letterFacts(p), ready=model(p,facts);
+    const reference=el('details',null,'opr-letter-form');
+    reference.append(el('summary','Benefit calculation reference'),
+      el('p',ready?.medical
+        ? '2027 medical: full monthly premium × verified covered months × 50% employer share. The employee share is the remainder.'
+        : '2027 medical: full monthly premium × covered months × 50% per side. Omitted from this letter until enrollment, plan and rate are verified.'),
+      el('p',ready?.match!==null && ready?.match!==undefined
+        ? '401(k): verified employer match for the letter year, not the plan maximum.'
+        : '401(k): omitted until the employer match for the letter year is verified.'));
+    shell.append(bar,actions,note,body,reference);
+    const draft=ready||model(p,facts,{provisional:true});
+    let branding=null;
+    if(draft)draw(body,draft);
+    if(brandingReady)Promise.resolve(brandingReady).then(value=>{
+      branding=value;
+      if(draft && shell.isConnected && branding?.url)draw(body,draft,branding);
+    }).catch(()=>{});
+    print.disabled=!ready;
+    note.textContent=ready ? 'Ready to print. Nothing is sent or changed in payroll.'
+      : 'Not ready to print: the review roster needs a verified legal employer and cycle effective date.';
     print.onclick=async()=>{
       if (!ready||print.disabled)return;
-      printing=true;print.disabled=true;
-      const versionOfPreview=ready;
+      print.disabled=true;
       try {
         const fresh=await recheck(p);
-        if (!shell.isConnected || ready!==versionOfPreview)return;
-        if (!fresh){note.textContent='This decision or your access changed. Reopen the review before printing.';return;}
-        const verified=model(fresh,values());
+        if (!shell.isConnected)return;
+        if (!fresh || !sameLetterFacts(p,fresh)){
+          note.textContent='The saved decision, letter details or your access changed. Reopen the review before printing.';
+          return;
+        }
+        const verified=model(fresh,letterFacts(fresh));
         if(!verified)return;
         clear();
         printRoot=el('article',null,'opr-letter-print-root opr-letter-page');
-        draw(printRoot,verified);
+        draw(printRoot,verified,branding);
         document.body.append(printRoot);
         document.body.classList.add('opr-letter-printing');
-        try {window.print();} finally {clear();}
+        try {
+          const img=branding?.url ? printRoot.querySelector('img') : null;
+          if(img && typeof img.decode==='function'){
+            let timer;
+            try {await Promise.race([img.decode(),new Promise((_,reject)=>{timer=setTimeout(reject,900);})]);}
+            catch (_) {if(!img.complete || !img.naturalWidth)img.remove();}
+            finally {clearTimeout(timer);}
+          }
+          if(shell.isConnected && printRoot?.isConnected)window.print();
+        } finally {clear();}
       } catch (_) {if(shell.isConnected)note.textContent='Could not recheck access. Nothing was printed.';}
-      finally {printing=false;if(shell.isConnected)print.disabled=!ready;}
+      finally {if(shell.isConnected)print.disabled=!ready;}
     };
     return shell;
   }
-  window.SiloPayLetter={eligible,model,sameDecision,mount,clear};
+
+  window.SiloPayLetter={eligible,model,sameDecision,letterFacts,sameLetterFacts,logoUrl,mount,clear};
 })();
