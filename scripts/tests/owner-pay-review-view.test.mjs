@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 const src=readFileSync(new URL('../../v2/owner-pay-review.js',import.meta.url),'utf8');
 const stop=src.indexOf("  if(!cfg.SUPABASE_URL||!cfg.SUPABASE_ANON_KEY");
 assert.ok(stop>0,'bootstrap seam');
-const api=Function('window','return '+src.slice(0,stop)+"return {supportDetails,nativeAvatarUrl,rosterDepartment,rosterEmployer,performanceReviewStatus,recommendationFor,filterFixtures:(people,basis,dept,employer='')=>{payBasisFilter=basis;departmentFilter=dept;employerFilter=employer;return people.filter(inReviewList);}};})();")({location:{search:''}});
+const api=Function('window','return '+src.slice(0,stop)+"return {supportDetails,marketPresentation,nativeAvatarUrl,rosterDepartment,rosterEmployer,performanceReviewStatus,recommendationFor,filterFixtures:(people,basis,dept,employer='')=>{payBasisFilter=basis;departmentFilter=dept;employerFilter=employer;return people.filter(inReviewList);}};})();")({location:{search:''}});
 
 const a = {
   basis:'salary', base:90000, market_low:50000, market_mid:70000, target:70000,
@@ -152,3 +152,26 @@ assert.deepEqual(navFixture(people,0).children.map(b=>[b.textContent,b.disabled]
 assert.deepEqual(navFixture(people,1).children.map(b=>[b.textContent,b.disabled]),[['Previous',false],['Next',true]]);
 assert.ok(src.indexOf("controls.append(node('span',(personIndex+1)")<src.indexOf('drawSupport(p,support);'));
 console.log('PASS: person navigation stays in the header and handles first/last rows');
+
+// Synthetic evidence covers different source shapes without any employee identifiers.
+function retailEvidence(basis, match, title='Store Manager', occupation='First-Line Supervisors of Retail Sales Workers (BLS 41-1011)'){
+  const fixture={basis,position:title,market_low:40000,market_mid:50000,
+    support:'Market research job title: '+occupation+'\nMatch basis: '+match+'\nMarket P75: $60,000\nMarket P90: $78,000'};
+  return {fixture,header:api.marketPresentation(fixture)};
+}
+for(const prefix of ['Posted base range','Posted specialty base range','Posted apparel base range']){
+  const {fixture,header}=retailEvidence('salary',prefix+': $64,000-$74,000/year (Sample apparel store). Cross-check: $81,000-$94,000/year.');
+  assert.deepEqual(header,{broadRetail:true,peerRange:'$64,000–$74,000',peerDetail:'Sample apparel store · per year'});
+  assert.equal(api.supportDetails(fixture).market.find(([p])=>p===50)[1],'$50,000');
+}
+const {header:regional}=retailEvidence('salary','Regional apparel posting: $28.00-$36.00/hr ($58,240-$74,880 annualized at 2,080 regular hours; no overtime).');
+assert.equal(regional.peerRange,'$58,240–$74,880');
+assert.match(regional.peerDetail,/Regional posting/);
+const {header:assistantOnly}=retailEvidence('hourly','Reference only: $27-$29/hr (Sample company, Assistant Store Manager).');
+assert.equal(assistantOnly.peerRange,'Not established');
+assert.equal(assistantOnly.peerDetail,'Assistant-level posting only');
+assert.equal(retailEvidence('salary','Exact role percentile survey','Store Manager','Store Managers, matched specialty survey').header.broadRetail,false);
+assert.equal(api.marketPresentation(a).broadRetail,false);
+assert.match(src,/Broad retail survey percentiles \(BLS\)/);
+assert.match(src,/stat\(strip,'Role-specific median','Not established'\)/);
+console.log('PASS: store-manager postings are distinct from broad survey percentiles, across all evidence shapes');

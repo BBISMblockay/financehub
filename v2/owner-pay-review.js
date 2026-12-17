@@ -255,14 +255,31 @@
     if (num(p.target)) fields.set('Policy target',exact(p.target));
     return { fields, market: [...market.entries()].sort((a,b)=>a[0]-b[0]), extra };
   }
+  function marketPresentation(p, {fields}=supportDetails(p)) {
+    const occupation=fields.get('Market research job title')||'';
+    const basis=fields.get('Match basis')||'';
+    const broadRetail=/\bstore manager\b/i.test(p.position||'') && /\bBLS 41-1011\b/i.test(occupation);
+    if(!broadRetail)return {broadRetail:false};
+    // Existing evidence distinguishes actual Store Manager postings, a regional
+    // hourly posting that was annualized, and assistant-only cross-checks.
+    // Only an explicitly labeled primary comparator can populate the tile.
+    const direct=basis.match(/^Posted (?:specialty |apparel )?base range:\s*(\$[\d,]+(?:\.\d{2})?)\s*[-–]\s*(\$[\d,]+(?:\.\d{2})?)\/(year|hr)\s*\(([^)]{1,100})\)/i);
+    const regional=basis.match(/^Regional apparel posting:[^(]*\(\s*(\$[\d,]+)\s*[-–]\s*(\$[\d,]+)\s+annualized at 2,080\b/i);
+    const matchesBasis=direct && ((p.basis==='salary' && direct[3]==='year') || (p.basis==='hourly' && direct[3]==='hr'));
+    if(matchesBasis)return {broadRetail:true,peerRange:direct[1]+'–'+direct[2],peerDetail:direct[4]+' · per '+(direct[3]==='year'?'year':'hour')};
+    if(regional && p.basis==='salary')return {broadRetail:true,peerRange:regional[1]+'–'+regional[2],peerDetail:'Regional posting · annualized at 2,080 hours'};
+    return {broadRetail:true,peerRange:'Not established',
+      peerDetail:/assistant store manager/i.test(basis)?'Assistant-level posting only':'See benchmark match for available evidence'};
+  }
   function drawSupport(p, support) {
-    const { fields, market, extra } = supportDetails(p);
+    const details = supportDetails(p), { fields, market, extra } = details;
+    const {broadRetail}=marketPresentation(p,details);
     support.append(node('h3','Supporting details'));
     const band = node('section',null,'opr-support-section opr-support-market');
-    const marketHeading = node('h4','Market range');
+    const marketHeading = node('h4',broadRetail?'Broad retail survey percentiles (BLS)':'Market range');
     marketHeading.append(node('span',p.basis === 'hourly' ? ' · per hour' : ' · per year','opr-muted'));
     const table = node('table',null,'bcn-table opr-market-table');
-    table.setAttribute('aria-label','Market pay percentiles');
+    table.setAttribute('aria-label',broadRetail?'Broad retail survey pay percentiles':'Market pay percentiles');
     const thead = node('thead'), tbody = node('tbody'), headers = node('tr'), values = node('tr');
     for (const [pct, value] of market) {
       const h = node('th','P'+pct);
@@ -274,7 +291,8 @@
     const scroll = node('div',null,'opr-market-scroll');
     scroll.append(table);
     band.append(marketHeading,scroll);
-    if(fields.get('125% of P50'))band.append(node('p','25% above median: '+fields.get('125% of P50')+' (reference only)','opr-market-reference'));
+    if(broadRetail)band.append(node('p','Local retail supervisors across store types. Not a specialty store-manager median or pay target.','opr-market-reference'));
+    if(fields.get('125% of P50'))band.append(node('p',(broadRetail?'25% above broad survey P50: ':'25% above median: ')+fields.get('125% of P50')+' (reference only)','opr-market-reference'));
     support.append(band);
     function facts(title, names, explanations={}, variant='') {
       const filled = names.filter(name => fields.get(name));
@@ -298,7 +316,7 @@
       section.append(node('h4','Job notes'),node('p',more.join('\n\n'),'opr-note'));
       support.append(section);
     }
-    const targetAnchor=p.target===p.market_low && num(p.market_low) ? 'P25 for this role.'
+    const targetAnchor=broadRetail?'Separate from the broad retail survey.':p.target===p.market_low && num(p.market_low) ? 'P25 for this role.'
       : p.target===p.market_mid && num(p.market_mid) ? 'P50 (market median) for this role.'
       : 'Based on the market benchmark for this role.';
     facts('Pay planning context',['Policy target','CPI rate','Phase 1 increase','Optional Phase 2 increase'],{
@@ -435,7 +453,17 @@
     recTile.append(node('span','Recommended comp','bcn-kpi-label'),
       node('strong',rec.value,'bcn-kpi-value'),node('span',rec.detail,'opr-muted opr-recommendation-detail'));
     strip.append(recTile);
-    stat(strip,'Market floor · P25',money(p,p.market_low));stat(strip,'Market median · P50',money(p,p.market_mid));
+    const comparison=marketPresentation(p);
+    if(comparison.broadRetail){
+      const peer=node('div',null,'bcn-kpi opr-recommended-comp');
+      peer.append(node('span','Comparable hiring range','bcn-kpi-label'),
+        node('strong',comparison.peerRange,'bcn-kpi-value'),
+        node('span',comparison.peerDetail,'opr-muted opr-recommendation-detail'));
+      strip.append(peer);
+      stat(strip,'Role-specific median','Not established');
+    } else {
+      stat(strip,'Market floor · P25',money(p,p.market_low));stat(strip,'Market median · P50',money(p,p.market_mid));
+    }
     card.append(strip);
     const grid=node('div',null,'opr-review-grid');
     const decision=node('div',null,'bcn-card-body opr-decision');
