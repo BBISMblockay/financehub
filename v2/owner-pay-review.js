@@ -467,7 +467,7 @@
         busy=true;save.disabled=true;
         const ticket=life;
         const data={p_cycle:cycle,p_person:p.id,p_choice:choice.value,
-          p_custom:choice.value==='custom'?Number(amount.value):null,p_note:note.value,p_verified:verified.checked,p_expected:p.decision?.version||0};
+          p_custom:choice.value==='custom'?Number(amount.value):null,p_note:note.value,p_verified:verified.checked,p_expected:p.decision?.version??p.decision_revision??0};
         try {
           const result=await db.rpc('owner_pay_review_save',data);
           if(ticket!==life)return;
@@ -477,6 +477,7 @@
             return;
           }
           p.decision=result.data;
+          p.decision_revision=result.data.version;
           const savedIndex=personIndex;
           const next=nextPerson(1,true);
           if(next>=0)personIndex=next;else summary=true;
