@@ -1,4 +1,5 @@
--- Today: SILO's read -- table with RLS, no direct writes, functions not open to anon.
+-- ── Today, SILO's read (20261217010000) ──
+-- Table with RLS, no direct writes, functions not open to anon.
 select case
   when to_regclass('public.silo_today_reads') is null then 'MISSING silo_today_reads'
   when not (select relrowsecurity from pg_class where oid = to_regclass('public.silo_today_reads')) then 'CRITICAL silo_today_reads RLS off'
