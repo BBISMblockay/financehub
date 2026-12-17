@@ -132,15 +132,21 @@ assert.equal(draftBlob.type,'application/pdf');
 assert.equal(await draftBlob.slice(0,8).text(),'%PDF-1.4');
 console.log('PASS: draft-only PDF access, no signature display and draft label on every page');
 
-const salary={basis:'salary',base:60000,market_mid:90000,cpi_base:62220,floor_base:65000,option_base:71000,target:90000};
-assert.equal(api.recommendationFor(salary).value,'Not set', 'scenarios and target do not count as recommendations');
-assert.equal(api.recommendationFor({...salary,decision:{new_base:72000,choice:'custom'}}).value,'Not set', 'saved decision is separate');
+const salary={basis:'salary',base:60000,market_low:63000,market_mid:90000,cpi_base:62220,floor_base:62500,option_base:71000,target:90000};
+assert.deepEqual(api.recommendationFor(salary),{value:'$62,500',detail:'Phase 1 · staged move toward market floor'});
+assert.deepEqual(api.recommendationFor({...salary,decision:{new_base:72000,choice:'custom'}}),api.recommendationFor(salary),'saved decision is not used as a suggestion');
 assert.deepEqual(api.recommendationFor({...salary,existing_base:67500}),{value:'$67,500',detail:'Workbook proposal · not approved'});
 assert.equal(api.recommendationFor({basis:'hourly',base:20,existing_base:21.25}).value,'$21.25/hr');
-assert.equal(api.recommendationFor({...salary,existing_base:55000}).value,'Not set','cannot propose a below-base option');
-assert.equal(api.recommendationFor({...salary,existing_base:67500,verify_active:true}).detail,'Confirm active employment first.');
+assert.equal(api.recommendationFor({...salary,existing_base:55000}).value,'$62,500','cannot propose a below-base option');
+assert.equal(api.recommendationFor({...salary,existing_base:67500,verify_active:true}).detail,'If active · Workbook proposal · not approved');
 assert.equal(api.recommendationFor({...salary,existing_base:67500,verify_active:true,decision:{confirmed_active:true}}).value,'$67,500');
-console.log('PASS: recommended comp stays separate from scenarios, decisions and market percentiles');
+assert.deepEqual(api.recommendationFor({...salary,market_low:55000}),{value:'$71,000',detail:'Phase 2 · workbook market adjustment'});
+assert.deepEqual(api.recommendationFor({...salary,target:58000}),{value:'$60,000',detail:'Keep base · at or above market target'});
+assert.deepEqual(api.recommendationFor({...salary,floor_base:64000,option_base:95000}),{value:'$62,220',detail:'CPI only · no staged market adjustment on file'});
+assert.deepEqual(api.recommendationFor({basis:'hourly',base:20,cpi_base:20.74,verify_active:true}),{value:'$20.74/hr',detail:'If active · CPI only · no market target on file'});
+assert.deepEqual(api.recommendationFor({...salary,position:'Store Manager',support:'Market research job title: First-Line Supervisors of Retail Sales Workers (BLS 41-1011)'}),{value:'$62,220',detail:'CPI only · no role-specific market target'});
+assert.equal(api.recommendationFor({basis:'hourly',base:null,cpi_base:22}).value,'Not set');
+console.log('PASS: suggested pay reuses workbook phases, keeps CPI separate, checks activity, and excludes broad-market anchors');
 
 const navFixture=Function('window','document','return '+src.slice(0,stop)+
   'return (rows,selected)=>{review={people:rows};personIndex=selected;return personNavigation();};})();')(
