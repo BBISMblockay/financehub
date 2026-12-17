@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 const src=readFileSync(new URL('../../v2/owner-pay-review.js',import.meta.url),'utf8');
 const stop=src.indexOf("  if(!cfg.SUPABASE_URL||!cfg.SUPABASE_ANON_KEY");
 assert.ok(stop>0,'bootstrap seam');
-const api=Function('window','return '+src.slice(0,stop)+"return {supportDetails,nativeAvatarUrl,rosterDepartment,rosterEmployer,lastFinishedReview,filterFixtures:(people,basis,dept,employer='')=>{payBasisFilter=basis;departmentFilter=dept;employerFilter=employer;return people.filter(inReviewList);}};})();")({location:{search:''}});
+const api=Function('window','return '+src.slice(0,stop)+"return {supportDetails,nativeAvatarUrl,rosterDepartment,rosterEmployer,performanceReviewStatus,filterFixtures:(people,basis,dept,employer='')=>{payBasisFilter=basis;departmentFilter=dept;employerFilter=employer;return people.filter(inReviewList);}};})();")({location:{search:''}});
 
 const a = {
   basis:'salary', base:90000, market_low:50000, market_mid:70000, target:70000,
@@ -40,29 +40,42 @@ const company = '70000000-0000-4000-8000-000000000001';
 const viewer = '70000000-0000-4000-8000-000000000002';
 const emp = '70000000-0000-4000-8000-000000000003';
 const review = '70000000-0000-4000-8000-000000000004';
-function clientFixture(role='owner',employees=[{id:emp}],result={id:review}) {
+const finished={id:review,status:'finished'};
+const draft={id:'70000000-0000-4000-8000-000000000005',status:'draft'};
+const sent={id:'70000000-0000-4000-8000-000000000006',status:'sent'};
+const employee={id:emp,name:'Sample Name'};
+function clientFixture(role='owner',employees=[employee],complete=finished,incomplete=null) {
   const calls=[];
   return {calls,from(table){calls.push(['from',table]);
-    const value={data:table==='profiles'?{role}:table==='employees'?employees:result,error:null};
-    const query={then(onResolve,onReject){return Promise.resolve(value).then(onResolve,onReject);}};
-    for (const method of ['select','eq','ilike','limit','order','maybeSingle']) query[method]=(...args)=>{
+    let pending=false;
+    const query={then(onResolve,onReject){
+      const data=table==='profiles'?{role}:table==='employees'?employees:pending?incomplete:complete;
+      return Promise.resolve({data,error:null}).then(onResolve,onReject);
+    }};
+    for (const method of ['select','eq','in','ilike','limit','order','maybeSingle']) query[method]=(...args)=>{
+      if(method==='in') pending=true;
       calls.push([table,method,...args]);return query;
     };
     return query;
   }};
 }
-const c=clientFixture();
-assert.equal(await api.lastFinishedReview(c,company,viewer,'Sample 100% Name'),review);
-assert.ok(c.calls.some(x=>x[0]==='employees' && x[1]==='ilike' && x[3]==='Sample 100\\% Name'));
+const c=clientFixture('owner',[{id:emp,name:'  sAmple 100%  NAME '},{id:viewer,name:'Other Sample 100% Name'}],finished,draft);
+assert.deepEqual(await api.performanceReviewStatus(c,company,viewer,'Sample 100% Name'),{state:'found',completed:finished,outstanding:draft});
+assert.ok(c.calls.some(x=>x[0]==='employees' && x[1]==='ilike' && x[3]==='%sample%100\\%%name%'));
 assert.ok(c.calls.some(x=>x[0]==='reviews' && x[1]==='eq' && x[2]==='status' && x[3]==='finished'));
-assert.ok(c.calls.some(x=>x[0]==='reviews' && x[1]==='eq' && x[2]==='company_entity_id' && x[3]===company));
-for(const c of [clientFixture('manager'),clientFixture('owner',[]),clientFixture('owner',[{id:emp},{id:viewer}])]){
-  assert.equal(await api.lastFinishedReview(c,company,viewer,'Sample Name'),null);
-  assert.ok(!c.calls.some(x=>x[0]==='from' && x[1]==='reviews'));
+assert.equal(c.calls.filter(x=>x[0]==='reviews' && x[1]==='eq' && x[2]==='company_entity_id' && x[3]===company).length,2);
+for(const [client,state] of [
+  [clientFixture('manager'),'unavailable'],
+  [clientFixture('owner',[]),'unmatched'],
+  [clientFixture('owner',[employee,{id:viewer,name:'sample  NAME'}]),'ambiguous']
+]){
+  assert.deepEqual(await api.performanceReviewStatus(client,company,viewer,'Sample Name'),{state});
+  assert.ok(!client.calls.some(x=>x[0]==='from' && x[1]==='reviews'));
 }
-assert.equal(await api.lastFinishedReview(clientFixture('executive',[{id:emp}],null),company,viewer,'Sample Name'),null);
+assert.deepEqual(await api.performanceReviewStatus(clientFixture('executive',[employee],null),company,viewer,'Sample Name'),{state:'missing',completed:null,outstanding:null});
+assert.deepEqual(await api.performanceReviewStatus(clientFixture('executive',[employee],null,sent),company,viewer,'Sample Name'),{state:'found',completed:null,outstanding:sent});
 assert.equal(api.supportDetails({support:'Market occupation: Cashiers'}).fields.get('Market research job title'),'Cashiers');
-console.log('PASS: completed review links preserve role, scope and ambiguity checks');
+console.log('PASS: review states preserve role, company scope and normalized name ambiguity checks');
 
 const employerFixtures=[
   {basis:'salary',support:'Job function: Finance\nLegal employer: Baseballism Inc.'},
@@ -74,3 +87,47 @@ assert.equal(api.rosterEmployer(employerFixtures[1]),'Washington Park Ventures, 
 assert.deepEqual(api.filterFixtures(employerFixtures,'salary','department:Finance','employer:Baseballism Inc.'),[employerFixtures[0]]);
 assert.deepEqual(api.filterFixtures(employerFixtures,'','','missing:'),[employerFixtures[2]]);
 console.log('PASS: legal employer is distinct from Paycom location and composes with other filters');
+
+const pdfSource=readFileSync(new URL('../../v2/owner-pay-performance-pdf.js',import.meta.url),'utf8');
+const pdfWindow={};
+const drawn=[];
+const canvasContext={
+  fillRect(){},
+  fillText(text){drawn.push(text);},
+  measureText(text){return {width:text.length*10};},
+};
+const pdfDoc={createElement(tag){
+  assert.equal(tag,'canvas');
+  return {getContext:()=>canvasContext,toBlob:done=>done(new Blob([new Uint8Array([255,216,255,217])],{type:'image/jpeg'}))};
+}};
+Function('window','document',pdfSource)(pdfWindow,pdfDoc);
+const pdf=pdfWindow.SiloPerformancePdf;
+let docCalls=[];
+const mockPdfDb={from(table){
+  const rows={
+    reviews:{id:review,employee_id:emp,template_id:review,status:'draft',employees:{name:'Sample Person'},employee_signed_name:'Do not show'},
+    review_template_questions:[{id:'prompt',label:'Sample prompt',kind:'text'}],
+    review_answers:[{question_id:'prompt',value:{text:'Sample text'}}],
+    employee_goals:[],
+  };
+  const q={then:(ok,no)=>Promise.resolve({error:null,data:rows[table]}).then(ok,no)};
+  for(const method of ['select','eq','order','maybeSingle'])q[method]=(...values)=>{docCalls.push([table,method,...values]);return q;};
+  return q;
+}};
+assert.equal(await pdf.readReview(mockPdfDb,company,review,'sent'),null);
+assert.equal(docCalls.length,0);
+assert.equal(await pdf.readReview(mockPdfDb,company,review,'finished'),null);
+const pdfData=await pdf.readReview(mockPdfDb,company,review,'draft');
+assert.ok(docCalls.some(c=>c[0]==='reviews' && c[2]==='status' && c[3]==='draft'));
+assert.ok(docCalls.every(c=>!c.join(' ').includes('private_notes')));
+const draftLines=pdf.documentLines(pdfData);
+assert.ok(draftLines.some(x=>x.text==='Draft performance review'));
+assert.ok(draftLines.some(x=>x.text==='Sample text'));
+assert.ok(draftLines.every(x=>!x.text.includes('Do not show')));
+const pages=await pdf.renderPages(Array.from({length:90},()=>({text:'Synthetic answer',kind:'body'})),true);
+assert.ok(pages.length>1);
+assert.equal(drawn.filter(t=>t==='DRAFT / NOT COMPLETED').length,pages.length);
+const draftBlob=pdf.packPdf(pages);
+assert.equal(draftBlob.type,'application/pdf');
+assert.equal(await draftBlob.slice(0,8).text(),'%PDF-1.4');
+console.log('PASS: draft-only PDF access, no signature display and draft label on every page');

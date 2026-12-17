@@ -298,37 +298,65 @@
     if (fields.get('Source')) support.append(node('p','Source: '+fields.get('Source'),'opr-support-source opr-muted'));
   }
   const reviewIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
-  async function lastFinishedReview(client, company, profile, name) {
-    if (!reviewIdPattern.test(company) || !reviewIdPattern.test(profile) || !name) return null;
-    // Exact names are not safe to resolve if the employee directory hides
-    // possible duplicates. Require the same full-directory role as Team
-    // Reviews; all reads here still run under the caller's existing RLS.
-    const role = await client.from('profiles').select('role').eq('id',profile).maybeSingle();
-    if (role.error || !['owner','executive'].includes(String(role.data?.role||'').toLowerCase())) return null;
-    const exact = String(name).trim().replace(/[\\%_]/g, '\\$&');
-    if (!exact) return null;
-    const employees = await client.from('employees').select('id').eq('company_entity_id',company).ilike('name',exact).limit(2);
-    if (employees.error || employees.data?.length !== 1 || !reviewIdPattern.test(employees.data[0].id)) return null;
-    const latest = await client.from('reviews').select('id').eq('company_entity_id',company)
-      .eq('employee_id',employees.data[0].id).eq('status','finished')
-      .order('employee_signed_at',{ascending:false,nullsFirst:false})
-      .order('updated_at',{ascending:false}).order('id',{ascending:false}).limit(1).maybeSingle();
-    return !latest.error && reviewIdPattern.test(latest.data?.id || '') ? latest.data.id : null;
+  function reviewNameKey(name) {
+    return String(name ?? '').trim().replace(/\s+/g,' ').toLowerCase();
+  }
+  async function performanceReviewStatus(client, company, profile, name) {
+    const key=reviewNameKey(name);
+    if (!reviewIdPattern.test(company) || !reviewIdPattern.test(profile) || !key) return {state:'unavailable'};
+    // Require the same full-directory role as Team Reviews so hidden
+    // duplicates cannot cause an unsafe match. Reads still use existing RLS.
+    const role=await client.from('profiles').select('role').eq('id',profile).maybeSingle();
+    if (role.error || !['owner','executive'].includes(String(role.data?.role||'').toLowerCase())) return {state:'unavailable'};
+    const escaped=key.split(' ').map(part=>part.replace(/[\\%_]/g,'\\$&')).join('%');
+    const employees=await client.from('employees').select('id,name').eq('company_entity_id',company).ilike('name','%'+escaped+'%').limit(100);
+    if (employees.error || !Array.isArray(employees.data) || employees.data.length>=100) return {state:'unavailable'};
+    // The query finds candidates only. Accept exactly one normalized name,
+    // never a nickname, partial match, or a duplicate.
+    const matches=employees.data.filter(row=>reviewNameKey(row.name)===key);
+    if (!matches.length) return {state:'unmatched'};
+    if (matches.length!==1 || !reviewIdPattern.test(matches[0].id)) return {state:'ambiguous'};
+    const base=()=>client.from('reviews').select('id,status').eq('company_entity_id',company).eq('employee_id',matches[0].id);
+    const [finished,pending]=await Promise.all([
+      base().eq('status','finished').order('employee_signed_at',{ascending:false,nullsFirst:false})
+        .order('updated_at',{ascending:false}).order('id',{ascending:false}).limit(1).maybeSingle(),
+      base().in('status',['draft','sent']).order('created_at',{ascending:false})
+        .order('updated_at',{ascending:false}).order('id',{ascending:false}).limit(1).maybeSingle(),
+    ]);
+    if(finished.error || pending.error) return {state:'unavailable'};
+    const completed=finished.data?.status==='finished' && reviewIdPattern.test(finished.data.id) ? finished.data : null;
+    const outstanding=['draft','sent'].includes(pending.data?.status) && reviewIdPattern.test(pending.data.id) ? pending.data : null;
+    return {state:completed||outstanding?'found':'missing',completed,outstanding};
   }
   async function appendLastReview(p, support) {
-    const ticket=life;
-    try {
-      const linkId=await lastFinishedReview(db,activeCompanyId,viewerProfileId,p.name);
-      if (!linkId || ticket!==life || !support.isConnected) return;
-      const section=node('section',null,'opr-performance-shortcut');
-      const link=node('button','Open latest performance review PDF','bcn-btn');
+    const ticket=life, company=activeCompanyId;
+    let result;
+    try {result=await performanceReviewStatus(db,company,viewerProfileId,p.name);}
+    catch (_) {result={state:'unavailable'};}
+    if (ticket!==life || company!==activeCompanyId || !support.isConnected) return;
+    const section=node('section',null,'opr-performance-shortcut');
+    function openPdf(review, label) {
+      const link=node('button',label,'bcn-btn');
       link.type='button';
       link.onclick=()=>{
-        if(ticket===life && support.isConnected)window.SiloPerformancePdf?.open(db,activeCompanyId,linkId,link);
+        if(ticket===life && company===activeCompanyId && support.isConnected)
+          window.SiloPerformancePdf?.open(db,company,review.id,link,review.status);
       };
       section.append(link);
-      support.append(section);
-    } catch (_) { /* optional: don't make compensation depend on review lookup */ }
+    }
+    if(result.outstanding?.status==='draft') openPdf(result.outstanding,'Open draft performance review PDF');
+    if(result.outstanding) section.append(node('span',result.outstanding.status==='sent'?'Not completed · Sent to employee':'Not completed · Draft','opr-muted'));
+    if(result.completed) openPdf(result.completed,'Open latest completed review PDF');
+    if(result.state!=='found') {
+      const labels={
+        missing:'Not completed · No review on file',
+        unmatched:'Review not linked · No matching name',
+        ambiguous:'Review not linked · Name match needs confirmation',
+        unavailable:'Performance review unavailable for this session',
+      };
+      section.append(node('span',labels[result.state],'opr-muted'));
+    }
+    support.append(section);
   }
   function field(form,label,input) {const l=node('label',label,'opr-label');l.append(input);form.append(l);}
   function letterSection(p) {
