@@ -581,6 +581,9 @@ begin
   returning id into v_id;
   -- Once everyone this claim took has their item: done if no live grant is
   -- still owed it, otherwise back in the queue for the people the cap left out.
+  -- A claim that served everyone it took did not fail, so it gives its try
+  -- back: the three-try bound is for looks that failed or went stale, never
+  -- for people a daily cap made wait.
   if not exists (select 1 from unnest(v_e.claimed_for) cf(gid)
                   where not exists (select 1 from public.silo_bg_work w where w.grant_id = cf.gid and w.event_id = v_e.id)
                     and public.silo_delegate_grant_live(cf.gid)) then
@@ -589,7 +592,8 @@ begin
                                        where g.company_entity_id = v_e.company_entity_id and public.silo_delegate_grant_live(g.id)
                                          and not exists (select 1 from public.silo_bg_work w where w.grant_id = g.id and w.event_id = v_e.id))
                          then 'new' else 'done' end,
-           claimed_for = '{}'
+           claimed_for = '{}',
+           claims = greatest(claims - 1, 0)
      where id = v_e.id and status = 'claimed';
   end if;
   return case when v_id is null then 'duplicate' else 'prepared' end;
