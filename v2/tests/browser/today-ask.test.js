@@ -519,6 +519,10 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     const originalId = await inline.evaluate(() => window.__EDGE_CALLS__.find(c => c.name === 'silo-chat')?.body.conversation_id);
     await inline.reload();
     await until(inline, READY);
+    R.ok('reload shows the previous answer directly on Beacon', await inline.locator('[data-ask="done"] .tc-ask-restored').isVisible());
+    R.has(await text(inline, '[data-ask="done"] .tc-ctx'), 'sales for Dec 8–14 vs prior year');
+    R.eq(await inline.locator('[data-ask] [data-primary], [data-ask] [data-send], [data-ask] .tc-ask-work').count(), 0, 'restored text has no runnable action or raw evidence');
+    R.eq(await inline.evaluate(() => window.__EDGE_CALLS__.filter(c => ['silo-chat', 'silo-action-run'].includes(c.name)).length), 0);
     await askIt(inline, 'just show online');
     await until(inline, () => !!document.querySelector('.tc-ask-earlier') && !!document.querySelector('[data-ask="done"] .tc-beacon-answer'));
     const resumed = await inline.evaluate(() => window.__EDGE_CALLS__.find(c => c.name === 'silo-chat')?.body);
@@ -567,6 +571,18 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await until(inline, () => (document.querySelector('[data-ask] .tc-sheet--draft')?.textContent || '').includes('Different HTML body'));
     R.eq(await inline.getByRole('region', { name: 'Gmail email preview' }).count(), 0, 'HTML draft remains the generic review');
     R.eq(await inline.evaluate(() => window.__EDGE_CALLS__.filter(c => c.name === 'silo-action-run').length), 1, 'never send the fallback without a press');
+    await inline.getByRole('button', { name: '← Today', exact: true }).click();
+    await inline.reload();
+    await until(inline, READY);
+    R.eq(await inline.locator('[data-ask]').count(), 0, 'explicit return to Today survives reload');
+    await inline.evaluate(() => {
+      const key = Object.keys(sessionStorage).find(k => k.startsWith('silo_beacon_thread_v1:'));
+      const old = JSON.parse(sessionStorage.getItem(key));
+      sessionStorage.setItem(key, JSON.stringify({ ...old, user: 'other-user', company: 'other-workspace', showAnswer: true }));
+    });
+    await inline.reload();
+    await until(inline, READY);
+    R.eq(await inline.locator('[data-ask]').count(), 0, 'mismatched user or workspace does not restore');
     await inline.close();
 
     R.test('Beacon shows the finished answer while its evidence is loading', () => {});

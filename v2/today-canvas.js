@@ -2664,7 +2664,9 @@
   /* Every press lands here: the centre changes and the ring turns to it. */
   function go(mode, key) {
     if (S.drill && !(mode === 'story' && key === S.drill.check)) S.drill = null;
+    var wasAsk = S.mode === 'ask';
     S.mode = mode;
+    if (S.preview && ((wasAsk && mode !== 'ask') || (!wasAsk && mode === 'ask' && S.ask && S.ask.phase === 'done'))) saveBeaconThread();
     if (mode === 'story') S.cur = key || null;
     if (mode === 'area') S.focus = key;
     if (mode === 'gap') S.gap = key;
@@ -2722,6 +2724,14 @@
         S.askLog = saved.history.slice(-ASK_TURNS).filter(function (m) {
           return m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string';
         });
+        // Restore only the last answer's text; a reload never rebuilds approval
+        // cards, reads their raw evidence again, or replays an earlier tool.
+        var last = S.askLog.slice(-2);
+        if (saved.showAnswer === true && last.length === 2 && last[0].role === 'user' && last[1].role === 'assistant') {
+          S.ask = { q: last[0].content, phase: 'done', res: { answer: last[1].content, queries: [] },
+            previous: S.askLog.slice(0, -2), at: Date.now(), lit: [], saved: {}, acts: {}, restored: true };
+          S.mode = 'ask';
+        }
       }
     } catch (e) { /* storage can be unavailable */ }
     if (!S.askConversationId && ASK()) S.askConversationId = ASK().newConversationId();
@@ -2730,7 +2740,8 @@
     var key = beaconThreadKey();
     if (!key || !S.askConversationId) return;
     try { sessionStorage.setItem(key, JSON.stringify({
-      user: S.userId, company: S.company.id, id: S.askConversationId, history: S.askLog.slice(-ASK_TURNS)
+      user: S.userId, company: S.company.id, id: S.askConversationId, history: S.askLog.slice(-ASK_TURNS),
+      showAnswer: S.mode === 'ask'
     })); } catch (e) { /* The current page still has its thread. */ }
   }
 
@@ -3134,6 +3145,10 @@
         }
       }
     } else box.appendChild(headline(parts.lead || 'SILO answered.', parts.rest[0] && parts.rest[0].length < 220 ? parts.rest[0] : null));
+    if (a.restored) {
+      box.appendChild(el('p', 'tc-muted tc-ask-restored', 'Previous answer restored. Ask a follow-up to refresh its sources or prepare an action.'));
+      return box;
+    }
     // The engine drafted something a connected tool or SILO can carry out:
     // that is the press. Otherwise the answer itself is what can be kept.
     var acts = a.res.actions || [];
