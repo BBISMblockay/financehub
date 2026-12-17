@@ -133,3 +133,37 @@
   .opr .opr-person-kpis .bcn-kpi:nth-child(-n+2) { border-bottom: 1px solid var(--bcn-border-strong); }
   .opr .opr-person-kpis .bcn-kpi:nth-child(2) { border-inline-end: 0; }
 }
+
+/* Keep review actions near the person; let the evidence use the width before
+   reducing type or asking the browser to zoom out. */
+.opr-person-controls, .opr-person-nav { display: flex; align-items: center; gap: 8px; }
+.opr-person-controls { flex-shrink: 0; }
+.opr-person-nav .bcn-btn { min-height: 36px; border-color: var(--bcn-band-hi); color: var(--bcn-band-ink); }
+.opr-person-nav .bcn-btn:not(:disabled):hover { background: var(--bcn-band-hi); }
+.opr-frame--person .opr-support { background: var(--bcn-surface); }
+.opr-frame--person .opr-support-facts, .opr-frame--person .opr-support-section p { font-size: 13px; line-height: 1.45; }
+.opr-frame--person .opr-support h4 { font-size: 13px; }
+.opr-frame--person .opr-support-source { font-size: 12px; overflow-wrap: anywhere; }
+.opr-frame--person .opr-support-section .opr-market-reference { font-size: 12px; }
+.opr-frame--person .opr-decision select, .opr-frame--person .opr-decision textarea { font-size: 14px; }
+@media (min-width: 840px) {
+  .opr-frame--person.silo-main { max-width: 1520px; padding: 10px clamp(12px,1.6vw,22px) 24px; }
+  .opr-frame--person > .bcn-header { padding-block: 6px; }
+  .opr-frame--person > .bcn-header h1 { font-size: clamp(20px,2vw,24px); }
+  .opr-frame--person .opr-person-head { padding-block: 7px; }
+  .opr-frame--person .opr-review-grid { grid-template-columns: minmax(245px,.7fr) minmax(0,1.6fr); }
+  .opr-frame--person .opr-decision, .opr-frame--person .opr-support { padding: 10px 14px; }
+  .opr-frame--person .opr-support-section { padding-block: 7px; }
+}
+@media (min-width: 1040px) and (max-width: 1199px) {
+  .opr-frame--person .opr-support { display: block; }
+}
+@media (min-width: 1200px) {
+  .opr-frame--person .opr-support-match + .opr-support-job { align-self: start; }
+  .opr-frame--person .opr-support-fact { grid-template-columns: minmax(94px,1fr) minmax(0,2.25fr); }
+}
+@media (max-width: 640px) {
+  .opr-person-head { align-items: flex-start; flex-wrap: wrap; }
+  .opr-person-controls { flex: 1 0 100%; justify-content: space-between; }
+  .opr-person-nav .bcn-btn { min-height: 44px; }
+}
