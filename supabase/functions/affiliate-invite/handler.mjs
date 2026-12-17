@@ -1529,9 +1529,9 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         spent += 1;
         const row = shops.get(String(conn.shop_domain || '').toLowerCase());
         const out = { code_id: c.id, code: c.code, shop: conn.shop_domain };
-        // Paused -- the rep, or this code on its own -- is not brought back
-        // by a store being re-ticked (20261217223500).
-        if (a?.status === 'paused' || c.paused_at) {
+        // Off -- the rep paused or ended, or this code paused on its own
+        // (20261217223500) -- is not brought back by a store being re-ticked.
+        if (['paused', 'terminated'].includes(a?.status) || c.paused_at) {
           await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });
           results.push({ ...out, status: 'paused' });
           continue;
@@ -1599,9 +1599,9 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       if (filled.length) {
         // A paused affiliate's new store copy goes straight off: a code made
         // into a store today must not be live at that store's checkout while
-        // SILO says the rep is paused -- or while the CODE itself is paused
-        // on its own (20261217223500).
-        if (a?.status === 'paused' || c.paused_at) {
+        // SILO says the rep is paused or ended -- or while the CODE itself is
+        // paused on its own (20261217223500).
+        if (['paused', 'terminated'].includes(a?.status) || c.paused_at) {
           for (const f of filled) {
             const r = await oneStoreActive(co, c, false, f.conn, f.id, tzRead, sched);
             if (r.status !== 'paused') console.error('[affiliate-invite] pause filled code', c.id, f.conn.shop_domain, r.reason || r.status);

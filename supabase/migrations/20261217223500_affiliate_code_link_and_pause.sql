@@ -89,8 +89,9 @@ declare
   new_live  constant text := 'and c.status = ''active'' and c.paused_at is null';
   n int;
 begin
-  select pg_get_functiondef(p.oid) into def
-    from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'affiliate_portal_feed';
+  -- By SIGNATURE, not by name: with two overloads a name match takes one row
+  -- silently, and this would report success having rewritten the other one.
+  def := pg_get_functiondef(to_regprocedure('public.affiliate_portal_feed(text)'));
   if def is null then
     raise exception 'link code: affiliate_portal_feed is missing';
   end if;
@@ -118,8 +119,7 @@ declare
   new_f constant text := '''status'', c.status, ''paused_at'', c.paused_at, ''is_link_code'', c.is_link_code) order by c.starts_on desc';
   n int;
 begin
-  select pg_get_functiondef(p.oid) into def
-    from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = 'affiliate_portal_statement';
+  def := pg_get_functiondef(to_regprocedure('public.affiliate_portal_statement(text)'));
   if def is null then
     raise exception 'link code: affiliate_portal_statement is missing';
   end if;

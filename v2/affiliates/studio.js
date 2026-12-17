@@ -1048,7 +1048,7 @@ async function loadAllData(gen = ++loadGen) {
   const keys = ['affiliates', 'codes', 'performance', 'balances'];
   const res = await Promise.all([
     by('affiliates').order('created_at'),
-    by('affiliate_codes', 'id, affiliate_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_paused_at, shopify_pause_error').order('starts_on', { ascending: false }),
+    by('affiliate_codes', 'id, affiliate_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_paused_at, shopify_pause_error, paused_at, is_link_code, created_at').order('starts_on', { ascending: false }),
     by('affiliate_performance_v'),
     by('affiliate_balances_v'),
   ]);
@@ -8709,9 +8709,10 @@ const A = {
   // Pausing ONE code: off at checkout, still theirs, still crediting the
   // orders it already earned. Retire is what ends a code for good.
   'code-pause': async ({ id }) => {
-    // The flag goes with it: a paused code is not the code links use, and
-    // leaving it set would have two rows claiming the rep's links.
-    await updateRows('affiliate_codes', { paused_at: new Date().toISOString(), is_link_code: false, changed_by: me.id }, { id });
+    // The named code KEEPS its flag through a pause: the links fall to the
+    // next live code while it is off (linkCodeRow judges liveness first), and
+    // a resume gives the brand back the code it chose. Retiring gives it up.
+    await updateRows('affiliate_codes', { paused_at: new Date().toISOString(), changed_by: me.id }, { id });
     return `Code paused. ${await setCodesActive([id], false)}`.trim();
   },
   'code-resume': async ({ id }) => {
@@ -8723,8 +8724,23 @@ const A = {
       await updateRows('affiliate_codes', { paused_at: null, changed_by: me.id }, { id });
       return `This code's own pause is cleared. It stays off until you resume ${a.display_name}.`;
     }
+    // THE STORE FIRST, then SILO. A pause is safe the other way round (SILO
+    // says off, the sweep finishes the job), but a resume is not: clearing the
+    // pause before Shopify agreed would hand the rep a code that is still
+    // deactivated at checkout, and nothing sweeps a code back ON.
+    let results = [];
+    try { results = (await invoke('affiliate-invite', { action: 'set_shopify_codes_active', code_ids: [id], active: true }))?.results || []; }
+    catch (e) { throw new Error(`Shopify was not told (${e.message}); the code is still off there and still paused in SILO. Press Resume again.`); }
+    const r = results.find((x) => x.code_id === id);
+    // 'manual' is a code SILO did not make and 'gone' one the store no longer
+    // has: there is nothing for SILO to switch, so the pause is honestly over.
+    if (!r || !['resumed', 'manual', 'gone'].includes(r.status)) {
+      throw new Error(`Shopify did not turn this code back on (${r?.reason || r?.status || 'no answer'}), so it stays paused. Press Resume again.`);
+    }
     await updateRows('affiliate_codes', { paused_at: null, changed_by: me.id }, { id });
-    return `Code resumed. ${await setCodesActive([id], true)}`.trim();
+    return r.status === 'manual' ? 'Code resumed in SILO. You made this code yourself, so turn it back on in Shopify too.'
+      : r.status === 'gone' ? 'Code resumed in SILO. The discount is no longer in Shopify, so make it again there.'
+      : 'Code resumed, and back on in Shopify.';
   },
   'link-add': async () => {
     const dest = val('lDest');

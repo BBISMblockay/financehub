@@ -181,7 +181,7 @@ const muts = {
   scnostamp: ['handler.mjs', "      const { error: stampErr } = await service.from('affiliate_codes')\n        .update({ stores_checked_at: now().toISOString() }).in('id', examined);\n      if (stampErr) console.error('[affiliate-invite] code stores cursor', stampErr.message);", '      void examined;'],
   // A code the run did not finish stamped as though it had been looked at.
   scstampunfinished: ['handler.mjs', '      if (spent < max) examined.push(c.id);', '      examined.push(c.id);'],
-  scbackpaused: ['handler.mjs', "        if (a?.status === 'paused' || c.paused_at) {\n          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });\n          results.push({ ...out, status: 'paused' });\n          continue;\n        }", '        if (false) { /* no exception for a paused rep */ }'],
+  scbackpaused: ['handler.mjs', "        if (['paused', 'terminated'].includes(a?.status) || c.paused_at) {\n          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });\n          results.push({ ...out, status: 'paused' });\n          continue;\n        }", '        if (false) { /* no exception for a paused rep */ }'],
   // The 2026-12-04 audit. An older code in a two-store program is never
   // matched to the store it was made in, so Pause switches nothing; the
   // match accepts ANY discount with that text, so another store's discount
@@ -204,8 +204,8 @@ const muts = {
   // rep's, and a re-ticked store does not bring it back.
   sccodepausedsweep: ['handler.mjs', "      const offNow = Boolean(c.paused_at) || (rep && ['paused', 'terminated'].includes(rep.status));",
     "      const offNow = (rep && ['paused', 'terminated'].includes(rep.status));"],
-  sccodepausedback: ['handler.mjs', "        if (a?.status === 'paused' || c.paused_at) {\n          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });",
-    "        if (a?.status === 'paused') {\n          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });"],
+  sccodepausedback: ['handler.mjs', "        if (['paused', 'terminated'].includes(a?.status) || c.paused_at) {\n          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });",
+    "        if (['paused', 'terminated'].includes(a?.status)) {\n          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });"],
   scnoretiredsweep: ['handler.mjs', "      try { results.push(...await endRetiredCodes({ caches })); }", '      try { /* off */ }'],
   scretiredstaff: ['handler.mjs', "    if (!company && !codeIds?.length && !from) {", '    if (!codeIds?.length && !from) {'],
 };
