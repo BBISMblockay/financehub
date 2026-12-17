@@ -732,22 +732,31 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
 }
 .tc-canvas-submit { min-width: 34px; flex: none; }
 
-/* The full Ask SILO workspace, in the same native Today surface. */
-.tc-with-ask-dock > .tc-field, .tc-with-ask-dock > .tc-bottom,
-.tc-with-ask-dock > .tc-canvas-greeting, .tc-ask-dock[hidden] { display: none; }
-.tc-ask-dock, .tc-ask-dock-host, .silo-ask-dock-body, .silo-ask-dock-main {
-  display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0;
-}
-.tc-ask-dock > button { align-self: flex-start; margin: 8px 0 0; }
-.silo-ask-dock-main > .bcn-header { padding-inline: 0; }
-.silo-ask-dock-main .ac-content { padding-inline: 0; }
-@media (max-width: 760px) {
-  .silo-ask-dock-main .ac-log { min-height: 220px; max-height: 55dvh; }
-  .silo-ask-dock-main .bcn-header-actions { flex-wrap: wrap; }
-}
 
-.silo-ask-dock-body .ac-save-btn[data-save-id] {
+/* Keep the Beacon composer and the response on the same canvas. */
+.tc-preview-beacon .tc-focus-ask .tc-gh:not(:disabled),
+.tc-preview-beacon .tc-cmd-k,
+.tc-preview-beacon .tc-blind-tog,
+.tc-preview-beacon .tc-map-head .bcn-btn,
+.tc-preview-beacon .tc-ask-work > summary {
+  color: var(--bcn-ink); border: 1px solid var(--bcn-border-strong);
+  background: var(--bcn-surface); border-radius: var(--bcn-radius-sm);
+}
+.tc-preview-beacon .tc-focus-ask [data-pin]:not(:disabled) {
   background: var(--bcn-ink); color: var(--bcn-surface); border-color: var(--bcn-ink);
 }
-.silo-ask-dock-body .ac-save-btn[data-save-id]:hover { background: var(--bcn-ink-2); }
-.silo-ask-dock-body .ac-queries summary { color: var(--bcn-ink-2); }
+.tc-preview-beacon .tc-focus-ask .tc-back,
+.tc-preview-beacon .tc-ask-earlier summary { color: var(--bcn-ink); }
+.tc-preview-beacon .tc-ask-work > summary { width: fit-content; padding: 6px 10px; cursor: pointer; }
+.tc-preview-beacon .tc-focus-ask .bcn-btn:focus-visible,
+.tc-preview-beacon .tc-cmd button:focus-visible,
+.tc-preview-beacon .tc-focus-ask summary:focus-visible { outline: 2px solid var(--bcn-accent); outline-offset: 2px; }
+.tc-beacon-answer { max-width: 100%; padding: 0 0 10px; line-height: 1.6; color: var(--bcn-ink); overflow-wrap: anywhere; white-space: pre-wrap; }
+.tc-beacon-answer.tc-answer--markdown { white-space: normal; }
+.tc-beacon-answer > :first-child { margin-top: 0; }
+.tc-beacon-answer table { display: block; max-width: 100%; overflow: auto; border-collapse: collapse; }
+.tc-beacon-answer th, .tc-beacon-answer td { padding: 8px 12px; border-bottom: 1px solid var(--bcn-border); text-align: start; }
+.tc-beacon-answer th { background: var(--bcn-sunken); color: var(--bcn-ink); }
+.tc-beacon-answer pre, .tc-ask-work pre { max-width: 100%; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; padding: 8px; background: var(--bcn-sunken); }
+.tc-map-guide { color: var(--bcn-ink-2); font-size: 13px; line-height: 1.4; padding: 2px 0 8px; }
+.tc-map-guide p { margin: 4px 0; }

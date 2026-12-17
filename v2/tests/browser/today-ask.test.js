@@ -139,6 +139,10 @@ const ANSWERS = (args) => {
     return [row('b1', '19523700', 1000), row('b2', '19523709', 39684.32), row('b3', '19523744', 22902.39),
       row('b4', '19523742', 21923.79), row('b5', '19523748', 9745.63)];
   }
+  if (s.includes('WEEKSALES') && s.includes("sales_channel = 'online'")) {
+    return [670, 590, 610, 720, 860, 600, 450].map((v, i) =>
+      ({ day: '2026-12-' + String(i + 8).padStart(2, '0'), net_sales: v, net_sales_ly: 600 }));
+  }
   if (s.includes('WEEKSALES')) {
     return [['2026-12-08', 73327, 82859], ['2026-12-09', 64796, 96481], ['2026-12-10', 79289, 84850], ['2026-12-11', 70173, 86260],
       ['2026-12-12', 120291, 96970], ['2026-12-13', 137634, 107004], ['2026-12-14', 50705, 92359]]
@@ -437,68 +441,90 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.ok('only deliberate node selection changes the work', true);
     await preview.close();
 
-    R.test('Beacon can host the real Ask SILO workspace on Today', () => {});
-    const dock = await suite.open('/v2/today.html?canvas=beacon&ask=shared', {
-      ...BASE(),
-      silo_mcp_connections_v: [{ id: 'test-connection', label: 'Fixture Tracker',
-        server_url: 'https://fixture.invalid/mcp', enabled: true, is_mine: true,
-        tool_allowlist: ['read_lookup'], write_allowlist: [] }],
-    }, {
-      cachedCompany: CO, ready: READY, rpc: { ...RPC, silo_actions_enabled: () => true },
+    R.test('Beacon retains its composer, chart and approval flow with formatted replies', () => {});
+    // The shared harness does not load remote CDNs. These tiny stubs pin the
+    // formatter wiring; a developer can use real bundles for visual testing.
+    var bundles = process.env.SILO_TEST_MARKDOWN_BUNDLES;
+    var fs = require('fs');
+    await suite.context.route('**/marked@12/marked.min.js', route => route.fulfill({ contentType: 'text/javascript',
+      body: bundles ? fs.readFileSync(bundles + '/marked/lib/marked.umd.js', 'utf8')
+        : 'window.marked={use(){},parse(t){return "<p><strong>"+t.slice(0,100).replace(/[<>&]/g,"")+"</strong></p><table><tbody><tr><td>Online</td></tr></tbody></table>"}};' }));
+    await suite.context.route('**/dompurify@3/dist/purify.min.js', route => route.fulfill({ contentType: 'text/javascript',
+      body: bundles ? fs.readFileSync(bundles + '/dompurify/dist/purify.min.js', 'utf8')
+        : 'window.DOMPurify={sanitize(t,o){window.__ASK_PURIFY__=o;return t}};' }));
+    const inline = await suite.open('/v2/today.html?canvas=beacon&ask=shared&panel=ask', BASE(), {
+      cachedCompany: CO, ready: READY, rpc: RPC,
       edge: { 'silo-chat': [
-        { body: { ...SALES_ANSWER, ai_credit: { status: 'charged', charged_micros: 1234567 } } },
-        { body: { ...SALES_ANSWER, answer: '**Online only · Dec 8–14.** Net sales were $4,500.\n\n| Channel | Net sales |\n|---|---:|\n| Online | $4,500 |',
+        { body: { ...SALES_ANSWER,
+          answer: SALES_ANSWER.answer + '\n\n<img src="https://fixture.invalid/never-load" onerror="alert(1)">',
+          silo_reports_used: [{ title: 'Sales by Channel', status: 'ok' }],
+          sources: [{ title: 'Example reference', url: 'https://example.test/sales' },
+            { title: 'Do not make this a link', url: 'javascript:alert(1)' }],
+          ai_credit: { status: 'charged', charged_micros: 1234567 },
+        } },
+        { body: { ...SALES_ANSWER,
+          answer: '**Online only · Dec 8–14.** Net sales were $4,500.\n\n| Channel | Net sales |\n|---|---:|\n| Online | $4,500 |',
           queries_run: [SALES_ANSWER.queries_run[0] + " and sales_channel = 'online'"] } },
-      ] }
+        { body: { answer: 'Review your Gmail draft before sending.',
+          proposed_actions: [{ id: 'beacon-send', title: 'Send the answer', to: 'buyer@example.com',
+            subject: 'Sales summary', body: 'Online sales were $4,500.', via: 'Gmail' }] } },
+      ], 'silo-action-run': { body: { ok: true, status: 'done', message: 'Sent from Gmail' } } }
     });
-    const dockRoot = '.silo-ask-dock-body';
-    await dock.click('[data-shared-ask]');
-    await dock.locator(dockRoot + ' #input').waitFor();
-    await until(dock, () => !document.querySelector('.tc-ask-dock-host').inert);
-    R.eq(await dock.evaluate(() => window.__EDGE_CALLS__.filter(c => c.name === 'silo-chat').length), 0,
-      'opening the real conversation never spends a question');
-    R.eq(new URL(dock.url()).pathname, '/v2/today.html', 'the workspace is native, not a redirect');
-    R.eq(dock.frames().length, 1, 'no embedded document or second app shell');
-    await dock.click(dockRoot + ' #btnTools');
-    R.ok('the existing Tools screen shows this user’s connection',
-      (await dock.locator(dockRoot + ' #mcpBackdrop').textContent()).includes('Fixture Tracker'));
-    await dock.click(dockRoot + ' #btnCloseTools');
-    await dock.fill(dockRoot + ' #input', 'sales for Dec 8–14 vs prior year');
-    await dock.click(dockRoot + ' #btnSend');
-    await dock.locator(dockRoot + ' #log [data-save-id]').first().waitFor();
-    R.ok('Ask displays its own query evidence', (await dock.locator(dockRoot + ' #log summary').allTextContents()).some(v => /quer.* run/.test(v)));
-    R.eq(await dock.locator(dockRoot + ' #creditPill, ' + dockRoot + ' .ac-credit-note').count(), 0,
-      'no balance or answer cost in Beacon');
-    await dock.click(dockRoot + ' #log [data-save-id]');
-    R.ok('the original Save report dialog works here',
-      await dock.locator(dockRoot + ' #saveDialogBackdrop').isVisible());
-    await dock.click(dockRoot + ' #btnCancelSave');
-    await dock.fill(dockRoot + ' #input', 'just show online');
-    await dock.click(dockRoot + ' #btnSend');
-    await until(dock, () => document.querySelectorAll('.silo-ask-dock-body #log [data-save-id]').length === 2);
-    const reqs = await dock.evaluate(() => window.__EDGE_CALLS__.filter(c => c.name === 'silo-chat').map(c => c.body));
-    R.eq(reqs.length, 2);
-    R.ok('both requests use the same actual conversation id',
-      !!reqs[0]?.conversation_id && reqs[0].conversation_id === reqs[1]?.conversation_id);
-    R.eq(reqs[1]?.history?.filter(m => m.role === 'user').map(m => m.content),
-      ['sales for Dec 8–14 vs prior year', 'just show online']);
-    R.ok('the scoped answer is distinct from the original',
-      (await dock.locator(dockRoot + ' #log').textContent()).includes('Online only · Dec 8–14.'));
-    await dock.reload();
-    await until(dock, () => document.querySelectorAll('.silo-ask-dock-body #log [data-save-id]').length === 2);
-    R.ok('the existing tab restores both answers without another Ask',
-      await dock.evaluate(() => window.__EDGE_CALLS__.filter(c => c.name === 'silo-chat').length === 0));
-    await dock.getByRole('button', { name: 'Back to Today', exact: true }).click();
-    R.ok('return to the same Today canvas without destroying the conversation', await dock.locator('[data-stage]').isVisible());
-    await dock.click('[data-shared-ask]');
-    R.eq(await dock.locator(dockRoot + ' #log .ac-msg--assistant').count(), 2);
-    await shot(dock, 'beacon-shared');
-    await dock.setViewportSize({ width: 390, height: 844 });
-    R.ok('the real Ask composer stays within the phone width', await dock.evaluate(() => {
-      const rect = document.querySelector('.silo-ask-dock-body #btnSend').getBoundingClientRect();
-      return rect.width > 0 && rect.left >= 0 && rect.right <= window.innerWidth;
+    await until(inline, () => !!(window.marked && window.DOMPurify));
+    R.ok('original composer is immediately available even at old opt-in URL', await inline.locator('.tc-cmd input').isVisible());
+    R.eq(await inline.locator('.tc-ask-dock, .silo-ask-dock-body').count(), 0, 'no separate Ask page');
+    await askIt(inline, 'sales for Dec 8–14 vs prior year');
+    await until(inline, () => !!document.querySelector('[data-ask="done"] .tc-beacon-answer table'));
+    R.ok('formatted reply and chart keep the same focus area', await inline.locator('[data-ask="done"] svg.tc-viz').isVisible());
+    if (!bundles) R.ok('the shared Markdown safety policy is applied', await inline.evaluate(() =>
+      window.__ASK_PURIFY__.FORBID_TAGS.includes('img') && window.__ASK_PURIFY__.FORBID_ATTR.includes('style')));
+    R.eq(await inline.locator('[data-ask] .ac-credit-note, #creditPill').count(), 0, 'no answer cost or balance');
+    R.eq(await inline.locator('.tc-beacon-answer img, .tc-beacon-answer [onerror]').count(), 0, 'untrusted model markup cannot load an image');
+    await inline.getByText('Show work', { exact: true }).click();
+    R.ok('Show work names reports actually used', (await text(inline, '.tc-ask-work')).includes('Sales by Channel'));
+    R.eq(await inline.locator('.tc-ask-work a').count(), 1, 'only the safe source is a link');
+    R.eq(await inline.locator('.tc-ask-work pre').count(), 1, 'only successful query shown as evidence');
+    R.eq(await inline.getByRole('button', { name: 'Save report', exact: true }).count(), 1);
+    R.ok('primary and secondary ask actions are readable', await inline.evaluate(() => {
+      function channels(s) { return (s.match(/\d+(\.\d+)?/g) || []).slice(0, 3).map(Number); }
+      function lum(c) { return c.map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055)**2.4; })
+        .reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0); }
+      return ['.tc-canvas-submit', '[data-pin]', '[data-send]', '.tc-ask-work summary'].every(sel => {
+        const style = getComputedStyle(document.querySelector(sel));
+        const fg = lum(channels(style.color)), bg = lum(channels(style.backgroundColor));
+        return (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05) >= 4.5;
+      });
     }));
-    await dock.close();
+    const originalId = await inline.evaluate(() => window.__EDGE_CALLS__.find(c => c.name === 'silo-chat')?.body.conversation_id);
+    await inline.reload();
+    await until(inline, READY);
+    await askIt(inline, 'just show online');
+    await until(inline, () => !!document.querySelector('.tc-ask-earlier') && !!document.querySelector('[data-ask="done"] .tc-beacon-answer'));
+    const resumed = await inline.evaluate(() => window.__EDGE_CALLS__.find(c => c.name === 'silo-chat')?.body);
+    R.ok('tab reload restored the same conversation id and original user question',
+      !!originalId && resumed?.conversation_id === originalId && resumed.history?.[0]?.content === 'sales for Dec 8–14 vs prior year');
+    R.eq(new URL(inline.url()).pathname, '/v2/today.html');
+    R.eq(inline.frames().length, 1);
+    // First fixture after reload is the sales answer; next is the filtered
+    // answer. Neither can execute a write without a proposed action and press.
+    await askIt(inline, 'keep the same dates');
+    await until(inline, () => (document.querySelector('.tc-beacon-answer')?.textContent || '').includes('Online only'));
+    await shot(inline, 'beacon-inline');
+    await askIt(inline, 'send this to my email');
+    await until(inline, () => !!document.querySelector('[data-ask="done"] .tc-sheet--draft'));
+    R.ok('Gmail recipient is visible on the canvas before approval',
+      (await text(inline, '[data-ask] .tc-sheet--draft')).includes('buyer@example.com'));
+    R.eq(await inline.evaluate(() => window.__EDGE_CALLS__.filter(c => c.name === 'silo-action-run').length), 0);
+    await inline.getByRole('button', { name: /Send from Gmail/ }).click();
+    await until(inline, () => (document.querySelector('[data-ask] .tc-done-state')?.textContent || '').includes('Sent from Gmail'));
+    const sentInline = await inline.evaluate(() => window.__EDGE_CALLS__.filter(c => c.name === 'silo-action-run'));
+    R.eq(sentInline.map(c => c.body.action_id), ['beacon-send'], 'the one explicit approval sent the exact card');
+    await inline.setViewportSize({ width: 390, height: 844 });
+    R.ok('Send stays inside the phone viewport', await inline.evaluate(() => {
+      const r = document.querySelector('.tc-canvas-submit').getBoundingClientRect();
+      return r.width > 0 && r.right <= window.innerWidth && r.left >= 0;
+    }));
+    await inline.close();
 
     // ── 11: phone ──────────────────────────────────────────────────────
     R.test('at 390px: the answer fits, the press spans the screen', async () => {});

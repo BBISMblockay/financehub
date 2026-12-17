@@ -39,7 +39,7 @@
 <script src="today-ask.js"></script>
 <script src="today-read.js"></script>
 <script src="../v3/js/report-email-schedule.js"></script>
-<script src="silo-chat-dock.js"></script>
+<script src="silo-answer-format.js"></script>
 <script src="today-canvas.js"></script>
 <script>
 (async () => {
@@ -101,7 +101,6 @@
 
   await window.SiloToday.boot({
     db, company, beaconPreview, profileName,
-    sharedAskPreview: beaconPreview && new URLSearchParams(location.search).get('ask') === 'shared',
     functionsUrl: SUPABASE_URL.replace(/\/rest\/v1\/?$/, '').replace(/\/$/, '') + '/functions/v1',
     anonKey: SUPABASE_ANON_KEY,
   });
