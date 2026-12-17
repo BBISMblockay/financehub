@@ -1,3 +1,5 @@
+// Invoked by silo-chat-tests.yml; include the Gmail destination guard.
+import './gmail-recipient.test.mjs';
 // Setup is a pick (choice-lib.mjs). Run: node --test choice.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

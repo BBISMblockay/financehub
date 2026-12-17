@@ -411,3 +411,14 @@ export function fillPlaceholders(value, { base64, filename }) {
   }
   return value;
 }
+
+// Gmail's "me" identifies the authenticated mailbox in resource paths; it
+// isn't a destination. Never substitute a SILO login for the connected mailbox.
+export function gmailNeedsRecipient(connection, tool, args) {
+  if (String(connection || '').trim().toLowerCase() !== 'gmail' || tool !== 'send_message') return false;
+  const values = Array.isArray(args?.to) ? args.to : [args?.to];
+  // Gmail accepts bare addresses and RFC-style display names. This is not a
+  // general email parser: only reject a missing To or the known self aliases.
+  return !values.length || values.every((v) => v == null || (typeof v === 'string' && !v.trim()))
+    || values.some((v) => typeof v === 'string' && /^(me|myself|self)$/i.test(v.trim()));
+}
