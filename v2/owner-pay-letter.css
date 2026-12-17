@@ -35,3 +35,8 @@
   body.opr-letter-printing .opr-letter-masthead { break-inside: avoid; }
   body.opr-letter-printing .opr-letter-table th, body.opr-letter-printing .opr-letter-table td { border-color: #b9c4d0; }
 }
+
+.opr-benefits-editor { margin-block: 12px 0; padding: 8px 10px; border: 1px solid var(--bcn-border-strong); border-radius: var(--bcn-radius-sm); }
+.opr-benefits-editor summary { cursor: pointer; font-weight: 650; }
+.opr-benefits-editor .opr-letter-fields { margin-inline: 0; padding: 2px 9px; border: 1px solid var(--bcn-border); min-width: 0; }
+.opr-benefits-editor .bcn-field { width: 100%; }

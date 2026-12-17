@@ -115,7 +115,7 @@
   }
   // Letter facts come from the private, authorized roster payload. Repeated
   // labels fail closed; never guess coverage or reuse a prior year's benefits.
-  function letterFacts(p) {
+  function rosterFacts(p) {
     const fields=new Map();
     for(const line of String(p?.support || '').split(/\r?\n/)){
       const m=line.match(/^([^:\n]+):\s*(.*)$/);
@@ -123,7 +123,10 @@
       const key=m[1].trim().toLowerCase();
       fields.set(key,fields.has(key)?'':m[2].trim());
     }
-    const reading=key=>fields.get(key)||'';
+    return key=>fields.get(key)||'';
+  }
+  function letterFacts(p) {
+    const reading=rosterFacts(p);
     const employer=reading('legal employer');
     const rawDate=reading('letter effective date');
     const date=dateLabel(rawDate)?rawDate:'';
@@ -140,6 +143,68 @@
     return fact;
   }
   function sameLetterFacts(a,b) {return JSON.stringify(letterFacts(a))===JSON.stringify(letterFacts(b));}
+  function benefitsEditorState(p) {
+    const read=rosterFacts(p), fact=letterFacts(p);
+    if (!fact.date.startsWith('2027-'))return null;
+    const status=read('letter medical enrollment').toLowerCase();
+    return {
+      version:Number(read('letter benefits version')||0),
+      medical:fact.medical?'yes':status==='not participating'?'no':'unknown',
+      plan:fact.plan||'',premium:fact.premium||'',months:fact.months||'',
+      match:fact.match??'',source:read('letter benefits source')
+    };
+  }
+  function mountBenefitsEditor(p, saveChange) {
+    const initial=benefitsEditorState(p);
+    if(!initial)return null;
+    const panel=el('details',null,'opr-benefits-editor');
+    panel.append(el('summary','Benefits for the letter'));
+    const form=el('form'), notice=el('p','Use the enrollment or payroll record as the source. This does not change plan elections or payroll.','opr-muted');
+    notice.setAttribute('role','status');
+    form.append(notice);
+    function field(parent,label,input){
+      const wrap=el('label',label,'opr-label');wrap.append(input);parent.append(wrap);return input;
+    }
+    function input(parent,label,type,value,options={}){
+      const c=el('input',null,'bcn-field');
+      c.type=type;c.value=value;Object.assign(c,options);return field(parent,label,c);
+    }
+    const selection=el('select',null,'bcn-field');
+    for(const [value,label] of [['unknown','Not verified'],['yes','Participating'],['no','Not participating']]){
+      const option=el('option',label);option.value=value;selection.append(option);
+    }
+    selection.value=initial.medical;field(form,'Medical participation',selection);
+    const medical=el('fieldset',null,'opr-letter-fields');
+    medical.append(el('legend','Medical premium inputs'));
+    const plan=input(medical,'Plan and tier','text',initial.plan,{maxLength:120,required:true});
+    const premium=input(medical,'Full monthly premium (before the 50/50 split)','number',initial.premium,{min:.01,max:100000,step:.01,required:true});
+    const months=input(medical,'Months covered in 2027','number',initial.months,{min:1,max:12,step:1,required:true});
+    form.append(medical);
+    function update(){medical.disabled=medical.hidden=selection.value!=='yes';}
+    selection.onchange=update;update();
+    const match=input(form,'Verified employer 401(k) match for 2027 (optional)','number',initial.match,{min:0,max:100000,step:.01});
+    const source=input(form,'Source reference (no member IDs)','text',initial.source,{maxLength:160,required:true});
+    const button=el('button','Save benefit details','bcn-btn bcn-btn--primary');button.type='submit';form.append(button);
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      if(button.disabled)return;
+      const yes=selection.value==='yes', sourceText=source.value.trim();
+      if(!sourceText || (yes && !plan.value.trim())){
+        notice.textContent='Enter the source reference and, if participating, the plan and tier.';return;
+      }
+      button.disabled=true;
+      try {
+        const result=await saveChange({
+          p_expected:initial.version,p_medical:selection.value,p_plan:yes?plan.value.trim():null,
+          p_premium:yes?Number(premium.value):null,p_months:yes?Number(months.value):null,
+          p_match:match.value===''?null:Number(match.value),p_source:sourceText
+        });
+        if(panel.isConnected && typeof result==='string')notice.textContent=result;
+      } catch (_) {if(panel.isConnected)notice.textContent='Could not save benefit details. Nothing was changed.';}
+      finally {if(panel.isConnected)button.disabled=false;}
+    };
+    panel.append(form);return panel;
+  }
   // A saved eligible decision builds the letter with no second form.
   function mount(p, recheck, brandingReady) {
     const shell=el('section',null,'opr-letter-panel');
@@ -203,5 +268,5 @@
     return shell;
   }
 
-  window.SiloPayLetter={eligible,model,sameDecision,letterFacts,sameLetterFacts,logoUrl,mount,clear};
+  window.SiloPayLetter={eligible,model,sameDecision,letterFacts,sameLetterFacts,benefitsEditorState,mountBenefitsEditor,logoUrl,mount,clear};
 })();

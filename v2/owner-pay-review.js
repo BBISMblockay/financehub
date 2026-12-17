@@ -489,6 +489,23 @@
     drawSupport(p,support);
     out.append(card);
     appendLastReview(p,decision);
+    if(review.can_decide && review.can_export && window.SiloPayLetter?.mountBenefitsEditor){
+      const session=life;
+      const editor=window.SiloPayLetter.mountBenefitsEditor(p,async args=>{
+        if(busy || session!==life)return 'Wait for the current save to finish.';
+        busy=true;
+        try {
+          const result=await db.rpc('owner_pay_review_save_letter_benefits',{p_cycle:cycle,p_person:p.id,...args});
+          if(session!==life)return;
+          if(result.error?.code==='40001')return 'Someone else updated these benefits. Reload before trying again.';
+          if(result.error?.code==='42501')return 'You no longer have access to edit benefits in this review.';
+          if(result.error || typeof result.data?.support!=='string')return 'Benefit details were not saved. Check the source and amounts, or reload the review.';
+          p.support=result.data.support;
+          show();text('notice','Benefit details saved. The letter now reflects them.');
+        } finally {if(session===life)busy=false;}
+      });
+      if(editor)decision.append(editor);
+    }
     const letter=letterSection(p);
     if(letter)out.append(letter);
   }
