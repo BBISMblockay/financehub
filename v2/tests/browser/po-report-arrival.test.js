@@ -1,8 +1,8 @@
 /* What the booking layer still does on /v2/po-report.html once the Shipments
  * and Bookings tabs moved to /v2/shipments.html (2026-12-16): the PO card's
  * plan beside what the shipments say, and the per-PO shipment drawer, which is
- * still the only place on this page a shipment is put on a booking. The two
- * freight TABLES and their CSVs are covered by shipments-page.test.js now.
+ * still the only place on this page a shipment is put on a booking. The old
+ * incoming CSV is checked here; the freight page exports have their own suite.
  *
  * Driven through the real inline page script and DOM with synthetic, in-memory
  * SDK data. No credentials, external requests or production writes.
@@ -32,6 +32,9 @@ const mutations = {
      /v2/po-report.html?receipt=<id> (20261117220000). Dropping the forward,
      or moving it after loadData's early return, strands every link already
      sent out on a report with no delivery on it. */
+  'csv-no-scope': ['new Map(state.filteredPOs.map(po => [String(po.id), po]))', 'new Map(state.poRows.map(po => [String(po.id), po]))'],
+  'csv-no-inference': ['const value = assignment.qty ?? line?.qty;', 'const value = assignment.qty;'],
+  'csv-no-variance': ['po_arrival_variance_days: po.arrival_variance_days,', ''],
   'no-forward': ["location.replace(`/v2/shipments.html?receipt=${encodeURIComponent(wanted)}`);", 'void 0;'],
   'no-conflict': ['${r.status_conflicts_with_shipments ?', '${false ?'],
   'no-slip': ['${escapeHtml(ARRIVAL_STATE_LABEL[r.arrival_state] || \'—\')}${arrivalSlipLabel(r)}', '${escapeHtml(ARRIVAL_STATE_LABEL[r.arrival_state] || \'—\')}'],
@@ -200,9 +203,57 @@ if(process.env.PO_BOOKING_MUTATION) {
     assert.match(quiet, /No shipment logged/);
     assert.doesNotMatch(quiet, /days late/, 'no shipment logged is not "on time" and not "late"');
 
+    // -- Preserve the original PO-scoped CSV bytes and filename ------------
+    await page.evaluate(async () => {
+      const fixture = window.fixture;
+      Object.assign(fixture.incoming_shipments[0], { notes: '=DO_NOT_RUN', carrier: 'Ship Co' });
+      Object.assign(fixture.incoming_shipments[2], {
+        container_ref: 'LOOSE-7', ship_date: '2026-10-15', received_date: '2026-11-19',
+      });
+      fixture.incoming_shipment_lines[1].qty = 23;
+      fixture.incoming_shipment_lines.push({ id: 'bad', shipment_id: 'sB', po_line_id: 'l0', qty: null });
+      fixture.shipment_bookings[0].ata = '2026-11-02';
+      window.resyncBookings();
+      await loadShipments();
+      const url = URL.createObjectURL.bind(URL);
+      URL.createObjectURL = (blob) => {
+        window.csvDownload = blob.text().then(text => ({ text, file: window.csvName }));
+        return url(blob);
+      };
+      HTMLAnchorElement.prototype.click = function () { window.csvName = this.download; };
+    });
+    const legacyCsv = async () => {
+      await page.click('#btnExportShipments');
+      return page.evaluate(() => window.csvDownload);
+    };
+    const header = 'shipment_id,po_id,po_name,factory,po_status,po_planned_arrival,po_current_eta,po_arrival_variance_days,po_shipments_say,booking_ref,forwarder,booking_mode,container_ref,booking_po_count,shipment_status,carrier,tracking_number,ship_date,eta,received_date,effective_ship_date,effective_eta,effective_received,dates_from,assigned_lines,assigned_products,assignment_quantities,units,quantity_basis,includes_inferred_quantities,notes';
+    const bookedInferred = "sA,pA,Incotexco-480,Incotexco,Sent to Factory,2026-09-18,2026-11-06,49,booked,BK-1042,Flexport,Ocean,MSKU7654321,2,Not Shipped,Ship Co,,2026-10-28,,,2026-10-29,2026-11-02,2026-11-02,booking,1,Tee 0 · TEE-0,100 (full PO line default),100,includes full PO line defaults,yes,'=DO_NOT_RUN";
+    const bookedUnknown = 'sB,pB,Incotexco-486,Incotexco,Sent to Factory,2026-07-30,2026-11-06,99,booked,BK-1042,Flexport,Ocean,MSKU7654321,2,Not Shipped,,,2026-10-29,,,2026-10-29,2026-11-02,2026-11-02,booking,2,Tee 1 · TEE-1 | Line details unavailable,23 (assigned) | unknown (unknown),,unknown,no,';
+    const loose = 'sC,pC,Creytex-325,Incotexco,Received,2026-07-01,2026-11-20,142,in_transit,,,,LOOSE-7,,In Transit,,,2026-10-15,2026-11-20,2026-11-19,2026-10-15,2026-11-20,2026-11-19,shipment,0,,,,unassigned,no,';
+    const expected = (rows) => ({ file: 'incoming-shipments.csv', text: [header, ...rows].join('\n') });
+    assert.deepEqual(await legacyCsv(), expected([bookedInferred, bookedUnknown, loose]),
+      'CSV preserves exact header, arrival fields, assignment bases, missing quantities and formula guard');
+    await page.selectOption('#shipmentStatusFilter', 'In Transit');
+    assert.deepEqual(await legacyCsv(), expected([loose]), 'shipment status filters this CSV only');
+    assert.equal(await page.locator('#poTableCount').textContent(), '4');
+    await page.selectOption('#shipmentStatusFilter', '');
+    await page.selectOption('#statusFilter', 'Sent to Factory');
+    assert.deepEqual(await legacyCsv(), expected([bookedInferred, bookedUnknown]),
+      'PO Report scope filters the CSV even when shipment status is clear');
+    await page.selectOption('#statusFilter', '');
+    await page.fill('#searchInput', 'tee-0');
+    assert.deepEqual(await legacyCsv(), expected([bookedInferred]),
+      'same-PO product search does not leak into a different shipment');
+    // Fresh fixture for the separate drawer/write tests, with the original
+    // booking date and normal download behavior.
+    await page.reload();
+    await page.waitForFunction(() => document.querySelector('#poTableCount').textContent !== '0');
+    await page.click('[data-scope="all"]');
+    await page.waitForFunction(() => document.querySelector('#poTableCount').textContent === '4');
+
     // -- The drawer is still where a shipment is put on a booking -----------
     await card('Creytex-325').locator('[data-ship-po]').first().click();
-    assert.equal(await page.locator('#shipDrawer').isVisible(), true);
+    await page.locator('#shipDrawer').waitFor({ state: 'visible' });
     const note = () => page.locator('.po-ship-booking-note').first().textContent();
     const select = page.locator('[data-booking-select="sC"]');
     assert.equal(await select.inputValue(), '');

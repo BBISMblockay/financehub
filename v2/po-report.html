@@ -32,6 +32,7 @@
           <button id="btnRefresh" class="bcn-btn bcn-btn--ghost" type="button">Refresh</button>
           <button id="btnExportPOs" class="bcn-btn bcn-btn--ghost" type="button">Export POs</button>
           <button id="btnExportProducts" class="bcn-btn bcn-btn--ghost" type="button">Export products</button>
+          <button id="btnExportShipments" class="bcn-btn bcn-btn--ghost" type="button" aria-describedby="shipmentExportHelp" disabled>Export incoming shipments</button>
         </div>
       </header>
 
@@ -112,6 +113,13 @@
                 <button type="button" class="po-report-seg-btn" data-scope="production">Production</button>
                 <button type="button" class="po-report-seg-btn" data-scope="arriving">Arriving</button>
               </div>
+            </div>
+            <div class="po-report-field">
+              <label class="bcn-label" for="shipmentStatusFilter">Shipment CSV status</label>
+              <select id="shipmentStatusFilter" class="bcn-field bcn-field--mono" aria-describedby="shipmentExportHelp">
+                <option value="">All shipment statuses</option>
+              </select>
+              <small id="shipmentExportHelp">Incoming shipment CSV uses the PO filters and this shipment status.</small>
             </div>
           </div>
         </section>
@@ -485,6 +493,8 @@
       btnRefresh: document.getElementById('btnRefresh'),
       btnExportPOs: document.getElementById('btnExportPOs'),
       btnExportProducts: document.getElementById('btnExportProducts'),
+      btnExportShipments: document.getElementById('btnExportShipments'),
+      shipmentStatusFilter: document.getElementById('shipmentStatusFilter'),
 
       kpiPOs: document.getElementById('kpiPOs'),
       kpiUnits: document.getElementById('kpiUnits'),
@@ -717,6 +727,10 @@
       state.shipments = shipData || [];
       state.shipmentLines = shipLineData || [];
       state.bookings = bookingData || [];
+      const selectedStatus = el.shipmentStatusFilter.value;
+      const statuses = [...new Set([...SHIPMENT_STATUSES, ...state.shipments.map(s => s.shipment_status || 'Unspecified'), selectedStatus].filter(Boolean))];
+      el.shipmentStatusFilter.innerHTML = '<option value="">All shipment statuses</option>' + statuses.map(status => `<option value="${escapeHtml(status)}">${escapeHtml(status)}</option>`).join('');
+      el.shipmentStatusFilter.value = selectedStatus;
       renderShipmentMap();
       applyFilters();
     }
@@ -1073,6 +1087,7 @@
       renderPOTable();
       renderProductTable();
       renderLineTable();
+      updateShipmentExportAvailability();
     }
 
     function shipmentHaystack(shipment){
@@ -1080,6 +1095,52 @@
       return [shipment.carrier, shipment.tracking_number, shipment.shipment_status, shipment.notes,
         shipment.container_ref, b?.booking_ref, b?.forwarder, b?.container_ref]
         .join(' ').toLowerCase();
+    }
+
+    // The compatibility export stays on PO Report so the original incoming
+    // PO scope, filters and line view still determine its rows.
+    function filteredShipmentRows(){
+      const q = el.searchInput.value.trim().toLowerCase();
+      const pos = new Map(state.filteredPOs.map(po => [String(po.id), po]));
+      const lines = new Map(state.lineRows.map(line => [String(line.po_line_id), line]));
+      return state.shipments.flatMap(shipment => {
+        const po = pos.get(String(shipment.po_header_id));
+        if(!po) return [];
+        const status = el.shipmentStatusFilter.value;
+        if(status && (shipment.shipment_status || "Unspecified") !== status) return [];
+        const assignments = shipmentLinesFor(shipment.id).map(assignment => {
+          const candidate = lines.get(String(assignment.po_line_id));
+          // Never borrow a quantity or product from a different PO.
+          const line = candidate && String(candidate.po_header_id) === String(po.id) ? candidate : null;
+          return { assignment, line };
+        });
+        if(q && !rowHaystack(po).includes(q) && !shipmentHaystack(shipment).includes(q)
+          && !assignments.some(({ line }) => line && rowHaystack(line).includes(q))) return [];
+        return [{ shipment, po, assignments, ...shipmentQuantities(assignments) }];
+      });
+    }
+
+    function shipmentQuantities(assignments){
+      let units = 0, unknown = false, inferred = false;
+      const products = assignments.map(({ assignment, line }) => {
+        const value = assignment.qty ?? line?.qty;
+        const missing = value == null || value === '' || !Number.isFinite(Number(value));
+        if(missing) unknown = true;
+        else units += Number(value);
+        const defaulted = assignment.qty == null && !missing;
+        if(defaulted) inferred = true;
+        return {
+          label: line ? [line.product_title, line.variant_title, line.sku].filter(Boolean).join(' · ') || 'Untitled line' : 'Line details unavailable',
+          qty: missing ? null : Number(value),
+          basis: missing ? 'unknown' : defaulted ? 'full PO line default' : 'assigned',
+        };
+      });
+      return { products, units: !assignments.length || unknown ? null : units,
+        quantityBasis: !assignments.length ? 'unassigned' : unknown ? 'unknown' : inferred ? 'includes full PO line defaults' : 'assigned', inferred };
+    }
+
+    function updateShipmentExportAvailability(){
+      el.btnExportShipments.disabled = !filteredShipmentRows().length;
     }
 
     function showBookingError(msg){
@@ -1352,6 +1413,38 @@
       a.click();
       a.remove();
       URL.revokeObjectURL(url);
+    }
+
+    function shipmentCsvValue(value){
+      let text = String(value ?? '');
+      // Quoting alone does not prevent spreadsheet formulas. Keep numeric values numeric.
+      if(typeof value === 'string' && /^(?:\s*[=+@-]|[\t\r\n])/.test(text)) text = "'" + text;
+      return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+    }
+
+    function exportShipments(){
+      const rows = filteredShipmentRows().map(({ shipment: s, po, assignments, products, units, quantityBasis, inferred }) => {
+        const eff = effectiveShipDates(s);
+        return {
+        shipment_id: s.id, po_id: po.id, po_name: po.po_name, factory: po.factory_name,
+        po_status: po.status, po_planned_arrival: po.expected_arrival_date,
+        po_current_eta: po.current_eta, po_arrival_variance_days: po.arrival_variance_days,
+        po_shipments_say: po.arrival_state,
+        booking_ref: eff.booking?.booking_ref ?? '', forwarder: eff.booking?.forwarder ?? '',
+        booking_mode: eff.booking?.mode ?? '',
+        container_ref: eff.booking?.container_ref ?? s.container_ref ?? '',
+        booking_po_count: eff.booking?.po_count ?? '',
+        shipment_status: s.shipment_status, carrier: s.carrier, tracking_number: s.tracking_number,
+        ship_date: s.ship_date, eta: s.eta, received_date: s.received_date,
+        effective_ship_date: eff.ship_date, effective_eta: eff.eta, effective_received: eff.received,
+        dates_from: eff.fromBooking ? 'booking' : 'shipment',
+        assigned_lines: assignments.length,
+        assigned_products: products.map(p => p.label).join(' | '),
+        assignment_quantities: products.map(p => `${p.qty ?? 'unknown'} (${p.basis})`).join(' | '),
+        units, quantity_basis: quantityBasis, includes_inferred_quantities: inferred ? 'yes' : 'no', notes: s.notes,
+        };
+      });
+      if(rows.length) downloadCsv('incoming-shipments.csv', rows, shipmentCsvValue);
     }
 
     function exportPOs(){
@@ -1899,6 +1992,8 @@
 
     el.btnExportPOs.addEventListener('click', exportPOs);
     el.btnExportProducts.addEventListener('click', exportProducts);
+    el.btnExportShipments.addEventListener('click', exportShipments);
+    el.shipmentStatusFilter.addEventListener('change', updateShipmentExportAvailability);
 
     if(window.SiloChrome){
       window.SiloChrome.mount({

@@ -5,7 +5,7 @@ was promoted (#1759), PO Report still carried the same freight list in two tabs 
 copies of one surface, which drift apart. Those tabs are now a single link across
 (`v2/po-report.html`, `v2/po-report.css`): the `data-panel="shipments"` and `data-panel="bookings"`
 panels are gone with every function that only served them (the two tables and their filters,
-summaries and CSVs, the drafted-deliveries card, the "steps a connected AI set" card and its
+summaries, the drafted-deliveries card, the "steps a connected AI set" card and its
 confirm/discard path, and the booking-row edit and delete handlers), and `?receipt=<draft id>` —
 the link an AI connection hands a person — is forwarded to `/v2/shipments.html?receipt=…` before
 the read, so links already sent out still land on the delivery, which the new page now opens.
@@ -27,7 +27,7 @@ drafted-delivery flags and per-line review before an inventory write, a refused 
 rather than swallowed, the booking vocabulary matching the `mode` and `status` CHECKs, the
 `?receipt=` deep link, and the export's full column set.
 
-The shipments CSV carries what the two retired exports carried between them (the PO and its planned
+The shipments CSV retains the shipment and booking context (the PO and its planned
 arrival, the booking's forwarder / mode / ports / PO count, the dates the shipment actually travels
 on with `dates_from`, the assigned products and the quantity basis), a shipment with nothing
 assigned exports an empty units cell rather than a 0, each drafted delivery states whose connection
@@ -41,6 +41,13 @@ CSS went with them, and the "steps a connected AI set" card states the REASON fo
 which is the point of an audit card. `v2/tests/browser/po-report-arrival.test.js` (6 mutations, one of them the forward itself) keeps what stayed
 on PO Report. `po-report-shipments`, `po-report-bookings` and `po-report-drafted-receipts` are
 deleted; the workflow runs the two new suites in their place.
+
+PO Report retains **Export incoming shipments** and its CSV-only shipment status filter,
+so the old PO-scoped file keeps the same filters, rows, fields, and filename. The consolidated
+freight screen keeps the separate **Export bookings** action: one row per booking,
+including bookings with and without shipments, with the original columns and unaffected by
+shipment filters. Search keeps assigned product title, variant and SKU matches scoped to the
+same PO, and can find a loose shipment by its own container reference.
 
 One pre-existing hole went with the step card: PO Report rendered a connected app's stored
 `source_url` straight into an `href` with no scheme check. The new page's `safeUrl` admits only

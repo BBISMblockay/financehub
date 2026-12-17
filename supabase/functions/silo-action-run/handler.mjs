@@ -437,6 +437,12 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
         userId: identity.user.id,
       }), { caller, actionId: action.id });
     } catch (error) {
+      // A card this press approved and then refused before any run started
+      // (an expired sign-in, a switched-off app) is settled failed, so it does
+      // not sit 'approved' and block the next Send of the same thing
+      // (20261217013000). The database decides: it releases only a card with
+      // no run at all, approved by this person, of a kind that starts with one.
+      await releaseUnstarted(caller, actionId, error instanceof Refusal ? error.message : null);
       if (error instanceof Refusal) return reply({ error: error.message, ...(error.choices ? { choices: error.choices } : {}) }, error.status);
       console.error('[silo-action-run] failed', { action_id: actionId, message: String(error?.message || error) });
       return reply({ error: 'That action could not be run. Nothing was recorded as done.' }, 500);
@@ -461,6 +467,26 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
  * ADDED so the card can say "Reported to SILO", and a ticket that could not be
  * filed leaves the response exactly as the run wrote it.
  */
+// Fail-soft: before 20261217013000 the function is not there, and a missed
+// release leaves things exactly as they were (the sweep catches it later).
+export async function releaseUnstarted(caller, actionId, why) {
+  try {
+    const { data, error } = await caller.rpc('silo_action_release_unstarted', { p_action_id: actionId, p_error: why ? String(why).slice(0, 500) : null });
+    return !error && data === true;
+  } catch (_) {
+    return false;
+  }
+}
+
+// What a refused proposal tells the person: never the database's own text
+// (a duplicate-key message is not something to show anybody). The detail goes
+// to the log.
+export function proposeWhy(error) {
+  if (error) console.error('[silo-action-run] proposal refused', { code: error.code, message: String(error.message || error) });
+  if (error?.code === '23505') return 'one for the same thing is already waiting. Finish or close that one, or try again in a few minutes';
+  return 'SILO refused the proposal';
+}
+
 async function reportIfFailed(response, { caller, actionId }) {
   try {
     const out = await response.clone().json();
@@ -1004,7 +1030,7 @@ async function draftRecordWrite({ declared, targetRef, targetRefs, inputs, calle
     .select('id,expires_at')
     .maybeSingle();
   if (proposeError || !proposed) {
-    throw new Refusal(`That could not be put in front of you -- ${proposeError?.message || 'SILO refused the proposal'}.`, 409);
+    throw new Refusal(`That could not be put in front of you -- ${proposeWhy(proposeError)}.`, 409);
   }
 
   // One row per record, always -- including the card of one. The database
@@ -1025,7 +1051,7 @@ async function draftRecordWrite({ declared, targetRef, targetRefs, inputs, calle
     await caller.from('silo_action_requests').update({ status: 'cancelled' }).eq('id', proposed.id);
     throw new Refusal(/one_open|duplicate key/i.test(targetsError.message || '')
       ? 'One of those records is already waiting on another card. Answer that one first.'
-      : `That could not be put in front of you -- ${targetsError.message}.`, 409);
+      : `That could not be put in front of you -- ${proposeWhy(targetsError)}.`, 409);
   }
 
   return reply({
@@ -1279,7 +1305,7 @@ async function draftConnectedTool({ declared, inputs, note, caller, userId }) {
     const already = /one_open_per_tool|duplicate key/i.test(proposeError?.message || '');
     if (!already) {
       throw new Refusal(
-        `That could not be put in front of you -- ${proposeError?.message || 'SILO refused the proposal'}.`, 409);
+        `That could not be put in front of you -- ${proposeWhy(proposeError)}.`, 409);
     }
     // HAND BACK THE CARD THAT IS IN THE WAY, rather than a sentence about it.
     // Blake, 2026-12-08: told "a card is already waiting", with no card on
@@ -1520,7 +1546,7 @@ async function draftPoEmail({ capability, targetRef, inputs, saveInputs, note, c
       .select('id,company_entity_id')
       .maybeSingle();
     if (insertError || !inserted) {
-      throw new Refusal(`${po.po_name} could not be queued for sending -- ${insertError?.message || 'SILO refused the queue'}. Nothing was proposed.`, 403);
+      throw new Refusal(`${po.po_name} could not be queued for sending -- ${proposeWhy(insertError)}. Nothing was proposed.`, 403);
     }
     emailId = inserted.id;
   }
@@ -1591,7 +1617,7 @@ async function draftPoEmail({ capability, targetRef, inputs, saveInputs, note, c
     .select('id,expires_at')
     .maybeSingle();
   if (proposeError || !proposed) {
-    throw new Refusal(`That could not be put in front of you -- ${proposeError?.message || 'SILO refused the proposal'}. Nothing was proposed.`, 409);
+    throw new Refusal(`That could not be put in front of you -- ${proposeWhy(proposeError)}. Nothing was proposed.`, 409);
   }
 
   return reply({
@@ -1712,7 +1738,7 @@ async function draftAffiliateMessage({ capability, targetRef, inputs, note, call
     .select('id,expires_at')
     .maybeSingle();
   if (proposeError || !proposed) {
-    throw new Refusal(`That could not be put in front of you -- ${proposeError?.message || 'SILO refused the proposal'}. Nothing was proposed.`, 409);
+    throw new Refusal(`That could not be put in front of you -- ${proposeWhy(proposeError)}. Nothing was proposed.`, 409);
   }
   return reply({
     ok: true,
@@ -1802,7 +1828,7 @@ async function draftOutreachEmail({ capability, targetRef, inputs, note, caller,
     .select('id,expires_at')
     .maybeSingle();
   if (proposeError || !proposed) {
-    throw new Refusal(`That could not be put in front of you -- ${proposeError?.message || 'SILO refused the proposal'}. Nothing was proposed.`, 409);
+    throw new Refusal(`That could not be put in front of you -- ${proposeWhy(proposeError)}. Nothing was proposed.`, 409);
   }
   return reply({
     ok: true,
@@ -2042,7 +2068,7 @@ async function draftTrackerIssue({ capability, targetRef, inputs, saveInputs, no
     .select('id,expires_at')
     .maybeSingle();
   if (proposeError || !proposed) {
-    throw new Refusal(`That could not be put in front of you -- ${proposeError?.message || 'SILO refused the proposal'}. Nothing was proposed.`, 409);
+    throw new Refusal(`That could not be put in front of you -- ${proposeWhy(proposeError)}. Nothing was proposed.`, 409);
   }
 
   return reply({
@@ -2863,6 +2889,31 @@ async function recoverUnknownAction({ actionId, caller, admin, fetchImpl, now, u
   });
 }
 
+/**
+ * Proof of a send, read with what the VENDOR promises. Some send tools answer
+ * with a message id and nothing else -- Gmail's send_message returns
+ * { id, threadId } and no label -- and SILO's generic rule refuses an id that
+ * never said "sent", because a saved draft has one too. A vendor whose send
+ * tool returns an id ONLY once the message has gone says so as DATA:
+ * silo_mcp_catalog.sent_on_id names those tools. For them that id is the
+ * proof. A denial (draft, queued...) still wins: only the "id but no word"
+ * refusal is ever lifted, and only for a tool the catalog names.
+ */
+export async function vendorSendProof(admin, connection, toolName, proof) {
+  if (proof?.ok || !proof?.unaffirmedId || !connection?.id) return proof;
+  try {
+    const { data: conn } = await admin.from('silo_mcp_connections').select('catalog_slug').eq('id', connection.id).maybeSingle();
+    if (!conn?.catalog_slug) return proof;
+    const { data: vendor } = await admin.from('silo_mcp_catalog').select('sent_on_id').eq('slug', conn.catalog_slug).maybeSingle();
+    if (!(vendor?.sent_on_id || []).includes(toolName)) return proof;
+    return { ok: true, messageId: proof.unaffirmedId, affirmed: `${toolName} returns an id only once the message is sent` };
+  } catch (e) {
+    // Unreadable is "not promised": the send stays unconfirmed, never assumed.
+    console.error('[silo-action-run] vendor send proof', e?.message);
+    return proof;
+  }
+}
+
 async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, userId }) {
   const detail = action.detail || {};
   const toolName = String(detail.tool_name || '').trim();
@@ -3013,7 +3064,7 @@ async function sendPoEmail({ action, admin, env, fetchImpl, now, supabaseUrl, us
   // provider message id under a result that does not deny the send counts.
   // Anything else leaves the attempt unconfirmed: the purchase order stays
   // where it was and a person is asked to check the mailbox.
-  const proof = outcome.proof || { ok: false, reason: 'the server returned nothing SILO could read as proof' };
+  const proof = await vendorSendProof(admin, connection, toolName, outcome.proof || { ok: false, reason: 'the server returned nothing SILO could read as proof' });
   if (!proof.ok) {
     await admin.rpc('silo_action_run_settle', {
       p_run_id: runId,
@@ -3172,7 +3223,7 @@ async function sendAffiliateMessage({ action, caller, admin, fetchImpl, now, use
     }, 502);
   }
 
-  const proof = outcome.proof || { ok: false, reason: 'the server returned nothing SILO could read as proof' };
+  const proof = await vendorSendProof(admin, connection, toolName, outcome.proof || { ok: false, reason: 'the server returned nothing SILO could read as proof' });
   if (!proof.ok) {
     await settleRow('unknown', { error: `not confirmed as sent: ${proof.reason}` });
     await settleRun('error', { error: `not confirmed as sent: ${proof.reason}`, result: { via: connection.label, tool: toolName } });
@@ -3290,7 +3341,7 @@ async function sendOutreachEmail({ action, caller, admin, fetchImpl, now, userId
     }, 502);
   }
 
-  const proof = outcome.proof || { ok: false, reason: 'the server returned nothing SILO could read as proof' };
+  const proof = await vendorSendProof(admin, connection, toolName, outcome.proof || { ok: false, reason: 'the server returned nothing SILO could read as proof' });
   if (!proof.ok) {
     await settle('error', { error: `not confirmed as sent: ${proof.reason}`, result: { via: connection.label, tool: toolName } });
     return reply({

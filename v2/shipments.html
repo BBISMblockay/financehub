@@ -26,7 +26,8 @@
         </div>
         <div class="bcn-header-actions">
           <button id="btnRefresh" class="bcn-btn bcn-btn--ghost" type="button">Refresh</button>
-          <button id="btnExport" class="bcn-btn bcn-btn--ghost" type="button">Export</button>
+          <button id="btnExport" class="bcn-btn bcn-btn--ghost" type="button">Export shipments</button>
+          <button id="btnExportBookings" class="bcn-btn bcn-btn--ghost" type="button" disabled>Export bookings</button>
           <button id="btnNewShipment" class="bcn-btn bcn-btn--ghost" type="button">New shipment</button>
           <button id="btnNewBooking" class="bcn-btn bcn-btn--dark" type="button">New booking</button>
         </div>
@@ -52,7 +53,7 @@
             <button type="button" data-scope="receive">To receive</button>
             <button type="button" data-scope="all">All</button>
           </div>
-          <input class="ship-search" id="search" type="search" placeholder="PO, factory, container, carrier, tracking…" autocomplete="off" />
+          <input class="ship-search" id="search" type="search" placeholder="PO, factory, container, carrier, tracking, product or SKU…" autocomplete="off" />
           <select class="bcn-field" id="statusFilter" style="height:28px;width:auto;"><option value="">All statuses</option></select>
           <div class="ship-bar-right">
             <button class="ship-chip ship-chip--warn" id="chipDrafts" type="button" hidden>Drafted deliveries <span class="ct" id="chipDraftsCount">0</span></button>
@@ -268,19 +269,38 @@
       return true;
     }
 
-    function matchesSearch(s) {
-      const q = state.search.trim().toLowerCase();
+    function matchesSearch(s, q, assignedMatches) {
       if (!q) return true;
       const po = poById(s.po_header_id);
       const b = bookingById(s.booking_id);
-      return [po?.po_name, po?.factory_name, s.carrier, s.tracking_number, s.notes,
+      return assignedMatches.get(String(s.id))?.has(String(s.po_header_id))
+        || [po?.po_name, po?.factory_name, s.carrier, s.tracking_number, s.notes, s.container_ref,
         b?.booking_ref, b?.container_ref, b?.forwarder]
         .some((v) => String(v || '').toLowerCase().includes(q));
     }
 
+    function matchingAssignedLines(q) {
+      const result = new Map();
+      if (!q) return result;
+      const matching = new Map(state.poLines.filter((p) =>
+        [p.title_snapshot, p.variant_title_snapshot, p.sku_snapshot]
+          .some((value) => String(value || '').toLowerCase().includes(q)))
+        .map((p) => [String(p.id), String(p.po_header_id)]));
+      for (const line of state.shipmentLines) {
+        const poId = matching.get(String(line.po_line_id));
+        if (!poId) continue;
+        const shipId = String(line.shipment_id);
+        if (!result.has(shipId)) result.set(shipId, new Set());
+        result.get(shipId).add(poId);
+      }
+      return result;
+    }
+
     function visibleShipments() {
+      const q = state.search.trim().toLowerCase();
+      const assignedMatches = matchingAssignedLines(q);
       return state.shipments.filter((s) => {
-        if (!inScope(s) || !matchesSearch(s)) return false;
+        if (!inScope(s) || !matchesSearch(s, q, assignedMatches)) return false;
         if (state.onlyLate && !isLate(s)) return false;
         if (state.onlyUnassigned && state.shipmentLines.some((l) => String(l.shipment_id) === String(s.id))) return false;
         return true;
@@ -349,6 +369,7 @@
       }).join('');
 
       el('tbody').innerHTML = html;
+      el('btnExportBookings').disabled = !state.bookings.length;
       el('empty').hidden = rows.length > 0 || order.length > 0;
       renderStatusOptions();
       renderStats();
@@ -749,6 +770,7 @@
       if (t.closest?.('#chipDrafts')) { el('draftCard').scrollIntoView({ block: 'nearest', behavior: 'smooth' }); return; }
       if (t.closest?.('#btnRefresh')) { await loadAll(); return; }
       if (t.closest?.('#btnExport')) { exportCsv(); return; }
+      if (t.closest?.('#btnExportBookings')) { exportBookings(); return; }
       if (t.closest?.('#btnNewBooking')) { openNewBooking(); return; }
       if (t.closest?.('#btnCreateBooking')) { await createBooking(); return; }
       const newFor = t.closest?.('[data-new-booking-for]');
@@ -992,11 +1014,33 @@
       else closeDrawer();
     }
 
-    /* The CSV the two retired PO Report exports carried between them: the
-       shipment and its PO, what the booking says, the dates it actually
-       travels on and where they came from, and the products assigned to it.
-       Narrowing it would quietly cost whoever exports freight for a forwarder
-       or a lender the columns they read. */
+    function csvCell(v) {
+      const s = String(v ?? '');
+      /* Formula-like text is prefixed for spreadsheet safety, as the PO
+         Report export did -- INCLUDING a formula behind leading whitespace
+         or a tab, which the spreadsheet strips before evaluating. */
+      const safe = /^(?:\s*[=+@-]|[\t\r\n])/.test(s) ? `'${s}` : s;
+      return `"${safe.replace(/"/g, '""')}"`;
+    }
+
+    function exportBookings() {
+      const rows = state.bookings;
+      if (!rows.length) return;
+      const head = ['booking_ref', 'forwarder', 'mode', 'container_ref', 'origin_port',
+        'destination_port', 'etd', 'eta', 'actual_arrival', 'effective_eta',
+        'status', 'po_count', 'po_names', 'shipment_count', 'assigned_units', 'notes'];
+      const body = rows.map((b) => [b.booking_ref, b.forwarder, b.mode, b.container_ref,
+        b.origin_port, b.destination_port, b.etd, b.eta, b.ata, b.effective_eta,
+        b.status, b.po_count, b.po_names, b.shipment_count, b.assigned_units, b.notes]
+        .map((value) => {
+          let text = String(value ?? '');
+          if (typeof value === 'string' && /^(?:\s*[=+@-]|[\t\r\n])/.test(text)) text = "'" + text;
+          return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+        }).join(','));
+      downloadCsv(head, body, 'silo-freight-bookings');
+    }
+
+    /* Filtered one-row-per-shipment export; keep its existing contract. */
     function exportCsv() {
       const rows = visibleShipments();
       const head = ['shipment_id', 'po_name', 'factory', 'po_status', 'po_planned_arrival',
@@ -1005,14 +1049,6 @@
         'ship_date', 'eta', 'received_date', 'effective_etd', 'effective_eta',
         'effective_arrival', 'dates_from', 'assigned_lines', 'assigned_products', 'units',
         'quantity_basis', 'notes'];
-      const cell = (v) => {
-        const s = String(v ?? '');
-        /* Formula-like text is prefixed for spreadsheet safety, as the PO
-           Report export did -- INCLUDING a formula behind leading whitespace
-           or a tab, which the spreadsheet strips before evaluating. */
-        const safe = /^(?:\s*[=+@-]|[\t\r\n])/.test(s) ? `'${s}` : s;
-        return `"${safe.replace(/"/g, '""')}"`;
-      };
       /* A shipment with nothing assigned has no unit figure -- the table shows
          none either. A 0 would read as "nothing shipped", which is a count. */
       /* A blank-qty line means the whole PO line, so without that PO line the
@@ -1046,7 +1082,7 @@
           b?.origin_port, b?.destination_port, s.shipment_status, s.carrier,
           s.tracking_number, s.ship_date, s.eta, s.received_date, d.etd, d.eta,
           d.arrived, d.fromBooking ? 'booking' : 'shipment', lines.length, productsOn(s),
-          unitCell(s), basis(s), s.notes].map(cell).join(',');
+          unitCell(s), basis(s), s.notes].map(csvCell).join(',');
       });
       /* A booking nothing is riding on is a row of the bookings tab's own
          CSV, so it is a row here too, or exporting loses it. */
@@ -1067,12 +1103,16 @@
              what any shipment put on it would travel on. */
           '', '', '', b.etd, b.ata || b.eta, b.ata, 'booking', 0, '',
           b.assigned_units == null ? '' : num(b.assigned_units), 'no shipment on this booking',
-          b.notes].map(cell).join(','));
+          b.notes].map(csvCell).join(','));
       }
+      downloadCsv(head, body, 'silo-shipments');
+    }
+
+    function downloadCsv(head, body, name) {
       const blob = new Blob([[head.join(','), ...body].join('\n')], { type: 'text/csv' });
       const a = document.createElement('a');
       a.href = URL.createObjectURL(blob);
-      a.download = `silo-shipments-${new Date().toISOString().slice(0, 10)}.csv`;
+      a.download = `${name}-${new Date().toISOString().slice(0, 10)}.csv`;
       a.click();
       URL.revokeObjectURL(a.href);
     }

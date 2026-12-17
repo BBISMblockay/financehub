@@ -40,6 +40,9 @@ const MUTATIONS = {
   '          return sum + num(l.qty);'],
   inferred: [PAGE, 'return state.shipmentLines.some((l) => String(l.shipment_id) === String(shipmentId) && l.qty == null);', 'return false;'],
   search: [PAGE, 's.carrier, s.tracking_number, s.notes,', 's.notes,'],
+  searchassigned: [PAGE, 'const assignedMatches = matchingAssignedLines(q);', 'const assignedMatches = new Map();'],
+  searchloosecontainer: [PAGE, 's.notes, s.container_ref,', 's.notes,'],
+  bookingcsv: [PAGE, "const rows = state.bookings;\n      if (!rows.length) return;", "const rows = [];\n      if (!rows.length) return;"],
   statusfilter: [PAGE, 'if (state.status && st !== state.status) return false;', ''],
   csvsafety: [PAGE, "const safe = /^(?:\\s*[=+@-]|[\\t\\r\\n])/.test(s) ? `'${s}` : s;", 'const safe = s;'],
   csvlead: [PAGE, "const safe = /^(?:\\s*[=+@-]|[\\t\\r\\n])/.test(s) ? `'${s}` : s;", "const safe = /^[=+\\-@]/.test(s) ? `'${s}` : s;"],
@@ -119,7 +122,7 @@ const tables = () => ({
     po('po-2061', '=cmd|calc', 'Vale Textiles'),
   ],
   v_shipment_booking_summary: [
-    booking('bk-1', 'BK-0188'),
+    booking('bk-1', 'BK-0188', { notes: '=check insurance' }),
     booking('bk-2', 'BK-0191', {
       forwarder: 'Altus Air', mode: 'Air', container_ref: 'AWB 180-44719022',
       etd: d(-6), eta: d(-2), ata: d(-2), effective_eta: d(-2), status: 'Arrived',
@@ -140,7 +143,7 @@ const tables = () => ({
     ship('s1', 'po-2041', 'Shipped', { booking_id: 'bk-1' }),
     ship('s2', 'po-2044', 'In Transit', { booking_id: 'bk-1', tracking_number: '418992302' }),
     ship('s3', 'po-2052', 'Delivered', { booking_id: 'bk-2', carrier: 'Altus', tracking_number: '18044719022' }),
-    ship('s4', 'po-2061', 'Delayed', { carrier: 'DHL', tracking_number: '7729104466', ship_date: d(-30), eta: d(-5) }),
+    ship('s4', 'po-2061', 'Delayed', { carrier: 'DHL', tracking_number: '7729104466', container_ref: 'LOOSE-S4', ship_date: d(-30), eta: d(-5) }),
     /* Nothing assigned at all, so its unit figure would mean nothing. */
     ship('s5', 'po-2044', 'Booked', { carrier: 'ONE', tracking_number: '5550001' }),
     /* A note whose formula hides behind a tab, which a spreadsheet strips
@@ -219,7 +222,7 @@ const writes = (p) => p.evaluate(() => (window.__QUERIES__ || [])
   .map((q) => ({ t: q.table, op: q._op, rows: q.rows, patch: q.patch })));
 
 /* The page's export writes a Blob into an <a>. Capture it rather than download. */
-const grabCsv = (p) => p.evaluate(() => {
+const grabCsv = (p, button = 'btnExport') => p.evaluate((buttonId) => {
   const madeEl = document.createElement.bind(document);
   const BlobReal = window.Blob;
   let csv = null;
@@ -229,12 +232,12 @@ const grabCsv = (p) => p.evaluate(() => {
     return node;
   };
   window.Blob = function (parts, opts) { csv = String(parts[0]); return new BlobReal(parts, opts); };
-  try { document.getElementById('btnExport').click(); } finally {
+  try { document.getElementById(buttonId).click(); } finally {
     window.Blob = BlobReal;
     document.createElement = madeEl;
   }
   return csv;
-});
+}, button);
 
 (async () => {
   const suite = await startSuite({ viewport: { width: 1500, height: 980 }, secureContext: true, transform });
@@ -293,6 +296,12 @@ const grabCsv = (p) => p.evaluate(() => {
     await page.waitForTimeout(250);
     shown = await shownRows(page);
     r.ok('a container reaches the shipments riding on it', shown.length === 2, JSON.stringify(shown));
+    for (const [query, expect] of [['loose-s4', ['s4']], ['clt-ys', ['s1']], ['vale tee', ['s4']], ['vt-m', []]]) {
+      await page.fill('#search', query);
+      await page.waitForTimeout(250);
+      shown = await shownRows(page);
+      r.ok('freight search for ' + query + ' matches only the assigned shipment', JSON.stringify(shown) === JSON.stringify(expect), JSON.stringify(shown));
+    }
     await page.fill('#search', '');
     await page.waitForTimeout(250);
 
@@ -312,6 +321,14 @@ const grabCsv = (p) => p.evaluate(() => {
       && /po_planned_arrival/.test(filteredLines[0]) && /quantity_basis/.test(filteredLines[0]),
       JSON.stringify(filteredLines[0]));
     r.ok('and it does not smuggle in an unrelated booking', !/BK-0199/.test(filtered), JSON.stringify(filteredLines));
+    const bookingCsv = String((await grabCsv(page, 'btnExportBookings')) || '').trim().split('\n');
+    r.ok('booking CSV stays one row per booking even with an active shipment filter',
+      bookingCsv.length === 4 && bookingCsv.filter((line) => line.startsWith('BK-0188,')).length === 1
+      && bookingCsv.some((line) => line.startsWith('BK-0199,')), JSON.stringify(bookingCsv));
+    const firstBooking = bookingCsv.find((line) => line.startsWith('BK-0188,')) || '';
+    r.ok('booking CSV preserves the old contract and protects notes from formulas',
+      bookingCsv[0] === 'booking_ref,forwarder,mode,container_ref,origin_port,destination_port,etd,eta,actual_arrival,effective_eta,status,po_count,po_names,shipment_count,assigned_units,notes'
+      && firstBooking.endsWith(`,In Transit,2,"PO-2041, PO-2044",2,9640,'=check insurance`), firstBooking);
 
     await page.selectOption('#statusFilter', '');
     await page.waitForTimeout(250);
