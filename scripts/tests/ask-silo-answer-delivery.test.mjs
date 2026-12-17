@@ -26,7 +26,7 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 
-const page = await readFile(new URL('../../v2/silo-chat.html', import.meta.url), 'utf8');
+const page = await readFile(new URL('../../v2/silo-chat-workspace.js', import.meta.url), 'utf8');
 
 test('one waiting window, named once and used everywhere', () => {
   assert.match(page, /const WAIT_FOR_ANSWER_MS = [\d_]+;/);

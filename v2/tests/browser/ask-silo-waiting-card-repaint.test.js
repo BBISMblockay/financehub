@@ -27,7 +27,7 @@ const { startSuite } = require('../lib/harness');
 const MUTATIONS = {
   // The earlier copy stays, so the id matches two nodes and the first one --
   // the stale card higher up the thread -- is what every helper finds.
-  twocards: ['/silo-chat.html', "    wrap.querySelectorAll('[data-action-card]').forEach((card) => {",
+  twocards: ['/silo-chat-workspace.js', "    wrap.querySelectorAll('[data-action-card]').forEach((card) => {",
     "    if (false) wrap.querySelectorAll('[data-action-card]').forEach((card) => {"],
 };
 const MUT = process.env.ASK_SILO_REPAINT_MUTATION || '';

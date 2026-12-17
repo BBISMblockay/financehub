@@ -24,6 +24,7 @@ const path = require('path');
 const { createReporter } = require('../lib/assert');
 const { startSuite } = require('../lib/harness');
 const PAGE = fs.readFileSync(path.join(__dirname, '..', '..', 'silo-chat.html'), 'utf8');
+const WORKSPACE = fs.readFileSync(path.join(__dirname, '..', '..', 'silo-chat-workspace.js'), 'utf8');
 
 const r = createReporter('ask-silo-saved-report-refresh');
 
@@ -106,7 +107,7 @@ const REPORT = (over) => ({
   // Against the real PostgREST a column left out of the select is simply
   // absent, and the substitution would then be skipped on every report.
   {
-    const sel = PAGE.match(/from\('silo_chat_saved_reports_v'\)[\s\S]{0,200}?\.select\('([^']+)'\)/);
+    const sel = WORKSPACE.match(/from\('silo_chat_saved_reports_v'\)[\s\S]{0,200}?\.select\('([^']+)'\)/);
     r.ok('the saved-report read asks for the declarations',
       !!sel && /\bparameters\b/.test(sel[1]), sel ? sel[1] : 'no select found');
     r.ok('and the page loads the shared typed substitution',

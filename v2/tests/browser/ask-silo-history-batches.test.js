@@ -32,15 +32,15 @@ const { createReporter } = require('../lib/assert');
 const { startSuite } = require('../lib/harness');
 
 const MUTATIONS = {
-  undoanyway: ['/silo-chat.html', "const act = r.undo_state === 'reversible'", 'const act = true'],
-  undoclaims: ['/silo-chat.html', 'content: `Nothing is put back yet. ${data.records}',
+  undoanyway: ['/silo-chat-workspace.js', "const act = r.undo_state === 'reversible'", 'const act = true'],
+  undoclaims: ['/silo-chat-workspace.js', 'content: `Nothing is put back yet. ${data.records}',
     'content: `Put back. ${data.records}'],
-  nolines: ['/silo-chat.html', 'const lines = Array.isArray(r.rows) ? r.rows : [];', 'const lines = [];'],
-  partialdone: ['/silo-chat.html', "if (ok && out?.ok && out?.status === 'partial') {", 'if (false) {'],
-  wholehistory: ['/silo-chat.html',
+  nolines: ['/silo-chat-workspace.js', 'const lines = Array.isArray(r.rows) ? r.rows : [];', 'const lines = [];'],
+  partialdone: ['/silo-chat-workspace.js', "if (ok && out?.ok && out?.status === 'partial') {", 'if (false) {'],
+  wholehistory: ['/silo-chat-workspace.js',
     "    const since = _histFilter.days\n      ? new Date(Date.now() - _histFilter.days * 86400000).toISOString()\n      : null;",
     '    const since = null;'],
-  minefilter: ['/silo-chat.html', 'if (_histFilter.mine && r.approved_by !== mine) return false;', ''],
+  minefilter: ['/silo-chat-workspace.js', 'if (_histFilter.mine && r.approved_by !== mine) return false;', ''],
 };
 const MUT = process.env.ASK_SILO_HISTORY_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }

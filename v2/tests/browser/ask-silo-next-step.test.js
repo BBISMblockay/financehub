@@ -29,42 +29,42 @@ const { startSuite } = require('../lib/harness');
 
 const MUTATIONS = {
   // The question is not kept, so the person retypes it after signing in.
-  noresume: ['/silo-chat.html', '      sendMessage(afterSignIn);', '      void afterSignIn;'],
+  noresume: ['/silo-chat-workspace.js', '      sendMessage(afterSignIn);', '      void afterSignIn;'],
   // A failed sign-in asks anyway, and meets the same wall.
-  resumeonfail: ['/silo-chat.html', 'if (!MCP_RETURN.connected || MCP_RETURN.failed) return null;', ''],
+  resumeonfail: ['/silo-chat-workspace.js', 'if (!MCP_RETURN.connected || MCP_RETURN.failed) return null;', ''],
   // Somebody else's kept question is asked as this person.
-  resumeanyone: ['/silo-chat.html', "if (!kept || kept.v !== 1 || kept.user_id !== identity.userId", "if (!kept || kept.v !== 1 || false"],
+  resumeanyone: ['/silo-chat-workspace.js', "if (!kept || kept.v !== 1 || kept.user_id !== identity.userId", "if (!kept || kept.v !== 1 || false"],
   // "Answer without it" never tells the server, so the same card comes back.
-  skipnotsent: ['/silo-chat.html', "...(skipSignIn ? { skip_sign_in: true } : {}),", ''],
+  skipnotsent: ['/silo-chat-workspace.js', "...(skipSignIn ? { skip_sign_in: true } : {}),", ''],
   // ...or tells it forever.
-  skipsticks: ['/silo-chat.html', '    skipSignInNext = false;\n', ''],
+  skipsticks: ['/silo-chat-workspace.js', '    skipSignInNext = false;\n', ''],
   // An outcome SILO cannot confirm is offered again: a second copy.
-  retryunsure: ['/silo-chat.html', "retry: !unsure && out?.outcome === 'error'", "retry: out?.outcome !== 'ok'"],
+  retryunsure: ['/silo-chat-workspace.js', "retry: !unsure && out?.outcome === 'error'", "retry: out?.outcome !== 'ok'"],
   // Try again approves the old card instead of asking for a new one.
-  retryruns: ['/silo-chat.html', "callActionRun({ mode: 'redraft', action_id: actionId })", "callActionRun({ action_id: actionId })"],
+  retryruns: ['/silo-chat-workspace.js', "callActionRun({ mode: 'redraft', action_id: actionId })", "callActionRun({ action_id: actionId })"],
   // The report carries what the person typed.
-  reportsays: ['/silo-chat.html', "{ p_kind: 'not_helpful', p_request_id: requestId }", "{ p_kind: 'not_helpful', p_request_id: requestId, p_note: document.getElementById('input').value || 'x' }"],
+  reportsays: ['/silo-chat-workspace.js', "{ p_kind: 'not_helpful', p_request_id: requestId }", "{ p_kind: 'not_helpful', p_request_id: requestId, p_note: document.getElementById('input').value || 'x' }"],
   // An unlogged answer offers a report that can only fail.
   // The chat tells the person their answer was reported.
-  reportshown: ['/silo-chat.html', "note.textContent = 'Thanks.';", "note.textContent = 'Reported to SILO.';"],
+  reportshown: ['/silo-chat-workspace.js', "note.textContent = 'Thanks.';", "note.textContent = 'Reported to SILO.';"],
   // ...or says so under a dead end SILO noted itself.
-  deadendshown: ['/silo-chat.html', "if (role === 'assistant' && !isError && requestId && !reported) {", "if (role === 'assistant' && !isError && requestId && reported) helpHtml = '<div class=\"ac-answer-actions\">Reported to SILO.</div>'; else if (role === 'assistant' && !isError && requestId) {"],
+  deadendshown: ['/silo-chat-workspace.js', "if (role === 'assistant' && !isError && requestId && !reported) {", "if (role === 'assistant' && !isError && requestId && reported) helpHtml = '<div class=\"ac-answer-actions\">Reported to SILO.</div>'; else if (role === 'assistant' && !isError && requestId) {"],
   // ...or on a card that failed.
-  cardshown: ['/silo-chat.html', "      + recordsHtml + linkHtml + recoverHtml + retryHtml + followUpHtml;", "      + (kind === 'failed' ? '<div>Reported to SILO.</div>' : '') + recordsHtml + linkHtml + recoverHtml + retryHtml + followUpHtml;"],
+  cardshown: ['/silo-chat-workspace.js', "      + recordsHtml + linkHtml + recoverHtml + retryHtml + followUpHtml;", "      + (kind === 'failed' ? '<div>Reported to SILO.</div>' : '') + recordsHtml + linkHtml + recoverHtml + retryHtml + followUpHtml;"],
   // The page stops telling the server which conversation this is.
-  noconversation: ['/silo-chat.html', "conversation_id: currentConversationId(),", ''],
+  noconversation: ['/silo-chat-workspace.js', "conversation_id: currentConversationId(),", ''],
   // New chat keeps the old conversation, so its found things follow the person.
-  sameconversation: ['/silo-chat.html', "\n    conversationId = null;", "\n    void 0;"],
+  sameconversation: ['/silo-chat-workspace.js', "\n    conversationId = null;", "\n    void 0;"],
   // The email's wording is put on the card as markup.
-  draftmarkup: ['/silo-chat.html', "<span class=\"ac-args-text\">${esc(String(action.body))}</span>", "<span class=\"ac-args-text\">${String(action.body)}</span>"],
+  draftmarkup: ['/silo-chat-workspace.js', "<span class=\"ac-args-text\">${esc(String(action.body))}</span>", "<span class=\"ac-args-text\">${String(action.body)}</span>"],
   // Only the start of a long message is put on the card that approves all of it.
-  draftcut: ['/silo-chat.html', "${esc(String(action.body))}</span>", "${esc(String(action.body).slice(0, 4000))}</span>"],
-  subjectcut: ['/silo-chat.html', "${esc(String(action.subject))}</li>", "${esc(String(action.subject).slice(0, 200))}</li>"],
+  draftcut: ['/silo-chat-workspace.js', "${esc(String(action.body))}</span>", "${esc(String(action.body).slice(0, 4000))}</span>"],
+  subjectcut: ['/silo-chat-workspace.js', "${esc(String(action.subject))}</li>", "${esc(String(action.subject).slice(0, 200))}</li>"],
   // A choice is cut down to two, like a next step.
-  choicecut: ['/silo-chat.html', ".slice(0, picking ? 6 : 2);", ".slice(0, 2);"],
+  choicecut: ['/silo-chat-workspace.js', ".slice(0, picking ? 6 : 2);", ".slice(0, 2);"],
   // Steps stay on screen, pressable, while the message they sent is running.
-  stepsstale: ['/silo-chat.html', "says something else.\n    document.querySelectorAll('#log [data-next-steps]').forEach((node) => node.remove());", 'says something else.'],
-  reportunlogged: ['/silo-chat.html', "typeof data.request_id === 'string' && data.audit_logged !== false ? data.request_id : null", "typeof data.request_id === 'string' ? data.request_id : null"],
+  stepsstale: ['/silo-chat-workspace.js', "says something else.\n    root.querySelectorAll('#log [data-next-steps]').forEach((node) => node.remove());", 'says something else.'],
+  reportunlogged: ['/silo-chat-workspace.js', "typeof data.request_id === 'string' && data.audit_logged !== false ? data.request_id : null", "typeof data.request_id === 'string' ? data.request_id : null"],
 };
 // The person is never told that SILO files anything about their chat.
 const SAYS_FILED = /report(?:ed|ing)? to silo|ticket|\bfiled\b|\breported\b/i;

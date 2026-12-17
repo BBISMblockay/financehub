@@ -69,12 +69,12 @@ const FOLLOW_UP = {
 // mutation fails the suite for the wrong reason and reads exactly like a guard
 // under test.
 const MUTATIONS = {
-  ownwords: ['/silo-chat.html', 'data-follow-ask="${esc(id)}">${esc(offer.ask)}<', 'data-follow-ask="${esc(id)}">Update the record?<'],
-  anyvalue: ['/silo-chat.html', "{ p_action_id: id, p_value: value }", "{ p_action_id: id, p_value: 'in_progress' }"],
-  optimistic: ['/silo-chat.html', 'if (data && data.changed === true) {', 'if (data || true) {'],
-  leaveapplies: ['/silo-chat.html', "const followLeave = ev.target.closest('[data-follow-leave]');",
+  ownwords: ['/silo-chat-workspace.js', 'data-follow-ask="${esc(id)}">${esc(offer.ask)}<', 'data-follow-ask="${esc(id)}">Update the record?<'],
+  anyvalue: ['/silo-chat-workspace.js', "{ p_action_id: id, p_value: value }", "{ p_action_id: id, p_value: 'in_progress' }"],
+  optimistic: ['/silo-chat-workspace.js', 'if (data && data.changed === true) {', 'if (data || true) {'],
+  leaveapplies: ['/silo-chat-workspace.js', "const followLeave = ev.target.closest('[data-follow-leave]');",
     "const followLeave = null; { const l = ev.target.closest('[data-follow-leave]'); if (l) await applyFollowUp(l.dataset.followLeave, 'in_progress'); }"],
-  unproven: ['/silo-chat.html', 'followUp: unrecorded ? null : FOLLOW_UPS.get(card?.dataset.capability) || null,',
+  unproven: ['/silo-chat-workspace.js', 'followUp: unrecorded ? null : FOLLOW_UPS.get(card?.dataset.capability) || null,',
     'followUp: FOLLOW_UPS.get(card?.dataset.capability) || null,'],
 };
 const MUT = process.env.ASK_SILO_FOLLOW_UP_MUTATION || '';

@@ -132,7 +132,7 @@ const r = createReporter('ask-silo-document-gate');
     .filter((q) => q.table === 'payment_requests' && q._op === 'insert').length);
   r.test('no payment request is ever created from the chat', () => r.eq(submitted, 0));
   r.ok('the card copy says who submits it', /submit it in Request Manager/
-    .test(require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'silo-chat.html'), 'utf8')));
+    .test(require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'silo-chat-workspace.js'), 'utf8')));
   await on.close();
 
   await suite.close();

@@ -731,3 +731,23 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
   .tc-map-dialog .tr-list .tr-row, .tc-map-dialog .tr-list .tr-hand { white-space: normal; }
 }
 .tc-canvas-submit { min-width: 34px; flex: none; }
+
+/* The full Ask SILO workspace, in the same native Today surface. */
+.tc-with-ask-dock > .tc-field, .tc-with-ask-dock > .tc-bottom,
+.tc-with-ask-dock > .tc-canvas-greeting, .tc-ask-dock[hidden] { display: none; }
+.tc-ask-dock, .tc-ask-dock-host, .silo-ask-dock-body, .silo-ask-dock-main {
+  display: flex; flex: 1; flex-direction: column; min-height: 0; min-width: 0;
+}
+.tc-ask-dock > button { align-self: flex-start; margin: 8px 0 0; }
+.silo-ask-dock-main > .bcn-header { padding-inline: 0; }
+.silo-ask-dock-main .ac-content { padding-inline: 0; }
+@media (max-width: 760px) {
+  .silo-ask-dock-main .ac-log { min-height: 220px; max-height: 55dvh; }
+  .silo-ask-dock-main .bcn-header-actions { flex-wrap: wrap; }
+}
+
+.silo-ask-dock-body .ac-save-btn[data-save-id] {
+  background: var(--bcn-ink); color: var(--bcn-surface); border-color: var(--bcn-ink);
+}
+.silo-ask-dock-body .ac-save-btn[data-save-id]:hover { background: var(--bcn-ink-2); }
+.silo-ask-dock-body .ac-queries summary { color: var(--bcn-ink-2); }
