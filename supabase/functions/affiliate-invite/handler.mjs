@@ -628,7 +628,11 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         // pause day still to come is moot -- passed through, codeWindow would
         // put the code's end date in the FUTURE, which on an already
         // deactivated discount would turn it back on.
-        const ahead = off === 'paused' && tz && sched.resume_on && String(sched.resume_on) > localDay(now(), tz);
+        // NOT for a code paused on its own (20261217223500): the rep's resume
+        // day says nothing about it, and a future START in Shopify would make
+        // that day switch the code back on at checkout while SILO still holds
+        // it paused and skips it in every resume path.
+        const ahead = off === 'paused' && !c.paused_at && tz && sched.resume_on && String(sched.resume_on) > localDay(now(), tz);
         if (ahead) {
           try { await setCodeWindow(conn, id, codeWindow(c, tz, { resume_on: sched.resume_on, today: localDay(now(), tz) }), fetchImpl); }
           catch (e) { console.error('[affiliate-invite] arming the resume day', c.id, shop, e?.message); }
@@ -1996,7 +2000,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         if (!ids.length) return reply({ error: 'code_ids are required' }, 400);
         if (ids.length > 25) return reply({ error: 'At most 25 codes at a time.' }, 400);
         const { data: codes, error: cErr } = await service.from('affiliate_codes')
-          .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+          .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at, paused_at')
           .eq('company_entity_id', company).eq('status', 'active').in('id', ids);
         if (cErr) throw new Error(cErr.message);
         // Their affiliates' scheduled days, so a press by hand works WITH the
@@ -2371,11 +2375,14 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
           // on that row is inert, and nothing should put dates back in a store.
           if (a.status === 'terminated') { results.push({ ...out, status: 'ended' }); continue; }
           const { data: codes, error: cErr } = await service.from('affiliate_codes')
-            .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+            .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at, paused_at')
             .eq('company_entity_id', company).eq('affiliate_id', a.id).eq('status', 'active');
           if (cErr) { results.push({ ...out, status: 'codes_unread', reason: String(cErr.message || '').slice(0, 240) }); continue; }
           for (const c of codes || []) {
             if (!c.shopify_discount_id || c.shopify_ended_at) { out.codes.push({ code: c.code, status: 'manual' }); continue; }
+            // A code paused on its own takes no dates: a window with a future
+            // start is how an off code comes back by itself (20261217223500).
+            if (c.paused_at) { out.codes.push({ code: c.code, status: 'held_paused' }); continue; }
             const r = await alignCode(company, c, { pause_on: a.pause_on, resume_on: a.resume_on }, caches);
             const ok = r.status === 'armed' || r.status === 'paused';
             await storeCodeActive(company, c.id, ok ? { shopify_pause_error: null } : { shopify_pause_error: r.reason || r.status });

@@ -206,6 +206,10 @@ const muts = {
     "      const offNow = (rep && ['paused', 'terminated'].includes(rep.status));"],
   sccodepausedback: ['handler.mjs', "        if (['paused', 'terminated'].includes(a?.status) || c.paused_at) {\n          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });",
     "        if (['paused', 'terminated'].includes(a?.status)) {\n          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });"],
+  // 20261217223500: a future start would bring an independently paused code
+  // back on the rep's resume day.
+  sccodepausedarm: ['handler.mjs', "        const ahead = off === 'paused' && !c.paused_at && tz", "        const ahead = off === 'paused' && tz"],
+  sccodepausedalign: ['handler.mjs', "            if (c.paused_at) { out.codes.push({ code: c.code, status: 'held_paused' }); continue; }\n", ''],
   scnoretiredsweep: ['handler.mjs', "      try { results.push(...await endRetiredCodes({ caches })); }", '      try { /* off */ }'],
   scretiredstaff: ['handler.mjs', "    if (!company && !codeIds?.length && !from) {", '    if (!codeIds?.length && !from) {'],
 };
@@ -1176,6 +1180,27 @@ await test('scheduled: saving the days writes them into Shopify at once, so the 
   assert.equal(asel.f.company_entity_id, CO, 'only this company\'s affiliates');
   const cupd = svc.log.find((x) => x.table === 'affiliate_codes' && x.op === 'update');
   assert.deepEqual(cupd.payload, { shopify_pause_error: null }, 'the dates are set: no error outstanding, and the pause itself is not claimed yet');
+});
+
+// 20261217223500: a rep's resume day says nothing about a code they paused on
+// its own. A FUTURE START in Shopify is how an off code comes back by itself,
+// so neither the pause nor the arming may give one to such a code -- SILO
+// skips it on the resume day, and the store would switch it on behind SILO.
+await test('a code paused on its own is given no resume day, by a pause or by arming', async () => {
+  const held = { paused_at: '2026-12-09T00:00:00Z' };
+  // A pause while the rep has a resume day ahead: deactivate, and NO window.
+  let svc = fakeService({ codes: [codeOf(A1, { ...held, id: CODE })], affiliates: [aff(A1, { status: 'paused', resume_on: '2026-12-12' })] });
+  let shop = fakeShopify();
+  await mk(svc, shop, { now: DUE })(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }));
+  assert.ok(shop.calls.some((c) => c.op === 'end'), 'the code is switched off');
+  assert.ok(!shop.calls.some((c) => c.op === 'window'),
+    'and no window is written, so the rep\'s resume day cannot switch it back on');
+  // Arming the days skips it outright.
+  svc = fakeService({ codes: [codeOf(A1, held)], affiliates: [aff(A1, { pause_on: '2026-12-10', resume_on: '2026-12-12' })] });
+  shop = fakeShopify();
+  const out = await (await mk(svc, shop, { now: DUE })(arm([A1]))).json();
+  assert.deepEqual(out.results[0].codes.map((c) => c.status), ['held_paused'], 'and arming reports it held, not armed');
+  assert.ok(!shop.calls.some((c) => c.op === 'window'), 'with no dates written for it');
 });
 
 await test('scheduled: in the blackout the resume day is armed as the code\'s start; cancelling it turns the code off rather than letting it come back', async () => {
