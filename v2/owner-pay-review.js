@@ -23,6 +23,7 @@
     personIndex = 0;
     payBasisFilter = departmentFilter = employerFilter = activeCompanyId = viewerProfileId = '';
     id('review').hidden = true;
+    id('content').closest('.opr-frame')?.classList.remove('opr-frame--person');
     id('step-up').hidden = true;
     id('content').replaceChildren();
     window.SiloPayLetter?.clear();
@@ -80,6 +81,7 @@
     id('show-person').classList.toggle('bcn-tab--active',!summary);
     id('export').hidden = !review.can_export;
     id('show-person').disabled = !review.people.length;
+    id('content').closest('.opr-frame')?.classList.toggle('opr-frame--person',!summary && review.people.length>0);
     const content = id('content');
     content.replaceChildren();
     if (summary || !review.people.length) drawSummary(content);
@@ -244,7 +246,7 @@
   function drawSupport(p, support) {
     const { fields, market, extra } = supportDetails(p);
     support.append(node('h3','Supporting details'));
-    const band = node('section',null,'opr-support-section');
+    const band = node('section',null,'opr-support-section opr-support-market');
     const marketHeading = node('h4','Market range');
     marketHeading.append(node('span',p.basis === 'hourly' ? ' · per hour' : ' · per year','opr-muted'));
     const table = node('table',null,'bcn-table opr-market-table');
@@ -260,37 +262,39 @@
     const scroll = node('div',null,'opr-market-scroll');
     scroll.append(table);
     band.append(marketHeading,scroll);
+    if(fields.get('125% of P50'))band.append(node('p','25% above median: '+fields.get('125% of P50')+' (reference only)','opr-market-reference'));
     support.append(band);
-    function facts(title, names, explanations={}) {
+    function facts(title, names, explanations={}, variant='') {
       const filled = names.filter(name => fields.get(name));
       if (!filled.length) return;
-      const section = node('section',null,'opr-support-section'), list = node('dl',null,'opr-support-facts');
+      const section = node('section',null,'opr-support-section '+variant), list = node('dl',null,'opr-support-facts');
       section.append(node('h4',title),list);
       for (const name of filled) {
         const value=node('dd',fields.get(name));
         if(explanations[name]?.detail)value.append(node('span',explanations[name].detail,'opr-pay-explanation'));
-        list.append(node('dt',explanations[name]?.label || name),value);
+        const pair=node('div',null,'opr-support-fact');
+        pair.append(node('dt',explanations[name]?.label || name),value);
+        list.append(pair);
       }
       support.append(section);
     }
-    facts('Benchmark match',['Market research job title','Match basis','Paycom location','Market geography']);
+    facts('Benchmark match',['Market research job title','Match basis','Paycom location','Market geography'],{},'opr-support-match');
     const notes = fields.get('Job notes');
     const more = [...(notes ? [notes] : []),...extra];
     if (more.length) {
-      const section = node('section',null,'opr-support-section');
+      const section = node('section',null,'opr-support-section opr-support-job');
       section.append(node('h4','Job notes'),node('p',more.join('\n\n'),'opr-note'));
       support.append(section);
     }
     const targetAnchor=p.target===p.market_low && num(p.market_low) ? 'P25 for this role.'
       : p.target===p.market_mid && num(p.market_mid) ? 'P50 (market median) for this role.'
       : 'Based on the market benchmark for this role.';
-    facts('Pay planning context',['Policy target','CPI rate','Phase 1 increase','Optional Phase 2 increase','125% of P50'],{
+    facts('Pay planning context',['Policy target','CPI rate','Phase 1 increase','Optional Phase 2 increase'],{
       'Policy target':{detail:targetAnchor+' It’s a comparison point, not the approved pay rate.'},
       'CPI rate':{label:'CPI-only scenario',detail:'A cost-of-living option applied to current base pay. It is not added on top of either market step.'},
       'Phase 1 increase':{detail:'Proposed increase from current pay toward the P25 market floor for roles below it, subject to the workbook’s cap.'},
       'Optional Phase 2 increase':{detail:'A separate option for screened employees already at or above P25 but still more than 5% below their policy target. It is not added to Phase 1.'},
-      '125% of P50':{label:'25% above market median',detail:'Comparison only. This is not a percentile, a pay target, or a proposed raise.'},
-    });
+    },'opr-support-planning');
     if (fields.get('Source')) support.append(node('p','Source: '+fields.get('Source'),'opr-support-source opr-muted'));
   }
   const reviewIdPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
@@ -316,13 +320,13 @@
     try {
       const linkId=await lastFinishedReview(db,activeCompanyId,viewerProfileId,p.name);
       if (!linkId || ticket!==life || !support.isConnected) return;
-      const section=node('section',null,'opr-support-section');
+      const section=node('section',null,'opr-performance-shortcut');
       const link=node('button','Open latest performance review PDF','bcn-btn');
       link.type='button';
       link.onclick=()=>{
         if(ticket===life && support.isConnected)window.SiloPerformancePdf?.open(db,activeCompanyId,linkId,link);
       };
-      section.append(node('h4','Performance review'),link);
+      section.append(link);
       support.append(section);
     } catch (_) { /* optional: don't make compensation depend on review lookup */ }
   }
@@ -424,7 +428,7 @@
     drawSupport(p,support);
     card.append(nav);
     out.append(card);
-    appendLastReview(p,support);
+    appendLastReview(p,decision);
     const letter=letterSection(p);
     if(letter)out.append(letter);
   }

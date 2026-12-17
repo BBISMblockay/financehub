@@ -91,3 +91,34 @@
 .opr-performance-pdf-bar h2 { margin: 0 auto 0 0; font-size: 16px; }
 .opr-performance-pdf-status { padding: 12px; }
 .opr-performance-pdf-frame { flex: 1 1 0; width: 100%; min-height: 0; border: 0; }
+
+/* Review People uses more desktop width instead of requiring browser zoom.
+   Keep type and controls readable; only reduce the space between sections. */
+.opr-support-facts { display: block; }
+.opr-support-fact { display: grid; grid-template-columns: minmax(95px,1fr) minmax(0,2fr); gap: 3px 8px; margin-bottom: 4px; }
+.opr-support-fact:last-child { margin-bottom: 0; }
+@media (min-width: 1040px) {
+  .opr-frame--person.silo-main { max-width: 1440px; padding-top: 10px; padding-inline: clamp(12px,2vw,25px); }
+  .opr-frame--person > .bcn-header { padding-block: 10px; }
+  .opr-frame--person .opr-person-head { padding-block: 7px; }
+  .opr-frame--person .opr-strip .bcn-kpi { padding-block: 7px; }
+  .opr-review-grid { grid-template-columns: minmax(250px,.60fr) minmax(0,1fr); }
+  .opr-decision,.opr-support { align-content: start; }
+  .opr-support { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 14px; align-content: start; }
+  .opr-support > h3,.opr-support-market,.opr-support-planning,.opr-support-source { grid-column: 1/-1; }
+  .opr-support-match:not(:has(+ .opr-support-job)), .opr-support-job:not(.opr-support-match + .opr-support-job) { grid-column: 1/-1; }
+  .opr-support-planning .opr-support-facts { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 5px 14px; }
+  .opr-support-planning .opr-support-fact { margin: 0; border-top: 1px solid var(--bcn-border); padding-top: 4px; }
+  .opr-support-planning .opr-support-fact:nth-child(-n+2) { border-top: 0; padding-top: 0; }
+  .opr-support-section { min-width: 0; padding-block: 7px; }
+  .opr-support h4 { margin-bottom: 4px; }
+}
+
+.opr-support-section .opr-market-reference { margin-top: 4px; color: var(--bcn-ink-2); font-size: 11px; }
+.opr-performance-shortcut { margin-top: 10px; }
+@media (min-width: 1040px) {
+  .opr-frame--person > .bcn-header { padding-block: 7px; }
+  .opr-frame--person .opr-card > .opr-fields { padding-block: 6px; }
+  .opr-support .bcn-table th,.opr-support .bcn-table td { padding-block: 4px; }
+  .opr-support-planning .opr-support-fact { grid-template-columns: minmax(78px,.8fr) minmax(0,2fr); }
+}
