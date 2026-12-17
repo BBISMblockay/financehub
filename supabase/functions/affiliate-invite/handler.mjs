@@ -164,7 +164,9 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     // how a replacement used to lose to the code it replaced.
     const current = pickLinkCode(codes || [], today);
     const shopLink = current ? affiliateLink(store, current.code, '/') : null;
-    const shown = live || current?.code || (codes || [])[0]?.code || null;
+    // Never a code paused on its own: it is off at checkout, so naming it
+    // would send the rep out with a code that does not work (20261217223500).
+    const shown = live || current?.code || (codes || []).find((c) => !c.paused_at)?.code || null;
     const paras = live
       ? [`Hi ${escapeHtml(a.display_name)}, your ${escapeHtml(brand)} code is live. Share it, or your link, and you earn on every sale that uses it.`]
       : [`Hi ${escapeHtml(a.display_name)}, here is your ${escapeHtml(brand)} code.`];
@@ -1424,7 +1426,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
   async function fillCodeStores({ company = null, codeIds = null, max = 25, caches }) {
     const results = [];
     let q = service.from('affiliate_codes')
-      .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, adopted_at, adopted_starts_at, adopted_ends_at, discount_percent, created_by, source, shopify_discount_id, shopify_paused_at, shopify_ended_at')
+      .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, adopted_at, adopted_starts_at, adopted_ends_at, discount_percent, created_by, source, shopify_discount_id, shopify_paused_at, shopify_ended_at, paused_at')
       .eq('status', 'active').is('shopify_ended_at', null)
       .order('stores_checked_at', { ascending: true, nullsFirst: true })
       .order('created_at', { ascending: false }).limit(COVERAGE_CODES);
@@ -1479,7 +1481,10 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       // Still ON, or last switch-off refused, in a store while its rep is
       // paused or ended.
       const rep = repStatus.get(c.affiliate_id);
-      const owedOff = rep && ['paused', 'terminated'].includes(rep.status)
+      // A code paused ON ITS OWN is owed the same sweep as a paused rep's
+      // (20261217223500): SILO says it is off, so no store may have it live.
+      const offNow = Boolean(c.paused_at) || (rep && ['paused', 'terminated'].includes(rep.status));
+      const owedOff = offNow
         ? st.stores.filter((conn) => {
           const row = shops.get(String(conn.shop_domain || '').toLowerCase());
           return Boolean(row?.shopify_discount_id) && !row.shopify_ended_at && (!row.shopify_paused_at || Boolean(row.shopify_pause_error));
@@ -1487,7 +1492,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         : [];
       if (owedOff.length) {
         spent += owedOff.length;
-        const r = await setCodeActive(co, c, false, caches, { resume_on: rep.resume_on });
+        const r = await setCodeActive(co, c, false, caches, { resume_on: rep?.resume_on });
         await storeCodeActive(co, c.id, codeActivePatch(false, r));
         results.push({ code_id: c.id, code: c.code, status: r.status, reason: r.reason, switched_off: true });
         // What the stores say now, for the fill below.
@@ -1524,7 +1529,9 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         spent += 1;
         const row = shops.get(String(conn.shop_domain || '').toLowerCase());
         const out = { code_id: c.id, code: c.code, shop: conn.shop_domain };
-        if (a?.status === 'paused') {
+        // Paused -- the rep, or this code on its own -- is not brought back
+        // by a store being re-ticked (20261217223500).
+        if (a?.status === 'paused' || c.paused_at) {
           await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });
           results.push({ ...out, status: 'paused' });
           continue;
@@ -1592,8 +1599,9 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       if (filled.length) {
         // A paused affiliate's new store copy goes straight off: a code made
         // into a store today must not be live at that store's checkout while
-        // SILO says the rep is paused.
-        if (a?.status === 'paused') {
+        // SILO says the rep is paused -- or while the CODE itself is paused
+        // on its own (20261217223500).
+        if (a?.status === 'paused' || c.paused_at) {
           for (const f of filled) {
             const r = await oneStoreActive(co, c, false, f.conn, f.id, tzRead, sched);
             if (r.status !== 'paused') console.error('[affiliate-invite] pause filled code', c.id, f.conn.shop_domain, r.reason || r.status);

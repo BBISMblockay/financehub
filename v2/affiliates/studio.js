@@ -5680,9 +5680,12 @@ function renderAffiliates() {
         { left: true, h: 'Made by', f: (c) => (c.status === 'pending' ? `${pill('waiting for Shopify', 'warn')} <span class="af-sub">${esc(Number(c.discount_percent))}% off</span>` : c.shopify_created_via_app ? `Shopify via ${esc(c.shopify_created_via_app)}` : 'You made it') },
         { left: true, h: 'Window', f: (c) => `<span class="af-sub">${fmtDate(c.starts_on)} → ${c.ends_on ? fmtDate(c.ends_on) : 'open'}</span>` },
         { left: true, h: 'Seen', f: (c) => (c.verified_at ? `<span class="af-sub">${fmtDate(c.verified_at)}</span>` : '<span class="af-muted">never</span>') },
-        { left: true, h: 'Links', f: (c) => (c.is_link_code ? pill('links use this', 'accent')
-          : isLiveCode(c, today()) ? (linkCodeRow(d.codes.filter((x) => x.affiliate_id === c.affiliate_id), today())?.id === c.id ? pill('links use this', 'accent') : btn('Use for links', 'code-link', { id: c.id }, 'surface'))
-          : '<span class="af-muted">—</span>') },
+        // Liveness FIRST: a named code that is paused or retired is not the
+        // one links use, and two rows reading "links use this" would leave
+        // the person guessing which code a rep is handing out.
+        { left: true, h: 'Links', f: (c) => (!isLiveCode(c, today()) ? '<span class="af-muted">—</span>'
+          : linkCodeRow(d.codes.filter((x) => x.affiliate_id === c.affiliate_id), today())?.id === c.id ? pill('links use this', 'accent')
+          : btn('Use for links', 'code-link', { id: c.id }, 'surface')) },
         { h: '', f: (c) => `<div class="af-rowacts">${codeStoreLine(c)}${c.status === 'active' && c.paused_at ? pill('paused', 'warn') : ''}${c.status === 'active' && !c.paused_at && c.shopify_paused_at ? pill('paused in Shopify', 'warn') : ''}${c.status === 'active' && c.shopify_pause_error ? `<span class="af-muted">${esc(c.shopify_pause_error)}</span>` : ''}${c.status === 'active' ? `${c.paused_at ? btn('Resume', 'code-resume', { id: c.id }, 'surface') : btn('Pause', 'code-pause', { id: c.id }, 'surface')}${btn('Retire', 'code-retire', { id: c.id }, 'surface', { confirm: true })}`
           : c.status === 'pending' ? `${btn('Make in Shopify', 'code-make', { id: c.id }, 'primary')}${btn('Cancel', 'code-retire', { id: c.id }, 'surface', { confirm: true })}`
           : c.shopify_ended_at ? pill('off in Shopify')
@@ -8691,7 +8694,7 @@ const A = {
   'code-make': async ({ id }) => makeInShopify(id ? [id] : S.d.codes.filter((c) => c.status === 'pending').map((c) => c.id)),
   'code-retire': async ({ id }) => {
     const was = S.d.codes.find((c) => c.id === id)?.status;
-    await updateRows('affiliate_codes', { status: 'retired', changed_by: me.id }, { id });
+    await updateRows('affiliate_codes', { status: 'retired', is_link_code: false, changed_by: me.id }, { id });
     return was === 'pending' ? 'Code cancelled.' : `Code retired. ${await endInShopify([id])}`.trim();
   },
   'code-end': async ({ id }) => (await endInShopify([id])) || 'Nothing to turn off.',
@@ -8706,12 +8709,20 @@ const A = {
   // Pausing ONE code: off at checkout, still theirs, still crediting the
   // orders it already earned. Retire is what ends a code for good.
   'code-pause': async ({ id }) => {
-    await updateRows('affiliate_codes', { paused_at: new Date().toISOString(), changed_by: me.id }, { id });
+    // The flag goes with it: a paused code is not the code links use, and
+    // leaving it set would have two rows claiming the rep's links.
+    await updateRows('affiliate_codes', { paused_at: new Date().toISOString(), is_link_code: false, changed_by: me.id }, { id });
     return `Code paused. ${await setCodesActive([id], false)}`.trim();
   },
   'code-resume': async ({ id }) => {
     const a = S.d.affById[S.d.codes.find((x) => x.id === id)?.affiliate_id];
-    if (a && a.status !== 'active') return `${a.display_name} is ${a.status}. Resume them first and this code comes back with them.`;
+    // The person is paused or ended: their codes stay off whatever this row
+    // says, so the code's OWN pause is cleared and nothing is sent to the
+    // store. Resuming the person then brings it back with the rest.
+    if (a && a.status !== 'active') {
+      await updateRows('affiliate_codes', { paused_at: null, changed_by: me.id }, { id });
+      return `This code's own pause is cleared. It stays off until you resume ${a.display_name}.`;
+    }
     await updateRows('affiliate_codes', { paused_at: null, changed_by: me.id }, { id });
     return `Code resumed. ${await setCodesActive([id], true)}`.trim();
   },

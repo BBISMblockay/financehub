@@ -51,9 +51,14 @@ create unique index if not exists affiliate_codes_link_code_idx
 create or replace function public.affiliate_codes_one_link_code()
 returns trigger
 language plpgsql
+set search_path = public, pg_temp
 as $$
 begin
   if new.is_link_code then
+    -- One press at a time per affiliate. Without it two presses on two codes
+    -- of one rep each hold their own row and then reach for the other's, and
+    -- one dies with "deadlock detected" instead of simply losing the race.
+    perform pg_advisory_xact_lock(hashtextextended(new.affiliate_id::text, 0));
     update public.affiliate_codes
        set is_link_code = false
      where company_entity_id = new.company_entity_id

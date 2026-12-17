@@ -43,7 +43,9 @@ async function main() {
       // its own: SILO is already right, and Studio shows the retry.
       for (const c of r.codes || []) {
         tally[`code_${c.status}`] = (tally[`code_${c.status}`] || 0) + 1;
-        if (!['paused', 'resumed', 'manual'].includes(c.status)) trouble.push(`${r.affiliate || r.affiliate_id} ${c.code}: ${c.reason || c.status}`);
+        // 'held_paused' is a code somebody paused on its own, deliberately
+        // left off by a resume day (20261217223500): counted, never owed.
+        if (!['paused', 'resumed', 'manual', 'held_paused'].includes(c.status)) trouble.push(`${r.affiliate || r.affiliate_id} ${c.code}: ${c.reason || c.status}`);
       }
       if (r.status === 'failed') trouble.push(`${r.affiliate || r.affiliate_id}: ${r.reason || 'failed'}`);
     }
