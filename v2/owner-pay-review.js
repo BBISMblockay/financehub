@@ -13,7 +13,7 @@
   const labels = { hold:'Hold current pay', cpi:'Cost-of-living only', floor:'Market floor', option:'Market option',
     existing:'Confirm workbook entry', custom:'Custom base', defer:'Defer' };
   let db, review, personIndex = 0, summary = true, life = 0, busy = false;
-  let payBasisFilter = '', departmentFilter = '', activeCompanyId = '', viewerProfileId = '';
+  let payBasisFilter = '', departmentFilter = '', employerFilter = '', activeCompanyId = '', viewerProfileId = '';
 
   function wipe(message) {
     life++;
@@ -21,7 +21,7 @@
     busy = false;
     summary = true;
     personIndex = 0;
-    payBasisFilter = departmentFilter = activeCompanyId = viewerProfileId = '';
+    payBasisFilter = departmentFilter = employerFilter = activeCompanyId = viewerProfileId = '';
     id('review').hidden = true;
     id('step-up').hidden = true;
     id('content').replaceChildren();
@@ -95,9 +95,20 @@
     const name = rosterDepartment(p);
     return name ? 'department:'+name : UNKNOWN_DEPARTMENT;
   }
+  function rosterEmployer(p) {
+    const stated = String(p.legal_employer || '').trim();
+    if (stated) return stated;
+    const line = String(p.support || '').match(/^Legal employer:[ \t]*(\S[^\r\n]*)/mi);
+    return line ? line[1].trim() : '';
+  }
+  function employerKey(p) {
+    const employer=rosterEmployer(p);
+    return employer ? 'employer:'+employer : 'missing:';
+  }
   function inReviewList(p) {
     return (!payBasisFilter || p.basis === payBasisFilter) &&
-      (!departmentFilter || departmentKey(p) === departmentFilter);
+      (!departmentFilter || departmentKey(p) === departmentFilter) &&
+      (!employerFilter || employerKey(p) === employerFilter);
   }
   function nextPerson(offset, undecidedOnly) {
     for (let j = personIndex + offset; j >= 0 && j < review.people.length; j += offset) {
@@ -137,12 +148,22 @@
     }
     dept.value=departmentFilter;
     dept.hidden=!departments.length;
+    const employer=node('select',null,'bcn-field');
+    employer.setAttribute('aria-label','Filter by legal employer');
+    const employers=[...new Set(ps.map(rosterEmployer).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+    const employerOptions=[['','All employers'], ...employers.map(n=>['employer:'+n,n])];
+    if(ps.some(p=>!rosterEmployer(p)))employerOptions.push(['missing:','Employer not on file']);
+    for(const [value,label] of employerOptions){
+      const o=node('option',label);o.value=value;employer.append(o);
+    }
+    employer.value=employerFilter;
+    employer.hidden=!employers.length;
     const next=node('button','Review next undecided','bcn-btn bcn-btn--primary'); next.type='button';
     next.onclick=()=>{
       const first=ps.findIndex(p=>inReviewList(p)&&!p.decision);
       if(first>=0){personIndex=first;summary=false;show();}
     };
-    const fields=node('div',null,'opr-fields opr-summary-fields');fields.append(filter,dept,next);card.append(fields);
+    const fields=node('div',null,'opr-fields opr-summary-fields');fields.append(filter,dept,employer,next);card.append(fields);
     const table=node('table',null,'bcn-table opr-roster'), thead=node('thead'), head=node('tr'), tbody=node('tbody');
     [['Employee','left'],['Job title','left'],['Pay basis','left'],['Current','money'],['Proposed decision','money'],['Status','left']].forEach(([label,kind])=>{
       const h=node('th',label,kind==='left'?'bcn-th-left':null);h.scope='col';head.append(h);
@@ -168,7 +189,7 @@
       });
     };
     const updateList=()=>{
-      payBasisFilter=filter.value;departmentFilter=dept.value;
+      payBasisFilter=filter.value;departmentFilter=dept.value;employerFilter=employer.value;
       next.disabled=!ps.some(p=>inReviewList(p)&&!p.decision);
       id('show-person').disabled=!ps.some(inReviewList);
       fill();
@@ -177,7 +198,7 @@
         empty.colSpan=6;row.append(empty);tbody.append(row);
       }
     };
-    filter.onchange=dept.onchange=updateList;updateList();
+    filter.onchange=dept.onchange=employer.onchange=updateList;updateList();
     const wrap=node('div',null,'bcn-matrix-scroll opr-table-wrap');wrap.append(table);card.append(wrap);out.append(card);
   }
   // Imports preserve original supporting text. Parse only known line labels;
@@ -189,7 +210,7 @@
       ['workbook notes','Job notes'], ['job notes','Job notes'], ['market geography','Market geography'],
       ['market occupation','Market research job title'], ['market research job title','Market research job title'], ['125% of p50','125% of P50'],
       ['phase 1 increase','Phase 1 increase'], ['optional phase 2 increase','Optional Phase 2 increase'],
-      ['cpi rate','CPI rate'], ['source','Source'], ['department','Department'], ['job function','Job function']
+      ['cpi rate','CPI rate'], ['source','Source'], ['department','Department'], ['job function','Job function'], ['legal employer','Legal employer']
     ]);
     const extra = [];
     let continued;
@@ -336,7 +357,7 @@
     if(!p)return;
     const band=node('div',null,'bcn-card-header bcn-card-header--dark opr-person-head');
     const heading=node('div',null,'opr-person-heading');
-    heading.append(titleWithAvatar(p,'h2'),node('div',[p.position,rosterDepartment(p),p.location,p.basis==='hourly'?'Hourly':'Salary'].filter(Boolean).join(' · '),'bcn-card-meta'));
+    heading.append(titleWithAvatar(p,'h2'),node('div',[p.position,rosterDepartment(p),rosterEmployer(p),p.location,p.basis==='hourly'?'Hourly':'Salary'].filter(Boolean).join(' · '),'bcn-card-meta'));
     band.append(heading,node('span',(personIndex+1)+' of '+review.people.length,'bcn-card-meta'));
     card.append(band);
     const strip=node('div',null,'bcn-kpi-band opr-strip');
