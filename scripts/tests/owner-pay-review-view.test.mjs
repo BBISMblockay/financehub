@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 const src=readFileSync(new URL('../../v2/owner-pay-review.js',import.meta.url),'utf8');
 const stop=src.indexOf("  if(!cfg.SUPABASE_URL||!cfg.SUPABASE_ANON_KEY");
 assert.ok(stop>0,'bootstrap seam');
-const api=Function('window','return '+src.slice(0,stop)+"return {supportDetails,nativeAvatarUrl,rosterDepartment,filterFixtures:(people,basis,dept)=>{payBasisFilter=basis;departmentFilter=dept;return people.filter(inReviewList);}};})();")({location:{search:''}});
+const api=Function('window','return '+src.slice(0,stop)+"return {supportDetails,nativeAvatarUrl,rosterDepartment,lastFinishedReview,filterFixtures:(people,basis,dept)=>{payBasisFilter=basis;departmentFilter=dept;return people.filter(inReviewList);}};})();")({location:{search:''}});
 
 const a = {
   basis:'salary', base:90000, market_low:50000, market_mid:70000, target:70000,
@@ -35,3 +35,31 @@ for(const suffix of ['?v=12345678','?t=9'])assert.equal(api.nativeAvatarUrl(own+
 for(const url of [own+'?t=123&x=1',own+'?token=signed', own+'#x', own.replace('/avatars/','/private/'), own.replace(origin,'https://remote.invalid')])
   assert.equal(api.nativeAvatarUrl(url,origin),null);
 console.log('PASS: benchmark range, notes, filtering and native avatar restrictions');
+
+const company = '70000000-0000-4000-8000-000000000001';
+const viewer = '70000000-0000-4000-8000-000000000002';
+const emp = '70000000-0000-4000-8000-000000000003';
+const review = '70000000-0000-4000-8000-000000000004';
+function clientFixture(role='owner',employees=[{id:emp}],result={id:review}) {
+  const calls=[];
+  return {calls,from(table){calls.push(['from',table]);
+    const value={data:table==='profiles'?{role}:table==='employees'?employees:result,error:null};
+    const query={then(onResolve,onReject){return Promise.resolve(value).then(onResolve,onReject);}};
+    for (const method of ['select','eq','ilike','limit','order','maybeSingle']) query[method]=(...args)=>{
+      calls.push([table,method,...args]);return query;
+    };
+    return query;
+  }};
+}
+const c=clientFixture();
+assert.equal(await api.lastFinishedReview(c,company,viewer,'Sample 100% Name'),review);
+assert.ok(c.calls.some(x=>x[0]==='employees' && x[1]==='ilike' && x[3]==='Sample 100\\% Name'));
+assert.ok(c.calls.some(x=>x[0]==='reviews' && x[1]==='eq' && x[2]==='status' && x[3]==='finished'));
+assert.ok(c.calls.some(x=>x[0]==='reviews' && x[1]==='eq' && x[2]==='company_entity_id' && x[3]===company));
+for(const c of [clientFixture('manager'),clientFixture('owner',[]),clientFixture('owner',[{id:emp},{id:viewer}])]){
+  assert.equal(await api.lastFinishedReview(c,company,viewer,'Sample Name'),null);
+  assert.ok(!c.calls.some(x=>x[0]==='from' && x[1]==='reviews'));
+}
+assert.equal(await api.lastFinishedReview(clientFixture('executive',[{id:emp}],null),company,viewer,'Sample Name'),null);
+assert.equal(api.supportDetails({support:'Market occupation: Cashiers'}).fields.get('Market research job title'),'Cashiers');
+console.log('PASS: completed review links preserve role, scope and ambiguity checks');
