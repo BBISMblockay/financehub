@@ -87,3 +87,14 @@ await all(stale).find(el=>el.tag==='button').onclick();
 assert.equal(printed,1,'changed benefits must not print the old preview');
 assert.ok(all(stale).some(el=>el.textContent.includes('Reopen the review')));
 console.log('PASS: no letter inputs, immediate print readiness, and stale benefits fail closed');
+
+const companyId='d9420b1f-5f9c-41f8-b31e-58fba989d2bb',origin='https://sample.supabase.co';
+const workspaceLogo=origin+'/storage/v1/object/public/company-logos/'+companyId+'/logo-1796078061320.webp';
+assert.equal(ui.SiloPayLetter.logoUrl(workspaceLogo,origin,companyId),workspaceLogo);
+for(const invalid of [workspaceLogo+'?token=unexpected',workspaceLogo.replace('.webp','.svg'),workspaceLogo.replace('sample','remote'),workspaceLogo.replace('/company-logos/','/avatars/'),workspaceLogo.replace(companyId,'different-workspace')])
+  assert.equal(ui.SiloPayLetter.logoUrl(invalid,origin,companyId),'');
+const branded=ui.SiloPayLetter.mount(recorded,async()=>recorded,Promise.resolve({url:workspaceLogo}));
+await Promise.resolve();
+assert.ok(all(branded).some(el=>el.tag==='img' && el.src===workspaceLogo && el.referrerPolicy==='no-referrer'));
+assert.ok(all(branded).some(el=>el.textContent==='Verified Sample Employer'));
+console.log('PASS: letterhead preserves legal employer and allows only own workspace logo');
