@@ -78,7 +78,15 @@ const C3 = 'cccccccc-0000-4000-8000-000000000003'; // shop one, workspace A, syn
 const C4 = 'cccccccc-0000-4000-8000-000000000004'; // shop one, workspace A, inactive
 const C5 = 'cccccccc-0000-4000-8000-000000000005'; // another shop entirely
 const SHOP = 'one.myshopify.com';
-const DAY = '2026-12-13';
+// THE FIXTURE'S DAYS MOVE WITH THE CLOCK. `claim_due_sales_days` only hands out a day inside the
+// live horizon (`current_date - 3 .. current_date + 1`, migration 20261214170000), so a hardcoded
+// date walks out of that window as soon as the calendar passes it: this suite was green on
+// 2026-12-16 with DAY = '2026-12-13' and went red at the UTC midnight after it, on code that had
+// not changed, because 12-13 became `current_date - 4` and every claim returned nothing. Seven of
+// 27 checks failed and the fault looked like whichever PR merged next. Read both days from the
+// DATABASE, which is the same clock the horizon is judged against.
+const [{ day: DAY, prev: PREV }] = (await db.query(
+  "select (current_date - 1)::text as day, (current_date - 2)::text as prev")).rows;
 
 const rows = async (sql, params = []) => (await db.query(sql, params)).rows;
 const one = async (sql, params = []) => (await rows(sql, params))[0];
@@ -675,11 +683,11 @@ check('N a day already rebuilt from a NEWER fetch is left exactly as it is', asy
   // two-day window.
   await stage(TOKEN, [
     salesRow({ row_hash: 'h-stale', total_sales: 87750 }),
-    salesRow({ row_hash: 'h-yesterday-new', day_date: '2026-12-12', total_sales: 480 }),
+    salesRow({ row_hash: 'h-yesterday-new', day_date: PREV, total_sales: 480 }),
   ]);
   const { out } = await one(
     'select public.shopify_commit_sales_day_rebuild($1,$2,$3,$4,$5::date,$6::date,$7::timestamptz) as out',
-    [TOKEN, A, SHOP, 'shopify_api', '2026-12-12', DAY, STAMP],
+    [TOKEN, A, SHOP, 'shopify_api', PREV, DAY, STAMP],
   );
   assert.deepEqual(out.superseded_days, [DAY], 'the overtaken day was not reported');
 

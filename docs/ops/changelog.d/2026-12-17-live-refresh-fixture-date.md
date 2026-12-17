@@ -1,0 +1,19 @@
+## main's red Finance database shard was a date, not a merge
+
+`shopify-live-refresh-database.test.mjs` pinned its fixture to `DAY = '2026-12-13'`, but
+`claim_due_sales_days` only hands out a day inside the live horizon,
+`current_date - 3 .. current_date + 1` (migration 20261214170000). The suite was green at
+22:38 UTC on 2026-12-16 and red at 00:15 UTC on the 17th **on code that had not changed**:
+12-13 became `current_date - 4`, every claim returned nothing, and 7 of 27 checks failed —
+the day-claim lease, the expired lease, settling well, a failure leaving the day due, a
+webhook arriving mid-rebuild, and the attempt cap.
+
+It reads both fixture days from the database now (`current_date - 1` and `- 2`), which is
+the same clock the horizon is judged against. All 27 pass.
+
+Worth knowing because the red looked like whichever PR merged next: a bisect blamed #1764,
+whose diff is five attribution files the suite does not read, and #1766 — the merge
+actually between the green and red runs — had all four shards cancelled, so it was never
+measured either. Running the suite against the "green" commit reproduced the failure, which
+is what ruled both out. A suite that reds at a UTC midnight with no merge behind it is a
+date.
