@@ -715,7 +715,7 @@ jobs:
       - name: Work out whether the database regressions are in scope
         id: areas
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -u
 
@@ -725,11 +725,8 @@ jobs:
             exit 0
           }
 
-          [ -n "$BASE_SHA" ] || in_scope 'Not a pull request -- in scope.'
-          git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
-            || in_scope "Base commit $BASE_SHA is not in the clone -- in scope."
-          git diff --name-only "$BASE_SHA" HEAD > /tmp/changed.txt \
-            || in_scope 'Could not read the diff -- in scope.'
+          bash scripts/lib/ci-pr-merge-paths.sh > /tmp/changed.txt \
+            || in_scope 'Could not prove the tested pull request diff -- run all guards.'
 
           echo "Changed files:"; sed 's/^/  /' /tmp/changed.txt
           echo

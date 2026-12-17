@@ -59,6 +59,8 @@ on:
       # with an adjustable window. ask-silo-saved-report-refresh drives it.
       - 'v3/js/report-params.js'
       - '.github/workflows/v2-inventory-tests.yml'
+      - 'scripts/lib/ci-pr-merge-paths.sh'
+      - 'scripts/tests/ci-scope-gate.test.mjs'
   pull_request:
     paths:
       - 'v2/*.html'
@@ -89,6 +91,8 @@ on:
       # with an adjustable window. ask-silo-saved-report-refresh drives it.
       - 'v3/js/report-params.js'
       - '.github/workflows/v2-inventory-tests.yml'
+      - 'scripts/lib/ci-pr-merge-paths.sh'
+      - 'scripts/tests/ci-scope-gate.test.mjs'
   workflow_dispatch:
 
 permissions:
@@ -152,7 +156,7 @@ jobs:
       - name: Work out which areas the diff can reach
         id: areas
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -u
           AREAS='shared affiliates billing integrations marketing bell asksilo margin underwriting demand board schedules'
@@ -166,11 +170,8 @@ jobs:
             exit 0
           }
 
-          [ -n "$BASE_SHA" ] || all_in_scope 'Not a pull request -- every area is in scope.'
-          git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
-            || all_in_scope "Base commit $BASE_SHA is not in the clone -- every area is in scope."
-          git diff --name-only "$BASE_SHA" HEAD > /tmp/changed.txt \
-            || all_in_scope 'Could not read the diff -- every area is in scope.'
+          bash scripts/lib/ci-pr-merge-paths.sh > /tmp/changed.txt \
+            || all_in_scope 'Could not prove the tested pull request diff -- run all guards.'
 
           echo "Changed files:"; sed 's/^/  /' /tmp/changed.txt
           echo
@@ -186,7 +187,7 @@ jobs:
           # Everything every v2 page mounts or every browser suite drives. Note
           # that ALL of v2's CSS counts: a stylesheet-only change is exactly
           # what the dialog and layout guards exist to catch.
-          area shared '^(v2/(silo-chrome|nav-config|v2-shell|avatar|silo-date-range|billing-gate)\.js|v2/[A-Za-z0-9_-]+\.css|pages/(config|mfa)\.js|v2/tests/(lib|run\.js|package)|package(-lock)?\.json|\.github/workflows/v2-inventory-tests\.yml)'
+          area shared '^(v2/(silo-chrome|nav-config|v2-shell|avatar|silo-date-range|billing-gate)\.js|v2/[A-Za-z0-9_-]+\.css|pages/(config|mfa)\.js|v2/tests/(lib|run\.js|package)|package(-lock)?\.json|\.github/workflows/v2-inventory-tests\.yml|scripts/(lib/ci-pr-merge-paths\.sh|tests/ci-scope-gate\.test\.mjs))'
 
           area affiliates   '^(v2/affiliates/|v2/settings-company\.html|v2/tests/browser/affiliate-)'
           area billing      '^(v2/billing|v2/shopify-install\.html|v2/integrations\.html|v2/tasks\.html|v2/tests/browser/(pay-gate-ui|shopify-install-continue|shopify-plan-return|integrations-new-install-usable)\.)'
