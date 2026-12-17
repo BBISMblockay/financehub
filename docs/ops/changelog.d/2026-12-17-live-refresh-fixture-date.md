@@ -21,6 +21,10 @@ the swap's DELETE gained its stale-day clause, so it THREW before any check ran 
 workflow, requiring only a non-zero exit, reported as caught. A mutation that cannot run
 reads exactly like a mutation that caught the bug; it fails a real check again now.
 
+And the job now runs this suite with `TZ=America/Los_Angeles` instead of the runner's UTC —
+one run, in the zone where both faults show, rather than a second run added to the job. Every
+date fault this suite has had was invisible in UTC.
+
 It reads both fixture days from the database now (`current_date - 1` and `- 2`), which is
 the same clock the horizon is judged against. All 27 pass.
 

@@ -3850,6 +3850,12 @@ jobs:
       # The verify fragment is EXECUTED here, because nothing else in this repo
       # runs one before production does.
       - name: Execute Shopify live refresh regressions
+        # IN A ZONE BEHIND UTC, not in the runner's UTC. Every date fault this suite has had was
+        # invisible in UTC: a fixture day pinned to a calendar date walked out of the claim horizon
+        # at a UTC midnight, and `ymd()` rendered a date column a day early only west of UTC. One
+        # run, in the zone where both show, rather than a second run added to the job.
+        env:
+          TZ: America/Los_Angeles
         run: |
           node scripts/tests/shopify-live-refresh-database.test.mjs
           for m in settlenow nodedupe anyowner syncoffcounts capforever alwayskick invokerview viewnofilter nomove queuegrant stategrant anyoldclaim keepunclaimable pendinganyday swapkeepsnone swapanyshop swapanyday stagestays stagegrant staleoverwrites; do
