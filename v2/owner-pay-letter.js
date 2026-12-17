@@ -78,15 +78,16 @@
     }
     identity.append(el('p',data.employer,'opr-letter-employer'),el('p','Private & confidential','opr-letter-classification'));
     masthead.append(identity);
-    out.append(masthead,el('h2','Compensation letter'),el('p','Dear '+data.name+','),
-      el('p','Thank you for your work. This letter confirms your base pay after your compensation review.'));
+    out.append(masthead,el('h2',data.benefitYear?data.benefitYear+' Compensation Letter':'Compensation Letter'),el('p','Dear '+data.name+','),
+      el('p','Thank you for what you bring to '+data.employer+' and to the people you work with. Following our compensation review, we’re writing to share your base pay for the year ahead and explain how benefits apply if you participate.'));
     const pay=el('table',null,'opr-letter-table');
     const suffix=data.basis==='hourly'?' per hour':' per year';
+    const samePay=data.amount===data.base;
     if (data.position) row(pay,'Position',data.position);
     row(pay,'Effective date',data.date);
-    row(pay,'Previous base pay',money(data.base)+suffix);
-    row(pay,'Base pay effective on this date',money(data.amount)+suffix);
-    out.append(pay);
+    if(!samePay)row(pay,'Previous base pay',money(data.base)+suffix);
+    row(pay,samePay?'Base pay (unchanged)':'New base pay',money(data.amount)+suffix);
+    out.append(el('h3','Base Pay'),pay);
     const benefits=el('section',null,'opr-letter-benefits');
     benefits.append(el('h3','Benefits Participation'),
       el('p','The information below applies if you participate. It does not confirm enrollment or eligibility.'));
@@ -103,8 +104,9 @@
       benefits.append(reference);
     }
     out.append(benefits);
-    out.append(el('p','If you have questions about your pay or benefit elections, please contact Human Resources.'),
-      el('p','Thank you,'),el('p',data.signer || data.employer));
+    out.append(el('p','Please keep this letter for your records. Your manager can walk through the pay decision with you, and Human Resources can help with questions about your benefit elections or payroll deductions.'),
+      el('p','We appreciate your contribution to the team and look forward to working together in the year ahead.'),
+      el('p','Sincerely,'),el('p',data.signer || data.employer+' Management'));
   }
   let printRoot=null;
   function clear() {
