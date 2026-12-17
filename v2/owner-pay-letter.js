@@ -57,10 +57,28 @@
     th.scope='row';
     tr.append(th,el('td',right));table.append(tr);
   }
-  function draw(out, data) {
+  function logoUrl(value, storageBase, companyId) {
+    if(!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(companyId || ''))return '';
+    try {
+      const u=new URL(value), base=new URL(storageBase);
+      const prefix='/storage/v1/object/public/company-logos/'+companyId+'/';
+      if(u.protocol!=='https:' || u.origin!==base.origin || u.username || u.password || u.search || u.hash ||
+         !u.pathname.startsWith(prefix) || !/^logo-\d+\.(?:png|jpe?g|webp)$/i.test(u.pathname.slice(prefix.length)))return '';
+      return u.href;
+    } catch (_) {return '';}
+  }
+  function draw(out, data, branding) {
     out.replaceChildren();
-    out.append(el('p',data.employer,'opr-letter-employer'),el('h2','Compensation letter'),
-      el('p','Confidential'),el('p','Dear '+data.name+','),
+
+    const masthead=el('header',null,'opr-letter-masthead'), identity=el('div',null,'opr-letter-identity');
+    if(branding?.url){
+      const image=el('img',null,'opr-letter-logo');
+      image.alt='';image.referrerPolicy='no-referrer';image.onerror=()=>image.remove();image.src=branding.url;
+      masthead.append(image);
+    }
+    identity.append(el('p',data.employer,'opr-letter-employer'),el('p','Private & confidential','opr-letter-classification'));
+    masthead.append(identity);
+    out.append(masthead,el('h2','Compensation letter'),el('p','Dear '+data.name+','),
       el('p','Thank you for your work. This letter confirms your base pay after your compensation review.'));
     const pay=el('table',null,'opr-letter-table');
     const suffix=data.basis==='hourly'?' per hour':' per year';
@@ -116,7 +134,7 @@
   }
   function sameLetterFacts(a,b) {return JSON.stringify(letterFacts(a))===JSON.stringify(letterFacts(b));}
   // A saved eligible decision builds the letter with no second form.
-  function mount(p, recheck) {
+  function mount(p, recheck, brandingReady) {
     const shell=el('section',null,'opr-letter-panel');
     const bar=el('div',null,'opr-letter-bar');
     bar.append(el('h2','Compensation letter'),el('span','Built from the saved decision','bcn-pill'));
@@ -136,7 +154,12 @@
         : '401(k): omitted until the employer match for the letter year is verified.'));
     shell.append(bar,actions,note,body,reference);
     const draft=ready||model(p,facts,{provisional:true});
+    let branding=null;
     if(draft)draw(body,draft);
+    if(brandingReady)Promise.resolve(brandingReady).then(value=>{
+      branding=value;
+      if(draft && shell.isConnected && branding?.url)draw(body,draft,branding);
+    }).catch(()=>{});
     print.disabled=!ready;
     note.textContent=ready ? 'Ready to print. Nothing is sent or changed in payroll.'
       : 'Not ready to print: the review roster needs a verified legal employer and cycle effective date.';
@@ -154,15 +177,24 @@
         if(!verified)return;
         clear();
         printRoot=el('article',null,'opr-letter-print-root opr-letter-page');
-        draw(printRoot,verified);
+        draw(printRoot,verified,branding);
         document.body.append(printRoot);
         document.body.classList.add('opr-letter-printing');
-        try {window.print();} finally {clear();}
+        try {
+          const img=branding?.url ? printRoot.querySelector('img') : null;
+          if(img && typeof img.decode==='function'){
+            let timer;
+            try {await Promise.race([img.decode(),new Promise((_,reject)=>{timer=setTimeout(reject,900);})]);}
+            catch (_) {if(!img.complete || !img.naturalWidth)img.remove();}
+            finally {clearTimeout(timer);}
+          }
+          if(shell.isConnected && printRoot?.isConnected)window.print();
+        } finally {clear();}
       } catch (_) {if(shell.isConnected)note.textContent='Could not recheck access. Nothing was printed.';}
       finally {if(shell.isConnected)print.disabled=!ready;}
     };
     return shell;
   }
 
-  window.SiloPayLetter={eligible,model,sameDecision,letterFacts,sameLetterFacts,mount,clear};
+  window.SiloPayLetter={eligible,model,sameDecision,letterFacts,sameLetterFacts,logoUrl,mount,clear};
 })();
