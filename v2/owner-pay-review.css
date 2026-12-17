@@ -49,3 +49,15 @@
   .opr-toolbar { padding-right: 0; }
 }
 .opr-card-header .bcn-card-meta, .opr-person-head .bcn-card-meta { color: var(--bcn-band-ink-2); }
+
+.opr-roster-title { display: block; margin: 2px 0 0 31px; max-width: 23rem; color: var(--bcn-ink-2); white-space: normal; font-size: 12px; }
+.opr-support-section { border-top: 1px solid var(--bcn-border); padding-block: 10px; }
+.opr-support h4 { margin: 0 0 6px; font-size: 12px; font-weight: 650; }
+.opr-support h4 .opr-muted { font-weight: 400; }
+.opr-support-section p { margin: 0; font-size: 13px; }
+.opr-market-scroll { overflow-x: auto; background: var(--bcn-surface); border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius); }
+.opr .bcn-table.opr-market-table th, .opr .bcn-table.opr-market-table td { text-align: center; white-space: nowrap; font-size: 12px; padding: 6px 7px; }
+.opr-support-facts { display: grid; grid-template-columns: minmax(105px,1fr) minmax(0,2fr); gap: 4px 10px; margin: 0; font-size: 12px; }
+.opr-support-facts dt { color: var(--bcn-ink-2); }
+.opr-support-facts dd { margin: 0; overflow-wrap: anywhere; }
+.opr-support-source { margin: 4px 0 0; font-size: 11px; }

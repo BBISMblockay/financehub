@@ -13,6 +13,7 @@
   const labels = { hold:'Hold current pay', cpi:'Cost-of-living only', floor:'Market floor', option:'Market option',
     existing:'Confirm workbook entry', custom:'Custom base', defer:'Defer' };
   let db, review, personIndex = 0, summary = true, life = 0, busy = false;
+  let payBasisFilter = '', departmentFilter = '';
 
   function wipe(message) {
     life++;
@@ -20,6 +21,7 @@
     busy = false;
     summary = true;
     personIndex = 0;
+    payBasisFilter = departmentFilter = '';
     id('review').hidden = true;
     id('step-up').hidden = true;
     id('content').replaceChildren();
@@ -33,18 +35,28 @@
     return num(v) ? v.toLocaleString('en-US',{style:'currency',currency:'USD',minimumFractionDigits:d,maximumFractionDigits:d}) : '—';
   }
   function money(p, v) { return dollars(v, p.basis === 'hourly' ? 2 : 0); }
+  function nativeAvatarUrl(value, base) {
+    try {
+      const a = new URL(value), origin = new URL(base).origin;
+      if (a.protocol !== 'https:' || a.origin !== origin || a.username || a.password || a.hash ||
+          (a.search && !/^\?(?:v|t)=[0-9]+$/.test(a.search)) ||
+          !/^\/storage\/v1\/object\/public\/avatars\/[a-f0-9-]{36}\/avatar\.(?:jpg|jpeg|png|webp)$/i.test(a.pathname)) return null;
+      return a.href;
+    } catch (_) { return null; }
+  }
   function avatar(p) {
     const el = node('span',p.name.trim().split(/\s+/).slice(0,2).map(s=>s[0]).join('').toUpperCase(),'bcn-avatar bcn-avatar--sm');
     el.setAttribute('aria-hidden','true');
     try {
-      if (!p.avatar_url) return el;
-      const a = new URL(p.avatar_url), origin = new URL(cfg.SUPABASE_URL).origin;
-      if (a.protocol !== 'https:' || a.origin !== origin || a.search || a.hash ||
-          !/^\/storage\/v1\/object\/public\/avatars\/[a-f0-9-]{36}\/avatar\.(?:jpg|jpeg|png|webp)$/i.test(a.pathname)) return el;
+      const url = nativeAvatarUrl(p.avatar_url, cfg.SUPABASE_URL);
+      if (!url) return el;
       const image = node('img');
-      image.src = a.href; image.alt = ''; image.referrerPolicy = 'no-referrer'; image.loading = 'lazy';
+      image.alt = ''; image.referrerPolicy = 'no-referrer';
+      // Keep initials until the detached image loads. Lazy loading a detached
+      // node can wait forever, so start the native avatar request explicitly.
       image.onload = () => el.replaceChildren(image);
       image.onerror = () => image.remove();
+      image.src = url;
     } catch (_) { /* initials */ }
     return el;
   }
@@ -71,6 +83,28 @@
     if (summary || !review.people.length) drawSummary(content);
     else drawPerson(content);
   }
+  const UNKNOWN_DEPARTMENT = 'missing:';
+  function rosterDepartment(p) {
+    const explicit = String(p.department || '').trim();
+    if (explicit) return explicit;
+    const line = String(p.support || '').match(/^Department:[ \t]*(\S[^\r\n]*)/mi);
+    return line ? line[1].trim() : '';
+  }
+  function departmentKey(p) {
+    const name = rosterDepartment(p);
+    return name ? 'department:'+name : UNKNOWN_DEPARTMENT;
+  }
+  function inReviewList(p) {
+    return (!payBasisFilter || p.basis === payBasisFilter) &&
+      (!departmentFilter || departmentKey(p) === departmentFilter);
+  }
+  function nextPerson(offset, undecidedOnly) {
+    for (let j = personIndex + offset; j >= 0 && j < review.people.length; j += offset) {
+      const p = review.people[j];
+      if (inReviewList(p) && (!undecidedOnly || !p.decision)) return j;
+    }
+    return -1;
+  }
   function drawSummary(out) {
     const strip = node('div',null,'bcn-kpi-band opr-strip');
     const ps = review.people;
@@ -91,20 +125,35 @@
     [['','All staff'],['salary','Salary'],['hourly','Hourly']].forEach(([value,label])=>{
       const o=node('option',label);o.value=value;filter.append(o);
     });
+    filter.value=payBasisFilter;
+    const dept=node('select',null,'bcn-field');
+    dept.setAttribute('aria-label','Filter by department');
+    const departments=[...new Set(ps.map(rosterDepartment).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+    const options=[['','All departments'], ...departments.map(n=>['department:'+n,n])];
+    if (ps.some(p=>!rosterDepartment(p))) options.push([UNKNOWN_DEPARTMENT,'Department not on file']);
+    for (const [value,label] of options) {
+      const o=node('option',label);o.value=value;dept.append(o);
+    }
+    dept.value=departmentFilter;
+    dept.hidden=!departments.length;
     const next=node('button','Review next undecided','bcn-btn bcn-btn--primary'); next.type='button';
-    const fi=ps.findIndex(p=>!p.decision); next.disabled=fi<0;
-    next.onclick=()=>{personIndex=fi;summary=false;show();};
-    const fields=node('div',null,'opr-fields');fields.append(filter,next);card.append(fields);
+    next.onclick=()=>{
+      const first=ps.findIndex(p=>inReviewList(p)&&!p.decision);
+      if(first>=0){personIndex=first;summary=false;show();}
+    };
+    const fields=node('div',null,'opr-fields');fields.append(filter,dept,next);card.append(fields);
     const table=node('table',null,'bcn-table'), thead=node('thead'), head=node('tr'), tbody=node('tbody');
     ['Employee','Pay basis','Current','Proposed decision','Status'].forEach(l=>{const h=node('th',l);h.scope='col';if (l==='Employee' || l==='Pay basis' || l==='Status') h.className='bcn-th-left';head.append(h);});
     thead.append(head);table.append(thead,tbody);
     const fill=()=>{
       tbody.replaceChildren();
       ps.forEach((p,i)=>{
-        if(filter.value && p.basis!==filter.value)return;
+        if(!inReviewList(p))return;
         const row=node('tr'), who=node('td'), b=node('button',null,'bcn-btn bcn-btn--ghost opr-name');
         b.type='button';b.append(titleWithAvatar(p));b.onclick=()=>{if(!busy){personIndex=i;summary=false;show();}};
         who.append(b);
+        const roleLine=[p.position,rosterDepartment(p)].filter(Boolean).join(' · ');
+        if (roleLine) who.append(node('span',roleLine,'opr-roster-title'));
         const status=node('td');
         status.append(node('span',p.decision?labels[p.decision.choice]:'Not decided',
           'bcn-pill'+(p.decision?.choice==='defer'?' bcn-pill--accent':p.decision?' bcn-pill--pos':'')));
@@ -113,8 +162,98 @@
         tbody.append(row);
       });
     };
-    filter.onchange=fill;fill();
+    const updateList=()=>{
+      payBasisFilter=filter.value;departmentFilter=dept.value;
+      next.disabled=!ps.some(p=>inReviewList(p)&&!p.decision);
+      id('show-person').disabled=!ps.some(inReviewList);
+      fill();
+      if (!tbody.children.length) {
+        const row=node('tr'), empty=node('td','No people match these filters.');
+        empty.colSpan=5;row.append(empty);tbody.append(row);
+      }
+    };
+    filter.onchange=dept.onchange=updateList;updateList();
     const wrap=node('div',null,'bcn-matrix-scroll opr-table-wrap');wrap.append(table);card.append(wrap);out.append(card);
+  }
+  // Imports preserve original supporting text. Parse only known line labels;
+  // keep continuation lines and unexpected details as text, not markup.
+  function supportDetails(p) {
+    const fields = new Map(), market = new Map([[25,'—'],[50,'—'],[75,'—'],[90,'—']]);
+    const keys = new Map([
+      ['review band',''], ['match basis','Match basis'], ['paycom location','Paycom location'],
+      ['workbook notes','Job notes'], ['job notes','Job notes'], ['market geography','Market geography'],
+      ['market occupation','Market occupation'], ['125% of p50','125% of P50'],
+      ['phase 1 increase','Phase 1 increase'], ['optional phase 2 increase','Optional Phase 2 increase'],
+      ['cpi rate','CPI rate'], ['source','Source'], ['department','Department']
+    ]);
+    const extra = [];
+    let continued;
+    for (const line of String(p.support || '').split(/\r?\n/)) {
+      const parts = line.match(/^([^:\n]+):\s*(.*)$/);
+      if (parts) {
+        const key = parts[1].trim().toLowerCase(), val = parts[2].trim();
+        const pct = key.match(/^market p(\d{1,3})$/);
+        if (pct && Number(pct[1]) <= 100) {
+          if (val) market.set(Number(pct[1]),val.replace(/\s*\/(?:yr|hr)$/i,''));
+          continued = undefined;
+          continue;
+        }
+        if (keys.has(key)) {
+          continued = keys.get(key);
+          if (continued) fields.set(continued,[fields.get(continued),val].filter(Boolean).join('\n'));
+          continue;
+        }
+      }
+      if (continued === 'Job notes') {
+        fields.set('Job notes',[fields.get('Job notes'),line.trim()].filter(Boolean).join('\n'));
+      } else if (line.trim()) extra.push(line.trim());
+    }
+    const exact = n => dollars(n,p.basis === 'hourly' || !Number.isInteger(n) ? 2 : 0);
+    if (num(p.market_low)) market.set(25,exact(p.market_low));
+    if (num(p.market_mid)) market.set(50,exact(p.market_mid));
+    if (num(p.target)) fields.set('Policy target',exact(p.target));
+    return { fields, market: [...market.entries()].sort((a,b)=>a[0]-b[0]), extra };
+  }
+  function drawSupport(p, support) {
+    const { fields, market, extra } = supportDetails(p);
+    support.append(node('h3','Supporting details'));
+    const band = node('section',null,'opr-support-section');
+    const marketHeading = node('h4','Market range');
+    marketHeading.append(node('span',p.basis === 'hourly' ? ' · per hour' : ' · per year','opr-muted'));
+    const table = node('table',null,'bcn-table opr-market-table');
+    table.setAttribute('aria-label','Market pay percentiles');
+    const thead = node('thead'), tbody = node('tbody'), headers = node('tr'), values = node('tr');
+    for (const [pct, value] of market) {
+      const h = node('th','P'+pct);
+      h.scope = 'col';
+      headers.append(h);
+      values.append(node('td',value,'bcn-num'));
+    }
+    thead.append(headers);tbody.append(values);table.append(thead,tbody);
+    const scroll = node('div',null,'opr-market-scroll');
+    scroll.append(table);
+    band.append(marketHeading,scroll);
+    support.append(band);
+    function facts(title, names) {
+      const filled = names.filter(name => fields.get(name));
+      if (!filled.length) return;
+      const section = node('section',null,'opr-support-section'), list = node('dl',null,'opr-support-facts');
+      section.append(node('h4',title),list);
+      for (const name of filled) {
+        list.append(node('dt',name),node('dd',fields.get(name)));
+      }
+      support.append(section);
+    }
+    facts('Benchmark match',['Match basis','Paycom location','Market occupation','Market geography']);
+    const notes = fields.get('Job notes');
+    const more = [...(notes ? [notes] : []),...extra];
+    if (more.length) {
+      const section = node('section',null,'opr-support-section');
+      section.append(node('h4','Job notes'),node('p',more.join('\n\n'),'opr-note'));
+      support.append(section);
+    }
+    facts('Pay planning context',['Policy target','125% of P50','CPI rate','Phase 1 increase','Optional Phase 2 increase']);
+    if (fields.get('Source')) support.append(node('p','Source: '+fields.get('Source'),'opr-support-source opr-muted'));
   }
   function field(form,label,input) {const l=node('label',label,'opr-label');l.append(input);form.append(l);}
   function drawPerson(out) {
@@ -122,7 +261,7 @@
     if(!p)return;
     const band=node('div',null,'bcn-card-header bcn-card-header--dark opr-person-head');
     const heading=node('div',null,'opr-person-heading');
-    heading.append(titleWithAvatar(p,'h2'),node('div',[p.position,p.location,p.basis==='hourly'?'Hourly':'Salary'].filter(Boolean).join(' · '),'bcn-card-meta'));
+    heading.append(titleWithAvatar(p,'h2'),node('div',[p.position,rosterDepartment(p),p.location,p.basis==='hourly'?'Hourly':'Salary'].filter(Boolean).join(' · '),'bcn-card-meta'));
     band.append(heading,node('span',(personIndex+1)+' of '+review.people.length,'bcn-card-meta'));
     card.append(band);
     const strip=node('div',null,'bcn-kpi-band opr-strip');
@@ -168,7 +307,7 @@
             return;
           }
           p.decision=result.data;
-          const next=review.people.findIndex((entry,i)=>i>personIndex&&!entry.decision);
+          const next=nextPerson(1,true);
           if(next>=0)personIndex=next;else summary=true;
           show();text('notice','Decision saved.');
         } catch (_) { if(ticket===life)text('notice','Decision not saved. Try again.'); }
@@ -178,11 +317,11 @@
     } else if(p.decision?.note) decision.append(node('p',p.decision.note,'opr-note'));
     const nav=node('div',null,'opr-fields');
     for(const [label,delta] of [['Previous',-1],['Next',1]]){
-      const b=node('button',label,'bcn-btn');b.type='button';b.disabled=!review.people[personIndex+delta];
-      b.onclick=()=>{if(!busy){personIndex+=delta;show();}};nav.append(b);
+      const target=nextPerson(delta,false);
+      const b=node('button',label,'bcn-btn');b.type='button';b.disabled=target<0;
+      b.onclick=()=>{if(!busy && target>=0){personIndex=target;show();}};nav.append(b);
     }
-    support.append(node('h3','Supporting details'),node('p',p.support||'No supporting notes recorded.','opr-note'));
-    if(num(p.target))support.append(node('p','Policy target: '+money(p,p.target)));
+    drawSupport(p,support);
     card.append(nav);
     out.append(card);
   }
@@ -233,7 +372,11 @@
   if(!cfg.SUPABASE_URL||!cfg.SUPABASE_ANON_KEY||!window.supabase){wipe('SILO is unavailable.');return;}
   db=window.supabase.createClient(cfg.SUPABASE_URL,cfg.SUPABASE_ANON_KEY);
   id('show-summary').onclick=()=>{if(!busy){summary=true;show();}};
-  id('show-person').onclick=()=>{if(!busy){summary=false;show();}};
+  id('show-person').onclick=()=>{
+    if(busy || !review)return;
+    const target=inReviewList(review.people[personIndex] || {}) ? personIndex : review.people.findIndex(inReviewList);
+    if (target>=0) {personIndex=target;summary=false;show();}
+  };
   id('export').onclick=exportCsv;
   id('step-up').onsubmit=async e=>{
     e.preventDefault(); const btn=e.currentTarget.querySelector('button');if(btn.disabled)return;btn.disabled=true;

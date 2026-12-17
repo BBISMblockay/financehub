@@ -6,6 +6,7 @@ on:
       - 'supabase/**/20261217190000_private_owner_pay_review.sql'
       - 'supabase/verify_v2_schema.d/private_owner_pay_review.sql'
       - 'scripts/tests/owner-pay-review-database.test.mjs'
+      - 'scripts/tests/owner-pay-review-view.test.mjs'
       - 'scripts/tests/finance-db/package*.json'
       - '.github/workflows/owner-pay-review-tests.yml'
   push:
@@ -15,6 +16,7 @@ on:
       - 'supabase/**/20261217190000_private_owner_pay_review.sql'
       - 'supabase/verify_v2_schema.d/private_owner_pay_review.sql'
       - 'scripts/tests/owner-pay-review-database.test.mjs'
+      - 'scripts/tests/owner-pay-review-view.test.mjs'
       - 'scripts/tests/finance-db/package*.json'
       - '.github/workflows/owner-pay-review-tests.yml'
   workflow_dispatch:
@@ -31,4 +33,5 @@ jobs:
           node-version: 22
       - run: npm install --prefix scripts/tests/finance-db --no-audit --no-fund
       - run: node --check v2/owner-pay-review.js
+      - run: node scripts/tests/owner-pay-review-view.test.mjs
       - run: node scripts/tests/owner-pay-review-database.test.mjs
