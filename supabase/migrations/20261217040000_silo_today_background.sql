@@ -282,14 +282,20 @@ create table if not exists public.silo_bg_events (
   status            text not null default 'new' check (status in ('new', 'claimed', 'done', 'superseded', 'failed')),
   claims            integer not null default 0,
   claimed_at        timestamptz,
-  created_at        timestamptz not null default now(),
-  unique (company_entity_id, source_key, record_id, digest)
+  -- The live grants this claim took, so a slot counts once per person while
+  -- the look runs, not only once it is stored.
+  claimed_for       uuid[] not null default '{}',
+  -- Order of occurrence on the record. The same values may come back later
+  -- (A, then B, then A again): that is a new occurrence, not a replay.
+  seq               bigint generated always as identity,
+  created_at        timestamptz not null default now()
 );
 create index if not exists silo_bg_events_open on public.silo_bg_events (status, created_at) where status in ('new', 'claimed');
+create index if not exists silo_bg_events_record on public.silo_bg_events (company_entity_id, source_key, record_id, seq desc);
 alter table public.silo_bg_events enable row level security;
 revoke all on public.silo_bg_events from anon, authenticated;
 comment on table public.silo_bg_events is
-  'One row per changed fact on a declared source: (record, digest of its watched values). The same digest again is the same event (a replay does nothing); a new digest supersedes the open ones for that record. Runner-only. 20261217040000.';
+  'One row per occurrence of a fact on a declared source: (record, digest of its watched values, seq). The record''s latest digest again is a replay and does nothing; any other digest, including one seen before, is a new occurrence that supersedes everything open for that record. Runner-only. 20261217040000.';
 
 create table if not exists public.silo_bg_work (
   id                uuid primary key default gen_random_uuid(),
@@ -334,7 +340,9 @@ declare
   v_co uuid;
   v_digest text;
   v_old text;
+  v_last text;
   v_id uuid;
+  v_rec uuid;
 begin
   begin
     select * into v_src from public.silo_bg_sources s where s.table_name = tg_table_name and s.active;
@@ -352,18 +360,24 @@ begin
         from unnest(v_src.watched) k;
       if v_old = v_digest then return null; end if;
     end if;
+    v_rec := (v_new ->> 'id')::uuid;
+    -- One writer per record at a time, so two saves of one record cannot both
+    -- read the same "latest" and both insert.
+    perform pg_advisory_xact_lock(hashtextextended('silo_bg_capture:' || v_co || ':' || v_src.source_key || ':' || v_rec, 0));
+    select e.digest into v_last from public.silo_bg_events e
+     where e.company_entity_id = v_co and e.source_key = v_src.source_key and e.record_id = v_rec
+     order by e.seq desc limit 1;
+    -- A replay of what the record already says: nothing new.
+    if v_last is not distinct from v_digest then return null; end if;
     insert into public.silo_bg_events (company_entity_id, source_key, record_id, digest)
-    values (v_co, v_src.source_key, (v_new ->> 'id')::uuid, v_digest)
-    on conflict (company_entity_id, source_key, record_id, digest) do nothing
+    values (v_co, v_src.source_key, v_rec, v_digest)
     returning id into v_id;
-    if v_id is not null then
-      update public.silo_bg_events e set status = 'superseded'
-       where e.company_entity_id = v_co and e.source_key = v_src.source_key
-         and e.record_id = (v_new ->> 'id')::uuid and e.id <> v_id and e.status in ('new', 'claimed', 'failed');
-      update public.silo_bg_work w set status = 'superseded', superseded_at = now()
-       where w.company_entity_id = v_co and w.source_key = v_src.source_key
-         and w.record_id = (v_new ->> 'id')::uuid and w.status <> 'superseded';
-    end if;
+    update public.silo_bg_events e set status = 'superseded'
+     where e.company_entity_id = v_co and e.source_key = v_src.source_key
+       and e.record_id = v_rec and e.id <> v_id and e.status in ('new', 'claimed', 'failed');
+    update public.silo_bg_work w set status = 'superseded', superseded_at = now()
+     where w.company_entity_id = v_co and w.source_key = v_src.source_key
+       and w.record_id = v_rec and w.status <> 'superseded';
   exception when others then
     raise warning 'silo_bg_capture on %: %', tg_table_name, sqlerrm;
   end;
@@ -390,11 +404,37 @@ revoke all on function public.silo_bg_attach_triggers() from public, anon, authe
 select public.silo_bg_attach_triggers();
 
 -- ── 6. The runner's three calls (service role only) ─────────────────────
--- Claim: one row per (event, live grant in its workspace). Skip-locked, the
--- same rule silo_routines_raise_due uses, so two ticks never take one event;
--- a claim older than 15 minutes is taken again, three tries at most. A
--- workspace stops at entities.meta.today_background_per_day (default 20, 0..200)
--- prepared items a business day.
+-- What a workspace has left today: its cap (entities.meta.today_background_per_day,
+-- default 20, 0..200) less what was stored today and less every person a claim
+-- still running has taken. One slot is one person's prepared item.
+create or replace function public.silo_bg_budget_left(p_company uuid)
+returns integer
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select greatest(0, least(coalesce((select nullif(x.meta ->> 'today_background_per_day', '')::int
+                                       from public.entities x where x.id = p_company), 20), 200))
+       - (select count(*)::int from public.silo_bg_work w
+           where w.company_entity_id = p_company
+             and (w.created_at at time zone public.silo_company_timezone(p_company))::date
+               = (now() at time zone public.silo_company_timezone(p_company))::date)
+       - (select count(*)::int from public.silo_bg_events e, unnest(e.claimed_for) as cf(grant_id)
+           where e.company_entity_id = p_company and e.status = 'claimed'
+             and e.claimed_at >= now() - interval '15 minutes'
+             and not exists (select 1 from public.silo_bg_work w where w.grant_id = cf.grant_id and w.event_id = e.id)
+             and public.silo_delegate_grant_live(cf.grant_id))
+$$;
+revoke all on function public.silo_bg_budget_left(uuid) from public, anon, authenticated;
+grant execute on function public.silo_bg_budget_left(uuid) to service_role;
+
+-- Claim: oldest first, but a workspace with nothing left today is passed
+-- over, never allowed to fill the batch. Each event is taken for at most as
+-- many people as its workspace has slots left; the rest wait for tomorrow.
+-- Skip-locked, the rule silo_routines_raise_due uses, so two ticks never take
+-- one event; the per-workspace lock makes two ticks count each other's
+-- slots. A claim older than 15 minutes is taken again, three tries at most.
 create or replace function public.silo_bg_claim(p_limit integer default 3)
 returns table (event_id uuid, company_entity_id uuid, source_key text, table_name text, record_kind text, area_key text,
                label text, watched text[], record_id uuid, grant_id uuid, user_id uuid, tools text[])
@@ -402,34 +442,49 @@ language plpgsql
 security definer
 set search_path = public, pg_temp
 as $$
-declare r record;
+declare
+  r record;
+  v_max integer := greatest(1, least(coalesce(p_limit, 3), 10));
+  v_taken integer := 0;
+  v_left integer;
+  v_for uuid[];
 begin
   for r in
     select e.id, e.company_entity_id
       from public.silo_bg_events e
      where (e.status = 'new' or (e.status = 'claimed' and e.claimed_at < now() - interval '15 minutes'))
        and e.claims < 3
-     order by e.created_at
-     limit greatest(1, least(coalesce(p_limit, 3), 10))
+       and public.silo_bg_budget_left(e.company_entity_id) > 0
+     order by e.created_at, e.seq
      for update skip locked
   loop
-    if (select count(*) from public.silo_bg_work w
-         where w.company_entity_id = r.company_entity_id
-           and (w.created_at at time zone public.silo_company_timezone(r.company_entity_id))::date
-             = (now() at time zone public.silo_company_timezone(r.company_entity_id))::date)
-       >= greatest(0, least(coalesce((select nullif(x.meta ->> 'today_background_per_day', '')::int
-                                        from public.entities x where x.id = r.company_entity_id), 20), 200)) then
+    exit when v_taken >= v_max;
+    -- Another tick is counting this workspace: leave it to that one.
+    if not pg_try_advisory_xact_lock(hashtextextended('silo_bg_claim:' || r.company_entity_id, 0)) then continue; end if;
+    v_left := public.silo_bg_budget_left(r.company_entity_id);
+    if v_left <= 0 then continue; end if;
+    select coalesce(array_agg(x.id order by x.created_at, x.id), '{}') into v_for
+      from (select g.id, g.created_at from public.silo_delegate_grants g
+             where g.company_entity_id = r.company_entity_id and public.silo_delegate_grant_live(g.id)
+               and not exists (select 1 from public.silo_bg_work w where w.grant_id = g.id and w.event_id = r.id)
+             order by g.created_at, g.id
+             limit v_left) x;
+    if cardinality(v_for) = 0 then
+      update public.silo_bg_events e set status = 'done' where e.id = r.id;
       continue;
     end if;
-    update public.silo_bg_events e set status = 'claimed', claimed_at = now(), claims = e.claims + 1 where e.id = r.id;
+    update public.silo_bg_events e
+       set status = 'claimed', claimed_at = now(), claims = e.claims + 1, claimed_for = v_for
+     where e.id = r.id;
+    v_taken := v_taken + 1;
     return query
       select e.id, e.company_entity_id, e.source_key, s.table_name, s.record_kind, s.area_key, s.label, s.watched,
              e.record_id, g.id, g.user_id, g.tools
         from public.silo_bg_events e
         join public.silo_bg_sources s on s.source_key = e.source_key
-        join public.silo_delegate_grants g on g.company_entity_id = e.company_entity_id
-       where e.id = r.id and public.silo_delegate_grant_live(g.id)
-         and not exists (select 1 from public.silo_bg_work w where w.grant_id = g.id and w.event_id = e.id);
+        join public.silo_delegate_grants g on g.id = any (v_for)
+       where e.id = r.id
+       order by g.created_at, g.id;
   end loop;
 end $$;
 revoke all on function public.silo_bg_claim(integer) from public, anon, authenticated;
@@ -495,9 +550,18 @@ declare
 begin
   select * into v_g from public.silo_delegate_grants where id = p_grant;
   if not found or not public.silo_delegate_grant_live(p_grant) then return 'stopped'; end if;
-  select * into v_e from public.silo_bg_events where id = p_event and company_entity_id = v_g.company_entity_id;
+  -- Locked: a change to the record that lands while this look ran supersedes
+  -- this event under the same lock, so a look that finishes late can never
+  -- put back what its replacement retired.
+  select * into v_e from public.silo_bg_events where id = p_event and company_entity_id = v_g.company_entity_id for update;
   if not found then raise exception 'Not an event of this workspace' using errcode = '42501'; end if;
-  if v_e.status = 'superseded' then return 'superseded'; end if;
+  if v_e.status = 'superseded'
+     or exists (select 1 from public.silo_bg_events n
+                 where n.company_entity_id = v_e.company_entity_id and n.source_key = v_e.source_key
+                   and n.record_id = v_e.record_id and n.seq > v_e.seq) then
+    update public.silo_bg_events set status = 'superseded' where id = v_e.id and status <> 'superseded';
+    return 'superseded';
+  end if;
   select s.table_name into v_table from public.silo_bg_sources s where s.source_key = v_e.source_key;
   if v_cap is not null
      and exists (select 1 from public.silo_action_capabilities c
@@ -515,11 +579,18 @@ begin
           case when jsonb_typeof(p_evidence) = 'array' then p_evidence else '[]'::jsonb end, v_act)
   on conflict (grant_id, event_id) do nothing
   returning id into v_id;
-  -- Done once no live grant in the workspace is still owed this event.
-  if not exists (select 1 from public.silo_delegate_grants g
-                  where g.company_entity_id = v_e.company_entity_id and public.silo_delegate_grant_live(g.id)
-                    and not exists (select 1 from public.silo_bg_work w where w.grant_id = g.id and w.event_id = v_e.id)) then
-    update public.silo_bg_events set status = 'done' where id = v_e.id and status = 'claimed';
+  -- Once everyone this claim took has their item: done if no live grant is
+  -- still owed it, otherwise back in the queue for the people the cap left out.
+  if not exists (select 1 from unnest(v_e.claimed_for) cf(gid)
+                  where not exists (select 1 from public.silo_bg_work w where w.grant_id = cf.gid and w.event_id = v_e.id)
+                    and public.silo_delegate_grant_live(cf.gid)) then
+    update public.silo_bg_events
+       set status = case when exists (select 1 from public.silo_delegate_grants g
+                                       where g.company_entity_id = v_e.company_entity_id and public.silo_delegate_grant_live(g.id)
+                                         and not exists (select 1 from public.silo_bg_work w where w.grant_id = g.id and w.event_id = v_e.id))
+                         then 'new' else 'done' end,
+           claimed_for = '{}'
+     where id = v_e.id and status = 'claimed';
   end if;
   return case when v_id is null then 'duplicate' else 'prepared' end;
 end $$;
@@ -538,6 +609,62 @@ as $$
 $$;
 revoke all on function public.silo_bg_release(uuid, text) from public, anon, authenticated;
 grant execute on function public.silo_bg_release(uuid, text) to service_role;
+
+-- ── 6b. Next steps for a quiet Today ────────────────────────────────────
+-- When nothing needs anyone, Today may offer one or two next steps, each from
+-- a real row the reader can see (a launch coming up with products still
+-- without a placed PO, a PO past its ship date). Declared SELECTs, run by the
+-- page as the reader through chat_run_readonly_query; each returns at most a
+-- row with title (what the step is), question (what pressing it asks SILO,
+-- in place) and record_id. No row, no step: never filler. Pressing one asks;
+-- it writes nothing. Shipped rows have no company; a workspace row with the
+-- same key overrides.
+create table if not exists public.silo_today_next_steps (
+  id                uuid primary key default gen_random_uuid(),
+  company_entity_id uuid references public.entities(id) on delete cascade,
+  step_key          text not null check (step_key ~ '^[a-z0-9_.]{2,60}$'),
+  area_key          text,
+  query             text not null check (query ~* '^\s*(select|with)\s' and position(';' in query) = 0 and position('{{company}}' in query) > 0),
+  slot              integer not null default 100,
+  active            boolean not null default true,
+  created_at        timestamptz not null default now()
+);
+create unique index if not exists silo_today_next_steps_key on public.silo_today_next_steps (coalesce(company_entity_id, '00000000-0000-0000-0000-000000000000'::uuid), step_key);
+alter table public.silo_today_next_steps enable row level security;
+drop policy if exists silo_today_next_steps_read on public.silo_today_next_steps;
+create policy silo_today_next_steps_read on public.silo_today_next_steps
+  for select to authenticated
+  using (company_entity_id is null or company_entity_id = (select public.active_company_id()));
+revoke insert, update, delete on public.silo_today_next_steps from anon, authenticated;
+grant select on public.silo_today_next_steps to authenticated;
+comment on table public.silo_today_next_steps is
+  'Next steps a quiet Today may offer: one declared SELECT each, run as the reader, returning at most a row (title, question, record_id). Pressing one asks SILO the question in place; nothing is written. 20261217040000.';
+
+insert into public.silo_today_next_steps (company_entity_id, step_key, area_key, slot, query) values
+(null, 'launch.pos_to_place', 'launches', 10,
+$q$select 'Open ' || l.launch_title || ' and check which POs still need placing' as title,
+       'For the launch "' || l.launch_title || '" on ' || to_char(l.launch_date, 'Mon DD') || ' (launch id ' || l.launch_id
+         || '): which of its products still have no placed PO, and which should be placed first?' as question,
+       l.launch_id as record_id
+  from public.launch_stock_readiness_v l
+ where l.company_entity_id = {{company}} and l.days_to_launch between 0 and 45
+ group by l.launch_id, l.launch_title, l.launch_date
+having count(*) filter (where l.po_status is null or l.po_status ~* '^draft') > 0
+ order by l.launch_date
+ limit 1$q$),
+(null, 'po.past_ship_date', 'purchasing', 20,
+$q$select 'Check ' || p.po_name || ': ' || ((select public.silo_business_today()) - p.req_ship_date) || ' days past its ship date' as title,
+       'PO ' || p.po_name || ' (id ' || p.id || ') was due to ship ' || to_char(p.req_ship_date, 'Mon DD') || ' and is still "'
+         || p.status || '". What do we know, and what should happen next?' as question,
+       p.id as record_id
+  from public.po_headers p
+ where p.company_entity_id = {{company}}
+   and p.req_ship_date < (select public.silo_business_today())
+   and p.req_ship_date >= (select public.silo_business_today()) - 60
+   and p.status !~* '(draft|receiv|clos|cancel|ship|transit)'
+ order by p.req_ship_date
+ limit 1$q$)
+on conflict do nothing;
 
 -- ── 7. The clock ────────────────────────────────────────────────────────
 -- Every two minutes. With no live grant there is no event, and the function

@@ -21,3 +21,14 @@
 * Cron `silo_today_background` every 2 minutes → edge function
   `silo-today-background` (no JWT, `x-silo-cron-key`). Daily cap per workspace:
   `entities.meta.today_background_per_day` (default 20).
+* Events carry `seq` (order of occurrence) and `claimed_for` (the grants a
+  running claim took). Only the record's LATEST digest counts as a replay, so
+  A → B → A is a new occurrence. A look that finishes after its record changed
+  again returns `superseded` (the event row is locked in `silo_bg_prepare`).
+  `silo_bg_budget_left(company)` is the cap less what was stored today and
+  less every live person a running claim holds. A capped workspace is passed
+  over, never allowed to fill the batch.
+* `silo_today_next_steps` — next steps a quiet Today may offer, declared as
+  SELECTs returning at most one row (title, question, record_id) and run as
+  the reader. Pressing one asks SILO in place. Shipped:
+  `launch.pos_to_place` and `po.past_ship_date`.

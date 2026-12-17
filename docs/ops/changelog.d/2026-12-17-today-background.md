@@ -27,3 +27,10 @@ Files:
 
 On merge, the migration applies and the function deploys. The draft is not to
 merge until Blake approves the rollout.
+
+Source review on the draft (Finn) found three gaps, all now fixed and tested:
+- A → B → A left the B card showing.
+- A capped workspace could fill the claim batch, and one slot could go to
+  several people.
+- A quiet day with nothing prepared offered nothing from real launch or PO
+  context.

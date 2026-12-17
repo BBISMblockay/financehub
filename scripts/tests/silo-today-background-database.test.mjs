@@ -12,6 +12,11 @@
 //   anyaction      a move is kept whatever capability it names
 //   nosupersede    a changed fact leaves the old prepared work showing
 //   samefactagain  a replay of the same values makes a second event
+//   historicaldigest values seen before on the record (A, B, A) count as a replay
+//   stalefinish    a look that finishes after its record changed again is stored
+//   capafterlimit  a capped workspace's old events fill the batch, starving the next
+//   fanout         one slot left is spent on every person in the workspace
+//   claimsuncounted a slot a running claim holds is counted as free
 //   forgedclaim    a delegate claim names a workspace without checking whose grant it is
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -23,7 +28,7 @@ const MIGRATION = new URL('../../supabase/migrations/20261217040000_silo_today_b
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_today_background.sql', import.meta.url);
 
 const MUT = process.env.SILO_TODAY_BG_MUTATION || '';
-const MUTS = ['readasrunner', 'nolivecheck', 'anytool', 'shownafterstop', 'anyaction', 'nosupersede', 'samefactagain', 'forgedclaim'];
+const MUTS = ['readasrunner', 'nolivecheck', 'anytool', 'shownafterstop', 'anyaction', 'nosupersede', 'samefactagain', 'forgedclaim', 'historicaldigest', 'stalefinish', 'capafterlimit', 'fanout', 'claimsuncounted'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 function mutate(sql) {
   const swap = (from, to) => {
@@ -35,9 +40,14 @@ function mutate(sql) {
   if (MUT === 'anytool') swap("  if not (p_tool = any (v_g.tools)) then raise", "  if false then raise");
   if (MUT === 'shownafterstop') swap("         and company_entity_id = (select public.active_company_id())\n         and public.silo_delegate_grant_live(grant_id));", "         and company_entity_id = (select public.active_company_id()));");
   if (MUT === 'anyaction') swap("                  where c.capability = v_cap and c.active and c.target_table = v_table)", "                  where c.capability = v_cap or true)");
-  if (MUT === 'nosupersede') swap("      update public.silo_bg_work w set status = 'superseded', superseded_at = now()", "      update public.silo_bg_work w set superseded_at = now()");
-  if (MUT === 'samefactagain') swap("    on conflict (company_entity_id, source_key, record_id, digest) do nothing\n    returning id into v_id;", "    on conflict (company_entity_id, source_key, record_id, digest) do update set created_at = now()\n    returning id into v_id;");
+  if (MUT === 'nosupersede') swap("    update public.silo_bg_work w set status = 'superseded', superseded_at = now()", "    update public.silo_bg_work w set superseded_at = now()");
+  if (MUT === 'samefactagain') swap("    if v_last is not distinct from v_digest then return null; end if;", '');
   if (MUT === 'samefactagain') swap("      if v_old = v_digest then return null; end if;", "      null;");
+  if (MUT === 'historicaldigest') swap("     order by e.seq desc limit 1;\n    -- A replay", "       and e.digest = v_digest\n     order by e.seq desc limit 1;\n    -- A replay");
+  if (MUT === 'stalefinish') swap("  if v_e.status = 'superseded'\n     or exists", "  if false\n     and exists");
+  if (MUT === 'capafterlimit') { swap("       and public.silo_bg_budget_left(e.company_entity_id) > 0\n", ''); swap("    if v_left <= 0 then continue; end if;", "    if v_left <= 0 then v_taken := v_taken + 1; continue; end if;"); }
+  if (MUT === 'fanout') swap("             limit v_left) x;", ") x;");
+  if (MUT === 'claimsuncounted') swap("             and e.claimed_at >= now() - interval '15 minutes'\n", "             and false\n");
   if (MUT === 'forgedclaim') swap("               and g.user_id = (select auth.uid())\n", '');
   return sql;
 }
@@ -143,7 +153,7 @@ let grant1;
 
 test('A  applies twice; RLS on; no direct writes; runner calls closed to people', async () => {
   await asOwner();
-  for (const t of ['silo_delegate_grants', 'silo_delegate_tools', 'silo_bg_sources', 'silo_bg_events', 'silo_bg_work']) {
+  for (const t of ['silo_delegate_grants', 'silo_delegate_tools', 'silo_bg_sources', 'silo_bg_events', 'silo_bg_work', 'silo_today_next_steps']) {
     assert.equal((await one('select relrowsecurity r from pg_class where oid = $1::regclass', ['public.' + t])).r, true, t);
     for (const p of ['insert', 'update', 'delete'])
       assert.equal((await one('select has_table_privilege($1, $2, $3) h', ['authenticated', 'public.' + t, p])).h, false, `${t} ${p}`);
@@ -290,6 +300,87 @@ test('I  a delegate claim names only that person\'s own live grant', async () =>
   assert.equal((await one('select public.active_company_id() c')).c, null, 'U3 carrying U1\'s grant id gets nothing');
   await as(U3);
   assert.equal((await one('select public.active_company_id() c')).c, B, 'an ordinary session is unchanged');
+});
+
+// Two more workspaces: C (two people, a small cap) and D (one person).
+const C = '33333333-3333-3333-3333-333333333333';
+const D = '44444444-4444-4444-4444-444444444444';
+const UC1 = 'aaaaaaaa-0000-4000-8000-0000000000c1';
+const UC2 = 'aaaaaaaa-0000-4000-8000-0000000000c2';
+const UD = 'aaaaaaaa-0000-4000-8000-0000000000d1';
+const POC1 = 'cccccccc-0000-4000-8000-0000000000c1';
+const POC2 = 'cccccccc-0000-4000-8000-0000000000c2';
+const POD = 'cccccccc-0000-4000-8000-0000000000d1';
+const claimAll = async (n = 10) => { await asRunner(); return all('select * from public.silo_bg_claim($1)', [n]); };
+const prep = async (g, e, h) => { await asRunner(); return (await one("select public.silo_bg_prepare($1, $2, $3, null, '[]'::jsonb, null) r", [g, e, h])).r; };
+const grantFor = {};
+
+test('K  setup: two more workspaces with live grants', async () => {
+  await asOwner();
+  await db.query("insert into public.entities values ($1, '{\"today_background_per_day\": \"0\"}'), ($2, '{}')", [C, D]);
+  await db.query('insert into public.profiles values ($1, $3, true), ($2, $3, true), ($4, $5, true)', [UC1, UC2, C, UD, D]);
+  await db.query("insert into public.entity_memberships values ($1, $2, 'admin'), ($1, $3, 'member'), ($4, $5, 'admin')", [C, UC1, UC2, D, UD]);
+  // Drain anything earlier tests left open, so only these workspaces queue.
+  await db.exec("update public.silo_bg_events set status = 'done' where status in ('new', 'claimed')");
+  for (const u of [UC1, UC2, UD]) { await as(u); grantFor[u] = (await one('select public.silo_delegate_grant_start(14) r')).r.id; }
+});
+
+test('L  a capped workspace never fills the batch; the next one is served', async () => {
+  await asOwner();
+  await db.query("insert into public.po_headers (id, po_name, req_ship_date, status, company_entity_id) values ($1, 'C-1', date '2026-12-01', 'Draft', $2)", [POC1, C]);
+  await db.query("insert into public.po_headers (id, po_name, req_ship_date, status, company_entity_id) values ($1, 'D-1', date '2026-12-01', 'Draft', $2)", [POD, D]);
+  const got = await claimAll(1);
+  assert.deepEqual(got.map((r) => r.record_id), [POD], 'C has nothing left today, so D (behind it) is claimed');
+  assert.equal(await prep(grantFor[UD], got[0].event_id, 'D-1 drafted'), 'prepared');
+});
+
+test('M  one slot left is one person, and a running claim holds its slot', async () => {
+  await asOwner();
+  await db.query("update public.entities set meta = '{\"today_background_per_day\": \"1\"}' where id = $1", [C]);
+  const first = await claimAll();
+  assert.equal(first.length, 1, 'two people in C, one slot: one of them');
+  assert.equal(first[0].grant_id, grantFor[UC1], 'the earliest grant');
+  await asOwner();
+  await db.query("insert into public.po_headers (id, po_name, req_ship_date, status, company_entity_id) values ($1, 'C-2', date '2026-12-01', 'Draft', $2)", [POC2, C]);
+  assert.equal((await claimAll()).length, 0, 'the slot is held while the first look runs, so the second event waits');
+  assert.equal(await prep(grantFor[UC1], first[0].event_id, 'C-1 drafted'), 'prepared');
+  await asOwner();
+  assert.equal((await one('select status from public.silo_bg_events where id = $1', [first[0].event_id])).status, 'new', 'UC2 is still owed it: back in the queue');
+  assert.equal((await claimAll()).length, 0, 'and the cap holds for the rest of the day');
+});
+
+test('N  A, then B, then A again: B is retired and A is looked at afresh; a late look cannot restore', async () => {
+  const set = async (st) => { await asOwner(); await db.query('update public.po_headers set status = $1 where id = $2', [st, POD]); };
+  const current = async () => { await asOwner(); return all("select headline from public.silo_bg_work where record_id = $1 and status = 'ready'", [POD]); };
+  const count = async () => { await asOwner(); return (await one('select count(*)::int n from public.silo_bg_events where record_id = $1', [POD])).n; };
+  // A is 'Draft' (prepared in L).
+  await set('Draft');
+  assert.equal(await count(), 1, 'A, A: a replay');
+  await set('Sent to Factory');
+  assert.equal(await count(), 2, 'A to B: a new fact');
+  assert.deepEqual(await current(), [], 'the A card is retired at once');
+  let c = await claimAll();
+  assert.equal(await prep(grantFor[UD], c[0].event_id, 'B sent'), 'prepared');
+  await set('Draft');
+  assert.equal(await count(), 3, 'B back to A: a new occurrence, not a replay of the first A');
+  assert.deepEqual(await current(), [], 'the B card is retired');
+  c = await claimAll();
+  assert.equal(c.length, 1, 'A is looked at afresh');
+  const lateEvent = c[0].event_id;
+  await set('Sent to Factory');
+  assert.equal(await prep(grantFor[UD], lateEvent, 'A again (late)'), 'superseded', 'the look at A finished after the record moved on');
+  assert.deepEqual(await current(), [], 'nothing stale came back');
+  c = await claimAll();
+  assert.equal(await prep(grantFor[UD], c[0].event_id, 'B again'), 'prepared');
+  assert.deepEqual((await current()).map((r) => r.headline), ['B again'], 'exactly one current card');
+});
+
+test('O  quiet-day next steps are declared reads: readable, never writable, each with the company bound', async () => {
+  await as(U1);
+  const rows = await all('select step_key, query from public.silo_today_next_steps order by slot');
+  assert.deepEqual(rows.map((r) => r.step_key), ['launch.pos_to_place', 'po.past_ship_date']);
+  assert.ok(rows.every((r) => r.query.includes('{{company}}')));
+  assert.ok(await refused("insert into public.silo_today_next_steps (step_key, query) values ('x.y', 'select 1 where {{company}} is null')"), 'a person cannot add one');
 });
 
 test('J  the verify fragment answers OK', async () => {

@@ -59,7 +59,7 @@
   ];
 
   var S = {
-    prep: [], prepSel: null, grant: null, prepOff: true, bgSources: {},
+    prep: [], steps: [], prepSel: null, grant: null, prepOff: true, bgSources: {},
     db: null, company: null, root: null, functionsUrl: '',
     checks: [], checksAll: [], offers: [], mutes: [], watch: {}, menu: null, entries: {}, types: {}, caps: [], marks: [], cards: {},
     history: [], drafts: {}, userId: null, anonKey: '', readAt: null, linking: false,
@@ -2028,6 +2028,22 @@
       .eq('status', 'ready').order('created_at', { ascending: false }).limit(8);
     S.prep = !w.error && Array.isArray(w.data) ? w.data : [];
   }
+  /* A quiet Today's next steps from the workspace's own records: each declared
+   * read returns a row or nothing, so no row means no step. */
+  async function loadSteps() {
+    var d = await S.db.from('silo_today_next_steps').select('step_key, company_entity_id, area_key, query, slot').eq('active', true);
+    if (d.error || !Array.isArray(d.data)) { S.steps = []; return; }
+    var by = {};
+    d.data.forEach(function (x) { if (!by[x.step_key] || x.company_entity_id) by[x.step_key] = x; });
+    var list = Object.keys(by).map(function (k) { return by[k]; }).sort(function (a, b) { return (a.slot || 0) - (b.slot || 0); });
+    var got = await Promise.all(list.map(function (x) {
+      return readOnly(fill(x.query)).then(function (r) {
+        var row = !r.error && Array.isArray(r.data) ? r.data[0] : null;
+        return row && row.title && row.question ? { key: x.step_key, title: String(row.title), question: String(row.question) } : null;
+      }).catch(function () { return null; });
+    }));
+    S.steps = got.filter(Boolean);
+  }
   function prepById(id) { return S.prep.filter(function (w) { return w.id === id; })[0] || null; }
   function prepHref(w) {
     var src = S.bgSources[w.source_key];
@@ -2071,7 +2087,7 @@
   /* A quiet Today offers one or two of these as next steps: what SILO found,
    * each opening its evidence here and its record in a new tab. */
   function prepNext() {
-    if (!S.prep.length) return null;
+    if (!S.prep.length && !S.steps.length) return null;
     var box = el('div', 'tc-prep-next');
     box.setAttribute('data-prep-next', '');
     S.prep.slice(0, 2).forEach(function (w) {
@@ -2083,6 +2099,17 @@
       r.appendChild(b);
       var href = prepHref(w);
       if (href) r.appendChild(ghost('Open ' + pageName(href) + ' →', null, href));
+      box.appendChild(r);
+    });
+    // Room left: a step from the records themselves. Pressing it asks SILO,
+    // here; it writes nothing.
+    S.steps.slice(0, Math.max(0, 2 - Math.min(2, S.prep.length))).forEach(function (x) {
+      var r = el('div', 'tc-prep-step');
+      var b = el('button', 'tc-prep-step-h', x.title);
+      b.type = 'button';
+      b.setAttribute('data-next-step', x.key);
+      b.addEventListener('click', function () { ask(x.question); });
+      r.appendChild(b);
       box.appendChild(r);
     });
     return box;
@@ -3154,7 +3181,7 @@
     if (S.reading) return;
     S.reading = true;
     try {
-      await Promise.all([runChecks(), runPulses(), runHandoffs(), runKeptAll(), loadPrep().catch(function () { S.prep = []; })].concat(Object.keys(S.loops || {}).map(runLoop)));
+      await Promise.all([runChecks(), runPulses(), runHandoffs(), runKeptAll(), loadPrep().catch(function () { S.prep = []; }), loadSteps().catch(function () { S.steps = []; })].concat(Object.keys(S.loops || {}).map(runLoop)));
       announce();
       render();
       await loadCards();

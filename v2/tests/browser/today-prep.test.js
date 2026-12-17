@@ -12,6 +12,9 @@
  *      is shown
  *   5. stories on the page: what was prepared waits in the foot
  *   6. before the migration there is no switch and no error
+ *   7. nothing prepared, but a launch coming up with POs still to place:
+ *      one step from that record, and pressing it asks SILO here (no write,
+ *      no page change); a workspace with no such record gets no filler
  *
  * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS.
  */
@@ -35,6 +38,12 @@ const MUTATIONS = {
   switchlocal: ['/today-canvas.js', "    var r = on ? await S.db.rpc('silo_delegate_grant_start', { p_days: 14 }) : await S.db.rpc('silo_delegate_grant_stop');", "    var r = null;"],
   // What SILO read is not shown.
   notrace: ['/today-canvas.js', "      box.appendChild(tr);\n      var first", "      var first"],
+  // A quiet day with nothing prepared offers nothing from the records.
+  nosteps: ['/today-canvas.js', "    if (!S.prep.length && !S.steps.length) return null;", "    if (!S.prep.length) return null;"],
+  // A step is offered whether or not its read found anything.
+  stepfiller: ['/today-canvas.js', "        return row && row.title && row.question ?", "        row = row || { title: 'Check purchasing', question: 'Anything?' };\n        return row && row.title && row.question ?"],
+  // Pressing a step opens a page instead of asking here.
+  steplinks: ['/today-canvas.js', "      b.addEventListener('click', function () { ask(x.question); });", "      b.addEventListener('click', function () { location.href = '/v2/launch-calendar.html'; });"],
 };
 const MUT = process.env.TODAY_PREP_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -70,6 +79,12 @@ const BASE = () => ({
   silo_today_watch_mutes: [],
   company_settings: [{ company_entity_id: CO.id, logo_url: null }],
   silo_today_kept: [],
+  silo_today_next_steps: [
+    { step_key: 'launch.pos_to_place', company_entity_id: null, area_key: 'launches', slot: 10, active: true,
+      query: "select 'NEXTLAUNCH' as m from launch_stock_readiness_v where company_entity_id = {{company}}" },
+    { step_key: 'po.past_ship_date', company_entity_id: null, area_key: 'purchasing', slot: 20, active: true,
+      query: "select 'NEXTPO' as m from po_headers where company_entity_id = {{company}}" },
+  ],
   silo_delegate_grants: [{ id: 'g1', expires_at: FAR, revoked_at: null, created_at: new Date().toISOString() }],
   silo_bg_sources: [
     { source_key: 'po', label: 'Purchase order', open_href: '/v2/po-builder.html?po_id={{id}}' },
@@ -94,6 +109,10 @@ const ANSWERS = (args) => {
   if (s.includes('COSTCHK') && window.__COST_LOUD__) {
     return [{ sku: 'BAG-1', net_sales: 18453, headline: 'SILO has a cost for 60% of last week\'s sales.', stake_usd: 226998,
       stake_label: '$226,998 without a cost', as_of: new Date().toISOString(), records: [], watch: '1282|60', open_href: '/v2/product-margin.html' }];
+  }
+  if (s.includes('NEXTLAUNCH') && window.__LAUNCH_SOON__) {
+    return [{ title: 'Open Spring drop and check which POs still need placing',
+      question: 'For the launch "Spring drop" on Jan 10 (launch id L-1): which of its products still have no placed PO, and which should be placed first?', record_id: 'L-1' }];
   }
   return [];
 };
@@ -202,6 +221,35 @@ const shot = async (page, name) => { if (process.env.TODAY_PREP_SHOTS) {
     R.eq(await p6.$eval('[data-bg-toggle]', (t) => t.hidden), true);
     R.eq(await p6.locator('[data-prep-next], [data-prep-focus]').count(), 0);
     await p6.close();
+
+    // ── 7: nothing prepared; a step from the records ─────────────────
+    R.test('nothing prepared, a launch coming up: one step from it, and pressing it asks SILO here', async () => {});
+    const none = BASE(); none.silo_bg_work = [];
+    const p7 = await suite.open('/v2/today.html', none, { cachedCompany: CO, ready: READY, rpc: RPC,
+      edge: { 'silo-chat': { body: { answer: 'Two products on Spring drop have no PO yet.' } } } });
+    await p7.addInitScript(() => { window.__LAUNCH_SOON__ = true; });
+    await p7.reload();
+    await until(p7, () => !!document.querySelector('[data-prep-next]'));
+    R.eq(await p7.locator('[data-prep-next] [data-next-step]').count(), 1, 'one step: only the read that found a row');
+    R.has(await text(p7, '[data-next-step="launch.pos_to_place"]'), 'Open Spring drop and check which POs still need placing');
+    await shot(p7, 'quiet-context');
+    const navs = [];
+    p7.on('request', (r) => { if (r.isNavigationRequest() && r.frame() === p7.mainFrame()) navs.push(r.url()); });
+    await press(p7, '[data-next-step="launch.pos_to_place"]');
+    await until(p7, () => (window.__EDGE_CALLS__ || []).some((c) => c.name === 'silo-chat'));
+    const sent = await p7.evaluate(() => { const c = window.__EDGE_CALLS__.filter((x) => x.name === 'silo-chat')[0]; return c.body.history[c.body.history.length - 1].content; });
+    R.has(sent, 'For the launch "Spring drop" on Jan 10 (launch id L-1)', 'the question carries the launch');
+    await until(p7, () => !!document.querySelector('[data-ask]'));
+    R.eq(navs.length, 0, 'the page stays');
+    R.eq((await p7.evaluate(() => (window.__QUERIES__ || []).filter((q) => ['insert','update','upsert','delete'].includes(q._op)))).length, 0, 'nothing written on the press');
+    await p7.close();
+
+    R.test('nothing prepared and no such record: no step, no filler', async () => {});
+    const p8 = await suite.open('/v2/today.html', none, { cachedCompany: CO, ready: READY, rpc: RPC });
+    await until(p8, READY);
+    await p8.waitForTimeout(400);
+    R.eq(await p8.locator('[data-prep-next]').count(), 0);
+    await p8.close();
   } catch (e) {
     R.ok('suite ran without throwing', false, String((e && e.stack) || e));
   } finally {
