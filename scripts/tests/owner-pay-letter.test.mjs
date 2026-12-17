@@ -152,3 +152,22 @@ assert.equal(ui.SiloPayLetter.benefitsEditorState(wrongYear).medical,'unknown');
 assert.ok(all(mounted).some(el=>el.textContent.includes('employer match is up to 4%')));
 assert.ok(all(mounted).every(el=>el.textContent!=='$1,000.00'));
 console.log('PASS: independent benefits status, no required source field, no match amount, and Cancel resets state');
+
+// Match is an internal scenario, calculated on the saved pay, not a letter line.
+const hourly={...recorded,basis:'hourly',decision:{...recorded.decision,new_base:30.07}};
+const hr=ui.SiloPayLetter.mount(hourly,async()=>hourly);
+const hrRef=all(hr).find(el=>el.tag==='details');
+const hrLetter=all(hr).find(el=>el.className==='opr-letter-page');
+assert.equal(hrRef.open,true);
+assert.ok(all(hrRef).some(el=>el.textContent.includes('$2,501.82')));
+assert.ok(all(hrRef).some(el=>el.textContent.includes('2,080 hours') && el.textContent.includes('$62,545.60')));
+assert.ok(all(hrLetter).every(el=>!el.textContent.includes('$2,501.82')));
+const salaryRef=all(mounted).find(el=>el.tag==='details');
+assert.ok(all(salaryRef).some(el=>el.textContent.includes('$2,060.00')));
+for(const status of ['Not eligible','Not participating']){
+  const ineligible={...hourly,support:hourly.support+'\nLetter 401(k) participation: '+status};
+  const view=ui.SiloPayLetter.mount(ineligible,async()=>ineligible);
+  assert.ok(all(view).every(el=>!el.textContent.includes('Estimated maximum employer 401(k) match')));
+}
+assert.ok(all(ui.SiloPayLetter.mount(p,async()=>p)).some(el=>el.textContent.startsWith('Not ready to print')));
+console.log('PASS: 2,080-hour and salary match estimates stay outside the letter; known exclusions and missing dates show no estimate');
