@@ -9,6 +9,7 @@
 //   pagewrites   finish takes the answer the page sends, not the stored one
 //   otherfinish  finish does not check whose read it is
 //   failcounts   a failed read counts against the cap
+//   stalecounts  a stale read of one's own counts against the cap when tried again
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -19,7 +20,7 @@ const MIGRATION = new URL('../../supabase/migrations/20261217010000_silo_today_r
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_today_reads.sql', import.meta.url);
 
 const MUT = process.env.SILO_TODAY_READS_MUTATION || '';
-const MUTS = ['nocap', 'shared', 'pagewrites', 'otherfinish', 'failcounts'];
+const MUTS = ['nocap', 'shared', 'pagewrites', 'otherfinish', 'failcounts', 'stalecounts'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 function mutate(sql) {
   const swap = (from, to) => {
@@ -33,7 +34,8 @@ function mutate(sql) {
     "   where c.request_id = p_request;");
   if (MUT === 'otherfinish') swap("     where r.id = p_id and r.user_id = v_me and r.company_entity_id = v_co and r.status = 'pending';\n  else",
     "     where r.id = p_id and r.status = 'pending';\n  else");
-  if (MUT === 'failcounts') swap("r.read_on = v_day and r.status <> 'failed';", 'r.read_on = v_day;');
+  if (MUT === 'failcounts') swap("r.read_on = v_day and r.status <> 'failed'\n", 'r.read_on = v_day\n');
+  if (MUT === 'stalecounts') swap('     and not (r.user_id = v_me and r.check_key = p_check and r.watch_digest = p_digest);', ';');
   return sql;
 }
 
@@ -130,6 +132,16 @@ test('E  the cap: N reads a workspace a day; a failed one does not count', async
   assert.equal(capped.state, 'capped');
   assert.equal(capped.cap, 4);
   assert.equal((await claim('cost.costed_share', D1)).state, 'saved', 'a saved read is still shown past the cap');
+});
+
+test('E2 at the cap, a read of one\'s own that never finished can be tried again, in its own slot', async () => {
+  await db.exec('reset role;');
+  await db.query("update public.silo_today_reads set created_at = now() - interval '11 minutes' where check_key = 'purchasing.late'");
+  await as(U1, A);
+  const again = await claim('purchasing.late', D2);
+  assert.equal(again.state, 'go', 'the stale read is claimed again, not capped');
+  assert.equal(again.left, 0);
+  assert.equal((await claim('close.month', D2)).state, 'capped', 'and it took no second slot');
 });
 
 test('F  acted once, remembered for the next day', async () => {

@@ -1811,7 +1811,17 @@
     var act = (Array.isArray(row.actions) ? row.actions : []).filter(function (a) { return a && a.id; })[0];
     if (act) {
       var as = st.act || {};
-      if (as.state === 'done') card.appendChild(el('div', 'tc-done-state', '✓ ' + (as.message || 'Done.')));
+      if (as.state === 'done') {
+        card.appendChild(el('div', 'tc-done-state', '✓ ' + (as.message || 'Done.')));
+        if (as.unnoted) {
+          var nr = el('div', 'tc-row');
+          nr.appendChild(el('span', 'tc-reopened tc-reopened--bad', 'Not kept for tomorrow\'s follow-up'));
+          var nb = ghost('Keep it', async function () { nb.disabled = true; await noteMove(st); render(); });
+          nb.setAttribute('data-read-note', '');
+          nr.appendChild(nb);
+          card.appendChild(nr);
+        }
+      }
       else {
         if (as.state === 'failed') card.appendChild(el('div', 'tc-reopened tc-reopened--bad', 'Not done: ' + as.error));
         card.appendChild(draftSheet(act));
@@ -1888,15 +1898,25 @@
     try {
       var r = await callRun({ action_id: act.id });
       if (!r.ok) throw new Error((r.out && (r.out.message || r.out.error)) || ('SILO answered ' + r.status));
-      st.act = { state: 'done', message: r.out.message || null };
+      st.act = { state: 'done', message: r.out.message || null, label: String(act.title || act.label || 'the move').slice(0, 200) };
       // Remembered for tomorrow's follow-up. The move HAS run: a note that
-      // cannot be saved never turns it back into "Not done".
-      try { await S.db.rpc('silo_today_read_acted', { p_id: st.row.id, p_label: String(act.title || act.label || 'the move').slice(0, 200) }); } catch (e) { /* follow-up only */ }
+      // cannot be saved never turns it back into "Not done", and retrying it
+      // never runs the move again.
+      await noteMove(st);
     } catch (e) {
       st.act = { state: 'failed', error: String((e && e.message) || e) };
     }
     render();
     refresh();
+  }
+  async function noteMove(st) {
+    for (var i = 0; i < 2; i++) {
+      var n = null;
+      try { n = await S.db.rpc('silo_today_read_acted', { p_id: st.row.id, p_label: st.act.label }); } catch (e) { n = { error: e }; }
+      if (n && !n.error) { st.act.unnoted = false; return true; }
+    }
+    st.act.unnoted = true;
+    return false;
   }
   /* The next day: the last move taken from a read before today, what its
    * story said then and says now. Shown at the top of the lead until closed. */

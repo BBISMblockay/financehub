@@ -83,8 +83,12 @@ begin
   select coalesce(nullif(e.meta ->> 'today_reads_per_day', '')::int, 10) into v_cap
     from public.entities e where e.id = v_co;
   v_cap := greatest(0, least(coalesce(v_cap, 10), 200));
+  -- This person's own earlier try at this same story value (a stale pending
+  -- read, or a failed one) is not counted: re-reading it takes its slot back
+  -- rather than a second one.
   select count(*) into v_used from public.silo_today_reads r
-   where r.company_entity_id = v_co and r.read_on = v_day and r.status <> 'failed';
+   where r.company_entity_id = v_co and r.read_on = v_day and r.status <> 'failed'
+     and not (r.user_id = v_me and r.check_key = p_check and r.watch_digest = p_digest);
   if v_used >= v_cap then
     return jsonb_build_object('state', 'capped', 'cap', v_cap);
   end if;

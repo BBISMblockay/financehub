@@ -36,7 +36,9 @@ const MUTATIONS = {
   // Past the cap it asks anyway.
   capignored: ['/today-canvas.js', "    if (c.state === 'capped') { st.state = 'capped'; st.cap = c.cap; render(); return; }\n", ''],
   // The move is not remembered for tomorrow.
-  noacted: ['/today-canvas.js', "      try { await S.db.rpc('silo_today_read_acted', { p_id: st.row.id, p_label: String(act.title || act.label || 'the move').slice(0, 200) }); } catch (e) { /* follow-up only */ }\n", ''],
+  noacted: ['/today-canvas.js', "      await noteMove(st);\n", ''],
+  // A failed note is taken as kept: tomorrow's follow-up silently never comes.
+  notedanyway: ['/today-canvas.js', "      if (n && !n.error) { st.act.unnoted = false; return true; }", "      st.act.unnoted = false; return true;"],
   // The next day does not say what happened.
   nofollow: ['/today-canvas.js', "    if (list[0] === entry) { var fu = followPart(); if (fu) box.appendChild(fu); }\n", ''],
   // Closing the follow-up does not stay closed.
@@ -119,6 +121,7 @@ const FINISH = (args) => {
   return 'done';
 };
 const ACTED = (args) => {
+  if (window.__ACTED_FAIL__ > 0) { window.__ACTED_FAIL__--; return { __error: { code: '57014', message: 'canceling statement due to statement timeout' } }; }
   const r = window.__FIXTURE_TABLES__.silo_today_reads.filter((x) => x.id === args.p_id)[0];
   if (r && !r.acted_at) { r.acted_at = new Date().toISOString(); r.acted_label = args.p_label; }
   return null;
@@ -230,6 +233,24 @@ const shot = async (page, name) => { if (process.env.TODAY_READ_SHOTS) {
     await until(p6, () => !!document.querySelector('[data-read="done"]'));
     R.ok('read on the second try', true);
     await p6.close();
+
+    // ── 6b: the move ran, its note for tomorrow did not save ──────────
+    R.test('a move whose follow-up note cannot be saved stays done, says so, and keeps it on a press without running again', async () => {});
+    const p6b = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC, edge: ENGINE });
+    await p6b.addInitScript(() => { window.__ACTED_FAIL__ = 2; });
+    await p6b.reload();
+    await until(p6b, () => !!document.querySelector('[data-read="done"] [data-read-move]'));
+    await press(p6b, '[data-read] [data-read-move]');
+    await until(p6b, () => !!document.querySelector('[data-read] [data-read-note]'));
+    R.has(await text(p6b, '[data-read]'), 'Unit cost set on 4 lines', 'the move is still done');
+    R.has(await text(p6b, '[data-read]'), 'Not kept for tomorrow');
+    R.eq((await calls(p6b, 'silo_today_read_acted')).length, 2, 'tried twice on its own');
+    await press(p6b, '[data-read] [data-read-note]');
+    await until(p6b, () => !document.querySelector('[data-read] [data-read-note]'));
+    R.eq((await calls(p6b, 'silo_today_read_acted')).length, 3, 'kept on the press');
+    R.ok('remembered for tomorrow', !!(await p6b.evaluate(() => window.__FIXTURE_TABLES__.silo_today_reads.filter((r) => r.acted_at)[0])));
+    R.eq((await p6b.evaluate(() => (window.__EDGE_CALLS__ || []).filter((c) => c.name === 'silo-action-run'))).length, 1, 'the move ran once, never again');
+    await p6b.close();
 
     // ── 7: the next day ───────────────────────────────────────────────
     R.test('the next day opens with the move taken, then and now', async () => {});
