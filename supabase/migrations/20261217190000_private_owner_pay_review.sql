@@ -53,6 +53,21 @@ create table if not exists silo_pay_review.decisions (
   foreign key(cycle_id,person_id) references silo_pay_review.people(cycle_id,id),
   check((choice = 'defer' and new_base is null) or (choice != 'defer' and new_base > 0))
 );
+-- Private append-only decision snapshots; no browser read/write surface.
+create table if not exists silo_pay_review.decision_versions (
+  cycle_id uuid not null,
+  person_id uuid not null,
+  version integer not null check(version > 0),
+  choice text not null check(choice in ('hold','cpi','floor','option','existing','custom','defer')),
+  new_base numeric(12,2),
+  note text not null check(length(note) <= 2000),
+  confirmed_active boolean not null,
+  decided_by uuid not null references auth.users(id),
+  decided_at timestamptz not null,
+  primary key(cycle_id,person_id,version),
+  foreign key(cycle_id,person_id) references silo_pay_review.people(cycle_id,id),
+  check((choice = 'defer' and new_base is null) or (choice != 'defer' and new_base > 0))
+);
 create table if not exists silo_pay_review.events (
   id bigint generated always as identity primary key,
   cycle_id uuid not null references silo_pay_review.cycles(id),
@@ -66,6 +81,7 @@ alter table silo_pay_review.cycles enable row level security;
 alter table silo_pay_review.reviewers enable row level security;
 alter table silo_pay_review.people enable row level security;
 alter table silo_pay_review.decisions enable row level security;
+alter table silo_pay_review.decision_versions enable row level security;
 alter table silo_pay_review.events enable row level security;
 revoke all on all tables in schema silo_pay_review from public, anon, authenticated;
 revoke all on all sequences in schema silo_pay_review from public, anon, authenticated;
@@ -171,6 +187,9 @@ begin
     note=excluded.note,confirmed_active=excluded.confirmed_active,version=old.version+1,
     decided_by=excluded.decided_by,decided_at=excluded.decided_at
   returning * into d;
+  insert into silo_pay_review.decision_versions
+    (cycle_id,person_id,version,choice,new_base,note,confirmed_active,decided_by,decided_at)
+  values(d.cycle_id,d.person_id,d.version,d.choice,d.new_base,d.note,d.confirmed_active,d.decided_by,d.decided_at);
   insert into silo_pay_review.events(cycle_id,person_id,actor_id,event) values(p_cycle,p_person,auth.uid(),'saved');
   return jsonb_build_object('choice',d.choice,'new_base',d.new_base,'note',d.note,'version',d.version,
      'confirmed_active',d.confirmed_active,'at',d.decided_at);

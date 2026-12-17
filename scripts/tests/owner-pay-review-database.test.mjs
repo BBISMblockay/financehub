@@ -69,16 +69,25 @@ try {
  await assert.rejects(()=>open(O),{code:'42501'});await assert.rejects(()=>save(Q),{code:'42501'});
  await assert.rejects(exp,{code:'42501'});await assert.rejects(()=>db.exec('select * from silo_pay_review.people'),{code:'42501'});
  await assert.rejects(()=>save(),{code:'22023'});await assert.rejects(()=>save(P,'custom',true,0,'',81000),{code:'22023'});
- assert.equal((await save(P,'cpi',true)).new_base,82960);
+ assert.equal((await save(P,'cpi',true,0,'First decision')).new_base,82960);
  await assert.rejects(()=>save(P,'hold',false,0),{code:'40001'});
  await as('authenticated',A); assert.equal((await exp()).people[0].decision.version,1);
+ assert.equal((await save(P,'hold',false,1,'Owner review')).version,2);
+ assert.equal((await open()).people[0].decision.note,'Owner review');
+ await assert.rejects(()=>db.exec('select * from silo_pay_review.decision_versions'),{code:'42501'});
  await db.exec('reset role');
- assert.equal(await query("select count(*)::integer as value from silo_pay_review.events"),2);
+ assert.equal(await query("select count(*)::integer as value from silo_pay_review.events"),3);
+ const versions=(await db.query("select version,choice,new_base::float8,note,confirmed_active,decided_by::text,(decided_at is not null) as dated from silo_pay_review.decision_versions order by version")).rows;
+ assert.deepEqual(versions, [
+   {version:1,choice:'cpi',new_base:82960,note:'First decision',confirmed_active:true,decided_by:B,dated:true},
+   {version:2,choice:'hold',new_base:80000,note:'Owner review',confirmed_active:false,decided_by:A,dated:true},
+ ]);
+ assert.equal((await db.query("select count(*)::int as n from silo_pay_review.decisions")).rows[0].n,1);
  await db.exec(`update public.profiles set active_company_id='${OTHER}' where id='${A}'`);
  await as('authenticated',A); await assert.rejects(open,{code:'42501'});
  await db.exec('reset role');
  await db.exec(`update public.profiles set active_company_id='${CO}' where id='${A}'; delete from silo_pay_review.reviewers where user_id='${A}';`);
  await as('authenticated',A); await assert.rejects(open,{code:'42501'});
- await as('authenticated',B); assert.equal((await save(P,'defer',false,1,'Need documentation')).new_base,null);
+ await as('authenticated',B); assert.equal((await save(P,'defer',false,2,'Need documentation')).new_base,null);
  console.log('PASS: replay, anonymous/admin denial, strict MFA, tenant isolation, private table grants, decisions, conflicts, export audit, and revocation.');
 } finally { await db.close(); }
