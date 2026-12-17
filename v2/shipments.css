@@ -481,8 +481,8 @@ table.ship-table {
   max-height: calc(100dvh - 2rem);
   border: 1px solid var(--bcn-border-strong);
   border-radius: 12px;
-  background: var(--bcn-surface, Canvas);
-  color: var(--bcn-text, CanvasText);
+  background: var(--bcn-surface);
+  color: var(--bcn-ink);
   padding: 20px;
 }
 .ship-export-dialog::backdrop { background: rgb(0 0 0 / .45); }
