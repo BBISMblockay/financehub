@@ -83,3 +83,11 @@
   .opr-person-heading { min-height: 42px; padding-left: 51px; }
   .opr-person-head .opr-person-name .bcn-avatar { width: 42px; height: 42px; }
 }
+
+.opr-performance-pdf { width: min(1050px,calc(100vw - 18px)); height: min(88dvh,920px); max-height: calc(100dvh - 18px); padding: 0; overflow: hidden; color: var(--bcn-ink); background: var(--bcn-surface); border: 1px solid var(--bcn-border-strong); border-radius: var(--bcn-radius); }
+.opr-performance-pdf[open] { display: flex; flex-direction: column; }
+.opr-performance-pdf::backdrop { background: rgba(18,29,42,.58); }
+.opr-performance-pdf-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 9px 12px; border-bottom: 1px solid var(--bcn-border); }
+.opr-performance-pdf-bar h2 { margin: 0 auto 0 0; font-size: 16px; }
+.opr-performance-pdf-status { padding: 12px; }
+.opr-performance-pdf-frame { flex: 1 1 0; width: 100%; min-height: 0; border: 0; }

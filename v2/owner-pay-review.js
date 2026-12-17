@@ -26,6 +26,7 @@
     id('step-up').hidden = true;
     id('content').replaceChildren();
     window.SiloPayLetter?.clear();
+    window.SiloPerformancePdf?.close();
     id('code').value = '';
     text('notice','');
     text('cycle-title','Compensation review');
@@ -316,10 +317,11 @@
       const linkId=await lastFinishedReview(db,activeCompanyId,viewerProfileId,p.name);
       if (!linkId || ticket!==life || !support.isConnected) return;
       const section=node('section',null,'opr-support-section');
-      const link=node('a','Open latest finished review','bcn-btn');
-      link.href='/v2/review-editor.html?id='+encodeURIComponent(linkId);
-      link.target='_blank';
-      link.rel='noopener noreferrer';
+      const link=node('button','Open latest performance review PDF','bcn-btn');
+      link.type='button';
+      link.onclick=()=>{
+        if(ticket===life && support.isConnected)window.SiloPerformancePdf?.open(db,activeCompanyId,linkId,link);
+      };
       section.append(node('h4','Performance review'),link);
       support.append(section);
     } catch (_) { /* optional: don't make compensation depend on review lookup */ }
