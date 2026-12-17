@@ -15,15 +15,15 @@
     if(item.shell.open)item.shell.close();
     item.shell.replaceChildren();item.shell.remove();
   }
-  async function readFinished(client, companyId, reviewId) {
-    if(!uuid.test(companyId)||!uuid.test(reviewId))return null;
+  async function readReview(client, companyId, reviewId, status='finished') {
+    if(!uuid.test(companyId)||!uuid.test(reviewId)||!['draft','finished'].includes(status))return null;
     const q=await client.from('reviews')
       .select('id,employee_id,template_id,period_label,status,employee_response,employee_signed_name,employee_signed_at,employees(name,job_title),review_templates(title,description)')
-      .eq('company_entity_id',companyId).eq('id',reviewId).eq('status','finished').maybeSingle();
+      .eq('company_entity_id',companyId).eq('id',reviewId).eq('status',status).maybeSingle();
     const r=q.data;
-    if(q.error||!r||r.status!=='finished'||!r.employees?.name)return null;
-    // Read only employee-visible review content under the viewer's existing
-    // RLS. Never retrieve manager private notes or employee email tokens.
+    if(q.error||!r||r.status!==status||!r.employees?.name)return null;
+    // Read only review document fields under the viewer's existing RLS.
+    // Never retrieve manager private notes or employee email tokens.
     const [questions,answers,goals]=await Promise.all([
       client.from('review_template_questions').select('id,label,kind,position').eq('template_id',r.template_id).order('position'),
       client.from('review_answers').select('question_id,value').eq('review_id',r.id),
@@ -54,7 +54,8 @@
     const r=data.review, out=[];
     function add(text,kind='body'){if(text)out.push({text,kind});}
     add('SILO / CONFIDENTIAL','small');
-    add('Finished performance review','title');
+    add(r.status==='draft'?'Draft performance review':'Finished performance review','title');
+    if(r.status==='draft')add('Not completed. This draft may change.','small');
     add(r.employees.name,'heading');
     add([r.employees.job_title,r.period_label,r.review_templates?.title].filter(Boolean).join(' | '));
     add(r.review_templates?.description);
@@ -70,9 +71,11 @@
       else add('No answer recorded.');
     }
     if(!renderedGoals && data.goals.length){add('Review goals','heading');goals();}
-    add('Employee acknowledgment','heading');
-    add(r.employee_response || 'No comments recorded.');
-    add([r.employee_signed_name?'Signed by '+r.employee_signed_name:'',formatDate(r.employee_signed_at)].filter(Boolean).join(' | '));
+    if(r.status==='finished'){
+      add('Employee acknowledgment','heading');
+      add(r.employee_response || 'No comments recorded.');
+      add([r.employee_signed_name?'Signed by '+r.employee_signed_name:'',formatDate(r.employee_signed_at)].filter(Boolean).join(' | '));
+    }
     return out;
   }
   function wrap(ctx,text,max) {
@@ -92,7 +95,7 @@
     }
     return lines;
   }
-  async function renderPages(lines) {
+  async function renderPages(lines, draft=false) {
     const pages=[];let canvas, ctx, y;
     const W=1224,H=1584,left=126,right=W-126,bottom=H-112, top=100, white='#ffffff';
     function next() {
@@ -102,6 +105,7 @@
       ctx.fillStyle=white;ctx.fillRect(0,0,W,H);ctx.textBaseline='top';y=top;
       pages.push(canvas);
       ctx.font='19px system-ui';ctx.fillStyle='#526079';ctx.fillText(String(pages.length),right-24,H-68);
+      if(draft){ctx.font='bold 19px system-ui';ctx.fillStyle='#78350f';ctx.fillText('DRAFT / NOT COMPLETED',left,H-68);}
     }
     next();
     for(const block of lines) {
@@ -148,15 +152,16 @@
     put('trailer\n<< /Size '+offsets.length+' /Root 1 0 R >>\nstartxref\n'+start+'\n%%EOF\n');
     return new Blob(parts,{type:'application/pdf'});
   }
-  async function open(client,company,id,trigger) {
+  async function open(client,company,id,trigger,reviewStatus='finished') {
     close();
     const shell=el('dialog',null,'opr-performance-pdf');
     if(typeof shell.showModal!=='function')return;
     const item={shell,url:null};active=item;
     const bar=el('div',null,'opr-performance-pdf-bar');
-    const label=el('h2','Finished performance review PDF');label.id='opr-performance-pdf-title';
+    const title=reviewStatus==='draft'?'Draft performance review PDF':'Finished performance review PDF';
+    const label=el('h2',title);label.id='opr-performance-pdf-title';
     shell.setAttribute('aria-labelledby',label.id);
-    const save=el('a','Download PDF','bcn-btn');save.hidden=true;save.download='Performance review.pdf';
+    const save=el('a','Download PDF','bcn-btn');save.hidden=true;save.download=reviewStatus==='draft'?'Draft performance review.pdf':'Performance review.pdf';
     const exit=el('button','Close','bcn-btn');exit.type='button';exit.onclick=close;
     const status=el('p','Preparing PDF…','opr-performance-pdf-status');status.setAttribute('role','status');
     bar.append(label,save,exit);shell.append(bar,status);
@@ -164,18 +169,18 @@
     shell.addEventListener('close',()=>{if(active===item)close();trigger?.focus();});
     shell.showModal();
     try {
-      const data=await readFinished(client,company,id);
+      const data=await readReview(client,company,id,reviewStatus);
       if(active!==item)return;
-      if(!data){status.textContent='The finished review is unavailable for this session.';return;}
-      const pages=await renderPages(documentLines(data));
+      if(!data){status.textContent='This review is no longer available. Reopen the person to check its status.';return;}
+      const pages=await renderPages(documentLines(data),data.review.status==='draft');
       if(active!==item)return;
       item.url=URL.createObjectURL(packPdf(pages));
       const frame=el('iframe',null,'opr-performance-pdf-frame');
-      frame.title='Finished performance review PDF';
+      frame.title=title;
       frame.src=item.url;
       save.href=item.url;save.hidden=false;
       shell.append(frame);status.hidden=true;
     } catch (_) {if(active===item)status.textContent='The PDF could not be prepared. No review was changed.';}
   }
-  window.SiloPerformancePdf={open,close,readFinished,documentLines,packPdf,renderPages};
+  window.SiloPerformancePdf={open,close,readReview,documentLines,packPdf,renderPages};
 })();
