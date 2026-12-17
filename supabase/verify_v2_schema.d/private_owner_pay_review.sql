@@ -3,6 +3,8 @@ select 'Owner pay review API is private and registered' as check_name,
      or to_regclass('silo_pay_review.people') is null
      or to_regclass('silo_pay_review.decision_versions') is null
      or to_regclass('silo_pay_review.letter_benefit_edits') is null
+     or to_regclass('silo_pay_review.medical_rates') is null
+     or to_regprocedure('public.owner_pay_review_letter_medical_rates(uuid)') is null
      or to_regprocedure('public.owner_pay_review_save_letter_benefits(uuid,uuid,integer,text,text,numeric,integer,numeric,text)') is null
      or to_regprocedure('public.owner_pay_review_open(uuid)') is null
      or to_regprocedure('public.owner_pay_review_save(uuid,uuid,text,numeric,text,boolean,integer)') is null
@@ -12,10 +14,12 @@ select 'Owner pay review API is private and registered' as check_name,
      or has_function_privilege('anon','public.owner_pay_review_save_letter_benefits(uuid,uuid,integer,text,text,numeric,integer,numeric,text)','execute')
      or not has_function_privilege('authenticated','public.owner_pay_review_save_letter_benefits(uuid,uuid,integer,text,text,numeric,integer,numeric,text)','execute')
      or has_table_privilege('authenticated','silo_pay_review.letter_benefit_edits','select,insert,update,delete')
+     or has_function_privilege('anon','public.owner_pay_review_letter_medical_rates(uuid)','execute')
+     or has_table_privilege('authenticated','silo_pay_review.medical_rates','select,insert,update,delete')
      or has_function_privilege('anon','public.owner_pay_review_open(uuid)','execute')
      or has_function_privilege('anon','public.owner_pay_review_save(uuid,uuid,text,numeric,text,boolean,integer)','execute')
      or has_function_privilege('anon','public.owner_pay_review_export(uuid)','execute')
      or (select count(*) from pg_class c join pg_namespace n on n.oid=c.relnamespace
-         where n.nspname='silo_pay_review' and c.relkind='r' and c.relrowsecurity) <> 7
+         where n.nspname='silo_pay_review' and c.relkind='r' and c.relrowsecurity) <> 8
      then 'CRITICAL: owner review boundary mismatch'
    else 'OK' end as status;

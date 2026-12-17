@@ -140,7 +140,7 @@
 .opr-person-controls { flex-shrink: 0; }
 .opr-person-nav .bcn-btn { min-height: 36px; border-color: var(--bcn-band-hi); color: var(--bcn-band-ink); }
 .opr-person-nav .bcn-btn:not(:disabled):hover { background: var(--bcn-band-hi); }
-.opr-frame--person .opr-support { background: var(--bcn-surface); }
+.opr-frame--person .opr-support { background: var(--bcn-sunken); }
 .opr-frame--person .opr-support-facts, .opr-frame--person .opr-support-section p { font-size: 13px; line-height: 1.45; }
 .opr-frame--person .opr-support h4 { font-size: 13px; }
 .opr-frame--person .opr-support-source { font-size: 12px; overflow-wrap: anywhere; }
@@ -151,7 +151,7 @@
   .opr-frame--person > .bcn-header { padding-block: 6px; }
   .opr-frame--person > .bcn-header h1 { font-size: clamp(20px,2vw,24px); }
   .opr-frame--person .opr-person-head { padding-block: 7px; }
-  .opr-frame--person .opr-review-grid { grid-template-columns: minmax(245px,.7fr) minmax(0,1.6fr); }
+  .opr-frame--person .opr-review-grid { grid-template-columns: minmax(280px,1fr) minmax(0,1.2fr); }
   .opr-frame--person .opr-decision, .opr-frame--person .opr-support { padding: 10px 14px; }
   .opr-frame--person .opr-support-section { padding-block: 7px; }
 }

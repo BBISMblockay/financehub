@@ -41,16 +41,23 @@
 .opr-benefits-editor .opr-letter-fields { margin-inline: 0; padding: 2px 9px; border: 1px solid var(--bcn-border); min-width: 0; }
 .opr-benefits-editor .bcn-field { width: 100%; }
 
-/* Letter inputs belong with supporting evidence, not under the pay decision. */
-.opr-support .opr-benefits-editor {
-  grid-column: 1/-1; margin-block-start: 10px; padding: 0; background: var(--bcn-surface);
-  border: 1px solid var(--bcn-border-strong); border-radius: var(--bcn-radius);
-}
-.opr-support .opr-benefits-editor > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; }
-.opr-support .opr-benefits-editor > summary > span:first-child::before { content: "▸"; margin-inline-end: 7px; }
-.opr-support .opr-benefits-editor[open] > summary > span:first-child::before { content: "▾"; }
-.opr-benefits-state { font-size: 12px; font-weight: 600; color: var(--bcn-ink-2); }
-.opr-support .opr-benefits-editor > form { padding: 8px 12px 12px; border-top: 1px solid var(--bcn-border); }
-.opr-benefits-editor p[role=status] { margin-block: 0 6px; }
+
+/* A compact status stays in Decision. Editing takes no permanent panel space. */
+.opr-benefits-inline { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 8px 10px; background: var(--bcn-surface); }
+.opr-benefits-inline strong { display: block; }
+.opr-benefits-state { font-size: 12px; color: var(--bcn-ink-2); }
+.opr-benefits-dialog { width: min(560px,calc(100vw - 28px)); max-height: calc(100dvh - 28px); box-sizing: border-box; padding: 18px; color: var(--bcn-ink); background: var(--bcn-surface); border: 1px solid var(--bcn-border-strong); border-radius: var(--bcn-radius); }
+.opr-benefits-dialog::backdrop { background: rgba(18,29,42,.52); }
+.opr-benefits-dialog h3 { margin: 0 0 6px; font-size: 18px; }
+.opr-benefits-dialog p { margin-block: 0 10px; }
+.opr-benefits-choice { border: 0; padding: 0; margin: 0 0 10px; min-width: 0; }
+.opr-benefits-choice legend { padding: 0 0 5px; font-weight: 650; }
+.opr-benefits-radios { display: flex; gap: 8px; flex-wrap: wrap; }
+.opr-benefits-radios label { display: flex; align-items: center; gap: 6px; padding: 7px 10px; border: 1px solid var(--bcn-border-strong); border-radius: var(--bcn-radius-sm); cursor: pointer; }
+.opr-benefits-radios label:has(input:checked) { background: var(--bcn-bg); border-color: var(--bcn-accent); }
+.opr-benefits-radios input { margin: 0; accent-color: var(--bcn-accent); }
 .opr-benefits-pair { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 0 12px; }
+.opr-benefits-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
 @media (max-width: 520px) { .opr-benefits-pair { grid-template-columns: minmax(0,1fr); } }
+
+.opr-catalog-premium { display: block; padding: 7px 0; font-weight: 700; }
