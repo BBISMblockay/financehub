@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>SILO Today · concept</title>
+<style>
+:root{color-scheme:light;--paper:#f6f5ef;--ink:#202923;--muted:#516056;--line:#d4d9cf;--panel:#fffef9;--green:#164735;--mint:#e4eee1;font:15px/1.5 system-ui,sans-serif}
+*{box-sizing:border-box}body{margin:0;background:var(--paper);color:var(--ink)}header,main{width:min(1130px,calc(100% - 40px));margin:auto}header{display:flex;justify-content:space-between;align-items:center;gap:12px;border-bottom:1px solid var(--line);padding:18px 0}.logo{font-weight:900;letter-spacing:.18em}.sample,.eyebrow{font-size:.73rem;letter-spacing:.12em;text-transform:uppercase;font-weight:750;color:var(--muted)}h1,h2,p{margin:0}h1{font:500 clamp(3rem,7vw,5.2rem)/1 Georgia,serif;letter-spacing:-.06em}h2{font:500 clamp(1.8rem,4vw,3.2rem)/1.05 Georgia,serif;letter-spacing:-.04em;margin:8px 0 12px}.mast{display:flex;justify-content:space-between;align-items:end;padding:34px 0 22px;gap:12px}.ready{margin-top:9px;color:var(--muted)}details{border:1px solid var(--line);border-radius:8px;padding:10px 13px;background:var(--panel)}summary{cursor:pointer;font-weight:650}.ring{padding:10px;display:flex;align-items:center;gap:12px}.ring svg{flex:none}.grid{display:grid;grid-template-columns:230px minmax(0,1fr);gap:22px}.queue{display:flex;flex-direction:column;gap:8px}.queue button{text-align:left;width:100%;padding:12px}.queue button[aria-pressed=true]{background:var(--mint);border-color:var(--green)}.queue small{display:block;margin-top:3px;color:var(--muted)}button{cursor:pointer;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:7px;font:inherit;padding:8px 12px}button:hover{border-color:var(--green)}button:focus-visible,summary:focus-visible{outline:3px solid #3e7758;outline-offset:2px}.work{background:var(--panel);border:1px solid var(--line);border-radius:13px;padding:clamp(16px,3vw,28px);box-shadow:0 12px 30px #222c2410;min-width:0}.label{color:var(--green);font-weight:700}.story{max-width:62ch}.evidence{margin-top:18px}table{width:100%;border-collapse:collapse;margin-top:8px;text-align:left;table-layout:fixed}th,td{padding:7px 3px;border-bottom:1px solid var(--line);overflow-wrap:anywhere}th{color:var(--muted);font-size:.78rem}blockquote{border-left:2px solid #799287;margin:12px 0 4px;padding-left:10px;color:var(--muted)}.next{margin-top:16px;border-top:1px solid var(--line);padding-top:14px}.primary{background:var(--green);color:white;margin-top:10px}.primary:disabled{cursor:default;opacity:.7}.ask{margin:18px 0 30px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;border-top:1px solid var(--line);padding-top:14px}.ask span{color:var(--muted)}.note{color:var(--muted);margin-top:8px;font-size:.9rem}
+@media(max-width:680px){header,main{width:calc(100% - 28px)}.grid{grid-template-columns:1fr;gap:12px}.queue{display:grid;grid-template-columns:1fr 1fr}.queue>.eyebrow{grid-column:1/-1}.mast{align-items:start;flex-direction:column;padding:19px 0 13px}details{width:100%}}
+</style>
+<header><div class="logo">SILO / WORKSPACE</div><div class="sample">Test Company · simulated</div></header>
+<main>
+<div class="mast"><div><div class="eyebrow">Work prepared before opening</div><h1>Today</h1><p class="ready">One decision ready. One investigation ready.</p></div>
+<details id="breaks"><summary>Breaks · 1 watching</summary><div class="ring"><svg width="42" height="42" viewBox="0 0 42 42" aria-hidden="true"><circle cx="21" cy="21" r="16" fill="none" stroke="#d4d9cf" stroke-width="5"/><circle cx="21" cy="21" r="16" fill="none" stroke="#164735" stroke-width="5" stroke-dasharray="24 77" transform="rotate(-90 21 21)"/></svg><span>Inbound timing · Watching</span></div></details></div>
+<div class="grid"><nav class="queue" aria-label="Prepared work"><div class="eyebrow">From your tools</div><button type="button" data-item="po" aria-pressed="true"><strong>Delivery date moved</strong><small>Gmail · Decision ready</small></button><button type="button" data-item="linear" aria-pressed="false"><strong>Launch handoff blocked</strong><small>Linear · Evidence ready</small></button></nav>
+<article class="work" id="work"><div class="eyebrow" id="byline"></div><h2 id="title"></h2><p class="story" id="summary"></p>
+<details class="evidence" open><summary>Evidence SILO pulled</summary><table><thead><tr id="cols"></tr></thead><tbody id="rows"></tbody></table><blockquote id="source"></blockquote></details>
+<section class="next"><div class="label" id="next-label"></div><p id="next"></p><button class="primary" id="approve" type="button" hidden>Approve demo change</button><p class="note" id="receipt" role="status"></p></section></article></div>
+<div class="ask"><strong>Ask SILO</strong><button id="ask" type="button">Why this one?</button><span role="status" id="answer"></span></div>
+</main>
+<script>
+'use strict';
+// The renderer consumes the same prepared-work shape for both fixtures. No page-open job, network, or live actions.
+const prepared = {
+ po:{source:'Gmail + SILO purchasing · Prepared 8:07 AM',title:'A vendor moved delivery to Friday.',summary:'I matched one open PO to the vendor’s message. The other PO wasn’t named, so I left it alone.',cols:['Record','Current','Proposed'],rows:[['PO-1042','Wed, Dec 16','Fri, Dec 18'],['PO-1043','Thu, Dec 17','Unchanged']],evidence:'Sample vendor email · 7:54 AM: “PO-1042 will arrive Friday instead of Wednesday.”',next:'Update the expected delivery date on PO-1042 only.',action:{capability:'update_po_expected_date',record:'PO-1042'},why:'The email named PO-1042, and the vendor matched the open PO. PO-1043 was not mentioned.'},
+ linear:{source:'Linear + SILO launch records · Prepared 8:13 AM',title:'The spring launch handoff is blocked.',summary:'I checked the linked launch. Creative is ready; the final packaging proof is the blocker.',cols:['Evidence','State','What’s next'],rows:[['LAUNCH-41','Blocked','Packaging proof'],['Spring launch','In review','Creative approved']],evidence:'Sample Linear update · 8:01 AM: “Waiting on final packaging proof; creative is approved.”',next:'Ask the launch owner to confirm the proof ETA before moving the launch date.',action:null,why:'The Linear update names the packaging proof, not creative. No approved action is available for this sample.'}
+};
+const done = new Set();
+let key = 'po';
+const get = id => document.getElementById(id);
+function row(values,tag){return values.map(value=>{const e=document.createElement(tag);if(tag==='th')e.scope='col';e.textContent=value;return e})}
+function render(){
+ const item=prepared[key];
+ for(const [id,value] of Object.entries({byline:item.source,title:item.title,summary:item.summary,source:item.evidence,next:item.next,'next-label':item.action?'Ready for approval':'Suggested next step'})) get(id).textContent=value;
+ get('cols').replaceChildren(...row(item.cols,'th'));
+ get('rows').replaceChildren(...item.rows.map(values=>{const e=document.createElement('tr');e.append(...row(values,'td'));return e}));
+ get('approve').hidden=!item.action;get('approve').disabled=done.has(key);
+ get('receipt').textContent=done.has(key)?'Demo receipt · PO-1042 · Dec 18 · no real change made':item.action?'Simulation only. No real PO is changed.':'No action is connected for this suggestion.';
+ get('answer').textContent='';
+ document.querySelectorAll('[data-item]').forEach(e=>e.setAttribute('aria-pressed',String(e.dataset.item===key)));
+}
+document.querySelectorAll('[data-item]').forEach(e=>e.addEventListener('click',()=>{key=e.dataset.item;render()}));
+get('approve').addEventListener('click',()=>{if(prepared[key].action&&!done.has(key)){done.add(key);render()}});
+get('ask').addEventListener('click',()=>{get('answer').textContent=prepared[key].why});
+render();
+</script>
+</html>
