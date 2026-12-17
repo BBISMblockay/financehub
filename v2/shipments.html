@@ -27,6 +27,7 @@
         <div class="bcn-header-actions">
           <button id="btnRefresh" class="bcn-btn bcn-btn--ghost" type="button">Refresh</button>
           <button id="btnExport" class="bcn-btn bcn-btn--ghost" type="button">Export shipments</button>
+          <button id="btnIncomingExport" class="bcn-btn bcn-btn--ghost" type="button" disabled>Incoming shipments CSV</button>
           <button id="btnExportBookings" class="bcn-btn bcn-btn--ghost" type="button" disabled>Export bookings</button>
           <button id="btnNewShipment" class="bcn-btn bcn-btn--ghost" type="button">New shipment</button>
           <button id="btnNewBooking" class="bcn-btn bcn-btn--dark" type="button">New booking</button>
@@ -110,6 +111,27 @@
       <button class="bcn-btn bcn-btn--primary" id="btnCreateShipment" type="button" hidden>Add shipment</button>
     </div>
   </aside>
+
+  <dialog class="ship-export-dialog" id="incomingExportDialog" aria-labelledby="incomingExportTitle">
+    <form method="dialog">
+      <h2 id="incomingExportTitle">Incoming shipments CSV</h2>
+      <div class="ship-export-filters">
+        <label>Scope<select class="bcn-field" id="incoming-scope"><option value="open">Open incoming</option><option value="all">All POs</option><option value="production">Production</option><option value="arriving">Arriving</option></select></label>
+        <label>Factory<select class="bcn-field" id="incoming-factory"><option value="">All factories</option></select></label>
+        <label>PO status<select class="bcn-field" id="incoming-poStatus"><option value="">All PO statuses</option></select></label>
+        <label>Date bucket<select class="bcn-field" id="incoming-bucket"><option value="">All date buckets</option></select></label>
+        <label>Shipment status<select class="bcn-field" id="incoming-shipmentStatus"><option value="">All shipment statuses</option></select></label>
+        <label>Arrival from<input class="bcn-field" type="date" id="incoming-from"></label>
+        <label>Arrival to<input class="bcn-field" type="date" id="incoming-to"></label>
+        <label>Search<input class="bcn-field" type="search" id="incoming-search"></label>
+      </div>
+      <p id="incomingExportStatus" role="status" aria-live="polite"></p>
+      <div class="ship-export-actions">
+        <button class="bcn-btn bcn-btn--ghost" value="close">Close</button>
+        <button class="bcn-btn bcn-btn--primary" id="downloadIncomingCsv" type="button" disabled>Download CSV</button>
+      </div>
+    </form>
+  </dialog>
 
   <script>
     const SUPABASE_URL = window.__SILO_CONFIG__?.SUPABASE_URL || window.SUPABASE_URL || '';
@@ -1117,6 +1139,202 @@
       URL.revokeObjectURL(a.href);
     }
 
+    function rowHaystack(row){
+      return [
+        row.po_name,
+        row.factory_name,
+        row.status,
+        row.date_bucket,
+        row.product_type,
+        row.product_title,
+        row.variant_title,
+        row.sku,
+        row.upc
+      ].join(' ').toLowerCase();
+    }
+    function shipmentQuantities(assignments){
+      let units = 0, unknown = false, inferred = false;
+      const products = assignments.map(({ assignment, line }) => {
+        const value = assignment.qty ?? line?.qty;
+        const missing = value == null || value === '' || !Number.isFinite(Number(value));
+        if(missing) unknown = true;
+        else units += Number(value);
+        const defaulted = assignment.qty == null && !missing;
+        if(defaulted) inferred = true;
+        return {
+          label: line ? [line.product_title, line.variant_title, line.sku].filter(Boolean).join(' · ') || 'Untitled line' : 'Line details unavailable',
+          qty: missing ? null : Number(value),
+          basis: missing ? 'unknown' : defaulted ? 'full PO line default' : 'assigned',
+        };
+      });
+      return { products, units: !assignments.length || unknown ? null : units,
+        quantityBasis: !assignments.length ? 'unassigned' : unknown ? 'unknown' : inferred ? 'includes full PO line defaults' : 'assigned', inferred };
+    }
+    function shipmentCsvValue(value){
+      let text = String(value ?? '');
+      // Quoting alone does not prevent spreadsheet formulas. Keep numeric values numeric.
+      if(typeof value === 'string' && /^(?:\s*[=+@-]|[\t\r\n])/.test(text)) text = "'" + text;
+      return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
+    }
+    function incomingCsvRows(rows){
+      return rows.map(({ shipment: s, po, assignments, products, units, quantityBasis, inferred }) => {
+        const eff = effectiveDates(s);
+        return {
+          shipment_id: s.id, po_id: po.id, po_name: po.po_name, factory: po.factory_name,
+          po_status: po.status, po_planned_arrival: po.expected_arrival_date,
+          po_current_eta: po.current_eta, po_arrival_variance_days: po.arrival_variance_days,
+          po_shipments_say: po.arrival_state,
+          booking_ref: eff.booking?.booking_ref ?? '', forwarder: eff.booking?.forwarder ?? '',
+          booking_mode: eff.booking?.mode ?? '',
+          container_ref: eff.booking?.container_ref ?? s.container_ref ?? '',
+          booking_po_count: eff.booking?.po_count ?? '',
+          shipment_status: s.shipment_status, carrier: s.carrier, tracking_number: s.tracking_number,
+          ship_date: s.ship_date, eta: s.eta, received_date: s.received_date,
+          effective_ship_date: eff.etd, effective_eta: eff.eta, effective_received: eff.arrived,
+          dates_from: eff.fromBooking ? 'booking' : 'shipment',
+          assigned_lines: assignments.length,
+          assigned_products: products.map(p => p.label).join(' | '),
+          assignment_quantities: products.map(p => `${p.qty ?? 'unknown'} (${p.basis})`).join(' | '),
+          units, quantity_basis: quantityBasis, includes_inferred_quantities: inferred ? 'yes' : 'no', notes: s.notes,
+        };
+      });
+    }
+
+    const INCOMING_OPEN = new Set([
+      'Approved',
+      'Sent to Factory',
+      'Confirmed',
+      'In Production',
+      'Shipped',
+      'In Transit',
+      'Partially Received'
+    ]);
+
+    const INCOMING_PRODUCTION = new Set([
+      'Sent to Factory',
+      'Confirmed',
+      'In Production',
+      'Shipped',
+      'In Transit',
+      'Partially Received'
+    ]);
+
+    // Preserve the old report grain (one shipment per row); do not derive this
+    // file from the visible freight table or its latest-300 PO lookup.
+    let incomingSnapshot = null;
+    let incomingResult = [];
+    let incomingRequest = 0;
+    const incomingField = (name) => el(`incoming-${name}`);
+    function incomingRows({ pos, poLines }) {
+      const q = incomingField('search').value.trim().toLowerCase();
+      const scope = incomingField('scope').value;
+      const factory = incomingField('factory').value;
+      const poStatus = incomingField('poStatus').value;
+      const bucket = incomingField('bucket').value;
+      const status = incomingField('shipmentStatus').value;
+      const from = incomingField('from').value;
+      const to = incomingField('to').value;
+      const eligible = new Map(pos.filter((po) => {
+        const date = po.effective_arrival_date || po.expected_arrival_date || '';
+        return (!factory || po.factory_name === factory)
+          && (!poStatus || po.status === poStatus)
+          && (!bucket || po.date_bucket === bucket)
+          && (!from || (date && date >= from))
+          && (!to || (date && date <= to))
+          && (scope === 'all' || (scope === 'open' && INCOMING_OPEN.has(po.status))
+            || (scope === 'production' && INCOMING_PRODUCTION.has(po.status))
+            || (scope === 'arriving' && date));
+      }).map((po) => [String(po.id), po]));
+      const lines = new Map(poLines.map((line) => [String(line.po_line_id), line]));
+      const byShipment = new Map();
+      for (const assignment of state.shipmentLines) {
+        const id = String(assignment.shipment_id);
+        if (!byShipment.has(id)) byShipment.set(id, []);
+        byShipment.get(id).push(assignment);
+      }
+      return state.shipments.flatMap((shipment) => {
+        const po = eligible.get(String(shipment.po_header_id));
+        if (!po || (status && (shipment.shipment_status || 'Unspecified') !== status)) return [];
+        const assignments = (byShipment.get(String(shipment.id)) || []).map((assignment) => {
+          const candidate = lines.get(String(assignment.po_line_id));
+          const line = candidate && String(candidate.po_header_id) === String(po.id) ? candidate : null;
+          return { assignment, line };
+        });
+        const b = bookingById(shipment.booking_id);
+        const hay = [shipment.carrier, shipment.tracking_number, shipment.shipment_status, shipment.notes,
+          shipment.container_ref, b?.booking_ref, b?.forwarder, b?.container_ref].join(' ').toLowerCase();
+        if (q && !rowHaystack(po).includes(q) && !hay.includes(q)
+          && !assignments.some(({ line }) => line && rowHaystack(line).includes(q))) return [];
+        return [{ shipment, po, assignments, ...shipmentQuantities(assignments) }];
+      });
+    }
+
+    function updateIncomingExport() {
+      if (!incomingSnapshot) return;
+      incomingResult = incomingRows(incomingSnapshot);
+      el('downloadIncomingCsv').disabled = !incomingResult.length;
+      el('incomingExportStatus').textContent = `${incomingResult.length} matching shipments`;
+    }
+
+    function incomingOptions(name, values) {
+      const select = incomingField(name);
+      const last = select.value;
+      select.replaceChildren(select.options[0],
+        ...[...new Set(values.filter(Boolean))].sort().map((value) => new Option(value, value)));
+      select.value = [...select.options].some((option) => option.value === last) ? last : '';
+    }
+
+    async function openIncomingExport() {
+      const dialog = el('incomingExportDialog');
+      dialog.showModal();
+      const request = ++incomingRequest;
+      incomingSnapshot = null;
+      incomingResult = [];
+      el('downloadIncomingCsv').disabled = true;
+      el('incomingExportStatus').textContent = 'Loading…';
+      try {
+        // These security-invoker views have no company column. Shipments,
+        // assignments and bookings are already scoped by loadAll; the ID
+        // joins below never export a PO unrelated to an in-scope shipment.
+        const [pos, poLines] = await Promise.all([
+          sb.from('v_po_incoming_summary').select('*')
+            .order('effective_arrival_date', { ascending: true, nullsFirst: false })
+            .order('po_created_at', { ascending: false }),
+          sb.from('v_po_incoming_lines').select('*')
+            .order('expected_arrival_date', { ascending: true, nullsFirst: false })
+            .order('po_created_at', { ascending: false }),
+        ]);
+        if (!dialog.open || request !== incomingRequest) return;
+        if (pos.error || poLines.error) throw pos.error || poLines.error;
+        incomingSnapshot = { pos: pos.data || [], poLines: (poLines.data || []).filter((line) => line.po_line_id) };
+        incomingOptions('factory', incomingSnapshot.pos.map((po) => po.factory_name));
+        incomingOptions('poStatus', incomingSnapshot.pos.map((po) => po.status));
+        incomingOptions('bucket', incomingSnapshot.pos.map((po) => po.date_bucket));
+        incomingOptions('shipmentStatus', [...SHIPMENT_STATUSES, ...state.shipments.map((ship) => ship.shipment_status || 'Unspecified')]);
+        updateIncomingExport();
+      } catch (error) {
+        if (!dialog.open || request !== incomingRequest) return;
+        console.error(error);
+        el('incomingExportStatus').textContent = 'Could not load the incoming shipments report. Close and try again.';
+      }
+    }
+
+    el('btnIncomingExport').addEventListener('click', openIncomingExport);
+    el('incomingExportDialog').addEventListener('input', updateIncomingExport);
+    el('downloadIncomingCsv').addEventListener('click', () => {
+      if (!incomingSnapshot) return;
+      const rows = incomingCsvRows(incomingResult);
+      if (!rows.length) return;
+      const headers = Object.keys(rows[0]);
+      const csv = [headers.join(','), ...rows.map((row) => headers.map((h) => shipmentCsvValue(row[h])).join(','))].join('\n');
+      const url = URL.createObjectURL(new Blob([csv], { type: 'text/csv;charset=utf-8;' }));
+      const link = Object.assign(document.createElement('a'), { href: url, download: 'incoming-shipments.csv' });
+      document.body.append(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    });
+
     async function boot() {
       try {
         const { data: { session } } = await sb.auth.getSession();
@@ -1142,6 +1360,8 @@
 
       try { await loadAll(); }
       catch (e) { console.error(e); setStatus(e.message || 'Could not load shipments', 'neg'); return; }
+
+      el('btnIncomingExport').disabled = false;
 
       /* Deep link: ?receipt=<draft id> is the link an AI connection hands the
          person, and PO Report forwards its own old link here. It opens that

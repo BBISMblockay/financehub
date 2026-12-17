@@ -45,10 +45,11 @@ deleted; the workflow runs the two new suites in their place.
 The freight page keeps a separate **Export bookings** action — one row per booking, with and
 without shipments, the original column names, unaffected by the shipment filters — and its search
 matches an assigned product's title, variant and SKU, scoped to the same PO, and a loose shipment's
-own container reference. **Not kept**: the old CSV's PO-scope filters. PO Report's export narrowed
-freight by factory, date bucket and arrival window; the freight page filters by scope, status and
-search instead. If that narrowing is wanted it belongs on the freight page, not as half a retired
-tab left behind on PO Report.
+own container reference. The freight header also has **Incoming shipments CSV**, which keeps the existing
+`incoming-shipments.csv` filename and columns, one row per shipment, and the original PO scope,
+factory, date bucket, inclusive arrival window, shipment status and search controls. It loads
+the incoming PO views on demand rather than using the freight table's latest-PO lookup, and
+does not change either of the other exports.
 
 One pre-existing hole went with the step card: PO Report rendered a connected app's stored
 `source_url` straight into an `href` with no scheme check. The new page's `safeUrl` admits only

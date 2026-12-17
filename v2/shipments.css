@@ -475,3 +475,23 @@ table.ship-table {
 
 /* A unit figure inferred from the PO line rather than counted. */
 .ship-inferred { color: var(--bcn-ink-3); margin-left: 1px; cursor: help; }
+
+.ship-export-dialog {
+  width: min(38rem, calc(100% - 2rem));
+  max-height: calc(100dvh - 2rem);
+  border: 1px solid var(--bcn-border-strong);
+  border-radius: 12px;
+  background: var(--bcn-surface, Canvas);
+  color: var(--bcn-text, CanvasText);
+  padding: 20px;
+}
+.ship-export-dialog::backdrop { background: rgb(0 0 0 / .45); }
+.ship-export-dialog h2 { margin: 0 0 16px; font-size: 1.1rem; }
+.ship-export-filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 10px 14px;
+}
+.ship-export-filters label { display: grid; gap: 4px; min-width: 0; }
+.ship-export-filters .bcn-field { min-width: 0; width: 100%; }
+.ship-export-actions { display: flex; justify-content: flex-end; gap: 8px; }

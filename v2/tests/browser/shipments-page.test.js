@@ -42,6 +42,9 @@ const MUTATIONS = {
   search: [PAGE, 's.carrier, s.tracking_number, s.notes,', 's.notes,'],
   searchassigned: [PAGE, 'const assignedMatches = matchingAssignedLines(q);', 'const assignedMatches = new Map();'],
   searchloosecontainer: [PAGE, 's.notes, s.container_ref,', 's.notes,'],
+  incomingdate: [PAGE, 'date >= from', 'date > from'],
+  incomingsamespo: [PAGE, 'candidate && String(candidate.po_header_id) === String(po.id)', 'candidate'],
+  incomingfilename: [PAGE, "download: 'incoming-shipments.csv'", "download: 'different.csv'"],
   bookingcsv: [PAGE, "const rows = state.bookings;\n      if (!rows.length) return;", "const rows = [];\n      if (!rows.length) return;"],
   statusfilter: [PAGE, 'if (state.status && st !== state.status) return false;', ''],
   csvsafety: [PAGE, "const safe = /^(?:\\s*[=+@-]|[\\t\\r\\n])/.test(s) ? `'${s}` : s;", 'const safe = s;'],
@@ -470,6 +473,78 @@ const grabCsv = (p, button = 'btnExport') => p.evaluate((buttonId) => {
 
     r.ok('the page threw nothing throughout', errors.length === 0, JSON.stringify(errors));
     await page.close();
+
+    console.log('\n-- the exact old incoming CSV is preserved on the freight page --');
+    const legacy = tables();
+    const base = { factory_name: 'Incotexco', date_bucket: 'Fall', status: 'Sent to Factory' };
+    legacy.v_po_incoming_summary = [
+      { ...base, id: 'pA', po_name: 'Incotexco-480', expected_arrival_date: '2026-09-18',
+        current_eta: '2026-11-06', effective_arrival_date: '2026-11-06', arrival_variance_days: 49, arrival_state: 'booked' },
+      { ...base, id: 'pB', po_name: 'Incotexco-486', expected_arrival_date: '2026-07-30',
+        current_eta: '2026-11-06', effective_arrival_date: '2026-11-06', arrival_variance_days: 99, arrival_state: 'booked' },
+      { ...base, id: 'pC', po_name: 'Creytex-325', status: 'Received', expected_arrival_date: '2026-07-01',
+        current_eta: '2026-11-20', effective_arrival_date: '2026-11-20', arrival_variance_days: 142, arrival_state: 'in_transit' },
+      { id: 'wrong-scope', po_name: 'Other PO', factory_name: 'Other Factory', date_bucket: 'Spring', status: 'Draft' },
+    ];
+    legacy.v_po_incoming_lines = ['pA', 'pB', 'pC'].map((id, i) => ({
+      po_header_id: id, po_line_id: 'l' + i, product_title: 'Tee ' + i, sku: 'TEE-' + i, qty: 100,
+    }));
+    // No participating PO is in the current freight table's limited PO
+    // lookup. The legacy export must get its rows from the incoming views.
+    legacy.v_po_header_summary = [];
+    legacy.incoming_shipments = [
+      ship('sA', 'pA', 'Not Shipped', { booking_id: 'b1', carrier: 'Ship Co', tracking_number: null, ship_date: '2026-10-28', eta: null, notes: '=DO_NOT_RUN' }),
+      ship('sB', 'pB', 'Not Shipped', { booking_id: 'b1', carrier: null, tracking_number: null, ship_date: '2026-10-29', eta: null }),
+      ship('sC', 'pC', 'In Transit', { container_ref: 'LOOSE-7', carrier: null, tracking_number: null, ship_date: '2026-10-15', eta: '2026-11-20', received_date: '2026-11-19' }),
+    ];
+    legacy.incoming_shipment_lines = [
+      { id: 'aA', shipment_id: 'sA', po_line_id: 'l0', qty: null, company_entity_id: CO },
+      { id: 'aB', shipment_id: 'sB', po_line_id: 'l1', qty: 23, company_entity_id: CO },
+      { id: 'aX', shipment_id: 'sB', po_line_id: 'l0', qty: null, company_entity_id: CO },
+    ];
+    legacy.v_shipment_booking_summary = [booking('b1', 'BK-1042', {
+      forwarder: 'Flexport', container_ref: 'MSKU7654321', etd: '2026-10-29',
+      eta: '2026-11-06', ata: '2026-11-02', effective_eta: '2026-11-02',
+    })];
+    const csvPage = await suite.open(PAGE, legacy, {
+      rpc: RPC, ready: () => !document.querySelector('#btnIncomingExport').disabled,
+    });
+    await csvPage.click('#btnIncomingExport');
+    await csvPage.waitForFunction(() => !document.querySelector('#downloadIncomingCsv').disabled);
+    const header = 'shipment_id,po_id,po_name,factory,po_status,po_planned_arrival,po_current_eta,po_arrival_variance_days,po_shipments_say,booking_ref,forwarder,booking_mode,container_ref,booking_po_count,shipment_status,carrier,tracking_number,ship_date,eta,received_date,effective_ship_date,effective_eta,effective_received,dates_from,assigned_lines,assigned_products,assignment_quantities,units,quantity_basis,includes_inferred_quantities,notes';
+    const bookedInferred = "sA,pA,Incotexco-480,Incotexco,Sent to Factory,2026-09-18,2026-11-06,49,booked,BK-1042,Flexport,Ocean,MSKU7654321,2,Not Shipped,Ship Co,,2026-10-28,,,2026-10-29,2026-11-02,2026-11-02,booking,1,Tee 0 · TEE-0,100 (full PO line default),100,includes full PO line defaults,yes,'=DO_NOT_RUN";
+    const bookedUnknown = 'sB,pB,Incotexco-486,Incotexco,Sent to Factory,2026-07-30,2026-11-06,99,booked,BK-1042,Flexport,Ocean,MSKU7654321,2,Not Shipped,,,2026-10-29,,,2026-10-29,2026-11-02,2026-11-02,booking,2,Tee 1 · TEE-1 | Line details unavailable,23 (assigned) | unknown (unknown),,unknown,no,';
+    const loose = 'sC,pC,Creytex-325,Incotexco,Received,2026-07-01,2026-11-20,142,in_transit,,,,LOOSE-7,,In Transit,,,2026-10-15,2026-11-20,2026-11-19,2026-10-15,2026-11-20,2026-11-19,shipment,0,,,,unassigned,no,';
+    const expected = (...rows) => [header, ...rows].join('\n');
+
+    const legacyCsv = () => grabCsv(csvPage, 'downloadIncomingCsv');
+    r.ok('the default Open incoming preserves the old shipment grain and exact bytes',
+      await legacyCsv() === expected(bookedInferred, bookedUnknown));
+    await csvPage.selectOption('#incoming-scope', 'all');
+    r.ok('all rows preserve dates, formula guard, unknown and unassigned quantities exactly',
+      await legacyCsv() === expected(bookedInferred, bookedUnknown, loose));
+    await csvPage.selectOption('#incoming-shipmentStatus', 'In Transit');
+    r.ok('shipment status matches exactly and only inside this export', await legacyCsv() === expected(loose));
+    await csvPage.selectOption('#incoming-shipmentStatus', '');
+    await csvPage.selectOption('#incoming-poStatus', 'Sent to Factory');
+    r.ok('PO status is a separate filter', await legacyCsv() === expected(bookedInferred, bookedUnknown));
+    await csvPage.selectOption('#incoming-poStatus', '');
+    await csvPage.selectOption('#incoming-factory', 'Other Factory');
+    r.ok('factory filter excludes unmatched freight', await csvPage.locator('#downloadIncomingCsv').isDisabled());
+    await csvPage.selectOption('#incoming-factory', 'Incotexco');
+    await csvPage.selectOption('#incoming-bucket', 'Spring');
+    r.ok('the date bucket excludes unmatched freight', await csvPage.locator('#downloadIncomingCsv').isDisabled());
+    await csvPage.selectOption('#incoming-bucket', 'Fall');
+    await csvPage.fill('#incoming-from', '2026-11-06');
+    await csvPage.fill('#incoming-to', '2026-11-06');
+    r.ok('date boundaries are inclusive and use the PO effective arrival',
+      await legacyCsv() === expected(bookedInferred, bookedUnknown));
+    await csvPage.fill('#incoming-search', 'tee-0');
+    r.ok('same-PO product search does not leak into a different shipment', await legacyCsv() === expected(bookedInferred));
+    const downloadEvent = csvPage.waitForEvent('download');
+    await csvPage.click('#downloadIncomingCsv');
+    r.ok('the downloaded filename is unchanged', (await downloadEvent).suggestedFilename() === 'incoming-shipments.csv');
+    await csvPage.close();
 
     console.log('\n-- the ?receipt= link PO Report forwards lands on the delivery --');
     const deep = await suite.open(`${PAGE}?receipt=d1`, tables(), {
