@@ -107,3 +107,13 @@ assert.ok(content.some(text=>text.includes('each pay 50%')));
 assert.ok(content.every(text=>!text.includes('Estimated employer medical share')&&!text.includes('match amount on file')));
 assert.ok(all(mounted).some(el=>el.textContent==='Benefits Participation'));
 console.log('PASS: conditional benefits policy appears without assuming enrollment or inventing amounts');
+
+assert.ok(content.includes('2027 Compensation Letter'));
+assert.ok(content.includes('Base Pay'));
+assert.ok(content.includes('New base pay'));
+assert.ok(content.some(text=>text.includes('Please keep this letter')));
+const hold={...payOnly,decision:{...payOnly.decision,choice:'hold',new_base:payOnly.base}};
+const holdContent=all(ui.SiloPayLetter.mount(hold,async()=>hold)).map(el=>el.textContent);
+assert.ok(holdContent.includes('Base pay (unchanged)'));
+assert.ok(!holdContent.includes('New base pay')&&!holdContent.includes('Previous base pay'));
+console.log('PASS: employee letter copy distinguishes a pay change from unchanged pay');
