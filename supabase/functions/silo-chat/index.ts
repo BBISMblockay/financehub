@@ -210,7 +210,7 @@ import {
   MAX_FIND_RESULTS,
 } from './schema-map-lib.mjs';
 import {
-  buildConnectionsSection, CONNECTION_TOOLS, resolveConnection,
+  buildConnectionsSection, CONNECTION_TOOLS, gmailNeedsRecipient, resolveConnection,
 } from './connections-lib.mjs';
 import { ACTION_INTENT_EXAMPLES, matchActionIntent, matchCardVerdict } from './action-intent-lib.mjs';
 import {
@@ -3104,6 +3104,14 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             continue;
           }
           const args = fitted.arguments;
+          if (gmailNeedsRecipient(label, toolName, args)) {
+            resultContent = JSON.stringify({
+              proposed: false,
+              next_step: 'NO CARD WAS MADE. Gmail needs the full recipient email address. Ask the person for the exact address in one sentence. Do not guess, use the SILO sign-in address, or retry the tool until they answer.',
+            });
+            toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: resultContent });
+            continue;
+          }
           const takenNote = fitted.taken
             .map((t) => (t.only ? `${argumentNoun(t.argument)}: ${t.to} (the only one)` : `${argumentNoun(t.argument)}: ${t.to}`))
             .join('; ');
