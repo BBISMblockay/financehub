@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 const src=readFileSync(new URL('../../v2/owner-pay-review.js',import.meta.url),'utf8');
 const stop=src.indexOf("  if(!cfg.SUPABASE_URL||!cfg.SUPABASE_ANON_KEY");
 assert.ok(stop>0,'bootstrap seam');
-const api=Function('window','return '+src.slice(0,stop)+"return {supportDetails,nativeAvatarUrl,rosterDepartment,rosterEmployer,performanceReviewStatus,recommendationFor,filterFixtures:(people,basis,dept,employer='')=>{payBasisFilter=basis;departmentFilter=dept;employerFilter=employer;return people.filter(inReviewList);}};})();")({location:{search:''}});
+const api=Function('window','return '+src.slice(0,stop)+"return {supportDetails,marketPresentation,nativeAvatarUrl,rosterDepartment,rosterEmployer,performanceReviewStatus,recommendationFor,filterFixtures:(people,basis,dept,employer='')=>{payBasisFilter=basis;departmentFilter=dept;employerFilter=employer;return people.filter(inReviewList);}};})();")({location:{search:''}});
 
 const a = {
   basis:'salary', base:90000, market_low:50000, market_mid:70000, target:70000,
@@ -132,15 +132,21 @@ assert.equal(draftBlob.type,'application/pdf');
 assert.equal(await draftBlob.slice(0,8).text(),'%PDF-1.4');
 console.log('PASS: draft-only PDF access, no signature display and draft label on every page');
 
-const salary={basis:'salary',base:60000,market_mid:90000,cpi_base:62220,floor_base:65000,option_base:71000,target:90000};
-assert.equal(api.recommendationFor(salary).value,'Not set', 'scenarios and target do not count as recommendations');
-assert.equal(api.recommendationFor({...salary,decision:{new_base:72000,choice:'custom'}}).value,'Not set', 'saved decision is separate');
+const salary={basis:'salary',base:60000,market_low:63000,market_mid:90000,cpi_base:62220,floor_base:62500,option_base:71000,target:90000};
+assert.deepEqual(api.recommendationFor(salary),{value:'$62,500',detail:'Phase 1 · staged move toward market floor'});
+assert.deepEqual(api.recommendationFor({...salary,decision:{new_base:72000,choice:'custom'}}),api.recommendationFor(salary),'saved decision is not used as a suggestion');
 assert.deepEqual(api.recommendationFor({...salary,existing_base:67500}),{value:'$67,500',detail:'Workbook proposal · not approved'});
 assert.equal(api.recommendationFor({basis:'hourly',base:20,existing_base:21.25}).value,'$21.25/hr');
-assert.equal(api.recommendationFor({...salary,existing_base:55000}).value,'Not set','cannot propose a below-base option');
-assert.equal(api.recommendationFor({...salary,existing_base:67500,verify_active:true}).detail,'Confirm active employment first.');
+assert.equal(api.recommendationFor({...salary,existing_base:55000}).value,'$62,500','cannot propose a below-base option');
+assert.equal(api.recommendationFor({...salary,existing_base:67500,verify_active:true}).detail,'If active · Workbook proposal · not approved');
 assert.equal(api.recommendationFor({...salary,existing_base:67500,verify_active:true,decision:{confirmed_active:true}}).value,'$67,500');
-console.log('PASS: recommended comp stays separate from scenarios, decisions and market percentiles');
+assert.deepEqual(api.recommendationFor({...salary,market_low:55000}),{value:'$71,000',detail:'Phase 2 · workbook market adjustment'});
+assert.deepEqual(api.recommendationFor({...salary,target:58000}),{value:'$60,000',detail:'Keep base · at or above market target'});
+assert.deepEqual(api.recommendationFor({...salary,floor_base:64000,option_base:95000}),{value:'$62,220',detail:'CPI only · no staged market adjustment on file'});
+assert.deepEqual(api.recommendationFor({basis:'hourly',base:20,cpi_base:20.74,verify_active:true}),{value:'$20.74/hr',detail:'If active · CPI only · no market target on file'});
+assert.deepEqual(api.recommendationFor({...salary,position:'Store Manager',support:'Market research job title: First-Line Supervisors of Retail Sales Workers (BLS 41-1011)'}),{value:'$62,220',detail:'CPI only · no role-specific market target'});
+assert.equal(api.recommendationFor({basis:'hourly',base:null,cpi_base:22}).value,'Not set');
+console.log('PASS: suggested pay reuses workbook phases, keeps CPI separate, checks activity, and excludes broad-market anchors');
 
 const navFixture=Function('window','document','return '+src.slice(0,stop)+
   'return (rows,selected)=>{review={people:rows};personIndex=selected;return personNavigation();};})();')(
@@ -152,3 +158,26 @@ assert.deepEqual(navFixture(people,0).children.map(b=>[b.textContent,b.disabled]
 assert.deepEqual(navFixture(people,1).children.map(b=>[b.textContent,b.disabled]),[['Previous',false],['Next',true]]);
 assert.ok(src.indexOf("controls.append(node('span',(personIndex+1)")<src.indexOf('drawSupport(p,support);'));
 console.log('PASS: person navigation stays in the header and handles first/last rows');
+
+// Synthetic evidence covers different source shapes without any employee identifiers.
+function retailEvidence(basis, match, title='Store Manager', occupation='First-Line Supervisors of Retail Sales Workers (BLS 41-1011)'){
+  const fixture={basis,position:title,market_low:40000,market_mid:50000,
+    support:'Market research job title: '+occupation+'\nMatch basis: '+match+'\nMarket P75: $60,000\nMarket P90: $78,000'};
+  return {fixture,header:api.marketPresentation(fixture)};
+}
+for(const prefix of ['Posted base range','Posted specialty base range','Posted apparel base range']){
+  const {fixture,header}=retailEvidence('salary',prefix+': $64,000-$74,000/year (Sample apparel store). Cross-check: $81,000-$94,000/year.');
+  assert.deepEqual(header,{broadRetail:true,peerRange:'$64,000–$74,000',peerDetail:'Sample apparel store · per year'});
+  assert.equal(api.supportDetails(fixture).market.find(([p])=>p===50)[1],'$50,000');
+}
+const {header:regional}=retailEvidence('salary','Regional apparel posting: $28.00-$36.00/hr ($58,240-$74,880 annualized at 2,080 regular hours; no overtime).');
+assert.equal(regional.peerRange,'$58,240–$74,880');
+assert.match(regional.peerDetail,/Regional posting/);
+const {header:assistantOnly}=retailEvidence('hourly','Reference only: $27-$29/hr (Sample company, Assistant Store Manager).');
+assert.equal(assistantOnly.peerRange,'Not established');
+assert.equal(assistantOnly.peerDetail,'Assistant-level posting only');
+assert.equal(retailEvidence('salary','Exact role percentile survey','Store Manager','Store Managers, matched specialty survey').header.broadRetail,false);
+assert.equal(api.marketPresentation(a).broadRetail,false);
+assert.match(src,/Broad retail survey percentiles \(BLS\)/);
+assert.match(src,/stat\(strip,'Role-specific median','Not established'\)/);
+console.log('PASS: store-manager postings are distinct from broad survey percentiles, across all evidence shapes');
