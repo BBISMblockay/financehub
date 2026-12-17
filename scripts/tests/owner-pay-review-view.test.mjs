@@ -141,3 +141,14 @@ assert.equal(api.recommendationFor({...salary,existing_base:55000}).value,'Not s
 assert.equal(api.recommendationFor({...salary,existing_base:67500,verify_active:true}).detail,'Confirm active employment first.');
 assert.equal(api.recommendationFor({...salary,existing_base:67500,verify_active:true,decision:{confirmed_active:true}}).value,'$67,500');
 console.log('PASS: recommended comp stays separate from scenarios, decisions and market percentiles');
+
+const navFixture=Function('window','document','return '+src.slice(0,stop)+
+  'return (rows,selected)=>{review={people:rows};personIndex=selected;return personNavigation();};})();')(
+    {location:{search:''}},{createElement(tag){return {tag,children:[],append(...nodes){this.children.push(...nodes);},setAttribute(k,v){this[k]=v;}};}}
+  );
+const people=[{basis:'salary'},{basis:'hourly'}];
+assert.equal(navFixture(people,0)['aria-label'],'Person navigation');
+assert.deepEqual(navFixture(people,0).children.map(b=>[b.textContent,b.disabled]),[['Previous',true],['Next',false]]);
+assert.deepEqual(navFixture(people,1).children.map(b=>[b.textContent,b.disabled]),[['Previous',false],['Next',true]]);
+assert.ok(src.indexOf("controls.append(node('span',(personIndex+1)")<src.indexOf('drawSupport(p,support);'));
+console.log('PASS: person navigation stays in the header and handles first/last rows');
