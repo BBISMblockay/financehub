@@ -73,6 +73,15 @@
     a.append(node('span',label,'bcn-kpi-label'),node('strong',value,'bcn-kpi-value'));
     parent.append(a);
   }
+  function recommendationFor(p) {
+    // Only surface a proposed amount already supplied by the workbook.
+    // Market percentiles, CPI scenarios and saved decisions are different facts.
+    if(p.verify_active && p.decision?.confirmed_active!==true)
+      return {value:'Not set',detail:'Confirm active employment first.'};
+    if(num(p.existing_base) && num(p.base) && p.existing_base>=p.base && p.existing_base>0)
+      return {value:dollars(p.existing_base,p.basis==='hourly'||!Number.isInteger(p.existing_base)?2:0)+(p.basis==='hourly'?'/hr':''),detail:'Workbook proposal · not approved'};
+    return {value:'Not set',detail:'No pay recommendation on file.'};
+  }
   function show() {
     if (!review) return;
     id('show-summary').setAttribute('aria-pressed',String(summary));
@@ -394,8 +403,13 @@
     heading.append(titleWithAvatar(p,'h2'),node('div',[p.position,rosterDepartment(p),rosterEmployer(p),p.location,p.basis==='hourly'?'Hourly':'Salary'].filter(Boolean).join(' · '),'bcn-card-meta'));
     band.append(heading,node('span',(personIndex+1)+' of '+review.people.length,'bcn-card-meta'));
     card.append(band);
-    const strip=node('div',null,'bcn-kpi-band opr-strip');
-    stat(strip,'Current base',money(p,p.base));stat(strip,'Market floor · P25',money(p,p.market_low));stat(strip,'Market median · P50',money(p,p.market_mid));
+    const strip=node('div',null,'bcn-kpi-band opr-strip opr-person-kpis');
+    stat(strip,'Current base',money(p,p.base));
+    const rec=recommendationFor(p), recTile=node('div',null,'bcn-kpi opr-recommended-comp');
+    recTile.append(node('span','Recommended comp','bcn-kpi-label'),
+      node('strong',rec.value,'bcn-kpi-value'),node('span',rec.detail,'opr-muted opr-recommendation-detail'));
+    strip.append(recTile);
+    stat(strip,'Market floor · P25',money(p,p.market_low));stat(strip,'Market median · P50',money(p,p.market_mid));
     card.append(strip);
     const grid=node('div',null,'opr-review-grid');
     const decision=node('div',null,'bcn-card-body opr-decision');

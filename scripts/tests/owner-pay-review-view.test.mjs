@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 const src=readFileSync(new URL('../../v2/owner-pay-review.js',import.meta.url),'utf8');
 const stop=src.indexOf("  if(!cfg.SUPABASE_URL||!cfg.SUPABASE_ANON_KEY");
 assert.ok(stop>0,'bootstrap seam');
-const api=Function('window','return '+src.slice(0,stop)+"return {supportDetails,nativeAvatarUrl,rosterDepartment,rosterEmployer,performanceReviewStatus,filterFixtures:(people,basis,dept,employer='')=>{payBasisFilter=basis;departmentFilter=dept;employerFilter=employer;return people.filter(inReviewList);}};})();")({location:{search:''}});
+const api=Function('window','return '+src.slice(0,stop)+"return {supportDetails,nativeAvatarUrl,rosterDepartment,rosterEmployer,performanceReviewStatus,recommendationFor,filterFixtures:(people,basis,dept,employer='')=>{payBasisFilter=basis;departmentFilter=dept;employerFilter=employer;return people.filter(inReviewList);}};})();")({location:{search:''}});
 
 const a = {
   basis:'salary', base:90000, market_low:50000, market_mid:70000, target:70000,
@@ -131,3 +131,13 @@ const draftBlob=pdf.packPdf(pages);
 assert.equal(draftBlob.type,'application/pdf');
 assert.equal(await draftBlob.slice(0,8).text(),'%PDF-1.4');
 console.log('PASS: draft-only PDF access, no signature display and draft label on every page');
+
+const salary={basis:'salary',base:60000,market_mid:90000,cpi_base:62220,floor_base:65000,option_base:71000,target:90000};
+assert.equal(api.recommendationFor(salary).value,'Not set', 'scenarios and target do not count as recommendations');
+assert.equal(api.recommendationFor({...salary,decision:{new_base:72000,choice:'custom'}}).value,'Not set', 'saved decision is separate');
+assert.deepEqual(api.recommendationFor({...salary,existing_base:67500}),{value:'$67,500',detail:'Workbook proposal · not approved'});
+assert.equal(api.recommendationFor({basis:'hourly',base:20,existing_base:21.25}).value,'$21.25/hr');
+assert.equal(api.recommendationFor({...salary,existing_base:55000}).value,'Not set','cannot propose a below-base option');
+assert.equal(api.recommendationFor({...salary,existing_base:67500,verify_active:true}).detail,'Confirm active employment first.');
+assert.equal(api.recommendationFor({...salary,existing_base:67500,verify_active:true,decision:{confirmed_active:true}}).value,'$67,500');
+console.log('PASS: recommended comp stays separate from scenarios, decisions and market percentiles');
