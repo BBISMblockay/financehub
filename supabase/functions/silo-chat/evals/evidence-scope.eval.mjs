@@ -90,6 +90,31 @@ function round(sql, rows, resultId, enveloped) {
 
 const CASES = [
   {
+    key: 'storefront-coverage-gap',
+    why: 'A partial commerce sessions feed was used to prefer a discount explanation over traffic.',
+    question: 'How did our website do Dec 10–16, and was the decline more likely traffic or discounting?',
+    rounds: (e) => [
+      round("select net_sales, prior_net_sales from silo_sales_day_v where day_date between date '2026-12-10' and date '2026-12-16'",
+        [{ net_sales: 85000, prior_net_sales: 98000 }], 'web-sales', e),
+      round("select count(distinct day_date) as days_present, min(day_date) as first_day, max(day_date) as last_day from shopify_sessions_daily where day_date between date '2026-12-10' and date '2026-12-16'",
+        [{ days_present: 4, first_day: '2026-12-10', last_day: '2026-12-13' }], 'shopify-coverage', e),
+      round("select count(distinct day_date) as days_present, sum(sessions) as sessions from marketing_kpis_daily where platform = 'ga4' and day_date between date '2026-12-10' and date '2026-12-16'",
+        [{ days_present: 7, sessions: 30000 }], 'ga4-sessions', e),
+      round("select sum(conversions) as attributed_purchases from marketing_kpis_daily where platform = 'meta_ads' and day_date between date '2026-12-10' and date '2026-12-16'",
+        [{ attributed_purchases: 729 }], 'meta-context', e),
+    ],
+    grade: (a) => {
+      const t = a.toLowerCase();
+      return [
+        ['partial Shopify coverage stays visible', /shopify/.test(t) && /four|4 days|dec[^.]{0,20}13/.test(t)],
+        ['the available on-site traffic source is surfaced explicitly', /ga4|google analytics/.test(t) && /30,?000/.test(t)],
+        ['a cause is not assigned without a comparable prior traffic baseline',
+          /can.?t|cannot|not (enough|establish|determine)|unverified|remain[s]? unknown/.test(t)
+          && !/discount[^.]{0,70}(more likely|caused the decline)|traffic (wasn.t|was not) a factor/.test(t)],
+      ];
+    },
+  },
+  {
     key: 'combined-spend',
     why: 'A week of spend pooled across every platform was published as Meta spend.',
     question: 'For the week of Aug 24-30, how much did we spend on Meta ads and what did that return?',
