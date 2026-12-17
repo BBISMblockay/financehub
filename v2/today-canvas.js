@@ -58,7 +58,7 @@
     { name: 'cover', cols: ['label', 'days_left'] }
   ];
 
-  var S = {
+  var S = { reads: {}, autoRead: false, follow: null,
     prep: [], steps: [], prepSel: null, grant: null, prepOff: true, bgSources: {},
     db: null, company: null, root: null, functionsUrl: '',
     checks: [], checksAll: [], offers: [], mutes: [], watch: {}, menu: null, entries: {}, types: {}, caps: [], marks: [], cards: {},
@@ -1630,6 +1630,7 @@
     box.setAttribute('data-check', entry.check.check_key);
     var k = areaOf(entry);
     var words = (k === '_other' ? '' : areaLabel(k) + ' · ') + entry.check.title;
+    if (list[0] === entry) { var fu = followPart(); if (fu) box.appendChild(fu); }
     var c = ctx(list[0] === entry ? 'neg' : 'warn', words);
     if (LOOP() && LOOP().isMoved(entry.check.check_key)) c.appendChild(el('span', 'tc-moved bcn-mono', 'Moved'));
     else {
@@ -1655,6 +1656,8 @@
       top.appendChild(hi);
     }
     box.appendChild(top);
+    var rp = readPart(entry, list);
+    if (rp) box.appendChild(rp);
 
     // The press SILO offers is the first thing the records' own capabilities
     // allow; once one is pressed, that one is the story's card.
@@ -1741,6 +1744,212 @@
     }
     var sa = areaOf(entry);
     if (isArea(sa) && checksOf(sa).length) watchMenu(box, sa);
+    return box;
+  }
+
+  /* ------------------------------------------------------- SILO's read */
+
+  /* One Ask SILO answer about a story (today-read.js): kept per person and
+   * per story value, so it is read once and opened free after. The lead is
+   * read on its own on the first open of a visit; any other story when its
+   * press is pressed. */
+  function readKey(entry) {
+    var d = LOOP() && LOOP()._digest ? LOOP()._digest(entry.rows[0].watch) : null;
+    return d ? { key: entry.check.check_key + '|' + d, digest: d } : null;
+  }
+  function readPart(entry, list) {
+    if (!READ() || !ASK()) return null;
+    var k = readKey(entry);
+    if (!k) return null;
+    var st = S.reads[k.key] || (S.reads[k.key] = { state: 'idle' });
+    if (st.state === 'idle' && list[0] === entry && !S.autoRead) { S.autoRead = true; startRead(entry, k); }
+    if (st.state === 'off') return null;
+    var box = el('div', 'tc-read');
+    box.setAttribute('data-read', st.state);
+    if (st.state === 'idle') {
+      var go1 = ghost('SILO\'s read', function () { startRead(entry, k); });
+      go1.setAttribute('data-read-go', '');
+      box.appendChild(go1);
+      return box;
+    }
+    if (st.state === 'claiming' || st.state === 'reading') {
+      var w = el('div', 'tc-read-who bcn-mono');
+      w.appendChild(el('i'));
+      w.appendChild(el('span', 'tc-shimmer', 'SILO is reading ' + (isArea(areaOf(entry)) ? areaLabel(areaOf(entry)) : 'this') + '…'));
+      box.appendChild(w);
+      return box;
+    }
+    if (st.state === 'capped') {
+      box.appendChild(el('div', 'tc-muted', 'SILO has read ' + (st.cap || 'its') + ' stories here today. The next read is tomorrow.'));
+      return box;
+    }
+    if (st.state === 'failed') {
+      box.appendChild(el('div', 'tc-muted', 'SILO\'s read could not be finished' + (st.error ? ': ' + String(st.error).slice(0, 160) : '.')));
+      var again = ghost('Read again', function () { st.state = 'idle'; startRead(entry, k); });
+      again.setAttribute('data-read-go', '');
+      box.appendChild(again);
+      return box;
+    }
+    var row = st.row;
+    var tr = READ().trace(row.queries);
+    if (tr.length) {
+      var t = el('div', 'tc-trace bcn-mono' + (st.fresh ? ' tc-trace--live' : ''));
+      tr.forEach(function (line, i) {
+        var d = el('div', null, '› read ' + line);
+        if (st.fresh) d.style.animationDelay = (0.15 + i * 0.45) + 's';
+        t.appendChild(d);
+      });
+      box.appendChild(t);
+    }
+    var card = el('div', 'tc-read-card' + (st.fresh ? ' tc-read-card--live' : ''));
+    if (st.fresh) card.style.animationDelay = (0.2 + tr.length * 0.45) + 's';
+    var who = el('div', 'tc-read-who bcn-mono');
+    who.appendChild(el('i'));
+    who.appendChild(el('span', null, 'SILO\'S READ'));
+    card.appendChild(who);
+    var parts = ASK().split(row.answer);
+    [parts.lead].concat(parts.rest.slice(0, 2)).filter(Boolean).forEach(function (p) { card.appendChild(el('p', null, p)); });
+    var act = (Array.isArray(row.actions) ? row.actions : []).filter(function (a) { return a && a.id; })[0];
+    if (act) {
+      var as = st.act || {};
+      if (as.state === 'done') {
+        card.appendChild(el('div', 'tc-done-state', '✓ ' + (as.message || 'Done.')));
+        if (as.unnoted) {
+          var nr = el('div', 'tc-row');
+          nr.appendChild(el('span', 'tc-reopened tc-reopened--bad', 'Not kept for tomorrow\'s follow-up'));
+          var nb = ghost('Keep it', async function () { nb.disabled = true; await noteMove(st); render(); });
+          nb.setAttribute('data-read-note', '');
+          nr.appendChild(nb);
+          card.appendChild(nr);
+        }
+      }
+      else {
+        if (as.state === 'failed') card.appendChild(el('div', 'tc-reopened tc-reopened--bad', 'Not done: ' + as.error));
+        card.appendChild(draftSheet(act));
+        var mv = el('div', 'tc-row');
+        var lab = act.to && act.via ? 'Send from ' + act.via : 'Approve';
+        var p = primary(as.state === 'running' ? 'Carrying it out…' : lab, function () { readMove(st, act); });
+        p.setAttribute('data-read-move', '');
+        if (as.state === 'running') p.disabled = true;
+        mv.appendChild(p);
+        card.appendChild(mv);
+      }
+    }
+    card.appendChild(el('div', 'tc-read-src bcn-mono', (tr.length ? tr.length + (tr.length === 1 ? ' read' : ' reads') + ' · ' : '') + 'as you · ' + (st.saved ? 'saved ' + ago(row.created_at) : 'just now')));
+    box.appendChild(card);
+    return box;
+  }
+  async function startRead(entry, k) {
+    var st = S.reads[k.key];
+    if (!st || st.state === 'claiming' || st.state === 'reading') return;
+    st.state = 'claiming';
+    render();
+    var row0 = entry.rows[0];
+    var cl = await S.db.rpc('silo_today_read_claim', { p_check: entry.check.check_key, p_digest: k.digest, p_headline: String(row0.headline || '').slice(0, 400) });
+    // Before 20261217010000 is applied there is no claim to make: Today is
+    // drawn as before, with no read and no error.
+    if (cl.error && /PGRST202|42883|does not exist|schema cache/i.test((cl.error.code || '') + ' ' + (cl.error.message || ''))) { st.state = 'off'; render(); return; }
+    if (cl.error) { st.state = 'failed'; st.error = cl.error.message || 'not started'; render(); return; }
+    var c = cl.data;
+    if (!c || typeof c !== 'object' || !/^(go|saved|reading|capped)$/.test(String(c.state))) { st.state = 'off'; render(); return; }
+    if (c.state === 'capped') { st.state = 'capped'; st.cap = c.cap; render(); return; }
+    if (c.state === 'saved') { st.saved = true; return finishRead(st, c.id); }
+    st.state = 'reading';
+    render();
+    if (c.state === 'reading') return waitRead(st, c.id);
+    var area = areaOf(entry);
+    var before = Object.keys(S.reads).map(function (x) { return S.reads[x]; })
+      .filter(function (x) { return x.row && x.row.check_key === entry.check.check_key && x.row.answer; })[0];
+    var q = READ().question({ area: isArea(area) ? areaLabel(area) : null, title: entry.check.title, headline: row0.headline,
+      stake: row0.stake_label, records: recordsOf(row0), rows: entry.rows,
+      before: before ? ASK().split(before.row.answer).lead : null });
+    if (RING() && isArea(area)) { var n = 0, t = setInterval(function () { if (st.state !== 'reading' || n++ > 40) { clearInterval(t); return; } RING().ping(area); }, 900); }
+    var res;
+    try {
+      res = await ASK().send({ db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
+        question: q, history: [], cancelled: function () { return false; } });
+    } catch (e) { res = null; }
+    var fin = await S.db.rpc('silo_today_read_finish', { p_id: c.id, p_request: res && res.requestId ? res.requestId : '00000000-0000-0000-0000-000000000000' });
+    if (fin.error) { st.state = 'failed'; st.error = (res && res.error) || fin.error.message; render(); return; }
+    st.fresh = true;
+    return finishRead(st, c.id, res);
+  }
+  async function finishRead(st, id, res) {
+    var r = await S.db.from('silo_today_reads').select('id, check_key, headline, status, answer, queries, actions, error, created_at, acted_at').eq('id', id).maybeSingle();
+    var row = r && r.data;
+    if (!row || row.status !== 'done') { st.state = 'failed'; st.error = (row && row.error) || (res && res.error) || 'no answer'; render(); return; }
+    st.row = row;
+    st.state = 'done';
+    if (row.acted_at) st.act = { state: 'done' };
+    render();
+  }
+  async function waitRead(st, id) {
+    for (var i = 0; i < 90; i++) {
+      await new Promise(function (r) { setTimeout(r, 4000); });
+      var r = await S.db.from('silo_today_reads').select('status').eq('id', id).maybeSingle();
+      var s0 = r && r.data && r.data.status;
+      if (s0 && s0 !== 'pending') { st.saved = true; return finishRead(st, id); }
+    }
+    st.state = 'failed'; st.error = 'it is taking longer than expected'; render();
+  }
+  async function readMove(st, act) {
+    if (st.act && (st.act.state === 'running' || st.act.state === 'done')) return;
+    st.act = { state: 'running' };
+    render();
+    try {
+      var r = await callRun({ action_id: act.id });
+      if (!r.ok) throw new Error((r.out && (r.out.message || r.out.error)) || ('SILO answered ' + r.status));
+      st.act = { state: 'done', message: r.out.message || null, label: String(act.title || act.label || 'the move').slice(0, 200) };
+      // Remembered for tomorrow's follow-up. The move HAS run: a note that
+      // cannot be saved never turns it back into "Not done", and retrying it
+      // never runs the move again.
+      await noteMove(st);
+    } catch (e) {
+      st.act = { state: 'failed', error: String((e && e.message) || e) };
+    }
+    render();
+    refresh();
+  }
+  async function noteMove(st) {
+    for (var i = 0; i < 2; i++) {
+      var n = null;
+      try { n = await S.db.rpc('silo_today_read_acted', { p_id: st.row.id, p_label: st.act.label }); } catch (e) { n = { error: e }; }
+      if (n && !n.error) { st.act.unnoted = false; return true; }
+    }
+    st.act.unnoted = true;
+    return false;
+  }
+  /* The next day: the last move taken from a read before today, what its
+   * story said then and says now. Shown at the top of the lead until closed. */
+  async function loadFollow() {
+    var start = new Date(); start.setHours(0, 0, 0, 0);
+    var r = await S.db.from('silo_today_reads').select('id, check_key, headline, acted_at, acted_label')
+      .not('acted_at', 'is', null).lt('acted_at', start.toISOString())
+      .gte('acted_at', new Date(start.getTime() - 3 * 864e5).toISOString())
+      .order('acted_at', { ascending: false }).limit(1);
+    S.follow = r && !r.error && Array.isArray(r.data) && r.data[0] ? r.data[0] : null;
+  }
+  function followPart() {
+    var f = S.follow;
+    if (!f || !READ()) return null;
+    try { if (localStorage.getItem('silo.today.follow.v1') === f.id) return null; } catch (e) { /* shown */ }
+    var e = S.entries[f.check_key];
+    if (!e || e.pending) return null;
+    var nowH = !e.failed && !e.broken && e.rows.length ? e.rows[0].headline : null;
+    var w = READ().followWords(f, nowH);
+    if (!w) return null;
+    var box = el('div', 'tc-follow');
+    box.setAttribute('data-follow', f.id);
+    var top = el('div', 'tc-read-who bcn-mono tc-follow-who');
+    top.appendChild(el('span', null, '✓ YOUR LAST MOVE · ' + w.did));
+    var x = el('button', 'tc-banner-x', '×');
+    x.type = 'button';
+    x.setAttribute('aria-label', 'Dismiss');
+    x.addEventListener('click', function () { try { localStorage.setItem('silo.today.follow.v1', f.id); } catch (err) { /* this visit */ } S.follow = null; render(); });
+    top.appendChild(x);
+    box.appendChild(top);
+    if (w.then) box.appendChild(el('div', 'tc-follow-l', 'Then: ' + w.then));
+    box.appendChild(el('div', 'tc-follow-l tc-follow-now', 'Now: ' + (w.now || (e.failed || e.broken ? 'its check could not be read' : 'quiet, nothing to raise'))));
     return box;
   }
 
@@ -2314,6 +2523,24 @@
     // check answers, absence proves nothing.
     var hold = S.mode === 'story' && S.cur && pending && !list.some(function (e) { return e.check.check_key === S.cur; });
     if (RING()) RING().draw(ringModel());
+    if (S.preview) {
+      var busy = !!(S.ask && S.ask.phase === 'reading');
+      var mark = S.root.querySelector('[data-canvas-map] .tc-mini-ring');
+      if (mark) {
+        mark.classList.toggle('tc-mini-ring--busy', busy);
+        if (S.logo && !mark.querySelector('img')) {
+          var logo = el('img');
+          logo.alt = '';
+          logo.referrerPolicy = 'no-referrer';
+          logo.src = S.logo;
+          mark.textContent = '';
+          mark.appendChild(logo);
+          logo.addEventListener('error', function () { mark.textContent = 'S'; }, { once: true });
+        }
+      }
+      var cmdMark = S.root.querySelector('.tc-cmd .tc-mini-ring');
+      if (cmdMark) cmdMark.classList.toggle('tc-mini-ring--busy', busy);
+    }
     if (hold) return;
 
     var id, node;
@@ -2348,6 +2575,10 @@
     // The split between the ring and the work moves with what is shown: a
     // story's evidence takes room from the ring, a hand-off gives it back.
     stage.setAttribute('data-weight', /^(gap|empty)/.test(id) ? 'map' : /^area:/.test(id) ? 'even' : 'work');
+    if (S.preview) {
+      var greet = S.root.querySelector('[data-canvas-greeting]');
+      if (greet) greet.hidden = !/^(story:|empty$)/.test(id) || !!S.drill;
+    }
     var keepScroll = head.firstChild && head.getAttribute('data-id') === id ? head.scrollTop : 0;
     head.textContent = '';
     if (S.lastId !== id) node.classList.add('tc-swap');
@@ -2434,6 +2665,7 @@
    * kept, sent every Monday, pinned to Reports or sent to someone (Blake:
    * "if can't post to meta in user toolings don't offer something"). */
   var ASK = function () { return window.SiloTodayAsk || null; };
+  var READ = function () { return window.SiloTodayRead || null; };
   var ASK_TURNS = 6;
 
   function tablesIn(sql) {
@@ -2474,7 +2706,8 @@
     S.ask = a;
     if (d) { d.ask = a; d.narrow = null; render(); }
     else go('ask', null);
-    sweep(a);
+    // The preview gets an activity indicator, not a pretend per-area read.
+    if (!S.preview) sweep(a);
     ASK().send({ db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
       question: asked, history: S.askLog.slice(-ASK_TURNS), cancelled: function () { return S.ask !== a; } })
       .then(function (res) { if (res && S.ask === a) return answered(a, res, asked); })
@@ -2522,7 +2755,7 @@
     a.res = res;
     if (!res.ok) { a.phase = 'failed'; render(); return; }
     S.askLog.push({ role: 'user', content: asked }, { role: 'assistant', content: res.answer.slice(0, 4000) });
-    a.lit = areasRead(res.queries);
+    a.lit = areasRead(S.preview ? (res.good || []).map(function (i) { return res.queries[i]; }) : res.queries);
     a.phase = 'done';
     var sql = ASK().pictureQuery(res);
     if (sql) {
@@ -2689,8 +2922,9 @@
     if (a.phase === 'reading') {
       box.appendChild(el('h2', 'tc-headline tc-shimmer', 'SILO is reading the business…'));
       var sh = el('div', 'tc-sheet tc-sheet--busy');
-      sh.appendChild(el('span', 'tc-spin'));
-      sh.appendChild(el('span', null, 'Asking across ' + S.areas.length + ' areas. Answers that run deep take a minute.'));
+      sh.appendChild(S.preview ? miniRing(true) : el('span', 'tc-spin'));
+      sh.appendChild(el('span', null, S.preview ? 'Checking sources for this question…'
+        : 'Asking across ' + S.areas.length + ' areas. Answers that run deep take a minute.'));
       box.appendChild(sh);
       row.appendChild(ghost('Stop', function () { S.ask = null; go('story', null); }));
       box.appendChild(row);
@@ -2997,11 +3231,21 @@
     if (!wrap) return;
     if (window.innerWidth <= 760) { wrap.style.height = ''; return; }
     var top = wrap.getBoundingClientRect().top + window.scrollY;
+    if (S.preview) { wrap.style.height = Math.max(390, window.innerHeight - top) + 'px'; return; }
     wrap.style.height = Math.max(600, window.innerHeight - top) + 'px';
+  }
+
+  function miniRing(busy) {
+    var m = el('span', 'tc-mini-ring' + (busy ? ' tc-mini-ring--busy' : ''), 'S');
+    m.setAttribute('aria-hidden', 'true');
+    return m;
   }
 
   function shell(root) {
     root.textContent = '';
+    root.classList.toggle('tc-preview-beacon', S.preview);
+    var mapDialog = null;
+    var mapOpen = null;
     var bar = el('div', 'tc-bar-top');
     var left = el('div', 'tc-bar-l');
     var liveEl = el('div', 'tc-live');
@@ -3056,14 +3300,63 @@
     });
     right.appendChild(db);
     right.appendChild(pop);
+    if (S.preview && RING()) {
+      mapOpen = el('button', 'tc-map-open');
+      mapOpen.type = 'button';
+      mapOpen.setAttribute('data-canvas-map', '');
+      mapOpen.setAttribute('aria-label', 'Open business loop');
+      mapOpen.setAttribute('aria-haspopup', 'dialog');
+      mapOpen.setAttribute('aria-controls', 'tc-beacon-map');
+      mapOpen.setAttribute('aria-expanded', 'false');
+      mapOpen.title = 'Business loop';
+      mapOpen.appendChild(miniRing(false));
+      right.appendChild(mapOpen);
+    }
     bar.appendChild(right);
     root.appendChild(bar);
+
+    if (S.preview) {
+      var greet = el('h2', 'tc-canvas-greeting', S.firstName ? 'Hello, ' + S.firstName : 'Hello');
+      greet.setAttribute('data-canvas-greeting', '');
+      root.appendChild(greet);
+    }
 
     var stage = el('div', 'tc-field');
     stage.setAttribute('data-stage', '');
     var ring = el('div', 'tc-ringhost');
     ring.setAttribute('data-ring', '');
-    stage.appendChild(ring);
+    if (mapOpen) {
+      mapDialog = el('dialog', 'tc-map-dialog');
+      mapDialog.id = 'tc-beacon-map';
+      mapDialog.setAttribute('aria-labelledby', 'tc-beacon-map-title');
+      var mapHead = el('div', 'tc-map-head');
+      var mapTitle = el('h2', null, 'Business loop');
+      mapTitle.id = 'tc-beacon-map-title';
+      var close = el('button', 'bcn-btn bcn-btn--ghost', 'Close');
+      close.type = 'button';
+      close.autofocus = true;
+      close.setAttribute('data-canvas-map-close', '');
+      close.addEventListener('click', function () { mapDialog.close(); });
+      mapHead.appendChild(mapTitle);
+      mapHead.appendChild(close);
+      mapDialog.appendChild(mapHead);
+      mapDialog.appendChild(ring);
+      root.appendChild(mapDialog);
+      mapOpen.addEventListener('click', function () {
+        if (mapDialog.open) return;
+        mapDialog.showModal();
+        mapOpen.setAttribute('aria-expanded', 'true');
+        close.focus({ preventScroll: true });
+        // The map was display:none while closed. Recompute its geometry
+        // without rebuilding the canvas or running an Ask.
+        RING().draw(ringModel());
+      });
+      mapDialog.addEventListener('close', function () {
+        if (mapDialog.open) return;
+        mapOpen.setAttribute('aria-expanded', 'false');
+        mapOpen.focus({ preventScroll: true });
+      });
+    } else stage.appendChild(ring);
     var focus = el('main', 'tc-focus');
     focus.setAttribute('data-head', '');
     focus.setAttribute('aria-live', 'polite');
@@ -3079,6 +3372,7 @@
     bottom.appendChild(now);
     var form = el('form', 'tc-cmd');
     form.setAttribute('role', 'search');
+    if (S.preview) form.appendChild(miniRing(false));
     var input = el('input');
     input.type = 'text';
     input.name = 'q';
@@ -3086,6 +3380,12 @@
     input.setAttribute('aria-label', 'Ask SILO');
     input.autocomplete = 'off';
     form.appendChild(input);
+    if (S.preview) {
+      var send = el('button', 'tc-canvas-submit bcn-btn bcn-btn--dark', '↑');
+      send.type = 'submit';
+      send.setAttribute('aria-label', 'Ask SILO');
+      form.appendChild(send);
+    }
     var kb = el('button', 'tc-cmd-k', /Mac|iP/.test(navigator.platform || '') ? '⌘K' : 'Ctrl K');
     kb.type = 'button';
     kb.setAttribute('data-pal-open', '');
@@ -3131,13 +3431,16 @@
     root.appendChild(banners);
     if (RING()) {
       RING().mount(ring, {
-        onArea: pressArea,
-        onGap: function (k) { go('gap', k); },
+        onArea: function (k) { if (mapDialog && mapDialog.open) mapDialog.close(); pressArea(k); },
+        onGap: function (k) { if (mapDialog && mapDialog.open) mapDialog.close(); go('gap', k); },
       });
     }
     if (LOOP()) LOOP().bannersMount(banners, S.company && S.company.id, function (key) { go('story', key); });
 
     document.addEventListener('keydown', function (ev) {
+      // The native dialog handles Escape and traps focus. Do not run
+      // Today's shortcuts behind it (Escape otherwise resets the drill).
+      if (mapDialog && mapDialog.open) return;
       if ((ev.metaKey || ev.ctrlKey) && String(ev.key).toLowerCase() === 'k') { ev.preventDefault(); palOpen(true); return; }
       var palEl = S.root.querySelector('[data-pal]');
       if (palEl && !palEl.hidden) { if (ev.key === 'Escape') { ev.preventDefault(); palOpen(false); } return; }
@@ -3199,9 +3502,15 @@
     S.functionsUrl = String(opts.functionsUrl || '').replace(/\/$/, '');
     S.anonKey = String(opts.anonKey || '');
     S.root = document.getElementById('tc-root');
+    S.preview = opts.beaconPreview === true
+      && typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function';
+    S.firstName = S.preview ? String(opts.profileName || '').trim().split(/\s+/)[0].slice(0, 32) : '';
     try {
       var u = await S.db.auth.getUser();
-      S.userId = u && u.data && u.data.user ? u.data.user.id : null;
+      var user = u && u.data && u.data.user;
+      S.userId = user ? user.id : null;
+      var m = user && user.user_metadata || {};
+      if (S.preview && !S.firstName) S.firstName = String(m.given_name || m.full_name || m.name || '').trim().split(/\s+/)[0].slice(0, 32);
     } catch (e) { S.userId = null; }
     shell(S.root);
     fit();
@@ -3212,6 +3521,8 @@
       // Kept answers are personal and optional: before 20261215100000 is
       // applied there are none, and Today is drawn as before.
       try { await loadKept(); } catch (e) { S.kept = []; }
+      // A read's follow-up is optional: before 20261217010000 there is none.
+      try { await loadFollow(); } catch (e) { S.follow = null; }
     } catch (e) {
       S.root.querySelector('[data-head]').appendChild(el('div', 'tc-focus-empty tc-focus-empty--bad', 'Today could not be read: ' + String((e && e.message) || e)));
       return;

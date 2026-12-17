@@ -37,6 +37,7 @@
 <script src="today-ring.js"></script>
 <script src="today-stages.js"></script>
 <script src="today-ask.js"></script>
+<script src="today-read.js"></script>
 <script src="../v3/js/report-email-schedule.js"></script>
 <script src="today-canvas.js"></script>
 <script>
@@ -72,9 +73,14 @@
   const company = await window.__SILO_CONFIG__?.ensureActiveCompany?.(db) || null;
 
   let role = 'user';
+  let profileName = '';
+  const beaconPreview = new URLSearchParams(location.search).get('canvas') === 'beacon';
   try {
-    const me = await db.from('profiles').select('role').eq('id', session.user.id).single();
-    if (me.data) role = me.data.role || role;
+    const me = await db.from('profiles').select(beaconPreview ? 'role, name' : 'role').eq('id', session.user.id).single();
+    if (me.data) {
+      role = me.data.role || role;
+      profileName = me.data.name || '';
+    }
   } catch (err) { /* the role only shapes the sidebar */ }
 
   if (window.SiloChrome && window.SiloChrome.mount) {
@@ -93,7 +99,7 @@
   }
 
   await window.SiloToday.boot({
-    db, company,
+    db, company, beaconPreview, profileName,
     functionsUrl: SUPABASE_URL.replace(/\/rest\/v1\/?$/, '').replace(/\/$/, '') + '/functions/v1',
     anonKey: SUPABASE_ANON_KEY,
   });

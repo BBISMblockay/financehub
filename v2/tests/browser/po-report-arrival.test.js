@@ -1,17 +1,18 @@
-/* The booking layer on /v2/po-report.html, driven through the real inline page
- * script and DOM with synthetic, in-memory SDK data. No credentials, external
- * requests or production writes.
+/* What the booking layer still does on /v2/po-report.html once the Shipments
+ * and Bookings tabs moved to /v2/shipments.html (2026-12-16): the PO card's
+ * plan beside what the shipments say, and the per-PO shipment drawer, which is
+ * still the only place on this page a shipment is put on a booking. The two
+ * freight TABLES and their CSVs are covered by shipments-page.test.js now.
  *
- * What it pins: a booking's dates are the ones a shipment travels on and are
- * shared by every PO in the container; the PO card shows the plan beside what
- * the shipments say, with the slip; a status that contradicts the shipments is
- * badged; attaching, creating and deleting a booking all work from the drawer;
- * deleting a booking keeps its shipments.
+ * Driven through the real inline page script and DOM with synthetic, in-memory
+ * SDK data. No credentials, external requests or production writes.
  *
  * Mutations: PO_BOOKING_MUTATION=own-dates  (shipment dates beat the booking's)
  *            PO_BOOKING_MUTATION=no-ata     (actual arrival stops winning)
  *            PO_BOOKING_MUTATION=no-conflict(the conflict badge is dropped)
  *            PO_BOOKING_MUTATION=no-slip    (the slip label is dropped)
+ *            PO_BOOKING_MUTATION=no-link    (the tab strip keeps no way across)
+ *            PO_BOOKING_MUTATION=no-forward (an AI's confirm link stops forwarding)
  */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -20,8 +21,18 @@ const { chromium } = require('playwright');
 const root = path.resolve(__dirname, '../../..');
 let source = fs.readFileSync(path.join(root, 'v2/po-report.html'), 'utf8');
 const mutations = {
-  'own-dates': ['eta: (b && (b.ata || b.eta)) || s.eta || null,', 'eta: s.eta || (b && (b.ata || b.eta)) || null,'],
-  'no-ata': ['eta: (b && (b.ata || b.eta)) || s.eta || null,', 'eta: (b && b.eta) || s.eta || null,'],
+  /* The booking's own ETA, which the drawer states so a person putting a
+     shipment on a container can see what it will travel on. (The effective-date
+     model itself is mutated in shipments-page.test.js, where the dates are now
+     read: own-dates and no-ata moved there as `bookingdates`.) */
+  'own-eta': ['ETA ${dateLabel(eff.booking.ata || eff.booking.eta)}', 'ETA ${dateLabel(s.eta)}'],
+  'no-ata': ['ETA ${dateLabel(eff.booking.ata || eff.booking.eta)}', 'ETA ${dateLabel(eff.booking.eta)}'],
+  'no-link': ['<a class="bcn-tab po-report-tab-out" href="/v2/shipments.html">', '<a class="bcn-tab po-report-tab-out">'],
+  /* The confirm_in_silo link every AI connection is handed points at
+     /v2/po-report.html?receipt=<id> (20261117220000). Dropping the forward,
+     or moving it after loadData's early return, strands every link already
+     sent out on a report with no delivery on it. */
+  'no-forward': ["location.replace(`/v2/shipments.html?receipt=${encodeURIComponent(wanted)}`);", 'void 0;'],
   'no-conflict': ['${r.status_conflicts_with_shipments ?', '${false ?'],
   'no-slip': ['${escapeHtml(ARRIVAL_STATE_LABEL[r.arrival_state] || \'—\')}${arrivalSlipLabel(r)}', '${escapeHtml(ARRIVAL_STATE_LABEL[r.arrival_state] || \'—\')}'],
 };
@@ -29,23 +40,6 @@ if(process.env.PO_BOOKING_MUTATION) {
   const mutation = mutations[process.env.PO_BOOKING_MUTATION];
   assert.ok(mutation && source.includes(mutation[0]), 'known mutation target');
   source = source.replace(...mutation);
-}
-
-function parseCsv(csv) {
-  const rows = []; let row = [], cell = '', quoted = false;
-  for(let i = 0; i < csv.length; i++) {
-    const c = csv[i];
-    if(c === '"') {
-      if(quoted && csv[i + 1] === '"') { cell += '"'; i++; }
-      else quoted = !quoted;
-    } else if(!quoted && (c === ',' || c === '\n')) {
-      row.push(cell); cell = '';
-      if(c === '\n') { rows.push(row); row = []; }
-    } else cell += c;
-  }
-  row.push(cell); rows.push(row);
-  const headers = rows.shift();
-  return rows.map(values => Object.fromEntries(headers.map((key, i) => [key, values[i]])));
 }
 
 (async () => {
@@ -58,6 +52,9 @@ function parseCsv(csv) {
     await page.route('**/*', route => {
       const url = new URL(route.request().url());
       if(url.pathname === '/v2/po-report.html') return route.fulfill({ contentType: 'text/html', body: source.replace(/<script\b[^>]*src=[^>]*>[\s\S]*?<\/script>/g, '') });
+      // The page an AI connection's ?receipt= link is forwarded to. Its own
+      // behaviour is shipments-page.test.js's; here only that we arrive.
+      if(url.pathname === '/v2/shipments.html') return route.fulfill({ contentType: 'text/html', body: '<!doctype html><title>Shipments</title>' });
       if(url.hostname === 'fixture.test' && url.pathname.endsWith('.css')) {
         const file = path.join(root, url.pathname);
         if(fs.existsSync(file)) return route.fulfill({ contentType: 'text/css', body: fs.readFileSync(file) });
@@ -174,64 +171,23 @@ function parseCsv(csv) {
       } }) };
     });
     await page.goto('https://fixture.test/v2/po-report.html');
-    await page.waitForFunction(() => document.querySelector('#bookingTableCount').textContent === '1');
+    await page.waitForFunction(() => document.querySelector('#poTableCount').textContent !== '0');
     // Creytex-325 is marked Received, which the default "open incoming" scope
     // hides -- and it is the PO whose status contradicts its shipments, so the
     // whole book is in scope for this test.
     await page.click('[data-scope="all"]');
     await page.waitForFunction(() => document.querySelector('#poTableCount').textContent === '4');
 
-    // ── The Bookings tab ───────────────────────────────────────────────────
-    await page.click('[data-tab="bookings"]');
-    assert.equal(await page.locator('[data-panel="bookings"]').isVisible(), true);
-    const bookingRow = id => page.locator(`[data-booking-row="${id}"]`);
-    assert.match(await bookingRow('b1').textContent(), /BK-1042/);
-    // Forwarder, mode and container are editable here, so a booking created
-    // from this tab is not a dead end.
-    assert.equal(await bookingRow('b1').locator('[data-booking-field="forwarder"]').inputValue(), 'Flexport');
-    assert.equal(await bookingRow('b1').locator('[data-booking-field="mode"]').inputValue(), 'Ocean');
-    assert.equal(await bookingRow('b1').locator('[data-booking-field="container_ref"]').inputValue(), 'MSKU7654321');
-    assert.match(await bookingRow('b1').textContent(), /Incotexco-480, Incotexco-486/,
-      'the container names both POs riding on it -- the thing that had no object before');
-    assert.match(await page.locator('#bookingSummary').textContent(), /1 carrying more than one PO/);
-    await bookingRow('b1').locator('[data-booking-field="container_ref"]').fill('MSKU0000001');
-    await bookingRow('b1').locator('[data-booking-field="container_ref"]').dispatchEvent('change');
-    await page.waitForFunction(() => window.fixture.shipment_bookings[0].container_ref === 'MSKU0000001');
-    await bookingRow('b1').locator('[data-booking-field="container_ref"]').fill('MSKU7654321');
-    await bookingRow('b1').locator('[data-booking-field="container_ref"]').dispatchEvent('change');
-    await page.waitForFunction(() => window.fixture.shipment_bookings[0].container_ref === 'MSKU7654321');
-    assert.equal(await bookingRow('b1').locator('[data-booking-field="eta"]').inputValue(), '2026-11-06');
+    // -- Shipments and bookings are one link away, not two tabs -------------
+    const out = page.locator('.po-report-tab-out');
+    assert.equal(await out.count(), 1, 'one way across to the freight page');
+    assert.equal(await out.getAttribute('href'), '/v2/shipments.html');
+    assert.equal(await page.locator('[data-tab="shipments"], [data-tab="bookings"]').count(), 0,
+      'the retired tabs are gone, not hidden');
+    assert.equal(await page.locator('#shipmentTbody, #bookingTbody, #receiptCard, #stepCard').count(), 0,
+      'and so are the tables and cards they carried');
 
-    // ── A booking's dates are what its shipments travel on ───────────────
-    await page.click('[data-tab="shipments"]');
-    const shipRow = id => page.locator(`[data-shipment-row="${id}"]`);
-    assert.match(await shipRow('sA').textContent(), /BK-1042/);
-    assert.match(await shipRow('sA').textContent(), /2 POs/);
-    const shipEta = id => shipRow(id).locator('[data-shipment-eta]').getAttribute('data-shipment-eta');
-    assert.equal(await shipEta('sA'), '2026-11-06',
-      "the booking's ETA, although this shipment has none of its own");
-    assert.match(await shipRow('sA').textContent(), /From booking BK-1042/);
-    assert.match(await shipRow('sC').textContent(), /No booking/);
-
-    // ── Actual arrival beats the estimate, for every PO at once ──────────
-    await page.click('[data-tab="bookings"]');
-    await bookingRow('b1').locator('[data-booking-field="ata"]').fill('2026-11-02');
-    await bookingRow('b1').locator('[data-booking-field="ata"]').dispatchEvent('change');
-    await page.waitForFunction(() => window.fixture.shipment_bookings[0].ata === '2026-11-02');
-    await page.click('[data-tab="shipments"]');
-    await page.waitForFunction(() => document.querySelector('[data-shipment-row="sA"] [data-shipment-eta]')
-      ?.getAttribute('data-shipment-eta') === '2026-11-02');
-    for(const id of ['sA', 'sB']) {
-      assert.equal(await shipEta(id), '2026-11-02',
-        `${id} reads the actual arrival, not the estimate`);
-    }
-    await page.click('[data-tab="bookings"]');
-    await bookingRow('b1').locator('[data-booking-field="ata"]').fill('');
-    await bookingRow('b1').locator('[data-booking-field="ata"]').dispatchEvent('change');
-    await page.waitForFunction(() => window.fixture.shipment_bookings[0].ata === null);
-
-    // ── The PO card: plan, what the shipments say, and the slip ──────────
-    await page.click('[data-tab="pos"]');
+    // -- The PO card: plan, what the shipments say, and the slip ------------
     const card = name => page.locator('.po-list article').filter({ hasText: name }).first();
     const slipped = await card('Incotexco-486').textContent();
     assert.match(slipped, /Planned/);
@@ -244,23 +200,34 @@ function parseCsv(csv) {
     assert.match(quiet, /No shipment logged/);
     assert.doesNotMatch(quiet, /days late/, 'no shipment logged is not "on time" and not "late"');
 
-    // ── Attaching a shipment to an existing booking, from the drawer ─────
-    await page.click('[data-tab="shipments"]');
-    await shipRow('sC').locator('button').first().click();
-    assert.equal(await page.locator('#shipDrawer').isVisible(), true);
+    // -- The drawer is still where a shipment is put on a booking -----------
+    await card('Creytex-325').locator('[data-ship-po]').first().click();
+    await page.locator('#shipDrawer').waitFor({ state: 'visible' });
+    const note = () => page.locator('.po-ship-booking-note').first().textContent();
     const select = page.locator('[data-booking-select="sC"]');
     assert.equal(await select.inputValue(), '');
-    assert.match(await page.locator('.po-ship-booking-note').first().textContent(), /No booking/);
+    assert.match(await note(), /No booking/);
     await select.selectOption('b1');
     await page.waitForFunction(() => window.fixture.incoming_shipments.find(s => s.id === 'sC').booking_id === 'b1');
-    assert.match(await page.locator('.po-ship-booking-note').first().textContent(), /travels on/);
     // sC has an ETA of its own (2026-11-20). On the booking, the BOOKING's
     // 2026-11-06 is what it travels on -- one container, one date.
-    await page.evaluate(() => closeShipDrawer());
-    assert.equal(await shipEta('sC'), '2026-11-06', "the booking's ETA replaces the shipment's own");
-    await shipRow('sC').locator('button').first().click();
+    assert.match(await note(), /travels on/);
+    assert.match(await note(), /ETA 2026-11-06/, "the booking's ETA, not the shipment's own 2026-11-20");
 
-    // ── Creating a booking from the drawer, and the duplicate message ────
+    // -- Actual arrival beats the estimate ---------------------------------
+    await page.evaluate(() => {
+      window.fixture.shipment_bookings[0].ata = '2026-11-02';
+      window.resyncBookings();
+      return loadShipments().then(() => renderShipDrawer());
+    });
+    assert.match(await note(), /ETA 2026-11-02 \(actual\)/, 'the actual arrival wins over the estimate');
+    await page.evaluate(() => {
+      window.fixture.shipment_bookings[0].ata = null;
+      window.resyncBookings();
+      return loadShipments().then(() => renderShipDrawer());
+    });
+
+    // -- Creating a booking from the drawer, and the duplicate message ------
     await select.selectOption('');
     await page.waitForFunction(() => window.fixture.incoming_shipments.find(s => s.id === 'sC').booking_id == null);
     await page.click('[data-new-booking-for="sC"]');
@@ -280,50 +247,27 @@ function parseCsv(csv) {
       'the new booking is attached to the shipment it was created from');
     assert.equal(await page.evaluate(() => window.fixture.shipment_bookings.find(b => b.booking_ref === 'BK-2001').eta), '2027-02-02');
 
-    // ── A booking with no dates does not blank the shipment's own ────────
+    // -- A booking with no dates does not blank the shipment's own ----------
     await page.evaluate(() => {
       const b = window.fixture.shipment_bookings.find(x => x.booking_ref === 'BK-2001');
       b.eta = null; b.etd = null; window.resyncBookings();
       return loadShipments().then(() => renderShipDrawer());
     });
-    assert.match(await page.locator('.po-ship-booking-note').first().textContent(), /no dates yet/);
-    await page.evaluate(() => closeShipDrawer());
-    assert.equal(await shipEta('sC'), '2026-11-20',
-      "the shipment's own ETA still shows when its booking has none");
+    assert.match(await note(), /no dates yet/);
+    assert.equal(await page.locator('.po-ship-booking-note a').first().getAttribute('href'), '/v2/shipments.html',
+      'and it links to where the dates are filled in now');
 
-    // ── Bookings CSV ─────────────────────────────────────────────────────
-    await page.click('[data-tab="bookings"]');
-    const [download] = await Promise.all([
-      page.waitForEvent('download'),
-      page.click('#btnExportBookings'),
-    ]);
-    const exported = parseCsv(fs.readFileSync(await download.path(), 'utf8'));
-    const bk = exported.find(r => r.booking_ref === 'BK-1042');
-    assert.equal(bk.forwarder, 'Flexport');
-    assert.equal(bk.container_ref, 'MSKU7654321');
-    assert.equal(bk.po_count, '2');
-    assert.equal(bk.po_names, 'Incotexco-480, Incotexco-486');
-    assert.equal(bk.effective_eta, '2026-11-06');
-
-    // ── Deleting a booking keeps its shipments ───────────────────────────
-    await page.evaluate(() => { window.confirm = () => true; });
-    await bookingRow('b1').locator('[data-delete-booking]').click();
-    await page.waitForFunction(() => window.fixture.shipment_bookings.every(b => b.id !== 'b1'));
-    assert.equal(await page.evaluate(() => window.fixture.incoming_shipments.filter(s => ['sA','sB'].includes(s.id)).length), 2,
-      'the shipments survive their booking');
-    await page.click('[data-tab="shipments"]');
-    await page.waitForFunction(() => document.querySelector('[data-shipment-row="sA"]').textContent.includes('No booking'));
-    assert.match(await shipRow('sA').textContent(), /No booking/);
-
-    // ── A failed save says so and does not leave a wrong value on screen ─
-    await page.click('[data-tab="bookings"]');
-    const remaining = await page.evaluate(() => window.fixture.shipment_bookings[0].id);
-    await page.evaluate((id) => { window.failSave = true; return updateBookingField(id, 'status', 'Cancelled'); }, remaining);
-    await page.waitForFunction(() => !document.querySelector('#status').hidden);
-    assert.match(await page.locator('#status').textContent(), /Synthetic save failure/);
-    assert.notEqual(await page.evaluate(() => window.fixture.shipment_bookings[0].status), 'Cancelled');
+    // -- An AI connection's confirm link still reaches the delivery ---------
+    // 20261117220000 hands every connection /v2/po-report.html?receipt=<id>,
+    // and those links are already out there, so this page forwards them. Last,
+    // because it navigates away.
+    await page.goto('https://fixture.test/v2/po-report.html?receipt=draft-7');
+    await page.waitForFunction(() => location.pathname === '/v2/shipments.html');
+    assert.equal(new URL(page.url()).pathname + new URL(page.url()).search,
+      '/v2/shipments.html?receipt=draft-7',
+      "an AI connection's confirm link lands on the page that holds the delivery");
 
     assert.deepEqual(errors, []);
-    console.log('PASS bookings: container spanning POs, booking dates winning, actual arrival, plan-vs-shipments on the PO card, attach/create/delete from the drawer, CSV, failed save');
+    console.log('PASS po-report arrival: one link out and no retired tab left behind, plan-vs-shipments on the PO card, attach/create/no-dates from the drawer, the AI confirm link forwarding');
   } finally { await browser.close(); }
 })().catch(e => { console.error(e); process.exitCode = 1; });

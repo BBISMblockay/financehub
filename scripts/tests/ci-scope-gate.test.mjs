@@ -24,7 +24,11 @@
 // Run: node --test scripts/tests/ci-scope-gate.test.mjs
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync, execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const root = new URL('../../', import.meta.url);
 const read = (rel) => readFileSync(new URL(rel, root), 'utf8');
@@ -270,4 +274,101 @@ test('run.js --shard partitions the browser suites exactly', () => {
   }
   const missed = suites.filter((f) => covered.get(f) !== 1);
   assert.deepEqual(missed, [], 'suites not run by exactly one shard');
+});
+
+const diffHelper = fileURLToPath(new URL('scripts/lib/ci-pr-merge-paths.sh', root));
+
+function scopeHistory(t, addTopic) {
+  const cwd = mkdtempSync(join(tmpdir(), 'silo-ci-scope-'));
+  t.after(() => rmSync(cwd, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+  const write = (name) => {
+    const path = join(cwd, name);
+    mkdirSync(dirname(path), { recursive: true });
+    writeFileSync(path, 'fixture\n');
+  };
+  const commit = (name) => { git('add', '.'); git('commit', '-m', name); return git('rev-parse', 'HEAD'); };
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'SILO scope fixture');
+  git('config', 'user.email', 'scope@fixture.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  write('supabase/migrations/old.sql');
+  const stale = commit('Original PR base');
+  git('switch', '-c', 'topic');
+  addTopic({ cwd, write });
+  const pr = commit('Topic change');
+  git('switch', 'main');
+  write('v2/beacon.css');
+  const base = commit('New unrelated main change');
+  git('merge', '--no-ff', 'topic', '-m', 'Synthetic pull request merge');
+  const merge = git('rev-parse', 'HEAD');
+  const run = (overrides = {}) => spawnSync('bash', [diffHelper], {
+    cwd,
+    encoding: 'utf8',
+    env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/1/merge',
+      GITHUB_SHA: merge, PR_HEAD_SHA: pr, BASE_SHA: stale, ...overrides },
+  });
+  return { run, git, stale, base, pr, merge };
+}
+
+test('scope compares the tested merge to its actual first parent, not stale event base', (t) => {
+  const h = scopeHistory(t, ({ write }) => write('docs/topic.md'));
+  assert.notEqual(h.stale, h.base);
+  assert.match(h.git('diff', '--name-only', h.stale, h.merge), /v2\/beacon\.css/);
+  const r = h.run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, 'docs/topic.md\n');
+});
+
+test('moving a sensitive file includes the removed path as well as its destination', (t) => {
+  const h = scopeHistory(t, ({ cwd }) => {
+    mkdirSync(join(cwd, 'docs'));
+    renameSync(join(cwd, 'supabase/migrations/old.sql'), join(cwd, 'docs/old.sql'));
+  });
+  const r = h.run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.deepEqual(r.stdout.trim().split('\n').sort(), ['docs/old.sql', 'supabase/migrations/old.sql']);
+});
+
+test('scope fails open for wrong events, refs, checkouts, heads and raw commits', (t) => {
+  const h = scopeHistory(t, ({ write }) => write('docs/topic.md'));
+  for (const env of [
+    { GITHUB_EVENT_NAME: 'push' }, { GITHUB_EVENT_NAME: 'workflow_dispatch' },
+    { GITHUB_REF: 'refs/pull/1/head' }, { GITHUB_SHA: h.pr },
+    { PR_HEAD_SHA: h.base }, { PR_HEAD_SHA: '' },
+  ]) {
+    const r = h.run(env);
+    assert.equal(r.status, 1, JSON.stringify(env));
+    assert.equal(r.stdout, '');
+  }
+  h.git('switch', 'topic');
+  assert.equal(h.run({ GITHUB_SHA: h.pr }).status, 1);
+});
+
+test('scope emits no partial paths when a filename cannot be represented safely', (t) => {
+  const h = scopeHistory(t, ({ write }) => { write('docs/normal.md'); write('docs/z\nunsafe.md'); });
+  const r = h.run();
+  assert.equal(r.status, 1);
+  assert.equal(r.stdout, '');
+});
+
+test('both workflows use the helper with a full-coverage fallback', () => {
+  for (const file of FILES) {
+    const source = read(file);
+    const scope = jobs(source).get('scope');
+    assert.match(scope, /PR_HEAD_SHA: \$\{\{ github\.event\.pull_request\.head\.sha \}\}/);
+    assert.match(scope, /bash scripts\/lib\/ci-pr-merge-paths\.sh > \/tmp\/changed\.txt \\\n\s*\|\| (?:all_)?in_scope /);
+    assert.doesNotMatch(scope, /github\.event\.pull_request\.base\.sha/);
+    if (file.endsWith('v2-inventory-tests.yml')) {
+      assert.equal(source.match(/- 'scripts\/lib\/ci-pr-merge-paths\.sh'/g)?.length, 2);
+      assert.match(scope, /area shared '.*ci-pr-merge-paths/);
+    }
+  }
+});
+
+test('an empty but verified tested diff yields an empty list', (t) => {
+  const h = scopeHistory(t, ({ write }) => write('v2/beacon.css'));
+  const r = h.run();
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, '');
 });

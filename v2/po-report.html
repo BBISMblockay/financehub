@@ -167,12 +167,11 @@
           <button class="bcn-tab po-report-tab" type="button" data-tab="lines">
             Line detail <span class="po-report-tab-count" id="lineTableCount">0</span>
           </button>
-          <button class="bcn-tab po-report-tab" type="button" data-tab="shipments">
-            Shipments <span class="po-report-tab-count" id="shipmentTableCount">0</span>
-          </button>
-          <button class="bcn-tab po-report-tab" type="button" data-tab="bookings">
-            Bookings <span class="po-report-tab-count" id="bookingTableCount">0</span>
-          </button>
+          <!-- Shipments and bookings are their own page now
+               (/v2/shipments.html), so this is a link out rather than a tab:
+               two copies of the same freight list drift apart. The per-PO
+               shipment drawer on the PO summary stays where it was. -->
+          <a class="bcn-tab po-report-tab-out" href="/v2/shipments.html">Shipments and bookings &rarr;</a>
         </nav>
 
         <!-- PO Summary panel -->
@@ -203,86 +202,6 @@
                   </tr>
                 </thead>
                 <tbody id="productTbody"></tbody>
-              </table>
-            </div>
-          </section>
-        </div>
-
-        <!-- Shipment-level view of the existing logged records -->
-        <div class="po-report-panel" data-panel="shipments">
-          <!-- Deliveries a connected AI drafted (receiving:write, 20261117220000).
-               Hidden until there is one, so the tab is unchanged for a company
-               that does not use it. -->
-          <section class="bcn-card po-receipt-card hidden-safe" id="receiptCard">
-            <header class="bcn-card-header po-shipment-heading">
-              <div><span class="bcn-pill">TO CONFIRM</span><h2>Drafted deliveries</h2></div>
-              <span class="bcn-mono po-receipt-count" id="receiptCount"></span>
-            </header>
-            <div class="bcn-card-body" id="receiptBody"></div>
-          </section>
-
-          <!-- Steps a connected AI set itself (po_status:write, 20261125234500).
-               Applied with no confirmation in SILO, so this card is the record
-               a person reads afterwards. Hidden until there is one. -->
-          <section class="bcn-card po-receipt-card hidden-safe" id="stepCard">
-            <header class="bcn-card-header po-shipment-heading">
-              <div><span class="bcn-pill">SET BY AN APP</span><h2>Steps a connected AI set</h2></div>
-              <span class="bcn-mono po-receipt-count" id="stepCount"></span>
-            </header>
-            <div class="bcn-card-body" id="stepBody"></div>
-          </section>
-
-          <section class="bcn-card">
-            <header class="bcn-card-header po-shipment-heading">
-              <div><span class="bcn-pill">SHIPMENTS</span><h2>Shipment overview</h2></div>
-              <button class="bcn-btn bcn-btn--primary" id="btnExportShipments" type="button" disabled>Export shipments CSV</button>
-            </header>
-            <div class="bcn-card-body po-shipment-toolbar">
-              <div class="bcn-field-group">
-                <label class="bcn-label" for="shipmentSearch">Search shipments</label>
-                <input class="bcn-field" id="shipmentSearch" type="search" placeholder="PO, factory, carrier, tracking, product or SKU…" autocomplete="off" />
-              </div>
-              <div class="bcn-field-group">
-                <label class="bcn-label" for="shipmentStatusFilter">Shipment status</label>
-                <select class="bcn-field" id="shipmentStatusFilter"><option value="">All shipment statuses</option></select>
-              </div>
-              <div class="po-shipment-summary" id="shipmentSummary" aria-live="polite"></div>
-            </div>
-            <div class="bcn-card-body po-shipment-help">
-              <p>Manually logged updates · not live tracking. Search is shared with other tabs. Filters above and KPI totals apply to POs; the shipment status filter applies only here.</p>
-              <p>Dates in <strong>bold</strong> come from the shipment's booking, which is shared with every other PO in the same container. A shipment with no booking uses its own dates.</p>
-              <details><summary>How quantities and export work</summary><p>One row per shipment, including unassigned shipments. Blank assigned quantities use the full PO line quantity, marked *; split shipments stay separate. Unknown quantities show —. CSV exports exactly the rows shown, with explicit quantity basis and blank unknown values. Formula-like text is prefixed with an apostrophe for spreadsheet safety.</p></details>
-            </div>
-            <div class="bcn-matrix-scroll">
-              <table class="bcn-table po-rpt-table po-rpt-table--shipments">
-                <thead><tr><th>PO / factory</th><th>Shipment status</th><th>Booking / container</th><th>Carrier / tracking</th><th>Shipment dates</th><th>Assigned products</th><th class="bcn-num">Units</th><th>Notes</th></tr></thead>
-                <tbody id="shipmentTbody"></tbody>
-              </table>
-            </div>
-          </section>
-        </div>
-
-        <!-- Bookings: the container / forwarder booking a shipment rides on -->
-        <div class="po-report-panel" data-panel="bookings">
-          <section class="bcn-card">
-            <header class="bcn-card-header po-shipment-heading">
-              <div><span class="bcn-pill">BOOKINGS</span><h2>Freight bookings</h2></div>
-              <div class="po-ship-drawer-actions">
-                <button class="bcn-btn bcn-btn--ghost bcn-btn--mono" id="btnExportBookings" type="button" disabled>Export bookings CSV</button>
-                <button class="bcn-btn bcn-btn--primary bcn-btn--mono" id="btnAddBooking" type="button">+ New booking</button>
-              </div>
-            </header>
-            <div class="bcn-card-body po-shipment-help">
-              <p>One booking is one container or forwarder booking. Several POs usually ride on the same one, so its ETD, ETA and actual arrival are entered <strong>once here</strong> and every PO inside it reads them. A PO's own planned arrival date is left exactly as it was — the gap between the two is shown as the slip.</p>
-              <p>Attach a shipment to a booking from the PO's shipment drawer (Open a PO → <strong>Shipments</strong> → Booking). Deleting a booking never deletes its shipments; they fall back to their own dates.</p>
-            </div>
-            <div class="bcn-card-body po-booking-toolbar">
-              <div class="po-shipment-summary" id="bookingSummary" aria-live="polite"></div>
-            </div>
-            <div class="bcn-matrix-scroll">
-              <table class="bcn-table po-rpt-table po-rpt-table--bookings">
-                <thead><tr><th>Booking</th><th>Forwarder / mode</th><th>Container</th><th>POs on it</th><th>ETD</th><th>ETA</th><th>Actual arrival</th><th>Status</th><th class="bcn-num">Units</th><th></th></tr></thead>
-                <tbody id="bookingTbody"></tbody>
               </table>
             </div>
           </section>
@@ -372,7 +291,6 @@
     ]);
 
     const SHIPMENT_STATUSES = ['Not Shipped','Booked','Shipped','In Transit','Delayed','Delivered','Received'];
-    const BOOKING_STATUSES = ['Draft','Booked','In Transit','Delayed','Arrived','Closed','Cancelled'];
     const BOOKING_MODES = ['Ocean','Air','Truck','Rail','Parcel','Other'];
 
     // What the shipments say about a PO, from v_po_arrival through
@@ -543,8 +461,6 @@
       productRows: [],
       shipments: [],
       shipmentLines: [],
-      receipts: [],
-      appStatusChanges: [],
       bookings: [],
       newBookingFor: null,   // shipment id whose "new booking" form is open
       mapCountryGroups: new Map(),
@@ -581,23 +497,6 @@
       productTbody: document.getElementById('productTbody'),
       lineTbody: document.getElementById('lineTbody'),
       status: document.getElementById('status'),
-      shipmentTbody: document.getElementById('shipmentTbody'),
-      bookingTbody: document.getElementById('bookingTbody'),
-      bookingSummary: document.getElementById('bookingSummary'),
-      bookingTableCount: document.getElementById('bookingTableCount'),
-      btnAddBooking: document.getElementById('btnAddBooking'),
-      btnExportBookings: document.getElementById('btnExportBookings'),
-      shipmentSearch: document.getElementById('shipmentSearch'),
-      shipmentStatusFilter: document.getElementById('shipmentStatusFilter'),
-      shipmentSummary: document.getElementById('shipmentSummary'),
-      btnExportShipments: document.getElementById('btnExportShipments'),
-      shipmentTableCount: document.getElementById('shipmentTableCount'),
-      receiptCard: document.getElementById('receiptCard'),
-      receiptBody: document.getElementById('receiptBody'),
-      receiptCount: document.getElementById('receiptCount'),
-      stepCard: document.getElementById('stepCard'),
-      stepBody: document.getElementById('stepBody'),
-      stepCount: document.getElementById('stepCount'),
 
       poTableCount: document.getElementById('poTableCount'),
       productTableCount: document.getElementById('productTableCount'),
@@ -721,8 +620,6 @@
 
       await loadCompanyShipTo();
       await loadShipments();
-      await loadDraftedReceipts();
-      await loadAppStatusChanges();
 
       populateFilters();
       applyFilters();
@@ -1176,8 +1073,6 @@
       renderPOTable();
       renderProductTable();
       renderLineTable();
-      renderShipmentTable();
-      renderBookingTable();
     }
 
     function shipmentHaystack(shipment){
@@ -1185,274 +1080,6 @@
       return [shipment.carrier, shipment.tracking_number, shipment.shipment_status, shipment.notes,
         shipment.container_ref, b?.booking_ref, b?.forwarder, b?.container_ref]
         .join(' ').toLowerCase();
-    }
-
-    function filteredShipmentRows(){
-      const q = el.searchInput.value.trim().toLowerCase();
-      const pos = new Map(state.filteredPOs.map(po => [String(po.id), po]));
-      const lines = new Map(state.lineRows.map(line => [String(line.po_line_id), line]));
-      return state.shipments.flatMap(shipment => {
-        const po = pos.get(String(shipment.po_header_id));
-        if(!po) return [];
-        const status = el.shipmentStatusFilter.value;
-        if(status && (shipment.shipment_status || "Unspecified") !== status) return [];
-        const assignments = shipmentLinesFor(shipment.id).map(assignment => {
-          const candidate = lines.get(String(assignment.po_line_id));
-          // Never borrow a quantity or product from a different PO.
-          const line = candidate && String(candidate.po_header_id) === String(po.id) ? candidate : null;
-          return { assignment, line };
-        });
-        if(q && !rowHaystack(po).includes(q) && !shipmentHaystack(shipment).includes(q)
-          && !assignments.some(({ line }) => line && rowHaystack(line).includes(q))) return [];
-        return [{ shipment, po, assignments, ...shipmentQuantities(assignments) }];
-      });
-    }
-
-    function shipmentQuantities(assignments){
-      let units = 0, unknown = false, inferred = false;
-      const products = assignments.map(({ assignment, line }) => {
-        const value = assignment.qty ?? line?.qty;
-        const missing = value == null || value === '' || !Number.isFinite(Number(value));
-        if(missing) unknown = true;
-        else units += Number(value);
-        const defaulted = assignment.qty == null && !missing;
-        if(defaulted) inferred = true;
-        return {
-          label: line ? [line.product_title, line.variant_title, line.sku].filter(Boolean).join(' · ') || 'Untitled line' : 'Line details unavailable',
-          qty: missing ? null : Number(value),
-          basis: missing ? 'unknown' : defaulted ? 'full PO line default' : 'assigned',
-        };
-      });
-      return { products, units: !assignments.length || unknown ? null : units,
-        quantityBasis: !assignments.length ? 'unassigned' : unknown ? 'unknown' : inferred ? 'includes full PO line defaults' : 'assigned', inferred };
-    }
-
-    /* Steps a connected AI set through po_status:write (20261125234500).
-       Nobody confirms those in SILO -- the person approved them in their own
-       AI client -- so this is where SILO says what was set, by which app, on
-       whose connection and why. Fail-soft: a database without the function
-       yet shows the page exactly as before. */
-    async function loadAppStatusChanges(){
-      try {
-        const { data, error } = await sb.rpc('silo_po_status_changes_recent', { p_days: 14, p_limit: 25 });
-        if(error) throw error;
-        state.appStatusChanges = Array.isArray(data) ? data : [];
-      } catch (err) {
-        state.appStatusChanges = [];
-      }
-      renderAppStatusChanges();
-    }
-
-    function renderAppStatusChanges(){
-      const list = state.appStatusChanges || [];
-      if(!el.stepCard) return;
-      el.stepCard.classList.toggle('hidden-safe', !list.length);
-      el.stepCount.textContent = list.length
-        ? list.length + (list.length === 1 ? ' change' : ' changes') + ' · last 14 days' : '';
-      if(!list.length){ el.stepBody.innerHTML = ''; return; }
-      el.stepBody.innerHTML = '<div class="bcn-matrix-scroll"><table class="bcn-table">'
-        + '<thead><tr><th>PO</th><th>Step</th><th>Set by</th><th>Why</th><th>When</th></tr></thead><tbody>'
-        + list.map((c) => {
-          const when = c.created_at ? new Date(c.created_at).toLocaleString() : '—';
-          const src = c.source_url
-            ? `<a href="${escapeHtml(c.source_url)}" target="_blank" rel="noopener noreferrer">${escapeHtml(c.source_label || 'Source')}</a>`
-            : (c.source_label ? escapeHtml(c.source_label) : '');
-          return `<tr>
-            <td>${escapeHtml(c.po_name || '—')}</td>
-            <td class="bcn-mono">${escapeHtml(c.old_status || '—')} → ${escapeHtml(c.new_status || '—')}</td>
-            <td>${escapeHtml(c.via_app || 'an AI connection')}${c.requested_by_email ? ' · ' + escapeHtml(c.requested_by_email) : ''}</td>
-            <td>${escapeHtml(c.reason || '—')}${src ? '<br />' + src : ''}</td>
-            <td class="bcn-mono">${escapeHtml(when)}</td>
-          </tr>`;
-        }).join('')
-        + '</tbody></table></div>';
-    }
-
-    /* Deliveries a connected AI drafted, waiting for a person
-       (receiving:write, 20261117220000). One RPC, which is the same shape the
-       AI was handed, so the page and the bot cannot describe one differently.
-       Fail-soft: a company whose database does not have the function yet sees
-       the page exactly as before. */
-    async function loadDraftedReceipts(){
-      try {
-        const { data, error } = await sb.rpc('silo_receiving_pending_drafts');
-        if(error) throw error;
-        state.receipts = Array.isArray(data) ? data : [];
-      } catch (err) {
-        state.receipts = [];
-      }
-      renderDraftedReceipts();
-    }
-
-    function receiptFlags(r){
-      const flags = [];
-      const over = (r.over_receipt_lines || []).length;
-      const check = (r.lines_to_check || []).length;
-      const missing = (r.po_lines_not_in_this_receipt || []).length;
-      if(check) flags.push(['check', check + (check === 1 ? ' line to check' : ' lines to check')]);
-      if(over) flags.push(['over', over + (over === 1 ? ' line over ordered' : ' lines over ordered')]);
-      if(r.qty_basis === 'expected') flags.push(['check', 'Document counts, not a warehouse count']);
-      if(missing) flags.push(['', missing + ' PO ' + (missing === 1 ? 'line' : 'lines') + ' not in this delivery']);
-      if(r.suggested_po_status) flags.push(['', 'Sets PO to ' + r.suggested_po_status]);
-      return flags;
-    }
-
-    function renderDraftedReceipts(){
-      const list = state.receipts || [];
-      if(!el.receiptCard) return;
-      el.receiptCard.classList.toggle('hidden-safe', !list.length);
-      el.receiptCount.textContent = list.length
-        ? list.length + (list.length === 1 ? ' delivery' : ' deliveries') : '';
-      if(!list.length){ el.receiptBody.innerHTML = ''; return; }
-
-      el.receiptBody.innerHTML = list.map((r) => {
-        const lines = (r.lines || []).map((l) => {
-          const qty = num(l.qty), ordered = num(l.ordered);
-          const variance = qty - ordered;
-          const over = variance > 0;
-          const check = l.match === 'check';
-          return `<tr>
-            <td>${escapeHtml(l.sku || l.title || '—')}
-              ${l.source_text ? `<span class="po-receipt-src${check ? ' po-receipt-check' : ''}">Document: ${escapeHtml(l.source_text)}${check ? ' · check this match' : ''}</span>` : ''}</td>
-            <td>${escapeHtml(l.variant || '—')}</td>
-            <td class="bcn-num bcn-mono">${ordered.toLocaleString()}</td>
-            <td class="bcn-num bcn-mono">${qty.toLocaleString()}</td>
-            <td class="bcn-num bcn-mono${over ? ' po-receipt-over' : ''}">${variance === 0 ? '—' : (variance > 0 ? '+' : '') + variance.toLocaleString()}</td>
-          </tr>`;
-        }).join('');
-        const t = r.totals || {};
-        const dates = [r.ship_date ? 'Shipped ' + r.ship_date : '', r.eta ? 'ETA ' + r.eta : '',
-          r.received_date ? 'Received ' + r.received_date : ''].filter(Boolean).join(' · ');
-        const refs = [r.container_ref, r.tracking_number, r.carrier, r.warehouse_location,
-          r.received_by].filter(Boolean).map(escapeHtml).join(' · ');
-        return `<article class="po-receipt" data-receipt="${escapeHtml(r.draft_id)}">
-          <div class="po-receipt-head">
-            <div>
-              <span class="po-receipt-title">${escapeHtml(r.po_name || 'Purchase order')}</span>
-              <span class="bcn-pill">${escapeHtml(r.shipment_status || '')}</span>
-            </div>
-            <span class="bcn-mono">${num(t.units_receiving).toLocaleString()} units · ${(r.lines || []).length} lines</span>
-          </div>
-          <p class="po-receipt-meta">Drafted by ${escapeHtml(r.via || 'an AI connection')}${
-            r.source_label ? ' from ' + escapeHtml(r.source_label) : ''}${
-            r.source_url ? ` · <a href="${escapeHtml(r.source_url)}" target="_blank" rel="noopener noreferrer">open the source</a>` : ''}</p>
-          ${dates || refs ? `<p class="po-receipt-meta">${escapeHtml(dates)}${dates && refs ? ' · ' : ''}${refs}</p>` : ''}
-          ${r.notes ? `<p class="po-receipt-meta">${escapeHtml(r.notes)}</p>` : ''}
-          <div class="po-receipt-flags">${receiptFlags(r).map(([kind, text]) =>
-            `<span class="bcn-pill${kind ? ' po-receipt-' + kind : ''}">${escapeHtml(text)}</span>`).join('')}</div>
-          <div class="bcn-matrix-scroll">
-            <table class="bcn-table">
-              <thead><tr><th>Product</th><th>Variant</th><th class="bcn-num">Ordered</th><th class="bcn-num">Receiving</th><th class="bcn-num">Variance</th></tr></thead>
-              <tbody>${lines}</tbody>
-            </table>
-          </div>
-          <div class="po-receipt-actions">
-            <button class="bcn-btn bcn-btn--primary" type="button" data-confirm-receipt="${escapeHtml(r.draft_id)}">Confirm delivery</button>
-            <button class="bcn-btn bcn-btn--ghost" type="button" data-discard-receipt="${escapeHtml(r.draft_id)}">Discard</button>
-          </div>
-        </article>`;
-      }).join('');
-
-      el.receiptBody.querySelectorAll('[data-confirm-receipt]').forEach((b) => {
-        b.addEventListener('click', () => answerReceipt(b, b.dataset.confirmReceipt, true));
-      });
-      el.receiptBody.querySelectorAll('[data-discard-receipt]').forEach((b) => {
-        b.addEventListener('click', () => answerReceipt(b, b.dataset.discardReceipt, false));
-      });
-    }
-
-    /* Confirming is what creates the shipment, and it runs as this person
-       under their own RLS: a person who may not change this PO still gets the
-       shipment, and the answer says the status was not applied rather than
-       pretending it was. */
-    async function answerReceipt(button, draftId, confirm){
-      const buttons = el.receiptBody.querySelectorAll('button');
-      buttons.forEach((b) => { b.disabled = true; });
-      try {
-        if(confirm){
-          const { data, error } = await sb.rpc('silo_receiving_confirm_draft', { p_draft_id: draftId });
-          if(error) throw error;
-          if(data && data.changed === false){
-            setStatus('That delivery was already answered.', 'info');
-          } else if(data && data.po_status_requested && data.po_status_applied !== true){
-            setStatus('Shipment recorded. The PO\'s status was not changed: your account may not change this purchase order.', 'warn', 9000);
-          } else {
-            setStatus('Delivery confirmed and the shipment recorded.', 'success');
-          }
-        } else {
-          const { error } = await sb.rpc('silo_receiving_reject_draft', { p_draft_id: draftId, p_reason: null });
-          if(error) throw error;
-          setStatus('Draft discarded. Nothing was recorded.', 'info');
-        }
-        await loadShipments();
-        await loadDraftedReceipts();
-      await loadAppStatusChanges();
-      } catch (err) {
-        setStatus(err?.message || 'That did not work.', 'error', 9000);
-        buttons.forEach((b) => { b.disabled = false; });
-      }
-    }
-
-    function renderShipmentTable(){
-      el.shipmentSearch.value = el.searchInput.value;
-      const selectedStatus = el.shipmentStatusFilter.value;
-      const statuses = [...new Set([...SHIPMENT_STATUSES, ...state.shipments.map(s => s.shipment_status || 'Unspecified'), selectedStatus].filter(Boolean))];
-      el.shipmentStatusFilter.innerHTML = '<option value="">All shipment statuses</option>' + statuses.map(status => `<option value="${escapeHtml(status)}">${escapeHtml(status)}</option>`).join('');
-      el.shipmentStatusFilter.value = selectedStatus;
-      const rows = filteredShipmentRows();
-      el.shipmentTableCount.textContent = rows.length.toLocaleString();
-      el.btnExportShipments.disabled = !rows.length;
-      el.shipmentSummary.innerHTML = `<span class="bcn-pill">${rows.length.toLocaleString()} shown</span>
-        <span class="bcn-pill">${rows.filter(r => r.shipment.shipment_status === 'Delayed').length} delayed</span>
-        <span class="bcn-pill">${rows.filter(r => !r.assignments.length).length} unassigned</span>`;
-      el.shipmentTbody.innerHTML = rows.length ? rows.map(({ shipment: s, po, assignments, products, units, inferred, quantityBasis }) => {
-        const quantity = units == null ? '—' : units.toLocaleString() + (inferred ? '*' : '');
-        const eff = effectiveShipDates(s);
-        const dateCell = eff.fromBooking
-          ? `<strong data-shipment-eta="${escapeHtml(eff.eta || '')}">ETA ${dateLabel(eff.eta)}</strong><div class="po-shipment-secondary">Shipped ${dateLabel(eff.ship_date)}<br>Received ${dateLabel(eff.received)}<br>From booking ${escapeHtml(eff.booking.booking_ref || '—')}</div>`
-          : `<strong data-shipment-eta="${escapeHtml(s.eta || '')}">ETA ${dateLabel(s.eta)}</strong><div class="po-shipment-secondary">Shipped ${dateLabel(s.ship_date)}<br>Received ${dateLabel(s.received_date)}</div>`;
-        const bookingCell = eff.booking
-          ? `<strong>${escapeHtml(eff.booking.booking_ref || 'Untitled booking')}</strong><div class="po-shipment-secondary">${escapeHtml([eff.booking.forwarder, eff.booking.mode].filter(Boolean).join(' · ') || 'No forwarder')}${eff.booking.po_count > 1 ? ` · ${eff.booking.po_count} POs` : ''}</div><div class="bcn-mono po-shipment-tracking">${escapeHtml(eff.booking.container_ref || s.container_ref || 'No container')}</div>`
-          : `<span class="po-shipment-secondary">No booking</span>${s.container_ref ? `<div class="bcn-mono po-shipment-tracking">${escapeHtml(s.container_ref)}</div>` : ''}`;
-        return `<tr data-shipment-row="${escapeHtml(s.id)}">
-          <td><button class="bcn-btn bcn-btn--ghost" type="button" data-ship-po="${escapeHtml(po.id)}">${escapeHtml(po.po_name || 'Untitled PO')}</button>
-            <div>${escapeHtml(po.factory_name || 'Factory not set')}</div><div class="po-shipment-secondary bcn-mono" title="${escapeHtml(s.id)}">${escapeHtml(String(s.id).slice(0, 8))}</div></td>
-          <td>${s.shipment_status ? statusBadge(s.shipment_status) : 'Unspecified'}</td>
-          <td>${bookingCell}</td>
-          <td><strong>${escapeHtml(s.carrier || 'Carrier not set')}</strong><div class="bcn-mono po-shipment-tracking">${escapeHtml(s.tracking_number || 'No tracking number')}</div></td>
-          <td>${dateCell}</td>
-          <td>${products.length ? `<details><summary>${assignments.length} assigned line${assignments.length === 1 ? '' : 's'}</summary>${products.map(product => `<div class="po-shipment-product">${escapeHtml(product.label)} <span class="bcn-mono">× ${product.qty == null ? '—' : product.qty.toLocaleString() + (product.basis === 'full PO line default' ? '*' : '')}</span></div>`).join('')}</details>` : '<span class="po-shipment-secondary">No lines assigned</span>'}</td>
-          <td class="bcn-num" data-shipment-units title="${escapeHtml(quantityBasis)}">${quantity}</td><td class="po-shipment-notes">${escapeHtml(s.notes || '—')}</td>
-        </tr>`;
-      }).join('') : '<tr class="po-rpt-table-empty"><td colspan="8">No logged shipments match the current PO filters, shipment status and search. Open a PO to log a shipment.</td></tr>';
-    }
-
-    function renderBookingTable(){
-      const rows = state.bookings;
-      el.bookingTableCount.textContent = rows.length.toLocaleString();
-      el.btnExportBookings.disabled = !rows.length;
-      const multi = rows.filter(b => num(b.po_count) > 1).length;
-      const landed = rows.filter(b => b.ata).length;
-      el.bookingSummary.innerHTML = `<span class="bcn-pill">${rows.length.toLocaleString()} booking${rows.length === 1 ? '' : 's'}</span>
-        <span class="bcn-pill">${multi} carrying more than one PO</span>
-        <span class="bcn-pill">${landed} landed</span>`;
-
-      el.bookingTbody.innerHTML = rows.length ? rows.map(b => `
-        <tr data-booking-row="${escapeHtml(b.booking_id)}">
-          <td><strong class="bcn-mono">${escapeHtml(b.booking_ref || 'Untitled booking')}</strong>
-            <div class="po-shipment-secondary">${num(b.shipment_count).toLocaleString()} shipment${num(b.shipment_count) === 1 ? '' : 's'}</div></td>
-          <td><input class="bcn-field" type="text" value="${escapeHtml(b.forwarder || '')}" placeholder="Forwarder" data-booking-field="forwarder" data-booking-id="${escapeHtml(b.booking_id)}" />
-            <select class="bcn-field" data-booking-field="mode" data-booking-id="${escapeHtml(b.booking_id)}"><option value="">Mode —</option>${BOOKING_MODES.map(m => `<option value="${m}" ${m === b.mode ? 'selected' : ''}>${m}</option>`).join('')}</select></td>
-          <td><input class="bcn-field bcn-field--mono" type="text" value="${escapeHtml(b.container_ref || '')}" placeholder="Container" data-booking-field="container_ref" data-booking-id="${escapeHtml(b.booking_id)}" /></td>
-          <td>${b.po_names ? escapeHtml(b.po_names) : '<span class="po-shipment-secondary">No shipments attached yet</span>'}</td>
-          <td><input class="bcn-field bcn-field--mono" type="date" value="${b.etd || ''}" data-booking-field="etd" data-booking-id="${escapeHtml(b.booking_id)}" /></td>
-          <td><input class="bcn-field bcn-field--mono" type="date" value="${b.eta || ''}" data-booking-field="eta" data-booking-id="${escapeHtml(b.booking_id)}" /></td>
-          <td><input class="bcn-field bcn-field--mono" type="date" value="${b.ata || ''}" data-booking-field="ata" data-booking-id="${escapeHtml(b.booking_id)}" title="Actual arrival. Once set it is used instead of the ETA, for every PO on this booking." /></td>
-          <td><select class="bcn-field" data-booking-field="status" data-booking-id="${escapeHtml(b.booking_id)}">${BOOKING_STATUSES.map(st => `<option value="${st}" ${st === b.status ? 'selected' : ''}>${st}</option>`).join('')}</select></td>
-          <td class="bcn-num">${b.assigned_units == null ? '—' : num(b.assigned_units).toLocaleString()}</td>
-          <td><button class="bcn-btn bcn-btn--ghost bcn-btn--danger bcn-btn--mono" type="button" data-delete-booking="${escapeHtml(b.booking_id)}">Delete</button></td>
-        </tr>
-      `).join('') : '<tr class="po-rpt-table-empty"><td colspan="10">No bookings yet. Create one here, or from a PO\u2019s shipment drawer, and attach the shipments that share the container.</td></tr>';
     }
 
     function showBookingError(msg){
@@ -1493,89 +1120,13 @@
       }
     }
 
-    async function updateBookingField(id, field, value){
-      const payload = { [field]: value === '' ? null : value };
-      try{
-        const { error } = await sb.from('shipment_bookings').update(payload).eq('id', id);
-        if(error) throw error;
-        await loadShipments();
-        renderShipDrawer();
-      }catch(e){
-        console.error(e);
-        showBookingError(e.message || 'Could not save the booking');
-        await loadShipments();
-      }
-    }
-
     async function setShipmentBooking(shipmentId, bookingId){
       await updateShipmentField(shipmentId, 'booking_id', bookingId || '');
       // A booking's PO count and attached-shipment count are computed by the
       // view, so attaching or detaching has to re-read it -- otherwise the
-      // Bookings tab keeps showing the count from before the change.
+      // picker keeps showing the count from before the change.
       await loadShipments();
       renderShipDrawer();
-    }
-
-    async function deleteBooking(id){
-      const b = bookingById(id);
-      const attached = num(b?.shipment_count);
-      const msg = attached
-        ? `Delete booking ${b?.booking_ref || ''}? Its ${attached} shipment${attached === 1 ? '' : 's'} are kept and fall back to their own dates.`
-        : `Delete booking ${b?.booking_ref || ''}?`;
-      if(!confirm(msg)) return;
-      try{
-        const { error } = await sb.from('shipment_bookings').delete().eq('id', id);
-        if(error) throw error;
-        await loadShipments();
-        renderShipDrawer();
-        setStatus('Booking deleted. Its shipments were kept.', 'ok', 3000);
-      }catch(e){
-        console.error(e);
-        showBookingError(e.message || 'Could not delete the booking (admin only)');
-      }
-    }
-
-    function exportBookings(){
-      const rows = state.bookings.map(b => ({
-        booking_ref: b.booking_ref, forwarder: b.forwarder, mode: b.mode,
-        container_ref: b.container_ref, origin_port: b.origin_port, destination_port: b.destination_port,
-        etd: b.etd, eta: b.eta, actual_arrival: b.ata, effective_eta: b.effective_eta,
-        status: b.status, po_count: b.po_count, po_names: b.po_names,
-        shipment_count: b.shipment_count, assigned_units: b.assigned_units, notes: b.notes,
-      }));
-      if(rows.length) downloadCsv(`silo-freight-bookings-${new Date().toISOString().slice(0,10)}.csv`, rows, shipmentCsvValue);
-    }
-
-    function shipmentCsvValue(value){
-      let text = String(value ?? '');
-      // Quoting alone does not prevent spreadsheet formulas. Keep numeric values numeric.
-      if(typeof value === 'string' && /^(?:\s*[=+@-]|[\t\r\n])/.test(text)) text = "'" + text;
-      return /[",\r\n]/.test(text) ? '"' + text.replaceAll('"', '""') + '"' : text;
-    }
-
-    function exportShipments(){
-      const rows = filteredShipmentRows().map(({ shipment: s, po, assignments, products, units, quantityBasis, inferred }) => {
-        const eff = effectiveShipDates(s);
-        return {
-        shipment_id: s.id, po_id: po.id, po_name: po.po_name, factory: po.factory_name,
-        po_status: po.status, po_planned_arrival: po.expected_arrival_date,
-        po_current_eta: po.current_eta, po_arrival_variance_days: po.arrival_variance_days,
-        po_shipments_say: po.arrival_state,
-        booking_ref: eff.booking?.booking_ref ?? '', forwarder: eff.booking?.forwarder ?? '',
-        booking_mode: eff.booking?.mode ?? '',
-        container_ref: eff.booking?.container_ref ?? s.container_ref ?? '',
-        booking_po_count: eff.booking?.po_count ?? '',
-        shipment_status: s.shipment_status, carrier: s.carrier, tracking_number: s.tracking_number,
-        ship_date: s.ship_date, eta: s.eta, received_date: s.received_date,
-        effective_ship_date: eff.ship_date, effective_eta: eff.eta, effective_received: eff.received,
-        dates_from: eff.fromBooking ? 'booking' : 'shipment',
-        assigned_lines: assignments.length,
-        assigned_products: products.map(p => p.label).join(' | '),
-        assignment_quantities: products.map(p => `${p.qty ?? 'unknown'} (${p.basis})`).join(' | '),
-        units, quantity_basis: quantityBasis, includes_inferred_quantities: inferred ? 'yes' : 'no', notes: s.notes,
-        };
-      });
-      if(rows.length) downloadCsv('incoming-shipments.csv', rows, shipmentCsvValue);
     }
 
     function buildProductRollup(lines){
@@ -1925,7 +1476,7 @@
       const note = eff.fromBooking
         ? `<div class="po-ship-booking-note">This shipment travels on <strong>${escapeHtml(eff.booking.booking_ref || 'the booking')}</strong>: ETD ${dateLabel(eff.booking.etd)}, ETA ${dateLabel(eff.booking.ata || eff.booking.eta)}${eff.booking.ata ? ' (actual)' : ''}. Those dates are used for this PO, and for every other PO in the same booking. The shipment's own dates above are a fallback for whatever the booking leaves blank.</div>`
         : (eff.booking
-            ? `<div class="po-ship-booking-note">On booking <strong>${escapeHtml(eff.booking.booking_ref || '—')}</strong>, which has no dates yet, so this shipment's own dates are used. Fill the booking's dates once on the Bookings tab and every PO on it updates.</div>`
+            ? `<div class="po-ship-booking-note">On booking <strong>${escapeHtml(eff.booking.booking_ref || '—')}</strong>, which has no dates yet, so this shipment's own dates are used. Fill the booking's dates once on the <a href="/v2/shipments.html">Shipments</a> page and every PO on it updates.</div>`
             : `<div class="po-ship-booking-note">No booking. This shipment's own dates are used. Put it on a booking when several POs share one container, so the ETA is entered once.</div>`);
 
       const newForm = String(state.newBookingFor || '') === String(s.id) ? `
@@ -2193,11 +1744,6 @@
       if(e.key === 'Escape' && state.shipDrawerPoId) closeShipDrawer();
     });
 
-    el.shipmentTbody.addEventListener('click', (e) => {
-      const btn = e.target.closest('[data-ship-po]');
-      if(btn) openShipDrawer(btn.dataset.shipPo);
-    });
-
     el.poTbody.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-ship-po]');
       if(btn) openShipDrawer(btn.dataset.shipPo);
@@ -2304,21 +1850,17 @@
       if (qFrom) el.arrivalFrom.value = qFrom;
       if (qTo) el.arrivalTo.value = qTo;
 
-      await loadData();
-
       /* Deep link: ?receipt=<draft id> is the link an AI connection hands the
-         person. It opens the Shipments tab on the drafted deliveries, because
-         a link that lands on the default tab reads as "nothing is here". */
+         person, and the drafted deliveries are on /v2/shipments.html now.
+         Forwarded BEFORE the read, so nobody waits for a page they are
+         leaving, and every link already sent out still lands on the delivery. */
       const wanted = qp.get('receipt');
       if (wanted) {
-        const tab = document.querySelector('.po-report-tab[data-tab="shipments"]');
-        if (tab) tab.click();
-        const card = el.receiptBody && el.receiptBody.querySelector(`[data-receipt="${CSS.escape(wanted)}"]`);
-        if (card) card.scrollIntoView({ block: 'center' });
-        else if (state.receipts.length === 0) {
-          setStatus('That delivery has already been answered.', 'info', 9000);
-        }
+        location.replace(`/v2/shipments.html?receipt=${encodeURIComponent(wanted)}`);
+        return;
       }
+
+      await loadData();
     }
 
     [
@@ -2355,29 +1897,6 @@
       catch(e){ console.error(e); alert(e.message || 'Refresh failed'); }
     });
 
-    el.shipmentSearch.addEventListener('input', () => {
-      el.searchInput.value = el.shipmentSearch.value;
-      applyFilters();
-    });
-    el.shipmentStatusFilter.addEventListener('change', renderShipmentTable);
-    el.bookingTbody.addEventListener('change', (e) => {
-      const field = e.target.closest('[data-booking-field]');
-      if(field) updateBookingField(field.dataset.bookingId, field.dataset.bookingField, field.value);
-    });
-
-    el.bookingTbody.addEventListener('click', (e) => {
-      const del = e.target.closest('[data-delete-booking]');
-      if(del) deleteBooking(del.dataset.deleteBooking);
-    });
-
-    el.btnAddBooking.addEventListener('click', async () => {
-      const ref = prompt('Booking reference (the forwarder\u2019s booking or container number):');
-      if(ref == null) return;
-      await createBooking({ ref }, null);
-    });
-
-    el.btnExportBookings.addEventListener('click', exportBookings);
-    el.btnExportShipments.addEventListener('click', exportShipments);
     el.btnExportPOs.addEventListener('click', exportPOs);
     el.btnExportProducts.addEventListener('click', exportProducts);
 

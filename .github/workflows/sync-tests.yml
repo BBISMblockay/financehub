@@ -329,6 +329,7 @@ on:
       - 'scripts/tests/silo-today-watch-all-database.test.mjs'
       - 'scripts/tests/silo-today-background-database.test.mjs'
       - 'supabase/migrations/20261217040000_silo_today_background.sql'
+      - 'scripts/tests/silo-today-reads-database.test.mjs'
       - 'supabase/migrations/20261214160000_silo_today_pulses.sql'
       - 'supabase/migrations/20261214200000_silo_today_pulses_fast.sql'
       - 'scripts/tests/silo-area-handoffs-database.test.mjs'
@@ -716,7 +717,7 @@ jobs:
       - name: Work out whether the database regressions are in scope
         id: areas
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -u
 
@@ -726,11 +727,8 @@ jobs:
             exit 0
           }
 
-          [ -n "$BASE_SHA" ] || in_scope 'Not a pull request -- in scope.'
-          git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null \
-            || in_scope "Base commit $BASE_SHA is not in the clone -- in scope."
-          git diff --name-only "$BASE_SHA" HEAD > /tmp/changed.txt \
-            || in_scope 'Could not read the diff -- in scope.'
+          bash scripts/lib/ci-pr-merge-paths.sh > /tmp/changed.txt \
+            || in_scope 'Could not prove the tested pull request diff -- run all guards.'
 
           echo "Changed files:"; sed 's/^/  /' /tmp/changed.txt
           echo
@@ -3852,6 +3850,12 @@ jobs:
       # The verify fragment is EXECUTED here, because nothing else in this repo
       # runs one before production does.
       - name: Execute Shopify live refresh regressions
+        # IN A ZONE BEHIND UTC, not in the runner's UTC. Every date fault this suite has had was
+        # invisible in UTC: a fixture day pinned to a calendar date walked out of the claim horizon
+        # at a UTC midnight, and `ymd()` rendered a date column a day early only west of UTC. One
+        # run, in the zone where both show, rather than a second run added to the job.
+        env:
+          TZ: America/Los_Angeles
         run: |
           node scripts/tests/shopify-live-refresh-database.test.mjs
           for m in settlenow nodedupe anyowner syncoffcounts capforever alwayskick invokerview viewnofilter nomove queuegrant stategrant anyoldclaim keepunclaimable pendinganyday swapkeepsnone swapanyshop swapanyday stagestays stagegrant staleoverwrites; do
@@ -4015,6 +4019,24 @@ jobs:
           if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
           for m in $names; do
             out="$(SILO_TODAY_WATCH_ALL_MUTATION="$m" node --test scripts/tests/silo-today-watch-all-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'could not find its target'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: Execute Today read regressions
+        run: |
+          node --test scripts/tests/silo-today-reads-database.test.mjs
+          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/silo-today-reads-database.test.mjs','utf8');const b=s.split('const MUTS = [')[1].split('];')[0];console.log([...b.matchAll(/'([a-z]+)'/g)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
+          for m in $names; do
+            out="$(SILO_TODAY_READS_MUTATION="$m" node --test scripts/tests/silo-today-reads-database.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
