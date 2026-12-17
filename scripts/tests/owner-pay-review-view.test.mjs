@@ -11,9 +11,9 @@ const a = {
   support:['Review band: P25 to <P50','Match basis: Exact title','Paycom location: Headquarters',
     'Workbook notes: Review the position.','Scope includes accounting.','Market P10: $42,000.00/yr',
     'Market P75: $82,000.00/yr','Market P90: $100,000.00/yr','125% of P50: $87,500.00/yr',
-    'Phase 1 increase: $0.00/yr','Source: Synthetic salary row','Department: Finance'].join('\n')
+    'Phase 1 increase: $0.00/yr','Source: Synthetic salary row','Job function: Finance'].join('\n')
 };
-const b={basis:'hourly',position:'Warehouse Associate',market_low:16.75,market_mid:20.25,department:'Operations',
+const b={basis:'hourly',position:'Warehouse Associate',market_low:16.75,market_mid:20.25,job_function:'Operations',
   support:'Market P75: $24.00/hr\nMarket occupation: Warehouse\nJob notes: Seasonal opening'};
 const details=api.supportDetails(a);
 assert.deepEqual(details.market,[[10,'$42,000.00'],[25,'$50,000'],[50,'$70,000'],[75,'$82,000.00'],[90,'$100,000.00']]);
@@ -25,7 +25,7 @@ assert.equal(api.supportDetails(b).market[0][1],'$16.75');
 assert.equal(api.supportDetails(b).market.at(-1)[1],'—');
 assert.equal(api.rosterDepartment(a),'Finance');
 assert.equal(api.rosterDepartment(b),'Operations');
-assert.equal(api.rosterDepartment({position:'Director of Finance',support:'Paycom location: HQ'}),'');
+assert.equal(api.rosterDepartment({position:'Director of Finance',support:'Department: 1000\nPaycom location: HQ'}),'');
 assert.deepEqual(api.filterFixtures([a,b,{basis:'hourly'}],'hourly','department:Operations'),[b]);
 assert.deepEqual(api.filterFixtures([a,b,{basis:'hourly'}],'','missing:'),[{basis:'hourly'}]);
 const origin='https://silo-fixture.invalid';

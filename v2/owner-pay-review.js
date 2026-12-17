@@ -86,9 +86,9 @@
   }
   const UNKNOWN_DEPARTMENT = 'missing:';
   function rosterDepartment(p) {
-    const explicit = String(p.department || '').trim();
+    const explicit = String(p.job_function || '').trim();
     if (explicit) return explicit;
-    const line = String(p.support || '').match(/^Department:[ \t]*(\S[^\r\n]*)/mi);
+    const line = String(p.support || '').match(/^Job function:[ \t]*(\S[^\r\n]*)/mi);
     return line ? line[1].trim() : '';
   }
   function departmentKey(p) {
@@ -128,10 +128,10 @@
     });
     filter.value=payBasisFilter;
     const dept=node('select',null,'bcn-field');
-    dept.setAttribute('aria-label','Filter by department');
+    dept.setAttribute('aria-label','Filter by job function');
     const departments=[...new Set(ps.map(rosterDepartment).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
-    const options=[['','All departments'], ...departments.map(n=>['department:'+n,n])];
-    if (ps.some(p=>!rosterDepartment(p))) options.push([UNKNOWN_DEPARTMENT,'Department not on file']);
+    const options=[['','All functions'], ...departments.map(n=>['department:'+n,n])];
+    if (ps.some(p=>!rosterDepartment(p))) options.push([UNKNOWN_DEPARTMENT,'Function not mapped']);
     for (const [value,label] of options) {
       const o=node('option',label);o.value=value;dept.append(o);
     }
@@ -189,7 +189,7 @@
       ['workbook notes','Job notes'], ['job notes','Job notes'], ['market geography','Market geography'],
       ['market occupation','Market research job title'], ['market research job title','Market research job title'], ['125% of p50','125% of P50'],
       ['phase 1 increase','Phase 1 increase'], ['optional phase 2 increase','Optional Phase 2 increase'],
-      ['cpi rate','CPI rate'], ['source','Source'], ['department','Department']
+      ['cpi rate','CPI rate'], ['source','Source'], ['department','Department'], ['job function','Job function']
     ]);
     const extra = [];
     let continued;
