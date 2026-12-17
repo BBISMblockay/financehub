@@ -20,7 +20,7 @@ import {
   attributionVerdict, BLOCK_KINDS, BLOCK_KIND_LABEL, BLOCK_MATCH_MODES, blockWhere,
   suggestionWhy, suggestionRule,
   PEOPLE_STAGES, PEOPLE_STAGE_LABEL, peopleLine, stageCounts, nextStep,
-  sortRowsBy,
+  sortRowsBy, affiliateReportingScope,
 } from './studio-core.js';
 
 const $ = (id) => document.getElementById(id);
@@ -940,7 +940,7 @@ async function loadProgramData() {
   d.supUnknown = !supRead;
   if (!supRead) failed.push('do-not-contact list: could not be read in full');
   // Company scope: one health row per program, added up for the tab badges.
-  if (!p) d.health = sumHealth(d.health);
+  if (!p) { d.healthByProgram = d.health; d.health = sumHealth(d.health); }
   // Company scope: every person, or -- if a page would not read -- the newest
   // 2,000 and a plain warning, never a short list presented as everybody.
   if (!p) {
@@ -1732,8 +1732,8 @@ function per30(d) {
   // Commission is unknown, not zero, when the ledger did not load.
   return new Map(list.map((x) => [x.id, d.ovLedger ? x : { ...x, comm: null }]));
 }
-function plRows() {
-  const d = S.d; if (!d) return [];
+function plRows(d = S.d) {
+  if (!d) return [];
   const per = per30(d);
   return peopleLine(d).map((r) => {
     const w = r.affiliate ? per.get(r.affiliate.id) : null;
@@ -2014,10 +2014,19 @@ function personPage(rows, r) {
 
 // The Overview tab: five numbers, what needs a person, the line from found to
 // earning, and who is selling. Every button works in place.
+function reportScope() {
+  const scope = affiliateReportingScope(S.programs, S.d, S.includeTestReporting);
+  if (scope.data !== S.d && scope.data?.company) scope.data.health = sumHealth(scope.data.healthByProgram);
+  return scope;
+}
+function testReportingToggle() {
+  if (!S.programs.some((p) => p.status === 'closed' && p.reporting_test_only === true)) return '';
+  return `<div class="af-row">${btn(S.includeTestReporting ? 'Hide test history' : 'Include test history', 'report-test-history', {}, 'surface')}${S.includeTestReporting ? '<span class="af-muted">Totals include test activity</span>' : ''}</div>`;
+}
 function renderHome() {
-  const el = $('homeBody'); const d = S.d; if (!el || !d) return;
+  const el = $('homeBody'); const { data: d } = reportScope(); if (!el || !d) return;
   ensureSender();
-  const rows = plRows();
+  const rows = plRows(d);
   const n = stageCounts(rows);
   const cur = plCur();
   const from = ovDay(29); const to = today();
@@ -2067,7 +2076,7 @@ function renderHome() {
     const name = r ? `<span class="af-list-who">${plThumb(r)}<span><button type="button" class="af-namebtn" data-act="person-open" data-k="${esc(r.key)}" data-go="1">${esc(r.name)}</button>${r.code ? `<div class="af-sub af-mono">${esc(r.code)}</div>` : ''}</span></span>` : esc(x.aff?.display_name || '—');
     return `<div class="af-kv"><span>${name}</span><span>${SEES_MONEY ? moneyRound(x.sales, cur) : '—'} · ${num(x.orders)} order${x.orders === 1 ? '' : 's'}</span></div>`;
   }).join('') : '<span class="af-sub">No sales in the last 30 days.</span>';
-  el.innerHTML = `${pressedLine()}<div id="homeFlash" class="af-flash"></div>${kpis}<div class="af-home-cols"><section class="af-block" id="needsYou"><h3>Needs you</h3>${needs}</section>
+  el.innerHTML = `${pressedLine()}<div id="homeFlash" class="af-flash"></div>${testReportingToggle()}${kpis}<div class="af-home-cols"><section class="af-block" id="needsYou"><h3>Needs you</h3>${needs}</section>
     <section class="af-block"><h3>From found to earning</h3>${bars}<h3 class="af-home-h">Top earners 30d</h3>${top}</section></div>`;
 }
 
@@ -3015,14 +3024,14 @@ function renderAll() {
     S.programs.map((x) => btn(x.name, 'pick-program', { id: x.id }, 'surface')).join('')}</div>`);
 }
 function renderAllHome() {
-  const d = S.d; const el = $('overviewBody');
+  const { data: d, programs } = reportScope(); const el = $('overviewBody');
   if (!el) return;
   const people = d?.affiliates ? allPeople(d) : [];
   const activePeople = people.filter((x) => x.rows.some((a) => a.status === 'active')).length;
   // Money is summed per currency, never across currencies.
   const sumBy = (rows, cur, f) => (rows || []).filter((r) => cur(r)).reduce((n, r) => n + Number(f(r) || 0), 0);
-  const curs = [...new Set(S.programs.map((x) => x.currency).filter(Boolean))];
-  const perProg = S.programs.map((x) => {
+  const curs = [...new Set(programs.map((x) => x.currency).filter(Boolean))];
+  const perProg = programs.map((x) => {
     const perf = (d?.performance || []).filter((r) => r.program_id === x.id);
     const bal = (d?.balances || []).filter((r) => r.program_id === x.id && r.currency === x.currency);
     return {
@@ -3041,7 +3050,8 @@ function renderAllHome() {
   const moneyLine = (k) => curs.map((c) => formatMoney(tot(k, c), c)).join(' · ') || formatMoney(0, 'USD');
   const k = (label, v) => `<div class="bcn-kpi"><div class="bcn-kpi-label">${esc(label)}</div><div class="bcn-kpi-value">${v}</div></div>`;
   el.innerHTML = [
-    `<div class="bcn-kpi-band af-allprog-kpis">${k('Active people', num(activePeople))}${k('Programs', num(S.programs.filter((x) => x.status === 'active').length))}${k('Orders from codes', num(perProg.reduce((n, r) => n + r.orders, 0)))}${k('Sales from codes', esc(moneyLine('sales')))}${k('Commission earned', esc(moneyLine('earned')))}${k('Owed now', esc(moneyLine('owed')))}</div>`,
+    `<div class="bcn-kpi-band af-allprog-kpis">${k('Active people', num(activePeople))}${k('Programs', num(programs.filter((x) => x.status === 'active').length))}${k('Orders from codes', num(perProg.reduce((n, r) => n + r.orders, 0)))}${k('Sales from codes', esc(moneyLine('sales')))}${k('Commission earned', esc(moneyLine('earned')))}${k('Owed now', esc(moneyLine('owed')))}</div>`,
+    testReportingToggle(),
     card('By program', table([
       { left: true, h: 'Program', f: (r) => `${esc(r.p.name)}<div class="af-muted">${esc(rateShort(r.p))}</div>` },
       { left: true, h: 'Status', f: (r) => statusPill(r.p.status) },
@@ -3057,9 +3067,8 @@ function renderAllHome() {
 // The same table on the company view of Program, where it is the program
 // COLUMN rather than a page of its own (audit finding 9, 2026-11-25): more
 // programs shows more, not less.
-function byProgramCard() {
-  const d = S.d || {};
-  const rows = S.programs.map((x) => {
+function byProgramCard(d, programs) {
+  const rows = programs.map((x) => {
     const perf = (d.performance || []).filter((r) => r.program_id === x.id);
     const bal = (d.balances || []).filter((r) => r.program_id === x.id && r.currency === x.currency);
     return {
@@ -3077,7 +3086,7 @@ function byProgramCard() {
   rows.push(...allRows.filter((r) => r.p.status !== 'closed' || r.owed > 0));
   // A total line, only where every program is in the same currency: money is
   // summed per currency, never across.
-  const curs = [...new Set(S.programs.map((x) => (x.currency || 'USD').toUpperCase()))];
+  const curs = [...new Set(programs.map((x) => (x.currency || 'USD').toUpperCase()))];
   const sum = (k) => allRows.reduce((n, r) => n + Number(r[k] || 0), 0);
   const all = curs.length === 1 && allRows.length > 1
     ? [{ total: true, p: { name: 'All programs', currency: curs[0] }, people: sum('people'), orders: sum('orders'), sales: sum('sales'), owed: sum('owed') }]
@@ -3313,6 +3322,7 @@ function renderProgram(isNew = S.creating) {
   const program = card('Program', [
     setRow('Name', setInput('pName', `${dis} value="${esc(p.name || '')}" placeholder="Creator program"`)),
     setRow('Status', seg('pStatus', [['draft', 'Draft'], ['active', 'Active'], ['paused', 'Paused'], ['closed', 'Closed']], p.status ?? 'draft', dis)),
+    !isNew && p.status === 'closed' && typeof p.reporting_test_only === 'boolean' ? setRow('Test history', `<div><span class="af-muted">${p.reporting_test_only ? 'Excluded from default reporting.' : 'Included in default reporting.'} Payouts and records are unchanged.</span>${MANAGE ? btn(p.reporting_test_only ? 'Restore to reporting' : 'Mark as test history', 'set-test-reporting', { id: p.id, v: p.reporting_test_only ? 'no' : 'yes' }, 'surface', { confirm: true }) : ''}</div>`) : '',
     setRow('Joining', seg('pIntake', [['invite_only', 'Invite only'], ['open', 'Open applications']], p.intake_mode ?? 'invite_only', dis)),
     // Always shown (Blake 2026-11-19: "apply link ... is not in setup"): with
     // Invite only it says how to open it instead of disappearing.
@@ -6495,9 +6505,9 @@ const ovCur = () => (companyMulti() ? mainCurrency() : (prog()?.currency || 'USD
 // Every currency the company's programs are in, the most common first. Money
 // is shown per currency and never summed across them, so a program in another
 // currency is not silently left out of a company figure (review cycle 1).
-function ovCurrencies() {
+function ovCurrencies(programs = S.programs) {
   const n = {};
-  for (const x of S.programs) { const c = (x.currency || 'USD').toUpperCase(); n[c] = (n[c] || 0) + 1; }
+  for (const x of programs) { const c = (x.currency || 'USD').toUpperCase(); n[c] = (n[c] || 0) + 1; }
   const list = Object.keys(n).sort((a, b) => n[b] - n[a] || a.localeCompare(b));
   return list.length ? list : [ovCur()];
 }
@@ -6593,17 +6603,17 @@ const ovPlural = (n, word) => `${num(n)} ${word}${Number(n) === 1 ? '' : 's'}`;
 const ovMetricCard = (lab, value, foot, spark) => `<article class="af-ov-metric"><div class="af-ov-lab">${esc(lab)}</div>`
   + `<div class="af-ov-val">${esc(value)}</div><div class="af-ov-foot">${foot}</div>${spark || ''}</article>`;
 // Every per-affiliate number on the tab, computed once per render.
-function ovList() {
+function ovList(d = S.d) {
   const w = ovWindows();
   return ovPerAffiliate({
-    rows: S.d.ovAttributions, ledger: S.d.ovLedger, performance: S.d.performance,
-    affiliates: S.d.affiliates, currency: ovCur(), from: w.from, to: w.to, prevFrom: w.prevFrom, prevTo: w.prevTo,
+    rows: d.ovAttributions, ledger: d.ovLedger, performance: d.performance,
+    affiliates: d.affiliates, currency: ovCur(), from: w.from, to: w.to, prevFrom: w.prevFrom, prevTo: w.prevTo,
   });
 }
-function ovReachList() {
+function ovReachList(d = S.d) {
   return ovReachOut({
-    affiliates: S.d.affiliates, codes: S.d.codes, performance: S.d.performance,
-    perWindow: ovList(), today: today(), days: S.ovDays,
+    affiliates: d.affiliates, codes: d.codes, performance: d.performance,
+    perWindow: ovList(d), today: today(), days: S.ovDays,
   });
 }
 function ovWhy(x) {
@@ -6714,9 +6724,9 @@ function ovReachOutCard(items) {
     + (shown.length ? `<div class="af-ov-ro">${rows}</div>` : empty('Nobody needs a nudge right now.')),
   items.length ? pill(String(items.length), 'accent') : '');
 }
-function ovChartCard() {
+function ovChartCard(d = S.d) {
   const opt = { today: today(), weeks: OV_WEEKS, currency: ovCur() };
-  const weekly = ovWeekly(S.d.ovAttributions, { ...opt, pick: (r) => (OV_EARNING_BASES.includes(r.basis) ? Number(r.gross_subtotal_cents || 0) : 0) });
+  const weekly = ovWeekly(d.ovAttributions, { ...opt, pick: (r) => (OV_EARNING_BASES.includes(r.basis) ? Number(r.gross_subtotal_cents || 0) : 0) });
   return weekBarsCard('Sales from affiliate codes', weekly, 'Weekly sales from affiliate codes over the last 12 weeks', 'No order has carried an affiliate code in the last 12 weeks.');
 }
 // The Money tab's header. Blake 2026-11-17: the tiles and chart "don't help,
@@ -6813,7 +6823,7 @@ function firstInviteCard(d, p) {
   return `<div id="firstInvite">${card('Get to your first invite', `<div class="af-steps">${steps.map(row).join('')}</div>`, `${num(steps.filter((x) => x.done).length)} of ${num(steps.length)} done`)}</div>`;
 }
 function renderOverview() {
-  const el = $('overviewBody'); const d = S.d;
+  const el = $('overviewBody'); const { data: d, programs } = reportScope();
   // One layout at any number of programs (audit finding 9, 2026-11-25). The
   // company view reads every program already, so the numbers, the chart and
   // the leaderboard are the same ones summed; `p` is null and anything that
@@ -6829,7 +6839,7 @@ function renderOverview() {
   const w = ovWindows();
   // One currency for a program; every currency the company's programs use for
   // the company view. Money is listed per currency, counts are the company's.
-  const curs = multi ? ovCurrencies() : [ovCur()];
+  const curs = multi ? ovCurrencies(programs) : [ovCur()];
   const mixed = curs.length > 1;
   const win = (c, back = false) => ovWindow(d.ovAttributions, { from: back ? w.prevFrom : w.from, to: back ? w.prevTo : w.to, currency: c });
   const cur = curs.map((c) => win(c));
@@ -6852,7 +6862,7 @@ function renderOverview() {
       `${mixed ? '' : ovDelta(cur[0].sales, prev[0].sales)}<span>vs previous ${num(w.days)} days</span>${sparkNote}`,
       ovSpark(ovWeekly(d.ovAttributions, { ...opt, pick: (r) => (OV_EARNING_BASES.includes(r.basis) ? Number(r.gross_subtotal_cents || 0) : 0) }), 'accent')),
     ovMetricCard('Commission earned', SEES_MONEY ? perCur(comm) : '—',
-      `${mixed ? '' : ovDelta(comm[0], commPrev[0])}<span>${esc(p ? rateShort(p) : ovPlural(S.programs.length, 'program'))}</span>`,
+      `${mixed ? '' : ovDelta(comm[0], commPrev[0])}<span>${esc(p ? rateShort(p) : ovPlural(programs.length, 'program'))}</span>`,
       ovSpark(ovWeekly(d.ovLedger, { ...opt, pick: (r) => Number(r.amount_cents || 0) }), 'pos')),
     ovMetricCard('Orders', num(orders),
       `${ovDelta(orders, ordersPrev)}<span>${esc(avgOrder ? `${avgOrder} average order` : `${num(curs.length)} currencies`)}</span>`,
@@ -6879,18 +6889,19 @@ function renderOverview() {
     + '<div class="af-ov-bsep"></div>'
     + bandItem('Commissions updated', esc(lastLedger ? fmtTime(lastLedger) : 'not yet'))
     + '</div>';
-  el.innerHTML = (p ? firstInviteCard(d, p) : '')
+  el.innerHTML = testReportingToggle() + (p && programs.some((x) => x.id === p.id) ? firstInviteCard(d, p) : '')
     + `<div class="af-row"><span class="af-muted" style="flex:1;">${esc(w.custom ? `${fmtDate(w.from)} to ${fmtDate(w.to)}` : `Last ${num(w.days)} days, through today`)}</span>${rangePicker('ovh')}</div>`
     + `<div class="af-ov-metrics">${metrics}</div>`
     + band
-    + `<div class="af-ov-cols"><div>${ovLeaderboard(ovList())}${ovChartCard()}</div>`
-    + `<div>${p ? `${ovTodoCard()}${ovAutoCard()}` : byProgramCard()}${ovReachOutCard(ovReachList())}${aiHubOverviewSection()}</div></div>`;
+    + `<div class="af-ov-cols"><div>${ovLeaderboard(ovList(d))}${ovChartCard(d)}</div>`
+    + `<div>${p ? (programs.some((x) => x.id === p.id) ? `${ovTodoCard()}${ovAutoCard()}` : '') : byProgramCard(d, programs)}${ovReachOutCard(ovReachList(d))}${aiHubOverviewSection()}</div></div>`;
 }
 
 // The program row the Setup form describes, validated. Throws the reasons.
 function programRowFromForm() {
   const { row, errors } = readProgramForm();
   if (errors.length) throw new Error(errors.join(' '));
+  if (row.status !== 'closed' && prog()?.reporting_test_only === true) row.reporting_test_only = false;
   if ($('pSeedOn')) {
     const pct = Number(val('pSeedPct')); const mult = Number(val('pSeedMult'));
     if (!(pct >= 1 && pct <= 100 && Number.isInteger(pct))) throw new Error('Product % off is a whole number from 1 to 100.');
@@ -6901,6 +6912,15 @@ function programRowFromForm() {
 }
 
 const A = {
+  'report-test-history': () => { S.includeTestReporting = !S.includeTestReporting; render(); return null; },
+  'set-test-reporting': async ({ id, v }) => {
+    const p = S.programs.find((x) => x.id === id);
+    if (!MANAGE || p?.status !== 'closed' || typeof p.reporting_test_only !== 'boolean') throw new Error('Only a closed program can be marked as test history.');
+    await flushProgramSave();
+    await updateRows('affiliate_programs', { reporting_test_only: v === 'yes', changed_by: me.id }, { id, status: 'closed' });
+    await reload();
+    return v === 'yes' ? 'Excluded from default reporting. Records and payouts are unchanged.' : 'Restored to default reporting.';
+  },
   // ── People and Overview ──────────────────────────────────────────────
   'people-stage': async ({ k, go }) => {
     S.stage = k || 'all'; S.kept = new Set(); S.person = null; S.plShow = 0;

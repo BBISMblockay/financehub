@@ -4615,6 +4615,26 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.has(allHome, '$20.00', 'and sums what is owed across programs');
     await closeDialog(all);
 
+    {
+      const testTables = { ...allTables,
+        affiliate_programs: allTables.affiliate_programs.map((p) => p.id === PROGB
+          ? { ...p, name: 'Synthetic test history', status: 'closed', reporting_test_only: true } : p),
+      };
+      const hist = await suite.open('/v2/affiliates/index.html', testTables, { ready, rpc: { can_manage_affiliate_programs: true, can_approve_affiliate_commissions: true } });
+      hist.on('pageerror', (e) => errors.push(e.message));
+      await toProgram(hist);
+      const scopeButton = '#overviewBody [data-act="report-test-history"]';
+      await hist.waitForSelector(scopeButton);
+      R.not(await text(hist, '#overviewBody'), 'Synthetic test history', 'default Studio report omits the marked test program');
+      R.has(await text(hist, '#overviewBody'), '$5.00', 'default Studio report preserves the live unpaid balance');
+      await hist.click(scopeButton);
+      R.has(await text(hist, '#overviewBody'), 'Synthetic test history', 'explicit test history includes the closed test program');
+      R.has(await text(hist, '#overviewBody'), 'Totals include test activity', 'included test totals are labeled');
+      await hist.click(scopeButton);
+      R.not(await text(hist, '#overviewBody'), 'Synthetic test history', 'test history can be tucked away again');
+      await hist.close();
+    }
+
     // A program in another currency is never left out of a company figure:
     // money is listed per currency, counts are the company's (review cycle 1).
     {
