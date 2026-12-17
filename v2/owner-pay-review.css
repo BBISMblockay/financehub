@@ -122,3 +122,14 @@
   .opr-support .bcn-table th,.opr-support .bcn-table td { padding-block: 4px; }
   .opr-support-planning .opr-support-fact { grid-template-columns: minmax(78px,.8fr) minmax(0,2fr); }
 }
+
+/* A recommendation is a proposal, not another market percentile. */
+.opr-card .opr-person-kpis { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); }
+.opr .opr-person-kpis .bcn-kpi { min-width: 0; }
+.opr .opr-recommended-comp { background: var(--bcn-surface-2, var(--bcn-bg)); }
+.opr .opr-recommendation-detail { display: block; font-size: 11px; line-height: 1.25; margin-block-start: 3px; }
+@media (max-width: 640px) {
+  .opr-card .opr-person-kpis { grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .opr .opr-person-kpis .bcn-kpi:nth-child(-n+2) { border-bottom: 1px solid var(--bcn-border-strong); }
+  .opr .opr-person-kpis .bcn-kpi:nth-child(2) { border-inline-end: 0; }
+}
