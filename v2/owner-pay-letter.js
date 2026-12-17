@@ -18,10 +18,10 @@
     if (Number.isNaN(+date) || date.toISOString().slice(0,10)!==value) return null;
     return date.toLocaleDateString('en-US',{dateStyle:'long',timeZone:'UTC'});
   }
-  function model(p, form) {
+  function model(p, form, { provisional=false }={}) {
     const employer=String(form.employer || '').trim(), date=dateLabel(form.date || '');
-    if (!date || !employer || employer.length>100) return null;
-    const benefitYear=Number(form.date.slice(0,4));
+    if ((!provisional && (!date || !employer)) || employer.length>100) return null;
+    const benefitYear=date ? Number(form.date.slice(0,4)) : null;
     let medical=null, match=null;
     if (form.medical === true) {
       const plan=String(form.plan || '').trim(), premium=cents(form.premium || '');
@@ -37,7 +37,7 @@
       match=cents(form.match || '');
       if (match===null) return null;
     }
-    return {name:p.name,position:p.position,employer,date,benefitYear,basis:p.basis,base:p.base,
+    return {name:p.name,position:p.position,employer:employer || 'Legal employer pending',date:date || 'To be confirmed',benefitYear,basis:p.basis,base:p.base,
       amount:p.decision.new_base,signer:String(form.signer || '').trim().slice(0,100),medical,match};
   }
   function sameDecision(a,b) {
@@ -83,25 +83,18 @@
     out.append(el('p','If you have questions about your pay or benefit elections, please contact Human Resources.'),
       el('p','Thank you,'),el('p',data.signer || data.employer));
   }
-  let dialog=null;
+  let printRoot=null;
   function clear() {
     document.body.classList.remove('opr-letter-printing');
-    const old=dialog;dialog=null;
-    if (old){if(old.open)old.close();old.replaceChildren();old.remove();}
+    if(printRoot){printRoot.replaceChildren();printRoot.remove();printRoot=null;}
   }
-  function open(p, recheck) {
-    clear();
-    const shell=el('dialog',null,'opr-letter-dialog');
-    if (typeof shell.showModal!=='function')return;
-    dialog=shell;
+  // An approved decision is the source of the draft. Opening the person
+  // builds it in place; no second draft record, save or click is needed.
+  function mount(p, recheck) {
+    const shell=el('section',null,'opr-letter-panel');
     const bar=el('div',null,'opr-letter-bar');
-    const title=el('h2','Compensation letter preview');
-    title.id='opr-letter-title';
-    shell.setAttribute('aria-labelledby',title.id);
-    const close=el('button','Close','bcn-btn');
-    close.type='button';
-    close.onclick=clear;
-    bar.append(title,close);
+    bar.append(el('h2','Compensation letter'));
+    bar.append(el('span','Built from the saved decision','bcn-pill'));
     const form=el('form',null,'opr-letter-form');
     const body=el('article',null,'opr-letter-page');
     const note=el('p',null,'opr-muted');note.setAttribute('role','status');
@@ -128,44 +121,46 @@
     const match=field('Employer match for the letter year (not the maximum)','number',{required:true,min:0,max:100000,step:.01},retirementFields);
     form.append(retirementFields);
     const actions=el('div',null,'opr-fields');
-    const preview=el('button','Preview letter','bcn-btn bcn-btn--primary');preview.type='submit';
-    const print=el('button','Print / Save PDF','bcn-btn');print.type='button';print.disabled=true;
-    actions.append(preview,print);form.append(actions);
+    const print=el('button','Print / Save PDF','bcn-btn bcn-btn--primary');print.type='button';print.disabled=true;
+    actions.append(print);form.append(actions);
     shell.append(bar,form,note,body);
-    document.body.append(shell);
-    shell.addEventListener('close',()=>{if(dialog===shell)clear();});
-    shell.showModal();
     const values=()=>({employer:employer.value,date:date.value,signer:signer.value,medical:medical.checked,plan:plan.value,premium:premium.value,months:months.value,retirement:retirement.checked,match:match.value});
-    let shown=null;
-    function reset() {
+    let ready=null, printing=false;
+    function renderDraft() {
       medicalFields.hidden=medicalFields.disabled=!medical.checked;
       retirementFields.hidden=retirementFields.disabled=!retirement.checked;
-      shown=null;print.disabled=true;body.replaceChildren();note.textContent='';
+      const input=values();
+      ready=model(p,input);
+      const draft=ready || model(p,input,{provisional:true}) ||
+        model(p,{employer:input.employer,date:input.date,signer:input.signer},{provisional:true});
+      if(draft)draw(body,draft);
+      print.disabled=printing || !ready;
+      note.textContent=ready ? 'Ready to print. Nothing is sent or changed in payroll.'
+        : 'Draft ready to review. Confirm the employer, effective date and any benefits you chose to include before printing.';
     }
-    form.oninput=reset;form.onchange=reset;
-    form.onsubmit=ev=>{
-      ev.preventDefault();
-      shown=model(p,values());
-      if(!shown){note.textContent='Check the effective date and confirmed benefit fields.';return;}
-      note.textContent='Preview only. Nothing is sent or changed in payroll.';
-      draw(body,shown); print.disabled=false;
-    };
+    form.oninput=form.onchange=renderDraft;
+    form.onsubmit=ev=>ev.preventDefault();
+    renderDraft();
     print.onclick=async()=>{
-      if (!shown||print.disabled)return;
-      print.disabled=true;
-      const versionOfPreview=shown;
+      if (!ready||print.disabled)return;
+      printing=true;print.disabled=true;
+      const versionOfPreview=ready;
       try {
         const fresh=await recheck(p);
-        if (dialog!==shell || shown!==versionOfPreview)return;
+        if (!shell.isConnected || ready!==versionOfPreview)return;
         if (!fresh){note.textContent='This decision or your access changed. Reopen the review before printing.';return;}
         const verified=model(fresh,values());
         if(!verified)return;
-        draw(body,verified);
+        clear();
+        printRoot=el('article',null,'opr-letter-print-root opr-letter-page');
+        draw(printRoot,verified);
+        document.body.append(printRoot);
         document.body.classList.add('opr-letter-printing');
-        try {window.print();} finally {document.body.classList.remove('opr-letter-printing');}
-      } catch (_) {if(dialog===shell)note.textContent='Could not recheck access. Nothing was printed.';}
-      finally {if(dialog===shell && shown===versionOfPreview)print.disabled=false;}
+        try {window.print();} finally {clear();}
+      } catch (_) {if(shell.isConnected)note.textContent='Could not recheck access. Nothing was printed.';}
+      finally {printing=false;if(shell.isConnected)print.disabled=!ready;}
     };
+    return shell;
   }
-  window.SiloPayLetter={eligible,model,sameDecision,open,clear};
+  window.SiloPayLetter={eligible,model,sameDecision,mount,clear};
 })();

@@ -235,13 +235,15 @@
     scroll.append(table);
     band.append(marketHeading,scroll);
     support.append(band);
-    function facts(title, names) {
+    function facts(title, names, explanations={}) {
       const filled = names.filter(name => fields.get(name));
       if (!filled.length) return;
       const section = node('section',null,'opr-support-section'), list = node('dl',null,'opr-support-facts');
       section.append(node('h4',title),list);
       for (const name of filled) {
-        list.append(node('dt',name),node('dd',fields.get(name)));
+        const value=node('dd',fields.get(name));
+        if(explanations[name]?.detail)value.append(node('span',explanations[name].detail,'opr-pay-explanation'));
+        list.append(node('dt',explanations[name]?.label || name),value);
       }
       support.append(section);
     }
@@ -253,28 +255,45 @@
       section.append(node('h4','Job notes'),node('p',more.join('\n\n'),'opr-note'));
       support.append(section);
     }
-    facts('Pay planning context',['Policy target','125% of P50','CPI rate','Phase 1 increase','Optional Phase 2 increase']);
+    const targetAnchor=p.target===p.market_low && num(p.market_low) ? 'P25 for this role.'
+      : p.target===p.market_mid && num(p.market_mid) ? 'P50 (market median) for this role.'
+      : 'Based on the market benchmark for this role.';
+    facts('Pay planning context',['Policy target','CPI rate','Phase 1 increase','Optional Phase 2 increase','125% of P50'],{
+      'Policy target':{detail:targetAnchor+' It’s a comparison point, not the approved pay rate.'},
+      'CPI rate':{label:'CPI-only scenario',detail:'A cost-of-living option applied to current base pay. It is not added on top of either market step.'},
+      'Phase 1 increase':{detail:'Proposed increase from current pay toward the P25 market floor for roles below it, subject to the workbook’s cap.'},
+      'Optional Phase 2 increase':{detail:'A separate option for screened employees already at or above P25 but still more than 5% below their policy target. It is not added to Phase 1.'},
+      '125% of P50':{label:'25% above market median',detail:'Comparison only. This is not a percentile, a pay target, or a proposed raise.'},
+    });
     if (fields.get('Source')) support.append(node('p','Source: '+fields.get('Source'),'opr-support-source opr-muted'));
   }
   function field(form,label,input) {const l=node('label',label,'opr-label');l.append(input);form.append(l);}
-  function letterButton(p) {
+  function letterSection(p) {
     const letters=window.SiloPayLetter;
     if (!letters?.eligible(review,p)) return null;
-    const b=node('button','Draft compensation letter','bcn-btn');
-    b.type='button';
-    b.onclick=()=>{
-      if (!review || busy || !letters.eligible(review,p))return;
-      const session=life;
-      letters.open(p,async original=>{
-        const { data, error }=await db.rpc('owner_pay_review_open',{p_cycle:cycle});
-        if (session!==life) return null;
-        if (error?.code==='42501') {wipe('This review is no longer available for your session.');return null;}
-        if (error || !Array.isArray(data?.people))return null;
-        const fresh=data.people.find(row=>row.id===original.id);
-        return letters.eligible(data,fresh) && letters.sameDecision(original,fresh) ? fresh : null;
-      });
+    const session=life;
+    return letters.mount(p,async original=>{
+      const { data, error }=await db.rpc('owner_pay_review_open',{p_cycle:cycle});
+      if (session!==life) return null;
+      if (error?.code==='42501') {wipe('This review is no longer available for your session.');return null;}
+      if (error || !Array.isArray(data?.people))return null;
+      const fresh=data.people.find(row=>row.id===original.id);
+      return letters.eligible(data,fresh) && letters.sameDecision(original,fresh) ? fresh : null;
+    });
+  }
+  function reviewLetterNotice(p, savedIndex) {
+    if (!window.SiloPayLetter?.eligible(review,p)) {text('notice','Decision saved.');return;}
+    const n=id('notice');
+    n.textContent='Decision saved. Compensation letter built. ';
+    const go=node('button','Review letter','bcn-btn bcn-btn--ghost');
+    go.type='button';
+    go.onclick=()=>{
+      if(busy || !review)return;
+      personIndex=savedIndex;summary=false;show();
+      n.replaceChildren();
+      id('content').querySelector('.opr-letter-panel')?.scrollIntoView({block:'start'});
     };
-    return b;
+    n.append(go);
   }
   function drawPerson(out) {
     const p=review.people[personIndex], card=node('section',null,'bcn-card opr-card');
@@ -327,17 +346,17 @@
             return;
           }
           p.decision=result.data;
+          const savedIndex=personIndex;
           const next=nextPerson(1,true);
           if(next>=0)personIndex=next;else summary=true;
-          show();text('notice','Decision saved.');
+          show();reviewLetterNotice(p,savedIndex);
         } catch (_) { if(ticket===life)text('notice','Decision not saved. Try again.'); }
           finally{if(ticket===life){busy=false;save.disabled=false;}}
       };
       decision.append(form);
     } else if(p.decision?.note) decision.append(node('p',p.decision.note,'opr-note'));
     const nav=node('div',null,'opr-fields');
-    const draft=letterButton(p);
-    if(draft)nav.append(draft);
+
     for(const [label,delta] of [['Previous',-1],['Next',1]]){
       const target=nextPerson(delta,false);
       const b=node('button',label,'bcn-btn');b.type='button';b.disabled=target<0;
@@ -346,6 +365,8 @@
     drawSupport(p,support);
     card.append(nav);
     out.append(card);
+    const letter=letterSection(p);
+    if(letter)out.append(letter);
   }
   function csvCell(v) {
     let s=String(v??'');if (typeof v==='string'&&/^\s*[=+@-]/.test(s))s="'"+s;
