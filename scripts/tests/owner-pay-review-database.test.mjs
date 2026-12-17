@@ -27,6 +27,10 @@ const benefits = (person=P,version=0,status='yes',plan='Sample medical',premium=
   rpc('save_letter_benefits','select public.owner_pay_review_save_letter_benefits($1,$2,$3,$4,$5,$6,$7,$8,$9) as value',
     [C,person,version,status,plan,premium,months,match,source]);
 
+const participation = (person=P,version=0,medical=null,retirement='ineligible',plan=null,premium=null,months=null)=>
+  rpc('save_benefit_participation','select public.owner_pay_review_save_benefit_participation($1,$2,$3,$4,$5,$6,$7,$8) as value',
+    [C,person,version,medical,plan,premium,months,retirement]);
+
 try {
  await db.exec(`
  create role anon; create role authenticated;
@@ -52,6 +56,8 @@ try {
  await db.exec(letterMigration);
  const ratesMigration=readFileSync(new URL('../../supabase/migrations/20261217215614_owner_pay_review_medical_rates.sql',import.meta.url),'utf8');
  await db.exec(ratesMigration);await db.exec(ratesMigration);
+ const participationMigration=readFileSync(new URL('../../supabase/migrations/20261217221200_owner_pay_review_benefit_participation.sql',import.meta.url),'utf8');
+ await db.exec(participationMigration);await db.exec(participationMigration);
  const verifier=readFileSync(new URL('../../supabase/verify_v2_schema.d/private_owner_pay_review.sql',import.meta.url),'utf8');
  assert.equal((await db.query(verifier)).rows[0].status,'OK');
  await db.exec(`
@@ -68,15 +74,15 @@ try {
  `);
  await db.exec("update silo_pay_review.people set support='Job notes: preserve me' || E'\n' || 'Legal employer: Sample Employer' || E'\n' || 'Letter effective date: 2027-01-01' where id='"+P+"'");
  await db.exec(`insert into silo_pay_review.medical_rates(cycle_id,plan_tier,full_monthly_premium,source) values ('${C}','Sample Tier',500,'Synthetic rate sheet'),('${O}','Other Tier',200,'Second synthetic sheet')`);
- await as('anon',null); await assert.rejects(open,{code:'42501'});await assert.rejects(benefits,{code:'42501'});
- await as('authenticated',A,'aal1');await assert.rejects(benefits,{code:'42501'});
+ await as('anon',null); await assert.rejects(open,{code:'42501'});await assert.rejects(benefits,{code:'42501'});await assert.rejects(participation,{code:'42501'});
+ await as('authenticated',A,'aal1');await assert.rejects(benefits,{code:'42501'});await assert.rejects(participation,{code:'42501'});
  await as('authenticated',ADMIN); await assert.rejects(open,{code:'42501'});
  await as('authenticated',B,'aal1'); await assert.rejects(open,{code:'42501'});
  await as('authenticated',B,'aal2',true); await assert.rejects(open,{code:'42501'});
  await as('authenticated',B);
  await db.query("select set_config('request.path','/rpc/chat_run_readonly_query',false)");
  await assert.rejects(()=>query('select public.owner_pay_review_open($1) as value',[C]),{code:'42501'});
- await assert.rejects(benefits,{code:'42501'});
+ await assert.rejects(benefits,{code:'42501'});await assert.rejects(participation,{code:'42501'});
  const view=await open();
  assert.equal(view.people.length,1); assert.equal(view.can_export,false); assert.equal(view.people[0].avatar_url,`https://fixture.example/storage/v1/object/public/avatars/${A}/avatar.jpg`);
  await assert.rejects(()=>open(O),{code:'42501'});await assert.rejects(()=>save(Q),{code:'42501'});
@@ -105,7 +111,19 @@ try {
  assert.match(recorded.support,/Letter effective date: 2027-01-01/);
  assert.equal((await open()).people[0].decision.version,2);
  await assert.rejects(benefits,{code:'40001'});
- const reverted=await benefits(P,1,'unknown',null,null,null,null,'Fictional correction');
+ const retirementOnly=await participation(P,1);
+ assert.match(retirementOnly.support,/Letter 401\(k\) participation: Not eligible/);
+ assert.match(retirementOnly.support,/Letter full monthly medical premium: 500.00/);
+ assert.match(retirementOnly.support,/Letter benefits source: Fictional enrollment export/);
+ await assert.rejects(()=>participation(P,1),{code:'40001'});
+ await assert.rejects(()=>participation(Q,2),{code:'42501'});
+ await assert.rejects(()=>participation(P,2,'yes',null,'Sample Tier',501,12),{code:'22023'});
+ await assert.rejects(()=>participation(P,2,null,'eligible'),{code:'22023'});
+ const ineligible=await participation(P,2,'ineligible',null);
+ assert.match(ineligible.support,/Letter medical enrollment: Not eligible/);
+ assert.match(ineligible.support,/Letter 401\(k\) participation: Not eligible/);
+ assert.doesNotMatch(ineligible.support,/Letter full monthly medical premium/);
+ const reverted=await benefits(P,3,'unknown',null,null,null,null,'Fictional correction');
  assert.match(reverted.support,/Letter medical enrollment: Unknown/);
  assert.doesNotMatch(reverted.support,/Letter full monthly medical premium|Letter verified employer 401/);
  assert.equal((await open()).people[0].support,reverted.support);
@@ -113,7 +131,7 @@ try {
  await assert.rejects(()=>db.exec('select * from silo_pay_review.decision_versions'),{code:'42501'});
  await db.exec('reset role');
  assert.equal(await query("select count(*)::integer as value from silo_pay_review.events"),3);
- assert.equal(await query("select count(*)::integer as value from silo_pay_review.letter_benefit_edits"),2);
+ assert.equal(await query("select count(*)::integer as value from silo_pay_review.letter_benefit_edits"),4);
  const versions=(await db.query("select version,choice,new_base::float8,note,confirmed_active,decided_by::text,(decided_at is not null) as dated from silo_pay_review.decision_versions order by version")).rows;
  assert.deepEqual(versions, [
    {version:1,choice:'cpi',new_base:82960,note:'First decision',confirmed_active:true,decided_by:B,dated:true},
@@ -121,7 +139,7 @@ try {
  ]);
  assert.equal((await db.query("select count(*)::int as n from silo_pay_review.decisions")).rows[0].n,1);
  await db.exec(`update public.profiles set active_company_id='${OTHER}' where id='${A}'`);
- await as('authenticated',A); await assert.rejects(open,{code:'42501'}); await assert.rejects(benefits,{code:'42501'});
+ await as('authenticated',A); await assert.rejects(open,{code:'42501'}); await assert.rejects(benefits,{code:'42501'});await assert.rejects(participation,{code:'42501'});
  await db.exec('reset role');
  await db.exec(`update public.profiles set active_company_id='${CO}' where id='${A}'; delete from silo_pay_review.reviewers where user_id='${A}';`);
  await as('authenticated',A); await assert.rejects(open,{code:'42501'});

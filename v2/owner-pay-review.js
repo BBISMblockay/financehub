@@ -495,13 +495,13 @@
         if(busy || session!==life)return 'Wait for the current save to finish.';
         busy=true;
         try {
-          const result=await db.rpc('owner_pay_review_save_letter_benefits',{p_cycle:cycle,p_person:p.id,...args});
+          const result=await db.rpc('owner_pay_review_save_benefit_participation',{p_cycle:cycle,p_person:p.id,...args});
           if(session!==life)return;
           if(result.error?.code==='40001')return 'Someone else updated these benefits. Reload before trying again.';
           if(result.error?.code==='42501')return 'You no longer have access to edit benefits in this review.';
-          if(result.error || typeof result.data?.support!=='string')return 'Benefit details were not saved. Check the source and amounts, or reload the review.';
+          if(result.error || typeof result.data?.support!=='string')return 'Benefit details were not saved. Check the selected plan and months, or reload the review.';
           p.support=result.data.support;
-          show();text('notice','Benefit details saved. The letter now reflects them.');
+          show();text('notice','Benefit participation saved.');
         } finally {if(session===life)busy=false;}
       },async()=>{
         const {data,error}=await db.rpc('owner_pay_review_letter_medical_rates',{p_cycle:cycle});
