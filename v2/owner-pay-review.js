@@ -25,6 +25,7 @@
     id('review').hidden = true;
     id('step-up').hidden = true;
     id('content').replaceChildren();
+    window.SiloPayLetter?.clear();
     id('code').value = '';
     text('notice','');
     text('cycle-title','Compensation review');
@@ -256,6 +257,25 @@
     if (fields.get('Source')) support.append(node('p','Source: '+fields.get('Source'),'opr-support-source opr-muted'));
   }
   function field(form,label,input) {const l=node('label',label,'opr-label');l.append(input);form.append(l);}
+  function letterButton(p) {
+    const letters=window.SiloPayLetter;
+    if (!letters?.eligible(review,p)) return null;
+    const b=node('button','Draft compensation letter','bcn-btn');
+    b.type='button';
+    b.onclick=()=>{
+      if (!review || busy || !letters.eligible(review,p))return;
+      const session=life;
+      letters.open(p,async original=>{
+        const { data, error }=await db.rpc('owner_pay_review_open',{p_cycle:cycle});
+        if (session!==life) return null;
+        if (error?.code==='42501') {wipe('This review is no longer available for your session.');return null;}
+        if (error || !Array.isArray(data?.people))return null;
+        const fresh=data.people.find(row=>row.id===original.id);
+        return letters.eligible(data,fresh) && letters.sameDecision(original,fresh) ? fresh : null;
+      });
+    };
+    return b;
+  }
   function drawPerson(out) {
     const p=review.people[personIndex], card=node('section',null,'bcn-card opr-card');
     if(!p)return;
@@ -316,6 +336,8 @@
       decision.append(form);
     } else if(p.decision?.note) decision.append(node('p',p.decision.note,'opr-note'));
     const nav=node('div',null,'opr-fields');
+    const draft=letterButton(p);
+    if(draft)nav.append(draft);
     for(const [label,delta] of [['Previous',-1],['Next',1]]){
       const target=nextPerson(delta,false);
       const b=node('button',label,'bcn-btn');b.type='button';b.disabled=target<0;

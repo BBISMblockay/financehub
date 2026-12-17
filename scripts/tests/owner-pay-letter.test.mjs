@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const window={};
+Function('window',readFileSync(new URL('../../v2/owner-pay-letter.js',import.meta.url),'utf8'))(window);
+const { eligible, model, sameDecision }=window.SiloPayLetter;
+const p={id:'person',name:'A Sample',position:'Example',basis:'salary',base:50000,
+  decision:{choice:'cpi',new_base:51500,version:3,confirmed_active:false}};
+const review={can_export:true};
+assert.equal(eligible(review,p),true);
+assert.equal(eligible({can_export:false},p),false);
+for (const decision of [null,{choice:'defer',new_base:null,version:2},{choice:'cpi',new_base:51500,version:0}])
+  assert.equal(eligible(review,{...p,decision}),false);
+assert.equal(eligible(review,{...p,verify_active:true}),false);
+assert.equal(eligible(review,{...p,verify_active:true,decision:{...p.decision,confirmed_active:true}}),true);
+assert.equal(sameDecision(p,{...p,decision:{...p.decision,version:4}}),false);
+assert.equal(sameDecision(p,{...p,decision:{...p.decision,new_base:51999}}),false);
+assert.equal(sameDecision(p,structuredClone(p)),true);
+const f={employer:'Example Company',date:'2027-01-15'};
+const plain=model(p,f);
+assert.equal(plain.amount,51500);
+assert.equal(plain.medical,null);
+assert.equal(plain.match,null);
+assert.equal(model(p,{...f,date:'2027-02-30'}),null);
+assert.equal(model(p,{...f,retirement:true,match:''}),null);
+assert.equal(model(p,{...f,retirement:true,match:'1800.42'}).match,180042);
+const medical={...f,medical:true,plan:'Verified coverage',premium:'1033.81',months:'12'};
+assert.deepEqual(model(p,medical).medical,{plan:'Verified coverage',months:12,employerCents:620286,employeeCents:620286});
+assert.equal(model(p,{...medical,months:'1'}).medical.employerCents,51691);
+assert.equal(model(p,{...medical,months:'1'}).medical.employeeCents,51690);
+assert.equal(model(p,{...medical,date:'2028-01-15'}),null);
+assert.equal(model(p,{...medical,months:'0'}),null);
+assert.equal(model(p,{...medical,plan:''}),null);
+console.log('PASS: saved decisions, owner-only access, changed decision handling, opt-in medical rounding and no assumed match');
