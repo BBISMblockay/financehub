@@ -41,9 +41,21 @@
       a?.decision?.version===b?.decision?.version && a?.decision?.new_base===b?.decision?.new_base &&
       a?.decision?.choice===b?.decision?.choice && a?.decision?.confirmed_active===b?.decision?.confirmed_active;
   }
+  const RETIREMENT_MAX_PERCENT=4, HOURLY_FTE_HOURS=2080;
+  function retirementReference(p, ready) {
+    if(ready?.benefitYear!==2027 || !['salary','hourly'].includes(ready.basis))return null;
+    const status=benefitsEditorState(p)?.retirement;
+    if(status==='no' || status==='ineligible')return null;
+    const baseCents=cents(String(ready.amount));
+    if(!baseCents)return null;
+    const hourly=ready.basis==='hourly';
+    const annualCents=baseCents*(hourly?HOURLY_FTE_HOURS:1);
+    if(!Number.isSafeInteger(annualCents*RETIREMENT_MAX_PERCENT))return null;
+    return {hourly,annualCents,maxCents:Math.round(annualCents*RETIREMENT_MAX_PERCENT/100)};
+  }
   function retirementPolicy(year) {
     return year===2027
-      ? 'If you participate in the 401(k) plan, the employer match is up to 4%, subject to eligible contributions and plan terms.'
+      ? 'If you participate in the 401(k) plan, the employer match is up to '+RETIREMENT_MAX_PERCENT+'%, subject to eligible contributions and plan terms.'
       : 'If you participate in the 401(k) plan, see your plan documents for employer matching terms.';
   }
   const money=n=>n.toLocaleString('en-US',{style:'currency',currency:'USD'});
@@ -285,14 +297,25 @@
     const print=el('button','Print / Save PDF','bcn-btn bcn-btn--primary');print.type='button';
     actions.append(print);
     const facts=letterFacts(p), ready=model(p,facts);
+    const draft=ready||model(p,facts,{provisional:true});
     const reference=el('details',null,'opr-letter-form');
     reference.append(el('summary','Benefit calculation reference'),
       el('p',ready?.medical
         ? '2027 medical: full monthly premium × verified covered months × 50% employer share. The employee share is the remainder.'
         : '2027 medical: full monthly premium × covered months × 50% per side. Omitted from this letter until enrollment, plan and rate are verified.'),
       el('p',retirementPolicy(ready?.benefitYear || draft?.benefitYear)));
+    // Only the article is printed. This estimate is reviewer context, not a letter fact.
+    const match=retirementReference(p,ready);
+    if(match){
+      reference.open=true;
+      const basis=match.hourly
+        ? money(ready.amount)+' per hour × '+HOURLY_FTE_HOURS.toLocaleString('en-US')+' hours (full-time estimate)'
+        : 'Saved annual base pay';
+      reference.append(el('p','Estimated maximum employer 401(k) match: '+money(match.maxCents/100)+' per year.'),
+        el('p',basis+' = '+money(match.annualCents/100)+' annual base pay; × '+RETIREMENT_MAX_PERCENT+
+          '%. Actual match depends on eligibility, eligible pay, and employee contributions. This estimate is not included in the letter.','opr-muted'));
+    }
     shell.append(bar,actions,note,body,reference);
-    const draft=ready||model(p,facts,{provisional:true});
     let branding=null;
     if(draft)draw(body,draft);
     if(brandingReady)Promise.resolve(brandingReady).then(value=>{
