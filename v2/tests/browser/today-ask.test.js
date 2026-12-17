@@ -215,6 +215,8 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     // "the 2 breaks in the loop" must mean the breaks on this screen (Blake 2026-12-15).
     R.has(sent0, 'BREAK Sales -> Marketing: 4 in 14 days, nothing linked (4 launches in the next 14 days have nothing linked.)');
     R.has(sent0, 'Money owed: $144,256 in 14 days');
+    R.has(sent0, 'visible monitoring results only; not a list of SILO features, data, or integrations');
+    R.ok('unmonitored ring nodes are not sent as source evidence', !sent0.includes('Nothing watches yet:'), sent0);
     // The block is capped: the open story leads it, so it is never what is cut.
     R.ok('the open story leads the context', sent0.indexOf('Open now: ') > 0 && sent0.indexOf('Open now: ') < sent0.indexOf('BREAK '), sent0);
     R.eq(call.body.async, true, 'deferred delivery, like Ask SILO');

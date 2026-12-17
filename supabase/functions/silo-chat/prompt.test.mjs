@@ -886,6 +886,10 @@ test('Affiliate tracking and payout eligibility reach ordinary Ask SILO and Beac
   eq(question.guidance, ['affiliate_metrics'], 'topic selects the measured-data rules');
   const blocks = buildSystemBlocks({ guidance: question.guidance });
   for (const sys of [question.text, blocks.map(b => b.text).join('\n'), fromStudio]) {
+    has(sys, 'Affiliate Studio is native SILO data', 'native feature, not a connector');
+    has(sys, 'A missing watcher says nothing about feature availability', 'watching is not availability');
+    has(sys, 'affiliate_commission_ledger', 'read native ledger');
+    has(sys, 'never substitute all Shopify discount codes for affiliate codes', 'no site-wide coupon proxy');
     has(sys, 'Leave code-only redemptions out of journey counts', 'redemptions do not manufacture journeys');
     has(sys, 'program\'s link-credit settings separately', 'link usage is not payout credit');
     has(sys, 'Count test, leaked or otherwise non-paying usage separately when evidenced', 'split actual cohorts');

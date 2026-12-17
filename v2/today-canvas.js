@@ -2805,10 +2805,8 @@
     var read = m.areas.filter(function (a) { return a.value && a.kind !== 'blind' && a.kind !== 'reading'; })
       .map(function (a) { return a.label + ': ' + a.value; });
     if (read.length) out.push('Areas and their readings: ' + read.join('; ') + '.');
-    var blind = m.areas.filter(function (a) { return a.kind === 'blind'; }).map(function (a) { return a.label; });
-    if (blind.length) out.push('Nothing watches yet: ' + blind.join(', ') + '.');
     if (!out.length) return '';
-    return ('What the person sees on SILO\'s Today page (the business loop, in order) as they ask:\n' + out.join('\n')).slice(0, 2400);
+    return ('What the person sees on SILO\'s Today page (visible monitoring results only; not a list of SILO features, data, or integrations):\n' + out.join('\n')).slice(0, 2400);
   }
   /* While SILO reads, the ring says so: each area pulses in turn. */
   function sweep(a) {
