@@ -236,6 +236,7 @@
           continued = undefined;
           continue;
         }
+        if (key === 'letter effective date' || key.startsWith('letter ')) { continued=undefined; continue; }
         if (keys.has(key)) {
           continued = keys.get(key);
           if (continued) fields.set(continued,[fields.get(continued),val].filter(Boolean).join('\n'));
