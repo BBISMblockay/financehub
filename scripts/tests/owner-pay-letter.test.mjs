@@ -117,3 +117,23 @@ const holdContent=all(ui.SiloPayLetter.mount(hold,async()=>hold)).map(el=>el.tex
 assert.ok(holdContent.includes('Base pay (unchanged)'));
 assert.ok(!holdContent.includes('New base pay')&&!holdContent.includes('Previous base pay'));
 console.log('PASS: employee letter copy distinguishes a pay change from unchanged pay');
+
+let savedBenefitArgs;
+const benefitEditor=ui.SiloPayLetter.mountBenefitsEditor(recorded,async args=>{savedBenefitArgs=args;});
+assert.ok(benefitEditor);
+assert.equal(all(benefitEditor).find(el=>el.tag==='summary').textContent,'Benefits for the letter');
+const editForm=all(benefitEditor).find(el=>el.tag==='form');
+assert.equal(all(mounted).filter(el=>el.tag==='input').length,0);
+const select=all(benefitEditor).find(el=>el.tag==='select');
+const editFields=all(benefitEditor).filter(el=>el.tag==='input');
+editFields[4].value='Fictional enrollment export';
+await editForm.onsubmit({preventDefault(){}});
+assert.deepEqual(savedBenefitArgs,{p_expected:0,p_medical:'yes',p_plan:'Sample Employee + Spouse',p_premium:500.01,p_months:1,p_match:1000,p_source:'Fictional enrollment export'});
+select.value='no';select.onchange();
+assert.equal(all(benefitEditor).find(el=>el.tag==='fieldset').disabled,true);
+await editForm.onsubmit({preventDefault(){}});
+assert.equal(savedBenefitArgs.p_plan,null);
+assert.equal(savedBenefitArgs.p_premium,null);
+assert.equal(savedBenefitArgs.p_months,null);
+assert.equal(ui.SiloPayLetter.mountBenefitsEditor(p,()=>{}),null);
+console.log('PASS: benefit inputs save separately from the automatic letter');

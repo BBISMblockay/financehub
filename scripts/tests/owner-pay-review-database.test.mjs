@@ -23,6 +23,10 @@ const exp = ()=>rpc('export','select public.owner_pay_review_export($1) as value
 const save = (p=P,choice='cpi',verified=false,version=0,note='',amount=null)=>rpc('save',
   'select public.owner_pay_review_save($1,$2,$3,$4,$5,$6,$7) as value',[C,p,choice,amount,note,verified,version]);
 
+const benefits = (person=P,version=0,status='yes',plan='Sample medical',premium=500,months=12,match=null,source='Fictional enrollment export')=>
+  rpc('save_letter_benefits','select public.owner_pay_review_save_letter_benefits($1,$2,$3,$4,$5,$6,$7,$8,$9) as value',
+    [C,person,version,status,plan,premium,months,match,source]);
+
 try {
  await db.exec(`
  create role anon; create role authenticated;
@@ -43,6 +47,9 @@ try {
  const migration = readFileSync(new URL('../../supabase/migrations/20261217190000_private_owner_pay_review.sql',import.meta.url),'utf8');
  await db.exec(migration);
  await db.exec(migration); // post-merge replay
+ const letterMigration=readFileSync(new URL('../../supabase/migrations/20261217214030_owner_pay_review_letter_benefits.sql',import.meta.url),'utf8');
+ await db.exec(letterMigration);
+ await db.exec(letterMigration);
  const verifier=readFileSync(new URL('../../supabase/verify_v2_schema.d/private_owner_pay_review.sql',import.meta.url),'utf8');
  assert.equal((await db.query(verifier)).rows[0].status,'OK');
  await db.exec(`
@@ -57,13 +64,16 @@ try {
  ('${Q}','${O}',1,'Different Employee','','','salary',90000,93330,false,null);
  insert into silo_pay_review.reviewers values ('${C}','${A}',true,true),('${C}','${B}',true,false);
  `);
- await as('anon',null); await assert.rejects(open,{code:'42501'});
+ await db.exec("update silo_pay_review.people set support='Job notes: preserve me' || E'\n' || 'Legal employer: Sample Employer' || E'\n' || 'Letter effective date: 2027-01-01' where id='"+P+"'");
+ await as('anon',null); await assert.rejects(open,{code:'42501'});await assert.rejects(benefits,{code:'42501'});
+ await as('authenticated',A,'aal1');await assert.rejects(benefits,{code:'42501'});
  await as('authenticated',ADMIN); await assert.rejects(open,{code:'42501'});
  await as('authenticated',B,'aal1'); await assert.rejects(open,{code:'42501'});
  await as('authenticated',B,'aal2',true); await assert.rejects(open,{code:'42501'});
  await as('authenticated',B);
  await db.query("select set_config('request.path','/rpc/chat_run_readonly_query',false)");
  await assert.rejects(()=>query('select public.owner_pay_review_open($1) as value',[C]),{code:'42501'});
+ await assert.rejects(benefits,{code:'42501'});
  const view=await open();
  assert.equal(view.people.length,1); assert.equal(view.can_export,false); assert.equal(view.people[0].avatar_url,`https://fixture.example/storage/v1/object/public/avatars/${A}/avatar.jpg`);
  await assert.rejects(()=>open(O),{code:'42501'});await assert.rejects(()=>save(Q),{code:'42501'});
@@ -74,9 +84,28 @@ try {
  await as('authenticated',A); assert.equal((await exp()).people[0].decision.version,1);
  assert.equal((await save(P,'hold',false,1,'Owner review')).version,2);
  assert.equal((await open()).people[0].decision.note,'Owner review');
+ await db.query("select set_config('request.path','/rpc/chat_run_readonly_query',false)");
+ await assert.rejects(()=>query('select public.owner_pay_review_save_letter_benefits($1,$2,0,$3,$4,500,12,null,$5) as value',[C,P,'yes','Sample','Fixture']),{code:'42501'});
+ await assert.rejects(()=>benefits(Q),{code:'42501'});
+ await assert.rejects(()=>benefits(P,0,'yes','Sample',-1),{code:'22023'});
+ await assert.rejects(()=>benefits(P,0,'yes','Sample',500,12,null,'Untrusted\nLetter effective date: 2028-01-01'),{code:'22023'});
+ const recorded=await benefits(P,0,'yes','Sample Tier',500,12,1000);
+ assert.match(recorded.support,/Letter medical enrollment: Confirmed/);
+ assert.match(recorded.support,/Letter full monthly medical premium: 500.00/);
+ assert.match(recorded.support,/Letter verified employer 401\(k\) match: 1000.00/);
+ assert.match(recorded.support,/Job notes: preserve me/);
+ assert.match(recorded.support,/Letter effective date: 2027-01-01/);
+ assert.equal((await open()).people[0].decision.version,2);
+ await assert.rejects(benefits,{code:'40001'});
+ const reverted=await benefits(P,1,'unknown',null,null,null,null,'Fictional correction');
+ assert.match(reverted.support,/Letter medical enrollment: Unknown/);
+ assert.doesNotMatch(reverted.support,/Letter full monthly medical premium|Letter verified employer 401/);
+ assert.equal((await open()).people[0].support,reverted.support);
+ await assert.rejects(()=>db.exec('select * from silo_pay_review.letter_benefit_edits'),{code:'42501'});
  await assert.rejects(()=>db.exec('select * from silo_pay_review.decision_versions'),{code:'42501'});
  await db.exec('reset role');
  assert.equal(await query("select count(*)::integer as value from silo_pay_review.events"),3);
+ assert.equal(await query("select count(*)::integer as value from silo_pay_review.letter_benefit_edits"),2);
  const versions=(await db.query("select version,choice,new_base::float8,note,confirmed_active,decided_by::text,(decided_at is not null) as dated from silo_pay_review.decision_versions order by version")).rows;
  assert.deepEqual(versions, [
    {version:1,choice:'cpi',new_base:82960,note:'First decision',confirmed_active:true,decided_by:B,dated:true},
@@ -84,7 +113,7 @@ try {
  ]);
  assert.equal((await db.query("select count(*)::int as n from silo_pay_review.decisions")).rows[0].n,1);
  await db.exec(`update public.profiles set active_company_id='${OTHER}' where id='${A}'`);
- await as('authenticated',A); await assert.rejects(open,{code:'42501'});
+ await as('authenticated',A); await assert.rejects(open,{code:'42501'}); await assert.rejects(benefits,{code:'42501'});
  await db.exec('reset role');
  await db.exec(`update public.profiles set active_company_id='${CO}' where id='${A}'; delete from silo_pay_review.reviewers where user_id='${A}';`);
  await as('authenticated',A); await assert.rejects(open,{code:'42501'});
