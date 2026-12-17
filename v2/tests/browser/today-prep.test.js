@@ -187,14 +187,14 @@ const shot = async (page, name) => { if (process.env.TODAY_PREP_SHOTS) {
     R.test('the person turns it off and on for themselves; off, nothing prepared is shown', async () => {});
     const p4 = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC });
     await until(p4, () => { const t = document.querySelector('[data-bg-toggle]'); return t && !t.hidden; });
-    R.has(await text(p4, '[data-bg-toggle]'), 'Working while you\'re away');
+    R.has(await p4.$eval('[data-bg-toggle]', (t) => t.getAttribute('aria-label')), 'Working while you\'re away');
     R.eq(await p4.$eval('[data-bg-toggle]', (t) => t.getAttribute('aria-pressed')), 'true');
     await press(p4, '[data-bg-toggle]');
-    await until(p4, () => /Work while I'm away/.test(document.querySelector('[data-bg-toggle]').textContent));
+    await until(p4, () => /Work while I'm away/.test(document.querySelector('[data-bg-toggle]').getAttribute('aria-label')));
     R.eq((await calls(p4, 'silo_delegate_grant_stop')).length, 1);
     R.eq(await p4.locator('[data-prep-next]').count(), 0, 'nothing prepared is shown once it is off');
     await press(p4, '[data-bg-toggle]');
-    await until(p4, () => /Working while you're away/.test(document.querySelector('[data-bg-toggle]').textContent));
+    await until(p4, () => /Working while you're away/.test(document.querySelector('[data-bg-toggle]').getAttribute('aria-label')));
     R.eq((await calls(p4, 'silo_delegate_grant_start'))[0].p_days, 14, 'two weeks, then it ends on its own');
     await p4.close();
 

@@ -2136,7 +2136,10 @@
     t.setAttribute('aria-pressed', on ? 'true' : 'false');
     t.textContent = '';
     t.appendChild(el('i', 'tc-sw' + (on ? ' tc-sw--on' : '')));
-    t.appendChild(document.createTextNode(on ? 'Working while you\'re away · until ' + dayLabel(S.grant.expires_at) : 'Work while I\'m away'));
+    // Short on the bar (it shares a line with the clock and breaks); the
+    // whole sentence is its name.
+    t.appendChild(document.createTextNode(on ? 'Away · ' + dayLabel(S.grant.expires_at) : 'Away'));
+    t.setAttribute('aria-label', on ? 'Working while you\'re away, until ' + dayLabel(S.grant.expires_at) + '. Press to stop.' : 'Work while I\'m away');
     if (S.bgErr) t.title = S.bgErr; else t.removeAttribute('title');
   }
   async function setBg(on) {
