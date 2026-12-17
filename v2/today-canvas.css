@@ -639,3 +639,21 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
 .tc-since .tc-chip:hover { color: var(--bcn-ink); border-color: var(--bcn-ink-3); }
 .tc-since-new { color: var(--bcn-neg); }
 .tc-since-gone { color: var(--bcn-pos); }
+
+/* SILO's read: what it read, then what it found and the one move. */
+.tc-read { margin: 2px 0 12px; display: grid; gap: 8px; }
+.tc-read-who { display: flex; align-items: center; gap: 7px; font-size: 11px; letter-spacing: .06em; color: var(--bcn-accent); }
+.tc-read-who i { width: 7px; height: 7px; border-radius: 50%; background: var(--bcn-accent); animation: tc-read-pulse 1.6s infinite; }
+@keyframes tc-read-pulse { 50% { opacity: .3; } }
+.tc-trace { font-size: 12px; line-height: 1.7; color: var(--bcn-ink-3); border-left: 2px solid var(--bcn-border); padding: 1px 0 1px 10px; }
+.tc-trace--live div { opacity: 0; animation: tc-read-in .35s forwards; }
+@keyframes tc-read-in { to { opacity: 1; } }
+.tc-read-card { background: var(--bcn-accent-soft); border: 1px solid var(--bcn-accent-border); border-radius: var(--bcn-radius); padding: 11px 13px; display: grid; gap: 7px; }
+.tc-read-card--live { opacity: 0; animation: tc-read-in .45s forwards; }
+.tc-read-card p { margin: 0; color: var(--bcn-ink); font-size: 14.5px; line-height: 1.5; }
+.tc-read-src { font-size: 11px; color: var(--bcn-ink-3); }
+.tc-follow { border: 1px solid var(--bcn-pos); border-radius: var(--bcn-radius); padding: 9px 12px; margin-bottom: 10px; display: grid; gap: 4px; }
+.tc-follow-who { color: var(--bcn-pos); justify-content: space-between; }
+.tc-follow-l { font-size: 13.5px; color: var(--bcn-ink-2); }
+.tc-follow-now { color: var(--bcn-ink); }
+@media (prefers-reduced-motion: reduce) { .tc-trace--live div, .tc-read-card--live { animation: none; opacity: 1; } .tc-read-who i { animation: none; } }
