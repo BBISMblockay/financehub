@@ -27,7 +27,7 @@ const MUTATIONS = {
   conceptback: ['/silo-chat.html', '<div class="bcn-header-actions">',
     '<div class="bcn-header-actions"><button id="btnConceptMode" class="bcn-btn bcn-btn--ghost" type="button">New concept</button>'],
   noicons: ['/silo-chat.html', '<span class="ac-btn-ico" aria-hidden="true">', '<span class="ac-btn-gone" hidden aria-hidden="true">'],
-  noexit: ['/silo-chat.html', "el('btnExitConceptMode').addEventListener('click', () => setWorkflow(null));", ''],
+  noexit: ['/silo-chat-workspace.js', "el('btnExitConceptMode').addEventListener('click', () => setWorkflow(null));", ''],
   // Routines was retired 2026-12-10. A link back to a stub that only
   // redirects is a dead action in the header, so the count and the order are
   // both pinned against it returning.
@@ -114,8 +114,10 @@ const r = createReporter('ask-silo-header-actions');
   r.test('Product Studio is still in the navigation', () => r.eq(inNav, 1));
   // And a concept card still opens it, which is the path that actually
   // carries a concept across.
-  const opensStudio = await page.evaluate(() => document.documentElement.innerHTML.includes('/v3/product-workflow.html?concept=')
-    || [...document.scripts].some((s) => s.textContent.includes('/v3/product-workflow.html?concept=')));
+  const opensStudio = await page.evaluate(async () => {
+    const script = [...document.scripts].find(s => s.src.endsWith('/silo-chat-workspace.js'));
+    return !!script && (await (await fetch(script.src)).text()).includes('/v3/product-workflow.html?concept=');
+  });
   r.ok('and a concept card still opens it with its concept', opensStudio);
 
   // A tab that had concept mode on still comes back with it on, and can still

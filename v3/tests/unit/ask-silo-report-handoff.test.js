@@ -7,7 +7,7 @@ const root = resolve(__dirname, '../../..');
 const read = (p) => readFileSync(resolve(root, p), 'utf8');
 const reportBuilder = read('v3/js/report-builder.js');
 const reportPreview = read('v3/js/report-preview.js');
-const chat = read('v2/silo-chat.html');
+const chat = read('v2/silo-chat-workspace.js');
 const dashboard = read('v3/js/dashboard-builder.js');
 const between = (s, start, end) => s.slice(s.indexOf(start), s.indexOf(end, s.indexOf(start)));
 
@@ -33,7 +33,7 @@ const between = (s, start, end) => s.slice(s.indexOf(start), s.indexOf(end, s.in
   const sandbox = vm.createContext({
     window, encodeURIComponent, setStatus() {}, esc: String, closeSaveDialog() {}, updateSaveParts() {},
     el: (id) => elements[id],
-    document: { querySelector: () => ({ value: 'company' }) },
+    root: { querySelector: () => ({ value: 'company' }) },
     sb: { from(table) {
       if (table === 'silo_chat_saved_reports') {
         return { insert(payload) {

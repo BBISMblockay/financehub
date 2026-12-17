@@ -2543,6 +2543,7 @@
   function ask(q) {
     q = String(q || '').trim().slice(0, 900);
     if (!q || !ASK()) return;
+    if (S.openAskDock && !S.drill) { S.openAskDock(q); return; }
     var d = S.drill && S.drill.rows ? S.drill : null;
     var asked = q;
     // A question asked on Today is about what Today shows: "the 2 breaks in
@@ -3209,6 +3210,55 @@
     stage.appendChild(rest);
     root.appendChild(stage);
 
+    var askPane = null, askLauncher = null, askReady = null;
+    S.openAskDock = null;
+    if (S.preview && S.sharedAsk && window.SiloChatDock) {
+      askPane = el('section', 'tc-ask-dock');
+      askPane.hidden = true;
+      askPane.setAttribute('aria-label', 'Ask SILO workspace');
+      var backToToday = ghost('Back to Today', function () {
+        root.classList.remove('tc-with-ask-dock');
+        askPane.hidden = true;
+        saveAskPanel(false);
+        askLauncher.focus();
+      });
+      var askHost = el('div', 'tc-ask-dock-host');
+      askPane.appendChild(backToToday);
+      askPane.appendChild(askHost);
+      root.appendChild(askPane);
+      function saveAskPanel(open) {
+        var url = new URL(window.location.href);
+        if (open) url.searchParams.set('panel', 'ask'); else url.searchParams.delete('panel');
+        window.history.replaceState(window.history.state, '', url);
+      }
+      S.openAskDock = function (question) {
+        root.classList.add('tc-with-ask-dock');
+        askPane.hidden = false;
+        saveAskPanel(true);
+        if (!askReady) {
+          askHost.textContent = '';
+          var note = el('p', 'bcn-status bcn-status--info', 'Opening Ask SILO…');
+          note.setAttribute('role', 'status');
+          askHost.appendChild(note);
+          askHost.inert = true;
+          askReady = window.SiloChatDock.open(askHost, { db: S.db, companyId: S.company.id })
+            .then(function (api) { note.remove(); askHost.inert = false; return api; })
+            .catch(function () {
+              note.textContent = 'Ask SILO could not open. Go back and try again.';
+              note.setAttribute('role', 'alert');
+              askHost.inert = false;
+              askReady = null;
+              return null;
+            });
+        }
+        return askReady.then(function (api) {
+          if (!api || askPane.hidden) return;
+          if (question) api.prefill(question);
+          api.focus();
+        });
+      };
+    }
+
     var bottom = el('div', 'tc-bottom');
     var now = el('div', 'tc-now');
     now.setAttribute('data-now', '');
@@ -3240,7 +3290,12 @@
       var v = input.value.trim();
       if (v) { input.value = ''; input.blur(); ask(v); }
     });
-    bottom.appendChild(form);
+    if (S.openAskDock) {
+      askLauncher = primary('Ask SILO', function () { S.openAskDock(); });
+      askLauncher.setAttribute('data-shared-ask', '');
+      bottom.appendChild(askLauncher);
+      bottom.appendChild(kb);
+    } else bottom.appendChild(form);
     root.appendChild(bottom);
 
     // ⌘K: everything Today can act on, worked here.
@@ -3274,8 +3329,8 @@
     root.appendChild(banners);
     if (RING()) {
       RING().mount(ring, {
-        onArea: function (k) { if (mapDialog && mapDialog.open) mapDialog.close(); pressArea(k); },
-        onGap: function (k) { if (mapDialog && mapDialog.open) mapDialog.close(); go('gap', k); },
+        onArea: function (k) { if (askPane && !askPane.hidden) backToToday.click(); if (mapDialog && mapDialog.open) mapDialog.close(); pressArea(k); },
+        onGap: function (k) { if (askPane && !askPane.hidden) backToToday.click(); if (mapDialog && mapDialog.open) mapDialog.close(); go('gap', k); },
       });
     }
     if (LOOP()) LOOP().bannersMount(banners, S.company && S.company.id, function (key) { go('story', key); });
@@ -3284,6 +3339,7 @@
       // The native dialog handles Escape and traps focus. Do not run
       // Today's shortcuts behind it (Escape otherwise resets the drill).
       if (mapDialog && mapDialog.open) return;
+      if (askPane && !askPane.hidden) return;
       if ((ev.metaKey || ev.ctrlKey) && String(ev.key).toLowerCase() === 'k') { ev.preventDefault(); palOpen(true); return; }
       var palEl = S.root.querySelector('[data-pal]');
       if (palEl && !palEl.hidden) { if (ev.key === 'Escape') { ev.preventDefault(); palOpen(false); } return; }
@@ -3347,6 +3403,7 @@
     S.root = document.getElementById('tc-root');
     S.preview = opts.beaconPreview === true
       && typeof HTMLDialogElement !== 'undefined' && typeof HTMLDialogElement.prototype.showModal === 'function';
+    S.sharedAsk = opts.sharedAskPreview === true;
     S.firstName = S.preview ? String(opts.profileName || '').trim().split(/\s+/)[0].slice(0, 32) : '';
     try {
       var u = await S.db.auth.getUser();
@@ -3357,6 +3414,7 @@
     } catch (e) { S.userId = null; }
     shell(S.root);
     fit();
+    if (S.openAskDock && new URLSearchParams(window.location.search).get('panel') === 'ask') S.openAskDock();
     window.addEventListener('resize', fit);
     window.addEventListener('resize', refit);
     try {

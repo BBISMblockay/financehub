@@ -28,12 +28,12 @@ const { startSuite } = require('../lib/harness');
 
 const MUTATIONS = {
   // The card above goes on offering a button for work already done.
-  ignoresettled: ['/silo-chat.html', 'if (data.settled_action?.action_id) {', 'if (false) {'],
+  ignoresettled: ['/silo-chat-workspace.js', 'if (data.settled_action?.action_id) {', 'if (false) {'],
   // A decline is painted with the runner's painter, which reads a cancel as
   // an outcome it has no answer for.
-  ignorecancel: ['/silo-chat.html', '        if (settled.cancelled) {', '        if (false) {'],
+  ignorecancel: ['/silo-chat-workspace.js', '        if (settled.cancelled) {', '        if (false) {'],
   // The browser runs the action a second time, which is a second write.
-  rerun: ['/silo-chat.html', '        if (settled.cancelled) {',
+  rerun: ['/silo-chat-workspace.js', '        if (settled.cancelled) {',
     '        if (settled.action_id) { await approveServerAction(settled.action_id); }\n        if (settled.cancelled) {'],
 };
 const MUT = process.env.ASK_SILO_VERDICT_MUTATION || '';

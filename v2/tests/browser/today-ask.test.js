@@ -437,6 +437,69 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.ok('only deliberate node selection changes the work', true);
     await preview.close();
 
+    R.test('Beacon can host the real Ask SILO workspace on Today', () => {});
+    const dock = await suite.open('/v2/today.html?canvas=beacon&ask=shared', {
+      ...BASE(),
+      silo_mcp_connections_v: [{ id: 'test-connection', label: 'Fixture Tracker',
+        server_url: 'https://fixture.invalid/mcp', enabled: true, is_mine: true,
+        tool_allowlist: ['read_lookup'], write_allowlist: [] }],
+    }, {
+      cachedCompany: CO, ready: READY, rpc: { ...RPC, silo_actions_enabled: () => true },
+      edge: { 'silo-chat': [
+        { body: { ...SALES_ANSWER, ai_credit: { status: 'charged', charged_micros: 1234567 } } },
+        { body: { ...SALES_ANSWER, answer: '**Online only · Dec 8–14.** Net sales were $4,500.\n\n| Channel | Net sales |\n|---|---:|\n| Online | $4,500 |',
+          queries_run: [SALES_ANSWER.queries_run[0] + " and sales_channel = 'online'"] } },
+      ] }
+    });
+    const dockRoot = '.silo-ask-dock-body';
+    await dock.click('[data-shared-ask]');
+    await dock.locator(dockRoot + ' #input').waitFor();
+    await until(dock, () => !document.querySelector('.tc-ask-dock-host').inert);
+    R.eq(await dock.evaluate(() => window.__EDGE_CALLS__.filter(c => c.name === 'silo-chat').length), 0,
+      'opening the real conversation never spends a question');
+    R.eq(new URL(dock.url()).pathname, '/v2/today.html', 'the workspace is native, not a redirect');
+    R.eq(dock.frames().length, 1, 'no embedded document or second app shell');
+    await dock.click(dockRoot + ' #btnTools');
+    R.ok('the existing Tools screen shows this user’s connection',
+      (await dock.locator(dockRoot + ' #mcpBackdrop').textContent()).includes('Fixture Tracker'));
+    await dock.click(dockRoot + ' #btnCloseTools');
+    await dock.fill(dockRoot + ' #input', 'sales for Dec 8–14 vs prior year');
+    await dock.click(dockRoot + ' #btnSend');
+    await dock.locator(dockRoot + ' #log [data-save-id]').first().waitFor();
+    R.ok('Ask displays its own query evidence', (await dock.locator(dockRoot + ' #log summary').allTextContents()).some(v => /quer.* run/.test(v)));
+    R.eq(await dock.locator(dockRoot + ' #creditPill, ' + dockRoot + ' .ac-credit-note').count(), 0,
+      'no balance or answer cost in Beacon');
+    await dock.click(dockRoot + ' #log [data-save-id]');
+    R.ok('the original Save report dialog works here',
+      await dock.locator(dockRoot + ' #saveDialogBackdrop').isVisible());
+    await dock.click(dockRoot + ' #btnCancelSave');
+    await dock.fill(dockRoot + ' #input', 'just show online');
+    await dock.click(dockRoot + ' #btnSend');
+    await until(dock, () => document.querySelectorAll('.silo-ask-dock-body #log [data-save-id]').length === 2);
+    const reqs = await dock.evaluate(() => window.__EDGE_CALLS__.filter(c => c.name === 'silo-chat').map(c => c.body));
+    R.eq(reqs.length, 2);
+    R.ok('both requests use the same actual conversation id',
+      !!reqs[0]?.conversation_id && reqs[0].conversation_id === reqs[1]?.conversation_id);
+    R.eq(reqs[1]?.history?.filter(m => m.role === 'user').map(m => m.content),
+      ['sales for Dec 8–14 vs prior year', 'just show online']);
+    R.ok('the scoped answer is distinct from the original',
+      (await dock.locator(dockRoot + ' #log').textContent()).includes('Online only · Dec 8–14.'));
+    await dock.reload();
+    await until(dock, () => document.querySelectorAll('.silo-ask-dock-body #log [data-save-id]').length === 2);
+    R.ok('the existing tab restores both answers without another Ask',
+      await dock.evaluate(() => window.__EDGE_CALLS__.filter(c => c.name === 'silo-chat').length === 0));
+    await dock.getByRole('button', { name: 'Back to Today', exact: true }).click();
+    R.ok('return to the same Today canvas without destroying the conversation', await dock.locator('[data-stage]').isVisible());
+    await dock.click('[data-shared-ask]');
+    R.eq(await dock.locator(dockRoot + ' #log .ac-msg--assistant').count(), 2);
+    await shot(dock, 'beacon-shared');
+    await dock.setViewportSize({ width: 390, height: 844 });
+    R.ok('the real Ask composer stays within the phone width', await dock.evaluate(() => {
+      const rect = document.querySelector('.silo-ask-dock-body #btnSend').getBoundingClientRect();
+      return rect.width > 0 && rect.left >= 0 && rect.right <= window.innerWidth;
+    }));
+    await dock.close();
+
     // ── 11: phone ──────────────────────────────────────────────────────
     R.test('at 390px: the answer fits, the press spans the screen', async () => {});
     const ph = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC,

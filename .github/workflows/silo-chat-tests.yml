@@ -40,6 +40,7 @@ on:
       # The page's half of answer delivery: the window it waits for a late
       # answer, and recovering one across a reload.
       - 'v2/silo-chat.html'
+      - 'v2/silo-chat-workspace.js'
       - 'scripts/tests/ask-silo-answer-delivery.test.mjs'
       # Ask SILO can do things (20261205031000): the runner that performs an
       # approved action through a connected MCP server, the page where an
