@@ -105,6 +105,21 @@ async function callModel({ fetchImpl, apiKey, model, body, deadline, now }) {
   }
 }
 
+// The model can suggest only a draft for this claimed record. No identity,
+// target, status, approval, tool arguments, or consent arrives from the model.
+// silo_bg_prepare derives the target from the event and checks live permission
+// again under the grant's user and workspace. The action runner is not called.
+function scopedMove(move, caps) {
+  if (!move || typeof move.capability !== 'string'
+      || !caps.some((cap) => cap.capability === move.capability)
+      || typeof move.title !== 'string' || !move.title.trim()) return null;
+  return {
+    capability: move.capability,
+    title: move.title.trim().slice(0, 160),
+    ...(typeof move.value === 'string' ? { value: move.value.slice(0, 120) } : {}),
+  };
+}
+
 /** One look at one changed fact for one person. Returns an outcome word. */
 export async function investigate({ db, row, apiKey, model, fetchImpl, deadline, now, requestId }) {
   const check = (r) => { if (r.error) throw new Error(r.error.message || 'db_error'); return r.data; };
@@ -143,7 +158,7 @@ export async function investigate({ db, row, apiKey, model, fetchImpl, deadline,
         const res = check(await db.rpc('silo_bg_prepare', {
           p_grant: row.grant_id, p_event: row.event_id,
           p_headline: String(p.headline || '').slice(0, 300), p_answer: p.answer ? String(p.answer).slice(0, 2000) : null,
-          p_evidence: evidence, p_action: p.move && !p.quiet ? p.move : null, p_quiet: !!p.quiet,
+          p_evidence: evidence, p_action: p.quiet ? null : scopedMove(p.move, caps), p_quiet: !!p.quiet,
         }));
         outcome = res;
         break;
@@ -156,6 +171,10 @@ export async function investigate({ db, row, apiKey, model, fetchImpl, deadline,
         }
         reads += 1;
         const t = tools.find((x) => x.tool_key === u.input?.tool);
+        if (!t) {
+          results.push({ type: 'tool_result', tool_use_id: u.id, is_error: true, content: 'That read is not covered by this grant.' });
+          continue;
+        }
         const r = await db.rpc('silo_delegate_read', { p_grant: row.grant_id, p_event: row.event_id, p_tool: String(u.input?.tool || '') });
         if (r.error) {
           // A stopped grant ends the look: nothing more is read or stored.
@@ -164,7 +183,7 @@ export async function investigate({ db, row, apiKey, model, fetchImpl, deadline,
           continue;
         }
         const kept = clipRows(r.data);
-        evidence.push({ tool: t ? t.tool_key : String(u.input?.tool), label: t ? t.label : String(u.input?.tool), ...kept });
+        evidence.push({ tool: t.tool_key, label: t.label, ...kept });
         results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify(kept) });
       }
       messages.push({ role: 'user', content: results });

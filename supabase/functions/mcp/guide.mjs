@@ -555,7 +555,8 @@ export function buildGuide() {
     glossary: GLOSSARY,
     reports: Object.entries(REPORT_NOTES).map(([id, r]) => ({ id, ...r })),
     where_in_silo: WHERE_IN_SILO,
-    native_operations: listNativeCapabilityGuidance(),
+    native_operations: listNativeCapabilityGuidance().map(({ operation, href }) => ({ operation, href })),
     native_operations_note: 'Navigation only; native UI controls enforce access. This does not enable MCP tools.',
   };
 }
+

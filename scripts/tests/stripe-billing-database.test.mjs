@@ -306,6 +306,37 @@ await test('finance, exec and owner_admin may invoice', async () => {
   }
 });
 
+if (mutation !== 'gate-is-admin') await test('invoicing authority returns only the authenticated actor’s authorized active company', async () => {
+  await db.exec(await readFile(
+    new URL('supabase/migrations/20261218091100_stripe_invoice_bound_company.sql', root), 'utf8'));
+  await as(finance, async () => {
+    assert.equal((await one('select public.stripe_invoice_authorized_company() as company')).company, companyA);
+  });
+  await as(rival, async () => {
+    assert.equal((await one('select public.stripe_invoice_authorized_company() as company')).company, companyB);
+  });
+  await as(ops, async () => {
+    assert.equal((await one('select public.stripe_invoice_authorized_company() as company')).company, null);
+  });
+
+  // In A this actor is deliberately an ops admin. In B the same actor is an
+  // owner_admin: changing the active workspace must return B, never authorize A.
+  await q("insert into public.entity_memberships(entity_id,user_id,role) values ($1,$2,'owner_admin')", [companyB, ops]);
+  await q('update public.profiles set active_company_id=$1 where id=$2', [companyB, ops]);
+  try {
+    await as(ops, async () => {
+      assert.equal((await one('select public.stripe_invoice_authorized_company() as company')).company, companyB);
+    });
+  } finally {
+    await q('update public.profiles set active_company_id=$1 where id=$2', [companyA, ops]);
+    await q('delete from public.entity_memberships where entity_id=$1 and user_id=$2', [companyB, ops]);
+  }
+
+  await as(null, async () => {
+    await assert.rejects(() => one('select public.stripe_invoice_authorized_company()'), /permission denied/);
+  }, 'anon');
+});
+
 // ── 2. Seed the connected accounts through the sync layer ───────────────────
 const acctA = 'acct_A00000000000001';
 const acctB = 'acct_B00000000000002';
@@ -1266,3 +1297,4 @@ if (mutation) {
     + 'the property it removes is untested');
   process.exit(1);
 }
+

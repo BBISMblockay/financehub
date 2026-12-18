@@ -75,9 +75,9 @@ const MUTATIONS = {
         } catch (e) { await db.rpc('stripe_release_connect_setup', { p_company: company }); throw e; }
       } else {`),
   'invoice-lines-after-create': (s) => s.replace(
-    '  const { lines, total } = normalizeInvoiceLines(body?.lines, currency);', '')
+    '  const { lines } = normalizeInvoiceLines(body?.lines, currency);', '')
     .replace('  let invoice: Stripe.Invoice | null = null;',
-      '  const { lines, total } = normalizeInvoiceLines(body?.lines, currency);\n  let invoice: Stripe.Invoice | null = null;'),
+      '  const { lines } = normalizeInvoiceLines(body?.lines, currency);\n  let invoice: Stripe.Invoice | null = null;'),
   'invoice-trusts-stripe-id': (s) => s.replace(
     "  const rowId = String(body?.invoice_id ?? '').trim();",
     "  if (body?.stripe_invoice_id) return String(body.stripe_invoice_id);\n  const rowId = String(body?.invoice_id ?? '').trim();"),
@@ -413,12 +413,13 @@ async function invoiceFixture(over = {}) {
       profiles: [{ ...profileRow, ...(over.profile ?? {}) }],
       stripe_connect_accounts: over.connected === false ? []
         : [{ company_entity_id: COMPANY, stripe_account_id: ACCOUNT, charges_enabled: true, details_submitted: true }],
+      stripe_invoice_requests: over.invoiceRequests ?? [],
       stripe_invoices: over.invoices ?? [
         { id: 'row-1', company_entity_id: COMPANY, stripe_invoice_id: 'in_existing', request_id: null },
         { id: 'row-2', company_entity_id: OTHER_COMPANY, stripe_invoice_id: 'in_other', request_id: null },
       ],
     },
-    gates: { can_manage_client_invoices: over.canInvoice ?? true },
+    gates: { stripe_invoice_authorized_company: over.canInvoice === false ? null : (over.authorizedCompany ?? COMPANY) },
     rpcs: {
       stripe_begin_invoice_request: over.claim ?? [{ already: false, status: 'pending', stripe_object_id: null }],
       stripe_complete_invoice_request: null,
@@ -481,7 +482,7 @@ await test('invoice: a create claims the ledger, then builds draft-then-items', 
   // The rail check (20261203050000) runs before any of this and is not part of
   // the ledger ordering, so it is excluded: what matters is that the key is
   // claimed before anything that writes.
-  const order = f.db.calls.filter((c) => c.rpc && c.rpc !== 'billing_source_for_company')
+  const order = f.db.calls.filter((c) => c.rpc && !['billing_source_for_company', 'stripe_invoice_authorized_company'].includes(c.rpc))
     .map((c) => c.rpc);
   assert.ok(order.indexOf('stripe_begin_invoice_request') === 0, 'the key is claimed before Stripe');
   const paths = f.stripe.pathsCalled();
@@ -504,6 +505,35 @@ await test('invoice: a replayed request returns the FIRST invoice and creates no
   assert.equal(out.body.repeated, true);
   assert.equal(f.stripe.pathsCalled().includes('invoices.create'), false,
     'the lost-response retry must not bill the customer twice');
+});
+
+await test('invoice: expected workspace mismatch stops before any connected-account read or Stripe request', async () => {
+  const f = await invoiceFixture({ profile: { active_company_id: OTHER_COMPANY }, authorizedCompany: COMPANY });
+  const r = await f.request({ body: { action: 'beacon_draft_contract', expected_company_id: OTHER_COMPANY } });
+  assert.equal(r.status, 409);
+  assert.equal(f.stripe.calls.length, 0);
+  assert.equal(f.db.calls.some(c => c.query === 'profiles' || c.query === 'stripe_connect_accounts'), false);
+  const legacy = await f.request({ body: { action: 'beacon_draft_contract' } });
+  assert.equal(legacy.body.company_entity_id, COMPANY);
+});
+
+await test('invoice: partial replay and receipt use actual Stripe totals and do not create another invoice', async () => {
+  const f = await invoiceFixture({
+    claim: [{ already: true, status: 'failed', stripe_object_id: 'in_partial' }],
+    invoiceRequests: [{ request_id: REQ_ID, company_entity_id: COMPANY, stripe_account_id: ACCOUNT,
+      action: 'create_invoice', created_by: USER.id, status: 'failed', stripe_object_id: 'in_partial' }],
+    stripe: { 'invoices.retrieve': { id: 'in_partial', currency: 'usd', status: 'draft', total: 2599, lines: { data: [] } } },
+  });
+  for (const action of ['create_invoice', 'beacon_draft_receipt']) {
+    const r = await f.request({ body: { action, request_id: REQ_ID, expected_company_id: COMPANY, customer_id: 'cus_1', lines: GOOD_LINES } });
+    assert.equal(r.status, 200);
+    assert.equal(r.body.partial, true);
+    assert.equal(r.body.status, 'draft');
+    assert.equal(r.body.total_cents, 2599);
+    assert.equal(r.body.minor_per_major, 100);
+    assert.equal(r.body.stripe_invoice_id, 'in_partial');
+  }
+  assert.equal(f.stripe.pathsCalled().includes('invoices.create'), false);
 });
 
 await test('invoice: an attempt still in flight is refused rather than duplicated', async () => {
@@ -1381,3 +1411,4 @@ if (mutation) {
     + 'the property it removes is untested');
   process.exit(1);
 }
+

@@ -148,3 +148,26 @@ test('only the scheduler starts a run', async () => {
   assert.equal((await run(db, m, 'wrong')).status, 401);
   assert.equal(db.calls.length, 0);
 });
+
+test('scheduler cannot turn model-supplied scopes or a draft into a write', async () => {
+  const db = fakeDb({ queue: [PO, { ...PO, event_id: 'e3' }] });
+  const m = model([
+    read('a', 'task_detail'),
+    [{ type: 'tool_use', id: 'b', name: 'silo_action_approve', input: { action_id: 'arbitrary' } }],
+    prep({ headline: 'Looked at the PO.', quiet: false, move: { capability: 'send_email', title: 'Send it' } }),
+    [{ type: 'tool_use', id: 'c', name: 'read', input: { tool: 'po_detail', p_grant: 'wrong-grant', p_event: 'wrong-event' } }],
+    prep({ headline: 'Suggested a PO step.', quiet: false,
+      move: { capability: 'set_po_status', title: 'Mark in production', value: 'In Production',
+        target_id: 'wrong-record', company_entity_id: 'wrong-company', user_id: 'wrong-user', approved: true },
+    }),
+  ]);
+  assert.deepEqual((await (await run(db, m)).json()).outcomes, ['prepared', 'prepared']);
+  const reads = db.calls.filter((c) => c.name === 'silo_delegate_read');
+  assert.deepEqual(reads.map((c) => c.args), [{ p_grant: PO.grant_id, p_event: 'e3', p_tool: 'po_detail' }]);
+  const drafts = db.calls.filter((c) => c.name === 'silo_bg_prepare');
+  assert.deepEqual(drafts.map((c) => c.args.p_event), ['e1', 'e3']);
+  assert.ok(drafts.every((c) => c.args.p_grant === PO.grant_id));
+  assert.equal(drafts[0].args.p_action, null);
+  assert.deepEqual(drafts[1].args.p_action, { capability: 'set_po_status', title: 'Mark in production', value: 'In Production' });
+  assert.ok(db.calls.every((c) => /^(?:silo_bg_(?:claim|prepare)|silo_delegate_(?:read|tools_for)|from:silo_action_capabilities|ai_credit_\w+)$/.test(c.name)));
+});

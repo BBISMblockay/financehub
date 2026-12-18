@@ -1,5 +1,8 @@
 import { TRACKER_TOOL, canvasArtifactIntent, cleanTrackerDraft, artifactContextMessage, artifactResultText, requestedWhatIfConnections, whatIfVisibleTeamCount } from './canvas-tracker-lib.mjs';
 import { invoiceLookupIntent, lookupInvoice } from './invoice-lookup.mjs';
+import { nativeRecordProposalTool, nativeRecordProposalBody, wantsNativeRecordProposal } from './native-record-proposal.mjs';
+import { matchBeaconNativeDiscovery, readBeaconNativeDiscovery } from './beacon-native-discovery.mjs';
+import { matchBeaconReceivingPreview, readBeaconReceivingPreview } from './beacon-receiving-preview.mjs';
 // silo-chat -- authenticated (verify_jwt on, default): a "wide open, ask
 // anything about our data" chat. Claude gets four tools -- run_sql (backed
 // by the chat_run_readonly_query(text) RPC from
@@ -605,6 +608,7 @@ const WRITE_TOOLS = new Set([
   // Writes a card for any other tool an admin allowed to change something.
   // Same reason it is here: it sends nothing itself, but it writes a row.
   'propose_connected_write',
+  'propose_silo_record_change',
   'create_product_concept',
   'update_product_concept',
   'approve_product_concept',
@@ -1575,6 +1579,36 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // workspace that is not switched on, or a refusal from the runner that a
     // person should read in context. Falling through is never worse than
     // today, because today is what it falls through to.
+    const plainCanvasQuestion = isBeaconCanvas && !trackerRequest
+      ? question.split("\n\nWhat the person sees on SILO's Today page", 1)[0] : '';
+    const directDiscovery = matchBeaconNativeDiscovery(plainCanvasQuestion);
+    if (directDiscovery && companyAtStart.companyId) {
+      const found = await readBeaconNativeDiscovery(callerClient, directDiscovery, companyAtStart.companyId);
+      if (found) {
+        const current = await readActiveCompany();
+        if (!current.ok || current.companyId !== companyAtStart.companyId) return reply(UNVERIFIED, 409);
+        return reply({ answer: found.answer, queries_run: [], route: 'native_discovery' }, 200);
+      }
+    }
+    const receiptRequest = matchBeaconReceivingPreview(plainCanvasQuestion);
+    if (receiptRequest && companyAtStart.companyId) {
+      const receipt = await readBeaconReceivingPreview(callerClient, receiptRequest);
+      if (receipt) {
+        // The native pending-drafts RPC uses the active workspace at its
+        // statement, but does not include company on returned rows. Pin the
+        // exact preview row again to the accepted workspace before delivery.
+        let verifiedAnswer = 'I couldn’t verify one matching pending receipt in this workspace. Try its draft ID. Nothing was changed.';
+        if (receipt.status === 'preview') {
+          const verified = await callerClient.from('incoming_shipment_drafts').select('id')
+            .eq('id', receipt.draftId).eq('company_entity_id', companyAtStart.companyId)
+            .eq('state', 'pending').maybeSingle();
+          if (!verified.error && verified.data?.id === receipt.draftId) verifiedAnswer = receipt.answer;
+        }
+        const current = await readActiveCompany();
+        if (!current.ok || current.companyId !== companyAtStart.companyId) return reply(UNVERIFIED, 409);
+        return reply({ answer: verifiedAnswer, queries_run: [], route: 'native_receiving_preview' }, 200);
+      }
+    }
     const invoiceIntent = activeWorkflow || trackerRequest ? null : invoiceLookupIntent(question);
     if (invoiceIntent && companyAtStart.companyId) {
       try {
@@ -1887,10 +1921,11 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // see, and the record is the caller's OWN actions: another person's
     // mailbox or tracker write is not this conversation's business
     // (per-user connections).
+    const nativeProposalRequested = isBeaconCanvas && !trackerRequest && wantsNativeRecordProposal(question);
     const { data: capabilityRows } = actionsEnabled === true && !trackerRequest
       ? await callerClient
         .from('silo_action_capabilities')
-        .select('capability, noun, needs_connection, active')
+        .select(nativeProposalRequested ? 'capability, noun, needs_connection, active, record_write' : 'capability, noun, needs_connection, active')
         .eq('active', true)
         .order('capability')
       : { data: [] };
@@ -2163,9 +2198,19 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     const tools = trackerRequest ? [...baseTools.filter(t => trackerReads.has(t.name)), TRACKER_TOOL]
       : actionMode && connectionsSection ? [...CONNECTION_TOOLS]
       : connectionsSection ? [...conceptTools, ...CONNECTION_TOOLS] : conceptTools;
+    const nativeProposalTool = actionMode ? null : nativeRecordProposalTool({
+      beacon: nativeProposalRequested,
+      enabled: actionsEnabled === true && !!companyAtStart.companyId,
+      question,
+      capabilities: capabilityRows,
+    });
+    // Clone on this path before appending: conceptTools/baseTools can alias the
+    // imported singleton and must never leak a native tool into the next request.
+    const requestTools = nativeProposalTool ? [...tools, nativeProposalTool] : tools;
+    let attemptedNativeProposal = false;
     if (whatIfConnections.length) {
       const readTool = CONNECTION_TOOLS.find(t => t.name === 'call_connected_tool');
-      if (readTool) tools.push(readTool);
+      if (readTool) requestTools.push(readTool);
     }
 
     // THE FINGERPRINT OF WHAT WE JUST PAID TO CACHE (2026-12-07). tools + the
@@ -2176,11 +2221,11 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // Recording the hash here is what lets it prove the match before spending
     // anything. It is derived from the prompt we send, never from anything the
     // caller supplied, so it cannot be steered from the browser.
-    const promptPrefixSha = await promptPrefixSha256({ tools, blocks: systemPrompt })
+    const promptPrefixSha = await promptPrefixSha256({ tools: requestTools, blocks: systemPrompt })
       .catch(() => null);
     // And a hash per piece, so a keep-alive mismatch names the tools, the core
     // or the workspace block instead of leaving it to be guessed.
-    const promptPrefixParts = await prefixBlockHashes({ tools, blocks: systemPrompt })
+    const promptPrefixParts = await prefixBlockHashes({ tools: requestTools, blocks: systemPrompt })
       .catch(() => null);
 
     queriesRun = [];
@@ -2686,7 +2731,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     });
     {
       const opened = await creditMeter.open({
-        estInput: estimateInputTokens({ s: systemPrompt, t: tools, m: messages }),
+        estInput: estimateInputTokens({ s: systemPrompt, t: requestTools, m: messages }),
         maxOutput: CREDIT_MAX_OUTPUT,
         maxWeb: CREDIT_MAX_WEB_SEARCHES,
         calls: 2,
@@ -2789,7 +2834,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         data = await timedCallAnthropic(
           messages,
           systemPrompt,
-          tools,
+          requestTools,
           {
             ...(forceArtifactTool ? { forceTool: TRACKER_TOOL.name }
               : forceNudgeTool ? { forceTool: 'create_product_concept' as const } : {}),
@@ -3105,6 +3150,31 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             resultContent = `Error: the connected system could not be reached -- ${String((err as Error)?.message || err)}`;
             connectedReads.failed += 1;
             lastToolFailure = { tool: toolName, error: String((err as Error)?.message || err) };
+          }
+        } else if (use.name === 'propose_silo_record_change') {
+          const body = attemptedNativeProposal || proposedActions.length ? null
+            : nativeRecordProposalBody(nativeProposalTool, use.input, companyAtStart.companyId);
+          if (!body) {
+            resultContent = 'No new card exists. Propose only one supported native change with the exact records and value, and only if the user requested it.';
+          } else {
+            attemptedNativeProposal = true;
+            try {
+              const routed = await fetch(`${SUPABASE_URL}/functions/v1/silo-action-run`, {
+                method: 'POST',
+                headers: { Authorization: `Bearer ${jwt}`, apikey: SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
+                body: JSON.stringify(body),
+              });
+              const out = await routed.json().catch(() => ({}));
+              if (routed.ok && out?.ok && out.action?.id && out.action.kind === 'record_write') {
+                proposedActions.push(out.action);
+                resultContent = JSON.stringify({ proposed: true, action_id: out.action.id,
+                  next_step: 'Nothing has changed. Show the exact change on the approval card and wait for the person.' });
+              } else {
+                resultContent = 'No card exists. ' + String(out?.error || 'This change could not be prepared.') + ' Do not claim it was made.';
+              }
+            } catch {
+              resultContent = 'No card was confirmed. Do not claim a change or retry automatically.';
+            }
           }
         } else if (use.name === 'propose_po_email_send') {
           // SILO DRAFTS IT, QUEUES IT AND ADJUSTS IT (plan change Y). Blake,
@@ -3893,7 +3963,7 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
       // remaining margin. Bounded all the same: the gateway's 504 writes no
       // audit row at all, where an abort here still reaches the error path and
       // records that the request ran out of time.
-      let finalData = await timedCallAnthropic(messages, systemPrompt, tools, {
+      let finalData = await timedCallAnthropic(messages, systemPrompt, requestTools, {
         forceAnswer: true,
         timeoutMs: finalCallDeadline(),
       });
@@ -3911,7 +3981,7 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
           role: 'user',
           content: "That got cut off by the output length limit. Finish it concisely -- lead with the key numbers/decision, don't restate what you already said.",
         });
-        finalData = await timedCallAnthropic(messages, systemPrompt, tools, {
+        finalData = await timedCallAnthropic(messages, systemPrompt, requestTools, {
           forceAnswer: true,
           timeoutMs: finalCallDeadline(),
         });

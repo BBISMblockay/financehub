@@ -48,7 +48,7 @@ export async function createReviewedInvoice({ db, companyId, userId, form, revie
   const contract = await db.functions.invoke('stripe-invoice', {
     body: { action: 'beacon_draft_contract', expected_company_id: companyId },
   });
-  if (contract.error || contract.data?.draft_contract !== 1 || contract.data?.company_entity_id !== companyId) {
+  if (contract.error || contract.data?.draft_contract !== 2 || contract.data?.company_entity_id !== companyId) {
     throw Error('The current invoicing service could not confirm this workspace. No draft was created.');
   }
   const key = 'silo:stripe:invoice-request:' + companyId; // same as native Invoicing
@@ -62,8 +62,14 @@ export async function createReviewedInvoice({ db, companyId, userId, form, revie
     const decision = ledger.decide(marker, signature, prior.error || !prior.data ? 'ambiguous' : prior.data.status, prior.data?.stripe_object_id);
     if (decision.action === 'completed') {
       if (!decision.object_id) throw Error('The earlier request completed but its invoice reference is unavailable.');
+      const receipt = await db.functions.invoke('stripe-invoice', {
+        body: { action: 'beacon_draft_receipt', expected_company_id: companyId, request_id: decision.request_id },
+      });
+      if (receipt.error || !receipt.data?.invoice_id || receipt.data.stripe_invoice_id !== decision.object_id) {
+        throw Error('The earlier draft still exists, but its receipt could not be confirmed. No new draft was created.');
+      }
       ledger.clear(key);
-      return { recovered: true, partial: decision.partial, stripe_invoice_id: decision.object_id };
+      return receipt.data;
     }
     if (decision.action === 'blocked') throw Error('An earlier invoice is unresolved. Restore its exact details before trying again.');
     if (decision.action === 'fresh') ledger.clear(key);
@@ -160,8 +166,17 @@ export async function mountCustomerInvoice(root, ctx) {
         const receipt = await createReviewedInvoice({ ...ctx, form: values, reviewed: reviewed.checked });
         form.remove();
         title.textContent = receipt.partial ? 'An earlier Stripe draft needs review' : 'Customer invoice draft created';
-        status.textContent = (receipt.partial ? 'The previous attempt created a draft but did not finish. Nothing was sent.' : 'Draft only. Nothing was finalized or sent.') +
-          ' Reference: ' + (receipt.invoice_id || receipt.stripe_invoice_id);
+        const result = receipt.partial
+          ? 'Stripe created an invoice, but the attempt did not finish. Review it before taking any action.'
+          : 'No invoice was finalized or sent by this action.';
+        const total = Number.isSafeInteger(receipt.total_cents) && receipt.currency
+          ? (receipt.minor_per_major
+              ? (receipt.total_cents / receipt.minor_per_major).toFixed(receipt.minor_per_major === 1 ? 0 : 2) +
+                ' ' + receipt.currency.toUpperCase()
+              : receipt.total_cents + ' minor units (' + receipt.currency.toUpperCase() + ')')
+          : 'Not confirmed';
+        status.textContent = result + ' Stripe status: ' + (receipt.status || 'Not confirmed') +
+          ' · Stripe total: ' + total + ' · Reference: ' + (receipt.invoice_id || receipt.stripe_invoice_id);
       } catch (e) { status.textContent = e.message || 'Could not confirm the invoice draft.'; }
       finally { busy = false; submit.disabled = false; add.disabled = rows.length >= 30; }
     });

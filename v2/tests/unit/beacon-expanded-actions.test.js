@@ -38,7 +38,7 @@ test('reviewed Stripe creation uses native draft action and explicit workspace o
       return q;
     },
     functions: { invoke: async (name, payload) => {
-      if (payload.body.action === 'beacon_draft_contract') return { data: { draft_contract: 1, company_entity_id: 'co' } };
+      if (payload.body.action === 'beacon_draft_contract') return { data: { draft_contract: 2, company_entity_id: 'co' } };
       calls.push([name, payload.body]); return { data: { invoice_id: 'ref', stripe_invoice_id: 'in_test' } };
     } },
   };
@@ -52,7 +52,7 @@ test('reviewed Stripe creation uses native draft action and explicit workspace o
   assert.equal(calls.length, 1);
   assert.equal(calls[0][1].expected_company_id, 'co');
   assert.equal(calls[0][1].action, 'create_invoice');
-  db.functions.invoke = async () => ({ data: { draft_contract: 1, company_entity_id: 'other' } });
+  db.functions.invoke = async () => ({ data: { draft_contract: 2, company_entity_id: 'other' } });
   await assert.rejects(createReviewedInvoice({ db, companyId: 'co', userId: 'actor', form, reviewed: true, ledger }), /No draft was created/);
 });
 

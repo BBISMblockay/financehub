@@ -918,6 +918,62 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await until(calc,()=>window.__QUERIES__.some(q=>q.table==='beacon_private_trackers'&&q._op==='insert'));
     R.eq((await inserts(calc,'beacon_private_trackers'))[0].items[0].artifact_calculation.inputs[2].value,3);
     await calc.close();
+
+    R.test('Beacon discovers reviewable actions through normal chat without executing them', () => {});
+    const availability='silo_action_record_write_options';
+    const what = 'What can you do?';
+    const empty=await suite.open('/v2/today.html?canvas=beacon',{
+      ...BASE(), silo_today_checks:[], silo_area_handoffs:[]
+    },{cachedCompany:CO,ready:()=>!!document.querySelector('.tc-cmd input'),rpc:RPC});
+    await askIt(empty,'What can you build?');
+    const emptyChoices=empty.getByRole('region',{name:'Reviewable actions',exact:true});
+    await emptyChoices.getByRole('button',{name:'Start a private tracker',exact:true}).waitFor();
+    R.eq(await emptyChoices.getByRole('button',{name:/^Review:/}).count(),0);
+    R.eq(await empty.evaluate(()=>window.__EDGE_CALLS__.length),0,'the empty discovery is local');
+    await empty.keyboard.press('Escape');
+    await emptyChoices.waitFor({state:'hidden'});
+    R.ok('Escape returns focus to the composer',await empty.locator('.tc-cmd input').evaluate(el=>document.activeElement===el));
+    await empty.close();
+
+    const context=await suite.open('/v2/today.html?canvas=beacon',{
+      ...BASE(),
+      silo_today_checks:[{check_key:'operations.test_action',area_key:'ap',title:'Open artwork task',slot:1,origin:'shipped',active:true,
+        query:'select 1 from VERIFYACTIONSTORY where company_entity_id = {{company}}'}],
+      silo_record_types:[{record_type:'launch_task',company_entity_id:null,label:'Task',target_table:'launch_tasks',active:true,
+        card_query:'select 1 from VERIFYACTIONCARD where id in ({{keys}})'}],
+      silo_action_capabilities:[{capability:'set_task_stage',noun:'task',target_table:'launch_tasks',record_write:{column:'stage_key'},active:true}]
+    },{cachedCompany:CO,ready:READY,rpc:{...RPC,
+      chat_run_readonly_query:(args)=>{
+        if(args.query.includes('VERIFYACTIONCARD'))return [{key:'task-1',name:'Update artwork',facts:[]}];
+        if(args.query.includes('VERIFYACTIONSTORY'))return [{
+          headline:'Artwork needs a review',stake_usd:500,stake_label:'1 task',forecast:'One change needed',
+          as_of:new Date().toISOString(), records:[{type:'launch_task',key:'task-1'}],watch:'test',open_href:'/v2/task-manager.html'
+        }];
+        return [];
+      },
+      [availability]:()=>[{value:'ready',label:'Ready'}]
+    },edge:{'silo-action-run':{body:{ok:true,action:{id:'artwork-review',kind:'record_write',value:'ready',value_label:'Ready',
+      records:[{record:'Update artwork',now:'Checking'}]}}}}});
+    await context.getByText('Update artwork',{exact:true}).waitFor();
+    await askIt(context,what);
+    const choice=context.getByRole('button',{name:'Review: Move the task · Update artwork',exact:true});
+    await choice.waitFor();
+    R.eq(await context.evaluate((rpc)=>window.__QUERIES__.filter(q=>q.table==='rpc:'+rpc).length,availability),1);
+    R.eq(await context.evaluate(()=>window.__EDGE_CALLS__.length),0,'discovery does not prepare or approve');
+    await context.evaluate(()=>{document.activeElement.blur();});
+    await context.keyboard.press('Enter');
+    R.eq(await context.evaluate(()=>window.__EDGE_CALLS__.length),0,'body Enter cannot trigger the primary behind discovery');
+    await choice.focus();
+    await context.keyboard.press('Enter');
+    await context.getByRole('button',{name:'Approve',exact:true}).waitFor();
+    const reviewCall=await context.evaluate(()=>window.__EDGE_CALLS__.find(c=>c.name==='silo-action-run')?.body);
+    R.eq(reviewCall?.mode,'draft');
+    R.eq(reviewCall?.target,'task-1');
+    await context.evaluate(()=>{document.activeElement.blur();});
+    await context.keyboard.press('Enter');
+    R.eq(await context.evaluate(()=>window.__EDGE_CALLS__.length),1,'the resulting card still requires a focused confirmation');
+    await context.close();
+
   } catch (e) {
     R.ok('suite ran without throwing', false, String((e && e.stack) || e));
   } finally {
