@@ -270,3 +270,25 @@ test('each launch and marketing text surface changes only the explicitly approve
   assert.equal(matchReviewedFieldIntent('Assign marketing item "Brief" to Daniel'),null);
   assert.equal(matchReviewedFieldIntent('Publish marketing item "Brief"'),null);
 });
+test('duplicate task titles use native date/status context or fail closed', async()=>{
+  const row={id:'task-1',company_entity_id:'co',task_title:'Review samples',due_date:'2027-01-10',status:'open',priority:'normal'};
+  const f=fixture({rows:[row,{...row,id:'task-2',due_date:'2027-02-10'}]});
+  const rows=await readReviewableField(f.ctx,'task_due_date','Review samples');
+  assert.deepEqual(rows.map(r=>r.context),['Due: 2027-01-10 · Status: open · Priority: normal','Due: 2027-02-10 · Status: open · Priority: normal']);
+  assert.equal(f.writes.length,0);
+  const indistinguishable=fixture({rows:[row,{...row,id:'other'}]});
+  await assert.rejects(readReviewableField(indistinguishable.ctx,'task_due_date','Review samples'),/cannot be safely distinguished/);
+  assert.equal(indistinguishable.writes.length,0);
+});
+test('factory notes preserve text longer than the former 70-character limit',async()=>{
+  const row={id:'factory-1',company_entity_id:'co',factory_name:'Exact factory',notes:null};
+  const f=fixture({rows:[row]}); const from=f.ctx.db.from;
+  f.ctx.db.from=function(table){const q=from(table);
+    if(table==='factories')q.maybeSingle=async()=>({data:{...row,...f.writes.at(-1)?.[1]}});
+    return q;
+  };
+  const [review]=await readReviewableField(f.ctx,'factory_notes','Exact factory');
+  const note='Keep the shipment reference on carton labels and use the updated warehouse instructions on every master carton.';
+  assert.equal((await saveReviewedField(f.ctx,review,note,true)).after,note);
+  assert.equal(f.writes[0][1].notes,note);
+});
