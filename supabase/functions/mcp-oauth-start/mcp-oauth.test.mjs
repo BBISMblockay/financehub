@@ -1555,7 +1555,12 @@ test('the page to return to is a key, and only ever one of the listed pages', ()
   assert.equal(returnPage('https://evil.example.net/'), 'silo-chat');
   assert.equal(returnPage('/v2/backend.html'), 'silo-chat');
   assert.equal(returnPage(undefined), 'silo-chat');
-  assert.equal(Object.keys(RETURN_PAGES).length, 3);
+  assert.equal(returnPage('beacon'), 'beacon');
+  assert.equal(Object.keys(RETURN_PAGES).length, 4);
+  assert.equal(redirectTo('https://app.example', { mcp_connected: 'c1', canvas: 'other' }, 'beacon'),
+    'https://app.example/v2/today.html?mcp_connected=c1&canvas=beacon');
+  assert.equal(redirectTo('https://app.example', { mcp_error: 'expired' }, 'constructor'),
+    'https://app.example/v2/silo-chat.html?mcp_error=expired');
   assert.equal(redirectTo('https://app.example', { mcp_connected: 'c1' }, 'affiliates'),
     'https://app.example/v2/affiliates/index.html?mcp_connected=c1');
 });

@@ -26,11 +26,14 @@ export const RETURN_PAGES = {
   'silo-chat': '/v2/silo-chat.html',
   integrations: '/v2/integrations.html',
   affiliates: '/v2/affiliates/index.html',
+  beacon: '/v2/today.html',
 };
 
 export function redirectTo(appUrl, params, page) {
-  const query = new URLSearchParams(params).toString();
-  return `${appUrl}${RETURN_PAGES[page] || RETURN_PAGES['silo-chat']}?${query}`;
+  const query = new URLSearchParams(params);
+  if (page === 'beacon') query.set('canvas', 'beacon');
+  const path = Object.hasOwn(RETURN_PAGES, page) ? RETURN_PAGES[page] : RETURN_PAGES['silo-chat'];
+  return `${appUrl}${path}?${query.toString()}`;
 }
 
 /** A vendor connected BY HAND, now signed in to properly.

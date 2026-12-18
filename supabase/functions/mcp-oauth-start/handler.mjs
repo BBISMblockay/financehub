@@ -162,7 +162,7 @@ export async function handleStart({ req, env, fetchImpl, createClient, checkMfa,
  *  request, so a redirect can only ever be one of these pages. */
 export function returnPage(from) {
   // Affiliate Studio connects the mailbox outreach is sent from (20261213010000).
-  if (from === 'affiliates') return 'affiliates';
+  if (from === 'affiliates' || from === 'beacon') return from;
   return from === 'integrations' ? 'integrations' : 'silo-chat';
 }
 

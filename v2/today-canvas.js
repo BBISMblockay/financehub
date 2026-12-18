@@ -3183,7 +3183,47 @@
   }
   function wantsMcpSetup(question) {
     return /\bmcp\b/i.test(question) ||
-      /\b(?:connect|set up|add|install|reconnect)\b.{0,60}\b(?:connector|integration|tool|app|server|slack|linear|jira|asana|notion|gmail)\b/i.test(question);
+      /\b(?:connect|set up|add|install|reconnect)\b.{0,60}\b(?:connector|integration|tool|app|server|slack|linear|jira|asana|notion|gmail)\b/i.test(question) ||
+      /\b(?:create|make|build|set up)\b.{0,35}\b(?:task|project) tracker\b/i.test(question);
+  }
+  var beaconTools;
+  async function openBeaconTools(directory) {
+    if (!S.preview) return;
+    if (!beaconTools) {
+      var dialog = el('dialog', 'tc-map-dialog tc-beacon-tools');
+      dialog.setAttribute('aria-label', 'Tools SILO can use');
+      var title = el('header', 'tc-beacon-tools-head');
+      title.appendChild(el('h2', null, 'Tools SILO can use'));
+      title.appendChild(ghost('Close', function () { dialog.close(); }));
+      dialog.appendChild(title);
+      var status = el('p', 'tc-muted', 'Loading your tools…');
+      status.setAttribute('role', 'status');
+      dialog.appendChild(status);
+      var host = el('div');
+      host.hidden = true;
+      dialog.appendChild(host);
+      document.body.appendChild(dialog);
+      var tool = window.SiloMcpConnect;
+      if (tool) tool.fillPanel(host);
+      var mcp = tool ? tool({ db: S.db, host: host, from: 'beacon' }) : null;
+      var ready = mcp ? mcp.mount().then(function (on) {
+        status.textContent = on ? '' : 'Outside tools aren’t enabled in this workspace.';
+        status.hidden = !!on;
+        return on;
+      }).catch(function () {
+        host.hidden = true;
+        status.textContent = 'Couldn’t load your tools. Close this and try again.';
+        return false;
+      }) : Promise.resolve(false);
+      if (!mcp) status.textContent = 'Tool setup couldn’t load. Refresh and try again.';
+      beaconTools = { dialog: dialog, mcp: mcp, ready: ready };
+      dialog.addEventListener('close', function () {
+        if (!status.hidden) { dialog.remove(); beaconTools = null; }
+      });
+    }
+    var current = beaconTools;
+    if (!current.dialog.open) current.dialog.showModal();
+    if (await current.ready && directory && current.dialog.open) current.mcp.openDirectory();
   }
   function focusAsk(a) {
     var A = ASK();
@@ -3234,11 +3274,9 @@
       main.appendChild(answer);
       if (wantsMcpSetup(a.q)) {
         var help = el('div', 'tc-ask-tool-setup');
-        help.appendChild(el('p', null, 'Choose an app in Tools or add your own server. Sign in and choose what SILO can use there. Don’t paste credentials into chat.'));
-        var setup = el('a', 'bcn-btn bcn-btn--ghost', 'Open Tools setup');
-        setup.href = '/v2/silo-chat.html?tools=1';
-        setup.target = '_blank';
-        setup.rel = 'noopener noreferrer';
+        help.appendChild(el('p', null, 'Want to use an outside tool? Choose an app or add your own server. Only connect if you need it.'));
+        var setup = ghost('Connect a tool', function () { openBeaconTools(true); });
+        setup.setAttribute('aria-haspopup', 'dialog');
         help.appendChild(setup);
         main.appendChild(help);
       }
@@ -3809,7 +3847,7 @@
     document.addEventListener('keydown', function (ev) {
       // The native dialog handles Escape and traps focus. Do not run
       // Today's shortcuts behind it (Escape otherwise resets the drill).
-      if (mapDialog && mapDialog.open) return;
+      if ((mapDialog && mapDialog.open) || (beaconTools && beaconTools.dialog.open) || document.querySelector('#tc-workflows-dialog[open]')) return;
       if ((ev.metaKey || ev.ctrlKey) && String(ev.key).toLowerCase() === 'k') { ev.preventDefault(); palOpen(true); return; }
       var palEl = S.root.querySelector('[data-pal]');
       if (palEl && !palEl.hidden) { if (ev.key === 'Escape') { ev.preventDefault(); palOpen(false); } return; }
@@ -3883,6 +3921,8 @@
     } catch (e) { S.userId = null; }
     loadBeaconThread();
     shell(S.root);
+    var toolsReturn = new URLSearchParams(window.location.search);
+    if (S.preview && (toolsReturn.has('mcp_connected') || toolsReturn.has('mcp_error'))) openBeaconTools(false);
     fit();
     if (S.preview && window.SiloAnswerFormat) window.SiloAnswerFormat.prepare().then(function () {
       if (S.ask && S.ask.phase === 'done') render();
