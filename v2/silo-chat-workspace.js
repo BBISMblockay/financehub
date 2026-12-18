@@ -3052,6 +3052,7 @@
 
   async function mountTools() {
     if (!window.SiloMcpConnect) return;
+    window.SiloMcpConnect.fillPanel(el('mcpHost'));
     _mcp = window.SiloMcpConnect({
       db: sb,
       host: el('mcpHost'),

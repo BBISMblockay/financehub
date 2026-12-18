@@ -107,7 +107,7 @@
     // Which page this module is mounted on, so the vendor's redirect brings
     // the person back here and not to the other one. Sent as a key; the
     // callback maps it to a path.
-    const from = options.from === 'integrations' ? 'integrations' : 'silo-chat';
+    const from = options.from === 'integrations' || options.from === 'beacon' ? options.from : 'silo-chat';
     const host = options.host;
 
     let rows = [];
@@ -874,5 +874,62 @@
     };
   }
 
+  // This is fixed application markup, not HTML supplied by a tool or user.
+  SiloMcpConnect.fillPanel = function (host) { host.innerHTML = `
+
+      <div class="mcp-say" data-mcp-say hidden></div>
+
+      <div data-mcp-view="list">
+        <div class="mcp-head">
+          <span class="mcp-dim">Your own accounts. SILO acts as you, and only you.</span>
+          <button class="bcn-btn bcn-btn--primary bcn-btn--sm" type="button" data-mcp-open>Connect a server</button>
+        </div>
+        <div data-mcp-list></div>
+      </div>
+
+      <div data-mcp-view="directory" hidden>
+        <div class="mcp-head">
+          <input class="bcn-field" type="search" placeholder="Search" data-mcp-search aria-label="Search servers" />
+          <button class="bcn-btn bcn-btn--sm" type="button" data-mcp-close>Back</button>
+        </div>
+        <div data-mcp-grid></div>
+        <div class="mcp-foot">
+          <button class="mcp-link" type="button" data-mcp-paste>Add a server by URL</button>
+          <span class="mcp-dim">for your own internal server</span>
+          <span data-mcp-apps></span>
+        </div>
+      </div>
+
+      <div data-mcp-view="own-client" hidden>
+        <p class="mcp-note" data-mcp-own-note></p>
+        <p class="mcp-note mcp-dim" data-mcp-own-saved hidden></p>
+        <label class="bcn-label" for="mcpOwnId">Client ID</label>
+        <input class="bcn-field bcn-mono" id="mcpOwnId" data-mcp-own-id autocomplete="off" spellcheck="false" />
+        <label class="bcn-label" for="mcpOwnSecret">Client secret <span class="mcp-dim">if it has one</span></label>
+        <input class="bcn-field bcn-mono" id="mcpOwnSecret" type="password" data-mcp-own-secret autocomplete="off" />
+        <label class="mcp-check"><input type="checkbox" data-mcp-own-share checked /> Everyone here signs in with this application</label>
+        <p class="mcp-note mcp-dim" data-mcp-own-quota hidden></p>
+        <div class="mcp-do">
+          <button class="bcn-btn bcn-btn--primary" type="button" data-mcp-own-go>Sign in</button>
+          <button class="bcn-btn" type="button" data-mcp-close>Back</button>
+        </div>
+      </div>
+
+      <div data-mcp-view="paste" hidden>
+        <p class="mcp-note" data-mcp-paste-note hidden></p>
+        <label class="bcn-label" for="mcpPasteLabel">Name</label>
+        <input class="bcn-field" id="mcpPasteLabel" data-mcp-paste-label />
+        <label class="bcn-label" for="mcpPasteUrl">Server address</label>
+        <input class="bcn-field bcn-mono" id="mcpPasteUrl" type="url" placeholder="https://&#8230;/mcp" data-mcp-paste-url autocomplete="off" spellcheck="false" />
+        <label class="bcn-label" for="mcpPasteToken">Token <span class="mcp-dim">only if it offers no sign-in</span></label>
+        <input class="bcn-field bcn-mono" id="mcpPasteToken" type="password" data-mcp-paste-token autocomplete="off" />
+        <a class="mcp-link" data-mcp-paste-docs target="_blank" rel="noopener noreferrer" hidden></a>
+        <label class="mcp-check"><input type="checkbox" data-mcp-paste-shared /> For the whole workspace</label>
+        <div class="mcp-do">
+          <button class="bcn-btn bcn-btn--primary" type="button" data-mcp-paste-go>Add</button>
+          <button class="bcn-btn" type="button" data-mcp-close>Back</button>
+        </div>
+      </div>
+  `; };
   window.SiloMcpConnect = SiloMcpConnect;
 })();

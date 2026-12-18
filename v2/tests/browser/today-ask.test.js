@@ -676,16 +676,19 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await health.locator('.tc-health-badge').count(), 0, 'ordinary evidence tables keep their original rendering');
     await health.close();
 
-    R.test('Beacon offers a secure handoff for MCP setup', () => {});
+    R.test('Beacon opens the shared MCP directory without leaving the canvas', () => {});
     const connect = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
-      cachedCompany: CO, ready: READY, rpc: RPC,
+      cachedCompany: CO, ready: READY, rpc: { ...RPC, silo_actions_enabled: true },
       edge: { 'silo-chat': { body: { answer: 'Connect an app in Tools.', queries_run: [] } } }
     });
     await askIt(connect, 'Help me connect an MCP server');
-    const setup = connect.getByRole('link', { name: 'Open Tools setup' });
-    await setup.waitFor();
-    R.eq(await setup.getAttribute('href'), '/v2/silo-chat.html?tools=1');
-    R.eq(await setup.getAttribute('target'), '_blank');
+    await connect.getByRole('button', { name: 'Connect a tool' }).click();
+    const tools = connect.getByRole('dialog', { name: 'Tools SILO can use' });
+    await tools.getByRole('searchbox', { name: 'Search servers' }).waitFor();
+    R.ok('shared custom server form is available', await tools.getByRole('button', { name: 'Add a server by URL' }).isVisible());
+    await tools.getByRole('button', { name: 'Close', exact: true }).click();
+    R.eq(new URL(connect.url()).pathname, '/v2/today.html');
+    R.ok('same question is still visible', await connect.getByText('Connect an app in Tools.', { exact: true }).isVisible());
     R.eq(await connect.evaluate(() => window.__EDGE_CALLS__.filter(c => /^silo-mcp/.test(c.name)).length), 0);
     await connect.close();
 
