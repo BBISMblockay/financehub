@@ -539,20 +539,16 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await inline.locator('[data-ask] [data-primary], [data-ask] [data-send], [data-ask] .tc-ask-work').count(), 0, 'restored text has no runnable action or raw evidence');
     R.eq(await inline.evaluate(() => window.__EDGE_CALLS__.filter(c => ['silo-chat', 'silo-action-run'].includes(c.name)).length), 0);
     await askIt(inline, 'just show online');
-    await until(inline, () => !!document.querySelector('.tc-ask-earlier') && !!document.querySelector('[data-ask="done"] .tc-beacon-answer'));
+    await until(inline, () => !!document.querySelector('.tc-ask-thread') && !!document.querySelector('[data-ask="done"] .tc-beacon-answer'));
     const resumed = await inline.evaluate(() => window.__EDGE_CALLS__.find(c => c.name === 'silo-chat')?.body);
     R.ok('tab reload restored the same conversation id and original user question',
       !!originalId && resumed?.conversation_id === originalId && resumed.history?.[0]?.content === 'sales for Dec 8–14 vs prior year');
-    const earlier = inline.locator('.tc-ask-earlier');
-    R.eq(await earlier.evaluate(e => e.open), false, 'history is quiet by default');
-    await earlier.locator(':scope > summary').click();
-    const turn = earlier.locator('.tc-ask-turn').first();
-    R.eq(await turn.locator('summary').innerText(), 'sales for Dec 8–14 vs prior year');
-    R.eq(await turn.locator('.tc-prior-answer strong').count(), 0, 'collapsed turn has not rendered old answer markup');
-    await turn.locator('summary').click();
-    await turn.locator('.tc-prior-answer strong').first().waitFor();
-    R.ok('the previous answer uses the same safe renderer', await turn.locator('.tc-prior-answer table').isVisible());
-    R.eq(await turn.locator('.tc-prior-answer img, .tc-prior-answer [onerror]').count(), 0);
+    const turn = inline.locator('.tc-ask-thread .tc-ask-turn').first();
+    R.eq(await turn.locator('h3').innerText(), 'sales for Dec 8–14 vs prior year');
+    R.ok('previous answer is formatted and visible without opening anything', await turn.locator('.tc-prior-answer table').isVisible());
+    R.eq(await turn.locator('.tc-prior-answer img, .tc-prior-answer [onerror], details, button').count(), 0);
+    R.ok('the previous turn is above the current question', await inline.evaluate(() =>
+      !!(document.querySelector('.tc-ask-turn').compareDocumentPosition(document.querySelector('[data-current-question]')) & Node.DOCUMENT_POSITION_FOLLOWING)));
     R.eq(new URL(inline.url()).pathname, '/v2/today.html');
     R.eq(inline.frames().length, 1);
     // First fixture after reload is the sales answer; next is the filtered
@@ -679,6 +675,19 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await health.getByText('Internal milestone.', { exact: true }).waitFor();
     R.eq(await health.locator('.tc-health-badge').count(), 0, 'ordinary evidence tables keep their original rendering');
     await health.close();
+
+    R.test('Beacon offers a secure handoff for MCP setup', () => {});
+    const connect = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
+      cachedCompany: CO, ready: READY, rpc: RPC,
+      edge: { 'silo-chat': { body: { answer: 'Connect an app in Tools.', queries_run: [] } } }
+    });
+    await askIt(connect, 'Help me connect an MCP server');
+    const setup = connect.getByRole('link', { name: 'Open Tools setup' });
+    await setup.waitFor();
+    R.eq(await setup.getAttribute('href'), '/v2/silo-chat.html?tools=1');
+    R.eq(await setup.getAttribute('target'), '_blank');
+    R.eq(await connect.evaluate(() => window.__EDGE_CALLS__.filter(c => /^silo-mcp/.test(c.name)).length), 0);
+    await connect.close();
 
     // ── 11: phone ──────────────────────────────────────────────────────
     R.test('at 390px: the answer fits, the press spans the screen', async () => {});
