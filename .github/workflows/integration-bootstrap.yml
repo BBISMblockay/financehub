@@ -27,12 +27,10 @@ name: Integration Bootstrap
 # survives that. A row sitting for an extra hour costs nothing; its stages are
 # idempotent upserts.
 #
-# NO CONCURRENCY GROUP, on purpose, per scripts/CLAUDE.md: with
-# cancel-in-progress false a QUEUED run is cancelled as soon as another enters
-# the group, and here a dropped run is a first sync nobody is watching that
-# silently never happens. Overlapping runs are already safe -- the lease in
-# claim_integration_bootstrap_jobs() means two drainers cannot hold the same
-# job, and the drainer renews it while a stage runs.
+# Periodic, unscoped wakes are interchangeable: each drains the same durable
+# leased queue, not a batch owned by the dispatch. Coalesce pending cron wakes,
+# but let an active drain finish. Connect wakes and manual/custom runs stay
+# independent; replacing one of those could lose a request someone is watching.
 
 on:
   workflow_dispatch:
@@ -54,6 +52,10 @@ on:
   # GitHub's scheduler was firing a 15-minute slot 2% of the time and the
   # daily ones a median eight hours late. A schedule added back here would
   # be a SECOND clock on the same job -- start it by hand instead.
+
+concurrency:
+  group: ${{ github.ref == 'refs/heads/main' && inputs.started_by == 'silo-cron' && !inputs.job_id && !inputs.max_jobs && !inputs.max_attempts && 'integration-bootstrap-cron-main' || format('integration-bootstrap-independent-{0}', github.run_id) }}
+  cancel-in-progress: false
 
 jobs:
   integration-bootstrap:
