@@ -1,3 +1,4 @@
+import { invoiceLookupIntent, lookupInvoice } from './invoice-lookup.mjs';
 // silo-chat -- authenticated (verify_jwt on, default): a "wide open, ask
 // anything about our data" chat. Claude gets four tools -- run_sql (backed
 // by the chat_run_readonly_query(text) RPC from
@@ -1559,6 +1560,17 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // workspace that is not switched on, or a refusal from the runner that a
     // person should read in context. Falling through is never worse than
     // today, because today is what it falls through to.
+    const invoiceIntent = activeWorkflow ? null : invoiceLookupIntent(question);
+    if (invoiceIntent && companyAtStart.companyId) {
+      try {
+        const match = await lookupInvoice(callerClient, companyAtStart.companyId, invoiceIntent);
+        if (match) {
+          const current = await readActiveCompany();
+          if (!current.ok || current.companyId !== companyAtStart.companyId) return reply(UNVERIFIED, 409);
+          return reply({ answer: match.answer, queries_run: [], route: 'invoice_lookup' }, 200);
+        }
+      } catch { /* The general answer can try other authorized sources. */ }
+    }
     const nativeTask = activeWorkflow ? null : matchNativeTask(question);
     const actionIntent = nativeTask || (activeWorkflow ? null : matchActionIntent(question));
     const actionInputs = actionIntent && (actionIntent.connection || actionIntent.inputs)
