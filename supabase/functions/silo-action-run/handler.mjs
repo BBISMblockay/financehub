@@ -549,7 +549,7 @@ export async function outreachMailboxState({ admin, caller, hasSender = false, l
 async function readConnections(caller) {
   const { data: rows, error } = await caller
     .from('silo_mcp_connections_v')
-    .select('id,company_entity_id,label,tool_allowlist,write_allowlist,enabled,last_error,needs_reauth')
+    .select('id,company_entity_id,label,catalog_slug,server_url,tool_allowlist,write_allowlist,enabled,last_error,needs_reauth')
     .eq('enabled', true)
     .order('label');
   if (error) throw new Refusal('Connections could not be read.', 502);
@@ -2162,7 +2162,7 @@ async function callConnectedTool({ label, connectionId, toolName, args, caller, 
   // connection this person can already see.
   const { data: rows, error: listError } = await caller
     .from('silo_mcp_connections_v')
-    .select('id,label,company_entity_id,tool_allowlist,write_allowlist,enabled')
+    .select('id,label,company_entity_id,catalog_slug,server_url,tool_allowlist,write_allowlist,enabled')
     .eq('enabled', true);
   if (listError) throw new Refusal('Connections could not be read.', 502);
 
@@ -2749,7 +2749,7 @@ async function runRecordWrite({ action, admin, fetchImpl, now, userId, proofKind
 const SEARCH_VERBS = ['search', 'find', 'query', 'list', 'get'];
 
 export function resolveSearchTool(connection) {
-  const allowed = (connection.tool_allowlist || []).filter(name => !(connection.write_allowlist || []).includes(name));
+  const allowed = (connection.tool_allowlist || []).filter(name => mayCall(connection, name).ok);
   const scored = [];
   for (const name of allowed) {
     const normalized = String(name).toLowerCase();

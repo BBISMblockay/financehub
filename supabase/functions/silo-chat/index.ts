@@ -1799,7 +1799,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     const { data: connectionRows } = actionsEnabled === true
       ? await callerClient
         .from('silo_mcp_connections_v')
-        .select('id, label, server_url, tool_allowlist, write_allowlist, enabled, last_error, has_token')
+        .select('id, label, catalog_slug, server_url, tool_allowlist, write_allowlist, enabled, last_error, has_token')
         .eq('enabled', true)
         .order('label')
       : { data: [] };
