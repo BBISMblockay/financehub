@@ -3847,7 +3847,7 @@
     document.addEventListener('keydown', function (ev) {
       // The native dialog handles Escape and traps focus. Do not run
       // Today's shortcuts behind it (Escape otherwise resets the drill).
-      if (mapDialog && mapDialog.open) return;
+      if ((mapDialog && mapDialog.open) || (beaconTools && beaconTools.dialog.open) || document.querySelector('#tc-workflows-dialog[open]')) return;
       if ((ev.metaKey || ev.ctrlKey) && String(ev.key).toLowerCase() === 'k') { ev.preventDefault(); palOpen(true); return; }
       var palEl = S.root.querySelector('[data-pal]');
       if (palEl && !palEl.hidden) { if (ev.key === 'Escape') { ev.preventDefault(); palOpen(false); } return; }
