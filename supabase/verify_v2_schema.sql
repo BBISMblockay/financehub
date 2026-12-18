@@ -8624,7 +8624,18 @@ select 'developer API boundary' as check_name, case
    then 'BROKEN — the pre-request hook answers mfa_required before it answers integration_revoked'
   when pg_get_functiondef(to_regprocedure('public.active_company_id()')) not like '%silo_api_grant%'
    then 'CRITICAL: active_company_id() no longer resolves an integration from its grant'
-  when pg_get_functiondef(to_regprocedure('public.active_company_id()')) like '%coalesce%'
+  -- The fault is a FALLBACK: a grant-derived company coalescing to the
+  -- browser's, so a dead connection inherits whatever company the person was
+  -- last in. This used to ask `like '%coalesce%'`, which is the word and not
+  -- the shape: 20261217040000 added a delegate arm whose
+  -- `coalesce(claims ->> 'silo_delegate', '')` is a null-guard on a claim
+  -- STRING, and the check went CRITICAL on production for a function that
+  -- never had the fault. It was invisible for a day because the hook branches
+  -- above it matched first -- one CASE stops at its first match.
+  -- Two shapes are asked for instead: a coalesce reaching a company before it
+  -- closes, and a coalesce opening an arm of the CASE.
+  when pg_get_functiondef(to_regprocedure('public.active_company_id()'))
+       ~ '(coalesce\s*\([^)]*(company_entity_id|active_company_id)|then\s*\(?\s*coalesce)'
    then 'CRITICAL: active_company_id() coalesces, so a dead connection can inherit the browser company'
   when pg_get_functiondef(to_regprocedure('public.mfa_session_satisfied()')) not like '%consented_aal%'
    then 'BROKEN — mfa_session_satisfied() no longer reads the grant''s recorded assurance'
