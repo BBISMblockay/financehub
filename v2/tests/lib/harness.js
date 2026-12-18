@@ -935,7 +935,14 @@ async function startSuite(options = {}) {
           });
           const answers = edge[name];
           const n = (seen[name] = (seen[name] || 0) + 1);
-          const a = Array.isArray(answers) ? (answers[n - 1] || answers[answers.length - 1]) : answers;
+          // A named question fixture stays stable across page reloads and
+          // rejects unexpected requests rather than advancing an array cursor.
+          const lastQuestion = Array.isArray(body?.history) ? body.history[body.history.length - 1]?.content : '';
+          const question = typeof lastQuestion === 'string' ? lastQuestion.split('\n\n', 1)[0].trim() : '';
+          const a = answers?.byQuestion
+            ? (Object.hasOwn(answers.byQuestion, question) ? answers.byQuestion[question]
+              : { status: 400, body: { error: 'Unexpected fixture question: ' + question } })
+            : Array.isArray(answers) ? (answers[n - 1] || answers[answers.length - 1]) : answers;
           const status = a && a.status ? a.status : 200;
           return Promise.resolve({
             ok: status >= 200 && status < 300,

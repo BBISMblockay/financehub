@@ -2656,11 +2656,17 @@
       if (cmdMark) cmdMark.classList.toggle('tc-mini-ring--busy', busy);
     }
     if (hold) return;
+    // Never move an active editor out of the DOM during background reads.
+    var edited = head.querySelector('[data-canvas-build]:focus-within, [data-report-rename]:focus-within');
+    if (edited && ((S.mode === 'ask' && S.ask?.editorRoot && edited.contains(S.ask.editorRoot))
+        || (S.mode === 'private-build' && S.privateBuild?.editorRoot && edited.contains(S.privateBuild.editorRoot))
+        || (S.mode === 'kept' && edited.dataset.reportRename === S.keptSel))) return;
 
     var id, node;
     if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
     else if (S.mode === 'ask' && S.ask) { id = 'ask:' + S.ask.at + ':' + S.ask.phase; node = focusAsk(S.ask); }
     else if (S.mode === 'kept') { id = 'kept:' + S.keptSel; node = focusKept(S.keptSel); }
+    else if (S.mode === 'private-build' && S.privateBuild) { id = 'build:' + S.privateBuild.key; node = focusPrivateBuild(); }
     else if (S.mode === 'prep') { id = 'prep:' + S.prepSel; node = focusPrep(prepById(S.prepSel)); }
     else if (S.mode === 'area') { id = 'area:' + S.focus; node = focusArea(S.focus); }
     else if (list.length) {
@@ -2864,6 +2870,33 @@
     return r.data;
   }
 
+  function attachArtifact(host, state, artifact, onClose) {
+    if (state.editorRoot) { host.appendChild(state.editorRoot); return; }
+    var current = state.saved.tracker || artifact;
+    if (!state.artifactDraftId && !current.id) state.artifactDraftId = window.crypto.randomUUID();
+    state.editorRoot = window.SiloBeaconTrackers.mount(host, S.db, S.company.id, S.userId, current, function (saved) {
+      state.saved.tracker = saved;
+    }, {
+      rowRef: state.saved.tracker || (state.artifactRevision && state.artifactRevision.rowRef),
+      unsavedRevision: !state.saved.tracker && !!state.artifactRevision,
+      draftId: state.artifactDraftId,
+      onRevise: reviseArtifact,
+      onClose: onClose
+    });
+  }
+  function openPrivateBuild(artifact) {
+    S.privateBuild = { key: artifact.id || window.crypto.randomUUID(), artifact: artifact, saved: {} };
+    go('private-build', null);
+  }
+  function focusPrivateBuild() {
+    var box = el('div', 'tc-focus-ask tc-private-build');
+    box.appendChild(back());
+    var work = el('div', 'tc-canvas-build');
+    work.setAttribute('data-canvas-build', '');
+    attachArtifact(work, S.privateBuild, S.privateBuild.artifact, function () { go('story', null); });
+    box.appendChild(work);
+    return box;
+  }
   function reviseArtifact(q, context, rowRef, draftId) {
     ask(q, { context: context, rowRef: rowRef, draftId: draftId });
   }
@@ -3099,16 +3132,23 @@
   /* What can be done with an answer that has a picture: keep it here, have
    * it emailed every Monday, pin it to Reports. Each is an ordinary saved
    * report underneath (silo_chat_saved_reports, private), saved once. */
+  function reportTitle(question) {
+    var name = String(question || '').trim().replace(/\s+/g, ' ')
+      .replace(/^(?:please\s+)?(?:show me|give me|make me|build me|what is|what's)\s+/i, '')
+      .replace(/[?!.]+$/, '').trim();
+    return name ? name.charAt(0).toUpperCase() + name.slice(1, 120) : 'Saved report';
+  }
   async function saveReport(a) {
     if (a.saved.reportId) return a.saved.reportId;
     var sql = ASK().pictureQuery(a.res);
     if (!sql) throw new Error('This answer has no query to save.');
-    var title = (ASK().split(a.res.answer).lead || a.q).slice(0, 120);
+    // A report title names the question, never the assistant's next-step copy.
+    var title = reportTitle(a.q);
     var date = S.preview && window.SiloReportDateFreeze
       ? window.SiloReportDateFreeze.forAutoSave([sql], a.q) : { plan: null, fixed: false };
     if (date.plan && !/^\d{4}-\d{2}-\d{2}$/.test(date.plan.parameters[0].default)) {
       // A rolling report title must not carry yesterday's literal date range.
-      title = a.q.slice(0, 120);
+      title = reportTitle(a.q);
     }
     var report = {
       title: title, question: a.q, answer: a.res.answer.slice(0, 20000),
@@ -3134,7 +3174,7 @@
     var r = await S.db.from('silo_today_kept').insert({ company_entity_id: S.company.id, report_id: id, area_key: area,
       title: a.saved.title }).select('id, report_id, area_key, title, created_at').single();
     if (r.error) throw new Error(r.error.message || 'Not kept');
-    var k = Object.assign({ sql: a.saved.reportSql, parameters: a.saved.reportParameters }, r.data);
+    var k = Object.assign({ sql: a.saved.reportSql, parameters: a.saved.reportParameters, reportOwner: S.userId }, r.data);
     S.kept.unshift(k);
     S.keptData[k.id] = { rows: a.rows, plan: a.plan, at: Date.now() };
     a.saved.kept = k.id;
@@ -3316,58 +3356,12 @@
       main.appendChild(answer);
       var artifact = a.res.trackerDraft || (a.artifactRevision && a.artifactRevision.context);
       if (artifact && window.SiloBeaconTrackers) {
-        var tracker = el('section', 'tc-artifact-preview');
-        var kindLabel = window.SiloBeaconTrackers.kindLabel(artifact);
-        tracker.appendChild(el('small', 'tc-muted', (a.saved.tracker ? 'Saved privately' : (a.res.trackerDraft ? 'Editable draft' : 'Previous draft')) + ' · ' + kindLabel));
-        tracker.appendChild(el('h3', null, String(artifact.title).slice(0, 100)));
-        var items = Array.isArray(artifact.items) ? artifact.items.slice(0, 4) : [];
-        if (items.length) {
-          var outline = el('ul');
-          items.forEach(function (it) { if (it && typeof it.item === 'string') outline.appendChild(el('li', null, it.item)); });
-          tracker.appendChild(outline);
-        }
-        tracker.appendChild(el('p', 'tc-muted', a.res.trackerDraft || !a.artifactRevision
-          ? 'Edit, revise, or print this before saving it privately.'
-          : 'No revised draft came back. Your previous draft is still available.'));
-        var editDraft = ghost(a.saved.tracker ? 'Open private tracker' : (kindLabel === 'Tracker' ? 'Edit tracker draft' : 'Edit ' + kindLabel.toLowerCase()), function () {
-          var current = a.saved.tracker || artifact;
-          if (!a.artifactDraftId && !current.id) a.artifactDraftId = window.crypto.randomUUID();
-          window.SiloBeaconTrackers.open(S.db, S.company.id, S.userId, current, function (saved) {
-            a.saved.tracker = saved;
-            editDraft.textContent = 'Open private tracker';
-          }, {
-            rowRef: a.saved.tracker || (a.artifactRevision && a.artifactRevision.rowRef),
-            unsavedRevision: !a.saved.tracker && !!a.artifactRevision,
-            draftId: a.artifactDraftId,
-            onRevise: reviseArtifact
-          });
-        });
-        editDraft.setAttribute('aria-haspopup', 'dialog');
-        tracker.appendChild(editDraft);
-        var revise = el('form', 'tc-artifact-revision');
-        var label = el('label', null, 'Revise this draft');
-        var instruction = el('input', 'bcn-field');
-        instruction.type = 'text';
-        instruction.maxLength = 900;
-        instruction.required = true;
-        instruction.placeholder = 'e.g. Add a packaging section';
-        label.appendChild(instruction);
-        var submit = el('button', 'bcn-btn tc-gh', 'Ask Beacon to revise');
-        submit.type = 'submit';
-        revise.appendChild(label);
-        revise.appendChild(submit);
-        revise.addEventListener('submit', function (ev) {
-          ev.preventDefault();
-          var q = instruction.value.trim();
-          if (!q || S.ask !== a) return;
-          var current = a.saved.tracker || artifact;
-          var rowRef = a.saved.tracker || (a.artifactRevision && a.artifactRevision.rowRef);
-          var draftId = a.artifactDraftId || (!rowRef && window.crypto.randomUUID()) || null;
-          reviseArtifact(q, { title: current.title, items: current.items,
-            kind: window.SiloBeaconTrackers.kindOf(current) }, rowRef, draftId);
-        });
-        tracker.appendChild(revise);
-        main.appendChild(tracker);
+        main.classList.add('tc-build-answer');
+        var build = el('div', 'tc-canvas-build');
+        build.setAttribute('data-canvas-build', '');
+        if (!a.res.trackerDraft) build.appendChild(el('p','tc-muted','No revised build came back. Your previous draft is still here.'));
+        attachArtifact(build, a, artifact, function () { go('story', null); });
+        main.appendChild(build);
       }
       if (wantsMcpSetup(a.q) && !artifact) {
         var help = el('div', 'tc-ask-tool-setup');
@@ -3489,14 +3483,17 @@
       .order('created_at', { ascending: false }); // every own row, even past the cap (two tabs can race past it)
     if (r.error || !r.data || !r.data.length) return;
     var ids = r.data.map(function (k) { return k.report_id; });
-    var rep = await S.db.from('silo_chat_saved_reports').select('id, queries_run, parameters').in('id', ids);
+    var rep = await S.db.from('silo_chat_saved_reports').select('id, title, created_by, visibility, queries_run, parameters').in('id', ids);
     var sqlOf = {};
     ((rep && rep.data) || []).forEach(function (x) {
       var q = Array.isArray(x.queries_run) ? x.queries_run.filter(function (s) { return typeof s === 'string'; }) : [];
-      if (q.length) sqlOf[x.id] = { sql: q[q.length - 1], parameters: x.parameters };
+      sqlOf[x.id] = { sql: q[q.length - 1] || null, parameters: x.parameters, reportOwner: x.visibility === 'private' ? x.created_by : null, reportTitle: x.title };
     });
     // a kept row whose report holds no query still shows, so it can be taken off
-    S.kept = r.data.map(function (k) { return Object.assign(sqlOf[k.report_id] || { sql: null }, k); });
+    S.kept = r.data.map(function (k) {
+      var report = sqlOf[k.report_id] || { sql: null };
+      return Object.assign({}, report, k, { title: report.reportTitle || k.title });
+    });
   }
   function runKeptAll() {
     if (!ASK()) return Promise.resolve();
@@ -3509,6 +3506,53 @@
     }));
   }
   function keptIn(area) { return S.kept.filter(function (k) { return k.area_key === area; }); }
+  function reportRename(k) {
+    var holder = el('div','tc-report-rename');
+    holder.dataset.reportRename = k.id;
+    var edit = ghost('Rename report', function () {
+      var form=el('form','tc-rename-form');
+      var label=el('label',null,'Report name');
+      var input=el('input','bcn-field');
+      input.value=k.title;
+      input.maxLength=120;
+      input.required=true;
+      label.appendChild(input);
+      var save=el('button','bcn-btn tc-gh','Save name');
+      save.type='submit';
+      var busy=false;
+      var cancel=ghost('Cancel',function(){if(!busy){holder.replaceChildren(edit);edit.focus();}});
+      var note=el('span','tc-muted');
+      note.setAttribute('role','status');
+      form.append(label,save,cancel,note);
+      form.addEventListener('submit',async function (ev) {
+        ev.preventDefault();
+        var name=input.value.trim();
+        if(busy || !name)return;
+        if(name===k.title){holder.replaceChildren(edit);edit.focus();return;}
+        busy=true;save.disabled=true;cancel.disabled=true;note.textContent='Saving…';
+        try {
+          // Only the private report's owner can edit its canonical name.
+          // Keep the existing reference; no duplication or cross-table write.
+          var r=await S.db.from('silo_chat_saved_reports').update({title:name})
+            .eq('id',k.report_id).eq('created_by',S.userId).eq('company_entity_id',S.company.id)
+            .eq('visibility','private').eq('title',k.title).select('id,title').maybeSingle();
+          if(r.error || !r.data)throw new Error('Unconfirmed rename');
+          k.title=r.data.title;
+          if(S.ask?.saved.reportId===k.report_id) S.ask.saved.title=k.title;
+          holder.replaceChildren(edit);
+          status('Report renamed.', 'pos');
+          render();
+        } catch (_) {
+          note.textContent='Could not verify the rename. Reopen the report before retrying.';
+        } finally {busy=false;save.disabled=false;cancel.disabled=false;}
+      });
+      holder.replaceChildren(form);
+      input.focus();
+      input.select();
+    });
+    holder.appendChild(edit);
+    return holder;
+  }
   function focusKept(id) {
     var k = S.kept.filter(function (x) { return x.id === id; })[0];
     var box = el('div', 'tc-focus-ask');
@@ -3523,6 +3567,7 @@
       var inp = S.root.querySelector('.tc-cmd input');
       if (inp) { inp.value = 'About "' + k.title.slice(0, 80) + '": '; inp.focus(); }
     }));
+    if (k.reportOwner && k.reportOwner === S.userId) row.appendChild(reportRename(k));
     var rm = ghost('Take off Today', function () {
       rm.disabled = true;
       S.db.from('silo_today_kept').delete().eq('id', k.id).select('id').then(function (r) {
@@ -3810,25 +3855,56 @@
       wh.appendChild(wt);
       wh.appendChild(wc);
       wd.appendChild(wh);
-      wd.appendChild(el('h3', null, 'Saved on Today'));
-      var saved = el('div', 'tc-workflow-list');
-      saved.setAttribute('data-workflows-saved', '');
-      wd.appendChild(saved);
-      wd.appendChild(el('h3', null, 'Private trackers'));
-      var trackers = el('div', 'tc-workflow-list');
-      wd.appendChild(trackers);
-      wd.appendChild(el('h3', null, 'Suggested'));
-      var suggested = el('div', 'tc-workflow-list');
-      suggested.setAttribute('data-workflows-suggested', '');
-      wd.appendChild(suggested);
+      wd.appendChild(el('p', 'tc-workflow-intro', 'Open saved work or pick up something that needs attention.'));
+      var nav = el('nav', 'tc-workflow-nav');
+      nav.setAttribute('aria-label', 'Workflow views');
+      wd.appendChild(nav);
+      var panelGroup = el('section', 'tc-workflow-panels');
+      wd.appendChild(panelGroup);
+      var views = [
+        { key: 'reports', label: 'Saved reports', description: 'Live reports you kept on Today.' },
+        { key: 'builds', label: 'Private builds', description: 'Edit or continue work only you can see.' },
+        { key: 'suggested', label: 'Suggested', description: 'Start with work SILO found for you.' }
+      ];
+      var currentView = 'reports';
+      var trackers;
+      var trackerRead = false;
+      function chooseWorkflowView(key) {
+        currentView = key;
+        views.forEach(function (v) {
+          v.button.setAttribute('aria-pressed', String(v.key === key));
+          v.panel.hidden = v.key !== key;
+        });
+        if (key === 'builds' && !trackerRead && window.SiloBeaconTrackers) {
+          trackerRead = true;
+          window.SiloBeaconTrackers.list(trackers, S.db, S.company.id, S.userId, function (savedTracker) {
+            wd.close();
+            openPrivateBuild(savedTracker);
+          });
+        }
+      }
+      views.forEach(function (v) {
+        v.button = ghost(v.label, function () { chooseWorkflowView(v.key); });
+        v.panel = el('section', 'tc-workflow-panel');
+        v.panel.setAttribute('aria-label', v.label);
+        v.panel.id = 'tc-workflow-view-' + v.key;
+        v.button.setAttribute('aria-controls', v.panel.id);
+        nav.appendChild(v.button);
+        v.panel.appendChild(el('p', 'tc-muted', v.description));
+        var list = el('div', 'tc-workflow-list');
+        if (v.key === 'reports') list.setAttribute('data-workflows-saved', '');
+        if (v.key === 'suggested') list.setAttribute('data-workflows-suggested', '');
+        if (v.key === 'builds') trackers = list;
+        v.panel.appendChild(list);
+        panelGroup.appendChild(v.panel);
+      });
+      chooseWorkflowView(currentView);
       workflows.addEventListener('click', function () {
         if (wd.open) return;
+        trackerRead = false;
         renderWorkflows();
         wd.showModal();
-        if (window.SiloBeaconTrackers) window.SiloBeaconTrackers.list(trackers, S.db, S.company.id, S.userId, function (savedTracker) {
-          wd.close();
-          window.SiloBeaconTrackers.open(S.db, S.company.id, S.userId, savedTracker, null, {onRevise: reviseArtifact});
-        });
+        chooseWorkflowView(currentView);
       });
       wd.addEventListener('close', function () { workflows.focus({ preventScroll: true }); });
       root.appendChild(wd);

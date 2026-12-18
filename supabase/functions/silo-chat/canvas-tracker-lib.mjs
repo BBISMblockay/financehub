@@ -28,6 +28,9 @@ const FORMATS = [
 ];
 export function canvasArtifactIntent(question) {
   const clean = text(question, 4000).split(/\n\n(?:What the person sees on SILO's Today page|About:)/, 1)[0];
+  // Turning evidence into a refreshable report must not become an editable
+  // document just because the person also said "private" or "canvas".
+  if (/\binto\s+(?:an?\s+)?(?:(?:private|editable|refreshable|saved|live|canvas)\s+)*(?:report|dashboard)\b/i.test(clean)) return null;
   if (/\b(?:in|to|on|into|for)\s+(?:linear|asana|jira|notion|trello|clickup|monday(?:\.com)?|github|slack|gmail|google sheets)\b/i.test(clean)) return null;
   const kickoff = /^(?:(?:ok(?:ay)?|yes|sure|great)[,.!]*\s+)?(?:(?:can|could|would|will)\s+you\s+|(?:i|we)\s+(?:need|want|would like)\s+(?:you\s+to\s+)?|let['’]s\s+)?(?:please\s+)?(?:create|make|build|draft|start|set up|generate|prepare|put together|give me)\b/i.exec(clean);
   const directNeed = /^(?:i|we)\s+(?:need|want|would like)\s+(?:a|an|the|my|our|some)\s+/i.exec(clean);
@@ -39,8 +42,13 @@ export function canvasArtifactIntent(question) {
   const intent = kickoff ?? directNeed ?? fromSource;
   if (!intent) return null;
   const rest = clean.slice(intent[0].length, intent[0].length + 160);
-  const named = FORMATS.find(([,format]) => format.test(rest))?.[0];
-  if (named) return named;
+  const named = FORMATS.map(([kind,format]) => ({ kind, at: rest.search(format) }))
+    .filter(candidate => candidate.at >= 0).sort((a,b) => a.at-b.at)[0];
+  const reporting = rest.search(/\b(?:reports?|dashboards?)\b/i);
+  const generic = rest.search(/\b(?:worksheets?|scorecards?|boards?|workbooks?|playbooks?|guides?|templates?|agendas?|decision docs?|canvases?|workspaces?)\b|\b(?:private|editable)\b.{0,60}\b(?:draft|artifact|document)\b/i);
+  const buildAt = named?.at ?? generic;
+  if (reporting >= 0 && (buildAt < 0 || reporting < buildAt)) return null;
+  if (named) return named.kind;
   // Explicit generative document nouns or a request for an editable canvas.
   // Never take broad "build it" requests or an operational task/card/email.
   if (/\b(?:tasks?|issues?|tickets?|emails?|invoices?|payment requests?|purchase orders?)\b/i.test(rest.split(/[.!?,;]/,1)[0])
