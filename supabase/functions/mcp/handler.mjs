@@ -537,6 +537,16 @@ export const TOOLS = [
     },
     annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
   },
+  {
+    name: 'list_operations', title: 'List what SILO does',
+    description: 'Every operation a person does in SILO (read, prepare, save, approve, send, post, reverse, schedule, monitor), '
+      + 'grouped by suite, with who presses it, where it works today and which of YOUR tools already do it. '
+      + 'An operation whose usable_tools is empty is done by a person in SILO: give them open_in_silo, never say it cannot be done. '
+      + 'press "person_only" (money, approvals, posting, reversals) is never yours to carry out; prepare what you can and send the link. '
+      + 'safeguards lists what SILO still owes before the operation runs outside its own page. Read-only.',
+    inputSchema: { type: 'object', properties: { suite: { type: 'string', description: 'Only this suite, e.g. Purchasing.' } }, additionalProperties: false },
+    annotations: { readOnlyHint: true, openWorldHint: false },
+  },
 ];
 
 /* Tools that need a scope the connection may not have been given. Only
@@ -770,6 +780,26 @@ export function createMcpHandler({ env, fetchImpl }) {
         return rpcResult(id, toolErr('Connection authorization changed during the request. No source data returned.'));
       }
       return rpcResult(id, toolOk(result));
+    }
+
+    if (name === 'list_operations') {
+      if (args.suite != null && typeof args.suite !== 'string') return rpcResult(id, toolErr('suite must be text.'));
+      const r = await callRpc(authorization, 'silo_api_list_operations', {});
+      if (!r.ok) return refusalResponse(id, r, true);
+      // Which aliases this connection can call is its scopes' business, the
+      // same list tools/list is built from.
+      const mine = new Set((await toolsFor(authorization)).map((t) => t.name));
+      const suite = typeof args.suite === 'string' ? args.suite.trim().toLowerCase() : '';
+      const rows = (Array.isArray(r.data) ? r.data : [])
+        .filter((o) => !suite || String(o.suite || '').toLowerCase() === suite)
+        .map((o) => ({
+          operation: o.capability, suite: o.suite, label: o.label, verb: o.verb, phrases: o.phrases || [],
+          press: o.press, works_today: o.catalog_state, money: o.money === true,
+          usable_tools: (o.mcp_aliases || []).filter((t) => mine.has(t)),
+          open_in_silo: o.page_href ? SERVER_INFO.websiteUrl + o.page_href : null,
+          safeguards: o.safeguards || [],
+        }));
+      return rpcResult(id, toolOk({ operations: rows, count: rows.length }));
     }
 
     if (name === 'list_reports') {

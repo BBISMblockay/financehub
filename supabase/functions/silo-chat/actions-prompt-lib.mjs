@@ -148,3 +148,39 @@ export function buildActionsSection({ capabilities = [], recent = [], examples =
   }
   return lines.join('\n');
 }
+
+/** What SILO does that this answer cannot run in place, from the operation
+ *  catalog (silo_operation_catalog, 20261219010000): one line per operation,
+ *  grouped by suite, each naming the SILO page that does it. So a request for
+ *  one of them is answered with the page, never with "SILO cannot". An
+ *  operation the person may not do (its gate) is left out, and so is one that
+ *  runs in place here (a card or a canvas handler): those have their own path.
+ *
+ *  @param {Array<{ suite?: string, label?: string, verb?: string, press?: string,
+ *    page_href?: string|null, allowed?: boolean, runnable?: boolean,
+ *    service_kind?: string, catalog_state?: string, safeguards?: string[]|null }>} rows
+ *  @returns {string} */
+export function buildOperationsSection(rows = []) {
+  const list = (Array.isArray(rows) ? rows : [])
+    // Only what is genuinely page-only. A 'tool' row is done through a tool
+    // (Beacon's own reads, an MCP tool, a background job): never tell Beacon
+    // to send someone to a page for a read it already answers (review of #1850).
+    // Reviewed fields are recognized by the bundled Canvas handler, not the
+    // catalog's release state. Avoid page-only claims during either deploy order.
+    .filter((r) => r && r.service_kind !== 'reviewed_field' && r.allowed === true && r.runnable !== true && clean(r.page_href, 200) && r.catalog_state === 'page');
+  if (!list.length) return '';
+  const bySuite = new Map();
+  for (const r of list) {
+    const suite = clean(r.suite, 40) || 'Other';
+    if (!bySuite.has(suite)) bySuite.set(suite, []);
+    const who = r.press === 'person_only' ? ' (only the person presses this)' : '';
+    bySuite.get(suite).push(`${clean(r.label, 80)} -> ${clean(r.page_href, 200)}${who}`);
+  }
+  const lines = [
+    '## Done on its own SILO page',
+    'The person does these in SILO itself; you cannot run them from here yet. When asked for one, prepare what you',
+    'can from the data, say plainly that nothing has changed, and give the page. Never say SILO cannot do it.',
+  ];
+  for (const [suite, items] of bySuite) lines.push(`${suite}: ${items.join('; ')}`);
+  return lines.join('\n');
+}

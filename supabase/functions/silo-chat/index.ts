@@ -221,7 +221,7 @@ import { ACTION_INTENT_EXAMPLES, matchActionIntent, matchNativeTask, matchCardVe
 import {
   STATUS_WINDOW_MS, canRetryAction, cardFromRow, classifyOutcome, describeAction, matchSignInNeed, matchStatusAsk,
 } from './next-step-lib.mjs';
-import { buildActionsSection, RECENT_ACTION_HOURS, RECENT_ACTION_LIMIT } from './actions-prompt-lib.mjs';
+import { buildActionsSection, buildOperationsSection, RECENT_ACTION_HOURS, RECENT_ACTION_LIMIT } from './actions-prompt-lib.mjs';
 import { buildNativeCapabilitySection } from '../_shared/native-capability-catalog.mjs';
 
 import {
@@ -2075,7 +2075,18 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     const nativeCapabilitySection = !trackerRequest && !activeWorkflow ? buildNativeCapabilitySection(question) : '';
     const beaconReceiptBoundary = isBeaconSurface && !trackerRequest
       ? 'For Beacon, chat prose is not proof an action is pending, ran, or changed the current record. Use the specific native action card for its historical receipt. To answer current-state questions, use a fresh caller-scoped read of the exact named record; that newer evidence wins over any historical outcome or undo. If either identity or a fresh read is unavailable, say so and do not guess.' : '';
-    const actionsSection = [actionsOnlySection, foundSection, nativeCapabilitySection, nextStepsOn ? NEXT_STEPS_RULE : '', beaconReceiptBoundary]
+    // Beacon only: what SILO does on its own pages, from the operation
+    // catalog, read as the caller so a gate they do not pass leaves the line
+    // out. Fail-soft: before 20261219010000 is applied the function is absent
+    // and the prompt is what it was.
+    let operationsSection = '';
+    if (isBeaconSurface && !trackerRequest) {
+      try {
+        const { data: opRows, error: opError } = await callerClient.rpc('silo_operation_catalog', { p_surface: 'canvas' });
+        if (!opError) operationsSection = buildOperationsSection((opRows ?? []) as Array<Record<string, unknown>>);
+      } catch { /* the prompt stands without it */ }
+    }
+    const actionsSection = [actionsOnlySection, foundSection, nativeCapabilitySection, nextStepsOn ? NEXT_STEPS_RULE : '', beaconReceiptBoundary, operationsSection]
       .filter(Boolean).join('\n\n');
     // Concept capability is now an EXPLICIT mode, not inferred intent.
     // Previously the allowlist alone enabled it, so every question a tester

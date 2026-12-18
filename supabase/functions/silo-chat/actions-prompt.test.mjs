@@ -225,7 +225,9 @@ await test('the handler reads this through the CALLER, so RLS decides what they 
   // fourth read landed here on 2026-12-07 (the waiting cards the prompt names),
   // and a pin that only knew "three" would have been edited to "four" without
   // anyone checking which client the new one used.
-  assert.equal(block.split('callerClient').length - 1, block.split('.from(').length - 1,
+  // A function read (.rpc) counts as a read too: the operation catalog
+  // (20261219010000) is one, and its gates must run as the caller.
+  assert.equal(block.split('callerClient').length - 1, block.split('.from(').length - 1 + block.split('.rpc(').length - 1,
     'a read on this path does not go through the caller\'s own token');
 });
 
@@ -301,4 +303,39 @@ await test('either way a card is never promised unless a propose tool returned o
     assert.match(out, /A CARD EXISTS ONLY IF A PROPOSE TOOL RETURNED ONE IN THIS ANSWER/);
     assert.match(out, /NEVER NAME A BUTTON/);
   }
+});
+
+// ── the operation catalog's "done on its own page" lines (20261219010000) ──
+import { buildOperationsSection } from './actions-prompt-lib.mjs';
+
+test('Beacon names the page for what it cannot run, and only for what the person may do', () => {
+  const out = buildOperationsSection([
+    { suite: 'AP', label: 'Approve a bill for payment', press: 'person_only', page_href: '/v2/request_manager.html', allowed: true, runnable: false, catalog_state: 'page' },
+    { suite: 'GL', label: 'Post a journal to QuickBooks', press: 'person_only', page_href: '/v2/accounting-books.html', allowed: false, runnable: false, catalog_state: 'page' },
+    { suite: 'Tasks', label: 'Move a task', press: 'person', page_href: '/v2/tasks.html', allowed: true, runnable: true, catalog_state: 'card' },
+    { suite: 'Inventory', label: 'Transfer stock', press: 'person', page_href: null, allowed: true, runnable: false, catalog_state: 'new' },
+    // A row exactly as silo_operation_catalog returns read_stock and draft_shipment_receipt.
+    { suite: 'Inventory', label: 'Stock position and runway', press: 'agent', page_href: '/v2/inventory-overview.html', allowed: true, runnable: true, catalog_state: 'tool' },
+    { suite: 'Purchasing', label: 'Draft a delivery against a PO', press: 'agent', page_href: '/v2/shipments.html', allowed: true, runnable: false, catalog_state: 'tool' },
+  ]);
+  assert.match(out, /Approve a bill for payment -> \/v2\/request_manager\.html \(only the person presses this\)/);
+  assert.doesNotMatch(out, /Post a journal/, 'a gate the person does not pass is left out');
+  assert.doesNotMatch(out, /Move a task/, 'what runs in place has its own path');
+  assert.doesNotMatch(out, /Transfer stock/, 'nothing that has no service yet');
+  assert.doesNotMatch(out, /Stock position/, 'a read Beacon answers is never sent to a page');
+  assert.doesNotMatch(out, /Draft a delivery/, 'a tool path is not page-only work');
+  assert.match(out, /Never say SILO cannot do it/);
+  assert.equal(buildOperationsSection([]), '', 'no catalog, no section');
+});
+
+test('reviewed field rows are never described as page-only during staggered deploys', () => {
+  for (const catalog_state of ['page', 'canvas']) {
+    const out = buildOperationsSection([{ suite: 'Tasks', label: 'Complete a task',
+      service_kind: 'reviewed_field', catalog_state, allowed: true,
+      runnable: catalog_state === 'canvas', page_href: '/v2/tasks.html' }]);
+    assert.equal(out, '');
+  }
+  const genuine = buildOperationsSection([{ suite: 'Tasks', label: 'Manage tasks',
+    service_kind: 'rpc', catalog_state: 'page', allowed: true, runnable: false, page_href: '/v2/tasks.html' }]);
+  assert.match(genuine, /Manage tasks -> \/v2\/tasks\.html/);
 });
