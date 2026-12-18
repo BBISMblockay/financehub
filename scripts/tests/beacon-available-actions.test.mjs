@@ -66,8 +66,9 @@ test('composer opens review, checks scope, and dispatches only the existing draf
   const entry={check:{check_key:'launch-warning'}};
   const calls=[];
   const S={preview:true,mode:'story',company:{id:'a'},userId:'u',pick:{},cards:{'task|task-1':{key:'task-1',name:'Update artwork'}},
-    db:{rpc:(name,args)=>{calls.push([name,args]);return Promise.resolve({data:[{value:'ready'}]});}}
+    db:{rpc:(name,args)=>{if(name==='silo_operation_catalog'){catalogReads.push(args);return Promise.resolve({data:[]});}calls.push([name,args]);return Promise.resolve({data:[{value:'ready'}]});}}
   };
+  const catalogReads=[];
   const from=canvasSource.indexOf('  function choicesScope(');
   const until=canvasSource.indexOf('  function ask(q, revision)',from);
   assert.ok(from>0&&until>from,'composer uses the production discovery hooks');
@@ -78,6 +79,7 @@ test('composer opens review, checks scope, and dispatches only the existing draf
   bind.submitCanvasQuestion('What can I do here?');
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(calls,[['silo_action_record_write_options',{p_capability:'set_task_stage'}]]);
+  assert.deepEqual(catalogReads,[{p_surface:'canvas'}],'the catalog is read once, for the canvas');
   bind.addActionChoices(node);
   const btn=node.find(e=>e.tag==='button'&&e.textContent==='Review: Move the task · Update artwork');
   assert.ok(btn);
@@ -144,4 +146,39 @@ test('composer on blank offers only private tracker and overlay Enter cannot app
   primary.protected=true;
   key('Enter',document.body);
   assert.equal(primary.calls,0,'an approval uncovered after closing the picker still needs explicit button focus');
+});
+
+test('"what can you do" answers from the catalog: runnable rows ask here, the rest open their page, refused rows are absent', async () => {
+  const {doc,window}=fixture();
+  window.SiloBeaconTrackers={mount(){}};
+  const asked=[];
+  const CATALOG=[
+    {capability:'read_stock',suite:'Inventory',label:'Stock position and runway',phrases:['how much stock do we have'],allowed:true,runnable:true,catalog_state:'tool',page_href:'/v2/inventory.html'},
+    {capability:'tag_products',suite:'Inventory',label:'Tag products',phrases:[],allowed:true,runnable:false,catalog_state:'page',page_href:'/v2/products.html'},
+    {capability:'post_journal',suite:'GL',label:'Post a journal to QuickBooks',phrases:[],allowed:false,runnable:false,catalog_state:'page',page_href:'/v2/je.html'},
+    {capability:'transfer_stock',suite:'Inventory',label:'Transfer stock',phrases:[],allowed:true,runnable:false,catalog_state:'new',page_href:'/v2/inventory.html'},
+    {capability:'evil',suite:'X',label:'Evil',phrases:[],allowed:true,runnable:false,catalog_state:'page',page_href:'https://evil.example/x.html'},
+  ];
+  const blank={preview:true,mode:'story',company:{id:'a'},userId:'u',root:{querySelector:()=>null},
+    db:{rpc:(name)=>name==='silo_operation_catalog'?Promise.resolve({data:CATALOG}):Promise.reject(Error('unexpected '+name))}};
+  const from=canvasSource.indexOf('  function choicesScope(');
+  const until=canvasSource.indexOf('  function ask(q, revision)',from);
+  const bind=new Function('S','window','current','offersFor','verb','render','ask','prepare','openPrivateBuild',
+    canvasSource.slice(from,until)+'\nreturn { submitCanvasQuestion, addActionChoices };'
+  )(blank,window,()=>null,()=>[],()=>'',()=>{},q=>asked.push(q),()=>{},()=>{});
+  bind.submitCanvasQuestion('What can you do?');
+  const before=fakeNode('div',doc);
+  bind.addActionChoices(before);
+  assert.ok(before.find(x=>x.textContent==='Checking what you can do…'),'says it is checking until the catalog answers');
+  await new Promise(resolve=>setImmediate(resolve));
+  await new Promise(resolve=>setImmediate(resolve));
+  const host=fakeNode('div',doc);
+  bind.addActionChoices(host);
+  const ops=[];
+  host.find(x=>{if(x.attrs?.['data-catalog-op'])ops.push([x.tag,x.attrs['data-catalog-op'],x.href||null]);return false;});
+  assert.deepEqual(ops,[['button','read_stock',null],['a','tag_products','/v2/products.html']]);
+  assert.equal(host.find(x=>x.textContent==='Choose an action to prepare its review card. SILO will check access and show any missing details before approval.'),undefined,'no how-it-works copy');
+  assert.equal(host.find(x=>x.textContent==='No reviewable actions were verified for the current records.'),undefined);
+  host.find(x=>x.attrs?.['data-catalog-op']==='read_stock').click();
+  assert.deepEqual(asked,['how much stock do we have'],'a runnable row is asked here, in its own words');
 });

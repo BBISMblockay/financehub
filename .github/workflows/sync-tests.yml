@@ -369,6 +369,9 @@ on:
       - 'scripts/tests/silo-operation-catalog-database.test.mjs'
       - 'supabase/migrations/20261219010000_silo_operation_catalog.sql'
       - 'supabase/verify_v2_schema.d/silo_operation_catalog.sql'
+      - 'scripts/tests/silo-operation-runner-database.test.mjs'
+      - 'supabase/migrations/20261219020000_silo_operation_runner.sql'
+      - 'supabase/verify_v2_schema.d/silo_operation_runner.sql'
       - 'v2/beacon-reviewed-fields.mjs'
       - 'scripts/tests/silo-today-reads-database.test.mjs'
       - 'supabase/migrations/20261214160000_silo_today_pulses.sql'
@@ -4174,6 +4177,26 @@ jobs:
           if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
           for m in $names; do
             out="$(SILO_OPERATION_CATALOG_MUTATION="$m" node --test scripts/tests/silo-operation-catalog-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'could not find its target'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      # The operation runner: a catalog row is approved by its own gate for the
+      # signed-in member, and switched on only with a real service behind it.
+      - name: Execute operation runner regressions
+        run: |
+          node --test scripts/tests/silo-operation-runner-database.test.mjs
+          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/silo-operation-runner-database.test.mjs','utf8');const b=s.split('const MUTS = [')[1].split('];')[0];console.log([...b.matchAll(/'([a-z]+)'/g)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
+          for m in $names; do
+            out="$(SILO_OPERATION_RUNNER_MUTATION="$m" node --test scripts/tests/silo-operation-runner-database.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
