@@ -647,6 +647,21 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await progressive.getByText('Loading the evidence…', { exact: true }).count(), 0, 'evidence finishes underneath');
     await progressive.close();
 
+    R.test('Beacon saves a complete-day date control from the report action', () => {});
+    const dated = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
+      cachedCompany: CO, ready: READY, rpc: RPC, edge: { 'silo-chat': { body: {
+        ...SALES_ANSWER, queries_run: ["select day, net_sales, net_sales_ly from public.shopify_orders where WEEKSALES and day between date '2026-12-11' and date '2026-12-17'"],
+      } } }
+    });
+    await askIt(dated, 'Sales for the past 7 days');
+    await dated.getByRole('button', { name: 'Save report', exact: true }).click();
+    const adjustable = dated.getByRole('link', { name: 'Open report · Dates adjustable', exact: true });
+    await adjustable.waitFor();
+    const payload = (await inserts(dated, 'silo_chat_saved_reports'))[0];
+    R.eq(payload.parameters.map(p => p.default).join(','), 'today-7d,today-1d');
+    R.has(payload.queries_run[0], 'between {{date_from}} and {{date_to}}');
+    await dated.close();
+
     R.test('Beacon keeps unlabeled evidence in Show work and only charts named metrics', () => {});
     const spend = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
       cachedCompany: CO, ready: READY, rpc: RPC,

@@ -272,4 +272,19 @@ console.log('\n── the defaults are tokens report-params understands ──')
   });
 }
 
+
+t('automatic save rolls a matching seven-day question, but not an explicit date range', () => {
+  const sql = ["select * from t where day_date between date '2026-12-11' and date '2026-12-17'"];
+  const rolling = F.forAutoSave(sql, 'marketing and silo attribution report for past 7 days');
+  assert.deepEqual(Array.from(rolling.plan.parameters, p => p.default), ['today-7d', 'today-1d']);
+  assert.ok(rolling.plan.queries[0].includes('between {{date_from}} and {{date_to}}'));
+  const historical = F.forAutoSave(sql, 'sales for Dec 11–17');
+  assert.deepEqual(Array.from(historical.plan.parameters, p => p.default), ['2026-12-11', '2026-12-17']);
+  const mismatched = F.forAutoSave(sql, 'sales for the last 30 days');
+  assert.deepEqual(Array.from(mismatched.plan.parameters, p => p.default), ['2026-12-11', '2026-12-17']);
+  const unsafe = F.forAutoSave(["select * from t where day_date >= date '2026-12-11' and day_date < date '2026-12-18'"], 'past 7 days');
+  assert.ok(unsafe.fixed && !unsafe.plan);
+  assert.ok(!F.forAutoSave(['select 1'], 'past 7 days').fixed);
+});
+
 console.log(`\n${pass} passed, 0 failed\n`);
