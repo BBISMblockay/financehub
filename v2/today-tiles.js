@@ -244,5 +244,28 @@
   }
   var VISUAL = { kpi: 'kpi', line: 'line', bars: 'bar', table: 'table' };
 
-  global.SiloTodayTiles = { against: against, draw: draw, kpi: kpi, series: series, axis: axis, show: show, widgetLayout: widgetLayout, visualType: function (k) { return VISUAL[k] || 'table'; } };
+  /* The saved widget's config, in the v3 renderer's own field names, naming
+   * exactly the columns the canvas drew -- so the saved board shows the same
+   * number, never the renderer's first-numeric-column guess. */
+  function widgetConfig(tile, rows) {
+    rows = Array.isArray(rows) ? rows : [];
+    if (tile.kind === 'kpi') {
+      var vc = has(rows, tile.value) ? tile.value : (rows.length ? numericCol(rows, null) : (tile.value || null));
+      if (!vc) return {};
+      var cfg = { y_field: vc, aggregate: 'first' };
+      var cc = has(rows, tile.compare) ? tile.compare : (!rows.length && tile.compare ? tile.compare : null);
+      if (cc && cc !== vc) cfg.compare_field = cc;
+      return cfg;
+    }
+    if (tile.kind === 'line' || tile.kind === 'bars') {
+      var sr = rows.length ? series(rows, tile) : (tile.value ? { value: tile.value, compare: tile.compare || null, label: tile.label || null } : null);
+      if (!sr || !sr.value) return {};
+      var out = { measures: sr.compare ? [sr.value, sr.compare] : [sr.value], y_field: sr.value, aggregate: 'none', sort: 'none', limit: 0 };
+      if (sr.label) out.x_field = sr.label;
+      return out;
+    }
+    return {};
+  }
+
+  global.SiloTodayTiles = { against: against, draw: draw, kpi: kpi, series: series, axis: axis, show: show, widgetLayout: widgetLayout, widgetConfig: widgetConfig, visualType: function (k) { return VISUAL[k] || 'table'; } };
 })(typeof window !== 'undefined' ? window : globalThis);

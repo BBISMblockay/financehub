@@ -34,6 +34,10 @@ on:
       # date, and report-date-freeze.test.js is the suite that holds it to
       # refusing every rewrite it is not sure of.
       - 'pages/report-date-freeze.js'
+      # A dashboard saved from the Today canvas reopens through chart-adapter;
+      # today-tiles-widget.test.js holds the saved fields to what was drawn.
+      - 'v2/today-tiles.js'
+      - 'v2/today-ask.js'
   pull_request:
     paths: *v3_paths
   workflow_dispatch:
@@ -60,6 +64,12 @@ jobs:
       # checkout; if that ever stops being true, this job fails and says so.
       - name: Run unit suites
         run: node v3/tests/run.js --unit
+
+      - name: A Today dashboard saved with no fields must break its suite
+        run: |
+          if TODAY_TILES_WIDGET_MUTATION=emptyconfig node v3/tests/unit/today-tiles-widget.test.js; then
+            echo "::error::mutation emptyconfig survived"; exit 1
+          fi
 
       # The chart theme's reading aids -- end labels instead of a legend,
       # values on a short series' marks, a ranking drawn horizontal and

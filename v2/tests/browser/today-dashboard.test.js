@@ -45,6 +45,8 @@ const MUTATIONS = {
   keptlast: ['/today-canvas.js', "        tiles: spec ? keptTiles(spec, q) : null };", "        tiles: null };"],
   // Save dashboard leaves the widgets unwritten.
   nowidgets: ['/today-canvas.js', "    var w = await S.db.from('dashboard_widgets').insert(", "    var w = { error: null }; void ("],
+  // Widgets saved with no fields, so the v3 renderer guesses the column.
+  emptyconfig: ['/today-canvas.js', "visual_config: T.widgetConfig(t, a.tiles.tiles[i].rows),", "visual_config: {},"],
   // Every Monday mails only the report's default statement.
   mondayone: ['/today-canvas.js', "      ...(a.tiles ? { query_indices:", "      ...(false ? { query_indices:"],
   // The picture is the last clean statement whatever it is.
@@ -90,7 +92,7 @@ const Q = {
   sales7: 'select sum(total_net_sales) as net_sales, sum(net_sales_ly) as net_sales_ly from sales_by_day where KPISALES',
   mer: 'select 3.4 as mer, 3.7 as mer_prior from marketing_kpis_daily where KPIMER',
   late: 'select count(*) as late_pos from v_po_incoming_summary where KPILATE',
-  daily: 'select day_date, net_sales, net_sales_ly from sales_by_day where DAILYSALES',
+  daily: 'select day_date, orders, net_sales, net_sales_ly from sales_by_day where DAILYSALES',
   pos: 'select po_name, factory_name, days_late from v_po_incoming_summary where LATEPOS',
   broken: 'select nope from sales_by_day where BROKEN',
   probe: 'SELECT count(*) AS n, count(qty_sold_30d) AS n_oos FROM inventory_on_hand_current_v where PROBE',
@@ -124,7 +126,7 @@ const ANSWERS = (args) => {
   if (s.includes('KPIMER')) return [{ mer: 3.4, mer_prior: 3.7 }];
   if (s.includes('KPILATE')) return [{ late_pos: 3 }];
   if (s.includes('DAILYSALES')) return [[10, 20], [40, 30], [20, 25], [30, 30]].map((r, i) =>
-    ({ day_date: '2026-12-1' + i, net_sales: r[0] * 1000, net_sales_ly: r[1] * 1000 }));
+    ({ day_date: '2026-12-1' + i, orders: 3 + i, net_sales: r[0] * 1000, net_sales_ly: r[1] * 1000 }));
   if (s.includes('LATEPOS')) return [{ po_name: 'K-1', factory_name: 'Cincor', days_late: 16 }, { po_name: 'SC-203', factory_name: 'SuperCrown', days_late: 9 }];
   if (s.includes('BYTYPE')) return [{ product_type: 'Tees', units: 120 }, { product_type: 'Hats', units: 80 }];
   if (s.includes('PROBE')) return [{ n: 68245, n_oos: 0 }];
@@ -214,6 +216,9 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
     R.eq(widgets.length, 5, 'a widget per tile');
     R.eq(JSON.stringify(widgets.map((w) => w.query_index)), JSON.stringify([0, 1, 2, 3, 4]), 'each reading its own statement');
     R.eq(JSON.stringify(widgets.map((w) => w.visual_type)), JSON.stringify(['kpi', 'kpi', 'kpi', 'bar', 'table']));
+    R.eq(JSON.stringify(widgets[0].visual_config), JSON.stringify({ y_field: 'net_sales', aggregate: 'first', compare_field: 'net_sales_ly' }), 'the KPI widget names its figure and comparison');
+    R.eq(JSON.stringify(widgets[3].visual_config && widgets[3].visual_config.measures), JSON.stringify(['net_sales', 'net_sales_ly']), 'the chart widget names the drawn measures, not the first numeric column');
+    R.eq(widgets[3].visual_config && widgets[3].visual_config.x_field, 'day_date', 'the chart widget names its axis');
     R.ok('all reading the one report', widgets.every((w) => w.report_id === 'fixture-inserted-id'));
     R.ok('KPIs across the top, then full-width rows', widgets[0].layout.y === 0 && widgets[2].layout.x === 8 && widgets[3].layout.w === 12 && widgets[4].layout.y > widgets[3].layout.y, JSON.stringify(widgets.map((w) => w.layout)));
     R.ok('Open dashboard appears', await page.locator('[data-ask] a[href^="/v3/dashboard.html?id="]').count() === 1);

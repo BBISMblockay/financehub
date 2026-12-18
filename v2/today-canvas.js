@@ -3699,7 +3699,7 @@
     var T = window.SiloTodayTiles, specs = tileSpec(a.tiles).tiles, lay = T.widgetLayout(specs);
     var w = await S.db.from('dashboard_widgets').insert(specs.map(function (t, i) {
       return { dashboard_id: board.data.id, report_id: reportId, query_index: t.query_index, title: t.title,
-        visual_type: T.visualType(t.kind), visual_config: {}, layout: lay[i], sort_order: i };
+        visual_type: T.visualType(t.kind), visual_config: T.widgetConfig(t, a.tiles.tiles[i].rows), layout: lay[i], sort_order: i };
     }));
     if (w.error) {
       // never leave an empty board behind
