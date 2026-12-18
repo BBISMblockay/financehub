@@ -40,7 +40,7 @@ const { createReporter } = require('../lib/assert');
 const R = createReporter('today-ask');
 
 const MUTATIONS = {
-  mapescape: ['/today-canvas.js', '      if (mapDialog && mapDialog.open) return;\n', ''],
+  mapescape: ['/today-canvas.js', "      if ((mapDialog && mapDialog.open) || (beaconTools && beaconTools.dialog.open) || document.querySelector('#tc-workflows-dialog[open], .tc-tracker-dialog[open]')) return;", "      if ((beaconTools && beaconTools.dialog.open) || document.querySelector('#tc-workflows-dialog[open], .tc-tracker-dialog[open]')) return;"],
   // The open story put after the hand-offs, where the cap can cut it.
   openlast: ['/today-canvas.js', "    if (!out.length) return '';", "    out.push(out.shift());\n    if (!out.length) return '';"],
   // The question sent bare, without what Today shows.
@@ -752,7 +752,21 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     const row=(await inserts(tracker,'beacon_private_trackers'))[0];
     R.eq(row.items[0].item,'Confirm sample date');
     R.eq(row.company_entity_id,CO.id);
+    await editor.getByText('Saved privately. Reopen it anytime from Workflows.').waitFor();
     await tracker.close();
+
+    // A fresh page only receives the persisted row, not the original chat
+    // or an editor kept in memory. The harness does not exercise live RLS.
+    const reopen = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(),
+      beacon_private_trackers:[{ ...row, updated_at:'2026-12-18T03:20:00Z' }]
+    }, {cachedCompany:CO, ready:READY, rpc:RPC});
+    await reopen.getByRole('button',{name:'Workflows',exact:true}).click();
+    await reopen.getByRole('button',{name:'Private builds',exact:true}).click();
+    await reopen.getByRole('button',{name:'Vendor follow-up',exact:true}).click();
+    const reopened = reopen.getByRole('region',{name:'Private canvas tracker'});
+    R.eq(await reopened.getByRole('textbox',{name:'Item',exact:true}).inputValue(),'Confirm sample date');
+    R.eq(await reopen.locator('dialog[open]').count(),0,'reopened on canvas');
+    await reopen.close();
 
     // ── 11: phone ──────────────────────────────────────────────────────
     R.test('at 390px: the answer fits, the press spans the screen', async () => {});
