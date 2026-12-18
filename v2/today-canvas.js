@@ -1783,7 +1783,10 @@
     var box = el('div', 'tc-focus-story');
     box.setAttribute('data-check', entry.check.check_key);
     if (S.preview) {
-      var back = ghost('← Needs your attention', function () { go('story', null); });
+      var back = ghost('← Needs your attention', function () {
+        S.beaconReturnCheck = entry.check.check_key;
+        go('story', null);
+      });
       back.classList.add('tc-beacon-story-back');
       box.appendChild(back);
     }
@@ -2745,6 +2748,7 @@
     pane.setAttribute('aria-labelledby', 'tc-beacon-attention');
     var title = el('h2', null, 'Needs your attention');
     title.id = 'tc-beacon-attention';
+    title.tabIndex = -1;
     pane.appendChild(title);
     if (!list.length) {
       pane.appendChild(el('p', 'tc-muted', pending ? 'Checking what needs you…'
@@ -2757,6 +2761,7 @@
         var item = el('li');
         var area = areaOf(entry);
         var row = el('button', 'tc-beacon-queue-row');
+        row.dataset.beaconQueueCheck = entry.check.check_key;
         row.type = 'button';
         row.appendChild(el('span', 'tc-beacon-queue-area', area === '_other' ? entry.check.title : areaLabel(area)));
         row.appendChild(el('span', 'tc-beacon-queue-title', beaconStoryHeadline(entry) || entry.check.title));
@@ -2885,6 +2890,9 @@
     var priorFocusKey = wasInChoices && oldFocus.getAttribute('data-action-choice-focus');
     var actionChoices = choiceSlot && addActionChoices(node);
     var priorId = head.getAttribute('data-id') || '';
+    var queueFocus = landing && (S.beaconReturnCheck || oldFocus?.dataset.beaconQueueCheck);
+    var moreFocus = landing && oldFocus?.matches('.tc-beacon-queue-more > summary');
+    var attentionHeadingFocus = landing && oldFocus?.id === 'tc-beacon-attention';
     var askKey = S.preview && S.mode === 'ask' && S.ask ? 'ask:' + S.ask.at + ':' : '';
     var sameAsk = askKey && priorId.indexOf(askKey) === 0;
     var keepScroll = head.firstChild && (priorId === id || sameAsk) ? head.scrollTop : 0;
@@ -2896,6 +2904,16 @@
     fitRows(head);
     fitViz(head);
     if (keepScroll) head.scrollTop = keepScroll;
+    // Restore the old viewport first, then let native focus reveal the moved row.
+    if (queueFocus || moreFocus || attentionHeadingFocus) {
+      S.beaconReturnCheck = null;
+      var moreButton = node.querySelector('.tc-beacon-queue-more > summary');
+      var queueRow = Array.from(node.querySelectorAll('[data-beacon-queue-check]')).find(function (row) {
+        return row.dataset.beaconQueueCheck === queueFocus && !row.closest('details:not([open])');
+      });
+      var attentionHeading = node.querySelector('#tc-beacon-attention');
+      (queueRow || (!attentionHeadingFocus && moreButton) || attentionHeading)?.focus();
+    }
     if (actionChoices && (choiceSlot.reveal || wasInChoices)) {
       window.SiloBeaconAvailableActions.restoreFocus(actionChoices, priorFocusKey, choiceSlot.reveal);
       choiceSlot.reveal = false;
