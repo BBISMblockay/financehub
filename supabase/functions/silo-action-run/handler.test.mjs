@@ -334,6 +334,13 @@ test('a read goes through the allowlist, and a write tool cannot be read-called'
   assert.equal(allowed.status, 200);
   // The server's own as_of is kept, not the time of the call.
   assert.equal(body.as_of, '2026-12-04T10:00:00.000Z');
+
+  // A mislabeled, enabled Linear write must fail at the server boundary.
+  rows[0] = { ...rows[0], label: 'Team work', server_url: 'https://mcp.linear.app/mcp',
+    catalog_slug: null, tool_allowlist: ['save_issue', 'list_issues'], write_allowlist: [] };
+  const linear = await handle(request({ mode: 'call', connection: 'Team work', tool: 'save_issue' }));
+  assert.equal(linear.status, 403);
+  assert.match((await linear.json()).error, /before proposing it for approval/);
 });
 
 // ---- The pure rules, directly -------------------------------------------

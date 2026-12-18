@@ -545,6 +545,8 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       !!originalId && resumed?.conversation_id === originalId && resumed.history?.[0]?.content === 'sales for Dec 8–14 vs prior year');
     const turn = inline.locator('.tc-ask-thread .tc-ask-turn').first();
     R.eq(await turn.locator('h3').innerText(), 'sales for Dec 8–14 vs prior year');
+    R.eq(await turn.locator('.tc-prior-author').innerText(), 'SILO');
+    R.eq(await turn.locator('.tc-prior-mark').getAttribute('src'), '/assets/silo-icon.png');
     R.ok('previous answer is formatted and visible without opening anything', await turn.locator('.tc-prior-answer table').isVisible());
     R.eq(await turn.locator('.tc-prior-answer img, .tc-prior-answer [onerror], details, button').count(), 0);
     R.ok('the previous turn is above the current question', await inline.evaluate(() =>

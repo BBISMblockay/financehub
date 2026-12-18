@@ -940,3 +940,6 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
 .tc-beacon-tools-head { display: flex; gap: 12px; align-items: center; justify-content: space-between; margin-bottom: 12px; }
 .tc-beacon-tools-head h2 { margin: 0; font-size: 18px; }
 .tc-beacon-tools .mcp-foot { flex-wrap: wrap; }
+
+.tc-preview-beacon .tc-prior-author { display: flex; align-items: center; gap: 6px; margin: 5px 0; color: var(--bcn-ink); font-size: 12px; font-weight: 650; }
+.tc-preview-beacon .tc-prior-mark { width: 18px; height: 18px; object-fit: contain; }

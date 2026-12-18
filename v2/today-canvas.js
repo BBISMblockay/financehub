@@ -3172,6 +3172,15 @@
       if (m.role !== 'user' || !reply || reply.role !== 'assistant') return;
       var turn = el('section', 'tc-ask-turn');
       turn.appendChild(el('h3', 'tc-ask-prior-question', m.content));
+      var author = el('div', 'tc-prior-author');
+      var mark = el('img', 'tc-prior-mark');
+      mark.src = '/assets/silo-icon.png';
+      mark.alt = '';
+      mark.width = 18;
+      mark.height = 18;
+      author.appendChild(mark);
+      author.appendChild(el('span', null, 'SILO'));
+      turn.appendChild(author);
       var body = el('article', 'tc-beacon-answer tc-prior-answer');
       if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(body, reply.content);
       else body.textContent = A.plain(reply.content);
