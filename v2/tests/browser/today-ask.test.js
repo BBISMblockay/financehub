@@ -50,10 +50,8 @@ const MUTATIONS = {
   // The question sent without asking for deferred delivery.
   noasync: ['/today-ask.js', "body: JSON.stringify({ history: history, request_id: requestId, async: true,", "body: JSON.stringify({ history: history, request_id: requestId,"],
   // A kept answer saved where the whole company reads it.
-  // A live refresh drops the focused row's place while it re-reads.
-  rerankfocus: ['/today-canvas.js', "      if (!queueRow && queueFocus && S.entries[queueFocus] && S.entries[queueFocus].pending) S.beaconHeldFocus = queueFocus;", ''],
-  // The composer row sized to its content, wider than a phone.
-  composerwide: ['/today-canvas.css', ".tc-bottom { flex: none; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center;", ".tc-bottom { flex: none; display: grid; justify-items: center;"],
+  // The answer pushed under the chart, leaving the left half of the split empty.
+  answerunder: ['/today-canvas.css', "    grid-row: auto;\n    border-top: 0; border-inline-start", "    border-top: 0; border-inline-start"],
   keepshared: ['/today-canvas.js', "      visibility: 'private', source: 'ask_silo'", "      visibility: 'company', source: 'ask_silo'"],
   // Each press saves the report again.
   savetwice: ['/today-canvas.js', "    if (a.saved.reportId) return a.saved.reportId;\n", ''],
@@ -82,6 +80,19 @@ const MUTATIONS = {
   // queries_run is empty, so filtering on the entry alone hides nothing. The fault is
   // dropping the rows with no runnable query -- that is what this removes.
   hidebare: ['/today-canvas.js', "    S.kept = r.data.map(function (k) {", "    S.kept = r.data.filter(function (k) { return (sqlOf[k.report_id] || {}).sql; }).map(function (k) {"],
+  // A check dropped from the page while it reads again, so every refresh draws
+  // a list that shrinks to one story and grows back -- and the attention row
+  // that had focus goes with it.
+  emptyonreread: ['/today-canvas.js', "      .filter(function (e) { return e && !e.failed && !e.broken && e.rows.length; });",
+    "      .filter(function (e) { return e && !e.pending && !e.failed && !e.broken && e.rows.length; });"],
+  // The last answer thrown away before the new one arrives, which is the same
+  // hole reached from the other side.
+  wipeonreread: ['/today-canvas.js', "      var entry = { check: check, rows: (prev && prev.rows) || [], pending: true, failed: false, broken: false,\n        shape: (prev && prev.shape) || null };",
+    "      var entry = { check: check, rows: [], pending: true, failed: false, broken: false, shape: null };"],
+  // The composer's grid column sized by its min-content again, so it reaches
+  // past the right edge of a phone.
+  cmdoverflow: ['/today-canvas.css', ".tc-bottom { flex: none; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center;",
+    ".tc-bottom { flex: none; display: grid; justify-items: center;"],
 };
 const MUT = process.env.TODAY_ASK_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -455,6 +466,11 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await preview.click('.tc-canvas-submit');
     await until(preview, () => !!document.querySelector('[data-ask="done"] svg.tc-viz'));
     R.eq(await preview.locator('[data-ask].tc-ask-split').evaluate(e => getComputedStyle(e).display), 'grid', 'chart opens a wider desktop canvas');
+    R.ok('the answer sits beside the chart, not under it', await preview.evaluate(() => {
+      const main = document.querySelector('[data-ask] > .tc-answer-main').getBoundingClientRect();
+      const sheet = document.querySelector('[data-ask] > .tc-sheet').getBoundingClientRect();
+      return main.right <= sheet.left + 1 && main.top < sheet.bottom && Math.abs(main.top - sheet.top) < 40;
+    }));
     R.ok('greeting stays when the canvas morphs', await preview.locator('header [data-canvas-greeting]').isVisible());
     R.ok('the original report controls are still present', await preview.locator('[data-ask] [data-keep]').count() === 1);
     const heading = await text(preview, '[data-ask] .tc-headline');
@@ -991,6 +1007,44 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await queuePage.evaluate(()=>window.SiloToday.refresh());
     R.ok('the next redraw preserves heading focus',await queuePage.evaluate(()=>document.activeElement.id==='tc-beacon-attention'));
     await queuePage.close();
+
+    R.test('Beacon keeps chat and opens a server-selected blank PO editor without saving', () => {});
+    const nativeSkill = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
+      cachedCompany:CO,ready:READY,rpc:{...RPC,po_builder_can_write:()=>true},
+      edge:{'silo-chat':{body:{answer:'Ready to review',canvas_native_skill:{id:'purchase_order_draft'}}}}
+    });
+    await askIt(nativeSkill,'draft new purchase order');
+    const po = nativeSkill.getByRole('region',{name:'Purchase order draft',exact:true});
+    await po.getByRole('button',{name:'Save SILO draft',exact:true}).waitFor();
+    R.eq(await po.getByRole('textbox',{name:'Exact SKU',exact:true}).inputValue(),'','the server proposal cannot prefill an item');
+    R.eq(await nativeSkill.evaluate(()=>window.__QUERIES__.filter(q=>q.table==='rpc:beacon_save_catalog_po_draft').length),0);
+    R.eq(new URL(nativeSkill.url()).pathname,'/v2/today.html','the draft stays on Beacon');
+    await nativeSkill.getByRole('button',{name:'Back to previous work',exact:true}).click();
+    const priorAnswer = nativeSkill.getByText('Purchase order review is ready. Nothing has been saved or sent.',{exact:true});
+    await priorAnswer.waitFor(); // Back renders on the next View Transition frame.
+    R.ok('the originating answer is retained without a second Ask',await priorAnswer.isVisible() &&
+      await nativeSkill.evaluate(()=>window.__EDGE_CALLS__.filter(c=>c.name==='silo-chat').length===1));
+    const lobby = await nativeSkill.evaluate(()=>Object.keys(sessionStorage).filter(k=>k.startsWith('silo_beacon_thread_v1:')).map(k=>JSON.parse(sessionStorage[k])));
+    R.ok('thread has text, not a resumable command',lobby.some(s=>s.history.some(m=>m.content==='draft new purchase order')) &&
+      lobby.every(s=>s.history.every(m=>!m.canvasNativeSkill && !m.nativeSkill && !m.action_id)));
+    await nativeSkill.close();
+
+    R.test('everyday phrasing opens a typed native editor only after review is chosen', () => {});
+    const natural = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
+      cachedCompany:CO,ready:READY,rpc:RPC,
+      edge:{'silo-chat':{body:{answer:'Ready to review',canvas_native_skill:{id:'reviewed_native_field',
+         intent:{id:'task_due_date',name:'Review samples',value:'2027-01-12'}}}}}
+    });
+    R.ok('the loopback browser has loaded the typed edit ES module',await natural.evaluate(()=>
+      window.SiloBeaconReviewedFields?.has?.('task_due_date')===true));
+    await askIt(natural,'Can we give the samples team until January 12?');
+    const reviewNative = natural.getByRole('button',{name:'Review this update',exact:true});
+    await reviewNative.waitFor();
+    R.eq(await natural.locator('[data-native-work="reviewed_native_field"]').count(),0,'no native form before the explicit choice');
+    await reviewNative.click();
+    await natural.locator('[data-native-work="reviewed_native_field"] form').waitFor();
+    R.eq(await natural.evaluate(()=>window.__QUERIES__.filter(q=>q._op==='update').length),0);
+    await natural.close();
 
     R.test('Beacon discovers reviewable actions through normal chat without executing them', () => {});
     const availability='silo_action_record_write_options';

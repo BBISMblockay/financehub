@@ -155,9 +155,16 @@
   /* One read. A statement timeout is tried ONCE more: the first, cancelled
    * read has pulled the table's pages into cache, so a cold first visit is
    * not reported as a check that "could not be read". */
+  /* Worth one more try: a read the server gave up on or never carried. A
+   * refusal (RLS, a column that is not there) is the same on the second go, so
+   * only these are tried again. */
+  function transient(err) {
+    var m = String((err && err.message) || '');
+    return /statement timeout|canceling statement|connection terminated|failed to fetch|networkerror|network request failed|load failed|\b(502|503|504)\b/i.test(m);
+  }
   async function readOnly(query) {
     var r = await S.db.rpc('chat_run_readonly_query', { query: query, p_offset: 0 });
-    if (r.error && /statement timeout/i.test(r.error.message || '')) r = await S.db.rpc('chat_run_readonly_query', { query: query, p_offset: 0 });
+    if (r.error && transient(r.error)) r = await S.db.rpc('chat_run_readonly_query', { query: query, p_offset: 0 });
     return r;
   }
   async function run(query) {
@@ -308,26 +315,43 @@
     } catch (e) { S.history = []; }
   }
 
+  // A re-read reads the checks one at a time and renders as each answers, so
+  // what a check already told us has to survive its own next read. It used to
+  // not: S.entries was emptied first, so the renders in between drew a page
+  // that shrank to one story and grew back. The attention queue's focused row
+  // went with it, and because the row to return to is read off
+  // document.activeElement, one render without it moved focus to the heading
+  // and the key was gone for good -- the row never came back when it did.
   function runChecks() {
+    var prev = S.entries || {};
     S.entries = {};
     S.readAt = new Date();
-    return Promise.all(S.checks.map(runOne));
+    return Promise.all(S.checks.map(function (c) { return runOne(c, prev[c.check_key]); }));
   }
-  function runOne(check) {
+  function runOne(check, prev) {
     {
-      var entry = { check: check, rows: [], pending: true, failed: false, broken: false, shape: null };
+      // Pending keeps the last answer; only a new answer, or a read that could
+      // not be made at all, replaces it.
+      var entry = { check: check, rows: (prev && prev.rows) || [], pending: true, failed: false, broken: false,
+        shape: (prev && prev.shape) || null };
       S.entries[check.check_key] = entry;
       var q;
-      try { q = fill(check.query); } catch (e) { entry.pending = false; entry.failed = true; return null; }
+      try {
+        q = fill(check.query);
+      } catch (e) {
+        entry.pending = false; entry.rows = []; entry.shape = null; entry.failed = true; return null;
+      }
       return run(q).then(function (rows) {
         entry.pending = false;
-        if (!keeps(rows)) { entry.broken = true; return; }
+        if (!keeps(rows)) { entry.rows = []; entry.shape = null; entry.broken = true; render(); return; }
         entry.rows = rows;
         entry.shape = rows.length ? shapeOf(rows[0]) : null;
         render();
       }, function () {
         // One check that cannot run never takes the page down with it.
         entry.pending = false;
+        entry.rows = [];
+        entry.shape = null;
         entry.failed = true;
         render();
       });
@@ -374,16 +398,23 @@
   function flushLive() {
     var q = S.liveQ || {};
     S.liveQ = {};
-    var areas = {};
+    var areas = {}, runs = S.liveRuns || (S.liveRuns = {}), now = Date.now();
     Object.keys(q).forEach(function (k) {
-      var b = q[k];
+      // A sync writes its rows in batches, each its own event. While the
+      // banner from the last batch is still on screen they are ONE run and
+      // its figure is the run's total; once it has gone, or the person has
+      // dismissed it, the next batch starts over rather than counting again
+      // what they have already read.
+      var b = q[k], held = LOOP() && LOOP().hasLive && LOOP().hasLive('live:' + k);
+      if (held && runs[k]) b.n += runs[k].n;
+      runs[k] = { n: b.n, at: now };
       areas[b.area] = true;
-      S.lastLive = { text: liveText(b), at: Date.now() };
+      S.lastLive = { text: liveText(b), at: now };
       // An area with live figures announces what moved in them instead
       // ("+3 orders · +$214 net sales"), once its pulse has re-read.
       if (S.pulses[b.area]) return;
       if (LOOP() && LOOP().showLive) {
-        LOOP().showLive({ title: isArea(b.area) ? areaLabel(b.area) : 'SILO', text: liveText(b),
+        LOOP().showLive({ key: 'live:' + k, title: isArea(b.area) ? areaLabel(b.area) : 'SILO', text: liveText(b),
           go: isArea(b.area) ? function () { go('area', b.area); } : null });
       }
     });
@@ -403,7 +434,7 @@
     if (S.reading) { setTimeout(function () { rerunAreas(areas); }, 1000); return; }
     S.reading = true;
     try {
-      await Promise.all(list.map(runOne));
+      await Promise.all(list.map(function (c) { return runOne(c, S.entries[c.check_key]); }));
       announce();
       render();
       await loadCards();
@@ -525,9 +556,15 @@
     var d = S.loopData[area] = { model: prev && prev.model, pending: true, failed: false, moved: [], at: null };
     var q1, q2;
     try { q1 = fill(def.stages_query); q2 = fill(def.items_query); } catch (e) { d.pending = false; d.failed = true; render(); return null; }
-    return Promise.all([run(q1), run(q2)]).then(function (out) {
+    // The stages are the loop; the items only fill its list. One of the two
+    // failing used to take the whole panel down to "could not be read", so
+    // each is taken on its own and the picture is drawn on the stages alone.
+    var settle = function (p) { return p.then(function (ok) { return { ok: ok }; }, function (e) { return { err: e }; }); };
+    return Promise.all([settle(run(q1)), settle(run(q2))]).then(function (out) {
       if (S.loopData[area] !== d) return;            // a newer read took over
-      var m = STAGES().model(out[0], out[1]);
+      if (!out[0].ok) { d.pending = false; d.failed = true; render(); return; }
+      d.itemsFailed = !out[1].ok;
+      var m = STAGES().model(out[0].ok, out[1].ok || []);
       d.moved = prev && prev.model ? STAGES().diff(prev.model, m) : [];
       // A move stays marked for a few seconds, whatever re-reads follow it.
       if (d.moved.length) S.loopMoved[area] = { list: d.moved, until: Date.now() + 6000 };
@@ -627,6 +664,9 @@
     wrap.setAttribute('data-loop', area);
     if (!d || (!d.model && d.pending)) { wrap.appendChild(el('div', 'tc-empty tc-empty--area', 'Reading ' + areaLabel(area) + '…')); return wrap; }
     if (!d.model) { wrap.appendChild(el('div', 'tc-empty tc-empty--bad', areaLabel(area) + ' could not be read.')); return wrap; }
+    // A re-read that failed keeps the last answer rather than emptying the
+    // panel, so it has to say that is what these figures are.
+    if (d.failed) wrap.appendChild(el('div', 'tc-quiet bcn-mono', 'Could not be read just now; these are the last figures read.'));
     var m = d.model;
     var head = el('div', 'ts-head');
     var words = el('div', 'ts-words');
@@ -674,7 +714,10 @@
       lh.appendChild(el('span', 'tc-muted', st.done ? 'Finished work' : st.late ? st.late + ' past their date, worst first' : 'Nothing here is late'));
       list.appendChild(lh);
       var items = m.items[st.key] || [];
-      if (!items.length) list.appendChild(el('p', 'tc-muted ts-none', st.done || !st.late ? 'Nothing here needs anyone.' : 'None of these can be listed here; the full page has them.'));
+      // The stages answered and the records did not: never "nothing here
+      // needs anyone" over a list nobody managed to read.
+      if (!items.length && d.itemsFailed) list.appendChild(el('p', 'tc-muted ts-none', 'These records could not be read just now.'));
+      else if (!items.length) list.appendChild(el('p', 'tc-muted ts-none', st.done || !st.late ? 'Nothing here needs anyone.' : 'None of these can be listed here; the full page has them.'));
       items.forEach(function (it) {
         var row = el('div', 'ts-item' + (it.late ? ' ts-item--late' : ''));
         var top = el('div', 'ts-item-top');
@@ -714,9 +757,12 @@
 
   /* --------------------------------------------------------------- ranking */
 
+  // A check that has answered stays drawn while it reads again: `rows.length`
+  // already means it answered at least once, and dropping a pending check made
+  // the page shrink and grow on every refresh, one story at a time.
   function drawn() {
     return S.checks.map(function (c) { return S.entries[c.check_key]; })
-      .filter(function (e) { return e && !e.pending && !e.failed && !e.broken && e.rows.length; });
+      .filter(function (e) { return e && !e.failed && !e.broken && e.rows.length; });
   }
   /* Stake times how new it is to this person (today-loop's novelty: new 1,
    * moved 0.8, seen and unchanged 0.3, less for each day it already led), so
@@ -2619,6 +2665,11 @@
     render();
   }
 
+  /* A break pressed on the ring opens WHAT IS STUCK AT IT, not a sentence
+   * about it: the from-area's own loop with its records and the press each one
+   * allows, and failing that (an area with no loop declared, or a loop that
+   * could not be read) the stories Today already holds for the two areas, each
+   * opening with its own actions. */
   function focusGap(key) {
     var def = S.handoffs[key];
     var h = S.hand[key];
@@ -2626,27 +2677,51 @@
     box.setAttribute('data-gap-focus', key);
     box.appendChild(back());
     var st = handState(key);
-    box.appendChild(ctx(st.state === 'break' ? 'neg' : st.state === 'weak' ? 'warn' : 'quiet',
-      nameOf(def.from_area) + ' → ' + nameOf(def.to_area) + ' · '
-      + (st.state === 'break' ? 'broken hand-off' : st.state === 'weak' ? 'weak hand-off' : st.state === 'flow' ? 'flowing' : 'not read')));
     // A read that failed says so: an older answer and its fix are never
     // shown as current. A re-read still running keeps the last answer.
     var r = h && !h.failed ? h.row : null;
+    var n = r && num(r.n) !== null && num(r.n) > 0 ? num(r.n) : null;
+    box.appendChild(ctx(st.state === 'break' ? 'neg' : st.state === 'weak' ? 'warn' : 'quiet',
+      nameOf(def.from_area) + ' → ' + nameOf(def.to_area) + ' · '
+      + (st.state === 'break' ? 'broken hand-off' : st.state === 'weak' ? 'weak hand-off' : st.state === 'flow' ? 'flowing' : 'not read')
+      + (n ? ' · ' + n.toLocaleString('en-US') + ' stuck here' : '')));
     box.appendChild(headline(r ? r.headline : h && h.failed ? 'This hand-off could not be read.' : 'Reading this hand-off…', null));
-    // The from-area's own loop is where the stuck records are.
-    if (S.loops[def.from_area] && STAGES() && st.state !== 'flow') {
-      if (!S.loopData[def.from_area]) runLoop(def.from_area);
-      var lp = loopPanel(def.from_area);
-      lp.classList.add('ts-area--in-gap');
-      box.appendChild(lp);
-    }
     var row = el('div', 'tc-row');
     if (r && hrefOk(r.open_href)) row.appendChild(primary('Open ' + pageName(r.open_href) + ' →', null, r.open_href));
     [def.from_area, def.to_area].forEach(function (a) {
       if (live().some(function (e) { return areaOf(e) === a; })) row.appendChild(ghost('See ' + areaLabel(a), function () { pressArea(a); }));
     });
-    if (r && num(r.n) !== null && num(r.n) > 0) row.appendChild(el('span', 'tc-gain bcn-mono', num(r.n).toLocaleString('en-US') + ' stuck here'));
-    box.appendChild(row);
+    if (row.children.length) box.appendChild(row);
+    // The from-area's own loop is where the stuck records are.
+    var loop = null;
+    if (S.loops[def.from_area] && STAGES() && st.state !== 'flow') {
+      if (!S.loopData[def.from_area]) runLoop(def.from_area);
+      var ld = S.loopData[def.from_area];
+      if (!ld || ld.model || ld.pending) {
+        loop = loopPanel(def.from_area);
+        loop.classList.add('ts-area--in-gap');
+        box.classList.add('tc-focus-gap--loop');
+        box.appendChild(loop);
+      }
+    }
+    // No loop for this area, or its read failed: what Today already knows
+    // about either side of the hand-off, each story with its own actions.
+    if (!loop) {
+      var mine = live().filter(function (e) { return areaOf(e) === def.from_area || areaOf(e) === def.to_area; });
+      if (mine.length) {
+        var sh = el('div', 'tc-sheet tc-sheet--list');
+        mine.forEach(function (e) {
+          var b = el('button', 'tc-sheet-pick');
+          b.type = 'button';
+          b.setAttribute('data-open', e.check.check_key);
+          b.appendChild(el('b', null, e.rows[0].headline));
+          b.appendChild(el('span', 'bcn-mono', e.rows[0].stake_label || areaLabel(areaOf(e))));
+          b.addEventListener('click', function () { go('story', e.check.check_key); });
+          sh.appendChild(b);
+        });
+        box.appendChild(sh);
+      }
+    }
     return box;
   }
 
@@ -2848,9 +2923,6 @@
     if (S.mode === 'gap' && !S.handoffs[S.gap]) S.mode = 'story';
     if (S.mode === 'prep' && !prepById(S.prepSel)) S.mode = 'story';
     if (S.mode === 'area' && !isArea(S.focus)) S.mode = 'story';
-    // A story someone has open stays while a re-read lands: until its own
-    // check answers, absence proves nothing.
-    var hold = S.mode === 'story' && S.cur && pending && !list.some(function (e) { return e.check.check_key === S.cur; });
     if (RING()) RING().draw(ringModel());
     if (S.preview) {
       var busy = !!(S.ask && S.ask.phase === 'reading');
@@ -2870,7 +2942,10 @@
       var cmdMark = S.root.querySelector('.tc-cmd .tc-mini-ring');
       if (cmdMark) cmdMark.classList.toggle('tc-mini-ring--busy', busy);
     }
-    if (hold) return;
+    // An open story used to need the whole redraw skipped while its own check
+    // re-read, because the check left the list until it answered again. It no
+    // longer leaves it -- a check keeps its last answer while pending -- so
+    // there is nothing to hold back and the page redraws normally.
     // Never move an active editor out of the DOM during background reads.
     var edited = head.querySelector('[data-canvas-build]:focus-within, [data-report-rename]:focus-within, [data-canvas-review]:focus-within, [data-native-work]:focus-within');
     if (edited && ((S.mode === 'ask' && S.ask?.editorRoot && edited.contains(S.ask.editorRoot))
@@ -2937,12 +3012,7 @@
     var priorFocusKey = wasInChoices && oldFocus.getAttribute('data-action-choice-focus');
     var actionChoices = choiceSlot && addActionChoices(node);
     var priorId = head.getAttribute('data-id') || '';
-    // A live refresh redraws the list row by row as it re-reads; the row that
-    // had focus is remembered while its own check is still being read, as long as focus is still
-    // where that redraw left it (the heading), never taken from elsewhere.
-    var heldFocus = landing && S.beaconHeldFocus && oldFocus?.id === 'tc-beacon-attention' ? S.beaconHeldFocus : null;
-    S.beaconHeldFocus = null;
-    var queueFocus = landing && (S.beaconReturnCheck || heldFocus || oldFocus?.dataset.beaconQueueCheck);
+    var queueFocus = landing && (S.beaconReturnCheck || oldFocus?.dataset.beaconQueueCheck);
     var moreFocus = landing && oldFocus?.matches('.tc-beacon-queue-more > summary');
     var attentionHeadingFocus = landing && oldFocus?.id === 'tc-beacon-attention';
     var askKey = S.preview && S.mode === 'ask' && S.ask ? 'ask:' + S.ask.at + ':' : '';
@@ -2964,7 +3034,6 @@
         return row.dataset.beaconQueueCheck === queueFocus && !row.closest('details:not([open])');
       });
       var attentionHeading = node.querySelector('#tc-beacon-attention');
-      if (!queueRow && queueFocus && S.entries[queueFocus] && S.entries[queueFocus].pending) S.beaconHeldFocus = queueFocus;
       (queueRow || (!attentionHeadingFocus && moreButton) || attentionHeading)?.focus();
     }
     if (actionChoices && (choiceSlot.reveal || wasInChoices)) {
@@ -3260,9 +3329,14 @@
     return box;
   }
 
-  function openCanvasNativeWork(draft, files) {
+  function openCanvasNativeWork(draft, files, fromAsk) {
     var keys = { story: S.cur, area: S.focus, gap: S.gap, kept: S.keptSel, prep: S.prepSel };
     var from = S.mode === 'native-work' ? S.nativeWork.from : { mode: S.mode, key: keys[S.mode] };
+    if (fromAsk && S.nativeWork?.draft === draft) {
+      S.nativeWork.from = from;
+      go('native-work', null);
+      return;
+    }
     if (draft.id === 'customer_invoice_draft' && S.customerInvoiceWork) {
       if (S.mode !== 'native-work') S.customerInvoiceWork.from = from;
       S.nativeWork = S.customerInvoiceWork;
@@ -3277,7 +3351,7 @@
       return;
     }
     var active = S.activeArtifact;
-    if (active?.editorRoot && draft.id === 'purchase_order_draft') {
+    if (!fromAsk && active?.editorRoot && draft.id === 'purchase_order_draft') {
       S.privateBuild = active;
       from = { mode: 'private-build', key: null };
     }
@@ -3476,6 +3550,12 @@
   async function answered(a, res, asked) {
     a.res = res;
     if (!res.ok) { a.phase = 'failed'; render(); return; }
+    if (S.preview && !a.drill && !a.artifactRevision && !res.trackerDraft && !res.actions?.length) {
+      a.nativeSkill = window.SiloBeaconNativeWork?.fromServerSkill(res.canvasNativeSkill);
+      if (a.nativeSkill) res.answer = a.nativeSkill.id === 'purchase_order_draft'
+        ? 'Purchase order review is ready. Nothing has been saved or sent.'
+        : 'A record update can be reviewed in Beacon. Nothing has changed.';
+    }
     var reply = { role: 'assistant', content: res.answer.slice(0, BEACON_REPLY_MAX) };
     var visibleAct = S.preview && !res.trackerDraft && !a.artifactRevision ? res.actions?.[0] : null;
     if (BEACON_ACTION_ID.test(visibleAct?.id || '')) reply.action_id = visibleAct.id;
@@ -3485,6 +3565,13 @@
     saveBeaconThread();
     a.lit = areasRead(S.preview ? (res.good || []).map(function (i) { return res.queries[i]; }) : res.queries);
     a.phase = 'done';
+    // A verified blank PO proposal opens only the unsaved native editor.
+    // Do not navigate if the person moved away while the server was reading.
+    if (a.nativeSkill?.id === 'purchase_order_draft' && S.ask === a && S.mode === 'ask') {
+      openCanvasNativeWork(a.nativeSkill, null, true);
+      return;
+    }
+    if (a.nativeSkill) { render(); return; }
     // A dashboard answer: every tile re-read as the reader, side by side.
     // It replaces the single picture rather than adding to it.
     a.tiles = S.preview && res.tiles && window.SiloTodayTiles
@@ -3976,6 +4063,14 @@
         if (!a.res.trackerDraft) build.appendChild(el('p','tc-muted','No revised build came back. Your previous draft is still here.'));
         attachArtifact(build, a, artifact, function () { go('story', null); });
         main.appendChild(build);
+      }
+      if (a.nativeSkill) {
+        var skillOpen = primary(a.nativeSkill.id === 'purchase_order_draft'
+          ? 'Open purchase order draft' : 'Review this update', function () {
+          if (S.ask === a && S.mode === 'ask') openCanvasNativeWork(a.nativeSkill, null, true);
+        });
+        main.appendChild(skillOpen);
+        return box;
       }
       if (wantsMcpSetup(a.q) && !artifact) {
         var help = el('div', 'tc-ask-tool-setup');

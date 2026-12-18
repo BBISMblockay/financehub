@@ -48,6 +48,8 @@
       queries: queries,
       good: good,
       tiles: ok ? tilesOf(data.canvas_tiles, queries, good) : null,
+      canvasNativeSkill: ok && data.canvas_native_skill && !Array.isArray(data.canvas_native_skill) &&
+        typeof data.canvas_native_skill === 'object' ? data.canvas_native_skill : null,
       trackerDraft: ok && typeof data.canvas_tracker_draft?.title === 'string' ? data.canvas_tracker_draft : null,
       reports: ok && Array.isArray(data.silo_reports_used) ? data.silo_reports_used.slice(0, 16) : [],
       sources: ok && Array.isArray(data.sources) ? data.sources.slice(0, 16) : [],

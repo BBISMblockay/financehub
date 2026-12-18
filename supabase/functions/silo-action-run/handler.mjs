@@ -2629,25 +2629,34 @@ export function operationArgs(operation, given, targetId = null) {
   const source = given && typeof given === 'object' && !Array.isArray(given) ? given : {};
   const args = {};
   for (const [name, def] of Object.entries(props)) {
-    if (!OPERATION_ARG.test(name)) continue;
+    if (!OPERATION_ARG.test(name) || name === '__proto__' || name === 'constructor' || name === 'prototype' || !Object.hasOwn(source, name)) continue;
     const raw = source[name];
-    if (raw === undefined || raw === null || raw === '') continue;
+    if (raw === undefined || raw === null || (typeof raw === 'string' && raw.trim() === '')) continue;
     const type = def?.type || 'string';
     const title = def?.title || name;
     if (type === 'string') {
-      if (typeof raw === 'object') throw new Refusal(`${title} must be text.`, 422);
-      args[name] = String(raw).slice(0, Math.min(Number(def?.maxLength) || 2000, 2000));
+      if (typeof raw !== 'string') throw new Refusal(`${title} must be text.`, 422);
+      const max = Number.isSafeInteger(def?.maxLength) && def.maxLength >= 0 ? Math.min(def.maxLength, 2000) : 2000;
+      if (raw.length > max && Array.from(raw).length > max) throw new Refusal(`${title} must be at most ${max} characters.`, 422);
+      args[name] = raw;
     } else if (type === 'number' || type === 'integer') {
-      const n = typeof raw === 'number' ? raw : Number(String(raw).trim());
-      if (!Number.isFinite(n) || (type === 'integer' && !Number.isInteger(n))) {
+      const token = typeof raw === 'string' ? raw.trim() : '';
+      const n = typeof raw === 'number' ? raw : /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(token) ? Number(token) : NaN;
+      if (!Number.isFinite(n) || (type === 'integer' && !Number.isSafeInteger(n))) {
         throw new Refusal(`${title} must be ${type === 'integer' ? 'a whole number' : 'a number'}.`, 422);
+      }
+      if ((typeof def?.minimum === 'number' && n < def.minimum) || (typeof def?.maximum === 'number' && n > def.maximum)) {
+        throw new Refusal(`${title} is outside the allowed range.`, 422);
       }
       args[name] = n;
     } else if (type === 'boolean') {
       if (raw === true || raw === 'true') args[name] = true;
       else if (raw === false || raw === 'false') args[name] = false;
       else throw new Refusal(`${title} must be yes or no.`, 422);
+    } else {
+      throw new Refusal(`${title} has an unsupported input type.`, 422);
     }
+    if (Array.isArray(def?.enum) && !def.enum.includes(args[name])) throw new Refusal(`${title} must be one of the allowed choices.`, 422);
   }
   // The record the card is about goes in under the name the row declares for
   // it, and only from the card's own target -- never from typed arguments.
@@ -2656,7 +2665,7 @@ export function operationArgs(operation, given, targetId = null) {
     delete args[targetArg];
     if (targetId) args[targetArg] = targetId;
   }
-  const missing = required.filter(name => typeof name === 'string' && name !== targetArg && !(name in args));
+  const missing = required.filter(name => typeof name === 'string' && name !== targetArg && !Object.hasOwn(args, name));
   if (targetArg && required.includes(targetArg) && !targetId) missing.push(targetArg);
   return { args, missing, props };
 }
