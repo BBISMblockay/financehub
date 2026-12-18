@@ -27,7 +27,8 @@
 // edited or deleted, only voided. The page says so; this function does not
 // second-guess it.
 //
-// Gate: can_manage_client_invoices(), evaluated by a caller-scoped client so
+// Gate: stripe_invoice_authorized_company() wraps the existing invoicing
+// permission and returns the same snapshot’s company via a caller-scoped client, so
 // it is the database's answer about this user. Deliberately narrower than
 // is_admin_user() -- see the migration header.
 //
@@ -36,7 +37,7 @@ import { createClient } from 'npm:@supabase/supabase-js@2';
 import Stripe from 'npm:stripe@17.7.0';
 import {
   InvoiceInputError, normalizeInvoiceLines, fingerprintInvoice,
-  createOutcome,
+  createOutcome, ZERO_DECIMAL, UNSUPPORTED_THREE_DECIMAL,
 } from './invoice-lines.mjs';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
@@ -66,11 +67,19 @@ export async function handleStripeInvoice(req: Request): Promise<Response> {
   const { data: { user }, error: authErr } = await db.auth.getUser(jwt);
   if (authErr || !user) return reply({ error: 'Unauthorized' }, 401);
 
-  const { data: profile } = await db
-    .from('profiles').select('active_company_id, is_active').eq('id', user.id).single();
-  if (!profile?.is_active) return reply({ error: 'Account is not active' }, 403);
-  const company = profile.active_company_id;
-  if (!company) return reply({ error: 'No active company' }, 400);
+  const caller = createClient(SUPABASE_URL, ANON_KEY, {
+    global: { headers: { Authorization: `Bearer ${jwt}` } },
+  });
+  const { data: company, error: scopeError } = await caller.rpc('stripe_invoice_authorized_company');
+  if (scopeError || !company) {
+    return reply({ error: 'Invoicing is limited to finance, exec and owner-admins in the active workspace' }, 403);
+  }
+
+  const body = await req.json().catch(() => ({}));
+  const action = body?.action;
+  if (body?.expected_company_id !== undefined && body.expected_company_id !== company) {
+    return reply({ error: 'Active company changed. Review the draft in the correct workspace.' }, 409);
+  }
 
   // Shopify App Store workspaces are billed by Shopify, and an App Store app
   // may not offer an off-platform payment path (requirements 1.1.2, 1.1.7,
@@ -81,14 +90,6 @@ export async function handleStripeInvoice(req: Request): Promise<Response> {
   const { data: rail } = await db.rpc('billing_source_for_company', { p_company: company });
   if (rail === 'shopify') {
     return reply({ error: 'This workspace is billed through Shopify. Stripe invoicing is not available on it.' }, 403);
-  }
-
-  const caller = createClient(SUPABASE_URL, ANON_KEY, {
-    global: { headers: { Authorization: `Bearer ${jwt}` } },
-  });
-  const { data: permitted } = await caller.rpc('can_manage_client_invoices');
-  if (!permitted) {
-    return reply({ error: 'Invoicing is limited to finance, exec and owner-admins' }, 403);
   }
 
   const { data: connected } = await db
@@ -103,11 +104,10 @@ export async function handleStripeInvoice(req: Request): Promise<Response> {
   const account = connected.stripe_account_id;
   const opts = { stripeAccount: account };
 
-  const body = await req.json().catch(() => ({}));
-  const action = body?.action;
-
   try {
     switch (action) {
+      case 'beacon_draft_contract': return reply({ draft_contract: 2, company_entity_id: company });
+      case 'beacon_draft_receipt': return reply(await recoverDraft(company, account, opts, body, user.id));
       case 'create_customer':  return reply(await createCustomer(company, account, opts, body, user.id));
       case 'create_invoice':   return reply(await createInvoice(company, account, opts, body, user.id, connected));
       case 'finalize':         return reply(await transition(company, account, opts, body, 'finalize'));
@@ -176,6 +176,35 @@ async function createCustomer(
   }
 }
 
+async function recoverDraft(company: string, account: string, opts: any, body: any, userId: string) {
+  const requestId = requireRequestId(body);
+  const { data, error } = await db.from('stripe_invoice_requests')
+    .select('status,stripe_object_id')
+    .eq('request_id', requestId).eq('company_entity_id', company)
+    .eq('stripe_account_id', account).eq('action', 'create_invoice')
+    .eq('created_by', userId).maybeSingle();
+  if (error || !data?.stripe_object_id || !['succeeded', 'failed'].includes(data.status)) {
+    throw new InvoiceInputError('The earlier request does not have a confirmed invoice receipt');
+  }
+  return existingDraftReceipt(company, account, opts, data.stripe_object_id, data.status, requestId, userId);
+}
+
+function receiptMinorPerMajor(currency: string) {
+  if (!currency || UNSUPPORTED_THREE_DECIMAL.has(currency)) return null;
+  return ZERO_DECIMAL.has(currency) ? 1 : 100;
+}
+
+async function existingDraftReceipt(
+  company: string, account: string, opts: any, stripeId: string, claimStatus: string, requestId: string, userId: string,
+) {
+  const invoice = await stripe.invoices.retrieve(stripeId, opts);
+  const id = await syncInvoice(company, account, invoice, requestId, userId);
+  return {
+    invoice_id: id, stripe_invoice_id: invoice.id, status: invoice.status, currency: invoice.currency, minor_per_major: receiptMinorPerMajor(invoice.currency),
+    total_cents: invoice.total, repeated: true, partial: claimStatus === 'failed',
+  };
+}
+
 async function createInvoice(
   company: string, account: string, opts: any, body: any, userId: string, connected: any,
 ) {
@@ -191,7 +220,7 @@ async function createInvoice(
 
   // Every line is validated before ANYTHING is created: a failure partway
   // through leaves a half-built draft in the client's real Stripe account.
-  const { lines, total } = normalizeInvoiceLines(body?.lines, currency);
+  const { lines } = normalizeInvoiceLines(body?.lines, currency);
 
   const claim = await beginRequest(
     requestId, company, account, 'create_invoice', userId,
@@ -201,9 +230,8 @@ async function createInvoice(
     if (claim.status === 'pending') {
       throw new InvoiceInputError('That invoice is already being created — refresh in a moment');
     }
-    const existing = await stripe.invoices.retrieve(claim.stripe_object_id!, opts);
-    const id = await syncInvoice(company, account, existing);
-    return { invoice_id: id, stripe_invoice_id: existing.id, repeated: true, total_cents: total };
+    if (!claim.stripe_object_id) throw new InvoiceInputError('The earlier invoice reference is unavailable');
+    return existingDraftReceipt(company, account, opts, claim.stripe_object_id, claim.status, requestId, userId);
   }
 
   // A draft invoice is created FIRST and each item is attached to it by id.
@@ -249,6 +277,8 @@ async function createInvoice(
       invoice_id: id,
       stripe_invoice_id: fresh.id,
       status: fresh.status,
+      currency: fresh.currency,
+      minor_per_major: receiptMinorPerMajor(fresh.currency),
       total_cents: fresh.total,
       charges_enabled: connected.charges_enabled,
       repeated: false,
@@ -273,7 +303,15 @@ async function createInvoice(
     if (invoice?.id) {
       try {
         const partial = await stripe.invoices.retrieve(invoice.id, opts);
-        await syncInvoice(company, account, partial, requestId, userId);
+        const id = await syncInvoice(company, account, partial, requestId, userId);
+        // Opt-in contract: legacy clients continue seeing the original failure.
+        if (body?.expected_company_id === company && id) {
+          return {
+            invoice_id: id, stripe_invoice_id: partial.id, status: partial.status, currency: partial.currency,
+            minor_per_major: receiptMinorPerMajor(partial.currency),
+            total_cents: partial.total, partial: true, repeated: false,
+          };
+        }
       } catch (_) { /* the original error is the one worth reporting */ }
     }
     throw e;
@@ -407,3 +445,4 @@ async function rpc(name: string, args: Record<string, unknown>) {
   const { error } = await db.rpc(name, { ...args, p_payload: payload });
   if (error) throw new Error(`${name}: ${error.message}`);
 }
+

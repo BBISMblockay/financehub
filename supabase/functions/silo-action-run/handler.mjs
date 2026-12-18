@@ -304,9 +304,15 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
     //
     // It SENDS NOTHING. Like every other way an action begins, it ends at a
     // 'proposed' row waiting on a person.
-    if (String(body?.mode || '') === 'draft') {
+    const draftMode = String(body?.mode || '');
+    if (draftMode === 'draft' || draftMode === 'draft_native_record') {
       try {
-        if (body?.capability === 'create_silo_task') return await draftNativeTask({
+        const recordOnly = draftMode === 'draft_native_record';
+        const expectedCompany = recordOnly && typeof body?.expected_company === 'string' ? body.expected_company : null;
+        if (recordOnly && !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(expectedCompany || '')) {
+          throw new Refusal('The workspace for this proposal could not be verified. Reload and ask again.', 409);
+        }
+        if (!recordOnly && body?.capability === 'create_silo_task') return await draftNativeTask({
           caller, userId: identity.user.id, title: body.target, expectedCompany: body.expected_company,
         });
         return await draftAction({
@@ -322,7 +328,8 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
           // no capability. Which words mean which record is declared data.
           noun: String(body?.noun || '').trim().slice(0, 40),
           inputs: body?.inputs && typeof body.inputs === 'object' ? body.inputs : {},
-          saveInputs: body?.save_inputs === true,
+          saveInputs: !recordOnly && body?.save_inputs === true,
+          recordOnly, expectedCompany,
           note: String(body?.note || '').slice(0, 300) || null,
           caller, admin, userId: identity.user.id,
         });
@@ -847,6 +854,9 @@ async function draftAction(options) {
   const declared = CODE_CAPABILITIES.has(options.capability || (options.noun ? '' : 'send_po_email'))
     ? null
     : await declaredCapability(options.caller, options.capability, options.noun);
+  if (options.recordOnly && (!options.capability || !declared?.record_write || declared.needs_connection !== false)) {
+    throw new Refusal('That is not an available native record change.', 400);
+  }
   if (declared?.record_write) return draftRecordWrite({ ...options, declared });
   if (declared?.capability === 'call_connected_tool') return draftConnectedTool({ ...options, declared });
 
@@ -943,7 +953,7 @@ async function declaredCapability(caller, name, noun) {
  *  values are all the capability row's, and the values this workspace may
  *  choose come from the database rather than from here -- a purchase order's
  *  steps are company data. Nothing in this function knows what it is moving. */
-async function draftRecordWrite({ declared, targetRef, targetRefs, inputs, caller, userId }) {
+async function draftRecordWrite({ declared, targetRef, targetRefs, inputs, caller, userId, expectedCompany }) {
   const table = declared.target_table;
   const findBy = declared.record_write?.find_by || null;
   if (!table) throw new Refusal('That action names nothing in SILO to change.', 400);
@@ -973,6 +983,9 @@ async function draftRecordWrite({ declared, targetRef, targetRefs, inputs, calle
   }
   const record = records[0];
   if (!record.company) throw new Refusal('Pick a workspace first.', 409);
+  if (expectedCompany && record.company !== expectedCompany) {
+    throw new Refusal('The workspace changed before this proposal was prepared. Nothing was proposed.', 409);
+  }
   if (records.some(row => row.company !== record.company)) {
     throw new Refusal('Those records are not all in this workspace.', 409);
   }

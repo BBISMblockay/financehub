@@ -1741,7 +1741,8 @@
       box.appendChild(draftSheet(dr.action));
       var lab = dr.action.to && dr.action.via ? 'Send from ' + dr.action.via : 'Approve';
       var p = primary(lab, function () { approve(offer).then(render); });
-      p.appendChild(el('kbd', null, '↵'));
+      if (S.preview && S.actionChoiceReviewKey === offer.key) p.setAttribute('data-explicit-confirmation', '');
+      else p.appendChild(el('kbd', null, '↵'));
       actions.appendChild(p);
     } else if (dr && (dr.state === 'preparing' || dr.state === 'running')) {
       var sh = el('div', 'tc-sheet tc-sheet--busy');
@@ -2699,6 +2700,11 @@
     // The split between the ring and the work moves with what is shown: a
     // story's evidence takes room from the ring, a hand-off gives it back.
     stage.setAttribute('data-weight', /^(gap|empty)/.test(id) ? 'map' : /^area:/.test(id) ? 'even' : 'work');
+    var choiceSlot = S.preview && S.actionChoices;
+    var oldFocus = document.activeElement;
+    var wasInChoices = oldFocus?.closest('[data-beacon-action-choices]');
+    var priorFocusKey = wasInChoices && oldFocus.getAttribute('data-action-choice-focus');
+    var actionChoices = choiceSlot && addActionChoices(node);
     var priorId = head.getAttribute('data-id') || '';
     var askKey = S.preview && S.mode === 'ask' && S.ask ? 'ask:' + S.ask.at + ':' : '';
     var sameAsk = askKey && priorId.indexOf(askKey) === 0;
@@ -2711,6 +2717,10 @@
     fitRows(head);
     fitViz(head);
     if (keepScroll) head.scrollTop = keepScroll;
+    if (actionChoices && (choiceSlot.reveal || wasInChoices)) {
+      window.SiloBeaconAvailableActions.restoreFocus(actionChoices, priorFocusKey, choiceSlot.reveal);
+      choiceSlot.reveal = false;
+    }
     if (askKey && !sameAsk) {
       var newest = node.querySelector('[data-current-question]');
       if (newest) window.requestAnimationFrame(function () {
@@ -2758,6 +2768,7 @@
 
   /* Every press lands here: the centre changes and the ring turns to it. */
   function go(mode, key) {
+    S.actionChoices = null;
     if (S.drill && !(mode === 'story' && key === S.drill.check)) S.drill = null;
     var wasAsk = S.mode === 'ask';
     S.mode = mode;
@@ -2988,6 +2999,12 @@
   function openCanvasNativeWork(draft, files) {
     var keys = { story: S.cur, area: S.focus, gap: S.gap, kept: S.keptSel, prep: S.prepSel };
     var from = S.mode === 'native-work' ? S.nativeWork.from : { mode: S.mode, key: keys[S.mode] };
+    if (draft.id === 'customer_invoice_draft' && S.customerInvoiceWork) {
+      if (S.mode !== 'native-work') S.customerInvoiceWork.from = from;
+      S.nativeWork = S.customerInvoiceWork;
+      go('native-work', null);
+      return;
+    }
     if (draft.id === 'payment_request_draft' && S.paymentWork) {
       if (S.mode !== 'native-work') S.paymentWork.from = from;
       S.nativeWork = S.paymentWork;
@@ -3002,10 +3019,100 @@
     }
     S.nativeWork = { key: window.crypto.randomUUID(), draft: draft, from: from, files: files };
     if (draft.id === 'payment_request_draft') S.paymentWork = S.nativeWork;
+    if (draft.id === 'customer_invoice_draft') S.customerInvoiceWork = S.nativeWork;
     go('native-work', null);
   }
 
+  function choicesScope() {
+    return [S.company?.id || '', S.userId || ''].join('|');
+  }
+
+  function actionChoicesEntry() {
+    return S.mode === 'story' && !S.drill ? current() : null;
+  }
+
+  function scopedChoices(checkKey, scope) {
+    var entry = actionChoicesEntry();
+    if (!entry || !checkKey || choicesScope() !== scope || entry.check.check_key !== checkKey) return [];
+    return window.SiloBeaconAvailableActions.collect(offersFor(entry), function (rec) {
+      return S.cards[rec.type + '|' + rec.key];
+    }, verb);
+  }
+
+  function openActionChoices() {
+    if (!S.company?.id || !S.userId) return false;
+    var entry = actionChoicesEntry();
+    var scope = choicesScope();
+    var slot = S.actionChoices = { checkKey: entry?.check.check_key, scope: scope, pending: true, reveal: true, actions: [] };
+    var candidates = scopedChoices(slot.checkKey, scope);
+    render();
+    window.SiloBeaconAvailableActions.verify(candidates, function (key) {
+      return S.db.rpc('silo_action_record_write_options', { p_capability: key });
+    }).then(function (rows) {
+      if (S.actionChoices !== slot || choicesScope() !== scope) return;
+      slot.pending = false;
+      slot.actions = rows;
+      render();
+    });
+    return true;
+  }
+
+  function dismissActionChoices() {
+    if (!S.actionChoices) return;
+    S.actionChoices = null;
+    render();
+    S.root?.querySelector('.tc-cmd input')?.focus({ preventScroll: true });
+  }
+
+  function handleActionChoiceKey(ev) {
+    if (!S.preview || !S.actionChoices || S.actionChoices.scope !== choicesScope()) return false;
+    if (ev.key === 'Escape') {
+      ev.preventDefault();
+      dismissActionChoices();
+      return true;
+    }
+    if (ev.key !== 'Enter' && ev.key !== ' ' && ev.key !== 'ArrowLeft' && ev.key !== 'ArrowRight') return false;
+    var target = ev.target;
+    // Do not hijack the main composer or native input editing. The overlay’s
+    // own buttons also keep their normal keyboard click behaviour.
+    if (target?.closest?.('[data-beacon-action-choices]')
+        || target?.matches?.('input, textarea, select, [contenteditable]') || target?.isContentEditable) return true;
+    ev.preventDefault();
+    return true;
+  }
+
+  function addActionChoices(host) {
+    var slot = S.actionChoices, api = window.SiloBeaconAvailableActions;
+    if (!api || !slot || slot.scope !== choicesScope()) return;
+    function getOptions() {
+      if (S.actionChoices !== slot) return [];
+      return scopedChoices(slot.checkKey, slot.scope).filter(function (current) {
+        return slot.actions.some(function (earlier) { return api.sameAction(current, earlier); });
+      });
+    }
+    return api.mount(host, {
+      getOptions: getOptions,
+      pending: slot.pending,
+      review: function (row) {
+        var entry = actionChoicesEntry();
+        if (!entry || !getOptions().some(function (current) { return api.sameAction(current, row); })) return false;
+        var offer = offersFor(entry).find(function (item) { return item.key === row.key; });
+        if (!offer) return false;
+        S.actionChoices = null;
+        S.actionChoiceReviewKey = offer.key;
+        S.pick[entry.check.check_key] = offer.key;
+        prepare(offer);
+        return true;
+      },
+      build: window.SiloBeaconTrackers?.mount ? function () {
+        if (S.actionChoices === slot && slot.scope === choicesScope()) openPrivateBuild({ title:'', items:[] });
+      } : null,
+      close: function () { if (S.actionChoices === slot) dismissActionChoices(); }
+    });
+  }
+
   function submitCanvasQuestion(q) {
+    if (S.preview && window.SiloBeaconAvailableActions?.isQuestion(q) && openActionChoices()) return;
     var active = S.preview && S.activeArtifact;
     var intent = canvasArtifactIntent(q, active, !!active?.editorRoot?.isConnected);
     if (intent === 'open' || intent === 'revise') {
@@ -3025,6 +3132,7 @@
   }
 
   function ask(q, revision) {
+    S.actionChoices = null;
     q = String(q || '').trim().slice(0, 900);
     if (!q || !ASK()) return;
     var d = !revision && S.drill && S.drill.rows ? S.drill : null;
@@ -4213,6 +4321,7 @@
       if ((ev.metaKey || ev.ctrlKey) && String(ev.key).toLowerCase() === 'k') { ev.preventDefault(); palOpen(true); return; }
       var palEl = S.root.querySelector('[data-pal]');
       if (palEl && !palEl.hidden) { if (ev.key === 'Escape') { ev.preventDefault(); palOpen(false); } return; }
+      if (handleActionChoiceKey(ev)) return;
       var t = ev.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
       if (ev.key === 'ArrowRight' && S.mode === 'story') step(1);
@@ -4220,7 +4329,7 @@
       else if (ev.key === 'Escape' && S.mode !== 'story') go('story', null);
       else if (ev.key === 'Enter' && (t === document.body || !t)) {
         var p = S.root.querySelector('[data-head] [data-primary]');
-        if (p) { ev.preventDefault(); p.click(); }
+        if (p && !p.hasAttribute('data-explicit-confirmation')) { ev.preventDefault(); p.click(); }
       }
     });
   }
@@ -4271,6 +4380,7 @@
     S.nativeWork = null;
     void S.paymentWork?.root?.beaconDispose?.();
     S.paymentWork = null;
+    S.customerInvoiceWork = null;
     S.db = opts.db;
     S.company = opts.company;
     S.functionsUrl = String(opts.functionsUrl || '').replace(/\/$/, '');

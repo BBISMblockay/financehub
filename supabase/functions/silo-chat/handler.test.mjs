@@ -239,6 +239,8 @@ function makeClient({
   capabilities = [],
   // silo_mcp_results: each connection's stored tool list. None by default.
   toolLists = [],
+  receivingDrafts = [],
+  receivingVisible = [],
 } = {}) {
   const state = {
     builders: [],
@@ -312,6 +314,9 @@ function makeClient({
         data: foundItems.filter((row) => row.conversation_id === want.conversation_id && row.user_id === want.user_id),
         error: null,
       };
+    }
+    if (b._table === 'incoming_shipment_drafts') {
+      return { data: receivingVisible.find((row) => b._eq.every(([col, val]) => row[col] === val)) || null, error: null };
     }
     if (b._table === 'silo_action_capabilities') return { data: capabilities, error: null };
     if (b._table === 'silo_mcp_results') return { data: toolLists, error: null };
@@ -411,6 +416,7 @@ function makeClient({
         return { data: (args?.p_relnames || []).length, error: null };
       }
       state.rpcCalls.push({ name, args });
+      if (name === 'silo_receiving_pending_drafts') return { data: receivingDrafts, error: null };
       // A function lets one test script a failure THEN a success, which is the
       // whole shape of a correction: the retry has to be able to work.
       const err = typeof rpcError === 'function' ? rpcError(state.rpcCalls.length, args) : rpcError;
@@ -4539,6 +4545,64 @@ await test('what-if reads only a named official read-only Linear team list and s
   eq(json.canvas_tracker_draft?.calculation?.inputs[0]?.value,2,'verified fixture input');
   eq(foundUpserts(client).length,0,'no external items retained in this chat');
   eq(json.proposed_actions,undefined,'no action proposed');
+});
+
+
+await test('Beacon receiving preview discloses only a still-pending draft in the accepted tenant', async () => {
+  const model = installModel([]);
+  const id = 'dddddddd-dddd-4ddd-8ddd-dddddddddddd';
+  const body = { ...BASIC, surface: 'beacon', history: [{ role: 'user',
+    content: 'Preview the receiving draft for PO-104.\n\nWhat the person sees on SILO\'s Today page: dynamic evidence' }] };
+  const receivingDrafts = [{ draft_id: id, po_name: 'PO-104', state: 'pending',
+    lines: [{ sku: 'VERIFIED-SKU', qty: 5, ordered: 6 }], totals: { units_receiving: 5 } }];
+  const proof = { id, state: 'pending', company_entity_id: COMPANY_A };
+  const allowed = await ask(body, { receivingDrafts, receivingVisible: [proof] });
+  eq(allowed.json.route, 'native_receiving_preview', 'native preview route');
+  assert(/VERIFIED-SKU/.test(allowed.json.answer), 'authoritative preview displayed');
+  const call = allowed.client.__state.builders.find((b) => b._table === 'incoming_shipment_drafts');
+  eq(call._eq, [['id', id], ['company_entity_id', COMPANY_A], ['state', 'pending']], 'request workspace bound to exact pending record');
+  assert(allowed.client.__state.rpcCalls.every((x) => x.name === 'silo_receiving_pending_drafts'), 'RPC only reads');
+  for (const proofOverride of [{ company_entity_id: COMPANY_B }, { state: 'confirmed' }]) {
+    const denied = await ask(body, { receivingDrafts, receivingVisible: [{ ...proof, ...proofOverride }] });
+    assert(/couldn’t verify/.test(denied.json.answer), 'neutral missing proof');
+    assert(!/VERIFIED-SKU/.test(JSON.stringify(denied.json)), 'no out-of-scope evidence');
+  }
+  const switched = await ask(body, { activeCompanies: [COMPANY_A, COMPANY_B], receivingDrafts, receivingVisible: [proof] });
+  eq(switched.res.status, 409, 'workspace drift refuses reply');
+  assert(!/VERIFIED-SKU/.test(JSON.stringify(switched.json)), 'no evidence on company switch');
+  eq(model.sent.length, 0, 'no model or action runner call');
+});
+
+await test('a conversational native stage ask routes one approved-kind proposal and still does not enact it', async () => {
+  const native = { capability: 'set_task_stage', noun: 'task stage', needs_connection: false,
+    active: true, record_write: { column: 'stage' } };
+  const input = { capability: 'set_task_stage', targets: ['Task 17'], value: 'Done' };
+  const card = { id: '33333333-3333-4333-8333-333333333333', kind: 'record_write', capability: native.capability,
+    what: 'Task 17', title: 'Set Done: Task 17' };
+  const seen = { model: [], runner: [] };
+  const turns = [{ content: ['1', '2'].map(id => ({ type: 'tool_use', id: 'native-'+id,
+    name: 'propose_silo_record_change', input })), stop_reason: 'tool_use' }, say('Nothing has changed. Review the card.')];
+  globalThis.fetch = async (url, init) => {
+    const parsed = JSON.parse(init.body);
+    if (String(url).includes('/functions/v1/silo-action-run')) {
+      seen.runner.push(parsed);
+      return { ok: true, status: 200, json: async () => ({ ok: true, action: card }) };
+    }
+    if (!String(url).includes('api.anthropic.com') || !turns.length) throw new Error('unexpected model fetch');
+    seen.model.push(parsed);
+    const arrived = turns.shift();
+    return { ok: true, status: 200, json: async () => arrived, text: async () => JSON.stringify(arrived) };
+  };
+  const { json, client } = await ask({
+    ...BASIC, surface: 'beacon', history: [{ role: 'user',
+      content: 'Can you check the task we just discussed and move it to Done?' }],
+  }, { siloActionsEnabled: true, capabilities: [native] });
+  eq(seen.model[0].tools.find(t => t.name === 'propose_silo_record_change').input_schema.properties.capability.enum,
+    ['set_task_stage'], 'only live declared native capability exposed');
+  eq(seen.runner, [{ mode: 'draft_native_record', capability: 'set_task_stage', target: 'Task 17',
+    targets: ['Task 17'], inputs: { value: 'Done' }, expected_company: COMPANY_A }], 'only one scope-bound draft');
+  eq(json.proposed_actions?.[0]?.id, card.id, 'existing approval card format');
+  eq(wrote(client, 'launch_tasks').length, 0, 'no direct task write');
 });
 
 console.log(`\n${run - failures}/${run} passed`);
