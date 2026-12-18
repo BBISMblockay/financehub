@@ -2445,7 +2445,7 @@
     // Short on the bar (it shares a line with the clock and breaks); the
     // whole sentence is its name.
     t.appendChild(document.createTextNode(S.preview
-      ? 'Work while away'
+      ? 'Working'
       : (on ? 'Away · ' + dayLabel(S.grant.expires_at) : 'Away')));
     t.setAttribute('aria-label', on ? 'Working while you\'re away, until ' + dayLabel(S.grant.expires_at) + '. Press to stop.' : 'Work while I\'m away');
     if (S.bgErr) t.title = S.bgErr; else t.removeAttribute('title');
@@ -2593,12 +2593,17 @@
     var w = watchByArea();
     var blind = S.areas.filter(function (a) { var x = w[a.area_key]; return !((x && (x.checks || x.figure)) || S.loops[a.area_key]); }).length;
     t.hidden = !blind;
-    var on = showBlind();
+    var showAll = showBlind();
+    var on = S.preview ? !showAll : showAll;
     t.setAttribute('aria-pressed', on ? 'true' : 'false');
     t.textContent = '';
     t.appendChild(el('i', 'tc-sw' + (on ? ' tc-sw--on' : '')));
-    t.appendChild(document.createTextNode(S.preview ? (on ? 'Hide unmonitored areas' : 'Show unmonitored areas')
+    t.appendChild(document.createTextNode(S.preview ? 'Watched'
       : (on ? 'Unwatched shown' : blind + ' unwatched hidden')));
+    if (S.preview) {
+      t.setAttribute('aria-label', 'Show watched areas only');
+      t.title = 'Show watched areas only';
+    }
   }
 
   function renderBreaks() {
