@@ -597,10 +597,17 @@
         ab.type = 'button';
         ab.addEventListener('click', function () {
           offer.state = 'running';
-          approve(offer).then(function () { offer.state = d.state === 'done' ? 'done' : 'open'; runLoop(area); });
+          var scope = S.preview ? captureBeaconApprovalScope() : null;
+          approve(offer).then(async function () {
+            if (scope && !await verifiedBeaconApprovalScope(scope)) return;
+            offer.state = d.state === 'done' ? 'done' : 'open'; runLoop(area);
+          });
         });
         line.appendChild(ab);
-      } else if (d.state === 'done') line.appendChild(el('span', 'ts-done', 'Done · ' + (d.message || 'reading it again')));
+      } else if (d.state === 'done') {
+        if (S.preview) appendBeaconReceipt(line, d, 'ts-done', 'Done · ');
+        else line.appendChild(el('span', 'ts-done', 'Done · ' + (d.message || 'reading it again')));
+      } else if (S.preview && beaconReceiptBlocksRepeat(d.state)) appendBeaconReceipt(line, d, 'ts-act-state');
       else line.appendChild(el('span', 'ts-fail', 'Not done: ' + (d.error || '')));
       box.appendChild(line);
     });
@@ -1145,21 +1152,35 @@
 
   async function approve(offer) {
     var d = S.drafts[offer.key];
-    if (!d || !d.action || (d.purchaseScope && d.state !== 'ready')) return;
+    var beacon = S.preview;
+    if (!d || !d.action || ((beacon || d.purchaseScope) && d.state !== 'ready')) return;
+    var approvalScope = beacon ? captureBeaconApprovalScope() : null;
     d.state = 'running';
     render();
     try {
+      if (beacon && !await verifiedBeaconApprovalScope(approvalScope)) return unusableBeaconApprovalScope(approvalScope, d);
       if (d.purchaseScope) {
         var scope = await purchaseStepWorkspace();
         if (scope?.id !== d.purchaseScope.company || S.userId !== d.purchaseScope.actor) throw new Error('Workspace changed. Refresh before approving.');
       }
       var r = await callRun({ action_id: d.action.id });
-      if (!r.ok) throw new Error((r.out && (r.out.message || r.out.error)) || ('SILO answered ' + r.status));
-      d.state = 'done';
-      d.message = r.out.message || null;
+      if (beacon) {
+        if (!await verifiedBeaconApprovalScope(approvalScope)) return unusableBeaconApprovalScope(approvalScope, d);
+        Object.assign(d, beaconCardOutcome(d.action, r));
+        if (d.state !== 'done') { render(); return; }
+      } else {
+        if (!r.ok) throw new Error((r.out && (r.out.message || r.out.error)) || ('SILO answered ' + r.status));
+        d.state = 'done';
+        d.message = r.out.message || null;
+      }
     } catch (e) {
-      d.state = 'failed';
-      d.error = String((e && e.message) || e);
+      if (beacon) {
+        if (!await verifiedBeaconApprovalScope(approvalScope)) return unusableBeaconApprovalScope(approvalScope, d);
+        Object.assign(d, beaconCardOutcome(d.action, null));
+      } else {
+        d.state = 'failed';
+        d.error = String((e && e.message) || e);
+      }
       render();
       return;
     }
@@ -1172,6 +1193,7 @@
     } catch (e) {
       d.watchError = 'Done, but SILO could not start watching the outcome.';
     }
+    if (beacon && !await verifiedBeaconApprovalScope(approvalScope)) return;
     // Read the outcome: the checks again, and the card of the record that was
     // acted on, so "watching" compares against what is true now.
     delete S.cards[offer.rec.type + '|' + offer.rec.key];
@@ -1831,6 +1853,10 @@
       if (!opts.length) ch.appendChild(el('span', 'tc-muted', 'Answer it in Ask SILO.'));
       q.appendChild(ch);
       box.appendChild(q);
+    } else if (dr && dr.state === 'done' && S.preview) {
+      appendBeaconReceipt(box, dr, 'tc-done-state', '✓ ', dr.watchError ? ' ' + dr.watchError : ' SILO is watching what happens next.');
+    } else if (dr && S.preview && beaconReceiptBlocksRepeat(dr.state)) {
+      appendBeaconReceipt(box, dr, 'tc-reopened');
     } else if (dr && dr.state === 'done') {
       box.appendChild(el('div', 'tc-done-state', '✓ ' + (dr.message || 'Done.') + (dr.watchError ? ' ' + dr.watchError : ' SILO is watching what happens next.')));
     } else {
@@ -1946,7 +1972,8 @@
     if (act) {
       var as = st.act || {};
       if (as.state === 'done') {
-        card.appendChild(el('div', 'tc-done-state', '✓ ' + (as.message || 'Done.')));
+        if (S.preview) appendBeaconReceipt(card, as, 'tc-done-state', '✓ ');
+        else card.appendChild(el('div', 'tc-done-state', '✓ ' + (as.message || 'Done.')));
         if (as.unnoted) {
           var nr = el('div', 'tc-row');
           nr.appendChild(el('span', 'tc-reopened tc-reopened--bad', 'Not kept for tomorrow\'s follow-up'));
@@ -1956,6 +1983,7 @@
           card.appendChild(nr);
         }
       }
+      else if (S.preview && beaconReceiptBlocksRepeat(as.state)) appendBeaconReceipt(card, as, 'tc-reopened');
       else {
         if (as.state === 'failed') card.appendChild(el('div', 'tc-reopened tc-reopened--bad', 'Not done: ' + as.error));
         card.appendChild(draftSheet(act));
@@ -2026,25 +2054,40 @@
     st.state = 'failed'; st.error = 'it is taking longer than expected'; render();
   }
   async function readMove(st, act) {
-    if (st.act && (st.act.state === 'running' || st.act.state === 'done')) return;
+    var beacon = S.preview;
+    if (st.act && (st.act.state === 'running' || st.act.state === 'done' ||
+        (beacon && beaconReceiptBlocksRepeat(st.act.state)))) return;
+    var approvalScope = beacon ? captureBeaconApprovalScope() : null;
     st.act = { state: 'running' };
     render();
     try {
+      if (beacon && !await verifiedBeaconApprovalScope(approvalScope)) return unusableBeaconApprovalScope(approvalScope, st.act);
       var r = await callRun({ action_id: act.id });
-      if (!r.ok) throw new Error((r.out && (r.out.message || r.out.error)) || ('SILO answered ' + r.status));
-      st.act = { state: 'done', message: r.out.message || null, label: String(act.title || act.label || 'the move').slice(0, 200) };
-      // Remembered for tomorrow's follow-up. The move HAS run: a note that
-      // cannot be saved never turns it back into "Not done", and retrying it
-      // never runs the move again.
+      var label = String(act.title || act.label || 'the move').slice(0, 200);
+      if (beacon) {
+        if (!await verifiedBeaconApprovalScope(approvalScope)) return unusableBeaconApprovalScope(approvalScope, st.act);
+        st.act = Object.assign(beaconCardOutcome(act, r), { label: label, approvalScope: approvalScope });
+        if (st.act.state !== 'done') { render(); return; }
+      } else {
+        if (!r.ok) throw new Error((r.out && (r.out.message || r.out.error)) || ('SILO answered ' + r.status));
+        st.act = { state: 'done', message: r.out.message || null, label: label };
+      }
+      // A historical receipt or partial/unknown write never creates a new note.
       await noteMove(st);
     } catch (e) {
-      st.act = { state: 'failed', error: String((e && e.message) || e) };
+      if (beacon) {
+        if (!await verifiedBeaconApprovalScope(approvalScope)) return unusableBeaconApprovalScope(approvalScope, st.act);
+        st.act = beaconCardOutcome(act, null);
+      } else st.act = { state: 'failed', error: String((e && e.message) || e) };
     }
+    if (beacon && !await verifiedBeaconApprovalScope(approvalScope)) return;
     render();
     refresh();
   }
   async function noteMove(st) {
+    if (S.preview && (st.act?.state !== 'done' || !await verifiedBeaconApprovalScope(st.act.approvalScope))) return false;
     for (var i = 0; i < 2; i++) {
+      if (S.preview && !await verifiedBeaconApprovalScope(st.act.approvalScope)) return false;
       var n = null;
       try { n = await S.db.rpc('silo_today_read_acted', { p_id: st.row.id, p_label: st.act.label }); } catch (e) { n = { error: e }; }
       if (n && !n.error) { st.act.unnoted = false; return true; }
@@ -2878,12 +2921,18 @@
   var BEACON_PROMPT_MAX = 900;
   var BEACON_REPLY_MAX = 4000;
   var formattedPriorAnswers = new WeakMap();
+  var BEACON_ACTION_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
   function beaconStoredHistory(history) {
     return history.slice(-BEACON_HISTORY_MESSAGES).filter(function (m) {
       return m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string';
     }).map(function (m) {
-      return { role: m.role, content: m.content.slice(0, m.role === 'user' ? BEACON_PROMPT_MAX : BEACON_REPLY_MAX) };
+      var clean = { role: m.role, content: m.content.slice(0, m.role === 'user' ? BEACON_PROMPT_MAX : BEACON_REPLY_MAX) };
+      if (m.role === 'assistant' && BEACON_ACTION_ID.test(m.action_id || '')) {
+        clean.action_id = m.action_id;
+        if (typeof m.proposal === 'string') clean.proposal = m.proposal.slice(0, BEACON_REPLY_MAX);
+      }
+      return clean;
     });
   }
 
@@ -2907,7 +2956,7 @@
         var last = S.askLog.slice(-2);
         if (saved.showAnswer === true && last.length === 2 && last[0].role === 'user' && last[1].role === 'assistant') {
           S.ask = { q: last[0].content, phase: 'done', res: { answer: last[1].content, queries: [] },
-            previous: S.askLog.slice(0, -2), at: Date.now(), lit: [], saved: {}, acts: {}, restored: true };
+            previous: S.askLog.slice(0, -2), at: Date.now(), lit: [], saved: {}, acts: {}, restored: true, replyTurn: last[1] };
           S.mode = 'ask';
         }
       }
@@ -3267,7 +3316,11 @@
   async function answered(a, res, asked) {
     a.res = res;
     if (!res.ok) { a.phase = 'failed'; render(); return; }
-    S.askLog.push({ role: 'user', content: S.preview ? a.q : asked }, { role: 'assistant', content: res.answer.slice(0, BEACON_REPLY_MAX) });
+    var reply = { role: 'assistant', content: res.answer.slice(0, BEACON_REPLY_MAX) };
+    var visibleAct = S.preview && !res.trackerDraft && !a.artifactRevision ? res.actions?.[0] : null;
+    if (BEACON_ACTION_ID.test(visibleAct?.id || '')) reply.action_id = visibleAct.id;
+    a.replyTurn = reply;
+    S.askLog.push({ role: 'user', content: S.preview ? a.q : asked }, reply);
     S.askLog = S.askLog.slice(S.preview ? -BEACON_HISTORY_MESSAGES : -ASK_TURNS);
     saveBeaconThread();
     a.lit = areasRead(S.preview ? (res.good || []).map(function (i) { return res.queries[i]; }) : res.queries);
@@ -3534,6 +3587,16 @@
     good.forEach(function (i) { if (queries[i]) work.appendChild(el('pre', null, queries[i])); });
     return work;
   }
+  function appendOriginalProposal(host, turn) {
+    if (typeof turn?.proposal !== 'string' || !turn.proposal) return;
+    var details = el('details', 'tc-more tc-original-proposal');
+    details.appendChild(el('summary', null, 'Original proposal · before approval'));
+    var body = el('article', 'tc-beacon-answer tc-prior-answer tc-receipt-original-answer');
+    if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(body, turn.proposal);
+    else body.textContent = turn.proposal;
+    details.appendChild(body);
+    host.appendChild(details);
+  }
   function beaconTranscript(previous, A) {
     var thread = el('section', 'tc-ask-thread');
     thread.setAttribute('aria-label', 'Previous messages');
@@ -3563,6 +3626,7 @@
         if (body.classList.contains('tc-answer--markdown')) formattedPriorAnswers.set(reply, body.cloneNode(true));
         turn.appendChild(body);
       }
+      appendOriginalProposal(turn, reply);
       thread.appendChild(turn);
     });
     return thread;
@@ -3670,9 +3734,11 @@
     if (S.preview) {
       main.appendChild(el('h2', 'tc-headline tc-ask-heading', 'SILO’s answer'));
       var answer = el('article', 'tc-beacon-answer');
+      answer.setAttribute('data-current-beacon-answer', '');
       if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(answer, a.res.answer);
       else answer.textContent = a.res.answer;
       main.appendChild(answer);
+      appendOriginalProposal(main, a.replyTurn);
       var artifact = a.res.trackerDraft || (a.artifactRevision && a.artifactRevision.context);
       if (artifact && window.SiloBeaconTrackers) {
         main.classList.add('tc-build-answer');
@@ -3702,7 +3768,15 @@
     var cardEl = null, mailPreview = false;
     acts.slice(0, 1).forEach(function (act) {
       var st = a.acts['card:' + act.id];
-      if (st && st.state === 'done') { box.appendChild(el('div', 'tc-done-state', '✓ ' + (st.message || 'Done.'))); return; }
+      if (st && st.state === 'done') {
+        if (S.preview) appendBeaconReceipt(box, st, 'tc-done-state', '✓ ');
+        else box.appendChild(el('div', 'tc-done-state', '✓ ' + (st.message || 'Confirmed.')));
+        return;
+      }
+      if (st && beaconReceiptBlocksRepeat(st.state)) {
+        appendBeaconReceipt(box, st, 'tc-reopened');
+        return;
+      }
       if (st && st.state === 'failed') box.appendChild(el('div', 'tc-reopened tc-reopened--bad', 'Not done: ' + st.error));
       var plainMail = beaconGmailDraft(act);
       var mail = plainMail ? { node: plainMail, label: 'Send from Gmail' } : beaconMailFields(act);
@@ -3779,17 +3853,136 @@
     if (ev.children.length) box.appendChild(ev);
     return box;
   }
+  function captureBeaconApprovalScope() {
+    return { company: S.company?.id, actor: S.userId };
+  }
+  function unchangedBeaconApprovalView(scope) {
+    return !!(scope?.company && scope.actor && S.company?.id === scope.company && S.userId === scope.actor);
+  }
+  function unusableBeaconApprovalScope(scope, result) {
+    if (!unchangedBeaconApprovalView(scope)) return;
+    Object.assign(result, { state: 'unconfirmed',
+      message: 'SILO could not verify this workspace for the result. Reload and check action history before trying again.' });
+    render();
+  }
+  async function verifiedBeaconApprovalScope(scope) {
+    if (!scope?.company || !scope.actor || S.company?.id !== scope.company || S.userId !== scope.actor) return false;
+    try {
+      var actual = await purchaseStepWorkspace();
+      return actual?.id === scope.company && S.company?.id === scope.company && S.userId === scope.actor;
+    } catch (e) { return false; }
+  }
+  function beaconReceiptBlocksRepeat(state) {
+    return ['partial', 'replayed', 'unconfirmed', 'sent_not_recorded'].includes(state);
+  }
+  function beaconReceiptUrl(raw) {
+    if (typeof raw !== 'string' || raw.length > 1024) return null;
+    try {
+      var url = new URL(raw);
+      return url.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+    } catch (e) { return null; }
+  }
+  function appendBeaconReceipt(host, outcome, className, prefix, suffix) {
+    var row = el('div', className, (prefix || '') + (outcome.message || 'Confirmed.') + (suffix || ''));
+    if (outcome.externalUrl) {
+      var link = el('a', 'tc-result-link', 'Open confirmed external result');
+      link.href = outcome.externalUrl; link.target = '_blank'; link.rel = 'noopener noreferrer';
+      row.appendChild(link);
+    }
+    host.appendChild(row);
+  }
+  function nativeReceiptSummary(out) {
+    // The native runner confirms the write but does not return an execution
+    // timestamp. Neither the Ask turn time nor the browser clock proves when
+    // it ran. Report the historical write, never the PO's current status.
+    if (out.records === 1) {
+      var row = Array.isArray(out.per_record) && out.per_record.length === 1 ? out.per_record[0] : null;
+      var record = typeof row?.record === 'string' ? row.record.trim().slice(0, 220) : '';
+      var value = typeof row?.value === 'string' ? row.value.trim().slice(0, 120) : '';
+      if (row?.changed === true && record && value) return 'Changed ' + record + ' to ' + value + ' when the action ran.';
+      return 'Changed one record when the action ran.';
+    }
+    return 'Changed ' + out.changed_records + ' records when the action ran.';
+  }
+  function beaconCardOutcome(act, result) {
+    var out = result?.out;
+    var exact = out?.action_id === act.id && BEACON_ACTION_ID.test(act.id);
+    var msg = typeof out?.message === 'string' ? out.message.trim().slice(0, 1000) : '';
+    if (exact && out.ok === false && out.status === 'failed' && out.outcome === 'sent_not_recorded'
+        && typeof out.evidence === 'string' && out.evidence.trim()) {
+      var sent = 'The email was sent, but SILO could not record it. Do not send it again.';
+      var evidence = out.evidence.trim().slice(0, 160);
+      var warning = sent + ' Send reference: ' + evidence + '.';
+      return { state: 'sent_not_recorded', message: warning, history: warning };
+    }
+    if (exact && result.ok && out.ok === true && out.status === 'done'
+        && !out.partial && (out.outcome === undefined || out.outcome === 'ok')) {
+      if (out.replayed === true) {
+        var replay = 'SILO had already recorded this action as completed. Nothing was run again. Check the record for its current state.';
+        return { state: 'replayed', message: replay, history: replay };
+      }
+      var fullRecordWrite = out.outcome === 'ok' && Number.isSafeInteger(out.records) && out.records > 0
+        && out.changed_records === out.records;
+      if (act.kind !== 'record_write' || fullRecordWrite) {
+        var summary = fullRecordWrite ? nativeReceiptSummary(out) : msg || 'The approved action was recorded as completed.';
+        return { state: 'done', message: summary, history: 'Confirmed after your approval. ' + summary,
+          externalUrl: act.kind !== 'record_write' ? beaconReceiptUrl(out.external_url) : null };
+      }
+    }
+    if (exact && result.ok && out.ok === true && out.status === 'partial' && out.outcome === 'partial'
+        && Number.isSafeInteger(out.records) && Number.isSafeInteger(out.changed_records)
+        && out.changed_records > 0 && out.changed_records < out.records) {
+      var partial = msg || 'Only part of the approved action was applied.';
+      return { state: 'partial', message: partial, history: 'Partial result after your approval. ' + partial };
+    }
+    if (exact && out.ok === false && out.status === 'failed' && out.outcome === 'error' && out.changed_records === 0) {
+      var failed = msg || 'No records were changed.';
+      return { state: 'failed', error: failed, history: 'Approval did not complete the action. ' + failed };
+    }
+    var unconfirmed = 'SILO could not confirm the result. Check the record or action history before trying again.';
+    return { state: 'unconfirmed', message: unconfirmed, history: unconfirmed };
+  }
+  function reconcileBeaconCard(a, act, outcome) {
+    var turn = a.replyTurn;
+    if (!turn || turn.action_id !== act.id) return;
+    if (typeof turn.proposal !== 'string') turn.proposal = turn.content;
+    turn.content = outcome.history;
+    a.res.answer = outcome.history;
+    formattedPriorAnswers.delete(turn);
+    if (S.askLog.includes(turn)) saveBeaconThread();
+  }
   async function runCard(a, act) {
     var k = 'card:' + act.id;
-    if (a.acts[k] && (a.acts[k].state === 'running' || a.acts[k].state === 'done')) return;
+    if (a.acts[k] && (a.acts[k].state === 'running' || a.acts[k].state === 'done' ||
+        beaconReceiptBlocksRepeat(a.acts[k].state))) return;
+    var beacon = S.preview && a.replyTurn?.action_id === act.id;
+    var thread = beaconThreadKey(), conversation = S.askConversationId;
+    var approvalScope = beacon ? captureBeaconApprovalScope() : null;
     a.acts[k] = { state: 'running' };
     render();
     try {
+      if (beacon && !await verifiedBeaconApprovalScope(approvalScope)) return unusableBeaconApprovalScope(approvalScope, a.acts[k]);
       var r = await callRun({ action_id: act.id });
-      if (!r.ok) throw new Error((r.out && (r.out.message || r.out.error)) || ('SILO answered ' + r.status));
-      a.acts[k] = { state: 'done', message: r.out.message || null };
+      if (beacon) {
+        var scoped = await verifiedBeaconApprovalScope(approvalScope);
+        if (thread !== beaconThreadKey() || conversation !== S.askConversationId) return;
+        if (!scoped) return unusableBeaconApprovalScope(approvalScope, a.acts[k]);
+        a.acts[k] = beaconCardOutcome(act, r);
+        reconcileBeaconCard(a, act, a.acts[k]);
+      } else {
+        if (!r.ok) throw new Error((r.out && (r.out.message || r.out.error)) || ('SILO answered ' + r.status));
+        a.acts[k] = { state: 'done', message: r.out.message || null };
+      }
     } catch (e) {
-      a.acts[k] = { state: 'failed', error: String((e && e.message) || e) };
+      if (beacon) {
+        var scoped = await verifiedBeaconApprovalScope(approvalScope);
+        if (thread !== beaconThreadKey() || conversation !== S.askConversationId) return;
+        if (!scoped) return unusableBeaconApprovalScope(approvalScope, a.acts[k]);
+        a.acts[k] = beaconCardOutcome(act, null);
+        reconcileBeaconCard(a, act, a.acts[k]);
+      } else {
+        a.acts[k] = { state: 'failed', error: String((e && e.message) || e) };
+      }
     }
     render();
   }

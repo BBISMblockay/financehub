@@ -181,6 +181,7 @@ on:
       # Beacon's native work, action discovery, parity gate and the two
       # priority cards (the six suites at the end of the Unit job).
       - 'scripts/tests/beacon-action-handoff.test.mjs'
+      - 'scripts/tests/beacon-action-receipt-thread.test.mjs'
       - 'scripts/tests/beacon-available-actions.test.mjs'
       - 'scripts/tests/beacon-capability-inventory.test.mjs'
       - 'scripts/tests/beacon-parity-gate.test.mjs'
@@ -1950,6 +1951,7 @@ jobs:
         # the check still red.
         run: |
           node --test scripts/tests/beacon-action-handoff.test.mjs
+          node --test scripts/tests/beacon-action-receipt-thread.test.mjs
           node --test scripts/tests/beacon-available-actions.test.mjs
           node --test scripts/tests/beacon-capability-inventory.test.mjs
           node --test scripts/tests/beacon-parity-gate.test.mjs

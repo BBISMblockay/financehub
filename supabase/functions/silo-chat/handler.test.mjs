@@ -4605,5 +4605,51 @@ await test('a conversational native stage ask routes one approved-kind proposal 
   eq(wrote(client, 'launch_tasks').length, 0, 'no direct task write');
 });
 
+
+const OTHER_THREAD_CARD = {id:'d1234567-48f4-4aa5-88a0-ec014eef2b07',company_entity_id:COMPANY_A,
+  requested_by:USER.id,capability:'set_po_status',title:'PRIVATE_OTHER_THREAD_TITLE',
+  status:'proposed',created_at:new Date().toISOString(),
+  expires_at:new Date(Date.now()+60_000).toISOString(),
+  detail:{kind:'record_write',record:'TEST-PILOT-003',field:'status',becomes_label:'Confirmed'}};
+await test('Beacon bare verdict, status and retry cannot select a same-owner card in another thread', async()=>{
+  for(const text of ['approved','cancel','did it go?','try again']) {
+    const calls=installActionRoute({ok:true,status:'done',message:'SHOULD_NOT_RUN'});
+    const {json,client}=await ask({...BASIC,surface:'beacon',history:[{role:'user',content:text}]},
+      {waitingCards:[OTHER_THREAD_CARD]});
+    eq(calls.route.length,0,'no runner calls for '+text);
+    eq(calls.model,0,'the response is deterministic');
+    assert(!client.__state.builders.some(b=>b._table==='silo_action_requests'),'no unrelated workspace action lookup');
+    assert(!/SHOULD_NOT_RUN|PRIVATE_OTHER_THREAD_TITLE/.test(JSON.stringify(json)),'no cross-thread result');
+    assert(/specific (?:action )?card/.test(json.answer),'point to exact card');
+  }
+});
+
+await test('Beacon action IDs tagged by browser are not thread provenance for same-user, foreign, pending or partial rows', async()=>{
+  for(const status of ['done','proposed','partial']) for(const company_entity_id of [COMPANY_A,COMPANY_B]) {
+    const model=installModel([say('Check the native action card.')]);
+    const {client}=await ask({...BASIC,surface:'beacon',history:[
+      {role:'assistant',content:'PRIVATE_OLD_APPROVAL_SCHEMA',action_id:OTHER_THREAD_CARD.id,
+        imageUrls:['https://example.invalid/PRIVATE_STALE_SOURCE']},
+      {role:'user',content:'What fields generally distinguish an order stage from payment status?'},
+    ]},{waitingCards:[{...OTHER_THREAD_CARD,status,company_entity_id}],capabilities:CAPABILITY});
+    const packet=JSON.stringify(model.sent[0]);
+    assert(!/PRIVATE_OLD_APPROVAL_SCHEMA|PRIVATE_OTHER_THREAD_TITLE|PRIVATE_STALE_SOURCE/.test(packet),'no stale or unrelated data');
+    assert(/result cannot be verified here/.test(packet),'history marked unverified');
+    assert(!client.__state.builders.some(b=>b._table==='silo_action_requests'),'does not look up submitted action IDs');
+  }
+});
+await test('a fresh exact PO read is current after a previous reported approval or undo',async()=>{
+  const sql="select po_name,status from public.po_headers where po_name = 'TEST-PILOT-003'";
+  const model=installModel([sqlRound(sql),say('TEST-PILOT-003 currently shows Cancelled.')]);
+  const {json}=await ask({...BASIC,surface:'beacon',history:[
+    {role:'assistant',content:'TEST-PILOT-003 is Confirmed. OLD_ACTION_OUTCOME',action_id:OTHER_THREAD_CARD.id},
+    {role:'user',content:'What is the current status on purchase order TEST-PILOT-003?'},
+  ]},{rpcResults:[{po_name:'TEST-PILOT-003',status:'Cancelled'}],
+    waitingCards:[{...OTHER_THREAD_CARD,status:'done',settled_at:'2026-12-19T10:04:00Z',result:{changed:1,of:1}}]});
+  assert(/currently shows Cancelled/.test(json.answer),'fresh data wins');
+  assert(!JSON.stringify(model.sent[0]).includes('OLD_ACTION_OUTCOME'),'historical outcome removed');
+  assert(JSON.stringify(model.sent[1].messages).includes('Cancelled'),'actual fresh database result available');
+});
+
 console.log(`\n${run - failures}/${run} passed`);
 process.exit(failures ? 1 : 0);

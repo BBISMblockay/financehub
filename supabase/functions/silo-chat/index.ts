@@ -1102,7 +1102,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
   let creditMeter: ReturnType<typeof createCreditMeter> | null = null;
   const creditUsage: Array<ReturnType<typeof usageFromResponse>> = [];
   let creditFailOutcome: 'failed' | 'timed_out' = 'failed';
-  let history: { role: string; content: string; imageUrls?: string[]; conceptId?: string }[] = [];
+  let history: { role: string; content: string; action_id?: string; imageUrls?: string[]; conceptId?: string }[] = [];
   let queriesRun: string[] = [];
   // What the request had done when a provider refusal ended it: rounds used and
   // the diagnostics (per-call usage, retries, query outcomes) gathered so far.
@@ -1252,7 +1252,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // Canvas requests never go through connection/card shortcuts, including typed
     // approval of a pending action. The client supplies the active draft only
     // for an explicit revision. No persisted row identifier goes to the model.
-    const isBeaconCanvas = body?.surface === 'beacon' && !activeWorkflow && history[history.length - 1]?.role === 'user';
+    const isBeaconSurface = body?.surface === 'beacon';
+    const isBeaconCanvas = isBeaconSurface && !activeWorkflow && history[history.length - 1]?.role === 'user';
     const artifactContext = isBeaconCanvas ? cleanTrackerDraft(body?.canvas_artifact_context, null) : null;
     if (isBeaconCanvas && body?.canvas_artifact_context != null && !artifactContext) {
       // A malformed revision can never turn into a fresh request or approve
@@ -1279,6 +1280,12 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // choice is not something a bare "yes" settles -- that falls through to
     // the ordinary answer, which is what happens today.
     const cardVerdict = activeWorkflow || trackerRequest ? null : matchCardVerdict(question);
+    if (isBeaconSurface && cardVerdict) {
+      // Auth + company alone cannot bind a textual verdict to this thread’s
+      // card. An explicit native card supplies the exact action ID instead.
+      return reply({ answer: 'I didn’t run or cancel anything. Use the specific action card in Beacon to make that choice.',
+        queries_run: [], route: 'action' }, 200);
+    }
     if (cardVerdict) {
       try {
         const { data: actionsOn } = await callerClient.rpc('silo_actions_enabled', {});
@@ -1437,6 +1444,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       return data === true;
     })());
     const statusAsk = activeWorkflow || trackerRequest ? null : matchStatusAsk(question);
+    if (isBeaconSurface && statusAsk) {
+      return reply({ answer: 'I couldn’t verify which action belongs to this conversation. Check its specific card or ask for the current status of the named SILO record. Nothing was run or retried.',
+        queries_run: [], route: 'status' }, 200);
+    }
     if (statusAsk) {
       try {
         if (await actionsOnOnce()) {
@@ -1737,6 +1748,16 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       }, 200);
     }
 
+    // A browser tag is not a conversation-to-action binding. The native
+    // card can show its own exact recorded result, but this chat must not
+    // use another thread’s scoped card as the current conversation’s fact.
+    if (isBeaconSurface) {
+      history = history.map(turn => turn?.role === 'assistant' && (turn.action_id != null
+        || /\b(?:card.{0,80}(?:waiting|awaiting approval)|(?:waiting|awaiting approval).{0,80}card)\b/i.test(String(turn.content ?? '')))
+        ? { role: 'assistant', content: 'This conversation mentioned an action card, but its result cannot be verified here. Check the specific card or read current SILO data.' }
+        : turn);
+    }
+
     // Product Concepts: a history entry may carry imageUrls
     // (public URLs already uploaded by the client to product-concept-images)
     // alongside its plain-text content. Only those entries get a real
@@ -1934,7 +1955,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // read on this path uses (select/eq/order/limit) -- and because the cut is
     // about what is still worth telling the model, not about what it may see.
     const sinceActions = Date.now() - RECENT_ACTION_HOURS * 3600 * 1000;
-    const { data: actionRowsRaw } = (capabilityRows ?? []).length
+    const { data: actionRowsRaw } = !isBeaconSurface && (capabilityRows ?? []).length
       ? await callerClient
         .from('silo_action_requests')
         .select('id, capability, title, status, settled_at, requested_at, connection_id')
@@ -1995,7 +2016,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // Expired cards are left out -- an expired card is no card, which is the
     // rule the typed-verdict route above already uses -- and the read is
     // totally ordered, because what it returns reaches a cached block.
-    const { data: waitingRows } = actionsEnabled === true && !trackerRequest
+    const { data: waitingRows } = actionsEnabled === true && !trackerRequest && !isBeaconSurface
       ? await callerClient
         .from('silo_action_requests')
         .select('id, title, connection_id')
@@ -2044,6 +2065,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // The propose tools are handed over exactly when this section exists
       // (see `tools` below), so the two cannot disagree about raising a card.
       canPropose: Boolean(connectionsSection),
+      beaconUnboundHistory: isBeaconSurface,
     });
     // Per person and per conversation, so it rides in the request block with
     // the action record, never in the workspace block everyone shares.
@@ -2051,7 +2073,9 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // workspaces, so a workspace without them keeps the prompt it had.
     const nextStepsOn = !trackerRequest && Boolean(actionsOnlySection);
     const nativeCapabilitySection = !trackerRequest && !activeWorkflow ? buildNativeCapabilitySection(question) : '';
-    const actionsSection = [actionsOnlySection, foundSection, nativeCapabilitySection, nextStepsOn ? NEXT_STEPS_RULE : '']
+    const beaconReceiptBoundary = isBeaconSurface && !trackerRequest
+      ? 'For Beacon, chat prose is not proof an action is pending, ran, or changed the current record. Use the specific native action card for its historical receipt. To answer current-state questions, use a fresh caller-scoped read of the exact named record; that newer evidence wins over any historical outcome or undo. If either identity or a fresh read is unavailable, say so and do not guess.' : '';
+    const actionsSection = [actionsOnlySection, foundSection, nativeCapabilitySection, nextStepsOn ? NEXT_STEPS_RULE : '', beaconReceiptBoundary]
       .filter(Boolean).join('\n\n');
     // Concept capability is now an EXPLICIT mode, not inferred intent.
     // Previously the allowlist alone enabled it, so every question a tester
