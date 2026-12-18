@@ -59,6 +59,12 @@ const MUTATIONS = {
   liveskiploop: ['/today-canvas.js', '    Object.keys(areas).forEach(function (a) { if (S.loopData[a]) runLoop(a); });', ''],
   // A count that moved is not marked.
   nomoved: ['/today-canvas.js', "      if (g) g.classList.add('ts-st--moved');", ''],
+  // Half a loop read failing takes the whole panel down again.
+  loopallornothing: ['/today-canvas.js', '      if (!out[0].ok) { d.pending = false; d.failed = true; render(); return; }',
+    '      if (!out[0].ok || !out[1].ok) { d.pending = false; d.failed = true; render(); return; }'],
+  // The records nobody read drawn as records nobody needs.
+  itemsfailquiet: ['/today-canvas.js', "      if (!items.length && d.itemsFailed) list.appendChild(el('p', 'tc-muted ts-none', 'These records could not be read just now.'));\n      else if (!items.length)",
+    "      if (!items.length)"],
   // A loop that failed to read shown as an empty one.
   failquiet: ['/today-canvas.js', "    if (!d.model) { wrap.appendChild(el('div', 'tc-empty tc-empty--bad', areaLabel(area) + ' could not be read.')); return wrap; }",
     "    if (!d.model) { d.model = STAGES().model([], []); }"],
@@ -157,6 +163,7 @@ const ANSWERS = (args) => {
     ];
   }
   if (s.includes('PO_ITEMS')) {
+    if (window.__ITEMS_FAIL__) return { __error: { message: 'canceling statement due to statement timeout' } };
     return [
       { stage: 'Sent to Factory', record_type: 'po', record_key: 'a0000000-0000-4000-8000-000000000001', title: 'StickerGiant-1', detail: 'StickerGiant · due Jul 10', value_label: '156 days late', late: true, weight: 156 },
       { stage: 'Sent to Factory', record_type: 'po', record_key: 'a0000000-0000-4000-8000-000000000002', title: "O'Brien-7", detail: 'Healong · due Sep 4', value_label: '100 days late', late: true, weight: 100 },
@@ -272,6 +279,18 @@ const edgeCalls = (page) => page.evaluate(() => (window.__EDGE_CALLS__ || []).le
     await press(page, '.tr-ring [data-area="ap"]');
     await page.waitForFunction(() => !!document.querySelector('.ts-area .tc-empty--bad, .ts-loop'), null, { timeout: 6000 });
     R.eq(await text(page, '.ts-area .tc-empty--bad'), 'Money owed could not be read.', 'never drawn as an empty loop');
+
+    R.test('the stages answering and the records not is said, never drawn as nothing to do', async () => {});
+    await press(page, '.tc-back');
+    await press(page, '.tr-ring [data-area="purchasing"]');
+    await page.waitForFunction(() => !!document.querySelector('.ts-loop'), null, { timeout: 8000 });
+    await page.evaluate(() => { window.__ITEMS_FAIL__ = true; return window.SiloToday.refresh(); });
+    await page.waitForFunction(() => /could not be read/.test((document.querySelector('.ts-list .ts-none') || {}).textContent || ''), null, { timeout: 9000 });
+    R.eq(await page.locator('.ts-area .tc-empty--bad').count(), 0, 'the half that failed does not take the panel down');
+    R.eq(await text(page, '.ts-h'), '84 of 202 open are past their date', 'the picture is drawn on the stages alone');
+    R.eq(await page.locator('.ts-item').count(), 0, 'and no record is shown as current');
+    await page.evaluate(() => { window.__ITEMS_FAIL__ = false; return window.SiloToday.refresh(); });
+    await page.waitForFunction(() => document.querySelectorAll('.ts-item').length > 0, null, { timeout: 9000 });
 
     // ── 6: no loop; phones ─────────────────────────────────────────────
     R.test('an area with no loop behaves as before', async () => {});

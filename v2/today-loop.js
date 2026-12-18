@@ -120,6 +120,15 @@
 
   function isMoved(checkKey) { return !!B.moved[checkKey]; }
 
+  /* Whether the banner for this key is still on screen. A run's total is only
+   * carried forward while the card saying it is there to be ticked: once it
+   * has gone, or the person has dismissed it, the next batch starts over
+   * rather than re-announcing rows they have already seen or sent away. */
+  function hasLive(key) {
+    var h = key ? B.live[key] : null;
+    return !!h && h.node.parentNode === B.host;
+  }
+
   /* How new a story is to this person, against what they had seen when this
    * visit began: new 1.0, moved 0.8, seen within 12 hours 0.8, seen before
    * and unchanged 0.3 -- halved for every earlier day it led Today with that
@@ -256,7 +265,7 @@
   }
 
   window.SiloTodayLoop = {
-    bannersMount: bannersMount, observe: observe, show: show, isMoved: isMoved, showLive: showLive,
+    bannersMount: bannersMount, observe: observe, show: show, isMoved: isMoved, showLive: showLive, hasLive: hasLive,
     novelty: novelty, unchangedSince: unchangedSince, markLead: markLead,
     _digest: digest
   };

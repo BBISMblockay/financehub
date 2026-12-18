@@ -160,7 +160,7 @@
    * only these are tried again. */
   function transient(err) {
     var m = String((err && err.message) || '');
-    return /statement timeout|canceling statement|cancell?ed|timeout|fetch|network|terminat|connection|502|503|504/i.test(m);
+    return /statement timeout|canceling statement|connection terminated|failed to fetch|networkerror|network request failed|load failed|\b(502|503|504)\b/i.test(m);
   }
   async function readOnly(query) {
     var r = await S.db.rpc('chat_run_readonly_query', { query: query, p_offset: 0 });
@@ -348,11 +348,6 @@
    * per table and writer, the area's node pulses, and only that area's checks
    * re-read: as the reader, so what the page then shows is still RLS's. */
   var LIVE_MS = 1500;
-  /* A sync writes its rows in batches, each its own event, so the banners
-   * used to repeat themselves every batch. While batches from the same table
-   * and writer keep landing inside this window, they are ONE run: the figure
-   * on the banner is the run's total so far, not the last batch's. */
-  var LIVE_RUN_MS = 60000;
   function subscribeLive() {
     if (!S.db || typeof S.db.channel !== 'function' || !S.company) return;
     try {
@@ -388,8 +383,13 @@
     S.liveQ = {};
     var areas = {}, runs = S.liveRuns || (S.liveRuns = {}), now = Date.now();
     Object.keys(q).forEach(function (k) {
-      var b = q[k], run = runs[k];
-      if (run && now - run.at < LIVE_RUN_MS) b.n += run.n;
+      // A sync writes its rows in batches, each its own event. While the
+      // banner from the last batch is still on screen they are ONE run and
+      // its figure is the run's total; once it has gone, or the person has
+      // dismissed it, the next batch starts over rather than counting again
+      // what they have already read.
+      var b = q[k], held = LOOP() && LOOP().hasLive && LOOP().hasLive('live:' + k);
+      if (held && runs[k]) b.n += runs[k].n;
       runs[k] = { n: b.n, at: now };
       areas[b.area] = true;
       S.lastLive = { text: liveText(b), at: now };
@@ -401,7 +401,6 @@
           go: isArea(b.area) ? function () { go('area', b.area); } : null });
       }
     });
-    Object.keys(runs).forEach(function (k) { if (now - runs[k].at >= LIVE_RUN_MS) delete runs[k]; });
     rerunAreas(areas);
   }
   async function rerunAreas(areas) {
@@ -473,7 +472,7 @@
       d.at = new Date();
       if (announceIt && prev && said.length) S.lastLive = { text: (isArea(area) ? areaLabel(area) + ': ' : '') + said.join(' · '), at: Date.now() };
       if (announceIt && prev && said.length && LOOP() && LOOP().showLive) {
-        LOOP().showLive({ key: 'pulse:' + area, title: isArea(area) ? areaLabel(area) : 'SILO', text: said.join(' · '),
+        LOOP().showLive({ title: isArea(area) ? areaLabel(area) : 'SILO', text: said.join(' · '),
           go: isArea(area) ? function () { go('area', area); } : null });
       }
       renderPulse();
@@ -547,6 +546,7 @@
     return Promise.all([settle(run(q1)), settle(run(q2))]).then(function (out) {
       if (S.loopData[area] !== d) return;            // a newer read took over
       if (!out[0].ok) { d.pending = false; d.failed = true; render(); return; }
+      d.itemsFailed = !out[1].ok;
       var m = STAGES().model(out[0].ok, out[1].ok || []);
       d.moved = prev && prev.model ? STAGES().diff(prev.model, m) : [];
       // A move stays marked for a few seconds, whatever re-reads follow it.
@@ -694,7 +694,10 @@
       lh.appendChild(el('span', 'tc-muted', st.done ? 'Finished work' : st.late ? st.late + ' past their date, worst first' : 'Nothing here is late'));
       list.appendChild(lh);
       var items = m.items[st.key] || [];
-      if (!items.length) list.appendChild(el('p', 'tc-muted ts-none', st.done || !st.late ? 'Nothing here needs anyone.' : 'None of these can be listed here; the full page has them.'));
+      // The stages answered and the records did not: never "nothing here
+      // needs anyone" over a list nobody managed to read.
+      if (!items.length && d.itemsFailed) list.appendChild(el('p', 'tc-muted ts-none', 'These records could not be read just now.'));
+      else if (!items.length) list.appendChild(el('p', 'tc-muted ts-none', st.done || !st.late ? 'Nothing here needs anyone.' : 'None of these can be listed here; the full page has them.'));
       items.forEach(function (it) {
         var row = el('div', 'ts-item' + (it.late ? ' ts-item--late' : ''));
         var top = el('div', 'ts-item-top');

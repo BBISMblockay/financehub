@@ -289,7 +289,7 @@
   .tc-banners { right: 12px; left: 12px; width: auto; bottom: 84px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .tc-swap, .tc-banner, .tc-banner--tick, .tr-seg--flow, .tr-area--reading .tr-dot, .tr-area--ping .tr-dot, .tc-shimmer, .tc-live--on i { animation: none; }
+  .tc-swap, .tc-banner, .tr-seg--flow, .tr-area--reading .tr-dot, .tr-area--ping .tr-dot, .tc-shimmer, .tc-live--on i { animation: none; }
 }
 
 /* Record cards */
@@ -369,6 +369,7 @@
 .tc-banner--out { opacity: 0; transform: translateX(28px); }
 /* The same thing landing again ticks the banner on screen instead of stacking. */
 .tc-banner--tick { animation: tc-btick .4s ease both; }
+@media (prefers-reduced-motion: reduce) { .tc-banner, .tc-banner--tick { animation: none; } }
 @keyframes tc-slin { from { opacity: 0; transform: translateX(28px); } }
 @keyframes tc-btick { 50% { transform: translateX(-4px); border-left-color: var(--bcn-pos); } }
 .tc-banner-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
