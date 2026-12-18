@@ -9,17 +9,14 @@ name: Auto-apply migrations
 # production does not have, and the person holding the window is the only one
 # who knows it is open.
 #
-# This workflow closes it. On a push to main it applies ONLY the migration
-# files that push ADDED, in version order, each in its own transaction, and
-# then deploys ONLY the edge functions that push changed.
+# This workflow closes it. On a push to main it catches up ONLY migrations
+# added since the last successful release, in version order, each in its own
+# transaction, then deploys ONLY the edge functions changed in that range.
 #
 # What it deliberately does not do:
-#   * It never scans supabase/migrations for "what is missing from
-#     schema_migrations". That is what `supabase db push` does, and this repo
-#     has 500+ migration files whose early history was applied before anything
-#     recorded a version -- a scan would re-run them. The set of files comes
-#     from the push's own diff and nothing else, so a file this push did not
-#     add can never be touched, and nothing is ever backfilled.
+#   * It never scans the migration directory for unrecorded history. It only
+#     considers the last successful release's forward diff against main.
+#     Early migrations predating tracking must never be replayed.
 #   * It never re-runs a version already in schema_migrations, so a migration
 #     applied by hand before the merge is reported as skipped and left alone.
 #   * It never deploys a function this push did not change.
@@ -59,6 +56,8 @@ on:
       # still the last successful run's commit, so such a run catches up.
       - 'scripts/apply-new-migrations.mjs'
       - 'scripts/lib/apply-migrations-core.mjs'
+      - 'scripts/pick-migration-base.mjs'
+      - 'scripts/report-release-queue.mjs'
       - 'scripts/deploy-edge-functions.sh'
       - '.github/workflows/auto-apply-migrations.yml'
 
@@ -75,7 +74,9 @@ concurrency:
 
 jobs:
   migrate:
-    runs-on: ubuntu-latest
+    # Use only GitHub-hosted runners. ARM is an opt-in alternate runner
+    # image after the no-write probe; it still shares GitHub's plan limits.
+    runs-on: ${{ vars.SILO_RELEASE_ARM == 'true' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -84,6 +85,11 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+
+      - name: Report time before deployment work
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: node scripts/report-release-queue.mjs
 
       - name: Work out what this push added and changed
         id: changed

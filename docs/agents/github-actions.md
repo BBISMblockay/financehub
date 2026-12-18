@@ -130,3 +130,25 @@ exists the declaration is inert, because `secrets.*` falls back to it.
 Additionally: `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` / `GOOGLE_ADS_DEVELOPER_TOKEN` for Google ad-platform syncs.
 
 ---
+
+## Release runner queue
+
+A green PR is not proof of deployment. Check job assignment before tuning test
+or SQL runtime. On December 17 the earlier Comp Review migration was still
+waiting for a runner while the next run waited for the same release slot; the
+replacement had no job after 31 minutes. Schema and UI can land separately.
+
+In Actions, run **Compare release runner availability** on main. It compares
+time to the first measured step and verifies the release tools on both
+GitHub-hosted images without database credentials. Repeat under normal CI load.
+If ARM starts sooner consistently and the tooling step is green, a repo admin
+can set the Actions repository variable `SILO_RELEASE_ARM=true`. New releases
+then use `ubuntu-24.04-arm`; delete the variable to restore `ubuntu-latest`. Both
+are subject to GitHub's account concurrency limits. This is an alternate
+runner family, not a reserved runner or a way to preempt a queued run. Don't
+attach a persistent self-hosted runner to this public repo.
+
+Production releases still run one at a time and keep the same migration and
+Edge Function safety steps. Inspect the next migration's GitHub step summary
+for time spent before work began. Never start a parallel production apply to
+work around an already running deploy.

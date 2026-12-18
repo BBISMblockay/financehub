@@ -24,6 +24,12 @@ on:
 permissions:
   contents: read
 
+# Read-only checks: the latest revision for each ref is the one that matters.
+# Approval/deploy jobs are unaffected, and one PR cannot cancel another.
+concurrency:
+  group: migration-versions-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   versions:
     runs-on: ubuntu-latest

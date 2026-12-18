@@ -10,6 +10,7 @@ on:
       - 'supabase/post_merge.d/20261217214030_owner_pay_review_letter_benefits.sql'
       - 'supabase/migrations/20261217215614_owner_pay_review_medical_rates.sql'
       - 'supabase/post_merge.d/20261217215614_owner_pay_review_medical_rates.sql'
+      - 'supabase/**/20261217221200_owner_pay_review_benefit_participation.sql'
       - 'supabase/verify_v2_schema.d/private_owner_pay_review.sql'
       - 'scripts/tests/owner-pay-review-database.test.mjs'
       - 'scripts/tests/owner-pay-review-view.test.mjs'
@@ -28,6 +29,7 @@ on:
       - 'supabase/post_merge.d/20261217214030_owner_pay_review_letter_benefits.sql'
       - 'supabase/migrations/20261217215614_owner_pay_review_medical_rates.sql'
       - 'supabase/post_merge.d/20261217215614_owner_pay_review_medical_rates.sql'
+      - 'supabase/**/20261217221200_owner_pay_review_benefit_participation.sql'
       - 'supabase/verify_v2_schema.d/private_owner_pay_review.sql'
       - 'scripts/tests/owner-pay-review-database.test.mjs'
       - 'scripts/tests/owner-pay-review-view.test.mjs'
@@ -38,6 +40,12 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+# Read-only checks: the latest revision for each ref is the one that matters.
+# Approval/deploy jobs are unaffected, and one PR cannot cancel another.
+concurrency:
+  group: owner-pay-review-tests-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   review:
     runs-on: ubuntu-latest
