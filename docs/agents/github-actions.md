@@ -148,6 +148,11 @@ are subject to GitHub's account concurrency limits. This is an alternate
 runner family, not a reserved runner or a way to preempt a queued run. Don't
 attach a persistent self-hosted runner to this public repo.
 
+Production releases still run one at a time and keep the same migration and
+Edge Function safety steps. Inspect the next migration's GitHub step summary
+for time spent before work began. Never start a parallel production apply to
+work around an already running deploy.
+
 ### A merged branch keeps its slots
 
 GitHub does not cancel a branch's queued or running workflow runs when its pull
@@ -168,8 +173,3 @@ A row that answers `409 Cannot cancel a workflow run that has not been queued
 yet` is a ghost -- it holds no job and never will (this repo carries three, from
 August and December manual dispatches). It inflates the Actions page's count and
 consumes nothing. Don't chase it.
-
-Production releases still run one at a time and keep the same migration and
-Edge Function safety steps. Inspect the next migration's GitHub step summary
-for time spent before work began. Never start a parallel production apply to
-work around an already running deploy.

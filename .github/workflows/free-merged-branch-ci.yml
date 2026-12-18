@@ -13,7 +13,14 @@
 #     and a pull request merging INTO main must not clear them.
 #   * It never touches a fork's branch, whose runs are not ours to cancel (and
 #     where `actions: write` is not granted anyway).
-#   * It never cancels itself.
+#   * It never cancels itself, and never a run somebody started by hand: a
+#     dispatched backfill killed mid-write leaves the partial state the sync
+#     scripts warn about.
+#   * It does nothing while another pull request is still open on the same
+#     branch, whose checks those runs are.
+#   * It runs main's copy of the script, never the pull request's: this job
+#     holds `actions: write`, and a branch that edited the script must not get
+#     that edit executed with it the moment the branch closes.
 #
 # A pull request CLOSED without merging gets the same treatment on purpose:
 # nobody is waiting on CI for work that was abandoned.
@@ -28,7 +35,9 @@ permissions:
   actions: write
 
 concurrency:
-  group: free-merged-branch-ci-${{ github.event.pull_request.number }}
+  # Keyed on the BRANCH, not the pull request: two pull requests on one head
+  # branch closing together would otherwise each cancel the other's run.
+  group: free-merged-branch-ci-${{ github.event.pull_request.head.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -42,10 +51,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # main's script, never the closed branch's own.
+          ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
       - name: Cancel the closed branch's runs
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
