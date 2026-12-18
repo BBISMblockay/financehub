@@ -1782,6 +1782,11 @@
     var row = entry.rows[0];
     var box = el('div', 'tc-focus-story');
     box.setAttribute('data-check', entry.check.check_key);
+    if (S.preview) {
+      var back = ghost('← Needs your attention', function () { go('story', null); });
+      back.classList.add('tc-beacon-story-back');
+      box.appendChild(back);
+    }
     var k = areaOf(entry);
     var words = (k === '_other' ? '' : areaLabel(k) + ' · ') + entry.check.title;
     if (list[0] === entry) { var fu = followPart(); if (fu) box.appendChild(fu); }
@@ -1799,7 +1804,7 @@
     var d = decisionState(entry);
     if (d && !d.holds) box.appendChild(el('div', 'tc-reopened', 'Reopened: this has moved since it was left on ' + dayLabel(d.mark.created_at) + '.'));
     var top = el('div', 'tc-focus-top');
-    top.appendChild(headline(row.headline, row.forecast || null));
+    top.appendChild(headline(beaconStoryHeadline(entry), row.forecast || null));
     var hero = recordsOf(row).map(function (r) { return S.cards[r.type + '|' + r.key]; })
       .filter(function (x) { return x && typeof x.image_url === 'string' && IMG_OK.test(x.image_url); })[0];
     if (hero) {
@@ -2723,6 +2728,49 @@
     b.classList.toggle('tc-breaks--weak', !breaks);
   }
 
+  function beaconLanding() {
+    return S.preview && S.mode === 'story' && !S.cur && !S.drill;
+  }
+
+  function beaconStoryHeadline(entry) {
+    var copy = entry.rows[0].headline;
+    if (S.preview && entry.check.check_key === 'cash.below_bills' && typeof copy === 'string') {
+      return copy.replace(/^The bank holds /, 'Connected accounts last reported ');
+    }
+    return copy;
+  }
+
+  function focusBeaconLanding(list, pending, broke, total) {
+    var pane = el('section', 'tc-beacon-landing');
+    pane.setAttribute('aria-labelledby', 'tc-beacon-attention');
+    var title = el('h2', null, 'Needs your attention');
+    title.id = 'tc-beacon-attention';
+    pane.appendChild(title);
+    if (!list.length) {
+      pane.appendChild(el('p', 'tc-muted', pending ? 'Checking what needs you…'
+        : broke && broke === total ? 'SILO couldn’t read these checks.'
+        : 'Nothing needs your attention right now.'));
+    } else {
+      var queue = el('ul', 'tc-beacon-queue');
+      list.forEach(function (entry) {
+        var item = el('li');
+        var area = areaOf(entry);
+        var row = el('button', 'tc-beacon-queue-row');
+        row.type = 'button';
+        row.appendChild(el('span', 'tc-beacon-queue-area', area === '_other' ? entry.check.title : areaLabel(area)));
+        row.appendChild(el('span', 'tc-beacon-queue-title', beaconStoryHeadline(entry) || entry.check.title));
+        var arrow = el('span', 'tc-beacon-queue-arrow', '→');
+        arrow.setAttribute('aria-hidden', 'true');
+        row.appendChild(arrow);
+        row.addEventListener('click', function () { go('story', entry.check.check_key); });
+        item.appendChild(row);
+        queue.appendChild(item);
+      });
+      pane.appendChild(queue);
+    }
+    return pane;
+  }
+
   function render() {
     if (!S.root) return;
     var stage = S.root.querySelector('[data-stage]');
@@ -2770,8 +2818,21 @@
         || (S.mode === 'review' && S.review?.root && edited.contains(S.review.root))
         || (S.mode === 'native-work' && edited.contains(S.nativeWork?.root)))) return;
 
+    if (S.preview && S.mode === 'story' && S.cur && !pending &&
+        !list.some(function (entry) { return entry.check.check_key === S.cur; })) {
+      S.cur = null;
+      S.drill = null;
+    }
+    var landing = beaconLanding();
+    if (S.preview) {
+      var bottom = S.root.querySelector('.tc-bottom');
+      S.root.classList.toggle('tc-beacon-at-home', landing);
+      if (landing && bottom && bottom.nextElementSibling !== stage) S.root.insertBefore(bottom, stage);
+      if (!landing && bottom && S.root.lastElementChild !== bottom && bottom.nextElementSibling === stage) stage.after(bottom);
+    }
     var id, node;
-    if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
+    if (landing) { id = 'beacon-home'; node = focusBeaconLanding(list, pending, broke, all.length); }
+    else if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
     else if (S.mode === 'ask' && S.ask) { id = 'ask:' + S.ask.at + ':' + S.ask.phase; node = focusAsk(S.ask); }
     else if (S.mode === 'kept') { id = 'kept:' + S.keptSel; node = focusKept(S.keptSel); }
     else if (S.mode === 'private-build' && S.privateBuild) { id = 'build:' + S.privateBuild.key; node = focusPrivateBuild(); }
@@ -4587,9 +4648,9 @@
       if (handleActionChoiceKey(ev)) return;
       var t = ev.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
-      if (ev.key === 'ArrowRight' && S.mode === 'story') step(1);
-      else if (ev.key === 'ArrowLeft' && S.mode === 'story') step(-1);
-      else if (ev.key === 'Escape' && S.mode !== 'story') go('story', null);
+      if (ev.key === 'ArrowRight' && S.mode === 'story' && !beaconLanding()) step(1);
+      else if (ev.key === 'ArrowLeft' && S.mode === 'story' && !beaconLanding()) step(-1);
+      else if (ev.key === 'Escape' && (S.mode !== 'story' || (S.preview && S.cur))) go('story', null);
       else if (ev.key === 'Enter' && (t === document.body || !t)) {
         var p = S.root.querySelector('[data-head] [data-primary]');
         if (p && !p.hasAttribute('data-explicit-confirmation')) { ev.preventDefault(); p.click(); }
@@ -4688,7 +4749,7 @@
     try { seen = Number(localStorage.getItem(prepSeenKey())) || 0; } catch (e) { seen = 0; }
     var fresh = S.prep.filter(function (w) { return new Date(w.created_at).getTime() > seen; })[0];
     try { localStorage.setItem(prepSeenKey(), String(Date.now())); } catch (e) { /* this visit */ }
-    if (fresh && S.mode === 'story' && !S.cur) go('prep', fresh.id);
+    if (fresh && !S.preview && S.mode === 'story' && !S.cur) go('prep', fresh.id);
     // Outcomes arrive later than the press (a ship date, a status someone
     // else changes), so the page reads again every five minutes -- never
     // while the tab is hidden, and never on top of a read already running.

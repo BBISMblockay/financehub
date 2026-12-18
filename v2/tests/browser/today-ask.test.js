@@ -969,7 +969,18 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       [availability]:()=>[{value:'ready',label:'Ready'}]
     },edge:{'silo-action-run':{body:{ok:true,action:{id:'artwork-review',kind:'record_write',value:'ready',value_label:'Ready',
       records:[{record:'Update artwork',now:'Checking'}]}}}}});
+    const attention = context.getByRole('region',{name:'Needs your attention'});
+    await attention.waitFor();
+    R.eq(await context.getByText('Update artwork',{exact:true}).count(),0,'landing does not open story evidence');
+    R.ok('landing composer precedes the attention list in the same page',await context.evaluate(() => {
+      const form=document.querySelector('.tc-cmd');
+      const attention=document.querySelector('.tc-beacon-landing');
+      return document.querySelectorAll('.tc-cmd').length===1 &&
+        !!(form.compareDocumentPosition(attention) & Node.DOCUMENT_POSITION_FOLLOWING);
+    }));
+    await attention.getByRole('button',{name:/Artwork needs a review/}).click();
     await context.getByText('Update artwork',{exact:true}).waitFor();
+    R.eq(await attention.count(),0,'selecting attention opens the native story in place');
     await askIt(context,what);
     const choice=context.getByRole('button',{name:'Review: Move the task · Update artwork',exact:true});
     await choice.waitFor();

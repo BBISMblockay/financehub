@@ -5,8 +5,11 @@ import { createPurchaseStepReview } from '../../v2/beacon-purchase-step-review.m
 
 const source = readFileSync(new URL('../../v2/today-canvas.js', import.meta.url), 'utf8');
 const actions = source.slice(source.indexOf('  // Bind the exact PO'), source.indexOf('  async function mark(entry'));
+const receipt = source.slice(source.indexOf('  function captureBeaconApprovalScope'), source.indexOf('  function reconcileBeaconCard'));
+const actionIdPattern = source.match(/^  var BEACON_ACTION_ID = .*;$/m)?.[0];
+assert.ok(receipt && actionIdPattern, 'the production receipt and scope helpers must be present');
 const compiled = new Function('S','callRun','render','loadModule','mark','refresh','verb',
-  actions.replace("import('./beacon-purchase-step-review.mjs')", 'loadModule()') + 'return {prepare,approve};');
+  actionIdPattern + '\n' + receipt + '\n' + actions.replace("import('./beacon-purchase-step-review.mjs')", 'loadModule()') + 'return {prepare,approve};');
 const company = 'b3edb49b-a8ef-4bf6-860a-fd8738efbc49';
 const id = 'f6642ca0-f67d-46e9-8643-d0c64e4cff70';
 const cardId = 'b9cbc0a5-6d8c-4645-801c-4b5ae5135a74';
@@ -26,7 +29,7 @@ function setup({ ambiguous = false } = {}) {
   } };
   const callRun = async (body) => {
     calls.push(body);
-    if (body.action_id) return {ok:true,out:{message:'Changed'}};
+    if (body.action_id) return {ok:true,out:{ok:true,action_id:cardId,status:'done',outcome:'ok',records:1,changed_records:1,per_record:[{record:'PO-200',value:'In Transit',changed:true}]}};
     return {ok:true,out:body.inputs.value ? {ok:true,action:{id:cardId,kind:'record_write',capability:'set_po_status',
       value:body.inputs.value,records:[{ record:'PO-200' }]}} :
       {ok:true,capability:'set_po_status',target:id,what:'PO-200',
@@ -48,6 +51,8 @@ test('Beacon prepares only exact current PO, renders a native card and approves 
   await f.approve(offer);
   assert.deepEqual(f.calls[2],{action_id:cardId});
   assert.deepEqual(f.events,['watch','refresh']);
+  assert.equal(f.S.drafts[offer.key].state,'done');
+  assert.match(f.S.drafts[offer.key].message,/Changed PO-200 to In Transit/);
   assert.match(source,/box\.appendChild\(draftSheet\(dr\.action\)\);/);
   assert.match(source,/isPurchaseStep\(offer\)\)\) p\.setAttribute\('data-explicit-confirmation'/);
 });
@@ -63,7 +68,7 @@ test('Workspace switch after a proposed card prevents the old card from running'
   await f.prepare(offer,{value:'In Transit'});
   f.moveWorkspace();
   await f.approve(offer);
-  assert.equal(f.S.drafts[offer.key].state,'failed');
+  assert.equal(f.S.drafts[offer.key].state,'unconfirmed');
   assert.equal(f.calls.length,2);
   assert.deepEqual(f.events,[]);
 });
