@@ -2689,7 +2689,10 @@
     // The split between the ring and the work moves with what is shown: a
     // story's evidence takes room from the ring, a hand-off gives it back.
     stage.setAttribute('data-weight', /^(gap|empty)/.test(id) ? 'map' : /^area:/.test(id) ? 'even' : 'work');
-    var keepScroll = head.firstChild && head.getAttribute('data-id') === id ? head.scrollTop : 0;
+    var priorId = head.getAttribute('data-id') || '';
+    var askKey = S.preview && S.mode === 'ask' && S.ask ? 'ask:' + S.ask.at + ':' : '';
+    var sameAsk = askKey && priorId.indexOf(askKey) === 0;
+    var keepScroll = head.firstChild && (priorId === id || sameAsk) ? head.scrollTop : 0;
     head.textContent = '';
     if (S.lastId !== id) node.classList.add('tc-swap');
     S.lastId = id;
@@ -2698,6 +2701,15 @@
     fitRows(head);
     fitViz(head);
     if (keepScroll) head.scrollTop = keepScroll;
+    if (askKey && !sameAsk) {
+      var newest = node.querySelector('[data-current-question]');
+      if (newest) window.requestAnimationFrame(function () {
+        var current = head.querySelector('[data-current-question]');
+        if (current && (head.getAttribute('data-id') || '').indexOf(askKey) === 0) {
+          current.scrollIntoView({ block: 'start', inline: 'nearest' });
+        }
+      });
+    }
     var foot = stage.querySelector('[data-rest]');
     foot.textContent = '';
     var since = sinceChips();
@@ -3152,12 +3164,38 @@
     good.forEach(function (i) { if (queries[i]) work.appendChild(el('pre', null, queries[i])); });
     return work;
   }
+  function beaconTranscript(previous, A) {
+    var thread = el('section', 'tc-ask-thread');
+    thread.setAttribute('aria-label', 'Previous messages');
+    previous.forEach(function (m, i) {
+      var reply = previous[i + 1];
+      if (m.role !== 'user' || !reply || reply.role !== 'assistant') return;
+      var turn = el('section', 'tc-ask-turn');
+      turn.appendChild(el('h3', 'tc-ask-prior-question', m.content));
+      var body = el('article', 'tc-beacon-answer tc-prior-answer');
+      if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(body, reply.content);
+      else body.textContent = A.plain(reply.content);
+      if (reply.content.length >= 4000) body.appendChild(el('p', 'tc-muted', 'Earlier answers are kept up to 4,000 characters.'));
+      turn.appendChild(body);
+      thread.appendChild(turn);
+    });
+    return thread;
+  }
+  function wantsMcpSetup(question) {
+    return /\bmcp\b/i.test(question) ||
+      /\b(?:connect|set up|add|install|reconnect)\b.{0,60}\b(?:connector|integration|tool|app|server|slack|linear|jira|asana|notion|gmail)\b/i.test(question);
+  }
   function focusAsk(a) {
     var A = ASK();
     var box = el('div', 'tc-focus-ask');
     box.setAttribute('data-ask', a.phase);
     box.appendChild(back());
+    if (S.preview && a.previous && a.previous.length) {
+      var thread = beaconTranscript(a.previous, A);
+      if (thread.children.length) box.appendChild(thread);
+    }
     var c = ctx('ask', 'You asked “' + (a.q.length > 90 ? a.q.slice(0, 89) + '…' : a.q) + '”');
+    if (S.preview && a.previous && a.previous.length) c.setAttribute('data-current-question', '');
     box.appendChild(c);
     var row = el('div', 'tc-row');
     if (a.phase === 'reading') {
@@ -3194,37 +3232,15 @@
       if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(answer, a.res.answer);
       else answer.textContent = a.res.answer;
       main.appendChild(answer);
-      if (a.previous && a.previous.length) {
-        var earlier = el('details', 'tc-more tc-ask-earlier');
-        var earlierLabel = el('summary');
-        earlier.appendChild(earlierLabel);
-        var opened = a.historyOpen || (a.historyOpen = { list: false, turns: Object.create(null) });
-        earlier.open = opened.list;
-        earlier.addEventListener('toggle', function () { opened.list = earlier.open; });
-        var pairs = 0;
-        a.previous.forEach(function (m, i) {
-          var reply = a.previous[i + 1];
-          if (m.role !== 'user' || !reply || reply.role !== 'assistant') return;
-          var turn = el('details', 'tc-ask-turn');
-          turn.appendChild(el('summary', null, m.content));
-          var body = el('article', 'tc-beacon-answer tc-prior-answer');
-          turn.appendChild(body);
-          function showPrior() {
-            if (!turn.open || body.hasChildNodes()) return;
-            if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(body, reply.content);
-            else body.textContent = A.plain(reply.content);
-            if (reply.content.length >= 4000) body.appendChild(el('p', 'tc-muted', 'Earlier answers are kept up to 4,000 characters.'));
-          }
-          turn.open = !!opened.turns[i];
-          showPrior();
-          turn.addEventListener('toggle', function () { opened.turns[i] = turn.open; showPrior(); });
-          earlier.appendChild(turn);
-          pairs++;
-        });
-        if (pairs) {
-          earlierLabel.textContent = 'Earlier in this conversation (' + pairs + ')';
-          main.appendChild(earlier);
-        }
+      if (wantsMcpSetup(a.q)) {
+        var help = el('div', 'tc-ask-tool-setup');
+        help.appendChild(el('p', null, 'Choose an app in Tools or add your own server. Sign in and choose what SILO can use there. Don’t paste credentials into chat.'));
+        var setup = el('a', 'bcn-btn bcn-btn--ghost', 'Open Tools setup');
+        setup.href = '/v2/silo-chat.html?tools=1';
+        setup.target = '_blank';
+        setup.rel = 'noopener noreferrer';
+        help.appendChild(setup);
+        main.appendChild(help);
       }
     } else box.appendChild(headline(parts.lead || 'SILO answered.', parts.rest[0] && parts.rest[0].length < 220 ? parts.rest[0] : null));
     if (a.restored) {
