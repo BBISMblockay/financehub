@@ -1,0 +1,161 @@
+/* Beacon prepares an unsaved, typed handoff. The destination owns validation
+ * and saving. Never transmit form values to another page or execute an action. */
+(function (global) {
+  'use strict';
+  const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+  const weekday = ['', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+  const plain = (v, n) => typeof v === 'string' ? v.trim().slice(0, n) : '';
+  const quantity = (v) => typeof v === 'number' && Number.isSafeInteger(v) && v > 0 && v <= 100000000 ? String(v) : '';
+  const cost = (v) => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= 100000000 ? String(v) : '';
+  const reportId = (v) => typeof v === 'string' && UUID.test(v) ? v : '';
+  const currency = (v) => typeof v === 'string' && /^[A-Z]{3}$/.test(v) ? v : '';
+
+  const catalog = Object.freeze({
+    purchase_order_draft: Object.freeze({
+      title: 'Purchase order draft',
+      description: 'Work out the order here. Nothing has been saved or sent.',
+      route: '/v2/po-builder.html',
+      routeLabel: 'Open PO Builder',
+      boundary: 'This preview does not create a PO. Review and enter these values in PO Builder to save.',
+      fields: [
+        ['sku', 'SKU', 'text', 100, true],
+        ['supplier', 'Factory or supplier', 'text', 120, true],
+        ['quantity', 'Quantity', 'number', null, true, '1', '1'],
+        ['unitCost', 'Unit cost', 'number', null, true, '0', 'any'],
+        ['currency', 'Currency', 'text', 3, true]
+      ],
+      read(source) {
+        const p = source.purchaseOrder || {};
+        return { sku: plain(p.sku, 100), supplier: plain(p.supplier, 120), quantity: quantity(p.quantity),
+          unitCost: cost(p.unitCost), currency: currency(p.currency) };
+      }
+    }),
+    report_schedule_preview: Object.freeze({
+      title: 'Report schedule preview',
+      description: 'Choose when the report should run. This preview hasn’t activated a schedule and won’t send email.',
+      route: '/v3/dashboard.html',
+      routeLabel: 'Open saved report',
+      boundary: 'Review recipients and confirm delivery in the report’s scheduling controls. Preview settings are not saved there.',
+      fields: [
+        ['weekday', 'Weekly on', 'select', null, true],
+        ['time', 'Time', 'time', null, true],
+        ['timezone', 'Time zone', 'text', 80, true]
+      ],
+      read(source) {
+        return { weekday: '', time: '', timezone: plain(source.timezone, 80) };
+      }
+    })
+  });
+
+  function prepare(id, context) {
+    if (!Object.prototype.hasOwnProperty.call(catalog, id)) return null;
+    const cap = catalog[id];
+    const source = context || {};
+    const schedule = id === 'report_schedule_preview';
+    return {
+      id,
+      reportId: schedule ? reportId(source.reportId) : '',
+      reportTitle: schedule && reportId(source.reportId) ? plain(source.reportTitle, 140) : '',
+      values: cap.read(source)
+    };
+  }
+
+  function match(question, context) {
+    if (typeof question !== 'string' || question.length > 220) return null;
+    const q = question.trim().toLowerCase().replace(/[’]/g, "'").replace(/[.!?]+$/, '').trim();
+    const request = /^(?:(?:can|could|would|will) you\s+|please\s+)?/;
+    const bare = q.replace(request, '');
+    // Exact opt-in phrasing only. Do not intercept sending, ordinary reads,
+    // combined requests or the existing 'Every Monday' scheduling path.
+    if (/^(?:draft (?:me )?(?:a |the )?(?:purchase order|po)|(?:create|make|prepare|open) (?:me )?(?:a |the )?(?:draft (?:purchase order|po)|(?:purchase order|po) draft))(?: (?:from (?:this|that|the (?:current )?calculator)|for (?:this|that)))?$/.test(bare)) {
+      return prepare('purchase_order_draft', context);
+    }
+    if (/^(?:preview (?:the |a )?(?:report schedule|schedule for (?:this|the) report)|prepare (?:a |the )?report schedule (?:preview|draft)|prepare (?:a |the )?(?:preview|draft) (?:report schedule|schedule for (?:this|the) report))$/.test(bare)) {
+      return prepare('report_schedule_preview', context);
+    }
+    return null;
+  }
+
+  function mount(host, draft, options) {
+    if (!host || !draft || !Object.prototype.hasOwnProperty.call(catalog, draft.id)) return null;
+    const cap = catalog[draft.id];
+    const d = host.ownerDocument;
+    const opts = options || {};
+    const schedule = draft.id === 'report_schedule_preview';
+    const report = schedule ? reportId(draft.reportId) : '';
+    const initial = draft.values || {};
+    const node = (tag, text, cls) => {
+      const n = d.createElement(tag);
+      if (text != null) n.textContent = text;
+      if (cls) n.className = cls;
+      return n;
+    };
+    const section = node('section', null, 'tc-sheet tc-native-work');
+    section.setAttribute('aria-label', cap.title);
+    section.setAttribute('data-native-work', draft.id);
+    section.append(
+      node('div', 'Private preview', 'tc-muted'),
+      node('h2', cap.title, 'tc-headline'),
+      node('p', cap.description)
+    );
+    if (schedule) section.appendChild(node('p', report
+      ? 'Saved report: ' + (plain(draft.reportTitle, 140) || 'Selected report')
+      : 'No saved report is selected. Save or open the intended report before enabling delivery.'));
+    const fields = node('div', null, 'tc-tracker-controls');
+    const inputs = [];
+    for (const [key, caption, type, max, required, min, step] of cap.fields) {
+      const label = node('label', caption);
+      const input = node(type === 'select' ? 'select' : 'input');
+      if (type === 'select') for (const [i, name] of weekday.entries()) {
+        const option = node('option', name || 'Choose a day');
+        option.value = i ? String(i) : '';
+        input.appendChild(option);
+      }
+      if (type !== 'select') input.type = type;
+      if (max) input.maxLength = max;
+      if (key === 'currency') { input.pattern = '[A-Z]{3}'; input.placeholder = 'e.g. USD'; }
+      if (key === 'timezone') input.placeholder = 'e.g. America/Los_Angeles';
+      if (min) input.min = min;
+      if (step) input.step = step;
+      input.value = plain(initial[key], max || 80);
+      input.name = key;
+      if (required) input.required = true;
+      label.appendChild(input);
+      fields.appendChild(label);
+      inputs.push({ input, caption });
+    }
+    section.appendChild(fields);
+    const missing = node('p', '', 'tc-muted');
+    missing.setAttribute('aria-live', 'polite');
+    function showMissing() {
+      const blanks = inputs.filter(({ input }) => !input.value.trim() || (input.validity && !input.validity.valid));
+      missing.textContent = blanks.length ? 'Still needed: ' + blanks.map((x) => x.caption).join(', ') + '.'
+        : 'Preview is ready for you to review. Nothing has been saved.';
+    }
+    for (const { input } of inputs) {
+      input.addEventListener('input', showMissing);
+      input.addEventListener('change', showMissing);
+    }
+    showMissing();
+    section.append(missing, node('p', cap.boundary, 'tc-muted'));
+    const actions = node('div', null, 'tc-row');
+    if (!schedule || report) {
+      const a = node('a', cap.routeLabel + ' (new tab)', 'bcn-btn bcn-btn--ghost');
+      a.href = cap.route + (report ? '?report=' + encodeURIComponent(report) : '');
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      actions.appendChild(a);
+    }
+    if (typeof opts.onClose === 'function') {
+      const close = node('button', 'Close preview', 'bcn-btn bcn-btn--ghost');
+      close.type = 'button';
+      close.addEventListener('click', opts.onClose);
+      actions.appendChild(close);
+    }
+    if (actions.childNodes.length) section.appendChild(actions);
+    host.appendChild(section);
+    return section;
+  }
+
+  global.SiloBeaconNativeWork = Object.freeze({ match, prepare, mount });
+})(window);

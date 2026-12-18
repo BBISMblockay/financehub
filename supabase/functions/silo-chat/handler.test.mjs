@@ -120,6 +120,8 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     .replace("from './schema-map-lib.mjs';", `from ${JSON.stringify(SCHEMA_MAP_LIB_URL)};`)
     .replace("} from './connections-lib.mjs';", `} from ${JSON.stringify(CONNECTIONS_LIB_URL)};`)
     .replace("from './action-intent-lib.mjs';", `from ${JSON.stringify(ACTION_INTENT_LIB_URL)};`)
+    .replace("from '../_shared/native-capability-catalog.mjs';",
+      `from ${JSON.stringify(pathToFileURL(join(HERE, '../_shared/native-capability-catalog.mjs')).href)};`)
     // CATCH-ALL, and the reason this exists: every local import above is
     // rewritten by name, so adding ONE new `./x-lib.mjs` import to index.ts
     // turned this suite red on a resolver error 40 lines from its cause
@@ -2143,6 +2145,15 @@ await test('an ordinary sales question carries the core only, and no concept too
   assert(sys.includes('WHEN YOU SIMPLIFY, THE QUALIFIERS ARE PART OF THE ANSWER'), 'core simplify rule missing');
   for (const t of CONCEPT_TOOL_NAMES) assert(!toolNamesOf(model.sent).includes(t), `${t} was sent`);
   eq(auditRow(client).diagnostics.context.guidance_modules, [], 'recorded guidance modules');
+});
+
+await test('a native PO-draft question offers PO Builder without adding a write tool or creating a card', async () => {
+  const model = installModel([say('Open PO Builder.')]);
+  await ask(convo('Can you create a draft PO from that?'));
+  const sys = systemOf(model.sent);
+  assert(sys.includes('https://get-silo.com/v2/po-builder.html'), 'native handoff missing');
+  assert(sys.includes('not the approval card for emailing an existing PO'), 'draft and send collapsed');
+  assert(!toolNamesOf(model.sent).some(name => /create_po|save_po/i.test(name)), 'write tool widened');
 });
 
 await test('an SEO question carries the SEO guidance and records it', async () => {

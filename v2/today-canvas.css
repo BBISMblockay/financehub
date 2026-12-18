@@ -946,7 +946,7 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
 
 /* A way back into work, not a stack of unrelated options. */
 .tc-workflows-dialog { width:min(680px,calc(100vw - 24px)); max-height:85dvh; overflow:auto; }
-.tc-workflow-intro { color:var(--bcn-muted); margin:0 0 18px; }
+.tc-workflow-intro { color:var(--bcn-ink-3); margin:0 0 18px; }
 .tc-workflow-nav { display:flex; gap:12px; flex-wrap:wrap; border-bottom:1px solid var(--bcn-border); }
 .tc-workflow-nav .bcn-btn { border:0; border-bottom:2px solid transparent; border-radius:0; background:transparent; }
 .tc-workflow-nav .bcn-btn[aria-pressed="true"] { border-bottom-color:var(--bcn-accent); color:var(--bcn-accent); font-weight:650; }

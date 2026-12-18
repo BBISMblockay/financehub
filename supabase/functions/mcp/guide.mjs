@@ -52,6 +52,8 @@
  * This file adds no authority and reads nothing. It is text.
  */
 
+import { listNativeCapabilityGuidance } from '../_shared/native-capability-catalog.mjs';
+
 export const GUIDE_VERSION = '2026-11-05b';
 
 /* ── The rules, for the system prompt ───────────────────────────────────────
@@ -553,5 +555,7 @@ export function buildGuide() {
     glossary: GLOSSARY,
     reports: Object.entries(REPORT_NOTES).map(([id, r]) => ({ id, ...r })),
     where_in_silo: WHERE_IN_SILO,
+    native_operations: listNativeCapabilityGuidance(),
+    native_operations_note: 'Navigation only; native UI controls enforce access. This does not enable MCP tools.',
   };
 }

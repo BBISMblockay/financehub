@@ -2657,17 +2657,19 @@
     }
     if (hold) return;
     // Never move an active editor out of the DOM during background reads.
-    var edited = head.querySelector('[data-canvas-build]:focus-within, [data-report-rename]:focus-within, [data-canvas-review]:focus-within');
+    var edited = head.querySelector('[data-canvas-build]:focus-within, [data-report-rename]:focus-within, [data-canvas-review]:focus-within, [data-native-work]:focus-within');
     if (edited && ((S.mode === 'ask' && S.ask?.editorRoot && edited.contains(S.ask.editorRoot))
         || (S.mode === 'private-build' && S.privateBuild?.editorRoot && edited.contains(S.privateBuild.editorRoot))
         || (S.mode === 'kept' && edited.dataset.reportRename === S.keptSel)
-        || (S.mode === 'review' && S.review?.root && edited.contains(S.review.root)))) return;
+        || (S.mode === 'review' && S.review?.root && edited.contains(S.review.root))
+        || (S.mode === 'native-work' && edited.contains(S.nativeWork?.root)))) return;
 
     var id, node;
     if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
     else if (S.mode === 'ask' && S.ask) { id = 'ask:' + S.ask.at + ':' + S.ask.phase; node = focusAsk(S.ask); }
     else if (S.mode === 'kept') { id = 'kept:' + S.keptSel; node = focusKept(S.keptSel); }
     else if (S.mode === 'private-build' && S.privateBuild) { id = 'build:' + S.privateBuild.key; node = focusPrivateBuild(); }
+    else if (S.mode === 'native-work' && S.nativeWork) { id = 'native:' + S.nativeWork.key; node = focusNativeWork(); }
     else if (S.mode === 'review' && S.review) { id = 'review:' + S.review.artifact.id; node = focusReview(); }
     else if (S.mode === 'prep') { id = 'prep:' + S.prepSel; node = focusPrep(prepById(S.prepSel)); }
     else if (S.mode === 'area') { id = 'area:' + S.focus; node = focusArea(S.focus); }
@@ -2886,7 +2888,14 @@
       trigger.setAttribute('data-build-schedule', '');
       actions.appendChild(trigger);
     }
-    if (state.editorRoot) { host.appendChild(state.editorRoot); showSchedule(); return; }
+    if (state.editorRoot) {
+      host.appendChild(state.editorRoot);
+      showSchedule();
+      S.activeArtifact = state;
+      return;
+    }
+    state.artifact = artifact;
+    if (!state.key) state.key = window.crypto.randomUUID();
     var current = state.saved.tracker || artifact;
     if (!state.artifactDraftId && !current.id) state.artifactDraftId = window.crypto.randomUUID();
     state.editorRoot = window.SiloBeaconTrackers.mount(host, S.db, S.company.id, S.userId, current, function (saved) {
@@ -2899,6 +2908,7 @@
       onRevise: reviseArtifact,
       onClose: onClose
     });
+    if (state.editorRoot) S.activeArtifact = state;
     showSchedule();
   }
   function openReview(artifact, onBack) {
@@ -2914,7 +2924,10 @@
     return box;
   }
   function openPrivateBuild(artifact) {
-    S.privateBuild = { key: artifact.id || window.crypto.randomUUID(), artifact: artifact, saved: {} };
+    var active = S.activeArtifact;
+    var activeId = active && (active.saved.tracker?.id || active.artifact?.id || active.artifactRevision?.rowRef?.id);
+    S.privateBuild = artifact.id && activeId === artifact.id ? active
+      : { key: artifact.id || window.crypto.randomUUID(), artifact: artifact, saved: {} };
     go('private-build', null);
   }
   function focusPrivateBuild() {
@@ -2929,6 +2942,74 @@
   function reviseArtifact(q, context, rowRef, draftId) {
     ask(q, { context: context, rowRef: rowRef, draftId: draftId });
   }
+  // Bind explicit builder commands to the in-memory editor, not the last text
+  // answer. Ordinary operational requests keep the normal permissioned lane.
+  function canvasArtifactIntent(q, state, visible) {
+    if (!state || !window.SiloBeaconTrackers) return '';
+    var text = q.toLowerCase().trim().replace(/[.!?]+$/, '').replace(/\s+/g, ' ');
+    var kind = window.SiloBeaconTrackers.kindOf(state.artifact);
+    var kindLabel = window.SiloBeaconTrackers.kindLabel(state.artifact).toLowerCase();
+    var aliases = [kindLabel, 'draft', 'private draft', 'build', 'private build'];
+    if (kind === 'what_if') aliases.push('calculator', 'what if calculator', 'what-if');
+    var open = text.match(/^(?:please )?(?:open|re-?open|show)(?: me)? (?:(?:the|my|this|that|last) )?(.+)$/);
+    if (open && aliases.indexOf(open[1]) !== -1) return 'open';
+    if (!/^(?:please )?(?:add|change|edit|update|revise|replace|remove|adjust|rename|set|include|rewrite)\b/.test(text)) return '';
+    if (/[;!?]|\.\s|\b(and then|then|send|email|approve|post|publish|submit|pay|schedule|cancel|refund|create|po|purchase order|invoice|vendor bill|shipment|customer order)\b/.test(text)) return '';
+    var target = text.match(/\b(?:in|on|to|from|of|update|revise|edit|rename|change) (?:this|that|my|the) ([a-z][a-z -]*?)(?= (?:to|with|so|by|using|and|at) |$)/g) || [];
+    if (target.some(function (x) {
+      return aliases.indexOf(x.replace(/^[\w-]+ (?:this|that|my|the) /, '')) !== -1;
+    })) return 'revise';
+    if (visible && kind === 'what_if' && /^(?:please )?(?:add|include) (?:an? |the )?seasonality(?:$| (?:adjustment|factor|input|section)\b)/.test(text)) return 'revise';
+    if (visible && /^(?:please )?add (?:an? )?(?:[a-z0-9-]+ )?(?:section|assumption|input|note|row|option)(?:$| (?:for|about|called|named|that)\b)/.test(text)) return 'revise';
+    return '';
+  }
+
+  function nativeWorkContext() {
+    if (S.mode === 'kept') {
+      var kept = S.kept.find(function (x) { return x.id === S.keptSel; });
+      return kept?.report_id ? { reportId: kept.report_id, reportTitle: kept.title } : {};
+    }
+    var saved = S.mode === 'ask' && S.ask?.saved;
+    return saved?.reportId ? { reportId: saved.reportId, reportTitle: saved.title } : {};
+  }
+
+  function focusNativeWork() {
+    var state = S.nativeWork;
+    var box = el('div', 'tc-focus-ask tc-private-build');
+    var work = el('div', 'tc-canvas-build');
+    var previous = function () { go(state.from.mode, state.from.key); };
+    box.appendChild(ghost('Back to previous work', previous));
+    if (!state.root) state.root = window.SiloBeaconNativeWork.mount(work, state.draft, { onBack: previous });
+    if (state.root && state.root.parentNode !== work) work.appendChild(state.root);
+    box.appendChild(work);
+    return box;
+  }
+
+  function submitCanvasQuestion(q) {
+    var active = S.preview && S.activeArtifact;
+    var intent = canvasArtifactIntent(q, active, !!active?.editorRoot?.isConnected);
+    if (intent === 'open' || intent === 'revise') {
+      if (intent === 'revise') {
+        var snapshot = window.SiloBeaconTrackers.snapshot(active.editorRoot);
+        if (snapshot) return ask(q, snapshot);
+      }
+      S.privateBuild = active;
+      go('private-build', null);
+      return;
+    }
+    if (S.preview && window.SiloBeaconNativeWork) {
+      var draft = window.SiloBeaconNativeWork.match(q, nativeWorkContext());
+      if (draft) {
+        var keys = { story: S.cur, area: S.focus, gap: S.gap, kept: S.keptSel, prep: S.prepSel };
+        var from = S.mode === 'native-work' ? S.nativeWork.from : { mode: S.mode, key: keys[S.mode] };
+        S.nativeWork = { key: window.crypto.randomUUID(), draft: draft, from: from };
+        go('native-work', null);
+        return;
+      }
+    }
+    ask(q);
+  }
+
   function ask(q, revision) {
     q = String(q || '').trim().slice(0, 900);
     if (!q || !ASK()) return;
@@ -3675,7 +3756,7 @@
     q = String(q || '').toLowerCase().trim();
     var items = palItems().filter(function (it) { return !q || (it.label + ' ' + it.text + ' ' + it.tag).toLowerCase().indexOf(q) >= 0; });
     if (q) items.push({ area: null, label: 'Ask SILO', text: q, meta: '', tag: 'answer', ask: true,
-      run: function () { ask(p.querySelector('input').value); } });
+      run: function () { submitCanvasQuestion(p.querySelector('input').value); } });
     S.palItems = items;
     ul.textContent = '';
     items.slice(0, 40).forEach(function (it, i) {
@@ -4032,7 +4113,7 @@
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
       var v = input.value.trim();
-      if (v) { input.value = ''; input.blur(); ask(v); }
+      if (v) { input.value = ''; input.blur(); submitCanvasQuestion(v); }
     });
     bottom.appendChild(form);
     root.appendChild(bottom);
@@ -4134,6 +4215,9 @@
   }
 
   async function boot(opts) {
+    S.activeArtifact = null;
+    S.privateBuild = null;
+    S.nativeWork = null;
     S.db = opts.db;
     S.company = opts.company;
     S.functionsUrl = String(opts.functionsUrl || '').replace(/\/$/, '');

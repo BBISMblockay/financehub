@@ -46,6 +46,7 @@
     for (const row of data || []) host.appendChild(btn(row.title,() => selected(row)));
   }
 
+  const snapshots = new WeakMap();
   let live = null;
   function open(db, company, user, draft, onSaved, options = {}) {
     if (live?.open || !company || !user) return;
@@ -59,8 +60,7 @@
     return dialog;
   }
 
-  // The host is owned by Beacon’s canvas navigation. Back/revision disposes
-  // this editor; a fresh mount always reads the row passed in by the caller.
+  // Beacon can reattach this node with its unsaved controls intact.
   function mount(host, db, company, user, draft, onSaved, options = {}) {
     if (!host || !company || !user) return null;
     const kind=kindOf(draft);
@@ -137,6 +137,15 @@
         item:clean(r.item.value,140),notes:clean(r.notes.value,300),status:r.state.value
       })).filter(r=>r.item),...(calculator?{calculation:calculator.read()}:{})};
     }
+    function snapshot() {
+      const context=readDraft();
+      if(busy){status.textContent='Wait for the current save before revising.';return null;}
+      if(whatIf && !calculator?.valid()){status.textContent='Correct the calculation inputs before revising.';return null;}
+      if(!context.title || !context.items.length){status.textContent='Add a title and at least one row before revising.';return null;}
+      return {context,rowRef,draftId};
+    }
+    if(inline) snapshots.set(panel,snapshot);
+
     function printDraft() {
       const current=readDraft();
       if (whatIf && !calculator?.valid()) { status.textContent='The calculation needs valid inputs before printing.'; return; }
@@ -366,5 +375,6 @@
     node.append(inputs,results,detail);
     return {node,read,valid:()=>fields.every(({input})=>!input.validity||input.validity.valid)};
   }
-  global.SiloBeaconTrackers={list,open,mount,kindOf,kindLabel:draft=>KINDS[kindOf(draft)]};
+  global.SiloBeaconTrackers={list,open,mount,kindOf,kindLabel:draft=>KINDS[kindOf(draft)],
+    snapshot:node=>snapshots.get(node)?.() || null};
 })(window);

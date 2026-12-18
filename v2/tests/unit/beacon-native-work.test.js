@@ -1,0 +1,89 @@
+'use strict';
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const vm = require('node:vm');
+
+class Element {
+  constructor(tag, doc) {
+    this.tagName = tag;
+    this.ownerDocument = doc;
+    this.childNodes = [];
+    this.attributes = {};
+    this.events = {};
+    this.validity = { valid: true };
+  }
+  append(...nodes) { nodes.forEach((n) => this.appendChild(n)); }
+  appendChild(n) { this.childNodes.push(n); return n; }
+  setAttribute(k, v) { this.attributes[k] = v; }
+  addEventListener(k, fn) { this.events[k] = fn; }
+}
+
+const document = { createElement: (tag) => new Element(tag, document) };
+const window = {};
+const source = readFileSync(join(__dirname, '../../beacon-native-work.js'), 'utf8');
+const deny = () => { throw Error('Preparation must not use network, storage, or navigation.'); };
+vm.runInNewContext(source, { window, fetch: deny, localStorage: { setItem: deny }, location: { assign: deny } });
+const W = window.SiloBeaconNativeWork;
+const descendants = (e) => [e, ...e.childNodes.flatMap(descendants)];
+const find = (e, tag) => descendants(e).find((n) => n.tagName === tag);
+const id = 'cd863e55-9f4c-424b-92ca-1d7191e48955';
+
+test('preparation matches explicit language but not existing actions, writes, or questions', () => {
+  for (const q of ['can you create draft PO from that', 'Draft a purchase order.', 'please open a PO draft for this']) {
+    assert.equal(W.match(q).id, 'purchase_order_draft');
+  }
+  for (const q of ['Preview the report schedule', 'Could you prepare a report schedule draft?']) {
+    assert.equal(W.match(q).id, 'report_schedule_preview');
+  }
+  for (const q of ['send a PO', 'move PO 311 to Delivered', "don't draft a PO", 'draft a PO and email it',
+    'schedule report every Monday', 'schedule this report', 'what is a purchase order?', 'review overdue POs']) {
+    assert.equal(W.match(q), null, q);
+  }
+  assert.equal(W.prepare('__proto__'), null);
+  assert.equal(W.match('draft a PO' + ' '.repeat(220)), null);
+});
+
+test('PO draft keeps missing fields blank and does not consume untyped calculator data', () => {
+  const d = W.match('draft a PO', { quantity: 240, calculator: { stock: 240 }, purchaseOrder: { unitCost: Infinity, quantity: -2, currency: 'javascript:' } });
+  assert.equal(d.values.quantity, '');
+  assert.equal(d.values.unitCost, '');
+  assert.equal(d.values.currency, '');
+  const typed = W.prepare('purchase_order_draft', { purchaseOrder: { sku: 'BB-101', supplier: 'Factory A', quantity: 42, unitCost: 0, currency: 'USD' } });
+  assert.equal(typed.values.quantity, '42');
+  assert.equal(typed.values.unitCost, '0');
+  assert.equal(typed.values.currency, 'USD');
+});
+
+test('PO preview is editable, labels missing fields, and never puts data in the native link', () => {
+  let closed = 0;
+  const host = document.createElement('div');
+  const preview = W.mount(host, W.match('draft a PO'), { onClose: () => closed++ });
+  const input = find(preview, 'input');
+  const status = descendants(preview).find((n) => n.attributes['aria-live'] === 'polite');
+  assert.match(status.textContent, /Still needed: SKU, Factory/);
+  input.value = '<script>never in href</script>';
+  input.events.input();
+  assert.match(status.textContent, /Still needed: Factory/);
+  const anchor = find(preview, 'a');
+  assert.equal(anchor.href, '/v2/po-builder.html');
+  assert.equal(anchor.target, '_blank');
+  assert.equal(anchor.rel, 'noopener noreferrer');
+  assert.equal(find(preview, 'form'), undefined);
+  find(preview, 'button').events.click();
+  assert.equal(closed, 1);
+});
+
+test('report preview does not invent delivery or accept raw URLs or anonymous report IDs', () => {
+  const host = document.createElement('div');
+  const invalid = W.mount(host, W.prepare('report_schedule_preview', { reportId: 'https://wrong.invalid' }));
+  assert.equal(find(invalid, 'a'), undefined);
+  const good = W.prepare('report_schedule_preview', { reportId: id, reportTitle: 'Inventory', timezone: 'America/Los_Angeles' });
+  assert.equal(good.values.weekday, '');
+  assert.equal(good.values.time, '');
+  const saved = W.mount(host, good);
+  assert.equal(find(saved, 'a').href, '/v3/dashboard.html?report=' + id);
+  assert.match(descendants(saved).map((n) => n.textContent).join(' '), /This preview hasn’t activated a schedule/);
+  assert.equal(find(saved, 'button'), undefined);
+});
