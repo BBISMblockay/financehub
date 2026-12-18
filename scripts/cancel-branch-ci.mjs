@@ -16,7 +16,7 @@
  * nothing at all while another pull request is still open on the same branch,
  * whose CI that would be.
  *
- * Run: GH_TOKEN=... BRANCH=... GITHUB_REPOSITORY=owner/repo node scripts/cancel-branch-ci.mjs
+ * Run: GH_TOKEN=... BRANCH=... TARGET_REPO=owner/repo node scripts/cancel-branch-ci.mjs
  */
 
 /* A run is still spending a slot, or still owed one, in any of these states.
@@ -72,10 +72,14 @@ const api = (token) => async (path, init) => {
 async function main() {
   const token = process.env.GH_TOKEN;
   const branch = process.env.BRANCH;
-  const repo = process.env.GITHUB_REPOSITORY;
+  // TARGET_REPO, not GITHUB_REPOSITORY: a workflow cannot set an `env` name
+  // with the GITHUB_ prefix -- Actions rejects the run at startup -- so the
+  // caller passes it under a name of its own. The automatic variable is the
+  // fallback for a by-hand run inside a checkout.
+  const repo = process.env.TARGET_REPO || process.env.GITHUB_REPOSITORY;
   if (!token) throw new Error('GH_TOKEN is required');
   if (!branch) throw new Error('BRANCH is required');
-  if (!repo) throw new Error('GITHUB_REPOSITORY is required');
+  if (!repo) throw new Error('TARGET_REPO is required');
   const scope = { branch, repo, repoId: process.env.REPO_ID, pr: process.env.PR_NUMBER,
     headSha: process.env.HEAD_SHA, closedAt: process.env.CLOSED_AT,
     selfRunId: process.env.GITHUB_RUN_ID, defaultBranch: process.env.DEFAULT_BRANCH };
