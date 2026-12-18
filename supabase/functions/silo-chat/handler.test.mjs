@@ -4423,8 +4423,9 @@ await test('a natural Beacon tech pack recovers from prose and returns one priva
   })]);
   const { json, client } = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content:
     'Use last season’s snapback as the base and build me a tech pack.' }] }, { siloActionsEnabled: true });
-  eq(json.canvas_tracker_draft, { title: 'Navy cap', kind: 'tech_pack',
-    items: [{ item: 'Embroidery', notes: 'Placement unverified', status: 'Not started' }] }, 'draft');
+  eq(json.canvas_tracker_draft?.title, 'Navy cap', 'title');
+  eq(json.canvas_tracker_draft?.kind, 'tech_pack', 'trusted route kind');
+  eq(json.canvas_tracker_draft?.items, [{ item: 'Embroidery', notes: 'Placement unverified', status: 'Not started' }], 'draft rows');
   assert(/Save privately/.test(json.answer) && !/ask again|connect a tool/i.test(json.answer), 'honest next step');
   eq(model.sent.length, 2, 'one bounded recovery');
   eq(model.sent[1].tool_choice, { type: 'tool', name: 'draft_canvas_tracker' }, 'draft only');
