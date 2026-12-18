@@ -975,7 +975,10 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.ok('landing composer precedes the attention list in the same page',await context.evaluate(() => {
       const form=document.querySelector('.tc-cmd');
       const attention=document.querySelector('.tc-beacon-landing');
-      return document.querySelectorAll('.tc-cmd').length===1 &&
+      const greeting=document.querySelector('.tc-beacon-intro [data-canvas-greeting]');
+      return greeting && document.querySelectorAll('[data-canvas-greeting]').length===1 &&
+        document.querySelectorAll('.tc-cmd').length===1 &&
+        !!(greeting.compareDocumentPosition(form) & Node.DOCUMENT_POSITION_FOLLOWING) &&
         !!(form.compareDocumentPosition(attention) & Node.DOCUMENT_POSITION_FOLLOWING);
     }));
     await context.setViewportSize({width:1440,height:900});
@@ -989,7 +992,9 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       const range=document.createRange();
       range.selectNodeContents(title);
       const lines=new Set(Array.from(range.getClientRects(),line=>Math.round(line.top))).size;
-      const edges=Math.abs(form.left-pane.left)<=2 && Math.abs(form.right-pane.right)<=2;
+      const intro=document.querySelector('.tc-beacon-intro').getBoundingClientRect();
+      const edges=Math.abs(form.left-pane.left)<=2 && Math.abs(form.right-pane.right)<=2 &&
+        Math.abs(form.left-intro.left)<=2 && intro.bottom<=form.top+1;
       return edges && row.right<=pane.right+1 && rect.right<=row.right+1 &&
         (narrow ? pane.right<=window.innerWidth+1 && rect.top>=label.bottom
                 : rect.width>label.width*2 && lines>0 && lines<=2);

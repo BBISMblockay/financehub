@@ -2752,7 +2752,8 @@
         : 'Nothing needs your attention right now.'));
     } else {
       var queue = el('ul', 'tc-beacon-queue');
-      list.forEach(function (entry) {
+      var extra = el('ul', 'tc-beacon-queue');
+      list.forEach(function (entry, i) {
         var item = el('li');
         var area = areaOf(entry);
         var row = el('button', 'tc-beacon-queue-row');
@@ -2764,9 +2765,17 @@
         row.appendChild(arrow);
         row.addEventListener('click', function () { go('story', entry.check.check_key); });
         item.appendChild(row);
-        queue.appendChild(item);
+        (i < 5 ? queue : extra).appendChild(item);
       });
       pane.appendChild(queue);
+      if (extra.childElementCount) {
+        var more = el('details', 'tc-beacon-queue-more');
+        more.open = !!S.beaconQueueExpanded;
+        more.appendChild(el('summary', null, '+' + extra.childElementCount + ' more'));
+        more.appendChild(extra);
+        more.addEventListener('toggle', function () { S.beaconQueueExpanded = more.open; });
+        pane.appendChild(more);
+      }
     }
     return pane;
   }
@@ -2827,6 +2836,10 @@
     if (S.preview) {
       var bottom = S.root.querySelector('.tc-bottom');
       S.root.classList.toggle('tc-beacon-at-home', landing);
+      var greeting = S.root.querySelector('[data-canvas-greeting]');
+      var greetingSlot = landing
+        ? S.root.querySelector('.tc-beacon-intro') : S.root.querySelector('.tc-header-identity');
+      if (greeting && greetingSlot && greeting.parentNode !== greetingSlot) greetingSlot.appendChild(greeting);
       if (landing && bottom && bottom.nextElementSibling !== stage) S.root.insertBefore(bottom, stage);
       if (!landing && bottom && S.root.lastElementChild !== bottom && bottom.nextElementSibling === stage) stage.after(bottom);
     }
@@ -4548,6 +4561,11 @@
     root.appendChild(stage);
 
     var bottom = el('div', 'tc-bottom');
+    if (S.preview) {
+      var intro = el('div', 'tc-beacon-intro');
+      intro.appendChild(el('span', 'tc-beacon-intro-label', 'Ask SILO'));
+      bottom.appendChild(intro);
+    }
     var now = el('div', 'tc-now');
     now.setAttribute('data-now', '');
     bottom.appendChild(now);
