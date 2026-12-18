@@ -8536,6 +8536,7 @@ select 'developer API boundary' as check_name, case
         -- five on silo_api_path_allowed().
         'silo_api_po_status_options', 'silo_api_pos_for_status', 'silo_api_set_po_status',
         'silo_api_po_emails_to_send', 'silo_api_mark_po_email_sent',
+        'silo_api_list_operations',
         -- 20261112030000: the MCP server's connect probe and its failure
         -- record. No scope; each touches only the connection's own log.
         -- Both on silo_api_path_allowed().
@@ -8563,6 +8564,7 @@ select 'developer API boundary' as check_name, case
                 'silo_api_record_shipment_receipt',
                 'silo_api_po_status_options', 'silo_api_pos_for_status', 'silo_api_set_po_status',
                 'silo_api_po_emails_to_send', 'silo_api_mark_po_email_sent',
+                'silo_api_list_operations',
                 'silo_api_connect', 'silo_api_record_failure',
                 'silo_check_request', 'mfa_session_satisfied',
                 'silo_api_claims', 'silo_api_is_integration', 'silo_api_grant',

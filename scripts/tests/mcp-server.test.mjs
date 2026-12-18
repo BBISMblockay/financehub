@@ -211,7 +211,7 @@ test('the tool list shows what this connection may call, and nothing else', asyn
 
   const writer = withScopes(['reports:read', 'data:read', 'work:write']);
   const wrote = await (await writer.handle(post(rpc('tools/list')))).json();
-  assert.deepEqual(wrote.result.tools.map((t) => t.name), ['list_connections', 'describe_connection', 'query_connection', 'list_reports', 'run_report', 'describe_tables', 'query', 'create_task', 'how_to_use_silo']);
+  assert.deepEqual(wrote.result.tools.map((t) => t.name), ['list_connections', 'describe_connection', 'query_connection', 'list_reports', 'run_report', 'describe_tables', 'query', 'create_task', 'list_operations', 'how_to_use_silo']);
   assert.deepEqual(writer.calls.map((c) => c.fn), ['silo_api_scopes'],
     'listing reads the connection\'s own scopes and no data');
 
@@ -219,14 +219,14 @@ test('the tool list shows what this connection may call, and nothing else', asyn
   // it, and never because a connection may open tasks.
   const sender = withScopes(['reports:read', 'data:read', 'outreach:send']);
   const sent = await (await sender.handle(post(rpc('tools/list')))).json();
-  assert.deepEqual(sent.result.tools.map((t) => t.name), ['list_connections', 'describe_connection', 'query_connection', 'list_reports', 'run_report', 'describe_tables', 'query', 'claim_outreach_to_send', 'mark_outreach_sent', 'how_to_use_silo']);
+  assert.deepEqual(sent.result.tools.map((t) => t.name), ['list_connections', 'describe_connection', 'query_connection', 'list_reports', 'run_report', 'describe_tables', 'query', 'claim_outreach_to_send', 'mark_outreach_sent', 'list_operations', 'how_to_use_silo']);
   assert.ok(!wrote.result.tools.some((t) => /outreach/.test(t.name)), 'work:write does not imply outreach:send');
 
   // codes:create is its own permission too: the two code tools appear with it
   // alone, and never because a connection may send outreach.
   const coder = withScopes(['reports:read', 'data:read', 'codes:create']);
   const coded = await (await coder.handle(post(rpc('tools/list')))).json();
-  assert.deepEqual(coded.result.tools.map((t) => t.name), ['list_connections', 'describe_connection', 'query_connection', 'list_reports', 'run_report', 'describe_tables', 'query', 'affiliate_codes_to_create', 'mark_affiliate_code_created', 'how_to_use_silo']);
+  assert.deepEqual(coded.result.tools.map((t) => t.name), ['list_connections', 'describe_connection', 'query_connection', 'list_reports', 'run_report', 'describe_tables', 'query', 'affiliate_codes_to_create', 'mark_affiliate_code_created', 'list_operations', 'how_to_use_silo']);
   assert.ok(!sent.result.tools.some((t) => /code/.test(t.name)), 'outreach:send does not imply codes:create');
 
   // po_status:write is its own permission as well, and the one that CHANGES
@@ -234,7 +234,7 @@ test('the tool list shows what this connection may call, and nothing else', asyn
   // connection that may draft a delivery is not shown them.
   const stepper = withScopes(['reports:read', 'data:read', 'po_status:write']);
   const stepped = await (await stepper.handle(post(rpc('tools/list')))).json();
-  assert.deepEqual(stepped.result.tools.map((t) => t.name), ['list_connections', 'describe_connection', 'query_connection', 'list_reports', 'run_report', 'describe_tables', 'query', 'po_status_options', 'purchase_orders_for_status', 'set_po_status', 'how_to_use_silo']);
+  assert.deepEqual(stepped.result.tools.map((t) => t.name), ['list_connections', 'describe_connection', 'query_connection', 'list_reports', 'run_report', 'describe_tables', 'query', 'po_status_options', 'purchase_orders_for_status', 'set_po_status', 'list_operations', 'how_to_use_silo']);
   const receiver = withScopes(['reports:read', 'data:read', 'receiving:write']);
   const received = await (await receiver.handle(post(rpc('tools/list')))).json();
   assert.ok(!received.result.tools.some((t) => t.name === 'set_po_status'),
@@ -246,7 +246,7 @@ test('the tool list shows what this connection may call, and nothing else', asyn
   const read1 = await (await reader.handle(post(rpc('tools/list')))).json();
   assert.ok(!read1.result.tools.some((t) => t.name === 'create_task'),
     'a read-only connection is not shown a tool it would be refused');
-  assert.deepEqual(read1.result.tools.map((t) => t.name), ['list_connections', 'describe_connection', 'query_connection', 'list_reports', 'run_report', 'describe_tables', 'query', 'how_to_use_silo'],
+  assert.deepEqual(read1.result.tools.map((t) => t.name), ['list_connections', 'describe_connection', 'query_connection', 'list_reports', 'run_report', 'describe_tables', 'query', 'list_operations', 'how_to_use_silo'],
     'and every read tool is still there');
 
   // Fail closed: an unreadable scope list hides the write tool rather than
@@ -294,6 +294,27 @@ test('list_reports returns the catalog exactly as the database gave it', async (
   assert.deepEqual(body.result.structuredContent, CATALOG);
   assert.deepEqual(JSON.parse(body.result.content[0].text), CATALOG);
   assert.equal(calls[0].fn, 'silo_api_list_reports');
+});
+
+test('list_operations names the tools THIS connection can call and the SILO page for the rest', async () => {
+  const OPS = [
+    { capability: 'set_po_status', suite: 'Purchasing', label: 'Move a PO', verb: 'save', phrases: ['mark PO 3 sent'], press: 'person', catalog_state: 'card', money: false, page_href: '/v2/po-builder.html', mcp_aliases: ['set_po_status', 'po_status_options', 'purchase_orders_for_status'], safeguards: [] },
+    { capability: 'approve_payment_request', suite: 'AP', label: 'Approve a bill', verb: 'approve', phrases: [], press: 'person_only', catalog_state: 'page', money: true, page_href: '/v2/request_manager.html', mcp_aliases: [], safeguards: ['atomic review'] },
+  ];
+  const { handle, calls } = harness((fn) => fn === 'silo_api_scopes' ? [200, ['reports:read']] : [200, OPS]);
+  const body = await (await handle(post(rpc('tools/call', { name: 'list_operations', arguments: {} })))).json();
+  assert.equal(body.result.isError, false);
+  const ops = body.result.structuredContent.operations;
+  assert.deepEqual(ops[0].usable_tools, [], 'no po_status:write, so no PO tool is offered as usable');
+  assert.equal(ops[1].open_in_silo, 'https://get-silo.com/v2/request_manager.html');
+  assert.equal(ops[1].press, 'person_only');
+  assert.deepEqual(ops[1].safeguards, ['atomic review']);
+  assert.ok(calls.some((c) => c.fn === 'silo_api_list_operations'));
+  const scoped = harness((fn) => fn === 'silo_api_scopes' ? [200, ['po_status:write']] : [200, OPS]);
+  const body2 = await (await scoped.handle(post(rpc('tools/call', { name: 'list_operations', arguments: { suite: 'purchasing' } })))).json();
+  const only = body2.result.structuredContent.operations;
+  assert.equal(only.length, 1, 'suite filter');
+  assert.deepEqual(only[0].usable_tools, ['set_po_status', 'po_status_options', 'purchase_orders_for_status']);
 });
 
 // ── failures reach the call log (20261112030000) ──────────────────────────
@@ -654,7 +675,7 @@ test('the function never reaches for the database service role; live access adds
   const src = read('supabase/functions/mcp/handler.mjs');
   const rpcs = [...src.matchAll(/(?:callRpc|rawRpc)\(authorization, '([a-z_]+)'/g)].map((m) => m[1]);
   assert.deepEqual([...new Set(rpcs)].sort(),
-    ['silo_api_claim_outreach', 'silo_api_codes_to_create', 'silo_api_connect', 'silo_api_create_task', 'silo_api_describe_tables', 'silo_api_list_reports',
+    ['silo_api_claim_outreach', 'silo_api_codes_to_create', 'silo_api_connect', 'silo_api_create_task', 'silo_api_describe_tables', 'silo_api_list_operations', 'silo_api_list_reports',
      'silo_api_mark_code_created', 'silo_api_mark_outreach_sent', 'silo_api_mark_po_email_sent',
      'silo_api_po_emails_to_send', 'silo_api_po_lines_for_receiving',
      'silo_api_po_status_options', 'silo_api_pos_awaiting_receipt', 'silo_api_pos_for_status',
