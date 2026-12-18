@@ -90,3 +90,21 @@ test('report preview does not invent delivery or accept raw URLs or anonymous re
   assert.equal(find(saved, 'button'), undefined);
 });
 
+
+test('server skill choices can open native review, never a URL or a write', () => {
+  const blank = W.fromServerSkill({ id: 'purchase_order_draft' });
+  assert.equal(blank.id, 'purchase_order_draft');
+  assert.equal(blank.values.sku, '');
+  assert.equal(blank.values.quantity, '');
+  assert.equal(W.fromServerSkill({ id: 'purchase_order_draft', route: '/v2/po-builder.html' }), null);
+  assert.equal(W.fromServerSkill({ id: 'purchase_order_draft', approved: true }), null);
+  window.SiloBeaconReviewedFields = { has: (id) => id === 'task_due_date' };
+  const draft = W.fromServerSkill({ id: 'reviewed_native_field',
+    intent: { id: 'task_due_date', name: 'Review samples', value: '2027-01-12' } });
+  assert.equal(draft.intent.name, 'Review samples');
+  assert.equal(draft.intent.value, '2027-01-12');
+  assert.equal(W.fromServerSkill({ id: 'reviewed_native_field',
+    intent: { id: 'task_due_date', recordId: 'client-picked-id' } }), null);
+  assert.equal(W.fromServerSkill({ id: 'reviewed_native_field',
+    intent: { id: 'unregistered_action' } }), null);
+});

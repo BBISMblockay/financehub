@@ -221,3 +221,30 @@ test('operationArgs: the target goes in only from the card, under the declared n
   const loose = { inputs: { properties: { p_tag: {}, p_product: {}, 'p-x; drop': {} }, target_arg: 'p_product' } };
   assert.deepEqual(operationArgs(loose, { p_tag: 'x', p_product: 'forged', 'p-x; drop': 'y' }, null).args, { p_tag: 'x' });
 });
+
+test('declared enum, max length, and numeric bounds are enforced on approved-card input', async () => {
+  const row = { ...RPC_ROW, inputs: { ...RPC_ROW.inputs, properties: {
+    p_tag: { type: 'string', title: 'Tag', enum: ['Seasonal'], maxLength: 8 },
+    p_count: { type: 'integer', minimum: 1, maximum: 10 },
+  } } };
+  assert.throws(() => operationArgs(row, { p_tag: 'NotHere' }, PRODUCT), /allowed choices/);
+  assert.throws(() => operationArgs(row, { p_tag: 'Seasonal extra' }, PRODUCT), /at most 8/);
+  assert.throws(() => operationArgs(row, { p_tag: 'Seasonal', p_count: '11' }, PRODUCT), /allowed range/);
+  assert.throws(() => operationArgs(row, { p_tag: 'Seasonal', p_count: '0x5' }, PRODUCT), /whole number/);
+  assert.throws(() => operationArgs(row, { p_tag: 12 }, PRODUCT), /must be text/);
+  const typed = operationArgs(row, { p_tag: 'Seasonal', p_count: ' 3 ' }, PRODUCT);
+  assert.deepEqual(typed.args, { p_tag: 'Seasonal', p_count: 3, p_product: PRODUCT });
+  assert.deepEqual(operationArgs(row, { p_tag: '   ' }, PRODUCT).missing, ['p_tag']);
+  assert.deepEqual(operationArgs(row, Object.create({ p_tag: 'Seasonal' }), PRODUCT).missing, ['p_tag']);
+});
+
+test('an invalid approved value is refused before a run claim or service call', async () => {
+  const row = { ...RPC_ROW, inputs: { ...RPC_ROW.inputs, properties: {
+    ...RPC_ROW.inputs.properties, p_tag: { type: 'string', enum: ['Seasonal'] },
+  } } };
+  const { handle, calls } = setup({ row });
+  const res = await handle(request({ action_id: ACTION }));
+  assert.equal(res.status, 422);
+  assert.equal(calls.filter((c) => c.name === 'silo_action_run_start').length, 0);
+  assert.equal(serviceCalls(calls, 'tag_product').length, 0);
+});

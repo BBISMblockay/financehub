@@ -3303,9 +3303,14 @@
     return box;
   }
 
-  function openCanvasNativeWork(draft, files) {
+  function openCanvasNativeWork(draft, files, fromAsk) {
     var keys = { story: S.cur, area: S.focus, gap: S.gap, kept: S.keptSel, prep: S.prepSel };
     var from = S.mode === 'native-work' ? S.nativeWork.from : { mode: S.mode, key: keys[S.mode] };
+    if (fromAsk && S.nativeWork?.draft === draft) {
+      S.nativeWork.from = from;
+      go('native-work', null);
+      return;
+    }
     if (draft.id === 'customer_invoice_draft' && S.customerInvoiceWork) {
       if (S.mode !== 'native-work') S.customerInvoiceWork.from = from;
       S.nativeWork = S.customerInvoiceWork;
@@ -3320,7 +3325,7 @@
       return;
     }
     var active = S.activeArtifact;
-    if (active?.editorRoot && draft.id === 'purchase_order_draft') {
+    if (!fromAsk && active?.editorRoot && draft.id === 'purchase_order_draft') {
       S.privateBuild = active;
       from = { mode: 'private-build', key: null };
     }
@@ -3519,6 +3524,12 @@
   async function answered(a, res, asked) {
     a.res = res;
     if (!res.ok) { a.phase = 'failed'; render(); return; }
+    if (S.preview && !a.drill && !a.artifactRevision && !res.trackerDraft && !res.actions?.length) {
+      a.nativeSkill = window.SiloBeaconNativeWork?.fromServerSkill(res.canvasNativeSkill);
+      if (a.nativeSkill) res.answer = a.nativeSkill.id === 'purchase_order_draft'
+        ? 'Purchase order review is ready. Nothing has been saved or sent.'
+        : 'A record update can be reviewed in Beacon. Nothing has changed.';
+    }
     var reply = { role: 'assistant', content: res.answer.slice(0, BEACON_REPLY_MAX) };
     var visibleAct = S.preview && !res.trackerDraft && !a.artifactRevision ? res.actions?.[0] : null;
     if (BEACON_ACTION_ID.test(visibleAct?.id || '')) reply.action_id = visibleAct.id;
@@ -3528,6 +3539,13 @@
     saveBeaconThread();
     a.lit = areasRead(S.preview ? (res.good || []).map(function (i) { return res.queries[i]; }) : res.queries);
     a.phase = 'done';
+    // A verified blank PO proposal opens only the unsaved native editor.
+    // Do not navigate if the person moved away while the server was reading.
+    if (a.nativeSkill?.id === 'purchase_order_draft' && S.ask === a && S.mode === 'ask') {
+      openCanvasNativeWork(a.nativeSkill, null, true);
+      return;
+    }
+    if (a.nativeSkill) { render(); return; }
     var sql = ASK().pictureQuery(res);
     // The completed answer is ready now. A separate, permission-checked read
     // for its chart should never keep Beacon on the loading screen.
@@ -3950,6 +3968,14 @@
         if (!a.res.trackerDraft) build.appendChild(el('p','tc-muted','No revised build came back. Your previous draft is still here.'));
         attachArtifact(build, a, artifact, function () { go('story', null); });
         main.appendChild(build);
+      }
+      if (a.nativeSkill) {
+        var skillOpen = primary(a.nativeSkill.id === 'purchase_order_draft'
+          ? 'Open purchase order draft' : 'Review this update', function () {
+          if (S.ask === a && S.mode === 'ask') openCanvasNativeWork(a.nativeSkill, null, true);
+        });
+        main.appendChild(skillOpen);
+        return box;
       }
       if (wantsMcpSetup(a.q) && !artifact) {
         var help = el('div', 'tc-ask-tool-setup');

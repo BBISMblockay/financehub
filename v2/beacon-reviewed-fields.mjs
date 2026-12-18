@@ -353,5 +353,5 @@ export function mountReviewedField(root, intent, ctx) {
 }
 
 if (typeof window !== 'undefined') {
-  window.SiloBeaconReviewedFields = Object.freeze({ match: matchReviewedFieldIntent, mount: mountReviewedField });
+  window.SiloBeaconReviewedFields = Object.freeze({ has: isRule, match: matchReviewedFieldIntent, mount: mountReviewedField });
 }

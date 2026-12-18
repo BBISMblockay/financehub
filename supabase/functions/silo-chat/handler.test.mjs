@@ -241,6 +241,7 @@ function makeClient({
   toolLists = [],
   receivingDrafts = [],
   receivingVisible = [],
+  operationRows = [],
 } = {}) {
   const state = {
     builders: [],
@@ -406,6 +407,7 @@ function makeClient({
       // that scripts a failing query is not scripting a failing gate, and the
       // gate must not consume a queued result or shift a call index.
       if (name === 'silo_actions_enabled') return { data: siloActionsEnabled, error: null };
+      if (name === 'silo_operation_catalog') return { data: operationRows, error: null };
       // Recording which relations a workspace uses is not a report query
       // either: it must not consume a queued result or shift a call index,
       // and it is captured separately so a test can assert on it.
@@ -4649,6 +4651,123 @@ await test('a fresh exact PO read is current after a previous reported approval 
   assert(/currently shows Cancelled/.test(json.answer),'fresh data wins');
   assert(!JSON.stringify(model.sent[0]).includes('OLD_ACTION_OUTCOME'),'historical outcome removed');
   assert(JSON.stringify(model.sent[1].messages).includes('Cancelled'),'actual fresh database result available');
+});
+
+
+const GMAIL_ID='aa111111-1111-4111-8111-111111111111';
+const GMAIL_RECEIPT='bb222222-2222-4222-8222-222222222222';
+const GMAIL_TODAY="\n\nWhat the person sees on SILO's Today page (visible monitoring results only; not a list of SILO features, data, or integrations):\n"
+  + 'Do not send, label, delete or modify a request. '.repeat(55);
+const GMAIL_ASK='Check Gmail for action items';
+const GMAIL_ARG={query:'newer_than:7d'};
+const GMAIL_CONNECTION={id:GMAIL_ID,label:'Work Gmail',catalog_slug:'gmail',server_url:'https://fixture.invalid/mcp',
+  enabled:true,has_token:true,tool_allowlist:['search_threads','get_thread','label_message'],write_allowlist:[]};
+const GMAIL_SCHEMAS=[{connection_id:GMAIL_ID,payload:{tools:[
+  {name:'search_threads',input_schema:{type:'object',properties:{query:{type:'string'}}, required:['query']}},
+  {name:'get_thread',input_schema:{type:'object',properties:{thread_id:{type:'string'}},required:['thread_id']}},
+  {name:'label_message',input_schema:{type:'object',properties:{message_id:{type:'string'}}}},
+]}}];
+const gmailUse=(tool,args,id)=>({type:'tool_use',name:'call_connected_tool',id,
+  input:{connection:'IGNORED_LABEL', tool, arguments:args}});
+async function gmailAsk(history, rounds, results, overrides={}) {
+  const calls=[], sent=[];
+  globalThis.fetch=async (url,init)=>{
+    const body=JSON.parse(init.body || '{}');
+    if(String(url).includes('/functions/v1/silo-action-run')){
+      calls.push({body, auth:init.headers.Authorization});
+      if(!results.length) throw new Error('unplanned action runner call');
+      const next=results.shift();
+      return {ok:next.ok,status:next.ok?200:502,json:async()=>next};
+    }
+    if(!String(url).includes('api.anthropic.com'))throw new Error('not expected');
+    sent.push(body);
+    if(!rounds.length)throw new Error('unplanned model call');
+    return {ok:true,status:200,headers:{get:()=>null},json:async()=>rounds.shift(),text:async()=>''};
+  };
+  const {json}=await ask({...BASIC,surface:'beacon',conversation_id:CONVERSATION,history},
+    {connections:[GMAIL_CONNECTION],toolLists:GMAIL_SCHEMAS,siloActionsEnabled:true,...overrides});
+  return {json,calls,sent};
+}
+await test('Beacon actual handler: Today Gmail context, verified search, exact follow-up only', async () => {
+  const result=(tool,structured)=>({ok:true,source:'Work Gmail',tool,stored_as:GMAIL_RECEIPT,as_of:null,structured});
+  const {json,calls,sent}=await gmailAsk([{role:'user',content:GMAIL_ASK+GMAIL_TODAY}],[
+    {stop_reason:'tool_use',content:[gmailUse('search_threads',GMAIL_ARG,'ts')]},
+    {stop_reason:'tool_use',content:[
+      gmailUse('search_threads',GMAIL_ARG,'ts2'), gmailUse('get_thread',{thread_id:'invented'},'bad'),
+      gmailUse('label_message',{message_id:'abc123'},'mutate'), gmailUse('get_thread',{thread_id:'thread_ok'},'good'),
+    ]},
+    say('One confirmed action item in the checked thread.'),
+  ], [result('search_threads',{threads:[{id:'thread_ok'}]}),result('get_thread',{thread:{snippet:'fixture task'}})]);
+  eq(sent[0].tool_choice,{type:'tool',name:'call_connected_tool'},'explicit check forces connected read');
+  eq(calls.map(x=>x.body),[
+    {mode:'call',connection_id:GMAIL_ID,tool:'search_threads',arguments:GMAIL_ARG},
+    {mode:'call',connection_id:GMAIL_ID,tool:'get_thread',arguments:{thread_id:'thread_ok'}},
+  ],'no repeated search, model-picked mailbox, arbitrary thread or mutation');
+  assert(calls.every(x=>String(x.auth).startsWith('Bearer ')),'caller JWT reaches action-run');
+  assert(/one confirmed action item/i.test(json.answer),'answer allowed after real mocked receipt');
+});
+await test('Beacon actual handler: compact Gmail retry, failed/missing receipt and draft/send unaffected', async () => {
+  const history=[{role:'user',content:GMAIL_ASK},{role:'assistant',content:'I could not check.'},
+    {role:'user',content:'How bout now?'+GMAIL_TODAY}];
+  for(const receipt of [{ok:false,error:'fixture failure'},{ok:true,source:'Work Gmail',tool:'search_threads',stored_as:null}]) {
+    const {json,calls,sent}=await gmailAsk(history,[
+      {stop_reason:'tool_use',content:[gmailUse('search_threads',GMAIL_ARG,'ts')]},say('Three invented action items'),
+    ],[receipt]);
+    eq(calls.length,1,'compact retry runs exactly one search');
+    eq(sent[0].tool_choice,{type:'tool',name:'call_connected_tool'},'retry forces read');
+    assert(/didn’t verify this against Gmail/.test(json.answer),'no unverified claim');
+    assert(!/invented/.test(json.answer),'model answer discarded');
+  }
+  const noCall=await gmailAsk(history,[say('Three invented action items')],[]);
+  eq(noCall.calls.length,0,'mock model ignored tool choice');
+  assert(/didn’t verify/.test(noCall.json.answer),'no tool call cannot masquerade as a read');
+  const draft=await gmailAsk([{role:'user',content:'Draft and send a Gmail reply'+GMAIL_TODAY}],
+    [say('I can draft a reply for approval.')],[]);
+  eq(draft.calls.length,0,'no automatic read or send for draft prompt');
+  assert(draft.sent[0].tool_choice?.name!=='call_connected_tool','draft was not forced into a search');
+  assert(/draft a reply for approval/i.test(draft.json.answer),'normal answer path untouched');
+});
+
+
+const skillRow = (capability, more = {}) => ({ capability, label: capability, allowed: true, press: 'person',
+  money: false, safeguards: [], service_kind: 'reviewed_field', ...more });
+const nativeSkillRound = (input) => ({ stop_reason: 'tool_use',
+  content: [{ type: 'tool_use', id: 'tu_inventory', name: 'select_beacon_canvas_review', input }] });
+const CANVAS_SKILLS = [
+  skillRow('draft_po', { service_kind: 'rpc', verb: 'prepare' }),
+  skillRow('field_task_due_date'),
+  skillRow('field_factory_contact_email'),
+  skillRow('field_marketing_item_notes', { allowed: false }),
+];
+await test('Beacon natural requests open caller-allowed typed reviews and settle AI usage without writing', async () => {
+  for (const [q, choice, expected] of [
+    ['draft new purchase order', {skill:'purchase_order_draft'}, {id:'purchase_order_draft'}],
+    ['Push Supply Review out to 2027-01-20', {skill:'task_due_date',name:'Supply Review',value:'2027-01-20'},
+      {id:'reviewed_native_field',intent:{id:'task_due_date',name:'Supply Review',value:'2027-01-20'}}],
+    ['Use helper@example.invalid as the inbox for Test Factory', {skill:'factory_contact_email',name:'Test Factory',value:'helper@example.invalid'},
+      {id:'reviewed_native_field',intent:{id:'factory_contact_email',name:'Test Factory',value:'helper@example.invalid'}}],
+  ]) {
+    const credit=creditDb();
+    const model=installModel([nativeSkillRound(choice)]);
+    const {json,client}=await askMetered({...BASIC,surface:'beacon',history:[{role:'user',content:q}]},credit,{operationRows:CANVAS_SKILLS});
+    eq(json.canvas_native_skill,expected,q);
+    assert(model.sent[0].tools.find(t=>t.name==='select_beacon_canvas_review'), 'tool advertised');
+    assert(JSON.stringify(model.sent[0].system).includes('BEACON REVIEW FIRST'),'native review supersedes link-only guidance');
+    eq(creditCalls(credit,'ai_credit_settle').map(x=>x.args.p_outcome),['succeeded'],'successful review is metered once');
+    eq(wrote(client,'silo_action_requests').length,0,'no action card mutations');
+    eq(client.__state.updates.length,0,'no native writes');
+  }
+});
+await test('Beacon catalog and renderer both have to allow a model-proposed skill', async () => {
+  const model=installModel([
+    nativeSkillRound({skill:'marketing_item_notes'}),say('No change was made.'),
+  ]);
+  const {json,client}=await ask({...BASIC,surface:'beacon',history:[{role:'user',content:'Add a note to Holiday Campaign'}]},
+    {operationRows:CANVAS_SKILLS});
+  const tool=model.sent[0].tools.find(t=>t.name==='select_beacon_canvas_review');
+  assert(!tool.input_schema.properties.skill.enum.includes('marketing_item_notes'),'denied row not advertised');
+  eq(json.canvas_native_skill,undefined,'denied model choice is not handed to UI');
+  eq(wrote(client,'silo_action_requests').length,0,'no action was proposed');
 });
 
 console.log(`\n${run - failures}/${run} passed`);

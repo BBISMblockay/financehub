@@ -40,7 +40,7 @@
 <script src="today-loop.js"></script>
 <script src="today-ring.js"></script>
 <script src="today-stages.js"></script>
-<script src="today-ask.js?v=beacon-approval-receipts"></script>
+<script src="today-ask.js?v=beacon-native-skill"></script>
 <script src="today-read.js"></script>
 <script src="../v3/js/report-email-schedule.js"></script>
 <script src="silo-answer-format.js"></script>
@@ -49,9 +49,9 @@
 <script src="../pages/report-date-freeze.js?v=beacon-auto-dates"></script>
 <script src="beacon-trackers.js?v=beacon-workspace"></script>
 <script src="beacon-reviews.js?v=1"></script>
-<script src="beacon-native-work.js?v=native-canvas-batch"></script>
+<script src="beacon-native-work.js?v=beacon-native-skill"></script>
 <script src="beacon-available-actions.js?v=beacon-action-parity"></script>
-<script src="today-canvas.js?v=beacon-layout-a-focus-rerank"></script>
+<script src="today-canvas.js?v=beacon-native-skill"></script>
 <script>
 (async () => {
   function setStatus(msg, type = 'info', ms = 0) {
@@ -88,7 +88,7 @@
   let profileName = '';
   const beaconPreview = new URLSearchParams(location.search).get('canvas') === 'beacon';
   const nativeAdapters = beaconPreview ? Promise.allSettled([
-    import('./beacon-reviewed-fields.mjs?v=reviewed-operation-context'),
+    import('./beacon-reviewed-fields.mjs?v=beacon-native-skill'),
     import('./beacon-product-evidence.mjs?v=native-canvas-batch'),
   ]) : null;
   try {

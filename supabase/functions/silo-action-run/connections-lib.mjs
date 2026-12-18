@@ -114,7 +114,7 @@ export function buildConnectionsSection(connections) {
     for (const name of connection.tool_allowlist || []) {
       const schema = schemas.get(name);
       const kind = writes.has(name) ? ' -- CHANGES SOMETHING: propose only'
-        : linearNeedsApproval(connection, name) ? ' -- DISABLED: mark it as changing something in Tools before proposing' : '';
+        : (linearNeedsApproval(connection, name) || gmailNeedsApproval(connection, name)) ? ' -- DISABLED: mark it as changing something in Tools before proposing' : '';
       const description = schema?.description ? ` ${String(schema.description).replace(/\s+/g, ' ').slice(0, 300)}` : '';
       lines.push(`- \`${name}\`${kind}.${description}`);
       const properties = schema?.input_schema?.properties;
@@ -159,6 +159,12 @@ export function linearNeedsApproval(connection, tool) {
   return linear && !/^(?:list|get|search)_/i.test(String(tool || '').trim());
 }
 
+// Catalog Gmail tools must be known reads or explicitly approved writes.
+export function gmailNeedsApproval(connection, tool) {
+  return connection.catalog_slug === 'gmail'
+    && !['search_threads','get_thread','get_message'].includes(String(tool || '').trim());
+}
+
 // Allowed to be CALLED while answering: in the allowlist, and not one of the
 // tools an admin marked as changing something.
 export function mayCall(connection, tool) {
@@ -169,6 +175,9 @@ export function mayCall(connection, tool) {
   }
   if ((connection.write_allowlist || []).includes(name)) {
     return { ok: false, reason: `${name} changes something outside SILO, so it cannot be called while answering. Propose it instead and let the person approve it.` };
+  }
+  if (gmailNeedsApproval(connection, name)) {
+    return { ok: false, reason: `${name} may change Gmail. Mark it “changes something” in Tools before proposing it for approval.` };
   }
   if (linearNeedsApproval(connection, name)) {
     return { ok: false, reason: `${name} changes or may change Linear. It cannot run here. Mark it “changes something” in Tools before proposing it for approval.` };
@@ -186,7 +195,7 @@ export function mayPropose(connection, tool) {
     return { ok: false, reason: `${name} is not one of the tools ${connection.label} is allowed to be asked for.` };
   }
   if (!(connection.write_allowlist || []).includes(name)) {
-    return { ok: false, reason: linearNeedsApproval(connection, name)
+    return { ok: false, reason: (linearNeedsApproval(connection, name) || gmailNeedsApproval(connection, name))
       ? `${name} must be marked “changes something” in Tools before it can be proposed for approval.`
       : `${name} is not marked as changing anything on ${connection.label}, so it is a read: call it instead of proposing it.` };
   }

@@ -170,6 +170,8 @@ jobs:
       # annotations, so this still needs no install and no secrets.
       - name: Run request-handler assertions
         run: node supabase/functions/silo-chat/handler.test.mjs
+      - name: Verify typed Beacon reviews and Gmail read routing
+        run: node --test supabase/functions/silo-chat/beacon-skill-selection.test.mjs supabase/functions/silo-chat/beacon-gmail-read-lib.test.mjs
 
       # Pure functions: what a statement's evidence scope is derived to be,
       # from the two traced 2026-09-16 failures' real SQL. No model, no

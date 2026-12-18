@@ -148,6 +148,29 @@
     return null;
   }
 
+  // This response lane accepts a typed preparation only, never a URL, an
+  // approval request, a mutation, or selector-controlled native routing.
+  function fromServerSkill(skill) {
+    if (!skill || typeof skill !== 'object' || Array.isArray(skill)) return null;
+    const keys = Object.keys(skill);
+    if (skill.id === 'purchase_order_draft') {
+      return keys.length === 1 ? prepare('purchase_order_draft') : null;
+    }
+    if (skill.id !== 'reviewed_native_field' || keys.length !== 2) return null;
+    const raw = skill.intent;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
+        typeof raw.id !== 'string' || global.SiloBeaconReviewedFields?.has?.(raw.id) !== true ||
+        !Object.keys(raw).every(key => ['id','name','value'].includes(key))) return null;
+    for (const [key, limit] of [['name',150],['value',4000]]) {
+      if (!(key in raw)) continue;
+      if (typeof raw[key] !== 'string' || raw[key].length > limit ||
+          /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(raw[key])) return null;
+    }
+    const intent = { id: raw.id };
+    for (const key of ['name','value']) if (Object.prototype.hasOwnProperty.call(raw,key)) intent[key]=raw[key];
+    return {id:'reviewed_native_field',intent};
+  }
+
   function mount(host, draft, options) {
     if (host && ['reviewed_native_field', 'native_product_evidence'].includes(draft?.id)) {
       const root = host.ownerDocument.createElement('div');
@@ -312,6 +335,6 @@
     return section;
   }
 
-  global.SiloBeaconNativeWork = Object.freeze({ match, prepare, mount });
+  global.SiloBeaconNativeWork = Object.freeze({ match, prepare, fromServerSkill, mount });
 })(window);
 
