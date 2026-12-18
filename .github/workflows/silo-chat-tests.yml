@@ -193,6 +193,11 @@ jobs:
       - name: Run outside-action prompt assertions
         run: node --test supabase/functions/silo-chat/actions-prompt.test.mjs
 
+      # Dashboards on the Beacon canvas: a tile names a statement that ran
+      # clean in this answer, never SQL from the model, never a schema probe.
+      - name: Run canvas tile assertions
+        run: node --test supabase/functions/silo-chat/canvas-tiles.test.mjs
+
       # The browser's half of delivery (v2/silo-chat.html): one waiting window
       # rather than three, and an in-flight request id that survives a reload.
       # Source-text assertions -- stated as such in the file -- because the

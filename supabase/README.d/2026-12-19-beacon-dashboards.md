@@ -1,0 +1,3 @@
+## 2026-12-19 — Inventory cover notes in Ask SILO's map (20261219030000)
+
+`inventory_on_hand_current_v.qty_sold_30d`, `avg_qty_sold_per_day` and `est_days_before_oos` are carried from an old import and nothing fills them (0 of 68,245 rows for the workspace that asked). The catalog now says so on both inventory views and points at where cover lives: `inventory_workboard_v` (`sold_30`, `avg_day_*`, `days_oos`, check `velocity_matched`) and `demand_coverage_by_type_v.weeks_of_cover`. The workboard description's "compute sell-through from qty_sold_30d" now reads `sold_30`. Data only; idempotent. `refresh_chat_schema_catalog()` does not touch descriptions, so it keeps.

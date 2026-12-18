@@ -47,6 +47,7 @@
       answer: ok ? String(data.answer || '') : '',
       queries: queries,
       good: good,
+      tiles: ok ? tilesOf(data.canvas_tiles, queries, good) : null,
       canvasNativeSkill: ok && data.canvas_native_skill && !Array.isArray(data.canvas_native_skill) &&
         typeof data.canvas_native_skill === 'object' ? data.canvas_native_skill : null,
       trackerDraft: ok && typeof data.canvas_tracker_draft?.title === 'string' ? data.canvas_tracker_draft : null,
@@ -59,11 +60,55 @@
     };
   }
 
-  /* The statement the picture is drawn from: the last one that ran clean.
-   * An answer with no clean statement has no picture, never a guessed one. */
+  /* A look at the catalog, or a statement that reads no table, is how an
+   * investigation finds its way: never a picture, never something kept.
+   * (silo-chat's canvas-tiles-lib.mjs applies the same test server-side.) */
+  function isDiagnostic(sql) {
+    var s = String(sql || '').replace(/--[^\n]*/g, ' ').replace(/\/\*[\s\S]*?\*\//g, ' ');
+    if (/\b(?:information_schema|pg_catalog)\b|\bpg_(?:class|attribute|namespace|proc|views|matviews|tables|stat\w*|constraint|indexes)\b/i.test(s)) return true;
+    return !/\bfrom\b/i.test(s);
+  }
+
+  /* The statement the picture is drawn from: the last one that ran clean and
+   * is not a diagnostic. An answer with no such statement has no picture,
+   * never a guessed one. */
+  // An ungrouped count is usually a check ("how many rows, how many null"),
+  // so a statement that measures something is preferred over it.
+  function isProbe(sql) {
+    return /^\s*select\s+count\s*\(/i.test(String(sql || '').replace(/^\s*(?:--[^\n]*\n|\/\*[\s\S]*?\*\/)\s*/g, '')) && !/\bgroup\s+by\b/i.test(sql);
+  }
   function pictureQuery(res) {
     if (!res || !res.good || !res.good.length) return null;
-    return res.queries[res.good[res.good.length - 1]] || null;
+    for (var pass = 0; pass < 2; pass++) {
+      for (var i = res.good.length - 1; i >= 0; i--) {
+        var q = res.queries[res.good[i]];
+        if (q && !isDiagnostic(q) && (pass === 1 || !isProbe(q))) return q;
+      }
+    }
+    return null;
+  }
+
+  /* A dashboard answer (show_canvas_tiles): each tile is a statement THIS
+   * answer ran clean, re-checked here against the answer's own list. */
+  var TILE_KINDS = { kpi: 1, line: 1, bars: 1, table: 1 };
+  var COL = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
+  function tilesOf(raw, queries, good) {
+    if (!raw || typeof raw !== 'object' || !Array.isArray(raw.tiles)) return null;
+    var out = [], kpis = 0;
+    raw.tiles.slice(0, 24).forEach(function (t) {
+      if (out.length >= 6 || !t || typeof t !== 'object' || !TILE_KINDS[t.kind] || typeof t.title !== 'string' || !t.title.trim()) return;
+      var i = t.query_index;
+      if (!Number.isInteger(i) || good.indexOf(i) < 0 || queries[i] !== t.sql || isDiagnostic(t.sql)) return;
+      if (t.kind === 'kpi' && ++kpis > 4) return;
+      var tile = { kind: t.kind, title: t.title.trim().slice(0, 60), sql: t.sql };
+      ['value', 'compare', 'label'].forEach(function (k) { if (typeof t[k] === 'string' && COL.test(t[k])) tile[k] = t[k]; });
+      if (/^(money|number|percent|ratio)$/.test(t.format || '')) tile.format = t.format;
+      out.push(tile);
+    });
+    if (!out.length) return null;
+    var order = { kpi: 0, line: 1, bars: 1, table: 2 };
+    out.sort(function (a, b) { return order[a.kind] - order[b.kind]; });
+    return { title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0, 80) : 'Dashboard', tiles: out };
   }
 
   /* Ask, exactly as Ask SILO asks. history is [{role, content}] of this
@@ -231,7 +276,7 @@
   }
 
   global.SiloTodayAsk = {
-    send: send, normalise: normalise, pictureQuery: pictureQuery, newConversationId: uuid,
+    send: send, normalise: normalise, pictureQuery: pictureQuery, isDiagnostic: isDiagnostic, tilesOf: tilesOf, newConversationId: uuid,
     plain: plain, split: split, profile: profile, plan: plan,
     fmt: fmt, shortFmt: shortFmt, labelOf: labelOf, words: words, num: num
   };

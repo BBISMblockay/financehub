@@ -4770,5 +4770,35 @@ await test('Beacon catalog and renderer both have to allow a model-proposed skil
   eq(wrote(client,'silo_action_requests').length,0,'no action was proposed');
 });
 
+await test('Beacon offers the PO review and canvas tiles together; each settles on its own path', async () => {
+  // A dashboard ask: two clean reads, then tiles naming them.
+  const SALES = 'select sum(net_sales) as net_sales, sum(net_sales_ly) as net_sales_ly from sales_by_day';
+  const DAILY = 'select day_date, orders, net_sales from sales_by_day order by day_date';
+  const dash = installModel([
+    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu-a', name: 'run_sql', input: { query: SALES } }] },
+    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu-b', name: 'run_sql', input: { query: DAILY } }] },
+    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu-t', name: 'show_canvas_tiles', input: { title: 'Sales this week', tiles: [
+      { result_id: 'R2', kind: 'line', title: 'Net sales by day', value: 'net_sales', label: 'day_date' },
+      { result_id: 'R1', kind: 'kpi', title: 'Net sales', value: 'net_sales', compare: 'net_sales_ly', format: 'money' },
+      { result_id: 'R9', kind: 'kpi', title: 'Unknown' },
+    ] } }] },
+    say('Sales are up on last year.'),
+  ]);
+  const d = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'build me a sales dashboard' }] },
+    { operationRows: CANVAS_SKILLS, rpcResults: [[{ net_sales: 2, net_sales_ly: 1 }], [{ day_date: '2026-12-01', orders: 3, net_sales: 2 }]] });
+  const names = dash.sent[0].tools.map((t) => t.name);
+  assert(names.includes('show_canvas_tiles') && names.includes('select_beacon_canvas_review'), 'both offered: ' + names.join());
+  eq(d.json.canvas_native_skill, undefined, 'a dashboard opens no review');
+  eq(d.json.canvas_tiles && d.json.canvas_tiles.tiles.map((t) => [t.kind, t.query_index, t.sql]),
+    [['kpi', 0, SALES], ['line', 1, DAILY]], 'tiles carry the statements that ran, unknown id dropped');
+  // A PO draft on the same surface: the review, and no tiles.
+  const po = installModel([nativeSkillRound({ skill: 'purchase_order_draft' })]);
+  const p2 = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'draft new purchase order' }] }, { operationRows: CANVAS_SKILLS });
+  assert(po.sent[0].tools.some((t) => t.name === 'show_canvas_tiles'), 'tiles still offered beside the review');
+  eq(p2.json.canvas_native_skill, { id: 'purchase_order_draft' }, 'PO draft opens its review');
+  eq(p2.json.canvas_tiles, undefined, 'no tiles on a PO draft');
+  eq(wrote(p2.client, 'silo_action_requests').length, 0, 'no card written');
+});
+
 console.log(`\n${run - failures}/${run} passed`);
 process.exit(failures ? 1 : 0);

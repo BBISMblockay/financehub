@@ -1,3 +1,4 @@
+import { TILES_TOOL, TILES_RULE, cleanTiles, tilesResultText } from './canvas-tiles-lib.mjs';
 import { BEACON_SKILL_TOOL, beaconSkillOffer, readBeaconSkillChoice } from './beacon-skill-selection.mjs';
 import { visibleGmailQuestion, gmailActionItemIntent, selectGmailSearch, createGmailReadPlan, authorizeGmailRunnerCall, gmailCheckedAnswer } from './beacon-gmail-read-lib.mjs';
 import { TRACKER_TOOL, canvasArtifactIntent, cleanTrackerDraft, artifactContextMessage, artifactResultText, requestedWhatIfConnections, whatIfVisibleTeamCount } from './canvas-tracker-lib.mjs';
@@ -2096,7 +2097,9 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         }
       } catch { /* the prompt stands without it */ }
     }
-    const baseActionsSection = [actionsOnlySection, foundSection, nativeCapabilitySection, nextStepsOn ? NEXT_STEPS_RULE : '', beaconReceiptBoundary, operationsSection]
+    // Dashboards are built HERE (canvas-tiles-lib.mjs), never handed off to a builder.
+    const tilesOffered = isBeaconCanvas && !trackerRequest;
+    const baseActionsSection = [actionsOnlySection, foundSection, nativeCapabilitySection, nextStepsOn ? NEXT_STEPS_RULE : '', beaconReceiptBoundary, operationsSection, tilesOffered ? TILES_RULE : '']
       .filter(Boolean).join('\n\n');
     // Concept capability is now an EXPLICIT mode, not inferred intent.
     // Previously the allowlist alone enabled it, so every question a tester
@@ -2256,9 +2259,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     });
     // Clone on this path before appending: conceptTools/baseTools can alias the
     // imported singleton and must never leak a native tool into the next request.
-    const requestTools = nativeProposalTool || nativeSkillOffer
-      ? [...tools, ...(nativeProposalTool ? [nativeProposalTool] : []), ...(nativeSkillOffer ? [nativeSkillOffer.tool] : [])]
-      : tools;
+    const requestTools = [...tools, ...(nativeProposalTool ? [nativeProposalTool] : []), ...(nativeSkillOffer ? [nativeSkillOffer.tool] : [])];
+    if (tilesOffered && !actionMode) requestTools.push(TILES_TOOL);
     let attemptedNativeProposal = false;
     let nativeSkillEligibleForTurn = true;
     if (whatIfConnections.length) {
@@ -2360,6 +2362,9 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // happened yet -- that is the point.
     const proposedActions: Array<Record<string, unknown>> = [];
     let trackerDraft: ReturnType<typeof cleanTrackerDraft> = null;
+    // The dashboard this answer drew (show_canvas_tiles). Each tile names a
+    // statement from THIS request's log; the model never supplies SQL.
+    let canvasTiles: ReturnType<typeof cleanTiles> = null;
     // What the connected apps did for this request: how many reads came back,
     // how many did not, and the last one that did not. It is what tells an
     // answer with nothing behind it from one a failed tool left empty-handed.
@@ -2371,6 +2376,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     const actionsPayload = () => ({
       ...(proposedActions.length ? { proposed_actions: proposedActions } : {}),
       ...(trackerDraft ? { canvas_tracker_draft: trackerDraft } : {}),
+      ...(canvasTiles ? { canvas_tiles: canvasTiles } : {}),
       ...(pendingChoice && !proposedActions.length ? { choice: pendingChoice } : {}),
     });
 
@@ -3336,6 +3342,11 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               resultContent = `Error: could not propose that send -- ${String((err as Error)?.message || err)}. NO CARD EXISTS.`;
             }
           }
+        } else if (use.name === TILES_TOOL.name && tilesOffered) {
+          const cleaned = cleanTiles(use.input, queryLog, queriesRun);
+          if (cleaned) canvasTiles = cleaned;
+          const asked = Array.isArray(use.input?.tiles) ? use.input.tiles.length : 0;
+          resultContent = tilesResultText(cleaned, cleaned && asked > cleaned.tiles.length ? asked - cleaned.tiles.length : 0);
         } else if (use.name === 'offer_choice') {
           // Several values fit and the model cannot tell which: the person
           // gets buttons, not a paragraph. Nothing is read or written here.
