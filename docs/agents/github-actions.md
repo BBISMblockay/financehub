@@ -148,6 +148,27 @@ are subject to GitHub's account concurrency limits. This is an alternate
 runner family, not a reserved runner or a way to preempt a queued run. Don't
 attach a persistent self-hosted runner to this public repo.
 
+### A merged branch keeps its slots
+
+GitHub does not cancel a branch's queued or running workflow runs when its pull
+request merges, and this repository does not delete merged branches, so every
+merge used to leave its whole fan-out in the queue testing code already on main.
+**A run row is not a job**: measured 2026-12-18, eleven queued run rows were
+**105 queued jobs**, because one `v2 page tests` run is 34 jobs, `Sync logic
+tests` 7 and `Ask SILO tests` 9. Two merged pull requests held 78 of those 105
+while main and the live branches waited. Count the real queue per queued run
+with `[.jobs[]|select(.status=="queued")]|length`, never by the page's run count.
+
+`free-merged-branch-ci.yml` now runs on `pull_request: closed` and cancels what
+that branch still holds (`scripts/cancel-branch-ci.mjs`). It never touches
+another branch, the default branch, a fork's branch or itself. To do it by hand:
+`gh api -X POST repos/{owner}/{repo}/actions/runs/{id}/cancel`.
+
+A row that answers `409 Cannot cancel a workflow run that has not been queued
+yet` is a ghost -- it holds no job and never will (this repo carries three, from
+August and December manual dispatches). It inflates the Actions page's count and
+consumes nothing. Don't chase it.
+
 Production releases still run one at a time and keep the same migration and
 Edge Function safety steps. Inspect the next migration's GitHub step summary
 for time spent before work began. Never start a parallel production apply to

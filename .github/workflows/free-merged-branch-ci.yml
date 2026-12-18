@@ -1,0 +1,54 @@
+# Give back the runners a closed pull request's branch is still holding.
+#
+# GitHub does not cancel a branch's queued or running workflow runs when its
+# pull request merges, and this repository does not delete merged branches, so
+# every merge leaves its whole CI fan-out in the queue, testing code that is
+# already on main. Measured 2026-12-18: 105 jobs queued, 78 of them belonging to
+# two branches whose pull requests had merged -- one `v2 page tests` run is 34
+# jobs on its own -- while main and the live branches waited behind them.
+#
+# What it deliberately does not do:
+#   * It never touches a branch other than the closed pull request's head.
+#   * It never touches the default branch: main's runs are the ones that matter,
+#     and a pull request merging INTO main must not clear them.
+#   * It never touches a fork's branch, whose runs are not ours to cancel (and
+#     where `actions: write` is not granted anyway).
+#   * It never cancels itself.
+#
+# A pull request CLOSED without merging gets the same treatment on purpose:
+# nobody is waiting on CI for work that was abandoned.
+name: Free merged branch CI
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: free-merged-branch-ci-${{ github.event.pull_request.number }}
+  cancel-in-progress: false
+
+jobs:
+  free:
+    name: Free what the closed branch still holds
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.head.ref != github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Cancel the closed branch's runs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: node scripts/cancel-branch-ci.mjs

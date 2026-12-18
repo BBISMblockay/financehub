@@ -4832,3 +4832,6 @@ jobs:
         run: npm ci --no-audit --no-fund
       - name: Integration reconcile (end to end)
         run: node --test scripts/tests/integration-reconcile-run.test.mjs
+
+      - name: What a closed pull request's branch may have cancelled
+        run: node --test scripts/tests/cancel-branch-ci.test.mjs
