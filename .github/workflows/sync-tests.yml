@@ -54,6 +54,7 @@ on:
       - 'supabase/migrations/*mfa_enforcement.sql'
       - 'supabase/migrations/*connection_expiry_flags.sql'
       - 'supabase/migrations/*mfa_required_per_workspace.sql'
+      - 'supabase/migrations/*mfa_status_rpcs_revoke_anon.sql'
       - 'supabase/migrations/*developer_api_integration_access.sql'
       # PR1's half, and the copies of the gate it vendors: a change to only a
       # vendored copy would otherwise leave integration-gate.test.mjs unrun,
@@ -4547,7 +4548,7 @@ jobs:
         run: |
           set -u
           node scripts/tests/mfa-required-database.test.mjs
-          for m in no-overdue-check no-allowlist nulldue-blocks any-company not-admin storage-open no-join-stamp reenable-keeps-spent raw-grace-cast; do
+          for m in no-overdue-check no-allowlist nulldue-blocks any-company not-admin storage-open no-join-stamp reenable-keeps-spent raw-grace-cast public-only-revoke; do
             if MFA_REQ_MUTATION="$m" node scripts/tests/mfa-required-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite"; exit 1
             fi
