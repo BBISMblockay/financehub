@@ -835,3 +835,92 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
 .tc-preview-beacon .tc-email-fallback .tc-email-head dt, .tc-preview-beacon .tc-email-fallback .tc-email-head dd { white-space: pre-wrap; overflow-wrap: anywhere; }
 .tc-preview-beacon .tc-email-payload { margin: 10px 0; color: var(--bcn-ink); }
 .tc-preview-beacon .tc-email-payload .tc-email-body { padding: 4px 0 8px; }
+
+/* One Today header, with the same controls at every usable width. */
+.silo-main:has(> .tc-preview-beacon) > .bcn-header { display: none; }
+.tc-preview-beacon .tc-bar-top {
+  display: grid; grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center; gap: 6px 16px; padding: 6px 0;
+  border-bottom: 1px solid var(--bcn-border);
+}
+.tc-preview-beacon .tc-header-identity { min-width: 0; }
+.tc-preview-beacon .tc-header-title {
+  margin: 0; color: var(--bcn-ink); font: 700 19px/1.15 var(--bcn-font);
+}
+.tc-preview-beacon .tc-canvas-greeting {
+  margin: 3px 0 0; color: var(--bcn-ink-2); font: 600 13px/1.3 var(--bcn-font);
+  overflow-wrap: anywhere;
+}
+.tc-preview-beacon .tc-bar-l { min-width: 0; gap: 4px 10px; }
+.tc-preview-beacon .tc-bar-l > .tc-pulses {
+  flex: 1 1 auto; overflow-x: auto; scrollbar-width: thin; gap: 10px;
+}
+.tc-preview-beacon .tc-bar-l > .tc-pulses .tc-pulse { flex: 0 0 auto; flex-wrap: nowrap; gap: 10px; }
+.tc-preview-beacon .tc-bar-r { gap: 6px; }
+.tc-preview-beacon .tc-pop { top: 100%; width: min(380px, 100%); }
+.tc-preview-beacon .tc-bar-r > button,
+.tc-preview-beacon .tc-focus .bcn-btn:not(:disabled),
+.tc-preview-beacon .tc-focus .tc-ask-work > summary {
+  color: var(--bcn-ink); background: var(--bcn-surface);
+  border: 1px solid var(--bcn-border-strong); border-radius: var(--bcn-radius-sm);
+}
+.tc-preview-beacon .tc-bar-r > button { min-height: 36px; }
+.tc-preview-beacon .tc-bar-r > button[hidden] { display: none; }
+.tc-preview-beacon .tc-breaks::before {
+  content: '×' / ''; width: auto; height: auto; border: 0; font-size: 17px; line-height: 1;
+  color: var(--bcn-neg);
+}
+.tc-preview-beacon .tc-breaks--weak::before { content: '!' / ''; color: var(--bcn-warn); }
+.tc-preview-beacon .tc-donebtn { display: inline-flex; gap: 4px; align-items: center; }
+.tc-preview-beacon .tc-focus .tc-pri:not([data-pin]):not([data-keep]):not(:disabled),
+.tc-preview-beacon .tc-cmd .tc-canvas-submit:not(:disabled) {
+  color: var(--bcn-surface); background: var(--bcn-ink); border-color: var(--bcn-ink);
+}
+.tc-preview-beacon .tc-focus .tc-pri:not([data-pin]):not([data-keep]):not(:disabled):hover,
+.tc-preview-beacon .tc-cmd .tc-canvas-submit:not(:disabled):hover {
+  color: var(--bcn-surface); background: var(--bcn-ink-2); border-color: var(--bcn-ink-2);
+}
+.tc-preview-beacon .tc-bar-r button:focus-visible,
+.tc-preview-beacon .tc-focus button:focus-visible {
+  outline: 2px solid var(--bcn-accent); outline-offset: 2px;
+}
+.tc-preview-beacon .tc-focus > .tc-focus-ask > .tc-sheet {
+  background: transparent; border: 0; border-top: 1px solid var(--bcn-border);
+  border-radius: 0; padding: 10px 0; box-shadow: none;
+}
+.tc-preview-beacon .tc-sheet--ask .tc-fig-tile {
+  background: transparent; border: 0; border-inline-start: 2px solid var(--bcn-accent-border);
+  border-radius: 0;
+}
+@media (min-width: 1050px) {
+  .tc-preview-beacon .tc-focus > .tc-ask-split {
+    display: grid; grid-template-columns: minmax(0, 4fr) minmax(0, 6fr);
+    column-gap: clamp(16px, 2vw, 28px); width: min(100%, 1360px);
+    align-content: start; align-items: start;
+  }
+  .tc-preview-beacon .tc-ask-split > .tc-back,
+  .tc-preview-beacon .tc-ask-split > .tc-ctx { grid-column: 1 / -1; }
+  .tc-preview-beacon .tc-ask-split > .tc-answer-main,
+  .tc-preview-beacon .tc-ask-split > .tc-sheet { min-width: 0; }
+  .tc-preview-beacon .tc-focus > .tc-ask-split > .tc-sheet {
+    border-top: 0; border-inline-start: 1px solid var(--bcn-border); padding-inline-start: 16px;
+  }
+}
+@media (max-width: 1049px) {
+  .tc-preview-beacon .tc-bar-top { grid-template-columns: minmax(0, 1fr); }
+  .tc-preview-beacon .tc-bar-r > button { min-height: 44px; }
+}
+@media (max-width: 760px) {
+  .tc-preview-beacon { padding-inline: 12px; }
+  .tc-preview-beacon .tc-focus .bcn-btn,
+  .tc-preview-beacon .tc-cmd .tc-canvas-submit { min-height: 44px; }
+  .tc-preview-beacon .tc-cmd input { min-width: 0; font-size: 16px; }
+}
+
+.tc-workflows-dialog { width: min(540px, calc(100vw - 24px)); }
+.tc-workflows-dialog h3 { font-size: 14px; margin: 16px 0 6px; }
+.tc-workflow-list { display: grid; gap: 6px; }
+.tc-workflow-list > .bcn-btn, .tc-workflows-dialog .tc-prep-step-h {
+  color: var(--bcn-ink); background: var(--bcn-surface); text-align: start; overflow-wrap: anywhere;
+}
+.tc-preview-beacon .tc-workflows-open { cursor: pointer; padding: 4px 8px; font-weight: 600; }

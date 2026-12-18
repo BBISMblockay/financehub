@@ -425,9 +425,18 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       cachedCompany: CO, ready: READY, rpc: RPC, edge: { 'silo-chat': { body: SALES_ANSWER } }
     });
     R.eq(await text(preview, '[data-canvas-greeting]'), 'Hello, Jenny', 'use the signed-in profile name');
+    await preview.setViewportSize({ width: 1440, height: 900 });
+    R.eq(await preview.locator('header.tc-bar-top [data-pulse]').count(), 1, 'the live feed lives in the Today header');
+    await preview.getByRole('button', { name: 'Workflows', exact: true }).click();
+    const workflows = preview.getByRole('dialog', { name: 'Workflows' });
+    R.ok('Workflows separates saved work and suggested work', await workflows.getByText('Saved on Today', { exact: true }).isVisible()
+      && await workflows.getByText('Suggested', { exact: true }).isVisible());
+    await workflows.getByRole('button', { name: 'Close' }).click();
     await preview.fill('.tc-cmd input', 'how did sales do this week vs last year?');
     await preview.click('.tc-canvas-submit');
     await until(preview, () => !!document.querySelector('[data-ask="done"] svg.tc-viz'));
+    R.eq(await preview.locator('[data-ask].tc-ask-split').evaluate(e => getComputedStyle(e).display), 'grid', 'chart opens a wider desktop canvas');
+    R.ok('greeting stays when the canvas morphs', await preview.locator('header [data-canvas-greeting]').isVisible());
     R.ok('the original report controls are still present', await preview.locator('[data-ask] [data-keep]').count() === 1);
     const heading = await text(preview, '[data-ask] .tc-headline');
     const points = await preview.locator('[data-ask] svg.tc-viz rect').count();
@@ -447,6 +456,8 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       window.__beforeRing === document.querySelector('[data-ask] svg.tc-viz')
       && window.__EDGE_CALLS__.filter((c) => c.name === 'silo-chat').length === 1));
     await preview.setViewportSize({ width: 390, height: 844 });
+    R.eq(await preview.locator('[data-ask].tc-ask-split').evaluate(e => getComputedStyle(e).display), 'flex', 'mobile stacks the same work');
+    R.ok('workspace fits mobile without sideways page scroll', await preview.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await preview.click('[data-canvas-map]');
     await until(preview, () => document.querySelector('#tc-beacon-map').open);
     R.ok('the original list is reachable on phone', await preview.locator('#tc-beacon-map .tr-list [data-area]').first().isVisible());

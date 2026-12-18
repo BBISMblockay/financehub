@@ -623,8 +623,8 @@
     var m = d.model;
     var head = el('div', 'ts-head');
     var words = el('div', 'ts-words');
-    words.appendChild(el('div', 'ts-kick bcn-mono', areaLabel(area) + ' · ' + m.total.toLocaleString('en-US') + ' on the loop'));
-    words.appendChild(el('h2', 'ts-h', !m.stages.length ? 'Nothing on ' + areaLabel(area) + '’s loop yet.'
+    words.appendChild(el('div', 'ts-kick bcn-mono', areaLabel(area) + ' · ' + m.total.toLocaleString('en-US') + ' in progress'));
+    words.appendChild(el('h2', 'ts-h', !m.stages.length ? 'Nothing on ' + areaLabel(area) + ' yet.'
       : m.stuck ? m.stuck.toLocaleString('en-US') + ' of ' + m.inflight.toLocaleString('en-US') + ' open are past their date'
       : 'Nothing open is past its date'));
     if (m.worst && m.worst.late) {
@@ -639,7 +639,7 @@
       head.appendChild(full);
     }
     wrap.appendChild(head);
-    if (m.bad) wrap.appendChild(el('div', 'tc-quiet bcn-mono', m.bad + (m.bad === 1 ? ' row' : ' rows') + ' of this loop could not be drawn.'));
+    if (m.bad) wrap.appendChild(el('div', 'tc-quiet bcn-mono', m.bad + (m.bad === 1 ? ' row' : ' rows') + ' could not be displayed.'));
 
     var sel = S.loopSel[area];
     if (!sel || !m.stages.some(function (x) { return x.key === sel; })) sel = S.loopSel[area] = m.worst ? m.worst.key : (m.stages[0] && m.stages[0].key);
@@ -2393,6 +2393,33 @@
     });
     return box;
   }
+  function renderWorkflows() {
+    var saved = S.root.querySelector('[data-workflows-saved]');
+    var suggested = S.root.querySelector('[data-workflows-suggested]');
+    if (!saved || !suggested) return;
+    saved.textContent = '';
+    suggested.textContent = '';
+    if (!S.kept.length) saved.appendChild(el('p', 'tc-muted', 'Nothing kept on Today yet.'));
+    S.kept.forEach(function (k) {
+      var b = el('button', 'bcn-btn tc-gh', k.title);
+      b.type = 'button';
+      b.addEventListener('click', function () {
+        saved.closest('dialog').close();
+        go('kept', k.id);
+      });
+      saved.appendChild(b);
+    });
+    var next = prepNext();
+    if (!next) suggested.appendChild(el('p', 'tc-muted', 'No suggested work right now.'));
+    else {
+      // Reuse personal prepared work and tenant-scoped, read-backed suggestions.
+      // Opening one never dispatches a write or promises a connected action.
+      next.addEventListener('click', function (ev) {
+        if (ev.target.closest('button')) suggested.closest('dialog').close();
+      }, true);
+      suggested.appendChild(next);
+    }
+  }
   function prepChips() {
     if (!S.prep.length) return null;
     var row = el('div', 'tc-since tc-chips');
@@ -2418,7 +2445,7 @@
     // Short on the bar (it shares a line with the clock and breaks); the
     // whole sentence is its name.
     t.appendChild(document.createTextNode(S.preview
-      ? (on ? 'Background work on' : 'Work while I’m away')
+      ? 'Work while away'
       : (on ? 'Away · ' + dayLabel(S.grant.expires_at) : 'Away')));
     t.setAttribute('aria-label', on ? 'Working while you\'re away, until ' + dayLabel(S.grant.expires_at) + '. Press to stop.' : 'Work while I\'m away');
     if (S.bgErr) t.title = S.bgErr; else t.removeAttribute('title');
@@ -2472,8 +2499,17 @@
     var watches = S.marks.filter(function (m) { return m.kind === 'watch' && !m.cleared_at; });
     var decisions = S.marks.filter(function (m) { return m.kind === 'decision' && !m.cleared_at; });
     btn.textContent = '';
-    btn.appendChild(el('span', 'tc-done-n', '✓ ' + done.length));
-    btn.appendChild(document.createTextNode(' done this week'));
+    if (S.preview) {
+      var check = el('span', 'tc-done-n', '✓');
+      check.setAttribute('aria-hidden', 'true');
+      btn.appendChild(check);
+      btn.appendChild(document.createTextNode(done.length + ' done'));
+      btn.setAttribute('aria-label', done.length + ' done this week');
+      btn.title = 'Done this week';
+    } else {
+      btn.appendChild(el('span', 'tc-done-n', '✓ ' + done.length));
+      btn.appendChild(document.createTextNode(' done this week'));
+    }
     pop.textContent = '';
     function item(title, small, extra) {
       var d = el('div', 'tc-pop-i');
@@ -2571,7 +2607,7 @@
     var t = trouble();
     var breaks = t.filter(function (x) { return x.s.state === 'break'; }).length;
     b.hidden = !t.length;
-    b.textContent = breaks ? breaks + (breaks === 1 ? ' break' : ' breaks') + ' in the loop'
+    b.textContent = breaks ? breaks + (breaks === 1 ? ' break' : ' breaks') + (S.preview ? '' : ' in the loop')
       : t.length + (t.length === 1 ? ' weak hand-off' : ' weak hand-offs');
     b.classList.toggle('tc-breaks--weak', !breaks);
   }
@@ -2648,10 +2684,6 @@
     // The split between the ring and the work moves with what is shown: a
     // story's evidence takes room from the ring, a hand-off gives it back.
     stage.setAttribute('data-weight', /^(gap|empty)/.test(id) ? 'map' : /^area:/.test(id) ? 'even' : 'work');
-    if (S.preview) {
-      var greet = S.root.querySelector('[data-canvas-greeting]');
-      if (greet) greet.hidden = !/^(story:|empty$)/.test(id) || !!S.drill;
-    }
     var keepScroll = head.firstChild && head.getAttribute('data-id') === id ? head.scrollTop : 0;
     head.textContent = '';
     if (S.lastId !== id) node.classList.add('tc-swap');
@@ -2841,7 +2873,7 @@
     if (c && c.rows && c.rows[0] && c.rows[0].headline) out.push('Open now: ' + String(c.rows[0].headline).slice(0, 200));
     var tr = trouble();
     if (tr.length) {
-      out.push('Hand-offs in the loop that need someone (' + tr.filter(function (x) { return x.s.state === 'break'; }).length + ' breaks):');
+      out.push('Hand-offs that need someone (' + tr.filter(function (x) { return x.s.state === 'break'; }).length + ' breaks):');
       tr.slice(0, 8).forEach(function (x) {
         var h = S.handoffs[x.key], row = (S.hand[x.key] || {}).row || {};
         out.push('- ' + (x.s.state === 'break' ? 'BREAK' : 'weak') + ' ' + name(h.from_area) + ' -> ' + name(h.to_area)
@@ -3142,12 +3174,21 @@
       return box;
     }
     var parts = A.split(a.res.answer);
+    // Resize the workspace only when its actual evidence is ready. No extra
+    // reads and no wait before drawing the text or an approval.
+    var visual = S.preview && a.plan && !a.rowsError && !a.picturePending &&
+      !(a.res.actions || []).length && /^(bars|platform_spend)$/.test(a.plan.kind);
+    var main = visual ? el('div', 'tc-answer-main') : box;
+    if (visual) {
+      box.classList.add('tc-ask-split');
+      box.appendChild(main);
+    }
     if (S.preview) {
-      box.appendChild(el('h2', 'tc-headline tc-ask-heading', 'SILO’s answer'));
+      main.appendChild(el('h2', 'tc-headline tc-ask-heading', 'SILO’s answer'));
       var answer = el('article', 'tc-beacon-answer');
       if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(answer, a.res.answer);
       else answer.textContent = a.res.answer;
-      box.appendChild(answer);
+      main.appendChild(answer);
       if (a.previous && a.previous.length) {
         var earlier = el('details', 'tc-more tc-ask-earlier');
         var earlierLabel = el('summary');
@@ -3177,12 +3218,12 @@
         });
         if (pairs) {
           earlierLabel.textContent = 'Earlier in this conversation (' + pairs + ')';
-          box.appendChild(earlier);
+          main.appendChild(earlier);
         }
       }
     } else box.appendChild(headline(parts.lead || 'SILO answered.', parts.rest[0] && parts.rest[0].length < 220 ? parts.rest[0] : null));
     if (a.restored) {
-      box.appendChild(el('p', 'tc-muted tc-ask-restored', 'Previous answer restored. Ask a follow-up to refresh its sources or prepare an action.'));
+      main.appendChild(el('p', 'tc-muted tc-ask-restored', 'Previous answer restored. Ask a follow-up to refresh its sources or prepare an action.'));
       return box;
     }
     // The engine drafted something a connected tool or SILO can carry out:
@@ -3230,7 +3271,7 @@
       send.setAttribute('data-send', '');
       row.appendChild(send);
     }
-    if (row.children.length) box.appendChild(row);
+    if (row.children.length) main.appendChild(row);
 
     var ev = el('div', 'tc-sheet tc-sheet--story tc-sheet--ask');
     if (cardEl) ev.appendChild(cardEl);
@@ -3259,7 +3300,7 @@
       rest.slice(0, 12).forEach(function (p) { more.appendChild(el('p', null, p)); });
       ev.appendChild(more);
     }
-    box.appendChild(ev);
+    if (ev.children.length) box.appendChild(ev);
     return box;
   }
   async function runCard(a, act) {
@@ -3365,7 +3406,7 @@
       var ld = S.loopData[k];
       if (!isArea(k) || !ld || !ld.model) return;
       out.push({ area: k, label: areaLabel(k), text: 'Work ' + areaLabel(k) + ' stage by stage',
-        meta: ld.model.stuck > 0 ? ld.model.stuck.toLocaleString('en-US') + ' past date' : '', tag: 'loop', run: function () { go('area', k); } });
+        meta: ld.model.stuck > 0 ? ld.model.stuck.toLocaleString('en-US') + ' past date' : '', tag: 'stages', run: function () { go('area', k); } });
     });
     trouble().forEach(function (t) {
       var def = S.handoffs[t.key];
@@ -3506,7 +3547,15 @@
     root.classList.toggle('tc-preview-beacon', S.preview);
     var mapDialog = null;
     var mapOpen = null;
-    var bar = el('div', 'tc-bar-top');
+    var bar = el(S.preview ? 'header' : 'div', 'tc-bar-top');
+    if (S.preview) {
+      var identity = el('div', 'tc-header-identity');
+      identity.appendChild(el('h1', 'tc-header-title', 'Today'));
+      var greet = el('div', 'tc-canvas-greeting', S.firstName ? 'Hello, ' + S.firstName : 'Hello');
+      greet.setAttribute('data-canvas-greeting', '');
+      identity.appendChild(greet);
+      bar.appendChild(identity);
+    }
     var left = el('div', 'tc-bar-l');
     var liveEl = el('div', 'tc-live');
     liveEl.appendChild(el('i'));
@@ -3516,6 +3565,11 @@
     left.appendChild(liveEl);
     var pulse = el('div', 'tc-pulses');
     pulse.setAttribute('data-pulse', '');
+    if (S.preview) {
+      pulse.setAttribute('role', 'region');
+      pulse.setAttribute('aria-label', 'Live business metrics');
+      pulse.tabIndex = 0;
+    }
     pulse.hidden = true;
     left.appendChild(pulse);
     bar.appendChild(left);
@@ -3564,22 +3618,52 @@
       mapOpen = el('button', 'tc-map-open');
       mapOpen.type = 'button';
       mapOpen.setAttribute('data-canvas-map', '');
-      mapOpen.setAttribute('aria-label', 'Open business loop');
+      mapOpen.setAttribute('aria-label', 'Open business map');
       mapOpen.setAttribute('aria-haspopup', 'dialog');
       mapOpen.setAttribute('aria-controls', 'tc-beacon-map');
       mapOpen.setAttribute('aria-expanded', 'false');
-      mapOpen.title = 'Business loop';
+      mapOpen.title = 'Business map';
       mapOpen.appendChild(miniRing(false));
       right.appendChild(mapOpen);
+    }
+    if (S.preview) {
+      var workflows = el('button', 'tc-workflows-open', 'Workflows');
+      workflows.type = 'button';
+      workflows.setAttribute('aria-haspopup', 'dialog');
+      workflows.setAttribute('aria-controls', 'tc-workflows-dialog');
+      right.appendChild(workflows);
+      var wd = el('dialog', 'tc-map-dialog tc-workflows-dialog');
+      wd.id = 'tc-workflows-dialog';
+      wd.setAttribute('aria-labelledby', 'tc-workflows-title');
+      var wh = el('div', 'tc-map-head');
+      var wt = el('h2', null, 'Workflows');
+      wt.id = 'tc-workflows-title';
+      var wc = el('button', 'bcn-btn bcn-btn--ghost', 'Close');
+      wc.type = 'button';
+      wc.autofocus = true;
+      wc.addEventListener('click', function () { wd.close(); });
+      wh.appendChild(wt);
+      wh.appendChild(wc);
+      wd.appendChild(wh);
+      wd.appendChild(el('h3', null, 'Saved on Today'));
+      var saved = el('div', 'tc-workflow-list');
+      saved.setAttribute('data-workflows-saved', '');
+      wd.appendChild(saved);
+      wd.appendChild(el('h3', null, 'Suggested'));
+      var suggested = el('div', 'tc-workflow-list');
+      suggested.setAttribute('data-workflows-suggested', '');
+      wd.appendChild(suggested);
+      workflows.addEventListener('click', function () {
+        if (wd.open) return;
+        renderWorkflows();
+        wd.showModal();
+      });
+      wd.addEventListener('close', function () { workflows.focus({ preventScroll: true }); });
+      root.appendChild(wd);
     }
     bar.appendChild(right);
     root.appendChild(bar);
 
-    if (S.preview) {
-      var greet = el('h2', 'tc-canvas-greeting', S.firstName ? 'Hello, ' + S.firstName : 'Hello');
-      greet.setAttribute('data-canvas-greeting', '');
-      root.appendChild(greet);
-    }
 
     var stage = el('div', 'tc-field');
     stage.setAttribute('data-stage', '');
@@ -3590,7 +3674,7 @@
       mapDialog.id = 'tc-beacon-map';
       mapDialog.setAttribute('aria-labelledby', 'tc-beacon-map-title');
       var mapHead = el('div', 'tc-map-head');
-      var mapTitle = el('h2', null, 'Business loop');
+      var mapTitle = el('h2', null, 'Business map');
       mapTitle.id = 'tc-beacon-map-title';
       var close = el('button', 'bcn-btn bcn-btn--ghost', 'Close');
       close.type = 'button';
