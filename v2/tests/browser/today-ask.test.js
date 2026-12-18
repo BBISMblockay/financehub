@@ -540,7 +540,10 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await inline.locator('[data-ask] [data-primary], [data-ask] [data-send], [data-ask] .tc-ask-work').count(), 0, 'restored text has no runnable action or raw evidence');
     R.eq(await inline.evaluate(() => window.__EDGE_CALLS__.filter(c => ['silo-chat', 'silo-action-run'].includes(c.name)).length), 0);
     await askIt(inline, 'just show online');
-    await until(inline, () => !!document.querySelector('.tc-ask-thread') && !!document.querySelector('[data-ask="done"] .tc-beacon-answer'));
+    // The restored answer can remain visible during a view transition. Wait
+    // for the new answer, not just for the already-mounted response shell.
+    await until(inline, () => !!document.querySelector('.tc-ask-thread')
+      && !!document.querySelector('[data-ask="done"] .tc-beacon-answer')?.textContent.includes('Online only'));
     const resumed = await inline.evaluate(() => window.__EDGE_CALLS__.find(c => c.name === 'silo-chat')?.body);
     R.ok('tab reload restored the same conversation id and original user question',
       !!originalId && resumed?.conversation_id === originalId && resumed.history?.[0]?.content === 'sales for Dec 8–14 vs prior year');
