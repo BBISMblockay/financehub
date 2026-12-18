@@ -2,7 +2,7 @@
 (function (global) {
   'use strict';
   const STATES = ['Not started','In progress','Done'];
-  const KINDS = { tracker:'Tracker', tech_pack:'Tech pack', brief:'Brief', plan:'Plan', comparison:'Comparison', workspace:'Custom canvas' };
+  const KINDS = { tracker:'Tracker', tech_pack:'Tech pack', brief:'Brief', plan:'Plan', comparison:'Comparison', workspace:'Custom canvas', what_if:'What-if calculator' };
   const kindOf = (draft) => {
     const key = draft?.kind || draft?.items?.[0]?.artifact_kind;
     return Object.hasOwn(KINDS,key) ? key : 'tracker';
@@ -81,6 +81,9 @@
     const tracker = kind==='tracker';
     const comparison = inline && kind==='comparison';
     const narrative = inline && !tracker && !comparison;
+    const whatIf=kind==='what_if';
+    const spec=whatIf?cleanCalculation(draft?.calculation ?? draft?.items?.[0]?.artifact_calculation):null;
+    const calculator=spec?editCalculation(spec):null;
     const header=e('header',null,'tc-tracker-head');
     const identity=e('div',null,'tc-artifact-identity');
     const flag=e('p',rowRef && !options.unsavedRevision ? 'Saved privately' : 'Private draft','tc-artifact-eyebrow');
@@ -132,10 +135,11 @@
     function readDraft() {
       return {title:clean(title.value,100),kind,items:items.map(r=>({
         item:clean(r.item.value,140),notes:clean(r.notes.value,300),status:r.state.value
-      })).filter(r=>r.item)};
+      })).filter(r=>r.item),...(calculator?{calculation:calculator.read()}:{})};
     }
     function printDraft() {
       const current=readDraft();
+      if (whatIf && !calculator?.valid()) { status.textContent='The calculation needs valid inputs before printing.'; return; }
       if (!current.title || !current.items.length) {
         status.textContent='Add a title and at least one row before printing.';
         return;
@@ -154,6 +158,12 @@
       node('h1',current.title);
       const print=node('button','Print / Save as PDF');
       print.addEventListener('click',()=>view.print());
+      if(current.calculation){
+        node('h2','Assumptions');
+        for(const i of current.calculation.inputs)node('p',i.label+' · '+calcDisplay(i.value,i.unit));
+        node('h2','Calculated results');
+        for(const r of calculate(current.calculation))node('p',r.label+' · '+calcDisplay(r.value,r.unit));
+      }
       for(const it of current.items){
         const section=node('section','');
         node('strong',it.item,section);
@@ -166,9 +176,13 @@
       const current=readDraft();
       if(!current.title){status.textContent='Give this a name.';title.focus();return;}
       if(!current.items.length){status.textContent='Add at least one row before saving.';return;}
+      if(whatIf && !calculator?.valid()){status.textContent='A calculation is missing or an input is outside the supported range.';return;}
       // Keep the existing owner-only table and preserve type inside its items.
+      // Replacing/reordering the first row moves calculation metadata rather
+      // than duplicating it; generic Notes remain independent of the graph.
       const payload={title:current.title,items:current.items.map((it,i)=>
-        i===0 && kind!=='tracker' ? {...it,artifact_kind:kind} : it)};
+        i===0 && kind!=='tracker'
+          ? {...it,artifact_kind:kind,...(current.calculation?{artifact_calculation:current.calculation}:{})} : it)};
       busy=true;save.disabled=true;status.textContent='Saving…';
       try {
         const operation=rowRef
@@ -193,13 +207,22 @@
       columnNames.setAttribute('aria-hidden','true');
       columnNames.append(e('span','Item'),e('span','Status'),e('span','Notes'),e('span',''));
       panel.append(header,hint,title,columnNames,rows,controls,status);
-    } else panel.append(header,hint,title,rows,controls,status);
+    } else {
+      panel.append(header,hint,title);
+      if(whatIf) {
+        if(calculator)panel.appendChild(calculator.node);
+        else panel.appendChild(e('p','This build has no valid calculation yet. Ask Beacon to revise its inputs and formula.','tc-muted'));
+        panel.appendChild(e('h3','Notes and evidence','tc-calc-notes-heading'));
+      }
+      panel.append(rows,controls,status);
+    }
     if(options.onRevise) {
       const form=e('form',null,'tc-artifact-revision');
       const label=e('label','Revise with Beacon');
       const input=field('input','Revision request','',900);
       input.placeholder=tracker?'e.g. Mark inventory done and add a check for packaging'
         :comparison?'e.g. Compare these options by lead time'
+        :whatIf?'e.g. Add a safety-stock assumption'
         :'e.g. Add a section for packaging';
       label.appendChild(input);
       const submit=e('button','Propose changes','bcn-btn bcn-btn--ghost');
@@ -209,6 +232,7 @@
         ev.preventDefault();
         if(busy)return;
         const q=clean(input.value,900), context=readDraft();
+        if(calculator && !calculator.valid()){status.textContent='Correct out-of-range numeric assumptions before revising.';return;}
         if(!q || !context.title || !context.items.length){
           status.textContent='Add a title, at least one row, and a revision request.';
           return;
@@ -219,6 +243,128 @@
       panel.appendChild(form);
     }
     panel.addEventListener('cancel',ev=>{if(busy)ev.preventDefault();});
+  }
+
+  // Persisted model output is data, not source code. Each step consumes only
+  // known inputs or earlier steps; no functions, loops, lookup, or network.
+  const CALC_KEY=/^[a-z][a-z0-9_]{0,31}$/;
+  const CALC_OP={add:'+',subtract:'−',multiply:'×',divide:'÷',min:'min',max:'max'};
+  const CALC_LIMIT=1e12;
+  const calcNumber=v=>typeof v==='number' && Number.isFinite(v) && Math.abs(v)<=CALC_LIMIT;
+  function cleanCalculation(raw) {
+    if(!raw || !Array.isArray(raw.inputs) || !raw.inputs.length || raw.inputs.length>8 ||
+      !Array.isArray(raw.steps) || !raw.steps.length || raw.steps.length>16 ||
+      !Array.isArray(raw.outputs) || !raw.outputs.length || raw.outputs.length>8) return null;
+    const seen=new Set();
+    const display=(r)=>({key:r.key,label:clean(r.label,80),...(clean(r.unit,24)?{unit:clean(r.unit,24)}:{})});
+    function validKey(key) {
+      return typeof key==='string' && CALC_KEY.test(key) && key!=='constructor' && key!=='prototype' && !seen.has(key);
+    }
+    const inputs=[];
+    for(const i of raw.inputs) {
+      if(!i || !validKey(i.key) || !clean(i.label,80) || !(i.value===null || calcNumber(i.value)))return null;
+      inputs.push({...display(i),value:i.value,...(clean(i.source,140)?{source:clean(i.source,140)}:{})});
+      seen.add(i.key);
+    }
+    const steps=[];
+    for(const r of raw.steps) {
+      if(!r || !validKey(r.key) || !Object.hasOwn(CALC_OP,r.op) ||
+        ![r.left,r.right].every(k=>typeof k==='string' && seen.has(k)))return null;
+      steps.push({key:r.key,op:r.op,left:r.left,right:r.right});
+      seen.add(r.key);
+    }
+    const outputs=[];
+    const outputKeys=new Set();
+    for(const r of raw.outputs) {
+      if(!r || !seen.has(r.key) || outputKeys.has(r.key) || !clean(r.label,80))return null;
+      outputs.push(display(r));
+      outputKeys.add(r.key);
+    }
+    return {inputs,steps,outputs};
+  }
+  function calculate(spec) {
+    const values=new Map(spec.inputs.map(i=>[i.key,i.value]));
+    for(const r of spec.steps) {
+      const a=values.get(r.left), b=values.get(r.right);
+      let n=null;
+      if(a!==null && b!==null) {
+        switch(r.op) {
+          case 'add': n=a+b; break;
+          case 'subtract': n=a-b; break;
+          case 'multiply': n=a*b; break;
+          case 'divide': n=b===0?null:a/b; break;
+          case 'min': n=Math.min(a,b); break;
+          case 'max': n=Math.max(a,b); break;
+        }
+      }
+      values.set(r.key,calcNumber(n)?n:null);
+    }
+    return spec.outputs.map(out=>({...out,value:values.get(out.key)}));
+  }
+  const calcFormat=new Intl.NumberFormat(undefined,{maximumSignificantDigits:8});
+  const calcDisplay=(n,unit)=>n===null?'Unresolved':calcFormat.format(n)+(unit?' '+unit:'');
+  function editCalculation(spec) {
+    const node=e('section',null,'tc-calc');
+    node.setAttribute('aria-label','What-if calculator');
+    const inputs=e('div',null,'tc-calc-inputs');
+    inputs.appendChild(e('h3','Assumptions'));
+    const fields=spec.inputs.map(i=>{
+      const label=e('label',null,'tc-calc-field');
+      label.appendChild(e('span',i.label+(i.unit?' ('+i.unit+')':'')));
+      const input=e('input',null,'bcn-field');
+      input.type='number';
+      input.setAttribute('step','any');
+      input.min=String(-CALC_LIMIT);
+      input.max=String(CALC_LIMIT);
+      input.placeholder='Enter a value';
+      input.value=i.value===null?'':String(i.value);
+      input.addEventListener('input',paint);
+      label.appendChild(input);
+      const source=e('small',i.source||'','tc-muted tc-calc-source');
+      label.appendChild(source);
+      inputs.appendChild(label);
+      return {input,source};
+    });
+    const results=e('section',null,'tc-calc-results');
+    results.setAttribute('aria-label','Calculated results');
+    results.setAttribute('aria-live','polite');
+    results.appendChild(e('h3','Calculated results'));
+    const outputs=spec.outputs.map(item=>{
+      const row=e('div',null,'tc-calc-result');
+      const lab=e('span',item.label);
+      const value=e('output',null,'tc-calc-value');
+      value.setAttribute('aria-label',item.label);
+      row.append(lab,value);
+      results.appendChild(row);
+      return value;
+    });
+    const detail=e('details',null,'tc-calc-formulas');
+    detail.appendChild(e('summary','Show calculation'));
+    const math=e('ol');
+    const labels=new Map([...spec.inputs,...spec.outputs].map(i=>[i.key,i.label]));
+    for(const s of spec.steps) {
+      const a=labels.get(s.left)||s.left, b=labels.get(s.right)||s.right;
+      const op=CALC_OP[s.op];
+      const expression=s.op==='min'||s.op==='max'?op+'('+a+', '+b+')':a+' '+op+' '+b;
+      math.appendChild(e('li',(labels.get(s.key)||s.key)+' = '+expression));
+    }
+    detail.appendChild(math);
+    function read() {
+      return {...spec,inputs:spec.inputs.map((r,i)=>{
+        const raw=fields[i].input.valueAsNumber;
+        const value=calcNumber(raw)?raw:null;
+        return {...r,value,...(r.value!==value?{source:'Edited here'}:{})};
+      })};
+    }
+    function paint() {
+      const current=read();
+      current.inputs.forEach((i,n)=>{fields[n].source.textContent=
+        fields[n].input.validity && !fields[n].input.validity.valid?'Enter a number between −1 trillion and 1 trillion.':(i.source||'');});
+      calculate(current).forEach((r,i)=>{outputs[i].textContent=calcDisplay(r.value,r.unit);});
+    }
+    paint();
+    node.append(inputs,results,detail);
+    return {node,read,valid:()=>fields.every(({input})=>!input.validity||input.validity.valid)};
   }
   global.SiloBeaconTrackers={list,open,mount,kindOf,kindLabel:draft=>KINDS[kindOf(draft)]};
 })(window);
