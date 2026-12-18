@@ -1,3 +1,4 @@
+-- ── Beacon recurring reviews (20261218050000) ──
 -- Beacon recurring reviews: owner-scoped reads, no raw client writes or clock controls.
 select case
   when to_regclass('public.beacon_review_schedules') is null or to_regclass('public.beacon_review_runs') is null

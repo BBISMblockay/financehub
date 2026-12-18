@@ -1,3 +1,4 @@
+-- ── Beacon canvas tables carry the company stamp (20261218230000) ──
 -- Beacon's four tables carry the company stamp trigger every company-scoped
 -- table takes, and stay closed to anon. Catalog reads only: a plain reference
 -- to one of these tables would resolve at PLAN time and abort the whole file
