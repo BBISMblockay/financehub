@@ -80,6 +80,19 @@ const MUTATIONS = {
   // queries_run is empty, so filtering on the entry alone hides nothing. The fault is
   // dropping the rows with no runnable query -- that is what this removes.
   hidebare: ['/today-canvas.js', "    S.kept = r.data.map(function (k) {", "    S.kept = r.data.filter(function (k) { return (sqlOf[k.report_id] || {}).sql; }).map(function (k) {"],
+  // A check dropped from the page while it reads again, so every refresh draws
+  // a list that shrinks to one story and grows back -- and the attention row
+  // that had focus goes with it.
+  emptyonreread: ['/today-canvas.js', "      .filter(function (e) { return e && !e.failed && !e.broken && e.rows.length; });",
+    "      .filter(function (e) { return e && !e.pending && !e.failed && !e.broken && e.rows.length; });"],
+  // The last answer thrown away before the new one arrives, which is the same
+  // hole reached from the other side.
+  wipeonreread: ['/today-canvas.js', "      var entry = { check: check, rows: (prev && prev.rows) || [], pending: true, failed: false, broken: false,\n        shape: (prev && prev.shape) || null };",
+    "      var entry = { check: check, rows: [], pending: true, failed: false, broken: false, shape: null };"],
+  // The composer's grid column sized by its min-content again, so it reaches
+  // past the right edge of a phone.
+  cmdoverflow: ['/today-canvas.css', ".tc-bottom { flex: none; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center;",
+    ".tc-bottom { flex: none; display: grid; justify-items: center;"],
 };
 const MUT = process.env.TODAY_ASK_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }

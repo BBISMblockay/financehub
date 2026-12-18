@@ -315,26 +315,43 @@
     } catch (e) { S.history = []; }
   }
 
+  // A re-read reads the checks one at a time and renders as each answers, so
+  // what a check already told us has to survive its own next read. It used to
+  // not: S.entries was emptied first, so the renders in between drew a page
+  // that shrank to one story and grew back. The attention queue's focused row
+  // went with it, and because the row to return to is read off
+  // document.activeElement, one render without it moved focus to the heading
+  // and the key was gone for good -- the row never came back when it did.
   function runChecks() {
+    var prev = S.entries || {};
     S.entries = {};
     S.readAt = new Date();
-    return Promise.all(S.checks.map(runOne));
+    return Promise.all(S.checks.map(function (c) { return runOne(c, prev[c.check_key]); }));
   }
-  function runOne(check) {
+  function runOne(check, prev) {
     {
-      var entry = { check: check, rows: [], pending: true, failed: false, broken: false, shape: null };
+      // Pending keeps the last answer; only a new answer, or a read that could
+      // not be made at all, replaces it.
+      var entry = { check: check, rows: (prev && prev.rows) || [], pending: true, failed: false, broken: false,
+        shape: (prev && prev.shape) || null };
       S.entries[check.check_key] = entry;
       var q;
-      try { q = fill(check.query); } catch (e) { entry.pending = false; entry.failed = true; return null; }
+      try {
+        q = fill(check.query);
+      } catch (e) {
+        entry.pending = false; entry.rows = []; entry.shape = null; entry.failed = true; return null;
+      }
       return run(q).then(function (rows) {
         entry.pending = false;
-        if (!keeps(rows)) { entry.broken = true; return; }
+        if (!keeps(rows)) { entry.rows = []; entry.shape = null; entry.broken = true; render(); return; }
         entry.rows = rows;
         entry.shape = rows.length ? shapeOf(rows[0]) : null;
         render();
       }, function () {
         // One check that cannot run never takes the page down with it.
         entry.pending = false;
+        entry.rows = [];
+        entry.shape = null;
         entry.failed = true;
         render();
       });
@@ -417,7 +434,7 @@
     if (S.reading) { setTimeout(function () { rerunAreas(areas); }, 1000); return; }
     S.reading = true;
     try {
-      await Promise.all(list.map(runOne));
+      await Promise.all(list.map(function (c) { return runOne(c, S.entries[c.check_key]); }));
       announce();
       render();
       await loadCards();
@@ -740,9 +757,12 @@
 
   /* --------------------------------------------------------------- ranking */
 
+  // A check that has answered stays drawn while it reads again: `rows.length`
+  // already means it answered at least once, and dropping a pending check made
+  // the page shrink and grow on every refresh, one story at a time.
   function drawn() {
     return S.checks.map(function (c) { return S.entries[c.check_key]; })
-      .filter(function (e) { return e && !e.pending && !e.failed && !e.broken && e.rows.length; });
+      .filter(function (e) { return e && !e.failed && !e.broken && e.rows.length; });
   }
   /* Stake times how new it is to this person (today-loop's novelty: new 1,
    * moved 0.8, seen and unchanged 0.3, less for each day it already led), so
@@ -2903,9 +2923,6 @@
     if (S.mode === 'gap' && !S.handoffs[S.gap]) S.mode = 'story';
     if (S.mode === 'prep' && !prepById(S.prepSel)) S.mode = 'story';
     if (S.mode === 'area' && !isArea(S.focus)) S.mode = 'story';
-    // A story someone has open stays while a re-read lands: until its own
-    // check answers, absence proves nothing.
-    var hold = S.mode === 'story' && S.cur && pending && !list.some(function (e) { return e.check.check_key === S.cur; });
     if (RING()) RING().draw(ringModel());
     if (S.preview) {
       var busy = !!(S.ask && S.ask.phase === 'reading');
@@ -2925,7 +2942,10 @@
       var cmdMark = S.root.querySelector('.tc-cmd .tc-mini-ring');
       if (cmdMark) cmdMark.classList.toggle('tc-mini-ring--busy', busy);
     }
-    if (hold) return;
+    // An open story used to need the whole redraw skipped while its own check
+    // re-read, because the check left the list until it answered again. It no
+    // longer leaves it -- a check keeps its last answer while pending -- so
+    // there is nothing to hold back and the page redraws normally.
     // Never move an active editor out of the DOM during background reads.
     var edited = head.querySelector('[data-canvas-build]:focus-within, [data-report-rename]:focus-within, [data-canvas-review]:focus-within, [data-native-work]:focus-within');
     if (edited && ((S.mode === 'ask' && S.ask?.editorRoot && edited.contains(S.ask.editorRoot))

@@ -54,7 +54,7 @@ const MUTATIONS = {
   noscope: ['/today-canvas.js', "return String(query).split('{{company}}').join(companyLiteral());",
     'companyLiteral(); return String(query);'],
   keysraw: ['/today-canvas.js', `.split("'").join("''")`, ''],
-  drawanyway: ['/today-canvas.js', '        if (!keeps(rows)) { entry.broken = true; return; }', ''],
+  drawanyway: ['/today-canvas.js', '        if (!keeps(rows)) { entry.rows = []; entry.shape = null; entry.broken = true; render(); return; }', ''],
   silentbroken: ['/today-canvas.js', "    if (broke && broke < all.length) foot.appendChild(", "    if (false) foot.appendChild("],
   quietline: ['/today-canvas.js', "    if (left) foot.appendChild(", "    if (false) foot.appendChild("],
   // ── the cycle ──
@@ -103,8 +103,11 @@ const MUTATIONS = {
   livelost: ['/today-canvas.js', '    cur.n += n;', '    cur.n = n;'],
   liverunall: ['/today-canvas.js', '    var list = S.checks.filter(function (c) { return areas[c.area_key]; });', '    var list = S.checks.slice();'],
   livenoping: ['/today-canvas.js', '    if (RING()) RING().ping(cur.area);', ''],
-  // An open story swapped out while its check re-reads.
-  storyflicker: ['/today-canvas.js', "    var hold = S.mode === 'story' && S.cur && pending", "    var hold = false && S.mode === 'story' && S.cur && pending"],
+  // An open story swapped out while its check re-reads. What keeps it is that a
+  // pending check stays drawn with the rows it last answered; dropping it again
+  // is the fault, and `hold` (a whole redraw skipped) is what that replaced.
+  storyflicker: ['/today-canvas.js', "      .filter(function (e) { return e && !e.failed && !e.broken && e.rows.length; });",
+    "      .filter(function (e) { return e && !e.pending && !e.failed && !e.broken && e.rows.length; });"],
   // ── banners ──
   nobanner: ['/today-loop.js', '    if (!B.host || !result.events.length) return;', '    return;'],
   failgone: ['/today-loop.js', '        if (k in now || failedKeys[k]) return;', '        if (k in now) return;'],
