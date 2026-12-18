@@ -2790,7 +2790,19 @@
    * "if can't post to meta in user toolings don't offer something"). */
   var ASK = function () { return window.SiloTodayAsk || null; };
   var READ = function () { return window.SiloTodayRead || null; };
-  var ASK_TURNS = 6;
+  var ASK_TURNS = 6; // Model context only; this limit does not control what is visible.
+  var BEACON_HISTORY_MESSAGES = 48; // 24 completed exchanges in this tab.
+  var BEACON_PROMPT_MAX = 900;
+  var BEACON_REPLY_MAX = 4000;
+  var formattedPriorAnswers = new WeakMap();
+
+  function beaconStoredHistory(history) {
+    return history.slice(-BEACON_HISTORY_MESSAGES).filter(function (m) {
+      return m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string';
+    }).map(function (m) {
+      return { role: m.role, content: m.content.slice(0, m.role === 'user' ? BEACON_PROMPT_MAX : BEACON_REPLY_MAX) };
+    });
+  }
 
   // Same-tab continuity in Beacon only. Never store runnable actions, raw
   // records or attachments here, and never share this history across identities.
@@ -2806,9 +2818,7 @@
       if (saved && saved.user === S.userId && saved.company === S.company.id
         && typeof saved.id === 'string' && Array.isArray(saved.history)) {
         S.askConversationId = saved.id;
-        S.askLog = saved.history.slice(-ASK_TURNS).filter(function (m) {
-          return m && (m.role === 'user' || m.role === 'assistant') && typeof m.content === 'string';
-        });
+        S.askLog = beaconStoredHistory(saved.history);
         // Restore only the last answer's text; a reload never rebuilds approval
         // cards, reads their raw evidence again, or replays an earlier tool.
         var last = S.askLog.slice(-2);
@@ -2825,7 +2835,7 @@
     var key = beaconThreadKey();
     if (!key || !S.askConversationId) return;
     try { sessionStorage.setItem(key, JSON.stringify({
-      user: S.userId, company: S.company.id, id: S.askConversationId, history: S.askLog.slice(-ASK_TURNS),
+      user: S.userId, company: S.company.id, id: S.askConversationId, history: beaconStoredHistory(S.askLog),
       showAnswer: S.mode === 'ask'
     })); } catch (e) { /* The current page still has its thread. */ }
   }
@@ -2866,7 +2876,7 @@
       + d.rows.slice(0, 12).map(function (r) { return [r.record_id ? 'id ' + r.record_id : '', r.label, r.detail].filter(Boolean).join(' '); }).join('; ') + ')';
     var a = { q: q, phase: 'reading', res: null, rows: null, rowsError: null, plan: null, lit: [], at: Date.now(),
       saved: {}, drill: d ? d.check + '|' + d.key : null, acts: {} };
-    a.previous = S.askLog.slice(-ASK_TURNS);
+    a.previous = S.askLog.slice(S.preview ? 2 - BEACON_HISTORY_MESSAGES : -ASK_TURNS);
     S.ask = a;
     if (d) { d.ask = a; d.narrow = null; render(); }
     else go('ask', null);
@@ -2916,8 +2926,8 @@
   async function answered(a, res, asked) {
     a.res = res;
     if (!res.ok) { a.phase = 'failed'; render(); return; }
-    S.askLog.push({ role: 'user', content: S.preview ? a.q : asked }, { role: 'assistant', content: res.answer.slice(0, 4000) });
-    S.askLog = S.askLog.slice(-ASK_TURNS);
+    S.askLog.push({ role: 'user', content: S.preview ? a.q : asked }, { role: 'assistant', content: res.answer.slice(0, BEACON_REPLY_MAX) });
+    S.askLog = S.askLog.slice(S.preview ? -BEACON_HISTORY_MESSAGES : -ASK_TURNS);
     saveBeaconThread();
     a.lit = areasRead(S.preview ? (res.good || []).map(function (i) { return res.queries[i]; }) : res.queries);
     a.phase = 'done';
@@ -3181,11 +3191,18 @@
       author.appendChild(mark);
       author.appendChild(el('span', null, 'SILO'));
       turn.appendChild(author);
-      var body = el('article', 'tc-beacon-answer tc-prior-answer');
-      if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(body, reply.content);
-      else body.textContent = A.plain(reply.content);
-      if (reply.content.length >= 4000) body.appendChild(el('p', 'tc-muted', 'Earlier answers are kept up to 4,000 characters.'));
-      turn.appendChild(body);
+      var cached = formattedPriorAnswers.get(reply);
+      if (cached) turn.appendChild(cached.cloneNode(true));
+      else {
+        var body = el('article', 'tc-beacon-answer tc-prior-answer');
+        if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(body, reply.content);
+        else body.textContent = A.plain(reply.content);
+        if (reply.content.length >= BEACON_REPLY_MAX) body.appendChild(el('p', 'tc-muted', 'Earlier answers are kept up to 4,000 characters.'));
+        // Cache only sanitized rich markup. Plain fallback can upgrade when
+        // the formatting scripts arrive; cached entries have no live handlers.
+        if (body.classList.contains('tc-answer--markdown')) formattedPriorAnswers.set(reply, body.cloneNode(true));
+        turn.appendChild(body);
+      }
       thread.appendChild(turn);
     });
     return thread;
