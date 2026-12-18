@@ -74,7 +74,10 @@ const MUTATIONS = {
   // A kept row whose report holds no query hidden, so it can never come off.
   // Only the newest 24 loaded, so a row past the cap (a two-tab race) can never come off.
   loadcap: ['/today-canvas.js', ".order('created_at', { ascending: false }); // every own row", ".order('created_at', { ascending: false }).limit(KEPT_MAX); // every own row"],
-  hidebare: ['/today-canvas.js', "    S.kept = r.data.map(function (k) {", "    S.kept = r.data.filter(function (k) { return sqlOf[k.report_id]; }).map(function (k) {"],
+  // sqlOf holds an entry for every report row that comes back, including one whose
+  // queries_run is empty, so filtering on the entry alone hides nothing. The fault is
+  // dropping the rows with no runnable query -- that is what this removes.
+  hidebare: ['/today-canvas.js', "    S.kept = r.data.map(function (k) {", "    S.kept = r.data.filter(function (k) { return (sqlOf[k.report_id] || {}).sql; }).map(function (k) {"],
 };
 const MUT = process.env.TODAY_ASK_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -198,7 +201,11 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
   await page.screenshot({ path: require('path').join(process.env.TODAY_ASK_SHOTS, `ask-${name}.png`) }); } };
 
 (async () => {
-  const suite = await startSuite({ viewport: { width: 1440, height: 900 }, transform });
+  // Served from loopback, like every other Ask SILO suite: Beacon's private
+  // builds mint their draft id with crypto.randomUUID(), which exists only in
+  // a secure context, and on the neutral host the tracker threw and the whole
+  // answer vanished. today.html has no demo-host guard, so the host is free.
+  const suite = await startSuite({ viewport: { width: 1440, height: 900 }, transform, secureContext: true });
   try {
     // ── 1-4: an answer drawn here, and kept ───────────────────────────
     const page = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC,
@@ -400,7 +407,9 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     // ── 10b: the 24 cap, and a kept row with nothing to re-read ────────
     R.test('a full Today shows all it holds (two tabs can race past 24), refuses another keep plainly; a row with no query still shows and comes off', async () => {});
     const t3 = BASE();
-    t3.silo_today_kept = Array.from({ length: 25 }, (_, i) => ({ id: 'f' + i, report_id: i === 0 ? 'rnone' : 'r1', area_key: 'sales',
+    // f0's report holds no query; f1's report is gone from saved_reports altogether.
+    // Both must still be listed, because taking one off is the only way out.
+    t3.silo_today_kept = Array.from({ length: 25 }, (_, i) => ({ id: 'f' + i, report_id: i === 0 ? 'rnone' : i === 1 ? 'rgone' : 'r1', area_key: 'sales',
       title: 'Kept ' + i, created_at: i === 24 ? '2026-12-01T00:00:00Z' : '2026-12-15T0' + (i % 10) + ':00:00Z', created_by: USER, company_entity_id: CO.id }));
     t3.silo_chat_saved_reports = [{ id: 'r1', queries_run: ['select day, net_sales, net_sales_ly from public.shopify_orders where WEEKSALES'] },
       { id: 'rnone', queries_run: [] }];
@@ -409,7 +418,8 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await until(full, () => !!document.querySelector('[data-area="sales"] .tr-kept'));
     await full.evaluate(() => document.querySelector('[data-area="sales"]').dispatchEvent(new MouseEvent('click', { bubbles: true })));
     await until(full, () => !!document.querySelector('[data-open-kept="f0"]'));
-    R.ok('the row whose report holds no query is listed', true);
+    R.ok('the row whose report holds no query is listed', await full.evaluate(() => !!document.querySelector('[data-open-kept="f0"]')));
+    R.ok('the row whose report is gone is listed', await full.evaluate(() => !!document.querySelector('[data-open-kept="f1"]')));
     R.ok('a row past the cap is listed too', await full.evaluate(() => !!document.querySelector('[data-open-kept="f24"]')));
     await askIt(full, 'how did sales do this week vs last year?');
     await until(full, () => !!document.querySelector('[data-ask="done"] [data-keep]'));
@@ -860,6 +870,9 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     const recur=review.getByRole('region',{name:'Recurring review',exact:true});
     await recur.getByRole('button',{name:'Enable review',exact:true}).waitFor();
     R.eq(await review.evaluate(()=>window.__QUERIES__.filter(q=>q.table==='rpc:beacon_review_schedule_save').length),0,'opening settings does not schedule');
+    // A fresh schedule opens on Daily, which hides the day picker on purpose,
+    // so the weekly choice this scenario asserts has to be made first.
+    await recur.getByLabel('Repeat',{exact:true}).selectOption('weekly');
     await recur.getByLabel('Day',{exact:true}).selectOption('4');
     await recur.getByLabel('Time zone',{exact:true}).fill('America/Los_Angeles');
     await recur.getByRole('button',{name:'Enable review',exact:true}).click();
@@ -929,7 +942,9 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     const emptyChoices=empty.getByRole('region',{name:'Reviewable actions',exact:true});
     await emptyChoices.getByRole('button',{name:'Start a private tracker',exact:true}).waitFor();
     R.eq(await emptyChoices.getByRole('button',{name:/^Review:/}).count(),0);
-    R.eq(await empty.evaluate(()=>window.__EDGE_CALLS__.length),0,'the empty discovery is local');
+    // This page is opened with no edge stubs at all, so the recorder is never
+    // created -- which is itself the proof, and must not read as a crash.
+    R.eq(await empty.evaluate(()=>(window.__EDGE_CALLS__||[]).length),0,'the empty discovery is local');
     await empty.keyboard.press('Escape');
     await emptyChoices.waitFor({state:'hidden'});
     R.ok('Escape returns focus to the composer',await empty.locator('.tc-cmd input').evaluate(el=>document.activeElement===el));

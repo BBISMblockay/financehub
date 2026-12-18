@@ -37,6 +37,10 @@
   }
   function field(label,control) {
     const holder=e('label',label,'tc-review-field');
+    // A wrapping label takes its name from everything inside it, so a select
+    // was announced as "RepeatDailyWeekly" -- its own option text. Name the
+    // control itself and both a screen reader and a by-label query get "Repeat".
+    control.setAttribute('aria-label',label);
     holder.appendChild(control);
     return holder;
   }

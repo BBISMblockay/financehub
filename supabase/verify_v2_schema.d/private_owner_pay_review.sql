@@ -1,3 +1,4 @@
+-- ── Private owner pay review (20261217190000) ──
 select 'Owner pay review API is private and registered' as check_name,
   case when to_regnamespace('silo_pay_review') is null
      or to_regclass('silo_pay_review.people') is null

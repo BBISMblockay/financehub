@@ -14,6 +14,9 @@ const temp=mkdtempSync(`${tmpdir()}/windsor-live-`);
 process.on('exit',()=>rmSync(temp,{recursive:true,force:true}));
 cpSync('supabase/functions/mcp',`${temp}/mcp`,{recursive:true});
 cpSync('supabase/functions/windsor-broker',`${temp}/windsor-broker`,{recursive:true});
+// mcp/guide.mjs imports ../_shared/native-capability-catalog.mjs, so the copy needs
+// the sibling too or the handler cannot be imported at all.
+cpSync('supabase/functions/_shared',`${temp}/_shared`,{recursive:true});
 let provider=readFileSync(`${temp}/mcp/windsor-live.mjs`,'utf8');
 if(mutation==='identity') provider=replaceOnce(provider,'if (foreign || unattributed)','if (false)');
 if(mutation==='tail') provider=replaceOnce(provider,'filterRowsToAccount(rows,','filterRowsToAccount(rows.slice(0, 200),');

@@ -176,6 +176,39 @@ on:
       # (scripts/lib/shared-file-fragments.mjs). check-shared-fragments.mjs is
       # what keeps the convention from decaying, and it reads all of these.
       - 'scripts/check-shared-fragments.mjs'
+      # Beacon's native work, action discovery, parity gate and the two
+      # priority cards (the six suites at the end of the Unit job).
+      - 'scripts/tests/beacon-action-handoff.test.mjs'
+      - 'scripts/tests/beacon-available-actions.test.mjs'
+      - 'scripts/tests/beacon-capability-inventory.test.mjs'
+      - 'scripts/tests/beacon-parity-gate.test.mjs'
+      - 'scripts/tests/silo-launch-priority-action.test.mjs'
+      - 'scripts/tests/silo-task-priority-action.test.mjs'
+      - 'scripts/tests/beacon-cross-suite-routes.test.mjs'
+      - 'scripts/tests/beacon-finance-reads.test.mjs'
+      - 'scripts/tests/beacon-private-reports.test.mjs'
+      - 'scripts/tests/beacon-product-evidence.test.mjs'
+      - 'scripts/tests/beacon-product-reads.test.mjs'
+      - 'scripts/tests/beacon-purchase-step-integrated.test.mjs'
+      - 'scripts/tests/beacon-purchase-step-review.test.mjs'
+      - 'scripts/tests/beacon-reviewed-fields.test.mjs'
+      - 'scripts/tests/silo-marketing-item-priority-action.test.mjs'
+      - 'scripts/lib/beacon-parity-gate.mjs'
+      - 'docs/ops/beacon-capability-finance-admin-audit.json'
+      - 'v2/beacon-finance-reads.mjs'
+      - 'v2/beacon-product-reads.mjs'
+      - 'v2/beacon-product-evidence.mjs'
+      - 'v2/beacon-private-reports.mjs'
+      - 'v2/beacon-purchase-step-review.mjs'
+      - 'v2/beacon-reviewed-fields.mjs'
+      - 'docs/ops/beacon-capability-inventory.json'
+      - 'v2/beacon-native-work.js'
+      - 'v2/beacon-available-actions.js'
+      - 'v2/beacon-payment-draft.js'
+      - 'supabase/migrations/20261218223000_silo_launch_priority_action.sql'
+      - 'supabase/migrations/20261218224000_silo_task_priority_action.sql'
+      # v2/tasks.html is already a trigger above, so it is not repeated here.
+      - 'v2/launch-calendar.html'
       # The chart theme and the check that measures it.
       - 'v2/beacon-chart-theme.js'
       - 'scripts/check-chart-palette.mjs'
@@ -1902,6 +1935,33 @@ jobs:
 
       - name: SEO overview
         run: node --test scripts/tests/seo-overview.test.mjs
+
+      # Fifteen suites arrived with #1836, #1838 and #1839 and no workflow ran
+      # one of them, so this contract check was the only thing that noticed --
+      # and it reds the whole Unit job, which is why main was red. They are
+      # static: they read v2/, the migrations and the capability inventories,
+      # and touch no database or network, so all fifteen cost under a second.
+      - name: Beacon native work, reads, discovery, parity and the priority cards
+        # One `node` per line on purpose: the contract check above counts a
+        # suite as wired only when a non-comment line names it AND runs node,
+        # so a backslash continuation would leave five of the six unwired and
+        # the check still red.
+        run: |
+          node --test scripts/tests/beacon-action-handoff.test.mjs
+          node --test scripts/tests/beacon-available-actions.test.mjs
+          node --test scripts/tests/beacon-capability-inventory.test.mjs
+          node --test scripts/tests/beacon-parity-gate.test.mjs
+          node --test scripts/tests/silo-launch-priority-action.test.mjs
+          node --test scripts/tests/silo-task-priority-action.test.mjs
+          node --test scripts/tests/beacon-cross-suite-routes.test.mjs
+          node --test scripts/tests/beacon-finance-reads.test.mjs
+          node --test scripts/tests/beacon-private-reports.test.mjs
+          node --test scripts/tests/beacon-product-evidence.test.mjs
+          node --test scripts/tests/beacon-product-reads.test.mjs
+          node --test scripts/tests/beacon-purchase-step-integrated.test.mjs
+          node --test scripts/tests/beacon-purchase-step-review.test.mjs
+          node --test scripts/tests/beacon-reviewed-fields.test.mjs
+          node --test scripts/tests/silo-marketing-item-priority-action.test.mjs
 
   plaid-typecheck:
     name: Plaid Edge Function typecheck

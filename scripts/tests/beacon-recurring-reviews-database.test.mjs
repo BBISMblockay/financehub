@@ -22,14 +22,18 @@ async function setup(t) {
     "create function auth.jwt() returns jsonb language sql stable as $$ select coalesce(nullif(current_setting('test.jwt',true),'')::jsonb,'{}'::jsonb) $$;" +
     "create function public.active_company_id() returns uuid language sql stable as $$ select nullif(current_setting('test.company',true),'')::uuid $$;" +
     "grant usage on schema auth to authenticated; grant select on public.entity_memberships to authenticated;" +
-    "create table cron_manifest(job text primary key, schedule text, command text, active boolean default true);" +
-    "create table cron_runs(id uuid default gen_random_uuid(),job text,outcome text,detail jsonb);" +
-    "create function public.silo_cron_define(text,text,text,text,int) returns void language sql as " +
-    "$$ insert into cron_manifest(job,schedule,command) values($1,$3,$4) $$;" +
-    "create function public.silo_cron_run_start(text) returns uuid language sql as " +
-    "$$ insert into cron_runs(job) select job from cron_manifest where job=$1 and active returning id $$;" +
-    "create function public.silo_cron_run_finish(uuid,text,int,jsonb) returns void language sql as " +
-    "$$ update cron_runs set outcome=$2,detail=$4 where id=$1 $$;"
+    // The clock stubs qualify their tables and pin search_path, as the real
+    // silo_cron_run_start / _finish do: beacon_review_tick() runs with
+    // search_path='', so a stub reading an unqualified cron_runs cannot
+    // resolve it and the tick records an error instead of a run.
+    "create table public.cron_manifest(job text primary key, schedule text, command text, active boolean default true);" +
+    "create table public.cron_runs(id uuid default gen_random_uuid(),job text,outcome text,detail jsonb);" +
+    "create function public.silo_cron_define(text,text,text,text,int) returns void language sql set search_path='public,pg_temp' as " +
+    "$$ insert into public.cron_manifest(job,schedule,command) values($1,$3,$4) $$;" +
+    "create function public.silo_cron_run_start(text) returns uuid language sql set search_path='public,pg_temp' as " +
+    "$$ insert into public.cron_runs(job) select job from public.cron_manifest where job=$1 and active returning id $$;" +
+    "create function public.silo_cron_run_finish(uuid,text,int,jsonb) returns void language sql set search_path='public,pg_temp' as " +
+    "$$ update public.cron_runs set outcome=$2,detail=$4 where id=$1 $$;"
   );
   await db.exec(trackers);
   await db.exec(migration);
@@ -88,11 +92,11 @@ test('registered prepare runner reads the most recent owned version and emits on
   await session(db,a,y);
   assert.equal(await scalar(db,"select count(*)::int from public.beacon_review_runs"),0);
   await db.exec('reset role');
-  const manifest=(await db.query("select * from cron_manifest where job='silo_beacon_review_prepare'")).rows[0];
+  const manifest=(await db.query("select * from public.cron_manifest where job='silo_beacon_review_prepare'")).rows[0];
   assert.equal(manifest.command,'select public.beacon_review_tick();');
   await db.query("update public.beacon_review_schedules set next_due_at=now()-interval '1 second' where id=$1",[schedule.id]);
   await db.exec(manifest.command);
-  assert.equal(await scalar(db,"select outcome from cron_runs where job='silo_beacon_review_prepare'"),'ok');
+  assert.equal(await scalar(db,"select outcome from public.cron_runs where job='silo_beacon_review_prepare'"),'ok');
 });
 
 test('cannot enroll foreign sources or a scoped integration; pause and membership revocation stop work',async t=>{
