@@ -189,7 +189,10 @@
 .ts-area--in-gap .ts-head { display: none; }
 
 /* ------------------------------------------------------------- bottom */
-.tc-bottom { flex: none; display: grid; justify-items: center; gap: 8px; padding: 4px 0 14px; }
+/* minmax(0, 1fr): an implicit grid column is sized by its items' MIN-CONTENT,
+   and the composer's min-content (its nowrap kbd and buttons) is wider than a
+   phone, so the column -- and the composer in it -- overflowed the viewport. */
+.tc-bottom { flex: none; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center; gap: 8px; padding: 4px 0 14px; }
 .tc-now { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--bcn-ink-3); min-height: 20px; }
 .tc-now-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--bcn-ink-4); }
 .tc-now-dot--on { background: var(--bcn-pos); }
