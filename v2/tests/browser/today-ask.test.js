@@ -483,27 +483,27 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
         : 'window.DOMPurify={sanitize(t,o){window.__ASK_PURIFY__=o;return t}};' }));
     const inline = await suite.open('/v2/today.html?canvas=beacon&ask=shared&panel=ask', BASE(), {
       cachedCompany: CO, ready: READY, rpc: RPC,
-      edge: { 'silo-chat': [
-        { body: { ...SALES_ANSWER,
+      edge: { 'silo-chat': { byQuestion: {
+        'sales for Dec 8–14 vs prior year': { body: { ...SALES_ANSWER,
           answer: SALES_ANSWER.answer + '\n\n<img src="https://fixture.invalid/never-load" onerror="alert(1)">',
           silo_reports_used: [{ title: 'Sales by Channel', status: 'ok' }],
           sources: [{ title: 'Example reference', url: 'https://example.test/sales' },
             { title: 'Do not make this a link', url: 'javascript:alert(1)' }],
           ai_credit: { status: 'charged', charged_micros: 1234567 },
         } },
-        { body: { ...SALES_ANSWER,
+        'just show online': { body: { ...SALES_ANSWER,
           answer: '**Online only · Dec 8–14.** Net sales were $4,500.\n\n| Channel | Net sales |\n|---|---:|\n| Online | $4,500 |',
           queries_run: [SALES_ANSWER.queries_run[0] + " and sales_channel = 'online'"] } },
-        { body: { answer: 'Review your Gmail draft before sending.',
+        'send this to my email': { body: { answer: 'Review your Gmail draft before sending.',
           proposed_actions: [{ id: 'beacon-send', kind: 'tool_call', tool: 'send_message', title: 'Send the answer',
             via: 'Gmail', to: 'summary-only@example.com', subject: 'Different summary title',
             arguments: { to: ['buyer@example.com'], cc: [], bcc: ['review@example.com'], subject: 'Sales summary',
               body: 'Online sales were $4,500.\n\n- First line\n- Second line', attachments: [] } }] } },
-        { body: { answer: 'Review the alternate email.',
+        'preview the alternate email': { body: { answer: 'Review the alternate email.',
           proposed_actions: [{ id: 'beacon-html', kind: 'tool_call', tool: 'send_message', title: 'Send HTML',
             via: 'Gmail', arguments: { to: ['buyer@example.com'], subject: 'HTML draft',
               body: 'Plain alternative\n\nSecond paragraph.', htmlBody: '<p>Different HTML body</p>' } }] } },
-      ], 'silo-action-run': { body: { ok: true, status: 'done', message: 'Sent from Gmail' } } }
+      } }, 'silo-action-run': { body: { ok: true, status: 'done', message: 'Sent from Gmail' } } }
     });
     await until(inline, () => !!(window.marked && window.DOMPurify));
     R.ok('original composer is immediately available even at old opt-in URL', await inline.locator('.tc-cmd input').isVisible());
@@ -553,10 +553,10 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       !!(document.querySelector('.tc-ask-turn').compareDocumentPosition(document.querySelector('[data-current-question]')) & Node.DOCUMENT_POSITION_FOLLOWING)));
     R.eq(new URL(inline.url()).pathname, '/v2/today.html');
     R.eq(inline.frames().length, 1);
-    // First fixture after reload is the sales answer; next is the filtered
-    // answer. Neither can execute a write without a proposed action and press.
-    await askIt(inline, 'keep the same dates');
-    await until(inline, () => (document.querySelector('.tc-beacon-answer')?.textContent || '').includes('Online only'));
+    // The response is keyed to the exact follow-up, independent of reload.
+    R.has(await text(inline, '[data-ask="done"] .tc-beacon-answer'), 'Online only');
+    R.eq(await inline.evaluate(() => window.__EDGE_CALLS__.filter(c => c.name === 'silo-chat').length),
+      1, 'one follow-up after reload');
     await shot(inline, 'beacon-inline');
     await askIt(inline, 'send this to my email');
     await until(inline, () => !!document.querySelector('[data-ask="done"] .tc-sheet--draft'));

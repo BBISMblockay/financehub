@@ -864,7 +864,8 @@ test('the handler decides tools from authorization, never from selected guidance
   // Action mode (2026-12-07) only ever REMOVES tools, and it reaches the
   // connected ones by the same gate as every other request: an empty
   // connectionsSection means no connected tool, whatever the question says.
-  has(SRC, 'const tools = actionMode && connectionsSection', 'index.ts');
+  has(SRC, 'const tools = trackerRequest ? [...baseTools.filter(t => trackerReads.has(t.name)), TRACKER_TOOL]', 'index.ts');
+  has(SRC, ': actionMode && connectionsSection', 'index.ts');
   has(SRC, ': connectionsSection ? [...conceptTools, ...CONNECTION_TOOLS] : conceptTools;', 'index.ts');
   has(SRC, '? [...CONNECTION_TOOLS]', 'index.ts');
   // The one other input to the tool list: whether there is a SILO report to run.
