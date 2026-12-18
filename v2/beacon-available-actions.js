@@ -53,6 +53,27 @@
       && a.targetTable === b.targetTable && a.key === b.key;
   }
 
+  // The operation catalog (silo_operation_catalog('canvas'), read as the
+  // person): what they may do, grouped by suite. A runnable row is asked here;
+  // anything else opens its own page. Nothing is offered that the person's
+  // gate refused or that has no service yet.
+  const PAGE = /^\/v[23]\/[A-Za-z0-9_./-]+\.html(\?[A-Za-z0-9=&_.%-]*)?$/;
+  const PER_SUITE = 6;
+  function catalogGroups(rows) {
+    const by = new Map();
+    for (const r of Array.isArray(rows) ? rows : []) {
+      if (!r || r.allowed !== true || r.catalog_state === 'new' || !plain(r.label, 80) || !plain(r.suite, 40)) continue;
+      const here = r.runnable === true;
+      if (!here && !(typeof r.page_href === 'string' && PAGE.test(r.page_href))) continue;
+      const suite = plain(r.suite, 40);
+      if (!by.has(suite)) by.set(suite, []);
+      by.get(suite).push({ capability: String(r.capability || ''), label: plain(r.label, 80), here,
+        ask: plain(Array.isArray(r.phrases) && r.phrases[0] || r.label, 120), href: here ? null : r.page_href });
+    }
+    return [...by].sort((a, b) => a[0].localeCompare(b[0]))
+      .map(([suite, ops]) => [suite, ops.sort((a, b) => (b.here - a.here) || a.label.localeCompare(b.label))]);
+  }
+
   function restoreFocus(section, key, reveal) {
     const controls = Array.from(section.querySelectorAll('[data-action-choice-focus]'));
     const target = controls.find(el => el.getAttribute('data-action-choice-focus') === key && !el.disabled && !el.closest('[hidden]')) || section;
@@ -60,7 +81,7 @@
     if (reveal) section.scrollIntoView({ block:'nearest', inline:'nearest' });
   }
 
-  function mount(host, { getOptions, review, close, pending, build }) {
+  function mount(host, { getOptions, review, close, pending, build, catalog, askHere }) {
     const doc = host.ownerDocument;
     const node = (tag, text, cls) => {
       const e = doc.createElement(tag);
@@ -69,17 +90,17 @@
       return e;
     };
     const section = node('section', '', 'tc-sheet tc-sheet--story');
-    section.setAttribute('aria-label', 'Reviewable actions');
+    section.setAttribute('aria-label', 'What SILO can do');
     section.setAttribute('data-beacon-action-choices','');
     section.tabIndex=-1;
-    section.appendChild(node('h3', 'Reviewable actions'));
-    section.appendChild(node('p', 'Choose an action to prepare its review card. SILO will check access and show any missing details before approval.', 'tc-muted'));
+    section.appendChild(node('h3', 'What SILO can do'));
     const actions = node('div', '', 'tc-row');
     const status = node('p', '', 'tc-muted');
     status.setAttribute('role', 'status');
     const available = getOptions();
-    if (pending) status.textContent = 'Checking what can be prepared for these records…';
-    else if (!available.length) status.textContent = 'No reviewable actions were verified for the current records.';
+    const groups = catalogGroups(catalog);
+    if (pending || catalog === null) status.textContent = 'Checking what you can do…';
+    else if (!available.length && !groups.length) status.textContent = 'Nothing you can run here yet.';
     let selecting = false;
     for (const action of available) {
       const btn = node('button', 'Review: ' + action.title + ' · ' + action.name, 'bcn-btn tc-gh');
@@ -120,9 +141,32 @@
     cancel.setAttribute('data-action-choice-focus','close');
     cancel.addEventListener('click',close);
     actions.appendChild(cancel);
-    section.append(actions,status);
+    section.append(actions);
+    for (const [suite, ops] of groups) {
+      const row = node('div', '', 'tc-row tc-catalog');
+      row.setAttribute('data-catalog-suite', suite);
+      row.appendChild(node('span', suite, 'bcn-mono tc-muted'));
+      for (const op of ops.slice(0, PER_SUITE)) {
+        if (op.here && typeof askHere === 'function') {
+          const b = node('button', op.label, 'bcn-btn tc-gh');
+          b.type = 'button';
+          b.setAttribute('data-catalog-op', op.capability);
+          b.setAttribute('data-action-choice-focus', 'op:' + op.capability);
+          b.addEventListener('click', () => askHere(op.ask));
+          row.appendChild(b);
+        } else if (op.href) {
+          const a = node('a', op.label + ' ↗', 'bcn-btn tc-gh');
+          a.href = op.href; a.target = '_blank'; a.rel = 'noopener';
+          a.setAttribute('data-catalog-op', op.capability);
+          row.appendChild(a);
+        }
+      }
+      if (ops.length > PER_SUITE) row.appendChild(node('span', '+' + (ops.length - PER_SUITE), 'bcn-mono tc-muted'));
+      section.appendChild(row);
+    }
+    section.append(status);
     host.prepend(section);
     return section;
   }
-  global.SiloBeaconAvailableActions = Object.freeze({ isQuestion, collect, verify, sameAction, mount, restoreFocus });
+  global.SiloBeaconAvailableActions = Object.freeze({ isQuestion, collect, verify, sameAction, mount, restoreFocus, catalogGroups });
 })(window);

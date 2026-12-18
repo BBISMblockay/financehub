@@ -915,6 +915,7 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
   .tc-preview-beacon .tc-ask-split > .tc-answer-main,
   .tc-preview-beacon .tc-ask-split > .tc-sheet { min-width: 0; }
   .tc-preview-beacon .tc-focus > .tc-ask-split > .tc-sheet {
+    grid-row: auto;
     border-top: 0; border-inline-start: 1px solid var(--bcn-border); padding-inline-start: 16px;
   }
 }

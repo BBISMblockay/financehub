@@ -453,6 +453,15 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
       // credential: the database function does the update under this person's
       // own token, against the column the capability declares, and settles the
       // action by the row count rather than by the attempt.
+      // A CATALOG OPERATION runs its declared service as this person. Asked
+      // before the record-write fallback, because a catalog row is not a
+      // column write and must never be treated as one.
+      const operation = await operationOf(caller, action.capability);
+      if (operation) {
+        return await reportIfFailed(await runOperation({
+          action, operation, caller, admin, fetchImpl, supabaseUrl, anonKey, authorization,
+        }), { caller, actionId: action.id });
+      }
       if (!['send_po_email'].includes(action.capability)) {
         return await reportIfFailed(await runSiloRecordWrite({ action, caller }), { caller, actionId: action.id });
       }
@@ -859,6 +868,10 @@ async function draftAction(options) {
   }
   if (declared?.record_write) return draftRecordWrite({ ...options, declared });
   if (declared?.capability === 'call_connected_tool') return draftConnectedTool({ ...options, declared });
+  // A CATALOG OPERATION: a SILO function or edge function the catalog row
+  // names (20261219010000). The row is the whole contract -- which service,
+  // which arguments, which gate -- so nothing here knows what it does.
+  if (declared && OPERATION_KINDS.has(declared.service_kind)) return draftOperation({ ...options, declared });
 
   const capability = capabilityFor(options.capability || 'send_po_email');
   if (!capability) throw new Refusal('SILO has nothing it can prepare for that yet.', 400);
@@ -923,7 +936,7 @@ async function declaredCapability(caller, name, noun) {
   const key = String(name || '').trim();
   const called = String(noun || '').trim().toLowerCase();
   if (!key && !called) return null;
-  const columns = 'capability,noun,target_table,record_write,needs_connection';
+  const columns = 'capability,noun,target_table,record_write,needs_connection,service_kind,service_ref,inputs,label';
   if (key) {
     const { data } = await caller
       .from('silo_action_capabilities')
@@ -2575,6 +2588,255 @@ async function runSiloRecordWrite({ action, caller }) {
       ? `All ${records} are now ${label || 'back where they were'}.`
       : `${what} is now ${label || 'back where it was'}.`,
   });
+}
+
+// ── CATALOG OPERATIONS (rpc / edge) ──────────────────────────────────────────
+// One runner for every catalog row whose service is a SILO database function
+// or a SILO edge function. What decides anything is data, read as the caller:
+//   - WHICH service: the catalog row's service_ref, never the card. A card's
+//     detail can be edited while it is proposed; the catalog is written only
+//     by migrations.
+//   - WHICH arguments: the names the row declares in inputs.properties. A key
+//     on the card the row does not declare is dropped, so a card cannot widen
+//     a call.
+//   - WHO: the approval (silo_action_approve -> silo_operation_may_run, the
+//     row's gate for this person), then the service itself, run with this
+//     person's own token, so its own gates and RLS decide again.
+//   - ONCE: silo_action_run_start claims the card before the call. A second
+//     press, a retry or a race reports the first attempt and calls nothing.
+//     A call whose answer was lost settles UNKNOWN, which is never re-run.
+export const OPERATION_KINDS = new Set(['rpc', 'edge']);
+const OPERATION_ARG = /^[a-z_][a-z0-9_]{0,62}$/;
+
+async function operationOf(caller, capability) {
+  const { data, error } = await caller
+    .from('silo_action_capabilities')
+    .select('capability,label,target_table,service_kind,service_ref,service_args,inputs')
+    .eq('capability', capability)
+    .eq('active', true)
+    .maybeSingle();
+  if (error) throw new Refusal('SILO could not read what that action runs. Nothing was done.', 503);
+  return data && OPERATION_KINDS.has(data.service_kind) ? data : null;
+}
+
+/** The arguments a call is made with: the row's declared names only, each
+ *  value of its declared type. Missing required names are returned, not
+ *  guessed. Throws a Refusal for a value of the wrong type. */
+export function operationArgs(operation, given, targetId = null) {
+  const spec = operation?.inputs && typeof operation.inputs === 'object' ? operation.inputs : {};
+  const props = spec.properties && typeof spec.properties === 'object' ? spec.properties : {};
+  const required = Array.isArray(spec.required) ? spec.required : [];
+  const source = given && typeof given === 'object' && !Array.isArray(given) ? given : {};
+  const args = {};
+  for (const [name, def] of Object.entries(props)) {
+    if (!OPERATION_ARG.test(name)) continue;
+    const raw = source[name];
+    if (raw === undefined || raw === null || raw === '') continue;
+    const type = def?.type || 'string';
+    const title = def?.title || name;
+    if (type === 'string') {
+      if (typeof raw === 'object') throw new Refusal(`${title} must be text.`, 422);
+      args[name] = String(raw).slice(0, Math.min(Number(def?.maxLength) || 2000, 2000));
+    } else if (type === 'number' || type === 'integer') {
+      const n = typeof raw === 'number' ? raw : Number(String(raw).trim());
+      if (!Number.isFinite(n) || (type === 'integer' && !Number.isInteger(n))) {
+        throw new Refusal(`${title} must be ${type === 'integer' ? 'a whole number' : 'a number'}.`, 422);
+      }
+      args[name] = n;
+    } else if (type === 'boolean') {
+      if (raw === true || raw === 'true') args[name] = true;
+      else if (raw === false || raw === 'false') args[name] = false;
+      else throw new Refusal(`${title} must be yes or no.`, 422);
+    }
+  }
+  // The record the card is about goes in under the name the row declares for
+  // it, and only from the card's own target -- never from typed arguments.
+  const targetArg = typeof spec.target_arg === 'string' && OPERATION_ARG.test(spec.target_arg) ? spec.target_arg : null;
+  if (targetArg) {
+    delete args[targetArg];
+    if (targetId) args[targetArg] = targetId;
+  }
+  const missing = required.filter(name => typeof name === 'string' && name !== targetArg && !(name in args));
+  if (targetArg && required.includes(targetArg) && !targetId) missing.push(targetArg);
+  return { args, missing, props };
+}
+
+async function draftOperation({ declared, targetRef, inputs, caller, userId }) {
+  if (!declared.service_ref) throw new Refusal('That action names no service to run.', 400);
+  let targetId = null;
+  let what = declared.label || declared.noun || declared.capability;
+  if (declared.target_table) {
+    const ref = String(targetRef || '').trim();
+    if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(ref)) {
+      throw new Refusal('Say which record that is for.', 400);
+    }
+    // Read as the caller: a record they cannot see is not one they can put on
+    // a card, and its company is the card's company.
+    const { data: record, error } = await caller.from(declared.target_table)
+      .select('id,company_entity_id').eq('id', ref).maybeSingle();
+    if (error || !record?.id) throw new Refusal('That record is not in this workspace.', 404);
+    targetId = record.id;
+  }
+  const { args, missing, props } = operationArgs(declared, inputs, targetId);
+  if (missing.length) {
+    return reply({
+      ok: true,
+      capability: declared.capability,
+      target: targetId,
+      what,
+      needs_input: missing.map(name => ({
+        key: name,
+        kind: props[name]?.enum ? 'choice' : 'text',
+        question: props[name]?.title || name,
+        ...(Array.isArray(props[name]?.enum) ? { choices: props[name].enum.map(v => ({ value: v, label: String(v) })) } : {}),
+      })),
+    });
+  }
+  const { data: company, error: scopeError } = await caller.rpc('active_company_id');
+  if (scopeError || !company) throw new Refusal('Pick a workspace first.', 409);
+  const title = String(declared.label || declared.capability).slice(0, 200);
+  const { data: proposed, error: proposeError } = await caller
+    .from('silo_action_requests')
+    .insert({
+      company_entity_id: company,
+      capability: declared.capability,
+      title,
+      detail: { kind: 'operation', service: declared.service_kind, args },
+      target_table: declared.target_table || null,
+      target_id: targetId,
+      requested_by: userId,
+    })
+    .select('id,expires_at')
+    .maybeSingle();
+  if (proposeError || !proposed) {
+    throw new Refusal(`That could not be put in front of you -- ${proposeWhy(proposeError)}.`, 409);
+  }
+  return reply({
+    ok: true,
+    action: {
+      id: proposed.id,
+      capability: declared.capability,
+      title,
+      what,
+      via: 'SILO',
+      kind: 'operation',
+      fields: Object.entries(args).map(([name, value]) => ({ label: props[name]?.title || name, value })),
+      expires_at: proposed.expires_at ?? null,
+    },
+    saved: [],
+    not_saved: [],
+  });
+}
+
+/** What a service answered, small enough to keep on the receipt. */
+function receiptOf(value) {
+  if (value === undefined) return null;
+  const text = JSON.stringify(value ?? null);
+  return text.length <= 4000 ? value : { truncated: true, length: text.length };
+}
+
+async function runOperation({ action, operation, caller, admin, fetchImpl, supabaseUrl, anonKey, authorization }) {
+  const ref = String(operation.service_ref || '');
+  const kind = operation.service_kind;
+  if (kind === 'rpc' ? !OPERATION_ARG.test(ref) : !/^[a-z0-9][a-z0-9-]{0,62}$/.test(ref)) {
+    throw new Refusal('That action names no service SILO can run. Nothing was done.', 409);
+  }
+  const detail = action.detail && typeof action.detail === 'object' ? action.detail : {};
+  const { args, missing } = operationArgs(operation, detail.args, action.target_id);
+  if (missing.length) throw new Refusal('That card is missing what it was approved with. Nothing was done.', 422);
+
+  const { data: started, error: runError } = await admin.rpc('silo_action_run_start', {
+    p_company: action.company_entity_id,
+    p_action_id: action.id,
+    p_connection_id: null,
+    p_tool_name: `${kind}:${ref}`,
+    p_idempotency_key: `action:${action.id}`,
+  });
+  if (runError || !started?.run_id) throw new Refusal('That action could not be started. Nothing was done.', 500);
+  if (started.acquired === false) {
+    const settled = started.outcome && started.outcome !== 'running';
+    return reply({
+      ok: false,
+      status: settled ? 'done_elsewhere' : 'in_flight',
+      action_id: action.id,
+      outcome: settled ? started.outcome : 'in_flight',
+      message: settled
+        ? `This was already attempted (${started.outcome}). SILO did not do it again.`
+        : 'Another attempt at this is already running, so SILO did not start a second one.',
+    }, 409);
+  }
+
+  let outcome = 'unknown';
+  let error = null;
+  let answer;
+  try {
+    if (kind === 'rpc') {
+      const { data, error: callError } = await caller.rpc(ref, args);
+      if (callError) {
+        // A database answer carries a SQLSTATE: the function refused, and
+        // nothing it did survived its transaction. No code means the answer
+        // never arrived, and the call may have committed.
+        outcome = callError.code ? 'error' : 'unknown';
+        error = String(callError.message || 'The service refused.');
+      } else {
+        outcome = 'ok';
+        answer = data;
+      }
+    } else {
+      const response = await fetchImpl(`${supabaseUrl}/functions/v1/${ref}`, {
+        method: 'POST',
+        headers: { Authorization: authorization, apikey: anonKey, 'content-type': 'application/json' },
+        // The row's fixed arguments win over anything on the card, so a card
+        // can never turn a "send" into a "void".
+        body: JSON.stringify({ ...args, ...(operation.service_args && typeof operation.service_args === 'object' ? operation.service_args : {}) }),
+      });
+      const body = await response.json().catch(() => null);
+      if (response.ok && !(body && (body.ok === false || body.error))) {
+        outcome = 'ok';
+        answer = body;
+      } else if (response.status >= 500) {
+        // A 5xx after the function started may follow a write it made.
+        outcome = 'unknown';
+        error = String(body?.error || body?.message || `The service answered ${response.status}.`);
+      } else {
+        outcome = response.status === 401 || response.status === 403 ? 'refused' : 'error';
+        error = String(body?.error || body?.message || `The service answered ${response.status}.`);
+      }
+    }
+  } catch (callFailure) {
+    outcome = 'unknown';
+    error = String(callFailure?.message || callFailure).slice(0, 500);
+  }
+
+  const { error: settleError } = await admin.rpc('silo_action_run_settle', {
+    p_run_id: started.run_id,
+    p_outcome: outcome,
+    p_evidence: outcome === 'ok' ? `${kind}:${ref}` : null,
+    p_error: outcome === 'ok' ? null : error,
+    p_result: outcome === 'ok' ? { service: `${kind}:${ref}`, answer: receiptOf(answer) } : null,
+  });
+  const label = operation.label || action.title || 'That';
+  // NO RECEIPT, NO "DONE". The claim is spent, so a second press cannot run
+  // it again -- which is right -- but a person told "done" here would never
+  // learn that SILO holds no record of it. Say what is known: what the service
+  // answered, and that it was not recorded.
+  if (settleError) {
+    console.error('[silo-action-run] operation settle failed', { action_id: action.id, outcome });
+    return reply({ ok: false, status: outcome === 'ok' ? 'sent_not_recorded' : 'unknown', action_id: action.id, outcome,
+      message: outcome === 'ok'
+        ? `"${label}" ran, but SILO could not record it. It will not run again; check the result before asking again.`
+        : `SILO could not record how "${label}" ended, so it will not run it again. Check before asking again.` }, 502);
+  }
+  if (outcome === 'ok') {
+    return reply({ ok: true, status: 'done', action_id: action.id, outcome: 'ok',
+      receipt: { run_id: started.run_id, service: `${kind}:${ref}` }, message: `${label}: done.` });
+  }
+  if (outcome === 'unknown') {
+    return reply({ ok: false, status: 'unknown', action_id: action.id, outcome: 'unknown',
+      message: `SILO cannot tell whether "${label}" happened, so it will not run it again. Check before asking again.` }, 502);
+  }
+  return reply({ ok: false, status: 'failed', action_id: action.id, outcome,
+    message: `${label} was not done: ${error}` }, 409);
 }
 
 async function runRecordWrite({ action, admin, fetchImpl, now, userId, proofKind = 'record' }) {
