@@ -24,7 +24,7 @@
 //
 // Mutations: MFA_REQ_MUTATION=no-overdue-check | no-allowlist | nulldue-blocks
 //   | no-join-stamp | reenable-keeps-spent | raw-grace-cast
-//   | any-company | not-admin | storage-open
+//   | any-company | not-admin | storage-open | public-only-revoke
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
@@ -41,6 +41,8 @@ async function test(name, fn) {
 
 const base = await readFile(new URL('../../supabase/migrations/20261014000000_mfa_enforcement.sql', import.meta.url), 'utf8');
 let sql = await readFile(new URL('../../supabase/migrations/20261215010000_mfa_required_per_workspace.sql', import.meta.url), 'utf8');
+// 20261218234000 closes the anon EXECUTE that 20261215010000's revoke missed.
+let anonRevoke = await readFile(new URL('../../supabase/migrations/20261218234000_mfa_status_rpcs_revoke_anon.sql', import.meta.url), 'utf8');
 
 if (MUT === 'no-overdue-check') sql = sql.replace(/  if public\.mfa_enrollment_overdue\(\) then[\s\S]*?\n  end if;\n/, '');
 if (MUT === 'no-allowlist') sql = sql.replace(/  if v_path in \('\/rpc\/mfa_requirement_status',[\s\S]*?\n  end if;\n/, '');
@@ -50,6 +52,7 @@ if (MUT === 'not-admin') sql = sql.replace(/  if not public\.is_owner_admin_of_c
 if (MUT === 'raw-grace-cast') sql = sql.replace("          and e.meta ->> 'mfa_grace_days' ~ '^[0-9]{1,4}$'", '');
 if (MUT === 'no-join-stamp') sql = sql.replace(/drop trigger if exists entity_memberships_stamp_mfa_due_at[\s\S]*?execute function public\.stamp_membership_mfa_due_at\(\);\n/, '');
 if (MUT === 'reenable-keeps-spent') sql = sql.replace("            or (not v_was_on and em.mfa_due_at <= now()));", '            );');
+if (MUT === 'public-only-revoke') anonRevoke = anonRevoke.replaceAll('from public, anon;', 'from public;');
 if (MUT === 'storage-open') sql = sql.replace(/using \(\(select public\.mfa_session_satisfied\(\)\) and not \(select public\.mfa_enrollment_overdue\(\)\)\)\n  with check[\s\S]*?;/, 'using (true) with check (true);');
 
 const verifyFragment = await readFile(new URL('../../supabase/verify_v2_schema.d/mfa_required_per_workspace.sql', import.meta.url), 'utf8');
@@ -292,6 +295,36 @@ await test('the status RPCs take no arguments, and anon cannot write the require
     assert.equal(args, '', `${fn} must read the caller's own rows only`);
   }
   for (const fn of ['public.set_workspace_mfa_requirement(boolean, integer)', 'public.extend_member_mfa_deadline(uuid, integer)']) {
+    assert.equal((await q(`select has_function_privilege('anon', $1, 'execute') as v`, [fn]))[0].v, false, fn);
+  }
+});
+
+// PGlite has none of Supabase's ALTER DEFAULT PRIVILEGES, so a function created
+// here is NOT anon-executable to begin with and a revoke naming only PUBLIC
+// would pass this on its own. The grant is handed to anon first, exactly as the
+// platform's default does, so what is being proved is that the revoke NAMES
+// anon -- which is the whole of 20261218234000 and was the whole of
+// 20261212004500 before it.
+await test('anon holds EXECUTE on no two-step RPC, even when the default handed it over', async () => {
+  const STATUS = ['public.mfa_requirement_status()', 'public.mfa_switchable_companies()'];
+  const WRITES = ['public.set_workspace_mfa_requirement(boolean, integer)', 'public.extend_member_mfa_deadline(uuid, integer)'];
+  for (const fn of STATUS) await db.exec(`grant execute on function ${fn} to anon`);
+  for (const fn of STATUS) {
+    assert.equal((await q(`select has_function_privilege('anon', $1, 'execute') as v`, [fn]))[0].v, true,
+      `${fn}: the stand-in for the platform default did not take`);
+  }
+  await db.exec(anonRevoke);
+  await db.exec(anonRevoke); // idempotent
+  for (const fn of STATUS) {
+    assert.equal((await q(`select has_function_privilege('anon', $1, 'execute') as v`, [fn]))[0].v, false,
+      `${fn} is still executable by anon -- a SECURITY DEFINER function's only boundary is this grant`);
+    assert.equal((await q(`select has_function_privilege('authenticated', $1, 'execute') as v`, [fn]))[0].v, true,
+      `${fn} must stay callable by the browser -- v2/two-step.html calls both`);
+    assert.equal((await q(`select has_function_privilege('service_role', $1, 'execute') as v`, [fn]))[0].v, true, fn);
+  }
+  // The writes were never anon-executable and this migration does not name
+  // them; a revoke that reached them would be scope it does not have.
+  for (const fn of WRITES) {
     assert.equal((await q(`select has_function_privilege('anon', $1, 'execute') as v`, [fn]))[0].v, false, fn);
   }
 });
