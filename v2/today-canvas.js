@@ -2864,18 +2864,23 @@
     return r.data;
   }
 
-  function ask(q) {
+  function reviseArtifact(q, context, rowRef, draftId) {
+    ask(q, { context: context, rowRef: rowRef, draftId: draftId });
+  }
+  function ask(q, revision) {
     q = String(q || '').trim().slice(0, 900);
     if (!q || !ASK()) return;
-    var d = S.drill && S.drill.rows ? S.drill : null;
+    var d = !revision && S.drill && S.drill.rows ? S.drill : null;
     var asked = q;
     // A question asked on Today is about what Today shows: "the 2 breaks in
     // the loop" means THESE breaks. Without this SILO had to ask what loop.
-    if (!d) { var sc = onScreen(); if (sc) asked = q + '\n\n' + sc; }
+    if (!d && !revision) { var sc = onScreen(); if (sc) asked = q + '\n\n' + sc; }
     if (d) asked = q.slice(0, 300) + '\n\nAbout: ' + d.title + ' (' + d.rows.length + ': '
       + d.rows.slice(0, 12).map(function (r) { return [r.record_id ? 'id ' + r.record_id : '', r.label, r.detail].filter(Boolean).join(' '); }).join('; ') + ')';
     var a = { q: q, phase: 'reading', res: null, rows: null, rowsError: null, plan: null, lit: [], at: Date.now(),
       saved: {}, drill: d ? d.check + '|' + d.key : null, acts: {} };
+    a.artifactRevision = revision || null;
+    a.artifactDraftId = (revision && revision.draftId) || null;
     a.previous = S.askLog.slice(S.preview ? 2 - BEACON_HISTORY_MESSAGES : -ASK_TURNS);
     S.ask = a;
     if (d) { d.ask = a; d.narrow = null; render(); }
@@ -2883,7 +2888,7 @@
     // The preview gets an activity indicator, not a pretend per-area read.
     if (!S.preview) sweep(a);
     ASK().send({ db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
-      question: asked, history: S.askLog.slice(-ASK_TURNS), beacon: S.preview, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; } })
+      question: asked, history: revision ? [] : S.askLog.slice(-ASK_TURNS), beacon: S.preview, artifactContext: revision && revision.context, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; } })
       .then(function (res) { if (res && S.ask === a) return answered(a, res, asked); })
       .catch(function (e) { if (S.ask !== a) return; a.phase = 'failed'; a.res = { error: String((e && e.message) || e), retryable: true }; render(); });
   }
@@ -3221,8 +3226,7 @@
   }
   function wantsMcpSetup(question) {
     return /\bmcp\b/i.test(question) ||
-      /\b(?:connect|set up|add|install|reconnect)\b.{0,60}\b(?:connector|integration|tool|app|server|slack|linear|jira|asana|notion|gmail)\b/i.test(question) ||
-      /\b(?:create|make|build|set up)\b.{0,35}\b(?:task|project) tracker\b/i.test(question);
+      /\b(?:connect|set up|add|install|reconnect)\b.{0,60}\b(?:connector|integration|tool|app|server|slack|linear|jira|asana|notion|gmail)\b/i.test(question);
   }
   var beaconTools;
   async function openBeaconTools(directory) {
@@ -3289,7 +3293,7 @@
     }
     if (a.phase === 'failed') {
       box.appendChild(headline('That could not be answered: ' + ((a.res && a.res.error) || 'unknown error'), null));
-      if (a.res && a.res.retryable !== false) row.appendChild(primary('Ask again', function () { ask(a.q); }));
+      if (a.res && a.res.retryable !== false) row.appendChild(primary('Ask again', function () { ask(a.q, a.artifactRevision); }));
       row.appendChild(ghost('Close', function () { S.ask = null; go('story', null); }));
       box.appendChild(row);
       return box;
@@ -3310,21 +3314,62 @@
       if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(answer, a.res.answer);
       else answer.textContent = a.res.answer;
       main.appendChild(answer);
-      if (a.res.trackerDraft && window.SiloBeaconTrackers) {
-        var tracker = el('div', 'tc-ask-tool-setup');
-        tracker.appendChild(el('strong', null, String(a.res.trackerDraft.title).slice(0, 100)));
-        tracker.appendChild(el('p', 'tc-muted', 'Review the draft. Saved trackers are private and reopen from Workflows.'));
-        var editDraft = ghost(a.saved.tracker ? 'Open private tracker' : 'Edit tracker draft', function () {
-          window.SiloBeaconTrackers.open(S.db, S.company.id, S.userId, a.saved.tracker || a.res.trackerDraft, function (saved) {
+      var artifact = a.res.trackerDraft || (a.artifactRevision && a.artifactRevision.context);
+      if (artifact && window.SiloBeaconTrackers) {
+        var tracker = el('section', 'tc-artifact-preview');
+        var kindLabel = window.SiloBeaconTrackers.kindLabel(artifact);
+        tracker.appendChild(el('small', 'tc-muted', (a.saved.tracker ? 'Saved privately' : (a.res.trackerDraft ? 'Editable draft' : 'Previous draft')) + ' · ' + kindLabel));
+        tracker.appendChild(el('h3', null, String(artifact.title).slice(0, 100)));
+        var items = Array.isArray(artifact.items) ? artifact.items.slice(0, 4) : [];
+        if (items.length) {
+          var outline = el('ul');
+          items.forEach(function (it) { if (it && typeof it.item === 'string') outline.appendChild(el('li', null, it.item)); });
+          tracker.appendChild(outline);
+        }
+        tracker.appendChild(el('p', 'tc-muted', a.res.trackerDraft || !a.artifactRevision
+          ? 'Edit, revise, or print this before saving it privately.'
+          : 'No revised draft came back. Your previous draft is still available.'));
+        var editDraft = ghost(a.saved.tracker ? 'Open private tracker' : (kindLabel === 'Tracker' ? 'Edit tracker draft' : 'Edit ' + kindLabel.toLowerCase()), function () {
+          var current = a.saved.tracker || artifact;
+          if (!a.artifactDraftId && !current.id) a.artifactDraftId = window.crypto.randomUUID();
+          window.SiloBeaconTrackers.open(S.db, S.company.id, S.userId, current, function (saved) {
             a.saved.tracker = saved;
             editDraft.textContent = 'Open private tracker';
+          }, {
+            rowRef: a.saved.tracker || (a.artifactRevision && a.artifactRevision.rowRef),
+            unsavedRevision: !a.saved.tracker && !!a.artifactRevision,
+            draftId: a.artifactDraftId,
+            onRevise: reviseArtifact
           });
         });
         editDraft.setAttribute('aria-haspopup', 'dialog');
         tracker.appendChild(editDraft);
+        var revise = el('form', 'tc-artifact-revision');
+        var label = el('label', null, 'Revise this draft');
+        var instruction = el('input', 'bcn-field');
+        instruction.type = 'text';
+        instruction.maxLength = 900;
+        instruction.required = true;
+        instruction.placeholder = 'e.g. Add a packaging section';
+        label.appendChild(instruction);
+        var submit = el('button', 'bcn-btn tc-gh', 'Ask Beacon to revise');
+        submit.type = 'submit';
+        revise.appendChild(label);
+        revise.appendChild(submit);
+        revise.addEventListener('submit', function (ev) {
+          ev.preventDefault();
+          var q = instruction.value.trim();
+          if (!q || S.ask !== a) return;
+          var current = a.saved.tracker || artifact;
+          var rowRef = a.saved.tracker || (a.artifactRevision && a.artifactRevision.rowRef);
+          var draftId = a.artifactDraftId || (!rowRef && window.crypto.randomUUID()) || null;
+          reviseArtifact(q, { title: current.title, items: current.items,
+            kind: window.SiloBeaconTrackers.kindOf(current) }, rowRef, draftId);
+        });
+        tracker.appendChild(revise);
         main.appendChild(tracker);
       }
-      if (wantsMcpSetup(a.q) && !a.res.trackerDraft) {
+      if (wantsMcpSetup(a.q) && !artifact) {
         var help = el('div', 'tc-ask-tool-setup');
         help.appendChild(el('p', null, 'Want to use an outside tool? Choose an app or add your own server. Only connect if you need it.'));
         var setup = ghost('Connect a tool', function () { openBeaconTools(true); });
@@ -3339,7 +3384,8 @@
     }
     // The engine drafted something a connected tool or SILO can carry out:
     // that is the press. Otherwise the answer itself is what can be kept.
-    var acts = a.res.actions || [];
+    var isArtifactAnswer = S.preview && (a.res.trackerDraft || a.artifactRevision);
+    var acts = isArtifactAnswer ? [] : (a.res.actions || []);
     var cardEl = null, mailPreview = false;
     acts.slice(0, 1).forEach(function (act) {
       var st = a.acts['card:' + act.id];
@@ -3361,7 +3407,7 @@
       } else row.appendChild(p);
     });
     var sql = A.pictureQuery(a.res);
-    if (sql && !a.rowsError) {
+    if (sql && !a.rowsError && !isArtifactAnswer) {
       var keepB = (acts.length ? ghost : primary)(a.saved.kept ? '✓ On Today' : 'Keep on Today', function () { saving(a, 'kept', keepAsk, keepB); });
       keepB.setAttribute('data-keep', '');
       if (a.saved.kept) keepB.disabled = true;
@@ -3380,7 +3426,7 @@
           '/v3/dashboard.html?report=' + encodeURIComponent(a.saved.reportId)));
       }
     }
-    if (!mailPreview) {
+    if (!mailPreview && !isArtifactAnswer) {
       var send = ghost('Send to someone', function () {
         var inp = S.root.querySelector('.tc-cmd input');
         if (inp) { inp.value = 'Email this answer to '; inp.focus(); }
@@ -3781,7 +3827,7 @@
         wd.showModal();
         if (window.SiloBeaconTrackers) window.SiloBeaconTrackers.list(trackers, S.db, S.company.id, S.userId, function (savedTracker) {
           wd.close();
-          window.SiloBeaconTrackers.open(S.db, S.company.id, S.userId, savedTracker);
+          window.SiloBeaconTrackers.open(S.db, S.company.id, S.userId, savedTracker, null, {onRevise: reviseArtifact});
         });
       });
       wd.addEventListener('close', function () { workflows.focus({ preventScroll: true }); });

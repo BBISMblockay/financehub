@@ -768,6 +768,41 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.ok('the press spans the work', w.p >= w.f - 2, JSON.stringify(w));
     await shot(ph, 'phone');
     await ph.close();
+
+    R.test('Beacon turns a tech pack request into an editable private artifact and revises it without writing', () => {});
+    const draftPack = {kind:'tech_pack',title:'Navy cap tech pack',items:[
+      {item:'Fit',status:'Done',notes:'Use the fit from the supplied brief.'},
+      {item:'Embroidery placement',status:'Not started',notes:'Needs the artwork spec.'}
+    ]};
+    const pack = await suite.open('/v2/today.html?canvas=beacon', {...BASE(),beacon_private_trackers:[]}, {
+      cachedCompany: CO, ready: READY, rpc: RPC, edge: {'silo-chat':[
+        {body:{answer:'Here is the working draft.',queries_run:[],canvas_tracker_draft:draftPack}},
+        {body:{answer:'I added the packaging section.',queries_run:[],canvas_tracker_draft:{
+          ...draftPack,items:[{...draftPack.items[0],notes:'Confirm fit against the navy sample.'},draftPack.items[1],
+            {item:'Packaging',status:'Not started',notes:'Needs the packaging spec.'}]}}}
+      ]}
+    });
+    await askIt(pack,'Build a tech pack for the navy cap');
+    await pack.getByRole('button',{name:'Edit tech pack'}).click();
+    const packEditor=pack.getByRole('dialog',{name:'Tech pack workspace'});
+    await packEditor.getByRole('textbox',{name:'Details and source notes'}).first().fill('Confirm fit against the navy sample.');
+    await packEditor.getByRole('textbox',{name:'Revision request'}).fill('Add a packaging section');
+    await packEditor.getByRole('button',{name:'Propose changes'}).click();
+    await pack.getByText('I added the packaging section.',{exact:true}).waitFor();
+    R.eq((await inserts(pack,'beacon_private_trackers')).length,0,'generation and revision do not save');
+    const revision=await pack.evaluate(()=>window.__EDGE_CALLS__.filter(c=>c.name==='silo-chat')[1].body);
+    R.eq(revision.canvas_artifact_context.kind,'tech_pack');
+    R.eq(revision.canvas_artifact_context.items[0].notes,'Confirm fit against the navy sample.');
+    R.eq(revision.history.length,1,'unrelated chat history is not part of the explicit revision');
+    R.eq(await pack.getByRole('button',{name:'Connect a tool'}).count(),0);
+    R.eq(await pack.getByRole('button',{name:'Send to someone'}).count(),0);
+    await pack.getByRole('button',{name:'Edit tech pack'}).click();
+    await packEditor.getByRole('button',{name:'Save privately'}).click();
+    await until(pack,()=>window.__QUERIES__.some(q=>q.table==='beacon_private_trackers'&&q._op==='insert'));
+    const savedPack=(await inserts(pack,'beacon_private_trackers'))[0];
+    R.eq(savedPack.items[0].artifact_kind,'tech_pack');
+    R.eq(savedPack.items[2].item,'Packaging');
+    await pack.close();
   } catch (e) {
     R.ok('suite ran without throwing', false, String((e && e.stack) || e));
   } finally {

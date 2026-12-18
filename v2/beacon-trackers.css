@@ -7,3 +7,11 @@
 .tc-tracker-row .bcn-field { min-width:0; width:100%; }
 .tc-tracker-status { color:var(--bcn-ink); font-size:13px; margin-block:8px 0; min-height:1.25em; }
 @media(max-width:640px) { .tc-tracker-row { grid-template-columns:minmax(0,1fr) minmax(0,1fr); } .tc-tracker-row textarea { grid-column:1/-1; } }
+
+/* Generative work stays in the canvas, with a focused editor and no card grid. */
+.tc-artifact-preview { margin-block:1.25rem; border-inline-start:2px solid var(--bcn-accent,#2369cf); padding:.25rem 1rem; }
+.tc-artifact-preview h3 { margin:.25rem 0; }
+.tc-artifact-preview ul { margin-block:.5rem; padding-inline-start:1.25rem; }
+.tc-artifact-revision { display:grid; gap:8px; grid-template-columns:minmax(0,1fr) auto; align-items:end; border-top:1px solid var(--bcn-border); margin-top:1rem; padding-top:1rem; }
+.tc-artifact-revision label { display:grid; gap:4px; font-size:.875rem; }
+@media(max-width:640px) { .tc-artifact-revision { grid-template-columns:minmax(0,1fr); } }
