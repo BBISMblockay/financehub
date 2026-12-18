@@ -50,6 +50,8 @@ const MUTATIONS = {
   // The question sent without asking for deferred delivery.
   noasync: ['/today-ask.js', "body: JSON.stringify({ history: history, request_id: requestId, async: true,", "body: JSON.stringify({ history: history, request_id: requestId,"],
   // A kept answer saved where the whole company reads it.
+  // The answer pushed under the chart, leaving the left half of the split empty.
+  answerunder: ['/today-canvas.css', "    grid-row: auto;\n    border-top: 0; border-inline-start", "    border-top: 0; border-inline-start"],
   keepshared: ['/today-canvas.js', "      visibility: 'private', source: 'ask_silo'", "      visibility: 'company', source: 'ask_silo'"],
   // Each press saves the report again.
   savetwice: ['/today-canvas.js', "    if (a.saved.reportId) return a.saved.reportId;\n", ''],
@@ -451,6 +453,11 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await preview.click('.tc-canvas-submit');
     await until(preview, () => !!document.querySelector('[data-ask="done"] svg.tc-viz'));
     R.eq(await preview.locator('[data-ask].tc-ask-split').evaluate(e => getComputedStyle(e).display), 'grid', 'chart opens a wider desktop canvas');
+    R.ok('the answer sits beside the chart, not under it', await preview.evaluate(() => {
+      const main = document.querySelector('[data-ask] > .tc-answer-main').getBoundingClientRect();
+      const sheet = document.querySelector('[data-ask] > .tc-sheet').getBoundingClientRect();
+      return main.right <= sheet.left + 1 && main.top < sheet.bottom && Math.abs(main.top - sheet.top) < 40;
+    }));
     R.ok('greeting stays when the canvas morphs', await preview.locator('header [data-canvas-greeting]').isVisible());
     R.ok('the original report controls are still present', await preview.locator('[data-ask] [data-keep]').count() === 1);
     const heading = await text(preview, '[data-ask] .tc-headline');
