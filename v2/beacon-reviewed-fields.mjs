@@ -10,6 +10,10 @@ function shortText(value) {
   if (value.length > 70 || /[\u0000-\u001f\u007f]/.test(value)) throw Error('Enter at most 70 characters on a single line.');
   return value || null;
 }
+function nativeText(value) {
+  if (value.length > 4000 || /[\u0000-\u001f\u007f]/.test(value)) throw Error('Enter up to 4,000 characters on a single line.');
+  return value || null;
+}
 function contactEmail(value) {
   if (!value) return null;
   if (!/^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/.test(shortText(value))) throw Error('Enter one valid email address.');
@@ -29,17 +33,17 @@ function bookingMode(value) {
   return selected;
 }
 const RULES = Object.freeze({
-  factory_address: Object.freeze({ table: 'factories', labelColumn: 'factory_name', column: 'address', name: 'Factory address', label: 'Address', source: 'Factories', type: 'text', input: shortText }),
+  factory_address: Object.freeze({ table: 'factories', labelColumn: 'factory_name', column: 'address', name: 'Factory address', label: 'Address', source: 'Factories', type: 'text', maxLength: 4000, input: nativeText }),
   factory_country: Object.freeze({ table: 'factories', labelColumn: 'factory_name', column: 'country', name: 'Factory country', label: 'Country', source: 'Factories', type: 'text', input: shortText }),
   factory_short_code: Object.freeze({ table: 'factories', labelColumn: 'factory_name', column: 'short_code', name: 'Factory short code', label: 'Short code', source: 'Factories', type: 'text', input: shortText }),
-  factory_notes: Object.freeze({ table: 'factories', labelColumn: 'factory_name', column: 'notes', name: 'Factory notes', label: 'Notes', source: 'Factories', type: 'text', input: shortText }),
+  factory_notes: Object.freeze({ table: 'factories', labelColumn: 'factory_name', column: 'notes', name: 'Factory notes', label: 'Notes', source: 'Factories', type: 'text', maxLength: 4000, input: nativeText }),
   booking_mode: Object.freeze({ table: 'shipment_bookings', labelColumn: 'booking_ref', column: 'mode', name: 'Shipment booking mode', label: 'Mode', source: 'Shipments', type: 'select', input: bookingMode, options: BOOKING_MODES }),
   incoming_shipment_ship_date: Object.freeze({ table: 'incoming_shipments', labelColumn: 'tracking_number', column: 'ship_date', name: 'Incoming shipment ship date', label: 'Ship date', source: 'Shipments', type: 'date', input: calendarDate }),
-  incoming_shipment_notes: Object.freeze({ table: 'incoming_shipments', labelColumn: 'tracking_number', column: 'notes', name: 'Incoming shipment notes', label: 'Notes', source: 'Shipments', type: 'text', input: shortText }),
+  incoming_shipment_notes: Object.freeze({ table: 'incoming_shipments', labelColumn: 'tracking_number', column: 'notes', name: 'Incoming shipment notes', label: 'Notes', source: 'Shipments', type: 'text', maxLength: 4000, input: nativeText }),
   factory_contact_name: Object.freeze({ table: "factories", labelColumn: "factory_name", column: "contact_name", name: "Factory contact name", label: "Contact name", source: "Factories", type: "text", input: shortText }),
   factory_contact_email: Object.freeze({ table: "factories", labelColumn: "factory_name", column: "contact_email", name: "Factory contact email", label: "Contact email", source: "Factories", type: "email", input: contactEmail }),
-  factory_payment_terms: Object.freeze({ table: "factories", labelColumn: "factory_name", column: "payment_terms", name: "Factory payment terms", label: "Payment terms", source: "Factories", type: "text", input: shortText }),
-  factory_shipping_terms: Object.freeze({ table: "factories", labelColumn: "factory_name", column: "shipping_terms", name: "Factory shipping terms", label: "Shipping terms", source: "Factories", type: "text", input: shortText }),
+  factory_payment_terms: Object.freeze({ table: "factories", labelColumn: "factory_name", column: "payment_terms", name: "Factory payment terms", label: "Payment terms", source: "Factories", type: "text", maxLength: 4000, input: nativeText }),
+  factory_shipping_terms: Object.freeze({ table: "factories", labelColumn: "factory_name", column: "shipping_terms", name: "Factory shipping terms", label: "Shipping terms", source: "Factories", type: "text", maxLength: 4000, input: nativeText }),
   booking_eta: Object.freeze({ table: "shipment_bookings", labelColumn: "booking_ref", column: "eta", name: "Shipment booking ETA", label: "ETA", source: "Shipments", type: "date", input: calendarDate }),
   booking_etd: Object.freeze({ table: "shipment_bookings", labelColumn: "booking_ref", column: "etd", name: "Shipment booking ETD", label: "ETD", source: "Shipments", type: "date", input: calendarDate }),
   booking_forwarder: Object.freeze({ table: "shipment_bookings", labelColumn: "booking_ref", column: "forwarder", name: "Shipment booking forwarder", label: "Forwarder", source: "Shipments", type: "text", input: shortText }),
@@ -146,7 +150,20 @@ const DIRECT_INTENTS = Object.assign(Object.create(null), {
 Object.freeze(DIRECT_INTENTS);
 const isRule = id => typeof id === 'string' && Object.hasOwn(RULES, id);
 const str = v => typeof v === 'string' ? v.trim() : '';
-const columns = cap => ['id','company_entity_id',cap.labelColumn,cap.column,...(cap.extras || [])].join(',');
+const CONTEXT_COLUMNS = Object.freeze({
+  factories: [['short_code','Code'],['country','Country'],['contact_name','Contact']],
+  shipment_bookings: [['mode','Mode'],['etd','ETD'],['eta','ETA'],['forwarder','Forwarder']],
+  incoming_shipments: [['carrier','Carrier'],['ship_date','Shipped'],['eta','ETA'],['shipment_status','Status']],
+  launch_tasks: [['due_date','Due'],['status','Status'],['priority','Priority']],
+  launch_calendar: [['launch_date','Date'],['launch_type','Type'],['archived_at','Archived']],
+  launch_channel_items: [['channel','Channel'],['scheduled_date','Date'],['owner','Owner label']],
+});
+const columns = cap => [...new Set(['id','company_entity_id',cap.labelColumn,cap.column,...(cap.extras || [])])].join(',');
+const lookupColumns = cap => [...new Set([columns(cap), ...(CONTEXT_COLUMNS[cap.table]||[]).map(([key])=>key).filter(key=>!columns(cap).split(',').includes(key))])].join(',');
+const readableContext = (cap,row) => (CONTEXT_COLUMNS[cap.table]||[]).flatMap(([key,label]) => {
+  const value = str(row[key]).replace(/[\p{C}\s]+/gu,' ').trim().slice(0,100);
+  return value ? [label+': '+value] : [];
+}).join(' · ');
 
 export function matchReviewedFieldIntent(question) {
   const q = str(question);
@@ -197,11 +214,16 @@ export async function readReviewableField(ctx, operation, exactName) {
   if (!isRule(operation) || !str(exactName) || str(exactName).length > 150) throw Error('Choose the exact SILO record name.');
   await assertActor(ctx);
   const cap=RULES[operation];
-  const r=await ctx.db.from(cap.table).select(columns(cap)).eq('company_entity_id',ctx.companyId).eq(cap.labelColumn,str(exactName)).limit(8);
+  const r=await ctx.db.from(cap.table).select(lookupColumns(cap)).eq('company_entity_id',ctx.companyId).eq(cap.labelColumn,str(exactName)).limit(9);
   if (r.error) throw Error('Could not look up this record in the current company.');
   await assertActor(ctx);
-  return (Array.isArray(r.data)?r.data:[]).filter(row=>row.company_entity_id===ctx.companyId && row.id && row[cap.labelColumn]===str(exactName))
-    .map(row=>Object.freeze({id:row.id,companyId:ctx.companyId,name:row[cap.labelColumn],before:row[cap.column]??null,operation,snapshot:Object.freeze(Object.fromEntries((cap.extras||[]).map(key=>[key,row[key]??null])))}));
+  if (Array.isArray(r.data) && r.data.length >= 9) throw Error('Too many records have this exact name. Open the native page to choose safely.');
+  const rows = (Array.isArray(r.data)?r.data:[]).filter(row=>row.company_entity_id===ctx.companyId && row.id && row[cap.labelColumn]===str(exactName))
+    .map(row=>Object.freeze({id:row.id,companyId:ctx.companyId,name:row[cap.labelColumn],context:readableContext(cap,row),before:row[cap.column]??null,operation,snapshot:Object.freeze(Object.fromEntries((cap.extras||[]).map(key=>[key,row[key]??null])))}));
+  if (rows.length > 1 && (rows.some(row=>!row.context) || new Set(rows.map(row=>row.context.toLowerCase())).size !== rows.length)) {
+    throw Error('Multiple records have this name and cannot be safely distinguished here. Open the native page to choose the right record.');
+  }
+  return rows;
 }
 
 export async function saveReviewedField(ctx, review, nextValue, approved) {
@@ -269,7 +291,7 @@ export function mountReviewedField(root, intent, ctx) {
   const clear=make('button','Propose clearing this value');clear.type='button';clear.hidden=true;
   form.append(nameLabel,find,choose,before,nextLabel,clear,save);
   card.append(title);
-  if (intent.id==='marketing_item_owner') card.append(make('p','This edits the calendar label only. It does not reassign a task, change access, or notify anyone.'));
+  if (intent.id==='marketing_item_owner') card.append(make('p','This edits the calendar label only. It can change whose Open work list shows this initiative. It does not change access or notify anyone.'));
   card.append(form,status);root.replaceChildren(card);
   let rows=[], reviewed=null, busy=false, generation=0, valueSpecified=!!str(next.value);
   function updateReview() {
@@ -285,7 +307,7 @@ export function mountReviewedField(root, intent, ctx) {
         if (patch.completed_by) details=' · Your account and the completion time will be recorded.';
       } catch (_) { /* invalid inputs are rejected in save before writing */ }
     }
-    before.textContent=reviewed?reviewed.name+': '+(reviewed.before??'Not set')+' → '+after+details:'No single record is selected.';
+    before.textContent=reviewed?reviewed.name+(reviewed.context?' ('+reviewed.context+')':'')+': '+(reviewed.before??'Not set')+' → '+after+details:'No single record is selected.';
     clear.hidden=!!cap.fixed||cap.noClear||!reviewed||reviewed.before===null||(valueSpecified&&!proposed);
     clear.disabled=busy;
     const cannotReopen=reviewed&&cap.allowedFrom&&!cap.allowedFrom.includes(reviewed.before);
@@ -304,7 +326,7 @@ export function mountReviewedField(root, intent, ctx) {
       if(generation!==seq)return;
       rows=matches;choose.replaceChildren();
       const empty=make('option','Choose a matching record');empty.value='';choose.append(empty);
-      for(const row of rows){const option=make('option',row.name+' · '+row.id);option.value=row.id;choose.append(option);}
+      for(const row of rows){const option=make('option',row.name+(row.context?' · '+row.context:''));option.value=row.id;choose.append(option);}
       choose.hidden=rows.length<2;choose.value=rows.length===1?rows[0].id:'';
       status.textContent=rows.length?'Check the current and proposed value.':'No exact visible match in this workspace.';
     } catch(error){if(generation===seq)status.textContent=error.message;}
