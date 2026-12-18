@@ -44,7 +44,7 @@ const MUTATIONS = {
   // The open story put after the hand-offs, where the cap can cut it.
   openlast: ['/today-canvas.js', "    if (!out.length) return '';", "    out.push(out.shift());\n    if (!out.length) return '';"],
   // The question sent bare, without what Today shows.
-  noscreen: ['/today-canvas.js', "if (!d) { var sc = onScreen(); if (sc) asked = q + '\\n\\n' + sc; }", ''],
+  noscreen: ['/today-canvas.js', "if (!d && !revision) { var sc = onScreen(); if (sc) asked = q + '\\n\\n' + sc; }", ''],
   // The picture drawn from the last statement whether it ran or not.
   trustall: ['/today-ask.js', "    return res.queries[res.good[res.good.length - 1]] || null;", "    return res.queries[res.queries.length - 1] || null;"],
   // The question sent without asking for deferred delivery.
@@ -870,14 +870,21 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await review.evaluate(()=>window.__EDGE_CALLS__.length),0,'review never calls a send or action function');
     await review.close();
 
-    R.test('A Beacon calculator recalculates locally and saves inputs only when asked', () => {});
+    R.test('Beacon edits and reopens the active calculator from the normal composer without saving', () => {});
+    const calcSpec={
+      kind:'what_if',title:'Landed cost calculator',items:[{item:'USD assumptions',status:'Not started',notes:'Review against the supplier quote.'}],
+      calculation:{inputs:[{key:'units',label:'Units',value:4},{key:'unit_cost',label:'Unit cost',value:3}],
+        steps:[{key:'total',op:'multiply',left:'units',right:'unit_cost'}],outputs:[{key:'total',label:'Total cost'}]}
+    };
     const calc=await suite.open('/v2/today.html?canvas=beacon',{...BASE(),beacon_private_trackers:[]},{
-      cachedCompany:CO,ready:READY,rpc:RPC,edge:{'silo-chat':{body:{
-        answer:'Your cost calculator is ready.',queries_run:[],canvas_tracker_draft:{
-          kind:'what_if',title:'Landed cost calculator',items:[{item:'USD assumptions',status:'Not started',notes:'Review against the supplier quote.'}],
-          calculation:{inputs:[{key:'units',label:'Units',value:4},{key:'unit_cost',label:'Unit cost',value:3}],
-            steps:[{key:'total',op:'multiply',left:'units',right:'unit_cost'}],outputs:[{key:'total',label:'Total cost'}]}
-        }
+      cachedCompany:CO,ready:READY,rpc:RPC,edge:{'silo-chat':{byQuestion:{
+        'Build a what-if calculator for landed cost':{body:{answer:'Your cost calculator is ready.',queries_run:[],canvas_tracker_draft:calcSpec}},
+        'Add seasonality':{body:{answer:'I added a seasonal multiplier.',queries_run:[],canvas_tracker_draft:{
+          ...calcSpec,calculation:{inputs:[{key:'units',label:'Units',value:7},calcSpec.calculation.inputs[1],{key:'season',label:'Seasonal multiplier',value:2}],
+            steps:[...calcSpec.calculation.steps,{key:'adjusted',op:'multiply',left:'total',right:'season'}],
+            outputs:[{key:'adjusted',label:'Adjusted cost'}]}
+        }}},
+        'Send PO 341':{body:{answer:'Review the purchase-order email.',queries_run:[]}}
       }}}
     });
     await askIt(calc,'Build a what-if calculator for landed cost');
@@ -885,10 +892,28 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await panel.getByRole('spinbutton',{name:'Units',exact:true}).fill('7');
     R.eq(await panel.locator('output[aria-label="Total cost"]').innerText(),'21');
     R.eq(await calc.evaluate(()=>window.__EDGE_CALLS__.filter(c=>c.name==='silo-chat').length),1,'changing an input does not call the model');
-    R.eq((await inserts(calc,'beacon_private_trackers')).length,0,'changing inputs does not autosave');
+    await askIt(calc,'Add seasonality');
+    await panel.locator('output[aria-label="Adjusted cost"]').waitFor();
+    const revised=await calc.evaluate(()=>window.__EDGE_CALLS__.filter(c=>c.name==='silo-chat')[1].body);
+    R.eq(revised.canvas_artifact_context?.calculation?.inputs[0]?.value,7,'revision sees typed unsaved input');
+    await panel.getByRole('spinbutton',{name:'Seasonal multiplier',exact:true}).fill('3');
+    await askIt(calc,'Draft a PO from this calculator');
+    await calc.locator('[data-native-work]').waitFor();
+    R.eq(await calc.evaluate(()=>window.__EDGE_CALLS__.length),2,'native preparation does not call the model or write action');
+    await calc.getByRole('button',{name:'Back to previous work',exact:true}).click();
+    R.eq(await panel.locator('output[aria-label="Adjusted cost"]').innerText(),'63','returning from the PO preview keeps unsaved inputs');
+    await askIt(calc,'Send PO 341');
+    await calc.getByText('Review the purchase-order email.',{exact:true}).waitFor();
+    const operational=await calc.evaluate(()=>window.__EDGE_CALLS__.filter(c=>c.name==='silo-chat')[2].body);
+    R.ok('unrelated operational requests do not submit private artifact context',!operational.canvas_artifact_context);
+    await askIt(calc,'Open calculator');
+    await panel.locator('output[aria-label="Adjusted cost"]').waitFor();
+    R.eq(await panel.locator('output[aria-label="Adjusted cost"]').innerText(),'63');
+    R.eq(await calc.evaluate(()=>window.__EDGE_CALLS__.filter(c=>c.name==='silo-chat').length),3,'reopening uses the same editor, without a model call');
+    R.eq((await inserts(calc,'beacon_private_trackers')).length,0,'no implicit draft save');
     await calc.getByRole('button',{name:'Save privately',exact:true}).click();
     await until(calc,()=>window.__QUERIES__.some(q=>q.table==='beacon_private_trackers'&&q._op==='insert'));
-    R.eq((await inserts(calc,'beacon_private_trackers'))[0].items[0].artifact_calculation.inputs[0].value,7);
+    R.eq((await inserts(calc,'beacon_private_trackers'))[0].items[0].artifact_calculation.inputs[2].value,3);
     await calc.close();
   } catch (e) {
     R.ok('suite ran without throwing', false, String((e && e.stack) || e));

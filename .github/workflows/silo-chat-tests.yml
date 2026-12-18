@@ -36,6 +36,7 @@ on:
   push:
     branches: [main]
     paths: &prompt_paths
+      - 'supabase/functions/_shared/native-capability-catalog*'
       - 'supabase/functions/silo-chat/**'
       # The page's half of answer delivery: the window it waits for a late
       # answer, and recovering one across a reload.
@@ -158,6 +159,8 @@ jobs:
       # ever needs an install step, that is a regression worth failing over.
       - name: Run prompt assertions
         run: node supabase/functions/silo-chat/prompt.test.mjs
+      - name: Run native navigation capability tests
+        run: node --test supabase/functions/_shared/native-capability-catalog.test.mjs
 
       # Runs the real Deno.serve handler out of index.ts with the model API
       # and the database mocked. The prompt job above asserts on SOURCE TEXT,

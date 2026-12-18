@@ -219,6 +219,7 @@ import {
   STATUS_WINDOW_MS, canRetryAction, cardFromRow, classifyOutcome, describeAction, matchSignInNeed, matchStatusAsk,
 } from './next-step-lib.mjs';
 import { buildActionsSection, RECENT_ACTION_HOURS, RECENT_ACTION_LIMIT } from './actions-prompt-lib.mjs';
+import { buildNativeCapabilitySection } from '../_shared/native-capability-catalog.mjs';
 
 import {
   CONCEPT_UPDATABLE_FIELDS, PHASE_2_FIELDS, PRODUCT_CONCEPT_TOOLS, STRUCTURED_CONCEPT_FIELDS, TOOLS,
@@ -2014,7 +2015,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // NEXT STEPS AS BUTTONS ride with the outside actions for now: the same
     // workspaces, so a workspace without them keeps the prompt it had.
     const nextStepsOn = !trackerRequest && Boolean(actionsOnlySection);
-    const actionsSection = [actionsOnlySection, foundSection, nextStepsOn ? NEXT_STEPS_RULE : '']
+    const nativeCapabilitySection = !trackerRequest && !activeWorkflow ? buildNativeCapabilitySection(question) : '';
+    const actionsSection = [actionsOnlySection, foundSection, nativeCapabilitySection, nextStepsOn ? NEXT_STEPS_RULE : '']
       .filter(Boolean).join('\n\n');
     // Concept capability is now an EXPLICIT mode, not inferred intent.
     // Previously the allowlist alone enabled it, so every question a tester
