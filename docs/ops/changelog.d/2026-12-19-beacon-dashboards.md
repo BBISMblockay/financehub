@@ -1,0 +1,9 @@
+## 2026-12-19 — Dashboards are built on the Beacon canvas
+
+- Asking Beacon for a dashboard, report or several measures now draws tiles in place: up to four KPIs in a row, then charts, then tables. Charts are drawn at their real size and every axis starts at zero. silo-chat gets `show_canvas_tiles` (`canvas-tiles-lib.mjs`). A tile only names a statement that ran clean in that answer; the SQL comes from the request's own log, and a schema look-up or no-table read is never a tile. The prompt no longer lets Beacon say it cannot build a dashboard, and tells it to read rollups and SILO reports, not raw order tables.
+- Keep, Every Monday (which now mails every tile via `query_indices`) and the new Save dashboard store the WHOLE tile set: one private saved report holding every tile's statement in order, with how each is drawn in `builder_config.canvas_tiles`. Save dashboard also writes a private `dashboards` row with one widget per tile. A kept dashboard re-reads every statement on the next visit. Before this, Keep stored only the last statement, so a kept answer could re-run as a debug count ("n 68,245 / n oos 0").
+- Without tiles, the single picture now skips schema look-ups and prefers a measure over a row-count probe.
+- Ask SILO's map marks the three never-filled inventory columns and points at where cover lives (20261219030000).
+- Two Today tests that were red on main now pass: the composer at 390px was 446px wide (`.tc-bottom` sized its track to content), and a live refresh moved focus off the row being read because the list redraws row by row.
+- The Beacon answer split carries the `grid-row: auto` fix from #1853 so the answer sits beside its tiles.
+- Tests: `v2/tests/browser/today-dashboard.test.js` (57 checks, 8 mutations), `supabase/functions/silo-chat/canvas-tiles.test.mjs`, unit `today-ask.test.js`, today-ask mutations `rerankfocus` and `composerwide`.

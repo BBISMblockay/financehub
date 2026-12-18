@@ -46,10 +46,14 @@ const MUTATIONS = {
   // The question sent bare, without what Today shows.
   noscreen: ['/today-canvas.js', "if (!d && !revision) { var sc = onScreen(); if (sc) asked = q + '\\n\\n' + sc; }", ''],
   // The picture drawn from the last statement whether it ran or not.
-  trustall: ['/today-ask.js', "    return res.queries[res.good[res.good.length - 1]] || null;", "    return res.queries[res.queries.length - 1] || null;"],
+  trustall: ['/today-ask.js', "        var q = res.queries[res.good[i]];", "        var q = res.queries[res.queries.length - 1];"],
   // The question sent without asking for deferred delivery.
   noasync: ['/today-ask.js', "body: JSON.stringify({ history: history, request_id: requestId, async: true,", "body: JSON.stringify({ history: history, request_id: requestId,"],
   // A kept answer saved where the whole company reads it.
+  // A live refresh drops the focused row's place while it re-reads.
+  rerankfocus: ['/today-canvas.js', "      if (!queueRow && queueFocus && S.entries[queueFocus] && S.entries[queueFocus].pending) S.beaconHeldFocus = queueFocus;", ''],
+  // The composer row sized to its content, wider than a phone.
+  composerwide: ['/today-canvas.css', ".tc-bottom { flex: none; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center;", ".tc-bottom { flex: none; display: grid; justify-items: center;"],
   keepshared: ['/today-canvas.js', "      visibility: 'private', source: 'ask_silo'", "      visibility: 'company', source: 'ask_silo'"],
   // Each press saves the report again.
   savetwice: ['/today-canvas.js', "    if (a.saved.reportId) return a.saved.reportId;\n", ''],

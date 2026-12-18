@@ -21,15 +21,36 @@ t('markdown becomes plain words: no tables, bold, links or images', () => {
   assert.match(p, /See it/);
 });
 t('the picture is the last statement that ran clean', () => {
-  const r = A.normalise(200, { answer: 'x', queries_run: ['q1', 'q2', 'q3'], successful_query_indices: [0, 1] });
-  assert.equal(A.pictureQuery(r), 'q2');
+  const r = A.normalise(200, { answer: 'x', queries_run: ['select a from t1', 'select b from t2', 'select c from t3'], successful_query_indices: [0, 1] });
+  assert.equal(A.pictureQuery(r), 'select b from t2');
+});
+t('a schema look-up, a no-table read or a row-count probe is never the picture when a measure ran', () => {
+  const r = A.normalise(200, { answer: 'x', successful_query_indices: [0, 1, 2, 3], queries_run: [
+    'select product_type, units from coverage', 'SELECT count(*) AS n, count(x) AS n_null FROM inv',
+    "select column_name from information_schema.columns", 'select silo_business_today() as d'] });
+  assert.equal(A.pictureQuery(r), 'select product_type, units from coverage');
+  // a probe that is all there is still draws
+  assert.equal(A.pictureQuery(A.normalise(200, { answer: 'x', queries_run: ['select count(*) as open_pos from po'], successful_query_indices: [0] })), 'select count(*) as open_pos from po');
 });
 t('an answer with no clean statement has no picture', () => {
-  assert.equal(A.pictureQuery(A.normalise(200, { answer: 'x', queries_run: ['q1'], successful_query_indices: [] })), null);
-  assert.equal(A.pictureQuery(A.normalise(200, { answer: 'x', queries_run: ['q1'] })), null);
+  assert.equal(A.pictureQuery(A.normalise(200, { answer: 'x', queries_run: ['select a from t'], successful_query_indices: [] })), null);
+  assert.equal(A.pictureQuery(A.normalise(200, { answer: 'x', queries_run: ['select a from t'] })), null);
 });
 t('an index outside the statements is ignored', () => {
-  assert.equal(A.pictureQuery(A.normalise(200, { answer: 'x', queries_run: ['q1'], successful_query_indices: [5, -1, 0.5] })), null);
+  assert.equal(A.pictureQuery(A.normalise(200, { answer: 'x', queries_run: ['select a from t'], successful_query_indices: [5, -1, 0.5] })), null);
+});
+t('tiles: only statements this answer ran clean, never diagnostics, at most four KPIs', () => {
+  const q = ['select a from t', "select x from information_schema.tables", 'select b from u'];
+  const r = A.normalise(200, { answer: 'x', queries_run: q, successful_query_indices: [0, 1], canvas_tiles: { title: 'T', tiles: [
+    { query_index: 0, sql: q[0], kind: 'kpi', title: 'A', value: 'a' },
+    { query_index: 1, sql: q[1], kind: 'table', title: 'Schema' },
+    { query_index: 2, sql: q[2], kind: 'kpi', title: 'Not clean' },
+    { query_index: 0, sql: 'select * from secrets', kind: 'kpi', title: 'Forged' },
+    { query_index: 0, sql: q[0], kind: 'pie', title: 'Bad kind' },
+  ] } });
+  assert.deepEqual(r.tiles.tiles.map((t) => t.title), ['A']);
+  assert.equal(r.tiles.tiles[0].sql, q[0]);
+  assert.equal(A.normalise(200, { answer: 'x', queries_run: q, successful_query_indices: [1], canvas_tiles: { tiles: [{ query_index: 1, sql: q[1], kind: 'table', title: 'S' }] } }).tiles, null);
 });
 t('a card with no id is never offered', () => {
   const r = A.normalise(200, { answer: 'x', proposed_actions: [{ title: 'no id' }, { id: 'a1' }] });

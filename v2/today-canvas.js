@@ -2937,7 +2937,12 @@
     var priorFocusKey = wasInChoices && oldFocus.getAttribute('data-action-choice-focus');
     var actionChoices = choiceSlot && addActionChoices(node);
     var priorId = head.getAttribute('data-id') || '';
-    var queueFocus = landing && (S.beaconReturnCheck || oldFocus?.dataset.beaconQueueCheck);
+    // A live refresh redraws the list row by row as it re-reads; the row that
+    // had focus is remembered while its own check is still being read, as long as focus is still
+    // where that redraw left it (the heading), never taken from elsewhere.
+    var heldFocus = landing && S.beaconHeldFocus && oldFocus?.id === 'tc-beacon-attention' ? S.beaconHeldFocus : null;
+    S.beaconHeldFocus = null;
+    var queueFocus = landing && (S.beaconReturnCheck || heldFocus || oldFocus?.dataset.beaconQueueCheck);
     var moreFocus = landing && oldFocus?.matches('.tc-beacon-queue-more > summary');
     var attentionHeadingFocus = landing && oldFocus?.id === 'tc-beacon-attention';
     var askKey = S.preview && S.mode === 'ask' && S.ask ? 'ask:' + S.ask.at + ':' : '';
@@ -2959,6 +2964,7 @@
         return row.dataset.beaconQueueCheck === queueFocus && !row.closest('details:not([open])');
       });
       var attentionHeading = node.querySelector('#tc-beacon-attention');
+      if (!queueRow && queueFocus && S.entries[queueFocus] && S.entries[queueFocus].pending) S.beaconHeldFocus = queueFocus;
       (queueRow || (!attentionHeadingFocus && moreButton) || attentionHeading)?.focus();
     }
     if (actionChoices && (choiceSlot.reveal || wasInChoices)) {
@@ -3479,10 +3485,14 @@
     saveBeaconThread();
     a.lit = areasRead(S.preview ? (res.good || []).map(function (i) { return res.queries[i]; }) : res.queries);
     a.phase = 'done';
-    var sql = ASK().pictureQuery(res);
+    // A dashboard answer: every tile re-read as the reader, side by side.
+    // It replaces the single picture rather than adding to it.
+    a.tiles = S.preview && res.tiles && window.SiloTodayTiles
+      ? { title: res.tiles.title, tiles: res.tiles.tiles.map(function (t) { return { tile: t }; }) } : null;
+    var sql = a.tiles ? null : ASK().pictureQuery(res);
     // The completed answer is ready now. A separate, permission-checked read
     // for its chart should never keep Beacon on the loading screen.
-    var progressive = !!(S.preview && sql);
+    var progressive = !!(S.preview && (sql || a.tiles));
     function stillViewing() {
       return S.ask === a && (a.drill ? !!(S.drill && S.drill.ask === a) : S.mode === 'ask');
     }
@@ -3494,6 +3504,7 @@
       try { a.rows = await runAny(sql); a.plan = ASK().plan(a.rows, S.preview); }
       catch (e) { a.rowsError = String((e && e.message) || e); }
     }
+    if (a.tiles) await readTiles(a.tiles);
     a.picturePending = false;
     if (S.ask !== a || (progressive && !stillViewing())) return;
     if (a.drill && S.drill && a.drill === S.drill.check + '|' + S.drill.key) S.drill.narrow = narrowOf(S.drill, a.rows);
@@ -3642,6 +3653,62 @@
   /* What can be done with an answer that has a picture: keep it here, have
    * it emailed every Monday, pin it to Reports. Each is an ordinary saved
    * report underneath (silo_chat_saved_reports, private), saved once. */
+  /* ------------------------------------------------ dashboard answers */
+  async function readTiles(model) {
+    await Promise.all(model.tiles.map(function (x) {
+      if (x.error) return null;
+      return runAny(x.tile.sql).then(function (rows) { x.rows = Array.isArray(rows) ? rows : []; },
+        function (e) { x.error = String((e && e.message) || e); });
+    }));
+  }
+  // The drawn width follows the sheet it lands in; a second pass corrects the
+  // first guess once the sheet is laid out, so nothing is stretched.
+  function tilesInto(host, model) {
+    var guess = window.innerWidth >= 1050 ? Math.min(1360, S.root.clientWidth || 1100) * 0.6 - 40 : (S.root.clientWidth || 360) - 40;
+    var node = window.SiloTodayTiles.draw(model, guess);
+    host.appendChild(node);
+    requestAnimationFrame(function () {
+      var w = node.clientWidth;
+      if (w && Math.abs(w - guess) > 16 && node.isConnected) node.replaceWith(window.SiloTodayTiles.draw(model, w));
+    });
+  }
+  // What is stored about each tile: how to draw it and which statement of the
+  // report it reads. Never the rows.
+  function tileSpec(model) {
+    return { title: model.title, tiles: model.tiles.map(function (x, i) {
+      var t = { kind: x.tile.kind, title: x.tile.title, query_index: i };
+      ['value', 'compare', 'label', 'format'].forEach(function (k) { if (x.tile[k]) t[k] = x.tile[k]; });
+      return t;
+    }) };
+  }
+  // A stored spec back into tiles, each paired with its own statement. A
+  // spec that does not line up with the report's statements is not drawn.
+  function keptTiles(spec, queries) {
+    if (!spec || !Array.isArray(spec.tiles) || !Array.isArray(queries)) return null;
+    var tiles = spec.tiles.filter(function (t) {
+      return t && /^(kpi|line|bars|table)$/.test(t.kind) && Number.isInteger(t.query_index) && typeof queries[t.query_index] === 'string';
+    }).slice(0, 6).map(function (t) { return Object.assign({}, t, { title: String(t.title || '').slice(0, 60), sql: queries[t.query_index] }); });
+    return tiles.length ? { title: String(spec.title || 'Dashboard').slice(0, 80), tiles: tiles } : null;
+  }
+  async function saveDashboard(a) {
+    if (a.saved.dashboardId) return a.saved.dashboardId;
+    var reportId = await saveReport(a);
+    var board = await S.db.from('dashboards').insert({ name: a.saved.title, description: null, visibility: 'private', filter_state: {} })
+      .select('id').single();
+    if (board.error || !board.data) throw new Error((board.error && board.error.message) || 'Not saved');
+    var T = window.SiloTodayTiles, specs = tileSpec(a.tiles).tiles, lay = T.widgetLayout(specs);
+    var w = await S.db.from('dashboard_widgets').insert(specs.map(function (t, i) {
+      return { dashboard_id: board.data.id, report_id: reportId, query_index: t.query_index, title: t.title,
+        visual_type: T.visualType(t.kind), visual_config: {}, layout: lay[i], sort_order: i };
+    }));
+    if (w.error) {
+      // never leave an empty board behind
+      await S.db.from('dashboards').delete().eq('id', board.data.id);
+      throw new Error(w.error.message || 'Not saved');
+    }
+    a.saved.dashboardId = board.data.id;
+    return board.data.id;
+  }
   function reportTitle(question) {
     var name = String(question || '').trim().replace(/\s+/g, ' ')
       .replace(/^(?:please\s+)?(?:show me|give me|make me|build me|what is|what's)\s+/i, '')
@@ -3650,27 +3717,32 @@
   }
   async function saveReport(a) {
     if (a.saved.reportId) return a.saved.reportId;
-    var sql = ASK().pictureQuery(a.res);
+    var tileSql = a.tiles ? a.tiles.tiles.map(function (x) { return x.tile.sql; }) : null;
+    var sql = tileSql ? tileSql[0] : ASK().pictureQuery(a.res);
     if (!sql) throw new Error('This answer has no query to save.');
     // A report title names the question, never the assistant's next-step copy.
-    var title = reportTitle(a.q);
+    var title = a.tiles ? a.tiles.title.slice(0, 120) : reportTitle(a.q);
     var date = S.preview && window.SiloReportDateFreeze
-      ? window.SiloReportDateFreeze.forAutoSave([sql], a.q) : { plan: null, fixed: false };
-    if (date.plan && !/^\d{4}-\d{2}-\d{2}$/.test(date.plan.parameters[0].default)) {
+      ? window.SiloReportDateFreeze.forAutoSave(tileSql || [sql], a.q) : { plan: null, fixed: false };
+    if (!a.tiles && date.plan && !/^\d{4}-\d{2}-\d{2}$/.test(date.plan.parameters[0].default)) {
       // A rolling report title must not carry yesterday's literal date range.
       title = reportTitle(a.q);
     }
     var report = {
       title: title, question: a.q, answer: a.res.answer.slice(0, 20000),
-      queries_run: date.plan ? date.plan.queries : [sql],
+      queries_run: date.plan ? date.plan.queries : (tileSql || [sql]),
       visibility: 'private', source: 'ask_silo'
     };
     if (date.plan) report.parameters = date.plan.parameters;
+    // The whole tile set is the report: one statement per tile, in order, and
+    // how each is drawn. Keep and Every Monday re-read ALL of it.
+    if (a.tiles) report.builder_config = { canvas_tiles: tileSpec(a.tiles) };
     var r = await S.db.from('silo_chat_saved_reports').insert(report).select('id').single();
     if (r.error) throw new Error(r.error.message || 'Not saved');
     a.saved.reportId = r.data.id;
     a.saved.title = title;
-    a.saved.reportSql = date.plan ? date.plan.queries[0] : sql;
+    a.saved.reportSql = date.plan ? date.plan.queries[date.plan.queries.length - 1] : (tileSql ? tileSql[tileSql.length - 1] : sql);
+    a.saved.reportQueries = date.plan ? date.plan.queries : (tileSql || [sql]);
     a.saved.reportParameters = date.plan ? date.plan.parameters : null;
     a.saved.reportDateFixed = date.fixed;
     return r.data.id;
@@ -3684,9 +3756,10 @@
     var r = await S.db.from('silo_today_kept').insert({ company_entity_id: S.company.id, report_id: id, area_key: area,
       title: a.saved.title }).select('id, report_id, area_key, title, created_at').single();
     if (r.error) throw new Error(r.error.message || 'Not kept');
-    var k = Object.assign({ sql: a.saved.reportSql, parameters: a.saved.reportParameters, reportOwner: S.userId }, r.data);
+    var k = Object.assign({ sql: a.saved.reportSql, parameters: a.saved.reportParameters, reportOwner: S.userId,
+      tiles: a.tiles ? keptTiles(tileSpec(a.tiles), a.saved.reportQueries) : null }, r.data);
     S.kept.unshift(k);
-    S.keptData[k.id] = { rows: a.rows, plan: a.plan, at: Date.now() };
+    S.keptData[k.id] = a.tiles ? { tiles: a.tiles, at: Date.now() } : { rows: a.rows, plan: a.plan, at: Date.now() };
     a.saved.kept = k.id;
   }
   async function scheduleAsk(a) {
@@ -3696,7 +3769,9 @@
     var tz = await E.companyTimezone(S.db);
     await E.saveSchedule(S.db, { company_entity_id: S.company.id, created_by: S.userId, name: a.saved.title,
       target_kind: 'report', report_id: id, cadence_preset: 'monday_0700', timezone: tz.name,
-      recipients: [{ kind: 'profile', id: S.userId }], is_active: true });
+      recipients: [{ kind: 'profile', id: S.userId }], is_active: true,
+      // a dashboard mails every tile, not the report's default statement
+      ...(a.tiles ? { query_indices: a.tiles.tiles.map(function (x, i) { return i; }) } : {}) });
     a.saved.monday = true;
   }
   function saving(a, key, fn, btn) {
@@ -3878,15 +3953,15 @@
     var parts = A.split(a.res.answer);
     // Resize the workspace only when its actual evidence is ready. No extra
     // reads and no wait before drawing the text or an approval.
-    var visual = S.preview && a.plan && !a.rowsError && !a.picturePending &&
-      !(a.res.actions || []).length && /^(bars|platform_spend)$/.test(a.plan.kind);
+    var visual = S.preview && !a.picturePending && !(a.res.actions || []).length &&
+      (a.tiles || (a.plan && !a.rowsError && /^(bars|platform_spend)$/.test(a.plan.kind)));
     var main = visual ? el('div', 'tc-answer-main') : box;
     if (visual) {
       box.classList.add('tc-ask-split');
       box.appendChild(main);
     }
     if (S.preview) {
-      main.appendChild(el('h2', 'tc-headline tc-ask-heading', 'SILO’s answer'));
+      main.appendChild(el('h2', 'tc-headline tc-ask-heading', a.tiles ? a.tiles.title : 'SILO’s answer'));
       var answer = el('article', 'tc-beacon-answer');
       answer.setAttribute('data-current-beacon-answer', '');
       if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(answer, a.res.answer);
@@ -3947,7 +4022,24 @@
         mail.node.appendChild(footer);
       } else row.appendChild(p);
     });
-    var sql = A.pictureQuery(a.res);
+    var sql = a.tiles ? null : A.pictureQuery(a.res);
+    if (a.tiles && !isArtifactAnswer) {
+      var dash = primary(a.saved.dashboardId ? '✓ Saved to Dashboards' : 'Save dashboard', function () { saving(a, 'dashboard', saveDashboard, dash); });
+      dash.setAttribute('data-save-dashboard', '');
+      if (a.saved.dashboardId) dash.disabled = true;
+      row.appendChild(dash);
+      var keepT = ghost(a.saved.kept ? '✓ On Today' : 'Keep on Today', function () { saving(a, 'kept', keepAsk, keepT); });
+      keepT.setAttribute('data-keep', '');
+      if (a.saved.kept) keepT.disabled = true;
+      row.appendChild(keepT);
+      var monT = ghost(a.saved.monday ? '✓ Every Monday 7:00' : 'Every Monday 7:00', function () { saving(a, 'monday', scheduleAsk, monT); });
+      monT.setAttribute('data-monday', '');
+      if (a.saved.monday) monT.disabled = true;
+      row.appendChild(monT);
+      if (a.saved.dashboardId) {
+        row.appendChild(ghost('Open dashboard ↗', null, '/v3/dashboard.html?id=' + encodeURIComponent(a.saved.dashboardId)));
+      }
+    }
     if (sql && !a.rowsError && !isArtifactAnswer) {
       var keepB = (acts.length ? ghost : primary)(a.saved.kept ? '✓ On Today' : 'Keep on Today', function () { saving(a, 'kept', keepAsk, keepB); });
       keepB.setAttribute('data-keep', '');
@@ -3995,7 +4087,8 @@
       var loadingEvidence = el('div', 'tc-muted', 'Loading the evidence…');
       loadingEvidence.setAttribute('role', 'status');
       ev.appendChild(loadingEvidence);
-    } else if (a.rowsError) ev.appendChild(el('div', 'tc-muted', 'The picture could not be read: ' + a.rowsError));
+    } else if (a.tiles) tilesInto(ev, a.tiles);
+    else if (a.rowsError) ev.appendChild(el('div', 'tc-muted', 'The picture could not be read: ' + a.rowsError));
     else if (a.plan) { W = window.innerWidth > 760 ? 640 : 380; ev.appendChild(askPicture(a.plan, a.rows)); }
     var rest = parts.rest.slice(parts.rest[0] && parts.rest[0].length < 220 ? 1 : 0);
     if (!S.preview && rest.length) {
@@ -4149,11 +4242,13 @@
       .order('created_at', { ascending: false }); // every own row, even past the cap (two tabs can race past it)
     if (r.error || !r.data || !r.data.length) return;
     var ids = r.data.map(function (k) { return k.report_id; });
-    var rep = await S.db.from('silo_chat_saved_reports').select('id, title, created_by, visibility, queries_run, parameters').in('id', ids);
+    var rep = await S.db.from('silo_chat_saved_reports').select('id, title, created_by, visibility, queries_run, parameters, builder_config').in('id', ids);
     var sqlOf = {};
     ((rep && rep.data) || []).forEach(function (x) {
       var q = Array.isArray(x.queries_run) ? x.queries_run.filter(function (s) { return typeof s === 'string'; }) : [];
-      sqlOf[x.id] = { sql: q[q.length - 1] || null, parameters: x.parameters, reportOwner: x.visibility === 'private' ? x.created_by : null, reportTitle: x.title };
+      var spec = x.builder_config && x.builder_config.canvas_tiles;
+      sqlOf[x.id] = { sql: q[q.length - 1] || null, parameters: x.parameters, reportOwner: x.visibility === 'private' ? x.created_by : null, reportTitle: x.title,
+        tiles: spec ? keptTiles(spec, q) : null };
     });
     // a kept row whose report holds no query still shows, so it can be taken off
     S.kept = r.data.map(function (k) {
@@ -4164,6 +4259,13 @@
   function runKeptAll() {
     if (!ASK()) return Promise.resolve();
     return Promise.all(S.kept.map(function (k) {
+      if (k.tiles) {
+        var model = { title: k.tiles.title, tiles: k.tiles.tiles.map(function (t) {
+          var runnable = window.SiloReportParams ? window.SiloReportParams.substitute(t.sql, k.parameters, {}) : { sql: t.sql };
+          return { tile: Object.assign({}, t, { sql: runnable.sql || t.sql }), error: runnable.error || null };
+        }) };
+        return readTiles(model).then(function () { S.keptData[k.id] = { tiles: model, at: Date.now() }; });
+      }
       if (!k.sql) { S.keptData[k.id] = { error: 'Nothing to re-read: its report holds no query.', at: Date.now() }; return null; }
       var runnable = window.SiloReportParams ? window.SiloReportParams.substitute(k.sql, k.parameters, {}) : { sql: k.sql };
       if (runnable.error) { S.keptData[k.id] = { error: runnable.error, at: Date.now() }; return null; }
@@ -4248,6 +4350,7 @@
     var ev = el('div', 'tc-sheet tc-sheet--story tc-sheet--ask');
     if (!d) ev.appendChild(el('div', 'tc-muted', 'Reading…'));
     else if (d.error) ev.appendChild(el('div', 'tc-muted', 'This could not be read just now: ' + d.error));
+    else if (d.tiles) tilesInto(ev, d.tiles);
     else { W = window.innerWidth > 760 ? 640 : 380; ev.appendChild(askPicture(d.plan, d.rows)); }
     box.appendChild(ev);
     return box;
