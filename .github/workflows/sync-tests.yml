@@ -2834,13 +2834,6 @@ jobs:
       - name: Execute entities client-write lockdown regressions
         run: node scripts/tests/entities-update-lockdown.test.mjs
 
-      # 20260922170000: the report catalog cleanup was applied to production
-      # directly, and the seed migrations UPSERT the catalog. Executes the real
-      # seeds, proves they re-create the retired reports, then proves the
-      # recording migration lands the catalog where production is -- twice.
-      - name: Execute report catalog cleanup regressions
-        run: node scripts/tests/report-catalog-cleanup-database.test.mjs
-
       # 20261111053000: the same hoist in Attribution vs Sales' stored SQL and
       # its tie-outs. Proves every site is hoisted, the report and checks return
       # what they did, the checks are re-pinned (not STALE), one resolver call
@@ -3890,6 +3883,13 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+
+      # 20260922170000: the report catalog cleanup was applied to production
+      # directly, and the seed migrations UPSERT the catalog. Executes the real
+      # seeds, proves they re-create the retired reports, then proves the
+      # recording migration lands the catalog where production is -- twice.
+      - name: Execute report catalog cleanup regressions
+        run: node scripts/tests/report-catalog-cleanup-database.test.mjs
 
   suite-board-database:
     name: Board regressions

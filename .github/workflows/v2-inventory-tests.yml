@@ -177,17 +177,20 @@ jobs:
           echo
 
           area() {
-            if grep -qE "$2" /tmp/changed.txt; then
+            if grep -qE "$2" "${3:-/tmp/changed.txt}"; then
               echo "$1=true" >> "$GITHUB_OUTPUT"; echo "  $1: in scope"
             else
               echo "$1=false" >> "$GITHUB_OUTPUT"; echo "  $1: nothing it is built from changed"
             fi
           }
 
-          # Everything every v2 page mounts or every browser suite drives. Note
-          # that ALL of v2's CSS counts: a stylesheet-only change is exactly
-          # what the dialog and layout guards exist to catch.
-          area shared '^(v2/(silo-chrome|nav-config|v2-shell|avatar|silo-date-range|billing-gate)\.js|v2/[A-Za-z0-9_-]+\.css|pages/(config|mfa)\.js|v2/tests/(lib|run\.js|package)|package(-lock)?\.json|\.github/workflows/v2-inventory-tests\.yml|scripts/(lib/ci-pr-merge-paths\.sh|tests/ci-scope-gate\.test\.mjs))'
+          # Unknown CSS stays shared. These two exact stylesheets are mounted
+          # only by private owner review, which has its own workflow. Keep
+          # them in the original diff for all area tests and future routing.
+          awk '$0 != "v2/owner-pay-review.css" && $0 != "v2/owner-pay-letter.css"' \
+            /tmp/changed.txt > /tmp/shared-changed.txt \
+            || all_in_scope 'Could not isolate private page styles -- run all guards.'
+          area shared '^(v2/(silo-chrome|nav-config|v2-shell|avatar|silo-date-range|billing-gate)\.js|v2/[A-Za-z0-9_-]+\.css|pages/(config|mfa)\.js|v2/tests/(lib|run\.js|package)|package(-lock)?\.json|\.github/workflows/v2-inventory-tests\.yml|scripts/(lib/ci-pr-merge-paths\.sh|tests/ci-scope-gate\.test\.mjs))' /tmp/shared-changed.txt
 
           area affiliates   '^(v2/affiliates/|v2/settings-company\.html|v2/tests/browser/affiliate-)'
           area billing      '^(v2/billing|v2/shopify-install\.html|v2/integrations\.html|v2/tasks\.html|v2/tests/browser/(pay-gate-ui|shopify-install-continue|shopify-plan-return|integrations-new-install-usable)\.)'
