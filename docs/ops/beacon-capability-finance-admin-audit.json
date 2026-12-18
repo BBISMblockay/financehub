@@ -1,0 +1,1226 @@
+{
+  "schema_version": 1,
+  "artifact_type": "beacon_parity_read_only_audit_delta",
+  "repository": "BBISMblockay/financehub",
+  "audited_commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5",
+  "baseline_inventory": "100-operation candidate; related_baseline_row points to original coarse audit group, not a new proof",
+  "scope": "Finance close, opening balances, bank feeds, card coding, workspace administration and platform operator controls. Source-only inventory; page, underlying RPC, provider call, and MCP tool are different surfaces. No production access, action execution, code deploy or PR change. This artifact is not an allowlist.",
+  "navigation_source": {
+    "file": "v2/nav-config.js",
+    "line": 52,
+    "anchor": "accounting-month-end.html",
+    "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+  },
+  "mcp_source": {
+    "file": "supabase/functions/mcp/handler.mjs",
+    "line": 123,
+    "anchor": "name: 'list_reports'",
+    "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+  },
+  "mcp_scope_note": "Existing generic query/tool connection functions are not evidence that any omitted standalone financial or administrative operation can execute on the canvas, in a schedule, or as a dedicated MCP action.",
+  "totals": {
+    "distinct_operations": 40,
+    "navigation_only": 1,
+    "by_suite": {
+      "Admin": 9,
+      "Banking": 10,
+      "Card coding": 11,
+      "Close": 1,
+      "GL": 3,
+      "Platform": 6
+    },
+    "by_verb": {
+      "approve": 2,
+      "monitor": 1,
+      "post": 1,
+      "prepare": 4,
+      "read": 5,
+      "reverse": 7,
+      "save": 17,
+      "send": 3
+    },
+    "by_mechanism": {
+      "native_browser_export": 1,
+      "native_edge_provider_call": 2,
+      "native_edge_provider_ingest": 2,
+      "native_edge_provider_read": 1,
+      "native_edge_provider_write": 3,
+      "native_rpc": 21,
+      "native_table_mutation": 7,
+      "scoped_query": 3
+    }
+  },
+  "operations": [
+    {
+      "id": "finance_month_end_review_window",
+      "suite": "Close",
+      "operation": "Read selected month’s review status",
+      "verb": "read",
+      "mechanism": "scoped_query",
+      "native_surface": "v2/accounting-month-end.html",
+      "related_baseline_row": 44,
+      "required_inputs": "Month YYYY-MM; company-local day",
+      "source_evidence": [
+        {
+          "file": "v2/accounting-overview.js",
+          "line": 90,
+          "anchor": "const bounds = periodBounds(period)",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Reads coverage/missing review/journal counts; neither reconciles nor closes/locks a period.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Fixture select two months; stale company and no authority fail; unresolved activity remains unknown."
+    },
+    {
+      "id": "finance_seed_opening_balance_review",
+      "suite": "GL",
+      "operation": "Prepare opening balances from saved QuickBooks trial balance",
+      "verb": "prepare",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/accounting-books.html",
+      "related_baseline_row": 44,
+      "required_inputs": "Saved trial balance report, fiscal month",
+      "source_evidence": [
+        {
+          "file": "v2/accounting-books.js",
+          "line": 77,
+          "anchor": "db.rpc('seed_accounting_from_qbo'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Persists/stages SILO opening balance review, not a QuickBooks journal.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Finance fixture use synthetic saved trial balance; assert staged state only and no provider post."
+    },
+    {
+      "id": "finance_accept_opening_balance_snapshot",
+      "suite": "GL",
+      "operation": "Accept reviewed opening history",
+      "verb": "approve",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/accounting-books.html",
+      "related_baseline_row": 44,
+      "required_inputs": "Exact review ID, expected snapshot hash, reason",
+      "source_evidence": [
+        {
+          "file": "v2/accounting-books.js",
+          "line": 160,
+          "anchor": "db.rpc('accept_accounting_opening_balances'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Accepts exact opening history in SILO; not a QBO post.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Fixture change snapshot hash after preview then reject; approved unchanged fixture produces accepted snapshot only."
+    },
+    {
+      "id": "finance_discard_draft_journal",
+      "suite": "GL",
+      "operation": "Discard an unposted draft journal",
+      "verb": "reverse",
+      "mechanism": "native_table_mutation",
+      "native_surface": "v2/accounting-books.html",
+      "related_baseline_row": 43,
+      "required_inputs": "Draft adjustment ID, explicit confirmation",
+      "source_evidence": [
+        {
+          "file": "v2/accounting-books.js",
+          "line": 98,
+          "anchor": ".delete().eq('id',id).eq('status','draft')",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Deletes exact draft and lines; no external accounting change.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Fixture draft can be discarded with confirmation; approved/posted/cross-company row is not deleted."
+    },
+    {
+      "id": "bank_preview_plaid_history",
+      "suite": "Banking",
+      "operation": "Preview actual available Plaid history before mapping",
+      "verb": "read",
+      "mechanism": "native_edge_provider_read",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 39,
+      "required_inputs": "Existing account ID",
+      "source_evidence": [
+        {
+          "file": "v2/plaid-bank-feed.js",
+          "line": 528,
+          "anchor": "await invoke('history_preview'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        },
+        {
+          "file": "supabase/functions/plaid-finance/handler.ts",
+          "line": 77,
+          "anchor": "caller.rpc('plaid_finance_context')",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Caller plaid_finance_context binds authorized finance caller and selected company; account/connection must belong to it.",
+      "side_effects": "Shows earliest date returned and count; does not assert complete history or import it.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Provider stub with delayed/empty history; display unknown/partial, no import or mapping write."
+    },
+    {
+      "id": "bank_configure_permanent_cutover",
+      "suite": "Banking",
+      "operation": "Save reviewed bank account mapping and permanent import cutover",
+      "verb": "save",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 39,
+      "required_inputs": "Plaid account, existing QBO mapping or valid source, immutable authoritative start, review acknowledgment",
+      "source_evidence": [
+        {
+          "file": "v2/plaid-bank-feed.js",
+          "line": 549,
+          "anchor": "db.rpc('configure_plaid_account'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        },
+        {
+          "file": "supabase/migrations/20260912052930_plaid_bank_feed.sql",
+          "line": 390,
+          "anchor": "function public.configure_plaid_account(",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Persists scoped feed mapping/cutover; does not enable QBO posting.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Fixture rejects stale changed cutover/invalid mapping/unauthorized actor; no pre-cutover imports and no QuickBooks post."
+    },
+    {
+      "id": "bank_sync_mapped_transactions",
+      "suite": "Banking",
+      "operation": "Sync transactions for one mapped bank account",
+      "verb": "save",
+      "mechanism": "native_edge_provider_ingest",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 38,
+      "required_inputs": "Exact active mapped Plaid account",
+      "source_evidence": [
+        {
+          "file": "v2/plaid-bank-feed.js",
+          "line": 712,
+          "anchor": "await invoke('sync', { account_id: accountId })",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        },
+        {
+          "file": "supabase/functions/plaid-finance/handler.ts",
+          "line": 323,
+          "anchor": "db.rpc('plaid_claim_sync'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Caller plaid_finance_context binds authorized finance caller and selected company; account/connection must belong to it.",
+      "side_effects": "Imports/provider-projects transactions, with scoped sync claim; not money movement or QBO posting.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Stub cursor replay and same-account lease; verify one ingestion and no cross-company records."
+    },
+    {
+      "id": "bank_backfill_missing_provider_days",
+      "suite": "Banking",
+      "operation": "Import only missing dates from bank-provided history",
+      "verb": "save",
+      "mechanism": "native_edge_provider_ingest",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 38,
+      "required_inputs": "Exact active mapped account and provider history available",
+      "source_evidence": [
+        {
+          "file": "v2/plaid-bank-feed.js",
+          "line": 583,
+          "anchor": "await invoke('backfill_missing'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        },
+        {
+          "file": "supabase/functions/plaid-finance/handler.ts",
+          "line": 355,
+          "anchor": "db.rpc('plaid_apply_sync'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Caller plaid_finance_context binds authorized finance caller and selected company; account/connection must belong to it.",
+      "side_effects": "Adds only absent transactions within supported scope; does not overwrite/recode existing records.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Provider/DB fixture with duplicate existing rows; verify only missing rows added; no provider rows is not a completeness claim."
+    },
+    {
+      "id": "bank_request_provider_refetch",
+      "suite": "Banking",
+      "operation": "Request the bank to re-fetch transactions",
+      "verb": "prepare",
+      "mechanism": "native_edge_provider_call",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 38,
+      "required_inputs": "Exact active mapped account",
+      "source_evidence": [
+        {
+          "file": "v2/plaid-bank-feed.js",
+          "line": 636,
+          "anchor": "await invoke('refresh_transactions'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Caller plaid_finance_context binds authorized finance caller and selected company; account/connection must belong to it. Optional Plaid Transactions Refresh entitlement applies.",
+      "side_effects": "Requests provider-side refresh; doesn't itself import missing rows or guarantee provider delivery.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Mock INVALID_PRODUCT, stale account, and success; no local import in any branch."
+    },
+    {
+      "id": "bank_import_reviewed_manual_days",
+      "suite": "Banking",
+      "operation": "Save reviewed manual statement days",
+      "verb": "save",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 38,
+      "required_inputs": "Mapped account, reviewed CSV/TSV-derived rows, acknowledged sign/validation issues when applicable",
+      "source_evidence": [
+        {
+          "file": "v2/plaid-bank-feed.js",
+          "line": 622,
+          "anchor": "db.rpc('plaid_import_manual_days'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        },
+        {
+          "file": "supabase/migrations/20261103070000_plaid_manual_days.sql",
+          "line": 357,
+          "anchor": "function public.plaid_import_manual_days(",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Adds manual rows for feed gaps; later provider projections may adopt matching rows, no journal post.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Sandbox synthetic statement and wrong-tenant/disconnected account; check exact row count and no later duplicate on projection."
+    },
+    {
+      "id": "bank_clear_stale_pending",
+      "suite": "Banking",
+      "operation": "Clear the exact set of stale pending transactions",
+      "verb": "reverse",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 39,
+      "required_inputs": "Exact account and expected provider transaction IDs, reviewed removal",
+      "source_evidence": [
+        {
+          "file": "v2/plaid-bank-feed.js",
+          "line": 571,
+          "anchor": "db.rpc('plaid_discard_stale_pending'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        },
+        {
+          "file": "supabase/migrations/20261103200000_plaid_discard_stale_pending.sql",
+          "line": 36,
+          "anchor": "function public.plaid_discard_stale_pending(",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Discards qualified unfinished rows only; not a posted entry or bank-side deletion.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "DB fixture checks stale/changed ID set, mixed posted rows and wrong company all fail without deleting valid rows."
+    },
+    {
+      "id": "bank_resolve_provider_exception",
+      "suite": "Banking",
+      "operation": "Resolve provider change exception with an audit reason",
+      "verb": "save",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 39,
+      "required_inputs": "Exact exception ID, reason, posted correction journal ID where original is posted",
+      "source_evidence": [
+        {
+          "file": "v2/plaid-bank-feed.js",
+          "line": 702,
+          "anchor": "db.rpc('resolve_plaid_exception'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        },
+        {
+          "file": "supabase/migrations/20260912052930_plaid_bank_feed.sql",
+          "line": 689,
+          "anchor": "function public.resolve_plaid_exception(",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Resolves existing exception under bank integrity guards; not interchangeable with reopening or independently posting a correction.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Fixture posted original without posted correction refuses; scoped reviewed fixture records resolved and reason."
+    },
+    {
+      "id": "bank_disconnect_preserving_ledger",
+      "suite": "Banking",
+      "operation": "Disconnect a bank feed without deleting imported ledger",
+      "verb": "reverse",
+      "mechanism": "native_edge_provider_call",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 39,
+      "required_inputs": "Exact selected connection, native Disconnect control",
+      "source_evidence": [
+        {
+          "file": "v2/plaid-bank-feed.js",
+          "line": 510,
+          "anchor": "await invoke('disconnect'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Caller plaid_finance_context binds authorized finance caller and selected company; account/connection must belong to it.",
+      "side_effects": "Stops syncing that connection; imported transactions and approvals remain.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Provider mock disconnect, replay and wrong company; verify imports/approvals unchanged and no production disconnect."
+    },
+    {
+      "id": "card_import_statement_batch",
+      "suite": "Card coding",
+      "operation": "Import a reviewed statement CSV batch",
+      "verb": "save",
+      "mechanism": "native_table_mutation",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 41,
+      "required_inputs": "Card source, date, mapped CSV columns, reviewed rows and duplicate decision",
+      "source_evidence": [
+        {
+          "file": "v2/transactions.html",
+          "line": 1770,
+          "anchor": ".from('card_import_batches').insert(",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Creates import batch and rows; staged in SILO, not approved or posted.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Synthetic CSV fixture with duplicate signatures and truncated/invalid mapping; verify warnings, scope and zero QBO calls."
+    },
+    {
+      "id": "card_edit_save_coding",
+      "suite": "Card coding",
+      "operation": "Save manually reviewed line coding",
+      "verb": "save",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 41,
+      "required_inputs": "Editable row IDs, supported account/treatment/coding edits and applicable batch state",
+      "source_evidence": [
+        {
+          "file": "v2/transactions.html",
+          "line": 3980,
+          "anchor": "sb.rpc('apply_card_coding'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        },
+        {
+          "file": "supabase/migrations/20260831210000_apply_card_coding_rpc.sql",
+          "line": 26,
+          "anchor": "function public.apply_card_coding(",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Saves coding only; approval and posting are separate.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Fixture approved/posted/other-workspace row refuses; save draft code only and verify no GL post."
+    },
+    {
+      "id": "card_accept_coding_suggestion",
+      "suite": "Card coding",
+      "operation": "Apply selected eligible coding suggestions",
+      "verb": "save",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 41,
+      "required_inputs": "Visible suggestion IDs, editable unmodified rows, current account evidence",
+      "source_evidence": [
+        {
+          "file": "v2/transactions.html",
+          "line": 4081,
+          "anchor": "const out = await CS.accept",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        },
+        {
+          "file": "v2/transactions.html",
+          "line": 4062,
+          "anchor": "Accepting SAVES: accept_card_coding_suggestions",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Saves accepted categories through accept_card_coding_suggestions; stale suggestions may refuse; no second Save, period approval or posting.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "DB fixture one current/one stale suggestion; only eligible coding saves; no approval or post."
+    },
+    {
+      "id": "card_discover_settlement_candidates",
+      "suite": "Card coding",
+      "operation": "Find candidate counterpart for a card payment/paydown",
+      "verb": "read",
+      "mechanism": "scoped_query",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 41,
+      "required_inputs": "Exact transaction ID and candidate-day window",
+      "source_evidence": [
+        {
+          "file": "v2/transactions.html",
+          "line": 2573,
+          "anchor": "sb.rpc('card_payment_match_options'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Returns eligible candidate counterpart options; does not create any link or payment.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Fixture unique/ambiguous/wrong-tenant candidates remain read-only; no match on incompatible amount/date."
+    },
+    {
+      "id": "card_link_bank_payment_match",
+      "suite": "Card coding",
+      "operation": "Link exact card payment and bank counterpart",
+      "verb": "save",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 41,
+      "required_inputs": "Exact visible paydown and chosen counterparty transaction IDs",
+      "source_evidence": [
+        {
+          "file": "v2/transactions.html",
+          "line": 2588,
+          "anchor": "sb.rpc('link_card_payment_match', matchArgs(t, otherId))",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Records matching relationship; no fund transfer or journal post.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "DB fixture valid opposite counterpart links once; wrong tenant/same-side and changed facts reject."
+    },
+    {
+      "id": "card_unlink_bank_payment_match",
+      "suite": "Card coding",
+      "operation": "Unlink a recorded payment match",
+      "verb": "reverse",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 41,
+      "required_inputs": "Exact authorized settled payment match and native confirmation",
+      "source_evidence": [
+        {
+          "file": "v2/transactions.html",
+          "line": 2605,
+          "anchor": "sb.rpc('unlink_card_payment_match'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Removes reconciliation link only; no provider reversal/payment movement.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "DB fixture unlink permitted draft relationship; posted/foreign match and no confirmation produce no change."
+    },
+    {
+      "id": "card_export_period_journal_csv",
+      "suite": "Card coding",
+      "operation": "Download reviewed period journal CSV",
+      "verb": "read",
+      "mechanism": "native_browser_export",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 41,
+      "required_inputs": "Selected eligible batch and balanced review preview",
+      "source_evidence": [
+        {
+          "file": "v2/transactions.html",
+          "line": 4558,
+          "anchor": "a.download = `${memo.replace",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Browser downloads a local CSV, separate from reviewing data. No agent file creation, sending, or accounting mutation.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Synthetic balanced preview fixture compares CSV totals and no RPC/post/network write."
+    },
+    {
+      "id": "card_approve_import_period",
+      "suite": "Card coding",
+      "operation": "Approve exact bank/card period snapshot",
+      "verb": "approve",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 41,
+      "required_inputs": "Exact batch ID, draft/coding/blocker/approved snapshot checks",
+      "source_evidence": [
+        {
+          "file": "v2/transactions.html",
+          "line": 4567,
+          "anchor": "sb.rpc('approve_card_import_batch'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Records reviewed approval only; does not write QuickBooks or move cash.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "DB fixture blocks incomplete/foreign batch, records approval once; assert no QuickBooks call."
+    },
+    {
+      "id": "card_reopen_approved_period",
+      "suite": "Card coding",
+      "operation": "Reopen approved unposted period for edits",
+      "verb": "reverse",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 41,
+      "required_inputs": "Exact approved batch and non-empty reason",
+      "source_evidence": [
+        {
+          "file": "v2/transactions.html",
+          "line": 4584,
+          "anchor": "sb.rpc('reopen_card_import_batch'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Discards approval snapshot; edits need reapproval before posting.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "DB fixture approved unposted transition succeeds with reason; posted/unknown-other-company state refuses."
+    },
+    {
+      "id": "card_post_approved_period_journal",
+      "suite": "Card coding",
+      "operation": "Post approved period journal to QuickBooks",
+      "verb": "post",
+      "mechanism": "native_edge_provider_write",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 42,
+      "required_inputs": "Authorized batch, approval snapshot, balanced lines, linked accounting connection and explicit final confirmation",
+      "source_evidence": [
+        {
+          "file": "v2/transactions.html",
+          "line": 4650,
+          "anchor": "functions/v1/quickbooks-post-journal",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        },
+        {
+          "file": "supabase/functions/quickbooks-post-journal/index.ts",
+          "line": 197,
+          "anchor": "rpc('finance_approval_hash_matches'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service. Edge rechecks can_manage_journal_entries and approval hash.",
+      "side_effects": "Creates actual QuickBooks journal; unknown outcome uses independently verified absence flow, not blind retry.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "QBO stub/sandbox only: verify approval hash mismatch refuses, success receipt reflects exact journal, duplicate/unknown doesn't repost."
+    },
+    {
+      "id": "card_void_local_posting_marker",
+      "suite": "Card coding",
+      "operation": "Mark existing card posting unposted in SILO",
+      "verb": "reverse",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 43,
+      "required_inputs": "Exact recorded posting, reason and independently deleted/absent QBO journal under native procedure",
+      "source_evidence": [
+        {
+          "file": "v2/transactions.html",
+          "line": 4615,
+          "anchor": "sb.rpc('void_card_posting'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Changes SILO posting state to Approved; does not delete or reverse QuickBooks itself.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "DB fixture posted synthetic batch becomes Approved; provider stub receives no delete call."
+    },
+    {
+      "id": "bank_toggle_auto_prepare_coding",
+      "suite": "Banking",
+      "operation": "Enable or disable coding-suggestion preparation per feed",
+      "verb": "monitor",
+      "mechanism": "native_table_mutation",
+      "native_surface": "v2/transactions.html",
+      "related_baseline_row": 40,
+      "required_inputs": "Scoped visible feed, explicit enable/disable, known expected old switch state",
+      "source_evidence": [
+        {
+          "file": "v2/bank-workspace.js",
+          "line": 29,
+          "anchor": ".update({ auto_prepare_coding: enabled })",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Changes a feed-level prepare-only setting; does not accept, approve, post or create a general agent grant.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Fixture exact active company plus stale expected old state block; state toggle without coding or posting."
+    },
+    {
+      "id": "workspace_set_bill_pay_destination",
+      "suite": "Admin",
+      "operation": "Configure workspace bill-pay provider destination",
+      "verb": "save",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/settings-company.html",
+      "related_baseline_row": 35,
+      "required_inputs": "Approved provider and destination mailbox; human confirmation",
+      "source_evidence": [
+        {
+          "file": "v2/settings-company.html",
+          "line": 587,
+          "anchor": "db.rpc('set_bill_pay_forwarding'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Active selected workspace owner_admin in page; existing RPC/RLS rechecks authority.",
+      "side_effects": "Persists setup only; no bill approval, forwarding, email, or payment is performed here.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Mock/DB fixture verifies email shape and allowed provider; zero send calls, stale workspace fails."
+    },
+    {
+      "id": "workspace_set_attribution_store_scope",
+      "suite": "Admin",
+      "operation": "Choose which connected stores are included in attribution",
+      "verb": "save",
+      "mechanism": "native_table_mutation",
+      "native_surface": "v2/settings-company.html",
+      "related_baseline_row": 46,
+      "required_inputs": "Existing authorized store IDs in active workspace",
+      "source_evidence": [
+        {
+          "file": "v2/settings-company.html",
+          "line": 374,
+          "anchor": ".update({ attribution_store_ids: chosen })",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Active selected workspace owner_admin in page; existing RPC/RLS rechecks authority.",
+      "side_effects": "Updates attribution report population; not store connection/disconnection or ad publishing.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "DB fixture valid stores persist ordered scope; foreign store rejected; no external writes."
+    },
+    {
+      "id": "workspace_toggle_module_visibility",
+      "suite": "Admin",
+      "operation": "Show or hide a module in workspace navigation",
+      "verb": "save",
+      "mechanism": "native_table_mutation",
+      "native_surface": "v2/settings-modules.html",
+      "related_baseline_row": 63,
+      "required_inputs": "Known module ID, explicit visible flag",
+      "source_evidence": [
+        {
+          "file": "v2/settings-modules.js",
+          "line": 123,
+          "anchor": ".from('workspace_module_visibility').upsert",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        },
+        {
+          "file": "supabase/migrations/20261104014709_workspace_module_visibility.sql",
+          "line": 25,
+          "anchor": "public.is_entity_admin(company_entity_id)",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected active company owner_admin/admin; is_entity_admin enforced by RLS.",
+      "side_effects": "Changes nav visibility preference, not authorization or integration availability.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "DB/browser fixture active admin changes scoped menu and ordinary member is refused; direct backend authorization remains unchanged."
+    },
+    {
+      "id": "workspace_set_notification_reply_to",
+      "suite": "Admin",
+      "operation": "Set or clear one notification purpose reply-to",
+      "verb": "save",
+      "mechanism": "native_table_mutation",
+      "native_surface": "v2/settings-notifications.html",
+      "related_baseline_row": 63,
+      "required_inputs": "Known purpose and reviewed reply-to mailbox, or explicit reset",
+      "source_evidence": [
+        {
+          "file": "v2/settings-notifications.html",
+          "line": 236,
+          "anchor": ".upsert({ company_entity_id: _co.id, purpose, reply_to_email: value }",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected active workspace owner/admin native settings and row protections.",
+      "side_effects": "Updates/removes contact routing; no notification sent by saving.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "DB/mock fixture scope purpose/address and owner/other tenant; zero outgoing messages."
+    },
+    {
+      "id": "workspace_create_invite_link",
+      "suite": "Admin",
+      "operation": "Mint workspace member invite link",
+      "verb": "prepare",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/settings-team.html",
+      "related_baseline_row": 63,
+      "required_inputs": "Reviewed recipient email, role and department",
+      "source_evidence": [
+        {
+          "file": "v2/settings-team.html",
+          "line": 648,
+          "anchor": "db.rpc('create_org_invite'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        },
+        {
+          "file": "supabase/migrations/20260714200000_org_invites.sql",
+          "line": 36,
+          "anchor": "FUNCTION public.create_org_invite(",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Existing workspace invite authority and active company; native role mapping remains in force.",
+      "side_effects": "Creates scoped invite link only; email send is separate.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "DB fixture verify valid draft→invite token, role restrictions, and no email or membership until acceptance."
+    },
+    {
+      "id": "workspace_send_invite_email",
+      "suite": "Admin",
+      "operation": "Send an existing workspace invitation email",
+      "verb": "send",
+      "mechanism": "native_edge_provider_write",
+      "native_surface": "v2/settings-team.html",
+      "related_baseline_row": 63,
+      "required_inputs": "Existing invite ID/token and authorized native Email action",
+      "source_evidence": [
+        {
+          "file": "v2/settings-team.html",
+          "line": 672,
+          "anchor": "db.functions.invoke('org-invite-send'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        },
+        {
+          "file": "supabase/functions/org-invite-send/index.ts",
+          "line": 152,
+          "anchor": "Not authorized for this invite",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Existing team invite authority; org-invite-send checks MFA, exact invite ownership and derived recipient.",
+      "side_effects": "Sends only to address stored on invitation; creates no membership by itself.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Mock email transport plus synthetic stored invitation: edited recipient/caller/failed MFA refuses; no production communication."
+    },
+    {
+      "id": "workspace_require_two_step",
+      "suite": "Admin",
+      "operation": "Set workspace two-step requirement",
+      "verb": "save",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/settings-team.html",
+      "related_baseline_row": 63,
+      "required_inputs": "Explicit enabled flag and valid native policy controls",
+      "source_evidence": [
+        {
+          "file": "v2/settings-team.html",
+          "line": 749,
+          "anchor": "db.rpc('set_workspace_mfa_requirement'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        },
+        {
+          "file": "supabase/migrations/20261215010000_mfa_required_per_workspace.sql",
+          "line": 290,
+          "anchor": "function public.set_workspace_mfa_requirement(",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Active selected workspace owner_admin in page; existing RPC/RLS rechecks authority. Backend session and policy rules apply.",
+      "side_effects": "Changes selected workspace MFA policy; not user factor enrollment or disabling another workspace.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Authorization fixture owner action, admin denied, verify exact company/grace result; no real access changes."
+    },
+    {
+      "id": "workspace_send_two_step_reminder",
+      "suite": "Admin",
+      "operation": "Send native enrollment reminders to eligible workspace users",
+      "verb": "send",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/settings-team.html",
+      "related_baseline_row": 63,
+      "required_inputs": "Explicit reminder control and eligible workspace list from native service",
+      "source_evidence": [
+        {
+          "file": "v2/settings-team.html",
+          "line": 771,
+          "anchor": "db.rpc('remind_workspace_two_step'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        },
+        {
+          "file": "supabase/migrations/20261215010000_mfa_required_per_workspace.sql",
+          "line": 428,
+          "anchor": "function public.remind_workspace_two_step()",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Native is_owner_admin_of_company; active workspace must require MFA.",
+      "side_effects": "Enqueues native silo_notify two_step_required notices for eligible unenrolled members, date-deduped; no promise of email or enrollment.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Mock/DB fixture: eligible unenrolled members, MFA-disabled and foreign workspaces, same-day dedupe; no production notification."
+    },
+    {
+      "id": "ai_pause_workspace_client_writes",
+      "suite": "Admin",
+      "operation": "Pause or resume writes for one SILO AI client grant",
+      "verb": "save",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/settings-connect-ai.html",
+      "related_baseline_row": 67,
+      "required_inputs": "Exact grant ID and explicit paused state",
+      "source_evidence": [
+        {
+          "file": "v2/settings-connect-ai.html",
+          "line": 608,
+          "anchor": "db.rpc('silo_api_set_writes_paused'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Grant owner/control scope on selected authorized client; server refusal remains authoritative.",
+      "side_effects": "Changes write permission state only; not blanket connector installation, read revocation or approval.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "DB fixture own grant paused, old write fails, read unaffected; other user's grant refuses without changing it."
+    },
+    {
+      "id": "platform_list_account_memberships",
+      "suite": "Platform",
+      "operation": "List platform account lifecycle and membership facts",
+      "verb": "read",
+      "mechanism": "scoped_query",
+      "native_surface": "v2/platform-admin.html",
+      "related_baseline_row": 64,
+      "required_inputs": "Platform scope and reviewed list filters",
+      "source_evidence": [
+        {
+          "file": "v2/platform-admin.html",
+          "line": 570,
+          "anchor": "db.rpc('platform_list_accounts'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Authenticated platform admin via is_platform_admin; not available to ordinary workspace admins.",
+      "side_effects": "Privacy-sensitive account/membership metadata, no agent permission implied.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Mock admin list/ordinary admin denial; don't expose live cross-company PII."
+    },
+    {
+      "id": "platform_triage_early_access_status",
+      "suite": "Platform",
+      "operation": "Set one early-access request status",
+      "verb": "save",
+      "mechanism": "native_table_mutation",
+      "native_surface": "v2/platform-admin.html",
+      "related_baseline_row": 64,
+      "required_inputs": "Exact interest row, expected old status, next pending/contacted/closed",
+      "source_evidence": [
+        {
+          "file": "v2/platform-admin.html",
+          "line": 681,
+          "anchor": ".update({ status: nextStatus }).eq('id', button.dataset.interestSave)",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Authenticated platform admin via is_platform_admin; not available to ordinary workspace admins.",
+      "side_effects": "Updates triage status only; not an invitation send.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Fixture stale status CAS/no match, unauthorized actor and one exact change; no email."
+    },
+    {
+      "id": "platform_mint_founder_workspace_invite",
+      "suite": "Platform",
+      "operation": "Mint founder invitation for workspace creation",
+      "verb": "prepare",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/platform-admin.html",
+      "related_baseline_row": 64,
+      "required_inputs": "Reviewed founder email and proposed company",
+      "source_evidence": [
+        {
+          "file": "v2/platform-admin.html",
+          "line": 700,
+          "anchor": "db.rpc('create_platform_invite'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Authenticated platform admin via is_platform_admin; not available to ordinary workspace admins.",
+      "side_effects": "Mints exact invite. Native mintAndSendInvite may then call the email step; mail failures need not erase the minted link. Does not create a workspace.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "DB/mock fixture valid mint without send step; no other principal creates platform invitation."
+    },
+    {
+      "id": "platform_send_founder_workspace_invite",
+      "suite": "Platform",
+      "operation": "Send an existing founder invitation",
+      "verb": "send",
+      "mechanism": "native_edge_provider_write",
+      "native_surface": "v2/platform-admin.html",
+      "related_baseline_row": 64,
+      "required_inputs": "Exact minted invite and existing stored email",
+      "source_evidence": [
+        {
+          "file": "v2/platform-admin.html",
+          "line": 712,
+          "anchor": "db.functions.invoke('platform-invite-send'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        },
+        {
+          "file": "supabase/functions/platform-invite-send/index.ts",
+          "line": 119,
+          "anchor": "asCaller.rpc('is_platform_admin')",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Authenticated platform admin via is_platform_admin; not available to ordinary workspace admins. Edge verifies MFA and exact stored invite destination.",
+      "side_effects": "Native founding-invite UI may send immediately after mint via platform-invite-send; bound stored recipient only, creates no workspace by itself.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Stub transport rejects wrong invite/MFA/mismatched actor; only target fixture relates to stored recipient."
+    },
+    {
+      "id": "platform_revoke_founder_workspace_invite",
+      "suite": "Platform",
+      "operation": "Revoke one founder invitation",
+      "verb": "reverse",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/platform-admin.html",
+      "related_baseline_row": 64,
+      "required_inputs": "Exact pending invite ID and explicit confirmation",
+      "source_evidence": [
+        {
+          "file": "v2/platform-admin.html",
+          "line": 747,
+          "anchor": "db.rpc('revoke_platform_invite'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Authenticated platform admin via is_platform_admin; not available to ordinary workspace admins.",
+      "side_effects": "Invalidates invite; no removal of an already joined user's workspace membership.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Fixture pending/revoked/accepted states and ordinary owner denial; no account mutation."
+    },
+    {
+      "id": "platform_set_company_billing_gate",
+      "suite": "Platform",
+      "operation": "Edit billing requirement or trial gate for one workspace",
+      "verb": "save",
+      "mechanism": "native_rpc",
+      "native_surface": "v2/platform-admin.html",
+      "related_baseline_row": 68,
+      "required_inputs": "Exact workspace, trial/license-required setting, reviewed date and reason",
+      "source_evidence": [
+        {
+          "file": "v2/platform-admin.html",
+          "line": 815,
+          "anchor": "db.rpc('billing_set_company_gate'",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Authenticated platform admin via is_platform_admin; not available to ordinary workspace admins.",
+      "side_effects": "Changes billing gate/access policy; not a payment, subscription purchase, or autonomous agent operation.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "Database/UI fixture enforce invalid date/target refusal, other workspace unchanged, no provider call."
+    }
+  ],
+  "navigation_only": [
+    {
+      "id": "finance_month_end_open_check_handoff",
+      "suite": "Close",
+      "operation": "Open specialist workspace from a month-end review check",
+      "verb": "navigate",
+      "mechanism": "native_navigation",
+      "native_surface": "v2/accounting-month-end.html",
+      "related_baseline_row": 44,
+      "required_inputs": "Selected check (bank, journal, ledger, recurring/sales)",
+      "source_evidence": [
+        {
+          "file": "v2/accounting-workspace.js",
+          "line": 167,
+          "anchor": "const button = event.target.closest('[data-check]')",
+          "commit": "8d7cdc9b31e3d4b8f90bf9073f0c6c993d1108a5"
+        }
+      ],
+      "permissions": "Selected workspace + finance access. Backend/RLS remains authoritative; exact inherited role depends on the service.",
+      "side_effects": "Opens a detail/link only. Count separately from callable reads/writes.",
+      "native_status": "native_source_verified_not_retested",
+      "beacon_status": "no_matching_typed_entry_verified_in_scope",
+      "silo_mcp_status": "no_matching_dedicated_tool_declared_on_pinned_handler",
+      "silo_mcp_tools": [],
+      "proof_level": "source_only_not_run",
+      "safe_proof_test": "UI fixture changes review detail and route only; assert no approval/post/close calls."
+    }
+  ],
+  "known_non_actions": [
+    "Month-end review hub does not certify or lock the period.",
+    "Coding suggestions and reviewed bank matches are not bank transfers or QuickBooks posts.",
+    "Locally marking a posting unposted does not delete a QuickBooks journal.",
+    "Module visibility is navigation configuration, not security authorization.",
+    "Platform Admin is privileged native UI, not a generic workspace action plane."
+  ]
+}

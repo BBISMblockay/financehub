@@ -71,7 +71,8 @@ const assert = require('node:assert/strict');
     const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
     const core = await import('../../payment-request2-core.js');
     const text = await import('../../payment-request2-text.js');
-    const source = fs.readFileSync(path.join(__dirname, '../../payment-request2.js'), 'utf8').replace(/^import .*;$/gm, '').replace('void boot();', '');
+    const source = fs.readFileSync(path.join(__dirname, '../../payment-request2.js'), 'utf8').replace(/^import .*;$/gm, '').replace('export function mountPaymentRequest', 'function mountPaymentRequest')
+      .replace('const ready = boot();', `db = dbMock; user = { id: 'user-a' }; company = { id: 'company-a' }; scope = 'company-a:user-a'; draft = draftValue; return { changed, submit };\nconst ready = null;`);
     const html = fs.readFileSync(path.join(__dirname, '../../purchase_request2.html'), 'utf8');
     const node = () => ({ value: '', checked: false, hidden: false, children: [], append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; }, setAttribute() {}, querySelectorAll() { return []; } });
     const nodes = Object.fromEntries([...html.matchAll(/id="([^" ]+)"/g)].map(m => [m[1], node()]));
@@ -90,12 +91,15 @@ const assert = require('node:assert/strict');
         };
       },
     };
+    for (const [id, n] of Object.entries(nodes)) n.id = id;
+    const win = {};
+    const doc = { defaultView: win, createElement: node, querySelectorAll: () => Object.values(nodes) };
     const context = vm.createContext({ ...core, ...text, createDuplicateChecker: io => createDuplicateChecker({ ...io, setTimer(fn) { timers.set(++sequence, fn); return sequence; }, clearTimer(id) { timers.delete(id); } }), duplicateAcknowledgement,
-      window: {}, document: { getElementById: id => nodes[id] || null, createElement: node }, navigator: { locks: { request: async (name, opts, fn) => fn({}) } },
-      submitRequest: async () => { writes++; return { message: 'Submitted', requestId: 'draft-a' }; }, dbMock, draftValue,
+      AbortController, navigator: { locks: { request: async (name, opts, fn) => fn({}) } },
+      submitRequest: async () => { writes++; return { message: 'Submitted', requestId: 'draft-a' }; }, dbMock, draftValue, doc,
     });
-    const app = vm.runInContext(source + `
- db = dbMock; user = { id: 'user-a' }; company = { id: 'company-a' }; scope = 'company-a:user-a'; draft = draftValue; ({ changed, submit });`, context);
+    const app = vm.runInContext(source + '\nmountPaymentRequest(doc);', context);
+
     app.changed(); assert.equal(queries.length, 0); assert.equal(timers.size, 1);
     for (const fn of timers.values()) fn(); timers.clear(); await new Promise(r => setImmediate(r));
     assert.equal(queries.length, 1); assert.equal(queries[0].filters.company_entity_id, 'company-a'); assert.equal(queries[0].filters.vendor_name_norm, 'vendor a');
