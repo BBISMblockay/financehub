@@ -54,7 +54,7 @@ const MUTATIONS = {
   noscope: ['/today-canvas.js', "return String(query).split('{{company}}').join(companyLiteral());",
     'companyLiteral(); return String(query);'],
   keysraw: ['/today-canvas.js', `.split("'").join("''")`, ''],
-  drawanyway: ['/today-canvas.js', '        if (!keeps(rows)) { entry.broken = true; return; }', ''],
+  drawanyway: ['/today-canvas.js', '        if (!keeps(rows)) { entry.rows = []; entry.shape = null; entry.broken = true; render(); return; }', ''],
   silentbroken: ['/today-canvas.js', "    if (broke && broke < all.length) foot.appendChild(", "    if (false) foot.appendChild("],
   quietline: ['/today-canvas.js', "    if (left) foot.appendChild(", "    if (false) foot.appendChild("],
   // ── the cycle ──
