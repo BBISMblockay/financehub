@@ -3335,7 +3335,8 @@
       var mail = plainMail ? { node: plainMail, label: 'Send from Gmail' } : beaconMailFields(act);
       mailPreview = !!mail;
       cardEl = mail ? mail.node : draftSheet(act);
-      var lab = mail ? mail.label : (act.to && act.via ? 'Send from ' + act.via : 'Approve');
+      var lab = act.kind === 'native_task' ? 'Save task to SILO' :
+        mail ? mail.label : (act.to && act.via ? 'Send from ' + act.via : 'Approve');
       var p = primary(st && st.state === 'running' ? 'Carrying it out…' : lab, function () { runCard(a, act); });
       if (st && st.state === 'running') p.disabled = true;
       p.appendChild(el('kbd', null, '↵'));

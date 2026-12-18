@@ -212,7 +212,7 @@ import {
 import {
   buildConnectionsSection, CONNECTION_TOOLS, gmailNeedsRecipient, resolveConnection,
 } from './connections-lib.mjs';
-import { ACTION_INTENT_EXAMPLES, matchActionIntent, matchCardVerdict } from './action-intent-lib.mjs';
+import { ACTION_INTENT_EXAMPLES, matchActionIntent, matchNativeTask, matchCardVerdict } from './action-intent-lib.mjs';
 import {
   STATUS_WINDOW_MS, canRetryAction, cardFromRow, classifyOutcome, describeAction, matchSignInNeed, matchStatusAsk,
 } from './next-step-lib.mjs';
@@ -1559,7 +1559,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // workspace that is not switched on, or a refusal from the runner that a
     // person should read in context. Falling through is never worse than
     // today, because today is what it falls through to.
-    const actionIntent = activeWorkflow ? null : matchActionIntent(question);
+    const nativeTask = activeWorkflow ? null : matchNativeTask(question);
+    const actionIntent = nativeTask || (activeWorkflow ? null : matchActionIntent(question));
     const actionInputs = actionIntent && (actionIntent.connection || actionIntent.inputs)
       ? {
         ...(actionIntent.connection ? { connection: actionIntent.connection } : {}),
@@ -1581,6 +1582,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               mode: 'draft',
               capability: actionIntent.capability,
               target: actionIntent.target,
+              ...(nativeTask ? { expected_company: companyAtStart.companyId } : {}),
               // Several records named in one instruction ("mark POs 341, 342
               // and 344 as shipped") is ONE card with one confirm. The matcher
               // only answers that shape where the whole message is it.
@@ -1616,6 +1618,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
                   + ` it would go${out.action.was ? ` from ${out.action.was}` : ''} to ${out.action.value_label || out.action.value}.`
               : out.action.kind === 'tool_call'
               ? `Nothing has happened yet. ${out.action.what} on ${out.action.via} is waiting on the card below, with exactly the arguments shown.`
+              : out.action.capability === 'create_silo_task'
+              ? 'Nothing has been created yet. Review the private task below, then save it to SILO Task Manager.'
               : out.action.capability === 'create_tracker_issue'
               ? `Nothing has been created yet. ${out.action.what || 'That task'} is waiting on the card below: it would be created in ${out.action.via}, carrying the reference ${out.action.marker} so SILO can find it again.`
               : `Nothing has been sent yet. ${out.action.po_name || 'That purchase order'} is waiting on the card below: it goes out from ${out.action.via}, to ${out.action.to}${(out.action.cc || []).length ? ` copying ${(out.action.cc || []).join(', ')}` : ''}, with the purchase order attached.`;
@@ -1663,6 +1667,13 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         // the full answer below is still coming.
         console.error('[silo-chat] action route failed', { message: String((error as Error)?.message || error) });
       }
+    }
+
+    if (nativeTask) {
+      return reply({
+        answer: 'Nothing was created. The SILO task card isn’t available here right now. You can still open [SILO Task Manager](/v2/tasks.html) and choose New Task. Nothing was sent to another app.',
+        queries_run: [], route: 'action',
+      }, 200);
     }
 
     // Product Concepts: a history entry may carry imageUrls
