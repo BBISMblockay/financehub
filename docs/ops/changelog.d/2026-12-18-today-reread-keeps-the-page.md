@@ -30,3 +30,13 @@ column. `grid-template-columns: minmax(0, 1fr)` lets the column shrink.
 
 Three mutations pin all of it: `emptyonreread`, `wipeonreread`, `cmdoverflow`.
 `drawanyway` was re-pinned because its pattern quotes the line that changed.
+
+**`hold` went with it.** `render()` carried
+`var hold = S.mode === 'story' && S.cur && pending && !list.some(...)` and
+`if (hold) return;` — an open story's check leaving the list mid-read was held
+back by skipping the WHOLE redraw. A pending check no longer leaves the list, so
+that condition can never be true again and the guard was dead: the mutation that
+disabled it stopped failing the canvas suite, which is how it was found. The
+`storyflicker` mutation now points at what actually keeps the story — a pending
+check staying drawn — so the behaviour is still pinned, by the mechanism that
+does it.

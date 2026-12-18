@@ -2917,9 +2917,6 @@
     if (S.mode === 'gap' && !S.handoffs[S.gap]) S.mode = 'story';
     if (S.mode === 'prep' && !prepById(S.prepSel)) S.mode = 'story';
     if (S.mode === 'area' && !isArea(S.focus)) S.mode = 'story';
-    // A story someone has open stays while a re-read lands: until its own
-    // check answers, absence proves nothing.
-    var hold = S.mode === 'story' && S.cur && pending && !list.some(function (e) { return e.check.check_key === S.cur; });
     if (RING()) RING().draw(ringModel());
     if (S.preview) {
       var busy = !!(S.ask && S.ask.phase === 'reading');
@@ -2939,7 +2936,10 @@
       var cmdMark = S.root.querySelector('.tc-cmd .tc-mini-ring');
       if (cmdMark) cmdMark.classList.toggle('tc-mini-ring--busy', busy);
     }
-    if (hold) return;
+    // An open story used to need the whole redraw skipped while its own check
+    // re-read, because the check left the list until it answered again. It no
+    // longer leaves it -- a check keeps its last answer while pending -- so
+    // there is nothing to hold back and the page redraws normally.
     // Never move an active editor out of the DOM during background reads.
     var edited = head.querySelector('[data-canvas-build]:focus-within, [data-report-rename]:focus-within, [data-canvas-review]:focus-within, [data-native-work]:focus-within');
     if (edited && ((S.mode === 'ask' && S.ask?.editorRoot && edited.contains(S.ask.editorRoot))
