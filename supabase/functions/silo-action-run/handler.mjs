@@ -306,6 +306,9 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
     // 'proposed' row waiting on a person.
     if (String(body?.mode || '') === 'draft') {
       try {
+        if (body?.capability === 'create_silo_task') return await draftNativeTask({
+          caller, userId: identity.user.id, title: body.target, expectedCompany: body.expected_company,
+        });
         return await draftAction({
           capability: String(body?.capability || '').trim(),
           targetRef: String(body?.target ?? body?.po ?? '').trim(),
@@ -383,7 +386,16 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
         p_id: actionId,
         p_detail: body?.detail ?? null,
       });
-      if (approveError) throw new Refusal(approveError.message || 'That action could not be approved.', 409);
+      if (approveError) {
+        const { data: old } = await caller.from('silo_action_requests')
+          .select('capability,status,approved_by').eq('id', actionId).maybeSingle();
+        if (old?.capability === 'create_silo_task' && old.status === 'done' && old.approved_by === identity.user.id) {
+          const { data: task } = await caller.rpc('silo_action_apply_native_task', { p_action_id: actionId });
+          if (task?.task_id) return reply({ ok: true, status: 'done', replayed: true,
+            action_id: actionId, task_id: task.task_id, message: 'Private task already saved in SILO Task Manager.' });
+        }
+        throw new Refusal(approveError.message || 'That action could not be approved.', 409);
+      }
 
       const { data: action, error: readError } = await caller
         .from('silo_action_requests')
@@ -393,6 +405,12 @@ export function createHandler({ makeClient, env, fetchImpl = fetch, now = () => 
       if (readError || !action) throw new Refusal('That action is not available in this workspace.', 404);
       if (action.approved_by !== identity.user.id) {
         throw new Refusal('Only the person who approved an action can run it.', 403);
+      }
+      if (action.capability === 'create_silo_task') {
+        const { data: task, error } = await caller.rpc('silo_action_apply_native_task', { p_action_id: action.id });
+        if (error || !task?.task_id) throw new Refusal('The task was not saved. Check that you can create a task in this workspace.', 409);
+        return reply({ ok: true, status: 'done', action_id: action.id, task_id: task.task_id,
+          message: 'Private task saved in SILO Task Manager.' });
       }
       if (action.status === 'done') {
         return reply({ ok: true, status: 'done', replayed: true, action_id: action.id });
@@ -778,6 +796,22 @@ async function resolvePo({ caller, ref }) {
     throw new Refusal(`"${ref}" matches ${data.map(row => row.po_name).join(', ')}. Say which one.`, 409);
   }
   return data[0];
+}
+
+async function draftNativeTask({ caller, userId, title, expectedCompany }) {
+  const task = typeof title === 'string' ? title.trim() : '';
+  if (task.length < 2 || task.length > 150 || /[\r\n]/.test(task)) throw new Refusal('Give the task a short title.', 422);
+  const { data: company, error: scopeError } = await caller.rpc('active_company_id');
+  if (scopeError || !company || company !== expectedCompany) throw new Refusal('Reopen Beacon in the workspace where this task belongs.', 409);
+  const { data: action, error } = await caller.from('silo_action_requests').insert({
+    company_entity_id: company, requested_by: userId, capability: 'create_silo_task',
+    title: task, detail: { kind: 'native_task' },
+  }).select('id,expires_at').maybeSingle();
+  if (error || !action?.id) throw new Refusal('Could not prepare that task. Nothing was created.', 409);
+  return reply({ ok: true, action: {
+    id: action.id, kind: 'native_task', capability: 'create_silo_task', via: 'SILO Task Manager',
+    what: task, body: 'Private · assigned to you', expires_at: action.expires_at,
+  } });
 }
 
 async function draftAction(options) {

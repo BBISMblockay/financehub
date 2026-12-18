@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
-  matchActionIntent, matchCardVerdict, CARD_VERDICT_PATTERNS, FUZZY_APPROVE, FUZZY_DECLINE,
+  matchActionIntent, matchNativeTask, matchCardVerdict, CARD_VERDICT_PATTERNS, FUZZY_APPROVE, FUZZY_DECLINE,
   REAL_WORD_NEIGHBOURS,
 } from './action-intent-lib.mjs';
 
@@ -300,4 +300,14 @@ test('the newest purchase order can be asked for by that word, as the whole mess
   ]) {
     assert.equal(matchActionIntent(message), null, message);
   }
+});
+
+test('plain tasks stay in SILO, not a connected tracker', () => {
+  const q = "create a task that says test from silo beacon.";
+  assert.deepEqual(matchNativeTask(q + "\n\nWhat the person sees on SILO's Today page (visible context):"), { capability: 'create_silo_task', target: 'test from silo beacon' });
+  assert.equal(matchNativeTask('create a task Follow up in Linear'), null);
+  assert.equal(matchNativeTask('create task Follow up in Our Custom Tracker'), null);
+  assert.equal(matchNativeTask('create a task tracker for launches'), null);
+  assert.equal(matchNativeTask('create a task called follow up assigned to Brett'), null);
+  assert.equal(matchNativeTask('what has Brett been working on?'), null);
 });

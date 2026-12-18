@@ -100,6 +100,20 @@ export function matchActionIntent(message) {
   return matchPoSend(text);
 }
 
+// A plain title stays inside SILO; rich scheduling and assignment should
+// never be inferred from title words in this first path.
+export function matchNativeTask(message) {
+  const text = String(message || '').trim().split(/\n\n(?:What the person sees on SILO's Today page|About:)/, 1)[0].trim();
+  const hit = /^(?:please\s+)?(?:create|add|make)\s+(?:a\s+)?(?:new\s+)?task(?:\s+(?:that says|called|named|titled))?\s*:?\s+([^\r\n]{2,150})$/i.exec(text);
+  if (!hit || /[?]|[.!]\s+\S/.test(text)) return null;
+  const title = hit[1].trim().replace(/^[“"‘']|[”"’']$/g, '').replace(/\.$/, '').trim();
+  if (!title || /\b(?:tracker|in|to|into|on)\s+(?:linear|jira|asana|monday|notion|trello|clickup|github|[a-z]+ tracker)\b/i.test(text)
+    || /^(?:tracker|for|in|on|to|with)\b|\b(?:assigned? to|due (?:on|by|tomorrow|today)|and then)\b/i.test(title)) return null;
+  // Preserve the existing named-destination matcher, including custom names.
+  if (matchTaskPush(text)) return null;
+  return { capability: 'create_silo_task', target: title };
+}
+
 function matchTaskPush(text) {
   const hit = TASK_PUSH.exec(text.replace(/[.!?]+$/, ''));
   if (!hit) return null;
@@ -183,6 +197,7 @@ function matchPoSend(text) {
 // there.
 export const ACTION_INTENT_EXAMPLES = {
   send_po_email: 'send PO 341',
+  create_silo_task: 'create a task called Follow up on samples',
   create_tracker_issue: 'create task PACK-12 in <connected system>',
   // One shape, whatever the record: the noun is the person's own word for it
   // and the capability rows say which words they are.
