@@ -81,7 +81,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json', apikey: o.anonKey || '', Authorization: 'Bearer ' + token },
         body: JSON.stringify({ history: history, request_id: requestId, async: true, company_entity_id: o.companyId,
-          time_zone: tz, conversation_id: o.conversationId || null, ...(o.beacon ? { surface: 'beacon' } : {}) })
+          time_zone: tz, conversation_id: o.conversationId || null, ...(o.beacon ? { surface: 'beacon', ...(o.artifactContext ? { canvas_artifact_context: o.artifactContext } : {}) } : {}) })
       });
       data = await res.json().catch(function () { return {}; });
     } catch (e) {

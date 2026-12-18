@@ -153,7 +153,7 @@ test('a guard job is never skipped by a change to a suite it runs', () => {
 
   // The `area <name> '<extended regexp>'` lines of the Scope job.
   const patterns = new Map();
-  for (const m of scope.matchAll(/^ {10}area ([a-z_]+)\s+'(.+)'$/gm)) {
+  for (const m of scope.matchAll(/^ {10}area ([a-z_]+)\s+'(.+)'(?: \/tmp\/shared-changed\.txt)?$/gm)) {
     patterns.set(m[1], new RegExp(m[2].replace(/\\\\/g, '\\')));
   }
   assert.ok(patterns.size >= 5, `only found ${patterns.size} area patterns`);
@@ -182,7 +182,7 @@ test('a guard job is never skipped by a change to a suite it runs', () => {
 
 test('the shared area covers what every v2 page mounts', () => {
   const scope = jobs(read('.github/workflows/v2-inventory-tests.yml')).get('scope');
-  const m = /^ {10}area shared\s+'(.+)'$/m.exec(scope);
+  const m = /^ {10}area shared\s+'(.+)'(?: \/tmp\/shared-changed\.txt)?$/m.exec(scope);
   assert.ok(m, 'no shared area pattern');
   const shared = new RegExp(m[1].replace(/\\\\/g, '\\'));
   // The Beacon shell, the stylesheets, the config and the browser harness:
@@ -308,7 +308,22 @@ function scopeHistory(t, addTopic) {
     env: { ...process.env, GITHUB_EVENT_NAME: 'pull_request', GITHUB_REF: 'refs/pull/1/merge',
       GITHUB_SHA: merge, PR_HEAD_SHA: pr, BASE_SHA: stale, ...overrides },
   });
-  return { run, git, stale, base, pr, merge };
+  const runWorkflowScope = (overrides = {}) => {
+    const output = join(cwd, 'scope-output.txt');
+    writeFileSync(output, '');
+    const workflow = jobs(read(FILES[0])).get('scope');
+    const script = workflow.split('\n        run: |\n')[1].split('\n').map(line => line.slice(10)).join('\n')
+      .replaceAll('/tmp/changed.txt', join(cwd, 'scope-changed.txt'))
+      .replaceAll('/tmp/shared-changed.txt', join(cwd, 'scope-shared.txt'))
+      .replace('bash scripts/lib/ci-pr-merge-paths.sh', 'bash ' + JSON.stringify(diffHelper));
+    const result = spawnSync('bash', ['-c', script], {
+      cwd, encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: output, GITHUB_EVENT_NAME: 'pull_request',
+        GITHUB_REF: 'refs/pull/1/merge', GITHUB_SHA: merge, PR_HEAD_SHA: pr, ...overrides },
+    });
+    assert.equal(result.status, 0, result.stderr);
+    return Object.fromEntries(readFileSync(output, 'utf8').trim().split('\n').map(line => line.split('=')));
+  };
+  return { run, runWorkflowScope, git, stale, base, pr, merge };
 }
 
 test('scope compares the tested merge to its actual first parent, not stale event base', (t) => {
@@ -371,4 +386,35 @@ test('an empty but verified tested diff yields an empty list', (t) => {
   const r = h.run();
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, '');
+});
+
+test('owner pay styles do not fan out unrelated guards but retain dedicated checks', (t) => {
+  const comp = scopeHistory(t, ({ write }) => {
+    for (const path of ['v2/owner-pay-review.css', 'v2/owner-pay-letter.css', 'v2/owner-pay-review.js',
+      'scripts/tests/owner-pay-review-view.test.mjs']) write(path);
+  });
+  assert.ok(Object.values(comp.runWorkflowScope()).every(value => value === 'false'));
+  const dedicated = read('.github/workflows/owner-pay-review-tests.yml');
+  for (const pattern of ['v2/owner-pay-review.*', 'v2/owner-pay-letter.*']) {
+    assert.equal(dedicated.split("'"+pattern+"'").length, 3, 'dedicated checks on main and PR');
+  }
+  assert.equal(comp.runWorkflowScope({GITHUB_EVENT_NAME: 'push'}).affiliates, 'true');
+  assert.equal(comp.runWorkflowScope({GITHUB_EVENT_NAME: 'workflow_dispatch'}).affiliates, 'true');
+  assert.equal(comp.runWorkflowScope({PR_HEAD_SHA: ''}).affiliates, 'true');
+});
+
+test('owner pay style exception cannot hide shared or explicitly affiliate changes', (t) => {
+  for (const [path, area] of [
+    ['v2/silo-brand.css', 'shared'],
+    ['v2/unknown-future-style.css', 'shared'],
+    ['v2/owner-pay-review-extra.css', 'shared'],
+    ['v2/affiliates/index.html', 'affiliates'],
+    ['v2/tests/browser/affiliate-programs.test.js', 'affiliates'],
+  ]) {
+    const h = scopeHistory(t, ({ write }) => {
+      write('v2/owner-pay-review.css');
+      write(path);
+    });
+    assert.equal(h.runWorkflowScope()[area], 'true', path);
+  }
 });

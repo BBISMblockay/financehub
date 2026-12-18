@@ -2149,6 +2149,8 @@ jobs:
           node-version: '22'
       - name: Install isolated PostgreSQL test dependency
         run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
+      - name: Beacon recurring review ownership and one receipt per occurrence
+        run: node --test scripts/tests/beacon-recurring-reviews-database.test.mjs
       - name: Workspace module persistence and permission boundaries
         run: |
           node scripts/tests/workspace-modules-database.test.mjs
@@ -2833,13 +2835,6 @@ jobs:
       # proves something.
       - name: Execute entities client-write lockdown regressions
         run: node scripts/tests/entities-update-lockdown.test.mjs
-
-      # 20260922170000: the report catalog cleanup was applied to production
-      # directly, and the seed migrations UPSERT the catalog. Executes the real
-      # seeds, proves they re-create the retired reports, then proves the
-      # recording migration lands the catalog where production is -- twice.
-      - name: Execute report catalog cleanup regressions
-        run: node scripts/tests/report-catalog-cleanup-database.test.mjs
 
       # 20261111053000: the same hoist in Attribution vs Sales' stored SQL and
       # its tie-outs. Proves every site is hoisted, the report and checks return
@@ -3890,6 +3885,13 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+
+      # 20260922170000: the report catalog cleanup was applied to production
+      # directly, and the seed migrations UPSERT the catalog. Executes the real
+      # seeds, proves they re-create the retired reports, then proves the
+      # recording migration lands the catalog where production is -- twice.
+      - name: Execute report catalog cleanup regressions
+        run: node scripts/tests/report-catalog-cleanup-database.test.mjs
 
   suite-board-database:
     name: Board regressions

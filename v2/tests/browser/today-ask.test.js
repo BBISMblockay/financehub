@@ -433,8 +433,9 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await preview.locator('[data-done] .tc-done-n').evaluate(e => getComputedStyle(e).borderRadius), '50%', 'completion icon stays circled');
     await preview.getByRole('button', { name: 'Workflows', exact: true }).click();
     const workflows = preview.getByRole('dialog', { name: 'Workflows' });
-    R.ok('Workflows separates saved work and suggested work', await workflows.getByText('Saved on Today', { exact: true }).isVisible()
-      && await workflows.getByText('Suggested', { exact: true }).isVisible());
+    R.ok('Workflows separates reports, private builds, and suggestions', await workflows.getByRole('button', {name:'Saved reports'}).isVisible()
+      && await workflows.getByRole('button', {name:'Private builds'}).isVisible()
+      && await workflows.getByRole('button', {name:'Suggested'}).isVisible());
     await workflows.getByRole('button', { name: 'Close' }).click();
     await preview.fill('.tc-cmd input', 'how did sales do this week vs last year?');
     await preview.click('.tc-canvas-submit');
@@ -741,8 +742,9 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       } } }
     });
     await askIt(tracker,'Make a vendor follow-up tracker');
-    await tracker.getByRole('button',{name:'Edit tracker draft'}).click();
-    const editor=tracker.getByRole('dialog',{name:'Private canvas tracker'});
+    const editor=tracker.getByRole('region',{name:'Private canvas tracker'});
+    await editor.waitFor();
+    R.eq(await tracker.locator('dialog[open]').count(),0,'the generated build opens in the canvas');
     R.eq((await inserts(tracker,'beacon_private_trackers')).length,0,'model draft does not save');
     await editor.getByRole('textbox',{name:'Item',exact:true}).fill('Confirm sample date');
     await editor.getByRole('button',{name:'Save privately'}).click();
@@ -751,17 +753,20 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(row.items[0].item,'Confirm sample date');
     R.eq(row.company_entity_id,CO.id);
     await editor.getByText('Saved privately. Reopen it anytime from Workflows.').waitFor();
-    await editor.getByRole('button',{name:'Close',exact:true}).click();
-    await tracker.evaluate(saved => {
-      // The harness logs inserts but does not mutate fixtures. Serve the
-      // persisted row on reopen without pretending to exercise DB RLS.
-      window.__FIXTURE_TABLES__.beacon_private_trackers = [{...saved,updated_at:'2026-12-18T03:20:00Z'}];
-    }, row);
-    await tracker.getByRole('button',{name:'Workflows',exact:true}).click();
-    await tracker.getByRole('button',{name:'Vendor follow-up',exact:true}).click();
-    const reopened=tracker.getByRole('dialog',{name:'Private canvas tracker'});
-    R.eq(await reopened.getByRole('textbox',{name:'Item',exact:true}).inputValue(),'Confirm sample date');
     await tracker.close();
+
+    // A fresh page only receives the persisted row, not the original chat
+    // or an editor kept in memory. The harness does not exercise live RLS.
+    const reopen = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(),
+      beacon_private_trackers:[{ ...row, updated_at:'2026-12-18T03:20:00Z' }]
+    }, {cachedCompany:CO, ready:READY, rpc:RPC});
+    await reopen.getByRole('button',{name:'Workflows',exact:true}).click();
+    await reopen.getByRole('button',{name:'Private builds',exact:true}).click();
+    await reopen.getByRole('button',{name:'Vendor follow-up',exact:true}).click();
+    const reopened = reopen.getByRole('region',{name:'Private canvas tracker'});
+    R.eq(await reopened.getByRole('textbox',{name:'Item',exact:true}).inputValue(),'Confirm sample date');
+    R.eq(await reopen.locator('dialog[open]').count(),0,'reopened on canvas');
+    await reopen.close();
 
     // ── 11: phone ──────────────────────────────────────────────────────
     R.test('at 390px: the answer fits, the press spans the screen', async () => {});
@@ -779,6 +784,112 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.ok('the press spans the work', w.p >= w.f - 2, JSON.stringify(w));
     await shot(ph, 'phone');
     await ph.close();
+
+    R.test('Beacon turns a tech pack request into an editable private artifact and revises it without writing', () => {});
+    const draftPack = {kind:'tech_pack',title:'Navy cap tech pack',items:[
+      {item:'Fit',status:'Done',notes:'Use the fit from the supplied brief.'},
+      {item:'Embroidery placement',status:'Not started',notes:'Needs the artwork spec.'}
+    ]};
+    const pack = await suite.open('/v2/today.html?canvas=beacon', {...BASE(),beacon_private_trackers:[]}, {
+      cachedCompany: CO, ready: READY, rpc: RPC, edge: {'silo-chat':[
+        {body:{answer:'Here is the working draft.',queries_run:[],canvas_tracker_draft:draftPack}},
+        {body:{answer:'I added the packaging section.',queries_run:[],canvas_tracker_draft:{
+          ...draftPack,items:[{...draftPack.items[0],notes:'Confirm fit against the navy sample.'},draftPack.items[1],
+            {item:'Packaging',status:'Not started',notes:'Needs the packaging spec.'}]}}}
+      ]}
+    });
+    await askIt(pack,'Build a tech pack for the navy cap');
+    const packEditor=pack.getByRole('region',{name:'Tech pack workspace'});
+    await packEditor.getByRole('textbox',{name:'Details and source notes'}).first().fill('Confirm fit against the navy sample.');
+    await packEditor.getByRole('textbox',{name:'Revision request'}).fill('Add a packaging section');
+    await packEditor.getByRole('button',{name:'Propose changes'}).click();
+    await pack.getByText('I added the packaging section.',{exact:true}).waitFor();
+    R.eq((await inserts(pack,'beacon_private_trackers')).length,0,'generation and revision do not save');
+    const revision=await pack.evaluate(()=>window.__EDGE_CALLS__.filter(c=>c.name==='silo-chat')[1].body);
+    R.eq(revision.canvas_artifact_context.kind,'tech_pack');
+    R.eq(revision.canvas_artifact_context.items[0].notes,'Confirm fit against the navy sample.');
+    R.eq(revision.history.length,1,'unrelated chat history is not part of the explicit revision');
+    R.eq(await pack.getByRole('button',{name:'Connect a tool'}).count(),0);
+    R.eq(await pack.getByRole('button',{name:'Send to someone'}).count(),0);
+    await packEditor.getByRole('button',{name:'Save privately'}).click();
+    await until(pack,()=>window.__QUERIES__.some(q=>q.table==='beacon_private_trackers'&&q._op==='insert'));
+    const savedPack=(await inserts(pack,'beacon_private_trackers'))[0];
+    R.eq(savedPack.items[0].artifact_kind,'tech_pack');
+    R.eq(savedPack.items[2].item,'Packaging');
+    await pack.close();
+
+    R.test('Renaming a kept report updates the existing private report, not the query or pin', () => {});
+    const rename = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(),
+      silo_today_kept: [{id:'k-name',report_id:'r-name',title:'Stale wording',area_key:'sales',company_entity_id:CO.id,created_by:USER}],
+      silo_chat_saved_reports: [{id:'r-name',title:'Old sales name',visibility:'private',company_entity_id:CO.id,
+        created_by:USER,queries_run:SALES_ANSWER.queries_run}]
+    }, {cachedCompany:CO,ready:READY,rpc:RPC});
+    await rename.getByRole('button',{name:'Workflows'}).click();
+    await rename.getByRole('button',{name:'Old sales name'}).click();
+    await rename.getByRole('button',{name:'Rename report'}).click();
+    await rename.getByRole('textbox',{name:'Report name'}).fill('Online inventory retail value');
+    await rename.getByRole('button',{name:'Save name'}).click();
+    await rename.getByRole('heading',{name:'Online inventory retail value'}).waitFor();
+    R.eq((await inserts(rename,'silo_chat_saved_reports')).length,0,'no duplicate report');
+    R.eq((await inserts(rename,'silo_today_kept')).length,0,'no new pin');
+    await rename.close();
+
+    R.test('A saved private build can prepare a recurring review without sending anything', () => {});
+    const source={id:'private-review-source',title:'Assortment exceptions',company_entity_id:CO.id,created_by:USER,
+      items:[{item:'Check missing costs',status:'Not started',notes:'Verify before close'}]};
+    const schedule={id:'review-1',source_id:source.id,company_entity_id:CO.id,cadence:'weekly',weekday:1,
+      local_time:'07:00:00',timezone:'America/Los_Angeles',is_active:true,next_due_at:'2026-12-21T15:00:00Z'};
+    const review = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(),
+      beacon_private_trackers:[source], beacon_review_schedules:[],
+      beacon_review_runs:[{schedule_id:schedule.id,status:'prepared',scheduled_for:'2026-12-14T15:00:00Z',
+        prepared_at:'2026-12-14T15:00:01Z',result:{total_items:1,open_items:source.items}}]
+    },{cachedCompany:CO,ready:READY,rpc:RPC,edge:{'silo-action-run':{body:{}}}});
+    await review.evaluate(s=>{
+      window.__FIXTURE_RPC__.beacon_review_schedule_save = args=>[{
+        ...s, cadence:args.p_cadence,weekday:args.p_weekday,local_time:args.p_local_time,
+        timezone:args.p_timezone,is_active:args.p_active,next_due_at:args.p_active?s.next_due_at:null
+      }];
+    },schedule);
+    await review.getByRole('button',{name:'Workflows',exact:true}).click();
+    await review.getByRole('button',{name:'Private builds',exact:true}).click();
+    await review.getByRole('button',{name:source.title,exact:true}).click();
+    await review.getByRole('button',{name:'Schedule review',exact:true}).click();
+    const recur=review.getByRole('region',{name:'Recurring review',exact:true});
+    await recur.getByRole('button',{name:'Enable review',exact:true}).waitFor();
+    R.eq(await review.evaluate(()=>window.__QUERIES__.filter(q=>q.table==='rpc:beacon_review_schedule_save').length),0,'opening settings does not schedule');
+    await recur.getByLabel('Day',{exact:true}).selectOption('4');
+    await recur.getByLabel('Time zone',{exact:true}).fill('America/Los_Angeles');
+    await recur.getByRole('button',{name:'Enable review',exact:true}).click();
+    await recur.getByRole('region',{name:'Latest review',exact:true}).getByText('Check missing costs',{exact:true}).waitFor();
+    const scheduled=await review.evaluate(()=>window.__QUERIES__.find(q=>q.table==='rpc:beacon_review_schedule_save').args);
+    R.eq(scheduled.p_source_id,source.id);
+    R.eq(scheduled.p_weekday,4);
+    R.eq(scheduled.p_active,true);
+    await recur.getByRole('button',{name:'Pause review',exact:true}).click();
+    await recur.getByText('Review paused.',{exact:true}).waitFor();
+    R.eq(await review.evaluate(()=>window.__EDGE_CALLS__.length),0,'review never calls a send or action function');
+    await review.close();
+
+    R.test('A Beacon calculator recalculates locally and saves inputs only when asked', () => {});
+    const calc=await suite.open('/v2/today.html?canvas=beacon',{...BASE(),beacon_private_trackers:[]},{
+      cachedCompany:CO,ready:READY,rpc:RPC,edge:{'silo-chat':{body:{
+        answer:'Your cost calculator is ready.',queries_run:[],canvas_tracker_draft:{
+          kind:'what_if',title:'Landed cost calculator',items:[{item:'USD assumptions',status:'Not started',notes:'Review against the supplier quote.'}],
+          calculation:{inputs:[{key:'units',label:'Units',value:4},{key:'unit_cost',label:'Unit cost',value:3}],
+            steps:[{key:'total',op:'multiply',left:'units',right:'unit_cost'}],outputs:[{key:'total',label:'Total cost'}]}
+        }
+      }}}
+    });
+    await askIt(calc,'Build a what-if calculator for landed cost');
+    const panel=calc.getByRole('region',{name:'What-if calculator',exact:true});
+    await panel.getByRole('spinbutton',{name:'Units',exact:true}).fill('7');
+    R.eq(await panel.locator('output[aria-label="Total cost"]').innerText(),'21');
+    R.eq(await calc.evaluate(()=>window.__EDGE_CALLS__.filter(c=>c.name==='silo-chat').length),1,'changing an input does not call the model');
+    R.eq((await inserts(calc,'beacon_private_trackers')).length,0,'changing inputs does not autosave');
+    await calc.getByRole('button',{name:'Save privately',exact:true}).click();
+    await until(calc,()=>window.__QUERIES__.some(q=>q.table==='beacon_private_trackers'&&q._op==='insert'));
+    R.eq((await inserts(calc,'beacon_private_trackers'))[0].items[0].artifact_calculation.inputs[0].value,7);
+    await calc.close();
   } catch (e) {
     R.ok('suite ran without throwing', false, String((e && e.stack) || e));
   } finally {

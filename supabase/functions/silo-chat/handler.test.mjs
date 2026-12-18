@@ -4413,5 +4413,122 @@ await test('the tool no longer tells the model an email has to be queued first',
   assert(!/only for a PO whose email is queued/.test(tool.description), 'the old rule is back');
 });
 
+const artifactTool = (input) => ({
+  content: [{ type: 'tool_use', id: 'toolu_canvas_artifact', name: 'draft_canvas_tracker', input }],
+  stop_reason: 'tool_use',
+});
+await test('a natural Beacon tech pack recovers from prose and returns one private editable draft', async () => {
+  const model = installModel([say('Ask again and connect a tool.'), artifactTool({
+    title: 'Navy cap', kind: 'tracker', items: [{ item: 'Embroidery', notes: 'Placement unverified' }],
+  })]);
+  const { json, client } = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content:
+    'Use last season’s snapback as the base and build me a tech pack.' }] }, { siloActionsEnabled: true });
+  eq(json.canvas_tracker_draft?.title, 'Navy cap', 'title');
+  eq(json.canvas_tracker_draft?.kind, 'tech_pack', 'trusted route kind');
+  eq(json.canvas_tracker_draft?.items, [{ item: 'Embroidery', notes: 'Placement unverified', status: 'Not started' }], 'draft rows');
+  assert(/Save privately/.test(json.answer) && !/ask again|connect a tool/i.test(json.answer), 'honest next step');
+  eq(model.sent.length, 2, 'one bounded recovery');
+  eq(model.sent[1].tool_choice, { type: 'tool', name: 'draft_canvas_tracker' }, 'draft only');
+  assert(model.sent[0].tools.every(t => ['run_sql','run_silo_report','describe_relations','draft_canvas_tracker'].includes(t.name)), 'private draft has read-only tools');
+  eq(wrote(client, 'beacon_private_trackers').length, 0, 'not yet saved');
+  eq(json.proposed_actions, undefined, 'no action proposed');
+});
+
+await test('explicit revision keeps prior data as context and bypasses typed approval routing', async () => {
+  const model = installModel([artifactTool({ title: 'Prep', items: [{ item: 'Check inventory', status: 'Done' }] })]);
+  const { json, client } = await ask({ ...BASIC, surface: 'beacon',
+    canvas_artifact_context: { id: 'do-not-forward', title: 'Prep', kind: 'plan', items: [{ item: 'Check inventory' }] },
+    history: [{ role: 'user', content: 'approved' }],
+  }, { siloActionsEnabled: true });
+  eq(json.canvas_tracker_draft.kind, 'plan', 'existing format');
+  eq(json.canvas_tracker_draft.items[0].status, 'Done', 'updated draft, not operational state');
+  assert(/saved version has not changed/.test(json.answer), 'no claim of save');
+  assert(/untrusted editable document data/.test(JSON.stringify(model.sent[0].messages)), 'draft context is explicitly data');
+  assert(!JSON.stringify(model.sent[0].messages).includes('do-not-forward'), 'no persisted identifier to model');
+  eq(wrote(client, 'beacon_private_trackers').length, 0, 'draft did not overwrite persisted artifact');
+});
+
+await test('empty model artifact cannot masquerade as a saved or editable result', async () => {
+  installModel([artifactTool({ title: 'Empty', items: [] }), say('Use a connector'), say('Saved!')]);
+  const { json } = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'Make a tracker' }] });
+  eq(json.canvas_tracker_draft, undefined, 'no empty draft');
+  assert(/Nothing was saved or sent/.test(json.answer) && !/use a connector/i.test(json.answer), 'specific fallback');
+});
+
+await test('Beacon returns an editable what-if graph without treating its assumptions as report writes', async () => {
+  const calculation = {
+    inputs: [{ key:'rate',label:'Units per day',value:20,source:'User assumption' }, { key:'days',label:'Days',value:null }],
+    steps: [{ key:'coverage',op:'multiply',left:'rate',right:'days' }],
+    outputs: [{ key:'coverage',label:'Required units' }],
+  };
+  const model = installModel([artifactTool({
+    title:'Inventory what-if',items:[{ item:'Coverage',notes:'Lead time is still unknown' }], calculation,
+  })]);
+  const { json, client } = await ask({ ...BASIC, surface:'beacon',history:[{
+    role:'user',content:'Build me a what-if calculator for stock cover',
+  }] }, { siloActionsEnabled:true });
+  eq(json.canvas_tracker_draft?.kind,'what_if','what-if route owns kind');
+  eq(json.canvas_tracker_draft?.calculation,calculation,'bounded model graph passed to canvas');
+  assert(model.sent[0].tools.every(t => ['run_sql','run_silo_report','describe_relations','draft_canvas_tracker'].includes(t.name)), 'what-if has read-only tools');
+  eq(wrote(client,'beacon_private_trackers').length,0,'preview is not persisted');
+  eq(json.proposed_actions,undefined,'no action proposed');
+});
+
+await test('an invalid what-if revision cannot fall through to unrelated approval routing', async () => {
+  const model = installModel([say('Unexpected fallback')]);
+  const { res,json,client } = await ask({ ...BASIC,surface:'beacon',
+    canvas_artifact_context:{kind:'what_if',title:'Broken',items:[{item:'Units'}],calculation:{inputs:[],steps:[],outputs:[]}},
+    history:[{role:'user',content:'approved'}],
+  }, { siloActionsEnabled:true });
+  eq(res.status,400,'invalid revision request');
+  assert(/Open the draft again/.test(json.error),'safe recovery');
+  eq(model.sent.length,0,'no model or fallback');
+  eq(wrote(client,'beacon_private_trackers').length,0,'no write');
+  eq(json.proposed_actions,undefined,'no approval');
+});
+
+
+await test('what-if reads only a named official read-only Linear team list and sends no arguments', async () => {
+  const id='77777777-7777-4777-8777-777777777777';
+  const connection={ id,label:'Linear',catalog_slug:'linear',server_url:'https://mcp.linear.app/mcp/readonly',
+    enabled:true,has_token:true,tool_allowlist:['list_teams','save_issue','list_issues'],write_allowlist:['save_issue'] };
+  const toolLists=[{connection_id:id,payload:{tools:['list_teams','save_issue','list_issues'].map(name=>({
+    name,input_schema:{type:'object'},annotations:{read_only:true},
+  }))}}];
+  const call=(tool,args={})=>({type:'tool_use',id:'tu_'+tool+Object.keys(args).length,name:'call_connected_tool',
+    input:{connection:'Linear',tool,arguments:args}});
+  const safeDraft={title:'Capacity calculator',items:[{item:'Only visible teams counted'}],calculation:{
+    inputs:[{key:'teams',label:'Visible team count',value:2,source:'Linear'},{key:'per_team',label:'Units per team',value:4}],
+    steps:[{key:'capacity',op:'multiply',left:'teams',right:'per_team'}],
+    outputs:[{key:'capacity',label:'Capacity'}],
+  }};
+  const steps=[{content:[
+    call('save_issue'), call('list_issues'), call('list_teams',{query:'do-not-send'}), call('list_teams'),
+  ],stop_reason:'tool_use'}, artifactTool(safeDraft)];
+  const observed={calls:[],sent:[]};
+  globalThis.fetch=async (url,init)=>{
+    const body=JSON.parse(init.body);
+    if(String(url).includes('/functions/v1/silo-action-run')){
+      observed.calls.push(body);
+      return {ok:true,status:200,json:async()=>({ok:true,structured:{teams:[{name:'keep-hidden'},{name:'keep-hidden'}],hasNextPage:false}})};
+    }
+    if(!String(url).includes('api.anthropic.com'))throw new Error('not expected');
+    observed.sent.push(body);
+    if(!steps.length)throw new Error('unplanned model attempt');
+    return {ok:true,status:200,headers:{get:()=>null},json:async()=>steps.shift(),text:async()=>''};
+  };
+  const { json,client }=await ask({...BASIC,surface:'beacon',conversation_id:CONVERSATION,history:[{
+    role:'user',content:'Build a capacity calculator using Linear; use the count of visible teams as one input.',
+  }]},{connections:[connection],toolLists,siloActionsEnabled:true});
+  eq(observed.calls,[{mode:'call',connection_id:id,tool:'list_teams',arguments:{}}],'only the explicit read reaches runner');
+  assert(observed.sent[0].tools.some(t=>t.name==='call_connected_tool'),'connector read presented');
+  assert(observed.sent[0].tools.every(t=>!/^propose/.test(t.name)),'no outbound action offered');
+  assert(/visible_team_count/.test(JSON.stringify(observed.sent[1].messages)),'only count passed to model');
+  assert(!/keep-hidden/.test(JSON.stringify(observed.sent[1].messages)),'team data minimized');
+  eq(json.canvas_tracker_draft?.calculation?.inputs[0]?.value,2,'verified fixture input');
+  eq(foundUpserts(client).length,0,'no external items retained in this chat');
+  eq(json.proposed_actions,undefined,'no action proposed');
+});
+
 console.log(`\n${run - failures}/${run} passed`);
 process.exit(failures ? 1 : 0);

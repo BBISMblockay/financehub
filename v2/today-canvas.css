@@ -943,3 +943,30 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
 
 .tc-preview-beacon .tc-prior-author { display: flex; align-items: center; gap: 6px; margin: 5px 0; color: var(--bcn-ink); font-size: 12px; font-weight: 650; }
 .tc-preview-beacon .tc-prior-mark { width: 18px; height: 18px; object-fit: contain; }
+
+/* A way back into work, not a stack of unrelated options. */
+.tc-workflows-dialog { width:min(680px,calc(100vw - 24px)); max-height:85dvh; overflow:auto; }
+.tc-workflow-intro { color:var(--bcn-muted); margin:0 0 18px; }
+.tc-workflow-nav { display:flex; gap:12px; flex-wrap:wrap; border-bottom:1px solid var(--bcn-border); }
+.tc-workflow-nav .bcn-btn { border:0; border-bottom:2px solid transparent; border-radius:0; background:transparent; }
+.tc-workflow-nav .bcn-btn[aria-pressed="true"] { border-bottom-color:var(--bcn-accent); color:var(--bcn-accent); font-weight:650; }
+.tc-workflow-panel { min-height:10rem; padding:14px 0; }
+.tc-workflow-panel[hidden] { display:none; }
+.tc-workflow-panel .tc-workflow-list > button { padding:12px; border:0; border-radius:0; border-bottom:1px solid var(--bcn-border); background:transparent; text-align:left; }
+.tc-rename-form { display:flex; flex-wrap:wrap; align-items:center; gap:8px; }
+.tc-rename-form label { display:flex; align-items:center; gap:8px; }
+.tc-rename-form input { max-width:min(44vw,24rem); }
+.tc-canvas-build { width:100%; margin-block:12px 20px; }
+@media(max-width:640px) { .tc-workflow-nav { gap:2px; } .tc-rename-form label { flex-basis:100%; } .tc-rename-form input { max-width:64vw; } }
+
+/* Recurring reviews are a canvas view, not a nested dialog. */
+.tc-recurring-review { width:min(100%,56rem); margin-inline:auto; }
+.tc-review-head { display:flex; gap:12px; align-items:center; justify-content:space-between; }
+.tc-review-form { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr)); gap:12px; margin-block:20px; }
+.tc-review-form[hidden], .tc-review-field[hidden] { display:none; }
+.tc-review-field { display:grid; gap:6px; align-content:start; }
+.tc-review-field .bcn-field { min-width:0; width:100%; }
+.tc-review-actions { grid-column:1/-1; margin-top:6px; }
+.tc-review-receipt { border-top:1px solid var(--bcn-border); margin-block:24px; }
+.tc-review-open-items { padding-inline-start:1.2rem; display:grid; gap:10px; }
+.tc-workflow-list button small { display:block; margin-top:4px; }
