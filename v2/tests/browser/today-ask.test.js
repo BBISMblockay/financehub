@@ -932,6 +932,41 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq((await inserts(calc,'beacon_private_trackers'))[0].items[0].artifact_calculation.inputs[2].value,3);
     await calc.close();
 
+    R.test('Beacon opens a ranked overflow story and returns focus to its row', () => {});
+    const queueChecks = Array.from({length:8}, (_, i) => ({
+      check_key:'operations.queue_'+i, area_key:'ap', title:'Check '+(i+1),
+      slot:i+1, origin:'shipped', active:true,
+      query:'select '+i+' from VERIFYQUEUE where company_entity_id = {{company}}'
+    }));
+    const queuePage = await suite.open('/v2/today.html?canvas=beacon',{
+      ...BASE(), silo_today_checks: queueChecks, silo_area_handoffs:[]
+    },{cachedCompany:CO,ready:READY,rpc:{...RPC,chat_run_readonly_query:(args)=>{
+      const match = args.query.match(/select (\d+) from VERIFYQUEUE/i);
+      return match ? [{headline:'Attention story '+(Number(match[1])+1),
+        stake_usd:800-Number(match[1])*100, as_of:new Date().toISOString(),records:[],watch:'test'}] : [];
+    }}});
+    const queue = queuePage.getByRole('region',{name:'Needs your attention'});
+    const more = queue.getByText('+3 more',{exact:true});
+    await more.waitFor();
+    R.eq(await queue.getByRole('button').count(),5,'only five rows are available before opening overflow');
+    await more.focus();
+    await queuePage.keyboard.press('Enter');
+    const sixth = queue.getByRole('button').nth(5);
+    await sixth.waitFor();
+    R.eq(await queue.getByRole('button').count(),8,'keyboard expansion exposes all eight ranked stories');
+    const selectedKey = await sixth.getAttribute('data-beacon-queue-check');
+    await sixth.focus();
+    await queuePage.keyboard.press('Enter');
+    const storyBack = queuePage.locator('.tc-beacon-story-back');
+    await storyBack.waitFor();
+    R.eq(await queuePage.locator('.tc-focus-story').getAttribute('data-check'),selectedKey,'sixth story opens on the same canvas');
+    await storyBack.focus();
+    await queuePage.keyboard.press('Enter');
+    await sixth.waitFor();
+    R.eq(await sixth.getAttribute('data-beacon-queue-check'),selectedKey,'return keeps the overflow expanded');
+    R.ok('return focuses the original story row',await sixth.evaluate(el=>el===document.activeElement));
+    await queuePage.close();
+
     R.test('Beacon discovers reviewable actions through normal chat without executing them', () => {});
     const availability='silo_action_record_write_options';
     const what = 'What can you do?';
