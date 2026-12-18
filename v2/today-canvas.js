@@ -579,7 +579,7 @@
       else if (d.state === 'needs') {
         line.appendChild(el('span', null, (d.needs && d.needs.question) || 'SILO needs one answer'));
         var opts = (d.needs && (d.needs.choices || d.needs.options)) || [];
-        opts.slice(0, 8).forEach(function (opt) {
+        (isPurchaseStep(offer) ? opts : opts.slice(0, 8)).forEach(function (opt) {
           var lab = typeof opt === 'string' ? opt : (opt.label || opt.value);
           var val = typeof opt === 'string' ? opt : (opt.value || opt.label);
           var ob = el('button', 'bcn-btn', lab);
@@ -1055,10 +1055,68 @@
     return { ok: res.ok && out.ok !== false, status: res.status, out: out };
   }
 
+  // Bind the exact PO shown by the evidence to one workspace and the existing
+  // approval card. Do not use the story card's latest-by-name lookup for a write.
+  function isPurchaseStep(offer) {
+    return S.preview && offer.cap.capability === 'set_po_status' && offer.cap.target_table === 'po_headers';
+  }
+
+  async function purchaseStepWorkspace() {
+    var session = await S.db.auth.getSession();
+    var actor = session?.data?.session?.user?.id;
+    if (session?.error || !actor || actor !== S.userId) return null;
+    var result = await S.db.from('profiles').select('active_company_id').eq('id', actor).maybeSingle();
+    return !result.error && result.data?.active_company_id === S.company?.id && S.userId === actor ? { id: S.company.id } : null;
+  }
+
+  async function preparePurchaseStep(offer, inputs, prior, draft) {
+    if (inputs && Object.hasOwn(inputs, 'value')) {
+      if (prior?.state !== 'needs' || !prior.purchaseStep || !prior.picker) throw new Error('Choose a step from this purchase order first.');
+      draft.purchaseStep = prior.purchaseStep;
+      draft.purchaseScope = prior.purchaseScope;
+      draft.action = await draft.purchaseStep.prepare(prior.picker, inputs.value);
+      draft.state = 'ready';
+      return;
+    }
+    var requestedActor = S.userId;
+    var workspace = await purchaseStepWorkspace();
+    if (!workspace) throw new Error('Current workspace could not be verified.');
+    var key = String(offer.rec.key);
+    var uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+    var record = await S.db.from('po_headers').select('id')
+      .eq('company_entity_id', workspace.id).eq(uuid.test(key) ? 'id' : 'po_name', key).maybeSingle();
+    if (record.error || !uuid.test(record.data?.id || '') || (await purchaseStepWorkspace())?.id !== workspace.id) {
+      throw new Error('Could not identify one exact purchase order. Open Purchasing to verify it.');
+    }
+    var module = await import('./beacon-purchase-step-review.mjs');
+    draft.purchaseScope = { company: workspace.id, actor: requestedActor };
+    draft.purchaseStep = module.createPurchaseStepReview({
+      getWorkspace: async function () {
+        var currentScope = await purchaseStepWorkspace();
+        return currentScope?.id === workspace.id && S.userId === requestedActor ? currentScope : null;
+      },
+      invokeDraft: async function (payload) {
+        var r = await callRun(payload);
+        if (!r.ok) throw new Error(r.out?.error || ('SILO answered ' + r.status));
+        return r.out;
+      }
+    });
+    draft.picker = await draft.purchaseStep.load(record.data.id);
+    draft.needs = { key: 'value', question: 'Choose the next step for ' + draft.picker.record + '.', choices: draft.picker.choices };
+    draft.state = 'needs';
+  }
+
   async function prepare(offer, inputs) {
+    var prior = S.drafts[offer.key];
+    if (isPurchaseStep(offer) && ['preparing', 'ready', 'running', 'done'].includes(prior?.state)) return;
     var d = S.drafts[offer.key] = { state: 'preparing' };
     render();
     try {
+      if (isPurchaseStep(offer)) {
+        await preparePurchaseStep(offer, inputs, prior, d);
+        render();
+        return;
+      }
       var r = await callRun({ mode: 'draft', capability: offer.cap.capability, target: offer.rec.key, inputs: inputs || {} });
       // A refusal that IS a choice (two mailboxes can send this) carries the
       // connection labels; the answer goes back as inputs.connection.
@@ -1087,10 +1145,14 @@
 
   async function approve(offer) {
     var d = S.drafts[offer.key];
-    if (!d || !d.action) return;
+    if (!d || !d.action || (d.purchaseScope && d.state !== 'ready')) return;
     d.state = 'running';
     render();
     try {
+      if (d.purchaseScope) {
+        var scope = await purchaseStepWorkspace();
+        if (scope?.id !== d.purchaseScope.company || S.userId !== d.purchaseScope.actor) throw new Error('Workspace changed. Refresh before approving.');
+      }
       var r = await callRun({ action_id: d.action.id });
       if (!r.ok) throw new Error((r.out && (r.out.message || r.out.error)) || ('SILO answered ' + r.status));
       d.state = 'done';
@@ -1741,7 +1803,7 @@
       box.appendChild(draftSheet(dr.action));
       var lab = dr.action.to && dr.action.via ? 'Send from ' + dr.action.via : 'Approve';
       var p = primary(lab, function () { approve(offer).then(render); });
-      if (S.preview && S.actionChoiceReviewKey === offer.key) p.setAttribute('data-explicit-confirmation', '');
+      if (S.preview && (S.actionChoiceReviewKey === offer.key || isPurchaseStep(offer))) p.setAttribute('data-explicit-confirmation', '');
       else p.appendChild(el('kbd', null, '↵'));
       actions.appendChild(p);
     } else if (dr && (dr.state === 'preparing' || dr.state === 'running')) {
@@ -1754,7 +1816,7 @@
       q.appendChild(el('p', null, (dr.needs && dr.needs.question) || 'SILO needs one answer.'));
       var opts = (dr.needs && (dr.needs.choices || dr.needs.options)) || [];
       var ch = el('div', 'tc-choices');
-      opts.slice(0, 8).forEach(function (opt) {
+      (isPurchaseStep(offer) ? opts : opts.slice(0, 8)).forEach(function (opt) {
         var label = typeof opt === 'string' ? opt : (opt.label || opt.value);
         var value = typeof opt === 'string' ? opt : (opt.value || opt.label);
         var ob = el('button', 'bcn-btn', label);
@@ -2980,8 +3042,9 @@
       var kept = S.kept.find(function (x) { return x.id === S.keptSel; });
       return kept?.report_id ? { reportId: kept.report_id, reportTitle: kept.title } : {};
     }
-    var saved = S.mode === 'ask' && S.ask?.saved;
-    return saved?.reportId ? { reportId: saved.reportId, reportTitle: saved.title } : {};
+    var answer = S.mode === 'ask' && S.ask?.phase === 'done' ? S.ask : null;
+    var saved = answer?.saved;
+    return { reportId: saved?.reportId, reportTitle: saved?.title, reportAnswer: answer };
   }
 
   function focusNativeWork() {
@@ -2990,7 +3053,14 @@
     var work = el('div', 'tc-canvas-build');
     var previous = function () { go(state.from.mode, state.from.key); };
     box.appendChild(ghost('Back to previous work', previous));
-    if (!state.root) state.root = window.SiloBeaconNativeWork.mount(work, state.draft, { onBack: previous, db: S.db, companyId: S.company.id, userId: S.userId, files: state.files });
+    if (!state.root) {
+      var companyId = S.company.id;
+      var userId = S.userId;
+      state.root = window.SiloBeaconNativeWork.mount(work, state.draft, { onBack: previous, db: S.db, companyId: companyId,
+        userId: userId, files: state.files, isCurrent: function () {
+          return S.mode === 'native-work' && S.nativeWork === state && S.company?.id === companyId && S.userId === userId;
+        } });
+    }
     if (state.root && state.root.parentNode !== work) work.appendChild(state.root);
     box.appendChild(work);
     return box;

@@ -71,31 +71,15 @@ const assert = require('node:assert/strict');
     const fs = require('node:fs'), path = require('node:path'), vm = require('node:vm');
     const core = await import('../../payment-request2-core.js');
     const text = await import('../../payment-request2-text.js');
-    // #1837 wrapped the page in mountPaymentRequest(root, options) so Beacon
-    // can mount the same form, which this VM cannot parse as an `export` and
-    // whose `db`/`draft` locals moved inside the function. Run the body, cut
-    // before the controller it returns, with the markers ASSERTED: a rename
-    // must fail this test loudly rather than quietly stop exercising the form.
-    const raw = fs.readFileSync(path.join(__dirname, '../../payment-request2.js'), 'utf8').replace(/^import .*;$/gm, '');
-    const open = 'export function mountPaymentRequest(root, options = {}) {';
-    const boot = 'const ready = boot();';
-    assert.ok(raw.includes(open), 'payment-request2.js still mounts through mountPaymentRequest(root, options)');
-    assert.ok(raw.includes(boot), 'payment-request2.js still starts its page with boot()');
-    assert.ok(raw.lastIndexOf('return {') > raw.indexOf(boot), 'mountPaymentRequest still ends by returning its controller');
-    const source = raw.slice(raw.indexOf(open) + open.length, raw.lastIndexOf('return {'))
-      // boot() reaches for the network and the real DOM; the wiring under test
-      // is the duplicate check, which the assignments below drive directly.
-      .replace(boot, 'const ready = Promise.resolve();');
+    const source = fs.readFileSync(path.join(__dirname, '../../payment-request2.js'), 'utf8').replace(/^import .*;$/gm, '').replace('export function mountPaymentRequest', 'function mountPaymentRequest')
+      .replace('const ready = boot();', `db = dbMock; user = { id: 'user-a' }; company = { id: 'company-a' }; scope = 'company-a:user-a'; draft = draftValue; return { changed, submit };\nconst ready = null;`);
     const html = fs.readFileSync(path.join(__dirname, '../../purchase_request2.html'), 'utf8');
     const node = () => ({ value: '', checked: false, hidden: false, children: [], append(...items) { this.children.push(...items); }, replaceChildren(...items) { this.children = items; }, setAttribute() {}, querySelectorAll() { return []; } });
-    const nodes = Object.fromEntries([...html.matchAll(/id="([^" ]+)"/g)].map(m => [m[1], Object.assign(node(), { id: m[1] })]));
+    const nodes = Object.fromEntries([...html.matchAll(/id="([^" ]+)"/g)].map(m => [m[1], node()]));
     assert.equal(nodes.checkDuplicates, undefined);
     const draftValue = { id: 'draft-a', fields: { ...snapshot().fields, request_type: 'invoice_vendor_payment', requester_email: 'test@example.invalid', due_date: '', flex_id: '', location_name: '', notes_comments: '' }, files: [], poNames: [], applied: {} };
     for (const key of core.FIELD_NAMES) nodes[key].value = draftValue.fields[key];
     const timers = new Map(), queries = []; let sequence = 0, writes = 0, rows = [row()], failed = false;
-    const documentMock = { getElementById: id => nodes[id] || null, createElement: node, defaultView: { __SILO_CONFIG__: {} } };
-    // The form now reads its controls from the root it was mounted on.
-    const rootMock = { ownerDocument: documentMock, dataset: {}, querySelectorAll: () => Object.values(nodes) };
     const dbMock = {
       auth: { async getUser() { return { data: { user: { id: 'user-a' } } }; } },
       from(table) {
@@ -107,13 +91,15 @@ const assert = require('node:assert/strict');
         };
       },
     };
+    for (const [id, n] of Object.entries(nodes)) n.id = id;
+    const win = {};
+    const doc = { defaultView: win, createElement: node, querySelectorAll: () => Object.values(nodes) };
     const context = vm.createContext({ ...core, ...text, createDuplicateChecker: io => createDuplicateChecker({ ...io, setTimer(fn) { timers.set(++sequence, fn); return sequence; }, clearTimer(id) { timers.delete(id); } }), duplicateAcknowledgement,
-      window: {}, document: documentMock, navigator: { locks: { request: async (name, opts, fn) => fn({}) } },
-      root: rootMock, options: {}, AbortController, URL, Set, Map, Promise, console,
-      submitRequest: async () => { writes++; return { message: 'Submitted', requestId: 'draft-a' }; }, dbMock, draftValue,
+      AbortController, navigator: { locks: { request: async (name, opts, fn) => fn({}) } },
+      submitRequest: async () => { writes++; return { message: 'Submitted', requestId: 'draft-a' }; }, dbMock, draftValue, doc,
     });
-    const app = vm.runInContext(source + `
- db = dbMock; user = { id: 'user-a' }; company = { id: 'company-a' }; scope = 'company-a:user-a'; draft = draftValue; ({ changed, submit });`, context);
+    const app = vm.runInContext(source + '\nmountPaymentRequest(doc);', context);
+
     app.changed(); assert.equal(queries.length, 0); assert.equal(timers.size, 1);
     for (const fn of timers.values()) fn(); timers.clear(); await new Promise(r => setImmediate(r));
     assert.equal(queries.length, 1); assert.equal(queries[0].filters.company_entity_id, 'company-a'); assert.equal(queries[0].filters.vendor_name_norm, 'vendor a');

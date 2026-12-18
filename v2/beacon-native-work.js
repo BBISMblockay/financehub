@@ -34,6 +34,10 @@
       title: 'Change PO arrival date',
       read(source) { return { poName: plain(source.poName, 100), next: plain(source.next, 10) }; }
     }),
+    launch_archive_review: Object.freeze({
+      title: 'Review launch archive or restore',
+      read(source) { return { archive: source.archive === true }; }
+    }),
     customer_invoice_draft: Object.freeze({
       title: 'Customer invoice draft',
       read() { return {}; }
@@ -42,6 +46,22 @@
       title: 'Payment request draft',
       route: '/v2/purchase_request2.html',
       read() { return {}; }
+    }),
+    finance_month_end: Object.freeze({
+      title: 'Month-end readiness',
+      read(source) { return { period: plain(source.period, 7) }; }
+    }),
+    finance_card_candidates: Object.freeze({
+      title: 'Card payment candidates',
+      read(source) { return { transactionId: reportId(source.transactionId), days: source.days === 30 ? 30 : 7 }; }
+    }),
+    private_report_rename: Object.freeze({
+      title: 'Rename a private report',
+      read() { return {}; }
+    }),
+    private_report_save: Object.freeze({
+      title: 'Save this as a private report',
+      read(source) { return { answer: source.reportAnswer || null }; }
     }),
     report_schedule_preview: Object.freeze({
       title: 'Report schedule preview',
@@ -74,12 +94,26 @@
   }
 
   function match(question, context) {
+    const fieldIntent = global.SiloBeaconReviewedFields?.match(question);
+    if (fieldIntent) return { id: 'reviewed_native_field', intent: fieldIntent };
+    const productIntent = global.SiloBeaconProductEvidence?.match(question);
+    if (productIntent) return { id: 'native_product_evidence', intent: productIntent };
     if (typeof question !== 'string' || question.length > 220) return null;
     const q = question.trim().toLowerCase().replace(/[’]/g, "'").replace(/[.!?]+$/, '').trim();
     const request = /^(?:(?:can|could|would|will) you\s+|please\s+)?/;
     const bare = q.replace(request, '')
       .replace(/[.!?]\s+(?:please )?(?:do not|don't) (?:save or send anything|save or send|send or save|save anything|send anything|save|send)[.!?]*$/, '');
+    const close = bare.match(/^(?:(?:show(?: me)?|review|check) (?:the )?)?(?:month[- ]end|month[- ]close) readiness(?: for ([1-9]\d{3}-(?:0[1-9]|1[0-2])))?$/);
+    if (close) return prepare('finance_month_end', { period: close[1] });
+    const payment = bare.match(/^(?:(?:show(?: me)?|find|review) )?(?:the )?card payment (?:match )?candidates for ([a-f0-9-]{36})(?: (?:within|in) (7|30) days)?$/);
+    if (payment && UUID.test(payment[1])) return prepare('finance_card_candidates', { transactionId: payment[1], days: Number(payment[2]) });
+    if (/^(?:review )?(?:save|keep) (?:this|the current answer) as a private report$/.test(bare)) return prepare('private_report_save', context);
+    if (/^(?:rename|change the title of) (?:a |my |the )?private report$/.test(bare)) return prepare('private_report_rename', context);
     // Only prepare. Sending, paying, approval, and combined directives bypass this lane.
+    // Exact wording opens a review; no mutation is ever run by the prompt.
+    if (/^(?:archive|restore) (?:a |the )?launch$/.test(bare)) {
+      return prepare('launch_archive_review', { archive: bare.startsWith('archive ') });
+    }
     const arrival = bare.match(/^(?:change|update|set) (?:the )?(?:expected )?arrival(?: date)? (?:on|for|of) (?:purchase order |po )?(po[-_][a-z0-9_-]+)(?: to (\d{4}-\d{2}-\d{2}))?$/);
     if (arrival) {
       const exactName = question.match(/\bpo[-_][a-z0-9_-]+\b/i)?.[0] || arrival[1];
@@ -115,8 +149,39 @@
   }
 
   function mount(host, draft, options) {
+    if (host && ['reviewed_native_field', 'native_product_evidence'].includes(draft?.id)) {
+      const root = host.ownerDocument.createElement('div');
+      root.setAttribute('data-native-work', draft.id);
+      host.appendChild(root);
+      if (draft.id === 'reviewed_native_field') global.SiloBeaconReviewedFields?.mount(root, draft.intent, options || {});
+      else void global.SiloBeaconProductEvidence?.mount(root, options || {}, draft.intent);
+      return root;
+    }
     if (!host || !draft || !Object.prototype.hasOwnProperty.call(catalog, draft.id)) return null;
     const cap = catalog[draft.id];
+    if (draft.id === 'private_report_save' || draft.id === 'private_report_rename') {
+      const root = host.ownerDocument.createElement('div');
+      root.setAttribute('data-native-work', draft.id);
+      root.textContent = 'Opening private report review…';
+      host.appendChild(root);
+      import('./beacon-private-reports.mjs?v=native-canvas-batch')
+        .then(mod => {
+          if (draft.id === 'private_report_save') mod.mountPrivateReportSave(root, options || {}, { answer: draft.values.answer, dateHelper: global.SiloReportDateFreeze });
+          else mod.mountPrivateReportRename(root, options || {});
+        })
+        .catch(() => { root.textContent = 'Could not open private report review. Nothing was saved.'; });
+      return root;
+    }
+    if (draft.id === 'finance_month_end' || draft.id === 'finance_card_candidates') {
+      const root = host.ownerDocument.createElement('div');
+      root.setAttribute('data-native-work', draft.id);
+      root.textContent = 'Opening review…';
+      host.appendChild(root);
+      import('./beacon-finance-workspace.mjs')
+        .then(mod => mod.mountFinanceRead(root, draft, options || {}))
+        .catch(() => { root.textContent = 'Could not open this finance review. Return to the canvas and retry.'; });
+      return root;
+    }
     if (draft.id === 'po_expected_arrival') {
       const root = host.ownerDocument.createElement('div');
       root.setAttribute('data-native-work', draft.id);
@@ -135,6 +200,16 @@
       import('./beacon-po-draft.js?v=beacon-ar-draft')
         .then(mod => mod.mountPoDraft(root, draft.values, options))
         .catch(() => { root.textContent = 'Could not open the PO draft. Return to the canvas and retry.'; });
+      return root;
+    }
+    if (draft.id === 'launch_archive_review') {
+      const root = host.ownerDocument.createElement('div');
+      root.setAttribute('data-native-work', draft.id);
+      root.textContent = 'Opening Launch Calendar review…';
+      host.appendChild(root);
+      import('./beacon-launch-archive.mjs?v=launch-archive-review')
+        .then(mod => mod.mountBeaconLaunchArchive(root, options || {}, draft.values))
+        .catch(() => { root.textContent = 'Could not open Launch Calendar review. No change was made.'; });
       return root;
     }
     if (draft.id === 'customer_invoice_draft') {

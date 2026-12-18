@@ -48,3 +48,10 @@ test('missing scope makes no calls and unavailable is distinct from no rows', as
   assert.equal((await read(db, match('List saved reports'), company)).status, 'empty');
   assert.equal(await read(fake({ error: { message: 'Unavailable' } }), match('List saved reports'), company), null);
 });
+
+
+test('the native read recognizes the live natural-language report phrasing', () => {
+  assert.deepEqual(match('List my saved Ask SILO reports'), {kind:'reports',term:''});
+  assert.equal(match('List my saved Ask SILO reports and email them'), null);
+});
+

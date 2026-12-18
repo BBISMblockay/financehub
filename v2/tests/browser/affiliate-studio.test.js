@@ -1304,6 +1304,8 @@ const text = (page, sel) => page.evaluate((s) => document.querySelector(s)?.text
     R.ok('with their photo in each row', await photoLoaded('#prospectsBody table.bcn-table .af-list-thumb img.af-avatar-photo'));
     R.ok('and the select boxes and actions', !!(await page.$('#prospectsBody table.bcn-table [data-act="prospect-pick"]')) && !!(await page.$('#prospectsBody table.bcn-table [data-act="prospect-status"]')));
     R.ok('the past-customer badge is in the list view too, beside the status', !!(await page.$('#prospectsBody table.bcn-table .bcn-pill[title*="Check before you write to them"]')));
+    // Affiliate avatars are lazy-loaded; check the shared choice in the visible tab.
+    await toAffiliates(page);
     R.ok('affiliates follow the same choice, photo included', !!(await page.$('#affiliatesBody table.bcn-table .af-list-thumb')) && await photoLoaded('#affiliatesBody table.bcn-table img.af-avatar-photo[src="https://photos.invalid/samruns.png"]'));
     R.eq(await page.evaluate(() => localStorage.getItem('silo.affiliates.view')), 'list', 'the choice is remembered');
     await page.evaluate(() => localStorage.setItem('silo.affiliates.view', 'tiles'));

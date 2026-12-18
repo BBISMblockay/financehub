@@ -309,12 +309,14 @@ const at = (needle) => { const i = index.indexOf(needle); assert.ok(i >= 0, `mis
 
 test('the routes run after the company is verified and before any model call', () => {
   const company = at('const companyAtStart = await readActiveCompany();');
-  const verdict = at('const cardVerdict = activeWorkflow ? null : matchCardVerdict(question);');
-  const status = at('const statusAsk = activeWorkflow ? null : matchStatusAsk(question);');
+  const artifact = at('const trackerRequest = !!artifactKind;');
+  const verdict = at('const cardVerdict = activeWorkflow || trackerRequest ? null : matchCardVerdict(question);');
+  const status = at('const statusAsk = activeWorkflow || trackerRequest ? null : matchStatusAsk(question);');
   const signIn = at('const need = appError ? null : matchSignInNeed(question, appRows ?? []);');
-  const intent = at('const actionIntent = activeWorkflow ? null : matchActionIntent(question);');
-  assert.ok(company < verdict && verdict < status && status < signIn && signIn < intent,
-    'verdict, then status, then sign-in, then the instruction matcher');
+  const nativeTask = at('const nativeTask = activeWorkflow || trackerRequest ? null : matchNativeTask(question);');
+  const intent = at('const actionIntent = nativeTask || (activeWorkflow || trackerRequest ? null : matchActionIntent(question));');
+  assert.ok(company < artifact && artifact < verdict && verdict < status && status < signIn && signIn < nativeTask && nativeTask < intent,
+    'company, then artifact isolation, verdict, status, sign-in, and native task before the general matcher');
   const credit = index.indexOf('ai_credit_open');
   assert.ok(credit < 0 || signIn < index.indexOf('ai_credit_open', signIn), 'a $0 route must come before the meter opens');
 });
@@ -332,7 +334,7 @@ test('the status route reads only this person\'s own recent cards, in a total or
 
 test('the sign-in route can be skipped by the person, and only by the person', () => {
   const block = index.slice(at('// ---- An app that needs signing in'), at('// ---- The free route'));
-  assert.match(block, /body\?\.skip_sign_in !== true/);
+  assert.match(block, /!activeWorkflow && !trackerRequest && body\?\.skip_sign_in !== true/);
   assert.match(block, /await actionsOnOnce\(\)/);
   assert.match(block, /route: 'fix'/);
   assert.ok(!/\.(insert|update|delete)\(/.test(block));
