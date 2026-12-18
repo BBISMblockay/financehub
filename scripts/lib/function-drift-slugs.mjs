@@ -23,6 +23,28 @@ export function slugOfPath(path) {
   return parts[2] || null;
 }
 
+/**
+ * Whether a slug names a DEPLOYABLE function, as against shared code.
+ *
+ * A directory whose name begins with `_` or `.` is shared code bundled into
+ * the functions that import it, never a function of its own:
+ * `supabase/functions/_shared/native-capability-catalog.mjs` is imported by
+ * `mcp/guide.mjs` and `silo-chat/index.ts`, and `supabase functions deploy
+ * _shared` is not a thing -- the deploy path already skips it
+ * (auto-apply-migrations.yml: "shared directory, deploying nothing for it",
+ * and deploy-edge-functions.sh requires <slug>/index.ts). Reported as owed, it
+ * held the drift check red the way `supabase/functions/CLAUDE.md` once did,
+ * for a deploy nobody can ever perform.
+ *
+ * It stays a SLUG for slugOfPath, because the deployed bundles carry those
+ * files and their content is still compared against the repo: that comparison
+ * is what catches a `_shared` change that no importer's own directory
+ * accompanied, which deploys nothing and leaves every bundle stale.
+ */
+export function deployableSlug(slug) {
+  return !!slug && !slug.startsWith('_') && !slug.startsWith('.');
+}
+
 /** Every function slug the repo has source for, from `git ls-files` output. */
 export function slugsFromLsFiles(lsFilesOutput) {
   return new Set(String(lsFilesOutput || '').split('\n').map(slugOfPath).filter(Boolean));

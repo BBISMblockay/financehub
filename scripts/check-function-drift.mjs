@@ -25,7 +25,7 @@
  */
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { FN_DIR, slugOfPath, slugsFromLsFiles } from './lib/function-drift-slugs.mjs';
+import { FN_DIR, deployableSlug, slugOfPath, slugsFromLsFiles } from './lib/function-drift-slugs.mjs';
 
 const TOKEN = process.env.SUPABASE_ACCESS_TOKEN;
 const REF = process.env.SUPABASE_PROJECT_REF || 'mkquclffrvlzyecnabyf';
@@ -197,7 +197,9 @@ for (const [slug, paths] of modifiedBySlug) {
 modified.length = 0;
 modified.push(...stillModified);
 
-const notDeployed = [...repoSlugs].filter((s) => !deployedSlugs.has(s));
+// Shared directories are excluded: nothing can deploy `_shared` on its own, and
+// its content is still compared through the bundles that carry it.
+const notDeployed = [...repoSlugs].filter((s) => deployableSlug(s) && !deployedSlugs.has(s));
 
 console.log('Deployed functions:');
 for (const f of deployed.sort((a, b) => a.slug.localeCompare(b.slug))) {
