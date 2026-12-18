@@ -90,6 +90,11 @@ const MUTATIONS = {
   flushleft: ['/today-canvas.css', '  padding: 0 clamp(16px, 3vw, 40px);', '  padding: 0;'],
   nokeys: ['/today-canvas.js', "      if (ev.key === 'ArrowRight' && S.mode === 'story' && !beaconLanding()) step(1);", ''],
   // ── live ──
+  // Every batch of one sync its own banner again.
+  livesamecard: ['/today-loop.js', '    if (cur && cur.update(e)) return;\n', ''],
+  // A break that says a sentence about itself and shows nothing stuck at it.
+  gapnostories: ['/today-canvas.js', '      var mine = live().filter(function (e) { return areaOf(e) === def.from_area || areaOf(e) === def.to_area; });',
+    '      var mine = [];'],
   livenosub: ['/today-canvas.js', '    await refresh();\n    subscribeLive();', '    await refresh();'],
   liveclaimslive: ['/today-canvas.js', "          S.live = status === 'SUBSCRIBED';", '          S.live = true;'],
   liveanycompany: ['/today-canvas.js', "          filter: 'company_entity_id=eq.' + S.company.id }", '          }',
@@ -637,7 +642,7 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
       { company_entity_id: co, table_name: 'payment_requests', area_key: null, op: 'update', row_count: 4, by_person: false }), CO.id);
     await page.waitForFunction(() => [...document.querySelectorAll('.tc-banner--live')]
       .some((n) => n.textContent.includes('A sync updated 11 payment requests')), null, { timeout: 6000 });
-    const again = await page.$$eval('.tc-banner--live', (ns) => ns.map((n) => n.textContent));
+    const again = await page.$$eval('.tc-banner--live:not(.tc-banner--out)', (ns) => ns.map((n) => n.textContent));
     R.eq(again.filter((t) => t.includes('A sync updated')).length, 1,
       'a sync\'s next batch raises no second banner: ' + JSON.stringify(again));
     R.ok('it ticks the one on screen up to the run\'s total', again.some((t) => t.includes('A sync updated 11 payment requests'))
