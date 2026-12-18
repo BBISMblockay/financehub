@@ -2892,6 +2892,7 @@
     var priorId = head.getAttribute('data-id') || '';
     var queueFocus = landing && (S.beaconReturnCheck || oldFocus?.dataset.beaconQueueCheck);
     var moreFocus = landing && oldFocus?.matches('.tc-beacon-queue-more > summary');
+    var attentionHeadingFocus = landing && oldFocus?.id === 'tc-beacon-attention';
     var askKey = S.preview && S.mode === 'ask' && S.ask ? 'ask:' + S.ask.at + ':' : '';
     var sameAsk = askKey && priorId.indexOf(askKey) === 0;
     var keepScroll = head.firstChild && (priorId === id || sameAsk) ? head.scrollTop : 0;
@@ -2900,17 +2901,19 @@
     S.lastId = id;
     head.setAttribute('data-id', id);
     head.appendChild(node);
-    if (queueFocus || moreFocus) {
+    fitRows(head);
+    fitViz(head);
+    if (keepScroll) head.scrollTop = keepScroll;
+    // Restore the old viewport first, then let native focus reveal the moved row.
+    if (queueFocus || moreFocus || attentionHeadingFocus) {
       S.beaconReturnCheck = null;
       var moreButton = node.querySelector('.tc-beacon-queue-more > summary');
       var queueRow = Array.from(node.querySelectorAll('[data-beacon-queue-check]')).find(function (row) {
         return row.dataset.beaconQueueCheck === queueFocus && !row.closest('details:not([open])');
       });
-      (queueRow || moreButton || node.querySelector('#tc-beacon-attention'))?.focus();
+      var attentionHeading = node.querySelector('#tc-beacon-attention');
+      (queueRow || (!attentionHeadingFocus && moreButton) || attentionHeading)?.focus();
     }
-    fitRows(head);
-    fitViz(head);
-    if (keepScroll) head.scrollTop = keepScroll;
     if (actionChoices && (choiceSlot.reveal || wasInChoices)) {
       window.SiloBeaconAvailableActions.restoreFocus(actionChoices, priorFocusKey, choiceSlot.reveal);
       choiceSlot.reveal = false;

@@ -942,8 +942,11 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       ...BASE(), silo_today_checks: queueChecks, silo_area_handoffs:[]
     },{cachedCompany:CO,ready:READY,rpc:{...RPC,chat_run_readonly_query:(args)=>{
       const match = args.query.match(/select (\d+) from VERIFYQUEUE/i);
-      return match ? [{headline:'Attention story '+(Number(match[1])+1),
-        stake_usd:800-Number(match[1])*100, as_of:new Date().toISOString(),records:[],watch:'test'}] : [];
+      if (!match) return [];
+      const i = Number(match[1]);
+      if (window.__BEACON_QUEUE_REMOVE && i >= 2) return [];
+      return [{headline:'Attention story '+(i+1), stake_usd:(window.__BEACON_QUEUE_RERANK && i===5)
+        ? 10 : 800-i*100, as_of:new Date().toISOString(),records:[],watch:'test'}];
     }}});
     const queue = queuePage.getByRole('region',{name:'Needs your attention'});
     const more = queue.getByText('+3 more',{exact:true});
@@ -965,6 +968,24 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await sixth.waitFor();
     R.eq(await sixth.getAttribute('data-beacon-queue-check'),selectedKey,'return keeps the overflow expanded');
     R.ok('return focuses the original story row',await sixth.evaluate(el=>el===document.activeElement));
+    await queuePage.addStyleTag({content:'.tc-beacon-at-home .tc-focus {height:180px;min-height:0;max-height:180px;overflow:auto} .tc-beacon-queue-row {min-height:70px}'});
+    await queuePage.evaluate(async () => {
+      window.__BEACON_QUEUE_RERANK = true;
+      await window.SiloToday.refresh();
+    });
+    R.ok('live rerank keeps the original row focused and visible at its new position',await queuePage.evaluate(key=>{
+      const row=document.activeElement;
+      const scroller=document.querySelector('.tc-focus');
+      const r=row.getBoundingClientRect(), s=scroller.getBoundingClientRect();
+      return row.dataset.beaconQueueCheck===key && r.top>=s.top-1 && r.bottom<=s.bottom+1;
+    },selectedKey));
+    await queuePage.evaluate(async () => {
+      window.__BEACON_QUEUE_REMOVE = true;
+      await window.SiloToday.refresh();
+    });
+    R.ok('disappearing row falls back to the attention heading',await queuePage.evaluate(()=>document.activeElement.id==='tc-beacon-attention'));
+    await queuePage.evaluate(()=>window.SiloToday.refresh());
+    R.ok('the next redraw preserves heading focus',await queuePage.evaluate(()=>document.activeElement.id==='tc-beacon-attention'));
     await queuePage.close();
 
     R.test('Beacon discovers reviewable actions through normal chat without executing them', () => {});
