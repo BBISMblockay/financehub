@@ -8,7 +8,7 @@
  * belonged to two branches whose pull requests had merged, one `v2 page tests`
  * run alone being 34 jobs. The live branches and main waited behind them.
  *
- * This runs on `pull_request: closed` and cancels what that branch still has in
+ * This runs on `pull_request_target: closed` and cancels what that branch still has in
  * flight. It never touches another branch, never touches a completed run, never
  * cancels the run it is itself, and -- the two that matter most -- it never
  * touches a run somebody started BY HAND (a dispatched backfill mid-write is
@@ -25,26 +25,40 @@
 const LIVE = ['queued', 'in_progress', 'waiting', 'pending', 'requested', 'action_required'];
 const IS_LIVE = new Set(LIVE);
 
-/* Only CI this branch's own commits started. A `workflow_dispatch` or
- * `repository_dispatch` run is someone's deliberate act -- a backfill, a probe,
- * a by-hand deploy -- and killing one mid-write is worse than a slow queue. */
-const OURS = new Set(['push', 'pull_request', 'pull_request_target', 'merge_group']);
-
-/**
- * The runs worth cancelling. Pure, so the choice is testable without GitHub:
- * this branch's own live CI, never a hand-started run, never this very run,
- * never a sibling copy of this same cleanup, and NEVER the default branch --
- * that last guard lives here and not only in the workflow's `if`, because the
- * next caller of this function will not have the workflow's guard.
- */
-export function cancellable(runs, { branch, selfRunId, selfWorkflow, defaultBranch = 'main' }) {
-  const self = String(selfRunId || '');
-  if (!branch || branch === defaultBranch) return [];
-  return (Array.isArray(runs) ? runs : [])
-    .filter((r) => r && r.head_branch === branch && IS_LIVE.has(String(r.status))
-      && OURS.has(String(r.event)) && String(r.id) !== self
-      && !(selfWorkflow && r.name === selfWorkflow))
-    .map((r) => ({ id: r.id, name: r.name, status: r.status, event: r.event }));
+// Known test-only PR workflows, identified by repository path (not display name).
+const PR_TESTS = new Set(['.github/workflows/sync-tests.yml', '.github/workflows/v2-inventory-tests.yml', '.github/workflows/postgrest-embeds.yml']);
+const fullSha = value => typeof value==='string' && /^[0-9a-f]{40}$/.test(value);
+const positiveId = n => /^[1-9][0-9]*$/.test(String(n));
+export function validScope(s) {
+  return !!(s?.branch && s.defaultBranch && s.branch!==s.defaultBranch &&
+    /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(s.repo) && positiveId(s.repoId) &&
+    positiveId(s.pr) && fullSha(s.headSha) && typeof s.closedAt==='string' &&
+    Number.isFinite(Date.parse(s.closedAt)));
+}
+export function hasOpenSibling(prs, scope) {
+  if (!validScope(scope) || !Array.isArray(prs)) throw Error('Open PR status is not authoritative');
+  for (const p of prs) {
+    if (!positiveId(p?.number) || p.state!=='open' || p.head?.ref!==scope.branch ||
+        String(p.head?.repo?.id)!==String(scope.repoId)) throw Error('Malformed open PR response');
+  }
+  // Includes the closing PR if REST still sees it open or someone just reopened it.
+  return prs.length>0;
+}
+export function cancellable(runs, scope) {
+  if (!validScope(scope) || !Array.isArray(runs)) return [];
+  const sameRepo = r => String(r?.id)===String(scope.repoId) &&
+    (r.full_name==null || (typeof r.full_name==='string' && r.full_name.toLowerCase()===scope.repo.toLowerCase()));
+  return runs.filter(r=>{
+    if (!positiveId(r?.id) || String(r.id)===String(scope.selfRunId) ||
+        r.event!=='pull_request' || !PR_TESTS.has(r.path) || !IS_LIVE.has(r.status) ||
+        r.head_branch!==scope.branch || r.head_sha!==scope.headSha ||
+        !sameRepo(r.repository) || !sameRepo(r.head_repository) ||
+        !Number.isFinite(Date.parse(r.created_at)) || Date.parse(r.created_at)>Date.parse(scope.closedAt) ||
+        !Array.isArray(r.pull_requests) || r.pull_requests.length!==1) return false;
+    const p=r.pull_requests[0];
+    return String(p?.number)===String(scope.pr) && p.head?.ref===scope.branch &&
+      p.head.sha===scope.headSha && sameRepo(p.head.repo) && sameRepo(p.base?.repo) && p.base.ref===scope.defaultBranch;
+  }).map(r=>({id:r.id,name:r.name,status:r.status,event:r.event}));
 }
 
 const api = (token) => async (path, init) => {
@@ -62,6 +76,10 @@ async function main() {
   if (!token) throw new Error('GH_TOKEN is required');
   if (!branch) throw new Error('BRANCH is required');
   if (!repo) throw new Error('GITHUB_REPOSITORY is required');
+  const scope = { branch, repo, repoId: process.env.REPO_ID, pr: process.env.PR_NUMBER,
+    headSha: process.env.HEAD_SHA, closedAt: process.env.CLOSED_AT,
+    selfRunId: process.env.GITHUB_RUN_ID, defaultBranch: process.env.DEFAULT_BRANCH };
+  if (!validScope(scope)) throw Error('Closed PR scope is not authoritative');
   const call = api(token);
   const owner = repo.split('/')[0];
 
@@ -69,17 +87,12 @@ async function main() {
   // these runs are ITS checks. Leave them alone. This FAILS CLOSED: if the
   // question cannot be answered, nothing is cancelled, because the cost of
   // guessing wrong is somebody's checks.
-  const open = await call(`/repos/${repo}/pulls?state=open&head=${encodeURIComponent(owner + ':' + branch)}&per_page=20`);
-  if (!open.ok) throw new Error(`could not ask whether ${branch} has another open pull request: ${open.status}`);
-  const prs = await open.json();
-  // REST can still report the pull request that just closed as open, so its own
-  // number is excluded the same way this run's own id is.
-  const closing = String(process.env.PR_NUMBER || '');
-  const others = (Array.isArray(prs) ? prs : []).filter((pr) => String(pr && pr.number) !== closing);
-  if (others.length) {
-    console.log(`${branch} still has ${others.length} open pull request(s); leaving its runs alone.`);
-    return;
+  async function checkOpen() {
+    const open = await call(`/repos/${repo}/pulls?state=open&head=${encodeURIComponent(owner + ':' + branch)}&per_page=20`);
+    if (!open.ok) throw new Error(`could not confirm open pull requests: ${open.status}`);
+    return hasOpenSibling(await open.json(), scope);
   }
+  if (await checkOpen()) { console.log('An open PR owns this branch; no cleanup.'); return; }
 
   // Ask the server for the live runs only. The newest 100 runs of a busy branch
   // are mostly COMPLETED, so an unfiltered page can miss the queued ones that
@@ -91,18 +104,14 @@ async function main() {
         + `?branch=${encodeURIComponent(branch)}&status=${status}&per_page=100&page=${page}`);
       if (!res.ok) throw new Error(`could not list ${status} runs for ${branch}: ${res.status}`);
       const body = await res.json();
-      const got = Array.isArray(body.workflow_runs) ? body.workflow_runs : [];
+      if (!Array.isArray(body?.workflow_runs)) throw Error('Malformed workflow runs response');
+      const got = body.workflow_runs;
       runs.push(...got);
       if (got.length < 100) break;
     }
   }
 
-  const list = cancellable(runs, {
-    branch,
-    selfRunId: process.env.GITHUB_RUN_ID,
-    selfWorkflow: process.env.SELF_WORKFLOW,
-    defaultBranch: process.env.DEFAULT_BRANCH || 'main',
-  });
+  const list = cancellable(runs,scope);
   if (!list.length) {
     console.log(`Nothing of this branch's own CI is in flight for ${branch}.`);
     return;
@@ -110,6 +119,9 @@ async function main() {
   let freed = 0;
   let refused = 0;
   for (const run of list) {
+    // Recheck just before cancellation; exact explicit PR association also
+    // prevents cancelling a successor PR's CI at the same ref and commit.
+    if (await checkOpen()) { console.log('The branch has an open PR now; stopping cleanup.'); return; }
     const r = await call(`/repos/${repo}/actions/runs/${run.id}/cancel`, { method: 'POST' });
     if (r.ok) { freed += 1; console.log(`  cancelled ${run.name} #${run.id} (${run.status})`); continue; }
     // 409 is GitHub saying the run finished or never truly queued: not a fault.
