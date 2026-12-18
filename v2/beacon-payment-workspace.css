@@ -1,0 +1,22 @@
+.beacon-payment-workspace.pr2-page { max-width: none; padding: 8px 0 0; }
+.beacon-payment-workspace > h2 { font-size: clamp(24px, 3vw, 36px); letter-spacing: -.04em; }
+.beacon-payment-workspace > p { color: var(--bcn-ink-2); margin: 6px 0 18px; }
+.beacon-payment-workspace .pr2-steps { display: none; }
+.beacon-payment-workspace .pr2-layout { gap: 18px; }
+.beacon-payment-workspace[data-request-stage="intake"] .pr2-layout { grid-template-columns: minmax(0, 1fr); }
+.beacon-payment-workspace[data-request-stage="intake"] :is(.pr2-source, form[id$="requestForm"]) { display: none; }
+.beacon-payment-workspace[data-request-stage="review"] .pr2-drop { padding: 10px 12px; flex-direction: row; flex-wrap: wrap; }
+.beacon-payment-workspace[data-request-stage="review"] .pr2-drop small { display: none; }
+.beacon-payment-workspace .pr2-source { min-width: 0; }
+.tc-doc-hover .tc-focus { outline: 2px dashed var(--bcn-accent); outline-offset: 5px; }
+@media(max-width: 820px) {
+  .beacon-payment-workspace .pr2-layout { grid-template-columns: minmax(0, 1fr); }
+  .beacon-payment-workspace[data-request-stage="review"] .pr2-source { grid-row: 1; }
+}
+@media(prefers-reduced-motion: no-preference) {
+  .beacon-payment-workspace[data-request-stage="review"] .pr2-source,
+  .beacon-payment-workspace[data-request-stage="receipt"] .pr2-message { animation: beacon-doc-reveal 180ms ease-out both; }
+  @keyframes beacon-doc-reveal { from { opacity: 0; transform: translateY(7px); } to { opacity: 1; transform: none; } }
+}
+
+.beacon-payment-workspace .pr2-source a[id$="openDocument"] { display: none; }
