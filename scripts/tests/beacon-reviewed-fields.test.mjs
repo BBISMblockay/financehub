@@ -12,7 +12,7 @@ function fixture({ active='co', rows, stale=false, switchOnSave=false }={}) {
         limit:async()=>({data:rows??[{id:'task-1',company_entity_id:'co',task_title:'Review samples',due_date:null}]}),
         maybeSingle:async()=>{
           if(switchOnSave) active='other';
-          return {data:stale?null:{id:table==='factories'?'factory-1':'task-1',company_entity_id:'co',task_title:'Review samples',factory_name:'Test factory',...patch}};
+          return {data:stale?null:{id:table==='factories'?'factory-1':'task-1',company_entity_id:'co',task_title:'Review samples',factory_name:'Test factory',...(rows?.[0]||{}),...patch}};
         }};
       return q;
     }
@@ -130,4 +130,165 @@ test('a dismissed view cannot report a successful write after the request was di
   };
   await assert.rejects(saveReviewedField(ctx,review,'2027-01-12',true),/may have saved/);
   assert.equal(f.writes.length,1);
+});
+
+test('factory and shipment review operations reuse exact native fields, scoped CAS and definitive receipt',async()=>{
+  for(const [id,table,identity,column,name,wanted] of [["factory_contact_name","factories","factory_name","contact_name","Factory contact name","Example verified value"],["factory_contact_email","factories","factory_name","contact_email","Factory contact email","factory@example.test"],["factory_payment_terms","factories","factory_name","payment_terms","Factory payment terms","Example verified value"],["factory_shipping_terms","factories","factory_name","shipping_terms","Factory shipping terms","Example verified value"],["booking_eta","shipment_bookings","booking_ref","eta","Shipment booking ETA","2027-01-12"],["booking_etd","shipment_bookings","booking_ref","etd","Shipment booking ETD","2027-01-12"],["booking_forwarder","shipment_bookings","booking_ref","forwarder","Shipment booking forwarder","Example verified value"],["booking_container","shipment_bookings","booking_ref","container_ref","Shipment booking container","Example verified value"],["incoming_shipment_eta","incoming_shipments","tracking_number","eta","Incoming shipment ETA","2027-01-12"],["incoming_shipment_carrier","incoming_shipments","tracking_number","carrier","Incoming shipment carrier","Example verified value"]]) {
+    const before=column==='eta'||column==='etd'?'2027-01-11':'old value';
+    const row={id:'record',company_entity_id:'co',[identity]:'Exact record',[column]:before};
+    const f=fixture({rows:[row]});
+    const from=f.ctx.db.from;
+    f.ctx.db.from=function(t){
+      const q=from(t);
+      if(t===table) q.maybeSingle=async()=>({data:{...row,...f.writes.at(-1)?.[1]}});
+      return q;
+    };
+    const intent=matchReviewedFieldIntent('Change '+name+' for "Exact record" to '+wanted);
+    assert.deepEqual(intent,{id,name:'Exact record',value:wanted});
+    const [review]=await readReviewableField(f.ctx,id,intent.name);
+    await assert.rejects(saveReviewedField(f.ctx,review,wanted,false),/Review/);
+    assert.equal(f.writes.length,0);
+    const receipt=await saveReviewedField(f.ctx,review,wanted,true);
+    assert.deepEqual(f.writes,[[table,{[column]:wanted}]]);
+    assert.deepEqual(f.matches.slice(-4),[[table,'company_entity_id','co'],[table,'id','record'],[table,identity,'Exact record'],[table,column,before]]);
+    assert.equal(receipt.after,wanted);
+  }
+});
+test('cannot save invalid booking date or multiple factory contact emails',async()=>{
+  for(const [operation,value] of [['booking_eta','2027-02-31'],['factory_contact_email','a@example.test,b@example.test']]){
+    const f=fixture();
+    await assert.rejects(saveReviewedField(f.ctx,{id:'1',companyId:'co',name:'Exact',before:null,operation},value,true),/valid/);
+    assert.equal(f.writes.length,0);
+  }
+});
+test('completing a task retains native attribution and compares the reviewed state',async()=>{
+  const f=fixture({rows:[{id:'task-1',company_entity_id:'co',task_title:'Review samples',status:'open',completed_by:null,completed_at:null}]});
+  const intent=matchReviewedFieldIntent('Mark task "Review samples" as done');
+  const [review]=await readReviewableField(f.ctx,intent.id,intent.name);
+  await assert.rejects(saveReviewedField(f.ctx,review,intent.value,false),/Review/);
+  assert.equal(f.writes.length,0);
+  const saved=await saveReviewedField(f.ctx,review,intent.value,true);
+  const [[table,patch]]=f.writes;
+  assert.equal(table,'launch_tasks');assert.equal(saved.after,'done');
+  assert.equal(patch.completed_by,'actor');assert.ok(Number.isFinite(Date.parse(patch.completed_at)));
+  assert.deepEqual(f.matches.slice(-3),[['launch_tasks','status','open'],['launch_tasks','completed_at',null],['launch_tasks','completed_by',null]]);
+});
+test('a multi-day launch keeps its duration and CAS checks the entire reviewed date range',async()=>{
+  const row={id:'launch-1',company_entity_id:'co',title:'Holiday',launch_date:'2026-12-21',launch_end_date:'2026-12-23'};
+  const f=fixture({rows:[row]});
+  const i=matchReviewedFieldIntent('Reschedule launch "Holiday" to 2026-12-24');
+  const [review]=await readReviewableField(f.ctx,i.id,i.name);
+  await saveReviewedField(f.ctx,review,i.value,true);
+  assert.deepEqual(f.writes,[['launch_calendar',{launch_date:'2026-12-24',launch_end_date:'2026-12-26'}]]);
+  assert.deepEqual(f.matches.slice(-2),[['launch_calendar','launch_date',row.launch_date],['launch_calendar','launch_end_date',row.launch_end_date]]);
+  const stale=fixture({stale:true});
+  await assert.rejects(saveReviewedField(stale.ctx,review,i.value,true),/changed or cannot/);
+});
+test('calendar item reschedule changes only its own date, not publishing or a launch',async()=>{
+  const row={id:'item-1',company_entity_id:'co',item_title:'Brief',scheduled_date:'2026-12-21'};
+  const f=fixture({rows:[row]});
+  const i=matchReviewedFieldIntent('Move marketing calendar item "Brief" to 2026-12-24');
+  const [review]=await readReviewableField(f.ctx,i.id,i.name);
+  const result=await saveReviewedField(f.ctx,review,i.value,true);
+  assert.equal(result.native,'Marketing Calendar');
+  assert.deepEqual(f.writes,[['launch_channel_items',{scheduled_date:'2026-12-24'}]]);
+  assert.deepEqual(f.matches.slice(-1),[['launch_channel_items','scheduled_date',row.scheduled_date]]);
+});
+
+test('second ops matrix verifies native columns, workspace CAS, and definitive readback',async()=>{
+ for(const [operation,label,table,key,column,value] of [["factory_address","factory address","factories","factory_name","address","Verified metadata"],["factory_country","factory country","factories","factory_name","country","Verified metadata"],["factory_short_code","factory short code","factories","factory_name","short_code","Verified metadata"],["factory_notes","factory notes","factories","factory_name","notes","Verified metadata"],["booking_mode","shipment booking mode","shipment_bookings","booking_ref","mode","Air"],["incoming_shipment_ship_date","incoming shipment ship date","incoming_shipments","tracking_number","ship_date","2027-02-02"],["incoming_shipment_notes","incoming shipment notes","incoming_shipments","tracking_number","notes","Verified metadata"]]){
+  const row={id:'record',company_entity_id:'co',[key]:'Exact record',[column]:null};
+  const f=fixture({rows:[row]});
+  const from=f.ctx.db.from;
+  f.ctx.db.from=function(t){
+    const q=from(t);
+    if(t===table) q.maybeSingle=async()=>({data:{...row,...f.writes.at(-1)?.[1]}});
+    return q;
+  };
+  const intent=matchReviewedFieldIntent('Update '+label+' for "Exact record" to '+value);
+  assert.deepEqual(intent,{id:operation,name:'Exact record',value});
+  const [review]=await readReviewableField(f.ctx,operation,intent.name);
+  await assert.rejects(saveReviewedField(f.ctx,review,value,false),/Review/);
+  assert.equal(f.writes.length,0);
+  const receipt=await saveReviewedField(f.ctx,review,operation==='booking_mode'?'air':value,true);
+  assert.deepEqual(f.writes,[[table,{[column]:value}]]);
+  assert.deepEqual(f.matches.slice(-4),[[table,'company_entity_id','co'],[table,'id','record'],[table,key,'Exact record'],[table,column,null]]);
+  assert.equal(receipt.after,value);
+ }
+});
+test('booking mode does not accept a fictional transport option',async()=>{
+ const f=fixture();
+ await assert.rejects(saveReviewedField(f.ctx,{id:'record',companyId:'co',name:'Exact',before:null,operation:'booking_mode'},'spaceship',true),/booking mode/);
+ assert.equal(f.writes.length,0);
+});
+
+test('reopening a completed task clears the native completion fields, but never an active task',async()=>{
+  const done={id:'task-1',company_entity_id:'co',task_title:'Review samples',status:'done',completed_at:'2026-12-18T16:00:00Z',completed_by:'prior'};
+  const f=fixture({rows:[done]});
+  const i=matchReviewedFieldIntent('Reopen task "Review samples"');
+  const [review]=await readReviewableField(f.ctx,i.id,i.name);
+  await assert.rejects(saveReviewedField(f.ctx,review,'open',false),/Review/);
+  assert.equal(f.writes.length,0);
+  const result=await saveReviewedField(f.ctx,review,i.value,true);
+  assert.equal(result.after,'open');
+  assert.deepEqual(f.writes,[['launch_tasks',{status:'open',completed_at:null,completed_by:null}]]);
+  assert.deepEqual(f.matches.slice(-3),[['launch_tasks','status','done'],['launch_tasks','completed_at',done.completed_at],['launch_tasks','completed_by','prior']]);
+  const g=fixture({rows:[{...done,status:'in_progress',completed_at:null,completed_by:null}]});
+  const [active]=await readReviewableField(g.ctx,i.id,i.name);
+  await assert.rejects(saveReviewedField(g.ctx,active,'open',true),/Only a completed task/);
+  assert.equal(g.writes.length,0);
+});
+
+test('task priority uses the native enum and changes no other field',async()=>{
+  const f=fixture({rows:[{id:'task-1',company_entity_id:'co',task_title:'Review samples',priority:'normal'}]});
+  const i=matchReviewedFieldIntent('Set task priority for "Review samples" to HIGH');
+  const [review]=await readReviewableField(f.ctx,i.id,i.name);
+  for(const x of ['','blocker']) await assert.rejects(saveReviewedField(f.ctx,review,x,true),/SILO task priority/);
+  assert.equal(f.writes.length,0);
+  const result=await saveReviewedField(f.ctx,review,i.value,true);
+  assert.equal(result.after,'high');
+  assert.deepEqual(f.writes,[['launch_tasks',{priority:'high'}]]);
+  assert.deepEqual(f.matches.slice(-1),[['launch_tasks','priority','normal']]);
+});
+
+test('each launch and marketing text surface changes only the explicitly approved native column',async()=>{
+  for(const [prompt,table,row,column] of [
+    ['Edit launch details for "Holiday" to "Fixture copy."', 'launch_calendar', {title:'Holiday'}, 'details'],
+    ['Edit launch notes for "Holiday" to "Fixture copy."', 'launch_calendar', {title:'Holiday'}, 'notes'],
+    ['Edit owner label for marketing item "Brief" to "Fixture copy."', 'launch_channel_items', {item_title:'Brief'}, 'owner'],
+    ['Edit notes for marketing item "Brief" to "Fixture copy."', 'launch_channel_items', {item_title:'Brief'}, 'notes'],
+  ]){
+    const f=fixture({rows:[{id:'fixture-1',company_entity_id:'co',...row,[column]:'old'}]});
+    const i=matchReviewedFieldIntent(prompt);
+    const [review]=await readReviewableField(f.ctx,i.id,i.name);
+    assert.equal(f.writes.length,0);
+    const r=await saveReviewedField(f.ctx,review,i.value,true);
+    assert.equal(r.after,'Fixture copy.');
+    assert.deepEqual(f.writes,[[table,{[column]:'Fixture copy.'}]]);
+    assert.deepEqual(f.matches.slice(-1),[[table,column,'old']]);
+  }
+  assert.equal(matchReviewedFieldIntent('Assign marketing item "Brief" to Daniel'),null);
+  assert.equal(matchReviewedFieldIntent('Publish marketing item "Brief"'),null);
+});
+test('duplicate task titles use native date/status context or fail closed', async()=>{
+  const row={id:'task-1',company_entity_id:'co',task_title:'Review samples',due_date:'2027-01-10',status:'open',priority:'normal'};
+  const f=fixture({rows:[row,{...row,id:'task-2',due_date:'2027-02-10'}]});
+  const rows=await readReviewableField(f.ctx,'task_due_date','Review samples');
+  assert.deepEqual(rows.map(r=>r.context),['Due: 2027-01-10 · Status: open · Priority: normal','Due: 2027-02-10 · Status: open · Priority: normal']);
+  assert.equal(f.writes.length,0);
+  const indistinguishable=fixture({rows:[row,{...row,id:'other'}]});
+  await assert.rejects(readReviewableField(indistinguishable.ctx,'task_due_date','Review samples'),/cannot be safely distinguished/);
+  assert.equal(indistinguishable.writes.length,0);
+});
+test('factory notes preserve text longer than the former 70-character limit',async()=>{
+  const row={id:'factory-1',company_entity_id:'co',factory_name:'Exact factory',notes:null};
+  const f=fixture({rows:[row]}); const from=f.ctx.db.from;
+  f.ctx.db.from=function(table){const q=from(table);
+    if(table==='factories')q.maybeSingle=async()=>({data:{...row,...f.writes.at(-1)?.[1]}});
+    return q;
+  };
+  const [review]=await readReviewableField(f.ctx,'factory_notes','Exact factory');
+  const note='Keep the shipment reference on carton labels and use the updated warehouse instructions on every master carton.';
+  assert.equal((await saveReviewedField(f.ctx,review,note,true)).after,note);
+  assert.equal(f.writes[0][1].notes,note);
 });
