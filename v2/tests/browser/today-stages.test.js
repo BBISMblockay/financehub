@@ -65,6 +65,8 @@ const MUTATIONS = {
   // The records nobody read drawn as records nobody needs.
   itemsfailquiet: ['/today-canvas.js', "      if (!items.length && d.itemsFailed) list.appendChild(el('p', 'tc-muted ts-none', 'These records could not be read just now.'));\n      else if (!items.length)",
     "      if (!items.length)"],
+  // A re-read that failed drawn as this read's figures.
+  staleloopquiet: ['/today-canvas.js', "    if (d.failed) wrap.appendChild(el('div', 'tc-quiet bcn-mono', 'Could not be read just now; these are the last figures read.'));\n", ''],
   // A loop that failed to read shown as an empty one.
   failquiet: ['/today-canvas.js', "    if (!d.model) { wrap.appendChild(el('div', 'tc-empty tc-empty--bad', areaLabel(area) + ' could not be read.')); return wrap; }",
     "    if (!d.model) { d.model = STAGES().model([], []); }"],
@@ -152,6 +154,7 @@ const ANSWERS = (args) => {
   }
   if (s.includes('SHIPPED_')) return [{ stage: 'WRONG LOOP', sort: 1, n: 99, late: 0, done: false }];
   if (s.includes('PO_STAGES')) {
+    if (window.__STAGES_FAIL__) return { __error: { message: 'canceling statement due to statement timeout' } };
     return [
       { stage: 'Draft', sort: 10, n: 26, late: 0, done: false, amount: null },
       { stage: 'Sent to Factory', sort: 30, n: moved ? 129 : 130, late: 44, done: false, amount: null },
@@ -291,6 +294,13 @@ const edgeCalls = (page) => page.evaluate(() => (window.__EDGE_CALLS__ || []).le
     R.eq(await page.locator('.ts-item').count(), 0, 'and no record is shown as current');
     await page.evaluate(() => { window.__ITEMS_FAIL__ = false; return window.SiloToday.refresh(); });
     await page.waitForFunction(() => document.querySelectorAll('.ts-item').length > 0, null, { timeout: 9000 });
+
+    R.test('a re-read that failed never shows the last read\'s figures as current', async () => {});
+    await page.evaluate(() => { window.__STAGES_FAIL__ = true; return window.SiloToday.refresh(); });
+    await page.waitForFunction(() => /last figures read/.test((document.querySelector('.ts-area .tc-quiet') || {}).textContent || ''), null, { timeout: 9000 });
+    R.ok('the panel keeps what it last read, and says so', await page.locator('.ts-st').count() > 0);
+    await page.evaluate(() => { window.__STAGES_FAIL__ = false; return window.SiloToday.refresh(); });
+    await page.waitForFunction(() => !document.querySelector('.ts-area .tc-quiet'), null, { timeout: 9000 });
 
     // ── 6: no loop; phones ─────────────────────────────────────────────
     R.test('an area with no loop behaves as before', async () => {});

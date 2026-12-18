@@ -647,6 +647,9 @@
     wrap.setAttribute('data-loop', area);
     if (!d || (!d.model && d.pending)) { wrap.appendChild(el('div', 'tc-empty tc-empty--area', 'Reading ' + areaLabel(area) + '…')); return wrap; }
     if (!d.model) { wrap.appendChild(el('div', 'tc-empty tc-empty--bad', areaLabel(area) + ' could not be read.')); return wrap; }
+    // A re-read that failed keeps the last answer rather than emptying the
+    // panel, so it has to say that is what these figures are.
+    if (d.failed) wrap.appendChild(el('div', 'tc-quiet bcn-mono', 'Could not be read just now; these are the last figures read.'));
     var m = d.model;
     var head = el('div', 'ts-head');
     var words = el('div', 'ts-words');

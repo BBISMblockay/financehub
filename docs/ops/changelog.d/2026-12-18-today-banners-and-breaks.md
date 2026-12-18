@@ -24,7 +24,8 @@ column.
 `Promise.all`, so one failing took the whole panel down to "Launches could not
 be read" — the stages are the loop, so the picture is now drawn on them alone,
 and a stage whose records nobody read says so instead of "nothing here needs
-anyone". And a read was tried again only on the words "statement timeout"; a
+anyone". A re-read that failed keeps the last answer rather than emptying the
+panel, and now says that is what those figures are. And a read was tried again only on the words "statement timeout"; a
 dropped, cancelled or network-lost read is now tried once more.
 
 Three mutation patterns in the Today suites had gone stale against main
