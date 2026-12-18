@@ -606,6 +606,30 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await inline.locator('[data-ask]').count(), 0, 'mismatched user or workspace does not restore');
     await inline.close();
 
+    R.test('Beacon scrollback survives reload beyond what the model is sent', () => {});
+    const longer = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
+      cachedCompany: CO, ready: READY, rpc: RPC,
+      edge: { 'silo-chat': { body: { answer: 'New reply.', queries_run: [] } } }
+    });
+    await askIt(longer, 'Initial question');
+    await longer.locator('[data-ask="done"] .tc-beacon-answer').waitFor();
+    await longer.evaluate(() => {
+      const key = Object.keys(sessionStorage).find(k => k.startsWith('silo_beacon_thread_v1:'));
+      const saved = JSON.parse(sessionStorage.getItem(key));
+      saved.history = Array.from({ length: 8 }, (_, i) => ({ role:i % 2 ? 'assistant' : 'user', content:(i % 2 ? 'Old reply ' : 'Old question ') + Math.floor(i / 2) }));
+      sessionStorage.setItem(key, JSON.stringify(saved));
+    });
+    await longer.reload();
+    await until(longer, READY);
+    R.eq(await longer.locator('.tc-ask-thread .tc-ask-turn').count(), 3, 'all four stored exchanges restore, counting the latest separately');
+    R.eq(await longer.locator('.tc-ask-prior-question').first().textContent(), 'Old question 0');
+    await askIt(longer, 'Another question');
+    await longer.getByText('New reply.', { exact: true }).waitFor();
+    const recent = await longer.evaluate(() => window.__EDGE_CALLS__.find(c => c.name === 'silo-chat').body.history);
+    R.eq(recent[0].content, 'Old question 1', 'oldest display-only turn was not sent to the model');
+    R.eq(await longer.locator('.tc-ask-thread .tc-ask-turn').count(), 4);
+    await longer.close();
+
     R.test('Beacon shows the finished answer while its evidence is loading', () => {});
     const progressive = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
       cachedCompany: CO, ready: READY, rpc: RPC, edge: { 'silo-chat': { body: SALES_ANSWER } }
