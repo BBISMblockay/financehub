@@ -2460,7 +2460,11 @@
     mv.appendChild(draftSheet(d && d.action ? d.action : { kind: 'record_write', value: w.action.value || '', subject: w.action.title || '' }));
     var row = el('div', 'tc-row');
     var start = function (inputs) { prepare(offer, inputs).then(render); };
-    if (!d || d.state === 'failed') {
+    if (d && d.state === 'failed' && d.action) {
+      // It failed AFTER a card was approved: it may have run (an unknown or
+      // unrecorded outcome). Never offer a second card for the same move.
+      mv.appendChild(el('div', 'tc-reopened tc-reopened--bad', d.error || 'SILO could not confirm this ran.'));
+    } else if (!d || d.state === 'failed') {
       if (d) mv.appendChild(el('div', 'tc-reopened tc-reopened--bad', 'Not done: ' + d.error));
       var p = primary('Prepare', function () { start(w.action.value ? { value: w.action.value } : {}); });
       p.setAttribute('data-prep-prepare', '');

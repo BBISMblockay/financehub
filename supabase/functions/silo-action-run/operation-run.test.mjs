@@ -39,7 +39,7 @@ const card = (over = {}) => ({
 });
 
 function clients({ row = RPC_ROW, action = card(), runStart = { run_id: RUN, acquired: true, outcome: 'running' },
-  serviceAnswer = { data: { tagged: 1 }, error: null }, record = { id: PRODUCT, company_entity_id: COMPANY } } = {}) {
+  serviceAnswer = { data: { tagged: 1 }, error: null }, record = { id: PRODUCT, company_entity_id: COMPANY }, settleError = null } = {}) {
   const calls = [];
   const inserts = [];
   const make = (isAdmin) => ({
@@ -49,7 +49,7 @@ function clients({ row = RPC_ROW, action = card(), runStart = { run_id: RUN, acq
       if (name === 'silo_actions_enabled') return { data: true, error: null };
       if (name === 'silo_action_approve') return { data: { status: 'approved' }, error: null };
       if (name === 'silo_action_run_start') return { data: runStart, error: null };
-      if (name === 'silo_action_run_settle') return { data: { run_id: RUN }, error: null };
+      if (name === 'silo_action_run_settle') return { data: settleError ? null : { run_id: RUN }, error: settleError };
       if (name === 'active_company_id') return { data: COMPANY, error: null };
       if (name === row?.service_ref) return typeof serviceAnswer === 'function' ? serviceAnswer() : serviceAnswer;
       return { data: null, error: null };
@@ -131,6 +131,20 @@ test('a refusal settles failed; a lost answer settles unknown', async () => {
   s = setup({ serviceAnswer: () => { throw new Error('socket hang up'); } });
   res = await s.handle(request({ action_id: ACTION }));
   assert.equal((await res.json()).status, 'unknown');
+});
+
+test('a call that ran but could not be recorded is never reported done, and is not run again', async () => {
+  for (const answer of [{ data: { tagged: 1 }, error: null }, { data: null, error: { code: '42501', message: 'no' } }]) {
+    const { handle, calls } = setup({ serviceAnswer: answer, settleError: { message: 'connection reset' } });
+    const res = await handle(request({ action_id: ACTION }));
+    const body = await res.json();
+    assert.equal(res.status, 502);
+    assert.equal(body.ok, false);
+    assert.notEqual(body.status, 'done');
+    assert.equal(body.receipt, undefined, 'no receipt that does not exist');
+    assert.equal(body.status, answer.error ? 'unknown' : 'sent_not_recorded');
+    assert.equal(serviceCalls(calls, 'tag_product').length, 1);
+  }
 });
 
 test('a card missing what it was approved with runs nothing', async () => {

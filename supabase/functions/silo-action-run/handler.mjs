@@ -2815,9 +2815,18 @@ async function runOperation({ action, operation, caller, admin, fetchImpl, supab
     p_error: outcome === 'ok' ? null : error,
     p_result: outcome === 'ok' ? { service: `${kind}:${ref}`, answer: receiptOf(answer) } : null,
   });
-  if (settleError) console.error('[silo-action-run] operation settle failed', { action_id: action.id, outcome });
-
   const label = operation.label || action.title || 'That';
+  // NO RECEIPT, NO "DONE". The claim is spent, so a second press cannot run
+  // it again -- which is right -- but a person told "done" here would never
+  // learn that SILO holds no record of it. Say what is known: what the service
+  // answered, and that it was not recorded.
+  if (settleError) {
+    console.error('[silo-action-run] operation settle failed', { action_id: action.id, outcome });
+    return reply({ ok: false, status: outcome === 'ok' ? 'sent_not_recorded' : 'unknown', action_id: action.id, outcome,
+      message: outcome === 'ok'
+        ? `"${label}" ran, but SILO could not record it. It will not run again; check the result before asking again.`
+        : `SILO could not record how "${label}" ended, so it will not run it again. Check before asking again.` }, 502);
+  }
   if (outcome === 'ok') {
     return reply({ ok: true, status: 'done', action_id: action.id, outcome: 'ok',
       receipt: { run_id: started.run_id, service: `${kind}:${ref}` }, message: `${label}: done.` });

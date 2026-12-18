@@ -39,6 +39,8 @@ const MUTATIONS = {
   // Prepare also approves: the person never sees the card before it runs.
   prepautorun: ['/today-canvas.js', "    var start = function (inputs) { prepare(offer, inputs).then(render); };", "    var start = function (inputs) { prepare(offer, inputs).then(function () { return approve(offer); }).then(render); };"],
   // The move is prepared without the value SILO proposed.
+  // A move that may have run is offered again.
+  prepretry: ['/today-canvas.js', "    if (d && d.state === 'failed' && d.action) {", "    if (false) {"],
   prepnovalue: ['/today-canvas.js', "start(w.action.value ? { value: w.action.value } : {});", "start({});"],
   // The switch does not reach the database.
   switchlocal: ['/today-canvas.js', "    var r = on ? await S.db.rpc('silo_delegate_grant_start', { p_days: 14 }) : await S.db.rpc('silo_delegate_grant_stop');", "    var r = null;"],
@@ -194,6 +196,23 @@ const shot = async (page, name) => { if (process.env.TODAY_PREP_SHOTS) {
     R.has(await text(pm, '[data-prep-move] .tc-done-state'), 'K-1 is now In Production');
     R.eq(await pm.locator('[data-prep-move] .tc-reopened--bad').count(), 0, 'no "Not done" for a move that ran');
     await pm.close();
+
+    R.test("a move whose run SILO could not confirm is never offered again", async () => {});
+    const pu = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC, edge: {
+      'silo-action-run': [
+        { body: { ok: true, action: { id: 'act-u', title: 'Move to In Production: K-1', kind: 'record_write', value: 'In Production' } } },
+        { status: 502, body: { ok: false, status: 'sent_not_recorded', message: 'It ran, but SILO could not record it.' } },
+      ] } });
+    await until(pu, () => !!document.querySelector('[data-prep-next] [data-prep-key="w-po"]'));
+    await press(pu, '[data-prep-next] [data-prep-key="w-po"]');
+    await until(pu, () => !!document.querySelector('[data-prep-prepare]'));
+    await press(pu, '[data-prep-prepare]');
+    await until(pu, () => !!document.querySelector('[data-prep-approve]'));
+    await press(pu, '[data-prep-approve]');
+    await until(pu, () => !!document.querySelector('[data-prep-move] .tc-reopened--bad'));
+    R.has(await text(pu, '[data-prep-move] .tc-reopened--bad'), 'could not record');
+    R.eq(await pu.locator('[data-prep-prepare]').count(), 0, 'no second Prepare for a move that may have run');
+    await pu.close();
 
     // ── 2: a quiet Today offers next steps ──────────────────────────
     R.test('back on a quiet Today: one or two next steps, each opening its evidence here', async () => {});
