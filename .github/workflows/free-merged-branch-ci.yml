@@ -36,6 +36,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read # check for an open PR before cancelling anything
   actions: write
 
 concurrency:
