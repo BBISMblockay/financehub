@@ -55,6 +55,7 @@ on:
       - 'supabase/migrations/*connection_expiry_flags.sql'
       - 'supabase/migrations/*mfa_required_per_workspace.sql'
       - 'supabase/migrations/*mfa_status_rpcs_revoke_anon.sql'
+      - 'supabase/migrations/*pre_request_hook_restores_integration_refusals.sql'
       - 'supabase/migrations/*developer_api_integration_access.sql'
       # PR1's half, and the copies of the gate it vendors: a change to only a
       # vendored copy would otherwise leave integration-gate.test.mjs unrun,
@@ -4537,6 +4538,18 @@ jobs:
           for m in access-token-flags no-company-filter platform-open no-threshold-key member-bells negative-days no-grant-generation; do
             if CONN_EXPIRY_MUTATION="$m" node scripts/tests/connection-expiry-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite"; exit 1
+            fi
+          done
+      # One function, several migrations: a later `create or replace` can drop an
+      # earlier migration's refusal in silence, which is how production lost both
+      # developer-API refusals between 2026-12-15 and 2026-12-18.
+      - name: The pre-request hook keeps every refusal, and confines a token first
+        run: |
+          set -u
+          node scripts/tests/pre-request-hook-keeps-every-refusal.test.mjs
+          for m in allow-regression drop-order; do
+            if HOOK_REFUSALS_MUTATION="$m" node scripts/tests/pre-request-hook-keeps-every-refusal.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi
           done
       # Two-step REQUIRED per workspace (20261215010000) on real Postgres: the
