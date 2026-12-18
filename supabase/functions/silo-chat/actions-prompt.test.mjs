@@ -314,11 +314,16 @@ test('Beacon names the page for what it cannot run, and only for what the person
     { suite: 'GL', label: 'Post a journal to QuickBooks', press: 'person_only', page_href: '/v2/accounting-books.html', allowed: false, runnable: false, catalog_state: 'page' },
     { suite: 'Tasks', label: 'Move a task', press: 'person', page_href: '/v2/tasks.html', allowed: true, runnable: true, catalog_state: 'card' },
     { suite: 'Inventory', label: 'Transfer stock', press: 'person', page_href: null, allowed: true, runnable: false, catalog_state: 'new' },
+    // A row exactly as silo_operation_catalog returns read_stock and draft_shipment_receipt.
+    { suite: 'Inventory', label: 'Stock position and runway', press: 'agent', page_href: '/v2/inventory-overview.html', allowed: true, runnable: true, catalog_state: 'tool' },
+    { suite: 'Purchasing', label: 'Draft a delivery against a PO', press: 'agent', page_href: '/v2/shipments.html', allowed: true, runnable: false, catalog_state: 'tool' },
   ]);
   assert.match(out, /Approve a bill for payment -> \/v2\/request_manager\.html \(only the person presses this\)/);
   assert.doesNotMatch(out, /Post a journal/, 'a gate the person does not pass is left out');
   assert.doesNotMatch(out, /Move a task/, 'what runs in place has its own path');
   assert.doesNotMatch(out, /Transfer stock/, 'nothing that has no service yet');
+  assert.doesNotMatch(out, /Stock position/, 'a read Beacon answers is never sent to a page');
+  assert.doesNotMatch(out, /Draft a delivery/, 'a tool path is not page-only work');
   assert.match(out, /Never say SILO cannot do it/);
   assert.equal(buildOperationsSection([]), '', 'no catalog, no section');
 });

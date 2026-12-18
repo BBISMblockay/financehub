@@ -162,7 +162,10 @@ export function buildActionsSection({ capabilities = [], recent = [], examples =
  *  @returns {string} */
 export function buildOperationsSection(rows = []) {
   const list = (Array.isArray(rows) ? rows : [])
-    .filter((r) => r && r.allowed === true && r.runnable !== true && clean(r.page_href, 200) && r.catalog_state !== 'new');
+    // Only what is genuinely page-only. A 'tool' row is done through a tool
+    // (Beacon's own reads, an MCP tool, a background job): never tell Beacon
+    // to send someone to a page for a read it already answers (review of #1850).
+    .filter((r) => r && r.allowed === true && r.runnable !== true && clean(r.page_href, 200) && r.catalog_state === 'page');
   if (!list.length) return '';
   const bySuite = new Map();
   for (const r of list) {

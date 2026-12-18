@@ -16,6 +16,7 @@
 //   gateignored      the canvas read reports every row allowed, gate or not
 //   safeguardactive  a row that still owes a safeguard may be switched on
 //   safeguardrun     the canvas read calls a row with a safeguard owed runnable
+//   readsnotrun      a read Beacon answers is reported as not runnable
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -29,7 +30,7 @@ const MIGRATION = new URL('supabase/migrations/20261219010000_silo_operation_cat
 const VERIFY = new URL('supabase/verify_v2_schema.d/silo_operation_catalog.sql', ROOT);
 
 const MUT = process.env.SILO_OPERATION_CATALOG_MUTATION || '';
-const MUTS = ['declaredactive', 'agentmoney', 'agentwrites', 'broadgate', 'gatetypo', 'moneynogate', 'listnogrant', 'gateignored', 'safeguardactive', 'safeguardrun'];
+const MUTS = ['declaredactive', 'agentmoney', 'agentwrites', 'broadgate', 'gatetypo', 'moneynogate', 'listnogrant', 'gateignored', 'safeguardactive', 'safeguardrun', 'readsnotrun'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 function mutate(sql) {
   const swap = (from, to) => {
@@ -45,6 +46,7 @@ function mutate(sql) {
   if (MUT === 'listnogrant') swap("     and exists (select 1 from public.silo_api_grant())\n", '');
   if (MUT === 'safeguardactive') swap('check (not active or cardinality(safeguards) = 0)', 'check (true)');
   if (MUT === 'safeguardrun') swap("and cardinality(r.safeguards) = 0;", ';');
+  if (MUT === 'readsnotrun') swap(" or (r.catalog_state = 'tool' and r.service_kind = 'read'))", ')');
   if (MUT === 'gateignored') swap("      execute format('select coalesce(public.%I(), false)', r.gate) into v_ok;", '      v_ok := true;');
   return sql;
 }
@@ -177,6 +179,12 @@ test('the canvas read judges each gate as the caller', async () => {
   assert.equal(theirs.approve_payment_request, false, 'someone without it may not');
   assert.equal(theirs.post_journal, false);
   assert.equal(theirs.read_stock, true, 'a row with no gate is judged on its record');
+  await as(U2);
+  const reads = Object.fromEntries((await all("select capability, runnable from public.silo_operation_catalog('canvas')")).map((r) => [r.capability, r.runnable]));
+  assert.equal(reads.read_stock, true, 'a read Beacon answers runs in place (review of #1850)');
+  assert.equal(reads.ask_question, true);
+  assert.equal(reads.draft_shipment_receipt, false, 'an MCP-only tool does not run on the canvas');
+  assert.equal(reads.approve_payment_request, false);
   assert.equal(theirs.set_po_status, true);
   assert.ok(await refused("select * from public.silo_operation_catalog('everywhere')"), 'unknown surface refused');
   await as(null);
