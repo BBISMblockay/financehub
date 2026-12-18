@@ -3101,6 +3101,10 @@
     var title = (ASK().split(a.res.answer).lead || a.q).slice(0, 120);
     var date = S.preview && window.SiloReportDateFreeze
       ? window.SiloReportDateFreeze.forAutoSave([sql], a.q) : { plan: null, fixed: false };
+    if (date.plan && !/^\d{4}-\d{2}-\d{2}$/.test(date.plan.parameters[0].default)) {
+      // A rolling report title must not carry yesterday's literal date range.
+      title = a.q.slice(0, 120);
+    }
     var report = {
       title: title, question: a.q, answer: a.res.answer.slice(0, 20000),
       queries_run: date.plan ? date.plan.queries : [sql],
