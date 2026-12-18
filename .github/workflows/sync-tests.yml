@@ -4547,7 +4547,7 @@ jobs:
         run: |
           set -u
           node scripts/tests/pre-request-hook-keeps-every-refusal.test.mjs
-          for m in allow-regression drop-order integration-early-return; do
+          for m in allow-regression drop-order integration-early-return late-early-return; do
             if HOOK_REFUSALS_MUTATION="$m" node scripts/tests/pre-request-hook-keeps-every-refusal.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
             fi

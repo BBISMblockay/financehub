@@ -28,7 +28,11 @@ its own — it asks whether the GRANT was consented at `aal2` — so returning e
 refusals would skip a refusal 20261020030000's hook applied by falling through, which would be a
 quieter version of the same regression. `mfa_enrollment_overdue()` is person-only by construction
 (it begins `auth.uid() is not null`), so a token reaches it and it answers false; no special case is
-needed. Raised in review cycle 1 and pinned by a third mutation.
+needed. Raised in review cycle 1 and pinned by two more mutations. The first version of that pin read the
+migration's own comment rather than its code — `mfa_session_satisfied` is named in the comment
+above the call — so a `return;` placed between the allowed-path block and the executable call
+slipped past it. Cycle 2 caught that; every predicate now strips `--` comments first and looks for
+the executable `if not public.mfa_session_satisfied()`.
 
 `scripts/tests/pre-request-hook-keeps-every-refusal.test.mjs` is the guard for the class, not the
 instance: it reads every migration that defines the hook, in version order, and fails when the

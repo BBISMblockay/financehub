@@ -13,7 +13,8 @@
 // one. Source-level on purpose: the fault is in what the newest migration says,
 // and asking production would only report it after the merge that caused it.
 //
-// Mutations: HOOK_REFUSALS_MUTATION=drop-order | allow-regression | integration-early-return
+// Mutations: HOOK_REFUSALS_MUTATION=drop-order | allow-regression
+//   | integration-early-return | late-early-return
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 
@@ -54,6 +55,29 @@ test('more than one migration defines the hook, which is why this test exists', 
 
 const newest = defining[defining.length - 1];
 
+// Every predicate below reads CODE, never prose: `mfa_session_satisfied` is
+// named in the migration's own comment above the call, and matching that
+// comment is what made the first version of this test miss a `return;` sitting
+// between the allowed-path block and the executable call. Raised as P2 in
+// review cycle 2 and pinned by the late-early-return mutation.
+const uncommented = (sql) => sql.split('\n').map((l) => {
+  const i = l.indexOf('--');
+  return i === -1 ? l : l.slice(0, i);
+}).join('\n');
+
+// The person-only path list is a legitimate early return: an integration never
+// reaches it, because silo_api_path_allowed() refuses those three paths first,
+// which is what the ordering check above pins. So it is cut out before the gap
+// is judged -- everything else between the two is a skip.
+const withoutPathList = (code) => {
+  const open = code.indexOf('if v_path in (');
+  if (open === -1) return code;
+  const close = code.indexOf('end if;', open);
+  assert.notEqual(close, -1, 'the allowed-path block is not closed');
+  return code.slice(0, open) + code.slice(close + 'end if;'.length);
+};
+
+
 test('the newest definition carries every refusal any earlier one introduced', () => {
   let body = newest.body;
   if (MUT === 'allow-regression') body = body.replaceAll('integration_revoked', 'x_removed');
@@ -67,7 +91,7 @@ test('the newest definition carries every refusal any earlier one introduced', (
 });
 
 test('the integration block runs before any early return', () => {
-  let body = newest.body;
+  let body = uncommented(newest.body);
   if (MUT === 'drop-order') {
     // Put the always-reachable path list first, which is the 20261215010000
     // shape: the early return then runs before anything confines a token.
@@ -86,29 +110,31 @@ test('the integration block runs before any early return', () => {
 });
 
 test('an integration still reaches mfa_session_satisfied(), which judges it too', () => {
-  let body = newest.body;
+  let code = uncommented(newest.body);
+  const CALL = 'if not public.mfa_session_satisfied()';
   if (MUT === 'integration-early-return') {
-    // The shape a reader reaches for: "a token is not a person mid-login, so
-    // skip the two-step rules". mfa_session_satisfied() has an integration
-    // branch of its own -- it asks whether the GRANT was consented at aal2 --
-    // so an early return here drops a refusal 20261020030000 applied by
-    // falling through.
-    const i = body.indexOf('silo_api_is_integration');
-    const close = body.indexOf('end if;', body.lastIndexOf('end if;', body.indexOf('if v_path in (')));
-    body = body.slice(0, close) + 'end if;\n    return;\n  end if;' + body.slice(close + 'end if;'.length);
+    // "A token is not a person mid-login, so skip the two-step rules" -- the
+    // shape a reader reaches for. mfa_session_satisfied() has an integration
+    // branch of its own, asking whether the GRANT was consented at aal2, so a
+    // return here drops a refusal 20261020030000 applied by falling through.
+    const close = code.indexOf('end if;', code.lastIndexOf('end if;', code.indexOf('if v_path in (')));
+    code = code.slice(0, close) + 'end if;\n    return;\n  end if;' + code.slice(close + 'end if;'.length);
   }
-  const integration = body.indexOf('silo_api_is_integration');
-  const satisfied = body.indexOf('mfa_session_satisfied');
-  assert.notEqual(satisfied, -1, 'the two-step session check is gone');
-  const between = body.slice(integration, satisfied);
-  // Count only a `return` that is not inside the person-only path list, which
-  // an integration can never reach: silo_api_path_allowed() refuses those paths
-  // before it, which is what the ordering check above is for.
-  const pathList = between.indexOf('if v_path in (');
-  const beforePathList = pathList === -1 ? between : between.slice(0, pathList);
-  assert.ok(!/\breturn\s*;/.test(beforePathList),
-    'an early return between the integration block and mfa_session_satisfied() skips the aal2 '
-    + 'consent refusal that function applies to an integration grant');
+  if (MUT === 'late-early-return') {
+    // The same skip, one block further down: after the allowed-path list and
+    // immediately before the call. The first version of this test passed it.
+    const i = code.indexOf(CALL);
+    code = code.slice(0, i) + 'return;\n\n  ' + code.slice(i);
+  }
+  const integration = code.indexOf('silo_api_is_integration');
+  const satisfied = code.indexOf(CALL);
+  assert.notEqual(integration, -1, 'the integration block is gone');
+  assert.notEqual(satisfied, -1, `the executable \`${CALL}\` is gone`);
+  const gap = withoutPathList(code.slice(integration, satisfied));
+  assert.ok(!/\breturn\s*;/.test(gap),
+    'a return between the integration block and mfa_session_satisfied() skips the aal2 consent '
+    + 'refusal that function applies to an integration grant: '
+    + JSON.stringify(gap.split('\n').filter((l) => /\breturn\s*;/.test(l))));
 });
 
 console.log(`${passed} pre-request hook refusal checks passed (newest definition: ${newest.file})`);
