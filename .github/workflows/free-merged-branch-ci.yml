@@ -20,7 +20,15 @@
 #     branch, whose checks those runs are.
 #   * It runs main's copy of the script, never the pull request's: this job
 #     holds `actions: write`, and a branch that edited the script must not get
-#     that edit executed with it the moment the branch closes.
+#     that edit executed with it the moment the branch closes. Note what that
+#     does NOT cover: for a `pull_request` event GitHub runs the YAML from the
+#     head, so a branch editing THIS FILE still runs its own version of the
+#     step. That is bounded by push access -- a fork is refused below and
+#     cannot hold `actions: write` anyway -- not by the pinned checkout.
+#
+# Known limit: this job takes a runner from the very pool it is draining, so
+# when the backlog is worst it is served last. It shortens the next merge's
+# wait rather than its own.
 #
 # A pull request CLOSED without merging gets the same treatment on purpose:
 # nobody is waiting on CI for work that was abandoned.
@@ -35,8 +43,10 @@ permissions:
   actions: write
 
 concurrency:
-  # Keyed on the BRANCH, not the pull request: two pull requests on one head
-  # branch closing together would otherwise each cancel the other's run.
+  # Keyed on the BRANCH, not the pull request, so two pull requests on one head
+  # branch close one after the other: the first does the whole cleanup and the
+  # second finds nothing. (Serialising is all a group does; the script is what
+  # spares a sibling, by leaving this workflow's own runs alone.)
   group: free-merged-branch-ci-${{ github.event.pull_request.head.ref }}
   cancel-in-progress: false
 
@@ -59,4 +69,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           BRANCH: ${{ github.event.pull_request.head.ref }}
           GITHUB_REPOSITORY: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          SELF_WORKFLOW: ${{ github.workflow }}
         run: node scripts/cancel-branch-ci.mjs

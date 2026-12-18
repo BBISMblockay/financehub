@@ -138,6 +138,10 @@ on:
       # workflow as source, so a change to either must run these tests.
       - 'scripts/reconcile-integrations.mjs'
       - '.github/workflows/reconcile-integrations.yml'
+      # The one file whose mistakes are spent with `actions: write`: a change
+      # to it must run its own suite.
+      - 'scripts/cancel-branch-ci.mjs'
+      - '.github/workflows/free-merged-branch-ci.yml'
       - 'v2/integrations.html'
       # The pages customer-readiness-ui.test.mjs reads: a change to any of
       # them can break it, and it is only a guard if it runs on that change.

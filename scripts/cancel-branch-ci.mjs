@@ -19,8 +19,11 @@
  * Run: GH_TOKEN=... BRANCH=... GITHUB_REPOSITORY=owner/repo node scripts/cancel-branch-ci.mjs
  */
 
-/** A run is still spending a slot while it is in any of these states. */
-const LIVE = new Set(['queued', 'in_progress', 'waiting', 'pending', 'requested', 'action_required']);
+/* A run is still spending a slot, or still owed one, in any of these states.
+ * Every one of them is also asked of the API below: a state the fetch never
+ * asks for is a state this can never cancel, however well the filter reads. */
+const LIVE = ['queued', 'in_progress', 'waiting', 'pending', 'requested', 'action_required'];
+const IS_LIVE = new Set(LIVE);
 
 /* Only CI this branch's own commits started. A `workflow_dispatch` or
  * `repository_dispatch` run is someone's deliberate act -- a backfill, a probe,
@@ -29,13 +32,18 @@ const OURS = new Set(['push', 'pull_request', 'pull_request_target', 'merge_grou
 
 /**
  * The runs worth cancelling. Pure, so the choice is testable without GitHub:
- * this branch's own live CI, never a hand-started run, never this very run.
+ * this branch's own live CI, never a hand-started run, never this very run,
+ * never a sibling copy of this same cleanup, and NEVER the default branch --
+ * that last guard lives here and not only in the workflow's `if`, because the
+ * next caller of this function will not have the workflow's guard.
  */
-export function cancellable(runs, { branch, selfRunId }) {
+export function cancellable(runs, { branch, selfRunId, selfWorkflow, defaultBranch = 'main' }) {
   const self = String(selfRunId || '');
+  if (!branch || branch === defaultBranch) return [];
   return (Array.isArray(runs) ? runs : [])
-    .filter((r) => r && r.head_branch === branch && LIVE.has(String(r.status))
-      && OURS.has(String(r.event)) && String(r.id) !== self)
+    .filter((r) => r && r.head_branch === branch && IS_LIVE.has(String(r.status))
+      && OURS.has(String(r.event)) && String(r.id) !== self
+      && !(selfWorkflow && r.name === selfWorkflow))
     .map((r) => ({ id: r.id, name: r.name, status: r.status, event: r.event }));
 }
 
@@ -58,21 +66,26 @@ async function main() {
   const owner = repo.split('/')[0];
 
   // Another pull request open on the same branch is still being reviewed, and
-  // these runs are ITS checks. Leave them alone.
-  const open = await call(`/repos/${repo}/pulls?state=open&head=${encodeURIComponent(owner + ':' + branch)}&per_page=10`);
-  if (open.ok) {
-    const prs = await open.json();
-    if (Array.isArray(prs) && prs.length) {
-      console.log(`${branch} still has ${prs.length} open pull request(s); leaving its runs alone.`);
-      return;
-    }
+  // these runs are ITS checks. Leave them alone. This FAILS CLOSED: if the
+  // question cannot be answered, nothing is cancelled, because the cost of
+  // guessing wrong is somebody's checks.
+  const open = await call(`/repos/${repo}/pulls?state=open&head=${encodeURIComponent(owner + ':' + branch)}&per_page=20`);
+  if (!open.ok) throw new Error(`could not ask whether ${branch} has another open pull request: ${open.status}`);
+  const prs = await open.json();
+  // REST can still report the pull request that just closed as open, so its own
+  // number is excluded the same way this run's own id is.
+  const closing = String(process.env.PR_NUMBER || '');
+  const others = (Array.isArray(prs) ? prs : []).filter((pr) => String(pr && pr.number) !== closing);
+  if (others.length) {
+    console.log(`${branch} still has ${others.length} open pull request(s); leaving its runs alone.`);
+    return;
   }
 
   // Ask the server for the live runs only. The newest 100 runs of a busy branch
   // are mostly COMPLETED, so an unfiltered page can miss the queued ones that
   // have been holding a slot longest -- which are the whole point.
   const runs = [];
-  for (const status of ['queued', 'in_progress']) {
+  for (const status of LIVE) {
     for (let page = 1; page <= 5; page += 1) {
       const res = await call(`/repos/${repo}/actions/runs`
         + `?branch=${encodeURIComponent(branch)}&status=${status}&per_page=100&page=${page}`);
@@ -84,7 +97,12 @@ async function main() {
     }
   }
 
-  const list = cancellable(runs, { branch, selfRunId: process.env.GITHUB_RUN_ID });
+  const list = cancellable(runs, {
+    branch,
+    selfRunId: process.env.GITHUB_RUN_ID,
+    selfWorkflow: process.env.SELF_WORKFLOW,
+    defaultBranch: process.env.DEFAULT_BRANCH || 'main',
+  });
   if (!list.length) {
     console.log(`Nothing of this branch's own CI is in flight for ${branch}.`);
     return;

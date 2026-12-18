@@ -36,9 +36,19 @@ test('a run somebody started by hand is never cancelled', () => {
   { branch: 'feature', selfRunId: 0 }), []);
 });
 
-test('main is never cleared by another branch closing', () => {
-  const ids = cancellable(runs, { branch: 'main', selfRunId: 7 }).map((r) => r.id);
-  assert.deepEqual(ids, [4], 'a closed PR targeting main must not cancel main\'s own runs');
+test('the default branch is refused outright, whatever it is called', () => {
+  assert.deepEqual(cancellable(runs, { branch: 'main', selfRunId: 7 }), [],
+    "main's own runs, auto-apply included, are never this job's to cancel");
+  assert.deepEqual(cancellable(runs, { branch: 'feature', selfRunId: 7, defaultBranch: 'feature' }), [],
+    'the guard follows the repository\'s default branch, not the word "main"');
+  assert.deepEqual(cancellable(runs, { branch: '', selfRunId: 7 }), [],
+    'a branch nobody named cancels nothing');
+});
+
+test('a sibling copy of this same cleanup is left to finish', () => {
+  const ids = cancellable(runs, { branch: 'feature', selfRunId: 999, selfWorkflow: 'Free merged branch CI' })
+    .map((r) => r.id);
+  assert.deepEqual(ids, [1, 2, 6], 'two pull requests on one branch must not cancel each other\'s cleanup');
 });
 
 test('a branch with nothing in flight asks for nothing', () => {
