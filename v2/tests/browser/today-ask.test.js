@@ -40,7 +40,7 @@ const { createReporter } = require('../lib/assert');
 const R = createReporter('today-ask');
 
 const MUTATIONS = {
-  mapescape: ['/today-canvas.js', '      if (mapDialog && mapDialog.open) return;\n', ''],
+  mapescape: ['/today-canvas.js', "      if ((mapDialog && mapDialog.open) || (beaconTools && beaconTools.dialog.open) || document.querySelector('#tc-workflows-dialog[open], .tc-tracker-dialog[open]')) return;", "      if ((beaconTools && beaconTools.dialog.open) || document.querySelector('#tc-workflows-dialog[open], .tc-tracker-dialog[open]')) return;"],
   // The open story put after the hand-offs, where the cap can cut it.
   openlast: ['/today-canvas.js', "    if (!out.length) return '';", "    out.push(out.shift());\n    if (!out.length) return '';"],
   // The question sent bare, without what Today shows.
@@ -750,6 +750,17 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     const row=(await inserts(tracker,'beacon_private_trackers'))[0];
     R.eq(row.items[0].item,'Confirm sample date');
     R.eq(row.company_entity_id,CO.id);
+    await editor.getByText('Saved privately. Reopen it anytime from Workflows.').waitFor();
+    await editor.getByRole('button',{name:'Close',exact:true}).click();
+    await tracker.evaluate(saved => {
+      // The harness logs inserts but does not mutate fixtures. Serve the
+      // persisted row on reopen without pretending to exercise DB RLS.
+      window.__FIXTURE_TABLES__.beacon_private_trackers = [{...saved,updated_at:'2026-12-18T03:20:00Z'}];
+    }, row);
+    await tracker.getByRole('button',{name:'Workflows',exact:true}).click();
+    await tracker.getByRole('button',{name:'Vendor follow-up',exact:true}).click();
+    const reopened=tracker.getByRole('dialog',{name:'Private canvas tracker'});
+    R.eq(await reopened.getByRole('textbox',{name:'Item',exact:true}).inputValue(),'Confirm sample date');
     await tracker.close();
 
     // ── 11: phone ──────────────────────────────────────────────────────

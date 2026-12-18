@@ -1134,15 +1134,16 @@ test('prompt sizes', () => {
   assert(sizes.CONCEPT < 8900, `concept prompt regrew to ${sizes.CONCEPT} words`);
 });
 
-console.log(`\n${run - failures}/${run} passed`);
-process.exit(failures ? 1 : 0);
-
 test('broad paid-performance questions bring SILO order-side attribution into scope', () => {
   const messages = [user('meta performance past60 days')];
-  eq(pick(messages), ['marketing'], 'ordinary wording selects marketing');
-  has(MARKETING_GUIDANCE, 'shopify_attribution_days', 'coverage first');
-  has(MARKETING_GUIDANCE, 'silo_attribution_ledger_v', 'native credit source');
-  has(MARKETING_GUIDANCE, 'Never add the same order across four windows', 'deduplication rule');
-  has(MARKETING_GUIDANCE, 'code-only redemptions do not prove an observed path', 'journey evidence');
-  has(MARKETING_GUIDANCE, 'do not label today complete', 'complete-day window');
+  const { guidance, text } = assemble(messages);
+  eq(guidance, ['marketing'], 'ordinary wording selects marketing');
+  has(text, 'shopify_attribution_days', 'coverage first');
+  has(text, 'silo_attribution_ledger_v', 'native credit source');
+  has(text, 'Never add the same order across four windows', 'deduplication rule');
+  has(text, 'code-only redemptions do not prove an observed path', 'journey evidence');
+  has(text, 'do not label today complete', 'complete-day window');
 });
+
+console.log(`\n${run - failures}/${run} passed`);
+process.exit(failures ? 1 : 0);
