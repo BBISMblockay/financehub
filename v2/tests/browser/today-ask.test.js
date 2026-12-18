@@ -995,7 +995,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       ...BASE(), silo_today_checks:[], silo_area_handoffs:[]
     },{cachedCompany:CO,ready:()=>!!document.querySelector('.tc-cmd input'),rpc:RPC});
     await askIt(empty,'What can you build?');
-    const emptyChoices=empty.getByRole('region',{name:'Reviewable actions',exact:true});
+    const emptyChoices=empty.getByRole('region',{name:'What SILO can do',exact:true});
     await emptyChoices.getByRole('button',{name:'Start a private tracker',exact:true}).waitFor();
     R.eq(await emptyChoices.getByRole('button',{name:/^Review:/}).count(),0);
     // This page is opened with no edge stubs at all, so the recorder is never

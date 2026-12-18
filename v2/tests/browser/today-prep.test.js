@@ -27,13 +27,21 @@ const R = createReporter('today-prep');
 
 const MUTATIONS = {
   // Prepared work never leads, even unseen.
-  nolead: ['/today-canvas.js', "    if (fresh && S.mode === 'story' && !S.cur) go('prep', fresh.id);\n", ''],
+  nolead: ['/today-canvas.js', "    if (fresh && !S.preview && S.mode === 'story' && !S.cur) go('prep', fresh.id);\n", ''],
   // It leads on every visit.
   alwayslead: ['/today-canvas.js', "return new Date(w.created_at).getTime() > seen; })[0];", "return true; })[0];"],
   // The quiet page offers nothing.
   nonext: ['/today-canvas.js', "      if (nx) node.appendChild(nx);\n", ''],
   // A move is drawn whatever was stored.
-  anymove: ['/today-canvas.js', "    if (w.action && w.action.capability) {", "    if (true) { w.action = w.action || {};"],
+  anymove: ['/today-canvas.js', "    if (w.action && w.action.capability) box.appendChild(prepMove(w));", "    w.action = w.action || { capability: 'set_po_status' }; box.appendChild(prepMove(w));"],
+  // SILO's move does not go to the card path when pressed.
+  prepnorun: ['/today-canvas.js', "    var start = function (inputs) { prepare(offer, inputs).then(render); };", "    var start = function () {};"],
+  // Prepare also approves: the person never sees the card before it runs.
+  prepautorun: ['/today-canvas.js', "    var start = function (inputs) { prepare(offer, inputs).then(render); };", "    var start = function (inputs) { prepare(offer, inputs).then(function () { return approve(offer); }).then(render); };"],
+  // The move is prepared without the value SILO proposed.
+  // A move that may have run is offered again.
+  prepretry: ['/today-canvas.js', "    if (d && d.state === 'failed' && d.action) {", "    if (false) {"],
+  prepnovalue: ['/today-canvas.js', "start(w.action.value ? { value: w.action.value } : {});", "start({});"],
   // The switch does not reach the database.
   switchlocal: ['/today-canvas.js', "    var r = on ? await S.db.rpc('silo_delegate_grant_start', { p_days: 14 }) : await S.db.rpc('silo_delegate_grant_stop');", "    var r = null;"],
   // What SILO read is not shown.
@@ -157,11 +165,54 @@ const shot = async (page, name) => { if (process.env.TODAY_PREP_SHOTS) {
     R.has(await text(page, '[data-prep-focus] table'), 'Sent to Factory', 'the rows themselves');
     R.eq(await page.locator('[data-prep-move="set_po_status"]').count(), 1, 'the move SILO has');
     R.has(await text(page, '[data-prep-move]'), 'In Production');
-    const href = await page.$eval('[data-prep-focus] [data-primary]', (a) => a.getAttribute('href'));
+    const href = await page.$eval('[data-prep-focus] a[data-primary]', (a) => a.getAttribute('href'));
     R.eq(href, '/v2/po-builder.html?po_id=' + PO, 'the record, by id');
-    R.eq(await page.$eval('[data-prep-focus] [data-primary]', (a) => a.target), '_blank', 'in a new tab; the work stays here');
+    R.eq(await page.$eval('[data-prep-focus] a[data-primary]', (a) => a.target), '_blank', 'in a new tab; the work stays here');
     R.eq((await page.evaluate(() => (window.__QUERIES__ || []).filter((q) => ['insert','update','upsert','delete'].includes(q._op) || /^rpc:silo_(delegate|bg)_/.test(q.table)))).length, 0, 'nothing written on open');
     await shot(page, 'lead');
+
+    // ── 1b: SILO's move runs on the card path, pressed by the person ──
+    R.test("SILO's move: Prepare asks for a card, Approve runs it as the person; nothing runs on its own", async () => {});
+    const pm = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC, edge: {
+      'silo-action-run': [
+        { body: { ok: true, action: { id: 'act-p', title: 'Move to In Production: K-1', kind: 'record_write', value: 'In Production', value_label: 'In Production' } } },
+        { body: { ok: true, status: 'done', message: 'K-1 is now In Production' } },
+      ] } });
+    // Seen once already (above), so it is opened from the quiet page's step.
+    await until(pm, () => !!document.querySelector('[data-prep-next] [data-prep-key="w-po"]'));
+    await press(pm, '[data-prep-next] [data-prep-key="w-po"]');
+    await until(pm, () => !!document.querySelector('[data-prep-prepare]'));
+    const edgeCalls = () => pm.evaluate(() => (window.__EDGE_CALLS__ || []).map((c) => c.body));
+    R.eq((await edgeCalls()).length, 0, 'nothing asked on open');
+    await press(pm, '[data-prep-prepare]');
+    await until(pm, () => !!document.querySelector('[data-prep-approve]'));
+    let moveCalls = await edgeCalls();
+    R.eq(moveCalls.length, 1, 'Prepare drafts and stops: the person sees the card first');
+    R.eq(JSON.stringify(moveCalls[0]), JSON.stringify({ mode: 'draft', capability: 'set_po_status', target: PO, inputs: { value: 'In Production' } }), 'the same draft call every card makes');
+    await press(pm, '[data-prep-approve]');
+    await until(pm, () => !!document.querySelector('[data-prep-move] .tc-done-state'));
+    moveCalls = await edgeCalls();
+    R.eq(JSON.stringify(moveCalls[1]), JSON.stringify({ action_id: 'act-p' }), 'Approve runs THAT card');
+    R.has(await text(pm, '[data-prep-move] .tc-done-state'), 'K-1 is now In Production');
+    R.eq(await pm.locator('[data-prep-move] .tc-reopened--bad').count(), 0, 'no "Not done" for a move that ran');
+    await pm.close();
+
+    R.test("a move whose run SILO could not confirm is never offered again", async () => {});
+    const pu = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC, edge: {
+      'silo-action-run': [
+        { body: { ok: true, action: { id: 'act-u', title: 'Move to In Production: K-1', kind: 'record_write', value: 'In Production' } } },
+        { status: 502, body: { ok: false, status: 'sent_not_recorded', message: 'It ran, but SILO could not record it.' } },
+      ] } });
+    await until(pu, () => !!document.querySelector('[data-prep-next] [data-prep-key="w-po"]'));
+    await press(pu, '[data-prep-next] [data-prep-key="w-po"]');
+    await until(pu, () => !!document.querySelector('[data-prep-prepare]'));
+    await press(pu, '[data-prep-prepare]');
+    await until(pu, () => !!document.querySelector('[data-prep-approve]'));
+    await press(pu, '[data-prep-approve]');
+    await until(pu, () => !!document.querySelector('[data-prep-move] .tc-reopened--bad'));
+    R.has(await text(pu, '[data-prep-move] .tc-reopened--bad'), 'could not record');
+    R.eq(await pu.locator('[data-prep-prepare]').count(), 0, 'no second Prepare for a move that may have run');
+    await pu.close();
 
     // ── 2: a quiet Today offers next steps ──────────────────────────
     R.test('back on a quiet Today: one or two next steps, each opening its evidence here', async () => {});
@@ -173,7 +224,7 @@ const shot = async (page, name) => { if (process.env.TODAY_PREP_SHOTS) {
     await press(page, '[data-prep-next] [data-prep-key="w-task"]');
     await until(page, () => (document.querySelector('[data-prep-focus]') || {}).getAttribute && document.querySelector('[data-prep-focus]').getAttribute('data-prep-focus') === 'w-task');
     R.eq(await page.locator('[data-prep-move]').count(), 0, 'no move where SILO has none');
-    R.eq(await page.$eval('[data-prep-focus] [data-primary]', (a) => a.getAttribute('href')), '/v2/tasks.html?task=' + TASK);
+    R.eq(await page.$eval('[data-prep-focus] a[data-primary]', (a) => a.getAttribute('href')), '/v2/tasks.html?task=' + TASK);
     await page.close();
 
     // ── 3: seen once ─────────────────────────────────────────────────

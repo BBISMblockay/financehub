@@ -88,7 +88,7 @@ const MUTATIONS = {
   noheight: ['/today-canvas.js', "    wrap.style.height = Math.max(600, window.innerHeight - top) + 'px';", "    wrap.style.height = '';"],
   focusclip: ['/today-canvas.css', 'align-self: stretch; min-height: 0; max-height: 100%; overflow-y: auto;', 'align-self: start;'],
   flushleft: ['/today-canvas.css', '  padding: 0 clamp(16px, 3vw, 40px);', '  padding: 0;'],
-  nokeys: ['/today-canvas.js', "      if (ev.key === 'ArrowRight' && S.mode === 'story') step(1);", ''],
+  nokeys: ['/today-canvas.js', "      if (ev.key === 'ArrowRight' && S.mode === 'story' && !beaconLanding()) step(1);", ''],
   // ── live ──
   livenosub: ['/today-canvas.js', '    await refresh();\n    subscribeLive();', '    await refresh();'],
   liveclaimslive: ['/today-canvas.js', "          S.live = status === 'SUBSCRIBED';", '          S.live = true;'],

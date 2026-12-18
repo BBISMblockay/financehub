@@ -1188,7 +1188,8 @@
     // Done is not the end: the story it was about is now watched. The action
     // HAS run, so a watch that cannot be saved is said separately and never
     // turns the card back into "Not done" -- that would invite a second send.
-    try {
+    // A prepared move has no story to watch: its outcome is the record itself.
+    if (offer.entry) try {
       await mark(offer.entry, 'watch', (d.action.title || verb(offer.cap)) + ' · ' + (offer.rec.label || offer.rec.key), d.action.id);
     } catch (e) {
       d.watchError = 'Done, but SILO could not start watching the outcome.';
@@ -2443,6 +2444,58 @@
     var h = src && src.open_href ? String(src.open_href).replace('{{id}}', encodeURIComponent(w.record_id)) : null;
     return h && hrefOk(h) ? h : null;
   }
+  /* SILO'S MOVE runs on the same card path as every other press: Prepare asks
+   * silo-action-run for a card, Approve approves and runs it as this person.
+   * The background prepares; it never approves. */
+  function prepOffer(w) {
+    return { key: 'prep:' + w.id, cap: { capability: w.action.capability },
+      rec: { key: w.action.target_id || w.record_id, type: w.source_key, label: w.headline } };
+  }
+  function prepMove(w) {
+    var offer = prepOffer(w);
+    var d = S.drafts[offer.key];
+    var mv = el('div', 'tc-prep-move');
+    mv.setAttribute('data-prep-move', w.action.capability);
+    mv.appendChild(el('div', 'tc-prep-who bcn-mono', "SILO'S MOVE"));
+    mv.appendChild(draftSheet(d && d.action ? d.action : { kind: 'record_write', value: w.action.value || '', subject: w.action.title || '' }));
+    var row = el('div', 'tc-row');
+    var start = function (inputs) { prepare(offer, inputs).then(render); };
+    if (d && d.state === 'failed' && d.action) {
+      // It failed AFTER a card was approved: it may have run (an unknown or
+      // unrecorded outcome). Never offer a second card for the same move.
+      mv.appendChild(el('div', 'tc-reopened tc-reopened--bad', d.error || 'SILO could not confirm this ran.'));
+    } else if (!d || d.state === 'failed') {
+      if (d) mv.appendChild(el('div', 'tc-reopened tc-reopened--bad', 'Not done: ' + d.error));
+      var p = primary('Prepare', function () { start(w.action.value ? { value: w.action.value } : {}); });
+      p.setAttribute('data-prep-prepare', '');
+      row.appendChild(p);
+    } else if (d.state === 'ready') {
+      var a = primary(d.action.to && d.action.via ? 'Send from ' + d.action.via : 'Approve', function () { approve(offer).then(render); });
+      a.setAttribute('data-prep-approve', '');
+      row.appendChild(a);
+    } else if (d.state === 'preparing' || d.state === 'running') {
+      row.appendChild(el('span', 'tc-spin'));
+      row.appendChild(el('span', 'tc-shimmer', d.state === 'preparing' ? 'SILO is drafting…' : 'Carrying it out…'));
+    } else if (d.state === 'needs') {
+      mv.appendChild(el('p', null, (d.needs && d.needs.question) || 'SILO needs one answer.'));
+      ((d.needs && (d.needs.choices || d.needs.options)) || []).slice(0, 8).forEach(function (opt) {
+        var label = typeof opt === 'string' ? opt : (opt.label || opt.value);
+        var value = typeof opt === 'string' ? opt : (opt.value || opt.label);
+        var b = el('button', 'bcn-btn', label);
+        b.type = 'button';
+        b.addEventListener('click', function () {
+          var inputs = Object.assign({}, d.inputs || {});
+          inputs[(d.needs && (d.needs.key || d.needs.name)) || 'value'] = value;
+          start(inputs);
+        });
+        row.appendChild(b);
+      });
+    } else {
+      mv.appendChild(el('div', d.state === 'done' ? 'tc-done-state' : 'tc-reopened', (d.state === 'done' ? '✓ ' : '') + (d.message || (d.state === 'done' ? 'Done.' : d.state))));
+    }
+    mv.appendChild(row);
+    return mv;
+  }
   function clip(t, n) { t = String(t || ''); return t.length > n ? t.slice(0, n - 1) + '…' : t; }
   function focusPrep(w) {
     var box = el('div', 'tc-focus-prep');
@@ -2464,13 +2517,7 @@
       var first = ev.filter(function (e) { return Array.isArray(e.rows) && e.rows.length; })[0];
       if (first) { var t = DRAW.table(first.rows); if (t) box.appendChild(t); }
     }
-    if (w.action && w.action.capability) {
-      var mv = el('div', 'tc-prep-move');
-      mv.setAttribute('data-prep-move', w.action.capability);
-      mv.appendChild(el('div', 'tc-prep-who bcn-mono', "SILO'S MOVE"));
-      mv.appendChild(draftSheet({ kind: 'record_write', value: w.action.value || '', subject: w.action.title || '' }));
-      box.appendChild(mv);
-    }
+    if (w.action && w.action.capability) box.appendChild(prepMove(w));
     var row = el('div', 'tc-row');
     var href = prepHref(w);
     if (href) row.appendChild(primary('Open ' + pageName(href) + ' →', null, href));
@@ -3254,9 +3301,18 @@
     if (!S.company?.id || !S.userId) return false;
     var entry = actionChoicesEntry();
     var scope = choicesScope();
-    var slot = S.actionChoices = { checkKey: entry?.check.check_key, scope: scope, pending: true, reveal: true, actions: [] };
+    var slot = S.actionChoices = { checkKey: entry?.check.check_key, scope: scope, pending: true, reveal: true, actions: [], catalog: null };
     var candidates = scopedChoices(slot.checkKey, scope);
     render();
+    // Everything this person may do, from the one catalog, judged by their own
+    // gates. Fail-soft: without it the record actions still answer.
+    Promise.resolve().then(function () { return S.db.rpc('silo_operation_catalog', { p_surface: 'canvas' }); })
+      .then(function (r) { return !r?.error && Array.isArray(r?.data) ? r.data : []; }, function () { return []; })
+      .then(function (rows) {
+        if (S.actionChoices !== slot || choicesScope() !== scope) return;
+        slot.catalog = rows;
+        render();
+      });
     window.SiloBeaconAvailableActions.verify(candidates, function (key) {
       return S.db.rpc('silo_action_record_write_options', { p_capability: key });
     }).then(function (rows) {
@@ -3304,6 +3360,12 @@
     return api.mount(host, {
       getOptions: getOptions,
       pending: slot.pending,
+      catalog: slot.catalog,
+      askHere: function (q) {
+        if (S.actionChoices !== slot) return;
+        dismissActionChoices();
+        ask(q);
+      },
       review: function (row) {
         var entry = actionChoicesEntry();
         if (!entry || !getOptions().some(function (current) { return api.sameAction(current, row); })) return false;
