@@ -52,11 +52,14 @@ begin
           'hint', 'The SILO API serves reports; see the API documentation.')::text,
         detail = json_build_object('status', 403, 'headers', json_build_object())::text;
     end if;
-    -- An integration is never a person mid-login, so the two-step rules below
-    -- have nothing to say about it: mfa_session_satisfied() reads the caller's
-    -- own auth claims, which a token does not carry.
-    return;
   end if;
+  -- NO `return` here, and that is load-bearing. mfa_session_satisfied() has an
+  -- integration branch of its own -- it asks whether the GRANT was consented at
+  -- aal2 -- so returning early would skip a refusal that 20261020030000's hook
+  -- applied by falling through, and would be a quieter version of the same
+  -- regression this migration is fixing. mfa_enrollment_overdue() below is
+  -- person-only by construction (it begins `auth.uid() is not null`), so a
+  -- token reaches it and it answers false, which needs no special case.
 
   -- 20261215010000. Always reachable, whatever either predicate says. Each is
   -- SECURITY DEFINER, takes either no arguments or a company the caller must

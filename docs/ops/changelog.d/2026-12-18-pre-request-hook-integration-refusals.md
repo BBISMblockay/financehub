@@ -23,6 +23,13 @@ two-step login, and reaching those three paths through its early return is preci
 confinement being restored. No grant is restated — `create or replace` keeps the function's
 privileges, and every role PostgREST switches to already holds EXECUTE.
 
+**The integration block does not `return`.** `mfa_session_satisfied()` has an integration branch of
+its own — it asks whether the GRANT was consented at `aal2` — so returning early after the two
+refusals would skip a refusal 20261020030000's hook applied by falling through, which would be a
+quieter version of the same regression. `mfa_enrollment_overdue()` is person-only by construction
+(it begins `auth.uid() is not null`), so a token reaches it and it answers false; no special case is
+needed. Raised in review cycle 1 and pinned by a third mutation.
+
 `scripts/tests/pre-request-hook-keeps-every-refusal.test.mjs` is the guard for the class, not the
 instance: it reads every migration that defines the hook, in version order, and fails when the
 newest drops a refusal an earlier one introduced, or when an early return is placed ahead of the

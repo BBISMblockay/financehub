@@ -13,7 +13,7 @@
 // one. Source-level on purpose: the fault is in what the newest migration says,
 // and asking production would only report it after the merge that caused it.
 //
-// Mutations: HOOK_REFUSALS_MUTATION=drop-order | allow-regression
+// Mutations: HOOK_REFUSALS_MUTATION=drop-order | allow-regression | integration-early-return
 import assert from 'node:assert/strict';
 import { readdir, readFile } from 'node:fs/promises';
 
@@ -83,6 +83,32 @@ test('the integration block runs before any early return', () => {
   assert.ok(integration < earlyReturn,
     'an early `return` placed before the integration block lets a token reach those paths unconfined, '
     + 'which is the confinement the path allowlist exists to apply');
+});
+
+test('an integration still reaches mfa_session_satisfied(), which judges it too', () => {
+  let body = newest.body;
+  if (MUT === 'integration-early-return') {
+    // The shape a reader reaches for: "a token is not a person mid-login, so
+    // skip the two-step rules". mfa_session_satisfied() has an integration
+    // branch of its own -- it asks whether the GRANT was consented at aal2 --
+    // so an early return here drops a refusal 20261020030000 applied by
+    // falling through.
+    const i = body.indexOf('silo_api_is_integration');
+    const close = body.indexOf('end if;', body.lastIndexOf('end if;', body.indexOf('if v_path in (')));
+    body = body.slice(0, close) + 'end if;\n    return;\n  end if;' + body.slice(close + 'end if;'.length);
+  }
+  const integration = body.indexOf('silo_api_is_integration');
+  const satisfied = body.indexOf('mfa_session_satisfied');
+  assert.notEqual(satisfied, -1, 'the two-step session check is gone');
+  const between = body.slice(integration, satisfied);
+  // Count only a `return` that is not inside the person-only path list, which
+  // an integration can never reach: silo_api_path_allowed() refuses those paths
+  // before it, which is what the ordering check above is for.
+  const pathList = between.indexOf('if v_path in (');
+  const beforePathList = pathList === -1 ? between : between.slice(0, pathList);
+  assert.ok(!/\breturn\s*;/.test(beforePathList),
+    'an early return between the integration block and mfa_session_satisfied() skips the aal2 '
+    + 'consent refusal that function applies to an integration grant');
 });
 
 console.log(`${passed} pre-request hook refusal checks passed (newest definition: ${newest.file})`);
