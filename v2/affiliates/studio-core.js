@@ -387,6 +387,33 @@ export function linkUrl(l) {
   } catch { return null; }
 }
 
+// ── Which code the links use ─────────────────────────────────────────────
+// ONE rule, shared by Studio, the portal feed (20261217223500) and the mail
+// the edge function sends, because a rep reading their link and an admin
+// reading the screen must see the same code.
+//
+// Live means: active (not retired, not still waiting on Shopify), not paused
+// on its own, and inside its own dates on the company's calendar day. Among
+// those, the code the brand NAMED wins (is_link_code); with none named the
+// most recently ADDED one does, which is what adding a replacement means.
+// Never starts_on: a code adopted today can have started last week, and that
+// was the fault this rule replaces.
+export function isLiveCode(c, today) {
+  return Boolean(c) && c.status === 'active' && !c.paused_at
+    && String(c.starts_on || '') <= today && (!c.ends_on || String(c.ends_on) >= today);
+}
+export function linkCodeRow(codes, today) {
+  const live = (codes || []).filter((c) => isLiveCode(c, today));
+  if (!live.length) return null;
+  const rank = (c) => [c.is_link_code ? 0 : 1, String(c.created_at || ''), String(c.code || '')];
+  return live.slice().sort((a, b) => {
+    const [ax, ay, az] = rank(a); const [bx, by, bz] = rank(b);
+    if (ax !== bx) return ax - bx;
+    if (ay !== by) return ay < by ? 1 : -1;   // newest added first
+    return az < bz ? -1 : az > bz ? 1 : 0;
+  })[0];
+}
+
 // An affiliate link: the brand's store through Shopify's /discount/CODE
 // address, so the code is applied at checkout, then on to the page with the
 // UTMs. The same builder as supabase/functions/affiliate-portal/affiliate-mail.mjs

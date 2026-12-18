@@ -314,7 +314,7 @@ async function load() {
   const top = Math.max(1, ...monthly.map((x) => Math.abs(Number(x.amount_cents) || 0)));
   // Tabs (Blake 2026-11-17): every panel is on the page and only one shows,
   // so each card keeps its own wiring whichever tab is open.
-  const codesCard = card('Your codes', codes.length ? `<div class="af-chips">${codes.map((c) => `<div class="af-chip"><span class="af-chip-code">${esc(c.code)}</span>${codeState(c, t.today)}<span class="af-muted">${esc(day(c.starts_on))} → ${esc(day(c.ends_on) || 'open')}</span></div>`).join('')}</div>` : empty(`No code yet. ${r.brand} will send one.`));
+  const codesCard = card('Your codes', codes.length ? `<div class="af-chips">${codes.map((c) => `<div class="af-chip"><span class="af-chip-code">${esc(c.code)}</span>${codeState(c, t.today)}${st.feed?.code && c.code === st.feed.code ? '<span class="bcn-pill bcn-pill--accent">In your link</span>' : ''}<span class="af-muted">${esc(day(c.starts_on))} → ${esc(day(c.ends_on) || 'open')}</span></div>`).join('')}</div>` : empty(`No code yet. ${r.brand} will send one.`));
   const linksCard = links.length ? card('Your links', `<div class="af-links">${links.map((u) => `<div class="af-link"><span class="af-muted">${esc(linkLabel(u))}</span><div class="af-row">${copyBtn(u, 'Copy link', 'primary')}${openBtn(u, 'Open')}</div></div>`).join('')}</div>`) : '';
   const panels = {
     home: `<div class="af-dash"><div class="af-main">${calendarCard(st.feed, t.today)}${feedCard(st.feed)}</div><div class="af-side">${codesCard}${linksCard}</div></div>`,
@@ -579,6 +579,9 @@ function codeState(c, today) {
   const pill = (label, kind = '') => `<span class="bcn-pill${kind ? ` bcn-pill--${kind}` : ''}" data-code-state>${esc(label)}</span>`;
   if (!today) return '';
   if (c.status !== 'active' || (c.ends_on && day(c.ends_on) < today)) return pill('Ended');
+  // Paused on its own (20261217223500): off at checkout, still theirs. Said
+  // here, because a code that quietly stops working reads as a mistake.
+  if (c.paused_at) return pill('Paused');
   if (c.starts_on && day(c.starts_on) > today) return pill(`Starts ${day(c.starts_on)}`, 'accent');
   return pill('Active', 'pos');
 }

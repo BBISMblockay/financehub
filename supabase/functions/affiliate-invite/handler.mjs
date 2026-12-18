@@ -51,7 +51,7 @@
 //                                                   ADOPTS the live Shopify discount by its id -- never
 //                                                   creating, renaming, re-dating or re-rating it. Commission
 //                                                   starts on the import day; nothing is backdated
-import { sha256hex, randomToken, sendAffiliateMail, renderMail, escapeHtml, formatMoney, affiliateLink, storeLinkFor, loadMailCopy, applyMailCopy, renderCopySample, sendTestMail, COPY_DEFAULTS } from './affiliate-mail.mjs';
+import { sha256hex, randomToken, sendAffiliateMail, renderMail, escapeHtml, formatMoney, affiliateLink, storeLinkFor, pickLinkCode, loadMailCopy, applyMailCopy, renderCopySample, sendTestMail, COPY_DEFAULTS } from './affiliate-mail.mjs';
 import { ensureShopifyAccessToken } from './shopify-auth-lib.mjs';
 import { pickConnection, pickStores, canMakeCodes, makeCode, endCode, pauseCode, resumeCode, codeWindow, setCodeWindow, storeMatches, productIdForPath, lookupCode, listCodes, SILO_TITLE } from './shopify-codes.mjs';
 import { IMPORT_MAX, normalizeRows, codesToLookUp, emailsToMatch, buildPlan, codeInsert, affiliateInsert, prospectInsert, nextFreeCode } from './import-reps.mjs';
@@ -145,7 +145,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
   // by the automatic "your code is live" notice. Returns null when the rep
   // has nothing live to send.
   async function sendCodesAndLinks({ company, a, brand, actor, live = null }) {
-    const { data: codes } = await service.from('affiliate_codes').select('code, starts_on, ends_on, status, discount_percent')
+    const { data: codes } = await service.from('affiliate_codes').select('code, starts_on, ends_on, status, discount_percent, paused_at, is_link_code, created_at')
       .eq('company_entity_id', company).eq('affiliate_id', a.id).eq('status', 'active');
     const { data: links } = await service.from('affiliate_links').select('destination_url, utm_source, utm_medium, utm_campaign, starts_on, ends_on')
       .eq('company_entity_id', company).eq('affiliate_id', a.id).eq('status', 'active');
@@ -158,14 +158,20 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
     // instructions use, not UTC's.
     const { data: tz } = await service.rpc('silo_company_timezone', { p_company_entity_id: company });
     const today = localDay(now(), tz);
-    const current = (codes || []).find((c) => c.starts_on <= today && (!c.ends_on || c.ends_on >= today));
+    // The same rule the portal feed and Studio use (20261217223500): the code
+    // the brand NAMED, else the most recently added live one. Never the latest
+    // START date -- a code adopted today can have started last week, which is
+    // how a replacement used to lose to the code it replaced.
+    const current = pickLinkCode(codes || [], today);
     const shopLink = current ? affiliateLink(store, current.code, '/') : null;
-    const shown = live || current?.code || (codes || [])[0]?.code || null;
+    // Never a code paused on its own: it is off at checkout, so naming it
+    // would send the rep out with a code that does not work (20261217223500).
+    const shown = live || current?.code || (codes || []).find((c) => !c.paused_at)?.code || null;
     const paras = live
       ? [`Hi ${escapeHtml(a.display_name)}, your ${escapeHtml(brand)} code is live. Share it, or your link, and you earn on every sale that uses it.`]
       : [`Hi ${escapeHtml(a.display_name)}, here is your ${escapeHtml(brand)} code.`];
     // Only codes that still work: one that ended is not 'also yours'.
-    const others = (codes || []).filter((c) => c.code !== shown && (!c.ends_on || c.ends_on >= today));
+    const others = (codes || []).filter((c) => c.code !== shown && !c.paused_at && (!c.ends_on || c.ends_on >= today));
     if (others.length) paras.push(`Also yours: ${others.map((c) => `<strong>${escapeHtml(c.code)}</strong> (${escapeHtml(dates(c.starts_on, c.ends_on))})`).join(', ')}.`);
     const own = (codes || []).find((c) => c.code === shown);
     if (own?.ends_on) paras.push(`Works ${escapeHtml(dates(own.starts_on, own.ends_on))}.`);
@@ -622,7 +628,11 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         // pause day still to come is moot -- passed through, codeWindow would
         // put the code's end date in the FUTURE, which on an already
         // deactivated discount would turn it back on.
-        const ahead = off === 'paused' && tz && sched.resume_on && String(sched.resume_on) > localDay(now(), tz);
+        // NOT for a code paused on its own (20261217223500): the rep's resume
+        // day says nothing about it, and a future START in Shopify would make
+        // that day switch the code back on at checkout while SILO still holds
+        // it paused and skips it in every resume path.
+        const ahead = off === 'paused' && !c.paused_at && tz && sched.resume_on && String(sched.resume_on) > localDay(now(), tz);
         if (ahead) {
           try { await setCodeWindow(conn, id, codeWindow(c, tz, { resume_on: sched.resume_on, today: localDay(now(), tz) }), fetchImpl); }
           catch (e) { console.error('[affiliate-invite] arming the resume day', c.id, shop, e?.message); }
@@ -869,7 +879,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       let codes = [];
       if (to) {
         const { data, error: cErr } = await service.from('affiliate_codes')
-          .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+          .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at, paused_at')
           .eq('company_entity_id', a.company_entity_id).eq('affiliate_id', a.id).eq('status', 'active');
         if (cErr) { results.push({ ...out, moved: 'nothing', status: 'codes_unread', reason: String(cErr.message || '').slice(0, 240) }); continue; }
         codes = data || [];
@@ -895,6 +905,10 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         // brand's own to switch; a code already where it is wanted, with no
         // error outstanding, is left alone rather than sent to Shopify again.
         if (!c.shopify_discount_id || c.shopify_ended_at) { out.codes.push({ code: c.code, status: 'manual' }); continue; }
+        // A code somebody paused ON ITS OWN is not switched back on by the
+        // person's resume day: that day says nothing about this code
+        // (20261217223500). A pause still takes it off with the rest.
+        if (on && c.paused_at) { out.codes.push({ code: c.code, status: 'held_paused' }); continue; }
         if (on !== Boolean(c.shopify_paused_at) && !c.shopify_pause_error) { out.codes.push({ code: c.code, status: on ? 'resumed' : 'paused' }); continue; }
         // The date NOT consumed by this move goes with it: pausing arms the
         // resume day in the same write, so the day it comes back is exact too.
@@ -1416,7 +1430,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
   async function fillCodeStores({ company = null, codeIds = null, max = 25, caches }) {
     const results = [];
     let q = service.from('affiliate_codes')
-      .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, adopted_at, adopted_starts_at, adopted_ends_at, discount_percent, created_by, source, shopify_discount_id, shopify_paused_at, shopify_ended_at')
+      .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, adopted_at, adopted_starts_at, adopted_ends_at, discount_percent, created_by, source, shopify_discount_id, shopify_paused_at, shopify_ended_at, paused_at')
       .eq('status', 'active').is('shopify_ended_at', null)
       .order('stores_checked_at', { ascending: true, nullsFirst: true })
       .order('created_at', { ascending: false }).limit(COVERAGE_CODES);
@@ -1471,7 +1485,10 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       // Still ON, or last switch-off refused, in a store while its rep is
       // paused or ended.
       const rep = repStatus.get(c.affiliate_id);
-      const owedOff = rep && ['paused', 'terminated'].includes(rep.status)
+      // A code paused ON ITS OWN is owed the same sweep as a paused rep's
+      // (20261217223500): SILO says it is off, so no store may have it live.
+      const offNow = Boolean(c.paused_at) || (rep && ['paused', 'terminated'].includes(rep.status));
+      const owedOff = offNow
         ? st.stores.filter((conn) => {
           const row = shops.get(String(conn.shop_domain || '').toLowerCase());
           return Boolean(row?.shopify_discount_id) && !row.shopify_ended_at && (!row.shopify_paused_at || Boolean(row.shopify_pause_error));
@@ -1479,7 +1496,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         : [];
       if (owedOff.length) {
         spent += owedOff.length;
-        const r = await setCodeActive(co, c, false, caches, { resume_on: rep.resume_on });
+        const r = await setCodeActive(co, c, false, caches, { resume_on: rep?.resume_on });
         await storeCodeActive(co, c.id, codeActivePatch(false, r));
         results.push({ code_id: c.id, code: c.code, status: r.status, reason: r.reason, switched_off: true });
         // What the stores say now, for the fill below.
@@ -1516,7 +1533,9 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         spent += 1;
         const row = shops.get(String(conn.shop_domain || '').toLowerCase());
         const out = { code_id: c.id, code: c.code, shop: conn.shop_domain };
-        if (a?.status === 'paused') {
+        // Off -- the rep paused or ended, or this code paused on its own
+        // (20261217223500) -- is not brought back by a store being re-ticked.
+        if (['paused', 'terminated'].includes(a?.status) || c.paused_at) {
           await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });
           results.push({ ...out, status: 'paused' });
           continue;
@@ -1584,8 +1603,9 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
       if (filled.length) {
         // A paused affiliate's new store copy goes straight off: a code made
         // into a store today must not be live at that store's checkout while
-        // SILO says the rep is paused.
-        if (a?.status === 'paused') {
+        // SILO says the rep is paused or ended -- or while the CODE itself is
+        // paused on its own (20261217223500).
+        if (['paused', 'terminated'].includes(a?.status) || c.paused_at) {
           for (const f of filled) {
             const r = await oneStoreActive(co, c, false, f.conn, f.id, tzRead, sched);
             if (r.status !== 'paused') console.error('[affiliate-invite] pause filled code', c.id, f.conn.shop_domain, r.reason || r.status);
@@ -1980,7 +2000,7 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
         if (!ids.length) return reply({ error: 'code_ids are required' }, 400);
         if (ids.length > 25) return reply({ error: 'At most 25 codes at a time.' }, 400);
         const { data: codes, error: cErr } = await service.from('affiliate_codes')
-          .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+          .select('id, company_entity_id, program_id, affiliate_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at, paused_at')
           .eq('company_entity_id', company).eq('status', 'active').in('id', ids);
         if (cErr) throw new Error(cErr.message);
         // Their affiliates' scheduled days, so a press by hand works WITH the
@@ -2355,11 +2375,14 @@ export function createInviteHandler({ service, userClientFor, siteUrl, resendKey
           // on that row is inert, and nothing should put dates back in a store.
           if (a.status === 'terminated') { results.push({ ...out, status: 'ended' }); continue; }
           const { data: codes, error: cErr } = await service.from('affiliate_codes')
-            .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at')
+            .select('id, company_entity_id, program_id, code, status, starts_on, ends_on, adopted_starts_at, adopted_ends_at, discount_percent, shopify_discount_id, shopify_paused_at, shopify_pause_error, shopify_ended_at, paused_at')
             .eq('company_entity_id', company).eq('affiliate_id', a.id).eq('status', 'active');
           if (cErr) { results.push({ ...out, status: 'codes_unread', reason: String(cErr.message || '').slice(0, 240) }); continue; }
           for (const c of codes || []) {
             if (!c.shopify_discount_id || c.shopify_ended_at) { out.codes.push({ code: c.code, status: 'manual' }); continue; }
+            // A code paused on its own takes no dates: a window with a future
+            // start is how an off code comes back by itself (20261217223500).
+            if (c.paused_at) { out.codes.push({ code: c.code, status: 'held_paused' }); continue; }
             const r = await alignCode(company, c, { pause_on: a.pause_on, resume_on: a.resume_on }, caches);
             const ok = r.status === 'armed' || r.status === 'paused';
             await storeCodeActive(company, c.id, ok ? { shopify_pause_error: null } : { shopify_pause_error: r.reason || r.status });

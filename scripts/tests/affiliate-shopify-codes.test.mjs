@@ -181,7 +181,7 @@ const muts = {
   scnostamp: ['handler.mjs', "      const { error: stampErr } = await service.from('affiliate_codes')\n        .update({ stores_checked_at: now().toISOString() }).in('id', examined);\n      if (stampErr) console.error('[affiliate-invite] code stores cursor', stampErr.message);", '      void examined;'],
   // A code the run did not finish stamped as though it had been looked at.
   scstampunfinished: ['handler.mjs', '      if (spent < max) examined.push(c.id);', '      examined.push(c.id);'],
-  scbackpaused: ['handler.mjs', "        if (a?.status === 'paused') {\n          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });\n          results.push({ ...out, status: 'paused' });\n          continue;\n        }", '        if (false) { /* no exception for a paused rep */ }'],
+  scbackpaused: ['handler.mjs', "        if (['paused', 'terminated'].includes(a?.status) || c.paused_at) {\n          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });\n          results.push({ ...out, status: 'paused' });\n          continue;\n        }", '        if (false) { /* no exception for a paused rep */ }'],
   // The 2026-12-04 audit. An older code in a two-store program is never
   // matched to the store it was made in, so Pause switches nothing; the
   // match accepts ANY discount with that text, so another store's discount
@@ -198,8 +198,18 @@ const muts = {
   scnorefreshcols: ['handler.mjs', "access_token, api_version, auth_method, token_expires_at, refresh_token, refresh_token_expires_at, oauth_app')", "access_token, api_version, auth_method, token_expires_at')"],
   schealguess: ['handler.mjs', "    if (silent.length) {\n      return { status: 'unknown'", "    if (false) {\n      return { status: 'unknown'"],
   schealany: ['handler.mjs', "        if (!found || found.shopify_discount_id !== c.shopify_discount_id) continue;", '        if (!found) continue;'],
-  scnooffretry: ['handler.mjs', "      const owedOff = rep && ['paused', 'terminated'].includes(rep.status)\n", "      const owedOff = false\n"],
-  scoffactive: ['handler.mjs', "      const owedOff = rep && ['paused', 'terminated'].includes(rep.status)\n", "      const owedOff = rep\n"],
+  scnooffretry: ['handler.mjs', "      const owedOff = offNow\n", '      const owedOff = false\n'],
+  scoffactive: ['handler.mjs', "      const offNow = Boolean(c.paused_at) || (rep && ['paused', 'terminated'].includes(rep.status));", '      const offNow = Boolean(rep);'],
+  // 20261217223500: a code paused on its own is off everywhere, like a paused
+  // rep's, and a re-ticked store does not bring it back.
+  sccodepausedsweep: ['handler.mjs', "      const offNow = Boolean(c.paused_at) || (rep && ['paused', 'terminated'].includes(rep.status));",
+    "      const offNow = (rep && ['paused', 'terminated'].includes(rep.status));"],
+  sccodepausedback: ['handler.mjs', "        if (['paused', 'terminated'].includes(a?.status) || c.paused_at) {\n          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });",
+    "        if (['paused', 'terminated'].includes(a?.status)) {\n          await saveCodeShop(co, c.id, conn.shop_domain, { shopify_ended_at: null, shopify_end_error: null, shopify_paused_at: now().toISOString() });"],
+  // 20261217223500: a future start would bring an independently paused code
+  // back on the rep's resume day.
+  sccodepausedarm: ['handler.mjs', "        const ahead = off === 'paused' && !c.paused_at && tz", "        const ahead = off === 'paused' && tz"],
+  sccodepausedalign: ['handler.mjs', "            if (c.paused_at) { out.codes.push({ code: c.code, status: 'held_paused' }); continue; }\n", ''],
   scnoretiredsweep: ['handler.mjs', "      try { results.push(...await endRetiredCodes({ caches })); }", '      try { /* off */ }'],
   scretiredstaff: ['handler.mjs', "    if (!company && !codeIds?.length && !from) {", '    if (!codeIds?.length && !from) {'],
 };
@@ -1172,6 +1182,27 @@ await test('scheduled: saving the days writes them into Shopify at once, so the 
   assert.deepEqual(cupd.payload, { shopify_pause_error: null }, 'the dates are set: no error outstanding, and the pause itself is not claimed yet');
 });
 
+// 20261217223500: a rep's resume day says nothing about a code they paused on
+// its own. A FUTURE START in Shopify is how an off code comes back by itself,
+// so neither the pause nor the arming may give one to such a code -- SILO
+// skips it on the resume day, and the store would switch it on behind SILO.
+await test('a code paused on its own is given no resume day, by a pause or by arming', async () => {
+  const held = { paused_at: '2026-12-09T00:00:00Z' };
+  // A pause while the rep has a resume day ahead: deactivate, and NO window.
+  let svc = fakeService({ codes: [codeOf(A1, { ...held, id: CODE })], affiliates: [aff(A1, { status: 'paused', resume_on: '2026-12-12' })] });
+  let shop = fakeShopify();
+  await mk(svc, shop, { now: DUE })(post({ action: 'set_shopify_codes_active', code_ids: [CODE], active: false }));
+  assert.ok(shop.calls.some((c) => c.op === 'end'), 'the code is switched off');
+  assert.ok(!shop.calls.some((c) => c.op === 'window'),
+    'and no window is written, so the rep\'s resume day cannot switch it back on');
+  // Arming the days skips it outright.
+  svc = fakeService({ codes: [codeOf(A1, held)], affiliates: [aff(A1, { pause_on: '2026-12-10', resume_on: '2026-12-12' })] });
+  shop = fakeShopify();
+  const out = await (await mk(svc, shop, { now: DUE })(arm([A1]))).json();
+  assert.deepEqual(out.results[0].codes.map((c) => c.status), ['held_paused'], 'and arming reports it held, not armed');
+  assert.ok(!shop.calls.some((c) => c.op === 'window'), 'with no dates written for it');
+});
+
 await test('scheduled: in the blackout the resume day is armed as the code\'s start; cancelling it turns the code off rather than letting it come back', async () => {
   const off = { shopify_paused_at: '2026-12-10T00:00:00Z' };
   let svc = fakeService({ codes: [codeOf(A1, off)], affiliates: [aff(A1, { status: 'paused', resume_on: '2026-12-12' })] });
@@ -1863,6 +1894,32 @@ await test('audit: a code still live in a store while its rep is paused is switc
   out = await (await mk(svc, shops, { now: DUE })(post({ action: 'create_shopify_codes' }, 'Bearer svc-key'))).json();
   assert.ok(!shops.calls.some((c) => c.op === 'end'), 'an active rep\'s code is never switched off by the sweep');
   assert.ok(!out.results.some((x) => x.switched_off));
+});
+
+// 20261217223500: a code can be paused on its own, with its rep still active.
+// The sweep has to treat that the same as a paused rep -- it is the sweep that
+// makes a code in a store the brand ticks next, and a code SILO says is paused
+// must not be live at any checkout.
+await test('a code paused on its own is swept off like a paused rep\'s, and a re-ticked store does not bring it back', async () => {
+  const rows = (over) => ([
+    { id: 's1', company_entity_id: CO, code_id: CODE, shop_domain: 'brand.myshopify.com', shopify_discount_id: 'gid://shopify/DiscountCodeNode/9', shopify_paused_at: '2026-12-04T00:00:00Z' },
+    { id: 's2', company_entity_id: CO, code_id: CODE, shop_domain: 'retail.myshopify.com', shopify_discount_id: 'gid://shopify/DiscountCodeNode/19', ...over },
+  ]);
+  // The rep is ACTIVE; the code itself is paused and still live in one store.
+  let svc = fakeService({ codes: [codeOf(A1, { id: CODE, paused_at: '2026-12-05T00:00:00Z' })], conns: [CONN, RETAIL], program: TWO_STORES,
+    affiliates: [aff(A1)], shops: rows({ shopify_paused_at: null }) });
+  let shops = fakeShops({ 'brand.myshopify.com': {}, 'retail.myshopify.com': {} });
+  const out = await (await mk(svc, shops, { now: DUE })(post({ action: 'create_shopify_codes' }, 'Bearer svc-key'))).json();
+  assert.ok(out.results.some((x) => x.switched_off), 'the sweep switches the paused code off');
+  assert.ok(shops.calls.some((c) => c.op === 'end' && c.shop === 'retail.myshopify.com'),
+    'in the store that still had it live');
+  // The same code, with that store ticked again: it is recorded off, not resumed.
+  svc = fakeService({ codes: [codeOf(A1, { id: CODE, paused_at: '2026-12-05T00:00:00Z' })], conns: [CONN, RETAIL], program: TWO_STORES,
+    affiliates: [aff(A1)], shops: rows({ shopify_ended_at: '2026-12-05T00:00:00Z' }) });
+  shops = fakeShops({ 'brand.myshopify.com': {}, 'retail.myshopify.com': {} });
+  await mk(svc, shops, { now: DUE })(post({ action: 'create_shopify_codes' }, 'Bearer svc-key'));
+  assert.ok(!shops.calls.some((c) => c.op === 'activate' || c.op === 'resume'),
+    'a re-ticked store never turns a paused code back on');
 });
 
 await test('audit: a retired code a store never switched off is ended by the nightly sweep, and only by it', async () => {

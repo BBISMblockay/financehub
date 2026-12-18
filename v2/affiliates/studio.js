@@ -21,6 +21,7 @@ import {
   suggestionWhy, suggestionRule,
   PEOPLE_STAGES, PEOPLE_STAGE_LABEL, peopleLine, stageCounts, nextStep,
   sortRowsBy, affiliateReportingScope,
+  isLiveCode, linkCodeRow,
 } from './studio-core.js';
 
 const $ = (id) => document.getElementById(id);
@@ -428,11 +429,15 @@ async function affiliateCodesFollow(ids, s) {
   if (s === 'terminated') return '';
   const who = ids.length === 1 ? 'Affiliate' : `${num(ids.length)} affiliates`;
   if (s !== 'active' && s !== 'paused') return `${who} ${s}.`;
-  const codes = must(await db.from('affiliate_codes').select('id, status').eq('company_entity_id', CO).in('affiliate_id', ids).in('status', ['active', 'pending'])) || [];
+  const codes = must(await db.from('affiliate_codes').select('id, status, paused_at').eq('company_entity_id', CO).in('affiliate_id', ids).in('status', ['active', 'pending'])) || [];
   const live = codes.filter((c) => c.status === 'active').map((c) => c.id);
   if (s === 'paused') return `${who} paused. ${await setCodesActive(live, false)}`.trim();
   const waiting = codes.filter((c) => c.status === 'pending').map((c) => c.id);
-  const back = await setCodesActive(live, true);
+  // A code somebody paused ON ITS OWN stays off: resuming the person is not
+  // an instruction about that code, and switching it back on silently is how
+  // a retired-in-spirit code goes live again (20261217223500).
+  const held = codes.filter((c) => c.status === 'active' && c.paused_at).length;
+  const back = `${await setCodesActive(codes.filter((c) => c.status === 'active' && !c.paused_at).map((c) => c.id), true)}${held ? ` ${num(held)} code(s) stay paused on their own.` : ''}`.trim();
   return `${who} active. ${back} ${waiting.length ? await makeInShopify(waiting) : ''}`.replace(/\s+/g, ' ').trim();
 }
 function shopifyCodesMessage(results) {
@@ -1043,7 +1048,7 @@ async function loadAllData(gen = ++loadGen) {
   const keys = ['affiliates', 'codes', 'performance', 'balances'];
   const res = await Promise.all([
     by('affiliates').order('created_at'),
-    by('affiliate_codes', 'id, affiliate_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_paused_at, shopify_pause_error').order('starts_on', { ascending: false }),
+    by('affiliate_codes', 'id, affiliate_id, program_id, code, status, starts_on, ends_on, discount_percent, shopify_paused_at, shopify_pause_error, paused_at, is_link_code, created_at').order('starts_on', { ascending: false }),
     by('affiliate_performance_v'),
     by('affiliate_balances_v'),
   ]);
@@ -1214,10 +1219,14 @@ const needsStore = (p) => !storeOf(p);
 // The stores a program covers (20261117030000): NULL = every store.
 const hasStorePick = () => S.programs.some((x) => Object.prototype.hasOwnProperty.call(x, 'shop_domains'));
 const storeName = (d) => String(d).replace(/\.myshopify\.com$/, '');
-// The code an affiliate's links apply today: an active one in its window.
+// The code an affiliate's links apply today. One rule, in studio-core.js,
+// shared with the portal feed and the mail the edge function sends: the code
+// the brand named, else the most recently added live one (20261217223500).
+function liveCodeRowOf(affId) {
+  return linkCodeRow(S.d.codes.filter((c) => c.affiliate_id === affId), today());
+}
 function liveCodeOf(affId) {
-  const t = today();
-  return S.d.codes.find((c) => c.affiliate_id === affId && c.status === 'active' && c.starts_on <= t && (!c.ends_on || c.ends_on >= t))?.code || null;
+  return liveCodeRowOf(affId)?.code || null;
 }
 
 async function reload() {
@@ -5558,7 +5567,7 @@ function renderAffiliates() {
     const linkRows = [store && code ? affiliateLink(store, code, '/') : null, ...linksOf(a).map((l) => (store && code ? storeLinkFor(store, code, l.destination_url) : null) || linkUrl(l) || l.destination_url)].filter(Boolean);
     return linkRows.length ? `<div class="af-row">${btn('Copy link', 'copy-text', { t: linkRows[0] }, 'surface')}${linkRows.length > 1 ? `<span class="af-muted">+${num(linkRows.length - 1)} more in their portal</span>` : ''}</div>` : '';
   };
-  const codesHtmlOf = (a) => codesOf(a).map((c) => `<span class="af-code-pill" title="${esc(fmtDate(c.starts_on))} → ${c.ends_on ? esc(fmtDate(c.ends_on)) : 'open'}">${esc(c.code)}${c.status === 'pending' ? ' · waiting' : c.shopify_paused_at ? ' · paused' : c.verified_at ? '' : ' · new'}</span>`).join('') || '<span class="af-muted">No codes</span>';
+  const codesHtmlOf = (a) => codesOf(a).map((c) => `<span class="af-code-pill" title="${esc(fmtDate(c.starts_on))} → ${c.ends_on ? esc(fmtDate(c.ends_on)) : 'open'}">${esc(c.code)}${c.status === 'pending' ? ' · waiting' : c.paused_at || c.shopify_paused_at ? ' · paused' : c.verified_at ? '' : ' · new'}</span>`).join('') || '<span class="af-muted">No codes</span>';
   const termsOf = (a) => (a.terms_version_accepted ? `Terms v${a.terms_version_accepted}${a.terms_version_accepted < (progOf(a)?.terms_version ?? 0) ? ' · update pending' : ''}` : 'Terms not accepted');
   const affiliateRow = (a) => {
     const terms = termsOf(a);
@@ -5652,8 +5661,8 @@ function renderAffiliates() {
         { left: true, h: 'Status', f: (a) => affSignal(a) },
         { left: true, h: 'Codes', f: (a) => codesOf(a).filter((c) => c.status !== 'retired').map((c) => (MANAGE && c.status === 'active' && codeStoreTag(c)
           // Short of a store: the chip IS the press that adds it to the rest.
-          ? `<button type="button" class="af-code-pill af-code-pill--short" data-act="code-make" data-id="${esc(c.id)}" title="Add to the rest">${esc(c.code)}${c.shopify_paused_at ? ' · paused' : ''}${esc(codeStoreTag(c))}</button>`
-          : `<span class="af-code-pill">${esc(c.code)}${c.shopify_paused_at ? ' · paused' : ''}${esc(codeStoreTag(c))}</span>`)).join('') || '<span class="af-muted">None</span>' },
+          ? `<button type="button" class="af-code-pill af-code-pill--short" data-act="code-make" data-id="${esc(c.id)}" title="Add to the rest">${esc(c.code)}${c.paused_at || c.shopify_paused_at ? ' · paused' : ''}${esc(codeStoreTag(c))}</button>`
+          : `<span class="af-code-pill">${esc(c.code)}${c.paused_at || c.shopify_paused_at ? ' · paused' : ''}${esc(codeStoreTag(c))}</span>`)).join('') || '<span class="af-muted">None</span>' },
         { h: 'Links', num: true, f: (a) => num(linksOf(a).length) },
         { h: '', f: (a) => affRowActions(a) },
       ], affShown, affEmpty)
@@ -5671,7 +5680,13 @@ function renderAffiliates() {
         { left: true, h: 'Made by', f: (c) => (c.status === 'pending' ? `${pill('waiting for Shopify', 'warn')} <span class="af-sub">${esc(Number(c.discount_percent))}% off</span>` : c.shopify_created_via_app ? `Shopify via ${esc(c.shopify_created_via_app)}` : 'You made it') },
         { left: true, h: 'Window', f: (c) => `<span class="af-sub">${fmtDate(c.starts_on)} → ${c.ends_on ? fmtDate(c.ends_on) : 'open'}</span>` },
         { left: true, h: 'Seen', f: (c) => (c.verified_at ? `<span class="af-sub">${fmtDate(c.verified_at)}</span>` : '<span class="af-muted">never</span>') },
-        { h: '', f: (c) => `<div class="af-rowacts">${codeStoreLine(c)}${c.status === 'active' && c.shopify_paused_at ? pill('paused in Shopify', 'warn') : ''}${c.status === 'active' && c.shopify_pause_error ? `<span class="af-muted">${esc(c.shopify_pause_error)}</span>` : ''}${c.status === 'active' ? btn('Retire', 'code-retire', { id: c.id }, 'surface', { confirm: true })
+        // Liveness FIRST: a named code that is paused or retired is not the
+        // one links use, and two rows reading "links use this" would leave
+        // the person guessing which code a rep is handing out.
+        { left: true, h: 'Links', f: (c) => (!isLiveCode(c, today()) ? '<span class="af-muted">—</span>'
+          : linkCodeRow(d.codes.filter((x) => x.affiliate_id === c.affiliate_id), today())?.id === c.id ? pill('links use this', 'accent')
+          : btn('Use for links', 'code-link', { id: c.id }, 'surface')) },
+        { h: '', f: (c) => `<div class="af-rowacts">${codeStoreLine(c)}${c.status === 'active' && c.paused_at ? pill('paused', 'warn') : ''}${c.status === 'active' && !c.paused_at && c.shopify_paused_at ? pill('paused in Shopify', 'warn') : ''}${c.status === 'active' && c.shopify_pause_error ? `<span class="af-muted">${esc(c.shopify_pause_error)}</span>` : ''}${c.status === 'active' ? `${c.paused_at ? btn('Resume', 'code-resume', { id: c.id }, 'surface') : btn('Pause', 'code-pause', { id: c.id }, 'surface')}${btn('Retire', 'code-retire', { id: c.id }, 'surface', { confirm: true })}`
           : c.status === 'pending' ? `${btn('Make in Shopify', 'code-make', { id: c.id }, 'primary')}${btn('Cancel', 'code-retire', { id: c.id }, 'surface', { confirm: true })}`
           : c.shopify_ended_at ? pill('off in Shopify')
           : c.shopify_discount_id && MANAGE ? `${pill('retired')}${btn('Turn off in Shopify', 'code-end', { id: c.id }, 'surface')}${c.shopify_end_error ? `<span class="af-muted">${esc(c.shopify_end_error)}</span>` : ''}`
@@ -8679,10 +8694,54 @@ const A = {
   'code-make': async ({ id }) => makeInShopify(id ? [id] : S.d.codes.filter((c) => c.status === 'pending').map((c) => c.id)),
   'code-retire': async ({ id }) => {
     const was = S.d.codes.find((c) => c.id === id)?.status;
-    await updateRows('affiliate_codes', { status: 'retired', changed_by: me.id }, { id });
+    await updateRows('affiliate_codes', { status: 'retired', is_link_code: false, changed_by: me.id }, { id });
     return was === 'pending' ? 'Code cancelled.' : `Code retired. ${await endInShopify([id])}`.trim();
   },
   'code-end': async ({ id }) => (await endInShopify([id])) || 'Nothing to turn off.',
+  // Which code this rep's links apply. One write: the database clears the
+  // affiliate's other codes (20261217223500), so there is no window where two
+  // rows claim the links or none does.
+  'code-link': async ({ id }) => {
+    await updateRows('affiliate_codes', { is_link_code: true, changed_by: me.id }, { id });
+    const c = S.d.codes.find((x) => x.id === id);
+    return `Links now use ${c?.code || 'this code'}. The rep's portal shows it on their next load.`;
+  },
+  // Pausing ONE code: off at checkout, still theirs, still crediting the
+  // orders it already earned. Retire is what ends a code for good.
+  'code-pause': async ({ id }) => {
+    // The named code KEEPS its flag through a pause: the links fall to the
+    // next live code while it is off (linkCodeRow judges liveness first), and
+    // a resume gives the brand back the code it chose. Retiring gives it up.
+    await updateRows('affiliate_codes', { paused_at: new Date().toISOString(), changed_by: me.id }, { id });
+    return `Code paused. ${await setCodesActive([id], false)}`.trim();
+  },
+  'code-resume': async ({ id }) => {
+    const a = S.d.affById[S.d.codes.find((x) => x.id === id)?.affiliate_id];
+    // The person is paused or ended: their codes stay off whatever this row
+    // says, so the code's OWN pause is cleared and nothing is sent to the
+    // store. Resuming the person then brings it back with the rest.
+    if (a && a.status !== 'active') {
+      await updateRows('affiliate_codes', { paused_at: null, changed_by: me.id }, { id });
+      return `This code's own pause is cleared. It stays off until you resume ${a.display_name}.`;
+    }
+    // THE STORE FIRST, then SILO. A pause is safe the other way round (SILO
+    // says off, the sweep finishes the job), but a resume is not: clearing the
+    // pause before Shopify agreed would hand the rep a code that is still
+    // deactivated at checkout, and nothing sweeps a code back ON.
+    let results = [];
+    try { results = (await invoke('affiliate-invite', { action: 'set_shopify_codes_active', code_ids: [id], active: true }))?.results || []; }
+    catch (e) { throw new Error(`Shopify was not told (${e.message}); the code is still off there and still paused in SILO. Press Resume again.`); }
+    const r = results.find((x) => x.code_id === id);
+    // 'manual' is a code SILO did not make and 'gone' one the store no longer
+    // has: there is nothing for SILO to switch, so the pause is honestly over.
+    if (!r || !['resumed', 'manual', 'gone'].includes(r.status)) {
+      throw new Error(`Shopify did not turn this code back on (${r?.reason || r?.status || 'no answer'}), so it stays paused. Press Resume again.`);
+    }
+    await updateRows('affiliate_codes', { paused_at: null, changed_by: me.id }, { id });
+    return r.status === 'manual' ? 'Code resumed in SILO. You made this code yourself, so turn it back on in Shopify too.'
+      : r.status === 'gone' ? 'Code resumed in SILO. The discount is no longer in Shopify, so make it again there.'
+      : 'Code resumed, and back on in Shopify.';
+  },
   'link-add': async () => {
     const dest = val('lDest');
     if (!/^https:\/\//i.test(dest)) throw new Error('The page must start with https://');
