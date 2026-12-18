@@ -115,7 +115,9 @@ const r = createReporter('ask-silo-header-actions');
   // And a concept card still opens it, which is the path that actually
   // carries a concept across.
   const opensStudio = await page.evaluate(async () => {
-    const script = [...document.scripts].find(s => s.src.endsWith('/silo-chat-workspace.js'));
+    // Match the PATH, not the whole src: the page cache-busts this script
+    // with a ?v= tag (#1823), which an endsWith on the full URL misses.
+    const script = [...document.scripts].find(s => new URL(s.src, location.href).pathname.endsWith('/silo-chat-workspace.js'));
     return !!script && (await (await fetch(script.src)).text()).includes('/v3/product-workflow.html?concept=');
   });
   r.ok('and a concept card still opens it with its concept', opensStudio);

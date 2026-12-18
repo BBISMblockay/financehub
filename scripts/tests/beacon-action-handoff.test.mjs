@@ -19,9 +19,15 @@ test('both live PO phrasings enter the deterministic preview', () => {
 test('AP intake remains distinct from existing records and customer invoices', () => {
   for (const q of ['Upload an invoice to Request Manager', 'Add a vendor invoice to Request Manager', 'Start a payment request from this invoice'])
     assert.equal(work.match(q)?.id, 'payment_request_draft');
-  for (const q of ['Email a PO', 'Draft a PO and send it', 'Pay this invoice', 'Draft a customer invoice',
+  for (const q of ['Email a PO', 'Draft a PO and send it', 'Pay this invoice',
     'Show existing POs', 'Attach invoice INV-5 to request 123', 'What is the balance?'])
     assert.equal(work.match(q), null);
+  // A customer invoice is money owed TO the company, so it must never reach AP
+  // intake -- but since #1838 it has a native draft of its own, and asserting
+  // that it matches NOTHING is what left this suite failing from the hour it
+  // was written. The boundary under test is which lane it enters, not whether
+  // Beacon knows the phrase.
+  assert.equal(work.match('Draft a customer invoice')?.id, 'customer_invoice_draft');
 });
 test('report schedule uses selected report, never a guessed identity', () => {
   const result = work.match('Preview the report schedule', { reportId: 'not-a-report' });

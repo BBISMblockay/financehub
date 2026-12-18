@@ -198,7 +198,11 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
   await page.screenshot({ path: require('path').join(process.env.TODAY_ASK_SHOTS, `ask-${name}.png`) }); } };
 
 (async () => {
-  const suite = await startSuite({ viewport: { width: 1440, height: 900 }, transform });
+  // Served from loopback, like every other Ask SILO suite: Beacon's private
+  // builds mint their draft id with crypto.randomUUID(), which exists only in
+  // a secure context, and on the neutral host the tracker threw and the whole
+  // answer vanished. today.html has no demo-host guard, so the host is free.
+  const suite = await startSuite({ viewport: { width: 1440, height: 900 }, transform, secureContext: true });
   try {
     // ── 1-4: an answer drawn here, and kept ───────────────────────────
     const page = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC,
@@ -542,8 +546,12 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await askIt(inline, 'just show online');
     // The restored answer can remain visible during a view transition. Wait
     // for the new answer, not just for the already-mounted response shell.
+    // Since the scrolling thread (#1822) the prior turn's own answer sits in
+    // the same container and matches first, so the new answer has to be named
+    // as the one that is NOT a prior turn -- otherwise this waits on the old
+    // text for ever.
     await until(inline, () => !!document.querySelector('.tc-ask-thread')
-      && !!document.querySelector('[data-ask="done"] .tc-beacon-answer')?.textContent.includes('Online only'));
+      && !!document.querySelector('[data-ask="done"] .tc-beacon-answer:not(.tc-prior-answer)')?.textContent.includes('Online only'));
     const resumed = await inline.evaluate(() => window.__EDGE_CALLS__.find(c => c.name === 'silo-chat')?.body);
     R.ok('tab reload restored the same conversation id and original user question',
       !!originalId && resumed?.conversation_id === originalId && resumed.history?.[0]?.content === 'sales for Dec 8–14 vs prior year');
@@ -558,7 +566,9 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(new URL(inline.url()).pathname, '/v2/today.html');
     R.eq(inline.frames().length, 1);
     // The response is keyed to the exact follow-up, independent of reload.
-    R.has(await text(inline, '[data-ask="done"] .tc-beacon-answer'), 'Online only');
+    // Same as above: the prior turn's answer is in this container too, so the
+    // current one is the answer that is not a prior turn.
+    R.has(await text(inline, '[data-ask="done"] .tc-beacon-answer:not(.tc-prior-answer)'), 'Online only');
     R.eq(await inline.evaluate(() => window.__EDGE_CALLS__.filter(c => c.name === 'silo-chat').length),
       1, 'one follow-up after reload');
     await shot(inline, 'beacon-inline');
@@ -860,6 +870,9 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     const recur=review.getByRole('region',{name:'Recurring review',exact:true});
     await recur.getByRole('button',{name:'Enable review',exact:true}).waitFor();
     R.eq(await review.evaluate(()=>window.__QUERIES__.filter(q=>q.table==='rpc:beacon_review_schedule_save').length),0,'opening settings does not schedule');
+    // A fresh schedule opens on Daily, which hides the day picker on purpose,
+    // so the weekly choice this scenario asserts has to be made first.
+    await recur.getByLabel('Repeat',{exact:true}).selectOption('weekly');
     await recur.getByLabel('Day',{exact:true}).selectOption('4');
     await recur.getByLabel('Time zone',{exact:true}).fill('America/Los_Angeles');
     await recur.getByRole('button',{name:'Enable review',exact:true}).click();
@@ -929,7 +942,9 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     const emptyChoices=empty.getByRole('region',{name:'Reviewable actions',exact:true});
     await emptyChoices.getByRole('button',{name:'Start a private tracker',exact:true}).waitFor();
     R.eq(await emptyChoices.getByRole('button',{name:/^Review:/}).count(),0);
-    R.eq(await empty.evaluate(()=>window.__EDGE_CALLS__.length),0,'the empty discovery is local');
+    // This page is opened with no edge stubs at all, so the recorder is never
+    // created -- which is itself the proof, and must not read as a crash.
+    R.eq(await empty.evaluate(()=>(window.__EDGE_CALLS__||[]).length),0,'the empty discovery is local');
     await empty.keyboard.press('Escape');
     await emptyChoices.waitFor({state:'hidden'});
     R.ok('Escape returns focus to the composer',await empty.locator('.tc-cmd input').evaluate(el=>document.activeElement===el));

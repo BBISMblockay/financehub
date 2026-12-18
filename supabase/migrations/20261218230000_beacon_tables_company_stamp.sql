@@ -1,0 +1,13 @@
+-- Beacon's four new tables (20261218032300 private trackers, 20261218050000
+-- recurring review schedules and runs, 20261218091000 catalog PO requests)
+-- were created without the closing stamp sweep every company-scoped table
+-- takes, so production's drift check reports the insert stamp MISSING on all
+-- four. One idempotent sweep attaches the trigger wherever it is absent and
+-- takes no lock on a table that is already correct.
+--
+-- The trigger only fills company_entity_id WHEN IT IS NULL, so the definer
+-- paths that set it themselves -- beacon_review_prepare_due inserting a run
+-- for a schedule's own company, with no active company in session -- keep
+-- writing exactly the company they already name. Nothing about who may read
+-- or write these tables changes here.
+select public.attach_stamp_company_entity_id_triggers();

@@ -151,7 +151,9 @@ const MUTATIONS = {
   // The logo read for any workspace, not the one being shown.
   logoother: ['/today-canvas.js', ".select('logo_url').eq('company_entity_id', S.company.id).maybeSingle()", ".select('logo_url').limit(1).maybeSingle()"],
   // A typed question sent off to the Ask SILO page instead of answered here.
-  cmdleave: ['/today-canvas.js', "if (v) { input.value = ''; input.blur(); ask(v); }", "if (v) { window.location.href = '/v2/silo-chat.html?q=' + encodeURIComponent(v); }"],
+  // `ask` became `submitCanvasQuestion` in #1819; the pattern was not moved
+  // with it, so this mutation stopped matching and failed the whole suite.
+  cmdleave: ['/today-canvas.js', "if (v) { input.value = ''; input.blur(); submitCanvasQuestion(v); }", "if (v) { window.location.href = '/v2/silo-chat.html?q=' + encodeURIComponent(v); }"],
 };
 const MUT = process.env.TODAY_CANVAS_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
