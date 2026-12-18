@@ -733,6 +733,25 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await connect.evaluate(() => window.__EDGE_CALLS__.filter(c => /^silo-mcp/.test(c.name)).length), 0);
     await connect.close();
 
+    R.test('A generated tracker is editable before an explicit private save', () => {});
+    const tracker = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), beacon_private_trackers: [] }, {
+      cachedCompany: CO, ready: READY, rpc: RPC,
+      edge: { 'silo-chat': { body: { answer:'Here is a tracker draft.', queries_run:[],
+        canvas_tracker_draft:{title:'Vendor follow-up',items:[{item:'Review sample status',status:'Not started',notes:''}]}
+      } } }
+    });
+    await askIt(tracker,'Make a vendor follow-up tracker');
+    await tracker.getByRole('button',{name:'Edit tracker draft'}).click();
+    const editor=tracker.getByRole('dialog',{name:'Private canvas tracker'});
+    R.eq((await inserts(tracker,'beacon_private_trackers')).length,0,'model draft does not save');
+    await editor.getByRole('textbox',{name:'Item',exact:true}).fill('Confirm sample date');
+    await editor.getByRole('button',{name:'Save privately'}).click();
+    await until(tracker, () => window.__QUERIES__.some(q => q.table==='beacon_private_trackers' && q._op==='insert'));
+    const row=(await inserts(tracker,'beacon_private_trackers'))[0];
+    R.eq(row.items[0].item,'Confirm sample date');
+    R.eq(row.company_entity_id,CO.id);
+    await tracker.close();
+
     // ── 11: phone ──────────────────────────────────────────────────────
     R.test('at 390px: the answer fits, the press spans the screen', async () => {});
     const ph = await suite.open('/v2/today.html', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC,
