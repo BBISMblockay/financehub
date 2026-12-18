@@ -61,9 +61,10 @@ const STATUS_LINE = {
  *    examples?: Record<string, string>,
  *    connectionLabels?: string[],
  *    canPropose?: boolean,   // the model holds a propose tool in this request
+ *    beaconUnboundHistory?: boolean, // action receipts cannot be bound to this chat
  *  }} [input]
  *  @returns {string} */
-export function buildActionsSection({ capabilities = [], recent = [], examples = {}, connectionLabels = [], canPropose = false } = {}) {
+export function buildActionsSection({ capabilities = [], recent = [], examples = {}, connectionLabels = [], canPropose = false, beaconUnboundHistory = false } = {}) {
   const live = (Array.isArray(capabilities) ? capabilities : [])
     .filter((row) => row && row.capability && row.active !== false);
   if (!live.length) return '';
@@ -94,6 +95,10 @@ export function buildActionsSection({ capabilities = [], recent = [], examples =
     'creating or sending anything: a person told to expect a card that cannot come looks for something that is',
     'not there. Live, 2026-12-07: "a card for this should now appear for you to approve" was said about a card',
     'nothing had raised.',
+    ...(beaconUnboundHistory ? [
+      'In Beacon only the person’s explicit action card can approve, cancel, or report that specific action.',
+      'Do not treat earlier conversation prose as evidence a card is waiting, dispatched, or complete.',
+    ] : [
     'HOW A WAITING CARD IS SETTLED, and both ways work without you: the person presses the button on the card, or',
     'they type a plain verdict in the chat ("approved", "yes", "do it" / "no", "cancel"), which SILO carries out',
     'itself BEFORE you are called. So never say you cannot approve a card. NEVER NAME A BUTTON: each card\'s',
@@ -102,6 +107,7 @@ export function buildActionsSection({ capabilities = [], recent = [], examples =
     'If a message that looks like a verdict reaches you, the card it meant is not the only one waiting, or it has',
     'expired, or the words carried something else as well. Say the card is still waiting, and that typing just',
     '"approved" or just "no" -- nothing else in the message -- settles the one card waiting on them.',
+    ]),
   ];
   for (const row of live) {
     const noun = clean(row.noun, 60) || clean(row.capability, 60);
@@ -117,6 +123,10 @@ export function buildActionsSection({ capabilities = [], recent = [], examples =
     lines.push(`Connected systems a person can name: ${connectionLabels.map((l) => clean(l, 40)).filter(Boolean).join(', ')}.`);
   }
 
+  if (beaconUnboundHistory) {
+    lines.push('', 'This Beacon chat does not expose a verified action history. Do not attach another conversation’s result to it.');
+    return lines.join('\n');
+  }
   const record = (Array.isArray(recent) ? recent : []).slice(0, RECENT_ACTION_LIMIT);
   lines.push('', '## What SILO has already carried out for this person');
   if (!record.length) {

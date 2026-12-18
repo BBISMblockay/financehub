@@ -71,7 +71,11 @@
     var token = s && s.data && s.data.session && s.data.session.access_token;
     if (!token) return normalise(401, { error: 'Your sign-in has expired. Reload the page, then ask again.', retryable: false });
     var requestId = uuid();
-    var history = (o.history || []).concat([{ role: 'user', content: String(o.question).slice(0, 4000) }]);
+    var history = (o.history || []).map(function (m) {
+      var turn = { role: m.role, content: m.content };
+      if (o.beacon && m.role === 'assistant' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(m.action_id || '')) turn.action_id = m.action_id;
+      return turn;
+    }).concat([{ role: 'user', content: String(o.question).slice(0, 4000) }]);
     var tz = null;
     try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (e) { tz = null; }
     var askedAt = Date.now();
