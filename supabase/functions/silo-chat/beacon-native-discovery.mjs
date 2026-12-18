@@ -11,7 +11,7 @@ export function matchBeaconNativeDiscovery(question) {
   if (/^(?:(?:please )?(?:show|list)(?: me)? (?:my |our |available )?(?:connected (?:tools|apps|integrations)|mcp (?:connections|servers))|(?:what|which) (?:tools|apps|integrations|mcp servers) (?:are connected|do (?:i|we) have connected))$/i.test(q)) {
     return { kind: 'connections' };
   }
-  const m = q.match(/^(?:please )?(?:list|show|find)(?: me)? (?:my |our |the )?saved reports?(?:(?: (?:named|called|matching|about)) (.{1,80}))?$/i);
+  const m = q.match(/^(?:please )?(?:list|show|find)(?: me)? (?:my |our |the )?saved (?:Ask SILO )?reports?(?:(?: (?:named|called|matching|about)) (.{1,80}))?$/i);
   if (m) return { kind: 'reports', term: clean(m[1]) };
   return null;
 }
@@ -59,3 +59,4 @@ export async function readBeaconNativeDiscovery(caller, match, companyId) {
     return null;
   }
 }
+

@@ -510,7 +510,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.ok('original composer is immediately available even at old opt-in URL', await inline.locator('.tc-cmd input').isVisible());
     R.eq(await inline.locator('.tc-ask-dock, .silo-ask-dock-body').count(), 0, 'no separate Ask page');
     await askIt(inline, 'sales for Dec 8–14 vs prior year');
-    await until(inline, () => !!document.querySelector('[data-ask="done"] .tc-beacon-answer table'));
+    await until(inline, () => !!document.querySelector('[data-ask="done"] .tc-beacon-answer:not(.tc-prior-answer) table'));
     await inline.locator('[data-ask="done"] svg.tc-viz').waitFor();
     R.ok('formatted reply and chart keep the same focus area', await inline.locator('[data-ask="done"] svg.tc-viz').isVisible());
     if (!bundles) R.ok('the shared Markdown safety policy is applied', await inline.evaluate(() =>
@@ -543,7 +543,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     // The restored answer can remain visible during a view transition. Wait
     // for the new answer, not just for the already-mounted response shell.
     await until(inline, () => !!document.querySelector('.tc-ask-thread')
-      && !!document.querySelector('[data-ask="done"] .tc-beacon-answer')?.textContent.includes('Online only'));
+      && !!document.querySelector('[data-ask="done"] .tc-beacon-answer:not(.tc-prior-answer)')?.textContent.includes('Online only'));
     const resumed = await inline.evaluate(() => window.__EDGE_CALLS__.find(c => c.name === 'silo-chat')?.body);
     R.ok('tab reload restored the same conversation id and original user question',
       !!originalId && resumed?.conversation_id === originalId && resumed.history?.[0]?.content === 'sales for Dec 8–14 vs prior year');
@@ -558,7 +558,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(new URL(inline.url()).pathname, '/v2/today.html');
     R.eq(inline.frames().length, 1);
     // The response is keyed to the exact follow-up, independent of reload.
-    R.has(await text(inline, '[data-ask="done"] .tc-beacon-answer'), 'Online only');
+    R.has(await text(inline, '[data-ask="done"] .tc-beacon-answer:not(.tc-prior-answer)'), 'Online only');
     R.eq(await inline.evaluate(() => window.__EDGE_CALLS__.filter(c => c.name === 'silo-chat').length),
       1, 'one follow-up after reload');
     await shot(inline, 'beacon-inline');
@@ -616,7 +616,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       edge: { 'silo-chat': { body: { answer: 'New reply.', queries_run: [] } } }
     });
     await askIt(longer, 'Initial question');
-    await longer.locator('[data-ask="done"] .tc-beacon-answer').waitFor();
+    await longer.locator('[data-ask="done"] .tc-beacon-answer:not(.tc-prior-answer)').waitFor();
     await longer.evaluate(() => {
       const key = Object.keys(sessionStorage).find(k => k.startsWith('silo_beacon_thread_v1:'));
       const saved = JSON.parse(sessionStorage.getItem(key));
@@ -644,7 +644,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
         ? { __delay: 2400, rows: chart(args) } : chart(args);
     });
     await askIt(progressive, 'Show sales');
-    await progressive.locator('[data-ask="done"] .tc-beacon-answer').waitFor();
+    await progressive.locator('[data-ask="done"] .tc-beacon-answer:not(.tc-prior-answer)').waitFor();
     R.eq(await progressive.getByText('Loading the evidence…', { exact: true }).count(), 1, 'answer is visible before the delayed chart');
     R.eq(await progressive.locator('[data-ask] svg.tc-viz').count(), 0, 'no pretend or stale chart');
     await progressive.locator('[data-ask] svg.tc-viz').waitFor();
