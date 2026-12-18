@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 const src=readFileSync(new URL('../../v2/owner-pay-review.js',import.meta.url),'utf8');
 const stop=src.indexOf("  if(!cfg.SUPABASE_URL||!cfg.SUPABASE_ANON_KEY");
 assert.ok(stop>0,'bootstrap seam');
-const api=Function('window','return '+src.slice(0,stop)+"return {supportDetails,marketPresentation,nativeAvatarUrl,rosterDepartment,rosterEmployer,performanceReviewStatus,recommendationFor,filterFixtures:(people,basis,dept,employer='')=>{payBasisFilter=basis;departmentFilter=dept;employerFilter=employer;return people.filter(inReviewList);}};})();")({location:{search:''}});
+const api=Function('window','return '+src.slice(0,stop)+"return {supportDetails,marketPresentation,nativeAvatarUrl,rosterDepartment,rosterEmployer,performanceReviewStatus,recommendationFor,filterFixtures:(people,basis,dept,employer='',location='')=>{payBasisFilter=basis;departmentFilter=dept;employerFilter=employer;locationFilter=location;return people.filter(inReviewList);}};})();")({location:{search:''}});
 
 const a = {
   basis:'salary', base:90000, market_low:50000, market_mid:70000, target:70000,
@@ -86,6 +86,17 @@ assert.equal(api.rosterEmployer(employerFixtures[2]),'');
 assert.equal(api.rosterEmployer(employerFixtures[1]),'Washington Park Ventures, LLC');
 assert.deepEqual(api.filterFixtures(employerFixtures,'salary','department:Finance','employer:Baseballism Inc.'),[employerFixtures[0]]);
 assert.deepEqual(api.filterFixtures(employerFixtures,'','','missing:'),[employerFixtures[2]]);
+const locationFixtures=[
+  {...employerFixtures[0],location:' Portland '},
+  {...employerFixtures[0],location:'Seattle'},
+  {...employerFixtures[1],location:'Portland'},
+  {...employerFixtures[0],location:' '},
+];
+assert.deepEqual(api.filterFixtures(locationFixtures,'salary','department:Finance','employer:Baseballism Inc.','location:Portland'),[locationFixtures[0]]);
+assert.deepEqual(api.filterFixtures(locationFixtures,'','','','missing:'),[locationFixtures[3]]);
+assert.deepEqual(api.filterFixtures(locationFixtures,'','','','location:Portland'),[locationFixtures[0],locationFixtures[2]]);
+assert.deepEqual(api.filterFixtures(locationFixtures,'','','',''),locationFixtures);
+console.log('PASS: roster location composes with other filters and supports missing locations');
 console.log('PASS: legal employer is distinct from Paycom location and composes with other filters');
 
 const pdfSource=readFileSync(new URL('../../v2/owner-pay-performance-pdf.js',import.meta.url),'utf8');
