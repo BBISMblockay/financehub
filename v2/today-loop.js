@@ -41,10 +41,11 @@
     return ('0000000' + h1.toString(16)).slice(-8) + ('0000000' + h2.toString(16)).slice(-8);
   }
 
-  var B = { host: null, prev: null, start: undefined, company: '', moved: {}, onReveal: null };
+  var B = { host: null, prev: null, start: undefined, company: '', moved: {}, onReveal: null, live: {} };
 
   function bannersMount(host, company, onReveal) {
     B.host = host;
+    B.live = {};
     B.onReveal = typeof onReveal === 'function' ? onReveal : null;
     B.company = String(company || '');
     host.className = 'tc-banners';
@@ -164,14 +165,22 @@
     }
   }
 
-  /* Something just happened in SILO: the area it touched, what happened. */
+  /* Something just happened in SILO: the area it touched, what happened.
+   * A sync writes in batches, so the same thing lands again seconds later --
+   * with a `key` (the table and writer it came from) that lands in the banner
+   * ALREADY on screen, whose figure ticks up and whose life starts over,
+   * instead of a second card saying almost the same. */
   function showLive(e) {
     if (!B.host) return;
-    banner({ kind: 'live', title: e.title, text: e.text, go: e.go }, false, null);
+    var cur = e.key ? B.live[e.key] : null;
+    if (cur && cur.node.parentNode !== B.host) { forget(cur.node); cur = null; }
+    if (cur && cur.update(e)) return;
+    banner({ kind: 'live', key: e.key, title: e.title, text: e.text, go: e.go }, false, null);
   }
 
   function banner(e, since, titleOf) {
     var b = el('div', 'tc-banner tc-banner--' + e.kind);
+    var handle = null, tNode = null, hNode = null, goFn = e.go || null;
     var tag = e.kind === 'moved' ? 'Moved' : e.kind === 'new' ? 'New' : e.kind === 'gone' ? 'Quiet now' : e.kind === 'live' ? 'Just now' : 'And';
     var top = el('div', 'tc-banner-top');
     top.appendChild(el('span', 'tc-banner-tag bcn-mono', tag + (since && e.kind !== 'more' ? ' since you last looked' : '')));
@@ -181,12 +190,12 @@
     top.appendChild(x);
     b.appendChild(top);
     if (e.kind === 'live') {
-      b.appendChild(el('div', 'tc-banner-t', e.title));
-      b.appendChild(el('div', 'tc-banner-h', e.text));
-      if (e.go) {
-        b.classList.add('tc-banner--go');
-        b.addEventListener('click', function (ev) { if (ev.target !== x) { e.go(); out(); } });
-      }
+      tNode = el('div', 'tc-banner-t', e.title);
+      hNode = el('div', 'tc-banner-h', e.text);
+      b.appendChild(tNode);
+      b.appendChild(hNode);
+      if (goFn) b.classList.add('tc-banner--go');
+      b.addEventListener('click', function (ev) { if (ev.target !== x && goFn) { goFn(); out(); } });
     } else if (e.kind === 'more') {
       b.appendChild(el('div', 'tc-banner-h', e.n + ' more ' + (e.n === 1 ? 'story' : 'stories') + ' changed'));
     } else if (e.kind === 'gone') {
@@ -202,15 +211,48 @@
     function out() {
       if (gone) return;
       gone = true;
+      forget(b);
+      b.classList.remove('tc-banner--tick');
       b.classList.add('tc-banner--out');
       setTimeout(function () { if (b.parentNode) b.parentNode.removeChild(b); }, 400);
     }
     x.addEventListener('click', out);
-    var timer = setTimeout(out, BANNER_MS);
-    b.addEventListener('mouseenter', function () { clearTimeout(timer); });
-    b.addEventListener('mouseleave', function () { timer = setTimeout(out, BANNER_MS / 2); });
+    var timer = setTimeout(out, BANNER_MS), held = false;
+    b.addEventListener('mouseenter', function () { held = true; clearTimeout(timer); });
+    b.addEventListener('mouseleave', function () { held = false; timer = setTimeout(out, BANNER_MS / 2); });
+    handle = {
+      node: b,
+      // Says what it is saying now and lives its full life again. False once
+      // it is on its way out, so the caller raises a fresh one.
+      update: function (ev) {
+        if (gone) return false;
+        if (tNode && ev.title) tNode.textContent = String(ev.title);
+        if (hNode) hNode.textContent = String(ev.text);
+        goFn = ev.go || null;
+        b.classList[goFn ? 'add' : 'remove']('tc-banner--go');
+        b.classList.remove('tc-banner--tick');
+        void b.offsetWidth;
+        b.classList.add('tc-banner--tick');
+        // Someone reading it keeps it: a batch landing never pulls it away.
+        clearTimeout(timer);
+        if (!held) timer = setTimeout(out, BANNER_MS);
+        return true;
+      }
+    };
+    if (e.kind === 'live' && e.key) {
+      b.__liveKey = e.key;
+      B.live[e.key] = handle;
+    }
     B.host.appendChild(b);
-    while (B.host.children.length > BANNER_MAX + 1) B.host.removeChild(B.host.firstChild);
+    while (B.host.children.length > BANNER_MAX + 1) forget(B.host.removeChild(B.host.firstChild));
+    return handle;
+  }
+
+  // A banner that has left is no longer the one a repeat should land in.
+  function forget(node) {
+    var k = node && node.__liveKey;
+    if (k && B.live[k] && B.live[k].node === node) delete B.live[k];
+    return node;
   }
 
   window.SiloTodayLoop = {

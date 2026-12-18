@@ -75,11 +75,15 @@
 .tc-focus > * > * { grid-column: 1; }
 .tc-focus > * > .tc-sheet, .tc-focus > * > .ts-area { grid-column: 2; grid-row: 1 / -1; align-self: stretch; min-height: 0; max-height: 100%; overflow-y: auto; scrollbar-width: thin; }
 .tc-focus::-webkit-scrollbar { display: none; }
-.tc-focus > .tc-focus-area--loop { grid-template-columns: minmax(0, 1fr); }
+/* The back press is a word, not a bar: it never stretches its column. */
+.tc-focus > * > .tc-back { justify-self: start; }
+/* A list of stories is as tall as the stories in it, never a tall empty box. */
+.tc-focus > * > .tc-sheet--list { align-self: start; }
+.tc-focus > .tc-focus-area--loop, .tc-focus > .tc-focus-gap--loop { grid-template-columns: minmax(0, 1fr); }
 .tc-focus > .tc-focus-area--loop > .ts-area { grid-column: 1; grid-row: 2 / -1; }
-.tc-focus > .tc-focus-area--loop > .tc-back { justify-self: start; }
+.tc-focus > .tc-focus-gap--loop > .ts-area { grid-column: 1; grid-row: 5 / -1; }
 @media (min-width: 1200px) {
-  .tc-focus .tc-focus-area--loop .ts-body { grid-template-columns: minmax(0, 1fr) minmax(360px, 1fr); align-items: start; }
+  .tc-focus .tc-focus-area--loop .ts-body, .tc-focus .tc-focus-gap--loop .ts-body { grid-template-columns: minmax(0, 1fr) minmax(360px, 1fr); align-items: start; }
 }
 .tc-field-foot { position: absolute; left: 0; bottom: 0; z-index: 2; }
 .tc-field-foot .tc-quiet { margin: 0; }
@@ -285,7 +289,7 @@
   .tc-banners { right: 12px; left: 12px; width: auto; bottom: 84px; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .tc-swap, .tc-banner, .tr-seg--flow, .tr-area--reading .tr-dot, .tr-area--ping .tr-dot, .tc-shimmer, .tc-live--on i { animation: none; }
+  .tc-swap, .tc-banner, .tc-banner--tick, .tr-seg--flow, .tr-area--reading .tr-dot, .tr-area--ping .tr-dot, .tc-shimmer, .tc-live--on i { animation: none; }
 }
 
 /* Record cards */
@@ -363,7 +367,10 @@
 .tc-banner--gone { border-left-color: var(--bcn-pos); }
 .tc-banner--go { cursor: pointer; }
 .tc-banner--out { opacity: 0; transform: translateX(28px); }
+/* The same thing landing again ticks the banner on screen instead of stacking. */
+.tc-banner--tick { animation: tc-btick .4s ease both; }
 @keyframes tc-slin { from { opacity: 0; transform: translateX(28px); } }
+@keyframes tc-btick { 50% { transform: translateX(-4px); border-left-color: var(--bcn-pos); } }
 .tc-banner-top { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 .tc-banner-tag { font-size: 10.5px; color: var(--bcn-ink-3); text-transform: uppercase; letter-spacing: .06em; }
 .tc-banner-x { appearance: none; border: 0; background: none; cursor: pointer; font-size: 16px; line-height: 1; color: var(--bcn-ink-3); padding: 2px 4px; }

@@ -88,7 +88,7 @@ const MUTATIONS = {
   noheight: ['/today-canvas.js', "    wrap.style.height = Math.max(600, window.innerHeight - top) + 'px';", "    wrap.style.height = '';"],
   focusclip: ['/today-canvas.css', 'align-self: stretch; min-height: 0; max-height: 100%; overflow-y: auto;', 'align-self: start;'],
   flushleft: ['/today-canvas.css', '  padding: 0 clamp(16px, 3vw, 40px);', '  padding: 0;'],
-  nokeys: ['/today-canvas.js', "      if (ev.key === 'ArrowRight' && S.mode === 'story') step(1);", ''],
+  nokeys: ['/today-canvas.js', "      if (ev.key === 'ArrowRight' && S.mode === 'story' && !beaconLanding()) step(1);", ''],
   // ── live ──
   livenosub: ['/today-canvas.js', '    await refresh();\n    subscribeLive();', '    await refresh();'],
   liveclaimslive: ['/today-canvas.js', "          S.live = status === 'SUBSCRIBED';", '          S.live = true;'],
@@ -554,14 +554,21 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     R.has(await text(page, '[data-head] .tc-ctx'), 'Launches → Purchasing and orders · broken hand-off');
     R.eq(await text(page, '[data-head] .tc-headline'), '13 launches in the next 60 days have nothing linked to buy or sell.');
     R.eq(await page.getAttribute('[data-head] [data-primary]', 'href'), '/v2/launch-calendar.html', 'the page that owns the fix');
-    R.has(await text(page, '[data-head] .tc-gain'), '13 stuck here');
+    R.has(await text(page, '[data-head] .tc-ctx'), '13 stuck here', 'the count sits with the hand-off it belongs to');
     R.ok('the ring marks it', await page.locator('.tr-gap--on[data-gap="launches>purchasing"]').count() === 1);
+    // A break is what is stuck at it, not a sentence about it: with no loop
+    // declared for the area, the stories either side are there to open.
+    const gapPicks = await page.$$eval('[data-gap-focus="launches>purchasing"] .tc-sheet-pick',
+      (ns) => ns.map((n) => n.getAttribute('data-open')));
+    R.ok('a break opens with the stories either side of it, each pressable',
+      gapPicks.length > 0 && gapPicks.every((k) => /^(launch|po|purchas)/.test(k)), JSON.stringify(gapPicks));
+    R.eq(await page.locator('[data-gap-focus="launches>purchasing"] .tc-back').count(), 1, 'and one way back');
 
     R.test('a re-read that fails while a break is open never shows the old fix as current', async () => {});
     await page.evaluate(() => { window.__HO_FAIL__ = true; return window.SiloToday.refresh(); });
     await page.waitForFunction(() => /could not be read/.test((document.querySelector('[data-head] .tc-headline') || {}).textContent || ''), null, { timeout: 8000 });
     R.eq(await page.locator('[data-gap-focus="launches>purchasing"] [data-primary]').count(), 0, 'no press for a fix nobody just measured');
-    R.eq(await page.locator('[data-gap-focus="launches>purchasing"] .tc-gain').count(), 0, 'and no stuck count');
+    R.ok('and no stuck count', !/stuck here/.test(await text(page, '[data-head] .tc-ctx')));
     R.has(await text(page, '[data-head] .tc-ctx'), 'not read');
     await page.evaluate(() => { window.__HO_FAIL__ = false; return window.SiloToday.refresh(); });
     await page.waitForFunction(() => !!document.querySelector('[data-gap-focus="launches>purchasing"] [data-primary]'), null, { timeout: 8000 });
@@ -621,6 +628,17 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     R.ok('the hand-off into the touched area re-reads', await count('HO_WEAK') > before.weak);
     R.eq(await count('HO_BREAK'), before.brk, 'and no other');
     R.has(await text(page, '[data-now]'), '1 payment request added', 'the line under the field says what just happened');
+    // A sync writes in batches: the next batch lands in the banner already on
+    // screen, with the run's total, instead of a second card saying the same.
+    await page.evaluate((co) => window.__EMIT__('silo_today_events',
+      { company_entity_id: co, table_name: 'payment_requests', area_key: null, op: 'update', row_count: 4, by_person: false }), CO.id);
+    await page.waitForFunction(() => [...document.querySelectorAll('.tc-banner--live')]
+      .some((n) => n.textContent.includes('A sync updated 11 payment requests')), null, { timeout: 6000 });
+    const again = await page.$$eval('.tc-banner--live', (ns) => ns.map((n) => n.textContent));
+    R.eq(again.filter((t) => t.includes('A sync updated')).length, 1,
+      'a sync\'s next batch raises no second banner: ' + JSON.stringify(again));
+    R.ok('it ticks the one on screen up to the run\'s total', again.some((t) => t.includes('A sync updated 11 payment requests'))
+      && !again.some((t) => /A sync updated 4 payment/.test(t)), JSON.stringify(again));
     await page.click('.tc-banner--live:has-text("A sync updated")');
     await page.waitForFunction(() => !!document.querySelector('[data-area-focus="ap"]'));
     R.ok('pressing a live banner brings its area into the centre', true);

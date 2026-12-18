@@ -51,7 +51,7 @@ const MUTATIONS = {
   // The baseline named as last year when it is not.
   baselabel: ['/today-canvas.js', "if (rows.some(function (r) { return num(r.last_year) !== null; })) lg.appendChild(el('span', 'tc-legend-ly', base));", "if (rows.some(function (r) { return num(r.last_year) !== null; })) lg.appendChild(el('span', 'tc-legend-ly', 'same week last year'));"],
   // A cold first read that times out is reported as unreadable.
-  noretry: ['/today-canvas.js', "    if (r.error && /statement timeout/i.test(r.error.message || '')) r = await S.db.rpc('chat_run_readonly_query', { query: query, p_offset: 0 });\n", ''],
+  noretry: ['/today-canvas.js', "    if (r.error && transient(r.error)) r = await S.db.rpc('chat_run_readonly_query', { query: query, p_offset: 0 });\n", ''],
   // Day to day: stake alone decides the lead again.
   nonovelty: ['/today-canvas.js', "    return typeof n === 'number' && isFinite(n) ? n : 1;", '    return 1;'],
   // A story that already led unchanged keeps leading.

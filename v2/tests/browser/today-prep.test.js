@@ -27,7 +27,7 @@ const R = createReporter('today-prep');
 
 const MUTATIONS = {
   // Prepared work never leads, even unseen.
-  nolead: ['/today-canvas.js', "    if (fresh && S.mode === 'story' && !S.cur) go('prep', fresh.id);\n", ''],
+  nolead: ['/today-canvas.js', "    if (fresh && !S.preview && S.mode === 'story' && !S.cur) go('prep', fresh.id);\n", ''],
   // It leads on every visit.
   alwayslead: ['/today-canvas.js', "return new Date(w.created_at).getTime() > seen; })[0];", "return true; })[0];"],
   // The quiet page offers nothing.

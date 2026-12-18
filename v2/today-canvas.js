@@ -155,9 +155,16 @@
   /* One read. A statement timeout is tried ONCE more: the first, cancelled
    * read has pulled the table's pages into cache, so a cold first visit is
    * not reported as a check that "could not be read". */
+  /* Worth one more try: a read the server gave up on or never carried. A
+   * refusal (RLS, a column that is not there) is the same on the second go, so
+   * only these are tried again. */
+  function transient(err) {
+    var m = String((err && err.message) || '');
+    return /statement timeout|canceling statement|cancell?ed|timeout|fetch|network|terminat|connection|502|503|504/i.test(m);
+  }
   async function readOnly(query) {
     var r = await S.db.rpc('chat_run_readonly_query', { query: query, p_offset: 0 });
-    if (r.error && /statement timeout/i.test(r.error.message || '')) r = await S.db.rpc('chat_run_readonly_query', { query: query, p_offset: 0 });
+    if (r.error && transient(r.error)) r = await S.db.rpc('chat_run_readonly_query', { query: query, p_offset: 0 });
     return r;
   }
   async function run(query) {
@@ -341,6 +348,11 @@
    * per table and writer, the area's node pulses, and only that area's checks
    * re-read: as the reader, so what the page then shows is still RLS's. */
   var LIVE_MS = 1500;
+  /* A sync writes its rows in batches, each its own event, so the banners
+   * used to repeat themselves every batch. While batches from the same table
+   * and writer keep landing inside this window, they are ONE run: the figure
+   * on the banner is the run's total so far, not the last batch's. */
+  var LIVE_RUN_MS = 60000;
   function subscribeLive() {
     if (!S.db || typeof S.db.channel !== 'function' || !S.company) return;
     try {
@@ -374,19 +386,22 @@
   function flushLive() {
     var q = S.liveQ || {};
     S.liveQ = {};
-    var areas = {};
+    var areas = {}, runs = S.liveRuns || (S.liveRuns = {}), now = Date.now();
     Object.keys(q).forEach(function (k) {
-      var b = q[k];
+      var b = q[k], run = runs[k];
+      if (run && now - run.at < LIVE_RUN_MS) b.n += run.n;
+      runs[k] = { n: b.n, at: now };
       areas[b.area] = true;
-      S.lastLive = { text: liveText(b), at: Date.now() };
+      S.lastLive = { text: liveText(b), at: now };
       // An area with live figures announces what moved in them instead
       // ("+3 orders · +$214 net sales"), once its pulse has re-read.
       if (S.pulses[b.area]) return;
       if (LOOP() && LOOP().showLive) {
-        LOOP().showLive({ title: isArea(b.area) ? areaLabel(b.area) : 'SILO', text: liveText(b),
+        LOOP().showLive({ key: 'live:' + k, title: isArea(b.area) ? areaLabel(b.area) : 'SILO', text: liveText(b),
           go: isArea(b.area) ? function () { go('area', b.area); } : null });
       }
     });
+    Object.keys(runs).forEach(function (k) { if (now - runs[k].at >= LIVE_RUN_MS) delete runs[k]; });
     rerunAreas(areas);
   }
   async function rerunAreas(areas) {
@@ -458,7 +473,7 @@
       d.at = new Date();
       if (announceIt && prev && said.length) S.lastLive = { text: (isArea(area) ? areaLabel(area) + ': ' : '') + said.join(' · '), at: Date.now() };
       if (announceIt && prev && said.length && LOOP() && LOOP().showLive) {
-        LOOP().showLive({ title: isArea(area) ? areaLabel(area) : 'SILO', text: said.join(' · '),
+        LOOP().showLive({ key: 'pulse:' + area, title: isArea(area) ? areaLabel(area) : 'SILO', text: said.join(' · '),
           go: isArea(area) ? function () { go('area', area); } : null });
       }
       renderPulse();
@@ -525,9 +540,14 @@
     var d = S.loopData[area] = { model: prev && prev.model, pending: true, failed: false, moved: [], at: null };
     var q1, q2;
     try { q1 = fill(def.stages_query); q2 = fill(def.items_query); } catch (e) { d.pending = false; d.failed = true; render(); return null; }
-    return Promise.all([run(q1), run(q2)]).then(function (out) {
+    // The stages are the loop; the items only fill its list. One of the two
+    // failing used to take the whole panel down to "could not be read", so
+    // each is taken on its own and the picture is drawn on the stages alone.
+    var settle = function (p) { return p.then(function (ok) { return { ok: ok }; }, function (e) { return { err: e }; }); };
+    return Promise.all([settle(run(q1)), settle(run(q2))]).then(function (out) {
       if (S.loopData[area] !== d) return;            // a newer read took over
-      var m = STAGES().model(out[0], out[1]);
+      if (!out[0].ok) { d.pending = false; d.failed = true; render(); return; }
+      var m = STAGES().model(out[0].ok, out[1].ok || []);
       d.moved = prev && prev.model ? STAGES().diff(prev.model, m) : [];
       // A move stays marked for a few seconds, whatever re-reads follow it.
       if (d.moved.length) S.loopMoved[area] = { list: d.moved, until: Date.now() + 6000 };
@@ -2572,6 +2592,11 @@
     render();
   }
 
+  /* A break pressed on the ring opens WHAT IS STUCK AT IT, not a sentence
+   * about it: the from-area's own loop with its records and the press each one
+   * allows, and failing that (an area with no loop declared, or a loop that
+   * could not be read) the stories Today already holds for the two areas, each
+   * opening with its own actions. */
   function focusGap(key) {
     var def = S.handoffs[key];
     var h = S.hand[key];
@@ -2579,27 +2604,51 @@
     box.setAttribute('data-gap-focus', key);
     box.appendChild(back());
     var st = handState(key);
-    box.appendChild(ctx(st.state === 'break' ? 'neg' : st.state === 'weak' ? 'warn' : 'quiet',
-      nameOf(def.from_area) + ' → ' + nameOf(def.to_area) + ' · '
-      + (st.state === 'break' ? 'broken hand-off' : st.state === 'weak' ? 'weak hand-off' : st.state === 'flow' ? 'flowing' : 'not read')));
     // A read that failed says so: an older answer and its fix are never
     // shown as current. A re-read still running keeps the last answer.
     var r = h && !h.failed ? h.row : null;
+    var n = r && num(r.n) !== null && num(r.n) > 0 ? num(r.n) : null;
+    box.appendChild(ctx(st.state === 'break' ? 'neg' : st.state === 'weak' ? 'warn' : 'quiet',
+      nameOf(def.from_area) + ' → ' + nameOf(def.to_area) + ' · '
+      + (st.state === 'break' ? 'broken hand-off' : st.state === 'weak' ? 'weak hand-off' : st.state === 'flow' ? 'flowing' : 'not read')
+      + (n ? ' · ' + n.toLocaleString('en-US') + ' stuck here' : '')));
     box.appendChild(headline(r ? r.headline : h && h.failed ? 'This hand-off could not be read.' : 'Reading this hand-off…', null));
-    // The from-area's own loop is where the stuck records are.
-    if (S.loops[def.from_area] && STAGES() && st.state !== 'flow') {
-      if (!S.loopData[def.from_area]) runLoop(def.from_area);
-      var lp = loopPanel(def.from_area);
-      lp.classList.add('ts-area--in-gap');
-      box.appendChild(lp);
-    }
     var row = el('div', 'tc-row');
     if (r && hrefOk(r.open_href)) row.appendChild(primary('Open ' + pageName(r.open_href) + ' →', null, r.open_href));
     [def.from_area, def.to_area].forEach(function (a) {
       if (live().some(function (e) { return areaOf(e) === a; })) row.appendChild(ghost('See ' + areaLabel(a), function () { pressArea(a); }));
     });
-    if (r && num(r.n) !== null && num(r.n) > 0) row.appendChild(el('span', 'tc-gain bcn-mono', num(r.n).toLocaleString('en-US') + ' stuck here'));
-    box.appendChild(row);
+    if (row.children.length) box.appendChild(row);
+    // The from-area's own loop is where the stuck records are.
+    var loop = null;
+    if (S.loops[def.from_area] && STAGES() && st.state !== 'flow') {
+      if (!S.loopData[def.from_area]) runLoop(def.from_area);
+      var ld = S.loopData[def.from_area];
+      if (!ld || ld.model || ld.pending) {
+        loop = loopPanel(def.from_area);
+        loop.classList.add('ts-area--in-gap');
+        box.classList.add('tc-focus-gap--loop');
+        box.appendChild(loop);
+      }
+    }
+    // No loop for this area, or its read failed: what Today already knows
+    // about either side of the hand-off, each story with its own actions.
+    if (!loop) {
+      var mine = live().filter(function (e) { return areaOf(e) === def.from_area || areaOf(e) === def.to_area; });
+      if (mine.length) {
+        var sh = el('div', 'tc-sheet tc-sheet--list');
+        mine.forEach(function (e) {
+          var b = el('button', 'tc-sheet-pick');
+          b.type = 'button';
+          b.setAttribute('data-open', e.check.check_key);
+          b.appendChild(el('b', null, e.rows[0].headline));
+          b.appendChild(el('span', 'bcn-mono', e.rows[0].stake_label || areaLabel(areaOf(e))));
+          b.addEventListener('click', function () { go('story', e.check.check_key); });
+          sh.appendChild(b);
+        });
+        box.appendChild(sh);
+      }
+    }
     return box;
   }
 
