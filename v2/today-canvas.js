@@ -2988,6 +2988,12 @@
   function openCanvasNativeWork(draft, files) {
     var keys = { story: S.cur, area: S.focus, gap: S.gap, kept: S.keptSel, prep: S.prepSel };
     var from = S.mode === 'native-work' ? S.nativeWork.from : { mode: S.mode, key: keys[S.mode] };
+    if (draft.id === 'customer_invoice_draft' && S.customerInvoiceWork) {
+      if (S.mode !== 'native-work') S.customerInvoiceWork.from = from;
+      S.nativeWork = S.customerInvoiceWork;
+      go('native-work', null);
+      return;
+    }
     if (draft.id === 'payment_request_draft' && S.paymentWork) {
       if (S.mode !== 'native-work') S.paymentWork.from = from;
       S.nativeWork = S.paymentWork;
@@ -3002,6 +3008,7 @@
     }
     S.nativeWork = { key: window.crypto.randomUUID(), draft: draft, from: from, files: files };
     if (draft.id === 'payment_request_draft') S.paymentWork = S.nativeWork;
+    if (draft.id === 'customer_invoice_draft') S.customerInvoiceWork = S.nativeWork;
     go('native-work', null);
   }
 
@@ -4271,6 +4278,7 @@
     S.nativeWork = null;
     void S.paymentWork?.root?.beaconDispose?.();
     S.paymentWork = null;
+    S.customerInvoiceWork = null;
     S.db = opts.db;
     S.company = opts.company;
     S.functionsUrl = String(opts.functionsUrl || '').replace(/\/$/, '');

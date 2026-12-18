@@ -30,6 +30,14 @@
           unitCost: cost(p.unitCost), currency: currency(p.currency) };
       }
     }),
+    po_expected_arrival: Object.freeze({
+      title: 'Change PO arrival date',
+      read(source) { return { poName: plain(source.poName, 100), next: plain(source.next, 10) }; }
+    }),
+    customer_invoice_draft: Object.freeze({
+      title: 'Customer invoice draft',
+      read() { return {}; }
+    }),
     payment_request_draft: Object.freeze({
       title: 'Payment request draft',
       route: '/v2/purchase_request2.html',
@@ -72,6 +80,19 @@
     const bare = q.replace(request, '')
       .replace(/[.!?]\s+(?:please )?(?:do not|don't) (?:save or send anything|save or send|send or save|save anything|send anything|save|send)[.!?]*$/, '');
     // Only prepare. Sending, paying, approval, and combined directives bypass this lane.
+    const arrival = bare.match(/^(?:change|update|set) (?:the )?(?:expected )?arrival(?: date)? (?:on|for|of) (?:purchase order |po )?(po[-_][a-z0-9_-]+)(?: to (\d{4}-\d{2}-\d{2}))?$/);
+    if (arrival) {
+      const exactName = question.match(/\bpo[-_][a-z0-9_-]+\b/i)?.[0] || arrival[1];
+      return prepare('po_expected_arrival', { poName: exactName, next: arrival[2] });
+    }
+    if (/^(?:change|update|set) (?:the )?(?:expected )?arrival date (?:on|for|of) (?:a |an |the )?(?:po|purchase order)$/.test(bare)) {
+      return prepare('po_expected_arrival', context);
+    }
+    if (/^(?:draft|prepare|create|make|start|open) (?:me )?(?:a |the )?(?:customer|sales|stripe) invoice(?: draft)?$/.test(bare)
+      || /^(?:show(?: me)?|open|preview) (?:a |the )?customer invoice draft(?: preview)?$/.test(bare)
+      || /^(?:draft|prepare) (?:a |the )?invoice for (?:a |the )?customer$/.test(bare)) {
+      return prepare('customer_invoice_draft', context);
+    }
     if (/^(?:show(?: me)?|open|preview) (?:me )?(?:a |the )?(?:preview (?:for|of) (?:a |the )?)?(?:purchase order|po) draft(?: preview)?(?: from (?:this|the) calculator)?$/.test(bare)) {
       return prepare('purchase_order_draft', context);
     }
@@ -96,6 +117,36 @@
   function mount(host, draft, options) {
     if (!host || !draft || !Object.prototype.hasOwnProperty.call(catalog, draft.id)) return null;
     const cap = catalog[draft.id];
+    if (draft.id === 'po_expected_arrival') {
+      const root = host.ownerDocument.createElement('div');
+      root.setAttribute('data-native-work', draft.id);
+      root.textContent = 'Finding the existing purchase order…';
+      host.appendChild(root);
+      import('./beacon-po-arrival.js?v=beacon-ar-draft')
+        .then(mod => mod.mountPoArrival(root, options || {}, draft.values))
+        .catch(() => { root.textContent = 'Could not open the arrival update. Return to the canvas and retry.'; });
+      return root;
+    }
+    if (draft.id === 'purchase_order_draft' && options?.db) {
+      const root = host.ownerDocument.createElement('div');
+      root.setAttribute('data-native-work', draft.id);
+      root.textContent = 'Opening purchase order draft…';
+      host.appendChild(root);
+      import('./beacon-po-draft.js?v=beacon-ar-draft')
+        .then(mod => mod.mountPoDraft(root, draft.values, options))
+        .catch(() => { root.textContent = 'Could not open the PO draft. Return to the canvas and retry.'; });
+      return root;
+    }
+    if (draft.id === 'customer_invoice_draft') {
+      const root = host.ownerDocument.createElement('div');
+      root.setAttribute('data-native-work', draft.id);
+      root.textContent = 'Opening customer invoice draft…';
+      host.appendChild(root);
+      import('./beacon-customer-invoice.js?v=beacon-ar-draft')
+        .then(mod => mod.mountCustomerInvoice(root, options || {}))
+        .catch(() => { root.textContent = 'Could not open the customer invoice draft. Return to the canvas and retry.'; });
+      return root;
+    }
     if (draft.id === 'payment_request_draft') {
       const root = host.ownerDocument.createElement('div');
       root.setAttribute('data-native-work', draft.id);
@@ -188,3 +239,4 @@
 
   global.SiloBeaconNativeWork = Object.freeze({ match, prepare, mount });
 })(window);
+

@@ -105,9 +105,15 @@ export async function handleStripeInvoice(req: Request): Promise<Response> {
 
   const body = await req.json().catch(() => ({}));
   const action = body?.action;
+  // Beacon captures the workspace on open. Refuse a stale tab even if a
+  // different company became active after the browser's last review check.
+  if (body?.expected_company_id !== undefined && body.expected_company_id !== company) {
+    return reply({ error: 'Active company changed. Review the draft in the correct workspace.' }, 409);
+  }
 
   try {
     switch (action) {
+      case 'beacon_draft_contract': return reply({ draft_contract: 1, company_entity_id: company });
       case 'create_customer':  return reply(await createCustomer(company, account, opts, body, user.id));
       case 'create_invoice':   return reply(await createInvoice(company, account, opts, body, user.id, connected));
       case 'finalize':         return reply(await transition(company, account, opts, body, 'finalize'));
@@ -407,3 +413,4 @@ async function rpc(name: string, args: Record<string, unknown>) {
   const { error } = await db.rpc(name, { ...args, p_payload: payload });
   if (error) throw new Error(`${name}: ${error.message}`);
 }
+
