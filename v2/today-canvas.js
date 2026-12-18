@@ -2874,7 +2874,7 @@
         more.open = !!S.beaconQueueExpanded;
         more.appendChild(el('summary', null, '+' + extra.childElementCount + ' more'));
         more.appendChild(extra);
-        more.addEventListener('toggle', function () { S.beaconQueueExpanded = more.open; });
+        more.addEventListener('toggle', function () { if (more.isConnected) S.beaconQueueExpanded = more.open; });
         pane.appendChild(more);
       }
     }
@@ -2944,6 +2944,8 @@
       if (landing && bottom && bottom.nextElementSibling !== stage) S.root.insertBefore(bottom, stage);
       if (!landing && bottom && S.root.lastElementChild !== bottom && bottom.nextElementSibling === stage) stage.after(bottom);
     }
+    var previousOverflow = head.querySelector('.tc-beacon-queue-more');
+    if (previousOverflow) S.beaconQueueExpanded = previousOverflow.open;
     var id, node;
     if (landing) { id = 'beacon-home'; node = focusBeaconLanding(list, pending, broke, all.length); }
     else if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
@@ -3008,7 +3010,20 @@
         return row.dataset.beaconQueueCheck === queueFocus && !row.closest('details:not([open])');
       });
       var attentionHeading = node.querySelector('#tc-beacon-attention');
-      (queueRow || (!attentionHeadingFocus && moreButton) || attentionHeading)?.focus();
+      var nextFocus = queueRow || (!attentionHeadingFocus && moreButton) || attentionHeading;
+      if (nextFocus) {
+        nextFocus.focus({ preventScroll: true });
+        if (head.scrollHeight > head.clientHeight) {
+          // Focus can move to a replacement row without revealing it in a
+          // nested independently scrolling canvas. Measure the client box
+          // (not the outer border) and keep the smallest needed scroll.
+          var targetBox = nextFocus.getBoundingClientRect();
+          var top = head.getBoundingClientRect().top + head.clientTop;
+          var bottom = top + head.clientHeight;
+          if (targetBox.top < top) head.scrollTop += targetBox.top - top;
+          else if (targetBox.bottom > bottom) head.scrollTop += targetBox.bottom - bottom;
+        } else nextFocus.scrollIntoView({ block: 'nearest' });
+      }
     }
     if (actionChoices && (choiceSlot.reveal || wasInChoices)) {
       window.SiloBeaconAvailableActions.restoreFocus(actionChoices, priorFocusKey, choiceSlot.reveal);

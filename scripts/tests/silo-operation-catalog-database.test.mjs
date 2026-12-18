@@ -45,7 +45,7 @@ function mutate(sql) {
   if (MUT === 'moneynogate') swap('check (not money or gate is not null)', 'check (true)');
   if (MUT === 'listnogrant') swap("     and exists (select 1 from public.silo_api_grant())\n", '');
   if (MUT === 'safeguardactive') swap('check (not active or cardinality(safeguards) = 0)', 'check (true)');
-  if (MUT === 'safeguardrun') swap("and cardinality(r.safeguards) = 0;", ';');
+  if (MUT === 'safeguardrun') swap('runnable := allowed and cardinality(r.safeguards) = 0', 'runnable := allowed');
   if (MUT === 'readsnotrun') swap(" or (r.catalog_state = 'tool' and r.service_kind = 'read'))", ')');
   if (MUT === 'gateignored') swap("      execute format('select coalesce(public.%I(), false)', r.gate) into v_ok;", '      v_ok := true;');
   return sql;

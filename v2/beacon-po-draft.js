@@ -51,7 +51,7 @@ export async function mountPoDraft(root, seed, { db, companyId, userId }) {
     const factory = field('Factory', node('select')); factory.required = true; factory.append(option('Choose factory', ''));
     for (const row of factories.data || []) factory.append(option(row.factory_name, row.id));
     const sku = field('Exact SKU', node('input')); sku.maxLength = 100; sku.value = seed?.sku || '';
-    const product = field('Catalog item', node('select')); product.required = true; product.append(option('Find an exact SKU', ''));
+    const product = field('Catalog item', node('select')); product.required = true; product.append(option('Look up a catalog item first', ''));
     const quantity = field('Order quantity', node('input')); quantity.type = 'number'; quantity.min = 1; quantity.max = 100000; quantity.required = true;
     const cost = field('Unit cost (PO currency)', node('input')); cost.type = 'text'; cost.inputMode = 'decimal'; cost.required = true; cost.maxLength = 14;
     const notes = field('Notes (optional)', node('input')); notes.maxLength = 1000;

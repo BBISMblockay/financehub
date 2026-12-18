@@ -983,8 +983,11 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.ok('live rerank keeps the original row focused and visible at its new position',await queuePage.evaluate(key=>{
       const row=document.activeElement;
       const scroller=document.querySelector('.tc-focus');
-      const r=row.getBoundingClientRect(), s=scroller.getBoundingClientRect();
-      return row.dataset.beaconQueueCheck===key && r.top>=s.top-1 && r.bottom<=s.bottom+1;
+      const r=row.getBoundingClientRect();
+      const top=scroller.getBoundingClientRect().top+scroller.clientTop;
+      const ranked=scroller.querySelectorAll('[data-beacon-queue-check]');
+      return row.dataset.beaconQueueCheck===key && row===ranked[7] &&
+        r.top>=top-1 && r.bottom<=top+scroller.clientHeight+1;
     },selectedKey));
     await queuePage.evaluate(async () => {
       window.__BEACON_QUEUE_REMOVE = true;
@@ -1003,7 +1006,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await askIt(nativeSkill,'draft new purchase order');
     const po = nativeSkill.getByRole('region',{name:'Purchase order draft',exact:true});
     await po.getByRole('button',{name:'Save SILO draft',exact:true}).waitFor();
-    R.eq(await po.getByLabel('Exact SKU').inputValue(),'','the server proposal cannot prefill an item');
+    R.eq(await po.getByRole('textbox',{name:'Exact SKU',exact:true}).inputValue(),'','the server proposal cannot prefill an item');
     R.eq(await nativeSkill.evaluate(()=>window.__QUERIES__.filter(q=>q.table==='rpc:beacon_save_catalog_po_draft').length),0);
     R.eq(new URL(nativeSkill.url()).pathname,'/v2/today.html','the draft stays on Beacon');
     await nativeSkill.getByRole('button',{name:'Back to previous work',exact:true}).click();
