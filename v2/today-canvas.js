@@ -2656,11 +2656,17 @@
       if (cmdMark) cmdMark.classList.toggle('tc-mini-ring--busy', busy);
     }
     if (hold) return;
+    // Never move an active editor out of the DOM during background reads.
+    var edited = head.querySelector('[data-canvas-build]:focus-within, [data-report-rename]:focus-within');
+    if (edited && ((S.mode === 'ask' && S.ask?.editorRoot && edited.contains(S.ask.editorRoot))
+        || (S.mode === 'private-build' && S.privateBuild?.editorRoot && edited.contains(S.privateBuild.editorRoot))
+        || (S.mode === 'kept' && edited.dataset.reportRename === S.keptSel))) return;
 
     var id, node;
     if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
     else if (S.mode === 'ask' && S.ask) { id = 'ask:' + S.ask.at + ':' + S.ask.phase; node = focusAsk(S.ask); }
     else if (S.mode === 'kept') { id = 'kept:' + S.keptSel; node = focusKept(S.keptSel); }
+    else if (S.mode === 'private-build' && S.privateBuild) { id = 'build:' + S.privateBuild.key; node = focusPrivateBuild(); }
     else if (S.mode === 'prep') { id = 'prep:' + S.prepSel; node = focusPrep(prepById(S.prepSel)); }
     else if (S.mode === 'area') { id = 'area:' + S.focus; node = focusArea(S.focus); }
     else if (list.length) {
@@ -2864,18 +2870,50 @@
     return r.data;
   }
 
-  function ask(q) {
+  function attachArtifact(host, state, artifact, onClose) {
+    if (state.editorRoot) { host.appendChild(state.editorRoot); return; }
+    var current = state.saved.tracker || artifact;
+    if (!state.artifactDraftId && !current.id) state.artifactDraftId = window.crypto.randomUUID();
+    state.editorRoot = window.SiloBeaconTrackers.mount(host, S.db, S.company.id, S.userId, current, function (saved) {
+      state.saved.tracker = saved;
+    }, {
+      rowRef: state.saved.tracker || (state.artifactRevision && state.artifactRevision.rowRef),
+      unsavedRevision: !state.saved.tracker && !!state.artifactRevision,
+      draftId: state.artifactDraftId,
+      onRevise: reviseArtifact,
+      onClose: onClose
+    });
+  }
+  function openPrivateBuild(artifact) {
+    S.privateBuild = { key: artifact.id || window.crypto.randomUUID(), artifact: artifact, saved: {} };
+    go('private-build', null);
+  }
+  function focusPrivateBuild() {
+    var box = el('div', 'tc-focus-ask tc-private-build');
+    box.appendChild(back());
+    var work = el('div', 'tc-canvas-build');
+    work.setAttribute('data-canvas-build', '');
+    attachArtifact(work, S.privateBuild, S.privateBuild.artifact, function () { go('story', null); });
+    box.appendChild(work);
+    return box;
+  }
+  function reviseArtifact(q, context, rowRef, draftId) {
+    ask(q, { context: context, rowRef: rowRef, draftId: draftId });
+  }
+  function ask(q, revision) {
     q = String(q || '').trim().slice(0, 900);
     if (!q || !ASK()) return;
-    var d = S.drill && S.drill.rows ? S.drill : null;
+    var d = !revision && S.drill && S.drill.rows ? S.drill : null;
     var asked = q;
     // A question asked on Today is about what Today shows: "the 2 breaks in
     // the loop" means THESE breaks. Without this SILO had to ask what loop.
-    if (!d) { var sc = onScreen(); if (sc) asked = q + '\n\n' + sc; }
+    if (!d && !revision) { var sc = onScreen(); if (sc) asked = q + '\n\n' + sc; }
     if (d) asked = q.slice(0, 300) + '\n\nAbout: ' + d.title + ' (' + d.rows.length + ': '
       + d.rows.slice(0, 12).map(function (r) { return [r.record_id ? 'id ' + r.record_id : '', r.label, r.detail].filter(Boolean).join(' '); }).join('; ') + ')';
     var a = { q: q, phase: 'reading', res: null, rows: null, rowsError: null, plan: null, lit: [], at: Date.now(),
       saved: {}, drill: d ? d.check + '|' + d.key : null, acts: {} };
+    a.artifactRevision = revision || null;
+    a.artifactDraftId = (revision && revision.draftId) || null;
     a.previous = S.askLog.slice(S.preview ? 2 - BEACON_HISTORY_MESSAGES : -ASK_TURNS);
     S.ask = a;
     if (d) { d.ask = a; d.narrow = null; render(); }
@@ -2883,7 +2921,7 @@
     // The preview gets an activity indicator, not a pretend per-area read.
     if (!S.preview) sweep(a);
     ASK().send({ db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
-      question: asked, history: S.askLog.slice(-ASK_TURNS), beacon: S.preview, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; } })
+      question: asked, history: revision ? [] : S.askLog.slice(-ASK_TURNS), beacon: S.preview, artifactContext: revision && revision.context, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; } })
       .then(function (res) { if (res && S.ask === a) return answered(a, res, asked); })
       .catch(function (e) { if (S.ask !== a) return; a.phase = 'failed'; a.res = { error: String((e && e.message) || e), retryable: true }; render(); });
   }
@@ -3094,16 +3132,23 @@
   /* What can be done with an answer that has a picture: keep it here, have
    * it emailed every Monday, pin it to Reports. Each is an ordinary saved
    * report underneath (silo_chat_saved_reports, private), saved once. */
+  function reportTitle(question) {
+    var name = String(question || '').trim().replace(/\s+/g, ' ')
+      .replace(/^(?:please\s+)?(?:show me|give me|make me|build me|what is|what's)\s+/i, '')
+      .replace(/[?!.]+$/, '').trim();
+    return name ? name.charAt(0).toUpperCase() + name.slice(1, 120) : 'Saved report';
+  }
   async function saveReport(a) {
     if (a.saved.reportId) return a.saved.reportId;
     var sql = ASK().pictureQuery(a.res);
     if (!sql) throw new Error('This answer has no query to save.');
-    var title = (ASK().split(a.res.answer).lead || a.q).slice(0, 120);
+    // A report title names the question, never the assistant's next-step copy.
+    var title = reportTitle(a.q);
     var date = S.preview && window.SiloReportDateFreeze
       ? window.SiloReportDateFreeze.forAutoSave([sql], a.q) : { plan: null, fixed: false };
     if (date.plan && !/^\d{4}-\d{2}-\d{2}$/.test(date.plan.parameters[0].default)) {
       // A rolling report title must not carry yesterday's literal date range.
-      title = a.q.slice(0, 120);
+      title = reportTitle(a.q);
     }
     var report = {
       title: title, question: a.q, answer: a.res.answer.slice(0, 20000),
@@ -3129,7 +3174,7 @@
     var r = await S.db.from('silo_today_kept').insert({ company_entity_id: S.company.id, report_id: id, area_key: area,
       title: a.saved.title }).select('id, report_id, area_key, title, created_at').single();
     if (r.error) throw new Error(r.error.message || 'Not kept');
-    var k = Object.assign({ sql: a.saved.reportSql, parameters: a.saved.reportParameters }, r.data);
+    var k = Object.assign({ sql: a.saved.reportSql, parameters: a.saved.reportParameters, reportOwner: S.userId }, r.data);
     S.kept.unshift(k);
     S.keptData[k.id] = { rows: a.rows, plan: a.plan, at: Date.now() };
     a.saved.kept = k.id;
@@ -3221,8 +3266,7 @@
   }
   function wantsMcpSetup(question) {
     return /\bmcp\b/i.test(question) ||
-      /\b(?:connect|set up|add|install|reconnect)\b.{0,60}\b(?:connector|integration|tool|app|server|slack|linear|jira|asana|notion|gmail)\b/i.test(question) ||
-      /\b(?:create|make|build|set up)\b.{0,35}\b(?:task|project) tracker\b/i.test(question);
+      /\b(?:connect|set up|add|install|reconnect)\b.{0,60}\b(?:connector|integration|tool|app|server|slack|linear|jira|asana|notion|gmail)\b/i.test(question);
   }
   var beaconTools;
   async function openBeaconTools(directory) {
@@ -3289,7 +3333,7 @@
     }
     if (a.phase === 'failed') {
       box.appendChild(headline('That could not be answered: ' + ((a.res && a.res.error) || 'unknown error'), null));
-      if (a.res && a.res.retryable !== false) row.appendChild(primary('Ask again', function () { ask(a.q); }));
+      if (a.res && a.res.retryable !== false) row.appendChild(primary('Ask again', function () { ask(a.q, a.artifactRevision); }));
       row.appendChild(ghost('Close', function () { S.ask = null; go('story', null); }));
       box.appendChild(row);
       return box;
@@ -3310,21 +3354,16 @@
       if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(answer, a.res.answer);
       else answer.textContent = a.res.answer;
       main.appendChild(answer);
-      if (a.res.trackerDraft && window.SiloBeaconTrackers) {
-        var tracker = el('div', 'tc-ask-tool-setup');
-        tracker.appendChild(el('strong', null, String(a.res.trackerDraft.title).slice(0, 100)));
-        tracker.appendChild(el('p', 'tc-muted', 'Review the draft. Saved trackers are private and reopen from Workflows.'));
-        var editDraft = ghost(a.saved.tracker ? 'Open private tracker' : 'Edit tracker draft', function () {
-          window.SiloBeaconTrackers.open(S.db, S.company.id, S.userId, a.saved.tracker || a.res.trackerDraft, function (saved) {
-            a.saved.tracker = saved;
-            editDraft.textContent = 'Open private tracker';
-          });
-        });
-        editDraft.setAttribute('aria-haspopup', 'dialog');
-        tracker.appendChild(editDraft);
-        main.appendChild(tracker);
+      var artifact = a.res.trackerDraft || (a.artifactRevision && a.artifactRevision.context);
+      if (artifact && window.SiloBeaconTrackers) {
+        main.classList.add('tc-build-answer');
+        var build = el('div', 'tc-canvas-build');
+        build.setAttribute('data-canvas-build', '');
+        if (!a.res.trackerDraft) build.appendChild(el('p','tc-muted','No revised build came back. Your previous draft is still here.'));
+        attachArtifact(build, a, artifact, function () { go('story', null); });
+        main.appendChild(build);
       }
-      if (wantsMcpSetup(a.q) && !a.res.trackerDraft) {
+      if (wantsMcpSetup(a.q) && !artifact) {
         var help = el('div', 'tc-ask-tool-setup');
         help.appendChild(el('p', null, 'Want to use an outside tool? Choose an app or add your own server. Only connect if you need it.'));
         var setup = ghost('Connect a tool', function () { openBeaconTools(true); });
@@ -3339,7 +3378,8 @@
     }
     // The engine drafted something a connected tool or SILO can carry out:
     // that is the press. Otherwise the answer itself is what can be kept.
-    var acts = a.res.actions || [];
+    var isArtifactAnswer = S.preview && (a.res.trackerDraft || a.artifactRevision);
+    var acts = isArtifactAnswer ? [] : (a.res.actions || []);
     var cardEl = null, mailPreview = false;
     acts.slice(0, 1).forEach(function (act) {
       var st = a.acts['card:' + act.id];
@@ -3361,7 +3401,7 @@
       } else row.appendChild(p);
     });
     var sql = A.pictureQuery(a.res);
-    if (sql && !a.rowsError) {
+    if (sql && !a.rowsError && !isArtifactAnswer) {
       var keepB = (acts.length ? ghost : primary)(a.saved.kept ? '✓ On Today' : 'Keep on Today', function () { saving(a, 'kept', keepAsk, keepB); });
       keepB.setAttribute('data-keep', '');
       if (a.saved.kept) keepB.disabled = true;
@@ -3380,7 +3420,7 @@
           '/v3/dashboard.html?report=' + encodeURIComponent(a.saved.reportId)));
       }
     }
-    if (!mailPreview) {
+    if (!mailPreview && !isArtifactAnswer) {
       var send = ghost('Send to someone', function () {
         var inp = S.root.querySelector('.tc-cmd input');
         if (inp) { inp.value = 'Email this answer to '; inp.focus(); }
@@ -3443,14 +3483,17 @@
       .order('created_at', { ascending: false }); // every own row, even past the cap (two tabs can race past it)
     if (r.error || !r.data || !r.data.length) return;
     var ids = r.data.map(function (k) { return k.report_id; });
-    var rep = await S.db.from('silo_chat_saved_reports').select('id, queries_run, parameters').in('id', ids);
+    var rep = await S.db.from('silo_chat_saved_reports').select('id, title, created_by, visibility, queries_run, parameters').in('id', ids);
     var sqlOf = {};
     ((rep && rep.data) || []).forEach(function (x) {
       var q = Array.isArray(x.queries_run) ? x.queries_run.filter(function (s) { return typeof s === 'string'; }) : [];
-      if (q.length) sqlOf[x.id] = { sql: q[q.length - 1], parameters: x.parameters };
+      sqlOf[x.id] = { sql: q[q.length - 1] || null, parameters: x.parameters, reportOwner: x.visibility === 'private' ? x.created_by : null, reportTitle: x.title };
     });
     // a kept row whose report holds no query still shows, so it can be taken off
-    S.kept = r.data.map(function (k) { return Object.assign(sqlOf[k.report_id] || { sql: null }, k); });
+    S.kept = r.data.map(function (k) {
+      var report = sqlOf[k.report_id] || { sql: null };
+      return Object.assign({}, report, k, { title: report.reportTitle || k.title });
+    });
   }
   function runKeptAll() {
     if (!ASK()) return Promise.resolve();
@@ -3463,6 +3506,53 @@
     }));
   }
   function keptIn(area) { return S.kept.filter(function (k) { return k.area_key === area; }); }
+  function reportRename(k) {
+    var holder = el('div','tc-report-rename');
+    holder.dataset.reportRename = k.id;
+    var edit = ghost('Rename report', function () {
+      var form=el('form','tc-rename-form');
+      var label=el('label',null,'Report name');
+      var input=el('input','bcn-field');
+      input.value=k.title;
+      input.maxLength=120;
+      input.required=true;
+      label.appendChild(input);
+      var save=el('button','bcn-btn tc-gh','Save name');
+      save.type='submit';
+      var busy=false;
+      var cancel=ghost('Cancel',function(){if(!busy){holder.replaceChildren(edit);edit.focus();}});
+      var note=el('span','tc-muted');
+      note.setAttribute('role','status');
+      form.append(label,save,cancel,note);
+      form.addEventListener('submit',async function (ev) {
+        ev.preventDefault();
+        var name=input.value.trim();
+        if(busy || !name)return;
+        if(name===k.title){holder.replaceChildren(edit);edit.focus();return;}
+        busy=true;save.disabled=true;cancel.disabled=true;note.textContent='Saving…';
+        try {
+          // Only the private report's owner can edit its canonical name.
+          // Keep the existing reference; no duplication or cross-table write.
+          var r=await S.db.from('silo_chat_saved_reports').update({title:name})
+            .eq('id',k.report_id).eq('created_by',S.userId).eq('company_entity_id',S.company.id)
+            .eq('visibility','private').eq('title',k.title).select('id,title').maybeSingle();
+          if(r.error || !r.data)throw new Error('Unconfirmed rename');
+          k.title=r.data.title;
+          if(S.ask?.saved.reportId===k.report_id) S.ask.saved.title=k.title;
+          holder.replaceChildren(edit);
+          status('Report renamed.', 'pos');
+          render();
+        } catch (_) {
+          note.textContent='Could not verify the rename. Reopen the report before retrying.';
+        } finally {busy=false;save.disabled=false;cancel.disabled=false;}
+      });
+      holder.replaceChildren(form);
+      input.focus();
+      input.select();
+    });
+    holder.appendChild(edit);
+    return holder;
+  }
   function focusKept(id) {
     var k = S.kept.filter(function (x) { return x.id === id; })[0];
     var box = el('div', 'tc-focus-ask');
@@ -3477,6 +3567,7 @@
       var inp = S.root.querySelector('.tc-cmd input');
       if (inp) { inp.value = 'About "' + k.title.slice(0, 80) + '": '; inp.focus(); }
     }));
+    if (k.reportOwner && k.reportOwner === S.userId) row.appendChild(reportRename(k));
     var rm = ghost('Take off Today', function () {
       rm.disabled = true;
       S.db.from('silo_today_kept').delete().eq('id', k.id).select('id').then(function (r) {
@@ -3764,25 +3855,56 @@
       wh.appendChild(wt);
       wh.appendChild(wc);
       wd.appendChild(wh);
-      wd.appendChild(el('h3', null, 'Saved on Today'));
-      var saved = el('div', 'tc-workflow-list');
-      saved.setAttribute('data-workflows-saved', '');
-      wd.appendChild(saved);
-      wd.appendChild(el('h3', null, 'Private trackers'));
-      var trackers = el('div', 'tc-workflow-list');
-      wd.appendChild(trackers);
-      wd.appendChild(el('h3', null, 'Suggested'));
-      var suggested = el('div', 'tc-workflow-list');
-      suggested.setAttribute('data-workflows-suggested', '');
-      wd.appendChild(suggested);
+      wd.appendChild(el('p', 'tc-workflow-intro', 'Open saved work or pick up something that needs attention.'));
+      var nav = el('nav', 'tc-workflow-nav');
+      nav.setAttribute('aria-label', 'Workflow views');
+      wd.appendChild(nav);
+      var panelGroup = el('section', 'tc-workflow-panels');
+      wd.appendChild(panelGroup);
+      var views = [
+        { key: 'reports', label: 'Saved reports', description: 'Live reports you kept on Today.' },
+        { key: 'builds', label: 'Private builds', description: 'Edit or continue work only you can see.' },
+        { key: 'suggested', label: 'Suggested', description: 'Start with work SILO found for you.' }
+      ];
+      var currentView = 'reports';
+      var trackers;
+      var trackerRead = false;
+      function chooseWorkflowView(key) {
+        currentView = key;
+        views.forEach(function (v) {
+          v.button.setAttribute('aria-pressed', String(v.key === key));
+          v.panel.hidden = v.key !== key;
+        });
+        if (key === 'builds' && !trackerRead && window.SiloBeaconTrackers) {
+          trackerRead = true;
+          window.SiloBeaconTrackers.list(trackers, S.db, S.company.id, S.userId, function (savedTracker) {
+            wd.close();
+            openPrivateBuild(savedTracker);
+          });
+        }
+      }
+      views.forEach(function (v) {
+        v.button = ghost(v.label, function () { chooseWorkflowView(v.key); });
+        v.panel = el('section', 'tc-workflow-panel');
+        v.panel.setAttribute('aria-label', v.label);
+        v.panel.id = 'tc-workflow-view-' + v.key;
+        v.button.setAttribute('aria-controls', v.panel.id);
+        nav.appendChild(v.button);
+        v.panel.appendChild(el('p', 'tc-muted', v.description));
+        var list = el('div', 'tc-workflow-list');
+        if (v.key === 'reports') list.setAttribute('data-workflows-saved', '');
+        if (v.key === 'suggested') list.setAttribute('data-workflows-suggested', '');
+        if (v.key === 'builds') trackers = list;
+        v.panel.appendChild(list);
+        panelGroup.appendChild(v.panel);
+      });
+      chooseWorkflowView(currentView);
       workflows.addEventListener('click', function () {
         if (wd.open) return;
+        trackerRead = false;
         renderWorkflows();
         wd.showModal();
-        if (window.SiloBeaconTrackers) window.SiloBeaconTrackers.list(trackers, S.db, S.company.id, S.userId, function (savedTracker) {
-          wd.close();
-          window.SiloBeaconTrackers.open(S.db, S.company.id, S.userId, savedTracker);
-        });
+        chooseWorkflowView(currentView);
       });
       wd.addEventListener('close', function () { workflows.focus({ preventScroll: true }); });
       root.appendChild(wd);

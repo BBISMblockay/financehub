@@ -864,7 +864,8 @@ test('the handler decides tools from authorization, never from selected guidance
   // Action mode (2026-12-07) only ever REMOVES tools, and it reaches the
   // connected ones by the same gate as every other request: an empty
   // connectionsSection means no connected tool, whatever the question says.
-  has(SRC, 'const tools = actionMode && connectionsSection', 'index.ts');
+  has(SRC, 'const tools = trackerRequest ? [...baseTools.filter(t => trackerReads.has(t.name)), TRACKER_TOOL]', 'index.ts');
+  has(SRC, ': actionMode && connectionsSection', 'index.ts');
   has(SRC, ': connectionsSection ? [...conceptTools, ...CONNECTION_TOOLS] : conceptTools;', 'index.ts');
   has(SRC, '? [...CONNECTION_TOOLS]', 'index.ts');
   // The one other input to the tool list: whether there is a SILO report to run.
@@ -1134,15 +1135,16 @@ test('prompt sizes', () => {
   assert(sizes.CONCEPT < 8900, `concept prompt regrew to ${sizes.CONCEPT} words`);
 });
 
-console.log(`\n${run - failures}/${run} passed`);
-process.exit(failures ? 1 : 0);
-
 test('broad paid-performance questions bring SILO order-side attribution into scope', () => {
   const messages = [user('meta performance past60 days')];
-  eq(pick(messages), ['marketing'], 'ordinary wording selects marketing');
-  has(MARKETING_GUIDANCE, 'shopify_attribution_days', 'coverage first');
-  has(MARKETING_GUIDANCE, 'silo_attribution_ledger_v', 'native credit source');
-  has(MARKETING_GUIDANCE, 'Never add the same order across four windows', 'deduplication rule');
-  has(MARKETING_GUIDANCE, 'code-only redemptions do not prove an observed path', 'journey evidence');
-  has(MARKETING_GUIDANCE, 'do not label today complete', 'complete-day window');
+  const { guidance, text } = assemble(messages);
+  eq(guidance, ['marketing'], 'ordinary wording selects marketing');
+  has(text, 'shopify_attribution_days', 'coverage first');
+  has(text, 'silo_attribution_ledger_v', 'native credit source');
+  has(text, 'Never add the same order across four windows', 'deduplication rule');
+  has(text, 'code-only redemptions do not prove an observed path', 'journey evidence');
+  has(text, 'do not label today complete', 'complete-day window');
 });
+
+console.log(`\n${run - failures}/${run} passed`);
+process.exit(failures ? 1 : 0);

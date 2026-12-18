@@ -1,4 +1,4 @@
-import { TRACKER_TOOL, wantsTrackerDraft, cleanTrackerDraft } from './canvas-tracker-lib.mjs';
+import { TRACKER_TOOL, canvasArtifactIntent, cleanTrackerDraft, artifactContextMessage, artifactResultText } from './canvas-tracker-lib.mjs';
 import { invoiceLookupIntent, lookupInvoice } from './invoice-lookup.mjs';
 // silo-chat -- authenticated (verify_jwt on, default): a "wide open, ask
 // anything about our data" chat. Claude gets four tools -- run_sql (backed
@@ -1244,6 +1244,14 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     }
     question = history[history.length - 1]?.content || '';
 
+    // Canvas requests never go through connection/card shortcuts, including typed
+    // approval of a pending action. The client supplies the active draft only
+    // for an explicit revision. No persisted row identifier goes to the model.
+    const isBeaconCanvas = body?.surface === 'beacon' && !activeWorkflow && history[history.length - 1]?.role === 'user';
+    const artifactContext = isBeaconCanvas ? cleanTrackerDraft(body?.canvas_artifact_context, null) : null;
+    const artifactKind = artifactContext?.kind ?? (artifactContext ? 'tracker' : isBeaconCanvas ? canvasArtifactIntent(question) : null);
+    const trackerRequest = !!artifactKind;
+
     // A VERDICT ON THE CARD ALREADY WAITING, carried out by SILO itself.
     // Pressing the card costs nothing: the browser calls the runner and no
     // model runs. TYPING the same word cost a full round -- measured in a live
@@ -1260,7 +1268,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // ONE card of this person's own may be waiting. Two is a choice, and a
     // choice is not something a bare "yes" settles -- that falls through to
     // the ordinary answer, which is what happens today.
-    const cardVerdict = activeWorkflow ? null : matchCardVerdict(question);
+    const cardVerdict = activeWorkflow || trackerRequest ? null : matchCardVerdict(question);
     if (cardVerdict) {
       try {
         const { data: actionsOn } = await callerClient.rpc('silo_actions_enabled', {});
@@ -1418,7 +1426,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       const { data } = await callerClient.rpc('silo_actions_enabled', {});
       return data === true;
     })());
-    const statusAsk = activeWorkflow ? null : matchStatusAsk(question);
+    const statusAsk = activeWorkflow || trackerRequest ? null : matchStatusAsk(question);
     if (statusAsk) {
       try {
         if (await actionsOnOnce()) {
@@ -1524,7 +1532,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // answers those). `skip_sign_in` is the person saying "answer anyway",
     // which the card offers, so a label that is also an ordinary word can
     // never hold a question hostage.
-    if (!activeWorkflow && body?.skip_sign_in !== true) {
+    if (!activeWorkflow && !trackerRequest && body?.skip_sign_in !== true) {
       try {
         if (await actionsOnOnce()) {
           const { data: appRows, error: appError } = await callerClient
@@ -1561,7 +1569,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // workspace that is not switched on, or a refusal from the runner that a
     // person should read in context. Falling through is never worse than
     // today, because today is what it falls through to.
-    const invoiceIntent = activeWorkflow ? null : invoiceLookupIntent(question);
+    const invoiceIntent = activeWorkflow || trackerRequest ? null : invoiceLookupIntent(question);
     if (invoiceIntent && companyAtStart.companyId) {
       try {
         const match = await lookupInvoice(callerClient, companyAtStart.companyId, invoiceIntent);
@@ -1572,8 +1580,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         }
       } catch { /* The general answer can try other authorized sources. */ }
     }
-    const nativeTask = activeWorkflow ? null : matchNativeTask(question);
-    const actionIntent = nativeTask || (activeWorkflow ? null : matchActionIntent(question));
+    const nativeTask = activeWorkflow || trackerRequest ? null : matchNativeTask(question);
+    const actionIntent = nativeTask || (activeWorkflow || trackerRequest ? null : matchActionIntent(question));
     const actionInputs = actionIntent && (actionIntent.connection || actionIntent.inputs)
       ? {
         ...(actionIntent.connection ? { connection: actionIntent.connection } : {}),
@@ -1719,6 +1727,9 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       }
       return { role, content: text };
     });
+    if (artifactKind) {
+      messages.push({ role: 'user', content: artifactContextMessage(artifactContext, artifactKind) });
+    }
 
     // Put an assistant turn back on the transcript so the model can be asked
     // to continue it. Everything the API will not accept back is dropped
@@ -1819,7 +1830,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // purchase-order proposal is offered at all. The gate is enforced in the
     // database and in silo-action-run as well; this is what keeps the model
     // from being told about a door it cannot open.
-    const { data: actionsEnabled } = await callerClient.rpc('silo_actions_enabled', {});
+    const { data: actionsEnabled } = trackerRequest ? { data: false }
+      : await callerClient.rpc('silo_actions_enabled', {});
     const { data: connectionRows } = actionsEnabled === true
       ? await callerClient
         .from('silo_mcp_connections_v')
@@ -1989,7 +2001,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // the action record, never in the workspace block everyone shares.
     // NEXT STEPS AS BUTTONS ride with the outside actions for now: the same
     // workspaces, so a workspace without them keeps the prompt it had.
-    const nextStepsOn = Boolean(actionsOnlySection);
+    const nextStepsOn = !trackerRequest && Boolean(actionsOnlySection);
     const actionsSection = [actionsOnlySection, foundSection, nextStepsOn ? NEXT_STEPS_RULE : '']
       .filter(Boolean).join('\n\n');
     // Concept capability is now an EXPLICIT mode, not inferred intent.
@@ -2039,7 +2051,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // deliverable rather than a product, and no product concept is called
     // a demand plan or a forecast.
     const ANALYTICAL_DELIVERABLE = /\b(demand plan\w*|forecast\w*|projection\w*|analysis|analyze|analyse|report|breakdown|gap|variance|budget|scenario|model out|planning)\b/i;
-    const conceptBreakerArmed = conceptsEnabled
+    const conceptBreakerArmed = !trackerRequest && conceptsEnabled
       && history.some((m) => m.role === 'user' && CONCEPT_LANGUAGE.test(String(m.content || '')))
       && !ANALYTICAL_QUESTION.test(question.trim())
       && !ANALYTICAL_DELIVERABLE.test(question);
@@ -2055,7 +2067,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // could misfire into a junk concept row is gone. Worth being explicit
     // that this is why the same imperfect regex is acceptable in one place
     // and was not in the other.
-    const suggestConceptWorkflow = !conceptsEnabled
+    const suggestConceptWorkflow = !conceptsEnabled && !trackerRequest
       && /\b(concepts?|draft|design|new product|product idea|collection|collab)\b/i.test(question);
     // DOES THIS REQUEST NEED THE DATABASE IN FRONT OF IT? Decided here, from
     // the words and from what this workspace has connected -- before any model
@@ -2075,7 +2087,6 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       workflow: activeWorkflow,
       conceptsEnabled,
     });
-    const trackerRequest = body?.surface === 'beacon' && !activeWorkflow && wantsTrackerDraft(question);
     const actionMode = !trackerRequest && routed.mode === 'action';
     const requestModel = actionMode ? ACTION_MODEL : MODEL;
     const schemaSlice = buildSchemaSection(question, (catalogRows ?? []) as CatalogRow[], { include: indexInclude });
@@ -2262,8 +2273,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // relations this workspace has queried before, 'complete' the whole
       // catalog (a workspace with too little history, or an unreadable record).
       // Which prompt this request was built from, and on which model.
-      request_mode: routed.mode,
-      request_mode_reason: routed.reason,
+      request_mode: trackerRequest ? 'canvas_artifact' : routed.mode,
+      request_mode_reason: trackerRequest ? artifactKind : routed.reason,
       model: requestModel,
       // The cached prefix this question used, for silo-chat-prompt-warm to
       // match before it keeps that entry alive. See prompt-cache-lib.mjs.
@@ -2279,7 +2290,9 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // Writing it elsewhere keeps that query reading only the prefix it can
       // actually warm. The lean prefix is not warmed at all: on the small
       // model a cold write of it is about 1c, so there is nothing to protect.
-      ...(actionMode
+      ...(trackerRequest
+        ? { prompt_prefix_sha256_artifact: promptPrefixSha, prompt_prefix_parts_artifact: promptPrefixParts }
+        : actionMode
         ? { prompt_prefix_sha256_action: promptPrefixSha, prompt_prefix_parts_action: promptPrefixParts }
         : { prompt_prefix_sha256: promptPrefixSha, prompt_prefix_parts: promptPrefixParts }),
       schema_index_mode: indexInclude ? 'workspace' : 'complete',
@@ -2318,6 +2331,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // them: the log, the claim check and the page all see the answer, and
       // the steps travel beside it. Stripped even where the buttons are off,
       // so a stray block is never shown as text.
+      if (trackerRequest) rawText = artifactResultText(trackerDraft, !!artifactContext);
       const { text, steps: nextSteps } = takeNextSteps(rawText, { allow: nextStepsOn });
       const companyNow = await readActiveCompany();
       // Cannot establish it => cannot deliver. See readActiveCompany: letting an
@@ -2354,7 +2368,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // recover answer text but do not retain the response's partial fields --
       // and the scope note has to survive that same round trip, since an answer
       // recovered without it reads as verified.
-      const answer = (opts.partial
+      const answer = (!trackerRequest && opts.partial
         ? `**Partial answer:** ${opts.partial}.\n\n${text}`
         : text) + formatClaimNote(claimFlags);
       // An answer is being delivered: this is the one `succeeded` settle.
@@ -2465,6 +2479,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // one use whether or not the model complied, so it never traps an
     // unrelated later round.
     let forceNudgeTool = false;
+    let forceArtifactTool = false;
+    let artifactRecoveryUsed = false;
 
     // Rounds actually consumed, so the audit row reports the real number
     // when a deadline stop cuts the loop short of MAX_TOOL_ROUNDS.
@@ -2757,7 +2773,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           systemPrompt,
           tools,
           {
-            ...(forceNudgeTool ? { forceTool: 'create_product_concept' as const } : {}),
+            ...(forceArtifactTool ? { forceTool: TRACKER_TOOL.name }
+              : forceNudgeTool ? { forceTool: 'create_product_concept' as const } : {}),
             timeoutMs: roundCallTimeoutMs,
           },
         );
@@ -2776,6 +2793,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       }
       correctionCallTimeoutMs = 0;
       forceNudgeTool = false;
+      forceArtifactTool = false;
       const blocks = data.content || [];
       collectSources(blocks, sources);
       const toolUses = blocks.filter((b: { type: string }) => b.type === 'tool_use');
@@ -2813,6 +2831,16 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       }
 
       if (!toolUses.length) {
+        // Give a clear artifact request one bounded recovery when the model
+        // responded in prose instead of rendering anything. This can only
+        // produce an editable draft; it cannot write or send.
+        if (trackerRequest && !artifactRecoveryUsed && data.stop_reason !== 'max_tokens') {
+          artifactRecoveryUsed = true;
+          forceArtifactTool = true;
+          pushReplayableTurn(blocks);
+          messages.push({ role: 'user', content: 'Return the editable artifact now using draft_canvas_tracker. Keep real details and explicit open questions; the draft is not being saved or sent.' });
+          continue;
+        }
         // RAW, then trimmed separately. The seam between a cut-off segment and
         // its continuation is exactly one space wide, and it lives in the
         // whitespace at the edges: trimming each half before joining turns
@@ -2908,14 +2936,18 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         }
 
         if (trackerRequest && use.name !== TRACKER_TOOL.name && !trackerReads.has(use.name)) {
-          toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: 'This request is for an editable tracker draft only. No outside action or other write was performed.' });
+          toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: 'This request is for an editable private canvas draft only. No outside action or other write was performed.' });
           continue;
         }
         if (use.name === TRACKER_TOOL.name) {
-          if (trackerRequest && !trackerDraft) trackerDraft = cleanTrackerDraft(use.input);
-          resultContent = trackerDraft
-            ? 'One editable draft appears on the Beacon canvas. It has not been saved. Guide them to Edit tracker draft and Save privately.'
-            : 'No tracker draft exists yet. Provide a short title and items array (empty is fine), then call this tool.';
+          if (artifactKind && !trackerDraft) {
+            const cleaned = cleanTrackerDraft(use.input, artifactKind);
+            if (cleaned?.items.length) trackerDraft = cleaned;
+          }
+          if (trackerDraft) {
+            return await finishWithAnswer(artifactResultText(trackerDraft, !!artifactContext), { toolRounds: round + 1 });
+          }
+          resultContent = 'No draft exists yet. Provide a short title and at least one useful item or open question, then call this tool.';
         } else if (use.name === 'save_note') {
           const note = String(use.input?.note || '').trim();
           const category = ['brand', 'strategy'].includes(String(use.input?.category))
@@ -3755,6 +3787,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         // meant to trust.
         forceNudgeTool = false;
       }
+    }
+
+    if (trackerRequest) {
+      return await finishWithAnswer('', { toolRounds: roundsUsed, errorMessage: 'canvas artifact draft unavailable' });
     }
 
     // Round budget OR wall-clock budget exhausted while the model still

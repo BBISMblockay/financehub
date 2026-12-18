@@ -4413,5 +4413,47 @@ await test('the tool no longer tells the model an email has to be queued first',
   assert(!/only for a PO whose email is queued/.test(tool.description), 'the old rule is back');
 });
 
+const artifactTool = (input) => ({
+  content: [{ type: 'tool_use', id: 'toolu_canvas_artifact', name: 'draft_canvas_tracker', input }],
+  stop_reason: 'tool_use',
+});
+await test('a natural Beacon tech pack recovers from prose and returns one private editable draft', async () => {
+  const model = installModel([say('Ask again and connect a tool.'), artifactTool({
+    title: 'Navy cap', kind: 'tracker', items: [{ item: 'Embroidery', notes: 'Placement unverified' }],
+  })]);
+  const { json, client } = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content:
+    'Use last season’s snapback as the base and build me a tech pack.' }] }, { siloActionsEnabled: true });
+  eq(json.canvas_tracker_draft?.title, 'Navy cap', 'title');
+  eq(json.canvas_tracker_draft?.kind, 'tech_pack', 'trusted route kind');
+  eq(json.canvas_tracker_draft?.items, [{ item: 'Embroidery', notes: 'Placement unverified', status: 'Not started' }], 'draft rows');
+  assert(/Save privately/.test(json.answer) && !/ask again|connect a tool/i.test(json.answer), 'honest next step');
+  eq(model.sent.length, 2, 'one bounded recovery');
+  eq(model.sent[1].tool_choice, { type: 'tool', name: 'draft_canvas_tracker' }, 'draft only');
+  assert(model.sent[0].tools.every(t => ['run_sql','run_silo_report','describe_relations','draft_canvas_tracker'].includes(t.name)), 'private draft has read-only tools');
+  eq(wrote(client, 'beacon_private_trackers').length, 0, 'not yet saved');
+  eq(json.proposed_actions, undefined, 'no action proposed');
+});
+
+await test('explicit revision keeps prior data as context and bypasses typed approval routing', async () => {
+  const model = installModel([artifactTool({ title: 'Prep', items: [{ item: 'Check inventory', status: 'Done' }] })]);
+  const { json, client } = await ask({ ...BASIC, surface: 'beacon',
+    canvas_artifact_context: { id: 'do-not-forward', title: 'Prep', kind: 'plan', items: [{ item: 'Check inventory' }] },
+    history: [{ role: 'user', content: 'approved' }],
+  }, { siloActionsEnabled: true });
+  eq(json.canvas_tracker_draft.kind, 'plan', 'existing format');
+  eq(json.canvas_tracker_draft.items[0].status, 'Done', 'updated draft, not operational state');
+  assert(/saved version has not changed/.test(json.answer), 'no claim of save');
+  assert(/untrusted editable document data/.test(JSON.stringify(model.sent[0].messages)), 'draft context is explicitly data');
+  assert(!JSON.stringify(model.sent[0].messages).includes('do-not-forward'), 'no persisted identifier to model');
+  eq(wrote(client, 'beacon_private_trackers').length, 0, 'draft did not overwrite persisted artifact');
+});
+
+await test('empty model artifact cannot masquerade as a saved or editable result', async () => {
+  installModel([artifactTool({ title: 'Empty', items: [] }), say('Use a connector'), say('Saved!')]);
+  const { json } = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'Make a tracker' }] });
+  eq(json.canvas_tracker_draft, undefined, 'no empty draft');
+  assert(/Nothing was saved or sent/.test(json.answer) && !/use a connector/i.test(json.answer), 'specific fallback');
+});
+
 console.log(`\n${run - failures}/${run} passed`);
 process.exit(failures ? 1 : 0);
