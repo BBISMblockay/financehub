@@ -1,0 +1,75 @@
+# Give back the runners a closed pull request's branch is still holding.
+#
+# GitHub does not cancel a branch's queued or running workflow runs when its
+# pull request merges, and this repository does not delete merged branches, so
+# every merge leaves its whole CI fan-out in the queue, testing code that is
+# already on main. Measured 2026-12-18: 105 jobs queued, 78 of them belonging to
+# two branches whose pull requests had merged -- one `v2 page tests` run is 34
+# jobs on its own -- while main and the live branches waited behind them.
+#
+# What it deliberately does not do:
+#   * It never touches a branch other than the closed pull request's head.
+#   * It never touches the default branch: main's runs are the ones that matter,
+#     and a pull request merging INTO main must not clear them.
+#   * It never touches a fork's branch, whose runs are not ours to cancel (and
+#     where `actions: write` is not granted anyway).
+#   * It never cancels itself, and never a run somebody started by hand: a
+#     dispatched backfill killed mid-write leaves the partial state the sync
+#     scripts warn about.
+#   * It does nothing while another pull request is still open on the same
+#     branch, whose checks those runs are.
+#   * The closed event uses the base workflow and checks out its immutable SHA.
+#   * A run needs its own exact PR, repository, ref and head SHA and a known CI path.
+#   * Missing association metadata means no cancellation.
+#
+# Known limit: this job takes a runner from the very pool it is draining, so
+# when the backlog is worst it is served last. It shortens the next merge's
+# wait rather than its own.
+#
+# A pull request CLOSED without merging gets the same treatment on purpose:
+# nobody is waiting on CI for work that was abandoned.
+name: Free merged branch CI
+
+on:
+  pull_request_target:
+    types: [closed]
+
+permissions:
+  contents: read
+  pull-requests: read # check for an open PR before cancelling anything
+  actions: write
+
+concurrency:
+  # Keyed on the BRANCH, not the pull request, so two pull requests on one head
+  # branch close one after the other: the first does the whole cleanup and the
+  # second finds nothing. (Serialising is all a group does; the script is what
+  # spares a sibling, by leaving this workflow's own runs alone.)
+  group: free-merged-branch-ci-${{ github.event.pull_request.head.ref }}
+  cancel-in-progress: false
+
+jobs:
+  free:
+    name: Free what the closed branch still holds
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && github.event.pull_request.base.ref == github.event.repository.default_branch
+      && github.event.pull_request.head.ref != github.event.repository.default_branch
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # main's script, never the closed branch's own.
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Cancel the closed branch's runs
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BRANCH: ${{ github.event.pull_request.head.ref }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          REPO_ID: ${{ github.event.repository.id }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          CLOSED_AT: ${{ github.event.pull_request.closed_at }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: node scripts/cancel-branch-ci.mjs

@@ -220,7 +220,7 @@
       root.setAttribute('data-native-work', draft.id);
       root.textContent = 'Opening purchase order draft…';
       host.appendChild(root);
-      import('./beacon-po-draft.js?v=beacon-ar-draft')
+      import('./beacon-po-draft.js?v=beacon-native-skill')
         .then(mod => mod.mountPoDraft(root, draft.values, options))
         .catch(() => { root.textContent = 'Could not open the PO draft. Return to the canvas and retry.'; });
       return root;

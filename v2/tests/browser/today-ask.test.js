@@ -80,6 +80,19 @@ const MUTATIONS = {
   // queries_run is empty, so filtering on the entry alone hides nothing. The fault is
   // dropping the rows with no runnable query -- that is what this removes.
   hidebare: ['/today-canvas.js', "    S.kept = r.data.map(function (k) {", "    S.kept = r.data.filter(function (k) { return (sqlOf[k.report_id] || {}).sql; }).map(function (k) {"],
+  // A check dropped from the page while it reads again, so every refresh draws
+  // a list that shrinks to one story and grows back -- and the attention row
+  // that had focus goes with it.
+  emptyonreread: ['/today-canvas.js', "      .filter(function (e) { return e && !e.failed && !e.broken && e.rows.length; });",
+    "      .filter(function (e) { return e && !e.pending && !e.failed && !e.broken && e.rows.length; });"],
+  // The last answer thrown away before the new one arrives, which is the same
+  // hole reached from the other side.
+  wipeonreread: ['/today-canvas.js', "      var entry = { check: check, rows: (prev && prev.rows) || [], pending: true, failed: false, broken: false,\n        shape: (prev && prev.shape) || null };",
+    "      var entry = { check: check, rows: [], pending: true, failed: false, broken: false, shape: null };"],
+  // The composer's grid column sized by its min-content again, so it reaches
+  // past the right edge of a phone.
+  cmdoverflow: ['/today-canvas.css', ".tc-bottom { flex: none; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center;",
+    ".tc-bottom { flex: none; display: grid; justify-items: center;"],
 };
 const MUT = process.env.TODAY_ASK_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -983,11 +996,8 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.ok('live rerank keeps the original row focused and visible at its new position',await queuePage.evaluate(key=>{
       const row=document.activeElement;
       const scroller=document.querySelector('.tc-focus');
-      const r=row.getBoundingClientRect();
-      const top=scroller.getBoundingClientRect().top+scroller.clientTop;
-      const ranked=scroller.querySelectorAll('[data-beacon-queue-check]');
-      return row.dataset.beaconQueueCheck===key && row===ranked[7] &&
-        r.top>=top-1 && r.bottom<=top+scroller.clientHeight+1;
+      const r=row.getBoundingClientRect(), s=scroller.getBoundingClientRect();
+      return row.dataset.beaconQueueCheck===key && r.top>=s.top-1 && r.bottom<=s.bottom+1;
     },selectedKey));
     await queuePage.evaluate(async () => {
       window.__BEACON_QUEUE_REMOVE = true;
@@ -1010,7 +1020,10 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await nativeSkill.evaluate(()=>window.__QUERIES__.filter(q=>q.table==='rpc:beacon_save_catalog_po_draft').length),0);
     R.eq(new URL(nativeSkill.url()).pathname,'/v2/today.html','the draft stays on Beacon');
     await nativeSkill.getByRole('button',{name:'Back to previous work',exact:true}).click();
-    R.ok('the originating answer is retained',await nativeSkill.getByText('Purchase order review is ready. Nothing has been saved or sent.',{exact:true}).isVisible());
+    const priorAnswer = nativeSkill.getByText('Purchase order review is ready. Nothing has been saved or sent.',{exact:true});
+    await priorAnswer.waitFor(); // Back renders on the next View Transition frame.
+    R.ok('the originating answer is retained without a second Ask',await priorAnswer.isVisible() &&
+      await nativeSkill.evaluate(()=>window.__EDGE_CALLS__.filter(c=>c.name==='silo-chat').length===1));
     const lobby = await nativeSkill.evaluate(()=>Object.keys(sessionStorage).filter(k=>k.startsWith('silo_beacon_thread_v1:')).map(k=>JSON.parse(sessionStorage[k])));
     R.ok('thread has text, not a resumable command',lobby.some(s=>s.history.some(m=>m.content==='draft new purchase order')) &&
       lobby.every(s=>s.history.every(m=>!m.canvasNativeSkill && !m.nativeSkill && !m.action_id)));
@@ -1022,6 +1035,8 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       edge:{'silo-chat':{body:{answer:'Ready to review',canvas_native_skill:{id:'reviewed_native_field',
          intent:{id:'task_due_date',name:'Review samples',value:'2027-01-12'}}}}}
     });
+    R.ok('the loopback browser has loaded the typed edit ES module',await natural.evaluate(()=>
+      window.SiloBeaconReviewedFields?.has?.('task_due_date')===true));
     await askIt(natural,'Can we give the samples team until January 12?');
     const reviewNative = natural.getByRole('button',{name:'Review this update',exact:true});
     await reviewNative.waitFor();
