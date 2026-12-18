@@ -961,7 +961,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       chat_run_readonly_query:(args)=>{
         if(args.query.includes('VERIFYACTIONCARD'))return [{key:'task-1',name:'Update artwork',facts:[]}];
         if(args.query.includes('VERIFYACTIONSTORY'))return [{
-          headline:'Artwork needs a review',stake_usd:500,stake_label:'1 task',forecast:'One change needed',
+          headline:'Artwork needs a review before the next launch: confirm the latest artwork and send the approved version to production before tomorrow’s deadline.',stake_usd:500,stake_label:'1 task',forecast:'One change needed',
           as_of:new Date().toISOString(), records:[{type:'launch_task',key:'task-1'}],watch:'test',open_href:'/v2/task-manager.html'
         }];
         return [];
@@ -978,6 +978,26 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       return document.querySelectorAll('.tc-cmd').length===1 &&
         !!(form.compareDocumentPosition(attention) & Node.DOCUMENT_POSITION_FOLLOWING);
     }));
+    await context.setViewportSize({width:1440,height:900});
+    const fitsAttention = async mobile => context.evaluate(narrow => {
+      const form=document.querySelector('.tc-cmd').getBoundingClientRect();
+      const pane=document.querySelector('.tc-beacon-landing').getBoundingClientRect();
+      const row=document.querySelector('.tc-beacon-queue-row').getBoundingClientRect();
+      const title=document.querySelector('.tc-beacon-queue-title');
+      const label=document.querySelector('.tc-beacon-queue-area').getBoundingClientRect();
+      const rect=title.getBoundingClientRect();
+      const range=document.createRange();
+      range.selectNodeContents(title);
+      const lines=new Set(Array.from(range.getClientRects(),line=>Math.round(line.top))).size;
+      const edges=Math.abs(form.left-pane.left)<=2 && Math.abs(form.right-pane.right)<=2;
+      return edges && row.right<=pane.right+1 && rect.right<=row.right+1 &&
+        (narrow ? pane.right<=window.innerWidth+1 && rect.top>=label.bottom
+                : rect.width>label.width*2 && lines>0 && lines<=2);
+    },mobile);
+    R.ok('desktop aligns the composer and queue and gives a long headline two lines or less',await fitsAttention(false));
+    await context.setViewportSize({width:390,height:844});
+    R.ok('phone stacks metadata with no attention or composer overflow',await fitsAttention(true));
+    await context.setViewportSize({width:1440,height:900});
     await attention.getByRole('button',{name:/Artwork needs a review/}).click();
     await context.getByText('Update artwork',{exact:true}).waitFor();
     R.eq(await attention.count(),0,'selecting attention opens the native story in place');
