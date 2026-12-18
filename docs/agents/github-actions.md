@@ -164,10 +164,16 @@ tests` 7 and `Ask SILO tests` 9. Two merged pull requests held 78 of those 105
 while main and the live branches waited. Count the real queue per queued run
 with `[.jobs[]|select(.status=="queued")]|length`, never by the page's run count.
 
-`free-merged-branch-ci.yml` now runs on `pull_request: closed` and cancels what
-that branch still holds (`scripts/cancel-branch-ci.mjs`). It never touches
-another branch, the default branch, a fork's branch or itself. To do it by hand:
-`gh api -X POST repos/{owner}/{repo}/actions/runs/{id}/cancel`.
+`free-merged-branch-ci.yml` now runs on `pull_request_target: closed` and
+cancels what that branch still holds (`scripts/cancel-branch-ci.mjs`). It takes a
+run only when the run names that exact closed pull request, repository, branch
+and head commit and belongs to one of the three branch test workflows
+(`sync-tests.yml`, `v2-inventory-tests.yml`, `postgrest-embeds.yml`), so another
+branch, the default branch, a fork's branch, a hand-started run, a run begun
+after the close and the cleanup itself are all out by construction. Missing
+association metadata cancels nothing. **A new branch test workflow has to be
+added to `PR_TESTS` in that script or its runs are never cleaned up.** To do it
+by hand: `gh api -X POST repos/{owner}/{repo}/actions/runs/{id}/cancel`.
 
 A row that answers `409 Cannot cancel a workflow run that has not been queued
 yet` is a ghost -- it holds no job and never will (this repo carries three, from

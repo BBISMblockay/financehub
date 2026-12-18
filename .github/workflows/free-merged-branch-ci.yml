@@ -71,5 +71,4 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           CLOSED_AT: ${{ github.event.pull_request.closed_at }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          SELF_WORKFLOW: ${{ github.workflow }}
         run: node scripts/cancel-branch-ci.mjs
