@@ -8634,8 +8634,13 @@ select 'developer API boundary' as check_name, case
   -- above it matched first -- one CASE stops at its first match.
   -- Two shapes are asked for instead: a coalesce reaching a company before it
   -- closes, and a coalesce opening an arm of the CASE.
+  --
+  -- `~*`, not `~`: pg_get_functiondef returns the body as it was WRITTEN, so a
+  -- fallback spelled COALESCE would walk past a case-sensitive match. The
+  -- `like '%coalesce%'` this replaces had the same hole. Found in review,
+  -- cycle 1.
   when pg_get_functiondef(to_regprocedure('public.active_company_id()'))
-       ~ '(coalesce\s*\([^)]*(company_entity_id|active_company_id)|then\s*\(?\s*coalesce)'
+       ~* '(coalesce\s*\([^)]*(company_entity_id|active_company_id)|then\s*\(?\s*coalesce)'
    then 'CRITICAL: active_company_id() coalesces, so a dead connection can inherit the browser company'
   when pg_get_functiondef(to_regprocedure('public.mfa_session_satisfied()')) not like '%consented_aal%'
    then 'BROKEN — mfa_session_satisfied() no longer reads the grant''s recorded assurance'

@@ -16,6 +16,12 @@ ways: the live body is not flagged, the live body with
 `coalesce((select g.company_entity_id …), (select p.active_company_id …))` substituted into the
 integration arm IS flagged, and the old `like` flagged the healthy body.
 
+The match is `~*`, not `~`, found in review cycle 1. `pg_get_functiondef` returns the body as it was
+WRITTEN, so a fallback spelled `COALESCE(...)` in capitals walks straight past a case-sensitive
+match — a false negative in the drift check, and the `like '%coalesce%'` this replaces had the same
+hole. Both spellings are now checked against production: the uppercase fault IS flagged by `~*` and
+is NOT flagged by `~`.
+
 `supabase/verify_v2_schema.sql` is digest-pinned, so this is a deliberate base-file correction:
 changed, re-frozen with `node scripts/check-shared-fragments.mjs --freeze`, digest committed beside
 it.
