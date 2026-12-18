@@ -14,7 +14,7 @@
     existing:'Confirm workbook entry', custom:'Custom base', defer:'Defer' };
   let db, review, personIndex = 0, summary = true, life = 0, busy = false;
   let letterBranding=null;
-  let payBasisFilter = '', departmentFilter = '', employerFilter = '', activeCompanyId = '', viewerProfileId = '';
+  let payBasisFilter = '', departmentFilter = '', employerFilter = '', locationFilter = '', activeCompanyId = '', viewerProfileId = '';
 
   function wipe(message) {
     life++;
@@ -23,7 +23,7 @@
     busy = false;
     summary = true;
     personIndex = 0;
-    payBasisFilter = departmentFilter = employerFilter = activeCompanyId = viewerProfileId = '';
+    payBasisFilter = departmentFilter = employerFilter = locationFilter = activeCompanyId = viewerProfileId = '';
     id('review').hidden = true;
     id('content').closest('.opr-frame')?.classList.remove('opr-frame--person');
     id('step-up').hidden = true;
@@ -139,10 +139,18 @@
     const employer=rosterEmployer(p);
     return employer ? 'employer:'+employer : 'missing:';
   }
+  function rosterLocation(p) {
+    return String(p.location ?? '').trim();
+  }
+  function locationKey(p) {
+    const location=rosterLocation(p);
+    return location ? 'location:'+location : 'missing:';
+  }
   function inReviewList(p) {
     return (!payBasisFilter || p.basis === payBasisFilter) &&
       (!departmentFilter || departmentKey(p) === departmentFilter) &&
-      (!employerFilter || employerKey(p) === employerFilter);
+      (!employerFilter || employerKey(p) === employerFilter) &&
+      (!locationFilter || locationKey(p) === locationFilter);
   }
   function nextPerson(offset, undecidedOnly) {
     for (let j = personIndex + offset; j >= 0 && j < review.people.length; j += offset) {
@@ -192,14 +200,23 @@
     }
     employer.value=employerFilter;
     employer.hidden=!employers.length;
+    const location=node('select',null,'bcn-field');
+    location.setAttribute('aria-label','Filter by location');
+    const locations=[...new Set(ps.map(rosterLocation).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
+    const locationOptions=[['','All locations'], ...locations.map(n=>['location:'+n,n])];
+    if(ps.some(p=>!rosterLocation(p)))locationOptions.push(['missing:','Location not on file']);
+    for(const [value,label] of locationOptions){
+      const o=node('option',label);o.value=value;location.append(o);
+    }
+    location.value=locationFilter;
     const next=node('button','Review next undecided','bcn-btn bcn-btn--primary'); next.type='button';
     next.onclick=()=>{
       const first=ps.findIndex(p=>inReviewList(p)&&!p.decision);
       if(first>=0){personIndex=first;summary=false;show();}
     };
-    const fields=node('div',null,'opr-fields opr-summary-fields');fields.append(filter,dept,employer,next);card.append(fields);
+    const fields=node('div',null,'opr-fields opr-summary-fields');fields.append(filter,dept,employer,location,next);card.append(fields);
     const table=node('table',null,'bcn-table opr-roster'), thead=node('thead'), head=node('tr'), tbody=node('tbody');
-    [['Employee','left'],['Job title','left'],['Pay basis','left'],['Current','money'],['Proposed decision','money'],['Status','left']].forEach(([label,kind])=>{
+    [['Employee','left'],['Job title','left'],['Location','left'],['Pay basis','left'],['Current','money'],['Proposed decision','money'],['Status','left']].forEach(([label,kind])=>{
       const h=node('th',label,kind==='left'?'bcn-th-left':null);h.scope='col';head.append(h);
     });
     thead.append(head);table.append(thead,tbody);
@@ -214,25 +231,28 @@
         const title=node('span',p.position || '—');
         if (p.position) title.title = p.position;
         position.append(title);
+        const place=rosterLocation(p);
+        const locationCell=node('td',place || '—');
+        if(place)locationCell.title=place;
         const status=node('td');
         status.append(node('span',p.decision?labels[p.decision.choice]:'Not decided',
           'bcn-pill'+(p.decision?.choice==='defer'?' bcn-pill--accent':p.decision?' bcn-pill--pos':'')));
-        row.append(who,position,node('td',p.basis==='salary'?'Salary':'Hourly'),node('td',money(p,p.base),'bcn-num opr-roster-money'),
+        row.append(who,position,locationCell,node('td',p.basis==='salary'?'Salary':'Hourly'),node('td',money(p,p.base),'bcn-num opr-roster-money'),
           node('td',money(p,p.decision?.new_base),'bcn-num opr-roster-money'),status);
         tbody.append(row);
       });
     };
     const updateList=()=>{
-      payBasisFilter=filter.value;departmentFilter=dept.value;employerFilter=employer.value;
+      payBasisFilter=filter.value;departmentFilter=dept.value;employerFilter=employer.value;locationFilter=location.value;
       next.disabled=!ps.some(p=>inReviewList(p)&&!p.decision);
       id('show-person').disabled=!ps.some(inReviewList);
       fill();
       if (!tbody.children.length) {
         const row=node('tr'), empty=node('td','No people match these filters.');
-        empty.colSpan=6;row.append(empty);tbody.append(row);
+        empty.colSpan=head.children.length;row.append(empty);tbody.append(row);
       }
     };
-    filter.onchange=dept.onchange=employer.onchange=updateList;updateList();
+    filter.onchange=dept.onchange=employer.onchange=location.onchange=updateList;updateList();
     const wrap=node('div',null,'bcn-matrix-scroll opr-table-wrap');wrap.append(table);card.append(wrap);out.append(card);
   }
   // Imports preserve original supporting text. Parse only known line labels;

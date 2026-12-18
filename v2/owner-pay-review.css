@@ -64,12 +64,13 @@
 /* Keep summary rows on one line. The complete title stays on the person page
    and in the CSV; only the compact table cell can ellipsize. */
 .opr-summary-fields .bcn-field { width: auto; max-width: 100%; min-width: 116px; }
-.opr .bcn-table.opr-roster { table-layout: fixed; min-width: 680px; }
-.opr .bcn-table.opr-roster th:first-child { width: 24%; }
-.opr .bcn-table.opr-roster th:nth-child(2) { width: 27%; }
-.opr .bcn-table.opr-roster th:nth-child(3) { width: 10%; }
-.opr .bcn-table.opr-roster th:nth-child(4) { width: 12%; }
-.opr .bcn-table.opr-roster th:nth-child(5) { width: 14%; }
+.opr .bcn-table.opr-roster { table-layout: fixed; min-width: 780px; }
+.opr .bcn-table.opr-roster th:first-child { width: 19%; }
+.opr .bcn-table.opr-roster th:nth-child(2) { width: 21%; }
+.opr .bcn-table.opr-roster th:nth-child(3) { width: 14%; }
+.opr .bcn-table.opr-roster th:nth-child(4) { width: 9%; }
+.opr .bcn-table.opr-roster th:nth-child(5) { width: 11%; }
+.opr .bcn-table.opr-roster th:nth-child(6) { width: 13%; }
 .opr .bcn-table.opr-roster th:last-child { width: 13%; }
 .opr .bcn-table.opr-roster td { text-align: left; padding-block: 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .opr .bcn-table.opr-roster td.opr-roster-money { text-align: right; }
