@@ -8,6 +8,8 @@ with t(name) as (values
   ('public.beacon_review_runs'),
   ('public.beacon_catalog_po_requests'))
 select case
+  when to_regprocedure('public.stamp_company_entity_id()') is null
+    then 'MISSING public.stamp_company_entity_id() -- the stamp trigger function itself is gone'
   when exists (select 1 from t where to_regclass(t.name) is null)
     then 'MISSING a Beacon canvas table'
   when exists (
@@ -16,7 +18,7 @@ select case
       select 1 from pg_trigger g
       where g.tgrelid = to_regclass(t.name)
         and not g.tgisinternal
-        and g.tgfoid = 'public.stamp_company_entity_id()'::regprocedure
+        and g.tgfoid = to_regprocedure('public.stamp_company_entity_id()')
         and g.tgtype & 2 = 2   -- BEFORE
         and g.tgtype & 4 = 4   -- INSERT
         and g.tgtype & 1 = 1   -- FOR EACH ROW
