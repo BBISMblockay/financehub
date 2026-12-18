@@ -421,6 +421,15 @@ async function boot() {
     window.SiloChrome?.mount({ appEl: '#silo-app', active: 'finance/payment-request', user: { email: user.email, role: 'MEMBER' }, crumbs: ['Requests', 'Payment Request'], supabaseClient: db });
     $('app').hidden = false; bind(); renderDraft(); feedback('');
     await loadLookups(); await showDraftShelf();
+    const requestedDraft = new URLSearchParams(location.search).get('localDraft');
+    if (requestedDraft && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestedDraft)) {
+      await assertContext();
+      const selected = (await listDrafts(scope)).find(item => item.id === requestedDraft);
+      if (selected && !dirty && !busy) {
+        draft = selected; renderDraft(); $('draftShelf').hidden = true;
+        feedback(resumeMessage(selected).message);
+      } else if (!selected) feedback('That draft is unavailable on this device for this company and account.', 'neg');
+    }
   } catch (error) { feedback(error.message || 'Could not load this page. Please retry.', 'neg'); }
 }
 void boot();

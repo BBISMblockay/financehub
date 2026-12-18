@@ -2979,7 +2979,7 @@
     var work = el('div', 'tc-canvas-build');
     var previous = function () { go(state.from.mode, state.from.key); };
     box.appendChild(ghost('Back to previous work', previous));
-    if (!state.root) state.root = window.SiloBeaconNativeWork.mount(work, state.draft, { onBack: previous });
+    if (!state.root) state.root = window.SiloBeaconNativeWork.mount(work, state.draft, { onBack: previous, db: S.db, companyId: S.company.id, userId: S.userId });
     if (state.root && state.root.parentNode !== work) work.appendChild(state.root);
     box.appendChild(work);
     return box;
@@ -3002,6 +3002,10 @@
       if (draft) {
         var keys = { story: S.cur, area: S.focus, gap: S.gap, kept: S.keptSel, prep: S.prepSel };
         var from = S.mode === 'native-work' ? S.nativeWork.from : { mode: S.mode, key: keys[S.mode] };
+        if (active?.editorRoot && draft.id === 'purchase_order_draft') {
+          S.privateBuild = active;
+          from = { mode: 'private-build', key: null };
+        }
         S.nativeWork = { key: window.crypto.randomUUID(), draft: draft, from: from };
         go('native-work', null);
         return;
@@ -3023,6 +3027,7 @@
     var a = { q: q, phase: 'reading', res: null, rows: null, rowsError: null, plan: null, lit: [], at: Date.now(),
       saved: {}, drill: d ? d.check + '|' + d.key : null, acts: {} };
     a.artifactRevision = revision || null;
+    a.revisingEditor = revision ? S.activeArtifact : null;
     a.artifactDraftId = (revision && revision.draftId) || null;
     a.previous = S.askLog.slice(S.preview ? 2 - BEACON_HISTORY_MESSAGES : -ASK_TURNS);
     S.ask = a;
@@ -3431,20 +3436,36 @@
     box.appendChild(c);
     var row = el('div', 'tc-row');
     if (a.phase === 'reading') {
-      box.appendChild(el('h2', 'tc-headline tc-shimmer', 'SILO is reading the business…'));
+      box.appendChild(el('h2', 'tc-headline tc-shimmer', a.revisingEditor ? 'Updating your draft…' : 'SILO is reading the business…'));
       var sh = el('div', 'tc-sheet tc-sheet--busy');
       sh.appendChild(S.preview ? miniRing(true) : el('span', 'tc-spin'));
-      sh.appendChild(el('span', null, S.preview ? 'Checking sources for this question…'
+      sh.appendChild(el('span', null, a.revisingEditor ? 'Your current draft stays here while SILO prepares the revision.' : S.preview ? 'Checking sources for this question…'
         : 'Asking across ' + S.areas.length + ' areas. Answers that run deep take a minute.'));
       box.appendChild(sh);
-      row.appendChild(ghost('Stop', function () { S.ask = null; go('story', null); }));
+      row.appendChild(ghost('Stop', function () {
+        S.ask = null;
+        if (a.revisingEditor) { S.privateBuild = a.revisingEditor; go('private-build', null); }
+        else go('story', null);
+      }));
       box.appendChild(row);
+      if (a.revisingEditor?.editorRoot) {
+        var current = el('div', 'tc-canvas-build');
+        // Keep the exact DOM and unsaved values visible, but don't let a
+        // concurrent edit race the snapshot being revised.
+        current.inert = true;
+        current.appendChild(a.revisingEditor.editorRoot);
+        box.appendChild(current);
+      }
       return box;
     }
     if (a.phase === 'failed') {
       box.appendChild(headline('That could not be answered: ' + ((a.res && a.res.error) || 'unknown error'), null));
       if (a.res && a.res.retryable !== false) row.appendChild(primary('Ask again', function () { ask(a.q, a.artifactRevision); }));
-      row.appendChild(ghost('Close', function () { S.ask = null; go('story', null); }));
+      row.appendChild(ghost(a.revisingEditor ? 'Back to previous work' : 'Close', function () {
+        S.ask = null;
+        if (a.revisingEditor) { S.privateBuild = a.revisingEditor; go('private-build', null); }
+        else go('story', null);
+      }));
       box.appendChild(row);
       return box;
     }
@@ -4099,6 +4120,10 @@
     input.autocomplete = 'off';
     form.appendChild(input);
     if (S.preview) {
+      var attachInvoice = ghost('Add invoice', function () { submitCanvasQuestion('Upload an invoice to Request Manager'); });
+      attachInvoice.type = 'button';
+      attachInvoice.setAttribute('aria-label', 'Add invoice to a payment request draft');
+      form.appendChild(attachInvoice);
       var send = el('button', 'tc-canvas-submit bcn-btn bcn-btn--primary', 'Send');
       send.type = 'submit';
       send.setAttribute('aria-label', 'Send to Ask SILO');

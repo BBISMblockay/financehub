@@ -13,7 +13,7 @@
   const catalog = Object.freeze({
     purchase_order_draft: Object.freeze({
       title: 'Purchase order draft',
-      description: 'Work out the order here. Nothing has been saved or sent.',
+      description: 'This is a PO form preview, not a new calculator. Only order a positive quantity after verifying the item and demand. Nothing has been saved or sent.',
       route: '/v2/po-builder.html',
       routeLabel: 'Open PO Builder',
       boundary: 'This preview does not create a PO. Review and enter these values in PO Builder to save.',
@@ -29,6 +29,11 @@
         return { sku: plain(p.sku, 100), supplier: plain(p.supplier, 120), quantity: quantity(p.quantity),
           unitCost: cost(p.unitCost), currency: currency(p.currency) };
       }
+    }),
+    payment_request_draft: Object.freeze({
+      title: 'Payment request draft',
+      route: '/v2/purchase_request2.html',
+      read() { return {}; }
     }),
     report_schedule_preview: Object.freeze({
       title: 'Report schedule preview',
@@ -64,13 +69,22 @@
     if (typeof question !== 'string' || question.length > 220) return null;
     const q = question.trim().toLowerCase().replace(/[’]/g, "'").replace(/[.!?]+$/, '').trim();
     const request = /^(?:(?:can|could|would|will) you\s+|please\s+)?/;
-    const bare = q.replace(request, '');
-    // Exact opt-in phrasing only. Do not intercept sending, ordinary reads,
-    // combined requests or the existing 'Every Monday' scheduling path.
-    if (/^(?:draft (?:me )?(?:a |the )?(?:purchase order|po)|(?:create|make|prepare|open) (?:me )?(?:a |the )?(?:draft (?:purchase order|po)|(?:purchase order|po) draft))(?: (?:from (?:this|that|the (?:current )?calculator)|for (?:this|that)))?$/.test(bare)) {
+    const bare = q.replace(request, '')
+      .replace(/[.!?]\s+(?:please )?(?:do not|don't) (?:save or send anything|save or send|send or save|save anything|send anything|save|send)[.!?]*$/, '');
+    // Only prepare. Sending, paying, approval, and combined directives bypass this lane.
+    if (/^(?:show(?: me)?|open|preview) (?:me )?(?:a |the )?(?:preview (?:for|of) (?:a |the )?)?(?:purchase order|po) draft(?: preview)?(?: from (?:this|the) calculator)?$/.test(bare)) {
       return prepare('purchase_order_draft', context);
     }
-    if (/^(?:preview (?:the |a )?(?:report schedule|schedule for (?:this|the) report)|prepare (?:a |the )?report schedule (?:preview|draft)|prepare (?:a |the )?(?:preview|draft) (?:report schedule|schedule for (?:this|the) report))$/.test(bare)) {
+    if (/^(?:upload|attach|drop|add) (?:an? |this |the )?(?:vendor )?(?:invoice|receipt|pdf|document) (?:to|into|in|for) (?:the )?(?:request manager|payment request|ap review|accounts payable)$/.test(bare)
+      || /^(?:draft|prepare|start|create|open) (?:me )?(?:a |the )?(?:payment request|vendor payment request|ap request)(?: draft| from (?:this|an?|the) (?:invoice|receipt|pdf))?$/.test(bare)) {
+      return prepare('payment_request_draft', context);
+    }
+    // Exact opt-in phrasing only. Do not intercept sending, ordinary reads,
+    // combined requests or the existing 'Every Monday' scheduling path.
+    if (/^(?:draft (?:me )?(?:a |the )?(?:purchase order|po)|(?:create|make|prepare|open) (?:me )?(?:a |the )?(?:draft (?:purchase order|po)|(?:purchase order|po) draft))(?: (?:from (?:(?:this|that)(?: calculator)?|the (?:current )?calculator)|for (?:this|that)))?$/.test(bare)) {
+      return prepare('purchase_order_draft', context);
+    }
+    if (/^(?:show(?: me)? (?:the |a )?report schedule preview|preview (?:the |a )?(?:report schedule|schedule for (?:this|the) report)|prepare (?:a |the )?report schedule (?:preview|draft)|prepare (?:a |the )?(?:preview|draft) (?:report schedule|schedule for (?:this|the) report))$/.test(bare)) {
       return prepare('report_schedule_preview', context);
     }
     return null;
@@ -79,6 +93,16 @@
   function mount(host, draft, options) {
     if (!host || !draft || !Object.prototype.hasOwnProperty.call(catalog, draft.id)) return null;
     const cap = catalog[draft.id];
+    if (draft.id === 'payment_request_draft') {
+      const root = host.ownerDocument.createElement('div');
+      root.setAttribute('data-native-work', draft.id);
+      root.textContent = 'Opening private payment request draft…';
+      host.appendChild(root);
+      import('./beacon-payment-draft.js?v=beacon-action-handoff')
+        .then(mod => mod.mountPaymentDraft(root, options || {}))
+        .catch(() => { root.textContent = 'Could not open the invoice draft. Use Payment Request or try again.'; });
+      return root;
+    }
     const d = host.ownerDocument;
     const opts = options || {};
     const schedule = draft.id === 'report_schedule_preview';
@@ -141,7 +165,7 @@
     const actions = node('div', null, 'tc-row');
     if (!schedule || report) {
       const a = node('a', cap.routeLabel + ' (new tab)', 'bcn-btn bcn-btn--ghost');
-      a.href = cap.route + (report ? '?report=' + encodeURIComponent(report) : '');
+      a.href = cap.route + (report ? '?report=' + encodeURIComponent(report) + '&openSchedule=1' : '');
       a.target = '_blank';
       a.rel = 'noopener noreferrer';
       actions.appendChild(a);
