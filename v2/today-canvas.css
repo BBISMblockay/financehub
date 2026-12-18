@@ -958,3 +958,15 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
 .tc-rename-form input { max-width:min(44vw,24rem); }
 .tc-canvas-build { width:100%; margin-block:12px 20px; }
 @media(max-width:640px) { .tc-workflow-nav { gap:2px; } .tc-rename-form label { flex-basis:100%; } .tc-rename-form input { max-width:64vw; } }
+
+/* Recurring reviews are a canvas view, not a nested dialog. */
+.tc-recurring-review { width:min(100%,56rem); margin-inline:auto; }
+.tc-review-head { display:flex; gap:12px; align-items:center; justify-content:space-between; }
+.tc-review-form { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr)); gap:12px; margin-block:20px; }
+.tc-review-form[hidden], .tc-review-field[hidden] { display:none; }
+.tc-review-field { display:grid; gap:6px; align-content:start; }
+.tc-review-field .bcn-field { min-width:0; width:100%; }
+.tc-review-actions { grid-column:1/-1; margin-top:6px; }
+.tc-review-receipt { border-top:1px solid var(--bcn-border); margin-block:24px; }
+.tc-review-open-items { padding-inline-start:1.2rem; display:grid; gap:10px; }
+.tc-workflow-list button small { display:block; margin-top:4px; }

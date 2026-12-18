@@ -1,4 +1,4 @@
-import { TRACKER_TOOL, canvasArtifactIntent, cleanTrackerDraft, artifactContextMessage, artifactResultText } from './canvas-tracker-lib.mjs';
+import { TRACKER_TOOL, canvasArtifactIntent, cleanTrackerDraft, artifactContextMessage, artifactResultText, requestedWhatIfConnections, whatIfVisibleTeamCount } from './canvas-tracker-lib.mjs';
 import { invoiceLookupIntent, lookupInvoice } from './invoice-lookup.mjs';
 // silo-chat -- authenticated (verify_jwt on, default): a "wide open, ask
 // anything about our data" chat. Claude gets four tools -- run_sql (backed
@@ -212,7 +212,7 @@ import {
   MAX_FIND_RESULTS,
 } from './schema-map-lib.mjs';
 import {
-  buildConnectionsSection, CONNECTION_TOOLS, gmailNeedsRecipient, resolveConnection,
+  buildConnectionsSection, CONNECTION_TOOLS, gmailNeedsRecipient, resolveConnection, mayCall,
 } from './connections-lib.mjs';
 import { ACTION_INTENT_EXAMPLES, matchActionIntent, matchNativeTask, matchCardVerdict } from './action-intent-lib.mjs';
 import {
@@ -1249,6 +1249,11 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // for an explicit revision. No persisted row identifier goes to the model.
     const isBeaconCanvas = body?.surface === 'beacon' && !activeWorkflow && history[history.length - 1]?.role === 'user';
     const artifactContext = isBeaconCanvas ? cleanTrackerDraft(body?.canvas_artifact_context, null) : null;
+    if (isBeaconCanvas && body?.canvas_artifact_context != null && !artifactContext) {
+      // A malformed revision can never turn into a fresh request or approve
+      // an unrelated waiting card because its text happens to be "approved".
+      return reply({ error: 'This canvas revision could not be read. Open the draft again before revising.', retryable: false }, 400);
+    }
     const artifactKind = artifactContext?.kind ?? (artifactContext ? 'tracker' : isBeaconCanvas ? canvasArtifactIntent(question) : null);
     const trackerRequest = !!artifactKind;
 
@@ -1830,7 +1835,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // purchase-order proposal is offered at all. The gate is enforced in the
     // database and in silo-action-run as well; this is what keeps the model
     // from being told about a door it cannot open.
-    const { data: actionsEnabled } = trackerRequest ? { data: false }
+    const whatIfMayRead = artifactKind === 'what_if';
+    const { data: actionsEnabled } = trackerRequest && !whatIfMayRead ? { data: false }
       : await callerClient.rpc('silo_actions_enabled', {});
     const { data: connectionRows } = actionsEnabled === true
       ? await callerClient
@@ -1860,7 +1866,13 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       ...row,
       tools: toolsByConnection.get(String(row.id)) ?? [],
     }));
-    const connectionsSection = buildConnectionsSection(connections);
+    const whatIfConnections = whatIfMayRead && actionsEnabled === true
+      ? requestedWhatIfConnections(question, connections, mayCall) : [];
+    const connectionsSection = trackerRequest ? (whatIfConnections.length
+      ? 'Explicit read-only connected sources for this model. Call at most two, with no arguments. Never send an action.\n'
+        + whatIfConnections.map(c => JSON.stringify({ label:c.label, tools:c.tools })).join('\n')
+      : '') : buildConnectionsSection(connections);
+    let whatIfReadCount = 0;
 
     // WHAT SILO CAN DO OUTSIDE ITSELF, AND WHAT IT ALREADY DID. The chat used
     // to be told, flatly, that it could change nothing outside this
@@ -1874,7 +1886,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // see, and the record is the caller's OWN actions: another person's
     // mailbox or tracker write is not this conversation's business
     // (per-user connections).
-    const { data: capabilityRows } = actionsEnabled === true
+    const { data: capabilityRows } = actionsEnabled === true && !trackerRequest
       ? await callerClient
         .from('silo_action_capabilities')
         .select('capability, noun, needs_connection, active')
@@ -1947,7 +1959,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // Expired cards are left out -- an expired card is no card, which is the
     // rule the typed-verdict route above already uses -- and the read is
     // totally ordered, because what it returns reaches a cached block.
-    const { data: waitingRows } = actionsEnabled === true
+    const { data: waitingRows } = actionsEnabled === true && !trackerRequest
       ? await callerClient
         .from('silo_action_requests')
         .select('id, title, connection_id')
@@ -1971,7 +1983,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // memory, which is what every conversation was before this.
     const conversationId = cleanConversationId(body?.conversation_id);
     let foundSection = '';
-    if (conversationId && (connectionRows ?? []).length) {
+    if (!trackerRequest && conversationId && (connectionRows ?? []).length) {
       try {
         const { data: foundRows, error: foundError } = await callerClient
           .from('silo_chat_found_items')
@@ -1984,7 +1996,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         if (!foundError) foundSection = buildFoundSection((foundRows ?? []) as Array<Record<string, unknown>>);
       } catch { /* see above */ }
     }
-    const actionsOnlySection = buildActionsSection({
+    const actionsOnlySection = trackerRequest ? '' : buildActionsSection({
       capabilities: (capabilityRows ?? []) as Array<Record<string, unknown>>,
       recent: ((recentActionRows ?? []) as Array<Record<string, unknown>>).map((row) => ({
         ...row,
@@ -2149,6 +2161,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     const tools = trackerRequest ? [...baseTools.filter(t => trackerReads.has(t.name)), TRACKER_TOOL]
       : actionMode && connectionsSection ? [...CONNECTION_TOOLS]
       : connectionsSection ? [...conceptTools, ...CONNECTION_TOOLS] : conceptTools;
+    if (whatIfConnections.length) {
+      const readTool = CONNECTION_TOOLS.find(t => t.name === 'call_connected_tool');
+      if (readTool) tools.push(readTool);
+    }
 
     // THE FINGERPRINT OF WHAT WE JUST PAID TO CACHE (2026-12-07). tools + the
     // two hour-long system blocks are the cached prefix -- 41,599 tokens and
@@ -2935,7 +2951,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           }
         }
 
-        if (trackerRequest && use.name !== TRACKER_TOOL.name && !trackerReads.has(use.name)) {
+        if (trackerRequest && use.name !== TRACKER_TOOL.name && !trackerReads.has(use.name)
+          && !(whatIfConnections.length && use.name === 'call_connected_tool')) {
           toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: 'This request is for an editable private canvas draft only. No outside action or other write was performed.' });
           continue;
         }
@@ -2947,7 +2964,9 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           if (trackerDraft) {
             return await finishWithAnswer(artifactResultText(trackerDraft, !!artifactContext), { toolRounds: round + 1 });
           }
-          resultContent = 'No draft exists yet. Provide a short title and at least one useful item or open question, then call this tool.';
+          resultContent = artifactKind === 'what_if'
+            ? 'No valid draft exists yet. Provide a title, an open question or methodology row, and a calculation with labeled inputs, steps referencing only existing keys, and labeled outputs. Unknown inputs are null. Return no code or side effects.'
+            : 'No draft exists yet. Provide a short title and at least one useful item or open question, then call this tool.';
         } else if (use.name === 'save_note') {
           const note = String(use.input?.note || '').trim();
           const category = ['brand', 'strategy'].includes(String(use.input?.category))
@@ -2996,6 +3015,24 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           const label = String(use.input?.connection || '').trim();
           const toolName = String(use.input?.tool || '').trim();
           const args = use.input?.arguments && typeof use.input.arguments === 'object' ? use.input.arguments : {};
+          const whatIfSource = whatIfMayRead
+            ? whatIfConnections.find(c => c.label.toLowerCase() === label.toLowerCase() && c.tools.includes(toolName))
+            : null;
+          if (whatIfMayRead) {
+            const supplied = use.input?.arguments;
+            const hasArguments = supplied != null && (typeof supplied !== 'object' || Array.isArray(supplied) || Object.keys(supplied).length > 0);
+            if (!whatIfSource || hasArguments || whatIfReadCount >= 2) {
+              toolResults.push({ type:'tool_result', tool_use_id:use.id,
+                content:'Connected read not run: use only explicitly named sources and checked read tools, with no arguments, at most twice. Leave unsupported inputs unresolved.' });
+              continue;
+            }
+            const scope = await readActiveCompany();
+            if (!scope.ok || !companyAtStart.companyId || scope.companyId !== companyAtStart.companyId) {
+              toolResults.push({ type:'tool_result', tool_use_id:use.id, content:'No connected read ran: the active workspace changed or could not be confirmed.' });
+              continue;
+            }
+            whatIfReadCount += 1;
+          }
           try {
             const callRes = await fetch(`${SUPABASE_URL}/functions/v1/silo-action-run`, {
               method: 'POST',
@@ -3004,7 +3041,9 @@ Deno.serve(withKeepAlive(async (req: Request) => {
                 apikey: SUPABASE_ANON_KEY,
                 'Content-Type': 'application/json',
               },
-              body: JSON.stringify({ mode: 'call', connection: label, tool: toolName, arguments: args }),
+              body: JSON.stringify(whatIfSource
+                ? { mode: 'call', connection_id: whatIfSource.id, tool: toolName, arguments: {} }
+                : { mode: 'call', connection: label, tool: toolName, arguments: args }),
             });
             const read = await callRes.json().catch(() => ({}));
             if (!callRes.ok || read?.ok === false) {
@@ -3014,12 +3053,23 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               resultContent = `Error: ${read?.error || `the connected system could not be read (HTTP ${callRes.status})`}`;
               connectedReads.failed += 1;
               lastToolFailure = { tool: toolName, error: String(read?.error || `HTTP ${callRes.status}`) };
+            } else if (whatIfSource) {
+              connectedReads.ok += 1;
+              const count = whatIfVisibleTeamCount(read.structured ?? parseResultText(read.text));
+              resultContent = JSON.stringify({
+                source: whatIfSource.label, tool: toolName, as_of: read.as_of ?? null,
+                visible_team_count: count,
+                status: count === null ? 'unverified' : 'complete',
+                note: count === null
+                  ? 'No complete visible team count was returned. Leave the input null.'
+                  : 'This count includes only teams visible to this connected identity.',
+              });
             } else {
               connectedReads.ok += 1;
               // Keep the THINGS this read found, for the next message in this
               // conversation. Inserted as the person, into rows only they can
               // read; a failure here costs the memory, never the answer.
-              if (conversationId) {
+              if (conversationId && !whatIfMayRead) {
                 try {
                   const things = extractFoundItems(read.structured ?? parseResultText(read.text));
                   if (things.length) {

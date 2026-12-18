@@ -2149,6 +2149,8 @@ jobs:
           node-version: '22'
       - name: Install isolated PostgreSQL test dependency
         run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
+      - name: Beacon recurring review ownership and one receipt per occurrence
+        run: node --test scripts/tests/beacon-recurring-reviews-database.test.mjs
       - name: Workspace module persistence and permission boundaries
         run: |
           node scripts/tests/workspace-modules-database.test.mjs

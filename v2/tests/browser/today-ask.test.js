@@ -819,6 +819,63 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq((await inserts(rename,'silo_chat_saved_reports')).length,0,'no duplicate report');
     R.eq((await inserts(rename,'silo_today_kept')).length,0,'no new pin');
     await rename.close();
+
+    R.test('A saved private build can prepare a recurring review without sending anything', () => {});
+    const source={id:'private-review-source',title:'Assortment exceptions',company_entity_id:CO.id,created_by:USER,
+      items:[{item:'Check missing costs',status:'Not started',notes:'Verify before close'}]};
+    const schedule={id:'review-1',source_id:source.id,company_entity_id:CO.id,cadence:'weekly',weekday:1,
+      local_time:'07:00:00',timezone:'America/Los_Angeles',is_active:true,next_due_at:'2026-12-21T15:00:00Z'};
+    const review = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(),
+      beacon_private_trackers:[source], beacon_review_schedules:[],
+      beacon_review_runs:[{schedule_id:schedule.id,status:'prepared',scheduled_for:'2026-12-14T15:00:00Z',
+        prepared_at:'2026-12-14T15:00:01Z',result:{total_items:1,open_items:source.items}}]
+    },{cachedCompany:CO,ready:READY,rpc:RPC,edge:{'silo-action-run':{body:{}}}});
+    await review.evaluate(s=>{
+      window.__FIXTURE_RPC__.beacon_review_schedule_save = args=>[{
+        ...s, cadence:args.p_cadence,weekday:args.p_weekday,local_time:args.p_local_time,
+        timezone:args.p_timezone,is_active:args.p_active,next_due_at:args.p_active?s.next_due_at:null
+      }];
+    },schedule);
+    await review.getByRole('button',{name:'Workflows',exact:true}).click();
+    await review.getByRole('button',{name:'Private builds',exact:true}).click();
+    await review.getByRole('button',{name:source.title,exact:true}).click();
+    await review.getByRole('button',{name:'Schedule review',exact:true}).click();
+    const recur=review.getByRole('region',{name:'Recurring review',exact:true});
+    await recur.getByRole('button',{name:'Enable review',exact:true}).waitFor();
+    R.eq(await review.evaluate(()=>window.__QUERIES__.filter(q=>q.table==='rpc:beacon_review_schedule_save').length),0,'opening settings does not schedule');
+    await recur.getByLabel('Day',{exact:true}).selectOption('4');
+    await recur.getByLabel('Time zone',{exact:true}).fill('America/Los_Angeles');
+    await recur.getByRole('button',{name:'Enable review',exact:true}).click();
+    await recur.getByRole('region',{name:'Latest review',exact:true}).getByText('Check missing costs',{exact:true}).waitFor();
+    const scheduled=await review.evaluate(()=>window.__QUERIES__.find(q=>q.table==='rpc:beacon_review_schedule_save').args);
+    R.eq(scheduled.p_source_id,source.id);
+    R.eq(scheduled.p_weekday,4);
+    R.eq(scheduled.p_active,true);
+    await recur.getByRole('button',{name:'Pause review',exact:true}).click();
+    await recur.getByText('Review paused.',{exact:true}).waitFor();
+    R.eq(await review.evaluate(()=>window.__EDGE_CALLS__.length),0,'review never calls a send or action function');
+    await review.close();
+
+    R.test('A Beacon calculator recalculates locally and saves inputs only when asked', () => {});
+    const calc=await suite.open('/v2/today.html?canvas=beacon',{...BASE(),beacon_private_trackers:[]},{
+      cachedCompany:CO,ready:READY,rpc:RPC,edge:{'silo-chat':{body:{
+        answer:'Your cost calculator is ready.',queries_run:[],canvas_tracker_draft:{
+          kind:'what_if',title:'Landed cost calculator',items:[{item:'USD assumptions',status:'Not started',notes:'Review against the supplier quote.'}],
+          calculation:{inputs:[{key:'units',label:'Units',value:4},{key:'unit_cost',label:'Unit cost',value:3}],
+            steps:[{key:'total',op:'multiply',left:'units',right:'unit_cost'}],outputs:[{key:'total',label:'Total cost'}]}
+        }
+      }}}
+    });
+    await askIt(calc,'Build a what-if calculator for landed cost');
+    const panel=calc.getByRole('region',{name:'What-if calculator',exact:true});
+    await panel.getByRole('spinbutton',{name:'Units',exact:true}).fill('7');
+    R.eq(await panel.locator('output[aria-label="Total cost"]').innerText(),'21');
+    R.eq(await calc.evaluate(()=>window.__EDGE_CALLS__.filter(c=>c.name==='silo-chat').length),1,'changing an input does not call the model');
+    R.eq((await inserts(calc,'beacon_private_trackers')).length,0,'changing inputs does not autosave');
+    await calc.getByRole('button',{name:'Save privately',exact:true}).click();
+    await until(calc,()=>window.__QUERIES__.some(q=>q.table==='beacon_private_trackers'&&q._op==='insert'));
+    R.eq((await inserts(calc,'beacon_private_trackers'))[0].items[0].artifact_calculation.inputs[0].value,7);
+    await calc.close();
   } catch (e) {
     R.ok('suite ran without throwing', false, String((e && e.stack) || e));
   } finally {

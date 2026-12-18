@@ -2657,16 +2657,18 @@
     }
     if (hold) return;
     // Never move an active editor out of the DOM during background reads.
-    var edited = head.querySelector('[data-canvas-build]:focus-within, [data-report-rename]:focus-within');
+    var edited = head.querySelector('[data-canvas-build]:focus-within, [data-report-rename]:focus-within, [data-canvas-review]:focus-within');
     if (edited && ((S.mode === 'ask' && S.ask?.editorRoot && edited.contains(S.ask.editorRoot))
         || (S.mode === 'private-build' && S.privateBuild?.editorRoot && edited.contains(S.privateBuild.editorRoot))
-        || (S.mode === 'kept' && edited.dataset.reportRename === S.keptSel))) return;
+        || (S.mode === 'kept' && edited.dataset.reportRename === S.keptSel)
+        || (S.mode === 'review' && S.review?.root && edited.contains(S.review.root)))) return;
 
     var id, node;
     if (S.mode === 'gap') { id = 'gap:' + S.gap; node = focusGap(S.gap); }
     else if (S.mode === 'ask' && S.ask) { id = 'ask:' + S.ask.at + ':' + S.ask.phase; node = focusAsk(S.ask); }
     else if (S.mode === 'kept') { id = 'kept:' + S.keptSel; node = focusKept(S.keptSel); }
     else if (S.mode === 'private-build' && S.privateBuild) { id = 'build:' + S.privateBuild.key; node = focusPrivateBuild(); }
+    else if (S.mode === 'review' && S.review) { id = 'review:' + S.review.artifact.id; node = focusReview(); }
     else if (S.mode === 'prep') { id = 'prep:' + S.prepSel; node = focusPrep(prepById(S.prepSel)); }
     else if (S.mode === 'area') { id = 'area:' + S.focus; node = focusArea(S.focus); }
     else if (list.length) {
@@ -2871,11 +2873,25 @@
   }
 
   function attachArtifact(host, state, artifact, onClose) {
-    if (state.editorRoot) { host.appendChild(state.editorRoot); return; }
+    function showSchedule() {
+      var saved = state.saved.tracker || (artifact.id ? artifact : null);
+      if (!saved || !window.SiloBeaconReviews || !state.editorRoot || window.SiloBeaconTrackers.kindOf(saved) === 'what_if') return;
+      var actions = state.editorRoot.querySelector('.tc-tracker-actions');
+      if (!actions || actions.querySelector('[data-build-schedule]')) return;
+      var trigger = ghost('Schedule review', function () {
+        var from = S.mode;
+        var current = state.saved.tracker || saved;
+        openReview(current, function () { go(from, null); });
+      });
+      trigger.setAttribute('data-build-schedule', '');
+      actions.appendChild(trigger);
+    }
+    if (state.editorRoot) { host.appendChild(state.editorRoot); showSchedule(); return; }
     var current = state.saved.tracker || artifact;
     if (!state.artifactDraftId && !current.id) state.artifactDraftId = window.crypto.randomUUID();
     state.editorRoot = window.SiloBeaconTrackers.mount(host, S.db, S.company.id, S.userId, current, function (saved) {
       state.saved.tracker = saved;
+      showSchedule();
     }, {
       rowRef: state.saved.tracker || (state.artifactRevision && state.artifactRevision.rowRef),
       unsavedRevision: !state.saved.tracker && !!state.artifactRevision,
@@ -2883,6 +2899,19 @@
       onRevise: reviseArtifact,
       onClose: onClose
     });
+    showSchedule();
+  }
+  function openReview(artifact, onBack) {
+    if (!artifact?.id || !window.SiloBeaconReviews) return;
+    S.review = { artifact: artifact, onBack: onBack || function () { go('story', null); } };
+    go('review', null);
+  }
+  function focusReview() {
+    var box = el('div', 'tc-focus-ask');
+    box.setAttribute('data-canvas-review', '');
+    if (S.review.root) box.appendChild(S.review.root);
+    else S.review.root = window.SiloBeaconReviews.mount(box, S.db, S.company.id, S.review.artifact, S.review.onBack);
+    return box;
   }
   function openPrivateBuild(artifact) {
     S.privateBuild = { key: artifact.id || window.crypto.randomUUID(), artifact: artifact, saved: {} };
@@ -3864,17 +3893,27 @@
       var views = [
         { key: 'reports', label: 'Saved reports', description: 'Live reports you kept on Today.' },
         { key: 'builds', label: 'Private builds', description: 'Edit or continue work only you can see.' },
+        { key: 'recurring', label: 'Recurring', description: 'Review schedules, pause them, and inspect what SILO prepared.' },
         { key: 'suggested', label: 'Suggested', description: 'Start with work SILO found for you.' }
       ];
       var currentView = 'reports';
       var trackers;
+      var recurring;
       var trackerRead = false;
+      var reviewRead = false;
       function chooseWorkflowView(key) {
         currentView = key;
         views.forEach(function (v) {
           v.button.setAttribute('aria-pressed', String(v.key === key));
           v.panel.hidden = v.key !== key;
         });
+        if (key === 'recurring' && !reviewRead && window.SiloBeaconReviews) {
+          reviewRead = true;
+          window.SiloBeaconReviews.list(recurring, S.db, S.company.id, function (artifact) {
+            wd.close();
+            openReview(artifact);
+          });
+        }
         if (key === 'builds' && !trackerRead && window.SiloBeaconTrackers) {
           trackerRead = true;
           window.SiloBeaconTrackers.list(trackers, S.db, S.company.id, S.userId, function (savedTracker) {
@@ -3895,6 +3934,7 @@
         if (v.key === 'reports') list.setAttribute('data-workflows-saved', '');
         if (v.key === 'suggested') list.setAttribute('data-workflows-suggested', '');
         if (v.key === 'builds') trackers = list;
+        if (v.key === 'recurring') recurring = list;
         v.panel.appendChild(list);
         panelGroup.appendChild(v.panel);
       });
@@ -3902,6 +3942,7 @@
       workflows.addEventListener('click', function () {
         if (wd.open) return;
         trackerRead = false;
+        reviewRead = false;
         renderWorkflows();
         wd.showModal();
         chooseWorkflowView(currentView);
