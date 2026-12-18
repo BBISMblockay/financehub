@@ -158,14 +158,16 @@ export function buildActionsSection({ capabilities = [], recent = [], examples =
  *
  *  @param {Array<{ suite?: string, label?: string, verb?: string, press?: string,
  *    page_href?: string|null, allowed?: boolean, runnable?: boolean,
- *    catalog_state?: string, safeguards?: string[]|null }>} rows
+ *    service_kind?: string, catalog_state?: string, safeguards?: string[]|null }>} rows
  *  @returns {string} */
 export function buildOperationsSection(rows = []) {
   const list = (Array.isArray(rows) ? rows : [])
     // Only what is genuinely page-only. A 'tool' row is done through a tool
     // (Beacon's own reads, an MCP tool, a background job): never tell Beacon
     // to send someone to a page for a read it already answers (review of #1850).
-    .filter((r) => r && r.allowed === true && r.runnable !== true && clean(r.page_href, 200) && r.catalog_state === 'page');
+    // Reviewed fields are recognized by the bundled Canvas handler, not the
+    // catalog's release state. Avoid page-only claims during either deploy order.
+    .filter((r) => r && r.service_kind !== 'reviewed_field' && r.allowed === true && r.runnable !== true && clean(r.page_href, 200) && r.catalog_state === 'page');
   if (!list.length) return '';
   const bySuite = new Map();
   for (const r of list) {

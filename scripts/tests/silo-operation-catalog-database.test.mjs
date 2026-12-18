@@ -265,3 +265,17 @@ test('a card inserted the old way (another branch\'s migration) still applies', 
   assert.deepEqual(r, { label: 'later thing status', verb: 'save', press: 'person', catalog_state: 'card', active: true });
   await db.exec("delete from public.silo_action_capabilities where capability = 'set_later_status'");
 });
+
+test('only active card rows are runnable, even with no safeguards', async () => {
+  await asOwner();
+  await db.exec("update public.silo_action_capabilities set active = false where capability = 'create_silo_task'");
+  try {
+    await as(U1);
+    assert.equal((await one("select runnable from public.silo_operation_catalog('canvas') where capability = 'create_silo_task'")).runnable, false);
+  } finally {
+    await asOwner();
+    await db.exec("update public.silo_action_capabilities set active = true where capability = 'create_silo_task'");
+  }
+  await as(U1);
+  assert.equal((await one("select runnable from public.silo_operation_catalog('canvas') where capability = 'create_silo_task'")).runnable, true);
+});

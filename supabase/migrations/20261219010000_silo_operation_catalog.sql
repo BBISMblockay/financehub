@@ -416,7 +416,7 @@ begin
     -- A read is run where it is asked (Ask SILO / the MCP query tools), so a
     -- 'tool' read counts as runnable on every surface (review of #1850).
     runnable := allowed and cardinality(r.safeguards) = 0
-      and (r.catalog_state in ('card', 'canvas') or (r.catalog_state = 'tool' and r.service_kind = 'read'));
+      and ((r.catalog_state = 'card' and r.active) or r.catalog_state = 'canvas' or (r.catalog_state = 'tool' and r.service_kind = 'read'));
     return next;
   end loop;
 end

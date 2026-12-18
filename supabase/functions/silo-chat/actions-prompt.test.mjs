@@ -327,3 +327,15 @@ test('Beacon names the page for what it cannot run, and only for what the person
   assert.match(out, /Never say SILO cannot do it/);
   assert.equal(buildOperationsSection([]), '', 'no catalog, no section');
 });
+
+test('reviewed field rows are never described as page-only during staggered deploys', () => {
+  for (const catalog_state of ['page', 'canvas']) {
+    const out = buildOperationsSection([{ suite: 'Tasks', label: 'Complete a task',
+      service_kind: 'reviewed_field', catalog_state, allowed: true,
+      runnable: catalog_state === 'canvas', page_href: '/v2/tasks.html' }]);
+    assert.equal(out, '');
+  }
+  const genuine = buildOperationsSection([{ suite: 'Tasks', label: 'Manage tasks',
+    service_kind: 'rpc', catalog_state: 'page', allowed: true, runnable: false, page_href: '/v2/tasks.html' }]);
+  assert.match(genuine, /Manage tasks -> \/v2\/tasks\.html/);
+});
