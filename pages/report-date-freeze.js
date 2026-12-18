@@ -220,7 +220,34 @@
     };
   }
 
+  /** Default Beacon saves to adjustable dates only when the existing
+   * validator can unambiguously rewrite the SQL. An explicit historical
+   * question opens to its original dates; only a requested relative period
+   * with matching bounds should roll forward automatically. */
+  function forAutoSave(queries, question) {
+    const original = inspect(queries, []);
+    if (!original.frozen) return { plan: null, fixed: false };
+    // The interactive action can handle function arguments. For an automatic
+    // save, insist each literal is a recognizable inclusive range bound.
+    const bounds = findLiterals(queries.join('\n'));
+    if (bounds.some(l => !['between', 'and', '>=', '<='].includes(l.op))) return { plan: null, fixed: true };
+    const plan = parameterize(queries);
+    if (!plan.queries) return { plan: null, fixed: true };
+    const asked = String(question || '').toLowerCase();
+    const days = asked.match(/\b(?:last|past|previous)\s+(\d{1,3})\s+(?:complete\s+)?days?\b/);
+    const inclusiveDays = 1 + Math.round((Date.parse(plan.window.to) - Date.parse(plan.window.from)) / 86400000);
+    let chosen = { from: plan.window.from, to: plan.window.to };
+    if (days && Number(days[1]) === inclusiveDays) {
+      chosen = { from: `today-${inclusiveDays}d`, to: 'today-1d' };
+    } else if (/\b(?:last|previous) month\b/.test(asked) && plan.window.defaults.from === 'prior_month_start') {
+      chosen = plan.window.defaults;
+    }
+    plan.parameters[0].default = chosen.from;
+    plan.parameters[1].default = chosen.to;
+    return { plan, fixed: false };
+  }
+
   global.SiloReportDateFreeze = {
-    findLiterals, isInclusiveBound, inspect, describe, defaultsForWindow, parameterize,
+    findLiterals, isInclusiveBound, inspect, describe, defaultsForWindow, parameterize, forAutoSave,
   };
 }(typeof window !== 'undefined' ? window : globalThis));

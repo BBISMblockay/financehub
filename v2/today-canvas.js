@@ -3099,13 +3099,25 @@
     var sql = ASK().pictureQuery(a.res);
     if (!sql) throw new Error('This answer has no query to save.');
     var title = (ASK().split(a.res.answer).lead || a.q).slice(0, 120);
-    var r = await S.db.from('silo_chat_saved_reports').insert({
-      title: title, question: a.q, answer: a.res.answer.slice(0, 20000), queries_run: [sql],
+    var date = S.preview && window.SiloReportDateFreeze
+      ? window.SiloReportDateFreeze.forAutoSave([sql], a.q) : { plan: null, fixed: false };
+    if (date.plan && !/^\d{4}-\d{2}-\d{2}$/.test(date.plan.parameters[0].default)) {
+      // A rolling report title must not carry yesterday's literal date range.
+      title = a.q.slice(0, 120);
+    }
+    var report = {
+      title: title, question: a.q, answer: a.res.answer.slice(0, 20000),
+      queries_run: date.plan ? date.plan.queries : [sql],
       visibility: 'private', source: 'ask_silo'
-    }).select('id').single();
+    };
+    if (date.plan) report.parameters = date.plan.parameters;
+    var r = await S.db.from('silo_chat_saved_reports').insert(report).select('id').single();
     if (r.error) throw new Error(r.error.message || 'Not saved');
     a.saved.reportId = r.data.id;
     a.saved.title = title;
+    a.saved.reportSql = date.plan ? date.plan.queries[0] : sql;
+    a.saved.reportParameters = date.plan ? date.plan.parameters : null;
+    a.saved.reportDateFixed = date.fixed;
     return r.data.id;
   }
   async function keepAsk(a) {
@@ -3117,7 +3129,7 @@
     var r = await S.db.from('silo_today_kept').insert({ company_entity_id: S.company.id, report_id: id, area_key: area,
       title: a.saved.title }).select('id, report_id, area_key, title, created_at').single();
     if (r.error) throw new Error(r.error.message || 'Not kept');
-    var k = Object.assign({ sql: ASK().pictureQuery(a.res) }, r.data);
+    var k = Object.assign({ sql: a.saved.reportSql, parameters: a.saved.reportParameters }, r.data);
     S.kept.unshift(k);
     S.keptData[k.id] = { rows: a.rows, plan: a.plan, at: Date.now() };
     a.saved.kept = k.id;
@@ -3347,6 +3359,11 @@
       pin.setAttribute('data-pin', '');
       if (a.saved.pinned) pin.disabled = true;
       row.appendChild(pin);
+      if (S.preview && a.saved.pinned && a.saved.reportId) {
+        row.appendChild(ghost(a.saved.reportParameters ? 'Open report · Dates adjustable' :
+          a.saved.reportDateFixed ? 'Open report · Dates fixed' : 'Open report', null,
+          '/v3/dashboard.html?report=' + encodeURIComponent(a.saved.reportId)));
+      }
     }
     if (!mailPreview) {
       var send = ghost('Send to someone', function () {
@@ -3411,20 +3428,22 @@
       .order('created_at', { ascending: false }); // every own row, even past the cap (two tabs can race past it)
     if (r.error || !r.data || !r.data.length) return;
     var ids = r.data.map(function (k) { return k.report_id; });
-    var rep = await S.db.from('silo_chat_saved_reports').select('id, queries_run').in('id', ids);
+    var rep = await S.db.from('silo_chat_saved_reports').select('id, queries_run, parameters').in('id', ids);
     var sqlOf = {};
     ((rep && rep.data) || []).forEach(function (x) {
       var q = Array.isArray(x.queries_run) ? x.queries_run.filter(function (s) { return typeof s === 'string'; }) : [];
-      if (q.length) sqlOf[x.id] = q[q.length - 1];
+      if (q.length) sqlOf[x.id] = { sql: q[q.length - 1], parameters: x.parameters };
     });
     // a kept row whose report holds no query still shows, so it can be taken off
-    S.kept = r.data.map(function (k) { return Object.assign({ sql: sqlOf[k.report_id] || null }, k); });
+    S.kept = r.data.map(function (k) { return Object.assign(sqlOf[k.report_id] || { sql: null }, k); });
   }
   function runKeptAll() {
     if (!ASK()) return Promise.resolve();
     return Promise.all(S.kept.map(function (k) {
       if (!k.sql) { S.keptData[k.id] = { error: 'Nothing to re-read: its report holds no query.', at: Date.now() }; return null; }
-      return runAny(k.sql).then(function (rows) { S.keptData[k.id] = { rows: rows, plan: ASK().plan(rows, S.preview), at: Date.now() }; },
+      var runnable = window.SiloReportParams ? window.SiloReportParams.substitute(k.sql, k.parameters, {}) : { sql: k.sql };
+      if (runnable.error) { S.keptData[k.id] = { error: runnable.error, at: Date.now() }; return null; }
+      return runAny(runnable.sql).then(function (rows) { S.keptData[k.id] = { rows: rows, plan: ASK().plan(rows, S.preview), at: Date.now() }; },
         function (e) { S.keptData[k.id] = { error: String((e && e.message) || e), at: Date.now() }; });
     }));
   }
