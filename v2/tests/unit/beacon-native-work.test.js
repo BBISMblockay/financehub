@@ -31,7 +31,7 @@ const find = (e, tag) => descendants(e).find((n) => n.tagName === tag);
 const id = 'cd863e55-9f4c-424b-92ca-1d7191e48955';
 
 test('preparation matches explicit language but not existing actions, writes, or questions', () => {
-  for (const q of ['can you create draft PO from that', 'Draft a purchase order.', 'please open a PO draft for this']) {
+  for (const q of ['can you create draft PO from that', 'Draft a purchase order.', 'please open a PO draft for this', 'Draft a PO from this calculator.', 'Show me the purchase order draft preview. Don’t save or send anything.']) {
     assert.equal(W.match(q).id, 'purchase_order_draft');
   }
   for (const q of ['Preview the report schedule', 'Could you prepare a report schedule draft?']) {
@@ -41,6 +41,8 @@ test('preparation matches explicit language but not existing actions, writes, or
     'schedule report every Monday', 'schedule this report', 'what is a purchase order?', 'review overdue POs']) {
     assert.equal(W.match(q), null, q);
   }
+  assert.equal(W.match('Turn this invoice into a payment request')?.id, 'payment_request_draft');
+  assert.equal(W.match('Turn this invoice into a payment request and pay it'), null);
   assert.equal(W.prepare('__proto__'), null);
   assert.equal(W.match('draft a PO' + ' '.repeat(220)), null);
 });
@@ -83,7 +85,8 @@ test('report preview does not invent delivery or accept raw URLs or anonymous re
   assert.equal(good.values.weekday, '');
   assert.equal(good.values.time, '');
   const saved = W.mount(host, good);
-  assert.equal(find(saved, 'a').href, '/v3/dashboard.html?report=' + id);
+  assert.equal(find(saved, 'a').href, '/v3/dashboard.html?report=' + id + '&openSchedule=1');
   assert.match(descendants(saved).map((n) => n.textContent).join(' '), /This preview hasn’t activated a schedule/);
   assert.equal(find(saved, 'button'), undefined);
 });
+

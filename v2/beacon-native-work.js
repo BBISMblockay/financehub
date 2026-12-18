@@ -79,6 +79,9 @@
       || /^(?:draft|prepare|start|create|open) (?:me )?(?:a |the )?(?:payment request|vendor payment request|ap request)(?: draft| from (?:this|an?|the) (?:invoice|receipt|pdf))?$/.test(bare)) {
       return prepare('payment_request_draft', context);
     }
+    if (/^(?:turn|convert) (?:this|that|the) (?:vendor )?(?:invoice|receipt|pdf|document) into (?:a |the )?(?:payment request|ap request)$/.test(bare)) {
+      return prepare('payment_request_draft', context);
+    }
     // Exact opt-in phrasing only. Do not intercept sending, ordinary reads,
     // combined requests or the existing 'Every Monday' scheduling path.
     if (/^(?:draft (?:me )?(?:a |the )?(?:purchase order|po)|(?:create|make|prepare|open) (?:me )?(?:a |the )?(?:draft (?:purchase order|po)|(?:purchase order|po) draft))(?: (?:from (?:(?:this|that)(?: calculator)?|the (?:current )?calculator)|for (?:this|that)))?$/.test(bare)) {
@@ -98,9 +101,11 @@
       root.setAttribute('data-native-work', draft.id);
       root.textContent = 'Opening private payment request draft…';
       host.appendChild(root);
-      import('./beacon-payment-draft.js?v=beacon-action-handoff')
-        .then(mod => mod.mountPaymentDraft(root, options || {}))
-        .catch(() => { root.textContent = 'Could not open the invoice draft. Use Payment Request or try again.'; });
+      const ready = import('./beacon-payment-workspace.js?v=beacon-inline')
+        .then(mod => mod.openPaymentWorkspace(root, options || {}))
+        .catch(() => { root.textContent = 'Could not open the invoice draft. Return to the canvas and retry.'; });
+      root.beaconAddFiles = async files => { const controller = await ready; return controller?.addFiles(files); };
+      root.beaconDispose = async () => { const controller = await ready; controller?.dispose(); };
       return root;
     }
     const d = host.ownerDocument;

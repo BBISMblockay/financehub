@@ -2979,10 +2979,30 @@
     var work = el('div', 'tc-canvas-build');
     var previous = function () { go(state.from.mode, state.from.key); };
     box.appendChild(ghost('Back to previous work', previous));
-    if (!state.root) state.root = window.SiloBeaconNativeWork.mount(work, state.draft, { onBack: previous, db: S.db, companyId: S.company.id, userId: S.userId });
+    if (!state.root) state.root = window.SiloBeaconNativeWork.mount(work, state.draft, { onBack: previous, db: S.db, companyId: S.company.id, userId: S.userId, files: state.files });
     if (state.root && state.root.parentNode !== work) work.appendChild(state.root);
     box.appendChild(work);
     return box;
+  }
+
+  function openCanvasNativeWork(draft, files) {
+    var keys = { story: S.cur, area: S.focus, gap: S.gap, kept: S.keptSel, prep: S.prepSel };
+    var from = S.mode === 'native-work' ? S.nativeWork.from : { mode: S.mode, key: keys[S.mode] };
+    if (draft.id === 'payment_request_draft' && S.paymentWork) {
+      if (S.mode !== 'native-work') S.paymentWork.from = from;
+      S.nativeWork = S.paymentWork;
+      if (files?.length && S.nativeWork.root) void S.nativeWork.root.beaconAddFiles(files);
+      go('native-work', null);
+      return;
+    }
+    var active = S.activeArtifact;
+    if (active?.editorRoot && draft.id === 'purchase_order_draft') {
+      S.privateBuild = active;
+      from = { mode: 'private-build', key: null };
+    }
+    S.nativeWork = { key: window.crypto.randomUUID(), draft: draft, from: from, files: files };
+    if (draft.id === 'payment_request_draft') S.paymentWork = S.nativeWork;
+    go('native-work', null);
   }
 
   function submitCanvasQuestion(q) {
@@ -2999,17 +3019,7 @@
     }
     if (S.preview && window.SiloBeaconNativeWork) {
       var draft = window.SiloBeaconNativeWork.match(q, nativeWorkContext());
-      if (draft) {
-        var keys = { story: S.cur, area: S.focus, gap: S.gap, kept: S.keptSel, prep: S.prepSel };
-        var from = S.mode === 'native-work' ? S.nativeWork.from : { mode: S.mode, key: keys[S.mode] };
-        if (active?.editorRoot && draft.id === 'purchase_order_draft') {
-          S.privateBuild = active;
-          from = { mode: 'private-build', key: null };
-        }
-        S.nativeWork = { key: window.crypto.randomUUID(), draft: draft, from: from };
-        go('native-work', null);
-        return;
-      }
+      if (draft) { openCanvasNativeWork(draft); return; }
     }
     ask(q);
   }
@@ -4120,10 +4130,6 @@
     input.autocomplete = 'off';
     form.appendChild(input);
     if (S.preview) {
-      var attachInvoice = ghost('Add invoice', function () { submitCanvasQuestion('Upload an invoice to Request Manager'); });
-      attachInvoice.type = 'button';
-      attachInvoice.setAttribute('aria-label', 'Add invoice to a payment request draft');
-      form.appendChild(attachInvoice);
       var send = el('button', 'tc-canvas-submit bcn-btn bcn-btn--primary', 'Send');
       send.type = 'submit';
       send.setAttribute('aria-label', 'Send to Ask SILO');
@@ -4142,6 +4148,26 @@
     });
     bottom.appendChild(form);
     root.appendChild(bottom);
+    if (S.preview) {
+      // No permanent tool shelf. Dropping a document opens its workspace;
+      // an ordinary text/link drag still behaves normally.
+      root.addEventListener('dragover', function (ev) {
+        if (!Array.from(ev.dataTransfer?.types || []).includes('Files')) return;
+        ev.preventDefault();
+        if (!ev.target.closest?.('.beacon-payment-workspace')) root.classList.add('tc-doc-hover');
+      });
+      root.addEventListener('dragleave', function (ev) {
+        if (!ev.relatedTarget || !(ev.relatedTarget.nodeType && root.contains(ev.relatedTarget))) root.classList.remove('tc-doc-hover');
+      });
+      root.addEventListener('drop', function (ev) {
+        root.classList.remove('tc-doc-hover');
+        var files = Array.from(ev.dataTransfer?.files || []);
+        if (!files.length || !window.SiloBeaconNativeWork) return;
+        ev.preventDefault();
+        if (ev.target.closest?.('.pr2-drop')) return; // the shared payment controller received it
+        openCanvasNativeWork(window.SiloBeaconNativeWork.prepare('payment_request_draft'), files);
+      });
+    }
 
     // ⌘K: everything Today can act on, worked here.
     var pal = el('div', 'tc-pal');
@@ -4243,6 +4269,8 @@
     S.activeArtifact = null;
     S.privateBuild = null;
     S.nativeWork = null;
+    void S.paymentWork?.root?.beaconDispose?.();
+    S.paymentWork = null;
     S.db = opts.db;
     S.company = opts.company;
     S.functionsUrl = String(opts.functionsUrl || '').replace(/\/$/, '');

@@ -7,8 +7,26 @@ import { submitRequest, resumeMessage, repairDraftText } from './payment-request
 import { textRepairPlan, visibleText } from './payment-request2-text.js';
 import { createDuplicateChecker, duplicateAcknowledgement } from './payment-request2-duplicates.js';
 
-const $ = id => document.getElementById(id);
-const cfg = window.__SILO_CONFIG__ || {};
+export function mountPaymentRequest(root, options = {}) {
+const embedded = options.mode === 'beacon';
+const fieldsById = new Map(Array.from(root.querySelectorAll('[id]'), item => [item.id, item]));
+const $ = id => fieldsById.get(id);
+const doc = root.ownerDocument || root;
+const win = doc.defaultView;
+const cfg = win.__SILO_CONFIG__ || {};
+if (embedded) {
+  // Scope all labels, datalists and ARIA references to this instance.
+  const prefix = 'beacon-pr-' + win.crypto.randomUUID() + '-';
+  for (const [id, item] of fieldsById) item.id = prefix + id;
+  for (const item of root.querySelectorAll('[for], [list], [aria-labelledby], [aria-describedby], [aria-controls]')) {
+    for (const attr of ['for', 'list', 'aria-labelledby', 'aria-describedby', 'aria-controls']) {
+      if (item.hasAttribute(attr)) item.setAttribute(attr, item.getAttribute(attr).split(/\s+/).map(id => fieldsById.has(id) ? prefix + id : id).join(' '));
+    }
+  }
+}
+const onReview = () => { if (embedded) root.dataset.requestStage = 'review'; };
+const lifecycle = new AbortController();
+let authSubscription;
 let db, user, company, scope, draft, busy = false, invalidSession = false;
 let vendors = [], pos = [], locations = [], selectedPos = new Set(), duplicateState = null;
 let disposePreview, previewUrl = null, readGeneration = 0, dirty = false, readingController;
@@ -17,7 +35,7 @@ const feedback = (message, tone = 'info') => {
   $('status').className = `bcn-status bcn-status--${tone}`;
   $('status').textContent = message; $('status').hidden = !message;
 };
-const element = (tag, text, className) => { const el = document.createElement(tag); if (text !== undefined) el.textContent = text; if (className) el.className = className; return el; };
+const element = (tag, text, className) => { const el = doc.createElement(tag); if (text !== undefined) el.textContent = text; if (className) el.className = className; return el; };
 function newDraft() {
   return { id: crypto.randomUUID(), revision: 0, status: 'draft', fields: Object.fromEntries(FIELD_NAMES.map(k => [k, k === 'requester_email' ? user.email || '' : k === 'currency' ? 'USD' : ''])), files: [], poNames: [], primaryId: '', appliedPos: [], applied: {}, suggestion: null, reviewed: false };
 }
@@ -106,7 +124,7 @@ async function showDraftShelf() {
       if (busy || draft.payload) return;
       if (dirty) { feedback('Save your current draft on this device before opening another.'); return; }
       const resume = resumeMessage(item);
-      draft = item; renderDraft(); $('draftShelf').hidden = true;
+      draft = item; onReview(); renderDraft(); $('draftShelf').hidden = true;
       feedback(resume.message, resume.tone);
     });
     $('draftList').append(button);
@@ -136,6 +154,7 @@ function updateHints() {
   $('freightNotice').hidden = type !== 'inventory_freight';
   $('freightText').textContent = draft.poNames.length > 1 ? 'Freight covers multiple POs. Review the allocation in Costing; the full request amount must not be applied to every PO.' : 'Link the relevant PO and review freight in Costing. This request does not update landed costs.';
   $('costingLinks').replaceChildren();
+  if (embedded) return;
   for (const po of pos.filter(p => draft.poNames.includes(p.po_name))) {
     const a = element('a', `${po.po_name} in Costing ↗`); a.href = `po-costing.html?po_id=${encodeURIComponent(po.id)}`; a.target = '_blank'; a.rel = 'noopener noreferrer'; $('costingLinks').append(a);
   }
@@ -222,6 +241,7 @@ async function addFiles(files) {
   const first = !draft.files.length;
   for (const file of incoming) draft.files.push({ id: crypto.randomUUID(), name: file.name, type: file.type, blob: file });
   if (first) draft.primaryId = draft.files[0].id;
+  onReview();
   changed(); renderFiles();
   if (first && readablePrimary()) await readDocument();
   else feedback('Documents added. You can read a selected PDF/image or enter details manually.');
@@ -328,6 +348,7 @@ async function submit(event) {
       const result = await submitRequest({ db, draft, userId: user.id, companyId: company.id, assertContext, checkpoint, progress: text => feedback(text) });
       $('successText').textContent = result.message; $('successId').textContent = result.requestId;
       $('app').hidden = true; $('success').hidden = false; feedback(''); dirty = false;
+      if (embedded) root.dataset.requestStage = 'receipt';
     });
   } catch (error) { feedback(`${draft.requestSaved ? 'AP has the request. ' : ''}${error.message}`, 'neg'); }
   finally { busy = false; lockUI(); }
@@ -389,10 +410,10 @@ function bind() {
   $('dropzone').addEventListener('drop', e => { e.preventDefault(); $('dropzone').classList.remove('is-over'); void addFiles(e.dataTransfer.files); });
   $('sourceSelect').addEventListener('change', e => changeSource(e.target.value));
   $('readDocument').addEventListener('click', readDocument); $('assistMissing').addEventListener('click', assistMissing); $('applySuggestions').addEventListener('click', useSuggestions);
-  $('startManual').addEventListener('click', () => $('vendor_name').focus());
-  $('startPo').addEventListener('click', () => { $('poDetails').open = true; $('poSearch').focus(); });
-  window.addEventListener('beforeunload', e => { if (dirty || busy) { e.preventDefault(); e.returnValue = ''; } });
-  db.auth.onAuthStateChange((event, session) => {
+  $('startManual').addEventListener('click', () => { onReview(); $('vendor_name').focus(); });
+  $('startPo').addEventListener('click', () => { onReview(); $('poDetails').open = true; $('poSearch').focus(); });
+  win.addEventListener('beforeunload', e => { if (dirty || busy) { e.preventDefault(); e.returnValue = ''; } }, { signal: lifecycle.signal });
+  authSubscription = db.auth.onAuthStateChange((event, session) => {
     if (event === 'SIGNED_OUT' || session?.user?.id && session.user.id !== user.id) {
       if ($('textRepairDialog').open) $('textRepairDialog').close('cancel');
       invalidSession = true; readingController?.abort(); readGeneration++; duplicateChecker.dispose(); lockUI();
@@ -401,27 +422,36 @@ function bind() {
       if (previewUrl) URL.revokeObjectURL(previewUrl);
       feedback('Your sign-in changed. Reload before continuing. Saved drafts remain associated with their original user and company.');
     }
-  });
+  })?.data?.subscription;
 }
 async function boot() {
   try {
-    if (!cfg.SUPABASE_URL || !cfg.SUPABASE_ANON_KEY || !window.supabase) throw Error('SILO configuration could not load. Reload the page.');
-    db = window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
+    if (embedded && (!options.db || !options.companyId || !options.userId)) throw Error('Your Beacon session is unavailable. Reload before starting a request.');
+    if (!embedded && (!cfg.SUPABASE_URL || !cfg.SUPABASE_ANON_KEY || !win.supabase)) throw Error('SILO configuration could not load. Reload the page.');
+    db = embedded ? options.db : win.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
     const { data, error } = await db.auth.getUser();
     if (error || !data?.user) { $('signedOut').hidden = false; feedback(''); return; }
     user = data.user;
-    company = await cfg.ensureActiveCompany(db);
+    if (embedded && user.id !== options.userId) throw Error('Your sign-in changed. Reload Beacon before continuing.');
+    company = embedded ? { id: options.companyId } : await cfg.ensureActiveCompany(db);
     if (!company?.id) throw Error('Your account needs company access before you can submit. Ask your admin to activate it.');
     scope = `${company.id}:${user.id}`; draft = newDraft();
     await assertContext();
     const { data: settings, error: settingsError } = await db.from('company_settings').select('default_currency').eq('company_entity_id', company.id).maybeSingle();
     if (settingsError) throw Error('Could not verify the company currency. Reload before creating a request.');
     if (settings && settings.default_currency !== 'USD') throw Error('This form currently supports USD companies only. Ask AP about your company’s payment workflow.');
-    if (!window.SiloChrome) $('silo-app').classList.add('pr2-standalone');
-    window.SiloChrome?.mount({ appEl: '#silo-app', active: 'finance/payment-request', user: { email: user.email, role: 'MEMBER' }, crumbs: ['Requests', 'Payment Request'], supabaseClient: db });
+    if (!embedded) {
+      if (!win.SiloChrome) $('silo-app').classList.add('pr2-standalone');
+      win.SiloChrome?.mount({ appEl: '#silo-app', active: 'finance/payment-request', user: { email: user.email, role: 'MEMBER' }, crumbs: ['Requests', 'Payment Request'], supabaseClient: db });
+    }
     $('app').hidden = false; bind(); renderDraft(); feedback('');
+    if (embedded) {
+      await Promise.all([loadLookups(), showDraftShelf()]);
+      if (options.files?.length) await addFiles(options.files);
+      return;
+    }
     await loadLookups(); await showDraftShelf();
-    const requestedDraft = new URLSearchParams(location.search).get('localDraft');
+    const requestedDraft = new URLSearchParams(win.location.search).get('localDraft');
     if (requestedDraft && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestedDraft)) {
       await assertContext();
       const selected = (await listDrafts(scope)).find(item => item.id === requestedDraft);
@@ -432,4 +462,26 @@ async function boot() {
     }
   } catch (error) { feedback(error.message || 'Could not load this page. Please retry.', 'neg'); }
 }
-void boot();
+const ready = boot();
+return {
+  async startAnother() {
+    await ready;
+    if (busy || invalidSession || $('success').hidden) return;
+    draft = newDraft();
+    $('success').hidden = true; $('app').hidden = false;
+    if (embedded) root.dataset.requestStage = 'intake';
+    renderDraft(); feedback('');
+    await showDraftShelf();
+  },
+  async addFiles(files) { await ready; if (!draft || $('app').hidden) return; await addFiles(files); },
+  get busy() { return busy; },
+  dispose() {
+    lifecycle.abort(); authSubscription?.unsubscribe();
+    readingController?.abort(); readGeneration++; duplicateChecker.dispose();
+    disposePreview?.(); if (previewUrl) URL.revokeObjectURL(previewUrl);
+  }
+};
+}
+if (typeof document !== 'undefined' && document.body?.dataset.paymentRequestPage === 'true') {
+  mountPaymentRequest(document);
+}

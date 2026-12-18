@@ -71,5 +71,42 @@ const { startSuite } = require('../lib/harness');
     assert.equal(await fresh.locator('#reviewed').isChecked(), false);
     assert.equal(await fresh.locator('#vendor_name').isDisabled(), false);
     console.log('PASS new-draft correction remains editable and requires human review; modal fits mobile');
+    const beacon = await suite.open('/v2/today.html?canvas=beacon', tables, {
+      cachedCompany: { id: 'test-company', name: 'Test Company' },
+      ready: () => !!document.querySelector('.tc-cmd input'),
+    });
+    const beaconUrl = beacon.url();
+    const composer = beacon.locator('.tc-cmd input');
+    await composer.fill('Turn this invoice into a payment request');
+    await composer.press('Enter');
+    const canvas = beacon.getByRole('region', { name: 'Payment request workspace' });
+    await canvas.waitFor({ state: 'visible' });
+    const upload = canvas.locator('input[type=file]');
+    await upload.setInputFiles({ name: 'synthetic-beacon.csv', mimeType: 'text/csv', buffer: Buffer.from('test invoice') });
+    await canvas.locator('input[name=vendor_name]').fill('Synthetic Beacon Vendor');
+    await canvas.locator('input[name=amount_due]').fill('125.00');
+    await canvas.locator('input[name=invoice_number]').fill('BEACON-001');
+    await canvas.locator('input[name=due_date]').fill('2026-12-31');
+    await canvas.locator('select[name=request_type]').selectOption('invoice_vendor_payment');
+    assert.equal(await beacon.getByRole('button', { name: 'Add invoice to a payment request draft' }).count(), 0);
+    assert.equal(await canvas.locator('iframe').count(), 0);
+    assert.match(await canvas.locator('[id$=attachmentList]').textContent(), /synthetic-beacon.csv/);
+    assert.equal(await beacon.evaluate(() => window.__QUERIES__.filter(q => q._op === 'insert').length), 0);
+    await canvas.locator('input[id$=reviewed]').check();
+    await canvas.getByRole('button', { name: 'Submit to AP' }).click();
+    await canvas.locator('[id$=success]').waitFor({ state: 'visible' });
+    assert.match(await canvas.locator('[id$=successId]').textContent(), /^[a-f0-9-]{36}$/i);
+    assert.equal(beacon.url(), beaconUrl);
+    const beaconInserts = await beacon.evaluate(() => window.__QUERIES__.filter(q => q._op === 'insert'));
+    const saved = beaconInserts.find(q => q.table === 'payment_requests').rows;
+    assert.equal(saved.workflow_status, 'new');
+    assert.equal(saved.vendor_name, 'Synthetic Beacon Vendor');
+    assert.equal(saved.amount_due, 125);
+    assert.equal(saved.invoice_number, 'BEACON-001');
+    assert.equal(saved.due_date, '2026-12-31');
+    assert.equal(beaconInserts.filter(q => q.table === 'payment_request_files').length, 1);
+    console.log('PASS Beacon completes native payment request with explicit review and verified reference; no navigation');
+
   } finally { await suite.close(); }
 })().catch(error => { console.error(error); process.exit(1); });
+
