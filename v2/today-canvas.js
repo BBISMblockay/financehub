@@ -2883,7 +2883,7 @@
     // The preview gets an activity indicator, not a pretend per-area read.
     if (!S.preview) sweep(a);
     ASK().send({ db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
-      question: asked, history: S.askLog.slice(-ASK_TURNS), conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; } })
+      question: asked, history: S.askLog.slice(-ASK_TURNS), beacon: S.preview, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; } })
       .then(function (res) { if (res && S.ask === a) return answered(a, res, asked); })
       .catch(function (e) { if (S.ask !== a) return; a.phase = 'failed'; a.res = { error: String((e && e.message) || e), retryable: true }; render(); });
   }
@@ -3310,7 +3310,21 @@
       if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(answer, a.res.answer);
       else answer.textContent = a.res.answer;
       main.appendChild(answer);
-      if (wantsMcpSetup(a.q)) {
+      if (a.res.trackerDraft && window.SiloBeaconTrackers) {
+        var tracker = el('div', 'tc-ask-tool-setup');
+        tracker.appendChild(el('strong', null, String(a.res.trackerDraft.title).slice(0, 100)));
+        tracker.appendChild(el('p', 'tc-muted', 'Review the draft. Saved trackers are private and reopen from Workflows.'));
+        var editDraft = ghost(a.saved.tracker ? 'Open private tracker' : 'Edit tracker draft', function () {
+          window.SiloBeaconTrackers.open(S.db, S.company.id, S.userId, a.saved.tracker || a.res.trackerDraft, function (saved) {
+            a.saved.tracker = saved;
+            editDraft.textContent = 'Open private tracker';
+          });
+        });
+        editDraft.setAttribute('aria-haspopup', 'dialog');
+        tracker.appendChild(editDraft);
+        main.appendChild(tracker);
+      }
+      if (wantsMcpSetup(a.q) && !a.res.trackerDraft) {
         var help = el('div', 'tc-ask-tool-setup');
         help.appendChild(el('p', null, 'Want to use an outside tool? Choose an app or add your own server. Only connect if you need it.'));
         var setup = ghost('Connect a tool', function () { openBeaconTools(true); });
@@ -3754,6 +3768,9 @@
       var saved = el('div', 'tc-workflow-list');
       saved.setAttribute('data-workflows-saved', '');
       wd.appendChild(saved);
+      wd.appendChild(el('h3', null, 'Private trackers'));
+      var trackers = el('div', 'tc-workflow-list');
+      wd.appendChild(trackers);
       wd.appendChild(el('h3', null, 'Suggested'));
       var suggested = el('div', 'tc-workflow-list');
       suggested.setAttribute('data-workflows-suggested', '');
@@ -3762,6 +3779,10 @@
         if (wd.open) return;
         renderWorkflows();
         wd.showModal();
+        if (window.SiloBeaconTrackers) window.SiloBeaconTrackers.list(trackers, S.db, S.company.id, S.userId, function (savedTracker) {
+          wd.close();
+          window.SiloBeaconTrackers.open(S.db, S.company.id, S.userId, savedTracker);
+        });
       });
       wd.addEventListener('close', function () { workflows.focus({ preventScroll: true }); });
       root.appendChild(wd);
@@ -3893,7 +3914,7 @@
     document.addEventListener('keydown', function (ev) {
       // The native dialog handles Escape and traps focus. Do not run
       // Today's shortcuts behind it (Escape otherwise resets the drill).
-      if ((mapDialog && mapDialog.open) || (beaconTools && beaconTools.dialog.open) || document.querySelector('#tc-workflows-dialog[open]')) return;
+      if ((mapDialog && mapDialog.open) || (beaconTools && beaconTools.dialog.open) || document.querySelector('#tc-workflows-dialog[open], .tc-tracker-dialog[open]')) return;
       if ((ev.metaKey || ev.ctrlKey) && String(ev.key).toLowerCase() === 'k') { ev.preventDefault(); palOpen(true); return; }
       var palEl = S.root.querySelector('[data-pal]');
       if (palEl && !palEl.hidden) { if (ev.key === 'Escape') { ev.preventDefault(); palOpen(false); } return; }

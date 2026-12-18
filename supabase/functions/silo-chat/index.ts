@@ -1,3 +1,4 @@
+import { TRACKER_TOOL, wantsTrackerDraft, cleanTrackerDraft } from './canvas-tracker-lib.mjs';
 import { invoiceLookupIntent, lookupInvoice } from './invoice-lookup.mjs';
 // silo-chat -- authenticated (verify_jwt on, default): a "wide open, ask
 // anything about our data" chat. Claude gets four tools -- run_sql (backed
@@ -2074,7 +2075,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       workflow: activeWorkflow,
       conceptsEnabled,
     });
-    const actionMode = routed.mode === 'action';
+    const trackerRequest = body?.surface === 'beacon' && !activeWorkflow && wantsTrackerDraft(question);
+    const actionMode = !trackerRequest && routed.mode === 'action';
     const requestModel = actionMode ? ACTION_MODEL : MODEL;
     const schemaSlice = buildSchemaSection(question, (catalogRows ?? []) as CatalogRow[], { include: indexInclude });
     // Which specialised guidance (marketing/launch, SEO) this request carries.
@@ -2132,8 +2134,9 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // system or raise a card. Nothing can query SILO, so a request that was
     // routed here by mistake cannot answer a question about the business with
     // a guess: it has to say it did not look.
-    const tools = actionMode && connectionsSection
-      ? [...CONNECTION_TOOLS]
+    const trackerReads = new Set(['run_sql', 'run_silo_report', 'describe_relations']);
+    const tools = trackerRequest ? [...baseTools.filter(t => trackerReads.has(t.name)), TRACKER_TOOL]
+      : actionMode && connectionsSection ? [...CONNECTION_TOOLS]
       : connectionsSection ? [...conceptTools, ...CONNECTION_TOOLS] : conceptTools;
 
     // THE FINGERPRINT OF WHAT WE JUST PAID TO CACHE (2026-12-07). tools + the
@@ -2229,6 +2232,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // page needs to show the card and call the runner. Nothing here has
     // happened yet -- that is the point.
     const proposedActions: Array<Record<string, unknown>> = [];
+    let trackerDraft: ReturnType<typeof cleanTrackerDraft> = null;
     // What the connected apps did for this request: how many reads came back,
     // how many did not, and the last one that did not. It is what tells an
     // answer with nothing behind it from one a failed tool left empty-handed.
@@ -2239,6 +2243,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     let pendingChoice: { question: string; options: Array<{ label: string; ask: string }> } | null = null;
     const actionsPayload = () => ({
       ...(proposedActions.length ? { proposed_actions: proposedActions } : {}),
+      ...(trackerDraft ? { canvas_tracker_draft: trackerDraft } : {}),
       ...(pendingChoice && !proposedActions.length ? { choice: pendingChoice } : {}),
     });
 
@@ -2902,7 +2907,16 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           }
         }
 
-        if (use.name === 'save_note') {
+        if (trackerRequest && use.name !== TRACKER_TOOL.name && !trackerReads.has(use.name)) {
+          toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: 'This request is for an editable tracker draft only. No outside action or other write was performed.' });
+          continue;
+        }
+        if (use.name === TRACKER_TOOL.name) {
+          if (trackerRequest && !trackerDraft) trackerDraft = cleanTrackerDraft(use.input);
+          resultContent = trackerDraft
+            ? 'One editable draft appears on the Beacon canvas. It has not been saved. Guide them to Edit tracker draft and Save privately.'
+            : 'No tracker draft exists yet. Provide a short title and items array (empty is fine), then call this tool.';
+        } else if (use.name === 'save_note') {
           const note = String(use.input?.note || '').trim();
           const category = ['brand', 'strategy'].includes(String(use.input?.category))
             ? String(use.input?.category)

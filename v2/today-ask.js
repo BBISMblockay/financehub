@@ -47,6 +47,7 @@
       answer: ok ? String(data.answer || '') : '',
       queries: queries,
       good: good,
+      trackerDraft: ok && typeof data.canvas_tracker_draft?.title === 'string' ? data.canvas_tracker_draft : null,
       reports: ok && Array.isArray(data.silo_reports_used) ? data.silo_reports_used.slice(0, 16) : [],
       sources: ok && Array.isArray(data.sources) ? data.sources.slice(0, 16) : [],
       actions: ok && Array.isArray(data.proposed_actions) ? data.proposed_actions.filter(function (a) { return a && a.id; }) : [],
@@ -80,7 +81,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json', apikey: o.anonKey || '', Authorization: 'Bearer ' + token },
         body: JSON.stringify({ history: history, request_id: requestId, async: true, company_entity_id: o.companyId,
-          time_zone: tz, conversation_id: o.conversationId || null })
+          time_zone: tz, conversation_id: o.conversationId || null, ...(o.beacon ? { surface: 'beacon' } : {}) })
       });
       data = await res.json().catch(function () { return {}; });
     } catch (e) {
