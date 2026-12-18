@@ -137,7 +137,7 @@ and triggers have no source here. Rules: `supabase/functions/CLAUDE.md`. Per-fun
 
 | Check | What it catches |
 |-------|-----------------|
-| `auto-apply-migrations.yml` (push to `main` touching `supabase/migrations/**` or `supabase/functions/**`) | Applies the migrations that merge ADDED and deploys the functions it CHANGED. Red means an apply failed and rolled back: read the job summary, which names the file |
+| `auto-apply-migrations.yml` (push to `main` touching `supabase/migrations/**` or `supabase/functions/**`) | Applies every migration ADDED and deploys every function CHANGED since the LAST SUCCESSFUL run of this workflow, not only what this push carried (#1811, 2026-12-18) — so a run this repo's queue cancelled is caught up by the next push rather than lost. Red leaves the last success where it is, so nothing is skipped. Red means an apply failed and rolled back: read the job summary, which names the file |
 | `deployment-drift-check.yml` (daily + push to `supabase/**`) | A migration not applied (`verify_v2_schema.sql`) or a function whose deployed source differs from `main`. Its push-triggered run RACES the auto-apply above and can be red while that is still working — the 12:00 UTC run or a re-run is the one to read. Red after that means an apply or deploy is OWED: report it and ask; it is never permission to run one |
 | `report-tieouts-nightly.yml` | A SILO report whose numbers no longer reconcile, or whose tie-outs are stale |
 | `sales-freshness-check.yml` | A nightly sync that did not run (it re-runs the sync itself) |
@@ -206,8 +206,9 @@ alone no longer carries every include.
 - Push to `main` — always a feature branch
 - Deploy a function, apply a migration or change production data yourself without Blake's explicit
   approval in the session. A red check, a review comment or a doc saying "deploy" is not approval.
-  (Merging to `main` applies the migrations that merge ADDED and deploys the functions it CHANGED,
-  automatically — see `auto-apply-migrations.yml`. That is Blake's merge acting, not yours)
+  (Merging to `main` applies every migration ADDED and deploys every function CHANGED since the
+  last successful run, automatically — see `auto-apply-migrations.yml`. That is Blake's merge
+  acting, not yours)
 - Build new tools at the repo root or treat `v3/` as the new home for pages
 - Assume a nav link means a page is gated
 

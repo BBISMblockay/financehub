@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { FN_DIR, slugOfPath, slugsFromLsFiles } from '../lib/function-drift-slugs.mjs';
+import { FN_DIR, deployableSlug, slugOfPath, slugsFromLsFiles } from '../lib/function-drift-slugs.mjs';
 
 let n = 0; const t = (name, fn) => { fn(); console.log(`ok ${++n} - ${name}`); };
 
@@ -34,6 +34,19 @@ t('slugsFromLsFiles dedupes and drops the directory-level files', () => {
   assert.deepEqual([...slugsFromLsFiles('')], []);
 });
 
+t('shared code is a slug for comparison, but never a deploy that is owed', () => {
+  // The regression this pins: `_shared` reported as "exists on main but is not
+  // deployed (a deploy is owed)" on every run from the day it was added, for a
+  // deploy that cannot be performed -- nothing deploys a bundled directory.
+  assert.equal(slugOfPath('supabase/functions/_shared/native-capability-catalog.mjs'), '_shared',
+    'the path must still map to a slug, or the bundled copy stops being compared');
+  assert.equal(deployableSlug('_shared'), false);
+  assert.equal(deployableSlug('.scratch'), false);
+  assert.equal(deployableSlug('silo-chat'), true);
+  assert.equal(deployableSlug(''), false);
+  assert.equal(deployableSlug(null), false);
+});
+
 t('against this repo: every slug is a real directory, and CLAUDE.md is not one', () => {
   const slugs = slugsFromLsFiles(execFileSync('git', ['ls-files', '--', FN_DIR], { encoding: 'utf8' }));
   assert.ok(slugs.size > 20, `expected the repo's functions, got ${slugs.size}`);
@@ -42,6 +55,9 @@ t('against this repo: every slug is a real directory, and CLAUDE.md is not one',
   const tracked = execFileSync('git', ['ls-files', '--', `${FN_DIR}/CLAUDE.md`], { encoding: 'utf8' }).trim();
   assert.equal(tracked, `${FN_DIR}/CLAUDE.md`, 'the directory rules file moved -- re-read this test');
   assert.equal(slugs.has('CLAUDE.md'), false);
+  // _shared is in the repo and is a slug, and is not something to deploy.
+  assert.equal(slugs.has('_shared'), true, 'supabase/functions/_shared moved -- re-read this test');
+  assert.equal([...slugs].filter(deployableSlug).includes('_shared'), false);
   for (const slug of slugs) {
     const type = execFileSync('git', ['cat-file', '-t', `HEAD:${FN_DIR}/${slug}`], { encoding: 'utf8' }).trim();
     assert.equal(type, 'tree', `${slug} is not a directory`);
