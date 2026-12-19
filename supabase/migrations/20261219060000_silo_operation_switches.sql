@@ -90,6 +90,53 @@ $fn$;
 revoke all on function public.silo_operation_off_for_me() from public, anon;
 grant execute on function public.silo_operation_off_for_me() to authenticated;
 
+-- One action, for a SILO save that runs in the browser (the canvas PO arrival
+-- and launch archive reviews): checked again right before it saves, so a review
+-- opened before a switch was added cannot save after it (review of #1870).
+create or replace function public.silo_operation_on_for_me(p_capability text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = ''
+as $fn$
+  select auth.uid() is not null and public.active_company_id() is not null
+     and not public.silo_operation_switched_off(auth.uid(), public.active_company_id(), p_capability)
+$fn$;
+revoke all on function public.silo_operation_on_for_me(text) from public, anon;
+grant execute on function public.silo_operation_on_for_me(text) to authenticated;
+
+-- Connected apps (MCP): every write a connection makes is counted in
+-- silo_api_writes in the same transaction, so refusing that row refuses the
+-- write. The kind names the action; the grant's person and workspace decide.
+create or replace function public.silo_api_write_switch_check()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $fn$
+declare
+  v_cap text := case new.kind
+    when 'po_status' then 'set_po_status'
+    when 'task' then 'create_silo_task'
+    when 'outreach_claim' then 'send_affiliate_outreach'
+    when 'code_created' then 'make_discount_code'
+    when 'shipment_receipt' then 'draft_shipment_receipt'
+    when 'po_email_claim' then 'send_po_email'
+  end;
+begin
+  if v_cap is not null and public.silo_operation_switched_off(new.user_id, new.company_entity_id, v_cap) then
+    raise exception 'This action is turned off for you in this workspace.' using errcode = '42501';
+  end if;
+  return new;
+end
+$fn$;
+revoke all on function public.silo_api_write_switch_check() from public, anon, authenticated;
+drop trigger if exists silo_api_write_switch_check on public.silo_api_writes;
+create trigger silo_api_write_switch_check
+  before insert on public.silo_api_writes
+  for each row execute function public.silo_api_write_switch_check();
+
 -- Cards: none raised, none approved, for an action that is off for that person.
 create or replace function public.silo_action_request_switch_check()
 returns trigger

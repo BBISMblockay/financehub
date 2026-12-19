@@ -11,10 +11,13 @@ export async function saveReviewedArrival({ db, companyId, userId, po, next, rev
       po.expected_arrival_date === next) throw Error('Review a different valid arrival date for the selected PO.');
   const session = await db.auth.getUser();
   if (session.error || session.data?.user?.id !== userId) throw Error('Your sign-in changed. Reload before saving.');
-  const [profile, mayEdit] = await Promise.all([
+  const [profile, mayEdit, switchedOn] = await Promise.all([
     db.from('profiles').select('active_company_id,is_active').eq('id', userId).single(),
-    db.rpc('po_builder_can_write')
+    db.rpc('po_builder_can_write'),
+    // The workspace may have switched this action off for this person since review.
+    db.rpc('silo_operation_on_for_me', { p_capability: 'set_po_arrival' })
   ]);
+  if (switchedOn.error || switchedOn.data !== true) throw Error('Changing a PO arrival date is turned off for you in this workspace.');
   if (profile.error || !profile.data?.is_active || profile.data.active_company_id !== companyId ||
       mayEdit.error || mayEdit.data !== true) throw Error('Purchasing access could not be verified in this company.');
   let change = db.from('po_headers').update({ expected_arrival_date: next })

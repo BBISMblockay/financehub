@@ -11,7 +11,7 @@ const launch = { id: launchId, company_entity_id: companyId, title: 'Sample laun
 const now = () => new Date('2026-12-18T13:00:00.000Z');
 const archived = { ...launch, archived_at: '2026-12-18T13:00:00+00:00', archived_by: 'actor' };
 
-function fixture({ result = archived, profileCompany = companyId, profileAfter = profileCompany, writeError, throwWrite, list = [] } = {}) {
+function fixture({ switchedOff = false, result = archived, profileCompany = companyId, profileAfter = profileCompany, writeError, throwWrite, list = [] } = {}) {
   let queriedProfile = 0;
   const calls = [];
   const q = {
@@ -28,6 +28,7 @@ function fixture({ result = archived, profileCompany = companyId, profileAfter =
     single: async () => ({ data: { is_active: true, active_company_id: queriedProfile++ ? profileAfter : profileCompany } }),
   };
   return { ctx: { db: { auth: { getUser: async () => ({ data: { user: { id: 'actor' } } }) },
+    rpc: async (name, args) => (name === 'silo_operation_on_for_me' && args?.p_capability === 'archive_launch' ? { data: !switchedOff } : { data: null }),
     from: table => { calls.push(['from', table]); return q; } }, companyId, userId: 'actor' }, calls };
 }
 
@@ -108,4 +109,11 @@ test('check saved status reads only the original record and suppresses it if wor
   const drifted = fixture({ profileAfter: foreign });
   await assert.rejects(checkSavedLaunchArchive({ ctx: drifted.ctx, launch }), /workspace changed/);
   assert.ok(!drifted.calls.some(c => c[0] === 'update'));
+});
+
+test('an archive switched off for this person since review is refused before anything is written', async () => {
+  const { saveReviewedLaunchArchive } = await import('../../beacon-launch-archive.mjs');
+  const off = fixture({ switchedOff: true });
+  await assert.rejects(saveReviewedLaunchArchive({ ctx: off.ctx, launch, archive: true, reviewed: true, now }), /turned off for you/);
+  assert.equal(off.calls.some(c => c[0] === 'update'), false, 'no update ran');
 });

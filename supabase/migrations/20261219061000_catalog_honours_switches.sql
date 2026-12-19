@@ -69,3 +69,28 @@ comment on function public.silo_operation_catalog(text) is
   'Every SILO operation offered on a surface (canvas | mcp | background), with whether the caller passes its gate now (allowed) and whether it runs in place today (runnable: a live card or canvas handler, no safeguard owed). INVOKER: gates run as the caller. Read-only. 20261219010000; a read-only (viewer) member is offered reads only, 20261219050000; an action the workspace switched off for the caller (silo_operation_switches) is not allowed, 20261219061000.';
 revoke all on function public.silo_operation_catalog(text) from public, anon;
 grant execute on function public.silo_operation_catalog(text) to authenticated;
+
+-- The MCP connector's list_operations: an action switched off for the
+-- connected person is not listed (review of #1870). Same as 20261219010000
+-- otherwise. auth.uid() in a connection's call is the person who approved it.
+create or replace function public.silo_api_list_operations()
+returns table (
+  capability text, suite text, label text, verb text, phrases text[],
+  press text, catalog_state text, money boolean, page_href text, mcp_aliases text[], safeguards text[])
+language sql
+stable
+security definer
+set search_path = ''
+as $fn$
+  select c.capability, c.suite, c.label, c.verb, c.phrases, c.press, c.catalog_state,
+         c.money, c.page_href, c.mcp_aliases, c.safeguards
+    from public.silo_action_capabilities c
+   cross join lateral (select g.company_entity_id from public.silo_api_grant() g limit 1) g
+   where coalesce((c.exposure ->> 'mcp')::boolean, false)
+     and not public.silo_operation_switched_off(auth.uid(), g.company_entity_id, c.capability)
+   order by c.suite, c.label
+$fn$;
+comment on function public.silo_api_list_operations() is
+  'The SILO MCP connector''s list_operations tool: every operation offered on MCP that is not switched off for the connected person, its verb, who presses it, where it works today and which MCP tools already do it. Needs a live grant, no scope. 20261219010000; switches 20261219061000.';
+revoke all on function public.silo_api_list_operations() from public, anon;
+grant execute on function public.silo_api_list_operations() to authenticated, silo_integration;

@@ -13,6 +13,8 @@
 //   anyrole         a role switch matches every role
 //   anycompany      a switch in one workspace reaches another
 //   anyonesets      any member may add a switch
+//   noapicheck      a connected app's write for an off action is kept
+//   noonforme       the browser save's re-check says on for an off action
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -21,7 +23,7 @@ import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
 const ROOT = new URL('../../', import.meta.url);
 const MUT = process.env.SILO_OPERATION_SWITCHES_MUTATION || '';
-const MUTS = ['noinsertcheck', 'noapprovecheck', 'noreceiptcheck', 'anydepartment', 'anyrole', 'anycompany', 'anyonesets'];
+const MUTS = ['noinsertcheck', 'noapprovecheck', 'noreceiptcheck', 'anydepartment', 'anyrole', 'anycompany', 'anyonesets', 'noapicheck', 'noonforme'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 let sql = await readFile(new URL('supabase/migrations/20261219060000_silo_operation_switches.sql', ROOT), 'utf8');
@@ -35,6 +37,8 @@ if (MUT === 'noreceiptcheck') swap("  if public.silo_operation_switched_off(coal
 if (MUT === 'anydepartment') swap('lower(btrim(s.department)) = (', 'true or lower(btrim(s.department)) = (');
 if (MUT === 'anyrole') swap('s.membership_role = (', 'true or s.membership_role = (');
 if (MUT === 'anycompany') swap('     where s.company_entity_id = p_company\n', '     where true\n');
+if (MUT === 'noapicheck') swap('  if v_cap is not null and public.silo_operation_switched_off(new.user_id', '  if false and public.silo_operation_switched_off(new.user_id');
+if (MUT === 'noonforme') swap('     and not public.silo_operation_switched_off(auth.uid(), public.active_company_id(), p_capability)', '');
 if (MUT === 'anyonesets') swap('with check (company_entity_id = public.active_company_id() and public.is_owner_admin_of_active_company());',
   'with check (company_entity_id = public.active_company_id());');
 
@@ -72,6 +76,8 @@ create table public.silo_action_capabilities (capability text primary key, suite
 create table public.silo_action_requests (id uuid primary key default gen_random_uuid(), company_entity_id uuid not null,
   capability text not null, status text not null default 'proposed', requested_by uuid, approved_by uuid);
 grant select, insert, update on public.silo_action_requests to authenticated;
+create table public.silo_api_writes (id uuid primary key default gen_random_uuid(), company_entity_id uuid not null,
+  grant_id uuid, user_id uuid not null, via text, kind text not null, target_id uuid, idempotency_key text);
 create table public.beacon_field_receipts (id uuid primary key default gen_random_uuid(), company_entity_id uuid not null,
   actor_id uuid not null, operation text not null);
 grant select, insert on public.beacon_field_receipts to authenticated;
@@ -80,7 +86,7 @@ insert into public.profiles values ('${OWNER}', null), ('${OPS}', 'Operations'),
 insert into public.entity_memberships (entity_id, user_id, role) values
   ('${CO}', '${OWNER}', 'owner_admin'), ('${CO}', '${OPS}', 'member'), ('${CO}', '${MKT}', 'member'), ('${CO}', '${ADM}', 'admin'),
   ('${CO2}', '${OPS}', 'owner_admin');
-insert into public.silo_action_capabilities values ('set_po_status', 'Purchasing'), ('draft_po', 'Purchasing'),
+insert into public.silo_action_capabilities values ('set_po_status', 'Purchasing'), ('draft_po', 'Purchasing'), ('set_po_arrival', 'Purchasing'),
   ('field_task_due_date', 'Tasks'), ('set_task_stage', 'Tasks');
 `);
 
@@ -88,7 +94,7 @@ const apply = async () => { await asOwner(); for (const s of splitSqlStatements(
 const offFor = async (uid, co = CO) => { await as(uid, co); return (await all('select * from public.silo_operation_off_for_me() order by 1')).map((r) => Object.values(r)[0]); };
 const raise = async (uid, capability, co = CO) => { await as(uid, co);
   return refused('insert into public.silo_action_requests (company_entity_id, capability, requested_by) values ($1, $2, $3)', [co, capability, uid]); };
-const reset = async () => { await asOwner(); await db.exec('delete from public.silo_operation_switches; delete from public.silo_action_requests; delete from public.beacon_field_receipts;'); };
+const reset = async () => { await asOwner(); await db.exec('delete from public.silo_operation_switches; delete from public.silo_action_requests; delete from public.beacon_field_receipts; delete from public.silo_api_writes;'); };
 const addSwitch = async (cols) => { await as(OWNER);
   const keys = Object.keys(cols); await db.query(`insert into public.silo_operation_switches (company_entity_id, ${keys.join(', ')}) values ($1, ${keys.map((_, i) => '$' + (i + 2)).join(', ')})`, [CO, ...Object.values(cols)]); };
 
@@ -113,7 +119,7 @@ test('a department switch turns one action off for that department only, case an
 test('a role switch over a whole area turns every action in it off for that role', async () => {
   await reset();
   await addSwitch({ suite: 'Purchasing', membership_role: 'member' });
-  assert.deepEqual(await offFor(OPS), ['draft_po', 'set_po_status']);
+  assert.deepEqual(await offFor(OPS), ['draft_po', 'set_po_arrival', 'set_po_status']);
   assert.deepEqual(await offFor(ADM), [], 'an admin keeps them');
   assert.deepEqual(await offFor(OWNER), []);
 });
@@ -136,6 +142,26 @@ test('a canvas field save for an off action keeps no receipt (so the save rolls 
   assert.match(await refused('insert into public.beacon_field_receipts (company_entity_id, actor_id, operation) values ($1, $2, $3)', [CO, OPS, 'task_due_date']), /turned off for you/);
   await as(ADM);
   assert.equal(await refused('insert into public.beacon_field_receipts (company_entity_id, actor_id, operation) values ($1, $2, $3)', [CO, ADM, 'task_due_date']), false);
+});
+
+test("a connected app's write for an off action is refused for that person, as the grant names them", async () => {
+  await reset();
+  await addSwitch({ capability: 'set_po_status', membership_role: 'member' });
+  await asOwner();
+  const write = (uid, kind) => refused('insert into public.silo_api_writes (company_entity_id, user_id, via, kind) values ($1, $2, $3, $4)', [CO, uid, 'app', kind]);
+  assert.match(await write(OPS, 'po_status'), /turned off for you/, 'a member with a PO-status grant may not');
+  assert.equal(await write(ADM, 'po_status'), false, 'an admin still may');
+  assert.equal(await write(OPS, 'task'), false, 'other writes are untouched');
+});
+
+test('the browser save re-checks one action for the caller', async () => {
+  await reset();
+  await addSwitch({ capability: 'set_po_arrival', department: 'Operations' });
+  await as(OPS);
+  assert.equal((await all("select public.silo_operation_on_for_me('set_po_arrival') ok"))[0].ok, false);
+  assert.equal((await all("select public.silo_operation_on_for_me('draft_po') ok"))[0].ok, true);
+  await as(MKT);
+  assert.equal((await all("select public.silo_operation_on_for_me('set_po_arrival') ok"))[0].ok, true);
 });
 
 test('a switch stays in its own workspace', async () => {

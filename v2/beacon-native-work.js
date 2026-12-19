@@ -355,6 +355,28 @@
     return section;
   }
 
-  global.SiloBeaconNativeWork = Object.freeze({ match, prepare, fromServerSkill, mount });
+  // The catalog action each canvas review carries out, so a workspace's off
+  // switch (silo_operation_switches, by role or department) closes it too.
+  const CAPABILITY = Object.freeze({
+    purchase_order_draft: 'draft_po', po_expected_arrival: 'set_po_arrival',
+    launch_archive_review: 'archive_launch', customer_invoice_draft: 'draft_customer_invoice',
+    private_report_save: 'save_report', private_report_rename: 'edit_saved_report', report_schedule_preview: 'schedule_report',
+  });
+  function capabilityOf(draft) {
+    if (draft?.id === 'reviewed_native_field' && typeof draft.intent?.id === 'string') return 'field_' + draft.intent.id;
+    return CAPABILITY[draft?.id] || null;
+  }
+  // true unless the workspace switched this action off for the caller. A
+  // failed read is not a switch: the save itself re-checks.
+  async function switchedOn(db, draft) {
+    const capability = capabilityOf(draft);
+    if (!capability || !db?.rpc) return true;
+    try {
+      const r = await db.rpc('silo_operation_on_for_me', { p_capability: capability });
+      return r?.error ? true : r?.data !== false;
+    } catch { return true; }
+  }
+
+  global.SiloBeaconNativeWork = Object.freeze({ match, prepare, fromServerSkill, mount, capabilityOf, switchedOn });
 })(window);
 

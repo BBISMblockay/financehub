@@ -23,6 +23,9 @@ export async function saveReviewedLaunchArchive({ ctx, launch, archive, reviewed
     throw Error('Review an exact launch and choose a different archive state.');
   }
   await activeLaunchWorkspace(ctx);
+  // The workspace may have switched this action off for this person since review.
+  const switchedOn = await ctx.db.rpc('silo_operation_on_for_me', { p_capability: 'archive_launch' });
+  if (switchedOn?.error || switchedOn?.data !== true) throw Error('Archiving a launch is turned off for you in this workspace.');
   const archiveTimestamp = archive ? now().toISOString() : null;
   let update = ctx.db.from('launch_calendar').update({ archived_at: archiveTimestamp })
     .eq('id', launch.id).eq('company_entity_id', ctx.companyId);

@@ -19,6 +19,7 @@
 //   readsnotrun      a read Beacon answers is reported as not runnable
 //   viewerwrites     a read-only member is offered writes
 //   switchignored    an action switched off for the caller is still offered
+//   listswitchignored list_operations lists an action switched off for the connected person
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -32,7 +33,7 @@ const MIGRATION = new URL('supabase/migrations/20261219010000_silo_operation_cat
 const VERIFY = new URL('supabase/verify_v2_schema.d/silo_operation_catalog.sql', ROOT);
 
 const MUT = process.env.SILO_OPERATION_CATALOG_MUTATION || '';
-const MUTS = ['declaredactive', 'agentmoney', 'agentwrites', 'broadgate', 'gatetypo', 'moneynogate', 'listnogrant', 'gateignored', 'safeguardactive', 'safeguardrun', 'readsnotrun', 'viewerwrites', 'switchignored'];
+const MUTS = ['declaredactive', 'agentmoney', 'agentwrites', 'broadgate', 'gatetypo', 'moneynogate', 'listnogrant', 'gateignored', 'safeguardactive', 'safeguardrun', 'readsnotrun', 'viewerwrites', 'switchignored', 'listswitchignored'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 function mutate(sql) {
   const swap = (from, to) => {
@@ -116,6 +117,7 @@ grant select on public.entity_memberships to authenticated;
 create function public.active_company_id() returns uuid language sql stable as $$ select nullif(public.silo_api_claims() ->> 'co', '')::uuid $$;
 create table public.test_switched_off (user_id uuid not null, capability text not null);
 grant select on public.test_switched_off to authenticated;
+create function public.silo_operation_switched_off(p_user uuid, p_company uuid, p_capability text) returns boolean language sql stable security definer set search_path = '' as $$ select exists (select 1 from public.test_switched_off t where t.user_id = p_user and t.capability = p_capability) $$;
 create function public.silo_operation_off_for_me() returns setof text language sql stable as $$ select capability from public.test_switched_off where user_id = auth.uid() $$;
 create function public.not_boolean_gate() returns text language sql stable as $$ select 'x' $$;
 create table public.silo_action_capabilities (
@@ -173,6 +175,8 @@ if (MUT === 'viewerwrites') {
   viewer = copyMut(viewer, from, '', '20261219050000');
   switches = copyMut(switches, from, '', '20261219061000');
 }
+if (MUT === 'listnogrant') switches = copyMut(switches, 'cross join lateral (select g.company_entity_id from public.silo_api_grant() g limit 1) g', 'cross join lateral (select null::uuid as company_entity_id) g', '20261219061000');
+if (MUT === 'listswitchignored') switches = copyMut(switches, "     and not public.silo_operation_switched_off(auth.uid(), g.company_entity_id, c.capability)\n", '', '20261219061000');
 if (MUT === 'switchignored') switches = copyMut(switches, '\n      and not (r.capability = any(v_off))', '', '20261219061000');
 const apply = async () => {
   await asOwner();
@@ -294,6 +298,19 @@ test('list_operations answers a live connection only, and lists no person\'s dat
   const rows = await all('select * from public.silo_api_list_operations()');
   assert.ok(rows.length >= 70);
   assert.ok(!Object.keys(rows[0]).includes('gate'), 'gate names are not handed out');
+});
+
+test('list_operations leaves out what is switched off for the connected person', async () => {
+  await asOwner();
+  await db.query("insert into public.test_switched_off values ($1, 'set_po_status')", [U2]);
+  await as(U2, { client_id: 'agent' });
+  const mine = (await all('select capability from public.silo_api_list_operations()')).map((r) => r.capability);
+  await as(U1, { client_id: 'agent' });
+  const theirs = (await all('select capability from public.silo_api_list_operations()')).map((r) => r.capability);
+  await asOwner();
+  await db.query('delete from public.test_switched_off');
+  assert.ok(!mine.includes('set_po_status'), 'off for them: not listed');
+  assert.ok(theirs.includes('set_po_status'), 'someone else still sees it');
 });
 
 test('every MCP tool is an alias of exactly one row', async () => {

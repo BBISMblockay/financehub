@@ -94,6 +94,32 @@ test('arrival change is scoped and compares the old date; stale result is not su
   assert.deepEqual(filters, [['po_headers',{expected_arrival_date:'2027-01-12'}], ['id','po-id'], ['company_entity_id','co'], ['expected_arrival_date','2027-01-08']]);
 });
 
+test('an arrival change switched off for this person since review is refused before anything is written', async () => {
+  const { saveReviewedArrival } = await import('../../beacon-po-arrival.js');
+  const writes = [];
+  const db = {
+    auth: { getUser: async () => ({ data: { user: { id:'actor' } } }) },
+    rpc: async (name, args) => ({ data: name === 'silo_operation_on_for_me' ? !(args?.p_capability === 'set_po_arrival') : true }),
+    from(name) {
+      const q = { select: () => q, update: v => { writes.push([name, v]); return q; }, eq: () => q, is: () => q,
+        single: async () => ({ data: { active_company_id:'co', is_active:true } }), maybeSingle: async () => ({ data: null }) };
+      return q;
+    },
+  };
+  await assert.rejects(saveReviewedArrival({ db, companyId:'co', userId:'actor', reviewed: true,
+    po: {id:'po-id', company_entity_id:'co', expected_arrival_date:'2027-01-08'}, next:'2027-01-12' }), /turned off for you/);
+  assert.deepEqual(writes, [], 'no update ran');
+});
+
+test('a canvas review names the catalog action its switch closes', () => {
+  const window = {};
+  vm.runInNewContext(readFileSync(join(__dirname, '../../beacon-native-work.js'), 'utf8'), { window });
+  const nw = window.SiloBeaconNativeWork;
+  assert.equal(nw.capabilityOf({ id: 'po_expected_arrival' }), 'set_po_arrival');
+  assert.equal(nw.capabilityOf({ id: 'launch_archive_review' }), 'archive_launch');
+  assert.equal(nw.capabilityOf({ id: 'reviewed_native_field', intent: { id: 'task_due_date' } }), 'field_task_due_date');
+});
+
 test('source intake finds an existing record first and omits documents already attached', async () => {
   const { triageIntake } = await import('../../beacon-intake-triage.mjs');
   const hash = 'a'.repeat(64);
