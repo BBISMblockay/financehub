@@ -112,11 +112,11 @@ test('composer on blank offers only private tracker and overlay Enter cannot app
   const from=canvasSource.indexOf('  function choicesScope(');
   const until=canvasSource.indexOf('  function ask(q, revision)',from);
   const bind=new Function('S','window','current','offersFor','verb','render','ask','prepare','openPrivateBuild',
-    canvasSource.slice(from,until)+'\nreturn { submitCanvasQuestion, addActionChoices, handleActionChoiceKey };'
-  )(blank,window,()=>null,()=>[],()=>'',()=>{},()=>{throw Error('expected local question');},()=>{throw Error('should not prepare');},draft=>{
+    canvasSource.slice(from,until)+'\nreturn { openActionChoices, addActionChoices, handleActionChoiceKey };'
+  )(blank,window,()=>null,()=>[],()=>'',()=>{},()=>{throw Error('should not ask');},()=>{throw Error('should not prepare');},draft=>{
     assert.deepEqual(draft,{title:'',items:[]});starts++;
   });
-  bind.submitCanvasQuestion('What can you build?');
+  bind.openActionChoices();
   await new Promise(resolve=>setImmediate(resolve));
   const host=fakeNode('div',doc);
   bind.addActionChoices(host);
@@ -159,14 +159,20 @@ test('"what can you do" answers from the catalog: runnable rows ask here, the re
     {capability:'transfer_stock',suite:'Inventory',label:'Transfer stock',phrases:[],allowed:true,runnable:false,catalog_state:'new',page_href:'/v2/inventory.html'},
     {capability:'evil',suite:'X',label:'Evil',phrases:[],allowed:true,runnable:false,catalog_state:'page',page_href:'https://evil.example/x.html'},
   ];
-  const blank={preview:true,mode:'story',company:{id:'a'},userId:'u',root:{querySelector:()=>null},
+  const composer={value:'',focus(){}};
+  const blank={preview:true,mode:'story',company:{id:'a'},userId:'u',root:{querySelector:sel=>sel==='.tc-cmd input'?composer:null},
     db:{rpc:(name)=>name==='silo_operation_catalog'?Promise.resolve({data:CATALOG}):Promise.reject(Error('unexpected '+name))}};
   const from=canvasSource.indexOf('  function choicesScope(');
   const until=canvasSource.indexOf('  function ask(q, revision)',from);
-  const bind=new Function('S','window','current','offersFor','verb','render','ask','prepare','openPrivateBuild',
-    canvasSource.slice(from,until)+'\nreturn { submitCanvasQuestion, addActionChoices };'
-  )(blank,window,()=>null,()=>[],()=>'',()=>{},q=>asked.push(q),()=>{},()=>{});
+  const bind=new Function('S','window','current','offersFor','verb','render','ask','prepare','openPrivateBuild','canvasArtifactIntent',
+    canvasSource.slice(from,until)+'\nreturn { submitCanvasQuestion, openActionChoices, addActionChoices };'
+  )(blank,window,()=>null,()=>[],()=>'',()=>{},q=>asked.push(q),()=>{},()=>{},()=>null);
+  // Off a record, the question goes to SILO, which answers it.
   bind.submitCanvasQuestion('What can you do?');
+  assert.deepEqual(asked,['What can you do?'],'SILO answers the question');
+  asked.length=0;
+  // The full list opens from that answer.
+  bind.openActionChoices();
   const before=fakeNode('div',doc);
   bind.addActionChoices(before);
   assert.ok(before.find(x=>x.textContent==='Checking what you can do…'),'says it is checking until the catalog answers');
@@ -175,10 +181,15 @@ test('"what can you do" answers from the catalog: runnable rows ask here, the re
   const host=fakeNode('div',doc);
   bind.addActionChoices(host);
   const ops=[];
-  host.find(x=>{if(x.attrs?.['data-catalog-op'])ops.push([x.tag,x.attrs['data-catalog-op'],x.href||null]);return false;});
-  assert.deepEqual(ops,[['button','read_stock',null],['a','tag_products','/v2/products.html']]);
+  host.find(x=>{if(x.attrs?.['data-catalog-op'])ops.push([x.tag,x.attrs['data-catalog-op'],x.href||null]);
+    if(x.attrs?.['data-catalog-ops'])ops.push(['page',x.attrs['data-catalog-ops'].trim(),x.children.find(c=>c.tag==='a')?.href||null]);return false;});
+  assert.deepEqual(ops,[['button','read_stock',null],['page','tag_products','/v2/products.html']],'runnable here, the rest under their page once; refused, unbuilt and off-site rows absent');
+  const area=host.find(x=>x.attrs?.['data-catalog-suite']==='Inventory');
+  assert.equal(area.tag,'details','an area opens for its actions');
+  assert.ok(area.find(x=>x.textContent==='1 here')&&area.find(x=>x.textContent==='1 on pages'),'the area line counts what is here and on pages');
   assert.equal(host.find(x=>x.textContent==='Choose an action to prepare its review card. SILO will check access and show any missing details before approval.'),undefined,'no how-it-works copy');
   assert.equal(host.find(x=>x.textContent==='No reviewable actions were verified for the current records.'),undefined);
   host.find(x=>x.attrs?.['data-catalog-op']==='read_stock').click();
-  assert.deepEqual(asked,['how much stock do we have'],'a runnable row is asked here, in its own words');
+  assert.deepEqual(asked,[],'nothing is sent on a click');
+  assert.equal(composer.value,'Stock position and runway: ','the action starts in the composer for the person to finish');
 });

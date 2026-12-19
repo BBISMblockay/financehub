@@ -220,14 +220,14 @@
       panel.append(header,hint,title);
       if(whatIf) {
         if(calculator)panel.appendChild(calculator.node);
-        else panel.appendChild(e('p','This build has no valid calculation yet. Ask Beacon to revise its inputs and formula.','tc-muted'));
+        else panel.appendChild(e('p','This build has no valid calculation yet. Ask SILO to revise its inputs and formula.','tc-muted'));
         panel.appendChild(e('h3','Notes and evidence','tc-calc-notes-heading'));
       }
       panel.append(rows,controls,status);
     }
     if(options.onRevise) {
       const form=e('form',null,'tc-artifact-revision');
-      const label=e('label','Revise with Beacon');
+      const label=e('label','Revise with SILO');
       const input=field('input','Revision request','',900);
       input.placeholder=tracker?'e.g. Mark inventory done and add a check for packaging'
         :comparison?'e.g. Compare these options by lead time'

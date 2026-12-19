@@ -426,13 +426,13 @@ function bind() {
 }
 async function boot() {
   try {
-    if (embedded && (!options.db || !options.companyId || !options.userId)) throw Error('Your Beacon session is unavailable. Reload before starting a request.');
+    if (embedded && (!options.db || !options.companyId || !options.userId)) throw Error('Your SILO session is unavailable. Reload before starting a request.');
     if (!embedded && (!cfg.SUPABASE_URL || !cfg.SUPABASE_ANON_KEY || !win.supabase)) throw Error('SILO configuration could not load. Reload the page.');
     db = embedded ? options.db : win.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY);
     const { data, error } = await db.auth.getUser();
     if (error || !data?.user) { $('signedOut').hidden = false; feedback(''); return; }
     user = data.user;
-    if (embedded && user.id !== options.userId) throw Error('Your sign-in changed. Reload Beacon before continuing.');
+    if (embedded && user.id !== options.userId) throw Error('Your sign-in changed. Reload SILO before continuing.');
     company = embedded ? { id: options.companyId } : await cfg.ensureActiveCompany(db);
     if (!company?.id) throw Error('Your account needs company access before you can submit. Ask your admin to activate it.');
     scope = `${company.id}:${user.id}`; draft = newDraft();

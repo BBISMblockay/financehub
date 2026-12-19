@@ -96,7 +96,7 @@ export function buildActionsSection({ capabilities = [], recent = [], examples =
     'not there. Live, 2026-12-07: "a card for this should now appear for you to approve" was said about a card',
     'nothing had raised.',
     ...(beaconUnboundHistory ? [
-      'In Beacon only the person’s explicit action card can approve, cancel, or report that specific action.',
+      'Here only the person’s explicit action card can approve, cancel, or report that specific action.',
       'Do not treat earlier conversation prose as evidence a card is waiting, dispatched, or complete.',
     ] : [
     'HOW A WAITING CARD IS SETTLED, and both ways work without you: the person presses the button on the card, or',
@@ -124,7 +124,7 @@ export function buildActionsSection({ capabilities = [], recent = [], examples =
   }
 
   if (beaconUnboundHistory) {
-    lines.push('', 'This Beacon chat does not expose a verified action history. Do not attach another conversation’s result to it.');
+    lines.push('', 'This chat does not expose a verified action history. Do not attach another conversation’s result to it.');
     return lines.join('\n');
   }
   const record = (Array.isArray(recent) ? recent : []).slice(0, RECENT_ACTION_LIMIT);
@@ -183,7 +183,7 @@ export function buildOperationsSection(rows = []) {
     '"here" = do it in this canvas: find the record, show what changes, the person approves. "on <page>" = done on that',
     'SILO page: prepare what you can from the data, say nothing has changed, give the page. * = only the person presses',
     '(money, people, the books): prepare it, never claim it was done. "not yet" = SILO has no way yet; say so plainly.',
-    'Never say SILO cannot do something listed here.',
+    'Never say SILO cannot do something listed here. You are SILO: never call yourself or this page anything else.',
   ];
   for (const [suite, g] of bySuite) {
     const parts = [];

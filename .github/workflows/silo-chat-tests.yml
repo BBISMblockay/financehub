@@ -55,7 +55,9 @@ on:
       - 'supabase/migrations/20261219041000_beacon_po_draft_lines.sql'
       - 'scripts/tests/beacon-po-draft-lines-database.test.mjs'
       - 'supabase/migrations/20261219042000_beacon_field_receipts.sql'
+      - 'supabase/migrations/20261219044000_beacon_reviewed_field_save.sql'
       - 'scripts/tests/beacon-field-receipts-database.test.mjs'
+      - 'v2/beacon-reviewed-fields.mjs'
       - 'scripts/tests/affiliate-outreach-send-database.test.mjs'
       - 'supabase/migrations/20261212010000_affiliate_outreach_send_action.sql'
       - 'scripts/tests/outreach-send-keeps-draft-database.test.mjs'
@@ -375,7 +377,7 @@ jobs:
           set -u
           (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/beacon-field-receipts-database.test.mjs
-          for m in noreadback anycompany anyactor anyfield; do
+          for m in noxmin anyop anycompanion nochanges noexpect; do
             if BEACON_RECEIPT_MUTATION="$m" node scripts/tests/beacon-field-receipts-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the field receipts suite"; exit 1
             fi

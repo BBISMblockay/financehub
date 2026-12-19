@@ -4,7 +4,17 @@ import {matchReviewedFieldIntent,readReviewableField,saveReviewedField,mountRevi
 function fixture({ active='co', rows, stale=false, switchOnSave=false, receipt='rcpt-1' }={}) {
   const writes=[], matches=[], rpcs=[];
   const db={auth:{getUser:async()=>({data:{user:{id:'actor'}}})},
-    rpc:async(name,args)=>{rpcs.push([name,args]);if(receipt instanceof Error)throw receipt;return receipt?{data:receipt}:{error:{message:'refused'}};},
+    // Emulates beacon_save_reviewed_field through the same chain the
+    // per-test overrides hook, so a test can still shape the stored row.
+    async rpc(name,args){
+      rpcs.push([name,args]);
+      if(receipt instanceof Error)throw receipt;
+      if(receipt===null)return {error:{message:'refused'}};
+      const q=db.from(args.p_table).update(args.p_patch).eq('company_entity_id','co').eq('id',args.p_id).eq(args.p_name_column,args.p_name);
+      for(const [key,value] of Object.entries(args.p_expect)) q.eq(key,value);
+      const r=await q.maybeSingle();
+      return {data:r.data?{row:r.data,receipt}:null};
+    },
     from(table) {
       let patch;
       const q={select:()=>q,eq:(field,value)=>{if(table!=='profiles')matches.push([table,field,value]);return q;},
@@ -294,18 +304,16 @@ test('factory notes preserve text longer than the former 70-character limit',asy
   assert.equal(f.writes[0][1].notes,note);
 });
 
-test('a verified save keeps a receipt of what the record holds; a refused receipt never hides the save',async()=>{
+test('the save and its receipt are one database call; a refused call never reads as saved',async()=>{
   const f=fixture();const [review]=await readReviewableField(f.ctx,'task_due_date','Review samples');
   const r=await saveReviewedField(f.ctx,review,'2027-01-12',true);
   assert.equal(r.receipt,'rcpt-1');
-  assert.deepEqual(f.rpcs,[['beacon_record_field_receipt',{p_operation:'task_due_date',p_table:'launch_tasks',p_id:'task-1',
-    p_field:'due_date',p_name:'Review samples',p_was:null,p_becomes:'2027-01-12'}]]);
+  assert.deepEqual(f.rpcs,[['beacon_save_reviewed_field',{p_operation:'task_due_date',p_table:'launch_tasks',p_id:'task-1',
+    p_name_column:'task_title',p_name:'Review samples',p_column:'due_date',p_patch:{due_date:'2027-01-12'},p_expect:{due_date:null}}]]);
   const stale=fixture({stale:true});
   await assert.rejects(saveReviewedField(stale.ctx,review,'2027-01-12',true),/changed or cannot/);
-  assert.equal(stale.rpcs.length,0);
-  for (const receipt of [null, Error('down')]) {
+  for (const [receipt, message] of [[null, /did not confirm/], [Error('down'), /did not confirm/]]) {
     const g=fixture({receipt});const [again]=await readReviewableField(g.ctx,'task_due_date','Review samples');
-    const saved=await saveReviewedField(g.ctx,again,'2027-01-12',true);
-    assert.equal(saved.after,'2027-01-12');assert.equal(saved.receipt,null);
+    await assert.rejects(saveReviewedField(g.ctx,again,'2027-01-12',true),message);
   }
 });

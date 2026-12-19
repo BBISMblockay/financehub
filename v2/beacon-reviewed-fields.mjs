@@ -202,10 +202,10 @@ async function assertActor(ctx) {
   if (!db || !companyId || !userId) throw Error('Sign in to this workspace first.');
   if (typeof ctx.isCurrent === 'function' && !ctx.isCurrent()) throw Error('This review is no longer open. Reopen it before continuing.');
   const session = await db.auth.getUser();
-  if (session.error || session.data?.user?.id !== userId) throw Error('Your sign-in changed. Reopen Beacon before continuing.');
+  if (session.error || session.data?.user?.id !== userId) throw Error('Your sign-in changed. Reopen SILO before continuing.');
   const profile = await db.from('profiles').select('active_company_id,is_active').eq('id',userId).single();
   if (profile.error || profile.data?.is_active !== true || profile.data.active_company_id !== companyId) {
-    throw Error('Your active workspace changed. Reopen Beacon before continuing.');
+    throw Error('Your active workspace changed. Reopen SILO before continuing.');
   }
   if (typeof ctx.isCurrent === 'function' && !ctx.isCurrent()) throw Error('This review is no longer open. Reopen it before continuing.');
 }
@@ -235,40 +235,32 @@ export async function saveReviewedField(ctx, review, nextValue, approved) {
   if (cap.allowedFrom && !cap.allowedFrom.includes(review.before)) throw Error('Only a completed task can be reopened.');
   if (review.before === next) throw Error('That value has not changed.');
   await assertActor(ctx);
-  // PostgREST/RLS remains the check for write permissions, as in the native
-  // pages; the extra predicate prevents overwriting a concurrent update.
+  // One database call saves the record and keeps its receipt in the same
+  // transaction (beacon_save_reviewed_field, INVOKER): RLS is still the check
+  // for write permission, as on the native pages, and the reviewed values are
+  // compared as stored so a concurrent update is never overwritten.
   if (cap.extras?.some(key=>!Object.hasOwn(review.snapshot||{},key))) throw Error('Reopen the review to read all affected fields.');
   const patch=cap.patch ? cap.patch(next,review,ctx) : {[cap.column]:next};
-  let change=ctx.db.from(cap.table).update(patch)
-    .eq('company_entity_id',ctx.companyId).eq('id',review.id).eq(cap.labelColumn,review.name);
-  change=review.before===null ? change.is(cap.column,null) : change.eq(cap.column,review.before);
-  for (const key of cap.extras||[]) {
-    const before=review.snapshot[key];
-    change=before===null ? change.is(key,null) : change.eq(key,before);
-  }
+  const expect={[cap.column]:review.before};
+  for (const key of cap.extras||[]) expect[key]=review.snapshot[key];
   let r;
-  try { r=await change.select(columns(cap)).maybeSingle(); }
+  try {
+    r=await ctx.db.rpc('beacon_save_reviewed_field', { p_operation:review.operation, p_table:cap.table, p_id:review.id,
+      p_name_column:cap.labelColumn, p_name:review.name, p_column:cap.column, p_patch:patch, p_expect:expect });
+  }
   catch (_) { throw Error('SILO did not confirm the result. The change may have saved; check the record before retrying.'); }
   try { await assertActor(ctx); }
   catch (_) { throw Error('Could not verify the result in the active workspace. The change may have saved; reopen the record before retrying.'); }
   if (r?.error || !r) throw Error('SILO did not confirm the result. The change may have saved; check the record before retrying.');
-  if (r.data == null) throw Error('The record changed or cannot be edited. Find it again before saving.');
-  if (r.data.id !== review.id || r.data.company_entity_id !== ctx.companyId || r.data[cap.labelColumn] !== review.name || r.data[cap.column] !== next ||
+  if (r.data == null || r.data.row == null) throw Error('The record changed or cannot be edited. Find it again before saving.');
+  const saved=r.data.row, receiptId=typeof r.data.receipt === 'string' ? r.data.receipt : null;
+  if (saved.id !== review.id || saved.company_entity_id !== ctx.companyId || saved[cap.labelColumn] !== review.name || saved[cap.column] !== next ||
       (cap.extras||[]).some(key => Object.hasOwn(patch,key) &&
-        (key==='completed_at' && patch[key] !== null ? !r.data[key] || Date.parse(r.data[key])!==Date.parse(patch[key]) : r.data[key]!==patch[key]))) {
+        (key==='completed_at' && patch[key] !== null ? !saved[key] || Date.parse(saved[key])!==Date.parse(patch[key]) : saved[key]!==patch[key]))) {
     throw Error('SILO returned an unverified result. The change may have saved; check the record before retrying.');
   }
-  // The receipt is read back by the database as this person; a refused or
-  // failed receipt never undoes or hides a verified save.
-  let receiptId=null;
-  try {
-    const text=v => v==null ? null : String(v);
-    const rec=await ctx.db.rpc('beacon_record_field_receipt', { p_operation:review.operation, p_table:cap.table, p_id:r.data.id,
-      p_field:cap.column, p_name:r.data[cap.labelColumn], p_was:text(review.before), p_becomes:text(r.data[cap.column]) });
-    if (!rec?.error && typeof rec?.data === 'string') receiptId=rec.data;
-  } catch (_) { receiptId=null; }
-  return Object.freeze({ native:cap.source, name:r.data[cap.labelColumn], id:r.data.id, operation:review.operation,
-    before:review.before, after:r.data[cap.column], field:cap.label, receipt:receiptId });
+  return Object.freeze({ native:cap.source, name:saved[cap.labelColumn], id:saved.id, operation:review.operation,
+    before:review.before, after:saved[cap.column], field:cap.label, receipt:receiptId });
 }
 
 export function mountReviewedField(root, intent, ctx) {

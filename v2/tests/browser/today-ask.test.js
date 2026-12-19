@@ -1051,16 +1051,21 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.test('Beacon discovers reviewable actions through normal chat without executing them', () => {});
     const availability='silo_action_record_write_options';
     const what = 'What can you do?';
+    const SKILLS={answer:'I can build trackers and dashboards here, and do or prepare most SILO work.'};
     const empty=await suite.open('/v2/today.html?canvas=beacon',{
       ...BASE(), silo_today_checks:[], silo_area_handoffs:[]
-    },{cachedCompany:CO,ready:()=>!!document.querySelector('.tc-cmd input'),rpc:RPC});
+    },{cachedCompany:CO,ready:()=>!!document.querySelector('.tc-cmd input'),rpc:RPC,edge:{'silo-chat':{body:SKILLS}}});
     await askIt(empty,'What can you build?');
+    // SILO answers the question itself; the full list opens from the answer.
+    await empty.getByText(SKILLS.answer).waitFor();
+    R.eq(await empty.getByRole('region',{name:'What SILO can do',exact:true}).count(),0,'no list instead of an answer');
+    await empty.getByRole('button',{name:'Everything SILO can do',exact:true}).click();
     const emptyChoices=empty.getByRole('region',{name:'What SILO can do',exact:true});
     await emptyChoices.getByRole('button',{name:'Start a private tracker',exact:true}).waitFor();
     R.eq(await emptyChoices.getByRole('button',{name:/^Review:/}).count(),0);
     // This page is opened with no edge stubs at all, so the recorder is never
     // created -- which is itself the proof, and must not read as a crash.
-    R.eq(await empty.evaluate(()=>(window.__EDGE_CALLS__||[]).length),0,'the empty discovery is local');
+    R.eq(await empty.evaluate(()=>(window.__EDGE_CALLS__||[]).filter(c=>c.name!=='silo-chat').length),0,'discovery prepares nothing');
     await empty.keyboard.press('Escape');
     await emptyChoices.waitFor({state:'hidden'});
     R.ok('Escape returns focus to the composer',await empty.locator('.tc-cmd input').evaluate(el=>document.activeElement===el));
@@ -1083,7 +1088,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
         return [];
       },
       [availability]:()=>[{value:'ready',label:'Ready'}]
-    },edge:{'silo-action-run':{body:{ok:true,action:{id:'artwork-review',kind:'record_write',value:'ready',value_label:'Ready',
+    },edge:{'silo-chat':{body:SKILLS},'silo-action-run':{body:{ok:true,action:{id:'artwork-review',kind:'record_write',value:'ready',value_label:'Ready',
       records:[{record:'Update artwork',now:'Checking'}]}}}}});
     const attention = context.getByRole('region',{name:'Needs your attention'});
     await attention.waitFor();
@@ -1126,10 +1131,10 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     const choice=context.getByRole('button',{name:'Review: Move the task · Update artwork',exact:true});
     await choice.waitFor();
     R.eq(await context.evaluate((rpc)=>window.__QUERIES__.filter(q=>q.table==='rpc:'+rpc).length,availability),1);
-    R.eq(await context.evaluate(()=>window.__EDGE_CALLS__.length),0,'discovery does not prepare or approve');
+    R.eq(await context.evaluate(()=>window.__EDGE_CALLS__.filter(c=>c.name!=='silo-chat').length),0,'discovery does not prepare or approve');
     await context.evaluate(()=>{document.activeElement.blur();});
     await context.keyboard.press('Enter');
-    R.eq(await context.evaluate(()=>window.__EDGE_CALLS__.length),0,'body Enter cannot trigger the primary behind discovery');
+    R.eq(await context.evaluate(()=>window.__EDGE_CALLS__.filter(c=>c.name!=='silo-chat').length),0,'body Enter cannot trigger the primary behind discovery');
     await choice.focus();
     await context.keyboard.press('Enter');
     await context.getByRole('button',{name:'Approve',exact:true}).waitFor();
@@ -1138,7 +1143,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(reviewCall?.target,'task-1');
     await context.evaluate(()=>{document.activeElement.blur();});
     await context.keyboard.press('Enter');
-    R.eq(await context.evaluate(()=>window.__EDGE_CALLS__.length),1,'the resulting card still requires a focused confirmation');
+    R.eq(await context.evaluate(()=>window.__EDGE_CALLS__.filter(c=>c.name==='silo-action-run').length),1,'the resulting card still requires a focused confirmation');
     await context.close();
 
   } catch (e) {

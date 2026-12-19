@@ -3441,10 +3441,13 @@
       getOptions: getOptions,
       pending: slot.pending,
       catalog: slot.catalog,
-      askHere: function (q) {
+      // Starts the action in the composer for the person to finish (which
+      // record, what value); nothing is sent until they press Send.
+      askHere: function (label) {
         if (S.actionChoices !== slot) return;
         dismissActionChoices();
-        ask(q);
+        var inp = S.root.querySelector('.tc-cmd input');
+        if (inp) { inp.value = String(label || '') + ': '; inp.focus(); }
       },
       review: function (row) {
         var entry = actionChoicesEntry();
@@ -3465,7 +3468,10 @@
   }
 
   function submitCanvasQuestion(q) {
-    if (S.preview && window.SiloBeaconAvailableActions?.isQuestion(q) && openActionChoices()) return;
+    // "What can you do" on an open record lists that record's reviewable
+    // actions in place. Anywhere else SILO answers it (it carries the person's
+    // skills list) and the full list by area opens from that answer.
+    if (S.preview && window.SiloBeaconAvailableActions?.isQuestion(q) && actionChoicesEntry() && openActionChoices()) return;
     var active = S.preview && S.activeArtifact;
     var intent = canvasArtifactIntent(q, active, !!active?.editorRoot?.isConnected);
     if (intent === 'open' || intent === 'revise') {
@@ -3554,7 +3560,7 @@
       a.nativeSkill = window.SiloBeaconNativeWork?.fromServerSkill(res.canvasNativeSkill);
       if (a.nativeSkill) res.answer = a.nativeSkill.id === 'purchase_order_draft'
         ? 'Purchase order review is ready. Nothing has been saved or sent.'
-        : 'A record update can be reviewed in Beacon. Nothing has changed.';
+        : 'A record update can be reviewed here. Nothing has changed.';
     }
     var reply = { role: 'assistant', content: res.answer.slice(0, BEACON_REPLY_MAX) };
     var visibleAct = S.preview && !res.trackerDraft && !a.artifactRevision ? res.actions?.[0] : null;
@@ -4153,6 +4159,11 @@
           a.saved.reportDateFixed ? 'Open report · Dates fixed' : 'Open report', null,
           '/v3/dashboard.html?report=' + encodeURIComponent(a.saved.reportId)));
       }
+    }
+    if (S.preview && window.SiloBeaconAvailableActions?.isQuestion(a.q)) {
+      var all = ghost('Everything SILO can do', function () { openActionChoices(); });
+      all.setAttribute('data-all-actions', '');
+      row.appendChild(all);
     }
     if (!mailPreview && !isArtifactAnswer) {
       var send = ghost('Send to someone', function () {
