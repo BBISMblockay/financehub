@@ -17,6 +17,9 @@
 //   safeguardactive  a row that still owes a safeguard may be switched on
 //   safeguardrun     the canvas read calls a row with a safeguard owed runnable
 //   readsnotrun      a read Beacon answers is reported as not runnable
+//   viewerwrites     a read-only member is offered writes
+//   switchignored    an action switched off for the caller is still offered
+//   listswitchignored list_operations lists an action switched off for the connected person
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -30,7 +33,7 @@ const MIGRATION = new URL('supabase/migrations/20261219010000_silo_operation_cat
 const VERIFY = new URL('supabase/verify_v2_schema.d/silo_operation_catalog.sql', ROOT);
 
 const MUT = process.env.SILO_OPERATION_CATALOG_MUTATION || '';
-const MUTS = ['declaredactive', 'agentmoney', 'agentwrites', 'broadgate', 'gatetypo', 'moneynogate', 'listnogrant', 'gateignored', 'safeguardactive', 'safeguardrun', 'readsnotrun', 'viewerwrites'];
+const MUTS = ['declaredactive', 'agentmoney', 'agentwrites', 'broadgate', 'gatetypo', 'moneynogate', 'listnogrant', 'gateignored', 'safeguardactive', 'safeguardrun', 'readsnotrun', 'viewerwrites', 'switchignored', 'listswitchignored'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 function mutate(sql) {
   const swap = (from, to) => {
@@ -112,6 +115,10 @@ alter table public.entity_memberships enable row level security;
 create policy own_rows on public.entity_memberships for select to authenticated using (user_id = auth.uid());
 grant select on public.entity_memberships to authenticated;
 create function public.active_company_id() returns uuid language sql stable as $$ select nullif(public.silo_api_claims() ->> 'co', '')::uuid $$;
+create table public.test_switched_off (user_id uuid not null, capability text not null);
+grant select on public.test_switched_off to authenticated;
+create function public.silo_operation_switched_off(p_user uuid, p_company uuid, p_capability text) returns boolean language sql stable security definer set search_path = '' as $$ select exists (select 1 from public.test_switched_off t where t.user_id = p_user and t.capability = p_capability) $$;
+create function public.silo_operation_off_for_me() returns setof text language sql stable as $$ select capability from public.test_switched_off where user_id = auth.uid() $$;
 create function public.not_boolean_gate() returns text language sql stable as $$ select 'x' $$;
 create table public.silo_action_capabilities (
   capability text primary key, noun text not null, authority text not null, target_table text,
@@ -151,21 +158,32 @@ const VIEWER_COPIES = {
   readsnotrun: [" or (r.catalog_state = 'tool' and r.service_kind = 'read'))", ')'],
   gateignored: ["      execute format('select coalesce(public.%I(), false)', r.gate) into v_ok;", '      v_ok := true;'],
 };
+// 20261219061000 replaces it again (switched-off actions), so every mutation of
+// the read reaches that copy too -- it is the one that runs.
+let switches = await readFile(new URL('supabase/migrations/20261219061000_catalog_honours_switches.sql', ROOT), 'utf8');
+const copyMut = (text, from, to, where) => {
+  if (!text.includes(from)) throw new Error(`mutation ${MUT} could not find its target in ${where}`);
+  return text.split(from).join(to);
+};
 if (VIEWER_COPIES[MUT]) {
   const [from, to] = VIEWER_COPIES[MUT];
-  if (!viewer.includes(from)) throw new Error(`mutation ${MUT} could not find its target in 20261219050000`);
-  viewer = viewer.split(from).join(to);
+  viewer = copyMut(viewer, from, to, '20261219050000');
+  switches = copyMut(switches, from, to, '20261219061000');
 }
 if (MUT === 'viewerwrites') {
   const from = "and not (v_viewer and r.service_kind <> 'read')";
-  if (!viewer.includes(from)) throw new Error('mutation viewerwrites could not find its target');
-  viewer = viewer.split(from).join('');
+  viewer = copyMut(viewer, from, '', '20261219050000');
+  switches = copyMut(switches, from, '', '20261219061000');
 }
+if (MUT === 'listnogrant') switches = copyMut(switches, 'cross join lateral (select g.company_entity_id from public.silo_api_grant() g limit 1) g', 'cross join lateral (select null::uuid as company_entity_id) g', '20261219061000');
+if (MUT === 'listswitchignored') switches = copyMut(switches, "     and not public.silo_operation_switched_off(auth.uid(), g.company_entity_id, c.capability)\n", '', '20261219061000');
+if (MUT === 'switchignored') switches = copyMut(switches, '\n      and not (r.capability = any(v_off))', '', '20261219061000');
 const apply = async () => {
   await asOwner();
   for (const s of splitSqlStatements(raw)) if (s.text.trim()) await db.exec(s.text);
   for (const s of splitSqlStatements(gaps)) if (s.text.trim()) await db.exec(s.text);
   for (const s of splitSqlStatements(viewer)) if (s.text.trim()) await db.exec(s.text);
+  for (const s of splitSqlStatements(switches)) if (s.text.trim()) await db.exec(s.text);
 };
 
 test('applies cleanly, and again (the rebuild re-runs it)', async () => {
@@ -258,6 +276,21 @@ test('a read-only member is offered reads only, whatever the gate', async () => 
   assert.equal((await one(frag)).catalog_viewer_reads_only, 'OK', 'its verify fragment reads OK');
 });
 
+test('an action the workspace switched off for the caller is not offered, to them only', async () => {
+  await asOwner();
+  await db.query("insert into public.test_switched_off values ($1, 'set_po_status'), ($1, 'field_task_due_date')", [U2]);
+  await as(U2);
+  const off = Object.fromEntries((await all("select capability, allowed, runnable from public.silo_operation_catalog('canvas')")).map((r) => [r.capability, r]));
+  await as(U1);
+  const on = Object.fromEntries((await all("select capability, allowed from public.silo_operation_catalog('canvas')")).map((r) => [r.capability, r.allowed]));
+  await asOwner();
+  await db.query('delete from public.test_switched_off');
+  assert.equal(off.set_po_status.allowed, false, 'switched off: not offered');
+  assert.equal(off.set_po_status.runnable, false);
+  assert.equal(off.field_task_due_date.allowed, false);
+  assert.equal(on.field_task_due_date, true, 'someone else keeps it');
+});
+
 test('list_operations answers a live connection only, and lists no person\'s data', async () => {
   await as(U2);
   assert.equal((await all('select * from public.silo_api_list_operations()')).length, 0, 'no grant, nothing');
@@ -265,6 +298,19 @@ test('list_operations answers a live connection only, and lists no person\'s dat
   const rows = await all('select * from public.silo_api_list_operations()');
   assert.ok(rows.length >= 70);
   assert.ok(!Object.keys(rows[0]).includes('gate'), 'gate names are not handed out');
+});
+
+test('list_operations leaves out what is switched off for the connected person', async () => {
+  await asOwner();
+  await db.query("insert into public.test_switched_off values ($1, 'set_po_status')", [U2]);
+  await as(U2, { client_id: 'agent' });
+  const mine = (await all('select capability from public.silo_api_list_operations()')).map((r) => r.capability);
+  await as(U1, { client_id: 'agent' });
+  const theirs = (await all('select capability from public.silo_api_list_operations()')).map((r) => r.capability);
+  await asOwner();
+  await db.query('delete from public.test_switched_off');
+  assert.ok(!mine.includes('set_po_status'), 'off for them: not listed');
+  assert.ok(theirs.includes('set_po_status'), 'someone else still sees it');
 });
 
 test('every MCP tool is an alias of exactly one row', async () => {
