@@ -2267,6 +2267,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     if (tilesOffered && !actionMode) requestTools.push(TILES_TOOL);
     let attemptedNativeProposal = false;
     let nativeSkillEligibleForTurn = true;
+    // SILO's own reads, run as the caller. Anything else spends the review.
+    const NATIVE_SKILL_SAFE_READS = new Set(['run_sql', 'run_silo_report', 'describe_relations', 'find_relations']);
     if (whatIfConnections.length) {
       const readTool = CONNECTION_TOOLS.find(t => t.name === 'call_connected_tool');
       if (readTool) requestTools.push(readTool);
@@ -2927,8 +2929,12 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       const blocks = data.content || [];
       collectSources(blocks, sources);
       const toolUses = blocks.filter((b: { type: string }) => b.type === 'tool_use');
-      // Only the first model response may open a review, never after reading an
-      // untrusted connector/document. No tool calls or writes accompany it.
+      // A review may open after SILO has only read its OWN data (the person's
+      // query, a report, the schema) -- that is how it finds the record. Never
+      // after a connector, document, web or storefront read, whose text is
+      // untrusted. No tool calls or writes accompany it. Until 2026-12-19 only
+      // the FIRST response could open one, so any look-up first ("which PO?")
+      // turned the review away and the answer said the card didn't open.
       const onlySkill = toolUses.length === 1 && toolUses[0].name === BEACON_SKILL_TOOL
         && !blocks.some((b: {type: string}) => b.type.startsWith('server_tool_'));
       const containsSkill = toolUses.some((u: {name: string}) => u.name === BEACON_SKILL_TOOL);
@@ -2939,7 +2945,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             { toolRounds: round + 1, nativeSkill: selected });
         }
       }
-      nativeSkillEligibleForTurn = false;
+      if (blocks.some((b: {type: string}) => b.type.startsWith('server_tool_'))
+        || toolUses.some((u: {name: string}) => !NATIVE_SKILL_SAFE_READS.has(u.name))) nativeSkillEligibleForTurn = false;
 
       // A PAUSED turn: the model is mid-web-search and Anthropic's own tool
       // loop hit its iteration limit. The turn is not over and not cut off --
