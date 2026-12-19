@@ -374,6 +374,7 @@ on:
       - 'scripts/tests/silo-today-background-database.test.mjs'
       - 'supabase/migrations/20261217040000_silo_today_background.sql'
       - 'scripts/tests/silo-operation-catalog-database.test.mjs'
+      - 'supabase/migrations/20261219043000_beacon_catalog_gaps.sql'
       - 'supabase/migrations/20261219010000_silo_operation_catalog.sql'
       - 'supabase/verify_v2_schema.d/silo_operation_catalog.sql'
       - 'scripts/tests/silo-operation-runner-database.test.mjs'
@@ -4190,6 +4191,11 @@ jobs:
       - name: Execute operation catalog regressions
         run: |
           node --test scripts/tests/silo-operation-catalog-database.test.mjs
+          for m in tablerpc gapsactive fieldspage; do
+            if SILO_CATALOG_GAPS_MUTATION="$m" node --test scripts/tests/silo-operation-catalog-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the catalog gaps checks"; exit 1
+            fi
+          done
           names="$(node -e "const s=require('fs').readFileSync('scripts/tests/silo-operation-catalog-database.test.mjs','utf8');const b=s.split('const MUTS = [')[1].split('];')[0];console.log([...b.matchAll(/'([a-z]+)'/g)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi

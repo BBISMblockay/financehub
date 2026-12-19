@@ -308,34 +308,33 @@ await test('either way a card is never promised unless a propose tool returned o
 // ── the operation catalog's "done on its own page" lines (20261219010000) ──
 import { buildOperationsSection } from './actions-prompt-lib.mjs';
 
-test('Beacon names the page for what it cannot run, and only for what the person may do', () => {
+test('Beacon gets every skill the person may use, saying where each is done', () => {
   const out = buildOperationsSection([
     { suite: 'AP', label: 'Approve a bill for payment', press: 'person_only', page_href: '/v2/request_manager.html', allowed: true, runnable: false, catalog_state: 'page' },
     { suite: 'GL', label: 'Post a journal to QuickBooks', press: 'person_only', page_href: '/v2/accounting-books.html', allowed: false, runnable: false, catalog_state: 'page' },
     { suite: 'Tasks', label: 'Move a task', press: 'person', page_href: '/v2/tasks.html', allowed: true, runnable: true, catalog_state: 'card' },
     { suite: 'Inventory', label: 'Transfer stock', press: 'person', page_href: null, allowed: true, runnable: false, catalog_state: 'new' },
-    // A row exactly as silo_operation_catalog returns read_stock and draft_shipment_receipt.
     { suite: 'Inventory', label: 'Stock position and runway', press: 'agent', page_href: '/v2/inventory-overview.html', allowed: true, runnable: true, catalog_state: 'tool' },
-    { suite: 'Purchasing', label: 'Draft a delivery against a PO', press: 'agent', page_href: '/v2/shipments.html', allowed: true, runnable: false, catalog_state: 'tool' },
+    { suite: 'Purchasing', label: 'Delete a draft PO', press: 'person', page_href: '/v2/po-builder.html', allowed: true, runnable: false, catalog_state: 'page' },
+    { suite: 'Purchasing', label: 'Change PO lines', press: 'person', page_href: '/v2/po-builder.html', allowed: true, runnable: false, catalog_state: 'page' },
   ]);
-  assert.match(out, /Approve a bill for payment -> \/v2\/request_manager\.html \(only the person presses this\)/);
+  assert.match(out, /^AP \| on \/v2\/request_manager\.html: Approve a bill for payment\*$/m);
   assert.doesNotMatch(out, /Post a journal/, 'a gate the person does not pass is left out');
-  assert.doesNotMatch(out, /Move a task/, 'what runs in place has its own path');
-  assert.doesNotMatch(out, /Transfer stock/, 'nothing that has no service yet');
-  assert.doesNotMatch(out, /Stock position/, 'a read Beacon answers is never sent to a page');
-  assert.doesNotMatch(out, /Draft a delivery/, 'a tool path is not page-only work');
-  assert.match(out, /Never say SILO cannot do it/);
+  assert.match(out, /^Tasks \| here: Move a task$/m);
+  assert.match(out, /^Inventory \| here: Stock position and runway \| not yet: Transfer stock$/m);
+  assert.match(out, /^Purchasing \| on \/v2\/po-builder\.html: Delete a draft PO; Change PO lines$/m, 'one page named once');
+  assert.match(out, /Never say SILO cannot/);
   assert.equal(buildOperationsSection([]), '', 'no catalog, no section');
 });
 
-test('reviewed field rows are never described as page-only during staggered deploys', () => {
+test('reviewed field rows are always done here, whatever the catalog release state', () => {
   for (const catalog_state of ['page', 'canvas']) {
     const out = buildOperationsSection([{ suite: 'Tasks', label: 'Complete a task',
       service_kind: 'reviewed_field', catalog_state, allowed: true,
       runnable: catalog_state === 'canvas', page_href: '/v2/tasks.html' }]);
-    assert.equal(out, '');
+    assert.match(out, /^Tasks \| here: Complete a task$/m);
   }
   const genuine = buildOperationsSection([{ suite: 'Tasks', label: 'Manage tasks',
     service_kind: 'rpc', catalog_state: 'page', allowed: true, runnable: false, page_href: '/v2/tasks.html' }]);
-  assert.match(genuine, /Manage tasks -> \/v2\/tasks\.html/);
+  assert.match(genuine, /on \/v2\/tasks\.html: Manage tasks/);
 });
