@@ -164,16 +164,37 @@ tests` 7 and `Ask SILO tests` 9. Two merged pull requests held 78 of those 105
 while main and the live branches waited. Count the real queue per queued run
 with `[.jobs[]|select(.status=="queued")]|length`, never by the page's run count.
 
-`free-merged-branch-ci.yml` now runs on `pull_request_target: closed` and
+`free-merged-branch-ci.yml` runs on `pull_request: closed` and
 cancels what that branch still holds (`scripts/cancel-branch-ci.mjs`). It takes a
 run only when the run names that exact closed pull request, repository, branch
 and head commit and belongs to one of the three branch test workflows
 (`sync-tests.yml`, `v2-inventory-tests.yml`, `postgrest-embeds.yml`), so another
 branch, the default branch, a fork's branch, a hand-started run, a run begun
-after the close and the cleanup itself are all out by construction. Missing
-association metadata cancels nothing. **A new branch test workflow has to be
+after the close and the cleanup itself are all out by construction.
+**`pull_requests` on a run is EMPTY once its pull request closes**, which is the
+only moment this job runs, so requiring an entry there made the cleanup a
+permanent no-op — green, reporting "nothing in flight", with 34 jobs of that
+same branch and commit still queued (#1862's own close, 2026-12-19). An empty
+array is accepted; a non-empty one must still name the closed pull request.
+**A new branch test workflow has to be
 added to `PR_TESTS` in that script or its runs are never cleaned up.** To do it
 by hand: `gh api -X POST repos/{owner}/{repo}/actions/runs/{id}/cancel`.
+
+**Not `pull_request_target`**: GitHub refuses that event on a public repository
+unless an Actions policy allows it, and this repository is public, so every
+firing of the first version ended `startup_failure`. `pull_request` needs no
+policy either way, so it survives this repository going private. The cost is
+that GitHub takes the YAML from the HEAD for a `pull_request` event, so a branch
+editing that file runs its own copy with `actions: write`; the checkout is
+pinned to the default branch, which covers the script but not the workflow, and
+push access is the real bound.
+
+**A workflow that startup-fails creates NO check run**, so it shows no red on
+any pull request, and a cloud session cannot read why: the logs endpoint 404s
+(no job ran), `rerun` is refused, and `/actions/permissions` is blocked by the
+agent proxy. Read `gh api repos/.../actions/workflows/<file>/runs` for a new
+workflow's first firings, and open the run page -- its annotation is the only
+place the reason is written.
 
 A row that answers `409 Cannot cancel a workflow run that has not been queued
 yet` is a ghost -- it holds no job and never will (this repo carries three, from

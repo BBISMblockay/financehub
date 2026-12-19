@@ -8,7 +8,7 @@
  * belonged to two branches whose pull requests had merged, one `v2 page tests`
  * run alone being 34 jobs. The live branches and main waited behind them.
  *
- * This runs on `pull_request_target: closed` and cancels what that branch still has in
+ * This runs on `pull_request: closed` and cancels what that branch still has in
  * flight. It never touches another branch, never touches a completed run, never
  * cancels the run it is itself, and -- the two that matter most -- it never
  * touches a run somebody started BY HAND (a dispatched backfill mid-write is
@@ -54,7 +54,20 @@ export function cancellable(runs, scope) {
         r.head_branch!==scope.branch || r.head_sha!==scope.headSha ||
         !sameRepo(r.repository) || !sameRepo(r.head_repository) ||
         !Number.isFinite(Date.parse(r.created_at)) || Date.parse(r.created_at)>Date.parse(scope.closedAt) ||
-        !Array.isArray(r.pull_requests) || r.pull_requests.length!==1) return false;
+        !Array.isArray(r.pull_requests)) return false;
+    // GitHub empties `pull_requests` once the pull request is CLOSED, which is
+    // the only moment this job ever runs -- proved on #1862's own close
+    // (2026-12-19): three runs of this exact branch and head commit all carried
+    // `pull_requests: []`, while an open PR's run alongside carried its number,
+    // so requiring one entry made the whole cleanup a permanent no-op. The
+    // association is still exact without it: a `pull_request` run of one of the
+    // three branch test workflows, in THIS repository, on THIS branch, at the
+    // closed PR's exact head commit, created before it closed -- and the
+    // open-sibling check above has already refused to act if any pull request
+    // still owns the branch. Where the API does carry the association, it must
+    // still name this pull request.
+    if (r.pull_requests.length===0) return true;
+    if (r.pull_requests.length!==1) return false;
     const p=r.pull_requests[0];
     return String(p?.number)===String(scope.pr) && p.head?.ref===scope.branch &&
       p.head.sha===scope.headSha && sameRepo(p.head.repo) && sameRepo(p.base?.repo) && p.base.ref===scope.defaultBranch;
