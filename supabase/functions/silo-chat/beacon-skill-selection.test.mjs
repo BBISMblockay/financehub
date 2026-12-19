@@ -33,3 +33,19 @@ test('all reviewed renderer IDs are supported by the server selection allowlist'
  const o=beaconSkillOffer(ids.map(id=>row({capability:'field_'+id})));
  assert.deepEqual([...o.eligible.keys()].sort(),ids);
 });
+test('the canvas arrival and launch-archive reviews open from what the person said, checked here and again there',()=>{
+ const arr=row({capability:'set_po_arrival',service_kind:'record_write',label:"Change a PO's expected arrival"});
+ const arc=row({capability:'archive_launch',service_kind:'record_write',label:'Archive a launch'});
+ const o=beaconSkillOffer([arr,arc,row({capability:'set_po_arrival_other',service_kind:'record_write'})]);
+ assert.deepEqual(o.tool.input_schema.properties.skill.enum,['po_expected_arrival','launch_archive_review']);
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'po_expected_arrival',po:'BANK-PO-104',date:'2026-12-25'}),'move it'),
+  {id:'po_expected_arrival',values:{poName:'BANK-PO-104',next:'2026-12-25'}});
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'po_expected_arrival'}),'move a PO'),{id:'po_expected_arrival',values:{}},'opens empty');
+ for(const bad of [{date:'2026-02-30'},{date:'12/25/2026'},{po:''},{value:'x'},{archive:true}])
+  assert.equal(readBeaconSkillChoice(o,use({skill:'po_expected_arrival',...bad}),'q'),null,JSON.stringify(bad));
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'launch_archive_review',archive:true,title:'BANK Test Launch'}),'archive it'),
+  {id:'launch_archive_review',values:{archive:true,title:'BANK Test Launch'}});
+ for(const bad of [{},{archive:'yes'},{archive:true,po:'x'}])
+  assert.equal(readBeaconSkillChoice(o,use({skill:'launch_archive_review',...bad}),'q'),null,JSON.stringify(bad));
+ assert.equal(beaconSkillOffer([{...arr,allowed:false}]),null,'not allowed, not offered');
+});

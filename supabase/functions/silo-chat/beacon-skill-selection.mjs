@@ -2,6 +2,12 @@
 // discoverability; the trusted bundle determines which renderer actually exists.
 const REVIEWED_FIELDS = new Set(["booking_container","booking_eta","booking_etd","booking_forwarder","booking_mode","factory_address","factory_contact_email","factory_contact_name","factory_contact_phone","factory_country","factory_notes","factory_payment_terms","factory_shipping_terms","factory_short_code","incoming_shipment_carrier","incoming_shipment_eta","incoming_shipment_notes","incoming_shipment_ship_date","launch_details","launch_notes","launch_reschedule","marketing_item_date","marketing_item_notes","marketing_item_owner","task_complete","task_due_date","task_priority","task_reopen"]);
 export const BEACON_SKILL_TOOL = 'select_beacon_canvas_review';
+// catalog capability -> the canvas review that does it (v2/beacon-native-work.js).
+const CANVAS_WORK = Object.freeze({
+  set_po_arrival: { id: 'po_expected_arrival', label: "Change an existing PO's expected arrival date (pass po and date YYYY-MM-DD when the person named them)" },
+  archive_launch: { id: 'launch_archive_review', label: 'Archive or restore a launch (archive true to archive, false to restore; title when named)' },
+});
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 export function beaconSkillOffer(rows) {
   const eligible = new Map();
@@ -11,6 +17,10 @@ export function beaconSkillOffer(rows) {
     if (row.capability === 'draft_po' && row.service_kind === 'rpc' && row.verb === 'prepare') {
       eligible.set('purchase_order_draft','Draft a new purchase order (pass factory, sku and quantity when the person named them)');
     }
+    // The canvas's own reviews for a catalog row (beacon-native-work.js).
+    // Each opens a form the person checks and presses; nothing saves here.
+    const work = CANVAS_WORK[row.capability];
+    if (work && row.service_kind === 'record_write') { eligible.set(work.id, work.label); continue; }
     if (row.service_kind !== 'reviewed_field') continue;
     const id = typeof row.capability === 'string' && row.capability.startsWith('field_') ? row.capability.slice(6) : '';
     if (REVIEWED_FIELDS.has(id) && typeof row.label === 'string') eligible.set(id,row.label.slice(0,80));
@@ -27,6 +37,7 @@ export function beaconSkillOffer(rows) {
           skill: {type:'string',enum:[...eligible.keys()],description:[...eligible].map(([id,label])=>id+': '+label).join('; ')},
           name:{type:'string',maxLength:150}, value:{type:'string',maxLength:1000},
           factory:{type:'string',maxLength:150}, sku:{type:'string',maxLength:100}, quantity:{type:'integer',minimum:1,maximum:100000},
+          po:{type:'string',maxLength:100}, date:{type:'string',maxLength:10}, archive:{type:'boolean'}, title:{type:'string',maxLength:160},
         },
         required:['skill'],
       },
@@ -57,6 +68,25 @@ export function readBeaconSkillChoice(offer, use, latestUserText) {
       values.quantity = x.quantity;
     }
     return Object.keys(values).length ? { id: x.skill, values } : { id: x.skill };
+  }
+  if (x.skill === 'po_expected_arrival') {
+    if (Object.keys(x).some((k) => !['skill', 'po', 'date'].includes(k))) return null;
+    const values = {};
+    if (Object.hasOwn(x, 'po')) { const v = text(x.po, 100); if (v == null) return null; values.poName = v; }
+    if (Object.hasOwn(x, 'date')) {
+      if (typeof x.date !== 'string' || !DAY.test(x.date)) return null;
+      const d = new Date(x.date + 'T00:00:00Z');
+      if (!Number.isFinite(d.getTime()) || d.toISOString().slice(0, 10) !== x.date) return null;
+      values.next = x.date;
+    }
+    return { id: x.skill, values };
+  }
+  if (x.skill === 'launch_archive_review') {
+    if (Object.keys(x).some((k) => !['skill', 'archive', 'title'].includes(k))) return null;
+    if (typeof x.archive !== 'boolean') return null;
+    const values = { archive: x.archive };
+    if (Object.hasOwn(x, 'title')) { const v = text(x.title, 160); if (v == null) return null; values.title = v; }
+    return { id: x.skill, values };
   }
   if (Object.keys(x).some((k) => !FIELD_KEYS.includes(k))) return null;
   const intent = { id: x.skill };
