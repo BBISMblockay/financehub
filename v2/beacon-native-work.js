@@ -154,7 +154,27 @@
     if (!skill || typeof skill !== 'object' || Array.isArray(skill)) return null;
     const keys = Object.keys(skill);
     if (skill.id === 'purchase_order_draft') {
-      return keys.length === 1 ? prepare('purchase_order_draft') : null;
+      // A PREFILL from what the person named (silo-chat checks the same
+      // shape): the form looks every value up again and the person presses.
+      if (keys.some(key => key !== 'id' && key !== 'values')) return null;
+      const draft = prepare('purchase_order_draft');
+      if (!draft || !('values' in skill)) return draft;
+      const v = skill.values;
+      if (!v || typeof v !== 'object' || Array.isArray(v) ||
+          !Object.keys(v).every(key => ['factory','sku','quantity'].includes(key))) return null;
+      const seed = {};
+      for (const [key, limit] of [['factory',150],['sku',100]]) {
+        if (!(key in v)) continue;
+        if (typeof v[key] !== 'string' || !v[key].trim() || v[key].length > limit ||
+            /[\u0000-\u001f\u007f]/.test(v[key])) return null;
+        seed[key] = v[key].trim();
+      }
+      if ('quantity' in v) {
+        if (!Number.isInteger(v.quantity) || v.quantity < 1 || v.quantity > 100000) return null;
+        seed.quantity = v.quantity;
+      }
+      draft.values = { ...(draft.values || {}), ...seed };
+      return draft;
     }
     if (skill.id !== 'reviewed_native_field' || keys.length !== 2) return null;
     const raw = skill.intent;

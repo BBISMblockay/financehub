@@ -98,6 +98,12 @@ test('server skill choices can open native review, never a URL or a write', () =
   assert.equal(blank.values.quantity, '');
   assert.equal(W.fromServerSkill({ id: 'purchase_order_draft', route: '/v2/po-builder.html' }), null);
   assert.equal(W.fromServerSkill({ id: 'purchase_order_draft', approved: true }), null);
+  // A prefill of what the person named, never anything else.
+  const seeded = W.fromServerSkill({ id: 'purchase_order_draft', values: { factory: 'Pilot Test Vendor', sku: 'TEE-XL', quantity: 24 } });
+  assert.equal(seeded.values.sku, 'TEE-XL'); assert.equal(seeded.values.quantity, 24); assert.equal(seeded.values.factory, 'Pilot Test Vendor');
+  for (const bad of [{ cost: 4 }, { quantity: 0 }, { quantity: '24' }, { sku: '' }, { sku: 'a\u0007' }, [], null]) {
+    assert.equal(W.fromServerSkill({ id: 'purchase_order_draft', values: bad }), null, JSON.stringify(bad));
+  }
   window.SiloBeaconReviewedFields = { has: (id) => id === 'task_due_date' };
   const draft = W.fromServerSkill({ id: 'reviewed_native_field',
     intent: { id: 'task_due_date', name: 'Review samples', value: '2027-01-12' } });

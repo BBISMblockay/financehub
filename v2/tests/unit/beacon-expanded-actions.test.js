@@ -56,19 +56,23 @@ test('reviewed Stripe creation uses native draft action and explicit workspace o
   await assert.rejects(createReviewedInvoice({ db, companyId: 'co', userId: 'actor', form, reviewed: true, ledger }), /No draft was created/);
 });
 
-test('PO save rejects negative quantity and unreviewed input; stable request and one native draft call', async () => {
-  const { saveReviewedPo, poDraftArgs } = await import('../../beacon-po-draft.js');
+test('PO save: lines checked before a request is spent, one native call, cost may wait', async () => {
+  const { saveReviewedPo, poLinesArgs } = await import('../../beacon-po-draft.js');
   const id = 'a2128c45-74a9-46da-9d0e-1dbc69f17bed';
-  const valid = { companyId: id, requestId: id, factoryId: id, productId: id, qty: 24, unitCost: '4.50' };
-  assert.throws(() => poDraftArgs({ ...valid, qty: -30 }));
-  assert.throws(() => poDraftArgs({ ...valid, unitCost: 'NaN' }));
+  const p2 = 'b2128c45-74a9-46da-9d0e-1dbc69f17bed';
+  const valid = { companyId: id, requestId: id, factoryId: id, lines: [{ productId: id, qty: 24, unitCost: '' }, { productId: p2, qty: 6, unitCost: '4.50' }] };
+  assert.throws(() => poLinesArgs({ ...valid, lines: [{ productId: id, qty: -30 }] }));
+  assert.throws(() => poLinesArgs({ ...valid, lines: [{ productId: id, qty: 1, unitCost: 'NaN' }] }));
+  assert.throws(() => poLinesArgs({ ...valid, lines: [{ productId: id, qty: 1 }, { productId: id, qty: 2 }] }), /appears once/);
+  assert.throws(() => poLinesArgs({ ...valid, lines: [] }));
+  assert.deepEqual(poLinesArgs(valid).p_lines, [{ product_id: id, quantity: 24 }, { product_id: p2, quantity: 6, unit_cost: 4.5 }]);
   const calls = [];
   const db = { auth: { getUser: async () => ({ data: { user: { id: 'actor' } } }) },
-    rpc: async (name, args) => { calls.push([name,args]); return { data: { po_header_id: id, status: 'Draft' } }; } };
+    rpc: async (name, args) => { calls.push([name,args]); return { data: { po_header_id: id, status: 'Draft', lines: 2 } }; } };
   await assert.rejects(saveReviewedPo({ db, userId: 'actor', reviewed: false, ...valid }));
   assert.equal(calls.length, 0);
   assert.equal((await saveReviewedPo({ db, userId: 'actor', reviewed: true, ...valid })).status, 'Draft');
-  assert.equal(calls[0][0], 'beacon_save_catalog_po_draft');
+  assert.equal(calls[0][0], 'beacon_save_po_draft_lines');
   assert.equal(calls[0][1].p_request_id, id);
 });
 

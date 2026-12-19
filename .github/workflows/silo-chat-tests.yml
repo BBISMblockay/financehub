@@ -51,6 +51,9 @@ on:
       - 'v2/integrations.html'
       - 'scripts/tests/ask-silo-actions.test.mjs'
       - 'scripts/tests/ask-silo-actions-database.test.mjs'
+      - 'supabase/migrations/20261219040000_beacon_free_value_writes.sql'
+      - 'supabase/migrations/20261219041000_beacon_po_draft_lines.sql'
+      - 'scripts/tests/beacon-po-draft-lines-database.test.mjs'
       - 'scripts/tests/affiliate-outreach-send-database.test.mjs'
       - 'supabase/migrations/20261212010000_affiliate_outreach_send_action.sql'
       - 'scripts/tests/outreach-send-keeps-draft-database.test.mjs'
@@ -346,12 +349,23 @@ jobs:
       - name: The migration's guards, removed, must break it
         run: |
           set -u
-          for m in nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry everyonesmailbox nogate nosendergrant anysender anyauthority unknownretry recoveranything defaultcredential anydefault secondopenwhileunknown keepbrowserwrites anycolumn followupnotdone anyvalue forgednote anystep recordnotapproved recordanyvalue recordanycompany recordclaimsdone toolcardanyone toolcardtwice recordotherstep oldsettleback oldsettletwoarg batchhalfapproved batchclaimsall openonbatch undoanyvalue undoovershoot targetsstuck undorace legacyundo legacypropose undoclaimsput keeptargetgrants expireanycompany expirelive expireinflight expireanon routineclientwrites routinecadencesql rulelockedtoitem rulenodedupe rulenolease rulenocap ruleauthorityperrecord rulevaluenotoffered ruleceiling ruleownergone ruleraisegrant ruleauthoritygrant rulefindergrant rulefinderwrites rulefinderunscoped rulepinclock ruledeclaration ruleapprovecase rulededupeafterlimit rulependingafterlimit ruledbday adidealive launchfinderday bookingfinderstatus bookingfuture releasestarted startreleased sweepanykind; do
+          for m in nogrant tokengrant nocompany anyonemarks stealclaim noevidence sharedrun noexpiry everyonesmailbox nogate nosendergrant anysender anyauthority unknownretry recoveranything defaultcredential anydefault secondopenwhileunknown keepbrowserwrites anycolumn followupnotdone anyvalue forgednote anystep recordnotapproved recordanyvalue recordanycompany recordclaimsdone toolcardanyone toolcardtwice recordotherstep oldsettleback oldsettletwoarg batchhalfapproved batchclaimsall openonbatch undoanyvalue undoovershoot targetsstuck undorace legacyundo legacypropose undoclaimsput keeptargetgrants expireanycompany expirelive expireinflight expireanon routineclientwrites routinecadencesql rulelockedtoitem rulenodedupe rulenolease rulenocap ruleauthorityperrecord rulevaluenotoffered ruleceiling ruleownergone ruleraisegrant ruleauthoritygrant rulefindergrant rulefinderwrites rulefinderunscoped rulepinclock ruledeclaration ruleapprovecase rulededupeafterlimit rulependingafterlimit ruledbday adidealive launchfinderday bookingfinderstatus bookingfuture releasestarted startreleased sweepanykind typedanydate typedtextlong; do
             if ASK_SILO_ACTIONS_MUTATION="$m" node --test scripts/tests/ask-silo-actions-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi
             echo "$m failed the suite, as it must"
+          done
+      # A PO with its lines from Beacon by PO Builder's rules (20261219041000).
+      - name: Beacon PO with lines, and its guards removed
+        run: |
+          set -u
+          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
+          node scripts/tests/beacon-po-draft-lines-database.test.mjs
+          for m in norole otherco nodedupe retrytwice anyfinger costneeded; do
+            if BEACON_PO_LINES_MUTATION="$m" node scripts/tests/beacon-po-draft-lines-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the PO lines suite"; exit 1
+            fi
           done
       # Affiliate outreach sent from the person's own mailbox (20261212010000):
       # who may approve, one link per send, proof before the record.

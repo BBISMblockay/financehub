@@ -1011,13 +1011,15 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.test('Beacon keeps chat and opens a server-selected blank PO editor without saving', () => {});
     const nativeSkill = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
       cachedCompany:CO,ready:READY,rpc:{...RPC,po_builder_can_write:()=>true},
-      edge:{'silo-chat':{body:{answer:'Ready to review',canvas_native_skill:{id:'purchase_order_draft'}}}}
+      edge:{'silo-chat':{body:{answer:'Ready to review',canvas_native_skill:{id:'purchase_order_draft',values:{sku:'TEE-XL',quantity:24}}}}}
     });
     await askIt(nativeSkill,'draft new purchase order');
     const po = nativeSkill.getByRole('region',{name:'Purchase order draft',exact:true});
     await po.getByRole('button',{name:'Save SILO draft',exact:true}).waitFor();
-    R.eq(await po.getByRole('textbox',{name:'Exact SKU',exact:true}).inputValue(),'','the server proposal cannot prefill an item');
-    R.eq(await nativeSkill.evaluate(()=>window.__QUERIES__.filter(q=>q.table==='rpc:beacon_save_catalog_po_draft').length),0);
+    // What the person named opens the review prefilled; nothing is saved.
+    R.eq(await po.getByRole('textbox',{name:'Exact SKU',exact:true}).inputValue(),'TEE-XL','the review opens with the SKU the person named');
+    R.eq(await po.getByRole('spinbutton',{name:'Order quantity',exact:true}).inputValue(),'24','and the quantity');
+    R.eq(await nativeSkill.evaluate(()=>window.__QUERIES__.filter(q=>/^rpc:beacon_save_(catalog_po_draft|po_draft_lines)$/.test(q.table)).length),0);
     R.eq(new URL(nativeSkill.url()).pathname,'/v2/today.html','the draft stays on Beacon');
     await nativeSkill.getByRole('button',{name:'Back to previous work',exact:true}).click();
     const priorAnswer = nativeSkill.getByText('Purchase order review is ready. Nothing has been saved or sent.',{exact:true});

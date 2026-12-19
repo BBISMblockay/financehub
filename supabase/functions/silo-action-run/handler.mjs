@@ -1006,18 +1006,41 @@ async function draftRecordWrite({ declared, targetRef, targetRefs, inputs, calle
   // What this workspace may set, asked of the database: for a purchase order
   // that is its own po_status_options, filtered by the flags the capability
   // declares, so approve and cancel are not among them.
+  // A TYPED row (value_type date | text, 20261219040000) has no list: the
+  // value is the person's own, checked for its type by the database -- the
+  // same check apply makes again before it writes.
+  const typed = declared.record_write?.value_type || null;
+  const asked = String(inputs?.value ?? '').trim();
+  let offered = [];
+  let chosen = null;
+  if (typed) {
+    if (!asked) {
+      return reply({
+        ok: true, capability: declared.capability, target: record.id, what: record.label,
+        needs_input: [{ key: 'value', kind: typed, question: `${declared.record_write.ask} ...?` }],
+      });
+    }
+    const { data: fits, error: fitError } = await caller
+      .rpc('silo_action_record_write_value_ok', { p_capability: declared.capability, p_value: asked });
+    if (fitError) throw new Refusal('SILO could not check that value.', 502);
+    if (fits !== true) {
+      throw new Refusal(typed === 'date'
+        ? `"${asked}" is not a date SILO can set. Use YYYY-MM-DD.`
+        : `That text is not one SILO can set on ${declared.noun || 'this record'}.`, 409);
+    }
+    chosen = { value: asked, label: asked };
+  } else {
   const { data: options, error: optionsError } = await caller
     .rpc('silo_action_record_write_options', { p_capability: declared.capability });
   if (optionsError) throw new Refusal('SILO could not read what that may be set to.', 502);
-  const offered = (options || []).filter(row => row?.value);
+  offered = (options || []).filter(row => row?.value);
   if (!offered.length) {
     throw new Refusal(`This workspace has nothing SILO may set ${declared.noun} to.`, 409);
   }
 
   // A value the person named, matched against what is offered -- never
   // invented, and never the first one as a guess.
-  const asked = String(inputs?.value ?? '').trim();
-  const chosen = asked
+  chosen = asked
     ? offered.find(row => String(row.value).toLowerCase() === asked.toLowerCase())
       || offered.find(row => String(row.label || '').toLowerCase() === asked.toLowerCase())
     : null;
@@ -1039,6 +1062,7 @@ async function draftRecordWrite({ declared, targetRef, targetRefs, inputs, calle
         choices: offered.map(row => ({ value: row.value, label: row.label || row.value })),
       }],
     });
+  }
   }
 
   const currentOf = (row) => (row.current === null || row.current === undefined ? null : String(row.current));

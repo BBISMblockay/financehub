@@ -54,6 +54,8 @@
 //   ASK_SILO_ACTIONS_MUTATION=releasestarted    a card whose run started can be released (20261217013000)
 //   ASK_SILO_ACTIONS_MUTATION=startreleased     a released card can still start a run
 //   ASK_SILO_ACTIONS_MUTATION=sweepanykind      the sweep releases a PO email card that claims before its run
+//   ASK_SILO_ACTIONS_MUTATION=typedanydate      a typed row accepts a date that is not a real calendar date (20261219040000)
+//   ASK_SILO_ACTIONS_MUTATION=typedtextlong     a typed text row accepts any length
 //
 // Run: node --test scripts/tests/ask-silo-actions-database.test.mjs
 import assert from 'node:assert/strict';
@@ -623,11 +625,15 @@ let batchSql = await readFile(new URL('../../supabase/migrations/20261207180000_
 // BOTH, and the assertion at the end of them fails the suite if a mutation
 // moved nothing in either.
 let raceSql = await readFile(new URL('../../supabase/migrations/20261207193000_silo_action_undo_race.sql', import.meta.url), 'utf8');
+// 20261219040000 replaces apply_record_write AGAIN (free values, written as
+// the column's own type), so it joins the same rule: every mutation reaches it.
+let freeSql = await readFile(new URL('../../supabase/migrations/20261219040000_beacon_free_value_writes.sql', import.meta.url), 'utf8');
 const batchSqlUntouched = batchSql;
 const raceSqlUntouched = raceSql;
 const mutateLate = (from, to) => {
   batchSql = batchSql.split(from).join(to);
   raceSql = raceSql.split(from).join(to);
+  freeSql = freeSql.split(from).join(to);
 };
 // Every mutation that works on THIS file, so one whose pattern has gone stale
 // fails the suite here instead of passing it (see the assertion below).
@@ -810,6 +816,26 @@ await db.exec(batchSql);
 await db.exec(batchSql);
 await db.exec(raceSql);
 await db.exec(raceSql);
+// The free-value guard replaced the listed-value one in 20261219040000, so
+// `recordanyvalue` must open THAT check too, or the newer function puts back
+// what the mutation took out of the older one.
+if (MUT === 'recordanyvalue') {
+  const guard = '      if not public.silo_action_record_write_value_ok(v_action.capability, v_value) then';
+  assert.ok(freeSql.includes(guard), 'recordanyvalue: 20261219040000 no longer carries the value check');
+  freeSql = freeSql.split(guard).join('      if false then');
+}
+if (MUT === 'typedanydate') {
+  const from = "    return to_char(v_d, 'YYYY-MM-DD') = p_value and v_d between date '2000-01-01' and date '2100-12-31';";
+  assert.ok(freeSql.includes(from), 'typedanydate is stale');
+  freeSql = freeSql.split(from).join('    return true;');
+}
+if (MUT === 'typedtextlong') {
+  const from = "    return length(p_value) <= coalesce((v_rw->>'max_length')::int, 1000)";
+  assert.ok(freeSql.includes(from), 'typedtextlong is stale');
+  freeSql = freeSql.split(from).join('    return true');
+}
+await db.exec(freeSql);
+await db.exec(freeSql);
 
 // SUPABASE'S DEFAULT PRIVILEGES AGAIN, for the target rows. 20261207180000
 // granted the browser the six columns it fills in and left the schema default
@@ -2100,6 +2126,52 @@ await test('O: approving the card is what moves the purchase order, and nothing 
   assert.equal(settled.status, 'done');
   assert.ok(settled.settled_at, 'a settled action carries when it settled');
   assert.equal(settled.attempts, 1);
+});
+
+await test('O (20261219040000): a typed row writes the person\'s own date as a date, and only a real one', async () => {
+  await asSuper();
+  await db.exec(`alter table public.po_headers add column if not exists expected_arrival_date date;
+    insert into public.silo_action_capabilities (capability, noun, authority, proof_kind, target_table, needs_connection, active, record_write)
+    select 'set_po_arrival_typed', 'purchase order', authority, proof_kind, 'po_headers', false, true,
+           '{"ask":"Expected arrival","column":"expected_arrival_date","find_by":"po_name","value_type":"date"}'::jsonb
+      from public.silo_action_capabilities where capability = 'set_po_status'
+    on conflict (capability) do nothing;
+    insert into public.silo_action_capabilities (capability, noun, authority, proof_kind, target_table, needs_connection, active, record_write)
+    select 'set_po_name_typed', 'purchase order', authority, proof_kind, 'po_headers', false, true,
+           '{"ask":"Name","column":"po_name","find_by":"po_name","value_type":"text","max_length":12}'::jsonb
+      from public.silo_action_capabilities where capability = 'set_po_status'
+    on conflict (capability) do nothing;`);
+  // The shape check refuses a row that names a list AND a type.
+  const both = await fails(`update public.silo_action_capabilities
+     set record_write = record_write || '{"options":[{"value":"x"}]}'::jsonb where capability = 'set_po_arrival_typed'`);
+  assert.ok(both && /record_write_shape/.test(both), both);
+
+  await as(UA, A);
+  assert.equal((await one('select public.silo_action_record_write_value_ok($1, $2) as ok', ['set_po_arrival_typed', '2026-12-25'])).ok, true);
+  for (const bad of ['2026-02-30', 'next friday', '12/25/2026', '1899-01-01', ' 2026-12-25']) {
+    assert.equal((await one('select public.silo_action_record_write_value_ok($1, $2) as ok', ['set_po_arrival_typed', bad])).ok, false, bad);
+  }
+  assert.equal((await one('select public.silo_action_record_write_value_ok($1, $2) as ok', ['set_po_name_typed', 'PO-NEW'])).ok, true);
+  assert.equal((await one('select public.silo_action_record_write_value_ok($1, $2) as ok', ['set_po_name_typed', 'PO-MUCH-TOO-LONG'])).ok, false);
+
+  const id = await proposeRecord('set_po_arrival_typed', 'po_headers', PO3, '2026-12-25');
+  await db.query('select public.silo_action_approve($1)', [id]);
+  const out = await one('select public.silo_action_apply_record_write($1, $2) as r', [id, '2026-12-25']);
+  assert.equal(out.r.changed, true);
+  const po = await one('select expected_arrival_date::text as d, pg_typeof(expected_arrival_date)::text as t from public.po_headers where id = $1', [PO3]);
+  assert.deepEqual(po, { d: '2026-12-25', t: 'date' });
+  assert.equal((await one('select status from public.silo_action_requests where id = $1', [id])).status, 'done');
+
+  // A card carrying something that is not a date never writes, approved or not.
+  const badId = await proposeRecord('set_po_arrival_typed', 'po_headers', PO3, 'next friday');
+  await db.query('select public.silo_action_approve($1)', [badId]);
+  const refused = await fails('select public.silo_action_apply_record_write($1, $2)', [badId, 'next friday']);
+  assert.ok(refused && /value_not_offered/.test(refused), refused);
+  assert.equal((await one('select expected_arrival_date::text as d from public.po_headers where id = $1', [PO3])).d, '2026-12-25');
+  await asSuper();
+  await db.exec(`delete from public.silo_action_request_targets where capability in ('set_po_arrival_typed','set_po_name_typed');
+    delete from public.silo_action_requests where capability in ('set_po_arrival_typed','set_po_name_typed');
+    delete from public.silo_action_capabilities where capability in ('set_po_arrival_typed','set_po_name_typed');`);
 });
 
 await test('O: a step this workspace does not offer is refused, whoever asks for it', async () => {
