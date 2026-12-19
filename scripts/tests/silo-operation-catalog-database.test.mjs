@@ -67,7 +67,7 @@ const one = async (sql, params = []) => (await db.query(sql, params)).rows[0];
 const all = async (sql, params = []) => (await db.query(sql, params)).rows;
 const refused = async (sql, params = []) => { try { await db.query(sql, params); return false; } catch (e) { return e.message; } };
 
-const GATES = ['can_manage_journal_entries', 'is_exec_or_owner', 'is_owner_admin_of_active_company', 'can_approve_seo_tasks',
+const GATES = ['po_builder_can_write', 'can_manage_journal_entries', 'is_exec_or_owner', 'is_owner_admin_of_active_company', 'can_approve_seo_tasks',
   'current_user_can_manage_payment_requests', 'can_approve_affiliate_commissions', 'current_user_can_manage_comp_requests',
   'can_manage_client_invoices', 'can_manage_affiliate_programs'];
 
@@ -137,10 +137,14 @@ if (GAPS_MUT === 'tablerpc') gapSwap("('book_shipment', 'record_write', 'shipmen
 else if (GAPS_MUT === 'gapsactive') gapSwap("'none', v.conn, false,", "'none', v.conn, v.k = 'create_ad_idea',");
 else if (GAPS_MUT === 'fieldspage') gapSwap("update public.silo_action_capabilities set catalog_state = 'canvas'\nwhere service_kind = 'reviewed_field'", "update public.silo_action_capabilities set catalog_state = 'page'\nwhere service_kind = 'reviewed_field'");
 else if (GAPS_MUT) throw new Error(`unknown mutation ${GAPS_MUT}`);
+// 20261219070000: the PO arrival and launch archive reviews run on the canvas,
+// and the arrival offer carries the purchasing gate its save checks.
+const onCanvas = await readFile(new URL('supabase/migrations/20261219070000_beacon_arrival_archive_on_canvas.sql', ROOT), 'utf8');
 const apply = async () => {
   await asOwner();
   for (const s of splitSqlStatements(raw)) if (s.text.trim()) await db.exec(s.text);
   for (const s of splitSqlStatements(gaps)) if (s.text.trim()) await db.exec(s.text);
+  for (const s of splitSqlStatements(onCanvas)) if (s.text.trim()) await db.exec(s.text);
 };
 
 test('applies cleanly, and again (the rebuild re-runs it)', async () => {
@@ -208,6 +212,18 @@ test('the canvas read judges each gate as the caller', async () => {
   assert.ok(await refused("select * from public.silo_operation_catalog('everywhere')"), 'unknown surface refused');
   await as(null);
   assert.ok(await refused("select * from public.silo_operation_catalog('canvas')"), 'anon may not read it');
+});
+
+test('the arrival review is offered only to someone its save accepts; both reviews run in place', async () => {
+  await as(U1);
+  const buyer = Object.fromEntries((await all("select capability, allowed, runnable, catalog_state from public.silo_operation_catalog('canvas')")).map((r) => [r.capability, r]));
+  await as(U2);
+  const other = Object.fromEntries((await all("select capability, allowed, runnable from public.silo_operation_catalog('canvas')")).map((r) => [r.capability, r]));
+  assert.equal(buyer.set_po_arrival.catalog_state, 'canvas');
+  assert.equal(buyer.set_po_arrival.runnable, true, 'purchasing may');
+  assert.equal(other.set_po_arrival.allowed, false, 'someone without PO Builder write is not offered it');
+  assert.equal(buyer.archive_launch.catalog_state, 'canvas');
+  assert.equal(other.archive_launch.runnable, true);
 });
 
 test('list_operations answers a live connection only, and lists no person\'s data', async () => {

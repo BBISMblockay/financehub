@@ -376,6 +376,7 @@ on:
       - 'scripts/tests/silo-operation-catalog-database.test.mjs'
       - 'supabase/migrations/20261219043000_beacon_catalog_gaps.sql'
       - 'supabase/migrations/20261219010000_silo_operation_catalog.sql'
+      - 'supabase/migrations/20261219070000_beacon_arrival_archive_on_canvas.sql'
       - 'supabase/verify_v2_schema.d/silo_operation_catalog.sql'
       - 'scripts/tests/silo-operation-runner-database.test.mjs'
       - 'supabase/migrations/20261219020000_silo_operation_runner.sql'
