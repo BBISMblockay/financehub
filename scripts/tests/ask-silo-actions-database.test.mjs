@@ -753,6 +753,11 @@ if (MUT === 'undorace') {
   mutateLate(
     `'update public.%I set %I = $1%s where id = $2 and %I::text = $3',`,
     `'update public.%I set %I = $1%s where id = $2 and ($3 is null or true)',`);
+  // 20261219040000 writes the value as the column's own type ($1::%s), so its
+  // copy of the same guard needs its own pattern or the mutation misses it.
+  mutateLate(
+    `'update public.%I set %I = $1::%s%s where id = $2 and %I::text = $3',`,
+    `'update public.%I set %I = $1::%s%s where id = $2 and ($3 is null or true)',`);
 }
 if (MUT === 'legacyundo') {
   // A card from before this migration starts reporting an undo it cannot run:
