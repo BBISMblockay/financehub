@@ -64,7 +64,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MUT = process.env.ASK_SILO_ACTIONS_MUTATION || '';
-const MUTS = ['nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry', 'everyonesmailbox', 'nogate', 'nosendergrant', 'anysender',
+const MUTS = ['typedanydate', 'typedtextlong', 'nogrant', 'tokengrant', 'nocompany', 'anyonemarks', 'stealclaim', 'noevidence', 'sharedrun', 'noexpiry', 'everyonesmailbox', 'nogate', 'nosendergrant', 'anysender',
   'anyauthority', 'unknownretry', 'recoveranything', 'defaultcredential', 'anydefault',
   'secondopenwhileunknown', 'keepbrowserwrites', 'anycolumn', 'followupnotdone', 'anyvalue', 'forgednote',
   'anystep', 'recordnotapproved', 'recordanyvalue', 'recordanycompany', 'recordclaimsdone',
