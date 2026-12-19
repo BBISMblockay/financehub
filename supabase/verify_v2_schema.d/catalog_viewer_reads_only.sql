@@ -1,4 +1,4 @@
--- 20261219050000: a viewer is offered reads only by silo_operation_catalog.
+-- ── The catalog offers a viewer reads only (20261219050000) ──
 select case
   when to_regprocedure('public.silo_operation_catalog(text)') is null then 'MISSING silo_operation_catalog'
   when position('v_viewer' in coalesce(pg_get_functiondef(to_regprocedure('public.silo_operation_catalog(text)')), '')) = 0
