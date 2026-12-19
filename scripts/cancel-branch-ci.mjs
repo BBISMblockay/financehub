@@ -8,7 +8,7 @@
  * belonged to two branches whose pull requests had merged, one `v2 page tests`
  * run alone being 34 jobs. The live branches and main waited behind them.
  *
- * This runs on `pull_request_target: closed` and cancels what that branch still has in
+ * This runs on `pull_request: closed` and cancels what that branch still has in
  * flight. It never touches another branch, never touches a completed run, never
  * cancels the run it is itself, and -- the two that matter most -- it never
  * touches a run somebody started BY HAND (a dispatched backfill mid-write is
