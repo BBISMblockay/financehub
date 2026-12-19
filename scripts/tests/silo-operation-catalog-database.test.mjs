@@ -30,7 +30,7 @@ const MIGRATION = new URL('supabase/migrations/20261219010000_silo_operation_cat
 const VERIFY = new URL('supabase/verify_v2_schema.d/silo_operation_catalog.sql', ROOT);
 
 const MUT = process.env.SILO_OPERATION_CATALOG_MUTATION || '';
-const MUTS = ['declaredactive', 'agentmoney', 'agentwrites', 'broadgate', 'gatetypo', 'moneynogate', 'listnogrant', 'gateignored', 'safeguardactive', 'safeguardrun', 'readsnotrun'];
+const MUTS = ['declaredactive', 'agentmoney', 'agentwrites', 'broadgate', 'gatetypo', 'moneynogate', 'listnogrant', 'gateignored', 'safeguardactive', 'safeguardrun', 'readsnotrun', 'viewerwrites'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 function mutate(sql) {
   const swap = (from, to) => {
@@ -107,6 +107,11 @@ create function public.silo_api_grant() returns table (company_entity_id uuid, s
 create function public.silo_api_path_allowed() returns boolean language sql stable as $$ select false $$;
 ${GATES.map((g) => `create function public.${g}() returns boolean language sql stable security definer set search_path = '' as $$ select auth.uid() = '${U1}'::uuid $$;`).join('\n')}
 create function public.is_admin_user() returns boolean language sql stable as $$ select true $$;
+create table public.entity_memberships (id uuid primary key default gen_random_uuid(), entity_id uuid not null, user_id uuid not null, role text not null);
+alter table public.entity_memberships enable row level security;
+create policy own_rows on public.entity_memberships for select to authenticated using (user_id = auth.uid());
+grant select on public.entity_memberships to authenticated;
+create function public.active_company_id() returns uuid language sql stable as $$ select nullif(public.silo_api_claims() ->> 'co', '')::uuid $$;
 create function public.not_boolean_gate() returns text language sql stable as $$ select 'x' $$;
 create table public.silo_action_capabilities (
   capability text primary key, noun text not null, authority text not null, target_table text,
@@ -137,10 +142,30 @@ if (GAPS_MUT === 'tablerpc') gapSwap("('book_shipment', 'record_write', 'shipmen
 else if (GAPS_MUT === 'gapsactive') gapSwap("'none', v.conn, false,", "'none', v.conn, v.k = 'create_ad_idea',");
 else if (GAPS_MUT === 'fieldspage') gapSwap("update public.silo_action_capabilities set catalog_state = 'canvas'\nwhere service_kind = 'reviewed_field'", "update public.silo_action_capabilities set catalog_state = 'page'\nwhere service_kind = 'reviewed_field'");
 else if (GAPS_MUT) throw new Error(`unknown mutation ${GAPS_MUT}`);
+// 20261219050000: a read-only member is offered reads only.
+let viewer = await readFile(new URL('supabase/migrations/20261219050000_catalog_viewer_reads_only.sql', ROOT), 'utf8');
+// 20261219050000 replaces the catalog read, so a mutation of that read must
+// reach this copy too, or it tests a function that no longer runs.
+const VIEWER_COPIES = {
+  safeguardrun: ['allowed and cardinality(r.safeguards) = 0\n', 'allowed\n'],
+  readsnotrun: [" or (r.catalog_state = 'tool' and r.service_kind = 'read'))", ')'],
+  gateignored: ["      execute format('select coalesce(public.%I(), false)', r.gate) into v_ok;", '      v_ok := true;'],
+};
+if (VIEWER_COPIES[MUT]) {
+  const [from, to] = VIEWER_COPIES[MUT];
+  if (!viewer.includes(from)) throw new Error(`mutation ${MUT} could not find its target in 20261219050000`);
+  viewer = viewer.split(from).join(to);
+}
+if (MUT === 'viewerwrites') {
+  const from = "and not (v_viewer and r.service_kind <> 'read')";
+  if (!viewer.includes(from)) throw new Error('mutation viewerwrites could not find its target');
+  viewer = viewer.split(from).join('');
+}
 const apply = async () => {
   await asOwner();
   for (const s of splitSqlStatements(raw)) if (s.text.trim()) await db.exec(s.text);
   for (const s of splitSqlStatements(gaps)) if (s.text.trim()) await db.exec(s.text);
+  for (const s of splitSqlStatements(viewer)) if (s.text.trim()) await db.exec(s.text);
 };
 
 test('applies cleanly, and again (the rebuild re-runs it)', async () => {
@@ -208,6 +233,29 @@ test('the canvas read judges each gate as the caller', async () => {
   assert.ok(await refused("select * from public.silo_operation_catalog('everywhere')"), 'unknown surface refused');
   await as(null);
   assert.ok(await refused("select * from public.silo_operation_catalog('canvas')"), 'anon may not read it');
+});
+
+test('a read-only member is offered reads only, whatever the gate', async () => {
+  const CO = 'cccccccc-0000-4000-8000-000000000001';
+  const U3 = 'aaaaaaaa-0000-4000-8000-000000000003';
+  await asOwner();
+  await db.query('delete from public.entity_memberships');
+  await db.query("insert into public.entity_memberships (entity_id, user_id, role) values ($1, $2, 'viewer'), ($1, $3, 'member')", [CO, U3, U2]);
+  await as(U3, { co: CO });
+  const v = await all("select capability, service_kind, allowed from public.silo_operation_catalog('canvas')");
+  const writes = v.filter((r) => r.service_kind !== 'read');
+  assert.ok(writes.length > 20 && writes.every((r) => r.allowed === false), 'a viewer is offered no write');
+  assert.ok(v.some((r) => r.service_kind === 'read' && r.allowed), 'a viewer still reads');
+  await as(U2, { co: CO });
+  const m = Object.fromEntries((await all("select capability, allowed from public.silo_operation_catalog('canvas')")).map((r) => [r.capability, r.allowed]));
+  assert.equal(m.set_po_status, true, 'a member keeps the writes');
+  assert.equal(m.field_task_due_date, true);
+  await as(U3, { co: 'cccccccc-0000-4000-8000-000000000002' });
+  const elsewhere = Object.fromEntries((await all("select capability, allowed from public.silo_operation_catalog('canvas')")).map((r) => [r.capability, r.allowed]));
+  assert.equal(elsewhere.set_po_status, true, 'viewer in one workspace is judged by the ACTIVE one');
+  await asOwner();
+  const frag = await readFile(new URL('supabase/verify_v2_schema.d/catalog_viewer_reads_only.sql', ROOT), 'utf8');
+  assert.equal((await one(frag)).catalog_viewer_reads_only, 'OK', 'its verify fragment reads OK');
 });
 
 test('list_operations answers a live connection only, and lists no person\'s data', async () => {
