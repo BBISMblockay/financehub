@@ -15,6 +15,9 @@
 //   anyonesets      any member may add a switch
 //   noapicheck      a connected app's write for an off action is kept
 //   noonforme       the browser save's re-check says on for an off action
+//   nopocheck       a canvas PO draft is kept for an off action
+//   noarrivalcheck  the canvas arrival save writes for an off action
+//   noarchivecheck  the canvas launch archive writes for an off action
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -23,7 +26,7 @@ import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
 const ROOT = new URL('../../', import.meta.url);
 const MUT = process.env.SILO_OPERATION_SWITCHES_MUTATION || '';
-const MUTS = ['noinsertcheck', 'noapprovecheck', 'noreceiptcheck', 'anydepartment', 'anyrole', 'anycompany', 'anyonesets', 'noapicheck', 'noonforme'];
+const MUTS = ['noinsertcheck', 'noapprovecheck', 'noreceiptcheck', 'anydepartment', 'anyrole', 'anycompany', 'anyonesets', 'noapicheck', 'noonforme', 'nopocheck', 'noarrivalcheck', 'noarchivecheck'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 let sql = await readFile(new URL('supabase/migrations/20261219060000_silo_operation_switches.sql', ROOT), 'utf8');
@@ -39,6 +42,9 @@ if (MUT === 'anyrole') swap('s.membership_role = (', 'true or s.membership_role 
 if (MUT === 'anycompany') swap('     where s.company_entity_id = p_company\n', '     where true\n');
 if (MUT === 'noapicheck') swap('  if v_cap is not null and public.silo_operation_switched_off(new.user_id', '  if false and public.silo_operation_switched_off(new.user_id');
 if (MUT === 'noonforme') swap('     and not public.silo_operation_switched_off(auth.uid(), public.active_company_id(), p_capability)', '');
+if (MUT === 'nopocheck') swap("  if public.silo_operation_switched_off(new.actor_id, new.company_entity_id, 'draft_po') then", '  if false then');
+if (MUT === 'noarrivalcheck') swap("  if not public.silo_operation_on_for_me('set_po_arrival') then", '  if false then');
+if (MUT === 'noarchivecheck') swap("  if not public.silo_operation_on_for_me('archive_launch') then", '  if false then');
 if (MUT === 'anyonesets') swap('with check (company_entity_id = public.active_company_id() and public.is_owner_admin_of_active_company());',
   'with check (company_entity_id = public.active_company_id());');
 
@@ -78,6 +84,13 @@ create table public.silo_action_requests (id uuid primary key default gen_random
 grant select, insert, update on public.silo_action_requests to authenticated;
 create table public.silo_api_writes (id uuid primary key default gen_random_uuid(), company_entity_id uuid not null,
   grant_id uuid, user_id uuid not null, via text, kind text not null, target_id uuid, idempotency_key text);
+create table public.beacon_catalog_po_requests (request_id uuid primary key, company_entity_id uuid not null, actor_id uuid not null, fingerprint text);
+grant insert on public.beacon_catalog_po_requests to authenticated;
+create table public.po_headers (id uuid primary key, company_entity_id uuid not null, po_name text, expected_arrival_date date);
+grant select, update on public.po_headers to authenticated;
+create table public.launch_calendar (id uuid primary key, company_entity_id uuid not null, title text, launch_date date, status text, archived_at timestamptz, archived_by uuid);
+grant select, update on public.launch_calendar to authenticated;
+create function public.po_builder_can_write() returns boolean language sql stable as $$ select true $$;
 create table public.beacon_field_receipts (id uuid primary key default gen_random_uuid(), company_entity_id uuid not null,
   actor_id uuid not null, operation text not null);
 grant select, insert on public.beacon_field_receipts to authenticated;
@@ -86,7 +99,7 @@ insert into public.profiles values ('${OWNER}', null), ('${OPS}', 'Operations'),
 insert into public.entity_memberships (entity_id, user_id, role) values
   ('${CO}', '${OWNER}', 'owner_admin'), ('${CO}', '${OPS}', 'member'), ('${CO}', '${MKT}', 'member'), ('${CO}', '${ADM}', 'admin'),
   ('${CO2}', '${OPS}', 'owner_admin');
-insert into public.silo_action_capabilities values ('set_po_status', 'Purchasing'), ('draft_po', 'Purchasing'), ('set_po_arrival', 'Purchasing'),
+insert into public.silo_action_capabilities values ('set_po_status', 'Purchasing'), ('draft_po', 'Purchasing'), ('set_po_arrival', 'Purchasing'), ('archive_launch', 'Launch'),
   ('field_task_due_date', 'Tasks'), ('set_task_stage', 'Tasks');
 `);
 
@@ -94,7 +107,7 @@ const apply = async () => { await asOwner(); for (const s of splitSqlStatements(
 const offFor = async (uid, co = CO) => { await as(uid, co); return (await all('select * from public.silo_operation_off_for_me() order by 1')).map((r) => Object.values(r)[0]); };
 const raise = async (uid, capability, co = CO) => { await as(uid, co);
   return refused('insert into public.silo_action_requests (company_entity_id, capability, requested_by) values ($1, $2, $3)', [co, capability, uid]); };
-const reset = async () => { await asOwner(); await db.exec('delete from public.silo_operation_switches; delete from public.silo_action_requests; delete from public.beacon_field_receipts; delete from public.silo_api_writes;'); };
+const reset = async () => { await asOwner(); await db.exec('delete from public.silo_operation_switches; delete from public.silo_action_requests; delete from public.beacon_field_receipts; delete from public.silo_api_writes; delete from public.beacon_catalog_po_requests;'); };
 const addSwitch = async (cols) => { await as(OWNER);
   const keys = Object.keys(cols); await db.query(`insert into public.silo_operation_switches (company_entity_id, ${keys.join(', ')}) values ($1, ${keys.map((_, i) => '$' + (i + 2)).join(', ')})`, [CO, ...Object.values(cols)]); };
 
@@ -162,6 +175,28 @@ test('the browser save re-checks one action for the caller', async () => {
   assert.equal((await all("select public.silo_operation_on_for_me('draft_po') ok"))[0].ok, true);
   await as(MKT);
   assert.equal((await all("select public.silo_operation_on_for_me('set_po_arrival') ok"))[0].ok, true);
+});
+
+test("the canvas's own saves are refused in the transaction that writes", async () => {
+  await reset();
+  await asOwner();
+  const PO = 'dddddddd-0000-4000-8000-000000000001';
+  const LA = 'dddddddd-0000-4000-8000-000000000002';
+  await db.exec("delete from public.po_headers; delete from public.launch_calendar");
+  await db.query("insert into public.po_headers values ($1, $2, 'PO-1', '2027-01-08')", [PO, CO]);
+  await db.query("insert into public.launch_calendar (id, company_entity_id, title, status) values ($1, $2, 'Drop', 'planned')", [LA, CO]);
+  await addSwitch({ suite: 'Purchasing', department: 'Operations' });
+  await addSwitch({ capability: 'archive_launch', department: 'Operations' });
+  await as(OPS);
+  assert.match(await refused("insert into public.beacon_catalog_po_requests values (gen_random_uuid(), $1, $2, 'x')", [CO, OPS]), /turned off for you/, 'PO draft');
+  assert.match(await refused("select public.beacon_save_po_arrival($1, '2027-01-08', '2027-01-12')", [PO]), /turned off for you/, 'arrival');
+  assert.match(await refused("select public.beacon_save_launch_archive($1, true, now(), 'Drop', null, 'planned', null)", [LA]), /turned off for you/, 'archive');
+  await as(MKT);
+  assert.equal(await refused("insert into public.beacon_catalog_po_requests values (gen_random_uuid(), $1, $2, 'x')", [CO, MKT]), false);
+  assert.equal((await all("select public.beacon_save_po_arrival($1, '2027-01-08', '2027-01-12') r", [PO]))[0].r.expected_arrival_date, '2027-01-12');
+  assert.equal((await all("select public.beacon_save_po_arrival($1, '2027-01-08', '2027-01-20') r", [PO]))[0].r, null, 'a stale reviewed date writes nothing');
+  assert.equal((await all("select public.beacon_save_launch_archive($1, true, now(), 'Drop', null, 'planned', null) r", [LA]))[0].r.id, LA);
+  assert.equal((await all("select public.beacon_save_launch_archive($1, false, null, 'Other', null, 'planned', now()) r", [LA]))[0].r, null, 'a changed launch writes nothing');
 });
 
 test('a switch stays in its own workspace', async () => {

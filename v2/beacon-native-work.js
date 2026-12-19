@@ -366,15 +366,16 @@
     if (draft?.id === 'reviewed_native_field' && typeof draft.intent?.id === 'string') return 'field_' + draft.intent.id;
     return CAPABILITY[draft?.id] || null;
   }
-  // true unless the workspace switched this action off for the caller. A
-  // failed read is not a switch: the save itself re-checks.
+  // true only when the workspace has not switched this action off for the
+  // caller. A failed read opens nothing (SILO answers instead); each save
+  // checks again in the transaction that writes.
   async function switchedOn(db, draft) {
     const capability = capabilityOf(draft);
-    if (!capability || !db?.rpc) return true;
+    if (!capability) return true;
     try {
       const r = await db.rpc('silo_operation_on_for_me', { p_capability: capability });
-      return r?.error ? true : r?.data !== false;
-    } catch { return true; }
+      return !r?.error && r?.data === true;
+    } catch { return false; }
   }
 
   global.SiloBeaconNativeWork = Object.freeze({ match, prepare, fromServerSkill, mount, capabilityOf, switchedOn });

@@ -137,6 +137,99 @@ create trigger silo_api_write_switch_check
   before insert on public.silo_api_writes
   for each row execute function public.silo_api_write_switch_check();
 
+-- The canvas's own saves check the switch IN the transaction that writes
+-- (review of #1870, cycle 2), so a switch added after a review opened still
+-- holds. Page editing on PO Builder / Launch Calendar is not touched.
+
+-- PO drafts: every canvas draft (beacon_save_catalog_po_draft and
+-- beacon_save_po_draft_lines) records its request here in the same
+-- transaction as the PO, so refusing this row refuses the draft.
+create or replace function public.beacon_po_request_switch_check()
+returns trigger
+language plpgsql
+security definer
+set search_path = ''
+as $fn$
+begin
+  if public.silo_operation_switched_off(new.actor_id, new.company_entity_id, 'draft_po') then
+    raise exception 'This action is turned off for you in this workspace.' using errcode = '42501';
+  end if;
+  return new;
+end
+$fn$;
+revoke all on function public.beacon_po_request_switch_check() from public, anon, authenticated;
+drop trigger if exists beacon_po_request_switch_check on public.beacon_catalog_po_requests;
+create trigger beacon_po_request_switch_check
+  before insert on public.beacon_catalog_po_requests
+  for each row execute function public.beacon_po_request_switch_check();
+
+-- PO arrival date (v2/beacon-po-arrival.js): compare-and-set on the reviewed
+-- date, as the person (INVOKER, so their RLS decides), only while it is on.
+create or replace function public.beacon_save_po_arrival(p_po uuid, p_from date, p_to date)
+returns jsonb
+language plpgsql
+security invoker
+set search_path = ''
+as $fn$
+declare
+  v_row jsonb;
+begin
+  if auth.uid() is null or public.active_company_id() is null then
+    raise exception 'Sign in to a workspace first' using errcode = '42501';
+  end if;
+  if not public.silo_operation_on_for_me('set_po_arrival') then
+    raise exception 'This action is turned off for you in this workspace.' using errcode = '42501';
+  end if;
+  if not coalesce(public.po_builder_can_write(), false) then
+    raise exception 'Purchasing access in this company is required' using errcode = '42501';
+  end if;
+  if p_po is null or p_to is null or p_to is not distinct from p_from then
+    raise exception 'Review a different valid arrival date for the selected PO' using errcode = '22023';
+  end if;
+  update public.po_headers h set expected_arrival_date = p_to
+   where h.id = p_po and h.company_entity_id = public.active_company_id()
+     and h.expected_arrival_date is not distinct from p_from
+  returning jsonb_build_object('id', h.id, 'po_name', h.po_name, 'expected_arrival_date', h.expected_arrival_date) into v_row;
+  return v_row;
+end
+$fn$;
+revoke all on function public.beacon_save_po_arrival(uuid, date, date) from public, anon;
+grant execute on function public.beacon_save_po_arrival(uuid, date, date) to authenticated;
+
+-- Launch archive / restore (v2/beacon-launch-archive.mjs): the same exact
+-- compare-and-set on every reviewed column, as the person, only while on.
+create or replace function public.beacon_save_launch_archive(
+  p_launch uuid, p_archive boolean, p_at timestamptz,
+  p_title text, p_launch_date date, p_status text, p_archived_at timestamptz)
+returns jsonb
+language plpgsql
+security invoker
+set search_path = ''
+as $fn$
+declare
+  v_row jsonb;
+begin
+  if auth.uid() is null or public.active_company_id() is null then
+    raise exception 'Sign in to a workspace first' using errcode = '42501';
+  end if;
+  if not public.silo_operation_on_for_me('archive_launch') then
+    raise exception 'This action is turned off for you in this workspace.' using errcode = '42501';
+  end if;
+  if p_launch is null or p_archive is null or (p_archive and p_at is null) then
+    raise exception 'Review an exact launch and choose a different archive state' using errcode = '22023';
+  end if;
+  update public.launch_calendar l set archived_at = case when p_archive then p_at end
+   where l.id = p_launch and l.company_entity_id = public.active_company_id()
+     and l.title is not distinct from p_title and l.launch_date is not distinct from p_launch_date
+     and l.status is not distinct from p_status and l.archived_at is not distinct from p_archived_at
+  returning jsonb_build_object('id', l.id, 'company_entity_id', l.company_entity_id, 'title', l.title,
+    'launch_date', l.launch_date, 'status', l.status, 'archived_at', l.archived_at, 'archived_by', l.archived_by) into v_row;
+  return v_row;
+end
+$fn$;
+revoke all on function public.beacon_save_launch_archive(uuid, boolean, timestamptz, text, date, text, timestamptz) from public, anon;
+grant execute on function public.beacon_save_launch_archive(uuid, boolean, timestamptz, text, date, text, timestamptz) to authenticated;
+
 -- Cards: none raised, none approved, for an action that is off for that person.
 create or replace function public.silo_action_request_switch_check()
 returns trigger

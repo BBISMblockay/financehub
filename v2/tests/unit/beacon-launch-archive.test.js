@@ -28,7 +28,13 @@ function fixture({ switchedOff = false, result = archived, profileCompany = comp
     single: async () => ({ data: { is_active: true, active_company_id: queriedProfile++ ? profileAfter : profileCompany } }),
   };
   return { ctx: { db: { auth: { getUser: async () => ({ data: { user: { id: 'actor' } } }) },
-    rpc: async (name, args) => (name === 'silo_operation_on_for_me' && args?.p_capability === 'archive_launch' ? { data: !switchedOff } : { data: null }),
+    rpc: async (name, args) => {
+      if (name !== 'beacon_save_launch_archive') return { data: null };
+      calls.push(['rpc', args]);
+      if (switchedOff) return { data: null, error: { message: 'This action is turned off for you in this workspace.' } };
+      if (throwWrite) throw Error('connection interrupted');
+      return { data: result, error: writeError };
+    },
     from: table => { calls.push(['from', table]); return q; } }, companyId, userId: 'actor' }, calls };
 }
 
@@ -45,14 +51,11 @@ test('reviewed archive and restore use one native field, exact compare-and-set, 
   const { saveReviewedLaunchArchive } = await import('../../beacon-launch-archive.mjs');
   const before = fixture();
   assert.equal((await saveReviewedLaunchArchive({ ctx: before.ctx, launch, archive: true, reviewed: true, now })).archived, true);
-  assert.deepEqual(before.calls.slice(3, 10), [
-    ['update', { archived_at: '2026-12-18T13:00:00.000Z' }],
-    ['eq', 'id', launchId], ['eq', 'company_entity_id', companyId], ['eq', 'title', launch.title],
-    ['is', 'launch_date', null], ['eq', 'status', 'planned'], ['is', 'archived_at', null],
-  ]);
+  assert.deepEqual(before.calls.find(c => c[0] === 'rpc')[1], { p_launch: launchId, p_archive: true, p_at: '2026-12-18T13:00:00.000Z',
+    p_title: launch.title, p_launch_date: null, p_status: 'planned', p_archived_at: null }, 'every reviewed column is compared in the save');
   const restore = fixture({ result: { ...launch, archived_by: null } });
   assert.equal((await saveReviewedLaunchArchive({ ctx: restore.ctx, launch: archived, archive: false, reviewed: true, now })).archived, false);
-  assert.ok(restore.calls.some(x => x[1] === 'archived_at' && x[2] === archived.archived_at));
+  assert.equal(restore.calls.find(c => c[0] === 'rpc')[1].p_archived_at, archived.archived_at);
 });
 
 test('absent approval, stale state, and workspace mismatch are never success', async () => {
@@ -60,7 +63,7 @@ test('absent approval, stale state, and workspace mismatch are never success', a
   for (const [opts, reviewed] of [[{}, false], [{ profileCompany: foreign }, true]]) {
     const { ctx, calls } = fixture(opts);
     await assert.rejects(saveReviewedLaunchArchive({ ctx, launch, archive: true, reviewed, now }));
-    assert.equal(calls.some(x => x[0] === 'update'), false);
+    assert.equal(calls.some(x => x[0] === 'rpc'), false);
   }
   for (const result of [null, { ...archived, archived_by: 'other user' }, { ...archived, company_entity_id: foreign }]) {
     const { ctx } = fixture({ result });
@@ -84,7 +87,7 @@ test('lost or unverified responses freeze the review; an in-flight workspace swi
     const { ctx, calls } = fixture(config);
     await assert.rejects(saveReviewedLaunchArchive({ ctx, launch, archive: true, reviewed: true, now }),
       e => e.reopenRequired === true && message.test(e.message) && !e.message.includes(launchId));
-    assert.equal(calls.filter(([call]) => call === 'update').length, 1);
+    assert.equal(calls.filter(([call]) => call === 'rpc').length, 1);
     assert.equal(calls.filter(([call, table]) => call === 'from' && table === 'profiles').length, 2);
   }
 });
@@ -111,9 +114,8 @@ test('check saved status reads only the original record and suppresses it if wor
   assert.ok(!drifted.calls.some(c => c[0] === 'update'));
 });
 
-test('an archive switched off for this person since review is refused before anything is written', async () => {
+test('an archive switched off for this person is refused by the save itself', async () => {
   const { saveReviewedLaunchArchive } = await import('../../beacon-launch-archive.mjs');
   const off = fixture({ switchedOff: true });
   await assert.rejects(saveReviewedLaunchArchive({ ctx: off.ctx, launch, archive: true, reviewed: true, now }), /turned off for you/);
-  assert.equal(off.calls.some(c => c[0] === 'update'), false, 'no update ran');
 });

@@ -76,39 +76,26 @@ test('PO save: lines checked before a request is spent, one native call, cost ma
   assert.equal(calls[0][1].p_request_id, id);
 });
 
-test('arrival change is scoped and compares the old date; stale result is not success', async () => {
+test('arrival change is one save that compares the old date; stale result or a switch is not success', async () => {
   const { saveReviewedArrival } = await import('../../beacon-po-arrival.js');
-  const filters = [];
-  const db = {
+  const calls = [];
+  const fake = (answer) => ({
     auth: { getUser: async () => ({ data: { user: { id:'actor' } } }) },
-    rpc: async () => ({ data: true }),
-    from(name) {
-      const q = { select: () => q, update: v => { filters.push([name, v]); return q; },
-        eq: (k,v) => { if (name === 'po_headers') filters.push([k,v]); return q; },
-        single: async () => ({ data: { active_company_id:'co', is_active:true } }), maybeSingle: async () => ({ data: null }) };
+    rpc: async (name, args) => { calls.push([name, args]); return name === 'beacon_save_po_arrival' ? answer : { data: true }; },
+    from() {
+      const q = { select: () => q, update: () => { throw Error('no direct update'); }, eq: () => q,
+        single: async () => ({ data: { active_company_id:'co', is_active:true } }) };
       return q;
     },
-  };
-  await assert.rejects(saveReviewedArrival({ db, companyId:'co', userId:'actor', reviewed: true,
-    po: {id:'po-id', company_entity_id:'co', expected_arrival_date:'2027-01-08'}, next:'2027-01-12' }), /changed/);
-  assert.deepEqual(filters, [['po_headers',{expected_arrival_date:'2027-01-12'}], ['id','po-id'], ['company_entity_id','co'], ['expected_arrival_date','2027-01-08']]);
-});
-
-test('an arrival change switched off for this person since review is refused before anything is written', async () => {
-  const { saveReviewedArrival } = await import('../../beacon-po-arrival.js');
-  const writes = [];
-  const db = {
-    auth: { getUser: async () => ({ data: { user: { id:'actor' } } }) },
-    rpc: async (name, args) => ({ data: name === 'silo_operation_on_for_me' ? !(args?.p_capability === 'set_po_arrival') : true }),
-    from(name) {
-      const q = { select: () => q, update: v => { writes.push([name, v]); return q; }, eq: () => q, is: () => q,
-        single: async () => ({ data: { active_company_id:'co', is_active:true } }), maybeSingle: async () => ({ data: null }) };
-      return q;
-    },
-  };
-  await assert.rejects(saveReviewedArrival({ db, companyId:'co', userId:'actor', reviewed: true,
-    po: {id:'po-id', company_entity_id:'co', expected_arrival_date:'2027-01-08'}, next:'2027-01-12' }), /turned off for you/);
-  assert.deepEqual(writes, [], 'no update ran');
+  });
+  const po = {id:'po-id', company_entity_id:'co', expected_arrival_date:'2027-01-08'};
+  await assert.rejects(saveReviewedArrival({ db: fake({ data: null }), companyId:'co', userId:'actor', reviewed: true, po, next:'2027-01-12' }), /changed/);
+  assert.deepEqual(calls.find(c => c[0] === 'beacon_save_po_arrival')[1], { p_po:'po-id', p_from:'2027-01-08', p_to:'2027-01-12' });
+  await assert.rejects(saveReviewedArrival({ db: fake({ data: null, error: { message: 'This action is turned off for you in this workspace.' } }),
+    companyId:'co', userId:'actor', reviewed: true, po, next:'2027-01-12' }), /turned off for you/);
+  const ok = await saveReviewedArrival({ db: fake({ data: { id:'po-id', po_name:'PO-1', expected_arrival_date:'2027-01-12' } }),
+    companyId:'co', userId:'actor', reviewed: true, po, next:'2027-01-12' });
+  assert.equal(ok.expected_arrival_date, '2027-01-12');
 });
 
 test('a canvas review names the catalog action its switch closes', () => {
@@ -118,6 +105,17 @@ test('a canvas review names the catalog action its switch closes', () => {
   assert.equal(nw.capabilityOf({ id: 'po_expected_arrival' }), 'set_po_arrival');
   assert.equal(nw.capabilityOf({ id: 'launch_archive_review' }), 'archive_launch');
   assert.equal(nw.capabilityOf({ id: 'reviewed_native_field', intent: { id: 'task_due_date' } }), 'field_task_due_date');
+});
+
+test('a review whose switch cannot be read does not open', async () => {
+  const window = {};
+  vm.runInNewContext(readFileSync(join(__dirname, '../../beacon-native-work.js'), 'utf8'), { window });
+  const nw = window.SiloBeaconNativeWork;
+  const draft = { id: 'po_expected_arrival' };
+  assert.equal(await nw.switchedOn({ rpc: async () => ({ data: true }) }, draft), true);
+  assert.equal(await nw.switchedOn({ rpc: async () => ({ data: false }) }, draft), false);
+  assert.equal(await nw.switchedOn({ rpc: async () => ({ error: { message: 'x' } }) }, draft), false, 'an error is not on');
+  assert.equal(await nw.switchedOn({ rpc: async () => { throw Error('down'); } }, draft), false, 'a dropped read is not on');
 });
 
 test('source intake finds an existing record first and omits documents already attached', async () => {

@@ -4221,7 +4221,7 @@ jobs:
       - name: Execute operation switch regressions
         run: |
           node --test scripts/tests/silo-operation-switches-database.test.mjs
-          for m in noinsertcheck noapprovecheck noreceiptcheck anydepartment anyrole anycompany anyonesets noapicheck noonforme; do
+          for m in noinsertcheck noapprovecheck noreceiptcheck anydepartment anyrole anycompany anyonesets noapicheck noonforme nopocheck noarrivalcheck noarchivecheck; do
             out="$(SILO_OPERATION_SWITCHES_MUTATION="$m" node --test scripts/tests/silo-operation-switches-database.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then echo "::error::mutation $m did not fail the switches suite"; exit 1; fi
             if printf '%s' "$out" | grep -q 'could not find its target'; then echo "::error::mutation $m no longer matches the source"; exit 1; fi
