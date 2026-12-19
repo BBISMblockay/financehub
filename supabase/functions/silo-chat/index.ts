@@ -2259,7 +2259,12 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       beacon: nativeProposalRequested,
       enabled: actionsEnabled === true && !!companyAtStart.companyId,
       question,
-      capabilities: capabilityRows,
+      // Only rows the caller's catalog says they may do now (a viewer may do
+      // none): the same allowed the review selector and the skills list read.
+      // No catalog read means no offer -- fail closed (review of #1868).
+      capabilities: (capabilityRows ?? []).filter((row: { capability?: unknown }) =>
+        (nativeSkillRows as Array<{ capability?: unknown, allowed?: unknown }>)
+          .some((op) => op?.capability === row?.capability && op?.allowed === true)),
     });
     // Clone on this path before appending: conceptTools/baseTools can alias the
     // imported singleton and must never leak a native tool into the next request.
