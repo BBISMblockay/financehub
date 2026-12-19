@@ -4758,6 +4758,28 @@ await test('Beacon natural requests open caller-allowed typed reviews and settle
     eq(client.__state.updates.length,0,'no native writes');
   }
 });
+await test('Beacon opens a review after SILO looks the record up, never after an outside read', async () => {
+  const LOOKUP = "select id, title, due_date from launch_tasks where title ilike '%supply review%'";
+  const looked = installModel([
+    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu-q', name: 'run_sql', input: { query: LOOKUP } }] },
+    nativeSkillRound({ skill: 'task_due_date', name: 'Supply Review', value: '2027-01-20' }),
+  ]);
+  const a = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'push supply review to 2027-01-20' }] },
+    { operationRows: CANVAS_SKILLS, rpcResults: [[{ id: 't1', title: 'Supply Review', due_date: '2027-01-13' }]] });
+  eq(looked.sent.length, 2, 'one look-up, then the review');
+  eq(a.json.canvas_native_skill, { id: 'reviewed_native_field', intent: { id: 'task_due_date', name: 'Supply Review', value: '2027-01-20' } },
+    'a review after SILO read its own data opens');
+  eq(a.client.__state.updates.length, 0, 'nothing saved');
+  const outside = installModel([
+    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu-c', name: 'call_connected_tool', input: { connection_id: 'x', tool: 'read', arguments: {} } }] },
+    nativeSkillRound({ skill: 'task_due_date', name: 'Supply Review', value: '2027-01-20' }),
+    say('No change was made.'),
+  ]);
+  const b = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'push supply review to 2027-01-20' }] },
+    { operationRows: CANVAS_SKILLS });
+  eq(b.json.canvas_native_skill, undefined, 'a review after an outside read is refused');
+  assert(outside.sent.length >= 3, 'the refused selector was answered, not taken');
+});
 await test('Beacon catalog and renderer both have to allow a model-proposed skill', async () => {
   const model=installModel([
     nativeSkillRound({skill:'marketing_item_notes'}),say('No change was made.'),
