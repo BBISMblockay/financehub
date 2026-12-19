@@ -21,8 +21,9 @@ test('compound Beacon asks discover only live declared operations, not email, cr
   assert.equal(nativeRecordProposalTool({ ...opts, beacon: false }), null);
   assert.equal(nativeRecordProposalTool({ ...opts, enabled: false }), null);
   assert.equal(nativeRecordProposalTool({ ...opts, capabilities: [{ capability: 'set_investment_type', active: true, needs_connection: false }] }), null);
-  assert.equal(nativeRecordProposalTool({ ...opts, question: "Don't move that PO" }), null);
-  assert.equal(nativeRecordProposalTool({ ...opts, question: 'How would I move that PO?' }), null);
+  // Wording no longer removes the tool: "move it, but don't email" kept losing it.
+  assert.ok(nativeRecordProposalTool({ ...opts, question: "Move PO-114 to Shipped but don't email the factory" }));
+  assert.ok(nativeRecordProposalTool({ ...opts, question: 'How would I move that PO?' }));
   assert.equal(wantsNativeRecordProposal('Review this PO without changing status.'), false);
   assert.equal(wantsNativeRecordProposal('can you mark this task as complete?'), true);
 });

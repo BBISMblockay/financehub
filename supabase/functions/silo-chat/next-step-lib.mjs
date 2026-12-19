@@ -238,7 +238,7 @@ export const WORDING_WHOLE_MAX = 400;
 export const WORDING_LEAD = 240;
 
 export const OUTCOME_STATES = ['answered', 'report', 'card', 'choice', 'fix', 'dead_end'];
-export const DEAD_END_REASONS = ['needs_sign_in', 'tool_error', 'asked_for_id', 'go_elsewhere', 'cannot_do'];
+export const DEAD_END_REASONS = ['needs_sign_in', 'tool_error', 'asked_for_id', 'go_elsewhere', 'cannot_do', 'refused_with_evidence'];
 
 /**
  * One of six states for a finished answer, from what the request DID plus, for
@@ -265,10 +265,22 @@ export function classifyOutcome({
   if (proposedActions > 0) return { state: 'card', reason: 'proposed' };
   if (choice) return { state: 'choice', reason: 'needs_pick' };
   if (fix) return { state: 'fix', reason: 'one_press' };
-  if (reportsUsed > 0) return { state: 'report', reason: 'silo_report' };
-  if (successfulQueries > 0 || (connectedReads?.ok || 0) > 0) return { state: 'answered', reason: 'evidence' };
-
   const text = String(answer || '');
+  const verdict = text.length <= WORDING_WHOLE_MAX ? text : text.slice(0, WORDING_LEAD);
+  // EVIDENCE DOES NOT EXCUSE A REFUSAL THAT LEADS. Live 2026-12-18: "Here's the
+  // data behind all four panels ... (I can't create the dashboard itself from
+  // here, just the data)" was logged as a report, so the scoreboard never saw
+  // the ask it turned away. Figures behind it, but the OPENING hands the work
+  // back: that is a dead end. A limit mentioned further down stays an answer.
+  // Only the FIRST sentence counts here: an evidenced answer that opens with
+  // its figures and declines a side request later is still an answer.
+  const opening = (text.slice(0, WORDING_LEAD).match(/^[\s\S]*?(?:[.!?](?=\s|$)|\n|$)/) || [''])[0];
+  const ledByRefusal = GO_ELSEWHERE.test(opening) || REFUSAL.test(opening);
+  if (reportsUsed > 0) return ledByRefusal ? { state: 'dead_end', reason: 'refused_with_evidence' } : { state: 'report', reason: 'silo_report' };
+  if (successfulQueries > 0 || (connectedReads?.ok || 0) > 0) {
+    return ledByRefusal ? { state: 'dead_end', reason: 'refused_with_evidence' } : { state: 'answered', reason: 'evidence' };
+  }
+
   const failure = lastToolFailure && typeof lastToolFailure === 'object' ? lastToolFailure : null;
   const tool = failure?.tool ? { tool: String(failure.tool).slice(0, 120) } : {};
   const error = failure?.error ? { error: String(failure.error).slice(0, 500) } : {};
@@ -284,7 +296,6 @@ export function classifyOutcome({
   // as a dead end and printed "Reported to SILO." under a good answer. So the
   // wording is read only where an answer says what it is: the whole of a
   // short one, or the opening of a long one.
-  const verdict = text.length <= WORDING_WHOLE_MAX ? text : text.slice(0, WORDING_LEAD);
   if (GO_ELSEWHERE.test(verdict)) return { state: 'dead_end', reason: 'go_elsewhere' };
   if (REFUSAL.test(verdict)) return { state: 'dead_end', reason: 'cannot_do' };
   // Nothing was looked up and nothing was refused: a greeting, an explanation

@@ -1,0 +1,75 @@
+# Beacon scenario bank: asks the real silo-chat every scenario in
+# scripts/beacon-bank/scenarios.mjs as signed-in role users of ONE workspace
+# and scores what the canvas offered (finished / handed over / dead end /
+# wrong). Nothing is pressed.
+#
+# By hand only. The workspace must carry entities.meta.scenario_bank =
+# 'allowed', or the runner stops before asking anything. `provision` creates
+# the role users and `seed` writes the synthetic BANK- records; both are off
+# unless chosen.
+name: Beacon scenario bank
+
+on:
+  workflow_dispatch:
+    inputs:
+      company:
+        description: Workspace id (must allow the bank)
+        required: true
+      only:
+        description: 'Scenario ids or letters, comma separated (blank = all)'
+        required: false
+        default: ''
+      phrasings:
+        description: 'clear,paraphrase,incomplete (blank = all)'
+        required: false
+        default: ''
+      seed:
+        description: Write or reset the BANK- records first
+        type: boolean
+        default: false
+      provision:
+        description: Create the role users if missing
+        type: boolean
+        default: false
+      email_domain:
+        description: Domain for the role users' addresses (needed with provision)
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  bank:
+    runs-on: ubuntu-latest
+    environment: sync
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - name: Run the bank
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          COMPANY: ${{ inputs.company }}
+          ONLY: ${{ inputs.only }}
+          PHRASINGS: ${{ inputs.phrasings }}
+          SEED: ${{ inputs.seed }}
+          PROVISION: ${{ inputs.provision }}
+          EMAIL_DOMAIN: ${{ inputs.email_domain }}
+        run: |
+          args=(--company "$COMPANY" --out beacon-bank.json)
+          [ -n "$ONLY" ] && args+=(--only "$ONLY")
+          [ -n "$PHRASINGS" ] && args+=(--phrasings "$PHRASINGS")
+          [ "$SEED" = "true" ] && args+=(--seed)
+          [ "$PROVISION" = "true" ] && args+=(--provision --email-domain "$EMAIL_DOMAIN")
+          node scripts/beacon-bank/run.mjs "${args[@]}"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: beacon-bank
+          path: beacon-bank.json
+          if-no-files-found: ignore

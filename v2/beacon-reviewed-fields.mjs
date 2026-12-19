@@ -258,8 +258,17 @@ export async function saveReviewedField(ctx, review, nextValue, approved) {
         (key==='completed_at' && patch[key] !== null ? !r.data[key] || Date.parse(r.data[key])!==Date.parse(patch[key]) : r.data[key]!==patch[key]))) {
     throw Error('SILO returned an unverified result. The change may have saved; check the record before retrying.');
   }
+  // The receipt is read back by the database as this person; a refused or
+  // failed receipt never undoes or hides a verified save.
+  let receiptId=null;
+  try {
+    const text=v => v==null ? null : String(v);
+    const rec=await ctx.db.rpc('beacon_record_field_receipt', { p_operation:review.operation, p_table:cap.table, p_id:r.data.id,
+      p_field:cap.column, p_name:r.data[cap.labelColumn], p_was:text(review.before), p_becomes:text(r.data[cap.column]) });
+    if (!rec?.error && typeof rec?.data === 'string') receiptId=rec.data;
+  } catch (_) { receiptId=null; }
   return Object.freeze({ native:cap.source, name:r.data[cap.labelColumn], id:r.data.id, operation:review.operation,
-    before:review.before, after:r.data[cap.column], field:cap.label });
+    before:review.before, after:r.data[cap.column], field:cap.label, receipt:receiptId });
 }
 
 export function mountReviewedField(root, intent, ctx) {

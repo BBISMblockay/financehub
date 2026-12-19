@@ -43,6 +43,14 @@ const SET_PO_STATUS = {
   needs_connection: false,
   record_write: { ask: 'Set the step to', column: 'status', names: ['po', 'purchase order'], find_by: 'po_name', options_from: { table: 'po_status_options', value_column: 'status_name' } },
 };
+// A typed row (20261219040000): a date with no list of values.
+const SET_PO_ARRIVAL = {
+  capability: 'set_po_expected_arrival',
+  noun: 'purchase order',
+  target_table: 'po_headers',
+  needs_connection: false,
+  record_write: { ask: 'Expected arrival', column: 'expected_arrival_date', names: ['po arrival'], find_by: 'po_name', value_type: 'date' },
+};
 const CALL_TOOL = {
   capability: 'call_connected_tool',
   noun: 'tool call',
@@ -93,6 +101,8 @@ function clients({
   // A database the dialect migration has not reached: the two columns do not
   // exist, so naming either is an error, exactly as PostgREST answers.
   dialectColumnMissing = false,
+  // What silo_action_record_write_value_ok answers for a typed row.
+  valueOk = (v) => /^\d{4}-\d{2}-\d{2}$/.test(v),
 } = {}) {
   const calls = [];
   const inserted = [];
@@ -125,6 +135,7 @@ function clients({
       if (name === 'silo_actions_enabled') return { data: true, error: null };
       if (name === 'silo_action_approve') return { data: { status: 'approved' }, error: null };
       if (name === 'silo_action_record_write_options') return { data: options, error: null };
+      if (name === 'silo_action_record_write_value_ok') return { data: valueOk(args.p_value), error: null };
       if (name === 'silo_action_apply_record_write') return { data: applyResult, error: applyError };
       if (name === 'silo_action_run_start') return { data: { run_id: RUN, acquired: true }, error: null };
       if (name === 'silo_action_run_settle') return { data: { run_id: RUN }, error: null };
@@ -301,6 +312,33 @@ test('a chosen step becomes a card carrying the record, the column and both valu
   // The company of the RECORD, explicitly, so a workspace switch mid-request
   // is refused by the insert policy rather than stamped by the trigger.
   assert.equal(card.company_entity_id, COMPANY);
+});
+
+test('a typed row: a real date becomes a card with that date, checked by the database, with no list read', async () => {
+  const h = handler({ clients: { capabilities: [SET_PO_ARRIVAL, CALL_TOOL], records: [{ id: PO, po_name: 'PO-9', expected_arrival_date: '2026-12-20', company_entity_id: COMPANY }] } });
+  const out = await (await h.handle(draft({ capability: 'set_po_expected_arrival', target: 'PO-9', inputs: { value: '2026-12-25' } }))).json();
+  assert.equal(out.ok, true);
+  assert.equal(out.action.value, '2026-12-25');
+  const card = h.inserted.find(row => row.table === 'silo_action_requests').payload;
+  assert.equal(card.detail.field, 'expected_arrival_date');
+  assert.equal(card.detail.becomes, '2026-12-25');
+  assert.ok(h.calls.some(c => c.name === 'silo_action_record_write_value_ok' && c.args.p_value === '2026-12-25'));
+  assert.ok(!h.calls.some(c => c.name === 'silo_action_record_write_options'));
+});
+
+test('a typed row: a value that is not its type is refused and nothing is proposed', async () => {
+  const h = handler({ clients: { capabilities: [SET_PO_ARRIVAL, CALL_TOOL], records: [{ id: PO, po_name: 'PO-9', expected_arrival_date: '2026-12-20', company_entity_id: COMPANY }] } });
+  const res = await h.handle(draft({ capability: 'set_po_expected_arrival', target: 'PO-9', inputs: { value: 'next friday' } }));
+  assert.equal(res.status, 409);
+  assert.match((await res.json()).error, /not a date/);
+  assert.equal(h.inserted.length, 0);
+});
+
+test('a typed row with no value asks for one of its type', async () => {
+  const h = handler({ clients: { capabilities: [SET_PO_ARRIVAL, CALL_TOOL], records: [{ id: PO, po_name: 'PO-9', expected_arrival_date: '2026-12-20', company_entity_id: COMPANY }] } });
+  const out = await (await h.handle(draft({ capability: 'set_po_expected_arrival', target: 'PO-9' }))).json();
+  assert.equal(out.needs_input[0].kind, 'date');
+  assert.equal(h.inserted.length, 0);
 });
 
 test('a record already on that step is told so rather than proposed again', async () => {

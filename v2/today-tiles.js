@@ -56,6 +56,73 @@
   }
   function against(col, of) { return period(col, of) || A().words(col); }
 
+  /* What a person reads for a stored word. A column name or a value written
+   * snake_case ("meta_ads", "claimed_roas") reads as words with a capital; a
+   * long run of digits is an id nobody named, so it says so instead of
+   * printing the id ("2944129761...") as though it were a channel. */
+  var SNAKE = /^[a-z0-9]+(?:_[a-z0-9]+)+$/;
+  var RAW_ID = /^\d{8,}$/;
+  function cap(t) { return t ? t.charAt(0).toUpperCase() + t.slice(1) : t; }
+  function heading(col) { return cap(A().words(col)); }
+  function display(v) {
+    if (typeof v === 'number') v = String(v);
+    if (typeof v !== 'string') return v;
+    var t = v.trim();
+    if (RAW_ID.test(t)) return 'Unnamed …' + t.slice(-4);
+    if (SNAKE.test(t)) return cap(t.replace(/_/g, ' '));
+    return v;
+  }
+  function tick(v) { var d = display(v); return A().labelOf(d); }
+
+  /* Many categories, or long names, cannot sit side by side under vertical
+   * bars without colliding. Those read as horizontal bars: the largest
+   * TOP_N, then the rest summed as "Other". */
+  var TOP_N = 8;
+  function sideways(ser) {
+    if (!ser || ser.compare) return false;
+    var long = ser.points.some(function (p) { return String(display(p.label) || '').length > 10; });
+    return ser.points.length > TOP_N || (ser.points.length > 4 && long);
+  }
+  function topN(ser) {
+    var pts = ser.points.slice().sort(function (a, b) { return (b.v || 0) - (a.v || 0); });
+    if (pts.length <= TOP_N) return pts;
+    var rest = pts.slice(TOP_N - 1).reduce(function (a, p) { return a + (p.v || 0); }, 0);
+    return pts.slice(0, TOP_N - 1).concat([{ label: 'Other', v: rest, c: null, other: true }]);
+  }
+
+  /* A figure that may be added up across rows. Rates, ratios, averages and
+   * per-unit figures may not: a total ROAS is not a number. */
+  var NOT_ADDITIVE = /(roas|rate|ratio|pct|percent|share|margin|avg|average|mean|median|per_|_per|price|cost_per|cpa|cpc|cpm|ctr|aov)/i;
+  function additive(col) { return !!col && !NOT_ADDITIVE.test(col); }
+
+  /* The KPI row when the answer named none (the signed-off layout is a KPI
+   * row, one main chart, one table): the main chart's total and its largest
+   * share, then the table's additive totals. Read from the rows on screen;
+   * nothing new is queried. */
+  function derivedKpis(main, tableX) {
+    var out = [];
+    if (main && main.rows && main.rows.length) {
+      var ser = series(main.rows, main.tile);
+      if (ser && additive(ser.value)) {
+        var total = ser.points.reduce(function (a, p) { return a + (p.v || 0); }, 0);
+        out.push({ title: 'Total ' + A().words(ser.value), text: show(total, ser.value, main.tile.format) });
+        if (main.tile.kind === 'bars' && total > 0 && ser.points.length > 1) {
+          var top = ser.points.reduce(function (a, p) { return (p.v || 0) > (a.v || 0) ? p : a; }, ser.points[0]);
+          out.push({ title: 'Largest: ' + display(top.label), text: Math.round((top.v || 0) / total * 1000) / 10 + '%' });
+        }
+      }
+    }
+    if (tableX && tableX.rows && tableX.rows.length > 1) {
+      cols(tableX.rows).forEach(function (c) {
+        if (out.length >= 4 || !additive(c) || A().num(tableX.rows[0][c]) === null) return;
+        if (out.some(function (k) { return k.col === c; })) return;
+        var sum = tableX.rows.reduce(function (a, r) { return a + (A().num(r[c]) || 0); }, 0);
+        out.push({ title: 'Total ' + A().words(c), text: show(sum, c), col: c });
+      });
+    }
+    return out.slice(0, 4);
+  }
+
   /* How a figure reads. format is the tile's own word; without one the
    * column's name decides, as the rest of Today does. */
   function show(v, col, format) {
@@ -151,7 +218,7 @@
     var every = Math.max(1, Math.ceil(n / Math.max(2, Math.floor((W - L) / 64))));
     ser.points.forEach(function (p, i) {
       var cx = L + slot * i + slot / 2;
-      if (i % every === 0) svg.appendChild(s('text', { x: cx.toFixed(1), y: H - 6, 'text-anchor': 'middle', class: 'tc-tile-tick' }, A().labelOf(p.label)));
+      if (i % every === 0) svg.appendChild(s('text', { x: cx.toFixed(1), y: H - 6, 'text-anchor': 'middle', class: 'tc-tile-tick' }, tick(p.label)));
     });
     if (tile.kind === 'bars') {
       var bw = Math.max(2, Math.min(18, slot * (ser.compare ? 0.36 : 0.6)));
@@ -161,7 +228,7 @@
           if (v === null) return;
           var top = y(Math.max(v, 0)), bot = v < 0 ? y(v) : base;
           var r = s('rect', { x: x.toFixed(1), y: Math.min(top, bot).toFixed(1), width: bw.toFixed(1), height: Math.max(0.5, Math.abs(bot - top)).toFixed(1), rx: 1.5, class: cls });
-          r.appendChild(s('title', {}, A().labelOf(p.label) + ': ' + show(v, ser.value, tile.format)));
+          r.appendChild(s('title', {}, display(p.label) + ': ' + show(v, ser.value, tile.format)));
           svg.appendChild(r);
         }
         if (ser.compare) { bar(p.c, cx - bw - 1, 'tc-tile-bar-c'); bar(p.v, cx + 1, period(ser.compare, ser.value) && p.c !== null && p.v < p.c ? 'tc-tile-bar tc-tile-bar--down' : 'tc-tile-bar'); }
@@ -174,6 +241,22 @@
         if (d.length > 1) svg.appendChild(s('polyline', { points: d.join(' '), class: k[1] }));
       });
     }
+    return svg;
+  }
+  function hbars(ser, tile, width) {
+    var pts = topN(ser), W = Math.max(240, Math.floor(width)), row = 20, L = Math.min(150, Math.floor(W * 0.32)), R = 64;
+    var H = pts.length * row + 4, max = pts.reduce(function (a, p) { return Math.max(a, p.v || 0); }, 0) || 1;
+    var svg = s('svg', { width: W, height: H, viewBox: '0 0 ' + W + ' ' + H, role: 'img', class: 'tc-tile-chart tc-tile-chart--h',
+      'aria-label': tile.title });
+    pts.forEach(function (p, i) {
+      var y = i * row + 2, w = Math.max(0.5, (Math.max(0, p.v || 0) / max) * (W - L - R));
+      var name = String(display(p.label) || '—');
+      svg.appendChild(s('text', { x: L - 6, y: y + 13, 'text-anchor': 'end', class: 'tc-tile-tick' }, name.length > 22 ? name.slice(0, 21) + '…' : name));
+      var r = s('rect', { x: L, y: y + 3, width: w.toFixed(1), height: row - 8, rx: 1.5, class: p.other ? 'tc-tile-bar-c' : 'tc-tile-bar' });
+      r.appendChild(s('title', {}, name + ': ' + show(p.v, ser.value, tile.format)));
+      svg.appendChild(r);
+      svg.appendChild(s('text', { x: (L + w + 4).toFixed(1), y: y + 13, class: 'tc-tile-tick' }, show(p.v, ser.value, tile.format)));
+    });
     return svg;
   }
   function legend(ser) {
@@ -190,12 +273,12 @@
     var cs = cols(rows).slice(0, 6);
     var t = el('table', 'bcn-table tc-tile-table');
     var hr = el('tr');
-    cs.forEach(function (c) { hr.appendChild(el('th', A().num(rows[0][c]) !== null ? 'tc-n' : null, A().words(c))); });
+    cs.forEach(function (c) { hr.appendChild(el('th', A().num(rows[0][c]) !== null ? 'tc-n' : null, heading(c))); });
     var th = el('thead'); th.appendChild(hr); t.appendChild(th);
     var tb = el('tbody');
     rows.slice(0, 12).forEach(function (r) {
       var tr = el('tr');
-      cs.forEach(function (c) { tr.appendChild(el('td', A().num(r[c]) !== null ? 'bcn-mono tc-n' : null, A().fmt(r[c], c))); });
+      cs.forEach(function (c) { tr.appendChild(el('td', A().num(r[c]) !== null ? 'bcn-mono tc-n' : null, A().num(r[c]) !== null ? A().fmt(r[c], c) : String(display(A().fmt(r[c], c))))); });
       tb.appendChild(tr);
     });
     t.appendChild(tb);
@@ -208,10 +291,18 @@
     var root = el('div', 'tc-tiles');
     root.setAttribute('data-canvas-tiles', '');
     var kpis = model.tiles.filter(function (x) { return x.tile.kind === 'kpi'; });
-    if (kpis.length) {
+    var charts = model.tiles.filter(function (x) { return x.tile.kind === 'line' || x.tile.kind === 'bars'; });
+    var tables = model.tiles.filter(function (x) { return x.tile.kind === 'table'; });
+    var readable = function (x) { return !x.error && x.rows && x.rows.length; };
+    // THE SIGNED-OFF LAYOUT: a KPI row, ONE main chart, then the table. A
+    // second chart sits beside the main one, narrow, never stacked under it.
+    var main = charts.filter(readable)[0] || charts[0] || null;
+    var side = charts.filter(function (x) { return x !== main; });
+    var made = kpis.length ? [] : derivedKpis(main && readable(main) ? main : null, tables.filter(readable)[0] || null);
+    var cards = kpis.length || made.length;
+    if (cards) {
       var row = el('div', 'tc-tiles-kpis');
-      row.style.gridTemplateColumns = 'repeat(' + kpis.length + ', minmax(0, 1fr))';
-      var each = Math.max(60, Math.floor((width - 8 * (kpis.length - 1)) / kpis.length) - 26);
+      row.style.gridTemplateColumns = 'repeat(' + cards + ', minmax(0, 1fr))';
       kpis.forEach(function (x) {
         var card = el('div', 'tc-tile tc-tile--kpi');
         card.setAttribute('data-tile', 'kpi');
@@ -222,27 +313,49 @@
         if (k.delta) card.appendChild(el('div', 'tc-tile-delta bcn-mono ' + (k.up ? 'tc-pos' : 'tc-neg'), k.delta));
         row.appendChild(card);
       });
+      made.forEach(function (k) {
+        var card = el('div', 'tc-tile tc-tile--kpi');
+        card.setAttribute('data-tile', 'kpi');
+        card.setAttribute('data-derived', '');
+        card.appendChild(el('div', 'tc-tile-name', cap(k.title)));
+        card.appendChild(el('div', 'tc-tile-kpi bcn-mono', k.text));
+        row.appendChild(card);
+      });
       root.appendChild(row);
     }
-    model.tiles.filter(function (x) { return x.tile.kind !== 'kpi'; }).forEach(function (x) {
+    function tileCard(x, w, compact) {
       var card = el('div', 'tc-tile');
       card.setAttribute('data-tile', x.tile.kind);
       var head = el('div', 'tc-tile-head');
       head.appendChild(el('span', 'tc-tile-name', x.tile.title));
       card.appendChild(head);
-      if (x.error) { card.appendChild(el('div', 'tc-muted', 'Not read: ' + x.error)); root.appendChild(card); return; }
-      if (!x.rows || !x.rows.length) { card.appendChild(el('div', 'tc-muted', 'No rows.')); root.appendChild(card); return; }
-      if (x.tile.kind === 'table') card.appendChild(table(x.rows, x.tile));
-      else {
-        var ser = series(x.rows, x.tile);
-        if (!ser) card.appendChild(table(x.rows, x.tile));
-        else {
-          var lg = legend(ser); if (lg) head.appendChild(lg);
-          card.appendChild(chart(ser, x.tile, width - 26));
-        }
+      if (x.error) { card.appendChild(el('div', 'tc-muted', 'Not read: ' + x.error)); return card; }
+      if (!x.rows || !x.rows.length) { card.appendChild(el('div', 'tc-muted', 'No rows.')); return card; }
+      if (x.tile.kind === 'table') { card.appendChild(table(x.rows, x.tile)); return card; }
+      var ser = series(x.rows, x.tile);
+      if (!ser) { card.appendChild(table(x.rows, x.tile)); return card; }
+      var lg = legend(ser); if (lg) head.appendChild(lg);
+      var flat = x.tile.kind === 'bars' && (compact || sideways(ser));
+      if (flat) card.setAttribute('data-orient', 'horizontal');
+      card.appendChild(flat ? hbars(ser, x.tile, w - 26) : chart(ser, x.tile, w - 26));
+      return card;
+    }
+    if (main) {
+      if (side.length && width >= 640) {
+        var band = el('div', 'tc-tiles-band');
+        var mainW = Math.floor((width - 8) * 0.64), sideW = width - 8 - mainW;
+        band.style.gridTemplateColumns = mainW + 'px ' + sideW + 'px';
+        band.appendChild(tileCard(main, mainW, false));
+        var col = el('div', 'tc-tiles-side');
+        side.forEach(function (x) { col.appendChild(tileCard(x, sideW, true)); });
+        band.appendChild(col);
+        root.appendChild(band);
+      } else {
+        root.appendChild(tileCard(main, width, false));
+        side.forEach(function (x) { root.appendChild(tileCard(x, width, true)); });
       }
-      root.appendChild(card);
-    });
+    }
+    tables.forEach(function (x) { root.appendChild(tileCard(x, width, false)); });
     return root;
   }
 
@@ -284,5 +397,5 @@
     return {};
   }
 
-  global.SiloTodayTiles = { against: against, period: period, draw: draw, kpi: kpi, series: series, axis: axis, show: show, widgetLayout: widgetLayout, widgetConfig: widgetConfig, visualType: function (k) { return VISUAL[k] || 'table'; } };
+  global.SiloTodayTiles = { display: display, heading: heading, sideways: sideways, topN: topN, derivedKpis: derivedKpis, against: against, period: period, draw: draw, kpi: kpi, series: series, axis: axis, show: show, widgetLayout: widgetLayout, widgetConfig: widgetConfig, visualType: function (k) { return VISUAL[k] || 'table'; } };
 })(typeof window !== 'undefined' ? window : globalThis);

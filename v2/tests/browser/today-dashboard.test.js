@@ -55,6 +55,14 @@ const MUTATIONS = {
   mondayone: ['/today-canvas.js', "      ...(a.tiles ? { query_indices:", "      ...(false ? { query_indices:"],
   // The picture is the last clean statement whatever it is.
   probepicture: ['/today-ask.js', "        if (q && !isDiagnostic(q) && (pass === 1 || !isProbe(q))) return q;", "        if (q) return q;"],
+  // Blake's 2026-12-19 test: two charts stacked, no KPI row, 11 channels as
+  // colliding vertical bars, an id as a channel, snake_case names.
+  stackcharts: ['/today-tiles.js', "      if (side.length && width >= 640) {", "      if (false) {"],
+  nokpirow: ['/today-tiles.js', "    var made = kpis.length ? [] : derivedKpis(", "    var made = true ? [] : derivedKpis("],
+  verticalmany: ['/today-tiles.js', "    return ser.points.length > TOP_N || (ser.points.length > 4 && long);", "    return false;"],
+  rawid: ['/today-tiles.js', "    if (RAW_ID.test(t)) return 'Unnamed …' + t.slice(-4);", ""],
+  snakenames: ['/today-tiles.js', "    if (SNAKE.test(t)) return cap(t.replace(/_/g, ' '));", ""],
+  sumroas: ['/today-tiles.js', "  function additive(col) { return !!col && !NOT_ADDITIVE.test(col); }", "  function additive(col) { return !!col; }"],
 };
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
 const transform = (rel, source) => {
@@ -229,6 +237,44 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
     R.eq(pair.down, 0, 'no bar is marked down against a different measure');
     R.ok('a KPI shows no change against a different measure', !/vs /.test(pair.kpi) && !/%/.test(pair.kpi), pair.kpi);
     R.eq(pair.cfg.compare_field, undefined, 'and its saved widget compares with nothing');
+
+    R.test('many channels, an id, snake_case and two charts read as one layout: KPI row, one main chart, table', async () => {});
+    const live = await page.evaluate(() => {
+      const T = window.SiloTodayTiles;
+      const chan = ['Online Store','Retail (POS)','2944129761294','Shop App','Amazon','TikTok Shop','Draft Orders','Faire (Wholesale)','AfterSell Upsell','Instagram / Facebook','4131687301130']
+        .map((c, i) => ({ channel: c, merch_sales: 4700000 / (i * i + 1) }));
+      const spend = ['meta_ads','google_ads','tiktok_ads','snapchat_ads','amazon_ads'].map((p, i) => ({ platform: p, spend: 1100000 / (i + 1) }));
+      const roas = spend.map((r, i) => ({ platform: r.platform, spend: r.spend, claimed_roas: 3.5 + i, claimed_conversions: 1000 * (5 - i) }));
+      const node = T.draw({ title: 'x', tiles: [
+        { tile: { kind: 'bars', title: 'Merch Sales by Channel (30d)', value: 'merch_sales', label: 'channel', format: 'money' }, rows: chan },
+        { tile: { kind: 'bars', title: 'Ad Spend by Platform (30d)', value: 'spend', label: 'platform', format: 'money' }, rows: spend },
+        { tile: { kind: 'table', title: 'Platform-Claimed ROAS (30d)' }, rows: roas },
+      ] }, 1200);
+      document.body.appendChild(node);
+      const order = [...node.children].map((c) => c.className);
+      const main = node.querySelector('.tc-tiles-band > [data-tile="bars"]');
+      const kpis = [...node.querySelectorAll('[data-tile="kpi"]')].map((e) => e.textContent);
+      const ticks = [...node.querySelectorAll('.tc-tile-tick')].map((e) => e.textContent).join('|');
+      const out = { order, kpis, ticks,
+        mainOrient: main && main.getAttribute('data-orient'),
+        mainBars: main ? main.querySelectorAll('rect').length : 0,
+        other: /Other/.test(main ? main.textContent : ''),
+        side: node.querySelectorAll('.tc-tiles-side [data-tile="bars"]').length,
+        heads: [...node.querySelectorAll('th')].map((e) => e.textContent),
+        cells: [...node.querySelectorAll('[data-tile="table"] tbody td:first-child')].map((e) => e.textContent) };
+      node.remove();
+      return out;
+    });
+    R.ok('a KPI row leads even when the answer named none', live.order[0] === 'tc-tiles-kpis' && live.kpis.length >= 2, JSON.stringify(live.order));
+    R.ok('its total is the channel total', live.kpis.some((k) => /Total merch sales/.test(k)), JSON.stringify(live.kpis));
+    R.ok('a rate is never added up into a KPI', !live.kpis.some((k) => /roas/i.test(k)), JSON.stringify(live.kpis));
+    R.eq(live.side, 1, 'the second chart sits beside the main one, not stacked under it');
+    R.eq(live.mainOrient, 'horizontal', 'eleven channels read as horizontal bars');
+    R.eq(live.mainBars, 8, 'the top seven and Other');
+    R.ok('the rest are summed as Other', live.other);
+    R.ok('an id is not printed as a channel name', !/2944129761294|4131687301130/.test(live.ticks), live.ticks);
+    R.ok('snake_case names read as words', /Meta ads/.test(live.ticks) && live.cells[0] === 'Meta ads' && !/meta_ads/.test(live.ticks), live.ticks);
+    R.ok('headers read as words with a capital', live.heads.includes('Claimed roas') && live.heads.includes('Platform'), JSON.stringify(live.heads));
 
     R.test('Keep saves one report holding every tile\'s statement; Save dashboard writes a board with a widget per tile', async () => {});
     R.eq(await text(page, '[data-ask] [data-save-dashboard]'), 'Save dashboard', 'saving is the press');

@@ -149,38 +149,48 @@ export function buildActionsSection({ capabilities = [], recent = [], examples =
   return lines.join('\n');
 }
 
-/** What SILO does that this answer cannot run in place, from the operation
- *  catalog (silo_operation_catalog, 20261219010000): one line per operation,
- *  grouped by suite, each naming the SILO page that does it. So a request for
- *  one of them is answered with the page, never with "SILO cannot". An
- *  operation the person may not do (its gate) is left out, and so is one that
- *  runs in place here (a card or a canvas handler): those have their own path.
+/** The person's SILO skills, from the operation catalog (silo_operation_catalog,
+ *  20261219010000, read as the caller each turn): every operation they may do,
+ *  grouped by suite, saying where it is done. "here" runs in this canvas with
+ *  the person's review (a card, an in-place handler or a read); "on <page>" is
+ *  done on that SILO page, so Beacon prepares what it can and gives the page,
+ *  never "SILO cannot". A row whose gate the person does not pass is left out.
+ *  Adding a capability is adding a row: nothing here names one.
  *
  *  @param {Array<{ suite?: string, label?: string, verb?: string, press?: string,
  *    page_href?: string|null, allowed?: boolean, runnable?: boolean,
  *    service_kind?: string, catalog_state?: string, safeguards?: string[]|null }>} rows
  *  @returns {string} */
 export function buildOperationsSection(rows = []) {
-  const list = (Array.isArray(rows) ? rows : [])
-    // Only what is genuinely page-only. A 'tool' row is done through a tool
-    // (Beacon's own reads, an MCP tool, a background job): never tell Beacon
-    // to send someone to a page for a read it already answers (review of #1850).
-    // Reviewed fields are recognized by the bundled Canvas handler, not the
-    // catalog's release state. Avoid page-only claims during either deploy order.
-    .filter((r) => r && r.service_kind !== 'reviewed_field' && r.allowed === true && r.runnable !== true && clean(r.page_href, 200) && r.catalog_state === 'page');
+  const list = (Array.isArray(rows) ? rows : []).filter((r) => r && r.allowed === true && clean(r.label, 80));
   if (!list.length) return '';
   const bySuite = new Map();
   for (const r of list) {
     const suite = clean(r.suite, 40) || 'Other';
-    if (!bySuite.has(suite)) bySuite.set(suite, []);
-    const who = r.press === 'person_only' ? ' (only the person presses this)' : '';
-    bySuite.get(suite).push(`${clean(r.label, 80)} -> ${clean(r.page_href, 200)}${who}`);
+    if (!bySuite.has(suite)) bySuite.set(suite, { here: [], pages: new Map(), later: [] });
+    const g = bySuite.get(suite);
+    const label = clean(r.label, 80) + (r.press === 'person_only' ? '*' : '');
+    // A typed field handler ships with the canvas itself, whatever release
+    // state the catalog row is in (staggered deploys).
+    const here = r.runnable === true || (r.service_kind === 'reviewed_field' && r.catalog_state !== 'new');
+    const page = clean(r.page_href, 200);
+    if (here) g.here.push(label);
+    else if (page) { if (!g.pages.has(page)) g.pages.set(page, []); g.pages.get(page).push(label); }
+    else g.later.push(label);
   }
   const lines = [
-    '## Done on its own SILO page',
-    'The person does these in SILO itself; you cannot run them from here yet. When asked for one, prepare what you',
-    'can from the data, say plainly that nothing has changed, and give the page. Never say SILO cannot do it.',
+    '## Your SILO skills (this person, this workspace)',
+    '"here" = do it in this canvas: find the record, show what changes, the person approves. "on <page>" = done on that',
+    'SILO page: prepare what you can from the data, say nothing has changed, give the page. * = only the person presses',
+    '(money, people, the books): prepare it, never claim it was done. "not yet" = SILO has no way yet; say so plainly.',
+    'Never say SILO cannot do something listed here.',
   ];
-  for (const [suite, items] of bySuite) lines.push(`${suite}: ${items.join('; ')}`);
+  for (const [suite, g] of bySuite) {
+    const parts = [];
+    if (g.here.length) parts.push(`here: ${g.here.join('; ')}`);
+    for (const [page, items] of g.pages) parts.push(`on ${page}: ${items.join('; ')}`);
+    if (g.later.length) parts.push(`not yet: ${g.later.join('; ')}`);
+    lines.push(`${suite} | ${parts.join(' | ')}`);
+  }
   return lines.join('\n');
 }

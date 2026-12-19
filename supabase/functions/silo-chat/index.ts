@@ -3,7 +3,7 @@ import { BEACON_SKILL_TOOL, beaconSkillOffer, readBeaconSkillChoice } from './be
 import { visibleGmailQuestion, gmailActionItemIntent, selectGmailSearch, createGmailReadPlan, authorizeGmailRunnerCall, gmailCheckedAnswer } from './beacon-gmail-read-lib.mjs';
 import { TRACKER_TOOL, canvasArtifactIntent, cleanTrackerDraft, artifactContextMessage, artifactResultText, requestedWhatIfConnections, whatIfVisibleTeamCount } from './canvas-tracker-lib.mjs';
 import { invoiceLookupIntent, lookupInvoice } from './invoice-lookup.mjs';
-import { nativeRecordProposalTool, nativeRecordProposalBody, wantsNativeRecordProposal } from './native-record-proposal.mjs';
+import { nativeRecordProposalTool, nativeRecordProposalBody } from './native-record-proposal.mjs';
 import { matchBeaconNativeDiscovery, readBeaconNativeDiscovery } from './beacon-native-discovery.mjs';
 import { matchBeaconReceivingPreview, readBeaconReceivingPreview } from './beacon-receiving-preview.mjs';
 // silo-chat -- authenticated (verify_jwt on, default): a "wide open, ask
@@ -1949,7 +1949,11 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // see, and the record is the caller's OWN actions: another person's
     // mailbox or tracker write is not this conversation's business
     // (per-user connections).
-    const nativeProposalRequested = isBeaconCanvas && !trackerRequest && wantsNativeRecordProposal(question);
+    // Beacon is handed every declared record change, every turn, whatever the
+    // wording. Wording used to decide whether the tool existed at all
+    // (wantsNativeRecordProposal), so "move it, but don't email them" lost the
+    // tool to its "don't". The person's press is the gate, not the phrasing.
+    const nativeProposalRequested = isBeaconCanvas && !trackerRequest;
     const { data: capabilityRows } = actionsEnabled === true && !trackerRequest
       ? await callerClient
         .from('silo_action_capabilities')
@@ -2501,8 +2505,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         : { status: 'not_metered' };
       // WHICH OF SIX STATES THIS ANSWER ENDED IN (next-step-lib.mjs), kept on
       // the log row so "it keeps blocking me" is a number per workspace. An
-      // answer with evidence behind it is never called a dead end, whatever
-      // else it says it cannot do.
+      // answer whose FIRST sentence refuses is a dead end even with figures
+      // behind it (refused_with_evidence); otherwise evidence makes it answered.
       const outcome = classifyOutcome({
         answer: text,
         proposedActions: proposedActions.length,

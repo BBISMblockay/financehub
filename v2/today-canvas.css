@@ -1046,3 +1046,6 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
 table.bcn-table.tc-tile-table { width: 100%; font-size: 12px; margin-top: 6px; }
 table.bcn-table.tc-tile-table th, table.bcn-table.tc-tile-table td { text-align: left; }
 table.bcn-table.tc-tile-table th.tc-n, table.bcn-table.tc-tile-table td.tc-n { text-align: right; }
+/* One main chart; a second chart sits beside it, narrow (tile layout 2026-12-19). */
+.tc-tiles-band { display: grid; gap: 8px; min-width: 0; align-items: start; }
+.tc-tiles-side { display: grid; gap: 8px; min-width: 0; }

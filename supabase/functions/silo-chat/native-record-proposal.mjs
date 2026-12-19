@@ -11,7 +11,9 @@ export function wantsNativeRecordProposal(question) {
 }
 
 export function nativeRecordProposalTool({ enabled, beacon, question, capabilities }) {
-  if (!enabled || !beacon || !wantsNativeRecordProposal(question)) return null;
+  // Offered on every Beacon turn. wantsNativeRecordProposal stays as a
+  // shortcut a caller may use; it no longer decides whether the tool exists.
+  if (!enabled || !beacon) return null;
   const entries = (Array.isArray(capabilities) ? capabilities : [])
     .filter((row) => row?.active === true && row.needs_connection === false && row.record_write?.column
       && typeof row.capability === 'string' && CAPABILITY.test(row.capability))

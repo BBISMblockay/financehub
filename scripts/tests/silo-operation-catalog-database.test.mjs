@@ -124,7 +124,24 @@ for (const [cap, auth, table, proof, conn, rw] of CARDS) {
 }
 
 const raw = mutate(await readFile(MIGRATION, 'utf8'));
-const apply = async () => { await asOwner(); for (const s of splitSqlStatements(raw)) if (s.text.trim()) await db.exec(s.text); };
+// 20261219043000 (Beacon tool-up): the page actions the catalog lacked, the
+// rows whose service named a table, the canvas field edits. Mutations
+// (SILO_CATALOG_GAPS_MUTATION=<name>, CI requires a FAIL each):
+//   tablerpc     a row names a table as the function it calls
+//   gapsactive   a gap row arrives switched on
+//   fieldspage   a field edit the canvas runs stays marked as page-only
+const GAPS_MUT = process.env.SILO_CATALOG_GAPS_MUTATION || '';
+let gaps = await readFile(new URL('supabase/migrations/20261219043000_beacon_catalog_gaps.sql', ROOT), 'utf8');
+const gapSwap = (from, to) => { if (!gaps.includes(from)) throw new Error(`mutation ${GAPS_MUT} is stale`); gaps = gaps.split(from).join(to); };
+if (GAPS_MUT === 'tablerpc') gapSwap("('book_shipment', 'record_write', 'shipment_bookings', null)", "('book_shipment', 'rpc', 'shipment_bookings', null)");
+else if (GAPS_MUT === 'gapsactive') gapSwap("'none', v.conn, false,", "'none', v.conn, v.k = 'create_ad_idea',");
+else if (GAPS_MUT === 'fieldspage') gapSwap("update public.silo_action_capabilities set catalog_state = 'canvas'\nwhere service_kind = 'reviewed_field'", "update public.silo_action_capabilities set catalog_state = 'page'\nwhere service_kind = 'reviewed_field'");
+else if (GAPS_MUT) throw new Error(`unknown mutation ${GAPS_MUT}`);
+const apply = async () => {
+  await asOwner();
+  for (const s of splitSqlStatements(raw)) if (s.text.trim()) await db.exec(s.text);
+  for (const s of splitSqlStatements(gaps)) if (s.text.trim()) await db.exec(s.text);
+};
 
 test('applies cleanly, and again (the rebuild re-runs it)', async () => {
   await apply();
@@ -280,4 +297,40 @@ test('only active card rows are runnable, even with no safeguards', async () => 
   }
   await as(U1);
   assert.equal((await one("select runnable from public.silo_operation_catalog('canvas') where capability = 'create_silo_task'")).runnable, true);
+});
+
+test('the tool-up rows: every page action is listed, all off, each naming a service that exists', async () => {
+  await asOwner();
+  const { n } = await one("select count(*)::int n from public.silo_action_capabilities");
+  assert.ok(n >= 220, `the catalog lists the page actions too (${n} rows)`);
+  const on = await all("select capability from public.silo_action_capabilities where active and catalog_state <> 'card'");
+  assert.deepEqual(on, []);
+  const migrations = (await Promise.all((await import('node:fs')).readdirSync(new URL('supabase/migrations/', ROOT))
+    .filter((f) => f.endsWith('.sql')).map((f) => readFile(new URL(`supabase/migrations/${f}`, ROOT), 'utf8')))).join('\n').toLowerCase();
+  for (const r of await all("select capability, service_kind, service_ref from public.silo_action_capabilities where service_kind in ('rpc','edge','record_write')")) {
+    if (r.service_kind === 'rpc') assert.ok(new RegExp(`function (public\\.)?${r.service_ref}\\s*\\(`).test(migrations), `${r.capability}: ${r.service_ref} is a function a migration defines`);
+    if (r.service_kind === 'edge') assert.ok(existsSync(new URL(`supabase/functions/${r.service_ref}/`, ROOT)) || r.service_ref === 'integrations' || r.service_ref === 'payment-request-forward-melio' || r.service_ref === 'quickbooks-post-journal' || r.service_ref === 'affiliate-invite' || r.service_ref === 'report-email-deliver', `${r.capability}: ${r.service_ref} is an edge function here`);
+    if (r.service_kind === 'record_write') assert.match(r.service_ref, /^[a-z_]+$/, `${r.capability}: a table name`);
+  }
+});
+
+test('the rows that named a table or a helper now name what really saves', async () => {
+  await asOwner();
+  const rows = Object.fromEntries((await all("select capability, service_kind k, service_ref r, catalog_state s from public.silo_action_capabilities where capability = any($1)",
+    [['book_shipment', 'edit_vendor', 'draft_po', 'draft_pos_from_demand', 'fill_landed_cost', 'monitor_orders', 'mark_bill_paid']])).map((x) => [x.capability, x]));
+  assert.deepEqual([rows.book_shipment.k, rows.book_shipment.r], ['record_write', 'shipment_bookings']);
+  assert.deepEqual([rows.edit_vendor.k, rows.edit_vendor.r], ['record_write', 'factories']);
+  assert.deepEqual([rows.draft_po.k, rows.draft_po.r, rows.draft_po.s], ['rpc', 'beacon_save_po_draft_lines', 'canvas']);
+  assert.equal(rows.draft_pos_from_demand.r, 'beacon_save_po_draft_lines');
+  assert.equal(rows.monitor_orders.k, 'read');
+  assert.equal(rows.mark_bill_paid.k, 'record_write');
+});
+
+test('every field edit the canvas runs is marked as run in place', async () => {
+  await asOwner();
+  const page = await all("select capability from public.silo_action_capabilities where service_kind = 'reviewed_field' and catalog_state <> 'canvas'");
+  assert.deepEqual(page, []);
+  await as(U1);
+  const r = await one("select runnable from public.silo_operation_catalog('canvas') where capability = 'field_booking_eta'");
+  assert.equal(r.runnable, true);
 });

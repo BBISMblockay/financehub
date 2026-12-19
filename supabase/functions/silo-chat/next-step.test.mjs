@@ -276,6 +276,17 @@ test('a long answer that mentions a limit in passing is an answer', () => {
   assert.equal(classifyOutcome({ answer: elsewhere }).reason, 'go_elsewhere');
 });
 
+test('a refusal that leads is a dead end even with figures behind it', () => {
+  // Live 2026-12-18 23:44: the four-panel dashboard ask.
+  const live = "Here's the data behind all four panels — each is ready to save as a report/dashboard widget from the button below this answer (I can't create the dashboard itself from here, just the data).\n\n" + '**1. Daily sales trend** ran $18K-$60K/day. '.repeat(20);
+  assert.deepEqual(classifyOutcome({ answer: live, reportsUsed: 2, successfulQueries: 6 }), { state: 'dead_end', reason: 'refused_with_evidence' });
+  assert.deepEqual(classifyOutcome({ answer: 'I cannot change that, but here are the numbers: 4.', successfulQueries: 1 }), { state: 'dead_end', reason: 'refused_with_evidence' });
+  // A limit far below the opening of an evidenced answer stays an answer.
+  const fine = 'Net sales were $343k this week, up 17%. ' + 'Detail line. '.repeat(40) + "I can't change ad budgets from here.";
+  assert.deepEqual(classifyOutcome({ answer: fine, successfulQueries: 1 }), { state: 'answered', reason: 'evidence' });
+  assert.deepEqual(classifyOutcome({ answer: fine, reportsUsed: 1 }), { state: 'report', reason: 'silo_report' });
+});
+
 test('an answer that simply needed no lookup is an answer', () => {
   for (const answer of [
     'Net sales means sales after discounts and returns.',
