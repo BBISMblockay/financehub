@@ -166,7 +166,7 @@
           b.type = 'button';
           b.setAttribute('data-catalog-op', op.capability);
           b.setAttribute('data-action-choice-focus', 'op:' + op.capability);
-          b.addEventListener('click', () => askHere(op.ask));
+          b.addEventListener('click', () => askHere(op.label));
           li.appendChild(b); ul.appendChild(li);
         }
         body.appendChild(ul);

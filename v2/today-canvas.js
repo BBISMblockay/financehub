@@ -3441,10 +3441,13 @@
       getOptions: getOptions,
       pending: slot.pending,
       catalog: slot.catalog,
-      askHere: function (q) {
+      // Starts the action in the composer for the person to finish (which
+      // record, what value); nothing is sent until they press Send.
+      askHere: function (label) {
         if (S.actionChoices !== slot) return;
         dismissActionChoices();
-        ask(q);
+        var inp = S.root.querySelector('.tc-cmd input');
+        if (inp) { inp.value = String(label || '') + ': '; inp.focus(); }
       },
       review: function (row) {
         var entry = actionChoicesEntry();
