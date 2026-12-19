@@ -183,7 +183,7 @@
       area.appendChild(body);
       list.appendChild(area);
     }
-    if (list.childNodes.length) section.appendChild(list);
+    if (list.children.length) section.appendChild(list);
     section.append(status);
     host.prepend(section);
     return section;
