@@ -3468,7 +3468,10 @@
   }
 
   function submitCanvasQuestion(q) {
-    if (S.preview && window.SiloBeaconAvailableActions?.isQuestion(q) && openActionChoices()) return;
+    // "What can you do" on an open record lists that record's reviewable
+    // actions in place. Anywhere else SILO answers it (it carries the person's
+    // skills list) and the full list by area opens from that answer.
+    if (S.preview && window.SiloBeaconAvailableActions?.isQuestion(q) && actionChoicesEntry() && openActionChoices()) return;
     var active = S.preview && S.activeArtifact;
     var intent = canvasArtifactIntent(q, active, !!active?.editorRoot?.isConnected);
     if (intent === 'open' || intent === 'revise') {
@@ -4156,6 +4159,11 @@
           a.saved.reportDateFixed ? 'Open report · Dates fixed' : 'Open report', null,
           '/v3/dashboard.html?report=' + encodeURIComponent(a.saved.reportId)));
       }
+    }
+    if (S.preview && window.SiloBeaconAvailableActions?.isQuestion(a.q)) {
+      var all = ghost('Everything SILO can do', function () { openActionChoices(); });
+      all.setAttribute('data-all-actions', '');
+      row.appendChild(all);
     }
     if (!mailPreview && !isArtifactAnswer) {
       var send = ghost('Send to someone', function () {
