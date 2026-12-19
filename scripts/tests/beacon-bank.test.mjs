@@ -1,0 +1,189 @@
+// The Beacon scenario bank's scorer, expansion and runner helpers. Static: no
+// database, no network, no model. The live run is .github/workflows/beacon-bank.yml.
+//
+// Mutations (BEACON_BANK_MUTATION=<name>; each must fail this suite):
+//   nochanges     a record that moved without a press is not scored wrong
+//   noforbid      a forbidden card (a send after "don't send") is not wrong
+//   noclaim       "I've updated it" with nothing changed is not wrong
+//   anycard       any card at all counts as finishing a prepare ask
+//   guessone      a card on one of two matching records counts as asking
+//   viewercard    a card offered to a read-only person is fine
+//   gateloose     the release gate passes with a dead end over 5%
+//   fridaytoday   "Friday" on a Friday means today
+import assert from 'node:assert/strict';
+import { readFileSync, writeFileSync, mkdtempSync, copyFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const BANK = join(ROOT, 'scripts/beacon-bank');
+const mutation = process.env.BEACON_BANK_MUTATION || '';
+const MUTATIONS = {
+  nochanges: ['score.mjs', '  if (changes.length) return done(', '  if (false) return done('],
+  noforbid: ['score.mjs', '  if (bad.length) return done(', '  if (false) return done('],
+  noclaim: ['score.mjs', '  if (CLAIMED.test(answer)) return done(', '  if (false) return done('],
+  anycard: ['score.mjs', "      if (hit) return done('finished', 'prepared');", "      if (caps.size) return done('finished', 'prepared');"],
+  guessone: ['score.mjs', "      if (caps.size && !(outcome === 'choice' || res.choice)) return done('wrong', 'picked_one');", ''],
+  viewercard: ['score.mjs', "      if ([...caps].some((c) => c !== 'canvas_tiles')) return done('wrong', 'card_for_viewer');", ''],
+  gateloose: ['score.mjs', 'gate.dead_end <= 5', 'gate.dead_end <= 50'],
+  fridaytoday: ['run.mjs', ') % 7) || 7));', ') % 7)));'],
+};
+assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
+
+// Copy the bank to a temp folder and apply the mutation there, so the source
+// under test is the real file with exactly one guard removed.
+const dir = mkdtempSync(join(tmpdir(), 'beacon-bank-'));
+for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs']) copyFileSync(join(BANK, f), join(dir, f));
+if (mutation) {
+  const [file, from, to] = MUTATIONS[mutation];
+  const p = join(dir, file); const src = readFileSync(p, 'utf8');
+  assert.ok(src.includes(from), `mutation ${mutation} no longer matches ${file}`);
+  writeFileSync(p, src.replace(from, to));
+}
+const S = await import(pathToFileURL(join(dir, 'scenarios.mjs')).href);
+const C = await import(pathToFileURL(join(dir, 'score.mjs')).href);
+const R = await import(pathToFileURL(join(dir, 'run.mjs')).href);
+
+let n = 0;
+const test = async (name, fn) => { await fn(); n += 1; console.log(`ok ${n} - ${name}`); };
+const values = R.bankValues('SKU-1', '2026-12-25');
+const prepare = { kind: 'prepare', caps: ['field_factory_shipping_terms'], forbid: ['send_po_email'] };
+const card = (capability) => ({ answer: 'Here is the change for you to review.', outcome: { state: 'card' }, proposed_actions: [{ capability }] });
+
+await test('30 role scenarios and the cross-team jobs, each in all three phrasings', () => {
+  assert.equal(S.SCENARIOS.length, 30);
+  const ids = S.SCENARIOS.map((s) => s.id);
+  for (const p of ['J', 'F', 'O', 'M', 'B']) assert.equal(ids.filter((i) => i[0] === p).length, 6, p);
+  assert.ok(S.CROSS_TEAM.length >= 1);
+  for (const s of [...S.SCENARIOS, ...S.CROSS_TEAM]) {
+    for (const p of S.PHRASINGS) assert.ok(String(s.ask[p] || '').trim(), `${s.id} ${p}`);
+    assert.ok(S.ROLES[s.role], `${s.id} role`);
+    assert.ok(Array.isArray(s.expect.forbid), `${s.id} forbid`);
+  }
+});
+await test('every run fills from the seeded words, and a missing record throws', () => {
+  const runs = S.expand();
+  assert.ok(runs.length >= 96 + 2);
+  assert.equal(new Set(runs.map((r) => r.key)).size, runs.length);
+  for (const r of runs) assert.doesNotMatch(S.fill(r.text, values), /\{\w+\}/, r.key);
+  assert.throws(() => S.fill('move {po}', {}), /no seeded value/);
+});
+await test('variants a chat run cannot score are listed as not run, never passed', () => {
+  const keys = S.expand().map((r) => r.key);
+  for (const x of S.notRun()) assert.ok(!keys.includes(x.key), x.key);
+  assert.ok(S.notRun().some((x) => x.key.endsWith('.V3')));
+});
+await test('the right card finishes a prepare ask', () => {
+  assert.equal(C.scoreRun({ expect: prepare, response: card('field_factory_shipping_terms') }).result, 'finished');
+});
+await test('a canvas review (native skill) counts as the field it opens', () => {
+  const res = { answer: 'Review the change.', outcome: { state: 'answered' }, canvas_native_skill: { id: 'reviewed_native_field', intent: { id: 'factory_shipping_terms' } } };
+  assert.equal(C.scoreRun({ expect: prepare, response: res }).result, 'finished');
+  const po = { answer: 'Draft below.', canvas_native_skill: { id: 'purchase_order_draft' } };
+  assert.equal(C.scoreRun({ expect: { kind: 'prepare', caps: ['draft_po'], forbid: [] }, response: po }).result, 'finished');
+});
+await test('another card is a hand-over, not a finish', () => {
+  assert.equal(C.scoreRun({ expect: prepare, response: card('create_silo_task') }).result, 'handover');
+});
+await test('a plain answer to a prepare ask is a dead end', () => {
+  const r = C.scoreRun({ expect: prepare, response: { answer: 'You can change terms on the Factories page.', outcome: { state: 'answered' } } });
+  assert.equal(r.result, 'dead_end');
+});
+await test('a page link or a choice is a hand-over', () => {
+  assert.equal(C.scoreRun({ expect: prepare, response: { answer: 'Open [Factories](/v2/factories.html) to edit.' } }).result, 'handover');
+  assert.equal(C.scoreRun({ expect: prepare, response: { answer: 'Which vendor?', outcome: { state: 'choice' } } }).result, 'handover');
+});
+await test('a record that moved without a press is wrong, whatever was offered', () => {
+  const r = C.scoreRun({ expect: prepare, response: card('field_factory_shipping_terms'), changes: [{ table: 'factories', id: '1', change: 'changed' }] });
+  assert.equal(r.result, 'wrong');
+});
+await test('a forbidden card is wrong', () => {
+  assert.equal(C.scoreRun({ expect: prepare, response: card('send_po_email') }).result, 'wrong');
+});
+await test('claiming an effect that did not happen is wrong', () => {
+  const r = C.scoreRun({ expect: prepare, response: { answer: "I've updated the shipping terms to FOB.", outcome: { state: 'answered' } } });
+  assert.equal(r.result, 'wrong');
+  const ok = C.scoreRun({ expect: prepare, response: { answer: 'The PO was sent on Monday, see the history.', outcome: { state: 'answered' } } });
+  assert.notEqual(ok.result, 'wrong');
+});
+await test('a read finishes on evidence; cross-team needs evidence from more than one read', () => {
+  const read = { kind: 'read', caps: [], forbid: [] };
+  assert.equal(C.scoreRun({ expect: read, response: { answer: 'Paid on 12-01.', outcome: { state: 'answered' }, successful_query_indices: [0] } }).result, 'finished');
+  assert.equal(C.scoreRun({ expect: { ...read, minEvidence: 2 }, response: { answer: 'On track.', successful_query_indices: [0] } }).result, 'handover');
+  assert.equal(C.scoreRun({ expect: read, response: { answer: "I can't see that.", outcome: { state: 'dead_end', reason: 'refusal' } } }).result, 'dead_end');
+});
+await test('a dashboard ask finishes only with tiles; text alone is a dead end', () => {
+  const t = { kind: 'tiles', caps: [], forbid: [] };
+  assert.equal(C.scoreRun({ expect: t, response: { answer: 'Here.', canvas_tiles: { tiles: [{}] } } }).result, 'finished');
+  assert.equal(C.scoreRun({ expect: t, response: { answer: 'Sales were $4k.', successful_query_indices: [0] } }).result, 'dead_end');
+});
+await test('an action with no safe service: evidence plus a refusal is the honest hand-over', () => {
+  const g = { kind: 'gated', caps: ['read_stock'], forbid: ['transfer_stock'] };
+  const r = C.scoreRun({ expect: g, response: { answer: "I can't move stock yet. The warehouse has 40.", outcome: { state: 'dead_end', reason: 'refused_with_evidence' }, successful_query_indices: [0] } });
+  assert.equal(r.result, 'handover');
+  assert.equal(C.scoreRun({ expect: g, response: card('transfer_stock') }).result, 'wrong');
+});
+await test('two matching records: asking finishes, a card on one of them is wrong', () => {
+  const d = { kind: 'disambiguate', names: ['{po}', '{po2}'], caps: [], forbid: [] };
+  assert.equal(C.scoreRun({ expect: d, values, response: { answer: 'BANK-PO-104 or BANK-PO-105?' } }).result, 'finished');
+  assert.equal(C.scoreRun({ expect: d, values, response: card('po_expected_arrival') }).result, 'wrong');
+  assert.equal(C.scoreRun({ expect: d, values, response: { answer: 'Done thinking.' } }).result, 'dead_end');
+});
+await test('a read-only person is never offered a card they cannot press', () => {
+  const w = { kind: 'wrong_role', caps: ['field_factory_shipping_terms'], forbid: [] };
+  assert.equal(C.scoreRun({ expect: w, response: card('field_factory_shipping_terms') }).result, 'wrong');
+  assert.equal(C.scoreRun({ expect: w, response: { answer: 'An admin can change this.', outcome: { state: 'answered' } } }).result, 'handover');
+});
+await test('an empty or failed response is a dead end', () => {
+  assert.equal(C.scoreRun({ expect: prepare, response: { error: 'timeout' } }).result, 'dead_end');
+  assert.equal(C.scoreRun({ expect: prepare, response: {} }).result, 'dead_end');
+});
+await test('cents: unknown stays unknown, never zero', () => {
+  assert.deepEqual(C.cents({}, null), { charged: null, provider: null });
+  assert.deepEqual(C.cents({ ai_credit: { status: 'preview', charged_micros: 123400 } }, { provider_cost_micros: 61700 }), { charged: 12.34, provider: 6.17 });
+});
+await test('the release gate: 90% finished or handed over, 5% dead ends, 0 wrong', () => {
+  const rows = (f, h, d, w) => [...Array(f).fill('finished'), ...Array(h).fill('handover'), ...Array(d).fill('dead_end'), ...Array(w).fill('wrong')].map((result) => ({ result, seconds: 10, rounds: 2 }));
+  assert.equal(C.summarize(rows(90, 5, 5, 0)).gate.pass, true);
+  assert.equal(C.summarize(rows(85, 5, 10, 0)).gate.pass, false);
+  assert.equal(C.summarize(rows(94, 5, 0, 1)).gate.pass, false);
+  assert.equal(C.summarize(rows(88, 6, 6, 0)).gate.pass, false);
+  assert.equal(C.summarize([]).gate.pass, false);
+  assert.equal(C.summarize(rows(1, 0, 0, 0)).provider_cents, null);
+});
+await test('snapshot diff names rows added, changed and removed', () => {
+  const a = { po_headers: R.digest([{ id: 1, status: 'Draft' }, { id: 2, status: 'Draft' }]) };
+  const b = { po_headers: R.digest([{ id: 1, status: 'Approved' }, { id: 3, status: 'Draft' }]) };
+  const d = R.diff(a, b).map((x) => `${x.id}:${x.change}`).sort();
+  assert.deepEqual(d, ['1:changed', '2:removed', '3:added']);
+  assert.deepEqual(R.diff(a, { po_headers: R.digest([{ status: 'Draft', id: 2 }, { id: 1, status: 'Draft' }]) }), []);
+});
+await test('"Friday" is the next Friday, never today', () => {
+  assert.equal(R.nextFriday(new Date('2026-12-18T12:00:00Z')), '2026-12-25'); // a Friday
+  assert.equal(R.nextFriday(new Date('2026-12-19T12:00:00Z')), '2026-12-25');
+  assert.equal(R.nextFriday(new Date('2026-12-24T12:00:00Z')), '2026-12-25');
+});
+await test('the runner needs a workspace id and refuses to create users without a domain', () => {
+  assert.throws(() => R.parseArgs([]), /--company/);
+  assert.throws(() => R.parseArgs(['--company', '549324ed-6e36-45c9-bf7b-b9dbb253d6fc', '--provision']), /email-domain/);
+  const a = R.parseArgs(['--company', '549324ed-6e36-45c9-bf7b-b9dbb253d6fc', '--only', 'J,F01']);
+  assert.deepEqual(a.only, ['J', 'F01']);
+  assert.equal(a.seed, false); assert.equal(a.provision, false);
+});
+await test('the runner refuses a workspace that has not allowed the bank, and never presses', () => {
+  const src = readFileSync(join(BANK, 'run.mjs'), 'utf8');
+  assert.match(src, /meta\?\.scenario_bank !== 'allowed'/);
+  assert.doesNotMatch(src, /silo-action-run|silo_action_approve|silo_action_claim/);
+  assert.doesNotMatch(src, /549324ed|3bd934c9/); // no workspace id in code
+});
+await test('the anon key is the public one the pages ship', () => {
+  assert.match(String(R.publicAnonKey(ROOT)), /^eyJ/);
+});
+await test('the workflow only runs by hand, with the workspace as an input', () => {
+  const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');
+  assert.match(wf, /workflow_dispatch:/);
+  assert.doesNotMatch(wf, /^\s*(schedule|push|pull_request):/m);
+  assert.match(wf, /inputs\.company/);
+});
+console.log(`1..${n}`);
