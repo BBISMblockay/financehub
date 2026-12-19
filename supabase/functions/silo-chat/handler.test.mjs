@@ -4598,7 +4598,8 @@ await test('a conversational native stage ask routes one approved-kind proposal 
   const { json, client } = await ask({
     ...BASIC, surface: 'beacon', history: [{ role: 'user',
       content: 'Can you check the task we just discussed and move it to Done?' }],
-  }, { siloActionsEnabled: true, capabilities: [native] });
+  }, { siloActionsEnabled: true, capabilities: [native],
+    operationRows: [{ capability: 'set_task_stage', allowed: true, service_kind: 'record_write' }] });
   eq(seen.model[0].tools.find(t => t.name === 'propose_silo_record_change').input_schema.properties.capability.enum,
     ['set_task_stage'], 'only live declared native capability exposed');
   eq(seen.runner, [{ mode: 'draft_native_record', capability: 'set_task_stage', target: 'Task 17',
@@ -4607,6 +4608,26 @@ await test('a conversational native stage ask routes one approved-kind proposal 
   eq(wrote(client, 'launch_tasks').length, 0, 'no direct task write');
 });
 
+
+await test('a viewer is offered neither write review: the record card nor the field review', async () => {
+  const native = { capability: 'set_task_stage', noun: 'task stage', needs_connection: false,
+    active: true, record_write: { column: 'stage' } };
+  for (const [who, allowed] of [['viewer', false], ['member', true]]) {
+    const model = installModel([say('Here is what I found.')]);
+    await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'move task 17 to done' }] },
+      { siloActionsEnabled: true, capabilities: [native], operationRows: [
+        { capability: 'set_task_stage', allowed, service_kind: 'record_write' },
+        { capability: 'field_task_due_date', label: 'Change a task due date', allowed, press: 'person', money: false, safeguards: [], service_kind: 'reviewed_field' },
+      ] });
+    const names = model.sent[0].tools.map((t) => t.name);
+    eq(names.includes('propose_silo_record_change'), allowed, who + ': record card offered only when allowed');
+    eq(names.includes('select_beacon_canvas_review'), allowed, who + ': field review offered only when allowed');
+  }
+  const none = installModel([say('Here is what I found.')]);
+  await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'move task 17 to done' }] },
+    { siloActionsEnabled: true, capabilities: [native] });
+  assert(!none.sent[0].tools.some((t) => t.name === 'propose_silo_record_change'), 'no catalog read, no offer');
+});
 
 const OTHER_THREAD_CARD = {id:'d1234567-48f4-4aa5-88a0-ec014eef2b07',company_entity_id:COMPANY_A,
   requested_by:USER.id,capability:'set_po_status',title:'PRIVATE_OTHER_THREAD_TITLE',
