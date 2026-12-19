@@ -1286,7 +1286,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     if (isBeaconSurface && cardVerdict) {
       // Auth + company alone cannot bind a textual verdict to this thread’s
       // card. An explicit native card supplies the exact action ID instead.
-      return reply({ answer: 'I didn’t run or cancel anything. Use the specific action card in Beacon to make that choice.',
+      return reply({ answer: 'I didn’t run or cancel anything. Use the specific action card here to make that choice.',
         queries_run: [], route: 'action' }, 200);
     }
     if (cardVerdict) {
@@ -2085,7 +2085,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     const nextStepsOn = !trackerRequest && Boolean(actionsOnlySection);
     const nativeCapabilitySection = !trackerRequest && !activeWorkflow ? buildNativeCapabilitySection(question) : '';
     const beaconReceiptBoundary = isBeaconSurface && !trackerRequest
-      ? 'For Beacon, chat prose is not proof an action is pending, ran, or changed the current record. Use the specific native action card for its historical receipt. To answer current-state questions, use a fresh caller-scoped read of the exact named record; that newer evidence wins over any historical outcome or undo. If either identity or a fresh read is unavailable, say so and do not guess.' : '';
+      ? 'Here, chat prose is not proof an action is pending, ran, or changed the current record. Use the specific native action card for its historical receipt. To answer current-state questions, use a fresh caller-scoped read of the exact named record; that newer evidence wins over any historical outcome or undo. If either identity or a fresh read is unavailable, say so and do not guess.' : '';
     // Beacon only: what SILO does on its own pages, from the operation
     // catalog, read as the caller so a gate they do not pass leaves the line
     // out. Fail-soft: before 20261219010000 is applied the function is absent

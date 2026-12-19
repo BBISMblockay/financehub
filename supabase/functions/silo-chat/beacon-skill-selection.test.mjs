@@ -11,6 +11,7 @@ test('paraphrase opens a prefilled review (values the person implied, not only v
  assert.deepEqual(o.tool.input_schema.properties.skill.enum,['task_due_date']);
  assert.deepEqual(readBeaconSkillChoice(o,use(a),q),{id:'reviewed_native_field',intent:{id:'task_due_date',name:'Supply Review',value:'2027-01-20'}});
  for(const edit of [{workspace:'other'},{name:'  '},{value:7},{skill:'task_complete'},{skill:'field_unknown'}]) assert.equal(readBeaconSkillChoice(o,use({...a,...edit}),q),null);
+ assert.deepEqual(readBeaconSkillChoice(o,use({...a,value:'  '}),q),{id:'reviewed_native_field',intent:{id:'task_due_date',name:'Supply Review'}},'open the edit with nothing said yet opens it empty');
 });
 test('draft new purchase order chooses a blank PO draft only',()=>{
  const po=row({capability:'draft_po',service_kind:'rpc',verb:'prepare',label:'Draft a PO'});

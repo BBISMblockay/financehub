@@ -78,7 +78,7 @@ export async function createReviewedInvoice({ db, companyId, userId, form, revie
   if (!durable) throw Error('Could not safely store the invoice request. Nothing was sent.');
   const response = await db.functions.invoke('stripe-invoice', { body: invoiceDraftBody(form, companyId, request_id) });
   if (response.error || response.data?.error || !response.data?.invoice_id || !response.data?.stripe_invoice_id) {
-    throw Error('The invoice draft was not confirmed. Retry with these same details; Beacon will keep the same request reference.');
+    throw Error('The invoice draft was not confirmed. Retry with these same details; SILO will keep the same request reference.');
   }
   ledger.clear(key);
   return response.data;

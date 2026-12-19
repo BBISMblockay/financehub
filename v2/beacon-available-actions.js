@@ -58,7 +58,6 @@
   // anything else opens its own page. Nothing is offered that the person's
   // gate refused or that has no service yet.
   const PAGE = /^\/v[23]\/[A-Za-z0-9_./-]+\.html(\?[A-Za-z0-9=&_.%-]*)?$/;
-  const PER_SUITE = 6;
   function catalogGroups(rows) {
     const by = new Map();
     for (const r of Array.isArray(rows) ? rows : []) {
@@ -142,28 +141,49 @@
     cancel.addEventListener('click',close);
     actions.appendChild(cancel);
     section.append(actions);
+    // One line per area, opened for its actions: what runs here first, then
+    // each SILO page once with what is done there.
+    const list = node('div', '', 'tc-catalog');
     for (const [suite, ops] of groups) {
-      const row = node('div', '', 'tc-row tc-catalog');
-      row.setAttribute('data-catalog-suite', suite);
-      row.appendChild(node('span', suite, 'bcn-mono tc-muted'));
-      for (const op of ops.slice(0, PER_SUITE)) {
-        if (op.here && typeof askHere === 'function') {
-          const b = node('button', op.label, 'bcn-btn tc-gh');
+      const here = ops.filter(op => op.here && typeof askHere === 'function');
+      const pages = new Map();
+      for (const op of ops) if (!op.here && op.href) { if (!pages.has(op.href)) pages.set(op.href, []); pages.get(op.href).push(op); }
+      const shown = here.length + [...pages.values()].reduce((n, l) => n + l.length, 0);
+      if (!shown) continue;
+      const area = node('details', '', 'tc-catalog-area');
+      area.setAttribute('data-catalog-suite', suite);
+      const sum = node('summary', '', 'tc-catalog-sum');
+      sum.appendChild(node('span', suite, 'tc-catalog-name'));
+      if (here.length) sum.appendChild(node('span', here.length + ' here', 'bcn-mono tc-catalog-n tc-catalog-n--here'));
+      if (shown > here.length) sum.appendChild(node('span', (shown - here.length) + ' on pages', 'bcn-mono tc-catalog-n'));
+      area.appendChild(sum);
+      const body = node('div', '', 'tc-catalog-body');
+      if (here.length) {
+        const ul = node('ul', '', 'tc-catalog-ops');
+        for (const op of here) {
+          const li = node('li');
+          const b = node('button', op.label, 'tc-catalog-op');
           b.type = 'button';
           b.setAttribute('data-catalog-op', op.capability);
           b.setAttribute('data-action-choice-focus', 'op:' + op.capability);
           b.addEventListener('click', () => askHere(op.ask));
-          row.appendChild(b);
-        } else if (op.href) {
-          const a = node('a', op.label + ' ↗', 'bcn-btn tc-gh');
-          a.href = op.href; a.target = '_blank'; a.rel = 'noopener';
-          a.setAttribute('data-catalog-op', op.capability);
-          row.appendChild(a);
+          li.appendChild(b); ul.appendChild(li);
         }
+        body.appendChild(ul);
       }
-      if (ops.length > PER_SUITE) row.appendChild(node('span', '+' + (ops.length - PER_SUITE), 'bcn-mono tc-muted'));
-      section.appendChild(row);
+      for (const [href, list2] of pages) {
+        const page = node('div', '', 'tc-catalog-page');
+        const a = node('a', href.replace(/^\/v[23]\//, '').replace(/\.html.*$/, '').replace(/[-_]/g, ' ') + ' ↗', 'tc-catalog-link');
+        a.href = href; a.target = '_blank'; a.rel = 'noopener';
+        page.appendChild(a);
+        page.appendChild(node('span', list2.map(op => op.label).join(' · '), 'tc-muted'));
+        for (const op of list2) page.setAttribute('data-catalog-ops', (page.getAttribute('data-catalog-ops') || '') + op.capability + ' ');
+        body.appendChild(page);
+      }
+      area.appendChild(body);
+      list.appendChild(area);
     }
+    if (list.childNodes.length) section.appendChild(list);
     section.append(status);
     host.prepend(section);
     return section;

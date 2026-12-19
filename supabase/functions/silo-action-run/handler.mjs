@@ -818,7 +818,7 @@ async function draftNativeTask({ caller, userId, title, expectedCompany }) {
   const task = typeof title === 'string' ? title.trim() : '';
   if (task.length < 2 || task.length > 150 || /[\r\n]/.test(task)) throw new Refusal('Give the task a short title.', 422);
   const { data: company, error: scopeError } = await caller.rpc('active_company_id');
-  if (scopeError || !company || company !== expectedCompany) throw new Refusal('Reopen Beacon in the workspace where this task belongs.', 409);
+  if (scopeError || !company || company !== expectedCompany) throw new Refusal('Reopen SILO in the workspace where this task belongs.', 409);
   const { data: action, error } = await caller.from('silo_action_requests').insert({
     company_entity_id: company, requested_by: userId, capability: 'create_silo_task',
     title: task, detail: { kind: 'native_task' },

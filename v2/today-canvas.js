@@ -3554,7 +3554,7 @@
       a.nativeSkill = window.SiloBeaconNativeWork?.fromServerSkill(res.canvasNativeSkill);
       if (a.nativeSkill) res.answer = a.nativeSkill.id === 'purchase_order_draft'
         ? 'Purchase order review is ready. Nothing has been saved or sent.'
-        : 'A record update can be reviewed in Beacon. Nothing has changed.';
+        : 'A record update can be reviewed here. Nothing has changed.';
     }
     var reply = { role: 'assistant', content: res.answer.slice(0, BEACON_REPLY_MAX) };
     var visibleAct = S.preview && !res.trackerDraft && !a.artifactRevision ? res.actions?.[0] : null;
