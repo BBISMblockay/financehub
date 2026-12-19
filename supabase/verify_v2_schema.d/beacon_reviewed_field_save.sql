@@ -8,4 +8,6 @@ select case
     then 'CRITICAL beacon_save_reviewed_field is callable signed out'
   when position('txid_current' in coalesce(pg_get_functiondef(to_regprocedure('public.beacon_field_receipt_check()')), '')) = 0
     then 'BROKEN beacon_field_receipts accepts a receipt without its change'
+  when not exists (select 1 from information_schema.columns where table_schema = 'public' and table_name = 'beacon_field_receipts' and column_name = 'changes')
+    then 'MISSING beacon_field_receipts.changes'
   else 'OK' end as beacon_reviewed_field_save;

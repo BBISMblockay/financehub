@@ -4,7 +4,9 @@
 //
 // Mutations (BEACON_RECEIPT_MUTATION=<name>; CI requires each to FAIL):
 //   noxmin       a receipt is kept without this transaction changing the record
-//   anyfield     the record's id column can be set
+//   anyop        any operation label may name any field
+//   anycompanion a patch may set columns its operation does not
+//   nochanges    the receipt leaves out companion columns it changed
 //   noexpect     a record changed since review is overwritten
 // (The read-back, workspace and actor guards in the trigger are second lines
 // behind the xmin rule and RLS: no request can reach them alone.)
@@ -15,7 +17,9 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 const MUT = process.env.BEACON_RECEIPT_MUTATION || '';
 const MUTS = {
   noxmin: ["  if v_xmin is distinct from (txid_current() % 4294967296)::text then", "  if false then"],
-  anyfield: ["    if v_key in ('id', 'company_entity_id', 'created_at', 'created_by')\n       or not exists", "    if false\n       or not exists"],
+  anyop: ["     or p_table is distinct from v_rule.tbl or p_name_column is distinct from v_rule.name_col or p_column is distinct from v_rule.col\n", ""],
+  anycompanion: ["    if not (v_key = v_rule.col or v_key = any (v_rule.companions)) then", "    if false then"],
+  nochanges: ["    v_changes := v_changes || jsonb_build_object(v_key,", "    continue when v_key <> p_column;\n    v_changes := v_changes || jsonb_build_object(v_key,"],
   noexpect: ["    if (v_old -> v_key) is distinct from (p_expect -> v_key) then return null; end if;", "    null;"],
 };
 if (MUT && !MUTS[MUT]) throw new Error(`unknown mutation ${MUT}`);
@@ -46,8 +50,11 @@ create table public.entities (id uuid primary key);
 insert into public.entities values ('${A}'), ('${B}');
 create function public.active_company_id() returns uuid language sql stable as $$ select nullif(current_setting('test.company', true), '')::uuid $$;
 create function public.attach_stamp_company_entity_id_triggers() returns void language sql as $$ select $$;
-create table public.launch_tasks (id uuid primary key, company_entity_id uuid, task_title text, due_date date);
-insert into public.launch_tasks values ('${TA}', '${A}', 'Review samples', '2027-01-12'), ('${TB}', '${B}', 'Other co', '2027-01-12');
+create table public.launch_tasks (id uuid primary key, company_entity_id uuid, task_title text, due_date date, status text default 'open', completed_at timestamptz, completed_by uuid, priority text);
+insert into public.launch_tasks (id, company_entity_id, task_title, due_date) values ('${TA}', '${A}', 'Review samples', '2027-01-12'), ('${TB}', '${B}', 'Other co', '2027-01-12');
+create table public.other_tasks (id uuid primary key, company_entity_id uuid, task_title text, due_date date);
+insert into public.other_tasks values ('${TA}', '${A}', 'Review samples', '2027-01-12');
+grant select, update on public.other_tasks to authenticated;
 alter table public.launch_tasks enable row level security;
 create policy read_own on public.launch_tasks for select to authenticated using (company_entity_id = public.active_company_id());
 create policy edit_own on public.launch_tasks for update to authenticated
@@ -104,10 +111,50 @@ await check('a record in another workspace is never saved', async () => {
   await db.exec('reset role;');
   assert.equal((await db.query('select due_date::text d from public.launch_tasks where id = $1', [TB])).rows[0].d, '2027-01-12');
 });
-await check('identity columns are refused', async () => {
+await check('an operation fixes its field: a mislabelled or widened save is refused', async () => {
   await as(U, A);
-  assert.match(await fails(save, ['task_due_date', 'launch_tasks', TA, 'task_title', 'Review samples', 'id',
-    JSON.stringify({ id: TB }), JSON.stringify({ id: TA })]) || '', /not a field/);
+  // a "complete" receipt for a due-date change
+  assert.match(await fails(save, ['task_complete', 'launch_tasks', TA, 'task_title', 'Review samples', 'due_date',
+    JSON.stringify({ due_date: '2027-06-01' }), JSON.stringify({ due_date: '2027-02-01' })]) || '', /Review the exact/);
+  // a "priority" receipt for a due-date change
+  assert.match(await fails(save, ['task_priority', 'launch_tasks', TA, 'task_title', 'Review samples', 'due_date',
+    JSON.stringify({ due_date: '2027-06-01' }), JSON.stringify({ due_date: '2027-02-01' })]) || '', /Review the exact|not a field/);
+  // a task due-date save aimed at another table with the same columns
+  assert.match(await fails(save, ['task_due_date', 'other_tasks', TA, 'task_title', 'Review samples', 'due_date',
+    JSON.stringify({ due_date: '2027-06-01' }), JSON.stringify({ due_date: '2027-01-12' })]) || '', /Review the exact/);
+  // a due-date save that also changes the priority
+  assert.match(await fails(save, ['task_due_date', 'launch_tasks', TA, 'task_title', 'Review samples', 'due_date',
+    JSON.stringify({ due_date: '2027-06-01', priority: 'high' }), JSON.stringify({ due_date: '2027-02-01' })]) || '', /not a field/);
+  // complete must set done
+  assert.match(await fails(save, ['task_complete', 'launch_tasks', TA, 'task_title', 'Review samples', 'status',
+    JSON.stringify({ status: 'blocked' }), JSON.stringify({ status: 'open' })]) || '', /Review the exact/);
+  assert.match(await fails(save, ['nonsense', 'launch_tasks', TA, 'task_title', 'Review samples', 'id',
+    JSON.stringify({ id: TB }), JSON.stringify({ id: TA })]) || '', /Review the exact/);
+});
+await check('the receipt carries every column the save changed, as the database read them', async () => {
+  await as(U, A);
+  const { rows: [{ r }] } = await db.query(save, ['task_complete', 'launch_tasks', TA, 'task_title', 'Review samples', 'status',
+    JSON.stringify({ status: 'done', completed_at: '2026-12-19T01:00:00+00:00', completed_by: U }),
+    JSON.stringify({ status: 'open', completed_at: null, completed_by: null })]);
+  assert.ok(r?.receipt);
+  await db.exec('reset role;');
+  const { rows: [x] } = await db.query('select operation, field, changes from public.beacon_field_receipts where id = $1', [r.receipt]);
+  assert.equal(x.operation, 'task_complete');
+  assert.deepEqual(Object.keys(x.changes).sort(), ['completed_at', 'completed_by', 'status']);
+  assert.deepEqual(x.changes.status, { was: 'open', becomes: 'done' });
+  assert.equal(x.changes.completed_by.becomes, U);
+});
+await check('the database rule list is Beacon\'s rule list', async () => {
+  const js = await readFile(new URL('../../v2/beacon-reviewed-fields.mjs', import.meta.url), 'utf8');
+  const body = js.split('const RULES = Object.freeze({')[1].split('\n});')[0];
+  const want = body.split(/\n  (?=[a-z_]+: Object\.freeze)/).map((p) => {
+    const m = p.match(/^\s*([a-z_]+): Object\.freeze/); if (!m) return null;
+    const g = (k) => (p.match(new RegExp(k + ":\\s*['\"]([a-z_]+)['\"]")) || [])[1];
+    const ex = ((p.match(/extras:\s*\[([^\]]*)\]/) || [, ''])[1].match(/[a-z_]+/g) || []);
+    return `('${m[1]}', '${g('table')}', '${g('labelColumn')}', '${g('column')}', array[${ex.map((e) => `'${e}'`).join(', ')}]::text[]`;
+  }).filter(Boolean);
+  assert.equal(want.length, 28);
+  for (const row of want) assert.ok(sql.includes(row), `the database knows ${row}`);
 });
 await check('receipts are read only within the active workspace and cannot be edited', async () => {
   await as(U, B);
