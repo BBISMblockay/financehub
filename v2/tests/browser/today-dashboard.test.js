@@ -47,6 +47,10 @@ const MUTATIONS = {
   nowidgets: ['/today-canvas.js', "    var w = await S.db.from('dashboard_widgets').insert(", "    var w = { error: null }; void ("],
   // Widgets saved with no fields, so the v3 renderer guesses the column.
   emptyconfig: ['/today-canvas.js', "visual_config: T.widgetConfig(t, a.tiles.tiles[i].rows),", "visual_config: {},"],
+  // Any second column treated as an earlier period of the same measure.
+  pairasperiod: ['/today-tiles.js', "    if (!hit) return null;", "    if (!hit) return 'prior period';"],
+  // A period-suffixed column of a DIFFERENT measure read as this one's past.
+  suffixonly: ['/today-tiles.js', "    return base && base === stem(of) ? hit[0] : null;", "    return hit[0];"],
   // Every Monday mails only the report's default statement.
   mondayone: ['/today-canvas.js', "      ...(a.tiles ? { query_indices:", "      ...(false ? { query_indices:"],
   // The picture is the last clean statement whatever it is.
@@ -191,6 +195,40 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
     R.ok('all bars stand on one baseline', new Set(bars.map((b) => Math.round(b.y + b.h))).size === 1);
     R.eq(await page.locator('[data-tile="bars"] rect.tc-tile-bar--down').count(), 2, 'the two days under last year are marked');
     R.eq(await page.locator('[data-tile="table"] tbody tr').count(), 2, 'the table rows');
+
+    R.test('two different measures side by side: named by their columns, no up/down', async () => {});
+    const pair = await page.evaluate(() => {
+      const T = window.SiloTodayTiles;
+      const rows = [{ day: '2026-12-01', ad_spend: 30000, online_net_sales: 90000 }, { day: '2026-12-02', ad_spend: 50000, online_net_sales: 40000 }];
+      const node = T.draw({ title: 'x', tiles: [
+        { tile: { kind: 'bars', title: 'Ad spend vs online net sales', value: 'ad_spend', compare: 'online_net_sales', label: 'day' }, rows },
+        { tile: { kind: 'kpi', title: 'Ad spend', value: 'ad_spend', compare: 'online_net_sales', format: 'money' }, rows: rows.slice(0, 1) },
+      ] }, 800);
+      return { legend: node.querySelector('.tc-tile-legend').textContent, down: node.querySelectorAll('.tc-tile-bar--down').length,
+        kpi: node.querySelector('[data-tile="kpi"]').textContent,
+        cfg: T.widgetConfig({ kind: 'kpi', value: 'ad_spend', compare: 'online_net_sales' }, rows) };
+    });
+    const suffixed = await page.evaluate(() => {
+      const T = window.SiloTodayTiles;
+      const rows = [{ day: '2026-12-01', ad_spend: 30000, online_net_sales_ly: 90000 }, { day: '2026-12-02', ad_spend: 50000, online_net_sales_ly: 40000 }];
+      const node = T.draw({ title: 'x', tiles: [
+        { tile: { kind: 'bars', title: 'Spend vs sales LY', value: 'ad_spend', compare: 'online_net_sales_ly', label: 'day' }, rows },
+        { tile: { kind: 'kpi', title: 'Ad spend', value: 'ad_spend', compare: 'online_net_sales_ly', format: 'money' }, rows: rows.slice(0, 1) },
+      ] }, 800);
+      return { legend: node.querySelector('.tc-tile-legend').textContent, down: node.querySelectorAll('.tc-tile-bar--down').length,
+        kpi: node.querySelector('[data-tile="kpi"]').textContent,
+        cfg: T.widgetConfig({ kind: 'kpi', value: 'ad_spend', compare: 'online_net_sales_ly' }, rows),
+        same: [T.period('net_sales_ly', 'net_sales'), T.period('ly_net_sales', 'net_sales'), T.period('mer_prior', 'mer'), T.period('revenue_target', 'revenue'), T.period('online_net_sales_ly', 'ad_spend')] };
+    });
+    R.ok('a different measure with a last-year suffix is still a different measure', !/now|last year/.test(suffixed.legend), suffixed.legend);
+    R.eq(suffixed.down, 0, 'no bar marked down against it');
+    R.ok('no KPI change against it', !/vs /.test(suffixed.kpi), suffixed.kpi);
+    R.eq(suffixed.cfg.compare_field, undefined, 'its saved widget compares with nothing');
+    R.eq(JSON.stringify(suffixed.same), JSON.stringify(['last year', 'last year', 'prior period', 'plan', null]), 'a measure\'s own past or plan is still recognised');
+    R.ok('legend names both measures, never "now"', !/now/.test(pair.legend) && /spend/i.test(pair.legend) && /online net sales/i.test(pair.legend), pair.legend);
+    R.eq(pair.down, 0, 'no bar is marked down against a different measure');
+    R.ok('a KPI shows no change against a different measure', !/vs /.test(pair.kpi) && !/%/.test(pair.kpi), pair.kpi);
+    R.eq(pair.cfg.compare_field, undefined, 'and its saved widget compares with nothing');
 
     R.test('Keep saves one report holding every tile\'s statement; Save dashboard writes a board with a widget per tile', async () => {});
     R.eq(await text(page, '[data-ask] [data-save-dashboard]'), 'Save dashboard', 'saving is the press');
