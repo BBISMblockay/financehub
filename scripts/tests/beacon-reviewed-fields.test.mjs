@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {matchReviewedFieldIntent,readReviewableField,saveReviewedField,mountReviewedField} from '../../v2/beacon-reviewed-fields.mjs';
-function fixture({ active='co', rows, stale=false, switchOnSave=false }={}) {
-  const writes=[], matches=[];
+function fixture({ active='co', rows, stale=false, switchOnSave=false, receipt='rcpt-1' }={}) {
+  const writes=[], matches=[], rpcs=[];
   const db={auth:{getUser:async()=>({data:{user:{id:'actor'}}})},
+    rpc:async(name,args)=>{rpcs.push([name,args]);if(receipt instanceof Error)throw receipt;return receipt?{data:receipt}:{error:{message:'refused'}};},
     from(table) {
       let patch;
       const q={select:()=>q,eq:(field,value)=>{if(table!=='profiles')matches.push([table,field,value]);return q;},
@@ -16,7 +17,7 @@ function fixture({ active='co', rows, stale=false, switchOnSave=false }={}) {
         }};
       return q;
     }
-  };return {writes,matches,ctx:{db,companyId:'co',userId:'actor'}};
+  };return {writes,matches,rpcs,ctx:{db,companyId:'co',userId:'actor'}};
 }
 test('explicit narrow match selects native task and factory actions, not other changes',()=>{
   assert.equal(matchReviewedFieldIntent('Set task due date for "Review samples" to 2027-01-12')?.id,'task_due_date');
@@ -291,4 +292,20 @@ test('factory notes preserve text longer than the former 70-character limit',asy
   const note='Keep the shipment reference on carton labels and use the updated warehouse instructions on every master carton.';
   assert.equal((await saveReviewedField(f.ctx,review,note,true)).after,note);
   assert.equal(f.writes[0][1].notes,note);
+});
+
+test('a verified save keeps a receipt of what the record holds; a refused receipt never hides the save',async()=>{
+  const f=fixture();const [review]=await readReviewableField(f.ctx,'task_due_date','Review samples');
+  const r=await saveReviewedField(f.ctx,review,'2027-01-12',true);
+  assert.equal(r.receipt,'rcpt-1');
+  assert.deepEqual(f.rpcs,[['beacon_record_field_receipt',{p_operation:'task_due_date',p_table:'launch_tasks',p_id:'task-1',
+    p_field:'due_date',p_name:'Review samples',p_was:null,p_becomes:'2027-01-12'}]]);
+  const stale=fixture({stale:true});
+  await assert.rejects(saveReviewedField(stale.ctx,review,'2027-01-12',true),/changed or cannot/);
+  assert.equal(stale.rpcs.length,0);
+  for (const receipt of [null, Error('down')]) {
+    const g=fixture({receipt});const [again]=await readReviewableField(g.ctx,'task_due_date','Review samples');
+    const saved=await saveReviewedField(g.ctx,again,'2027-01-12',true);
+    assert.equal(saved.after,'2027-01-12');assert.equal(saved.receipt,null);
+  }
 });
