@@ -32,16 +32,29 @@
       || cols(rows).find(function (c) { return avoid.indexOf(c) < 0; }) || null;
   }
   function has(rows, c) { return !!c && cols(rows).indexOf(c) >= 0; }
-  // What a comparison column is, in the words a person judges by.
-  // Null when the column is not an earlier period or a plan of the same
-  // measure -- then it is a second measure, and "up/down" against it means nothing.
-  function period(col) {
-    if (/(^|_)(ly|last_?year|prior_?year|yoy)(_|$)/i.test(col)) return 'last year';
-    if (/(^|_)(prior|previous|prev|last_?week|lw|last_?period|before)(_|$)/i.test(col)) return 'prior period';
-    if (/(^|_)(target|plan|budget|goal)(_|$)/i.test(col)) return 'plan';
-    return null;
+  // What a comparison column is, in the words a person judges by -- but only
+  // when it is an earlier period or a plan OF THE SAME MEASURE: its name with
+  // the period words taken out must be the measure's own name (net_sales_ly
+  // for net_sales). Otherwise it is a second measure and "up/down" against it
+  // means nothing (online_net_sales_ly is not ad_spend's last year).
+  var PERIODS = [
+    ['last year', /(^|_)(ly|last_?year|prior_?year|yoy)(?=_|$)/ig],
+    ['prior period', /(^|_)(prior|previous|prev|last_?week|lw|last_?period|before)(?=_|$)/ig],
+    ['plan', /(^|_)(target|plan|budget|goal)(?=_|$)/ig],
+  ];
+  function stem(col) {
+    var out = String(col || '').toLowerCase();
+    PERIODS.forEach(function (p) { out = out.replace(p[1], ''); });
+    return out.replace(/_+/g, '_').replace(/^_|_$/g, '');
   }
-  function against(col) { return period(col) || A().words(col); }
+  function period(col, of) {
+    if (!col || !of || col === of) return null;
+    var hit = PERIODS.find(function (p) { p[1].lastIndex = 0; return p[1].test(col); });
+    if (!hit) return null;
+    var base = stem(col);
+    return base && base === stem(of) ? hit[0] : null;
+  }
+  function against(col, of) { return period(col, of) || A().words(col); }
 
   /* How a figure reads. format is the tile's own word; without one the
    * column's name decides, as the rest of Today does. */
@@ -62,7 +75,7 @@
     if (!Array.isArray(rows) || !rows.length) return { value: null, text: '—', delta: null };
     var row = rows[0];
     var vc = has(rows, tile.value) ? tile.value : numericCol(rows, null);
-    var cc = has(rows, tile.compare) && period(tile.compare) ? tile.compare : null;
+    var cc = has(rows, tile.compare) && period(tile.compare, vc) ? tile.compare : null;
     var v = vc ? A().num(row[vc]) : null, c = cc ? A().num(row[cc]) : null;
     var out = { value: v, text: show(v, vc || '', tile.format), delta: null, up: null };
     if (v === null || c === null) return out;
@@ -76,7 +89,7 @@
       if (c === 0) return out;
       out.delta = (d >= 0 ? '+' : '−') + Math.abs(Math.round(d / Math.abs(c) * 1000) / 10) + '%';
     }
-    out.delta += ' vs ' + against(cc);
+    out.delta += ' vs ' + against(cc, vc);
     out.up = d >= 0;
     return out;
   }
@@ -151,7 +164,7 @@
           r.appendChild(s('title', {}, A().labelOf(p.label) + ': ' + show(v, ser.value, tile.format)));
           svg.appendChild(r);
         }
-        if (ser.compare) { bar(p.c, cx - bw - 1, 'tc-tile-bar-c'); bar(p.v, cx + 1, period(ser.compare) && p.c !== null && p.v < p.c ? 'tc-tile-bar tc-tile-bar--down' : 'tc-tile-bar'); }
+        if (ser.compare) { bar(p.c, cx - bw - 1, 'tc-tile-bar-c'); bar(p.v, cx + 1, period(ser.compare, ser.value) && p.c !== null && p.v < p.c ? 'tc-tile-bar tc-tile-bar--down' : 'tc-tile-bar'); }
         else bar(p.v, cx - bw / 2, 'tc-tile-bar');
       });
     } else {
@@ -167,7 +180,7 @@
     if (!ser.compare) return null;
     var lg = el('span', 'tc-tile-legend bcn-mono');
     lg.appendChild(el('i', 'tc-tile-key'));
-    var was = period(ser.compare);
+    var was = period(ser.compare, ser.value);
     lg.appendChild(document.createTextNode((was ? 'now' : A().words(ser.value)) + ' '));
     lg.appendChild(el('i', 'tc-tile-key tc-tile-key--c'));
     lg.appendChild(document.createTextNode(was || A().words(ser.compare)));
@@ -258,7 +271,7 @@
       if (!vc) return {};
       var cfg = { y_field: vc, aggregate: 'first' };
       var cc = has(rows, tile.compare) ? tile.compare : (!rows.length && tile.compare ? tile.compare : null);
-      if (cc && cc !== vc && period(cc)) cfg.compare_field = cc;
+      if (cc && period(cc, vc)) cfg.compare_field = cc;
       return cfg;
     }
     if (tile.kind === 'line' || tile.kind === 'bars') {
