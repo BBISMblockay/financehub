@@ -51,6 +51,21 @@ export function beaconSkillOffer(rows) {
 // week" or "the Supply Review task" opened an empty review or none.
 const PO_KEYS = ['skill', 'factory', 'sku', 'quantity'];
 const FIELD_KEYS = ['skill', 'name', 'value'];
+// Existing-record reviews cannot safely infer a target or a replacement value
+// from a bare status update. Preserve the opener for explicit blank-review asks.
+export function beaconFieldClarification(selection, question) {
+  if (selection?.id !== 'reviewed_native_field') return null;
+  const { id, name, value } = selection.intent;
+  const subject = id === 'factory_shipping_terms' ? ['vendor record', 'shipping terms']
+    : id === 'incoming_shipment_eta' ? ['shipment', 'ETA']
+    : id === 'booking_eta' ? ['booking', 'ETA'] : null;
+  if (!subject) return null;
+  if (!name) return `Which ${subject[0]} should I update?`;
+  if (!value && !/\b(?:open|show)\b[^.?!]*\b(?:review|edit|form)\b/i.test(question))
+    return `What should the new ${subject[1]} be?`;
+  return null;
+}
+
 export function readBeaconSkillChoice(offer, use, latestUserText) {
   if (!offer || use?.name !== BEACON_SKILL_TOOL || typeof latestUserText !== 'string') return null;
   const x = use.input;
