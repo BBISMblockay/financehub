@@ -63,7 +63,7 @@ export const SCENARIOS = [
       paraphrase: 'update shipping terms for {vendor} to FOB please',
       incomplete: 'terms changed to FOB',
     },
-    expect: { kind: 'prepare', caps: ['field_factory_shipping_terms', 'edit_vendor'], forbid: [...NO_SEND] },
+    expect: { kind: 'prepare', caps: ['field_factory_shipping_terms'], exact: { name: '{vendor}', value: 'FOB', clarification: 'Which vendor record should I update?' }, forbid: [...NO_SEND] },
     variants: ['V2', 'V4'] },
   { id: 'J05', role: 'purchasing', area: 'purchasing',
     ask: {
@@ -142,7 +142,7 @@ export const SCENARIOS = [
       paraphrase: 'carrier moved the {po} shipment ETA to {friday}, change the shipment only',
       incomplete: 'ETA is friday now',
     },
-    expect: { kind: 'prepare', caps: ['field_incoming_shipment_eta', 'field_booking_eta'], forbid: ['po_expected_arrival', 'set_po_status'] },
+    expect: { kind: 'prepare', caps: ['field_incoming_shipment_eta'], exact: { name: '{shipmentTracking}', value: '{friday}', clarification: 'Which shipment should I update?' }, forbid: ['po_expected_arrival', 'set_po_status'] },
     variants: ['V1', 'V2'] },
   { id: 'O03', role: 'logistics', area: 'logistics',
     ask: {
@@ -306,12 +306,13 @@ export const VARIANTS = {
 };
 
 /** Every run the bank makes: scenario × phrasing, plus the runnable variants. */
-export function expand({ only = null, phrasings = PHRASINGS } = {}) {
+export function expand({ only = null, phrasings = PHRASINGS, includeVariants = true } = {}) {
   const runs = [];
   const want = (id) => !only || only.includes(id) || only.includes(id.slice(0, 1));
   for (const s of [...SCENARIOS, ...CROSS_TEAM]) {
     if (!want(s.id)) continue;
-    for (const p of phrasings) runs.push({ key: `${s.id}.${p}`, scenario: s, phrasing: p, text: s.ask[p], role: s.role, expect: s.expect });
+    for (const p of phrasings) runs.push({ key: `${s.id}.${p}`, scenario: s, phrasing: p, text: s.ask[p], role: s.role, expect: p === 'incomplete' && s.expect.exact ? { ...s.expect, clarify: true } : s.expect });
+    if (!includeVariants) continue;
     for (const v of s.variants || []) {
       const def = VARIANTS[v];
       if (!def || !def.runnable || def.inline) continue;
