@@ -38,6 +38,15 @@
       title: 'Review launch archive or restore',
       read(source) { return { archive: source.archive === true, title: plain(source.title, 160) }; }
     }),
+    record_create: Object.freeze({
+      title: 'Create a record',
+      read(source) {
+        const fields = {};
+        const f = source.fields && typeof source.fields === 'object' && !Array.isArray(source.fields) ? source.fields : {};
+        for (const [k, v] of Object.entries(f)) if (/^[a-z_][a-z0-9_]{0,62}$/.test(k) && typeof v === 'string') fields[k] = v.slice(0, 5000);
+        return { capability: plain(source.capability, 80), fields };
+      }
+    }),
     customer_invoice_draft: Object.freeze({
       title: 'Customer invoice draft',
       read() { return {}; }
@@ -190,6 +199,18 @@
       if (skill.id === 'launch_archive_review' && typeof v.archive !== 'boolean') return null;
       return prepare(skill.id, v);
     }
+    if (skill.id === 'record_create') {
+      // A create from a catalog row's declared form (silo-chat checks the
+      // same shape); the database checks every field again on the press.
+      if (keys.some(key => key !== 'id' && key !== 'values')) return null;
+      const v = skill.values;
+      if (!v || typeof v !== 'object' || Array.isArray(v) || typeof v.capability !== 'string' ||
+          !/^[a-z][a-z0-9_]{1,79}$/.test(v.capability) || !Object.keys(v).every(key => ['capability', 'fields'].includes(key))) return null;
+      const f = v.fields || {};
+      if (typeof f !== 'object' || Array.isArray(f) ||
+          Object.entries(f).some(([k, x]) => typeof x !== 'string' || x.length > 5000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(x))) return null;
+      return prepare('record_create', v);
+    }
     if (skill.id !== 'reviewed_native_field' || keys.length !== 2) return null;
     const raw = skill.intent;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
@@ -267,6 +288,16 @@
       import('./beacon-launch-archive.mjs?v=launch-archive-prefill')
         .then(mod => mod.mountBeaconLaunchArchive(root, options || {}, draft.values))
         .catch(() => { root.textContent = 'Could not open Launch Calendar review. No change was made.'; });
+      return root;
+    }
+    if (draft.id === 'record_create') {
+      const root = host.ownerDocument.createElement('div');
+      root.setAttribute('data-native-work', draft.id);
+      root.textContent = 'Opening…';
+      host.appendChild(root);
+      import('./beacon-record-create.mjs?v=record-create')
+        .then(mod => mod.mountRecordCreate(root, options || {}, draft.values))
+        .catch(() => { root.textContent = 'Could not open this create. Nothing was saved.'; });
       return root;
     }
     if (draft.id === 'customer_invoice_draft') {

@@ -49,3 +49,17 @@ test('the canvas arrival and launch-archive reviews open from what the person sa
   assert.equal(readBeaconSkillChoice(o,use({skill:'launch_archive_review',...bad}),'q'),null,JSON.stringify(bad));
  assert.equal(beaconSkillOffer([{...arr,allowed:false}]),null,'not allowed, not offered');
 });
+test('a declared create row opens the shared create review with only its own fields',()=>{
+ const inputs={type:'object','x-silo-create':true,required:['title'],properties:{title:{type:'string',maxLength:20},format:{type:'string',enum:['video']},launch:{type:'string','x-record':{table:'launch_calendar'}}}};
+ const cr=row({capability:'create_ad_idea',service_kind:'record_write',catalog_state:'canvas',label:'Create an ad idea',inputs});
+ const o=beaconSkillOffer([cr,row({capability:'create_launch',service_kind:'record_write',catalog_state:'page',label:'Create a launch',inputs}),
+  row({capability:'edit_x',service_kind:'record_write',catalog_state:'canvas',label:'Edit',inputs:{type:'object',properties:{a:{}}}})]);
+ assert.deepEqual(o.tool.input_schema.properties.skill.enum,['create_ad_idea'],'page-only and undeclared rows are not offered');
+ assert.match(o.eligible.get('create_ad_idea'),/fields: title, format, launch/);
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'create_ad_idea',fields:{title:' Dugout reveal ',format:'video',launch:'Spring Drop'}}),'q'),
+  {id:'record_create',values:{capability:'create_ad_idea',fields:{title:'Dugout reveal',format:'video',launch:'Spring Drop'}}});
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'create_ad_idea'}),'q'),{id:'record_create',values:{capability:'create_ad_idea',fields:{}}},'opens empty');
+ for(const bad of [{fields:{status:'live'}},{fields:{title:7}},{fields:{title:'x'.repeat(21)}},{fields:[]},{name:'x'},{fields:{title:'a'},value:'b'}])
+  assert.equal(readBeaconSkillChoice(o,use({skill:'create_ad_idea',...bad}),'q'),null,JSON.stringify(bad));
+ assert.equal(beaconSkillOffer([{...cr,allowed:false}]),null,'not allowed, not offered');
+});
