@@ -4191,6 +4191,22 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+  operation-catalog-database:
+    name: Operation catalog regressions
+    needs: scope
+    # Its own job, split out of Board regressions (2026-12-19): with the
+    # catalog's mutation sweep added, that job ran past its 25-minute cap and
+    # was cancelled mid-runner on main and on every branch.
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.finance_db == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated PostgreSQL test dependency
+        run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
       # The operation catalog: one row per SILO operation; a declared row or a
       # row owing a safeguard runs nowhere, and money is a person's press.
       - name: Execute operation catalog regressions
@@ -4247,6 +4263,7 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+
   finance-database-4:
     name: Finance database regressions (4/4)
     needs: scope
