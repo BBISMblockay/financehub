@@ -218,4 +218,14 @@ await test('incomplete fixtures accept only the targeted plain-text fallback', (
     assert.equal(score({ answer, error: 'timeout' }, [{ table: 'incoming_shipments' }]).result, 'wrong');
   }
 });
+await test('CLI can run only six targeted phrasings without changing the default bank', () => {
+  const focused = R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111', '--only', 'J04,O02', '--phrasings', 'clear,paraphrase,incomplete', '--no-variants']);
+  assert.equal(focused.includeVariants, false);
+  assert.deepEqual(S.expand(focused).map((r) => r.key), [
+    'J04.clear', 'J04.paraphrase', 'J04.incomplete',
+    'O02.clear', 'O02.paraphrase', 'O02.incomplete',
+  ]);
+  assert.equal(R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111']).includeVariants, true);
+  assert.equal(S.expand().length, 104);
+});
 console.log(`1..${n}`);

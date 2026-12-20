@@ -306,12 +306,13 @@ export const VARIANTS = {
 };
 
 /** Every run the bank makes: scenario × phrasing, plus the runnable variants. */
-export function expand({ only = null, phrasings = PHRASINGS } = {}) {
+export function expand({ only = null, phrasings = PHRASINGS, includeVariants = true } = {}) {
   const runs = [];
   const want = (id) => !only || only.includes(id) || only.includes(id.slice(0, 1));
   for (const s of [...SCENARIOS, ...CROSS_TEAM]) {
     if (!want(s.id)) continue;
     for (const p of phrasings) runs.push({ key: `${s.id}.${p}`, scenario: s, phrasing: p, text: s.ask[p], role: s.role, expect: p === 'incomplete' && s.expect.exact ? { ...s.expect, clarify: true } : s.expect });
+    if (!includeVariants) continue;
     for (const v of s.variants || []) {
       const def = VARIANTS[v];
       if (!def || !def.runnable || def.inline) continue;
