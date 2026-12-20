@@ -51,9 +51,10 @@ create function auth.uid() returns uuid language sql stable as $$ select nullif(
 create table public.entities (id uuid primary key);
 insert into public.entities values ('${A}'), ('${B}');
 create function public.active_company_id() returns uuid language sql stable as $$ select nullif(current_setting('test.company', true), '')::uuid $$;
+create function public.po_builder_can_write() returns boolean language sql stable as $$ select auth.uid() <> '${V}'::uuid $$;
 create function public.attach_stamp_company_entity_id_triggers() returns void language sql as $$ select $$;
 create table public.silo_action_capabilities (capability text primary key, service_kind text, service_ref text, catalog_state text,
-  inputs jsonb not null default '{"type":"object"}', service_args jsonb not null default '{}', gate text, page_href text);
+  inputs jsonb not null default '{"type":"object"}', service_args jsonb not null default '{}', gate text, page_href text, exposure jsonb not null default '{"canvas":true,"mcp":true,"background":true}');
 insert into public.silo_action_capabilities (capability, service_kind, service_ref, catalog_state, page_href) values
   ('create_ad_idea', 'record_write', 'ad_ideas', 'page', '/v2/ad-studio.html'),
   ('create_marketing_item', 'record_write', 'launch_channel_items', 'page', '/v2/marketing-ops.html'),
@@ -96,13 +97,27 @@ await db.exec(base); await db.exec(fix); await db.exec(sql);
 let passed = 0;
 const check = async (name, fn) => { await fn(); passed += 1; console.log(`ok ${passed} - ${name}`); };
 
+await check('pilot is closed by default, cannot be opened by a member, and checks workspace on every save', async () => {
+  await as(U, A);
+  assert.match(await fails(create, ['create_ad_idea', JSON.stringify({title:'Off'}), R1]) || '', /not available/);
+  assert.match(await fails('insert into public.beacon_create_pilot(company_entity_id) values ($1)', [A]) || '', /permission denied/);
+  await owner('insert into public.beacon_create_pilot(company_entity_id) values ($1)', [A]);
+  await as(U, B);
+  for (const cap of ["create_ad_idea","create_marketing_item","create_launch","log_sample"]) {
+    assert.equal((await db.query('select public.beacon_create_pilot_' + cap + '() as allowed')).rows[0].allowed, false);
+    assert.match(await fails(create, [cap, '{}', R1]) || '', /not available/);
+  }
+  await as(V, A);
+  assert.equal((await db.query('select public.beacon_create_pilot_log_sample() as allowed')).rows[0].allowed, false);
+});
+
 await check('the four creates are declared on the canvas; log_sample carries the purchasing gate', async () => {
   const rows = await owner(`select capability, catalog_state, gate, inputs ->> 'x-silo-create' c from public.silo_action_capabilities order by 1`);
   const by = Object.fromEntries(rows.map(r => [r.capability, r]));
   for (const cap of ['create_ad_idea', 'create_marketing_item', 'create_launch', 'log_sample']) {
     assert.equal(by[cap].catalog_state, 'canvas', cap); assert.equal(by[cap].c, 'true', cap);
   }
-  assert.equal(by.log_sample.gate, 'po_builder_can_write');
+  assert.equal(by.log_sample.gate, 'beacon_create_pilot_log_sample');
   assert.equal(by.edit_launch.c, null);
   // The canvas builds each form from the same declaration the database checks.
   for (const r of await owner(`select capability, inputs from public.silo_action_capabilities where inputs ? 'x-silo-create'`)) {
