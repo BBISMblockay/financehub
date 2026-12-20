@@ -1,0 +1,272 @@
+// The canvas review for every member action (20261220040000). The form is the
+// catalog row's own declaration, generated from the table or function the
+// page itself saves through, so a new page action is a row, not code here:
+//   x-silo-record  create, edit or delete one record (beacon_save_record)
+//   x-silo-call    run one SILO function (beacon_call)
+//   x-silo-edge    call one edge function with the person's own session,
+//                  after beacon_edge_request checks the row and the values
+// Nothing changes until the person presses. A record save keeps its request
+// id, so a lost answer is safe to press again.
+import { createForm, stillNeeded } from './beacon-record-create.mjs?v=record-create';
+import { listTargets, pickTarget } from './beacon-record-edit.mjs?v=record-edit';
+
+const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+const COL = /^[a-z_][a-z0-9_]{0,62}$/;
+const NUM = /^-?\d+(\.\d+)?$/;
+
+export function workKind(row) {
+  const i = row?.inputs || {};
+  if (i['x-silo-record'] === true && row.service_kind === 'record_write') return 'record';
+  if (i['x-silo-call'] === true && row.service_kind === 'rpc') return 'call';
+  if (i['x-silo-edge'] === true && row.service_kind === 'edge') return 'edge';
+  return null;
+}
+
+// The declared fields, with each one's type (number, list, lines).
+export function workForm(row) {
+  const kind = workKind(row);
+  if (!kind) return null;
+  const inputs = row.inputs;
+  const fields = createForm({ inputs: { ...inputs, 'x-silo-create': true } });
+  if (!fields) return null;
+  for (const f of fields) {
+    const p = inputs.properties[f.key] || {};
+    f.type = p.type === 'object' ? 'lines' : p.type === 'array' ? 'list' : p.type === 'number' || p.type === 'integer' ? 'number' : 'text';
+    if (f.type === 'lines' || f.type === 'list') f.max = 20000;
+  }
+  const modes = kind === 'record' ? (Array.isArray(inputs['x-silo-modes']) ? inputs['x-silo-modes'] : [])
+    .filter((m) => ['create', 'edit', 'delete'].includes(m)) : ['run'];
+  if (!modes.length) return null;
+  const t = inputs['x-target'] || {};
+  const target = kind === 'record' && COL.test(t.find_by || '')
+    ? { find_by: t.find_by, show: [], where: {}, order: COL.test(t.order || '') ? t.order : null } : null;
+  if (kind === 'record' && !target) return null;
+  return { kind, fields, modes, target };
+}
+
+// What is still missing or malformed, by title.
+export function workNeeds(form, mode, values, chosen) {
+  if (mode === 'delete') return chosen ? [] : ['the record'];
+  const fields = mode === 'edit' ? form.fields.map((f) => ({ ...f, required: false })) : form.fields;
+  const out = stillNeeded(fields.filter((f) => f.type === 'text'), values);
+  for (const f of fields) {
+    const v = String(values[f.key] ?? '').trim();
+    if (f.type === 'number' && (v ? !NUM.test(v) : f.required)) out.push(f.title);
+    if ((f.type === 'lines' || f.type === 'list') && (v ? parseValue(f, v) === undefined : f.required)) out.push(f.title);
+  }
+  if (mode === 'edit' && !chosen) out.unshift('the record');
+  return out;
+}
+
+function parseValue(f, v) {
+  if (f.type === 'lines') { try { const x = JSON.parse(v); return x && typeof x === 'object' ? x : undefined; } catch { return undefined; } }
+  if (f.type === 'list') {
+    if (v.startsWith('[')) { try { const x = JSON.parse(v); return Array.isArray(x) ? x : undefined; } catch { return undefined; } }
+    return v.split(',').map((s) => s.trim()).filter(Boolean);
+  }
+  return v;
+}
+
+// The values that go to the database: only what the person filled.
+export function workPayload(form, values, only) {
+  const out = {};
+  for (const f of form.fields) {
+    if (only && !only.has(f.key)) continue;
+    const v = String(values[f.key] ?? '').trim();
+    if (!v) { if (only) out[f.key] = null; continue; }
+    out[f.key] = parseValue(f, v);
+  }
+  return out;
+}
+
+const likeEscape = (s) => s.replace(/[\\%_]/g, (c) => '\\' + c);
+async function findRecords(ctx, record, term) {
+  let q = ctx.db.from(record.table).select('id,' + record.find_by).eq('company_entity_id', ctx.companyId);
+  const t = String(term || '').trim().slice(0, 160);
+  if (t && record.find_by !== 'id') q = q.ilike(record.find_by, '%' + likeEscape(t) + '%');
+  const { data, error } = await q.order(record.find_by, { ascending: true }).limit(25);
+  if (error || !Array.isArray(data)) throw Error('Could not look that up.');
+  return data.filter((r) => ID.test(r?.id || '')).map((r) => ({ id: r.id, name: String(r[record.find_by] ?? r.id) }));
+}
+
+// A short line for what a function or edge call answered.
+export function resultLine(value) {
+  if (value == null) return '';
+  if (Array.isArray(value)) return value.length + (value.length === 1 ? ' row' : ' rows');
+  if (typeof value !== 'object') return String(value).slice(0, 160);
+  return Object.entries(value).filter(([, v]) => v == null || typeof v !== 'object').slice(0, 4)
+    .map(([k, v]) => k.replace(/_/g, ' ') + ' ' + v).join(' · ').slice(0, 200);
+}
+
+export async function mountWorkReview(root, ctx, { capability, mode: askedMode, name, fields: said = {} } = {}) {
+  const d = root.ownerDocument;
+  const node = (tag, text = '', cls = '') => { const n = d.createElement(tag); n.textContent = text; if (cls) n.className = cls; return n; };
+  const status = node('p', 'Opening…', 'tc-muted'); status.setAttribute('role', 'status');
+  root.replaceChildren(status);
+  const { data: row, error } = await ctx.db.from('silo_action_capabilities')
+    .select('capability,label,inputs,service_kind,service_ref,page_href').eq('capability', capability).maybeSingle();
+  const form = !error && row ? workForm(row) : null;
+  if (!form || (form.kind === 'record' && !COL.test(row.service_ref || ''))) {
+    status.textContent = 'This action is not available here. Nothing was changed.'; return;
+  }
+  let mode = form.modes.includes(askedMode) ? askedMode : form.modes[0];
+
+  const panel = node('section', '', 'tc-sheet tc-native-work');
+  panel.setAttribute('data-native-work', 'record_work');
+  panel.append(node('h2', row.label, 'tc-headline'));
+  const tabs = node('div', '', 'bcn-tabs'); tabs.setAttribute('role', 'tablist');
+  const modeName = { create: 'New', edit: 'Edit', delete: 'Delete', run: 'Run' };
+  if (form.modes.length > 1) for (const m of form.modes) {
+    const b = node('button', modeName[m], 'bcn-btn bcn-btn--ghost'); b.type = 'button'; b.dataset.mode = m;
+    b.setAttribute('role', 'tab');
+    b.addEventListener('click', () => { if (!busy) { mode = m; layout(); } });
+    tabs.append(b);
+  }
+  const picker = node('select'); picker.setAttribute('aria-label', 'Record');
+  const grid = node('div', '', 'tc-tracker-controls');
+  const values = {};
+  const inputs = {};
+  const loaders = [];
+  for (const f of form.fields) {
+    const label = node('label', f.title + (f.required ? ' *' : ''));
+    const given = typeof said[f.key] === 'string' ? said[f.key].slice(0, f.max) : '';
+    let input;
+    if (f.kind === 'choice') {
+      input = node('select');
+      for (const o of [{ value: '', label: 'Choose' }, ...f.options]) input.append(Object.assign(node('option', o.label), { value: o.value }));
+      input.value = f.options.some((o) => o.value === given) ? given : '';
+    } else if (f.kind === 'record') {
+      input = node('select'); input.setAttribute('aria-label', f.title);
+      const search = node('input'); search.type = 'search'; search.maxLength = 160; search.value = ID.test(given) ? '' : given;
+      search.setAttribute('aria-label', 'Find ' + f.title.toLowerCase());
+      const find = node('button', 'Find', 'bcn-btn bcn-btn--ghost'); find.type = 'button';
+      const load = async (keep) => {
+        find.disabled = true;
+        try {
+          const rows = await findRecords(ctx, f.record, search.value);
+          input.replaceChildren(Object.assign(node('option', rows.length ? 'Choose ' + f.title.toLowerCase() : 'No match'), { value: '' }));
+          for (const r of rows) input.append(Object.assign(node('option', r.name), { value: r.id }));
+          const want = keep && ID.test(keep) ? keep : '';
+          if (want && rows.some((r) => r.id === want)) input.value = want;
+          else if (rows.length === 1 && search.value.trim()) input.value = rows[0].id;
+        } catch (e) { input.replaceChildren(Object.assign(node('option', e.message), { value: '' })); }
+        finally { find.disabled = false; values[f.key] = input.value; refresh(); }
+      };
+      find.addEventListener('click', () => load(input.value));
+      label.append(search, find);
+      loaders.push(() => load(ID.test(given) ? given : ''));
+    } else {
+      const long = f.type === 'lines' || f.type === 'list' || f.max > 300;
+      input = node(long ? 'textarea' : 'input');
+      if (long) input.rows = f.type === 'lines' ? 6 : 3;
+      else { input.type = f.kind === 'date' ? 'date' : 'text'; if (f.type === 'number') input.inputMode = 'decimal'; }
+      if (f.type === 'text') input.maxLength = f.max;
+      input.value = given || f.fallback || '';
+    }
+    input.name = f.key;
+    values[f.key] = input.value;
+    const sync = () => { values[f.key] = input.value; refresh(); };
+    input.addEventListener('input', sync); input.addEventListener('change', sync);
+    label.append(input); grid.append(label); inputs[f.key] = { input, label };
+  }
+  const needs = node('p', '', 'tc-muted'); needs.setAttribute('aria-live', 'polite');
+  const press = node('button', '', 'bcn-btn bcn-btn--primary'); press.type = 'button';
+  const open = node('a', 'Open page', 'bcn-btn bcn-btn--ghost');
+  open.href = row.page_href || '#'; open.target = '_blank'; open.rel = 'noopener noreferrer'; open.hidden = !row.page_href;
+  const actions = node('div', '', 'tc-row'); actions.append(press, open);
+  const result = node('p', '', 'tc-muted'); result.setAttribute('role', 'status');
+  panel.append(tabs, picker, grid, needs, actions, result);
+  root.replaceChildren(panel);
+
+  let request = crypto.randomUUID();
+  let rows = [], chosen = null, busy = false, done = false;
+
+  async function layout() {
+    request = crypto.randomUUID(); done = false; result.textContent = '';
+    for (const b of tabs.children) b.setAttribute('aria-selected', String(b.dataset.mode === mode));
+    press.textContent = modeName[mode] === 'New' ? 'Create' : mode === 'edit' ? 'Save' : modeName[mode];
+    press.className = 'bcn-btn ' + (mode === 'delete' ? 'bcn-btn--danger' : 'bcn-btn--primary');
+    picker.hidden = !(mode === 'edit' || mode === 'delete');
+    grid.hidden = mode === 'delete';
+    if (!picker.hidden) {
+      if (!rows.length) {
+        try { rows = await listTargets(ctx, row.service_ref, { target: form.target, fields: form.fields }); }
+        catch (e) { needs.textContent = e.message; return; }
+        picker.replaceChildren(Object.assign(node('option', rows.length ? 'Choose' : 'Nothing here yet'), { value: '' }));
+        for (const r of rows) picker.append(Object.assign(node('option', String(r[form.target.find_by] ?? 'Untitled')), { value: r.id }));
+        const first = pickTarget(rows, form, name);
+        picker.value = name ? (first ? first.id : '') : '';
+      }
+      fill(mode === 'edit');
+    } else { chosen = null; refresh(); }
+  }
+  function fill(useSaid) {
+    chosen = rows.find((r) => r.id === picker.value) || null;
+    request = crypto.randomUUID(); done = false; result.textContent = '';
+    if (mode !== 'edit') { refresh(); return; }
+    for (const f of form.fields) {
+      const given = useSaid && typeof said[f.key] === 'string' ? said[f.key].slice(0, f.max) : null;
+      const was = chosen?.[f.key];
+      inputs[f.key].input.value = given ?? (was == null ? '' : typeof was === 'object' ? JSON.stringify(was) : String(was));
+      inputs[f.key].input.disabled = !chosen;
+      values[f.key] = inputs[f.key].input.value;
+    }
+    refresh();
+  }
+  const changed = () => chosen ? form.fields.filter((f) => {
+    const was = chosen[f.key];
+    return (was == null ? '' : typeof was === 'object' ? JSON.stringify(was) : String(was)) !== String(values[f.key] ?? '');
+  }) : [];
+  function refresh() {
+    const missing = workNeeds(form, mode, values, chosen);
+    const nothing = mode === 'edit' && chosen && !changed().length;
+    needs.textContent = missing.length ? 'Needs: ' + missing.join(', ') : nothing ? 'No changes yet' : '';
+    press.disabled = busy || done || missing.length > 0 || nothing;
+  }
+  picker.addEventListener('change', () => fill(false));
+
+  press.addEventListener('click', async () => {
+    if (busy || done || workNeeds(form, mode, values, chosen).length) return;
+    busy = true; refresh(); result.textContent = 'Working…';
+    try {
+      let res, line;
+      if (form.kind === 'record') {
+        const diff = mode === 'edit' ? changed() : [];
+        if (mode === 'edit' && !diff.length) return;
+        const expect = {};
+        if (mode === 'edit') for (const f of diff) expect[f.key] = chosen[f.key] == null ? null : typeof chosen[f.key] === 'object' ? JSON.stringify(chosen[f.key]) : String(chosen[f.key]);
+        if (mode === 'delete') expect[form.target.find_by] = chosen[form.target.find_by] ?? null;
+        res = await ctx.db.rpc('beacon_save_record', { p_capability: capability, p_mode: mode, p_id: chosen?.id ?? null,
+          p_values: mode === 'delete' ? null : workPayload(form, values, mode === 'edit' ? new Set(diff.map((f) => f.key)) : null),
+          p_expect: mode === 'create' ? null : expect, p_request: request });
+        if (ctx.isCurrent && !ctx.isCurrent()) return;
+        if (res.error) throw Error(res.error.message);
+        if (res.data === null) { result.textContent = 'Not changed: it changed since you opened it, or you can’t change it.'; return; }
+        line = ({ create: 'Created', edit: 'Saved', delete: 'Deleted' })[mode] + ' · ' + (res.data.title || row.label);
+        if (mode === 'delete') rows = rows.filter((r) => r.id !== chosen.id);
+        if (mode === 'edit') for (const f of diff) chosen[f.key] = values[f.key];
+      } else if (form.kind === 'call') {
+        res = await ctx.db.rpc('beacon_call', { p_capability: capability, p_args: workPayload(form, values), p_request: request });
+        if (ctx.isCurrent && !ctx.isCurrent()) return;
+        if (res.error) throw Error(res.error.message);
+        line = ['Done', resultLine(res.data?.result)].filter(Boolean).join(' · ');
+      } else {
+        const ask = await ctx.db.rpc('beacon_edge_request', { p_capability: capability, p_args: workPayload(form, values), p_request: request });
+        if (ask.error || !ask.data?.function) throw Error(ask.error?.message || 'Not available here. Nothing was changed.');
+        const sent = await ctx.db.functions.invoke(ask.data.function, { body: ask.data.body });
+        if (ctx.isCurrent && !ctx.isCurrent()) return;
+        if (sent.error || sent.data?.error) throw Error(sent.data?.error || sent.error?.message || 'Not confirmed.');
+        line = ['Done', resultLine(sent.data)].filter(Boolean).join(' · ');
+      }
+      done = true;
+      result.textContent = line;
+    } catch (e) {
+      // A record save keeps its request id, so pressing again cannot save
+      // twice. A function or edge call may not be retry-safe: say so.
+      result.textContent = (e && e.message) || (form.kind === 'record'
+        ? 'Not confirmed. Press again: it will not save twice.' : 'Not confirmed. Check the page before running it again.');
+    } finally { busy = false; refresh(); }
+  });
+  for (const load of loaders) void load();
+  await layout();
+}
