@@ -36,7 +36,7 @@
     }),
     launch_archive_review: Object.freeze({
       title: 'Review launch archive or restore',
-      read(source) { return { archive: source.archive === true }; }
+      read(source) { return { archive: source.archive === true, title: plain(source.title, 160) }; }
     }),
     customer_invoice_draft: Object.freeze({
       title: 'Customer invoice draft',
@@ -176,6 +176,20 @@
       draft.values = { ...(draft.values || {}), ...seed };
       return draft;
     }
+    if (skill.id === 'po_expected_arrival' || skill.id === 'launch_archive_review') {
+      // A prefill the person checks: the review finds the record again and
+      // nothing saves until they press. Same shapes silo-chat checks.
+      if (keys.some(key => key !== 'id' && key !== 'values')) return null;
+      const v = skill.values || {};
+      if (typeof v !== 'object' || Array.isArray(v)) return null;
+      const allowed = skill.id === 'po_expected_arrival' ? ['poName', 'next'] : ['archive', 'title'];
+      if (!Object.keys(v).every(key => allowed.includes(key))) return null;
+      for (const key of ['poName', 'next', 'title']) {
+        if (key in v && (typeof v[key] !== 'string' || /[\u0000-\u001f\u007f]/.test(v[key]))) return null;
+      }
+      if (skill.id === 'launch_archive_review' && typeof v.archive !== 'boolean') return null;
+      return prepare(skill.id, v);
+    }
     if (skill.id !== 'reviewed_native_field' || keys.length !== 2) return null;
     const raw = skill.intent;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
@@ -250,7 +264,7 @@
       root.setAttribute('data-native-work', draft.id);
       root.textContent = 'Opening Launch Calendar review…';
       host.appendChild(root);
-      import('./beacon-launch-archive.mjs?v=launch-archive-review')
+      import('./beacon-launch-archive.mjs?v=launch-archive-prefill')
         .then(mod => mod.mountBeaconLaunchArchive(root, options || {}, draft.values))
         .catch(() => { root.textContent = 'Could not open Launch Calendar review. No change was made.'; });
       return root;

@@ -87,7 +87,7 @@ export async function checkSavedLaunchArchive({ ctx, launch }) {
   return { title: data.title, archived: Boolean(data.archived_at) };
 }
 
-export async function mountBeaconLaunchArchive(root, ctx, { archive } = {}) {
+export async function mountBeaconLaunchArchive(root, ctx, { archive, title: named } = {}) {
   const d = root.ownerDocument;
   const node = (tag, text = '', cls = '') => {
     const n = d.createElement(tag); n.textContent = text; if (cls) n.className = cls; return n;
@@ -100,6 +100,7 @@ export async function mountBeaconLaunchArchive(root, ctx, { archive } = {}) {
   const note = node('p', archive ? 'Archive hides the launch from the calendars. It does not delete the record or erase sales history.'
     : 'Restore shows the launch on the calendars again. It does not launch or publish anything.');
   const search = node('input'); search.type = 'text'; search.maxLength = 160;
+  if (typeof named === 'string') search.value = named.slice(0, 160);
   const searchLabel = node('label', 'Exact launch title '); searchLabel.append(search);
   const find = control('Find launches', 'bcn-btn bcn-btn--ghost');
   const picker = node('select'); picker.setAttribute('aria-label', 'Choose exact launch');
