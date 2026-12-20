@@ -80,6 +80,10 @@ begin
     raise exception 'Review the record before creating it.' using errcode = '22023';
   end if;
 
+  if p_capability in ('create_ad_idea', 'create_marketing_item', 'create_launch', 'log_sample') and not public.beacon_create_pilot_for_me() then
+    raise exception 'This action is not available to you in this workspace.' using errcode = '42501';
+  end if;
+
   -- What SILO offers this person here, now (gate, viewer, switches).
   select c.runnable into v_runnable
     from public.silo_operation_catalog('canvas') c where c.capability = p_capability;
@@ -297,3 +301,85 @@ update public.silo_action_capabilities
        service_args = service_args || jsonb_build_object('insert', jsonb_build_object(
          'title', 'product_title', 'fixed', '{}'::jsonb))
  where capability = 'log_sample' and service_kind = 'record_write' and service_ref = 'product_samples';
+
+-- Empty on deployment. Only the database operator can provision the verified
+-- Test Company UUID. The singleton prevents enabling multiple tenants.
+create table if not exists public.beacon_create_pilot (
+  singleton boolean primary key default true check (singleton),
+  company_entity_id uuid not null references public.entities(id) on delete cascade
+);
+alter table public.beacon_create_pilot enable row level security;
+revoke all on public.beacon_create_pilot from public, anon, authenticated;
+
+create or replace function public.beacon_create_pilot_for_me()
+returns boolean language sql stable security definer set search_path = ''
+as $$ select auth.uid() is not null and exists (
+  select 1 from public.beacon_create_pilot p where p.company_entity_id = public.active_company_id()
+) $$;
+revoke all on function public.beacon_create_pilot_for_me() from public, anon;
+grant execute on function public.beacon_create_pilot_for_me() to authenticated;
+
+create or replace function public.beacon_create_pilot_gate(p_cap text)
+returns boolean language plpgsql stable security invoker set search_path = ''
+as $$
+declare previous_gate text; ok boolean;
+begin
+  if not public.beacon_create_pilot_for_me() then return false; end if;
+  select service_args ->> 'beacon_pilot_previous_gate' into previous_gate
+    from public.silo_action_capabilities where capability = p_cap;
+  if not found then return false; end if;
+  if previous_gate is null then return true; end if;
+  if previous_gate like 'beacon_create_pilot_%' then return false; end if;
+  execute format('select coalesce(public.%I(), false)', previous_gate) into ok;
+  return coalesce(ok, false);
+end $$;
+revoke all on function public.beacon_create_pilot_gate(text) from public, anon;
+grant execute on function public.beacon_create_pilot_gate(text) to authenticated;
+
+create or replace function public.beacon_create_pilot_create_ad_idea()
+returns boolean language sql stable security invoker set search_path = ''
+as $$ select public.beacon_create_pilot_gate('create_ad_idea') $$;
+revoke all on function public.beacon_create_pilot_create_ad_idea() from public, anon;
+grant execute on function public.beacon_create_pilot_create_ad_idea() to authenticated;
+update public.silo_action_capabilities
+   set service_args = case when service_args ? 'beacon_pilot_previous_gate' then service_args
+                           else service_args || jsonb_build_object('beacon_pilot_previous_gate', gate) end,
+       exposure = exposure || '{"mcp":false,"background":false}'::jsonb,
+       gate = 'beacon_create_pilot_create_ad_idea'
+ where capability = 'create_ad_idea' and inputs @> '{"x-silo-create":true}';
+
+create or replace function public.beacon_create_pilot_create_marketing_item()
+returns boolean language sql stable security invoker set search_path = ''
+as $$ select public.beacon_create_pilot_gate('create_marketing_item') $$;
+revoke all on function public.beacon_create_pilot_create_marketing_item() from public, anon;
+grant execute on function public.beacon_create_pilot_create_marketing_item() to authenticated;
+update public.silo_action_capabilities
+   set service_args = case when service_args ? 'beacon_pilot_previous_gate' then service_args
+                           else service_args || jsonb_build_object('beacon_pilot_previous_gate', gate) end,
+       exposure = exposure || '{"mcp":false,"background":false}'::jsonb,
+       gate = 'beacon_create_pilot_create_marketing_item'
+ where capability = 'create_marketing_item' and inputs @> '{"x-silo-create":true}';
+
+create or replace function public.beacon_create_pilot_create_launch()
+returns boolean language sql stable security invoker set search_path = ''
+as $$ select public.beacon_create_pilot_gate('create_launch') $$;
+revoke all on function public.beacon_create_pilot_create_launch() from public, anon;
+grant execute on function public.beacon_create_pilot_create_launch() to authenticated;
+update public.silo_action_capabilities
+   set service_args = case when service_args ? 'beacon_pilot_previous_gate' then service_args
+                           else service_args || jsonb_build_object('beacon_pilot_previous_gate', gate) end,
+       exposure = exposure || '{"mcp":false,"background":false}'::jsonb,
+       gate = 'beacon_create_pilot_create_launch'
+ where capability = 'create_launch' and inputs @> '{"x-silo-create":true}';
+
+create or replace function public.beacon_create_pilot_log_sample()
+returns boolean language sql stable security invoker set search_path = ''
+as $$ select public.beacon_create_pilot_gate('log_sample') $$;
+revoke all on function public.beacon_create_pilot_log_sample() from public, anon;
+grant execute on function public.beacon_create_pilot_log_sample() to authenticated;
+update public.silo_action_capabilities
+   set service_args = case when service_args ? 'beacon_pilot_previous_gate' then service_args
+                           else service_args || jsonb_build_object('beacon_pilot_previous_gate', gate) end,
+       exposure = exposure || '{"mcp":false,"background":false}'::jsonb,
+       gate = 'beacon_create_pilot_log_sample'
+ where capability = 'log_sample' and inputs @> '{"x-silo-create":true}';
