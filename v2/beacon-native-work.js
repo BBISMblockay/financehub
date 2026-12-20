@@ -38,6 +38,15 @@
       title: 'Review launch archive or restore',
       read(source) { return { archive: source.archive === true, title: plain(source.title, 160) }; }
     }),
+    record_create: Object.freeze({
+      title: 'Create a record',
+      read(source) {
+        const fields = {};
+        const f = source.fields && typeof source.fields === 'object' && !Array.isArray(source.fields) ? source.fields : {};
+        for (const [k, v] of Object.entries(f)) if (/^[a-z_][a-z0-9_]{0,62}$/.test(k) && typeof v === 'string') fields[k] = v.slice(0, 5000);
+        return { capability: plain(source.capability, 80), fields };
+      }
+    }),
     customer_invoice_draft: Object.freeze({
       title: 'Customer invoice draft',
       read() { return {}; }
@@ -190,6 +199,18 @@
       if (skill.id === 'launch_archive_review' && typeof v.archive !== 'boolean') return null;
       return prepare(skill.id, v);
     }
+    if (skill.id === 'record_create') {
+      // A create from a catalog row's declared form (silo-chat checks the
+      // same shape); the database checks every field again on the press.
+      if (keys.some(key => key !== 'id' && key !== 'values')) return null;
+      const v = skill.values;
+      if (!v || typeof v !== 'object' || Array.isArray(v) || typeof v.capability !== 'string' ||
+          !/^[a-z][a-z0-9_]{1,79}$/.test(v.capability) || !Object.keys(v).every(key => ['capability', 'fields'].includes(key))) return null;
+      const f = v.fields || {};
+      if (typeof f !== 'object' || Array.isArray(f) ||
+          Object.entries(f).some(([k, x]) => typeof x !== 'string' || x.length > 5000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(x))) return null;
+      return prepare('record_create', v);
+    }
     if (skill.id !== 'reviewed_native_field' || keys.length !== 2) return null;
     const raw = skill.intent;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
@@ -267,6 +288,16 @@
       import('./beacon-launch-archive.mjs?v=launch-archive-prefill')
         .then(mod => mod.mountBeaconLaunchArchive(root, options || {}, draft.values))
         .catch(() => { root.textContent = 'Could not open Launch Calendar review. No change was made.'; });
+      return root;
+    }
+    if (draft.id === 'record_create') {
+      const root = host.ownerDocument.createElement('div');
+      root.setAttribute('data-native-work', draft.id);
+      root.textContent = 'Opening…';
+      host.appendChild(root);
+      import('./beacon-record-create.mjs?v=record-create')
+        .then(mod => mod.mountRecordCreate(root, options || {}, draft.values))
+        .catch(() => { root.textContent = 'Could not open this create. Nothing was saved.'; });
       return root;
     }
     if (draft.id === 'customer_invoice_draft') {
@@ -369,6 +400,29 @@
     return section;
   }
 
-  global.SiloBeaconNativeWork = Object.freeze({ match, prepare, fromServerSkill, mount });
+  // The catalog action each canvas review carries out, so a workspace's off
+  // switch (silo_operation_switches, by role or department) closes it too.
+  const CAPABILITY = Object.freeze({
+    purchase_order_draft: 'draft_po', po_expected_arrival: 'set_po_arrival',
+    launch_archive_review: 'archive_launch', customer_invoice_draft: 'draft_customer_invoice',
+    private_report_save: 'save_report', private_report_rename: 'edit_saved_report', report_schedule_preview: 'schedule_report',
+  });
+  function capabilityOf(draft) {
+    if (draft?.id === 'reviewed_native_field' && typeof draft.intent?.id === 'string') return 'field_' + draft.intent.id;
+    return CAPABILITY[draft?.id] || null;
+  }
+  // true only when the workspace has not switched this action off for the
+  // caller. A failed read opens nothing (SILO answers instead); each save
+  // checks again in the transaction that writes.
+  async function switchedOn(db, draft) {
+    const capability = capabilityOf(draft);
+    if (!capability) return true;
+    try {
+      const r = await db.rpc('silo_operation_on_for_me', { p_capability: capability });
+      return !r?.error && r?.data === true;
+    } catch { return false; }
+  }
+
+  global.SiloBeaconNativeWork = Object.freeze({ match, prepare, fromServerSkill, mount, capabilityOf, switchedOn });
 })(window);
 

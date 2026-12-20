@@ -186,7 +186,7 @@ const ANSWERS = (args) => {
   return [];
 };
 
-const RPC = { chat_run_readonly_query: ANSWERS, silo_business_timezone: () => 'America/Los_Angeles' };
+const RPC = { chat_run_readonly_query: ANSWERS, silo_operation_on_for_me: true, silo_business_timezone: () => 'America/Los_Angeles' };
 
 const SALES_ANSWER = {
   answer: 'Sales were $596,215 this week, 8% under last year. The weekend beat it; Monday fell to $50,705.\n\n'

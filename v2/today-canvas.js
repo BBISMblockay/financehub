@@ -3485,7 +3485,14 @@
     }
     if (S.preview && window.SiloBeaconNativeWork) {
       var draft = window.SiloBeaconNativeWork.match(q, nativeWorkContext());
-      if (draft) { openCanvasNativeWork(draft); return; }
+      // Switched off for this person here: SILO answers instead of opening it.
+      if (draft) {
+        var nw = window.SiloBeaconNativeWork;
+        Promise.resolve(nw.switchedOn ? nw.switchedOn(S.db, draft) : true).then(function (on) {
+          if (on) openCanvasNativeWork(draft); else ask(q);
+        });
+        return;
+      }
     }
     ask(q);
   }

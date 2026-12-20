@@ -17,11 +17,11 @@ export async function saveReviewedArrival({ db, companyId, userId, po, next, rev
   ]);
   if (profile.error || !profile.data?.is_active || profile.data.active_company_id !== companyId ||
       mayEdit.error || mayEdit.data !== true) throw Error('Purchasing access could not be verified in this company.');
-  let change = db.from('po_headers').update({ expected_arrival_date: next })
-    .eq('id', po.id).eq('company_entity_id', companyId);
-  change = po.expected_arrival_date == null ? change.is('expected_arrival_date', null) : change.eq('expected_arrival_date', po.expected_arrival_date);
-  const { data, error } = await change.select('id,po_name,expected_arrival_date').maybeSingle();
-  if (error) throw Error('Could not confirm the update. Find the PO again to see its current date.');
+  // One call: the workspace's off switch, purchasing access and the compare
+  // on the reviewed date are all checked in the transaction that writes.
+  const { data, error } = await db.rpc('beacon_save_po_arrival', { p_po: po.id, p_from: po.expected_arrival_date ?? null, p_to: next });
+  if (error) throw Error(/turned off/i.test(error.message || '') ? 'Changing a PO arrival date is turned off for you in this workspace.'
+    : 'Could not confirm the update. Find the PO again to see its current date.');
   if (data?.id !== po.id || data.expected_arrival_date !== next) throw Error('The PO was changed or is no longer editable. Find it again before saving.');
   return data;
 }
