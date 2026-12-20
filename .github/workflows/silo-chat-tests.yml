@@ -57,6 +57,9 @@ on:
       - 'supabase/migrations/20261219042000_beacon_field_receipts.sql'
       - 'supabase/migrations/20261219044000_beacon_reviewed_field_save.sql'
       - 'scripts/tests/beacon-field-receipts-database.test.mjs'
+      - 'supabase/migrations/20261220010000_beacon_record_create.sql'
+      - 'scripts/tests/beacon-record-create-database.test.mjs'
+      - 'v2/beacon-record-create.mjs'
       - 'v2/beacon-reviewed-fields.mjs'
       - 'scripts/tests/affiliate-outreach-send-database.test.mjs'
       - 'supabase/migrations/20261212010000_affiliate_outreach_send_action.sql'
@@ -380,6 +383,18 @@ jobs:
           for m in noxmin anyop anycompanion nochanges noexpect; do
             if BEACON_RECEIPT_MUTATION="$m" node scripts/tests/beacon-field-receipts-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the field receipts suite"; exit 1
+            fi
+          done
+      # The canvas create review (20261220010000): declared fields only, as the
+      # person, only where their catalog offers it, one record per request.
+      - name: Beacon create review database suite, and its guards removed must break it
+        run: |
+          set -u
+          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
+          node scripts/tests/beacon-record-create-database.test.mjs
+          for m in norun undeclared noreplay anyparent noenum norequired; do
+            if BEACON_CREATE_MUTATION="$m" node scripts/tests/beacon-record-create-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the create review suite"; exit 1
             fi
           done
       # Affiliate outreach sent from the person's own mailbox (20261212010000):
