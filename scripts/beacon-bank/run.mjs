@@ -126,7 +126,7 @@ async function upsertBy(admin, table, company, match, values) {
 export function bankValues(sku, friday) {
   return { sku, vendor: 'BANK Vendor A', po: 'BANK-PO-104', po2: 'BANK-PO-105',
     invoice: 'BANK-491', launch: 'BANK Test Launch', task: 'BANK receiving follow-up', promo: 'BANK weekend promo',
-    customer: 'BANK Customer', friday };
+    customer: 'BANK Customer', shipmentTracking: 'BANK-TRACK-104', friday };
 }
 
 /** BANK- records every phrasing names. Returns the {placeholder: value} map. */
@@ -148,7 +148,7 @@ export async function seed(admin, company, write) {
       { product_master_id: prod[0].id, qty: 20, unit_cost: 4 });
   }
   await upsertBy(admin, 'incoming_shipments', company, { po_header_id: po, carrier: 'BANK Carrier' },
-    { shipment_status: 'In Transit', eta: addDays(fri, 3), ship_date: addDays(fri, -20), notes: null });
+    { tracking_number: values.shipmentTracking, shipment_status: 'In Transit', eta: addDays(fri, 3), ship_date: addDays(fri, -20), notes: null });
   await upsertBy(admin, 'payment_requests', company, { invoice_number: values.invoice },
     { vendor_name: values.vendor, request_type: 'invoice_vendor_payment', amount_due: 125, due_date: addDays(fri, 7),
       workflow_status: 'in_review', completed: false });

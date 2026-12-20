@@ -92,6 +92,7 @@ export function scoreRun({ expect, response, changes = [], values = {} }) {
         }
       }
       if (hit) return done('finished', 'prepared');
+      if ([...caps].some((c) => c !== 'canvas_tiles')) return done('dead_end', 'other_card');
       if (handed) return done('handover', outcome === 'choice' || res.choice ? 'asked' : 'pointed');
       if (caps.size) return done('dead_end', 'other_card');
       return done('dead_end', outcome === 'dead_end' ? reason || 'dead_end' : 'no_path');

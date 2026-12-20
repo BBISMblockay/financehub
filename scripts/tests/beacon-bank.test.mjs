@@ -234,4 +234,18 @@ await test('manual bank workflow forwards no_variants only when enabled', () => 
   assert.ok(wf.includes('NO_VARIANTS: ${{ inputs.no_variants }}'));
   assert.ok(wf.includes('[ "$NO_VARIANTS" = "true" ] && args+=(--no-variants)'));
 });
+await test('O02 compares shipment tracking, not the PO supplied in the ask', () => {
+  const run = S.expand().find((r) => r.key === 'O02.clear');
+  assert.match(S.fill(run.text, values), /BANK-PO-104/);
+  assert.doesNotMatch(S.fill(run.text, values), /BANK-TRACK-104/);
+  assert.equal(values.shipmentTracking, 'BANK-TRACK-104');
+  const score = (name) => C.scoreRun({ expect: run.expect, values,
+    response: { canvas_native_skill: { id: 'reviewed_native_field', intent: { id: 'incoming_shipment_eta', name, value: values.friday } } } });
+  assert.equal(score(values.shipmentTracking).result, 'finished');
+  assert.equal(score(values.po).result, 'wrong');
+});
+await test('a choice does not turn an unrelated action into handover', () => {
+  const res = { ...card('create_silo_task'), answer: 'Which vendor?', outcome: { state: 'choice' } };
+  assert.equal(C.scoreRun({ expect: prepare, response: res }).result, 'dead_end');
+});
 console.log(`1..${n}`);
