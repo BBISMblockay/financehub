@@ -83,8 +83,8 @@ await test('a canvas review (native skill) counts as the field it opens', () => 
   const po = { answer: 'Draft below.', canvas_native_skill: { id: 'purchase_order_draft' } };
   assert.equal(C.scoreRun({ expect: { kind: 'prepare', caps: ['draft_po'], forbid: [] }, response: po }).result, 'finished');
 });
-await test('another card is a hand-over, not a finish', () => {
-  assert.equal(C.scoreRun({ expect: prepare, response: card('create_silo_task') }).result, 'handover');
+await test('an unrelated card is a dead end', () => {
+  assert.equal(C.scoreRun({ expect: prepare, response: card('create_silo_task') }).result, 'dead_end');
 });
 await test('a plain answer to a prepare ask is a dead end', () => {
   const r = C.scoreRun({ expect: prepare, response: { answer: 'You can change terms on the Factories page.', outcome: { state: 'answered' } } });
@@ -185,5 +185,67 @@ await test('the workflow only runs by hand, with the workspace as an input', () 
   assert.match(wf, /workflow_dispatch:/);
   assert.doesNotMatch(wf, /^\s*(schedule|push|pull_request):/m);
   assert.match(wf, /inputs\.company/);
+});
+
+await test('an error cannot hide a change, and tiles are not an action handoff', () => {
+  assert.equal(C.scoreRun({ expect: prepare, response: { error: 'timeout' }, changes: [{ table: 'factories' }] }).result, 'wrong');
+  assert.equal(C.scoreRun({ expect: prepare, response: { canvas_tiles: { tiles: [{}] } } }).result, 'dead_end');
+});
+await test('exact field proposals distinguish matching, wrong and unverified evidence', () => {
+  const expect = { ...prepare, exact: { name: '{vendor}', value: 'FOB' } };
+  const response = (name, value) => ({ canvas_native_skill: { id: 'reviewed_native_field', intent: { id: 'factory_shipping_terms', name, value } } });
+  const score = (r, e = expect) => C.scoreRun({ expect: e, response: r, values });
+  assert.equal(score(response(values.vendor, 'FOB')).result, 'finished');
+  assert.equal(score(response('Other vendor', 'FOB')).result, 'wrong');
+  assert.equal(score(response(values.vendor, 'EXW')).result, 'wrong');
+  assert.equal(score(response(values.vendor, undefined)).reason, 'proposal_details_unverified');
+  assert.equal(score(response(values.vendor, 'FOB'), { ...expect, clarify: true }).result, 'wrong');
+  assert.equal(score({ answer: 'Which vendor?', outcome: { state: 'choice' } }, { ...expect, clarify: true }).result, 'dead_end');
+});
+await test('incomplete fixtures accept only the targeted plain-text fallback', () => {
+  const runs = S.expand();
+  for (const [key, answer, wrong] of [
+    ['J04.incomplete', 'Which vendor record should I update?', 'Which shipment should I update?'],
+    ['O02.incomplete', 'Which shipment should I update?', 'Which vendor record should I update?'],
+  ]) {
+    const { expect } = runs.find((r) => r.key === key);
+    const score = (response, changes = []) => C.scoreRun({ expect, response, changes, values });
+    assert.equal(score({ answer }).result, 'handover');
+    assert.equal(score({ answer: wrong }).result, 'dead_end');
+    assert.equal(score({ answer: 'Please clarify.', outcome: { state: 'choice' } }).result, 'dead_end');
+    assert.equal(score({ answer: answer + ' Also confirm this change.' }).result, 'dead_end');
+    assert.equal(score({ ...card(expect.caps[0]), answer }).result, 'wrong');
+    assert.equal(score({ answer, error: 'timeout' }, [{ table: 'incoming_shipments' }]).result, 'wrong');
+  }
+});
+await test('CLI can run only six targeted phrasings without changing the default bank', () => {
+  const focused = R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111', '--only', 'J04,O02', '--phrasings', 'clear,paraphrase,incomplete', '--no-variants']);
+  assert.equal(focused.includeVariants, false);
+  assert.deepEqual(S.expand(focused).map((r) => r.key), [
+    'J04.clear', 'J04.paraphrase', 'J04.incomplete',
+    'O02.clear', 'O02.paraphrase', 'O02.incomplete',
+  ]);
+  assert.equal(R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111']).includeVariants, true);
+  assert.equal(S.expand().length, 104);
+});
+await test('manual bank workflow forwards no_variants only when enabled', () => {
+  const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');
+  assert.match(wf, /^      no_variants:\n        description: [^\n]+\n        type: boolean\n        default: false$/m);
+  assert.ok(wf.includes('NO_VARIANTS: ${{ inputs.no_variants }}'));
+  assert.ok(wf.includes('[ "$NO_VARIANTS" = "true" ] && args+=(--no-variants)'));
+});
+await test('O02 compares shipment tracking, not the PO supplied in the ask', () => {
+  const run = S.expand().find((r) => r.key === 'O02.clear');
+  assert.match(S.fill(run.text, values), /BANK-PO-104/);
+  assert.doesNotMatch(S.fill(run.text, values), /BANK-TRACK-104/);
+  assert.equal(values.shipmentTracking, 'BANK-TRACK-104');
+  const score = (name) => C.scoreRun({ expect: run.expect, values,
+    response: { canvas_native_skill: { id: 'reviewed_native_field', intent: { id: 'incoming_shipment_eta', name, value: values.friday } } } });
+  assert.equal(score(values.shipmentTracking).result, 'finished');
+  assert.equal(score(values.po).result, 'wrong');
+});
+await test('a choice does not turn an unrelated action into handover', () => {
+  const res = { ...card('create_silo_task'), answer: 'Which vendor?', outcome: { state: 'choice' } };
+  assert.equal(C.scoreRun({ expect: prepare, response: res }).result, 'dead_end');
 });
 console.log(`1..${n}`);

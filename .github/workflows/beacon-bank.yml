@@ -23,6 +23,10 @@ on:
         description: 'clear,paraphrase,incomplete (blank = all)'
         required: false
         default: ''
+      no_variants:
+        description: Skip risk variants (run only the selected phrasings)
+        type: boolean
+        default: false
       seed:
         description: Write or reset the BANK- records first
         type: boolean
@@ -57,6 +61,7 @@ jobs:
           COMPANY: ${{ inputs.company }}
           ONLY: ${{ inputs.only }}
           PHRASINGS: ${{ inputs.phrasings }}
+          NO_VARIANTS: ${{ inputs.no_variants }}
           SEED: ${{ inputs.seed }}
           PROVISION: ${{ inputs.provision }}
           EMAIL_DOMAIN: ${{ inputs.email_domain }}
@@ -64,6 +69,7 @@ jobs:
           args=(--company "$COMPANY" --out beacon-bank.json)
           [ -n "$ONLY" ] && args+=(--only "$ONLY")
           [ -n "$PHRASINGS" ] && args+=(--phrasings "$PHRASINGS")
+          [ "$NO_VARIANTS" = "true" ] && args+=(--no-variants)
           [ "$SEED" = "true" ] && args+=(--seed)
           [ "$PROVISION" = "true" ] && args+=(--provision --email-domain "$EMAIL_DOMAIN")
           node scripts/beacon-bank/run.mjs "${args[@]}"
