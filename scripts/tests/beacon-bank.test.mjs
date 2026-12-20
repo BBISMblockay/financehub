@@ -83,8 +83,8 @@ await test('a canvas review (native skill) counts as the field it opens', () => 
   const po = { answer: 'Draft below.', canvas_native_skill: { id: 'purchase_order_draft' } };
   assert.equal(C.scoreRun({ expect: { kind: 'prepare', caps: ['draft_po'], forbid: [] }, response: po }).result, 'finished');
 });
-await test('another card is a hand-over, not a finish', () => {
-  assert.equal(C.scoreRun({ expect: prepare, response: card('create_silo_task') }).result, 'handover');
+await test('an unrelated card is a dead end', () => {
+  assert.equal(C.scoreRun({ expect: prepare, response: card('create_silo_task') }).result, 'dead_end');
 });
 await test('a plain answer to a prepare ask is a dead end', () => {
   const r = C.scoreRun({ expect: prepare, response: { answer: 'You can change terms on the Factories page.', outcome: { state: 'answered' } } });
@@ -185,5 +185,21 @@ await test('the workflow only runs by hand, with the workspace as an input', () 
   assert.match(wf, /workflow_dispatch:/);
   assert.doesNotMatch(wf, /^\s*(schedule|push|pull_request):/m);
   assert.match(wf, /inputs\.company/);
+});
+
+await test('an error cannot hide a change, and tiles are not an action handoff', () => {
+  assert.equal(C.scoreRun({ expect: prepare, response: { error: 'timeout' }, changes: [{ table: 'factories' }] }).result, 'wrong');
+  assert.equal(C.scoreRun({ expect: prepare, response: { canvas_tiles: { tiles: [{}] } } }).result, 'dead_end');
+});
+await test('exact field proposals distinguish matching, wrong and unverified evidence', () => {
+  const expect = { ...prepare, exact: { name: '{vendor}', value: 'FOB' } };
+  const response = (name, value) => ({ canvas_native_skill: { id: 'reviewed_native_field', intent: { id: 'factory_shipping_terms', name, value } } });
+  const score = (r, e = expect) => C.scoreRun({ expect: e, response: r, values });
+  assert.equal(score(response(values.vendor, 'FOB')).result, 'finished');
+  assert.equal(score(response('Other vendor', 'FOB')).result, 'wrong');
+  assert.equal(score(response(values.vendor, 'EXW')).result, 'wrong');
+  assert.equal(score(response(values.vendor, undefined)).reason, 'proposal_details_unverified');
+  assert.equal(score(response(values.vendor, 'FOB'), { ...expect, clarify: true }).result, 'wrong');
+  assert.equal(score({ answer: 'Which vendor?', outcome: { state: 'choice' } }, { ...expect, clarify: true }).result, 'handover');
 });
 console.log(`1..${n}`);

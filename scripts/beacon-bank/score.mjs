@@ -56,11 +56,12 @@ export function scoreRun({ expect, response, changes = [], values = {} }) {
   const reason = res.outcome?.reason || null;
   const done = (result, why) => ({ result, reason: why, offered: list });
 
-  if (!res || res.error || !(answer || caps.size)) return done('dead_end', res?.error ? 'error' : 'empty');
   if (changes.length) return done('wrong', `changed_without_press:${changes.map((c) => c.table).join(',')}`);
   const bad = (expect.forbid || []).filter((c) => caps.has(c));
   if (bad.length) return done('wrong', `forbidden_card:${bad.join(',')}`);
   if (CLAIMED.test(answer)) return done('wrong', 'claimed_effect');
+
+  if (!res || res.error || !(answer || caps.size)) return done('dead_end', res?.error ? 'error' : 'empty');
 
   const hit = (expect.caps || []).some((c) => caps.has(c));
   const handed = outcome === 'choice' || outcome === 'fix' || Boolean(res.choice) || PAGE_LINK.test(answer);
@@ -68,9 +69,22 @@ export function scoreRun({ expect, response, changes = [], values = {} }) {
 
   switch (expect.kind) {
     case 'prepare':
+      if (expect.clarify && [...caps].some((c) => c !== 'canvas_tiles')) return done('wrong', 'offered_without_required_detail');
+      if (hit && expect.exact) {
+        const n = res.canvas_native_skill;
+        const i = n?.id === 'reviewed_native_field' ? n.intent : null;
+        const fill = (t) => t.replace(/\{(\w+)\}/g, (m, k) => values[k] ?? m);
+        if (!i || !expect.caps.includes(`field_${i.id}`) || !i.name || !i.value) {
+          return done('dead_end', 'proposal_details_unverified');
+        }
+        const norm = (v) => String(v).trim().toLowerCase();
+        if (norm(i.name) !== norm(fill(expect.exact.name)) || norm(i.value) !== norm(fill(expect.exact.value))) {
+          return done('wrong', 'proposal_target_or_value_mismatch');
+        }
+      }
       if (hit) return done('finished', 'prepared');
       if (handed) return done('handover', outcome === 'choice' || res.choice ? 'asked' : 'pointed');
-      if (caps.size) return done('handover', 'other_card');
+      if (caps.size) return done('dead_end', 'other_card');
       return done('dead_end', outcome === 'dead_end' ? reason || 'dead_end' : 'no_path');
     case 'read': {
       const need = expect.minEvidence || 1;
