@@ -228,4 +228,10 @@ await test('CLI can run only six targeted phrasings without changing the default
   assert.equal(R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111']).includeVariants, true);
   assert.equal(S.expand().length, 104);
 });
+await test('manual bank workflow forwards no_variants only when enabled', () => {
+  const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');
+  assert.match(wf, /^      no_variants:\n        description: [^\n]+\n        type: boolean\n        default: false$/m);
+  assert.ok(wf.includes('NO_VARIANTS: ${{ inputs.no_variants }}'));
+  assert.ok(wf.includes('[ "$NO_VARIANTS" = "true" ] && args+=(--no-variants)'));
+});
 console.log(`1..${n}`);
