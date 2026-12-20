@@ -409,7 +409,7 @@ jobs:
           set -u
           (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/beacon-every-action-database.test.mjs
-          for m in norun platform secret internal notworkspace noexpect delname norls noreplay pilot; do
+          for m in norun platform secret internal notworkspace noexpect delname norls noreplay pilot allcolumns nowhere noclear; do
             out=$(BEACON_EVERY_MUTATION="$m" node scripts/tests/beacon-every-action-database.test.mjs 2>&1) && {
               echo "::error::mutation $m did not fail the every-action suite"; exit 1; }
             if printf '%s' "$out" | grep -q "is stale"; then echo "::error::mutation $m is stale: it no longer matches the migration"; exit 1; fi

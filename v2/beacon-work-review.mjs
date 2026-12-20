@@ -7,8 +7,8 @@
 //                  after beacon_edge_request checks the row and the values
 // Nothing changes until the person presses. A record save keeps its request
 // id, so a lost answer is safe to press again.
-import { createForm, stillNeeded } from './beacon-record-create.mjs?v=record-create';
-import { listTargets, pickTarget } from './beacon-record-edit.mjs?v=record-edit';
+import { createForm, stillNeeded } from './beacon-record-create.mjs?v=pick-explicit';
+import { targetPicker } from './beacon-record-edit.mjs?v=pick-explicit';
 
 const ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 const COL = /^[a-z_][a-z0-9_]{0,62}$/;
@@ -122,7 +122,10 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
     b.addEventListener('click', () => { if (!busy) { mode = m; layout(); } });
     tabs.append(b);
   }
-  const picker = node('select'); picker.setAttribute('aria-label', 'Record');
+  let ready = false, loaded = false;
+  const target = targetPicker({ node, ctx, table: row.service_ref, form, initial: name || '',
+    onRows: (r) => { rows = r; }, onClear: () => { rows = []; if (ready) fill(false); } });
+  const picker = target.picker;
   const grid = node('div', '', 'tc-tracker-controls');
   const values = {};
   const inputs = {};
@@ -140,21 +143,29 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
       const search = node('input'); search.type = 'search'; search.maxLength = 160; search.value = ID.test(given) ? '' : given;
       search.setAttribute('aria-label', 'Find ' + f.title.toLowerCase());
       const find = node('button', 'Find', 'bcn-btn bcn-btn--ghost'); find.type = 'button';
-      const load = async (keep) => {
-        find.disabled = true;
-        try {
-          const rows = await findRecords(ctx, f.record, search.value);
-          input.replaceChildren(Object.assign(node('option', rows.length ? 'Choose ' + f.title.toLowerCase() : 'No match'), { value: '' }));
-          for (const r of rows) input.append(Object.assign(node('option', r.name), { value: r.id }));
-          const want = keep && ID.test(keep) ? keep : '';
-          if (want && rows.some((r) => r.id === want)) input.value = want;
-          else if (rows.length === 1 && search.value.trim()) input.value = rows[0].id;
-        } catch (e) { input.replaceChildren(Object.assign(node('option', e.message), { value: '' })); }
-        finally { find.disabled = false; values[f.key] = input.value; refresh(); }
+      // The person always picks the record themselves: nothing is chosen for
+      // them, a search they change clears what was picked, and a slower,
+      // older answer never replaces a newer one.
+      let seq = 0;
+      const clear = (text) => {
+        input.replaceChildren(Object.assign(node('option', text), { value: '' }));
+        input.value = ''; values[f.key] = '';
       };
-      find.addEventListener('click', () => load(input.value));
+      const load = async () => {
+        const mine = ++seq;
+        clear('Looking up…'); refresh();
+        let rows;
+        try { rows = await findRecords(ctx, f.record, search.value); }
+        catch (e) { if (mine === seq) { clear(e.message); refresh(); } return; }
+        if (mine !== seq) return;
+        clear(rows.length ? 'Choose ' + f.title.toLowerCase() : 'No match');
+        for (const r of rows) input.append(Object.assign(node('option', r.name), { value: r.id }));
+        refresh();
+      };
+      search.addEventListener('input', () => { seq += 1; clear('Find ' + f.title.toLowerCase()); refresh(); });
+      find.addEventListener('click', load);
       label.append(search, find);
-      loaders.push(() => load(ID.test(given) ? given : ''));
+      loaders.push(load);
     } else {
       const long = f.type === 'lines' || f.type === 'list' || f.max > 300;
       input = node(long ? 'textarea' : 'input');
@@ -175,7 +186,7 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
   open.href = row.page_href || '#'; open.target = '_blank'; open.rel = 'noopener noreferrer'; open.hidden = !row.page_href;
   const actions = node('div', '', 'tc-row'); actions.append(press, open);
   const result = node('p', '', 'tc-muted'); result.setAttribute('role', 'status');
-  panel.append(tabs, picker, grid, needs, actions, result);
+  panel.append(tabs, target.el, grid, needs, actions, result);
   root.replaceChildren(panel);
 
   let request = crypto.randomUUID();
@@ -186,18 +197,11 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
     for (const b of tabs.children) b.setAttribute('aria-selected', String(b.dataset.mode === mode));
     press.textContent = modeName[mode] === 'New' ? 'Create' : mode === 'edit' ? 'Save' : modeName[mode];
     press.className = 'bcn-btn ' + (mode === 'delete' ? 'bcn-btn--danger' : 'bcn-btn--primary');
-    picker.hidden = !(mode === 'edit' || mode === 'delete');
+    target.el.hidden = !(mode === 'edit' || mode === 'delete');
     grid.hidden = mode === 'delete';
-    if (!picker.hidden) {
-      if (!rows.length) {
-        try { rows = await listTargets(ctx, row.service_ref, { target: form.target, fields: form.fields }); }
-        catch (e) { needs.textContent = e.message; return; }
-        picker.replaceChildren(Object.assign(node('option', rows.length ? 'Choose' : 'Nothing here yet'), { value: '' }));
-        for (const r of rows) picker.append(Object.assign(node('option', String(r[form.target.find_by] ?? 'Untitled')), { value: r.id }));
-        const first = pickTarget(rows, form, name);
-        picker.value = name ? (first ? first.id : '') : '';
-      }
-      fill(mode === 'edit');
+    if (!target.el.hidden) {
+      fill(false);
+      if (!loaded) { loaded = true; await target.load(); }
     } else { chosen = null; refresh(); }
   }
   function fill(useSaid) {
@@ -223,7 +227,13 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
     needs.textContent = missing.length ? 'Needs: ' + missing.join(', ') : nothing ? 'No changes yet' : '';
     press.disabled = busy || done || missing.length > 0 || nothing;
   }
-  picker.addEventListener('change', () => fill(false));
+  // What was asked for fills in once the person has picked the record.
+  let saidUsed = false;
+  picker.addEventListener('change', () => {
+    const use = !saidUsed && Boolean(picker.value);
+    if (use) saidUsed = true;
+    fill(use);
+  });
 
   press.addEventListener('click', async () => {
     if (busy || done || workNeeds(form, mode, values, chosen).length) return;
@@ -268,5 +278,6 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
     } finally { busy = false; refresh(); }
   });
   for (const load of loaders) void load();
+  ready = true;
   await layout();
 }

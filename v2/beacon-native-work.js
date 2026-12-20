@@ -343,7 +343,7 @@
       root.setAttribute('data-native-work', draft.id);
       root.textContent = 'Opening…';
       host.appendChild(root);
-      import('./beacon-record-edit.mjs?v=record-edit')
+      import('./beacon-record-edit.mjs?v=pick-explicit')
         .then(mod => mod.mountRecordEdit(root, options || {}, draft.values))
         .catch(() => { root.textContent = 'Could not open this edit. Nothing was saved.'; });
       return root;
@@ -353,7 +353,7 @@
       root.setAttribute('data-native-work', draft.id);
       root.textContent = 'Opening…';
       host.appendChild(root);
-      import('./beacon-work-review.mjs?v=every-action')
+      import('./beacon-work-review.mjs?v=pick-explicit')
         .then(mod => mod.mountWorkReview(root, options || {}, draft.values))
         .catch(() => { root.textContent = 'Could not open this action. Nothing was changed.'; });
       return root;
@@ -363,7 +363,7 @@
       root.setAttribute('data-native-work', draft.id);
       root.textContent = 'Opening…';
       host.appendChild(root);
-      import('./beacon-record-create.mjs?v=record-create')
+      import('./beacon-record-create.mjs?v=pick-explicit')
         .then(mod => mod.mountRecordCreate(root, options || {}, draft.values))
         .catch(() => { root.textContent = 'Could not open this create. Nothing was saved.'; });
       return root;

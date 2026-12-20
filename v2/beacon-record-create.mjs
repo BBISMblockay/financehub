@@ -96,18 +96,26 @@ export async function mountRecordCreate(root, ctx, { capability, fields: said = 
       const search = node('input'); search.type = 'search'; search.maxLength = 160; search.value = given;
       search.setAttribute('aria-label', 'Find ' + f.title.toLowerCase());
       const find = node('button', 'Find', 'bcn-btn bcn-btn--ghost'); find.type = 'button';
-      const load = async () => {
-        find.disabled = true; input.replaceChildren(Object.assign(node('option', 'Looking up…'), { value: '' }));
-        try {
-          const rows = await findRecords(ctx, f.record, search.value);
-          input.replaceChildren(Object.assign(node('option', rows.length ? 'Choose ' + f.title.toLowerCase() : 'No match'), { value: '' }));
-          for (const r of rows) input.append(Object.assign(node('option', r.name), { value: r.id }));
-          const exact = rows.filter((r) => r.name.trim().toLowerCase() === search.value.trim().toLowerCase());
-          if (exact.length === 1) input.value = exact[0].id;
-          else if (rows.length === 1 && search.value.trim()) input.value = rows[0].id;
-        } catch (e) { input.replaceChildren(Object.assign(node('option', e.message), { value: '' })); }
-        finally { find.disabled = false; values[f.key] = input.value; refresh(); }
+      // The person always picks the linked record themselves: nothing is
+      // chosen for them, a search they change clears what was picked, and an
+      // older, slower answer never replaces a newer one.
+      let seq = 0;
+      const clear = (text) => {
+        input.replaceChildren(Object.assign(node('option', text), { value: '' }));
+        input.value = ''; values[f.key] = '';
       };
+      const load = async () => {
+        const mine = ++seq;
+        clear('Looking up…'); refresh();
+        let rows;
+        try { rows = await findRecords(ctx, f.record, search.value); }
+        catch (e) { if (mine === seq) { clear(e.message); refresh(); } return; }
+        if (mine !== seq) return;
+        clear(rows.length ? 'Choose ' + f.title.toLowerCase() : 'No match');
+        for (const r of rows) input.append(Object.assign(node('option', r.name), { value: r.id }));
+        refresh();
+      };
+      search.addEventListener('input', () => { seq += 1; clear('Find ' + f.title.toLowerCase()); refresh(); });
       find.addEventListener('click', load);
       label.append(search, find);
       controls.push(load);

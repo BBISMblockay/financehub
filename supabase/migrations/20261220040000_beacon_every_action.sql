@@ -9,9 +9,9 @@
 -- generic reviews, each read from the catalog row:
 --
 --   * "x-silo-record" (record_write rows): create, edit or delete one record
---     of the row's table. The form is the table's own writable columns
---     (beacon_table_form, snapshotted into the row here; the save checks the
---     live table again). beacon_save_record(): compare-and-set on edit and
+--     of the row's table with ONLY the fields its page's own save sends, what
+--     the page always sets ("x-fixed") and the conditions it keeps ("where"),
+--     typed from the live table (beacon_table_form; the save checks again). beacon_save_record(): compare-and-set on edit and
 --     delete, receipt on create and edit, retry-safe by request id.
 --   * "x-silo-call" (rpc rows): the row's ONE function with its named
 --     arguments (beacon_function_form). beacon_call() runs it as the person.
@@ -26,8 +26,9 @@
 --   * no SILO internals (runner, background, delegate, API, catalog,
 --     switches, receipts, memberships, profiles, the workspace itself);
 --   * no secret: no argument or column named like a token, key or password.
--- Rows owed a safeguard stay off (silo_operation_catalog). The create pilot
--- (20261220010000) ends: its rows keep their own gates. Idempotent.
+-- Rows owed a safeguard stay off (silo_operation_catalog). Every new row is in
+-- the create pilot (20261220010000): Test Company only until Blake opens it.
+-- Idempotent.
 
 -- ── the user-actions-only rule ─────────────────────────────────────────────
 create or replace function public.beacon_work_refusal(p_kind text, p_name text)
@@ -143,10 +144,14 @@ as $$
     select c.column_name::text from information_schema.columns c
      where c.table_schema = 'public' and c.table_name = p_table
        and c.data_type in ('text', 'character varying')
-       and c.column_name in ('name', 'title', 'label', 'subject', 'display_name', 'full_name', 'po_number', 'booking_ref',
-                             'factory_name', 'product_title', 'item_title', 'keyword', 'sku', 'code', 'email', 'description', 'body')
-     order by array_position(array['name', 'title', 'label', 'subject', 'display_name', 'full_name', 'po_number', 'booking_ref',
-                                   'factory_name', 'product_title', 'item_title', 'keyword', 'sku', 'code', 'email', 'description', 'body'],
+       and c.column_name in ('name', 'title', 'label', 'subject', 'display_name', 'full_name', 'po_name', 'po_number', 'booking_ref',
+                             'product_title', 'factory_name', 'item_title', 'task_title', 'keyword', 'slug', 'value_normalized', 'invoice_number',
+                             'bill_ref', 'tracking_number', 'container_ref', 'period_label', 'sku', 'code', 'email', 'vendor_name', 'note', 'message',
+                             'description', 'body')
+     order by array_position(array['name', 'title', 'label', 'subject', 'display_name', 'full_name', 'po_name', 'po_number', 'booking_ref',
+                                   'product_title', 'factory_name', 'item_title', 'task_title', 'keyword', 'slug', 'value_normalized', 'invoice_number',
+                                   'bill_ref', 'tracking_number', 'container_ref', 'period_label', 'sku', 'code', 'email', 'vendor_name', 'note', 'message',
+                                   'description', 'body'],
                              c.column_name::text)
      limit 1), 'id')
 $$;
@@ -380,6 +385,12 @@ begin
       if v_key = any (v_required) then
         raise exception '% is required.', coalesce(v_prop ->> 'title', v_key) using errcode = '22023';
       end if;
+      -- An edit that empties a field the person reviewed clears it
+      -- (beacon_save_record sets x-clear on edit only); elsewhere an empty
+      -- value is simply not sent.
+      if v_val is not null and p_inputs -> 'x-clear' = 'true'::jsonb then
+        v_out := v_out || jsonb_build_object(v_key, null);
+      end if;
       continue;
     end if;
     if v_prop ->> 'type' = 'object' then
@@ -457,7 +468,7 @@ begin
      or public.beacon_work_refusal('rpc', v_cap.service_ref) is not null then
     raise exception 'SILO cannot run this here.' using errcode = '22023';
   end if;
-  v_args := public.beacon_work_args(v_cap.inputs, p_args, p_request);
+  v_args := public.beacon_work_args(v_cap.inputs - 'x-clear', p_args, p_request);
 
   select p.proargnames, array(select unnest(p.proargtypes::oid[])) as types, p.pronargs, p.proretset, p.prorettype = 'void'::regtype as is_void
     into v_fn
@@ -521,7 +532,7 @@ begin
     raise exception 'SILO cannot run this here.' using errcode = '22023';
   end if;
   -- What the person reviewed, then what the page always sends (it wins).
-  v_body := public.beacon_work_args(v_cap.inputs, p_args, p_request) || coalesce(v_cap.service_args -> 'body', '{}'::jsonb);
+  v_body := public.beacon_work_args(v_cap.inputs - 'x-clear', p_args, p_request) || coalesce(v_cap.service_args -> 'body', '{}'::jsonb);
   return jsonb_build_object('function', v_cap.service_ref, 'body', v_body, 'label', v_cap.label);
 end
 $fn$;
@@ -553,6 +564,8 @@ declare
   v_changes jsonb := '{}'::jsonb;
   v_prior record;
   v_priv text;
+  v_set record;
+  v_where text := '';
 begin
   if auth.uid() is null or v_co is null then
     raise exception 'Sign in to a workspace first.' using errcode = '42501';
@@ -592,10 +605,19 @@ begin
     return jsonb_build_object('id', v_prior.target_id, 'title', v_prior.record_name, 'capability', p_capability, 'mode', p_mode, 'saved', false);
   end if;
 
+  -- The conditions a record must still meet to be changed here (a draft PO
+  -- is still a draft), as its page keeps them.
+  for v_set in select e.key, e.value from jsonb_each_text(coalesce(v_cap.inputs #> '{x-target,where}', '{}'::jsonb)) e loop
+    if v_set.key !~ '^[a-z_][a-z0-9_]{0,62}$' then
+      raise exception 'SILO cannot save this record here.' using errcode = '22023';
+    end if;
+    v_where := v_where || format(' and t.%I::text = %L', v_set.key, v_set.value);
+  end loop;
+
   if p_mode = 'delete' then
     -- The record the person saw, by its name, as them.
-    execute format('delete from public.%I t where t.id = $1 and t.company_entity_id = $2 and t.%I::text is not distinct from ($3 ->> %L) returning to_jsonb(t)',
-                   v_table, v_name, v_name)
+    execute format('delete from public.%I t where t.id = $1 and t.company_entity_id = $2 and t.%I::text is not distinct from ($3 ->> %L)%s returning to_jsonb(t)',
+                   v_table, v_name, v_name, v_where)
       into v_old using p_id, v_co, p_expect;
     if v_old is null then return null; end if;
     return jsonb_build_object('id', p_id, 'title', v_old ->> v_name, 'capability', p_capability, 'mode', 'delete', 'saved', true);
@@ -603,15 +625,20 @@ begin
 
   -- Only declared fields, each checked; picked records in this workspace.
   -- A create needs the required fields; an edit changes only what it names.
-  v_vals := public.beacon_work_args(case when p_mode = 'create' then v_cap.inputs else v_cap.inputs - 'required' end,
+  v_vals := public.beacon_work_args(case when p_mode = 'create' then v_cap.inputs - 'x-clear'
+                                         else (v_cap.inputs - 'required') || '{"x-clear": true}'::jsonb end,
                                     p_values, p_request);
   if v_vals = '{}'::jsonb then
     raise exception 'Nothing to save.' using errcode = '22023';
   end if;
+  -- What the page always sets on this kind of save ($me, $now or a value).
+  for v_set in select e.key, e.value from jsonb_each(coalesce(v_cap.inputs #> array['x-fixed', p_mode], '{}'::jsonb)) e loop
+    v_vals := v_vals || jsonb_build_object(v_set.key, public.beacon_create_value(v_set.value));
+  end loop;
   -- The live table still has each column and the person may write it.
   v_priv := case when p_mode = 'create' then 'INSERT' else 'UPDATE' end;
   for v_key in select jsonb_object_keys(v_vals) loop
-    if v_key in ('id', 'company_entity_id', 'created_at', 'created_by') or v_key ~* '(token|secret|password|api_key|apikey|credential)'
+    if v_key in ('id', 'company_entity_id', 'created_at') or v_key ~* '(token|secret|password|api_key|apikey|credential)'
        or not exists (select 1 from information_schema.columns c where c.table_schema = 'public' and c.table_name = v_table and c.column_name = v_key)
        or not pg_catalog.has_column_privilege(current_user, ('public.' || quote_ident(v_table))::regclass, v_key, v_priv) then
       raise exception 'SILO cannot save this record here.' using errcode = '22023';
@@ -636,7 +663,7 @@ begin
         raise exception 'Review the record before saving it.' using errcode = '22023';
       end if;
     end loop;
-    execute format('select to_jsonb(t) from public.%I t where t.id = $1 and t.company_entity_id = $2 for update', v_table)
+    execute format('select to_jsonb(t) from public.%I t where t.id = $1 and t.company_entity_id = $2%s for update', v_table, v_where)
       into v_old using p_id, v_co;
     if v_old is null then return null; end if;
     -- What the person reviewed must still be there.
@@ -644,12 +671,12 @@ begin
       if (v_old ->> v_key) is distinct from (p_expect ->> v_key) then return null; end if;
     end loop;
     for v_key in select jsonb_object_keys(v_vals) loop
-      if v_key <> 'updated_at' and not (p_expect ? v_key) then
+      if v_key <> 'updated_at' and not (p_expect ? v_key) and not (coalesce(v_cap.inputs #> '{x-fixed,edit}', '{}'::jsonb) ? v_key) then
         raise exception 'Review the record before saving it.' using errcode = '22023';
       end if;
     end loop;
-    execute format('update public.%I t set (%s) = (select %s from jsonb_populate_record(null::public.%I, $1)) where t.id = $2 and t.company_entity_id = $3 returning to_jsonb(t)',
-                   v_table, v_cols, v_cols, v_table)
+    execute format('update public.%I t set (%s) = (select %s from jsonb_populate_record(null::public.%I, $1)) where t.id = $2 and t.company_entity_id = $3%s returning to_jsonb(t)',
+                   v_table, v_cols, v_cols, v_table, v_where)
       into v_new using v_vals, p_id, v_co;
     -- An RLS-refused UPDATE changes zero rows and raises nothing.
     if v_new is null then return null; end if;
@@ -673,66 +700,150 @@ revoke all on function public.beacon_save_record(text, text, uuid, jsonb, jsonb,
 grant execute on function public.beacon_save_record(text, text, uuid, jsonb, jsonb, uuid) to authenticated;
 
 -- ── declare every page action ──────────────────────────────────────────────
--- Records: the table's form, and the modes the row's label names that the
--- table's policies allow (falling back to what the policies allow).
+-- Every new canvas row stays in the create pilot (20261220010000): its gate
+-- is beacon_create_pilot_<capability>, which passes only in a pilot
+-- workspace and then asks the row's own gate. Blake 2026-12-20: "Don't want
+-- this live yet only for test Co".
+create or replace function pg_temp.beacon_pilot_wrap(p_cap text)
+returns void language plpgsql as $f$
+declare v_fn text := 'beacon_create_pilot_' || p_cap;
+begin
+  if length(v_fn) > 63 or p_cap !~ '^[a-z][a-z0-9_]*$' then
+    raise exception 'capability % is too long for a pilot gate', p_cap;
+  end if;
+  execute format('create or replace function public.%I() returns boolean language sql stable security invoker set search_path = '''' as $g$ select public.beacon_create_pilot_gate(%L) $g$', v_fn, p_cap);
+  execute format('revoke all on function public.%I() from public, anon', v_fn);
+  execute format('grant execute on function public.%I() to authenticated', v_fn);
+  update public.silo_action_capabilities c
+     set service_args = c.service_args || jsonb_build_object('beacon_pilot_previous_gate', c.gate), gate = v_fn
+   where c.capability = p_cap and coalesce(c.gate, '') not like 'beacon_create_pilot_%';
+end $f$;
+
+-- Records: the fields each page's own save sends (read from the page, cited
+-- by file), the modes it offers, what it always sets, and the conditions a
+-- record must meet. Status changes with rules of their own (an idea going
+-- live, a payment request's approval) are left out: those stay on their page
+-- or on their own typed review. A row not listed here stays a page action.
 do $do$
 declare
+  v_decl jsonb := $j${
+    "create_affiliate_link": {"modes": ["create"], "src": "v2/affiliates/studio.js:8748",
+      "fields": ["program_id", "affiliate_id", "slug", "destination_url", "utm_source", "utm_medium", "utm_campaign", "starts_on"],
+      "fixed": {"create": {"created_by": "$me"}}},
+    "edit_affiliate_feed": {"modes": ["create", "delete"], "src": "v2/affiliates/studio.js:8593",
+      "fields": ["program_id", "kind", "title", "note", "image_url", "product_path", "event_on"]},
+    "edit_outreach_draft": {"modes": ["create", "delete"], "src": "v2/affiliates/studio.js:7690",
+      "fields": ["program_id", "prospect_id", "channel", "recipient_email", "recipient_handle", "subject", "body"],
+      "fixed": {"create": {"created_by": "$me"}}, "where": {"state": "draft"}},
+    "suppress_affiliate_contact": {"modes": ["create", "delete"], "src": "v2/affiliates/studio.js:8008",
+      "fields": ["kind", "value_normalized", "reason"], "fixed": {"create": {"source": "affiliate_studio", "created_by": "$me"}}},
+    "note_payment_request": {"modes": ["create"], "src": "v2/request_manager.html:3090",
+      "fields": ["payment_request_id", "message"], "fixed": {"create": {"activity_type": "note_added", "created_by": "$me"}}},
+    "edit_fixed_asset": {"modes": ["create"], "src": "v2/fixed-assets.html:498",
+      "fields": ["label", "vendor_name", "qbo_asset_account_id", "qbo_asset_account_name", "in_service_date", "cost", "salvage_value", "useful_life_months"]},
+    "tag_products": {"modes": ["edit"], "src": "v2/inventory.html:3025",
+      "fields": ["tag", "sub_tag", "indicator_group", "product_category"]},
+    "edit_launch": {"modes": ["edit"], "src": "v2/launch-calendar.html:2550",
+      "fields": ["title", "launch_date", "launch_time", "launch_type", "status", "priority", "launch_readiness", "designer", "marketing_channel",
+                 "campaign_type", "collection_name", "product_sku", "product_title", "product_type", "inventory_tag", "po_number", "linked_po_id",
+                 "vendor_name", "expected_units", "expected_retail_value", "launch_image_url", "assets_needed", "details", "notes"]},
+    "create_mail_item": {"modes": ["create"], "src": "v2/mail-intake.html:431",
+      "fields": ["subject", "sender", "document_type", "priority", "received_date", "due_date", "action_needed", "notes", "assigned_to"],
+      "fixed": {"create": {"submitted_by": "$me", "status": "open"}}},
+    "edit_mail_item": {"modes": ["edit"], "src": "v2/mailroom.html:679",
+      "fields": ["subject", "sender", "document_type", "priority", "status", "received_date", "due_date", "assigned_to", "action_needed", "notes"],
+      "fixed": {"edit": {"updated_by": "$me"}}},
+    "edit_ad_idea": {"modes": ["edit"], "src": "v2/ad-studio.html:748 (status and live ads stay on Ad Studio: going live needs its ads)",
+      "fields": ["title", "hook", "angle", "body_draft", "format", "objective", "testing_element", "destination_url", "notes"]},
+    "delete_ad_idea": {"modes": ["delete"], "src": "v2/ad-studio.html:892", "fields": ["title"]},
+    "delete_marketing_item": {"modes": ["delete"], "src": "v2/marketing-ops.html:548", "fields": ["item_title"]},
+    "edit_calendar_event": {"modes": ["create", "edit"], "src": "v2/calendar.html:681",
+      "fields": ["title", "event_type", "start_on", "end_on", "start_time", "visibility", "location", "url", "description"]},
+    "edit_product_master": {"modes": ["edit"], "src": "v2/products.html:3062", "fields": ["subcategory", "department", "notes"]},
+    "edit_product_tracker": {"modes": ["create", "edit", "delete"], "src": "v2/products.html:2516",
+      "fields": ["product_title", "factory_id", "manufacturer", "product_type", "collection", "bulk_eta", "expected_units", "on_hand", "launch_id",
+                 "product_master_id", "size_requests", "sizes_ready_warehouse", "sizes_picked_up", "photo_complete", "copy_complete", "is_live", "notes"]},
+    "edit_sample": {"modes": ["edit"], "src": "v2/products.html:2356",
+      "fields": ["product_title", "factory_id", "factory_name", "product_type", "collection", "bulk_eta", "on_hand_label", "received_at", "sent_at",
+                 "warehouse_ready_at", "picked_up_at", "photo_received_at", "size_requests", "sizes_ready_warehouse", "sizes_picked_up", "sample_status",
+                 "photo_status", "copy_status", "live_status", "launch_id", "po_header_id", "product_master_id", "notes"]},
+    "book_shipment": {"modes": ["create", "edit"], "src": "v2/po-report.html:1102, v2/shipments.html:687",
+      "fields": ["booking_ref", "forwarder", "mode", "container_ref", "etd", "eta", "ata", "status"]},
+    "delete_booking": {"modes": ["delete"], "src": "v2/shipments.html:735", "fields": ["booking_ref"]},
+    "capture_landed_cost_bill": {"modes": ["create"], "src": "v2/po-costing.html:1340",
+      "fields": ["kind", "vendor_name", "bill_ref", "bill_date", "amount", "notes"], "fixed": {"create": {"source": "manual"}}},
+    "delete_draft_po": {"modes": ["delete"], "src": "v2/demand-plan.js:939", "fields": ["po_name"], "where": {"status": "Draft"}},
+    "edit_factory_record": {"modes": ["create", "delete"], "src": "v2/factories.html:1170",
+      "fields": ["factory_name", "short_code", "contact_name", "contact_email", "phone", "payment_terms", "shipping_terms", "address", "country", "notes"]},
+    "edit_vendor": {"modes": ["edit"], "src": "v2/factories.html:1133",
+      "fields": ["factory_name", "short_code", "contact_name", "contact_email", "phone", "payment_terms", "shipping_terms", "address", "country", "notes"]},
+    "edit_incoming_shipment": {"modes": ["create", "delete"], "src": "v2/shipments.html:972",
+      "fields": ["po_header_id"], "fixed": {"create": {"shipment_status": "Not Shipped"}}},
+    "edit_shipment_lines": {"modes": ["create", "edit", "delete"], "src": "v2/shipments.html:927, :942",
+      "fields": ["shipment_id", "po_line_id", "qty"]},
+    "edit_dashboard": {"modes": ["create"], "src": "v2/silo-chat-workspace.js:2680", "fields": ["name", "description", "visibility"]},
+    "schedule_item": {"modes": ["create"], "src": "v2/schedules.js:1367",
+      "fields": ["schedule_type", "label", "vendor_name", "qbo_account_id", "qbo_account_name", "service_start", "service_end"]},
+    "edit_seo_keywords": {"modes": ["create", "edit", "delete"], "src": "v2/seo-keywords.html:472", "fields": ["keyword", "is_active"]},
+    "set_serp_schedule": {"modes": ["edit"], "src": "v2/seo-keywords.html:807",
+      "fields": ["is_active", "depth", "max_keywords_per_run", "max_cost_per_run_usd", "priority"]},
+    "teach_note": {"modes": ["create", "delete"], "src": "v2/silo-chat-workspace.js:2854", "fields": ["note", "category", "effective_until"]},
+    "edit_task": {"modes": ["edit"], "src": "v2/tasks.html:1260",
+      "fields": ["task_title", "task_type", "due_date", "notes", "priority", "estimated_minutes", "is_private"]},
+    "delete_task": {"modes": ["delete"], "src": "v2/tasks.html:1285", "fields": ["task_title"]}
+  }$j$::jsonb;
   r record;
+  v_d jsonb;
   v_form jsonb;
-  v_cmds text;
-  v_modes jsonb;
-  v_label text;
+  v_props jsonb;
+  v_key text;
+  v_order jsonb;
 begin
   for r in select c.* from public.silo_action_capabilities c
             where c.catalog_state = 'page' and c.service_kind = 'record_write' and cardinality(c.safeguards) = 0
-              and coalesce(c.gate, '') !~* 'platform'
+              and coalesce(c.gate, '') !~* 'platform' and v_decl ? c.capability
   loop
     continue when public.beacon_work_refusal('table', r.service_ref) is not null;
+    v_d := v_decl -> r.capability;
     v_form := public.beacon_table_form(r.service_ref);
     continue when v_form is null;
-    select string_agg(p.polcmd::text, '') into v_cmds from pg_catalog.pg_policy p
-     where p.polrelid = to_regclass('public.' || r.service_ref) and p.polcmd::text <> 'r';
-    v_cmds := coalesce(v_cmds, '');
-    v_label := lower(r.label);
-    v_modes := '[]'::jsonb;
-    if (v_cmds ~ '[a*]') and pg_catalog.has_any_column_privilege('authenticated', to_regclass('public.' || r.service_ref), 'INSERT')
-       and v_label ~ '(create|add|draft|file|log|capture|book|save|queue|attach|comment|tag|suppress|schedule|link|keep|teach|note|set)'
-       and r.capability !~ '^delete_' then
-      v_modes := v_modes || '"create"';
-    end if;
-    if (v_cmds ~ '[w*]') and pg_catalog.has_any_column_privilege('authenticated', to_regclass('public.' || r.service_ref), 'UPDATE')
-       and v_label ~ '(edit|update|change|rename|set|mark|link|fill|answer|decide|reorder|pause|approve|unsuppress|book)'
-       and r.capability !~ '^delete_' then
-      v_modes := v_modes || '"edit"';
-    end if;
-    if (v_cmds ~ '[d*]') and pg_catalog.has_table_privilege('authenticated', to_regclass('public.' || r.service_ref), 'DELETE')
-       and v_label ~ '(delete|remove|withdraw|take back|unsuppress|mute)' then
-      v_modes := v_modes || '"delete"';
-    end if;
-    continue when v_modes = '[]'::jsonb;
+    -- Only the page's own fields, in the page's order, that the table still
+    -- has and a person may write.
+    v_props := '{}'::jsonb; v_order := '[]'::jsonb;
+    for v_key in select jsonb_array_elements_text(v_d -> 'fields') loop
+      continue when not (v_form -> 'properties' ? v_key);
+      v_props := v_props || jsonb_build_object(v_key, v_form #> array['properties', v_key]);
+      v_order := v_order || to_jsonb(v_key);
+    end loop;
+    continue when v_props = '{}'::jsonb;
     update public.silo_action_capabilities c
-       set inputs = v_form || jsonb_build_object('x-silo-modes', v_modes), catalog_state = 'canvas'
+       set inputs = jsonb_build_object('type', 'object', 'additionalProperties', false, 'x-silo-record', true,
+             'x-silo-modes', v_d -> 'modes', 'x-source', v_d -> 'src',
+             'properties', v_props, 'x-order', v_order,
+             'required', (select coalesce(jsonb_agg(q), '[]'::jsonb) from jsonb_array_elements_text(v_form -> 'required') q where v_props ? q),
+             'x-fixed', coalesce(v_d -> 'fixed', '{}'::jsonb),
+             'x-target', (v_form -> 'x-target') || jsonb_build_object('where', coalesce(v_d -> 'where', '{}'::jsonb))),
+           catalog_state = 'canvas'
      where c.capability = r.capability;
+    perform pg_temp.beacon_pilot_wrap(r.capability);
   end loop;
 
-  -- Functions: their named arguments.
+  -- Functions: the page's own function, with its named arguments. Its rules
+  -- are its own, the same on the page and here. "Work while I'm away" is a
+  -- standing grant to background SILO and stays a press on Today.
   for r in select c.* from public.silo_action_capabilities c
             where c.catalog_state = 'page' and c.service_kind = 'rpc' and cardinality(c.safeguards) = 0
-              and coalesce(c.gate, '') !~* 'platform'
+              and coalesce(c.gate, '') !~* 'platform' and c.capability <> 'work_while_away'
   loop
     continue when public.beacon_work_refusal('rpc', r.service_ref) is not null;
     v_form := public.beacon_function_form(r.service_ref);
     continue when v_form is null;
     update public.silo_action_capabilities c set inputs = v_form, catalog_state = 'canvas'
      where c.capability = r.capability;
+    perform pg_temp.beacon_pilot_wrap(r.capability);
   end loop;
 end
 $do$;
-
--- Turning on "work while I'm away" is a standing grant to background SILO: it
--- stays a press on Today (Blake 2026-12-17: the grant stays off).
-update public.silo_action_capabilities set catalog_state = 'page', inputs = '{"type":"object"}'::jsonb
- where capability = 'work_while_away' and catalog_state = 'canvas';
 
 -- Edge functions, as their pages call them (body = what the page sends).
 create or replace function pg_temp.beacon_edge_row(p_cap text, p_props jsonb, p_required jsonb, p_fixed jsonb)
@@ -745,6 +856,7 @@ begin
          service_args = jsonb_build_object('body', p_fixed),
          catalog_state = 'canvas'
    where c.capability = p_cap and c.service_kind = 'edge' and c.catalog_state = 'page' and cardinality(c.safeguards) = 0;
+  if found then perform pg_temp.beacon_pilot_wrap(p_cap); end if;
 end $f$;
 
 select pg_temp.beacon_edge_row('notify_payment_request',
@@ -788,14 +900,3 @@ select pg_temp.beacon_edge_row('send_review',
 select pg_temp.beacon_edge_row('inspect_page',
   jsonb_build_object('url', jsonb_build_object('type', 'string', 'title', 'Page URL', 'maxLength', 2000, 'pattern', '^https?://\S+$')),
   '["url"]', '{}');
-
--- ── the create pilot ends ──────────────────────────────────────────────────
--- Every pilot row keeps the gate it had before (log_sample:
--- po_builder_can_write), and beacon_create_record's own pilot check passes.
-update public.silo_action_capabilities c
-   set gate = nullif(c.service_args ->> 'beacon_pilot_previous_gate', ''),
-       service_args = c.service_args - 'beacon_pilot_previous_gate'
- where c.gate like 'beacon_create_pilot_%';
-create or replace function public.beacon_create_pilot_for_me()
-returns boolean language sql stable security invoker set search_path = ''
-as $$ select public.active_company_id() is not null $$;
