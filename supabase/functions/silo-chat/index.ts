@@ -1,5 +1,5 @@
 import { TILES_TOOL, TILES_RULE, cleanTiles, tilesResultText } from './canvas-tiles-lib.mjs';
-import { BEACON_SKILL_TOOL, beaconSkillOffer, readBeaconSkillChoice } from './beacon-skill-selection.mjs';
+import { BEACON_SKILL_TOOL, beaconSkillOffer, beaconSkillInputHelp, readBeaconSkillChoice } from './beacon-skill-selection.mjs';
 import { visibleGmailQuestion, gmailActionItemIntent, selectGmailSearch, createGmailReadPlan, authorizeGmailRunnerCall, gmailCheckedAnswer } from './beacon-gmail-read-lib.mjs';
 import { TRACKER_TOOL, canvasArtifactIntent, cleanTrackerDraft, artifactContextMessage, artifactResultText, requestedWhatIfConnections, whatIfVisibleTeamCount } from './canvas-tracker-lib.mjs';
 import { invoiceLookupIntent, lookupInvoice } from './invoice-lookup.mjs';
@@ -2272,6 +2272,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     if (tilesOffered && !actionMode) requestTools.push(TILES_TOOL);
     let attemptedNativeProposal = false;
     let nativeSkillEligibleForTurn = true;
+    // A review asked for badly (beside another call, or with fields that skill
+    // does not take) is sent back with what to fix, twice at most. Until
+    // 2026-12-19 the first miss ended it: "the review card didn't open".
+    let nativeSkillTries = 0;
     // SILO's own reads, run as the caller. Anything else spends the review.
     const NATIVE_SKILL_SAFE_READS = new Set(['run_sql', 'run_silo_report', 'describe_relations', 'find_relations']);
     if (whatIfConnections.length) {
@@ -2950,8 +2954,17 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             { toolRounds: round + 1, nativeSkill: selected });
         }
       }
-      if (blocks.some((b: {type: string}) => b.type.startsWith('server_tool_'))
-        || toolUses.some((u: {name: string}) => !NATIVE_SKILL_SAFE_READS.has(u.name))) nativeSkillEligibleForTurn = false;
+      // Why a review in this response did not open, said back to the model so
+      // it can fix the call. null = no retry (spent, or after an outside read).
+      let skillRetry: string | null = null;
+      if (nativeSkillOffer && containsSkill && nativeSkillEligibleForTurn && nativeSkillTries < 2) {
+        nativeSkillTries += 1;
+        skillRetry = onlySkill
+          ? beaconSkillInputHelp(nativeSkillOffer, toolUses[0])
+          : 'The review opens only when it is the ONLY call in a response. Use these look-up results, then call ' + BEACON_SKILL_TOOL + ' alone in your next response.';
+      }
+      if ((containsSkill && !skillRetry) || blocks.some((b: {type: string}) => b.type.startsWith('server_tool_'))
+        || toolUses.some((u: {name: string}) => u.name !== BEACON_SKILL_TOOL && !NATIVE_SKILL_SAFE_READS.has(u.name))) nativeSkillEligibleForTurn = false;
 
       // A PAUSED turn: the model is mid-web-search and Anthropic's own tool
       // loop hit its iteration limit. The turn is not over and not cut off --
@@ -3052,7 +3065,13 @@ Deno.serve(withKeepAlive(async (req: Request) => {
 
       const toolResults = [];
       for (const use of toolUses) {
-        if (containsSkill) {
+        if (containsSkill && skillRetry && nativeSkillEligibleForTurn) {
+          // Retry: SILO's own reads in the group still run; only the review is sent back.
+          if (use.name === BEACON_SKILL_TOOL) {
+            toolResults.push({ type:'tool_result', tool_use_id:use.id, content: skillRetry + ' Nothing has changed.' });
+            continue;
+          }
+        } else if (containsSkill) {
           toolResults.push({ type:'tool_result', tool_use_id:use.id,
             content:'No tool in this group ran. No native review was opened and nothing changed. Do not call the review selector again on this turn. Continue the answer with evidence already gathered, or ask what the user wants reviewed.' });
           continue;

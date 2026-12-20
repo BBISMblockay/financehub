@@ -4801,6 +4801,37 @@ await test('Beacon opens a review after SILO looks the record up, never after an
   eq(b.json.canvas_native_skill, undefined, 'a review after an outside read is refused');
   assert(outside.sent.length >= 3, 'the refused selector was answered, not taken');
 });
+await test('Beacon sends a mis-made review back with what to fix, twice at most', async () => {
+  const LOOKUP = "select id, title, due_date from launch_tasks where title ilike '%supply review%'";
+  // Beside a look-up: the look-up runs, the review is sent back, then opens alone.
+  const beside = installModel([
+    { stop_reason: 'tool_use', content: [
+      { type: 'tool_use', id: 'tu-q', name: 'run_sql', input: { query: LOOKUP } },
+      { type: 'tool_use', id: 'tu-s', name: 'select_beacon_canvas_review', input: { skill: 'task_due_date', name: 'Supply Review', value: '2027-01-20' } }] },
+    nativeSkillRound({ skill: 'task_due_date', name: 'Supply Review', value: '2027-01-20' }),
+  ]);
+  const a = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'push supply review to 2027-01-20' }] },
+    { operationRows: CANVAS_SKILLS, rpcResults: [[{ id: 't1', title: 'Supply Review', due_date: '2027-01-13' }]] });
+  const back = JSON.stringify(beside.sent[1].messages.at(-1));
+  assert(/ONLY call in a response/.test(back), 'told to call it alone: ' + back.slice(0, 300));
+  assert(/Supply Review/.test(back) && /2027-01-13/.test(back), 'the look-up beside it still ran');
+  eq(a.json.canvas_native_skill, { id: 'reviewed_native_field', intent: { id: 'task_due_date', name: 'Supply Review', value: '2027-01-20' } }, 'then it opens');
+  // Fields the skill does not take: told which it takes, then opens.
+  const wrongKeys = installModel([
+    nativeSkillRound({ skill: 'task_due_date', factory: 'Supply Review', value: '2027-01-20' }),
+    nativeSkillRound({ skill: 'task_due_date', name: 'Supply Review', value: '2027-01-20' }),
+  ]);
+  const b = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'push supply review to 2027-01-20' }] }, { operationRows: CANVAS_SKILLS });
+  assert(/takes only name/.test(JSON.stringify(wrongKeys.sent[1].messages.at(-1))), 'told which fields it takes');
+  eq(b.json.canvas_native_skill && b.json.canvas_native_skill.intent.name, 'Supply Review', 'then it opens');
+  // Never a third try.
+  const bad = { skill: 'task_due_date', factory: 'x' };
+  const spent = installModel([nativeSkillRound(bad), nativeSkillRound(bad), nativeSkillRound(bad), nativeSkillRound({ skill: 'task_due_date', name: 'Supply Review' }), say('No change was made.')]);
+  const c = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'push supply review' }] }, { operationRows: CANVAS_SKILLS });
+  assert(/Do not call the review selector again/.test(JSON.stringify(spent.sent[3].messages.at(-1))), 'third miss ends it');
+  eq(c.json.canvas_native_skill, undefined, 'no review after the retries are spent');
+  eq(c.client.__state.updates.length, 0, 'nothing saved');
+});
 await test('Beacon catalog and renderer both have to allow a model-proposed skill', async () => {
   const model=installModel([
     nativeSkillRound({skill:'marketing_item_notes'}),say('No change was made.'),
