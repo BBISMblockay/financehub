@@ -377,6 +377,10 @@ on:
       - 'supabase/migrations/20261219043000_beacon_catalog_gaps.sql'
       - 'supabase/migrations/20261219010000_silo_operation_catalog.sql'
       - 'supabase/migrations/20261219050000_catalog_viewer_reads_only.sql'
+      - 'supabase/migrations/20261219061000_catalog_honours_switches.sql'
+      - 'scripts/tests/silo-operation-switches-database.test.mjs'
+      - 'supabase/migrations/20261219060000_silo_operation_switches.sql'
+      - 'supabase/verify_v2_schema.d/silo_operation_switches.sql'
       - 'supabase/migrations/20261219070000_beacon_arrival_archive_on_canvas.sql'
       - 'supabase/verify_v2_schema.d/silo_operation_catalog.sql'
       - 'scripts/tests/silo-operation-runner-database.test.mjs'
@@ -4227,6 +4231,17 @@ jobs:
               echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
               exit 1
             fi
+            echo "$m failed the suite, as it must"
+          done
+      # Per-workspace off switches (role or department): no card raised or
+      # approved and no canvas save kept for an action switched off.
+      - name: Execute operation switch regressions
+        run: |
+          node --test scripts/tests/silo-operation-switches-database.test.mjs
+          for m in noinsertcheck noapprovecheck noreceiptcheck anydepartment anyrole anycompany anyonesets noapicheck noonforme nopocheck noarrivalcheck noarchivecheck; do
+            out="$(SILO_OPERATION_SWITCHES_MUTATION="$m" node --test scripts/tests/silo-operation-switches-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then echo "::error::mutation $m did not fail the switches suite"; exit 1; fi
+            if printf '%s' "$out" | grep -q 'could not find its target'; then echo "::error::mutation $m no longer matches the source"; exit 1; fi
             echo "$m failed the suite, as it must"
           done
       # The operation runner: a catalog row is approved by its own gate for the

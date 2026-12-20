@@ -24,19 +24,21 @@ export async function saveReviewedLaunchArchive({ ctx, launch, archive, reviewed
   }
   await activeLaunchWorkspace(ctx);
   const archiveTimestamp = archive ? now().toISOString() : null;
-  let update = ctx.db.from('launch_calendar').update({ archived_at: archiveTimestamp })
-    .eq('id', launch.id).eq('company_entity_id', ctx.companyId);
-  // All reviewed database fields are on this row, so they can be checked
-  // atomically in the very UPDATE that runs under the caller’s table RLS.
-  for (const column of ['title', 'launch_date', 'status', 'archived_at']) {
-    update = launch[column] == null ? update.is(column, null) : update.eq(column, launch[column]);
-  }
+  // One call: the workspace's off switch and the exact compare on every
+  // reviewed column are checked in the transaction that writes, as the person.
+  const write = () => ctx.db.rpc('beacon_save_launch_archive', {
+    p_launch: launch.id, p_archive: archive, p_at: archiveTimestamp, p_title: launch.title ?? null,
+    p_launch_date: launch.launch_date ?? null, p_status: launch.status ?? null, p_archived_at: launch.archived_at ?? null,
+  });
   // Always recheck scope after waiting, even if the request threw. A stale tab
   // must not display a receipt from the workspace it just left.
   let response;
   try {
-    response = await update.select(PROJECTION + ',archived_by').maybeSingle();
+    response = await write();
   } catch { /* a dropped response does not tell us whether the write landed */ }
+  if (response?.error && /turned off/i.test(response.error.message || '')) {
+    throw Error('Archiving a launch is turned off for you in this workspace.');
+  }
   try {
     await activeLaunchWorkspace(ctx);
   } catch {
