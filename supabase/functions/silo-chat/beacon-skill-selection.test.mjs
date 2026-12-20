@@ -63,6 +63,37 @@ test('a declared create row opens the shared create review with only its own fie
   assert.equal(readBeaconSkillChoice(o,use({skill:'create_ad_idea',...bad}),'q'),null,JSON.stringify(bad));
  assert.equal(beaconSkillOffer([{...cr,allowed:false}]),null,'not allowed, not offered');
 });
+test('a declared edit row opens the shared edit review for the named or newest record',()=>{
+ const inputs={type:'object','x-silo-edit':true,required:['body'],'x-target':{find_by:'subject'},properties:{subject:{type:'string',maxLength:300},body:{type:'string',maxLength:20000}}};
+ const ed=row({capability:'rewrite_outreach_draft',service_kind:'record_write',catalog_state:'canvas',label:'Rewrite an outreach draft',inputs});
+ const o=beaconSkillOffer([ed]);
+ assert.deepEqual(o.tool.input_schema.properties.skill.enum,['rewrite_outreach_draft']);
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'rewrite_outreach_draft',fields:{body:'Short note.'}}),'q'),
+  {id:'record_edit',values:{capability:'rewrite_outreach_draft',fields:{body:'Short note.'}}});
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'rewrite_outreach_draft',name:'Partner with us',fields:{subject:'Quick idea'}}),'q'),
+  {id:'record_edit',values:{capability:'rewrite_outreach_draft',name:'Partner with us',fields:{subject:'Quick idea'}}});
+ for(const bad of [{fields:{state:'sent'}},{name:''},{name:7},{value:'x'}])
+  assert.equal(readBeaconSkillChoice(o,use({skill:'rewrite_outreach_draft',...bad}),'q'),null,JSON.stringify(bad));
+ const cr=beaconSkillOffer([row({capability:'create_ad_idea',service_kind:'record_write',catalog_state:'canvas',label:'Create',inputs:{'x-silo-create':true,properties:{title:{}}}})]);
+ assert.equal(readBeaconSkillChoice(cr,use({skill:'create_ad_idea',name:'x'}),'q'),null,'a create takes no name');
+});
+test('every declared member action is offered as one review, money and person-press rows too; owed or not-allowed rows are not',()=>{
+ const rec=row({capability:'edit_ad_idea',service_kind:'record_write',catalog_state:'canvas',label:'Edit an ad idea',money:false,press:'person',
+  inputs:{'x-silo-record':true,'x-silo-modes':['edit','delete'],properties:{title:{type:'string'},budget:{type:'number'}},'x-target':{find_by:'title'}}});
+ const fn=row({capability:'approve_journal',service_kind:'rpc',catalog_state:'canvas',label:'Approve a journal',money:true,press:'person_only',
+  inputs:{'x-silo-call':true,properties:{p_adjustment_id:{type:'string'}}}});
+ const owed={...fn,capability:'approve_payment_request',safeguards:['atomic review']};
+ const no={...rec,capability:'edit_other',allowed:false};
+ const o=beaconSkillOffer([rec,fn,owed,no]);
+ assert.deepEqual(o.tool.input_schema.properties.skill.enum,['edit_ad_idea','approve_journal']);
+ assert.match(o.tool.input_schema.properties.skill.description,/edit_ad_idea: Edit an ad idea \[edit\/delete\] \(fields: title, budget\)/);
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'edit_ad_idea',mode:'edit',name:'Bundle',fields:{budget:'300'}}),'q'),
+  {id:'record_work',values:{capability:'edit_ad_idea',mode:'edit',name:'Bundle',fields:{budget:'300'}}});
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'approve_journal',fields:{p_adjustment_id:'JE-12'}}),'q'),
+  {id:'record_work',values:{capability:'approve_journal',fields:{p_adjustment_id:'JE-12'}}});
+ for(const bad of [{mode:'create'},{mode:'run'},{fields:{notes:'x'}},{fields:{budget:3}},{value:'x'},{name:''}])
+  assert.equal(readBeaconSkillChoice(o,use({skill:'edit_ad_idea',...bad}),'q'),null,JSON.stringify(bad));
+});
 
 test('existing vendor terms and shipment ETA ask for the missing target without opening a review', () => {
   const offer = beaconSkillOffer(['factory_shipping_terms','incoming_shipment_eta','booking_eta'].map(id => row({capability:'field_'+id})));

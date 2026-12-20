@@ -1,0 +1,3 @@
+## 2026-12-20 — SILO's canvas can do every member action
+
+Every action a person can take on a SILO page can now be taken on the canvas: SILO prepares the review, the person checks it and presses, and it runs as them (their access decides). Create, edit and delete records with the same fields and conditions the page uses; run the functions and edge calls the page makes. Record pickers never choose for the person, a changed search clears the pick, and an older lookup never replaces a newer one. Platform actions, SILO internals and secrets stay out. Test Company only (create pilot) until Blake opens it. Migration 20261220040000.

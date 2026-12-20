@@ -47,6 +47,29 @@
         return { capability: plain(source.capability, 80), fields };
       }
     }),
+    record_edit: Object.freeze({
+      title: 'Edit a record',
+      read(source) {
+        const fields = {};
+        const f = source.fields && typeof source.fields === 'object' && !Array.isArray(source.fields) ? source.fields : {};
+        for (const [k, v] of Object.entries(f)) if (/^[a-z_][a-z0-9_]{0,62}$/.test(k) && typeof v === 'string') fields[k] = v.slice(0, 20000);
+        const out = { capability: plain(source.capability, 80), fields };
+        if (typeof source.name === 'string') out.name = plain(source.name, 150);
+        return out;
+      }
+    }),
+    record_work: Object.freeze({
+      title: 'Review an action',
+      read(source) {
+        const fields = {};
+        const f = source.fields && typeof source.fields === 'object' && !Array.isArray(source.fields) ? source.fields : {};
+        for (const [k, v] of Object.entries(f)) if (/^[a-z_][a-z0-9_]{0,62}$/.test(k) && typeof v === 'string') fields[k] = v.slice(0, 20000);
+        const out = { capability: plain(source.capability, 80), fields };
+        if (['create', 'edit', 'delete', 'run'].includes(source.mode)) out.mode = source.mode;
+        if (typeof source.name === 'string') out.name = plain(source.name, 150);
+        return out;
+      }
+    }),
     customer_invoice_draft: Object.freeze({
       title: 'Customer invoice draft',
       read() { return {}; }
@@ -199,6 +222,31 @@
       if (skill.id === 'launch_archive_review' && typeof v.archive !== 'boolean') return null;
       return prepare(skill.id, v);
     }
+    if (skill.id === 'record_edit') {
+      if (keys.some(key => key !== 'id' && key !== 'values')) return null;
+      const v = skill.values;
+      if (!v || typeof v !== 'object' || Array.isArray(v) || typeof v.capability !== 'string' ||
+          !/^[a-z][a-z0-9_]{1,79}$/.test(v.capability) || !Object.keys(v).every(key => ['capability', 'fields', 'name'].includes(key)) ||
+          ('name' in v && (typeof v.name !== 'string' || v.name.length > 150 || /[\u0000-\u001f\u007f]/.test(v.name)))) return null;
+      const f = v.fields || {};
+      if (typeof f !== 'object' || Array.isArray(f) ||
+          Object.entries(f).some(([k, x]) => typeof x !== 'string' || x.length > 20000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(x))) return null;
+      return prepare('record_edit', v);
+    }
+    if (skill.id === 'record_work') {
+      // Any member action from its catalog row's declared form (silo-chat
+      // checks the same shape); the database checks it all again on the press.
+      if (keys.some(key => key !== 'id' && key !== 'values')) return null;
+      const v = skill.values;
+      if (!v || typeof v !== 'object' || Array.isArray(v) || typeof v.capability !== 'string' ||
+          !/^[a-z][a-z0-9_]{1,79}$/.test(v.capability) || !Object.keys(v).every(key => ['capability', 'fields', 'name', 'mode'].includes(key)) ||
+          ('mode' in v && !['create', 'edit', 'delete', 'run'].includes(v.mode)) ||
+          ('name' in v && (typeof v.name !== 'string' || v.name.length > 150 || /[\u0000-\u001f\u007f]/.test(v.name)))) return null;
+      const f = v.fields || {};
+      if (typeof f !== 'object' || Array.isArray(f) ||
+          Object.entries(f).some(([k, x]) => typeof x !== 'string' || x.length > 20000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(x))) return null;
+      return prepare('record_work', v);
+    }
     if (skill.id === 'record_create') {
       // A create from a catalog row's declared form (silo-chat checks the
       // same shape); the database checks every field again on the press.
@@ -290,12 +338,32 @@
         .catch(() => { root.textContent = 'Could not open Launch Calendar review. No change was made.'; });
       return root;
     }
+    if (draft.id === 'record_edit') {
+      const root = host.ownerDocument.createElement('div');
+      root.setAttribute('data-native-work', draft.id);
+      root.textContent = 'Opening…';
+      host.appendChild(root);
+      import('./beacon-record-edit.mjs?v=pick-explicit')
+        .then(mod => mod.mountRecordEdit(root, options || {}, draft.values))
+        .catch(() => { root.textContent = 'Could not open this edit. Nothing was saved.'; });
+      return root;
+    }
+    if (draft.id === 'record_work') {
+      const root = host.ownerDocument.createElement('div');
+      root.setAttribute('data-native-work', draft.id);
+      root.textContent = 'Opening…';
+      host.appendChild(root);
+      import('./beacon-work-review.mjs?v=pick-explicit')
+        .then(mod => mod.mountWorkReview(root, options || {}, draft.values))
+        .catch(() => { root.textContent = 'Could not open this action. Nothing was changed.'; });
+      return root;
+    }
     if (draft.id === 'record_create') {
       const root = host.ownerDocument.createElement('div');
       root.setAttribute('data-native-work', draft.id);
       root.textContent = 'Opening…';
       host.appendChild(root);
-      import('./beacon-record-create.mjs?v=record-create')
+      import('./beacon-record-create.mjs?v=pick-explicit')
         .then(mod => mod.mountRecordCreate(root, options || {}, draft.values))
         .catch(() => { root.textContent = 'Could not open this create. Nothing was saved.'; });
       return root;

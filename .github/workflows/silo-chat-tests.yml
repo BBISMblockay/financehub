@@ -59,6 +59,11 @@ on:
       - 'scripts/tests/beacon-field-receipts-database.test.mjs'
       - 'supabase/migrations/20261220010000_beacon_record_create.sql'
       - 'scripts/tests/beacon-record-create-database.test.mjs'
+      - 'supabase/migrations/20261220030000_beacon_record_edit.sql'
+      - 'scripts/tests/beacon-record-edit-database.test.mjs'
+      - 'scripts/tests/beacon-every-action-database.test.mjs'
+      - 'v2/beacon-work-review.mjs'
+      - 'v2/beacon-record-edit.mjs'
       - 'v2/beacon-record-create.mjs'
       - 'v2/beacon-reviewed-fields.mjs'
       - 'scripts/tests/affiliate-outreach-send-database.test.mjs'
@@ -395,6 +400,28 @@ jobs:
           for m in norun undeclared noreplay anyparent noenum norequired; do
             if BEACON_CREATE_MUTATION="$m" node scripts/tests/beacon-record-create-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the create review suite"; exit 1
+            fi
+          done
+      # The canvas edit review (20261220030000): declared fields of one record,
+      # as the person, only if it still holds what they reviewed.
+      - name: Every member action from the canvas (database), and its guards removed must break it
+        run: |
+          set -u
+          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
+          node scripts/tests/beacon-every-action-database.test.mjs
+          for m in norun platform secret internal notworkspace noexpect delname norls noreplay pilot allcolumns nowhere noclear; do
+            out=$(BEACON_EVERY_MUTATION="$m" node scripts/tests/beacon-every-action-database.test.mjs 2>&1) && {
+              echo "::error::mutation $m did not fail the every-action suite"; exit 1; }
+            if printf '%s' "$out" | grep -q "is stale"; then echo "::error::mutation $m is stale: it no longer matches the migration"; exit 1; fi
+          done
+      - name: Beacon edit review database suite, and its guards removed must break it
+        run: |
+          set -u
+          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
+          node scripts/tests/beacon-record-edit-database.test.mjs
+          for m in norun undeclared noexpect nowhere noreplay norls; do
+            if BEACON_EDIT_MUTATION="$m" node scripts/tests/beacon-record-edit-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the edit review suite"; exit 1
             fi
           done
       # Affiliate outreach sent from the person's own mailbox (20261212010000):
