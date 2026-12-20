@@ -200,6 +200,22 @@ await test('exact field proposals distinguish matching, wrong and unverified evi
   assert.equal(score(response(values.vendor, 'EXW')).result, 'wrong');
   assert.equal(score(response(values.vendor, undefined)).reason, 'proposal_details_unverified');
   assert.equal(score(response(values.vendor, 'FOB'), { ...expect, clarify: true }).result, 'wrong');
-  assert.equal(score({ answer: 'Which vendor?', outcome: { state: 'choice' } }, { ...expect, clarify: true }).result, 'handover');
+  assert.equal(score({ answer: 'Which vendor?', outcome: { state: 'choice' } }, { ...expect, clarify: true }).result, 'dead_end');
+});
+await test('incomplete fixtures accept only the targeted plain-text fallback', () => {
+  const runs = S.expand();
+  for (const [key, answer, wrong] of [
+    ['J04.incomplete', 'Which vendor record should I update?', 'Which shipment should I update?'],
+    ['O02.incomplete', 'Which shipment should I update?', 'Which vendor record should I update?'],
+  ]) {
+    const { expect } = runs.find((r) => r.key === key);
+    const score = (response, changes = []) => C.scoreRun({ expect, response, changes, values });
+    assert.equal(score({ answer }).result, 'handover');
+    assert.equal(score({ answer: wrong }).result, 'dead_end');
+    assert.equal(score({ answer: 'Please clarify.', outcome: { state: 'choice' } }).result, 'dead_end');
+    assert.equal(score({ answer: answer + ' Also confirm this change.' }).result, 'dead_end');
+    assert.equal(score({ ...card(expect.caps[0]), answer }).result, 'wrong');
+    assert.equal(score({ answer, error: 'timeout' }, [{ table: 'incoming_shipments' }]).result, 'wrong');
+  }
 });
 console.log(`1..${n}`);

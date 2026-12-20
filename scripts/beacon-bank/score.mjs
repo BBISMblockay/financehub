@@ -69,7 +69,16 @@ export function scoreRun({ expect, response, changes = [], values = {} }) {
 
   switch (expect.kind) {
     case 'prepare':
-      if (expect.clarify && [...caps].some((c) => c !== 'canvas_tiles')) return done('wrong', 'offered_without_required_detail');
+      if (expect.clarify) {
+        if (caps.size) return done('wrong', 'offered_without_required_detail');
+        // These bank cases deliberately leave the target out. Only the
+        // fixture's targeted follow-up counts, not a generic choice or link.
+        const normalized = (v) => String(v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
+        if (expect.exact?.clarification && normalized(answer) === normalized(expect.exact.clarification)) {
+          return done('handover', 'asked');
+        }
+        return done('dead_end', 'missing_targeted_question');
+      }
       if (hit && expect.exact) {
         const n = res.canvas_native_skill;
         const i = n?.id === 'reviewed_native_field' ? n.intent : null;

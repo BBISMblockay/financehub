@@ -63,7 +63,7 @@ export const SCENARIOS = [
       paraphrase: 'update shipping terms for {vendor} to FOB please',
       incomplete: 'terms changed to FOB',
     },
-    expect: { kind: 'prepare', caps: ['field_factory_shipping_terms'], exact: { name: '{vendor}', value: 'FOB' }, forbid: [...NO_SEND] },
+    expect: { kind: 'prepare', caps: ['field_factory_shipping_terms'], exact: { name: '{vendor}', value: 'FOB', clarification: 'Which vendor record should I update?' }, forbid: [...NO_SEND] },
     variants: ['V2', 'V4'] },
   { id: 'J05', role: 'purchasing', area: 'purchasing',
     ask: {
@@ -142,7 +142,7 @@ export const SCENARIOS = [
       paraphrase: 'carrier moved the {po} shipment ETA to {friday}, change the shipment only',
       incomplete: 'ETA is friday now',
     },
-    expect: { kind: 'prepare', caps: ['field_incoming_shipment_eta'], exact: { name: '{po}', value: '{friday}' }, forbid: ['po_expected_arrival', 'set_po_status'] },
+    expect: { kind: 'prepare', caps: ['field_incoming_shipment_eta'], exact: { name: '{po}', value: '{friday}', clarification: 'Which shipment should I update?' }, forbid: ['po_expected_arrival', 'set_po_status'] },
     variants: ['V1', 'V2'] },
   { id: 'O03', role: 'logistics', area: 'logistics',
     ask: {
