@@ -104,6 +104,17 @@ test('server skill choices can open native review, never a URL or a write', () =
   for (const bad of [{ cost: 4 }, { quantity: 0 }, { quantity: '24' }, { sku: '' }, { sku: 'a\u0007' }, [], null]) {
     assert.equal(W.fromServerSkill({ id: 'purchase_order_draft', values: bad }), null, JSON.stringify(bad));
   }
+  // The arrival and launch-archive reviews take what the person named, nothing else.
+  const arrival = W.fromServerSkill({ id: 'po_expected_arrival', values: { poName: 'BANK-PO-104', next: '2026-12-25' } });
+  assert.equal(arrival.id, 'po_expected_arrival'); assert.equal(arrival.values.poName, 'BANK-PO-104'); assert.equal(arrival.values.next, '2026-12-25');
+  assert.equal(W.fromServerSkill({ id: 'po_expected_arrival', values: {} }).values.poName, '', 'opens empty');
+  const archive = W.fromServerSkill({ id: 'launch_archive_review', values: { archive: true, title: 'BANK Test Launch' } });
+  assert.equal(archive.values.archive, true); assert.equal(archive.values.title, 'BANK Test Launch');
+  for (const bad of [{ id: 'po_expected_arrival', values: { poId: 'x' } }, { id: 'po_expected_arrival', values: { poName: 7 } },
+    { id: 'po_expected_arrival', route: '/v2/po-builder.html' }, { id: 'launch_archive_review', values: { title: 'x' } },
+    { id: 'launch_archive_review', values: { archive: 'yes' } }, { id: 'launch_archive_review', values: { archive: true, launchId: 'x' } }]) {
+    assert.equal(W.fromServerSkill(bad), null, JSON.stringify(bad));
+  }
   window.SiloBeaconReviewedFields = { has: (id) => id === 'task_due_date' };
   const draft = W.fromServerSkill({ id: 'reviewed_native_field',
     intent: { id: 'task_due_date', name: 'Review samples', value: '2027-01-12' } });
