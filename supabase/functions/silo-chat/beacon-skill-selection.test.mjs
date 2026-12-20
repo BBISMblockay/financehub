@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
-import {BEACON_SKILL_TOOL,beaconSkillOffer,readBeaconSkillChoice} from './beacon-skill-selection.mjs';
+import {BEACON_SKILL_TOOL,beaconSkillOffer,beaconFieldClarification,readBeaconSkillChoice} from './beacon-skill-selection.mjs';
 const row=(extra={})=>({capability:'field_task_due_date',label:'Change a task due date',allowed:true,money:false,service_kind:'reviewed_field',press:'person',safeguards:[],...extra});
 const use=input=>({name:BEACON_SKILL_TOOL,input});
 test('paraphrase opens a prefilled review (values the person implied, not only verbatim), not arbitrary or restricted tools',()=>{
@@ -62,4 +62,21 @@ test('a declared create row opens the shared create review with only its own fie
  for(const bad of [{fields:{status:'live'}},{fields:{title:7}},{fields:{title:'x'.repeat(21)}},{fields:[]},{name:'x'},{fields:{title:'a'},value:'b'}])
   assert.equal(readBeaconSkillChoice(o,use({skill:'create_ad_idea',...bad}),'q'),null,JSON.stringify(bad));
  assert.equal(beaconSkillOffer([{...cr,allowed:false}]),null,'not allowed, not offered');
+});
+
+test('existing vendor terms and shipment ETA ask for the missing target without opening a review', () => {
+  const offer = beaconSkillOffer(['factory_shipping_terms','incoming_shipment_eta','booking_eta'].map(id => row({capability:'field_'+id})));
+  for (const [skill, question, value, target] of [
+    ['factory_shipping_terms','terms changed to FOB','FOB','vendor record'],
+    ['incoming_shipment_eta','ETA is friday now','2026-12-25','shipment'],
+    ['booking_eta','ETA is friday now','2026-12-25','booking'],
+  ]) {
+    const selected = readBeaconSkillChoice(offer,use({skill,value}),question);
+    assert.equal(beaconFieldClarification(selected,question), 'Which '+target+' should I update?');
+    const complete = readBeaconSkillChoice(offer,use({skill,name:'BANK QA',value}),question);
+    assert.equal(beaconFieldClarification(complete,question),null);
+  }
+  const selected = readBeaconSkillChoice(offer,use({skill:'incoming_shipment_eta',name:'BANK QA'}),'update its ETA');
+  assert.equal(beaconFieldClarification(selected,'update its ETA'),'What should the new ETA be?');
+  assert.equal(beaconFieldClarification(selected,'open the edit review'),null);
 });
