@@ -111,16 +111,28 @@ if (prod) {
     l1: r.segments?.productTypeL1, brand: r.segments?.productBrand,
     camp: r.campaign?.name, spend: money(r).toFixed(2),
   })), null, 2));
-  // id shape census
-  const shape = {};
-  for (const id of ids) {
-    const k = /^shopify_[a-z]{2}_\d+_\d+$/i.test(id) ? 'shopify_CC_pid_vid'
-      : /^\d{10,}$/.test(id) ? 'bare_long_digits'
-      : /^\d+$/.test(id) ? 'bare_digits' : 'other';
-    shape[k] = (shape[k] || 0) + 1;
+  // Spend by id SHAPE, not just a count of ids. A shape that carries 1% of the
+  // money is a rounding note; one that carries a third of it decides the build.
+  const shapeOf = (id) => (/^shopify_[a-z]{2}_\d+_\d+$/i.test(id) ? 'shopify_CC_pid_vid'
+    : /^\d{15,}$/.test(id) ? 'bare_digits_15plus'
+    : /^\d+$/.test(id) ? 'bare_digits_short' : 'other');
+  const byShape = {};
+  for (const r of prod) {
+    const id = r.segments?.productItemId;
+    if (!id) continue;
+    const k = shapeOf(id);
+    byShape[k] ??= { ids: new Set(), spend: 0, campaigns: new Set() };
+    byShape[k].ids.add(id);
+    byShape[k].spend += money(r);
+    byShape[k].campaigns.add(r.campaign?.name ?? '?');
   }
-  console.log('ID SHAPES', JSON.stringify(shape, null, 2));
-  console.log('OTHER SAMPLES', JSON.stringify(ids.filter((i) => !/^shopify_[a-z]{2}_\d+_\d+$/i.test(i) && !/^\d+$/.test(i)).slice(0, 15)));
+  console.log('ID SHAPES', JSON.stringify(Object.fromEntries(
+    Object.entries(byShape).map(([k, v]) => [k, {
+      distinct_ids: v.ids.size, spend: Number(v.spend.toFixed(2)),
+      campaigns: [...v.campaigns].slice(0, 6),
+      sample_ids: [...v.ids].slice(0, 4),
+    }]),
+  ), null, 2));
 
   // one-day volume at the grain a sync would use
   const oneDay = await gaql('one day, item x day grain', `
@@ -128,31 +140,76 @@ if (prod) {
     FROM shopping_performance_view WHERE segments.date = '${END}'`);
   if (oneDay) console.log('one-day spend', sum(oneDay, money).toFixed(2));
 
-  // 3. map ids to SILO catalogue
-  const parsed = ids.map((id) => {
+  // 3. Map ids to SILO's catalogue, PER SHAPE, and report the unmatched money.
+  const parse = (id) => {
     const m = /^shopify_([a-z]{2})_(\d+)_(\d+)$/i.exec(id);
-    return m ? { id, productId: m[2], variantId: m[3] } : { id, productId: null, variantId: /^\d{10,}$/.test(id) ? id : null };
-  });
-  const variantIds = [...new Set(parsed.map((p) => p.variantId).filter(Boolean))].slice(0, 400);
-  const productIds = [...new Set(parsed.map((p) => p.productId).filter(Boolean))].slice(0, 400);
-  // A refused catalogue read must not print as `matched 0` -- that reads as
-  // "the ids do not map", which is the opposite of "we could not measure it".
+    if (m) return { country: m[1], productId: m[2], variantId: m[3] };
+    return { country: null, productId: null, variantId: /^\d+$/.test(id) ? id : null };
+  };
   const catalogue = async (column, values) => {
     if (!values.length) return null;
-    const { data, error: err } = await db.from('shopify_product_skus')
-      .select('shopify_variant_id, shopify_product_id, sku, product_title, shop_domain')
-      .eq('company_entity_id', conn.company_entity_id).in(column, values);
-    if (err) throw new Error(`shopify_product_skus by ${column}: ${err.message}`);
-    return data ?? [];
+    const out = new Map();
+    for (let i = 0; i < values.length; i += 400) {
+      const { data, error: err } = await db.from('shopify_product_skus')
+        .select('shopify_variant_id, shopify_product_id, sku, product_title, shop_domain')
+        .eq('company_entity_id', conn.company_entity_id).in(column, values.slice(i, i + 400));
+      if (err) throw new Error(`shopify_product_skus by ${column}: ${err.message}`);
+      for (const row of data ?? []) if (!out.has(row[column])) out.set(row[column], row);
+    }
+    return out;
   };
-  const byVariant = await catalogue('shopify_variant_id', variantIds);
-  const byProduct = await catalogue('shopify_product_id', productIds);
-  const matched = (rows, column) => (rows === null ? 'not sampled (no ids of this shape)'
-    : String(new Set(rows.map((r) => r[column])).size));
-  console.log(`MAPPING: sampled variantIds ${variantIds.length} → matched ${matched(byVariant, 'shopify_variant_id')}`);
-  console.log(`MAPPING: sampled productIds ${productIds.length} → matched ${matched(byProduct, 'shopify_product_id')}`);
-  console.log('variant match sample', JSON.stringify((byVariant || []).slice(0, 8), null, 2));
-  console.log('product match sample', JSON.stringify((byProduct || []).slice(0, 8), null, 2));
+
+  const allIds = [...new Set(prod.map((r) => r.segments?.productItemId).filter(Boolean))];
+  const productIds = [...new Set(allIds.map((i) => parse(i).productId).filter(Boolean))];
+  const variantIds = [...new Set(allIds.map((i) => parse(i).variantId).filter(Boolean))];
+  const pMap = await catalogue('shopify_product_id', productIds);
+  const vMap = await catalogue('shopify_variant_id', variantIds);
+  console.log(`CATALOGUE: productIds asked ${productIds.length} → matched ${pMap ? pMap.size : 'n/a'}`);
+  console.log(`CATALOGUE: variantIds asked ${variantIds.length} → matched ${vMap ? vMap.size : 'n/a'}`);
+
+  // What a build would actually key on, and what it would lose.
+  const resolve = (id) => {
+    const q = parse(id);
+    if (q.productId && pMap?.has(q.productId)) return { how: 'product_id', key: q.productId };
+    if (q.variantId && vMap?.has(q.variantId)) {
+      return { how: 'variant_id', key: vMap.get(q.variantId).shopify_product_id };
+    }
+    return { how: 'unmatched', key: null };
+  };
+  const route = {};
+  const products = new Set();
+  const unmatched = new Map();
+  for (const r of prod) {
+    const id = r.segments?.productItemId;
+    if (!id) continue;
+    const got = resolve(id);
+    const k = `${shapeOf(id)} → ${got.how}`;
+    route[k] ??= { spend: 0, ids: new Set() };
+    route[k].spend += money(r);
+    route[k].ids.add(id);
+    if (got.key) { products.add(got.key); continue; }
+    // Aggregate per ID, not per row: the query is campaign x item x day, so one
+    // id arrives many times. Ranking the ROWS would let a single $100 day
+    // outrank an id with $20 on ten days, and let one id fill several slots.
+    const u = unmatched.get(id) ?? { id, title: r.segments?.productTitle, campaigns: new Set(), spend: 0, rows: 0 };
+    u.spend += money(r);
+    u.rows += 1;
+    u.campaigns.add(r.campaign?.name ?? '?');
+    if (!u.title && r.segments?.productTitle) u.title = r.segments.productTitle;
+    unmatched.set(id, u);
+  }
+  console.log('ROUTE (how each shape resolves, with its money)', JSON.stringify(Object.fromEntries(
+    Object.entries(route).map(([k, v]) => [k, { spend: Number(v.spend.toFixed(2)), distinct_ids: v.ids.size }]),
+  ), null, 2));
+  console.log('DISTINCT PRODUCTS a Products tab would list:', products.size);
+  const unmatchedRows = [...unmatched.values()];
+  const unmatchedSpend = unmatchedRows.reduce((a, u) => a + u.spend, 0);
+  console.log(`UNMATCHED: ${unmatched.size} ids, $${unmatchedSpend.toFixed(2)}`);
+  console.log('UNMATCHED TOP 12 BY SPEND', JSON.stringify(
+    unmatchedRows.sort((a, b) => b.spend - a.spend).slice(0, 12).map((u) => ({
+      id: u.id, title: u.title ?? null, rows: u.rows,
+      campaigns: [...u.campaigns].slice(0, 3), spend: u.spend.toFixed(2),
+    })), null, 2));
 }
 
 // 4. Is product_item_id available straight off campaign? (a cheaper shape if
