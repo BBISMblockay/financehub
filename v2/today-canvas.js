@@ -528,13 +528,27 @@
     if (l === 'yesterday') return 'Prior day';
     return String(label || '').trim();
   }
-  function shopifyFigCompare(r, d) {
-    var note = r.note ? String(r.note) : '';
-    if (r.at && r.banner_word && !note) note = 'updated ' + ago(r.at);
-    if (!note || note.indexOf('updated ') === 0) return { note: note, vs: false };
-    if (/last year|yesterday|prior|same day|whole day|to match/i.test(note)
-        || shopifyFigHint(r.label) === 'LY' || shopifyFigHint(r.label) === 'Prior day') return { note: note, vs: true };
-    return { note: note, vs: false };
+  function shopifyFigShortNote(r) {
+    var hint = shopifyFigHint(r.label);
+    var note = r.note ? String(r.note).trim() : '';
+    var full = note;
+    if (!note && r.at && r.banner_word) full = 'Updated ' + ago(r.at);
+    if (!note) return { text: '', title: full };
+    var m = note.match(/^(\d+)% past all of the same day last year/);
+    if (m) return { text: '+' + m[1] + '% vs LY', title: note };
+    m = note.match(/^\$([0-9,]+) to match the same day last year/);
+    if (m) {
+      var gap = num(m[1].replace(/,/g, ''));
+      var short = gap !== null && gap >= 1000 ? '−$' + Math.round(gap / 1000) + 'k vs LY' : '−$' + m[1] + ' vs LY';
+      return { text: short, title: note };
+    }
+    if (note === 'Not read yet today') return { text: 'Not read', title: note };
+    if (hint === 'LY' || hint === 'Prior day') {
+      var d = note.replace(/\s*·\s*whole day\s*$/i, '').replace(/,\s*\d{4}$/, '').trim();
+      var dm = d.match(/\b([A-Z][a-z]{2})\s+(\d{1,2})\b/);
+      if (dm) return { text: dm[1] + ' ' + dm[2], title: note };
+    }
+    return { text: note.length > 20 ? note.slice(0, 18) + '…' : note, title: note };
   }
   function renderPulse() {
     var host = S.root && S.root.querySelector('[data-pulse]');
@@ -566,24 +580,18 @@
           f.classList.add('tc-fig--moved');
         }
         f.appendChild(v);
-        var cmp = shopifyStrip ? shopifyFigCompare(r, d) : null;
-        var note = cmp ? cmp.note : (r.note ? String(r.note) : '');
+        var short = shopifyStrip ? shopifyFigShortNote(r) : null;
+        var note = shopifyStrip ? (short && short.title) : (r.note ? String(r.note) : '');
         // How fresh a moving figure is, where its note leaves room for it.
         if (!shopifyStrip && r.at && r.banner_word && !note) note = 'updated ' + ago(r.at);
         if (!shopifyStrip && note) f.appendChild(el('div', 'tc-fig-n', note));
-        else if (shopifyStrip && note) {
-          var row = el('span', 'tc-fig-compare-wrap');
-          if (cmp.vs) {
-            var vs = el('span', 'tc-fig-vs');
-            vs.setAttribute('aria-hidden', 'true');
-            vs.textContent = '⇄';
-            row.appendChild(vs);
-          }
-          row.appendChild(el('span', 'tc-fig-compare bcn-mono', note));
-          f.appendChild(row);
+        else if (shopifyStrip && short && short.text) {
+          var cmp = el('span', 'tc-fig-compare bcn-mono', short.text);
+          if (short.title) cmp.setAttribute('title', short.title);
+          f.appendChild(cmp);
         }
         if (shopifyStrip) {
-          f.setAttribute('aria-label', r.label + (note ? '. ' + note : ''));
+          f.setAttribute('aria-label', r.label + (short && short.title ? '. ' + short.title : ''));
         }
         band.appendChild(f);
       });
@@ -2899,12 +2907,12 @@
     });
   }
   function renderWorkingBadge() {
-    var b = S.root && S.root.querySelector('[data-working-badge]');
+    var b = S.root && S.root.querySelector('[data-map-working]');
     if (!b) return;
     if (!S.preview || S.prepOff || !S.grant) { b.hidden = true; return; }
     b.hidden = false;
     b.textContent = 'Working until ' + dayLabel(S.grant.expires_at);
-    b.setAttribute('aria-label', 'SILO is working while you are away until ' + dayLabel(S.grant.expires_at) + '. Open the business map to change.');
+    b.setAttribute('title', 'SILO is working while you are away until ' + dayLabel(S.grant.expires_at));
   }
   function renderMapWatchNote() {
     var n = S.root && S.root.querySelector('[data-map-watch-note]');
@@ -3353,6 +3361,11 @@
     var host = S.root && S.root.querySelector('[data-chats]');
     if (!host) return;
     S.root.classList.toggle('tc-chats-open', !!S.chatsOpen);
+    var tog = S.root.querySelector('[data-chats-toggle]');
+    if (tog) {
+      tog.setAttribute('aria-expanded', S.chatsOpen ? 'true' : 'false');
+      tog.classList.toggle('tc-chats-toggle--open', !!S.chatsOpen);
+    }
     var list = host.querySelector('[data-chat-list]');
     list.textContent = '';
     var chats = S.chats || [];
@@ -4900,11 +4913,6 @@
       pulse.tabIndex = 0;
       var meta = el('div', 'tc-bar-meta');
       meta.appendChild(liveEl);
-      var workingBadge = el('button', 'tc-working-badge');
-      workingBadge.type = 'button';
-      workingBadge.hidden = true;
-      workingBadge.setAttribute('data-working-badge', '');
-      meta.appendChild(workingBadge);
       bar.appendChild(meta);
     } else {
       var left = el('div', 'tc-bar-l');
@@ -4976,7 +4984,18 @@
       mapOpen.appendChild(miniRing(false));
       right.appendChild(mapOpen);
     }
+    var chatsTog = null;
     if (S.preview) {
+      chatsTog = el('button', 'tc-chats-toggle');
+      chatsTog.type = 'button';
+      chatsTog.setAttribute('data-chats-toggle', '');
+      chatsTog.setAttribute('aria-controls', 'tc-beacon-chats');
+      chatsTog.setAttribute('aria-expanded', 'false');
+      chatsTog.setAttribute('aria-haspopup', 'dialog');
+      chatsTog.title = 'Past chats and New chat';
+      chatsTog.appendChild(el('span', 'tc-chats-toggle-l', 'Chats'));
+      chatsTog.addEventListener('click', function () { S.chatsOpen = !S.chatsOpen; renderChats(); });
+      right.appendChild(chatsTog);
       var workflows = el('button', 'tc-workflows-open', 'Workflows');
       workflows.type = 'button';
       workflows.setAttribute('aria-haspopup', 'dialog');
@@ -5071,6 +5090,7 @@
     if (S.preview) {
       // Chats: New chat, then this person's own past chats.
       var chats = el('aside', 'tc-chats');
+      chats.id = 'tc-beacon-chats';
       chats.setAttribute('data-chats', '');
       chats.setAttribute('aria-label', 'Chats');
       var fresh = el('button', 'bcn-btn bcn-btn--primary tc-chats-new', '+ New chat');
@@ -5082,11 +5102,6 @@
       chatList.setAttribute('data-chat-list', '');
       chats.appendChild(chatList);
       root.appendChild(chats);
-      var chatsTog = el('button', 'bcn-btn bcn-btn--ghost tc-chats-toggle', 'Chats');
-      chatsTog.type = 'button';
-      chatsTog.setAttribute('data-chats-toggle', '');
-      chatsTog.addEventListener('click', function () { S.chatsOpen = !S.chatsOpen; renderChats(); });
-      identity.appendChild(chatsTog);
       root.classList.add('tc-has-chats');
     }
 
@@ -5117,10 +5132,12 @@
         var mapWatch = el('span', 'tc-map-watch-note bcn-mono');
         mapWatch.setAttribute('data-map-watch-note', '');
         mapModeHome.appendChild(mapWatch);
+        var mapWorking = el('span', 'tc-map-working bcn-mono');
+        mapWorking.setAttribute('data-map-working', '');
+        mapWorking.hidden = true;
+        mapModeHome.appendChild(mapWorking);
         mapDialog.appendChild(mapModeHome);
       }
-      var workingBadgeBtn = root.querySelector('[data-working-badge]');
-      if (workingBadgeBtn) workingBadgeBtn.addEventListener('click', function () { if (mapOpen) mapOpen.click(); });
       var mapHelp = el('div', 'tc-map-guide');
       mapHelp.appendChild(el('p', null, 'Watching means SILO checks an area for changes. A break means it found something that may need attention.'));
       mapHelp.appendChild(el('p', null, 'Prepared work is something SILO investigated for you. It shows what changed and a proposed next step, not an action already taken.'));

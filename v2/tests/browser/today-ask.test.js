@@ -476,8 +476,8 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       const hints = [...band.querySelectorAll('.tc-fig-hint')].map((n) => n.textContent.trim());
       const notes = [...band.querySelectorAll('.tc-fig-compare')].map((n) => n.textContent.trim());
       return hints.includes('Today') && hints.includes('LY') && hints.includes('Prior day')
-        && notes.some((t) => /last year/.test(t))
-        && notes.some((t) => /whole day/.test(t));
+        && notes.some((t) => /vs LY/.test(t))
+        && notes.some((t) => /^Dec \d/.test(t));
     }));
     await preview.click('[data-canvas-map]');
     await until(preview, () => document.querySelector('#tc-beacon-map').open);
