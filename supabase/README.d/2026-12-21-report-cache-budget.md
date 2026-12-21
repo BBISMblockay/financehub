@@ -25,11 +25,29 @@ cheaper — with one exception: `silo_report_result_get` clears `duration_ms` wh
 the reader's authority has moved, and the entry is then unmeasured again. The
 statement timeout, not the park, is what bounds it on that path.
 
-`p_max_seconds` must stay equal to `chat_run_readonly_query`'s own
-`set local statement_timeout` (30s). The runner sets it AFTER this function
-does, so where that set succeeds the runner's value governs; this one is the
-backstop for the path the runner's own comment warns about, once the
-transaction is read-only. A suite assertion pins the two together.
+**A `statement_timeout` set inside a function body is never armed.** It is armed
+when the top-level statement starts and never re-armed, so a function that sets
+200 ms and then sleeps two seconds returns its two seconds (measured on
+PostgreSQL 16). That is why the ceiling is in the scheduler's command and not in
+the tick, and it also means `chat_run_readonly_query`'s own `set local
+statement_timeout = '30s'` has never capped anything. Plain `set`, not `set
+local`: SET LOCAL outside a transaction block does nothing, and whether pg_cron
+wraps a multi-statement command in one is not worth betting a ceiling on. A
+suite assertion keeps `p_max_seconds` equal to what the scheduler arms.
+
+**What a killed tick loses.** The ceiling kills the whole statement, so the
+transaction rolls back and the `attempts` claim goes with it: the tick learns
+nothing and that entry is due again next minute. Only an UNMEASURED entry can
+reach that (a measured one over the ceiling is parked before it is started),
+and the batch prefers a measured entry, so a runaway takes the unpriced slot
+only on a tick where nothing measured is due. A durable claim would need the
+tick to be a PROCEDURE that can COMMIT.
+
+**Known, not fixed here:** `duration_ms` is written verbatim from a
+client-supplied `p_ms` by `silo_report_result_save`, which `authenticated` may
+call, so a reader can declare their own slow report cheap and be scheduled as
+such. The scheduler's ceiling is what keeps that survivable. A server-measured
+cost the client cannot write is owed.
 
 The two-argument signature is DROPPED by this migration. pg_cron calls the job
 with no arguments, and two candidates with all-default parameters would be an

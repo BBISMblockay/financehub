@@ -3,8 +3,10 @@
 -- defaults, and no client role able to call it. Reads catalogs only.
 select
   case
+    -- `> 1`, not `<> 1`: at zero the honest answer is the MISSING branch below,
+    -- and a CASE stops at its first match.
     when (select count(*) from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-           where n.nspname = 'public' and p.proname = 'silo_report_cache_tick') <> 1
+           where n.nspname = 'public' and p.proname = 'silo_report_cache_tick') > 1
       then 'BROKEN: silo_report_cache_tick has ' ||
            (select count(*)::text from pg_proc p join pg_namespace n on n.oid = p.pronamespace
              where n.nspname = 'public' and p.proname = 'silo_report_cache_tick') ||
@@ -23,5 +25,10 @@ select
     when (select pg_get_functiondef(to_regprocedure('public.silo_report_cache_tick(integer, integer, integer)')))
            not like '%j.duration_ms / 1000.0%'
       then 'BROKEN: the warm loop starts an entry without pricing it against the budget left'
+    -- NOT CHECKED HERE: that the scheduler's command still sets the timeout
+    -- ahead of the tick, which is where the ceiling actually lives. A fragment
+    -- in this file may not read a ROW -- a plain table reference resolves at
+    -- PLAN time and aborts the whole file between a merge and its apply -- so
+    -- `cron.job` is out of reach. The suite pins it instead.
     else 'ok: report cache tick is bounded'
   end as report_cache_tick_budget;

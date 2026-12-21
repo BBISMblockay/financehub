@@ -30,11 +30,16 @@
 --    on how many entries exist or how big the tenant is; the other two decide
 --    what gets the slice, not how big it is.
 --
---    `chat_run_readonly_query` already sets `set local statement_timeout =
---    '30s'` for the report itself, and its own comment says that set can be
---    REFUSED once the transaction is read-only. So the ceiling is also set
---    here, outside it, where it cannot be refused -- and in one place, which is
---    what makes `p_max_seconds` mean anything.
+--    WHERE THAT CEILING LIVES, and why not in this function. `statement_timeout`
+--    is armed when the top-level statement STARTS and is never re-armed, so a
+--    `set` inside a function body does nothing to the statement already running
+--    -- measured: a function that sets 200 ms and then sleeps 2 seconds returns
+--    its two seconds. (`chat_run_readonly_query`'s own `set local
+--    statement_timeout = '30s'` is inert for exactly the same reason, whatever
+--    its comment says; nothing in SILO has ever been capped by it.) The ceiling
+--    is therefore set by the SCHEDULER, in the command pg_cron runs, ahead of
+--    the call and in the same command string -- where it IS armed for the
+--    statement that follows. Measured the same way.
 --
 -- 2. ONLY WHAT SOMEBODY IS STILL LOOKING AT: `last_wanted_at` within 2 days
 --    rather than 14. An older entry keeps its rows and is still served (stale,
@@ -50,18 +55,36 @@
 -- The 11 runs killed at 121s were the TICK hitting pg_cron's own 2-minute
 -- statement timeout, not one report: a 45-second budget kept starting another
 -- report as long as any budget was left, and four slow ones in a row reach two
--- minutes. The first-entry rule is what stops that; the ceiling is what bounds
--- the one entry the rule lets through unpriced.
+-- minutes. The first-entry rule is what stops that; the scheduler's ceiling is
+-- what bounds the one entry the rule lets through unpriced.
 --
 -- An entry whose last run was slower than `p_max_seconds` is also no longer
 -- STARTED at all: it cannot finish inside the ceiling, so starting it spends
 -- the slice to re-learn what `duration_ms` already said. Parked this way it
--- keeps serving the rows it has, with the reason in `last_error`. `note_timeout`
--- clears `attempts` but NOT `duration_ms`, so the park holds until the query
--- itself gets cheaper -- except where `silo_report_result_get` clears the
--- measurement because the reader's authority moved, which makes the entry
--- unmeasured again; the statement timeout, not the park, is what bounds it
--- then.
+-- keeps serving the rows it has, with the reason in `last_error`, and its
+-- status becomes 'failed' where it has no rows at all -- the board's renderer
+-- shows a reason only for a failed entry, so a parked one with nothing behind
+-- it would otherwise say "warming" for ever while the tick refuses to start it.
+--
+-- WHAT A KILLED TICK LOSES, said plainly. The ceiling kills the whole statement,
+-- so the transaction rolls back and the `attempts` claim on the entry that
+-- overran goes with it: the tick learns nothing and that entry is due again next
+-- minute. Two things keep it from holding the slot for ever. A MEASURED entry is
+-- parked before it is ever started, so this can only happen to an unmeasured one
+-- (a brand-new board, or one whose measurement `silo_report_result_get` cleared
+-- because the reader's authority moved). And the batch now prefers an entry that
+-- HAS a measurement, so an unmeasured runaway takes the unpriced slot only on a
+-- tick where nothing measured is due. It still costs that tick; it no longer
+-- costs every tick. A durable claim would need the tick to be a PROCEDURE that
+-- can COMMIT, which is a bigger change than this fix.
+--
+-- AND ONE THING THIS DOES NOT FIX: `duration_ms` is written verbatim from a
+-- client-supplied `p_ms` by `silo_report_result_save`, which `authenticated` may
+-- call, so a signed-in reader can declare their own 40-second report to have
+-- cost 1 ms and be scheduled as a cheap one. The scheduler's ceiling is what
+-- makes that survivable rather than serious -- a lying entry can cost a tick its
+-- 30 seconds, not pg_cron's two minutes. A server-measured cost the client
+-- cannot write is owed, and is not in this migration.
 --
 -- Nothing about authority, impersonation or the sentinel-raise contract moves
 -- here; this is scheduling only.
@@ -109,25 +132,11 @@ begin
     return jsonb_build_object('skipped', 'running');
   end if;
 
-  -- Say why an entry is parked, where a reader and the watchdog can see it.
-  -- Guarded on the text, so a tick does not rewrite it every minute. It IS
-  -- written again after a reader's board times out, because note_timeout puts
-  -- that read's own error there -- and of the two, the park is the line that
-  -- says what to do about it.
-  update public.silo_report_results r
-     set last_error = 'Too slow to warm in the background; shown from the last '
-                      || 'result it managed. Needs the query itself made cheaper.',
-         updated_at = now()
-   where r.last_wanted_at > now() - interval '2 days'
-     and coalesce(r.duration_ms, 0) > v_ceiling * 1000
-     and r.last_error is distinct from 'Too slow to warm in the background; shown from the last '
-                                      || 'result it managed. Needs the query itself made cheaper.';
-
   for j in
     -- At most TWO entries per person per tick, then the global priority:
-    -- never computed first, and among those whoever asked most recently -- a
-    -- board somebody is looking at now beats one nobody has opened since
-    -- Tuesday. The per-person step is what stops one account with 300
+    -- already measured first (see the order by below), and among those whoever
+    -- asked most recently -- a board somebody is looking at now beats one
+    -- nobody has opened since Tuesday. The per-person step is what stops one account with 300
     -- remembered queries from taking every slot there is; two rather than one
     -- so that a board with several different slow reports warms in a couple
     -- of minutes rather than one tile a minute.
@@ -135,7 +144,7 @@ begin
       select r.id, r.requested_by, r.company_entity_id, r.query_sql, r.p_offset,
              r.computed_at, r.last_wanted_at, r.duration_ms,
              row_number() over (partition by r.requested_by
-                                order by (r.computed_at is not null), r.last_wanted_at desc) as rn
+                                order by (r.duration_ms is null), r.last_wanted_at desc) as rn
         from public.silo_report_results r
          -- Two days, not fourteen: warming is for a board somebody is still
          -- opening. An older entry is served from what it already has.
@@ -171,7 +180,13 @@ begin
            d.duration_ms
       from ranked d
      where d.rn <= 2
-     order by (d.computed_at is not null), d.last_wanted_at desc
+     -- A MEASURED entry first. It used to be never-computed first, which reads
+     -- as the responsive choice -- but an unmeasured entry is the only one that
+     -- can overrun the scheduler's ceiling and take the whole tick down with it,
+     -- rolling back its own claim, so putting it first let one runaway hold the
+     -- slot every minute for ever. With the 60x backoff a measured entry is
+     -- rarely due, so a new board still warms within a minute or two.
+     order by (d.duration_ms is null), d.last_wanted_at desc
      limit greatest(coalesce(p_limit, 2), 1)
   loop
     -- The ceiling is the TICK's: this is one statement, and pg_cron's session
@@ -226,14 +241,9 @@ begin
     v_t0   := clock_timestamp();
 
     begin
-      -- The ceiling, on the STATEMENT, before the role switch and before the
-      -- transaction goes read-only -- which is where chat_run_readonly_query's
-      -- own `set local statement_timeout` can be refused, by its own comment.
-      -- Local to this sub-transaction, so the rollback restores pg_cron's. It
-      -- is what bounds the one entry a tick may start unpriced, including an
-      -- entry whose measurement silo_report_result_get has just cleared because
-      -- the reader's authority moved.
-      perform set_config('statement_timeout', (v_ceiling * 1000)::text, true);
+      -- No `set_config('statement_timeout', ...)` here, deliberately: see the
+      -- header. It would be inert, and a bound that looks like one but is not
+      -- is worse than none.
       perform set_config('role', 'authenticated', true);
       perform set_config('request.jwt.claims',
         json_build_object('sub', j.requested_by, 'role', 'authenticated')::text, true);
@@ -277,6 +287,10 @@ begin
              updated_at         = now()
        where id = j.id;
       v_skipped := v_skipped + 1;
+      -- It never ran, so it must not spend the tick's one unpriced slot: a
+      -- person sitting in another workspace would otherwise make a tick warm
+      -- nothing at all.
+      v_first := true;
       continue;
     end if;
 
@@ -306,6 +320,29 @@ begin
       v_failed := v_failed + 1;
     end if;
   end loop;
+
+  -- Say why an entry is parked, where a reader and the watchdog can see it.
+  -- AT THE END of the tick, not the start: these row locks are held until this
+  -- transaction commits, and a lock taken before a 30-second loop blocks
+  -- `silo_report_result_get` -- itself an UPDATE of the reader's own row -- for
+  -- that whole loop, which is the 8-second browser cancel again with contention
+  -- instead of disk behind it.
+  --
+  -- Guarded on the text, so a tick does not rewrite it every minute. It IS
+  -- written again after a reader's board times out, because note_timeout puts
+  -- that read's own error there -- and of the two, the park is the line that
+  -- says what to do about it. `failed` only where the entry has no rows at all:
+  -- the board shows a reason for a failed entry and says "warming" for a
+  -- wanted one, and a park is not something waiting to finish.
+  update public.silo_report_results r
+     set last_error = 'Too slow to warm in the background; shown from the last '
+                      || 'result it managed. Needs the query itself made cheaper.',
+         status     = case when r.result_rows is null then 'failed' else r.status end,
+         updated_at = now()
+   where r.last_wanted_at > now() - interval '2 days'
+     and coalesce(r.duration_ms, 0) > v_ceiling * 1000
+     and r.last_error is distinct from 'Too slow to warm in the background; shown from the last '
+                                      || 'result it managed. Needs the query itself made cheaper.';
 
   -- Nobody has opened it in a month: the query, its rows and the refresh go.
   delete from public.silo_report_results
@@ -351,6 +388,22 @@ comment on function public.silo_report_cache_tick(integer, integer, integer) is
   'Each query runs AS the person who wants it (role + JWT claims, inside a '
   'sub-transaction that is rolled back), never as this function''s owner. '
   'Bounded to p_budget_seconds of each minute so it cannot starve page loads.';
+
+-- THE CEILING ITSELF. The SET is its own statement, so the timeout IS armed for
+-- the statement that follows it -- which a set inside the function body is not.
+-- Measured both ways on a scratch instance. Plain `set`, not `set local`,
+-- deliberately: SET LOCAL outside a transaction block does nothing at all, and
+-- whether pg_cron wraps a multi-statement command in one is not worth betting a
+-- ceiling on. Each job run gets its own session, so there is nothing to leak
+-- into. `records_itself` is already true for this job, so
+-- silo_cron_define passes the command through instead of wrapping it.
+select public.silo_cron_define(
+  'report_cache_refresh',
+  'Recomputes dashboard results a signed-in read cannot finish inside 8 seconds',
+  '* * * * *',
+  'set statement_timeout = ''30s''; select public.silo_report_cache_tick();',
+  60
+);
 
 insert into supabase_migrations.schema_migrations (version, name)
 values ('20261221230000', 'report_cache_tick_budget')

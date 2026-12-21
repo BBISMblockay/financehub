@@ -39,7 +39,9 @@
 //   nocostguard    check only that budget is left, not that this entry fits it
 //   priceseveryentry price the first entry too, so a report between the budget
 //                  and the ceiling is never due again
-//   notimeout      drop the statement timeout that bounds the unpriced entry
+//   notimeout      drop the statement timeout the scheduler arms ahead of the tick
+//   unmeasuredfirst take the never-computed entry first, so one unmeasured
+//                  runaway holds the unpriced slot every minute
 //   keepsoldsig    leave the two-argument signature in place
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -54,7 +56,7 @@ const VERIFY = new URL('../../supabase/verify_v2_schema.d/report_cache_tick_budg
 
 const MUT = process.env.SILO_REPORT_BUDGET_MUTATION || '';
 const MUTS = ['fourteendays', 'nobackoff', 'noceiling', 'nocostguard', 'priceseveryentry',
-  'notimeout', 'keepsoldsig'];
+  'notimeout', 'unmeasuredfirst', 'keepsoldsig'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -90,7 +92,12 @@ function mutate(sql) {
   // Price the FIRST entry too, which is what made every 12-30 second report
   // undue for ever in the first draft of this migration.
   if (MUT === 'priceseveryentry') swap('    if not v_first\n       and (j.duration_ms is null', '    if (j.duration_ms is null');
-  if (MUT === 'notimeout') swap("      perform set_config('statement_timeout', (v_ceiling * 1000)::text, true);\n", '');
+  if (MUT === 'notimeout') swap("'set statement_timeout = ''30s''; select public.silo_report_cache_tick();',",
+    "'select public.silo_report_cache_tick();',");
+  // Never-computed first, which is what let one unmeasured runaway hold the
+  // unpriced slot every minute.
+  if (MUT === 'unmeasuredfirst') swap('     order by (d.duration_ms is null), d.last_wanted_at desc',
+    '     order by (d.computed_at is not null), d.last_wanted_at desc');
   if (MUT === 'keepsoldsig') swap('drop function if exists public.silo_report_cache_tick(integer, integer);', '');
   return sql;
 }
@@ -201,8 +208,6 @@ test('A applies on top of the old function, twice, leaving one callable signatur
   assert.deepEqual(sigs.map((s) => s.args), ['p_limit integer, p_budget_seconds integer, p_max_seconds integer'],
     'pg_cron calls the tick with no arguments: a second all-default signature is an ambiguous call every minute');
   // And the scheduler still calls it that way.
-  const job = await one(`select command from public.probe_cron where job_key = 'report_cache_refresh'`);
-  assert.equal(job.command, 'select public.silo_report_cache_tick();');
   await one('select public.silo_report_cache_tick() as r');
 });
 
@@ -231,6 +236,21 @@ test('C a report is due no sooner than 60x what it last cost', async () => {
   await tick(10, 120, 60);
   assert.deepEqual(await warmed(), ['cheap-five-seconds'],
     'a report that costs a minute must not claim a slot as often as one that costs five seconds');
+});
+
+test('C2 a measured entry is taken before an unmeasured one', async () => {
+  await clear();
+  // An unmeasured entry is the only one that can overrun the scheduler's
+  // ceiling, and the kill rolls back its own `attempts` claim, so taking it
+  // first let one runaway hold the unpriced slot every minute for ever. The
+  // more recently wanted entry is the unmeasured one here, so only the
+  // measured-first rule can decide this.
+  await seed({ tag: 'brand-new', costMs: 200, wantedMinutesAgo: 1 });
+  await seed({ tag: 'cheap-measured', costMs: 200, wantedMinutesAgo: 2, computedMinutesAgo: 60, durationMs: 200 });
+  const res = await tick(10, 5, 30);
+  assert.deepEqual(await warmed(), ['cheap-measured'],
+    'the measured entry takes the slot; the unmeasured one is not first, so it waits for a tick of its own');
+  assert.equal(res.declined, 1);
 });
 
 test('D an entry slower than the ceiling is never started, and says why', async () => {
@@ -298,27 +318,27 @@ test('G a report dearer than the budget but inside the ceiling still warms', asy
   assert.equal(row.last_error, null, 'it is not parked either');
 });
 
-test('G2 the ceiling is set on the statement, ahead of the role switch', async () => {
-  // This one is asserted on the source rather than by timing a read, and the
-  // reason is worth writing down: chat_run_readonly_query sets `set local
-  // statement_timeout = '30s'` itself, AFTER this function's set, so where that
-  // set succeeds 30s is what governs and a larger p_max_seconds would never be
-  // felt. The set here matters only where the runner's own is refused -- which
-  // its own comment says happens once the transaction is read-only -- and that
-  // path cannot be reached through the real runner, so timing it would prove
-  // nothing. What can be checked is that the two agree and that this one is
-  // ahead of the role switch, where it cannot be refused.
-  // The MUTATED source, so `notimeout` is a mutation this test can catch.
-  const sql = migrationSql;
-  const runner = await readFile(RUNNER, 'utf8');
-  const set = sql.indexOf("set_config('statement_timeout', (v_ceiling * 1000)::text, true)");
-  const role = sql.indexOf("set_config('role', 'authenticated', true)");
-  assert.ok(set > 0, 'the ceiling is not set on the statement at all');
-  assert.ok(set < role, 'it must be set before the role switch and before the transaction goes read-only');
-  const runnerCap = runner.match(/set local statement_timeout = '(\d+)s'/);
-  assert.ok(runnerCap, "the runner's own cap could not be read");
-  assert.equal(Number(sql.match(/p_max_seconds\s+integer default (\d+)/)[1]), Number(runnerCap[1]),
-    "p_max_seconds must agree with the runner's own cap, or one of the two is dead text");
+test('G2 the ceiling is in the scheduler command, not in the function body', async () => {
+  // The whole duty-cycle argument rests on where the ceiling lives, and that
+  // was settled on real PostgreSQL 16 rather than here: `statement_timeout` is
+  // armed when the top-level statement STARTS and is never re-armed, so a
+  // function that sets 200 ms and then sleeps 2 seconds returns its two
+  // seconds, while the same function behind `set statement_timeout = '300ms';`
+  // is cancelled. (PGlite does not enforce statement_timeout at all, so the
+  // runtime half of that proof cannot be repeated in this suite -- which is
+  // exactly why it is written down rather than asserted.) What this suite can
+  // hold is that the migration puts the ceiling where it is armed and does not
+  // pretend to carry one where it would not be.
+  const job = await one(`select command from public.probe_cron where job_key = 'report_cache_refresh'`);
+  assert.match(job.command, /^set statement_timeout = '30s'; select public\.silo_report_cache_tick\(\);$/,
+    'the scheduler command must arm the ceiling ahead of the tick');
+  assert.ok(!migrationSql.replace(/--[^\n]*/g, '').includes("set_config('statement_timeout'"),
+    'a bound that looks like one but is never armed is worse than none');
+  // And the two numbers that have to agree: what the scheduler arms and what
+  // the function parks against.
+  assert.equal(Number(migrationSql.match(/p_max_seconds\s+integer default (\d+)/)[1]),
+    Number(job.command.match(/statement_timeout = '(\d+)s'/)[1]),
+    'p_max_seconds must be the ceiling the scheduler actually arms, or the park is parking against nothing');
 });
 
 test('H CI runs this suite, its mutations, and re-runs it when its fragment moves', async () => {

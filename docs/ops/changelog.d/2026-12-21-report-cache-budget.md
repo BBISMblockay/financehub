@@ -29,6 +29,6 @@ boards nobody had opened since 12-15.
   nothing fits is visible instead of looking like a tick with nothing to do.
 
 Tested on real PostgreSQL in `scripts/tests/report-cache-budget-database.test.mjs`
-(seven mutations, each caught). `verify_v2_schema.d/silo_report_results.sql`
+(eight mutations, each caught). `verify_v2_schema.d/silo_report_results.sql`
 now finds the tick by NAME: its old signature probe would have reported MISSING
 for ever the hour this applied, turning the drift check permanently red.
