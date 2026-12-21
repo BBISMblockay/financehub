@@ -502,7 +502,13 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       const sheet = document.querySelector('[data-ask] > .tc-sheet').getBoundingClientRect();
       return main.right <= sheet.left + 1 && main.top < sheet.bottom && Math.abs(main.top - sheet.top) < 40;
     }));
-    R.ok('greeting stays when the canvas morphs', await preview.locator('header [data-canvas-greeting]').isVisible());
+    // The slim header keeps the greeting (one copy, in the header) but does
+    // not show it off the landing view; the landing intro is where it reads.
+    R.ok('greeting moves into the header when the canvas morphs, one copy, out of the slim bar', await preview.evaluate(() => {
+      const all = document.querySelectorAll('[data-canvas-greeting]');
+      const g = document.querySelector('header [data-canvas-greeting]');
+      return all.length === 1 && !!g && getComputedStyle(g).display === 'none';
+    }));
     R.ok('the original report controls are still present', await preview.locator('[data-ask] [data-keep]').count() === 1);
     const heading = await text(preview, '[data-ask] .tc-headline');
     const points = await preview.locator('[data-ask] svg.tc-viz rect').count();
