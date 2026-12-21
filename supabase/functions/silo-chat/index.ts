@@ -2276,6 +2276,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // does not take) is sent back with what to fix, twice at most. Until
     // 2026-12-19 the first miss ended it: "the review card didn't open".
     let nativeSkillTries = 0;
+    // Each review call and what came of it (skill, keys sent, what was left
+    // out or why it was turned down): never values, only names. Bank run 5
+    // could not tell why "the review card didn't open"; this record can.
+    const nativeSkillLog: Array<{ skill: string; keys: string[]; opened: boolean; dropped?: string[]; why?: string }> = [];
     // SILO's own reads, run as the caller. Anything else spends the review.
     const NATIVE_SKILL_SAFE_READS = new Set(['run_sql', 'run_silo_report', 'describe_relations', 'find_relations']);
     if (whatIfConnections.length) {
@@ -2436,6 +2440,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       schema_index_relations: indexInclude ? indexInclude.size : (catalogRows ?? []).length,
       relations_found_mid_request: relationsFound,
       find_calls_used: findCallsUsed,
+      native_skill_calls: nativeSkillLog,
       correction_round_granted: correctionRoundGranted,
       // The inputs to that decision, so a refusal is diagnosable from the record
       // rather than being indistinguishable from "no correctable error".
@@ -2949,8 +2954,20 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       const containsSkill = toolUses.some((u: {name: string}) => u.name === BEACON_SKILL_TOOL);
       if (nativeSkillOffer && onlySkill && nativeSkillEligibleForTurn) {
         const selected = readBeaconSkillChoice(nativeSkillOffer, toolUses[0], visibleGmailQuestion(question));
+        const sent = (toolUses[0] as { input?: unknown }).input;
+        const sentObj = sent && typeof sent === 'object' && !Array.isArray(sent) ? sent as Record<string, unknown> : {};
+        // A review with no target asks which record instead of opening.
+        const clarification = selected ? beaconFieldClarification(selected, visibleGmailQuestion(question)) : null;
+        const sentFields = sentObj.fields && typeof sentObj.fields === 'object' && !Array.isArray(sentObj.fields) ? Object.keys(sentObj.fields as object).map((k) => 'fields.' + k) : [];
+        nativeSkillLog.push({
+          skill: String(sentObj.skill ?? '').slice(0, 80),
+          keys: [...Object.keys(sentObj).filter((k) => k !== 'fields'), ...sentFields].map((k) => k.slice(0, 60)).slice(0, 30),
+          opened: Boolean(selected) && !clarification,
+          ...((selected as { dropped?: string[] } | null)?.dropped ? { dropped: (selected as { dropped?: string[] }).dropped } : {}),
+          ...(clarification ? { why: 'asked_for_detail' }
+            : selected ? {} : { why: nativeSkillOffer.eligible.has(String(sentObj.skill ?? '')) ? 'input' : 'not_offered' }),
+        });
         if (selected) {
-          const clarification = beaconFieldClarification(selected, visibleGmailQuestion(question));
           if (clarification) return await finishWithAnswer(clarification, { toolRounds: round + 1 });
           return await finishWithAnswer('Review this change before saving. Nothing has changed yet.',
             { toolRounds: round + 1, nativeSkill: selected });
@@ -2959,6 +2976,11 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // Why a review in this response did not open, said back to the model so
       // it can fix the call. null = no retry (spent, or after an outside read).
       let skillRetry: string | null = null;
+      if (nativeSkillOffer && containsSkill && !onlySkill) {
+        nativeSkillLog.push({ skill: 'with_other_calls', keys: toolUses.map((u: { name: string }) => String(u.name).slice(0, 60)).slice(0, 10), opened: false, why: 'not_alone' });
+      } else if (nativeSkillOffer && containsSkill && !nativeSkillEligibleForTurn) {
+        nativeSkillLog.push({ skill: 'after_outside_read', keys: [], opened: false, why: 'spent' });
+      }
       if (nativeSkillOffer && containsSkill && nativeSkillEligibleForTurn && nativeSkillTries < 2) {
         nativeSkillTries += 1;
         skillRetry = onlySkill

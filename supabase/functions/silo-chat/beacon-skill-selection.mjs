@@ -117,85 +117,91 @@ export function readBeaconSkillChoice(offer, use, latestUserText) {
   const x = use.input;
   if (!x || Array.isArray(x) || typeof x !== 'object' || !offer.eligible.has(x.skill)) return null;
   const text = (v, max) => (typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : null);
+  // What was said that this review does not take: left for the person to
+  // fill, and recorded so a run shows what the model got wrong.
+  const dropped = [];
+  const withDropped = (choice) => (dropped.length ? Object.defineProperty(choice, 'dropped', { value: [...new Set(dropped)].slice(0, 20), enumerable: false }) : choice);
   if (offer.works?.has(x.skill)) {
     const work = offer.works.get(x.skill);
-    if (Object.keys(x).some((k) => !['skill', 'fields', 'name', 'mode'].includes(k))) return null;
+    // Everything said is only a prefill the person checks: what does not fit
+    // this action is left out (and named), never a reason to open nothing.
     const values = { capability: x.skill, fields: {} };
-    if (Object.hasOwn(x, 'mode')) { if (!work.modes.includes(x.mode)) return null; values.mode = x.mode; }
-    if (Object.hasOwn(x, 'name')) { const n = text(x.name, 150); if (n == null) return null; values.name = n; }
+    for (const k of Object.keys(x)) if (!['skill', 'fields', 'name', 'mode'].includes(k)) dropped.push(k);
+    if (Object.hasOwn(x, 'mode')) { if (work.modes.includes(x.mode)) values.mode = x.mode; else dropped.push('mode'); }
+    if (Object.hasOwn(x, 'name')) { const n = text(x.name, 150); if (n == null) dropped.push('name'); else values.name = n; }
     if (Object.hasOwn(x, 'fields')) {
       const f = x.fields;
-      if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
-      for (const [k, v] of Object.entries(f)) {
-        if (!Object.hasOwn(work.props, k) || typeof v !== 'string') return null;
-        if (!v.trim()) continue;
-        const t = text(v, 20000); if (t == null) return null; values.fields[k] = t;
+      if (!f || typeof f !== 'object' || Array.isArray(f)) dropped.push('fields');
+      else for (const [k, v] of Object.entries(f)) {
+        const t = Object.hasOwn(work.props, k) ? (typeof v === 'number' || typeof v === 'boolean' ? String(v) : text(v, 20000)) : null;
+        if (t == null) { if (!(typeof v === 'string' && !v.trim())) dropped.push('fields.' + k); continue; }
+        values.fields[k] = t;
       }
     }
-    return { id: 'record_work', values };
+    return withDropped({ id: 'record_work', values });
   }
   if (offer.creates?.has(x.skill)) {
     const props = offer.creates.get(x.skill);
     const edit = offer.edits?.has(x.skill);
-    if (Object.keys(x).some((k) => !['skill', 'fields', ...(edit ? ['name'] : [])].includes(k))) return null;
+    for (const k of Object.keys(x)) if (!['skill', 'fields', ...(edit ? ['name'] : [])].includes(k)) dropped.push(k);
     const fields = {};
     if (Object.hasOwn(x, 'fields')) {
       const f = x.fields;
-      if (!f || typeof f !== 'object' || Array.isArray(f)) return null;
-      for (const [k, v] of Object.entries(f)) {
-        if (!Object.hasOwn(props, k) || typeof v !== 'string') return null;
+      if (!f || typeof f !== 'object' || Array.isArray(f)) dropped.push('fields');
+      else for (const [k, v] of Object.entries(f)) {
         const max = Number.isInteger(props[k]?.maxLength) ? props[k].maxLength : 5000;
-        if (!v.trim()) continue;
-        const t = text(v, max); if (t == null) return null; fields[k] = t;
+        const t = Object.hasOwn(props, k) ? (typeof v === 'number' || typeof v === 'boolean' ? String(v) : text(v, max)) : null;
+        if (t == null) { if (!(typeof v === 'string' && !v.trim())) dropped.push('fields.' + k); continue; }
+        fields[k] = t;
       }
     }
     if (edit) {
       const values = { capability: x.skill, fields };
-      if (Object.hasOwn(x, 'name')) { const n = text(x.name, 150); if (n == null) return null; values.name = n; }
-      return { id: 'record_edit', values };
+      if (Object.hasOwn(x, 'name')) { const n = text(x.name, 150); if (n == null) dropped.push('name'); else values.name = n; }
+      return withDropped({ id: 'record_edit', values });
     }
-    return { id: 'record_create', values: { capability: x.skill, fields } };
+    return withDropped({ id: 'record_create', values: { capability: x.skill, fields } });
   }
   if (x.skill === 'purchase_order_draft') {
-    if (Object.keys(x).some((k) => !PO_KEYS.includes(k))) return null;
+    for (const k of Object.keys(x)) if (!PO_KEYS.includes(k)) dropped.push(k);
     const values = {};
     for (const [k, max] of [['factory', 150], ['sku', 100]]) {
       if (!Object.hasOwn(x, k)) continue;
-      const v = text(x[k], max); if (v == null) return null; values[k] = v;
+      const v = text(x[k], max); if (v == null) dropped.push(k); else values[k] = v;
     }
     if (Object.hasOwn(x, 'quantity')) {
-      if (!Number.isInteger(x.quantity) || x.quantity < 1 || x.quantity > 100000) return null;
-      values.quantity = x.quantity;
+      if (!Number.isInteger(x.quantity) || x.quantity < 1 || x.quantity > 100000) dropped.push('quantity');
+      else values.quantity = x.quantity;
     }
-    return Object.keys(values).length ? { id: x.skill, values } : { id: x.skill };
+    return withDropped(Object.keys(values).length ? { id: x.skill, values } : { id: x.skill });
   }
   if (x.skill === 'po_expected_arrival') {
-    if (Object.keys(x).some((k) => !['skill', 'po', 'date'].includes(k))) return null;
+    for (const k of Object.keys(x)) if (!['skill', 'po', 'date'].includes(k)) dropped.push(k);
     const values = {};
-    if (Object.hasOwn(x, 'po')) { const v = text(x.po, 100); if (v == null) return null; values.poName = v; }
+    if (Object.hasOwn(x, 'po')) { const v = text(x.po, 100); if (v == null) dropped.push('po'); else values.poName = v; }
     if (Object.hasOwn(x, 'date')) {
-      if (typeof x.date !== 'string' || !DAY.test(x.date)) return null;
-      const d = new Date(x.date + 'T00:00:00Z');
-      if (!Number.isFinite(d.getTime()) || d.toISOString().slice(0, 10) !== x.date) return null;
-      values.next = x.date;
+      const d = typeof x.date === 'string' && DAY.test(x.date) ? new Date(x.date + 'T00:00:00Z') : null;
+      if (d && Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === x.date) values.next = x.date;
+      else dropped.push('date');
     }
-    return { id: x.skill, values };
+    return withDropped({ id: x.skill, values });
   }
   if (x.skill === 'launch_archive_review') {
-    if (Object.keys(x).some((k) => !['skill', 'archive', 'title'].includes(k))) return null;
+    // Archive or restore is the action itself: without it there is nothing to review.
     if (typeof x.archive !== 'boolean') return null;
+    for (const k of Object.keys(x)) if (!['skill', 'archive', 'title'].includes(k)) dropped.push(k);
     const values = { archive: x.archive };
-    if (Object.hasOwn(x, 'title')) { const v = text(x.title, 160); if (v == null) return null; values.title = v; }
-    return { id: x.skill, values };
+    if (Object.hasOwn(x, 'title')) { const v = text(x.title, 160); if (v == null) dropped.push('title'); else values.title = v; }
+    return withDropped({ id: x.skill, values });
   }
-  if (Object.keys(x).some((k) => !FIELD_KEYS.includes(k))) return null;
+  for (const k of Object.keys(x)) if (!FIELD_KEYS.includes(k)) dropped.push(k);
   const intent = { id: x.skill };
   for (const [key, max] of [['name', 150], ['value', 1000]]) {
     // An empty value is not said yet: the review opens for the person to fill.
     if (!Object.hasOwn(x, key) || (key === 'value' && typeof x[key] === 'string' && !x[key].trim())) continue;
-    const v = text(x[key], max); if (v == null) return null; intent[key] = v;
+    const v = text(x[key], max); if (v == null) dropped.push(key); else intent[key] = v;
   }
-  return { id: 'reviewed_native_field', intent };
+  return withDropped({ id: 'reviewed_native_field', intent });
 }
 
 // What a review call must carry, said back when one does not open, so the model
