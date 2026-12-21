@@ -7,6 +7,12 @@ const API = 'v24';
 const CONNECTION_ID = process.env.PROBE_CONNECTION_ID;
 const DAYS = Number(process.env.PROBE_DAYS || 30);
 
+// Fail at load rather than against the wrong tenant's account.
+if (!CONNECTION_ID) throw new Error('PROBE_CONNECTION_ID is required (ad_platform_connections.id of the google_ads connection to probe)');
+if (!process.env.SUPABASE_URL || !process.env.SUPABASE_SERVICE_ROLE_KEY) throw new Error('SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY are required');
+if (!process.env.GOOGLE_CLIENT_ID || !process.env.GOOGLE_CLIENT_SECRET) throw new Error('GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET are required to redeem the refresh token');
+if (!process.env.GOOGLE_ADS_DEVELOPER_TOKEN) throw new Error('GOOGLE_ADS_DEVELOPER_TOKEN is required');
+
 const db = createClient(process.env.SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
 
 function ymd(d) { return d.toISOString().slice(0, 10); }

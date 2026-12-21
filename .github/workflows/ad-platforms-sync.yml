@@ -131,7 +131,4 @@ jobs:
       # build time rather than one per report -- which is what keeps a 95-day
       # first import inside this job's ceiling.
       - name: Run ad platforms sync orchestrator
-        run: node scripts/probe-google-shopping.mjs
-        env:
-          PROBE_CONNECTION_ID: ${{ github.event.inputs.connection_id }}
-          PROBE_DAYS: ${{ github.event.inputs.days_back || '30' }}
+        run: node scripts/ad-platforms-sync.mjs
