@@ -403,6 +403,7 @@ on:
       # What the warm loop is allowed to cost (report-cache-budget-database.test.mjs).
       - 'scripts/tests/report-cache-budget-database.test.mjs'
       - 'supabase/migrations/20261221230000_report_cache_tick_budget.sql'
+      - 'supabase/verify_v2_schema.d/report_cache_tick_budget.sql'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'
       - 'scripts/tests/shopify-customers-consent-database.test.mjs'

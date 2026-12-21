@@ -21,11 +21,20 @@
 --
 -- Three bounds, in the order they matter:
 --
--- 1. A HARD DUTY CYCLE. `p_budget_seconds` drops 45 -> 12 against a 60-second
---    schedule, so warming can never hold the instance for more than a fifth of
---    the time whatever lands in the queue. This is the only guarantee that does
---    not depend on how many entries exist or how big the tenant is; the other
---    two decide what gets the slice, not how big it is.
+-- 1. A HARD DUTY CYCLE. Only the FIRST entry of a tick may start without being
+--    priced; every later one must carry a measurement that still fits
+--    `p_budget_seconds` (12). The first entry is bounded instead by a
+--    `statement_timeout` of `p_max_seconds` (30) set on the impersonated read.
+--    So the worst a tick can cost is about 30 seconds of the 60 between ticks,
+--    and the usual cost is 12. This is the only guarantee that does not depend
+--    on how many entries exist or how big the tenant is; the other two decide
+--    what gets the slice, not how big it is.
+--
+--    `chat_run_readonly_query` already sets `set local statement_timeout =
+--    '30s'` for the report itself, and its own comment says that set can be
+--    REFUSED once the transaction is read-only. So the ceiling is also set
+--    here, outside it, where it cannot be refused -- and in one place, which is
+--    what makes `p_max_seconds` mean anything.
 --
 -- 2. ONLY WHAT SOMEBODY IS STILL LOOKING AT: `last_wanted_at` within 2 days
 --    rather than 14. An older entry keeps its rows and is still served (stale,
@@ -38,15 +47,21 @@
 --    half hour. So an expensive report costs at most 1/60th of a worker instead
 --    of the same share as a cheap one.
 --
--- And one correctness fix that fell out of the same measurement: an entry whose
--- last run was slower than `p_max_seconds` (default 60) is no longer STARTED at
--- all. pg_cron's session carries the database statement timeout (2 minutes), so
--- those 11 runs killed at 121s were entries that cannot finish there -- each one
--- burned two minutes of the whole instance, recorded a failure, and left the
--- rows it already had untouched. Five of those and `attempts` parks it anyway,
--- so the loop was paying 10 minutes of disk to learn what `duration_ms` already
--- said. Parked this way the entry keeps serving its stored rows, and a reader
--- opening the board resets both counters through note_timeout.
+-- The 11 runs killed at 121s were the TICK hitting pg_cron's own 2-minute
+-- statement timeout, not one report: a 45-second budget kept starting another
+-- report as long as any budget was left, and four slow ones in a row reach two
+-- minutes. The first-entry rule is what stops that; the ceiling is what bounds
+-- the one entry the rule lets through unpriced.
+--
+-- An entry whose last run was slower than `p_max_seconds` is also no longer
+-- STARTED at all: it cannot finish inside the ceiling, so starting it spends
+-- the slice to re-learn what `duration_ms` already said. Parked this way it
+-- keeps serving the rows it has, with the reason in `last_error`. `note_timeout`
+-- clears `attempts` but NOT `duration_ms`, so the park holds until the query
+-- itself gets cheaper -- except where `silo_report_result_get` clears the
+-- measurement because the reader's authority moved, which makes the entry
+-- unmeasured again; the statement timeout, not the park, is what bounds it
+-- then.
 --
 -- Nothing about authority, impersonation or the sentinel-raise contract moves
 -- here; this is scheduling only.
@@ -54,7 +69,7 @@
 create or replace function public.silo_report_cache_tick(
   p_limit           integer default 2,
   p_budget_seconds  integer default 12,
-  p_max_seconds     integer default 60
+  p_max_seconds     integer default 30
 )
 returns jsonb
 language plpgsql
@@ -64,6 +79,9 @@ declare
   v_run     uuid := public.silo_cron_run_start('report_cache_refresh');
   v_started timestamptz := clock_timestamp();
   v_budget  integer := greatest(coalesce(p_budget_seconds, 12), 5);
+  v_ceiling integer := greatest(coalesce(p_max_seconds, 30), 5);
+  v_first   boolean := true;
+  v_declined integer := 0;
   v_t0      timestamptz;
   j         record;
   v_rows    jsonb;
@@ -91,15 +109,17 @@ begin
     return jsonb_build_object('skipped', 'running');
   end if;
 
-  -- Say why an entry is parked, once, where a reader and the watchdog can see
-  -- it. Guarded on the text so a parked entry is written once and not again
-  -- every minute.
+  -- Say why an entry is parked, where a reader and the watchdog can see it.
+  -- Guarded on the text, so a tick does not rewrite it every minute. It IS
+  -- written again after a reader's board times out, because note_timeout puts
+  -- that read's own error there -- and of the two, the park is the line that
+  -- says what to do about it.
   update public.silo_report_results r
      set last_error = 'Too slow to warm in the background; shown from the last '
                       || 'result it managed. Needs the query itself made cheaper.',
          updated_at = now()
    where r.last_wanted_at > now() - interval '2 days'
-     and coalesce(r.duration_ms, 0) > greatest(coalesce(p_max_seconds, 60), 5) * 1000
+     and coalesce(r.duration_ms, 0) > v_ceiling * 1000
      and r.last_error is distinct from 'Too slow to warm in the background; shown from the last '
                                       || 'result it managed. Needs the query itself made cheaper.';
 
@@ -135,7 +155,7 @@ begin
          -- cannot rescue a report the database cannot finish -- and the
          -- statement below says so in `last_error` rather than leaving it
          -- quietly dormant.
-         and coalesce(r.duration_ms, 0) <= greatest(coalesce(p_max_seconds, 60), 5) * 1000
+         and coalesce(r.duration_ms, 0) <= v_ceiling * 1000
          and (r.last_direct_ok_at is null or r.last_direct_ok_at < now() - interval '1 day')
          and (r.refresh_started_at is null or r.refresh_started_at < now() - interval '5 minutes')
          -- Five failures and it is left alone: it is broken, not slow, and
@@ -162,20 +182,31 @@ begin
     -- size of the queue, is what the rest of the database is protected by.
     exit when clock_timestamp() > v_started + make_interval(secs => v_budget);
 
-    -- And the budget has to be checked against what this entry COSTS, not only
-    -- against whether any is left: checking only the latter let two 4-second
-    -- reports both start inside a 5-second budget and the tick ran 8 seconds
-    -- (measured on a scratch instance while this was written). `continue`
-    -- rather than `exit`, so a cheap entry further down the batch still warms
-    -- in the leftover. An entry with no measurement yet is let through -- that
-    -- first run is how it gets one -- but only ONE of those per tick (the exit
-    -- at the foot of the loop), because the guard above cannot price it. So the
-    -- worst a tick can cost is the budget plus one unmeasured report, and a
-    -- board of several brand-new tiles warms one a minute until each has a
-    -- measurement and the guard can schedule them properly.
-    continue when j.duration_ms is not null
-      and clock_timestamp() + make_interval(secs => j.duration_ms / 1000.0)
-          > v_started + make_interval(secs => v_budget);
+    -- THE FIRST ENTRY OF A TICK ALWAYS STARTS; every later one has to be
+    -- PRICED and fit what is left of the budget.
+    --
+    -- Both halves were paid for. Checking only "is any budget left" let two
+    -- 4-second reports both start inside a 5-second budget and the tick ran 8
+    -- seconds (measured on a scratch instance while this was written). But
+    -- pricing the FIRST entry too would have been worse: with a 12-second
+    -- budget, every report between 12 and 30 seconds could never fit, so it
+    -- would be declined every minute for ever -- never warmed, never parked,
+    -- nothing in last_error -- and the fleet this migration was written for
+    -- averages 13.6 seconds. The statement timeout below, not arithmetic over
+    -- `duration_ms`, is what bounds that first entry.
+    --
+    -- `continue` rather than `exit`, so a cheap entry further down the batch
+    -- still warms in the leftover. An entry with no measurement cannot be
+    -- priced at all, so it only ever runs as the first.
+    if not v_first
+       and (j.duration_ms is null
+            or clock_timestamp() + make_interval(secs => j.duration_ms / 1000.0)
+               > v_started + make_interval(secs => v_budget))
+    then
+      v_declined := v_declined + 1;
+      continue;
+    end if;
+    v_first := false;
 
     -- Claimed in the OUTER transaction, so a sub-transaction that fails -- and
     -- a statement timeout that fires inside one -- still leaves the attempt
@@ -195,6 +226,14 @@ begin
     v_t0   := clock_timestamp();
 
     begin
+      -- The ceiling, on the STATEMENT, before the role switch and before the
+      -- transaction goes read-only -- which is where chat_run_readonly_query's
+      -- own `set local statement_timeout` can be refused, by its own comment.
+      -- Local to this sub-transaction, so the rollback restores pg_cron's. It
+      -- is what bounds the one entry a tick may start unpriced, including an
+      -- entry whose measurement silo_report_result_get has just cleared because
+      -- the reader's authority moved.
+      perform set_config('statement_timeout', (v_ceiling * 1000)::text, true);
       perform set_config('role', 'authenticated', true);
       perform set_config('request.jwt.claims',
         json_build_object('sub', j.requested_by, 'role', 'authenticated')::text, true);
@@ -266,11 +305,6 @@ begin
        where id = j.id;
       v_failed := v_failed + 1;
     end if;
-
-    -- See the guard above: an unmeasured entry is the one thing in this loop
-    -- whose cost was not known before it started, so the tick ends there
-    -- rather than letting a second unknown run on top of it.
-    exit when j.duration_ms is null;
   end loop;
 
   -- Nobody has opened it in a month: the query, its rows and the refresh go.
@@ -281,6 +315,10 @@ begin
     'computed', v_ok,
     'failed',   v_failed,
     'skipped',  v_skipped,
+    -- Due, but it does not fit what is left of this tick. Counted so that a
+    -- queue nothing fits is visible in the run history instead of looking like
+    -- a tick that found nothing to do.
+    'declined', v_declined,
     'ms',       (extract(epoch from (clock_timestamp() - v_started)) * 1000)::integer
   );
 

@@ -23,6 +23,9 @@
 //      own statement timeout would kill it -- and says why in last_error
 //   F  the verify fragment this ships with says ok against the applied schema,
 //      and names the fault when a bound is undone
+//   G  a report that costs more than the budget but less than the ceiling still
+//      warms -- the first entry of a tick is bounded by the statement timeout,
+//      not by arithmetic over what it cost last time
 //   E  the budget is priced against what each entry COSTS: two reports that
 //      each fit the leftover alone do not both start, a cheap one still warms
 //      in what is left, and only ONE entry whose cost is unknown runs per tick
@@ -34,7 +37,9 @@
 //   nobackoff      keep the flat 10-minute staleness, ignoring cost
 //   noceiling      start an entry however slow it last was
 //   nocostguard    check only that budget is left, not that this entry fits it
-//   manyunmeasured let more than one unpriced entry run in a tick
+//   priceseveryentry price the first entry too, so a report between the budget
+//                  and the ceiling is never due again
+//   notimeout      drop the statement timeout that bounds the unpriced entry
 //   keepsoldsig    leave the two-argument signature in place
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -48,7 +53,8 @@ const RUNNER = new URL('../../supabase/migrations/20261030100000_readonly_query_
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/report_cache_tick_budget.sql', import.meta.url);
 
 const MUT = process.env.SILO_REPORT_BUDGET_MUTATION || '';
-const MUTS = ['fourteendays', 'nobackoff', 'noceiling', 'nocostguard', 'manyunmeasured', 'keepsoldsig'];
+const MUTS = ['fourteendays', 'nobackoff', 'noceiling', 'nocostguard', 'priceseveryentry',
+  'notimeout', 'keepsoldsig'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -56,7 +62,10 @@ function mutate(sql) {
     if (!sql.includes(from)) throw new Error(`mutation ${MUT} could not find its target`);
     sql = sql.split(from).join(to);
   };
-  if (MUT === 'fourteendays') swap("where r.last_wanted_at > now() - interval '2 days'", "where r.last_wanted_at > now() - interval '14 days'");
+  // The CTE's window only -- the park UPDATE above it carries the same text,
+  // and a split/join swap would rewrite both and be broader than its name.
+  if (MUT === 'fourteendays') swap("       where r.last_wanted_at > now() - interval '2 days'\n         -- Due no sooner",
+    "       where r.last_wanted_at > now() - interval '14 days'\n         -- Due no sooner");
   if (MUT === 'nobackoff') {
     swap(`         and (r.computed_at is null
               or r.computed_at < now() - greatest(
@@ -65,14 +74,23 @@ function mutate(sql) {
       `         and (r.computed_at is null or r.computed_at < now() - interval '10 minutes')`);
   }
   if (MUT === 'noceiling') {
-    swap("         and coalesce(r.duration_ms, 0) <= greatest(coalesce(p_max_seconds, 60), 5) * 1000\n", '');
+    swap("         and coalesce(r.duration_ms, 0) <= v_ceiling * 1000\n", '');
   }
   if (MUT === 'nocostguard') {
-    swap(`    continue when j.duration_ms is not null
-      and clock_timestamp() + make_interval(secs => j.duration_ms / 1000.0)
-          > v_started + make_interval(secs => v_budget);`, '');
+    swap(`    if not v_first
+       and (j.duration_ms is null
+            or clock_timestamp() + make_interval(secs => j.duration_ms / 1000.0)
+               > v_started + make_interval(secs => v_budget))
+    then
+      v_declined := v_declined + 1;
+      continue;
+    end if;
+    v_first := false;`, '');
   }
-  if (MUT === 'manyunmeasured') swap('    exit when j.duration_ms is null;\n', '');
+  // Price the FIRST entry too, which is what made every 12-30 second report
+  // undue for ever in the first draft of this migration.
+  if (MUT === 'priceseveryentry') swap('    if not v_first\n       and (j.duration_ms is null', '    if (j.duration_ms is null');
+  if (MUT === 'notimeout') swap("      perform set_config('statement_timeout', (v_ceiling * 1000)::text, true);\n", '');
   if (MUT === 'keepsoldsig') swap('drop function if exists public.silo_report_cache_tick(integer, integer);', '');
   return sql;
 }
@@ -236,30 +254,83 @@ test('D an entry slower than the ceiling is never started, and says why', async 
 
 test('E the budget is priced against what each entry costs', async () => {
   await clear();
-  // Two measured 4-second reports and one measured 0.2-second report, against a
-  // 5-second budget. Checking only "is there budget left" let both 4-second
-  // reports start and the tick ran 8 seconds.
+  // Two measured 3-second reports and one measured 0.2-second report, against a
+  // 5-second budget: 3 + 3 overruns it, 3 + 0.2 does not. Checking only "is
+  // there budget left" let both slow reports start and the tick overran.
   // Wanted-at decides the order within a batch, so the test names which entry
   // the loop reaches first instead of leaving it to the row order.
-  await seed({ tag: 'four-a', costMs: 4000, wantedMinutesAgo: 1, computedMinutesAgo: 60, durationMs: 4000 });
-  await seed({ tag: 'four-b', costMs: 4000, wantedMinutesAgo: 2, computedMinutesAgo: 61, durationMs: 4000 });
+  await seed({ tag: 'three-a', costMs: 3000, wantedMinutesAgo: 1, computedMinutesAgo: 60, durationMs: 3000 });
+  await seed({ tag: 'three-b', costMs: 3000, wantedMinutesAgo: 2, computedMinutesAgo: 61, durationMs: 3000 });
   await seed({ tag: 'quick', costMs: 200, wantedMinutesAgo: 3, computedMinutesAgo: 62, durationMs: 200 });
-  const res = await tick(10, 5, 60);
+  const res = await tick(10, 5, 30);
   const got = await warmed();
-  assert.ok(got.includes('four-a'), 'the first entry always starts');
-  assert.ok(!got.includes('four-b'), 'a second entry that cannot finish inside the budget must not start');
+  assert.ok(got.includes('three-a'), 'the first entry always starts');
+  assert.ok(!got.includes('three-b'), 'a second entry that cannot finish inside the budget must not start');
   assert.ok(got.includes('quick'), 'a cheap entry still warms in the leftover');
-  assert.ok(res.ms < 5000 + 1500, `a tick must stay inside its budget, took ${res.ms}ms`);
+  assert.equal(res.declined, 1, 'a declined entry is counted, so a queue nothing fits is visible');
+  assert.ok(res.ms < 5000, `a tick must stay inside its budget, took ${res.ms}ms`);
 });
 
-test('E2 only one entry whose cost is unknown runs per tick', async () => {
+test('E2 an entry whose cost is unknown runs only as the first of a tick', async () => {
   await clear();
   await seed({ tag: 'new-a', costMs: 2000, wantedMinutesAgo: 1 });
   await seed({ tag: 'new-b', costMs: 2000, wantedMinutesAgo: 2 });
-  const res = await tick(10, 5, 60);
-  assert.equal((await warmed()).length, 1,
-    'an unmeasured entry cannot be priced before it runs, so a tick takes at most one of them');
-  assert.ok(res.ms < 2000 + 1500, `took ${res.ms}ms`);
+  const res = await tick(10, 5, 30);
+  assert.deepEqual(await warmed(), ['new-a'],
+    'an unmeasured entry cannot be priced before it runs, so only the first of a tick may be one');
+  assert.equal(res.declined, 1);
+  assert.ok(res.ms < 5000, `took ${res.ms}ms`);
+});
+
+test('G a report dearer than the budget but inside the ceiling still warms', async () => {
+  await clear();
+  // The fault the first draft shipped with: pricing the FIRST entry too meant
+  // nothing between p_budget_seconds and p_max_seconds could ever satisfy the
+  // guard, so it was declined every minute for ever -- never warmed, never
+  // parked, nothing in last_error. The fleet this was written for averaged
+  // 13.6 s against a 12 s budget, so that was almost all of it.
+  await seed({ tag: 'dearer-than-the-budget', costMs: 1500, computedMinutesAgo: 24 * 60, durationMs: 20_000 });
+  const res = await tick(10, 5, 30);
+  assert.deepEqual(await warmed(), ['dearer-than-the-budget'],
+    'a report that costs more than one tick\'s budget must still be warmed, bounded by the ceiling');
+  assert.equal(res.declined, 0);
+  const row = await one('select last_error from public.silo_report_results');
+  assert.equal(row.last_error, null, 'it is not parked either');
+});
+
+test('G2 the ceiling is set on the statement, ahead of the role switch', async () => {
+  // This one is asserted on the source rather than by timing a read, and the
+  // reason is worth writing down: chat_run_readonly_query sets `set local
+  // statement_timeout = '30s'` itself, AFTER this function's set, so where that
+  // set succeeds 30s is what governs and a larger p_max_seconds would never be
+  // felt. The set here matters only where the runner's own is refused -- which
+  // its own comment says happens once the transaction is read-only -- and that
+  // path cannot be reached through the real runner, so timing it would prove
+  // nothing. What can be checked is that the two agree and that this one is
+  // ahead of the role switch, where it cannot be refused.
+  // The MUTATED source, so `notimeout` is a mutation this test can catch.
+  const sql = migrationSql;
+  const runner = await readFile(RUNNER, 'utf8');
+  const set = sql.indexOf("set_config('statement_timeout', (v_ceiling * 1000)::text, true)");
+  const role = sql.indexOf("set_config('role', 'authenticated', true)");
+  assert.ok(set > 0, 'the ceiling is not set on the statement at all');
+  assert.ok(set < role, 'it must be set before the role switch and before the transaction goes read-only');
+  const runnerCap = runner.match(/set local statement_timeout = '(\d+)s'/);
+  assert.ok(runnerCap, "the runner's own cap could not be read");
+  assert.equal(Number(sql.match(/p_max_seconds\s+integer default (\d+)/)[1]), Number(runnerCap[1]),
+    "p_max_seconds must agree with the runner's own cap, or one of the two is dead text");
+});
+
+test('H CI runs this suite, its mutations, and re-runs it when its fragment moves', async () => {
+  const wf = await readFile(new URL('../../.github/workflows/sync-tests.yml', import.meta.url), 'utf8');
+  assert.ok(wf.split('scripts/tests/report-cache-budget-database.test.mjs').length - 1 >= 2,
+    'the suite must be both in the scope paths and in a step -- one wired only into the step is skipped by the very change it guards');
+  assert.ok(wf.includes('SILO_REPORT_BUDGET_MUTATION="$m"'), 'the mutation loop');
+  // Its own inputs, each of which this suite reads and asserts on.
+  for (const input of [
+    'supabase/migrations/20261221230000_report_cache_tick_budget.sql',
+    'supabase/verify_v2_schema.d/report_cache_tick_budget.sql',
+  ]) assert.ok(wf.includes(`- '${input}'`), `${input} is an input of this suite but not in its scope paths`);
 });
 
 test('F the verify fragment says ok against the applied schema', async () => {

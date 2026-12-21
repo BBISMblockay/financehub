@@ -12,18 +12,23 @@ boards nobody had opened since 12-15.
 
 `20261221230000_report_cache_tick_budget.sql` bounds the loop:
 
-* **A hard duty cycle.** `p_budget_seconds` 45 → 12 against the 60-second
-  schedule, and the budget is now priced against what each entry COSTS rather
-  than against whether any is left — two 4-second reports no longer both start
-  inside a 5-second budget. Only one entry whose cost is not yet known runs per
-  tick.
+* **A duty cycle.** `p_budget_seconds` 45 → 12 against the 60-second schedule,
+  and a later entry in the tick must carry a measurement that fits what is left
+  — two 3-second reports no longer both start inside a 5-second budget. The
+  first entry of a tick is bounded by a `statement_timeout` of `p_max_seconds`
+  (30) instead, so a report dearer than one tick's budget still warms.
 * **Only boards somebody still opens.** The want window is 2 days, not 14. An
   older entry keeps and still serves the rows it has.
 * **Backoff by cost.** A report is due no sooner than 60× its last measured run,
   floored at the old ten minutes.
-* **A report the database cannot finish is parked**, not started: pg_cron's
-  session carries the 2-minute statement timeout, so those runs only spent the
-  instance. `last_error` says so, once.
+* **A report the database cannot finish is parked**, not started, with the
+  reason in `last_error`. The 121 s kills were the TICK hitting pg_cron's own
+  2-minute cap — a 45-second budget kept starting another report while any
+  budget was left — which the first-entry rule is what stops.
+* A tick that declines every due entry on cost now says `declined`, so a queue
+  nothing fits is visible instead of looking like a tick with nothing to do.
 
 Tested on real PostgreSQL in `scripts/tests/report-cache-budget-database.test.mjs`
-(six mutations, each caught).
+(seven mutations, each caught). `verify_v2_schema.d/silo_report_results.sql`
+now finds the tick by NAME: its old signature probe would have reported MISSING
+for ever the hour this applied, turning the drift check permanently red.
