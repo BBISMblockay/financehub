@@ -4,23 +4,34 @@ import {readFile} from 'node:fs/promises';
 import {BEACON_SKILL_TOOL,beaconSkillOffer,beaconFieldClarification,readBeaconSkillChoice} from './beacon-skill-selection.mjs';
 const row=(extra={})=>({capability:'field_task_due_date',label:'Change a task due date',allowed:true,money:false,service_kind:'reviewed_field',press:'person',safeguards:[],...extra});
 const use=input=>({name:BEACON_SKILL_TOOL,input});
+// What does not fit a review is left out and named; the review still opens
+// with the rest, for the person to check (bank run 5: whole reviews turned
+// down for one stray key, so the canvas said the card did not open).
+const opensWithout=(o,input,q,want,label)=>{const c=readBeaconSkillChoice(o,use(input),q);assert.deepEqual(c,want,label);assert.ok(c.dropped?.length,'names what it left out: '+label);};
 test('paraphrase opens a prefilled review (values the person implied, not only verbatim), not arbitrary or restricted tools',()=>{
  const q='Can we push Supply Review out to 2027-01-20?';
  const a={skill:'task_due_date',name:'Supply Review',value:'2027-01-20'};
  const o=beaconSkillOffer([row(),row({allowed:false,capability:'field_task_complete'}),row({money:true,capability:'field_task_priority'}),row({safeguards:['pending'],capability:'field_task_reopen'}),row({capability:'field_unknown'})]);
  assert.deepEqual(o.tool.input_schema.properties.skill.enum,['task_due_date']);
  assert.deepEqual(readBeaconSkillChoice(o,use(a),q),{id:'reviewed_native_field',intent:{id:'task_due_date',name:'Supply Review',value:'2027-01-20'}});
- for(const edit of [{workspace:'other'},{name:'  '},{value:7},{skill:'task_complete'},{skill:'field_unknown'}]) assert.equal(readBeaconSkillChoice(o,use({...a,...edit}),q),null);
+ for(const edit of [{skill:'task_complete'},{skill:'field_unknown'}]) assert.equal(readBeaconSkillChoice(o,use({...a,...edit}),q),null,'not an offered review');
+ const full={id:'reviewed_native_field',intent:{id:'task_due_date',name:'Supply Review',value:'2027-01-20'}};
+ opensWithout(o,{...a,workspace:'other'},q,full,'stray key');
+ opensWithout(o,{...a,name:'  '},q,{id:'reviewed_native_field',intent:{id:'task_due_date',value:'2027-01-20'}},'blank name');
+ opensWithout(o,{...a,value:7},q,{id:'reviewed_native_field',intent:{id:'task_due_date',name:'Supply Review'}},'non-text value');
+ assert.equal(readBeaconSkillChoice(o,use(a),q).dropped,undefined,'a clean call drops nothing');
  assert.deepEqual(readBeaconSkillChoice(o,use({...a,value:'  '}),q),{id:'reviewed_native_field',intent:{id:'task_due_date',name:'Supply Review'}},'open the edit with nothing said yet opens it empty');
 });
 test('draft new purchase order chooses a blank PO draft only',()=>{
  const po=row({capability:'draft_po',service_kind:'rpc',verb:'prepare',label:'Draft a PO'});
  const o=beaconSkillOffer([po]), q='draft new purchase order';
  assert.deepEqual(readBeaconSkillChoice(o,use({skill:'purchase_order_draft'}),q),{id:'purchase_order_draft'});
- assert.equal(readBeaconSkillChoice(o,use({skill:'purchase_order_draft',name:'purchase order'}),q),null);
+ opensWithout(o,{skill:'purchase_order_draft',name:'purchase order'},q,{id:'purchase_order_draft'},'a PO draft takes no name');
  assert.deepEqual(readBeaconSkillChoice(o,use({skill:'purchase_order_draft',factory:'Pilot Test Vendor',sku:'TEE-XL',quantity:24}),'need 24 tees from pilot'),
   {id:'purchase_order_draft',values:{factory:'Pilot Test Vendor',sku:'TEE-XL',quantity:24}});
- for(const bad of [{quantity:0},{quantity:2.5},{quantity:'24'},{sku:''},{cost:4},{factory:'x'.repeat(151)}]) assert.equal(readBeaconSkillChoice(o,use({skill:'purchase_order_draft',...bad}),q),null);
+ for(const bad of [{quantity:0},{quantity:2.5},{quantity:'24'},{cost:4},{factory:'x'.repeat(151)}])
+  opensWithout(o,{skill:'purchase_order_draft',sku:'TEE-XL',...bad},q,{id:'purchase_order_draft',values:{sku:'TEE-XL'}},JSON.stringify(bad));
+ opensWithout(o,{skill:'purchase_order_draft',sku:''},q,{id:'purchase_order_draft'},'blank sku');
  // A plain "the task" still reaches a review: the record is found there, not here.
  const f=beaconSkillOffer([row()]);
  assert.deepEqual(readBeaconSkillChoice(f,use({skill:'task_due_date',name:'Supply Review',value:'2027-01-27'}),'push the supply review a week'),{id:'reviewed_native_field',intent:{id:'task_due_date',name:'Supply Review',value:'2027-01-27'}});
@@ -41,12 +52,14 @@ test('the canvas arrival and launch-archive reviews open from what the person sa
  assert.deepEqual(readBeaconSkillChoice(o,use({skill:'po_expected_arrival',po:'BANK-PO-104',date:'2026-12-25'}),'move it'),
   {id:'po_expected_arrival',values:{poName:'BANK-PO-104',next:'2026-12-25'}});
  assert.deepEqual(readBeaconSkillChoice(o,use({skill:'po_expected_arrival'}),'move a PO'),{id:'po_expected_arrival',values:{}},'opens empty');
- for(const bad of [{date:'2026-02-30'},{date:'12/25/2026'},{po:''},{value:'x'},{archive:true}])
-  assert.equal(readBeaconSkillChoice(o,use({skill:'po_expected_arrival',...bad}),'q'),null,JSON.stringify(bad));
+ for(const bad of [{date:'2026-02-30'},{date:'12/25/2026'},{value:'x'},{archive:true}])
+  opensWithout(o,{skill:'po_expected_arrival',po:'BANK-PO-104',...bad},'q',{id:'po_expected_arrival',values:{poName:'BANK-PO-104'}},JSON.stringify(bad));
+ opensWithout(o,{skill:'po_expected_arrival',po:'',date:'2026-12-25'},'q',{id:'po_expected_arrival',values:{next:'2026-12-25'}},'blank po');
  assert.deepEqual(readBeaconSkillChoice(o,use({skill:'launch_archive_review',archive:true,title:'BANK Test Launch'}),'archive it'),
   {id:'launch_archive_review',values:{archive:true,title:'BANK Test Launch'}});
- for(const bad of [{},{archive:'yes'},{archive:true,po:'x'}])
-  assert.equal(readBeaconSkillChoice(o,use({skill:'launch_archive_review',...bad}),'q'),null,JSON.stringify(bad));
+ for(const bad of [{},{archive:'yes'}])
+  assert.equal(readBeaconSkillChoice(o,use({skill:'launch_archive_review',...bad}),'q'),null,'archive or restore is the action: '+JSON.stringify(bad));
+ opensWithout(o,{skill:'launch_archive_review',archive:true,po:'x'},'q',{id:'launch_archive_review',values:{archive:true}},'stray key');
  assert.equal(beaconSkillOffer([{...arr,allowed:false}]),null,'not allowed, not offered');
 });
 test('a declared create row opens the shared create review with only its own fields',()=>{
@@ -59,8 +72,12 @@ test('a declared create row opens the shared create review with only its own fie
  assert.deepEqual(readBeaconSkillChoice(o,use({skill:'create_ad_idea',fields:{title:' Dugout reveal ',format:'video',launch:'Spring Drop'}}),'q'),
   {id:'record_create',values:{capability:'create_ad_idea',fields:{title:'Dugout reveal',format:'video',launch:'Spring Drop'}}});
  assert.deepEqual(readBeaconSkillChoice(o,use({skill:'create_ad_idea'}),'q'),{id:'record_create',values:{capability:'create_ad_idea',fields:{}}},'opens empty');
- for(const bad of [{fields:{status:'live'}},{fields:{title:7}},{fields:{title:'x'.repeat(21)}},{fields:[]},{name:'x'},{fields:{title:'a'},value:'b'}])
-  assert.equal(readBeaconSkillChoice(o,use({skill:'create_ad_idea',...bad}),'q'),null,JSON.stringify(bad));
+ const plain={id:'record_create',values:{capability:'create_ad_idea',fields:{format:'video'}}};
+ for(const bad of [{fields:{format:'video',status:'live'}},{fields:{format:'video',title:{}}},{fields:{format:'video',title:'x'.repeat(21)}},{fields:{format:'video'},name:'x'}])
+  opensWithout(o,{skill:'create_ad_idea',...bad},'q',plain,JSON.stringify(bad));
+ opensWithout(o,{skill:'create_ad_idea',fields:[]},'q',{id:'record_create',values:{capability:'create_ad_idea',fields:{}}},'fields not an object');
+ opensWithout(o,{skill:'create_ad_idea',fields:{title:'a'},value:'b'},'q',{id:'record_create',values:{capability:'create_ad_idea',fields:{title:'a'}}},'stray value');
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'create_ad_idea',fields:{title:7}}),'q'),{id:'record_create',values:{capability:'create_ad_idea',fields:{title:'7'}}},'a number is text the person checks');
  assert.equal(beaconSkillOffer([{...cr,allowed:false}]),null,'not allowed, not offered');
 });
 test('a declared edit row opens the shared edit review for the named or newest record',()=>{
@@ -72,10 +89,10 @@ test('a declared edit row opens the shared edit review for the named or newest r
   {id:'record_edit',values:{capability:'rewrite_outreach_draft',fields:{body:'Short note.'}}});
  assert.deepEqual(readBeaconSkillChoice(o,use({skill:'rewrite_outreach_draft',name:'Partner with us',fields:{subject:'Quick idea'}}),'q'),
   {id:'record_edit',values:{capability:'rewrite_outreach_draft',name:'Partner with us',fields:{subject:'Quick idea'}}});
- for(const bad of [{fields:{state:'sent'}},{name:''},{name:7},{value:'x'}])
-  assert.equal(readBeaconSkillChoice(o,use({skill:'rewrite_outreach_draft',...bad}),'q'),null,JSON.stringify(bad));
+ for(const bad of [{fields:{body:'Hi.',state:'sent'}},{fields:{body:'Hi.'},name:''},{fields:{body:'Hi.'},name:7},{fields:{body:'Hi.'},value:'x'}])
+  opensWithout(o,{skill:'rewrite_outreach_draft',...bad},'q',{id:'record_edit',values:{capability:'rewrite_outreach_draft',fields:{body:'Hi.'}}},JSON.stringify(bad));
  const cr=beaconSkillOffer([row({capability:'create_ad_idea',service_kind:'record_write',catalog_state:'canvas',label:'Create',inputs:{'x-silo-create':true,properties:{title:{}}}})]);
- assert.equal(readBeaconSkillChoice(cr,use({skill:'create_ad_idea',name:'x'}),'q'),null,'a create takes no name');
+ opensWithout(cr,{skill:'create_ad_idea',name:'x'},'q',{id:'record_create',values:{capability:'create_ad_idea',fields:{}}},'a create takes no name');
 });
 test('every declared member action is offered as one review, money and person-press rows too; owed or not-allowed rows are not',()=>{
  const rec=row({capability:'edit_ad_idea',service_kind:'record_write',catalog_state:'canvas',label:'Edit an ad idea',money:false,press:'person',
@@ -91,8 +108,10 @@ test('every declared member action is offered as one review, money and person-pr
   {id:'record_work',values:{capability:'edit_ad_idea',mode:'edit',name:'Bundle',fields:{budget:'300'}}});
  assert.deepEqual(readBeaconSkillChoice(o,use({skill:'approve_journal',fields:{p_adjustment_id:'JE-12'}}),'q'),
   {id:'record_work',values:{capability:'approve_journal',fields:{p_adjustment_id:'JE-12'}}});
- for(const bad of [{mode:'create'},{mode:'run'},{fields:{notes:'x'}},{fields:{budget:3}},{value:'x'},{name:''}])
-  assert.equal(readBeaconSkillChoice(o,use({skill:'edit_ad_idea',...bad}),'q'),null,JSON.stringify(bad));
+ const base={id:'record_work',values:{capability:'edit_ad_idea',fields:{title:'Bundle'}}};
+ for(const bad of [{mode:'create'},{mode:'run'},{fields:{title:'Bundle',notes:'x'}},{value:'x'},{name:''}])
+  opensWithout(o,{skill:'edit_ad_idea',fields:{title:'Bundle'},...bad},'q',base,JSON.stringify(bad));
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'edit_ad_idea',fields:{budget:3}}),'q'),{id:'record_work',values:{capability:'edit_ad_idea',fields:{budget:'3'}}},'a number is text the person checks');
 });
 
 test('existing vendor terms and shipment ETA ask for the missing target without opening a review', () => {

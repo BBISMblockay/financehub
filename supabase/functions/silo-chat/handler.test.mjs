@@ -4816,19 +4816,23 @@ await test('Beacon sends a mis-made review back with what to fix, twice at most'
   assert(/ONLY call in a response/.test(back), 'told to call it alone: ' + back.slice(0, 300));
   assert(/Supply Review/.test(back) && /2027-01-13/.test(back), 'the look-up beside it still ran');
   eq(a.json.canvas_native_skill, { id: 'reviewed_native_field', intent: { id: 'task_due_date', name: 'Supply Review', value: '2027-01-20' } }, 'then it opens');
-  // Fields the skill does not take: told which it takes, then opens.
-  const wrongKeys = installModel([
-    nativeSkillRound({ skill: 'task_due_date', factory: 'Supply Review', value: '2027-01-20' }),
-    nativeSkillRound({ skill: 'task_due_date', name: 'Supply Review', value: '2027-01-20' }),
+  // A key the skill does not take: the review opens with the rest, at once,
+  // and the record names what was left out (never its value).
+  installModel([
+    nativeSkillRound({ skill: 'task_due_date', factory: 'Supply Review', name: 'Supply Review', value: '2027-01-20' }),
   ]);
   const b = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'push supply review to 2027-01-20' }] }, { operationRows: CANVAS_SKILLS });
-  assert(/takes only name/.test(JSON.stringify(wrongKeys.sent[1].messages.at(-1))), 'told which fields it takes');
-  eq(b.json.canvas_native_skill && b.json.canvas_native_skill.intent.name, 'Supply Review', 'then it opens');
-  // Never a third try.
-  const bad = { skill: 'task_due_date', factory: 'x' };
+  eq(b.json.canvas_native_skill && b.json.canvas_native_skill.intent.name, 'Supply Review', 'opens without the stray key');
+  const logged = auditRow(b.client).diagnostics.context.native_skill_calls;
+  eq(logged, [{ skill: 'task_due_date', keys: ['skill', 'factory', 'name', 'value'], opened: true, dropped: ['factory'] }], 'the call is recorded by key names only');
+  assert(!JSON.stringify(logged).includes('2027-01-20'), 'no values in the record');
+  // A skill that is not offered: told which it may use, twice at most.
+  const bad = { skill: 'task_owner', name: 'x' };
   const spent = installModel([nativeSkillRound(bad), nativeSkillRound(bad), nativeSkillRound(bad), nativeSkillRound({ skill: 'task_due_date', name: 'Supply Review' }), say('No change was made.')]);
   const c = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'push supply review' }] }, { operationRows: CANVAS_SKILLS });
+  assert(/Choose skill from the listed reviews/.test(JSON.stringify(spent.sent[1].messages.at(-1))), 'told which reviews exist');
   assert(/Do not call the review selector again/.test(JSON.stringify(spent.sent[3].messages.at(-1))), 'third miss ends it');
+  eq(auditRow(c.client).diagnostics.context.native_skill_calls.slice(0, 2).map((x) => x.why), ['not_offered', 'not_offered'], 'each miss is recorded with why');
   eq(c.json.canvas_native_skill, undefined, 'no review after the retries are spent');
   eq(c.client.__state.updates.length, 0, 'nothing saved');
 });
