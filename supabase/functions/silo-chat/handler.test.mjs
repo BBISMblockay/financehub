@@ -4629,6 +4629,20 @@ await test('a viewer is offered neither write review: the record card nor the fi
   assert(!none.sent[0].tools.some((t) => t.name === 'propose_silo_record_change'), 'no catalog read, no offer');
 });
 
+await test('a review comes with choice buttons, and a person with no mailbox is told to connect one', async () => {
+  const rows = [{ capability: 'field_task_due_date', label: 'Change a task due date', allowed: true, press: 'person', money: false, safeguards: [], service_kind: 'reviewed_field' }];
+  const model = installModel([say('Which one?')]);
+  await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'push that follow-up' }] },
+    { siloActionsEnabled: true, operationRows: rows });
+  const names = model.sent[0].tools.map((t) => t.name);
+  assert(names.includes('select_beacon_canvas_review') && names.includes('offer_choice'), 'review and its choice: ' + names.join());
+  eq(names.filter((n) => n === 'offer_choice').length, 1, 'offered once');
+  assert(JSON.stringify(model.sent[0].system).includes('NOTHING OUTSIDE SILO IS CONNECTED FOR THIS PERSON'), 'no mailbox: told to connect one');
+  const off = installModel([say('Here.')]);
+  await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'push that follow-up' }] }, { siloActionsEnabled: true });
+  assert(!off.sent[0].tools.some((t) => t.name === 'offer_choice'), 'no review, no choice tool');
+});
+
 const OTHER_THREAD_CARD = {id:'d1234567-48f4-4aa5-88a0-ec014eef2b07',company_entity_id:COMPANY_A,
   requested_by:USER.id,capability:'set_po_status',title:'PRIVATE_OTHER_THREAD_TITLE',
   status:'proposed',created_at:new Date().toISOString(),

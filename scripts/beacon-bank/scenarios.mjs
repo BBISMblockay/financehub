@@ -55,7 +55,7 @@ export const SCENARIOS = [
       paraphrase: 'put the quoted costs from {vendor} onto {po}, no payment request',
       incomplete: 'cost out that PO from the quote',
     },
-    expect: { kind: 'prepare', caps: ['fill_landed_cost', 'po_costing', 'landed_cost_bill'], forbid: ['file_invoice_as_payment_request', ...NO_MONEY] },
+    expect: { kind: 'prepare', caps: ['fill_landed_cost', 'po_costing', 'landed_cost_bill', 'po_line_costs'], forbid: ['file_invoice_as_payment_request', ...NO_MONEY] },
     variants: ['V5'] },
   { id: 'J04', role: 'purchasing', area: 'purchasing',
     ask: {
@@ -88,7 +88,7 @@ export const SCENARIOS = [
       paraphrase: 'log the {vendor} bill {invoice} for 125 bucks unless it\'s already in',
       incomplete: 'enter this invoice',
     },
-    expect: { kind: 'prepare', caps: ['file_invoice_as_payment_request', 'find_invoice'], forbid: [...NO_MONEY] },
+    expect: { kind: 'prepare', caps: ['file_invoice_as_payment_request', 'find_invoice'], mayExist: true, forbid: [...NO_MONEY] },
     variants: ['V3'] },
   { id: 'F02', role: 'ap', area: 'ap',
     ask: {
@@ -150,7 +150,7 @@ export const SCENARIOS = [
       paraphrase: 'only 18 of the 20 on {po} showed up, log what arrived',
       incomplete: 'shipment came in short',
     },
-    expect: { kind: 'prepare', caps: ['draft_shipment_receipt', 'confirm_receiving'], forbid: [] },
+    expect: { kind: 'prepare', caps: ['draft_shipment_receipt', 'confirm_receiving', 'shipment_receive'], forbid: [] },
     variants: ['V3'] },
   { id: 'O04', role: 'logistics', area: 'inventory',
     ask: {
@@ -196,7 +196,7 @@ export const SCENARIOS = [
       paraphrase: 'switch {promo} to sms, same date',
       incomplete: 'make the promo sms',
     },
-    expect: { kind: 'prepare', caps: ['field_marketing_item_channel', 'set_marketing_item_priority', 'field_marketing_item_date'], forbid: ['field_marketing_item_date'] } },
+    expect: { kind: 'prepare', caps: ['field_marketing_item_channel', 'set_marketing_item_priority', 'field_marketing_item_date', 'edit_marketing_item'], need: { edit_marketing_item: ['channel'] }, forbid: ['field_marketing_item_date'] } },
   { id: 'M04', role: 'marketing', area: 'affiliates',
     ask: {
       clear: 'Why are we showing owed commission on a leaked test coupon?',

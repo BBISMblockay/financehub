@@ -91,6 +91,21 @@ test('report preview does not invent delivery or accept raw URLs or anonymous re
 });
 
 
+test('line costs, receiving, approval and the invoice open from what was said, and only that', () => {
+  const costs = W.fromServerSkill({ id: 'po_line_costs', values: { poName: 'PO-1', lines: { 'SKU-A': '4.2', 'SKU-B': 'lots' } } });
+  assert.deepEqual(JSON.parse(JSON.stringify(costs.values)), { poName: 'PO-1', lines: { 'SKU-A': '4.2' } }, 'a non-number is dropped');
+  const recv = W.fromServerSkill({ id: 'shipment_receive', values: { poName: 'PO-1', date: '2026-12-21', lines: { 'SKU-A': '18' } } });
+  assert.equal(recv.values.date, '2026-12-21'); assert.equal(recv.values.lines['SKU-A'], '18');
+  assert.equal(W.fromServerSkill({ id: 'po_line_costs', values: { poName: 'PO-1', approve: true } }), null, 'an unknown key opens nothing');
+  assert.equal(W.fromServerSkill({ id: 'payment_approve', values: { name: 'INV-1' } }).values.name, 'INV-1');
+  assert.equal(W.fromServerSkill({ id: 'payment_approve', values: { name: 'INV-1', amount: 125 } }), null);
+  assert.equal(W.fromServerSkill({ id: 'customer_invoice_draft' }).id, 'customer_invoice_draft');
+  assert.equal(W.fromServerSkill({ id: 'customer_invoice_draft', values: { customer: 'cus_1' } }), null, 'nothing reaches the invoice');
+  assert.equal(W.capabilityOf({ id: 'payment_approve' }), 'approve_payment_request', 'the off switch names the action');
+  assert.equal(W.capabilityOf({ id: 'shipment_receive' }), 'receive_shipment');
+  assert.equal(W.capabilityOf({ id: 'po_line_costs' }), 'set_po_line_costs');
+});
+
 test('server skill choices can open native review, never a URL or a write', () => {
   const blank = W.fromServerSkill({ id: 'purchase_order_draft' });
   assert.equal(blank.id, 'purchase_order_draft');

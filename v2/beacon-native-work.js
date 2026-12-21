@@ -10,6 +10,17 @@
   const reportId = (v) => typeof v === 'string' && UUID.test(v) ? v : '';
   const currency = (v) => typeof v === 'string' && /^[A-Z]{3}$/.test(v) ? v : '';
 
+  // SKU -> number text, as silo-chat sends it; anything else is dropped.
+  function lineMap(source) {
+    const out = {};
+    if (!source || typeof source !== 'object' || Array.isArray(source)) return out;
+    for (const [k, v] of Object.entries(source).slice(0, 200)) {
+      if (typeof k === 'string' && k.trim() && k.length <= 100 && !/[\u0000-\u001f\u007f]/.test(k) &&
+          typeof v === 'string' && /^\d+(?:\.\d+)?$/.test(v)) out[k.trim()] = v;
+    }
+    return out;
+  }
+
   const catalog = Object.freeze({
     purchase_order_draft: Object.freeze({
       title: 'Purchase order draft',
@@ -69,6 +80,18 @@
         if (typeof source.name === 'string') out.name = plain(source.name, 150);
         return out;
       }
+    }),
+    po_line_costs: Object.freeze({
+      title: 'Change PO line costs',
+      read(source) { return { poName: plain(source.poName, 100), lines: lineMap(source.lines) }; }
+    }),
+    shipment_receive: Object.freeze({
+      title: 'Receive a shipment',
+      read(source) { return { poName: plain(source.poName, 100), date: plain(source.date, 10), lines: lineMap(source.lines) }; }
+    }),
+    payment_approve: Object.freeze({
+      title: 'Approve a payment request',
+      read(source) { return { name: plain(source.name, 150) }; }
     }),
     customer_invoice_draft: Object.freeze({
       title: 'Customer invoice draft',
@@ -222,6 +245,23 @@
       if (skill.id === 'launch_archive_review' && typeof v.archive !== 'boolean') return null;
       return prepare(skill.id, v);
     }
+    if (skill.id === 'po_line_costs' || skill.id === 'shipment_receive' || skill.id === 'payment_approve') {
+      // A prefill the person checks: the review reads the PO (or bill) again
+      // and nothing saves until they press.
+      if (keys.some(key => key !== 'id' && key !== 'values')) return null;
+      const v = skill.values || {};
+      if (typeof v !== 'object' || Array.isArray(v)) return null;
+      const allowed = skill.id === 'po_line_costs' ? ['poName', 'lines'] : skill.id === 'shipment_receive' ? ['poName', 'date', 'lines'] : ['name'];
+      if (!Object.keys(v).every(key => allowed.includes(key))) return null;
+      for (const key of ['poName', 'date', 'name']) {
+        if (key in v && (typeof v[key] !== 'string' || /[\u0000-\u001f\u007f]/.test(v[key]))) return null;
+      }
+      return prepare(skill.id, v);
+    }
+    if (skill.id === 'customer_invoice_draft') {
+      // Opens empty: the person picks a customer Stripe knows.
+      return keys.every(key => key === 'id') ? prepare('customer_invoice_draft') : null;
+    }
     if (skill.id === 'record_edit') {
       if (keys.some(key => key !== 'id' && key !== 'values')) return null;
       const v = skill.values;
@@ -316,6 +356,26 @@
       import('./beacon-po-arrival.js?v=beacon-ar-draft')
         .then(mod => mod.mountPoArrival(root, options || {}, draft.values))
         .catch(() => { root.textContent = 'Could not open the arrival update. Return to the canvas and retry.'; });
+      return root;
+    }
+    if (draft.id === 'po_line_costs' || draft.id === 'shipment_receive') {
+      const root = host.ownerDocument.createElement('div');
+      root.setAttribute('data-native-work', draft.id);
+      root.textContent = 'Finding the purchase order…';
+      host.appendChild(root);
+      import('./beacon-po-lines-review.mjs?v=po-lines')
+        .then(mod => mod.mountPoLines(root, options || {}, draft.values, draft.id === 'shipment_receive' ? 'receive' : 'costs'))
+        .catch(() => { root.textContent = 'Could not open this review. Nothing was changed.'; });
+      return root;
+    }
+    if (draft.id === 'payment_approve') {
+      const root = host.ownerDocument.createElement('div');
+      root.setAttribute('data-native-work', draft.id);
+      root.textContent = 'Opening…';
+      host.appendChild(root);
+      import('./beacon-payment-approve.mjs?v=approve-reviewed')
+        .then(mod => mod.mountPaymentApprove(root, options || {}, draft.values))
+        .catch(() => { root.textContent = 'Could not open this approval. Nothing was changed.'; });
       return root;
     }
     if (draft.id === 'purchase_order_draft' && options?.db) {
@@ -473,6 +533,7 @@
   const CAPABILITY = Object.freeze({
     purchase_order_draft: 'draft_po', po_expected_arrival: 'set_po_arrival',
     launch_archive_review: 'archive_launch', customer_invoice_draft: 'draft_customer_invoice',
+    po_line_costs: 'set_po_line_costs', shipment_receive: 'receive_shipment', payment_approve: 'approve_payment_request',
     private_report_save: 'save_report', private_report_rename: 'edit_saved_report', report_schedule_preview: 'schedule_report',
   });
   function capabilityOf(draft) {
