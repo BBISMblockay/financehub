@@ -43,6 +43,12 @@ function fakeDb(tables, singles = {}) {
 }
 
 (async () => {
+  assert.equal(S.recurringName('371 items are sitting open right now'), 'Scheduled SILO report');
+  assert.equal(S.recurringName('16 affiliates completed onboarding since 2026-11-17'), 'Scheduled SILO report');
+  assert.equal(S.recurringName('2027 Forecast'), '2027 Forecast');
+  assert.equal(S.recurringName('Affiliates — Rolling 30 Days'), 'Affiliates — Rolling 30 Days');
+  assert.match(U.renderPanel({ title: 'Saved report', scheduleName: 'Recurring report' }), /res-subject" value=""/);
+  assert.match(U.renderPanel({ title: 'Saved report', subject_template: 'My custom subject' }), /res-subject" value="My custom subject"/);
   // ── listMembers reads the two tables separately and joins in JS ──────────
   const db = fakeDb({
     entity_memberships: { data: [

@@ -67,6 +67,7 @@
     const ctx = existing ? {
       ...context,
       scheduleId: existing.id,
+      scheduleName: existing.name,
       recipients: existing.recipients,
       cadence_preset: existing.cadence_preset,
       subject_template: existing.subject_template,
@@ -139,7 +140,7 @@
         id: ctx.scheduleId || undefined,
         company_entity_id: companyId,
         created_by: userId,
-        name: ctx.title,
+        name: root.querySelector('.res-schedule-name')?.value.trim() || ctx.scheduleName || S().recurringName(ctx.title),
         target_kind: 'report',
         report_id: ctx.reportId,
         // The period REPLACES the window when one is named, so a "Last
@@ -155,7 +156,8 @@
         // not know rather than composing a preset the CHECK would reject.
         cadence_preset: UI().readCadencePreset(root),
         timezone: UI().readTimezone(root, ctx.timezone),
-        subject_template: root.querySelector('.res-subject')?.value || S().defaultSubject(ctx.title),
+        // Blank means automatic. Do not save the preview as a custom template.
+        subject_template: root.querySelector('.res-subject')?.value.trim() || null,
         recipients: UI().readRecipients(root),
         allow_member_subscribe: !!root.querySelector('#resSubscribe')?.checked,
       };
@@ -323,6 +325,7 @@
             scheduleId: row.id,
             reportId: row.report_id,
             title: row.target_title || row.name,
+            scheduleName: row.name,
             recipients: row.recipients,
             cadence_preset: row.cadence_preset,
             subject_template: row.subject_template,
