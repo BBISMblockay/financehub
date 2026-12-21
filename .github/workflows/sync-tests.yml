@@ -400,6 +400,9 @@ on:
       - 'scripts/tests/report-result-cache-database.test.mjs'
       - 'supabase/migrations/20261214210000_silo_report_result_cache.sql'
       - 'supabase/verify_v2_schema.d/silo_report_results.sql'
+      # What the warm loop is allowed to cost (report-cache-budget-database.test.mjs).
+      - 'scripts/tests/report-cache-budget-database.test.mjs'
+      - 'supabase/migrations/20261221230000_report_cache_tick_budget.sql'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'
       - 'scripts/tests/shopify-customers-consent-database.test.mjs'
@@ -3375,6 +3378,27 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+      # The warm loop holds the whole instance while it runs, so what it is
+      # allowed to cost is a correctness property, not a tuning knob.
+      - name: Execute report cache budget regressions
+        run: |
+          node --test scripts/tests/report-cache-budget-database.test.mjs
+          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/report-cache-budget-database.test.mjs','utf8');const b=s.split('const MUTS = [')[1].split('];')[0];console.log([...b.matchAll(/'([a-z]+)'/g)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
+          for m in $names; do
+            out="$(SILO_REPORT_BUDGET_MUTATION="$m" node --test scripts/tests/report-cache-budget-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'could not find its target'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
       # A remembered dashboard result was computed under ONE person's RLS, and
       # the refresh runs each report as that person. Both are proved here.
       - name: Execute dashboard result cache regressions
