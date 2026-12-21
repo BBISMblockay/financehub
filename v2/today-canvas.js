@@ -5013,7 +5013,7 @@
       chatsTog.setAttribute('data-chats-toggle', '');
       chatsTog.setAttribute('aria-controls', 'tc-beacon-chats');
       chatsTog.setAttribute('aria-expanded', 'false');
-      chatsTog.setAttribute('aria-haspopup', 'dialog');
+      chatsTog.setAttribute('aria-haspopup', 'true');
       chatsTog.setAttribute('aria-label', 'Chats');
       chatsTog.title = 'Chats';
       chatsTog.appendChild(chatsToggleIcon());
