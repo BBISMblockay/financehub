@@ -194,6 +194,16 @@
     return `${title || 'Report'} · {{company}} · {{date}}`;
   }
 
+  // A one-run answer is not a durable recurring label. Restrict the
+  // detection to obvious snapshot wording; e.g. "2027 Forecast" and
+  // "Rolling 30 Days" are legitimate labels.
+  function recurringName(title) {
+    const name = String(title || '').trim();
+    if (/^\d[\d,.]*\s+.+\b(?:right now|currently|completed onboarding)\b/i.test(name)
+        || /\b(?:as of|since|through)\s+\d{4}-\d{2}-\d{2}\b/i.test(name)) return 'Scheduled SILO report';
+    return name || 'Scheduled SILO report';
+  }
+
   function defaultRecipients() {
     return [{ kind: 'workspace_admins' }];
   }
@@ -574,7 +584,7 @@
   }
 
   global.SiloReportEmailSchedule = {
-    CADENCE: cadenceMatrix(), cadenceMatrix, DEPARTMENTS, isWorkspaceAdmin, defaultSubject, defaultRecipients,
+    CADENCE: cadenceMatrix(), cadenceMatrix, DEPARTMENTS, isWorkspaceAdmin, defaultSubject, recurringName, defaultRecipients,
     listSchedules, saveSchedule, deliverNow, duplicateSchedule, pauseAll, listMembers,
     computeNextRunAt, cadenceLabel, cadenceParts, parseCadence, CADENCE_FREQUENCIES,
     parseEmailList, recipientSummary,

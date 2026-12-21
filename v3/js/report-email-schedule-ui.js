@@ -208,8 +208,12 @@
         ${periodField(ctx)}
         ${recipientsField(ctx)}
         ${qPick}
-        <div class="res-field"><span class="res-label">Subject</span>
-          <input class="bcn-field res-subject" value="${esc(ctx.subject_template || S().defaultSubject(ctx.title))}" /></div>
+        <label class="res-field"><span class="res-label">Recurring email name</span>
+          <input class="bcn-field res-schedule-name" value="${esc(ctx.scheduleName || S().recurringName(ctx.title))}" />
+          <span class="res-note">Use a name that still fits after the numbers change.</span></label>
+        <label class="res-field"><span class="res-label">Custom subject (optional)</span>
+          <input class="bcn-field res-subject" value="${esc(ctx.subject_template || '')}" placeholder="Automatic: name, company, send date" />
+          <span class="res-note">Leave blank to use the recurring email name automatically.</span></label>
         <label class="res-check"><input type="checkbox" id="resSubscribe" ${ctx.allow_member_subscribe ? 'checked' : ''}/> Let teammates subscribe themselves</label>
         <label class="res-check"><input type="checkbox" id="resActive" ${ctx.is_active !== false ? 'checked' : ''}/> Schedule is on</label>
         <p class="res-note">${editing
