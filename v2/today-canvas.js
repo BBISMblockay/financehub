@@ -2846,18 +2846,25 @@
     setTimeout(function () { s.hidden = true; }, 4000);
   }
 
+  function readStatusLine(pending, total, broke) {
+    return (pending ? 'Reading ' + (total - pending) + ' of ' + total + ' checks'
+        : 'Read ' + (S.readAt ? S.readAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '') + ' · ' + total + ' checks')
+      + (broke ? ' · ' + broke + ' could not be read' : '');
+  }
   function renderClock() {
     var clock = S.root && S.root.querySelector('[data-clock]');
     if (!clock) return;
     var all = S.checks.map(function (c) { return S.entries[c.check_key]; }).filter(Boolean);
     var pending = all.filter(function (e) { return e.pending; }).length;
     var broke = all.filter(function (e) { return e.failed || e.broken; }).length;
-    clock.textContent = (pending ? 'Reading ' + (all.length - pending) + ' of ' + all.length + ' checks'
-        : 'Read ' + (S.readAt ? S.readAt.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '') + ' · ' + all.length + ' checks')
-      + (broke ? ' · ' + broke + ' could not be read' : '')
-      + (S.live ? ' · live' : '');
+    var line = readStatusLine(pending, all.length, broke);
+    clock.textContent = S.preview ? line : line + (S.live ? ' · live' : '');
+    if (S.preview) {
+      var mapRead = S.root.querySelector('[data-map-read-note]');
+      if (mapRead) mapRead.textContent = line;
+    }
     clock.parentNode.classList.toggle('tc-live--busy', pending > 0);
-    clock.parentNode.classList.toggle('tc-live--on', !!S.live);
+    if (!S.preview) clock.parentNode.classList.toggle('tc-live--on', !!S.live);
     renderNow(pending, all.length);
   }
 
@@ -2880,8 +2887,8 @@
     }
     var w = watchByArea();
     var watched = S.areas.filter(function (a) { var x = w[a.area_key]; return (x && (x.checks || x.figure)) || !!S.loops[a.area_key]; }).length;
-    now.appendChild(el('i', 'tc-now-dot' + (S.live ? ' tc-now-dot--on' : '')));
-    now.appendChild(el('span', null, 'Watching ' + watched + ' of ' + S.areas.length + ' areas' + (S.live ? ', live' : '')));
+    now.appendChild(el('i', 'tc-now-dot' + (!S.preview && S.live ? ' tc-now-dot--on' : '')));
+    now.appendChild(el('span', null, 'Watching ' + watched + ' of ' + S.areas.length + ' areas'));
   }
   /* The "Show unwatched" switch: only while some area is unwatched. */
   function renderBlindToggle() {
@@ -2919,7 +2926,7 @@
     if (!n) return;
     var w = watchByArea();
     var watched = S.areas.filter(function (a) { var x = w[a.area_key]; return (x && (x.checks || x.figure)) || !!S.loops[a.area_key]; }).length;
-    n.textContent = 'Watching ' + watched + ' of ' + S.areas.length + ' areas' + (S.live ? ', live' : '');
+    n.textContent = 'Watching ' + watched + ' of ' + S.areas.length + ' areas';
   }
 
   function renderBreaks() {
@@ -4883,6 +4890,21 @@
     m.setAttribute('aria-hidden', 'true');
     return m;
   }
+  function chatsToggleIcon() {
+    var svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'tc-chats-ico');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    var p = document.createElementNS(NS, 'path');
+    p.setAttribute('d', 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z');
+    svg.appendChild(p);
+    return svg;
+  }
 
   function shell(root) {
     root.textContent = '';
@@ -4911,9 +4933,9 @@
       pulse.setAttribute('role', 'region');
       pulse.setAttribute('aria-label', 'Shopify sales');
       pulse.tabIndex = 0;
-      var meta = el('div', 'tc-bar-meta');
-      meta.appendChild(liveEl);
-      bar.appendChild(meta);
+      liveEl.hidden = true;
+      liveEl.setAttribute('aria-hidden', 'true');
+      bar.appendChild(liveEl);
     } else {
       var left = el('div', 'tc-bar-l');
       left.appendChild(liveEl);
@@ -4992,8 +5014,9 @@
       chatsTog.setAttribute('aria-controls', 'tc-beacon-chats');
       chatsTog.setAttribute('aria-expanded', 'false');
       chatsTog.setAttribute('aria-haspopup', 'dialog');
-      chatsTog.title = 'Past chats and New chat';
-      chatsTog.appendChild(el('span', 'tc-chats-toggle-l', 'Chats'));
+      chatsTog.setAttribute('aria-label', 'Chats');
+      chatsTog.title = 'Chats';
+      chatsTog.appendChild(chatsToggleIcon());
       chatsTog.addEventListener('click', function () { S.chatsOpen = !S.chatsOpen; renderChats(); });
       right.appendChild(chatsTog);
       var workflows = el('button', 'tc-workflows-open', 'Workflows');
@@ -5080,12 +5103,12 @@
       wd.addEventListener('close', function () { workflows.focus({ preventScroll: true }); });
       root.appendChild(wd);
     }
-    bar.appendChild(right);
     if (S.preview) {
       var barPulse = el('div', 'tc-bar-pulse');
       barPulse.appendChild(pulse);
       bar.appendChild(barPulse);
     }
+    bar.appendChild(right);
     root.appendChild(bar);
     if (S.preview) {
       // Chats: New chat, then this person's own past chats.
@@ -5129,6 +5152,9 @@
         var mapModeHome = el('div', 'tc-map-modes');
         mapModeHome.appendChild(bg);
         mapModeHome.appendChild(bt);
+        var mapRead = el('span', 'tc-map-read-note bcn-mono');
+        mapRead.setAttribute('data-map-read-note', '');
+        mapModeHome.appendChild(mapRead);
         var mapWatch = el('span', 'tc-map-watch-note bcn-mono');
         mapWatch.setAttribute('data-map-watch-note', '');
         mapModeHome.appendChild(mapWatch);
