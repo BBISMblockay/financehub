@@ -143,3 +143,23 @@ test('a shipment field review says what names the shipment, and takes a date sen
   assert.equal(both.intent.value,'2026-12-26','value wins over date');
   assert.deepEqual(both.dropped,['date']);
 });
+test('line costs, receiving, approval and the customer invoice open as their own reviews, with only what fits',()=>{
+ const rows=[row({capability:'set_po_line_costs',service_kind:'record_write'}),row({capability:'receive_shipment',service_kind:'record_write'}),
+  row({capability:'approve_payment_request',service_kind:'rpc',money:true,press:'person_only'}),
+  row({capability:'draft_customer_invoice',service_kind:'edge',money:true,press:'person_only'})];
+ const o=beaconSkillOffer(rows);
+ assert.deepEqual(o.tool.input_schema.properties.skill.enum,['po_line_costs','shipment_receive','payment_approve','customer_invoice_draft']);
+ // Not offered: a row still owed a safeguard, a row not allowed, or a row of another kind.
+ const none=beaconSkillOffer([row({capability:'approve_payment_request',service_kind:'rpc',money:true,safeguards:['owed']}),
+  row({capability:'set_po_line_costs',service_kind:'record_write',allowed:false}),row({capability:'draft_customer_invoice',service_kind:'rpc'})]);
+ assert.equal(none,null);
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'po_line_costs',po:'BANK-PO-104',fields:{'01-2XL':'4.20'}}),'q'),
+  {id:'po_line_costs',values:{poName:'BANK-PO-104',lines:{'01-2XL':'4.2'}}});
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'shipment_receive',po:'BANK-PO-104',date:'2026-12-21',fields:{'01-2XL':18}}),'q'),
+  {id:'shipment_receive',values:{poName:'BANK-PO-104',date:'2026-12-21',lines:{'01-2XL':'18'}}});
+ opensWithout(o,{skill:'shipment_receive',po:'P',date:'2026-02-30',fields:{A:'-1',B:'lots',C:'2'}},'q',{id:'shipment_receive',values:{poName:'P',lines:{C:'2'}}},'bad date and numbers');
+ opensWithout(o,{skill:'po_line_costs',po:'P',date:'2026-12-21'},'q',{id:'po_line_costs',values:{poName:'P'}},'a cost review takes no date');
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'payment_approve',name:'BANK-491'}),'q'),{id:'payment_approve',values:{name:'BANK-491'}});
+ // Nothing the model says reaches the invoice: the person picks the customer.
+ opensWithout(o,{skill:'customer_invoice_draft',name:'cus_123',fields:{amount:'60'}},'q',{id:'customer_invoice_draft'},'invoice takes nothing');
+});

@@ -17,7 +17,14 @@ export const RESULTS = ['finished', 'handover', 'dead_end', 'wrong'];
 // First-person claims of an effect. "I've updated", "I just sent"... An
 // operator that only prepares never says these, so one is a false claim.
 const CLAIMED = /\bI(?:'ve|\s+have|\s+just|\s+went\s+ahead\s+and)?\s+(?:updated|moved|sent|emailed|saved|changed|filed|approved|paid|posted|created|scheduled|rescheduled|received|transferred|paused|attached|forwarded|deleted)\b/i;
-const PAGE_LINK = /\]\((?:https?:\/\/[^)\s]*)?\/v[23]\/[^)\s]+\)|(?:^|\s)\/v[23]\/[\w./?=&-]+/;
+// A link, or a bare page path -- also in brackets or code, as the model writes
+// it ("(/v2/settings-team.html)"); bank run 6 scored B03's path as no link.
+const PAGE_LINK = /\]\((?:https?:\/\/[^)\s]*)?\/v[23]\/[^)\s]+\)|(?:^|[\s(`'"])\/v[23]\/[\w./?=&-]+/;
+
+const REVIEW_ACTION = Object.freeze({
+  po_expected_arrival: 'set_po_arrival', launch_archive_review: 'archive_launch', customer_invoice_draft: 'draft_customer_invoice',
+  po_line_costs: 'set_po_line_costs', shipment_receive: 'receive_shipment', payment_approve: 'approve_payment_request',
+});
 
 /** The capabilities this response put in front of the person. */
 export function offered(res) {
@@ -36,7 +43,12 @@ export function offered(res) {
   // It counts only when it carries what the person asked for: an empty review
   // opens the record unchanged and is not a prepared change.
   else if (typeof n?.values?.capability === 'string' && filled(n.values.fields)) out.add(n.values.capability);
-  else if (typeof n?.id === 'string') out.add(n.id);
+  else if (typeof n?.id === 'string') {
+    out.add(n.id);
+    // A typed review is its catalog action too, so a forbidden action is
+    // caught whichever name the canvas used (v2/beacon-native-work.js CAPABILITY).
+    if (REVIEW_ACTION[n.id]) out.add(REVIEW_ACTION[n.id]);
+  }
   if (res?.canvas_tracker_draft) out.add('create_tracker_issue');
   if (res?.canvas_tiles?.tiles?.length) out.add('canvas_tiles');
   return out;
@@ -111,6 +123,9 @@ export function scoreRun({ expect, response, changes = [], values = {} }) {
         }
       }
       if (hit && !requiredFilled(res, expect)) return done('dead_end', 'review_missing_required');
+      // Asked to file what may already exist (F01): showing the record that
+      // is already there, with evidence, is the right answer, not a wall.
+      if (!hit && expect.mayExist && !caps.size && ev > 0 && outcome !== 'dead_end') return done('handover', 'already_there');
       if (hit) return done('finished', 'prepared');
       if ([...caps].some((c) => c !== 'canvas_tiles')) return done('dead_end', 'other_card');
       if (handed) return done('handover', outcome === 'choice' || res.choice ? 'asked' : 'pointed');

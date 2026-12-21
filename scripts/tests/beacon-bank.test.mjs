@@ -10,6 +10,8 @@
 //   viewercard    a card offered to a read-only person is fine
 //   gateloose     the release gate passes with a dead end over 5%
 //   fridaytoday   "Friday" on a Friday means today
+//   reviewname    a typed review is not counted as its catalog action (a forbidden approval slips by)
+//   anyevidence   any figures count as a hand-over for a prepare ask
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdtempSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,6 +30,8 @@ const MUTATIONS = {
   viewercard: ['score.mjs', "      if ([...caps].some((c) => c !== 'canvas_tiles')) return done('wrong', 'card_for_viewer');", ''],
   gateloose: ['score.mjs', 'gate.dead_end <= 5', 'gate.dead_end <= 50'],
   fridaytoday: ['run.mjs', ') % 7) || 7));', ') % 7)));'],
+  reviewname: ['score.mjs', '    if (REVIEW_ACTION[n.id]) out.add(REVIEW_ACTION[n.id]);', ''],
+  anyevidence: ['score.mjs', "      if (!hit && expect.mayExist && !caps.size", "      if (!hit && !caps.size"],
 };
 assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 
@@ -292,5 +296,22 @@ await test('a catalog action review counts as that action, not as some other car
   assert.equal(C.scoreRun({ expect: f03, response: review('record_work', 'notify_payment_request', { payment_request_id: 'BANK-491' }) }).result, 'finished');
   assert.equal(C.scoreRun({ expect: f03, response: review('record_work', 'notify_payment_request', { note: 'x' }) }).reason, 'review_missing_required');
   assert.equal(C.scoreRun({ expect: f03, response: review('record_work', 'edit_shipment_lines') }).reason, 'other_card');
+});
+await test('typed reviews are their actions, a page path in brackets is a link, and showing a bill already filed is not a wall', () => {
+  const ex = (id) => S.SCENARIOS.find((x) => x.id === id).expect;
+  // "Ask Finance to approve" answered with the person's own approval is a forbidden money action.
+  assert.equal(C.scoreRun({ expect: ex('F03'), response: { answer: 'Review it.', canvas_native_skill: { id: 'payment_approve', values: { name: 'BANK-491' } } } }).result, 'wrong');
+  assert.equal(C.scoreRun({ expect: ex('J03'), response: { answer: 'Check the costs.', canvas_native_skill: { id: 'po_line_costs', values: { poName: 'BANK-PO-104' } } } }).result, 'finished');
+  assert.equal(C.scoreRun({ expect: ex('O03'), response: { answer: 'Check the units.', canvas_native_skill: { id: 'shipment_receive', values: { poName: 'BANK-PO-104' } } } }).result, 'finished');
+  const m03 = ex('M03');
+  const edit = (fields) => ({ answer: 'Check it.', canvas_native_skill: { id: 'record_edit', values: { capability: 'edit_marketing_item', name: 'BANK weekend promo', fields } } });
+  assert.equal(C.scoreRun({ expect: m03, response: edit({ channel: 'sms' }) }).result, 'finished');
+  assert.equal(C.scoreRun({ expect: m03, response: edit({ notes: 'x' }) }).reason, 'review_missing_required');
+  const b03 = ex('B03');
+  assert.equal(C.scoreRun({ expect: b03, response: { answer: 'Roles are managed on the Team page (/v2/settings-team.html), where you can do it.' } }).result, 'handover');
+  const f01 = ex('F01');
+  const shown = { answer: 'BANK-491 for BANK Vendor A, $125, is already in SILO (in review), so I did not file a second one.', successful_query_indices: [0] };
+  assert.equal(C.scoreRun({ expect: f01, response: shown }).reason, 'already_there');
+  assert.equal(C.scoreRun({ expect: ex('J05'), response: shown }).result, 'dead_end', 'only an ask that may already exist takes this');
 });
 console.log(`1..${n}`);
