@@ -4836,6 +4836,15 @@ await test('Beacon sends a mis-made review back with what to fix, twice at most'
   eq(c.json.canvas_native_skill, undefined, 'no review after the retries are spent');
   eq(c.client.__state.updates.length, 0, 'nothing saved');
 });
+await test('Beacon asking which record is recorded as asked, not as a review that opened', async () => {
+  installModel([nativeSkillRound({ skill: 'incoming_shipment_eta', value: '2026-12-25' })]);
+  const r = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'ETA is friday now' }] },
+    { operationRows: [...CANVAS_SKILLS, skillRow('field_incoming_shipment_eta')] });
+  assert(/Which shipment should I update\?/.test(r.json.answer || ''), 'asks which: ' + String(r.json.answer).slice(0, 120));
+  eq(r.json.canvas_native_skill, undefined, 'no review opens');
+  eq(auditRow(r.client).diagnostics.context.native_skill_calls,
+    [{ skill: 'incoming_shipment_eta', keys: ['skill', 'value'], opened: false, why: 'asked_for_detail' }], 'recorded as asked');
+});
 await test('Beacon catalog and renderer both have to allow a model-proposed skill', async () => {
   const model=installModel([
     nativeSkillRound({skill:'marketing_item_notes'}),say('No change was made.'),

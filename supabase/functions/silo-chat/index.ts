@@ -2956,16 +2956,18 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         const selected = readBeaconSkillChoice(nativeSkillOffer, toolUses[0], visibleGmailQuestion(question));
         const sent = (toolUses[0] as { input?: unknown }).input;
         const sentObj = sent && typeof sent === 'object' && !Array.isArray(sent) ? sent as Record<string, unknown> : {};
+        // A review with no target asks which record instead of opening.
+        const clarification = selected ? beaconFieldClarification(selected, visibleGmailQuestion(question)) : null;
         const sentFields = sentObj.fields && typeof sentObj.fields === 'object' && !Array.isArray(sentObj.fields) ? Object.keys(sentObj.fields as object).map((k) => 'fields.' + k) : [];
         nativeSkillLog.push({
           skill: String(sentObj.skill ?? '').slice(0, 80),
           keys: [...Object.keys(sentObj).filter((k) => k !== 'fields'), ...sentFields].map((k) => k.slice(0, 60)).slice(0, 30),
-          opened: Boolean(selected),
+          opened: Boolean(selected) && !clarification,
           ...((selected as { dropped?: string[] } | null)?.dropped ? { dropped: (selected as { dropped?: string[] }).dropped } : {}),
-          ...(selected ? {} : { why: nativeSkillOffer.eligible.has(String(sentObj.skill ?? '')) ? 'input' : 'not_offered' }),
+          ...(clarification ? { why: 'asked_for_detail' }
+            : selected ? {} : { why: nativeSkillOffer.eligible.has(String(sentObj.skill ?? '')) ? 'input' : 'not_offered' }),
         });
         if (selected) {
-          const clarification = beaconFieldClarification(selected, visibleGmailQuestion(question));
           if (clarification) return await finishWithAnswer(clarification, { toolRounds: round + 1 });
           return await finishWithAnswer('Review this change before saving. Nothing has changed yet.',
             { toolRounds: round + 1, nativeSkill: selected });
