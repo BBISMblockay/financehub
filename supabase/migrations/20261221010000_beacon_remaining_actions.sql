@@ -118,8 +118,9 @@ on conflict (capability) do nothing;
 -- and each line's units (setLineQty, or an insert when the line is not on the
 -- shipment yet). This is those saves in one transaction, as the person, for
 -- the lines they reviewed: the shipment must still hold the status and date
--- they saw, and each line the units they saw (none = not on it yet), or
--- nothing is kept. The PO's own status is not touched (that is set_po_status).
+-- they saw, and each line the units they saw (held = on the shipment then,
+-- its units possibly NULL for the full quantity; not held = not on it yet),
+-- or nothing is kept. The PO's own status is not touched (that is set_po_status).
 create or replace function public.beacon_receive_shipment(
   p_shipment uuid, p_from_status text, p_from_received date, p_received date, p_lines jsonb)
 returns jsonb
@@ -134,6 +135,7 @@ declare
   v_po_line uuid;
   v_from numeric;
   v_to numeric;
+  v_held boolean;
   v_ids uuid[] := '{}';
   v_hit uuid;
   v_out jsonb := '[]'::jsonb;
@@ -165,6 +167,9 @@ begin
       v_po_line := (v_line ->> 'po_line_id')::uuid;
       v_from := (v_line ->> 'from')::numeric;
       v_to := (v_line ->> 'to')::numeric;
+      -- Whether the line was ON the shipment when the person looked: a line
+      -- there with no units (qty NULL = its full quantity) is not a missing one.
+      v_held := coalesce((v_line ->> 'held')::boolean, v_from is not null);
     exception when others then
       raise exception 'Each line needs its PO line and the units as a number' using errcode = '22023';
     end;
@@ -177,7 +182,7 @@ begin
       raise exception 'A line is not on this shipment''s PO' using errcode = '22023';
     end if;
     v_hit := null;
-    if v_from is null then
+    if not v_held then
       if not exists (select 1 from public.incoming_shipment_lines x
                       where x.shipment_id = v_ship.id and x.po_line_id = v_po_line) then
         insert into public.incoming_shipment_lines (shipment_id, po_line_id, qty, company_entity_id, created_by)
@@ -260,7 +265,7 @@ on conflict (capability) do nothing;
 -- reviewed. Today's approve (silo_today_approve_payment_request) with those
 -- three compared in the same UPDATE.
 create or replace function public.beacon_approve_payment_request(
-  p_id uuid, p_vendor text, p_amount numeric, p_due date)
+  p_id uuid, p_vendor text, p_amount numeric, p_due date, p_status text)
 returns jsonb
 language plpgsql
 security invoker
@@ -283,6 +288,8 @@ begin
    where p.id = p_id
      and p.company_entity_id = public.active_company_id()
      and coalesce(p.workflow_status, 'new') in ('new', 'in_review', 'needs_info')
+     -- The status the person saw: a request moved to needs_info since is theirs to read again.
+     and coalesce(p.workflow_status, 'new') = coalesce(p_status, 'new')
      and coalesce(p.completed, false) = false
      and p.vendor_name is not distinct from p_vendor
      and p.amount_due is not distinct from p_amount
@@ -298,10 +305,10 @@ begin
                             'amount_due', v_row.amount_due, 'workflow_status', 'approved');
 end
 $fn$;
-revoke all on function public.beacon_approve_payment_request(uuid, text, numeric, date) from public, anon;
-grant execute on function public.beacon_approve_payment_request(uuid, text, numeric, date) to authenticated;
-comment on function public.beacon_approve_payment_request(uuid, text, numeric, date) is
-  'Canvas review (v2/beacon-payment-approve.mjs): approves one payment request only while it still has the vendor, amount and due date the person reviewed, in one UPDATE, as the caller, with the payment-request gate and the workspace switch. 20261221010000.';
+revoke all on function public.beacon_approve_payment_request(uuid, text, numeric, date, text) from public, anon;
+grant execute on function public.beacon_approve_payment_request(uuid, text, numeric, date, text) to authenticated;
+comment on function public.beacon_approve_payment_request(uuid, text, numeric, date, text) is
+  'Canvas review (v2/beacon-payment-approve.mjs): approves one payment request only while it still has the status, vendor, amount and due date the person reviewed, in one UPDATE, as the caller, with the payment-request gate and the workspace switch. 20261221010000.';
 
 -- ── 4. Rows that join the canvas, all behind the pilot ──────────────────────
 -- The pilot wrap of 20261220040000: the row's gate moves behind the pilot and

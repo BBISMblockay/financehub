@@ -12,6 +12,8 @@
 //   recvnoline      a shipment line changed since review is overwritten
 //   approvenoamount a bill whose amount changed is approved
 //   approvenogate   someone without payment-request authority approves
+//   approvenostatus a bill moved to another status since review is approved
+//   recvnoheld      a line on the shipment with no units is refused (or a second copy made)
 //   nopilot         a re-pointed row keeps its old gate (not behind the pilot)
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -28,6 +30,8 @@ const MUTS = {
   recvnoline: ['         and x.qty is not distinct from v_from\n', '\n'],
   approvenoamount: ['     and p.amount_due is not distinct from p_amount\n', '\n'],
   approvenogate: ["  if not coalesce(public.current_user_can_manage_payment_requests(), false) then\n    raise exception 'You may not approve payment requests here' using errcode = '42501';\n  end if;\n  update", "  update"],
+  approvenostatus: ["     and coalesce(p.workflow_status, 'new') = coalesce(p_status, 'new')\n", '\n'],
+  recvnoheld: ["      v_held := coalesce((v_line ->> 'held')::boolean, v_from is not null);", '      v_held := v_from is not null;'],
   nopilot: ["   where c.capability = p_cap and coalesce(c.gate, '') not like 'beacon_create_pilot_%';", "   where false;"],
 };
 if (MUT && !MUTS[MUT]) throw new Error(`unknown mutation ${MUT}`);
@@ -114,7 +118,7 @@ const check = async (name, fn) => { await fn(); passed += 1; console.log(`ok ${p
 const costs = (po, lines) => db.query('select public.beacon_save_po_line_costs($1::uuid, $2::jsonb) as r', [po, JSON.stringify(lines)]);
 const recv = (from, fromDate, date, lines, ship = S1) =>
   db.query('select public.beacon_receive_shipment($1::uuid, $2, $3::date, $4::date, $5::jsonb) as r', [ship, from, fromDate, date, JSON.stringify(lines)]);
-const approve = (vendor, amount, due) => db.query('select public.beacon_approve_payment_request($1::uuid, $2, $3::numeric, $4::date) as r', [PR, vendor, amount, due]);
+const approve = (vendor, amount, due, status = 'in_review') => db.query('select public.beacon_approve_payment_request($1::uuid, $2, $3::numeric, $4::date, $5) as r', [PR, vendor, amount, due, status]);
 
 await check('every row is on the canvas behind the pilot, its old gate asked after it, and nothing owed', async () => {
   const rows = await owner(`select capability, catalog_state, gate, service_args ->> 'beacon_pilot_previous_gate' prev, service_ref, safeguards,
@@ -182,6 +186,17 @@ await check('receiving again needs what the person saw: the status, the date and
   assert.equal(ok.lines[0].qty, 20);
 });
 
+await check('a line already on the shipment with no units (its full quantity) is received as held, not refused', async () => {
+  await owner(`insert into public.incoming_shipment_lines (shipment_id, po_line_id, qty, company_entity_id) values ($1, $2, null, $3)`, [S1, L2, A]);
+  await as(U, A);
+  assert.match(await fails('select public.beacon_receive_shipment($1::uuid, $2, $3::date, $4::date, $5::jsonb)',
+    [S1, 'Received', '2026-12-22', '2026-12-22', JSON.stringify([{ po_line_id: L2, held: false, from: null, to: 8 }])]), /line changed/, 'said absent but it is there');
+  const r = (await recv('Received', '2026-12-22', '2026-12-22', [{ po_line_id: L2, held: true, from: null, to: 8 }])).rows[0].r;
+  assert.equal(r.lines[0].qty, 8);
+  const rows = await owner('select qty::text q from public.incoming_shipment_lines where shipment_id = $1 and po_line_id = $2', [S1, L2]);
+  assert.deepEqual(rows.map(x => x.q), ['8'], 'updated in place, not a second line');
+});
+
 await check('receiving refuses a shipment whose status moved, a line of another PO, and the off switch', async () => {
   await owner(`update public.incoming_shipments set shipment_status = 'Delayed' where id = $1`, [S1]);
   await as(U, A);
@@ -198,10 +213,15 @@ await check('receiving refuses a shipment whose status moved, a line of another 
 
 await check('approval goes through only for the vendor, amount and due date the person reviewed, with an activity line', async () => {
   await as(N, A);
-  assert.match(await fails('select public.beacon_approve_payment_request($1::uuid, $2, $3::numeric, $4::date)', [PR, 'Vendor A', 125, '2026-12-28']), /may not approve/);
+  assert.match(await fails('select public.beacon_approve_payment_request($1::uuid, $2, $3::numeric, $4::date, $5)', [PR, 'Vendor A', 125, '2026-12-28', 'in_review']), /may not approve/);
   await as(U, A);
-  assert.match(await fails('select public.beacon_approve_payment_request($1::uuid, $2, $3::numeric, $4::date)', [PR, 'Vendor A', 120, '2026-12-28']), /changed since you reviewed/);
-  assert.match(await fails('select public.beacon_approve_payment_request($1::uuid, $2, $3::numeric, $4::date)', [PR, 'Vendor B', 125, '2026-12-28']), /changed since you reviewed/);
+  assert.match(await fails('select public.beacon_approve_payment_request($1::uuid, $2, $3::numeric, $4::date, $5)', [PR, 'Vendor A', 120, '2026-12-28', 'in_review']), /changed since you reviewed/);
+  assert.match(await fails('select public.beacon_approve_payment_request($1::uuid, $2, $3::numeric, $4::date, $5)', [PR, 'Vendor B', 125, '2026-12-28', 'in_review']), /changed since you reviewed/);
+  // Moved to needs_info after the person looked: their press does not approve it.
+  await owner(`update public.payment_requests set workflow_status = 'needs_info' where id = $1`, [PR]);
+  await as(U, A);
+  assert.match(await fails('select public.beacon_approve_payment_request($1::uuid, $2, $3::numeric, $4::date, $5)', [PR, 'Vendor A', 125, '2026-12-28', 'in_review']), /changed since you reviewed/);
+  await owner(`update public.payment_requests set workflow_status = 'in_review' where id = $1`, [PR]);
   const [before] = await owner('select workflow_status from public.payment_requests where id = $1', [PR]);
   assert.equal(before.workflow_status, 'in_review');
   await as(U, A);
@@ -210,7 +230,7 @@ await check('approval goes through only for the vendor, amount and due date the 
   const act = await owner('select activity_type, new_value, created_by from public.payment_request_activity where payment_request_id = $1', [PR]);
   assert.deepEqual(act.map(a => [a.activity_type, a.new_value, a.created_by]), [['status_changed', 'approved', U]]);
   await as(U, A);
-  assert.match(await fails('select public.beacon_approve_payment_request($1::uuid, $2, $3::numeric, $4::date)', [PR, 'Vendor A', 125, '2026-12-28']), /changed since/, 'approved once');
+  assert.match(await fails('select public.beacon_approve_payment_request($1::uuid, $2, $3::numeric, $4::date, $5)', [PR, 'Vendor A', 125, '2026-12-28', 'in_review']), /changed since/, 'approved once');
 });
 
 await check('the canvas sends exactly what the person saw', async () => {
@@ -219,10 +239,11 @@ await check('the canvas sends exactly what the person saw', async () => {
   assert.deepEqual(p, { values: { [L1]: '4.5' }, unmatched: ['sku-q'] });
   assert.deepEqual(costChanges(lines, { [L1]: '4', [L2]: '$3' }), [{ id: L2, from: null, to: 3 }], 'an unchanged cost is not sent');
   assert.equal(costChanges(lines, { [L1]: 'abc' }), null);
-  assert.deepEqual(receiveChanges(lines, new Map([[L1, 18]]), { [L1]: '20', [L2]: '' }), [{ po_line_id: L1, from: 18, to: 20 }]);
+  assert.deepEqual(receiveChanges(lines, new Map([[L1, 18]]), { [L1]: '20', [L2]: '' }), [{ po_line_id: L1, held: true, from: 18, to: 20 }]);
+  assert.deepEqual(receiveChanges(lines, new Map([[L2, null]]), { [L2]: '8' }), [{ po_line_id: L2, held: true, from: null, to: 8 }], 'on it with no units is held');
   assert.equal(receiveChanges(lines, new Map(), { [L1]: '2.5' }), null, 'units are whole');
   const bill = { id: PR, vendor_name: 'Vendor A', amount_due: '125.00', due_date: '2026-12-28', workflow_status: 'in_review' };
-  assert.deepEqual(approveArgs(bill), { p_id: PR, p_vendor: 'Vendor A', p_amount: 125, p_due: '2026-12-28' });
+  assert.deepEqual(approveArgs(bill), { p_id: PR, p_vendor: 'Vendor A', p_amount: 125, p_due: '2026-12-28', p_status: 'in_review' });
   assert.equal(approvable(bill), true);
   assert.equal(approvable({ ...bill, workflow_status: 'approved' }), false);
 });

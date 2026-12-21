@@ -424,7 +424,7 @@ jobs:
           set -u
           (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/beacon-remaining-actions-database.test.mjs
-          for m in costnocompare costnoswitch recvnostatus recvnopo recvnoline approvenoamount approvenogate nopilot; do
+          for m in costnocompare costnoswitch recvnostatus recvnopo recvnoline recvnoheld approvenoamount approvenogate approvenostatus nopilot; do
             out=$(BEACON_REMAINING_MUTATION="$m" node scripts/tests/beacon-remaining-actions-database.test.mjs 2>&1) && {
               echo "::error::mutation $m did not fail the remaining-actions suite"; exit 1; }
             if printf '%s' "$out" | grep -q "is stale\|survived"; then echo "::error::mutation $m is stale or survived"; exit 1; fi

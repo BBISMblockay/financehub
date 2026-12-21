@@ -59,8 +59,10 @@ export function receiveChanges(lines, held, values) {
     if (raw == null || String(raw).trim() === '') continue;
     const to = amount(raw);
     if (to == null || !Number.isInteger(to)) return null;
-    const from = held.has(l.id) ? held.get(l.id) : null;
-    out.push({ po_line_id: l.id, from: from == null ? null : Number(from), to });
+    // held: the line is on the shipment (its units may be NULL = full quantity).
+    const on = held.has(l.id);
+    const from = on ? held.get(l.id) : null;
+    out.push({ po_line_id: l.id, held: on, from: from == null ? null : Number(from), to });
   }
   return out;
 }

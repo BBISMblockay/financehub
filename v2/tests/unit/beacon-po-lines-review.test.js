@@ -103,7 +103,7 @@ test('receiving: one shipment is the one; units the person named are filled in a
   await tick(10);
   button(root, 'Receive').fire('click'); await tick();
   assert.deepEqual(calls, [['beacon_receive_shipment', { p_shipment: S1, p_from_status: 'In Transit', p_from_received: null,
-    p_received: '2026-12-21', p_lines: [{ po_line_id: L1, from: null, to: 18 }] }]]);
+    p_received: '2026-12-21', p_lines: [{ po_line_id: L1, held: false, from: null, to: 18 }] }]]);
 });
 
 test('receiving: with two shipments nothing is picked for the person', async () => {
@@ -132,5 +132,5 @@ test('approval: the bill is picked by the person and approved with exactly what 
   assert.equal(button(root, 'Approve').disabled, true);
   pick.value = PR; pick.fire('change');
   button(root, 'Approve').fire('click'); await tick();
-  assert.deepEqual(calls, [['beacon_approve_payment_request', { p_id: PR, p_vendor: 'Vendor A', p_amount: 125, p_due: '2026-12-28' }]]);
+  assert.deepEqual(calls, [['beacon_approve_payment_request', { p_id: PR, p_vendor: 'Vendor A', p_amount: 125, p_due: '2026-12-28', p_status: 'in_review' }]]);
 });

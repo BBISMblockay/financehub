@@ -1,7 +1,7 @@
 // Canvas review: approve one payment request (20261221010000). The person
 // finds the bill by its invoice number, sees vendor, amount and due date, and
 // presses Approve; beacon_approve_payment_request approves it only while it
-// still has exactly those three.
+// still has exactly those three and the status they saw.
 
 const OPEN = ['new', 'in_review', 'needs_info'];
 
@@ -11,7 +11,8 @@ export function approvable(bill) {
 
 export function approveArgs(bill) {
   return { p_id: bill.id, p_vendor: bill.vendor_name ?? null,
-    p_amount: bill.amount_due == null ? null : Number(bill.amount_due), p_due: bill.due_date ?? null };
+    p_amount: bill.amount_due == null ? null : Number(bill.amount_due), p_due: bill.due_date ?? null,
+    p_status: bill.workflow_status || 'new' };
 }
 
 export function mountPaymentApprove(root, ctx, intent = {}) {
