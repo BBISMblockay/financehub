@@ -130,3 +130,16 @@ test('existing vendor terms and shipment ETA ask for the missing target without 
   assert.equal(beaconFieldClarification(selected,'update its ETA'),'What should the new ETA be?');
   assert.equal(beaconFieldClarification(selected,'open the edit review'),null);
 });
+
+test('a shipment field review says what names the shipment, and takes a date sent as date', () => {
+  const offer = beaconSkillOffer(['incoming_shipment_eta','booking_eta','factory_shipping_terms'].map(id => row({capability:'field_'+id})));
+  assert.match(offer.eligible.get('incoming_shipment_eta'), /tracking number/);
+  assert.match(offer.eligible.get('booking_eta'), /booking reference/);
+  assert.doesNotMatch(offer.eligible.get('factory_shipping_terms'), /name =/);
+  const got = readBeaconSkillChoice(offer,use({skill:'incoming_shipment_eta',name:'BANK-TRACK-104',date:'2026-12-25'}),'q');
+  assert.deepEqual(got,{id:'reviewed_native_field',intent:{id:'incoming_shipment_eta',name:'BANK-TRACK-104',value:'2026-12-25'}});
+  assert.equal(got.dropped, undefined, 'date is not reported dropped');
+  const both = readBeaconSkillChoice(offer,use({skill:'incoming_shipment_eta',name:'T',value:'2026-12-26',date:'2026-12-25'}),'q');
+  assert.equal(both.intent.value,'2026-12-26','value wins over date');
+  assert.deepEqual(both.dropped,['date']);
+});
