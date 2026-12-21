@@ -228,6 +228,13 @@ await test('CLI can run only six targeted phrasings without changing the default
   assert.equal(R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111']).includeVariants, true);
   assert.equal(S.expand().length, 104);
 });
+await test('--only takes run keys, so a re-run is just what failed', () => {
+  const args = R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111', '--only', 'J02.clear,O02.V1,M']);
+  const keys = S.expand({ only: args.only }).map((r) => r.key);
+  assert.deepEqual(keys.filter((k) => !k.startsWith('M')), ['J02.clear', 'O02.V1'], 'a run key takes only that run');
+  assert.deepEqual(keys.filter((k) => k.startsWith('M')), S.expand({ only: ['M'] }).map((r) => r.key), 'a letter still takes its whole area');
+  assert.deepEqual(S.expand({ only: ['J02'] }).map((r) => r.key), ['J02.clear', 'J02.paraphrase', 'J02.incomplete', 'J02.V1', 'J02.V4'], 'a scenario id still takes all its runs');
+});
 await test('manual bank workflow forwards no_variants only when enabled', () => {
   const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');
   assert.match(wf, /^      no_variants:\n        description: [^\n]+\n        type: boolean\n        default: false$/m);
