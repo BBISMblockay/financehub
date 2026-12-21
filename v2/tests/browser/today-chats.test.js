@@ -29,7 +29,11 @@ const MUTATIONS = {
   // A past chat comes back as its text only (the old reload).
   textonly: ['/today-canvas.js', "    await answered(a, res, last.q);", "    a.phase = 'done'; a.res = res; render();"],
   // An approval stored with an old answer is offered again.
-  reoffer: ['/today-canvas.js', "    res.actions = [];\n    S.askConversationId = id;", "    S.askConversationId = id;"],
+  reoffer: ['/today-canvas.js', "    res.actions = [];\n    res.canvasNativeSkill", "    res.canvasNativeSkill"],
+  // A review the old answer offered opens again from history.
+  renative: ['/today-canvas.js', "    res.canvasNativeSkill = null;\n", ""],
+  // A turn saved from another device is overwritten by this tab's stale copy.
+  overwrite: ['/today-canvas.js', ".eq('id', id).eq('updated_at', have.updated_at)", ".eq('id', id)"],
   // New chat keeps the old conversation.
   samechat: ['/today-canvas.js', "    S.askConversationId = ASK() ? ASK().newConversationId() : null;", "    void 0;"],
 };
@@ -52,6 +56,9 @@ const CO = { id: '11111111-1111-1111-1111-111111111111', title: 'Acme', entity_k
 const OLD = '22222222-2222-4222-8222-222222222222';
 const OLD_REQ = '33333333-3333-4333-8333-333333333333';
 const SQL = 'select po_name, status, total_units, total_cost from v_po_open where OPENPOS';
+const REVIEW_CHAT = '66666666-6666-4666-8666-666666666666';
+const REVIEW_REQ = '77777777-7777-4777-8777-777777777777';
+const OTHER_REQ = '88888888-8888-4888-8888-888888888888';
 const BOARD = {
   answer: 'Five POs are open, $322 committed.',
   queries_run: [SQL], successful_query_indices: [0],
@@ -69,8 +76,12 @@ const BASE = () => ({
   silo_today_kept: [], silo_chat_saved_reports: [], report_email_schedules: [], supported_business_timezones: [],
   dashboards: [], dashboard_widgets: [],
   beacon_chats: [{ id: OLD, company_entity_id: CO.id, created_by: USER, title: 'Open purchase orders', archived_at: null,
-    turns: [{ q: 'show me open purchase orders', request_id: OLD_REQ, at: '2026-12-21T17:00:00Z' }], updated_at: new Date().toISOString() }],
-  silo_chat_responses: [{ request_id: OLD_REQ, company_entity_id: CO.id, created_by: USER, http_status: 200, response: BOARD }],
+    turns: [{ q: 'show me open purchase orders', request_id: OLD_REQ, at: '2026-12-21T17:00:00Z' }], updated_at: '2026-12-21T17:00:00.000001+00:00' },
+    { id: REVIEW_CHAT, company_entity_id: CO.id, created_by: USER, title: 'Draft a PO', archived_at: null,
+      turns: [{ q: 'draft a PO for BANK Vendor A', request_id: REVIEW_REQ, at: '2026-12-21T16:00:00Z' }], updated_at: '2026-12-21T16:00:00.000001+00:00' }],
+  silo_chat_responses: [{ request_id: OLD_REQ, company_entity_id: CO.id, created_by: USER, http_status: 200, response: BOARD },
+    { request_id: REVIEW_REQ, company_entity_id: CO.id, created_by: USER, http_status: 200,
+      response: { answer: 'Here is the PO.', queries_run: [], successful_query_indices: [], canvas_native_skill: { id: 'purchase_order_draft' } } }],
 });
 const RPC = {
   chat_run_readonly_query: (args) => (String(args.query || '').includes('OPENPOS')
@@ -118,6 +129,30 @@ const press = (page, sel) => page.evaluate((s) => document.querySelector(s).disp
     if (process.env.TODAY_CHATS_SHOTS) { await page.waitForTimeout(300); await page.screenshot({ path: require('path').join(process.env.TODAY_CHATS_SHOTS, 'chats-2.png') }); }
     R.ok('it is the current chat', await page.$eval(`[data-chat="${OLD}"]`, (e) => e.getAttribute('aria-current') === 'true'));
 
+    R.test('a turn saved from another device meanwhile is kept, not overwritten', async () => {});
+    await page.evaluate(({ OLD, OTHER_REQ }) => {
+      // A NEW object: the tab's cached copy must stay the stale one.
+      const list = window.__FIXTURE_TABLES__.beacon_chats;
+      const i = list.findIndex((c) => c.id === OLD);
+      const row = Object.assign({}, list[i], { updated_at: '2026-12-21T17:30:00.000001+00:00',
+        turns: list[i].turns.concat([{ q: 'asked on the phone', request_id: OTHER_REQ, at: '2026-12-21T17:30:00Z' }]) });
+      list[i] = row;
+      window.__FIXTURE_UPDATE_ONE__ = (table, patch, filters) => {
+        if (table !== 'beacon_chats') return undefined;
+        const at = filters.find((f) => f.op === 'eq' && f.col === 'updated_at');
+        if (at && at.val !== row.updated_at) return null;
+        Object.assign(row, patch, { updated_at: '2026-12-21T18:00:00.000001+00:00' });
+        return Object.assign({}, row);
+      };
+    }, { OLD, OTHER_REQ });
+    await page.fill('.tc-cmd input', 'and last week');
+    await page.keyboard.press('Enter');
+    await until(page, () => (window.__QUERIES__ || []).filter((q) => q.table === 'beacon_chats' && q._op === 'update').length >= 1
+      && window.__FIXTURE_TABLES__.beacon_chats[0].turns.some((t) => t.q === 'and last week'));
+    const kept = await page.evaluate((OLD) => window.__FIXTURE_TABLES__.beacon_chats.find((c) => c.id === OLD).turns.map((t) => t.q), OLD);
+    R.ok('the other device\'s turn is still there', kept.includes('asked on the phone'), JSON.stringify(kept));
+    R.ok('and this one is added after it', kept[kept.length - 1] === 'and last week' && kept.length === 3, JSON.stringify(kept));
+
     R.test('New chat starts a fresh conversation', async () => {});
     await press(page, '[data-new-chat]');
     await until(page, () => !document.querySelector('[data-ask="done"]'));
@@ -127,6 +162,14 @@ const press = (page, sel) => page.evaluate((s) => document.querySelector(s).disp
     const ids = await page.evaluate(() => (window.__QUERIES__ || []).filter((q) => q.table === 'beacon_chats' && q._op === 'insert').map((q) => q.rows.id));
     R.ok('a different chat id', ids[1] && ids[1] !== ids[0] && ids[1] !== '22222222-2222-4222-8222-222222222222', JSON.stringify(ids));
     if (process.env.TODAY_CHATS_SHOTS) await page.screenshot({ path: require('path').join(process.env.TODAY_CHATS_SHOTS, 'chats.png') });
+
+    R.test('a past chat that offered a review does not open it again', async () => {});
+    await press(page, `[data-chat="${REVIEW_CHAT}"]`);
+    await until(page, () => !!document.querySelector('[data-ask="done"]') && document.querySelector('[data-ask="done"]').textContent.includes('draft a PO'));
+    await page.waitForTimeout(200);
+    const done = await page.textContent('[data-ask="done"]');
+    R.ok('the stored answer is shown', done.includes('Here is the PO.'), done.slice(0, 200));
+    R.ok('no review is offered from history', !done.includes('review is ready') && !(await page.$('.tc-native-work')));
   } catch (e) {
     R.ok('suite ran without throwing', false, String(e && e.stack || e));
   } finally {

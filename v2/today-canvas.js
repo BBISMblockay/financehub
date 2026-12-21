@@ -3207,9 +3207,17 @@
         have = cur.data || null;
       }
     }
-    if (have) {
-      var turns = (Array.isArray(have.turns) ? have.turns : []).concat([turn]).slice(-CHAT_TURNS);
-      r = await S.db.from('beacon_chats').update({ turns: turns }).eq('id', id).select(CHAT_COLS).maybeSingle();
+    // Compare-and-set on updated_at: a turn written meanwhile from another
+    // tab or device is read back and kept, never overwritten.
+    for (var tries = 0; have && tries < 3; tries++) {
+      var prior = Array.isArray(have.turns) ? have.turns : [];
+      if (prior.some(function (t) { return t && t.request_id === turn.request_id; })) { r = { data: have, error: null }; break; }
+      var turns = prior.concat([turn]).slice(-CHAT_TURNS);
+      r = await S.db.from('beacon_chats').update({ turns: turns }).eq('id', id).eq('updated_at', have.updated_at)
+        .select(CHAT_COLS).maybeSingle();
+      if (r.error || r.data) break;
+      var fresh = await S.db.from('beacon_chats').select(CHAT_COLS).eq('id', id).maybeSingle();
+      have = fresh.data || null;
     }
     if (!r || r.error || !r.data || !S.company || S.company.id !== co) return;
     S.chats = [r.data].concat((S.chats || []).filter(function (c) { return c.id !== id; })).slice(0, CHATS_SHOWN);
@@ -3254,7 +3262,10 @@
       log.push({ role: 'user', content: t.q }, { role: 'assistant', content: String(got && got.ok ? got.answer : gone).slice(0, BEACON_REPLY_MAX) });
     });
     if (!res || !res.ok) res = { ok: true, answer: gone, queries: [], good: [], actions: [], reports: [], sources: [] };
+    // Nothing runnable comes back from history: no approval, no review, no draft.
     res.actions = [];
+    res.canvasNativeSkill = null;
+    res.trackerDraft = null;
     S.askConversationId = id;
     S.askLog = log;
     var a = { q: last.q, phase: 'reading', res: null, rows: null, rowsError: null, plan: null, lit: [], at: Date.now(),
