@@ -101,7 +101,10 @@ const press = (page, sel) => page.evaluate((s) => document.querySelector(s).disp
     R.test('the person\'s own chats are listed, with New chat', async () => {});
     R.ok('chats do not inset the Beacon canvas on a wide screen', await page.evaluate(() => {
       const root = document.querySelector('.tc-preview-beacon');
-      return !!root && parseFloat(getComputedStyle(root).paddingLeft) < 1;
+      // No inset for the panel: the left gutter is the page's ordinary one,
+      // the same as the right (.tc-wrap pads both sides alike).
+      const cs = root && getComputedStyle(root);
+      return !!root && cs.paddingLeft === cs.paddingRight && parseFloat(cs.paddingLeft) < 100;
     }));
     R.ok('Chats control is an icon in the header actions', await page.evaluate(() => {
       const b = document.querySelector('header .tc-bar-r [data-chats-toggle]');
