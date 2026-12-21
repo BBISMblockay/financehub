@@ -1,4 +1,4 @@
--- ── Meta product-grain spend (20261221030000) ──
+-- ── Meta product-grain spend (20261221050000) ──
 -- Reads catalogs only: a plain table reference resolves at PLAN time and would
 -- abort this file between a merge and its apply.
 --
@@ -13,7 +13,7 @@
 select
   case
     when to_regclass('public.meta_product_performance_daily') is null
-      then 'MISSING: meta_product_performance_daily (20261221030000 not applied)'
+      then 'MISSING: meta_product_performance_daily (20261221050000 not applied)'
     when not exists (select 1 from pg_class
                       where oid = 'public.meta_product_performance_daily'::regclass and relrowsecurity)
       then 'CRITICAL: meta_product_performance_daily has RLS OFF -- every workspace reads every other workspace''s product spend'
@@ -36,7 +36,7 @@ select
 select
   case
     when to_regclass('public.meta_product_performance_v') is null
-      then 'MISSING: meta_product_performance_v (20261221030000 not applied)'
+      then 'MISSING: meta_product_performance_v (20261221050000 not applied)'
     when not exists (
       select 1 from pg_class c
        where c.oid = 'public.meta_product_performance_v'::regclass
@@ -52,7 +52,7 @@ select
     when not exists (
       select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'public' and p.proname = 'meta_product_spend')
-      then 'MISSING: meta_product_spend() (20261221030000 not applied)'
+      then 'MISSING: meta_product_spend() (20261221050000 not applied)'
     when exists (
       select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
        where n.nspname = 'public' and p.proname = 'meta_product_spend' and p.prosecdef)

@@ -1,4 +1,4 @@
-## Meta product-grain spend (20261221030000)
+## Meta product-grain spend (20261221050000)
 
 - `meta_product_performance_daily`: one row per campaign × product × day, written by the nightly ad sync.
   `product_ref` is Meta's `product_id` verbatim (`"<shopify variant id>, <title>"`); `product_variant_id`

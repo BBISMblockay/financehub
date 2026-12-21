@@ -1,4 +1,4 @@
-// Meta product-grain spend (20261221030000) against a REAL PostgreSQL
+// Meta product-grain spend (20261221050000) against a REAL PostgreSQL
 // (PGlite), as authenticated users -- not a mock, not the service role.
 //
 // What it proves:
@@ -79,7 +79,7 @@ await db.exec(`
 `);
 await db.exec(await read('supabase/migrations/20260616060000_stamp_company_entity_id_on_insert.sql'));
 
-let sql = await read('supabase/migrations/20261221030000_meta_product_performance.sql');
+let sql = await read('supabase/migrations/20261221050000_meta_product_performance.sql');
 const swap = (from, to) => {
   assert.ok(sql.includes(from), `mutation anchor missing: ${from.slice(0, 60)}`);
   sql = sql.replace(from, to);

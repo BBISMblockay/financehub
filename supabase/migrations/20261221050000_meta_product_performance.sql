@@ -1,4 +1,4 @@
--- 20261221030000 -- Meta spend at PRODUCT grain, and the product's real sales beside it.
+-- 20261221050000 -- Meta spend at PRODUCT grain, and the product's real sales beside it.
 --
 -- Asked for 2026-12-21: "in Meta you can see which individual products our
 -- PLA/catalog ads are pushing (breakdowns=product_id) ... we want to tie that
