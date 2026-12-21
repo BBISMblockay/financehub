@@ -4905,6 +4905,23 @@
     svg.appendChild(p);
     return svg;
   }
+  function workflowsToggleIcon() {
+    var svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'tc-workflows-ico');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '2');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    [['M12 2 2 7l10 5 10-5-10-5z'], ['M2 13l10 5 10-5'], ['M2 17l10 5 10-5']].forEach(function (d) {
+      var p = document.createElementNS(NS, 'path');
+      p.setAttribute('d', d[0]);
+      svg.appendChild(p);
+    });
+    return svg;
+  }
 
   function shell(root) {
     root.textContent = '';
@@ -5004,7 +5021,7 @@
       mapOpen.setAttribute('aria-expanded', 'false');
       mapOpen.title = 'Business map';
       mapOpen.appendChild(miniRing(false));
-      right.appendChild(mapOpen);
+      right.insertBefore(mapOpen, br);
     }
     var chatsTog = null;
     if (S.preview) {
@@ -5019,10 +5036,13 @@
       chatsTog.appendChild(chatsToggleIcon());
       chatsTog.addEventListener('click', function () { S.chatsOpen = !S.chatsOpen; renderChats(); });
       right.appendChild(chatsTog);
-      var workflows = el('button', 'tc-workflows-open', 'Workflows');
+      var workflows = el('button', 'tc-workflows-open');
       workflows.type = 'button';
+      workflows.setAttribute('aria-label', 'Workflows');
+      workflows.title = 'Workflows';
       workflows.setAttribute('aria-haspopup', 'dialog');
       workflows.setAttribute('aria-controls', 'tc-workflows-dialog');
+      workflows.appendChild(workflowsToggleIcon());
       right.appendChild(workflows);
       var wd = el('dialog', 'tc-map-dialog tc-workflows-dialog');
       wd.id = 'tc-workflows-dialog';
