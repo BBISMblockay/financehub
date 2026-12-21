@@ -128,7 +128,12 @@
     if (!out.length) return null;
     var order = { kpi: 0, line: 1, bars: 1, table: 2 };
     out.sort(function (a, b) { return order[a.kind] - order[b.kind]; });
-    return { title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0, 80) : 'Dashboard', tiles: out };
+    var next = (Array.isArray(raw.next) ? raw.next : []).filter(function (n) {
+      return n && typeof n.label === 'string' && n.label.trim() && typeof n.ask === 'string' && n.ask.trim();
+    }).slice(0, 4).map(function (n) { return { label: n.label.trim().slice(0, 40), ask: n.ask.trim().slice(0, 300) }; });
+    var model = { title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0, 80) : 'Dashboard', tiles: out };
+    if (next.length) model.next = next;
+    return model;
   }
 
   /* Ask, exactly as Ask SILO asks. history is [{role, content}] of this

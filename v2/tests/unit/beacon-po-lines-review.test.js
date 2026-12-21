@@ -74,7 +74,8 @@ test('line costs: the PO is found by its number, the named SKU is filled in, and
   assert.equal(inputFor(root, 'New cost for SKU-A').value, '4.2');
   assert.equal(inputFor(root, 'New cost for SKU-B').value, '');
   assert.ok(root.all().some((n) => n.textContent === 'Not on this PO: sku-q'), 'a SKU the PO lacks is named');
-  const save = button(root, 'Save costs');
+  const save = button(root, 'Save 1 line');
+  assert.ok(save, 'the press says how many lines it saves');
   assert.equal(save.disabled, false);
   save.fire('click'); await tick();
   assert.deepEqual(calls, [['beacon_save_po_line_costs', { p_po: PO, p_lines: [{ id: L1, from: 4, to: 4.2 }] }]]);
@@ -105,7 +106,8 @@ test('quantities: whole numbers only, only changed lines sent, then PO Builder\'
   mountPoLines(root, { db, companyId: 'co' }, { poName: 'PO-1', lines: { 'SKU-A': '200' } }, 'qty');
   await tick();
   assert.equal(inputFor(root, 'New quantity for SKU-A').value, '200');
-  button(root, 'Save quantities').fire('click'); await tick(10);
+  assert.ok(root.all().some((n) => n.textContent === 'Units 30 → 210'), 'the change to the PO is spelled out: ' + root.all().filter((n) => n.className === 'tc-review-effect-item').map((n) => n.textContent).join(' | '));
+  button(root, 'Save 1 line').fire('click'); await tick(10);
   assert.deepEqual(calls, [['beacon_save_po_line_qty', { p_po: PO, p_lines: [{ id: L1, from: 20, to: 200 }] }]]);
   assert.deepEqual(synced.map((o) => [o.po.id, o.companyId, o.create]), [[PO, 'co', false]]);
   assert.ok(!root.all().some((n) => /Pipeline not updated/.test(n.textContent)), 'the sync was reported as failed');
@@ -120,7 +122,7 @@ test('receiving: one shipment is the one; units the person named are filled in a
   const root = fakeDocument().createElement('div');
   mountPoLines(root, { db, companyId: 'co' }, { poName: 'PO-1', date: '2026-12-21', lines: { 'SKU-A': '18' } }, 'receive');
   await tick(10);
-  button(root, 'Receive').fire('click'); await tick();
+  button(root, 'Receive 18 units').fire('click'); await tick();
   assert.deepEqual(calls, [['beacon_receive_shipment', { p_shipment: S1, p_from_status: 'In Transit', p_from_received: null,
     p_received: '2026-12-21', p_lines: [{ po_line_id: L1, held: false, from: null, to: 18 }] }]]);
 });

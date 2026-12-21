@@ -68,9 +68,12 @@ on:
       - 'scripts/tests/beacon-last-page-actions-database.test.mjs'
       - 'supabase/migrations/20261221030000_beacon_po_line_qty.sql'
       - 'scripts/tests/beacon-po-line-qty-database.test.mjs'
+      - 'supabase/migrations/20261221040000_beacon_chats.sql'
+      - 'scripts/tests/beacon-chats-database.test.mjs'
       - 'v2/beacon-po-lines-review.mjs'
       - 'v2/beacon-payment-approve.mjs'
       - 'v2/beacon-work-review.mjs'
+      - 'v2/beacon-review-card.mjs'
       - 'v2/beacon-record-edit.mjs'
       - 'v2/beacon-record-create.mjs'
       - 'v2/beacon-reviewed-fields.mjs'
@@ -453,6 +456,17 @@ jobs:
           for m in nocompare noretail noswitch nowhole; do
             out=$(BEACON_QTY_MUTATION="$m" node scripts/tests/beacon-po-line-qty-database.test.mjs 2>&1) && {
               echo "::error::mutation $m did not fail the PO line quantity suite"; exit 1; }
+            if printf '%s' "$out" | grep -q "is stale"; then echo "::error::mutation $m is stale"; exit 1; fi
+          done
+      # A person's own canvas chats (20261221040000).
+      - name: Canvas chats (database), and their guards removed must break them
+        run: |
+          set -u
+          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
+          node scripts/tests/beacon-chats-database.test.mjs
+          for m in readall nobound; do
+            out=$(BEACON_CHATS_MUTATION="$m" node scripts/tests/beacon-chats-database.test.mjs 2>&1) && {
+              echo "::error::mutation $m did not fail the canvas chats suite"; exit 1; }
             if printf '%s' "$out" | grep -q "is stale"; then echo "::error::mutation $m is stale"; exit 1; fi
           done
       - name: Beacon edit review database suite, and its guards removed must break it

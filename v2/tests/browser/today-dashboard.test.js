@@ -124,7 +124,7 @@ const DASH_ANSWER = {
     tile(1, 'kpi', 'Net sales · 7d', { value: 'net_sales', compare: 'net_sales_ly', format: 'money' }),
     tile(2, 'kpi', 'MER · 7d', { value: 'mer', compare: 'mer_prior', format: 'ratio' }),
     tile(3, 'kpi', 'POs past ship date', { value: 'late_pos', format: 'number' }),
-  ] },
+  ], next: [{ label: 'Chase late POs', ask: 'Draft a nudge to the factories with late POs' }, { label: 'Add margin', ask: 'Add gross margin to this board' }, { label: '', ask: 'blank label is dropped' }] },
 };
 const PROBE_ANSWER = {
   answer: 'Inventory on hand by type.',
@@ -164,15 +164,18 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
     await until(page, () => !!document.querySelector('[data-ask="done"] [data-canvas-tiles] [data-tile="bars"] rect'));
 
     if (process.env.TODAY_DASHBOARD_SHOTS) { await page.waitForTimeout(400); await page.screenshot({ path: require('path').join(process.env.TODAY_DASHBOARD_SHOTS, 'dashboard.png') }); }
-    R.test('a dashboard answer is drawn as tiles beside the answer: KPI row, chart, table', async () => {});
+    R.test('a dashboard answer is drawn as a board under its headline: KPI row, chart, table', async () => {});
     R.eq(await text(page, '[data-ask] .tc-ask-heading'), 'Business this week', 'the dashboard names itself');
     const kinds = await page.$$eval('[data-canvas-tiles] [data-tile]', (es) => es.map((e) => e.getAttribute('data-tile')));
     R.eq(JSON.stringify(kinds), JSON.stringify(['kpi', 'kpi', 'kpi', 'bars', 'table']), 'KPIs, then the chart, then the table');
+    R.eq(JSON.stringify(await page.$$eval('[data-board-next]', (es) => es.map((e) => e.textContent.trim()))), JSON.stringify(['Chase late POs', 'Add margin']),
+      'what to do from the board follows it, the first one leading');
+    R.ok('the board\'s words never explain its buttons', !/button/i.test(await text(page, '[data-ask] .tc-beacon-answer')));
     R.ok('the KPIs share one row', await page.$$eval('[data-tile="kpi"]', (es) => new Set(es.map((e) => Math.round(e.getBoundingClientRect().top))).size === 1));
-    R.ok('the tiles sit beside the answer, not under it', await page.evaluate(() => {
-      const main = document.querySelector('[data-ask] > .tc-answer-main').getBoundingClientRect();
+    R.ok('the board runs full width under what stands out (signed-off mockup 2026-12-21)', await page.evaluate(() => {
+      const words = document.querySelector('[data-ask] .tc-beacon-answer').getBoundingClientRect();
       const tiles = document.querySelector('[data-canvas-tiles]').getBoundingClientRect();
-      return main.right <= tiles.left + 1 && main.top < tiles.bottom && tiles.top < main.bottom;
+      return tiles.top >= words.bottom - 1 && tiles.width > words.width;
     }));
     R.ok('nothing is wider than its sheet', await page.evaluate(() => {
       const sheet = document.querySelector('[data-ask] .tc-sheet--ask').getBoundingClientRect();
