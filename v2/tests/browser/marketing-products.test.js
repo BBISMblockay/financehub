@@ -114,11 +114,36 @@ const R = createReporter('marketing-products');
     await page.close();
 
     // ── 4 ───────────────────────────────────────────────────────────────────
-    page = await suite.open('/v2/marketing-overview.html', base, { rpc: { meta_product_spend: () => [] }, ready });
+    // Rows exist for this workspace, just not in this window: that IS "no
+    // catalog ads ran in this window".
+    page = await suite.open('/v2/marketing-overview.html', Object.assign({}, base, {
+      meta_product_performance_daily: [
+        { id:'p-old', company_entity_id:'test-company', day_date:'2026-01-01', campaign_id:'campaign-1', product_ref:'1, Older', spend:10 },
+      ],
+    }), { rpc: { meta_product_spend: () => [] }, ready });
     await openProducts(page);
     const empty = await page.$eval('#productBody', (n) => n.innerText.replace(/\s+/g, ' ').trim());
     R.ok('no catalog ads reads as no catalog ads, not as a failure',
       /No catalog or product ads/i.test(empty), empty);
+    await page.close();
+
+    // ── 5 ───────────────────────────────────────────────────────────────────
+    // The migration is in, so the RPC answers, but the sync has not run once:
+    // the workspace has no product row in ANY window. Saying "no catalog ads
+    // ran" of that is false, and it is what Blake saw on the day it shipped.
+    page = await suite.open('/v2/marketing-overview.html', Object.assign({}, base, {
+      meta_product_performance_daily: [],
+    }), { rpc: { meta_product_spend: () => [] }, ready });
+    await openProducts(page);
+    const unsynced = await page.$eval('#productBody', (n) => n.innerText.replace(/\s+/g, ' ').trim());
+    R.ok('a workspace the sync has not reached is told that, not told it ran no ads',
+      /has not synced yet/i.test(unsynced), unsynced);
+    R.ok('and it is not mistaken for a missing migration',
+      !/not available for this workspace/i.test(unsynced), unsynced);
+    // The count is asked only when there is nothing to show.
+    const counted = await page.evaluate(() => window.__QUERIES__
+      .filter((q) => q.table === 'meta_product_performance_daily' && q.head).length);
+    R.eq(counted, 1, 'the head count is taken once, and only on an empty window');
     await page.close();
   } catch (err) {
     R.ok('marketing products suite ran', false, err.message.split('\n')[0]);
