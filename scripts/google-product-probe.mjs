@@ -178,7 +178,7 @@ if (prod) {
   };
   const route = {};
   const products = new Set();
-  const unmatched = [];
+  const unmatched = new Map();
   for (const r of prod) {
     const id = r.segments?.productItemId;
     if (!id) continue;
@@ -187,18 +187,29 @@ if (prod) {
     route[k] ??= { spend: 0, ids: new Set() };
     route[k].spend += money(r);
     route[k].ids.add(id);
-    if (got.key) products.add(got.key);
-    else unmatched.push({ id, title: r.segments?.productTitle, camp: r.campaign?.name, spend: money(r) });
+    if (got.key) { products.add(got.key); continue; }
+    // Aggregate per ID, not per row: the query is campaign x item x day, so one
+    // id arrives many times. Ranking the ROWS would let a single $100 day
+    // outrank an id with $20 on ten days, and let one id fill several slots.
+    const u = unmatched.get(id) ?? { id, title: r.segments?.productTitle, campaigns: new Set(), spend: 0, rows: 0 };
+    u.spend += money(r);
+    u.rows += 1;
+    u.campaigns.add(r.campaign?.name ?? '?');
+    if (!u.title && r.segments?.productTitle) u.title = r.segments.productTitle;
+    unmatched.set(id, u);
   }
   console.log('ROUTE (how each shape resolves, with its money)', JSON.stringify(Object.fromEntries(
     Object.entries(route).map(([k, v]) => [k, { spend: Number(v.spend.toFixed(2)), distinct_ids: v.ids.size }]),
   ), null, 2));
   console.log('DISTINCT PRODUCTS a Products tab would list:', products.size);
-  const unmatchedSpend = unmatched.reduce((a, u) => a + u.spend, 0);
-  console.log(`UNMATCHED: ${new Set(unmatched.map((u) => u.id)).size} ids, $${unmatchedSpend.toFixed(2)}`);
+  const unmatchedRows = [...unmatched.values()];
+  const unmatchedSpend = unmatchedRows.reduce((a, u) => a + u.spend, 0);
+  console.log(`UNMATCHED: ${unmatched.size} ids, $${unmatchedSpend.toFixed(2)}`);
   console.log('UNMATCHED TOP 12 BY SPEND', JSON.stringify(
-    unmatched.sort((a, b) => b.spend - a.spend).slice(0, 12)
-      .map((u) => ({ ...u, spend: u.spend.toFixed(2) })), null, 2));
+    unmatchedRows.sort((a, b) => b.spend - a.spend).slice(0, 12).map((u) => ({
+      id: u.id, title: u.title ?? null, rows: u.rows,
+      campaigns: [...u.campaigns].slice(0, 3), spend: u.spend.toFixed(2),
+    })), null, 2));
 }
 
 // 4. Is product_item_id available straight off campaign? (a cheaper shape if
