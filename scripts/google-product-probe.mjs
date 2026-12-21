@@ -225,10 +225,12 @@ if (prod) {
     perProduct.set(got.key, row);
   }
   const top = [...perProduct.values()].sort((a, b) => b.spend - a.spend).slice(0, 25);
-  const titles = await catalogue('shopify_product_id', top.map((t) => t.product_id));
+  // Titles come from pMap, which was already read above. No second query: an
+  // optional lookup made after the findings are computed can only ever throw
+  // them away, which is the fault this change exists to remove.
   console.log('TOP 25 PRODUCTS BY GOOGLE SPEND', JSON.stringify(top.map((t) => ({
     product_id: t.product_id,
-    title: titles?.get(t.product_id)?.product_title ?? null,
+    title: pMap?.get(t.product_id)?.product_title ?? null,
     google_spend: Number(t.spend.toFixed(2)),
     google_claim: Number(t.claim.toFixed(2)),
     google_conversions: Number(t.conv.toFixed(2)),
