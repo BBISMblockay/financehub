@@ -1146,14 +1146,15 @@ table.bcn-table.tc-tile-table th.tc-n, table.bcn-table.tc-tile-table td.tc-n { t
 .tc-board-next { margin-top: 16px; flex-wrap: wrap; }
 .tc-board-keep { margin-top: 8px; flex-wrap: wrap; opacity: .9; }
 
-/* Chats: New chat and this person's own past chats. A column beside the
-   canvas on a wide screen; a panel from the "Chats" button otherwise. */
+/* Chats: New chat and this person's own past chats. Slide over the canvas from
+   the Chats control — the main column never gets a permanent inset. */
 .tc-chats { display: none; }
+.tc-preview-beacon { position: relative; }
 .tc-preview-beacon .tc-chats {
   display: flex; flex-direction: column; gap: 4px; box-sizing: border-box;
-  position: fixed; z-index: 40; top: 64px; bottom: 12px; left: 12px; width: 248px; padding: 12px 10px;
+  position: absolute; z-index: 40; top: 0; bottom: 0; left: 0; width: min(248px, 88vw); padding: 12px 10px;
   background: var(--bcn-surface); border: 1px solid var(--bcn-border); border-radius: 12px; box-shadow: var(--bcn-shadow);
-  transform: translateX(-120%); transition: transform .18s ease; visibility: hidden;
+  transform: translateX(calc(-100% - 12px)); transition: transform .18s ease; visibility: hidden;
 }
 .tc-preview-beacon.tc-chats-open .tc-chats { transform: none; visibility: visible; }
 .tc-chats-new { width: 100%; justify-content: center; margin-bottom: 8px; }
@@ -1169,11 +1170,3 @@ table.bcn-table.tc-tile-table th.tc-n, table.bcn-table.tc-tile-table td.tc-n { t
 .tc-chat small { color: var(--bcn-ink-3); font-size: 11.5px; }
 .tc-chats-none { color: var(--bcn-ink-3); font-size: 12.5px; padding: 8px; margin: 0; }
 .tc-chats-toggle { margin-top: 4px; }
-@media (min-width: 1360px) {
-  .tc-preview-beacon.tc-has-chats { padding-left: 264px; }
-  .tc-preview-beacon .tc-chats {
-    position: absolute; top: 56px; bottom: auto; left: 0; max-height: calc(100vh - 140px);
-    transform: none; visibility: visible; box-shadow: none; transition: none;
-  }
-  .tc-preview-beacon .tc-chats-toggle { display: none; }
-}
