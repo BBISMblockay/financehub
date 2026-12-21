@@ -3415,22 +3415,6 @@ jobs:
             echo "$m failed the suite, as it must"
           done
 
-      # Meta spend at product grain, and the product's own sales beside it.
-      # The mutations defend the view's security_invoker, the unmatched tile
-      # cards keeping their spend, the sales window at both ends, and the
-      # de-duplicated catalogue join that keeps one variant from multiplying
-      # a product's spend.
-      - name: Execute Meta product-grain spend regressions
-        run: |
-          node scripts/tests/meta-product-spend-database.test.mjs
-          for m in view-definer drop-unmatched sales-ignore-window catalog-plain-join; do
-            if META_PRODUCT_DB_MUTATION="$m" node scripts/tests/meta-product-spend-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
-              exit 1
-            fi
-            echo "$m failed the suite, as it must"
-          done
-
 
   finance-database-3:
     name: Finance database regressions (3/4)
@@ -4023,6 +4007,22 @@ jobs:
       # recording migration lands the catalog where production is -- twice.
       - name: Execute report catalog cleanup regressions
         run: node scripts/tests/report-catalog-cleanup-database.test.mjs
+
+      # Meta spend at product grain, and the product's own sales beside it.
+      # The mutations defend the view's security_invoker, the unmatched tile
+      # cards keeping their spend, the sales window at both ends, and the
+      # de-duplicated catalogue join that keeps one variant from multiplying
+      # a product's spend.
+      - name: Execute Meta product-grain spend regressions
+        run: |
+          node scripts/tests/meta-product-spend-database.test.mjs
+          for m in view-definer drop-unmatched sales-ignore-window catalog-plain-join; do
+            if META_PRODUCT_DB_MUTATION="$m" node scripts/tests/meta-product-spend-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
 
   suite-board-database:
     name: Board regressions
