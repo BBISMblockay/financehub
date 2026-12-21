@@ -167,14 +167,20 @@ if (prod) {
   console.log(`CATALOGUE: productIds asked ${productIds.length} → matched ${pMap ? pMap.size : 'n/a'}`);
   console.log(`CATALOGUE: variantIds asked ${variantIds.length} → matched ${vMap ? vMap.size : 'n/a'}`);
 
-  // What a build would actually key on, and what it would lose.
+  // What a build would actually key on, and what it would lose. The matched
+  // catalogue row is carried out with the key: an id matched through the
+  // VARIANT map resolves to a product id that was never asked of pMap, so
+  // reading the title from pMap alone would print null for it.
   const resolve = (id) => {
     const q = parse(id);
-    if (q.productId && pMap?.has(q.productId)) return { how: 'product_id', key: q.productId };
-    if (q.variantId && vMap?.has(q.variantId)) {
-      return { how: 'variant_id', key: vMap.get(q.variantId).shopify_product_id };
+    if (q.productId && pMap?.has(q.productId)) {
+      return { how: 'product_id', key: q.productId, row: pMap.get(q.productId) };
     }
-    return { how: 'unmatched', key: null };
+    if (q.variantId && vMap?.has(q.variantId)) {
+      const row = vMap.get(q.variantId);
+      return { how: 'variant_id', key: row.shopify_product_id, row };
+    }
+    return { how: 'unmatched', key: null, row: null };
   };
   const route = {};
   const products = new Set();
@@ -215,7 +221,8 @@ if (prod) {
     if (!id) continue;
     const got = resolve(id);
     if (!got.key) continue;
-    const row = perProduct.get(got.key) ?? { product_id: got.key, spend: 0, clicks: 0, impressions: 0, feedItems: new Set(), claim: 0, conv: 0 };
+    const row = perProduct.get(got.key) ?? { product_id: got.key, title: got.row?.product_title ?? null, spend: 0, clicks: 0, impressions: 0, feedItems: new Set(), claim: 0, conv: 0 };
+    if (!row.title && got.row?.product_title) row.title = got.row.product_title;
     row.spend += money(r);
     row.clicks += Number(r.metrics?.clicks ?? 0);
     row.impressions += Number(r.metrics?.impressions ?? 0);
@@ -225,12 +232,12 @@ if (prod) {
     perProduct.set(got.key, row);
   }
   const top = [...perProduct.values()].sort((a, b) => b.spend - a.spend).slice(0, 25);
-  // Titles come from pMap, which was already read above. No second query: an
-  // optional lookup made after the findings are computed can only ever throw
-  // them away, which is the fault this change exists to remove.
+  // Titles come from the catalogue row resolve() already matched. No second
+  // query: an optional lookup made after the findings are computed can only
+  // ever throw them away, which is the fault this change exists to remove.
   console.log('TOP 25 PRODUCTS BY GOOGLE SPEND', JSON.stringify(top.map((t) => ({
     product_id: t.product_id,
-    title: pMap?.get(t.product_id)?.product_title ?? null,
+    title: t.title,
     google_spend: Number(t.spend.toFixed(2)),
     google_claim: Number(t.claim.toFixed(2)),
     google_conversions: Number(t.conv.toFixed(2)),
