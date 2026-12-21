@@ -159,6 +159,8 @@ const MUTATIONS = {
   // The logo read for any workspace, not the one being shown.
   logoother: ['/today-canvas.js', ".select('logo_url').eq('company_entity_id', S.company.id).maybeSingle()", ".select('logo_url').limit(1).maybeSingle()"],
   // A typed question sent off to the Ask SILO page instead of answered here.
+  // The canvas's back press spans both columns, so the story starts below its evidence (Blake 2026-12-21: "canvas ratios a bit odd").
+  storyunder: ['/today-canvas.css', '.tc-preview-beacon .tc-focus-story .tc-beacon-story-back { grid-column: 1;', '.tc-preview-beacon .tc-focus-story .tc-beacon-story-back { grid-column: 1 / -1;'],
   cmdleave: ['/today-canvas.js', "if (v) { input.value = ''; input.blur(); submitCanvasQuestion(v); }", "if (v) { window.location.href = '/v2/silo-chat.html?q=' + encodeURIComponent(v); }"],
 };
 const MUT = process.env.TODAY_CANVAS_MUTATION || '';
@@ -945,6 +947,22 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
       { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: MATCH51 } });
     R.eq(await text(many, '.tc-match-act button'), 'Confirm the first 50', 'a press that links 50 of 51 never says "all"');
     await many.close();
+
+    // ── the canvas: a story opened from the list keeps its words beside its evidence
+    R.test('canvas: a story opened from the attention list starts at the top, beside its picture', async () => {});
+    const cv = await suite.open('/v2/today.html?canvas=beacon', TABLES,
+      { cachedCompany: CO, ready: READY, rpc: { chat_run_readonly_query: ANSWERS }, edge: EDGE });
+    await cv.setViewportSize({ width: 1278, height: 637 });
+    await cv.click('text=Online sales are 20% behind');
+    await cv.waitForSelector('.tc-focus-story .tc-sheet--story');
+    await cv.waitForTimeout(300);
+    const lay = await cv.evaluate(() => {
+      const b = (s) => document.querySelector(s).getBoundingClientRect();
+      return { back: b('.tc-beacon-story-back'), head: b('.tc-focus-story .tc-headline'), sheet: b('.tc-focus-story .tc-sheet--story') };
+    });
+    R.ok('the back press is level with the top of the picture', Math.abs(lay.back.top - lay.sheet.top) <= 2, JSON.stringify(lay));
+    R.ok('the headline sits beside the picture, not under it', lay.head.top < lay.sheet.bottom && lay.head.right <= lay.sheet.left, JSON.stringify(lay));
+    await cv.close();
   } catch (err) {
     R.ok('suite ran without throwing', false, err && err.stack);
   } finally {

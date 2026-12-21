@@ -1012,7 +1012,9 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
   width: fit-content; padding: 12px 5px; color: var(--bcn-accent); cursor: pointer;
   font: 650 13px/1.4 var(--bcn-font);
 }
-.tc-preview-beacon .tc-focus-story .tc-beacon-story-back { grid-column: 1 / -1; justify-self: start; margin-bottom: 4px; }
+/* The back press sits over the words, in their column: across both columns it
+   would have to start below the evidence, pushing the story down the page. */
+.tc-preview-beacon .tc-focus-story .tc-beacon-story-back { grid-column: 1; justify-self: start; margin-bottom: 4px; }
 .tc-preview-beacon .tc-focus-story > .tc-sheet--story { align-self: start; min-height: 0; height: auto; }
 @media (max-width: 760px) {
   .tc-preview-beacon.tc-beacon-at-home .tc-bottom { padding-top: 12px; }
