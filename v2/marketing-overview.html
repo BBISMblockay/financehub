@@ -650,7 +650,11 @@
       // A window with no catalog ads and a workspace the sync has not reached
       // yet give the SAME empty answer, and saying "no catalog ads ran" of the
       // second one is simply false. One head count, taken only when there is
-      // nothing to show, tells them apart.
+      // nothing to show, tells them apart -- but it can only PROVE the first:
+      // a row in another window means ads ran and were synced. Zero rows
+      // anywhere proves nothing, because the product sync upserts zero rows
+      // for an account with no catalog ads at all and can also fail soft, so
+      // that branch must not assert whether a sync has run.
       if (!rows.length){
         try {
           const { count, error: cErr } = await scopeQ(sb.from('meta_product_performance_daily')
@@ -1214,7 +1218,7 @@
     if (!_products.length){
       body.innerHTML = '<tr><td class="mo-empty" colspan="6">'
         + (_productsEver === false
-          ? 'Product spend has not synced yet. It arrives with the next ad sync.'
+          ? 'No product-level spend recorded for this workspace.'
           : 'No catalog or product ads ran in this window.')
         + '</td></tr>';
       el('prodMeta').textContent = '';
