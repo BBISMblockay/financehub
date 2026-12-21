@@ -103,6 +103,7 @@ const press = (page, sel) => page.evaluate((s) => document.querySelector(s).disp
       const root = document.querySelector('.tc-preview-beacon');
       return !!root && parseFloat(getComputedStyle(root).paddingLeft) < 1;
     }));
+    R.ok('Chats control sits in the header actions', await page.$('header .tc-bar-r [data-chats-toggle]') !== null);
     R.ok('New chat is there', await page.$('[data-new-chat]') !== null);
     R.eq(await page.$eval('[data-chat]', (e) => e.querySelector('.tc-chat-title').textContent), 'Open purchase orders', 'the past chat by its title');
 
