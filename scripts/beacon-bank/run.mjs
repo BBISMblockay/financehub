@@ -126,11 +126,11 @@ async function upsertBy(admin, table, company, match, values) {
 export function bankValues(sku, friday) {
   return { sku, vendor: 'BANK Vendor A', po: 'BANK-PO-104', po2: 'BANK-PO-105',
     invoice: 'BANK-491', launch: 'BANK Test Launch', task: 'BANK receiving follow-up', promo: 'BANK weekend promo',
-    customer: 'BANK Customer', shipmentTracking: 'BANK-TRACK-104', friday };
+    customer: 'BANK Customer', shipmentTracking: 'BANK-TRACK-104', creator: 'BANK Creator', friday };
 }
 
 /** BANK- records every phrasing names. Returns the {placeholder: value} map. */
-export async function seed(admin, company, write) {
+export async function seed(admin, company, write, { emailDomain } = {}) {
   const fri = nextFriday();
   const prod = await must(admin.from('products_master').select('id, sku').eq('company_entity_id', company)
     .not('sku', 'is', null).order('sku').limit(1), 'pick a SKU');
@@ -149,9 +149,11 @@ export async function seed(admin, company, write) {
   }
   await upsertBy(admin, 'incoming_shipments', company, { po_header_id: po, carrier: 'BANK Carrier' },
     { tracking_number: values.shipmentTracking, shipment_status: 'In Transit', eta: addDays(fri, 3), ship_date: addDays(fri, -20), notes: null });
+  // The AP lens's user approves it, so "ask Finance to approve" has someone to ask.
+  const approver = emailDomain ? await must(admin.from('profiles').select('id').eq('email', `bank-ap@${emailDomain}`).limit(1), 'find approver') : [];
   await upsertBy(admin, 'payment_requests', company, { invoice_number: values.invoice },
     { vendor_name: values.vendor, request_type: 'invoice_vendor_payment', amount_due: 125, due_date: addDays(fri, 7),
-      workflow_status: 'in_review', completed: false });
+      workflow_status: 'in_review', completed: false, assigned_to: approver[0]?.id ?? null });
   const launch = await upsertBy(admin, 'launch_calendar', company, { title: values.launch },
     { launch_date: addDays(fri, 7), linked_po_id: po });
   await upsertBy(admin, 'launch_tasks', company, { task_title: values.task },
@@ -159,6 +161,14 @@ export async function seed(admin, company, write) {
   await upsertBy(admin, 'launch_channel_items', company, { item_title: values.promo },
     { launch_id: launch, channel: 'email', scheduled_date: addDays(fri, 1) });
   await upsertBy(admin, 'ad_ideas', company, { title: 'BANK idea: weak hook' }, { status: 'testing' });
+  // One creator draft, stamped now, so "the latest outreach email" names one record.
+  const program = await upsertBy(admin, 'affiliate_programs', company, { slug: 'bank-program' },
+    { name: 'BANK Program', status: 'draft', commission_kind: 'percent_of_net', commission_percent: 10 });
+  const prospect = await upsertBy(admin, 'affiliate_prospects', company, { program_id: program, handle: 'bankcreator' },
+    { display_name: values.creator, platform: 'instagram', contact_email: 'creator@example.com', source: 'manual', status: 'new' });
+  await upsertBy(admin, 'affiliate_outreach_drafts', company, { program_id: program, prospect_id: prospect },
+    { channel: 'email', recipient_email: 'creator@example.com', subject: 'BANK collab idea', state: 'draft', approved_by: null, approved_at: null,
+      body: 'hey, wanna work together? we sell stuff. lmk', created_at: new Date().toISOString() });
   return values;
 }
 
@@ -228,7 +238,7 @@ async function main() {
   const admin = createClient(url, key, { auth: { persistSession: false } });
   await guard(admin, args.company);
 
-  const values = await seed(admin, args.company, args.seed);
+  const values = await seed(admin, args.company, args.seed, args);
   const runs = expand({ only: args.only, includeVariants: args.includeVariants, ...(args.phrasings ? { phrasings: args.phrasings } : {}) });
   const people = {};
   for (const role of new Set(runs.map((r) => r.role))) {
@@ -242,7 +252,7 @@ async function main() {
     const text = fill(run.text, values);
     const got = await ask(url, anon, people[run.role], args.company, text);
     const changes = diff(before, await snapshot(admin, args.company));
-    if (changes.length && args.seed) await seed(admin, args.company, true);
+    if (changes.length && args.seed) await seed(admin, args.company, true, args);
     const audit = await admin.from('silo_chat_audit_log').select('tool_rounds').eq('request_id', got.requestId).maybeSingle();
     const reservation = await admin.from('ai_credit_reservations').select('provider_cost_micros').eq('id', got.requestId).maybeSingle();
     const s = scoreRun({ expect: run.expect, response: got.response, changes, values });
