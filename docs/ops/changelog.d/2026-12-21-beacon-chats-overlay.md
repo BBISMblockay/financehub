@@ -1,0 +1,2 @@
+- **Beacon Today chats:** past chats open from a slide-over panel (Chats control); the canvas is no longer permanently inset on wide screens.
+- **Beacon Shopify pulses:** short Today / LY / Prior day hints and comparison notes under the sales strip (follow-up to merged header work).

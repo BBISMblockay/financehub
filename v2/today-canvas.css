@@ -874,7 +874,23 @@ table.bcn-table.tc-drill-t .tc-tag { white-space: normal; display: inline-block;
   width: 20px; height: 20px; flex: none; color: var(--bcn-ink);
 }
 .tc-preview-beacon .tc-pulse--shopify .tc-fig-l { display: none; }
+.tc-preview-beacon .tc-pulse--shopify .tc-fig--shopify {
+  flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; max-width: 14rem;
+}
+.tc-preview-beacon .tc-pulse--shopify .tc-fig-hint {
+  font-size: 10px; font-weight: 650; letter-spacing: .07em; text-transform: uppercase; color: var(--bcn-ink-3);
+}
 .tc-preview-beacon .tc-pulse--shopify .tc-fig-v { font-size: 14px; font-weight: 650; }
+.tc-preview-beacon .tc-pulse--shopify .tc-fig-compare-wrap {
+  display: inline-flex; align-items: center; gap: 4px; max-width: 100%; min-width: 0;
+}
+.tc-preview-beacon .tc-pulse--shopify .tc-fig-vs {
+  flex: none; font-size: 11px; line-height: 1; color: var(--bcn-ink-3);
+}
+.tc-preview-beacon .tc-pulse--shopify .tc-fig-compare {
+  font-size: 11px; line-height: 1.25; color: var(--bcn-ink-3);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .tc-preview-beacon .tc-map-modes {
   display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; margin: 10px 0 8px;
 }
@@ -1130,14 +1146,15 @@ table.bcn-table.tc-tile-table th.tc-n, table.bcn-table.tc-tile-table td.tc-n { t
 .tc-board-next { margin-top: 16px; flex-wrap: wrap; }
 .tc-board-keep { margin-top: 8px; flex-wrap: wrap; opacity: .9; }
 
-/* Chats: New chat and this person's own past chats. A column beside the
-   canvas on a wide screen; a panel from the "Chats" button otherwise. */
+/* Chats: New chat and this person's own past chats. Slide over the canvas from
+   the Chats control — the main column never gets a permanent inset. */
 .tc-chats { display: none; }
+.tc-preview-beacon { position: relative; }
 .tc-preview-beacon .tc-chats {
   display: flex; flex-direction: column; gap: 4px; box-sizing: border-box;
-  position: fixed; z-index: 40; top: 64px; bottom: 12px; left: 12px; width: 248px; padding: 12px 10px;
+  position: absolute; z-index: 40; top: 0; bottom: 0; left: 0; width: min(248px, 88vw); padding: 12px 10px;
   background: var(--bcn-surface); border: 1px solid var(--bcn-border); border-radius: 12px; box-shadow: var(--bcn-shadow);
-  transform: translateX(-120%); transition: transform .18s ease; visibility: hidden;
+  transform: translateX(calc(-100% - 12px)); transition: transform .18s ease; visibility: hidden;
 }
 .tc-preview-beacon.tc-chats-open .tc-chats { transform: none; visibility: visible; }
 .tc-chats-new { width: 100%; justify-content: center; margin-bottom: 8px; }
@@ -1153,11 +1170,3 @@ table.bcn-table.tc-tile-table th.tc-n, table.bcn-table.tc-tile-table td.tc-n { t
 .tc-chat small { color: var(--bcn-ink-3); font-size: 11.5px; }
 .tc-chats-none { color: var(--bcn-ink-3); font-size: 12.5px; padding: 8px; margin: 0; }
 .tc-chats-toggle { margin-top: 4px; }
-@media (min-width: 1360px) {
-  .tc-preview-beacon.tc-has-chats { padding-left: 264px; }
-  .tc-preview-beacon .tc-chats {
-    position: absolute; top: 56px; bottom: auto; left: 0; max-height: calc(100vh - 140px);
-    transform: none; visibility: visible; box-shadow: none; transition: none;
-  }
-  .tc-preview-beacon .tc-chats-toggle { display: none; }
-}
