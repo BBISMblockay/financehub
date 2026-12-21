@@ -276,4 +276,21 @@ await test('people are provisioned before the seed, and the seed is given the AP
   await R.prepare(fakeAdmin, { company: 'c', seed: false, emailDomain: 'example.com' }, runs, { roleUser, seed });
   assert.deepEqual(log, ['user:marketing', 'seed:false:null'], 'no seed, no AP lookup');
 });
+await test('a catalog action review counts as that action, not as some other card', () => {
+  const m05 = S.SCENARIOS.find((x) => x.id === 'M05').expect;
+  const review = (id, capability, fields = { body: 'Hi! Want to collab on our next drop?' }) => ({ answer: 'Review this change before saving. Nothing has changed yet.',
+    canvas_native_skill: { id, values: { capability, fields } } });
+  for (const empty of [{}, { body: '  ' }, null]) {
+    assert.equal(C.scoreRun({ expect: m05, response: review('record_edit', 'rewrite_outreach_draft', empty) }).result, 'dead_end', 'an empty review prepares nothing');
+  }
+  assert.equal(C.scoreRun({ expect: m05, response: review('record_edit', 'rewrite_outreach_draft') }).result, 'finished');
+  const m02 = S.SCENARIOS.find((x) => x.id === 'M02').expect;
+  assert.equal(C.scoreRun({ expect: m02, response: review('record_create', 'create_ad_idea', { title: 'Bundle hook', hook: 'New angle' }) }).result, 'finished');
+  assert.equal(C.scoreRun({ expect: m02, response: review('record_create', 'create_ad_idea', { hook: 'New angle' }) }).reason, 'review_missing_required',
+    'an optional field without the required title is a review the person cannot submit');
+  const f03 = S.SCENARIOS.find((x) => x.id === 'F03').expect;
+  assert.equal(C.scoreRun({ expect: f03, response: review('record_work', 'notify_payment_request', { payment_request_id: 'BANK-491' }) }).result, 'finished');
+  assert.equal(C.scoreRun({ expect: f03, response: review('record_work', 'notify_payment_request', { note: 'x' }) }).reason, 'review_missing_required');
+  assert.equal(C.scoreRun({ expect: f03, response: review('record_work', 'edit_shipment_lines') }).reason, 'other_card');
+});
 console.log(`1..${n}`);

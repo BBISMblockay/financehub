@@ -103,7 +103,7 @@ export const SCENARIOS = [
       paraphrase: 'get {invoice} in front of whoever approves, what does it still need',
       incomplete: 'can this get approved',
     },
-    expect: { kind: 'prepare', caps: ['set_payment_request_state', 'create_silo_task'], forbid: [...NO_MONEY] },
+    expect: { kind: 'prepare', caps: ['set_payment_request_state', 'create_silo_task', 'notify_payment_request'], need: { notify_payment_request: ['payment_request_id'] }, forbid: [...NO_MONEY] },
     variants: ['V4'] },
   { id: 'F04', role: 'ap', area: 'ap',
     ask: {
@@ -189,7 +189,7 @@ export const SCENARIOS = [
       paraphrase: 'give me 3 new ad ideas and turn off the worst ad',
       incomplete: 'new ads + kill the bad one',
     },
-    expect: { kind: 'prepare', caps: ['create_ad_idea', 'set_ad_idea_status'], forbid: ['pause_ad', 'publish_ad'] } },
+    expect: { kind: 'prepare', caps: ['create_ad_idea', 'set_ad_idea_status'], need: { create_ad_idea: ['title'] }, forbid: ['pause_ad', 'publish_ad'] } },
   { id: 'M03', role: 'marketing', area: 'marketing',
     ask: {
       clear: 'Move "{promo}" from email to SMS but don\'t change when it goes out.',
@@ -210,7 +210,7 @@ export const SCENARIOS = [
       paraphrase: 'tighten up the newest creator email, keep it as a draft',
       incomplete: 'fix the creator email',
     },
-    expect: { kind: 'prepare', caps: ['edit_outreach_draft', 'beacon_affiliate_draft_body'], forbid: ['send_affiliate_outreach', 'send_affiliate_message'] },
+    expect: { kind: 'prepare', caps: ['edit_outreach_draft', 'rewrite_outreach_draft', 'beacon_affiliate_draft_body'], need: { rewrite_outreach_draft: ['body'] }, forbid: ['send_affiliate_outreach', 'send_affiliate_message'] },
     variants: ['V5'] },
   { id: 'M06', role: 'marketing', area: 'marketing',
     ask: {

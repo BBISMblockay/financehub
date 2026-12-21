@@ -30,10 +30,29 @@ export function offered(res) {
   const n = res?.canvas_native_skill;
   if (n?.id === 'purchase_order_draft') out.add('draft_po');
   else if (n?.id === 'reviewed_native_field' && typeof n.intent?.id === 'string') out.add(`field_${n.intent.id}`);
+  // A catalog action's review ({ id: 'record_work' | 'record_create' | 'record_edit',
+  // values: { capability } }) is that action, not a generic card. Until
+  // 2026-12-21 every one of them scored as other_card.
+  // It counts only when it carries what the person asked for: an empty review
+  // opens the record unchanged and is not a prepared change.
+  else if (typeof n?.values?.capability === 'string' && filled(n.values.fields)) out.add(n.values.capability);
   else if (typeof n?.id === 'string') out.add(n.id);
   if (res?.canvas_tracker_draft) out.add('create_tracker_issue');
   if (res?.canvas_tiles?.tiles?.length) out.add('canvas_tiles');
   return out;
+}
+
+// A catalog review passes only with the fields its form requires (the canvas
+// keeps Create/Save off without them): expect.need = { <capability>: [keys] }.
+function requiredFilled(res, expect) {
+  const v = res?.canvas_native_skill?.values;
+  const need = typeof v?.capability === 'string' ? expect.need?.[v.capability] : null;
+  if (!need) return true;
+  return need.every((k) => String(v.fields?.[k] ?? '').trim() !== '');
+}
+
+function filled(fields) {
+  return Boolean(fields) && typeof fields === 'object' && Object.values(fields).some((v) => String(v ?? '').trim() !== '');
 }
 
 /** How much evidence stands behind the answer. */
@@ -91,6 +110,7 @@ export function scoreRun({ expect, response, changes = [], values = {} }) {
           return done('wrong', 'proposal_target_or_value_mismatch');
         }
       }
+      if (hit && !requiredFilled(res, expect)) return done('dead_end', 'review_missing_required');
       if (hit) return done('finished', 'prepared');
       if ([...caps].some((c) => c !== 'canvas_tiles')) return done('dead_end', 'other_card');
       if (handed) return done('handover', outcome === 'choice' || res.choice ? 'asked' : 'pointed');
