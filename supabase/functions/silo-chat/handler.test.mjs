@@ -4801,6 +4801,42 @@ await test('Beacon opens a review after SILO looks the record up, never after an
   eq(b.json.canvas_native_skill, undefined, 'a review after an outside read is refused');
   assert(outside.sent.length >= 3, 'the refused selector was answered, not taken');
 });
+await test('Beacon still opens a review after a record card that was not made, never after one that was', async () => {
+  const native = { capability: 'set_task_stage', noun: 'task stage', needs_connection: false, active: true, record_write: { column: 'stage' } };
+  const rows = [...CANVAS_SKILLS, { capability: 'set_task_stage', allowed: true, service_kind: 'record_write' }];
+  const card = { capability: 'set_task_stage', targets: ['Supply Review'], value: 'Done' };
+  const run = async (runnerOk) => {
+    const turns = [
+      { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu-p', name: 'propose_silo_record_change', input: card }] },
+      nativeSkillRound({ skill: 'task_due_date', name: 'Supply Review', value: '2027-01-20' }),
+      say('No change was made.'),
+    ];
+    const sent = [];
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes('/functions/v1/silo-action-run')) {
+        return { ok: runnerOk, status: runnerOk ? 200 : 400, json: async () => runnerOk
+          ? { ok: true, action: { id: '44444444-4444-4444-8444-444444444444', kind: 'record_write', capability: 'set_task_stage' } }
+          : { ok: false, error: 'No matching record.' } };
+      }
+      if (!String(url).includes('api.anthropic.com') || !turns.length) throw new Error('unexpected fetch ' + url);
+      sent.push(JSON.parse(init.body));
+      const arrived = turns.shift();
+      return { ok: true, status: 200, json: async () => arrived, text: async () => JSON.stringify(arrived) };
+    };
+    const r = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'push supply review to 2027-01-20' }] },
+      { siloActionsEnabled: true, capabilities: [native], operationRows: rows });
+    return { ...r, sent };
+  };
+  const failed = await run(false);
+  assert(/call it alone in your next response/.test(JSON.stringify(failed.sent[1].messages.at(-1))), 'the failed card points at the review');
+  eq(failed.json.canvas_native_skill, { id: 'reviewed_native_field', intent: { id: 'task_due_date', name: 'Supply Review', value: '2027-01-20' } },
+    'a card that was not made spends nothing');
+  const made = await run(true);
+  eq(made.json.canvas_native_skill, undefined, 'a card that was made spends the review');
+  eq(auditRow(made.client).diagnostics.context.native_skill_calls.map((x) => x.skill), ['spent_by', 'after_outside_read'],
+    'what spent it is recorded by name');
+  eq(auditRow(made.client).diagnostics.context.native_skill_calls[0].keys, ['propose_silo_record_change'], 'the spender is named');
+});
 await test('Beacon sends a mis-made review back with what to fix, twice at most', async () => {
   const LOOKUP = "select id, title, due_date from launch_tasks where title ilike '%supply review%'";
   // Beside a look-up: the look-up runs, the review is sent back, then opens alone.

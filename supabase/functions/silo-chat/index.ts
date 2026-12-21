@@ -2987,8 +2987,21 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           ? beaconSkillInputHelp(nativeSkillOffer, toolUses[0])
           : 'The review opens only when it is the ONLY call in a response. Use these look-up results, then call ' + BEACON_SKILL_TOOL + ' alone in your next response.';
       }
-      if ((containsSkill && !skillRetry) || blocks.some((b: {type: string}) => b.type.startsWith('server_tool_'))
-        || toolUses.some((u: {name: string}) => u.name !== BEACON_SKILL_TOOL && !NATIVE_SKILL_SAFE_READS.has(u.name))) nativeSkillEligibleForTurn = false;
+      // What spends the review for the rest of the turn: an outside read, a
+      // write, or a review already answered. A record-card proposal is judged
+      // AFTER it runs (below): one that made no card wrote nothing, and until
+      // 2026-12-21 it still spent the review, so "move the shipment ETA" got
+      // "the review did not open" once the model had tried the card first.
+      const spenders = [
+        ...blocks.filter((b: {type: string}) => b.type.startsWith('server_tool_')).map((b: {name?: string}) => String(b.name || 'server_tool')),
+        ...toolUses.filter((u: {name: string}) => u.name !== BEACON_SKILL_TOOL && u.name !== 'propose_silo_record_change'
+          && !NATIVE_SKILL_SAFE_READS.has(u.name)).map((u: {name: string}) => u.name),
+      ];
+      if (nativeSkillOffer && nativeSkillEligibleForTurn && spenders.length) {
+        nativeSkillLog.push({ skill: 'spent_by', keys: [...new Set(spenders)].map((k) => k.slice(0, 60)).slice(0, 10), opened: false, why: 'spent' });
+      }
+      if ((containsSkill && !skillRetry) || spenders.length) nativeSkillEligibleForTurn = false;
+      const cardsBeforeTools = proposedActions.length;
 
       // A PAUSED turn: the model is mid-web-search and Anthropic's own tool
       // loop hit its iteration limit. The turn is not over and not cut off --
@@ -3313,7 +3326,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           const body = attemptedNativeProposal || proposedActions.length ? null
             : nativeRecordProposalBody(nativeProposalTool, use.input, companyAtStart.companyId);
           if (!body) {
-            resultContent = 'No new card exists. Propose only one supported native change with the exact records and value, and only if the user requested it.';
+            resultContent = 'No new card exists. Propose only one supported native change with the exact records and value, and only if the user requested it.'
+              + (nativeSkillOffer && nativeSkillEligibleForTurn ? ' If one of the reviews in ' + BEACON_SKILL_TOOL + ' fits the change, call it alone in your next response.' : '');
           } else {
             attemptedNativeProposal = true;
             try {
@@ -3328,7 +3342,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
                 resultContent = JSON.stringify({ proposed: true, action_id: out.action.id,
                   next_step: 'Nothing has changed. Show the exact change on the approval card and wait for the person.' });
               } else {
-                resultContent = 'No card exists. ' + String(out?.error || 'This change could not be prepared.') + ' Do not claim it was made.';
+                resultContent = 'No card exists. ' + String(out?.error || 'This change could not be prepared.') + ' Do not claim it was made.'
+                  + (nativeSkillOffer && nativeSkillEligibleForTurn ? ' If one of the reviews in ' + BEACON_SKILL_TOOL + ' fits the change, call it alone in your next response.' : '');
               }
             } catch {
               resultContent = 'No card was confirmed. Do not claim a change or retry automatically.';
@@ -4051,6 +4066,11 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           resultContent = (await runReadonly(String(use.input?.query || ''))).content;
         }
         toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: resultContent });
+      }
+      // A record card was made: that is a write, so no review opens after it.
+      if (proposedActions.length > cardsBeforeTools && nativeSkillEligibleForTurn) {
+        nativeSkillEligibleForTurn = false;
+        if (nativeSkillOffer) nativeSkillLog.push({ skill: 'spent_by', keys: ['propose_silo_record_change'], opened: false, why: 'spent' });
       }
       messages.push({ role: 'user', content: toolResults });
 
