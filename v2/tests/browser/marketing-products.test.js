@@ -128,16 +128,23 @@ const R = createReporter('marketing-products');
     await page.close();
 
     // ── 5 ───────────────────────────────────────────────────────────────────
-    // The migration is in, so the RPC answers, but the sync has not run once:
-    // the workspace has no product row in ANY window. Saying "no catalog ads
-    // ran" of that is false, and it is what Blake saw on the day it shipped.
+    // No product row in ANY window. That happens two ways that the browser
+    // cannot tell apart: the sync has not run yet, OR it ran and the account
+    // runs no catalog ads at all -- the product call upserts zero rows for
+    // such an account, and it can also fail soft. So this branch must claim
+    // NEITHER. It must not say ads did not run (Blake saw that, and it was
+    // false) and it must not promise a sync that may already have happened.
     page = await suite.open('/v2/marketing-overview.html', Object.assign({}, base, {
       meta_product_performance_daily: [],
     }), { rpc: { meta_product_spend: () => [] }, ready });
     await openProducts(page);
     const unsynced = await page.$eval('#productBody', (n) => n.innerText.replace(/\s+/g, ' ').trim());
-    R.ok('a workspace the sync has not reached is told that, not told it ran no ads',
-      /has not synced yet/i.test(unsynced), unsynced);
+    R.ok('with no row anywhere the tab asserts nothing about ads having run',
+      !/ads ran/i.test(unsynced), unsynced);
+    R.ok('and nothing about a sync, which may already have happened',
+      !/sync/i.test(unsynced), unsynced);
+    R.ok('but it still says plainly that there is nothing to show',
+      /no product-level spend/i.test(unsynced), unsynced);
     R.ok('and it is not mistaken for a missing migration',
       !/not available for this workspace/i.test(unsynced), unsynced);
     // The count is asked only when there is nothing to show.
