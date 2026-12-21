@@ -45,7 +45,11 @@ const headers = {
 };
 if (conn.google_login_customer_id) headers['login-customer-id'] = String(conn.google_login_customer_id).replace(/-/g, '');
 
-async function gaql(label, query) {
+// A refused query must FAIL the run. A probe that answers none of its
+// questions and still exits 0 is reported as a successful diagnostic, which is
+// worse than no probe: `if (rows)` quietly skips every finding below it.
+// `optional: true` is only for an experiment whose refusal is itself an answer.
+async function gaql(label, query, { optional = false } = {}) {
   const rows = []; let pageToken = null; let pages = 0;
   const t0 = Date.now();
   do {
@@ -53,7 +57,11 @@ async function gaql(label, query) {
       method: 'POST', headers, body: JSON.stringify({ query, ...(pageToken ? { pageToken } : {}) }),
     });
     const text = await res.text();
-    if (!res.ok) { console.log(`\n### ${label} → FAILED ${res.status}\n${text.slice(0, 1200)}`); return null; }
+    if (!res.ok) {
+      console.log(`\n### ${label} → ${optional ? 'REFUSED (optional)' : 'FAILED'} ${res.status}\n${text.slice(0, 1200)}`);
+      if (optional) return null;
+      throw new Error(`${label} failed with ${res.status}`);
+    }
     const data = JSON.parse(text);
     for (const r of data.results ?? []) rows.push(r);
     pageToken = data.nextPageToken ?? null; pages++;
@@ -127,19 +135,29 @@ if (prod) {
   });
   const variantIds = [...new Set(parsed.map((p) => p.variantId).filter(Boolean))].slice(0, 400);
   const productIds = [...new Set(parsed.map((p) => p.productId).filter(Boolean))].slice(0, 400);
-  const { data: byVariant } = await db.from('shopify_product_skus')
-    .select('shopify_variant_id, shopify_product_id, sku, product_title, shop_domain')
-    .eq('company_entity_id', conn.company_entity_id).in('shopify_variant_id', variantIds);
-  const { data: byProduct } = await db.from('shopify_product_skus')
-    .select('shopify_product_id, sku, product_title')
-    .eq('company_entity_id', conn.company_entity_id).in('shopify_product_id', productIds);
-  console.log(`MAPPING: sampled variantIds ${variantIds.length} → matched ${new Set((byVariant||[]).map(r=>r.shopify_variant_id)).size}`);
-  console.log(`MAPPING: sampled productIds ${productIds.length} → matched ${new Set((byProduct||[]).map(r=>r.shopify_product_id)).size}`);
+  // A refused catalogue read must not print as `matched 0` -- that reads as
+  // "the ids do not map", which is the opposite of "we could not measure it".
+  const catalogue = async (column, values) => {
+    if (!values.length) return null;
+    const { data, error: err } = await db.from('shopify_product_skus')
+      .select('shopify_variant_id, shopify_product_id, sku, product_title, shop_domain')
+      .eq('company_entity_id', conn.company_entity_id).in(column, values);
+    if (err) throw new Error(`shopify_product_skus by ${column}: ${err.message}`);
+    return data ?? [];
+  };
+  const byVariant = await catalogue('shopify_variant_id', variantIds);
+  const byProduct = await catalogue('shopify_product_id', productIds);
+  const matched = (rows, column) => (rows === null ? 'not sampled (no ids of this shape)'
+    : String(new Set(rows.map((r) => r[column])).size));
+  console.log(`MAPPING: sampled variantIds ${variantIds.length} → matched ${matched(byVariant, 'shopify_variant_id')}`);
+  console.log(`MAPPING: sampled productIds ${productIds.length} → matched ${matched(byProduct, 'shopify_product_id')}`);
   console.log('variant match sample', JSON.stringify((byVariant || []).slice(0, 8), null, 2));
   console.log('product match sample', JSON.stringify((byProduct || []).slice(0, 8), null, 2));
 }
 
-// 4. Is product_item_id available straight off campaign? (cheaper shape if so)
+// 4. Is product_item_id available straight off campaign? (a cheaper shape if
+// it is). Optional on purpose: a refusal here IS the answer -- it means the
+// segment is not valid on that resource, which is what the probe asks.
 await gaql('segments.product_item_id FROM campaign', `
   SELECT campaign.id, segments.product_item_id, metrics.cost_micros
-  FROM campaign WHERE segments.date = '${END}' LIMIT 20`);
+  FROM campaign WHERE segments.date = '${END}' LIMIT 20`, { optional: true });
