@@ -202,74 +202,40 @@ if (prod) {
     Object.entries(route).map(([k, v]) => [k, { spend: Number(v.spend.toFixed(2)), distinct_ids: v.ids.size }]),
   ), null, 2));
   console.log('DISTINCT PRODUCTS a Products tab would list:', products.size);
-  // Top products as a Products tab would show them: spend rolled to the
-  // PRODUCT, with the sales SILO itself recorded for the same window beside it.
-  // Google's claim is kept separate -- it credits a product that appeared in
-  // the ad, which is not the same thing as that product being bought.
+  // Top products as a Products tab would rank them, spend rolled to the
+  // PRODUCT. Spend only: the first version of this joined sales_by_day here and
+  // `canceling statement due to statement timeout` killed the whole run after
+  // every Google finding had been computed -- an `in (400 skus)` over a 30-day
+  // window on that table is too much for one statement, and a probe has no
+  // business holding the answer hostage to it. The sales half is one SQL join
+  // away for whoever reads this, and the shipped RPC does it inside Postgres.
   const perProduct = new Map();
   for (const r of prod) {
     const id = r.segments?.productItemId;
     if (!id) continue;
     const got = resolve(id);
     if (!got.key) continue;
-    const row = perProduct.get(got.key) ?? { product_id: got.key, spend: 0, clicks: 0, variants: new Set(), claim: 0 };
+    const row = perProduct.get(got.key) ?? { product_id: got.key, spend: 0, clicks: 0, impressions: 0, feedItems: new Set(), claim: 0, conv: 0 };
     row.spend += money(r);
     row.clicks += Number(r.metrics?.clicks ?? 0);
+    row.impressions += Number(r.metrics?.impressions ?? 0);
     row.claim += Number(r.metrics?.conversionsValue ?? 0);
-    row.variants.add(id);
+    row.conv += Number(r.metrics?.conversions ?? 0);
+    row.feedItems.add(id);
     perProduct.set(got.key, row);
   }
-  const top = [...perProduct.values()].sort((a, b) => b.spend - a.spend).slice(0, 20);
-  const skuRows = await catalogue('shopify_product_id', top.map((t) => t.product_id));
-  // Every SKU of those products, then their sales over the same window.
-  const skusByProduct = new Map();
-  for (let i = 0; i < top.length; i += 50) {
-    const { data, error: err } = await db.from('shopify_product_skus')
-      .select('shopify_product_id, sku, product_title')
-      .eq('company_entity_id', conn.company_entity_id)
-      .in('shopify_product_id', top.slice(i, i + 50).map((t) => t.product_id));
-    if (err) throw new Error(`shopify_product_skus skus: ${err.message}`);
-    for (const row of data ?? []) {
-      const e = skusByProduct.get(row.shopify_product_id) ?? { title: row.product_title, skus: new Set() };
-      if (row.sku) e.skus.add(row.sku);
-      if (!e.title) e.title = row.product_title;
-      skusByProduct.set(row.shopify_product_id, e);
-    }
-  }
-  const allSkus = [...new Set([...skusByProduct.values()].flatMap((e) => [...e.skus]))];
-  const salesBySku = new Map();
-  for (let i = 0; i < allSkus.length; i += 400) {
-    const { data, error: err } = await db.from('sales_by_day')
-      .select('sku, total_quantity_sold, total_net_sales')
-      .eq('company_entity_id', conn.company_entity_id)
-      .in('sku', allSkus.slice(i, i + 400)).gte('day_date', START).lte('day_date', END);
-    if (err) throw new Error(`sales_by_day: ${err.message}`);
-    for (const row of data ?? []) {
-      const e = salesBySku.get(row.sku) ?? { units: 0, net: 0 };
-      e.units += Number(row.total_quantity_sold ?? 0);
-      e.net += Number(row.total_net_sales ?? 0);
-      salesBySku.set(row.sku, e);
-    }
-  }
-  console.log('TOP 20 PRODUCTS BY GOOGLE SPEND', JSON.stringify(top.map((t) => {
-    const cat = skusByProduct.get(t.product_id);
-    let units = 0; let net = 0;
-    for (const sku of cat?.skus ?? []) {
-      const s = salesBySku.get(sku);
-      if (s) { units += s.units; net += s.net; }
-    }
-    return {
-      product_id: t.product_id,
-      title: cat?.title ?? (skuRows?.get(t.product_id)?.product_title ?? null),
-      google_spend: Number(t.spend.toFixed(2)),
-      google_claim: Number(t.claim.toFixed(2)),
-      clicks: t.clicks,
-      feed_items: t.variants.size,
-      units_sold: units,
-      net_sales: Number(net.toFixed(2)),
-      roas: t.spend > 0 ? Number((net / t.spend).toFixed(2)) : null,
-    };
-  }), null, 2));
+  const top = [...perProduct.values()].sort((a, b) => b.spend - a.spend).slice(0, 25);
+  const titles = await catalogue('shopify_product_id', top.map((t) => t.product_id));
+  console.log('TOP 25 PRODUCTS BY GOOGLE SPEND', JSON.stringify(top.map((t) => ({
+    product_id: t.product_id,
+    title: titles?.get(t.product_id)?.product_title ?? null,
+    google_spend: Number(t.spend.toFixed(2)),
+    google_claim: Number(t.claim.toFixed(2)),
+    google_conversions: Number(t.conv.toFixed(2)),
+    clicks: t.clicks,
+    impressions: t.impressions,
+    feed_items: t.feedItems.size,
+  })), null, 2));
 
   const unmatchedRows = [...unmatched.values()];
   const unmatchedSpend = unmatchedRows.reduce((a, u) => a + u.spend, 0);
