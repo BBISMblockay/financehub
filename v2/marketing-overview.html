@@ -646,24 +646,7 @@
         p_limit: 200,
       });
       if (error) throw error;
-      const rows = Array.isArray(data) ? data : [];
-      // A window with no catalog ads and a workspace the sync has not reached
-      // yet give the SAME empty answer, and saying "no catalog ads ran" of the
-      // second one is simply false. One head count, taken only when there is
-      // nothing to show, tells them apart -- but it can only PROVE the first:
-      // a row in another window means ads ran and were synced. Zero rows
-      // anywhere proves nothing, because the product sync upserts zero rows
-      // for an account with no catalog ads at all and can also fail soft, so
-      // that branch must not assert whether a sync has run.
-      if (!rows.length){
-        try {
-          const { count, error: cErr } = await scopeQ(sb.from('meta_product_performance_daily')
-            .select('id', { count:'exact', head:true }));
-          if (cErr) throw cErr;
-          _productsEver = (count || 0) > 0;
-        } catch(e){ console.warn('product-row count unavailable', e); _productsEver = null; }
-      } else _productsEver = true;
-      return rows;
+      return Array.isArray(data) ? data : [];
     } catch(e){ console.warn('product-level spend unavailable', e); return null; }
   }
   // One product's detail, read only when a row is opened: which campaigns
@@ -1192,14 +1175,10 @@
   // migration, or no permission). An array: read, possibly empty.
   let _products = undefined;
   let _productsPending = null;
-  // Whether this workspace has ANY product row, in any window. null until the
-  // question has been asked, which happens only when a window comes back empty.
-  let _productsEver = null;
   async function openProductsTab(){
     if (_products !== undefined && !_productsPending) { renderProducts(); return; }
     el('productBody').innerHTML = '<tr><td class="mo-empty" colspan="6"><span class="mo-spinner"></span>Loading\u2026</td></tr>';
     el('prodMeta').textContent = '';
-    _productsEver = null;
     const mine = _productsPending = loadProducts();
     const got = await mine;
     // A window changed while this was in flight: the newer read wins.
@@ -1215,12 +1194,16 @@
       el('prodMeta').textContent = '';
       return;
     }
+    // Neither branch of the old copy was provable, so there is one line and it
+    // asserts only what is known. "No catalog ads ran in this window" is false
+    // on any day before the nightly sync reaches it, whatever rows older
+    // windows hold; "has not synced yet" is false for an account that runs no
+    // catalog ads, because the product call completes and writes nothing.
+    // Telling the two apart needs a stored successful-sync watermark per
+    // window, which SILO does not keep -- product_rows_upserted is returned
+    // and logged, never persisted.
     if (!_products.length){
-      body.innerHTML = '<tr><td class="mo-empty" colspan="6">'
-        + (_productsEver === false
-          ? 'No product-level spend recorded for this workspace.'
-          : 'No catalog or product ads ran in this window.')
-        + '</td></tr>';
+      body.innerHTML = '<tr><td class="mo-empty" colspan="6">No product-level spend recorded for this window.</td></tr>';
       el('prodMeta').textContent = '';
       return;
     }
