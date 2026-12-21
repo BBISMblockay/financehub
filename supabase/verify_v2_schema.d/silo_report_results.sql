@@ -52,11 +52,20 @@ select
          and p.polcmd in ('r', '*')
          and coalesce(pg_get_expr(p.polqual, p.polrelid), '') ~ 'auth_fingerprint')
       then 'CRITICAL: no read policy on silo_report_results checks auth_fingerprint -- a demoted reader keeps the rows computed under their old role'
-    when to_regprocedure('public.silo_report_cache_tick(integer, integer)') is null
+    -- Found BY NAME, not by signature: 20261221230000 changed the argument list
+    -- (and dropped the old one, which pg_cron's no-argument call requires), and
+    -- a signature spelled out here would have reported MISSING for ever the
+    -- hour that applied. What this fragment is about is the function's
+    -- authority, which no argument list changes.
+    when not exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                      where n.nspname = 'public' and p.proname = 'silo_report_cache_tick')
       then 'MISSING: silo_report_cache_tick (20261214210000 not applied)'
-    when (select p.prosecdef from pg_proc p where p.oid = to_regprocedure('public.silo_report_cache_tick(integer, integer)'))
+    when exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                  where n.nspname = 'public' and p.proname = 'silo_report_cache_tick' and p.prosecdef)
       then 'CRITICAL: silo_report_cache_tick is SECURITY DEFINER -- it cannot impersonate and would read every report as its owner'
-    when has_function_privilege('authenticated', to_regprocedure('public.silo_report_cache_tick(integer, integer)'), 'execute')
+    when exists (select 1 from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+                  where n.nspname = 'public' and p.proname = 'silo_report_cache_tick'
+                    and has_function_privilege('authenticated', p.oid, 'execute'))
       then 'BROKEN: authenticated can run the dashboard refresh'
     when to_regprocedure('public.silo_report_result_get(text, integer)') is null
       or to_regprocedure('public.silo_report_result_note_timeout(text, integer, text)') is null
