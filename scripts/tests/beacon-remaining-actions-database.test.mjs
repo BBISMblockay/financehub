@@ -84,6 +84,16 @@ insert into public.silo_action_capabilities (capability, noun, label, verb, suit
   ('approve_payment_request', 'approve a bill', 'Approve a payment request', 'approve', 'AP', null, 'rpc', 'silo_today_approve_payment_request',
    '/v2/request_manager.html', 'person_only', 'none', 'page', 'catalog_gate', 'none', 'current_user_can_manage_payment_requests', true,
    '{"one atomic transition that approves only the bill the person reviewed (amount, vendor, due date)"}', '{"mcp":false,"canvas":false}', '{}');
+-- The catalog's gate trigger (20261219010000): a gate must already be a function.
+create function public.silo_operation_gate_valid() returns trigger language plpgsql as $t$
+begin
+  if new.gate is not null and to_regprocedure('public.' || quote_ident(new.gate) || '()') is null then
+    raise exception 'gate % is not a function public.%()', new.gate, new.gate;
+  end if;
+  return new;
+end $t$;
+create trigger silo_operation_gate_valid before insert or update of gate on public.silo_action_capabilities
+  for each row execute function public.silo_operation_gate_valid();
 create table public.po_headers (id uuid primary key, company_entity_id uuid not null, po_name text);
 create table public.po_lines (id uuid primary key, company_entity_id uuid not null, po_header_id uuid not null, sku_snapshot text, qty numeric, unit_cost numeric);
 create table public.incoming_shipments (id uuid primary key, company_entity_id uuid not null, po_header_id uuid not null,

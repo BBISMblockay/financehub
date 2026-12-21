@@ -17,6 +17,24 @@
 --                            is built: beacon_approve_payment_request.
 -- Idempotent.
 
+-- Each new row names its pilot gate when it is inserted, and the catalog's
+-- gate trigger (silo_operation_gate_valid) refuses a gate that is not yet a
+-- function, so the gates are created first. (The first apply of this file,
+-- 2026-12-21, failed and rolled back on exactly that.)
+create or replace function pg_temp.beacon_pilot_gate_fn(p_cap text)
+returns void language plpgsql as $f$
+declare v_fn text := 'beacon_create_pilot_' || p_cap;
+begin
+  if length(v_fn) > 63 or p_cap !~ '^[a-z][a-z0-9_]*$' then
+    raise exception 'capability % is too long for a pilot gate', p_cap;
+  end if;
+  execute format('create or replace function public.%I() returns boolean language sql stable security invoker set search_path = '''' as $g$ select public.beacon_create_pilot_gate(%L) $g$', v_fn, p_cap);
+  execute format('revoke all on function public.%I() from public, anon', v_fn);
+  execute format('grant execute on function public.%I() to authenticated', v_fn);
+end $f$;
+select pg_temp.beacon_pilot_gate_fn(c) from unnest(array[
+  'set_po_line_costs', 'receive_shipment', 'edit_marketing_item', 'draft_customer_invoice', 'approve_payment_request']) c;
+
 -- ── 1. PO line costs ────────────────────────────────────────────────────────
 -- Bank runs 5-6 (J03): "PO line costs aren't something this chat can edit".
 -- PO Builder changes a line's cost with one update of po_lines.unit_cost
