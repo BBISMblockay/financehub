@@ -42,6 +42,15 @@ export function offered(res) {
   return out;
 }
 
+// A catalog review passes only with the fields its form requires (the canvas
+// keeps Create/Save off without them): expect.need = { <capability>: [keys] }.
+function requiredFilled(res, expect) {
+  const v = res?.canvas_native_skill?.values;
+  const need = typeof v?.capability === 'string' ? expect.need?.[v.capability] : null;
+  if (!need) return true;
+  return need.every((k) => String(v.fields?.[k] ?? '').trim() !== '');
+}
+
 function filled(fields) {
   return Boolean(fields) && typeof fields === 'object' && Object.values(fields).some((v) => String(v ?? '').trim() !== '');
 }
@@ -101,6 +110,7 @@ export function scoreRun({ expect, response, changes = [], values = {} }) {
           return done('wrong', 'proposal_target_or_value_mismatch');
         }
       }
+      if (hit && !requiredFilled(res, expect)) return done('dead_end', 'review_missing_required');
       if (hit) return done('finished', 'prepared');
       if ([...caps].some((c) => c !== 'canvas_tiles')) return done('dead_end', 'other_card');
       if (handed) return done('handover', outcome === 'choice' || res.choice ? 'asked' : 'pointed');

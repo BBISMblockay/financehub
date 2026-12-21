@@ -285,9 +285,12 @@ await test('a catalog action review counts as that action, not as some other car
   }
   assert.equal(C.scoreRun({ expect: m05, response: review('record_edit', 'rewrite_outreach_draft') }).result, 'finished');
   const m02 = S.SCENARIOS.find((x) => x.id === 'M02').expect;
-  assert.equal(C.scoreRun({ expect: m02, response: review('record_create', 'create_ad_idea') }).result, 'finished');
+  assert.equal(C.scoreRun({ expect: m02, response: review('record_create', 'create_ad_idea', { title: 'Bundle hook', hook: 'New angle' }) }).result, 'finished');
+  assert.equal(C.scoreRun({ expect: m02, response: review('record_create', 'create_ad_idea', { hook: 'New angle' }) }).reason, 'review_missing_required',
+    'an optional field without the required title is a review the person cannot submit');
   const f03 = S.SCENARIOS.find((x) => x.id === 'F03').expect;
-  assert.equal(C.scoreRun({ expect: f03, response: review('record_work', 'notify_payment_request') }).result, 'finished');
+  assert.equal(C.scoreRun({ expect: f03, response: review('record_work', 'notify_payment_request', { payment_request_id: 'BANK-491' }) }).result, 'finished');
+  assert.equal(C.scoreRun({ expect: f03, response: review('record_work', 'notify_payment_request', { note: 'x' }) }).reason, 'review_missing_required');
   assert.equal(C.scoreRun({ expect: f03, response: review('record_work', 'edit_shipment_lines') }).reason, 'other_card');
 });
 console.log(`1..${n}`);
