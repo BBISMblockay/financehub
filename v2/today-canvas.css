@@ -1069,3 +1069,55 @@ table.bcn-table.tc-tile-table th.tc-n, table.bcn-table.tc-tile-table td.tc-n { t
 @media (max-width: 640px) { .tc-catalog-page { grid-template-columns: 1fr; gap: 2px; } }
 .tc-catalog-sum::after { content: '›'; color: var(--bcn-ink-3); transition: transform .15s; }
 .tc-catalog-area[open] > .tc-catalog-sum::after { transform: rotate(90deg); }
+
+/* A dashboard answer: headline and what stands out, then the board full width,
+   then what to do from it and keeping it. */
+.tc-preview-beacon .tc-ask-board .tc-beacon-answer { max-width: 760px; font-size: 15px; color: var(--bcn-ink-2); }
+.tc-preview-beacon .tc-ask-board .tc-beacon-answer strong { color: var(--bcn-ink); }
+.tc-ask-board .tc-sheet--ask { background: transparent; border: 0; box-shadow: none; padding: 0; }
+.tc-ask-board .tc-tiles { gap: 14px; }
+.tc-ask-board .tc-tiles-kpis, .tc-ask-board .tc-tiles-band, .tc-ask-board .tc-tiles-side { gap: 14px; }
+.tc-ask-board .tc-tile { border-radius: 12px; padding: 14px 16px; }
+.tc-ask-board .tc-tile-name { color: var(--bcn-ink-3); font-weight: 600; }
+.tc-ask-board .tc-tile-kpi { font-size: 26px; font-weight: 600; margin-top: 6px; }
+.tc-ask-board .tc-tile-delta { margin-top: 4px; font-size: 12px; }
+.tc-ask-board table.bcn-table.tc-tile-table { font-size: 13px; }
+.tc-ask-board table.bcn-table.tc-tile-table td { padding-block: 9px; }
+.tc-tile-status { display: inline-flex; align-items: center; gap: 6px; }
+.tc-tile-status i { width: 7px; height: 7px; border-radius: 50%; background: var(--bcn-ink-3); }
+.tc-tile-status.is-ok i { background: var(--bcn-pos); }
+.tc-tile-status.is-wait i { background: var(--bcn-warn); }
+.tc-board-next { margin-top: 16px; flex-wrap: wrap; }
+.tc-board-keep { margin-top: 8px; flex-wrap: wrap; opacity: .9; }
+
+/* Chats: New chat and this person's own past chats. A column beside the
+   canvas on a wide screen; a panel from the "Chats" button otherwise. */
+.tc-chats { display: none; }
+.tc-preview-beacon .tc-chats {
+  display: flex; flex-direction: column; gap: 4px; box-sizing: border-box;
+  position: fixed; z-index: 40; top: 64px; bottom: 12px; left: 12px; width: 248px; padding: 12px 10px;
+  background: var(--bcn-surface); border: 1px solid var(--bcn-border); border-radius: 12px; box-shadow: var(--bcn-shadow);
+  transform: translateX(-120%); transition: transform .18s ease; visibility: hidden;
+}
+.tc-preview-beacon.tc-chats-open .tc-chats { transform: none; visibility: visible; }
+.tc-chats-new { width: 100%; justify-content: center; margin-bottom: 8px; }
+.tc-chats-list { display: grid; gap: 2px; overflow-y: auto; min-height: 0; }
+.tc-chats-group { font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--bcn-ink-3); font-weight: 600; padding: 10px 8px 4px; }
+.tc-chat {
+  display: grid; gap: 1px; text-align: left; width: 100%; border: 0; background: transparent; border-radius: 8px;
+  padding: 7px 8px; cursor: pointer; color: var(--bcn-ink); font: inherit; font-size: 13px;
+}
+.tc-chat:hover { background: var(--bcn-sunken); }
+.tc-chat[aria-current="true"] { background: var(--bcn-accent-soft); }
+.tc-chat-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tc-chat small { color: var(--bcn-ink-3); font-size: 11.5px; }
+.tc-chats-none { color: var(--bcn-ink-3); font-size: 12.5px; padding: 8px; margin: 0; }
+.tc-chats-toggle { margin-top: 4px; }
+@media (min-width: 1360px) {
+  .tc-preview-beacon.tc-has-chats { padding-left: 264px; }
+  .tc-preview-beacon .tc-chats {
+    position: absolute; top: 56px; bottom: auto; left: 0; max-height: calc(100vh - 140px);
+    transform: none; visibility: visible; box-shadow: none; transition: none;
+  }
+  .tc-preview-beacon .tc-chats-toggle { display: none; }
+}

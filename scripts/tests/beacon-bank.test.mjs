@@ -55,10 +55,10 @@ const values = R.bankValues('SKU-1', '2026-12-25');
 const prepare = { kind: 'prepare', caps: ['field_factory_shipping_terms'], forbid: ['send_po_email'] };
 const card = (capability) => ({ answer: 'Here is the change for you to review.', outcome: { state: 'card' }, proposed_actions: [{ capability }] });
 
-await test('30 role scenarios and the cross-team jobs, each in all three phrasings', () => {
-  assert.equal(S.SCENARIOS.length, 30);
+await test('32 role scenarios (30 + two from live misses) and the cross-team jobs, each in all three phrasings', () => {
+  assert.equal(S.SCENARIOS.length, 32);
   const ids = S.SCENARIOS.map((s) => s.id);
-  for (const p of ['J', 'F', 'O', 'M', 'B']) assert.equal(ids.filter((i) => i[0] === p).length, 6, p);
+  for (const [p, n] of [['J', 7], ['F', 7], ['O', 6], ['M', 6], ['B', 6]]) assert.equal(ids.filter((i) => i[0] === p).length, n, p);
   assert.ok(S.CROSS_TEAM.length >= 1);
   for (const s of [...S.SCENARIOS, ...S.CROSS_TEAM]) {
     for (const p of S.PHRASINGS) assert.ok(String(s.ask[p] || '').trim(), `${s.id} ${p}`);
@@ -230,7 +230,7 @@ await test('CLI can run only six targeted phrasings without changing the default
     'O02.clear', 'O02.paraphrase', 'O02.incomplete',
   ]);
   assert.equal(R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111']).includeVariants, true);
-  assert.equal(S.expand().length, 104);
+  assert.equal(S.expand().length, 110);
 });
 await test('--only takes run keys, so a re-run is just what failed', () => {
   const args = R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111', '--only', 'J02.clear,O02.V1,M']);

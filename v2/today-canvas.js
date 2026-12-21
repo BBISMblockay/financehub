@@ -3177,6 +3177,135 @@
     } catch (e) { /* storage can be unavailable */ }
     if (!S.askConversationId && ASK()) S.askConversationId = ASK().newConversationId();
   }
+  // ── Chats: a person's own conversations, found again after a reload, in
+  // another tab or on another device (beacon_chats, 20261221040000). A chat
+  // keeps each question and its answer's request id; the answer is read back
+  // from silo_chat_responses, which only its author can read.
+  var CHAT_TURNS = 60, CHATS_SHOWN = 30, CHAT_RESTORE = 12;
+  var CHAT_COLS = 'id,title,turns,updated_at';
+  function chatOf(id) { return (S.chats || []).filter(function (c) { return c.id === id; })[0] || null; }
+  function chatTitle(q) { var t = String(q || '').replace(/\s+/g, ' ').trim(); return (t.length > 80 ? t.slice(0, 79) + '…' : t) || 'Chat'; }
+  async function loadChats() {
+    if (!S.preview || !S.db || !S.userId || !S.company || !S.company.id) return;
+    var co = S.company.id;
+    var r = await S.db.from('beacon_chats').select(CHAT_COLS).eq('company_entity_id', co).eq('created_by', S.userId)
+      .is('archived_at', null).order('updated_at', { ascending: false }).limit(CHATS_SHOWN);
+    if (r.error || !S.company || S.company.id !== co) return;
+    S.chats = r.data || [];
+    renderChats();
+  }
+  async function recordChatTurn(q, requestId) {
+    if (!S.preview || !S.db || !S.userId || !S.company || !S.company.id || !S.askConversationId || !requestId) return;
+    var id = S.askConversationId, co = S.company.id;
+    var turn = { q: String(q || '').slice(0, 600), request_id: String(requestId), at: new Date().toISOString() };
+    var have = chatOf(id), r;
+    if (!have) {
+      r = await S.db.from('beacon_chats').insert({ id: id, company_entity_id: co, title: chatTitle(q), turns: [turn] }).select(CHAT_COLS).single();
+      // Saved from another tab already: add to it instead.
+      if (r.error && /duplicate|23505/i.test(String(r.error.code || '') + ' ' + String(r.error.message || ''))) {
+        var cur = await S.db.from('beacon_chats').select(CHAT_COLS).eq('id', id).maybeSingle();
+        have = cur.data || null;
+      }
+    }
+    // Compare-and-set on updated_at: a turn written meanwhile from another
+    // tab or device is read back and kept, never overwritten.
+    for (var tries = 0; have && tries < 3; tries++) {
+      var prior = Array.isArray(have.turns) ? have.turns : [];
+      if (prior.some(function (t) { return t && t.request_id === turn.request_id; })) { r = { data: have, error: null }; break; }
+      var turns = prior.concat([turn]).slice(-CHAT_TURNS);
+      r = await S.db.from('beacon_chats').update({ turns: turns }).eq('id', id).eq('updated_at', have.updated_at)
+        .select(CHAT_COLS).maybeSingle();
+      if (r.error || r.data) break;
+      var fresh = await S.db.from('beacon_chats').select(CHAT_COLS).eq('id', id).maybeSingle();
+      have = fresh.data || null;
+    }
+    if (!r || r.error || !r.data || !S.company || S.company.id !== co) return;
+    S.chats = [r.data].concat((S.chats || []).filter(function (c) { return c.id !== id; })).slice(0, CHATS_SHOWN);
+    renderChats();
+  }
+  function newChat() {
+    S.askConversationId = ASK() ? ASK().newConversationId() : null;
+    S.askLog = [];
+    S.ask = null;
+    S.chatsOpen = false;
+    saveBeaconThread();
+    go('story', null);
+    renderChats();
+    var inp = S.root && S.root.querySelector('.tc-cmd input');
+    if (inp) inp.focus({ preventScroll: true });
+  }
+  /* A past chat, whole: every question and answer, and the last answer drawn
+   * as it was (its board, its pick list, its review), from what was stored. An
+   * approval that was offered is never offered again from history. */
+  async function openChat(id) {
+    var chat = chatOf(id);
+    if (!chat || !S.db || !ASK()) return;
+    var turns = (Array.isArray(chat.turns) ? chat.turns : []).filter(function (t) {
+      return t && typeof t.q === 'string' && typeof t.request_id === 'string';
+    }).slice(-CHAT_RESTORE);
+    if (!turns.length) return;
+    S.chatOpening = id;
+    S.chatsOpen = false;
+    renderChats();
+    var r = await S.db.from('silo_chat_responses').select('request_id,http_status,response')
+      .in('request_id', turns.map(function (t) { return t.request_id; }));
+    if (S.chatOpening !== id) return;
+    S.chatOpening = null;
+    var by = {};
+    (r.data || []).forEach(function (x) { by[x.request_id] = x; });
+    var gone = 'This answer is no longer stored. Ask again to read it fresh.';
+    var log = [], last = turns[turns.length - 1], res = null;
+    turns.forEach(function (t, i) {
+      var row = by[t.request_id];
+      var got = row ? ASK().normalise(row.http_status, row.response) : null;
+      if (i === turns.length - 1) { res = got; return; }
+      log.push({ role: 'user', content: t.q }, { role: 'assistant', content: String(got && got.ok ? got.answer : gone).slice(0, BEACON_REPLY_MAX) });
+    });
+    if (!res || !res.ok) res = { ok: true, answer: gone, queries: [], good: [], actions: [], reports: [], sources: [] };
+    // Nothing runnable comes back from history: no approval, no review, no draft.
+    res.actions = [];
+    res.canvasNativeSkill = null;
+    res.trackerDraft = null;
+    S.askConversationId = id;
+    S.askLog = log;
+    var a = { q: last.q, phase: 'reading', res: null, rows: null, rowsError: null, plan: null, lit: [], at: Date.now(),
+      saved: {}, drill: null, acts: {}, previous: log.slice(), fromChat: true };
+    S.ask = a;
+    go('ask', null);
+    await answered(a, res, last.q);
+    renderChats();
+  }
+  function renderChats() {
+    var host = S.root && S.root.querySelector('[data-chats]');
+    if (!host) return;
+    S.root.classList.toggle('tc-chats-open', !!S.chatsOpen);
+    var list = host.querySelector('[data-chat-list]');
+    list.textContent = '';
+    var chats = S.chats || [];
+    var day = function (iso) {
+      var d = new Date(iso), now = new Date();
+      if (isNaN(d)) return 'Today';
+      var y = new Date(now); y.setDate(now.getDate() - 1);
+      return d.toDateString() === now.toDateString() ? 'Today' : d.toDateString() === y.toDateString() ? 'Yesterday' : 'Earlier';
+    };
+    var group = null;
+    chats.forEach(function (c) {
+      var g = day(c.updated_at);
+      if (g !== group) { group = g; list.appendChild(el('div', 'tc-chats-group', g)); }
+      var b = el('button', 'tc-chat');
+      b.type = 'button';
+      b.setAttribute('data-chat', c.id);
+      if (c.id === S.askConversationId && S.mode === 'ask') b.setAttribute('aria-current', 'true');
+      b.appendChild(el('span', 'tc-chat-title', c.title));
+      var n = Array.isArray(c.turns) ? c.turns.length : 0;
+      var when = new Date(c.updated_at);
+      b.appendChild(el('small', null, (S.chatOpening === c.id ? 'Opening…' : n + (n === 1 ? ' question' : ' questions'))
+        + (isNaN(when) ? '' : ' · ' + when.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }))));
+      b.addEventListener('click', function () { void openChat(c.id); });
+      list.appendChild(b);
+    });
+    if (!chats.length) list.appendChild(el('p', 'tc-chats-none', 'No chats yet'));
+  }
   function saveBeaconThread() {
     var key = beaconThreadKey();
     if (!key || !S.askConversationId) return;
@@ -3576,6 +3705,7 @@
     S.askLog.push({ role: 'user', content: S.preview ? a.q : asked }, reply);
     S.askLog = S.askLog.slice(S.preview ? -BEACON_HISTORY_MESSAGES : -ASK_TURNS);
     saveBeaconThread();
+    if (S.preview && !a.fromChat && res.requestId) void recordChatTurn(a.q, res.requestId).catch(function () { /* the answer stands */ });
     a.lit = areasRead(S.preview ? (res.good || []).map(function (i) { return res.queries[i]; }) : res.queries);
     a.phase = 'done';
     // A verified blank PO proposal opens only the unsaved native editor.
@@ -3588,8 +3718,9 @@
     // A dashboard answer: every tile re-read as the reader, side by side.
     // It replaces the single picture rather than adding to it.
     a.tiles = S.preview && res.tiles && window.SiloTodayTiles
-      ? { title: res.tiles.title, tiles: res.tiles.tiles.map(function (t) { return { tile: t }; }) } : null;
-    var sql = a.tiles ? null : ASK().pictureQuery(res);
+      ? { title: res.tiles.title, tiles: res.tiles.tiles.map(function (t) { return { tile: t }; }), next: res.tiles.next || [] } : null;
+    // A pick is the answer: the look-up behind it is never drawn or kept.
+    var sql = a.tiles || res.choice ? null : ASK().pictureQuery(res);
     // The completed answer is ready now. A separate, permission-checked read
     // for its chart should never keep Beacon on the loading screen.
     var progressive = !!(S.preview && (sql || a.tiles));
@@ -3764,7 +3895,9 @@
   // The drawn width follows the sheet it lands in; a second pass corrects the
   // first guess once the sheet is laid out, so nothing is stretched.
   function tilesInto(host, model) {
-    var guess = window.innerWidth >= 1050 ? Math.min(1360, S.root.clientWidth || 1100) * 0.6 - 40 : (S.root.clientWidth || 360) - 40;
+    var full = host.closest && host.closest('.tc-ask-board');
+    var guess = full ? Math.min(1360, S.root.clientWidth || 1100) - 40
+      : window.innerWidth >= 1050 ? Math.min(1360, S.root.clientWidth || 1100) * 0.6 - 40 : (S.root.clientWidth || 360) - 40;
     var node = window.SiloTodayTiles.draw(model, guess);
     host.appendChild(node);
     requestAnimationFrame(function () {
@@ -4053,8 +4186,11 @@
     var parts = A.split(a.res.answer);
     // Resize the workspace only when its actual evidence is ready. No extra
     // reads and no wait before drawing the text or an approval.
-    var visual = S.preview && !a.picturePending && !(a.res.actions || []).length &&
-      (a.tiles || (a.plan && !a.rowsError && /^(bars|platform_spend)$/.test(a.plan.kind)));
+    // A dashboard is laid out full width under its headline; a single chart
+    // sits beside the answer.
+    var visual = S.preview && !a.picturePending && !(a.res.actions || []).length && !a.tiles &&
+      (a.plan && !a.rowsError && /^(bars|platform_spend)$/.test(a.plan.kind));
+    if (S.preview && a.tiles) box.classList.add('tc-ask-board');
     var main = visual ? el('div', 'tc-answer-main') : box;
     if (visual) {
       box.classList.add('tc-ask-split');
@@ -4130,7 +4266,20 @@
         mail.node.appendChild(footer);
       } else row.appendChild(p);
     });
-    var sql = a.tiles ? null : A.pictureQuery(a.res);
+    var picking = !isArtifactAnswer && a.res.choice;
+    if (picking) {
+      var pick = el('div', 'tc-row tc-choice');
+      pick.setAttribute('data-choice', '');
+      pick.setAttribute('role', 'group');
+      if (a.res.choice.question) pick.setAttribute('aria-label', a.res.choice.question);
+      a.res.choice.options.forEach(function (o) {
+        var b = ghost(o.label, function () { submitCanvasQuestion(o.ask); });
+        b.setAttribute('data-choice-option', '');
+        pick.appendChild(b);
+      });
+      main.appendChild(pick);
+    }
+    var sql = a.tiles || picking ? null : A.pictureQuery(a.res);
     if (a.tiles && !isArtifactAnswer) {
       var dash = primary(a.saved.dashboardId ? '✓ Saved to Dashboards' : 'Save dashboard', function () { saving(a, 'dashboard', saveDashboard, dash); });
       dash.setAttribute('data-save-dashboard', '');
@@ -4172,7 +4321,7 @@
       all.setAttribute('data-all-actions', '');
       row.appendChild(all);
     }
-    if (!mailPreview && !isArtifactAnswer) {
+    if (!mailPreview && !isArtifactAnswer && !picking) {
       var send = ghost('Send to someone', function () {
         var inp = S.root.querySelector('.tc-cmd input');
         if (inp) { inp.value = 'Email this answer to '; inp.focus(); }
@@ -4180,7 +4329,8 @@
       send.setAttribute('data-send', '');
       row.appendChild(send);
     }
-    if (row.children.length) main.appendChild(row);
+    var board = S.preview && a.tiles && !isArtifactAnswer;
+    if (row.children.length && !board) main.appendChild(row);
 
     var ev = el('div', 'tc-sheet tc-sheet--story tc-sheet--ask');
     if (cardEl) ev.appendChild(cardEl);
@@ -4210,7 +4360,20 @@
       rest.slice(0, 12).forEach(function (p) { more.appendChild(el('p', null, p)); });
       ev.appendChild(more);
     }
+    // On a board the tiles lead; how it was read follows them.
+    if (board && ev.lastChild && ev.lastChild.hasAttribute && ev.lastChild.hasAttribute('data-canvas-tiles')) ev.insertBefore(ev.lastChild, ev.firstChild);
     if (ev.children.length) box.appendChild(ev);
+    if (board) {
+      // What to do from the board, then keeping it.
+      var next = el('div', 'tc-row tc-board-next');
+      (a.tiles.next || []).forEach(function (n, i) {
+        var b = (i ? ghost : primary)(n.label, function () { submitCanvasQuestion(n.ask); });
+        b.setAttribute('data-board-next', '');
+        next.appendChild(b);
+      });
+      if (next.children.length) box.appendChild(next);
+      if (row.children.length) { row.classList.add('tc-board-keep'); box.appendChild(row); }
+    }
     return box;
   }
   function captureBeaconApprovalScope() {
@@ -4805,6 +4968,27 @@
     }
     bar.appendChild(right);
     root.appendChild(bar);
+    if (S.preview) {
+      // Chats: New chat, then this person's own past chats.
+      var chats = el('aside', 'tc-chats');
+      chats.setAttribute('data-chats', '');
+      chats.setAttribute('aria-label', 'Chats');
+      var fresh = el('button', 'bcn-btn bcn-btn--primary tc-chats-new', '+ New chat');
+      fresh.type = 'button';
+      fresh.setAttribute('data-new-chat', '');
+      fresh.addEventListener('click', newChat);
+      chats.appendChild(fresh);
+      var chatList = el('nav', 'tc-chats-list');
+      chatList.setAttribute('data-chat-list', '');
+      chats.appendChild(chatList);
+      root.appendChild(chats);
+      var chatsTog = el('button', 'bcn-btn bcn-btn--ghost tc-chats-toggle', 'Chats');
+      chatsTog.type = 'button';
+      chatsTog.setAttribute('data-chats-toggle', '');
+      chatsTog.addEventListener('click', function () { S.chatsOpen = !S.chatsOpen; renderChats(); });
+      identity.appendChild(chatsTog);
+      root.classList.add('tc-has-chats');
+    }
 
 
     var stage = el('div', 'tc-field');
@@ -5046,6 +5230,13 @@
     window.addEventListener('resize', refit);
     try {
       await loadAll();
+      if (S.preview) {
+        try {
+          await loadChats();
+          // A reload comes back to the chat it was on, whole.
+          if (S.ask && S.ask.restored && chatOf(S.askConversationId)) await openChat(S.askConversationId);
+        } catch (e) { S.chats = S.chats || []; }
+      }
       // Kept answers are personal and optional: before 20261215100000 is
       // applied there are none, and Today is drawn as before.
       try { await loadKept(); } catch (e) { S.kept = []; }

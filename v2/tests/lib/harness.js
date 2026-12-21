@@ -353,6 +353,11 @@ window.__QUERIES__ = [];
         // narrows by a list of ids, e.g. "approve every draft on screen".
         var first = function () {
           var one = Object.assign({ id: 'fixture-updated-id' }, patch || {});
+          var oneOf = function () {
+            var hook1 = window.__FIXTURE_UPDATE_ONE__;
+            var got = typeof hook1 === 'function' ? hook1(table, patch, q.filters) : undefined;
+            return got === undefined ? one : got;
+          };
           // .select() makes the update return the row it wrote, as PostgREST
           // does -- a page that treats zero rows as an RLS refusal (the real
           // shape of one) must see its successful update as a row.
@@ -369,8 +374,11 @@ window.__QUERIES__ = [];
             is: function (col, val) { q.filters.push({ op: 'is', col: col, val: val }); return upd; },
             not: function (col, op, val) { q.filters.push({ op: 'not', col: col, innerOp: op, val: val }); return upd; },
             select: function () { returning = true; return upd; },
-            single: function () { return Promise.resolve(uErr ? { data: null, error: uErr } : { data: one, error: null }); },
-            maybeSingle: function () { return Promise.resolve(uErr ? { data: null, error: uErr } : { data: one, error: null }); },
+            // Opt-in: window.__FIXTURE_UPDATE_ONE__(table, patch, filters) says
+            // what a single-row update returned; null = it matched no row (a
+            // compare-and-set that lost to another writer).
+            single: function () { return Promise.resolve(uErr ? { data: null, error: uErr } : { data: oneOf(), error: null }); },
+            maybeSingle: function () { return Promise.resolve(uErr ? { data: null, error: uErr } : { data: oneOf(), error: null }); },
             then: function (res, rej) {
               // Opt-in: a test sets window.__FIXTURE_UPDATE_RETURNS__(table, patch,
               // filters) to say which rows an update really changed (a partial

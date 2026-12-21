@@ -99,5 +99,24 @@ t('Beacon shows only explicitly labeled platform spend as a platform chart', () 
   assert.notEqual(A.plan([{ platform: 'A', spend: 5 }, { platform: 'B', spend: null }], true).kind, 'platform_spend');
 });
 
+t('a count named with a money word reads as a count (total_units was $20)', () => {
+  for (const c of ['total_units', 'units_sold', 'order_count', 'transactions_to_categorize']) {
+    assert.equal(A.fmt(20, c), '20', c); assert.equal(A.shortFmt(20, c), '20', c);
+  }
+  for (const c of ['total_cost', 'unit_cost', 'net_sales', 'orders_revenue', 'total']) assert.equal(A.fmt(20, c), '$20', c);
+});
+t('a dashboard answer drops the sentence that explains its buttons; other answers keep every word', () => {
+  const text = 'Sales are thin ($2,360.75, all on Dec 14). Save, pin to Today, or schedule it weekly from the buttons under the tiles.';
+  const sql = 'select 1 as n from x';
+  const dash = A.normalise(200, { answer: text, queries_run: [sql], successful_query_indices: [0], canvas_tiles: { tiles: [{ kind: 'kpi', title: 'N', sql, query_index: 0 }] } });
+  assert.equal(dash.answer, 'Sales are thin ($2,360.75, all on Dec 14).');
+  assert.equal(A.normalise(200, { answer: text }).answer, text);
+});
+t('a choice from the server reaches the page as up to 8 labelled asks', () => {
+  const r = A.normalise(200, { answer: 'Which one?', choice: { question: 'Which?', options: [{ label: 'BANK-491', ask: 'Edit BANK-491' }, { label: '', ask: 'x' }, { label: 'y' }] } });
+  assert.deepEqual(r.choice, { question: 'Which?', options: [{ label: 'BANK-491', ask: 'Edit BANK-491' }] });
+  assert.equal(A.normalise(200, { answer: 'a', choice: { options: [] } }).choice, null);
+});
+
 console.log(`today-ask unit: ${pass}/${pass + fail} passed`);
 process.exit(fail ? 1 : 0);

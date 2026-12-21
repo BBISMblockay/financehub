@@ -15,6 +15,7 @@ export const TILE_KINDS = ['kpi', 'line', 'bars', 'table'];
 export const TILE_FORMATS = ['money', 'number', 'percent', 'ratio'];
 export const TILES_MAX = 6;
 export const KPI_MAX = 4;
+export const NEXT_MAX = 4;
 
 const COL = /^[A-Za-z_][A-Za-z0-9_]{0,62}$/;
 const text = (v, n) => typeof v === 'string' ? Array.from(v.trim()).slice(0, n).join('') : '';
@@ -38,15 +39,18 @@ export const TILES_TOOL = {
           format: { type: 'string', enum: TILE_FORMATS },
         },
       } },
+      next: { type: 'array', maxItems: NEXT_MAX, description: 'Up to four next asks the person would make from this board, each a short label and the full ask SILO runs when pressed (e.g. "Categorize 24" -> "Categorize the 24 bank transactions waiting since August").',
+        items: { type: 'object', additionalProperties: false, required: ['label', 'ask'],
+          properties: { label: { type: 'string', maxLength: 40 }, ask: { type: 'string', maxLength: 300 } } } },
     },
   },
 };
 
-export const TILES_RULE = `DASHBOARDS ON THE CANVAS. When the person asks for a dashboard, a report, panels, a view, or several measures at once, build it here with show_canvas_tiles. Never say you cannot build or save a dashboard and never send them to a builder: the canvas has Save dashboard, Keep on Today and Every Monday under your tiles.
+export const TILES_RULE = `DASHBOARDS ON THE CANVAS. When the person asks for a dashboard, a report, panels, a view, or several measures at once, build it here with show_canvas_tiles. Never say you cannot build or save a dashboard and never send them to a builder: the canvas has Save dashboard, Keep on Today and Every Monday under your tiles. Never mention those buttons or how to save, pin or schedule in your words: the person can see them.
 - Read each measure from SILO's own reports (run_silo_report) or daily rollups, one statement per tile, already shaped for the tile. Never scan raw order or line tables for a trend: they time out.
 - A kpi statement returns ONE row; a chart returns one row per day, week or category in order, with the comparison (last year, last period) as its own column when the person would judge by it.
 - If a measure's columns turn out empty, find where SILO keeps it now before calling it missing.
-- Then call show_canvas_tiles once and write at most two sentences.`;
+- Then call show_canvas_tiles once, with up to four next asks the person would make from it (act on what stands out, add a measure, split it, compare a period), and write at most two sentences on what stands out.`;
 
 // A statement that looks at the catalog, or reads nothing at all, is how an
 // investigation finds its way. It is never something to show or keep.
@@ -86,7 +90,9 @@ export function cleanTiles(input, queryLog, queriesRun) {
   if (!out.length) return null;
   const order = { kpi: 0, line: 1, bars: 1, table: 2 };
   out.sort((a, b) => order[a.kind] - order[b.kind]);
-  return { title: text(input.title, 80) || 'Dashboard', tiles: out };
+  const next = (Array.isArray(input.next) ? input.next : []).map((n) => ({ label: text(n?.label, 40), ask: text(n?.ask, 300) }))
+    .filter((n) => n.label && n.ask).slice(0, NEXT_MAX);
+  return { title: text(input.title, 80) || 'Dashboard', tiles: out, ...(next.length ? { next } : {}) };
 }
 
 export function tilesResultText(cleaned, refused) {
@@ -94,7 +100,7 @@ export function tilesResultText(cleaned, refused) {
     return JSON.stringify({
       shown: cleaned.tiles.map((t) => `${t.title} (${t.kind})`),
       ...(refused ? { left_out: refused } : {}),
-      next_step: 'The tiles are on the canvas with Save dashboard, Keep on Today and Every Monday under them. Write at most two sentences on what stands out. Do not repeat the figures as a list.',
+      next_step: 'The tiles are on the canvas. Write at most two sentences on what stands out in the figures. Do not repeat the figures as a list, and never mention the buttons or how to save, pin or schedule it.',
     });
   }
   return JSON.stringify({
