@@ -25,10 +25,14 @@ boards nobody had opened since 12-15.
   reason in `last_error`. The 121 s kills were the TICK hitting pg_cron's own
   2-minute cap — a 45-second budget kept starting another report while any
   budget was left — which the first-entry rule is what stops.
+* **Never-computed entries first**, so a board somebody has just opened is
+  warmed ahead of measured work, and the unpriced slot is only given to an entry
+  wanted in the last fifteen minutes — an abandoned runaway stops costing
+  anything within the quarter hour.
 * A tick that declines every due entry on cost now says `declined`, so a queue
   nothing fits is visible instead of looking like a tick with nothing to do.
 
 Tested on real PostgreSQL in `scripts/tests/report-cache-budget-database.test.mjs`
-(eight mutations, each caught). `verify_v2_schema.d/silo_report_results.sql`
+(nine mutations, each caught). `verify_v2_schema.d/silo_report_results.sql`
 now finds the tick by NAME: its old signature probe would have reported MISSING
 for ever the hour this applied, turning the drift check permanently red.

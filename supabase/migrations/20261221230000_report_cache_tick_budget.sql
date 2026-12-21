@@ -66,17 +66,32 @@
 -- shows a reason only for a failed entry, so a parked one with nothing behind
 -- it would otherwise say "warming" for ever while the tick refuses to start it.
 --
--- WHAT A KILLED TICK LOSES, said plainly. The ceiling kills the whole statement,
--- so the transaction rolls back and the `attempts` claim on the entry that
--- overran goes with it: the tick learns nothing and that entry is due again next
--- minute. Two things keep it from holding the slot for ever. A MEASURED entry is
--- parked before it is ever started, so this can only happen to an unmeasured one
--- (a brand-new board, or one whose measurement `silo_report_result_get` cleared
--- because the reader's authority moved). And the batch now prefers an entry that
--- HAS a measurement, so an unmeasured runaway takes the unpriced slot only on a
--- tick where nothing measured is due. It still costs that tick; it no longer
--- costs every tick. A durable claim would need the tick to be a PROCEDURE that
--- can COMMIT, which is a bigger change than this fix.
+-- WHAT A KILLED TICK LOSES, said plainly, because it is the weakest part of this
+-- and a reviewer should not have to find it. The ceiling kills the whole
+-- statement, so the transaction rolls back and the `attempts` claim on the entry
+-- that overran goes with it: the tick learns nothing and that entry is due again
+-- next minute. It can only be an UNMEASURED entry -- a measured one over the
+-- ceiling is parked before it is ever started -- so what is left is: a board
+-- somebody has just opened, whose report always takes longer than 30 seconds,
+-- costs 30 of every 60 seconds while they keep opening it. Two things keep that
+-- proportionate: the unpriced slot is only given to an entry wanted in the last
+-- FIFTEEN MINUTES, so an abandoned board stops costing anything within the
+-- quarter hour rather than for ever; and a person who keeps opening it is
+-- watching it fail, which is a different problem from a silent one.
+--
+-- THE PROPER FIX, and why it is not here. A durable claim needs the tick to be a
+-- PROCEDURE that can COMMIT before each report runs. That was built and measured,
+-- and it cannot be combined with the ceiling: a multi-statement command string is
+-- an implicit transaction block, and a procedure may not commit inside one, so
+-- `set statement_timeout = '30s'; call ...` fails outright with "invalid
+-- transaction termination" (measured on PostgreSQL 16; a bare `call` works and
+-- commits, but then nothing arms a ceiling and a runaway reaches pg_cron's two
+-- minutes). Worse for this repo, a procedure with transaction control cannot be
+-- called through the extended query protocol at all, which is how PGlite -- the
+-- real PostgreSQL every database suite here runs against -- issues statements, so
+-- every guard in this file would become untestable. The route that gets both is a
+-- cron role of its own carrying its own `statement_timeout`; that is more surface
+-- than an incident fix, and it is the follow-up.
 --
 -- AND ONE THING THIS DOES NOT FIX: `duration_ms` is written verbatim from a
 -- client-supplied `p_ms` by `silo_report_result_save`, which `authenticated` may
@@ -144,7 +159,7 @@ begin
       select r.id, r.requested_by, r.company_entity_id, r.query_sql, r.p_offset,
              r.computed_at, r.last_wanted_at, r.duration_ms,
              row_number() over (partition by r.requested_by
-                                order by (r.duration_ms is null), r.last_wanted_at desc) as rn
+                                order by (r.computed_at is not null), r.last_wanted_at desc) as rn
         from public.silo_report_results r
          -- Two days, not fourteen: warming is for a board somebody is still
          -- opening. An older entry is served from what it already has.
@@ -177,16 +192,15 @@ begin
          and r.attempts < 5
     )
     select d.id, d.requested_by, d.company_entity_id, d.query_sql, d.p_offset,
-           d.duration_ms
+           d.duration_ms, d.last_wanted_at
       from ranked d
      where d.rn <= 2
-     -- A MEASURED entry first. It used to be never-computed first, which reads
-     -- as the responsive choice -- but an unmeasured entry is the only one that
-     -- can overrun the scheduler's ceiling and take the whole tick down with it,
-     -- rolling back its own claim, so putting it first let one runaway hold the
-     -- slot every minute for ever. With the 60x backoff a measured entry is
-     -- rarely due, so a new board still warms within a minute or two.
-     order by (d.duration_ms is null), d.last_wanted_at desc
+     -- Never computed first: a board somebody has just opened is the one with
+     -- somebody waiting on it. A measured-first order was tried while this was
+     -- being reviewed, to blunt the runaway case below, and it was worse -- with
+     -- two measured reports due every minute a newly opened board would never be
+     -- selected and would say "warming" indefinitely.
+     order by (d.computed_at is not null), d.last_wanted_at desc
      limit greatest(coalesce(p_limit, 2), 1)
   loop
     -- The ceiling is the TICK's: this is one statement, and pg_cron's session
@@ -213,10 +227,18 @@ begin
     -- `continue` rather than `exit`, so a cheap entry further down the batch
     -- still warms in the leftover. An entry with no measurement cannot be
     -- priced at all, so it only ever runs as the first.
-    if not v_first
-       and (j.duration_ms is null
-            or clock_timestamp() + make_interval(secs => j.duration_ms / 1000.0)
-               > v_started + make_interval(secs => v_budget))
+    if (not v_first
+        and (j.duration_ms is null
+             or clock_timestamp() + make_interval(secs => j.duration_ms / 1000.0)
+                > v_started + make_interval(secs => v_budget)))
+       -- AND the unpriced slot is only for a board somebody is opening NOW. See
+       -- the header: a tick killed by the ceiling rolls back its own claim, so
+       -- an entry that always overruns is selected again the next minute having
+       -- taught the loop nothing. Fifteen minutes is what bounds that: a board
+       -- somebody has walked away from stops costing anything within the
+       -- quarter hour, instead of for ever. While they are still opening it, it
+       -- keeps its slot -- and they can see it failing.
+       or (j.duration_ms is null and j.last_wanted_at < now() - interval '15 minutes')
     then
       v_declined := v_declined + 1;
       continue;

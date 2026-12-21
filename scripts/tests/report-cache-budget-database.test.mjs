@@ -23,6 +23,8 @@
 //      own statement timeout would kill it -- and says why in last_error
 //   F  the verify fragment this ships with says ok against the applied schema,
 //      and names the fault when a bound is undone
+//   C2 a board somebody has just opened is warmed even with measured work due,
+//      and C3 the unpriced slot goes only to a board being opened now
 //   G  a report that costs more than the budget but less than the ceiling still
 //      warms -- the first entry of a tick is bounded by the statement timeout,
 //      not by arithmetic over what it cost last time
@@ -40,8 +42,9 @@
 //   priceseveryentry price the first entry too, so a report between the budget
 //                  and the ceiling is never due again
 //   notimeout      drop the statement timeout the scheduler arms ahead of the tick
-//   unmeasuredfirst take the never-computed entry first, so one unmeasured
-//                  runaway holds the unpriced slot every minute
+//   measuredfirst  take the measured entries first, so a board somebody has
+//                  just opened is never warmed
+//   staleunpriced  let an entry nobody opened recently hold the unpriced slot
 //   keepsoldsig    leave the two-argument signature in place
 import assert from 'node:assert/strict';
 import test from 'node:test';
@@ -56,7 +59,7 @@ const VERIFY = new URL('../../supabase/verify_v2_schema.d/report_cache_tick_budg
 
 const MUT = process.env.SILO_REPORT_BUDGET_MUTATION || '';
 const MUTS = ['fourteendays', 'nobackoff', 'noceiling', 'nocostguard', 'priceseveryentry',
-  'notimeout', 'unmeasuredfirst', 'keepsoldsig'];
+  'notimeout', 'measuredfirst', 'staleunpriced', 'keepsoldsig'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 
 function mutate(sql) {
@@ -78,26 +81,27 @@ function mutate(sql) {
   if (MUT === 'noceiling') {
     swap("         and coalesce(r.duration_ms, 0) <= v_ceiling * 1000\n", '');
   }
+  // Keep only the 15-minute rule: nothing prices a later entry against what is
+  // left of the budget.
   if (MUT === 'nocostguard') {
-    swap(`    if not v_first
-       and (j.duration_ms is null
-            or clock_timestamp() + make_interval(secs => j.duration_ms / 1000.0)
-               > v_started + make_interval(secs => v_budget))
-    then
-      v_declined := v_declined + 1;
-      continue;
-    end if;
-    v_first := false;`, '');
+    swap(`    if (not v_first
+        and (j.duration_ms is null
+             or clock_timestamp() + make_interval(secs => j.duration_ms / 1000.0)
+                > v_started + make_interval(secs => v_budget)))
+       --`, `    if (false)
+       --`);
   }
   // Price the FIRST entry too, which is what made every 12-30 second report
   // undue for ever in the first draft of this migration.
-  if (MUT === 'priceseveryentry') swap('    if not v_first\n       and (j.duration_ms is null', '    if (j.duration_ms is null');
+  if (MUT === 'priceseveryentry') swap('    if (not v_first\n        and (j.duration_ms is null', '    if (true\n        and (j.duration_ms is null');
   if (MUT === 'notimeout') swap("'set statement_timeout = ''30s''; select public.silo_report_cache_tick();',",
     "'select public.silo_report_cache_tick();',");
-  // Never-computed first, which is what let one unmeasured runaway hold the
-  // unpriced slot every minute.
-  if (MUT === 'unmeasuredfirst') swap('     order by (d.duration_ms is null), d.last_wanted_at desc',
-    '     order by (d.computed_at is not null), d.last_wanted_at desc');
+  // Measured first, which starves a board somebody has only just opened.
+  if (MUT === 'measuredfirst') swap('     order by (d.computed_at is not null), d.last_wanted_at desc',
+    '     order by (d.duration_ms is null), d.last_wanted_at desc');
+  // Drop the 15-minute bound, so a long-abandoned unmeasured entry takes the
+  // unpriced slot of every tick for ever.
+  if (MUT === 'staleunpriced') swap("       or (j.duration_ms is null and j.last_wanted_at < now() - interval '15 minutes')\n", '');
   if (MUT === 'keepsoldsig') swap('drop function if exists public.silo_report_cache_tick(integer, integer);', '');
   return sql;
 }
@@ -238,19 +242,37 @@ test('C a report is due no sooner than 60x what it last cost', async () => {
     'a report that costs a minute must not claim a slot as often as one that costs five seconds');
 });
 
-test('C2 a measured entry is taken before an unmeasured one', async () => {
+test('C2 a board somebody just opened is warmed even with measured work due', async () => {
   await clear();
-  // An unmeasured entry is the only one that can overrun the scheduler's
-  // ceiling, and the kill rolls back its own `attempts` claim, so taking it
-  // first let one runaway hold the unpriced slot every minute for ever. The
-  // more recently wanted entry is the unmeasured one here, so only the
-  // measured-first rule can decide this.
-  await seed({ tag: 'brand-new', costMs: 200, wantedMinutesAgo: 1 });
-  await seed({ tag: 'cheap-measured', costMs: 200, wantedMinutesAgo: 2, computedMinutesAgo: 60, durationMs: 200 });
-  const res = await tick(10, 5, 30);
-  assert.deepEqual(await warmed(), ['cheap-measured'],
-    'the measured entry takes the slot; the unmeasured one is not first, so it waits for a tick of its own');
+  // A measured-first order was tried while this was reviewed, to blunt the
+  // runaway case, and it starved exactly this: with measured reports due every
+  // minute, a board somebody has just opened would never be selected and would
+  // say "warming" indefinitely.
+  await seed({ tag: 'just-opened', costMs: 200, wantedMinutesAgo: 1 });
+  await seed({ tag: 'measured-a', costMs: 200, wantedMinutesAgo: 20, computedMinutesAgo: 60, durationMs: 200 });
+  await seed({ tag: 'measured-b', costMs: 200, wantedMinutesAgo: 21, computedMinutesAgo: 61, durationMs: 200 });
+  // Two slots, three due: the order is what decides, which is the point.
+  await tick(2, 30, 30);
+  assert.ok((await warmed()).includes('just-opened'),
+    'the newly opened board must not queue behind every measured entry');
+});
+
+test('C3 the unpriced slot is only for a board somebody is opening now', async () => {
+  await clear();
+  // A tick killed by the ceiling rolls back its own claim, so an entry that
+  // always overruns is selected again the next minute having taught the loop
+  // nothing. The fifteen-minute window is what bounds that: a board somebody
+  // walked away from stops costing anything within the quarter hour.
+  await seed({ tag: 'walked-away', costMs: 200, wantedMinutesAgo: 90 });
+  const res = await tick(10, 30, 30);
+  assert.deepEqual(await warmed(), [],
+    'an unmeasured entry nobody has opened in the last quarter hour must not take the unpriced slot');
   assert.equal(res.declined, 1);
+
+  // And the same entry, opened again, is served at once.
+  await db.exec("update public.silo_report_results set last_wanted_at = now()");
+  await tick(10, 30, 30);
+  assert.deepEqual(await warmed(), ['walked-away'], 'opening the board again gives it the slot back');
 });
 
 test('D an entry slower than the ceiling is never started, and says why', async () => {

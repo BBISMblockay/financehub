@@ -39,9 +39,14 @@ suite assertion keeps `p_max_seconds` equal to what the scheduler arms.
 transaction rolls back and the `attempts` claim goes with it: the tick learns
 nothing and that entry is due again next minute. Only an UNMEASURED entry can
 reach that (a measured one over the ceiling is parked before it is started),
-and the batch prefers a measured entry, so a runaway takes the unpriced slot
-only on a tick where nothing measured is due. A durable claim would need the
-tick to be a PROCEDURE that can COMMIT.
+and the batch takes never-computed entries FIRST, so a board somebody has just
+opened is warmed rather than queued behind measured work. What bounds the
+runaway is the other half of the rule: the unpriced slot is only given to an
+entry wanted in the last fifteen minutes, so an abandoned board stops costing
+anything within the quarter hour instead of every minute for ever. A durable
+claim would need the tick to be a PROCEDURE that can COMMIT, which cannot be
+combined with the armed ceiling and is untestable under PGlite — a cron role
+carrying its own `statement_timeout` is the follow-up.
 
 **Known, not fixed here:** `duration_ms` is written verbatim from a
 client-supplied `p_ms` by `silo_report_result_save`, which `authenticated` may
