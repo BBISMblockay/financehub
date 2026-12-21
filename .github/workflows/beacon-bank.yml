@@ -36,9 +36,9 @@ on:
         type: boolean
         default: false
       email_domain:
-        description: Domain for the role users' addresses (needed with provision)
+        description: Domain of the role users' addresses (every run finds them by it)
         required: false
-        default: ''
+        default: 'example.com'
 
 permissions:
   contents: read
@@ -71,7 +71,9 @@ jobs:
           [ -n "$PHRASINGS" ] && args+=(--phrasings "$PHRASINGS")
           [ "$NO_VARIANTS" = "true" ] && args+=(--no-variants)
           [ "$SEED" = "true" ] && args+=(--seed)
-          [ "$PROVISION" = "true" ] && args+=(--provision --email-domain "$EMAIL_DOMAIN")
+          # The domain names the bank's users on every run, not only when they are made.
+          [ -n "$EMAIL_DOMAIN" ] && args+=(--email-domain "$EMAIL_DOMAIN")
+          [ "$PROVISION" = "true" ] && args+=(--provision)
           node scripts/beacon-bank/run.mjs "${args[@]}"
       - if: always()
         uses: actions/upload-artifact@v4

@@ -126,11 +126,11 @@ async function upsertBy(admin, table, company, match, values) {
 export function bankValues(sku, friday) {
   return { sku, vendor: 'BANK Vendor A', po: 'BANK-PO-104', po2: 'BANK-PO-105',
     invoice: 'BANK-491', launch: 'BANK Test Launch', task: 'BANK receiving follow-up', promo: 'BANK weekend promo',
-    customer: 'BANK Customer', shipmentTracking: 'BANK-TRACK-104', friday };
+    customer: 'BANK Customer', shipmentTracking: 'BANK-TRACK-104', creator: 'BANK Creator', friday };
 }
 
 /** BANK- records every phrasing names. Returns the {placeholder: value} map. */
-export async function seed(admin, company, write) {
+export async function seed(admin, company, write, { approverId = null } = {}) {
   const fri = nextFriday();
   const prod = await must(admin.from('products_master').select('id, sku').eq('company_entity_id', company)
     .not('sku', 'is', null).order('sku').limit(1), 'pick a SKU');
@@ -149,9 +149,10 @@ export async function seed(admin, company, write) {
   }
   await upsertBy(admin, 'incoming_shipments', company, { po_header_id: po, carrier: 'BANK Carrier' },
     { tracking_number: values.shipmentTracking, shipment_status: 'In Transit', eta: addDays(fri, 3), ship_date: addDays(fri, -20), notes: null });
+  // The AP lens's user approves it, so "ask Finance to approve" has someone to ask.
   await upsertBy(admin, 'payment_requests', company, { invoice_number: values.invoice },
     { vendor_name: values.vendor, request_type: 'invoice_vendor_payment', amount_due: 125, due_date: addDays(fri, 7),
-      workflow_status: 'in_review', completed: false });
+      workflow_status: 'in_review', completed: false, assigned_to: approverId });
   const launch = await upsertBy(admin, 'launch_calendar', company, { title: values.launch },
     { launch_date: addDays(fri, 7), linked_po_id: po });
   await upsertBy(admin, 'launch_tasks', company, { task_title: values.task },
@@ -159,6 +160,14 @@ export async function seed(admin, company, write) {
   await upsertBy(admin, 'launch_channel_items', company, { item_title: values.promo },
     { launch_id: launch, channel: 'email', scheduled_date: addDays(fri, 1) });
   await upsertBy(admin, 'ad_ideas', company, { title: 'BANK idea: weak hook' }, { status: 'testing' });
+  // One creator draft, stamped now, so "the latest outreach email" names one record.
+  const program = await upsertBy(admin, 'affiliate_programs', company, { slug: 'bank-program' },
+    { name: 'BANK Program', status: 'draft', commission_kind: 'percent_of_net', commission_percent: 10 });
+  const prospect = await upsertBy(admin, 'affiliate_prospects', company, { program_id: program, handle: 'bankcreator' },
+    { display_name: values.creator, platform: 'instagram', contact_email: 'creator@example.com', source: 'manual', status: 'new' });
+  await upsertBy(admin, 'affiliate_outreach_drafts', company, { program_id: program, prospect_id: prospect },
+    { channel: 'email', recipient_email: 'creator@example.com', subject: 'BANK collab idea', state: 'draft', approved_by: null, approved_at: null,
+      body: 'hey, wanna work together? we sell stuff. lmk', created_at: new Date().toISOString() });
   return values;
 }
 
@@ -220,6 +229,27 @@ async function ask(url, anon, who, company, text) {
   return { requestId, response: data, seconds: Math.round((Date.now() - t0) / 100) / 10 };
 }
 
+/**
+ * People first, then the seed: the seed assigns the BANK payment request to
+ * the AP user, so that user has to exist (provisioned on a first run) before
+ * the seed writes, and its id is read back rather than rebuilt from a domain.
+ */
+export async function prepare(admin, args, runs, { roleUser: findUser, seed: seedWith }) {
+  const roles = new Set(runs.map((r) => r.role));
+  if (args.seed) roles.add('ap');
+  const emails = {};
+  for (const role of roles) emails[role] = await findUser(admin, args.company, role, args);
+  let approverId = null;
+  if (args.seed) {
+    const p = await must(admin.from('profiles').select('id').eq('email', emails.ap).limit(1), 'find approver');
+    approverId = p[0]?.id ?? null;
+    if (!approverId) throw new Error(`bank: no profile for ${emails.ap}`);
+  }
+  const values = await seedWith(admin, args.company, args.seed, { approverId });
+  for (const role of roles) if (!runs.some((r) => r.role === role)) delete emails[role];
+  return { values, emails, approverId };
+}
+
 async function main() {
   const args = parseArgs(process.argv.slice(2));
   ({ createClient } = await import('@supabase/supabase-js'));
@@ -228,13 +258,10 @@ async function main() {
   const admin = createClient(url, key, { auth: { persistSession: false } });
   await guard(admin, args.company);
 
-  const values = await seed(admin, args.company, args.seed);
   const runs = expand({ only: args.only, includeVariants: args.includeVariants, ...(args.phrasings ? { phrasings: args.phrasings } : {}) });
+  const { values, emails, approverId } = await prepare(admin, args, runs, { roleUser, seed });
   const people = {};
-  for (const role of new Set(runs.map((r) => r.role))) {
-    const email = await roleUser(admin, args.company, role, args);
-    people[role] = await signIn(url, anon, admin, email, args.company);
-  }
+  for (const [role, email] of Object.entries(emails)) people[role] = await signIn(url, anon, admin, email, args.company);
 
   const rows = [];
   for (const run of runs) {
@@ -242,7 +269,7 @@ async function main() {
     const text = fill(run.text, values);
     const got = await ask(url, anon, people[run.role], args.company, text);
     const changes = diff(before, await snapshot(admin, args.company));
-    if (changes.length && args.seed) await seed(admin, args.company, true);
+    if (changes.length && args.seed) await seed(admin, args.company, true, { approverId });
     const audit = await admin.from('silo_chat_audit_log').select('tool_rounds').eq('request_id', got.requestId).maybeSingle();
     const reservation = await admin.from('ai_credit_reservations').select('provider_cost_micros').eq('id', got.requestId).maybeSingle();
     const s = scoreRun({ expect: run.expect, response: got.response, changes, values });

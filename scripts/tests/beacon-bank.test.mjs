@@ -255,4 +255,25 @@ await test('a choice does not turn an unrelated action into handover', () => {
   const res = { ...card('create_silo_task'), answer: 'Which vendor?', outcome: { state: 'choice' } };
   assert.equal(C.scoreRun({ expect: prepare, response: res }).result, 'dead_end');
 });
+await test('people are provisioned before the seed, and the seed is given the AP user', async () => {
+  const log = [];
+  const users = new Map();
+  const fakeAdmin = { from: () => { let email; const q = { select: () => q, eq: (_k, v) => { email = v; return q; },
+    limit: async () => ({ data: users.has(email) ? [{ id: users.get(email) }] : [], error: null }) }; return q; } };
+  const roleUser = async (_a, _c, role, args) => { const email = `bank-${role}@${args.emailDomain}`;
+    if (!users.has(email)) { if (!args.provision) throw new Error('no user'); users.set(email, 'id-' + role); }
+    log.push('user:' + role); return email; };
+  const seed = async (_a, _c, write, opts) => { log.push('seed:' + write + ':' + opts.approverId); return values; };
+  const runs = S.expand({ only: ['M01'] });
+  const first = await R.prepare(fakeAdmin, { company: 'c', seed: true, provision: true, emailDomain: 'example.com' }, runs, { roleUser, seed });
+  assert.equal(log.at(-1), 'seed:true:id-ap', 'first run: the AP user exists before the seed writes');
+  assert.ok(log.indexOf('user:ap') < log.indexOf('seed:true:id-ap'));
+  assert.deepEqual(Object.keys(first.emails), ['marketing'], 'only roles that ask are signed in');
+  log.length = 0;
+  const again = await R.prepare(fakeAdmin, { company: 'c', seed: true, provision: false, emailDomain: 'example.com' }, runs, { roleUser, seed });
+  assert.equal(again.approverId, 'id-ap', 'seed-only run keeps the assignee');
+  log.length = 0;
+  await R.prepare(fakeAdmin, { company: 'c', seed: false, emailDomain: 'example.com' }, runs, { roleUser, seed });
+  assert.deepEqual(log, ['user:marketing', 'seed:false:null'], 'no seed, no AP lookup');
+});
 console.log(`1..${n}`);
