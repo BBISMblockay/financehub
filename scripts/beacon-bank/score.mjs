@@ -30,6 +30,10 @@ export function offered(res) {
   const n = res?.canvas_native_skill;
   if (n?.id === 'purchase_order_draft') out.add('draft_po');
   else if (n?.id === 'reviewed_native_field' && typeof n.intent?.id === 'string') out.add(`field_${n.intent.id}`);
+  // A catalog action's review ({ id: 'record_work' | 'record_create' | 'record_edit',
+  // values: { capability } }) is that action, not a generic card. Until
+  // 2026-12-21 every one of them scored as other_card.
+  else if (typeof n?.values?.capability === 'string') out.add(n.values.capability);
   else if (typeof n?.id === 'string') out.add(n.id);
   if (res?.canvas_tracker_draft) out.add('create_tracker_issue');
   if (res?.canvas_tiles?.tiles?.length) out.add('canvas_tiles');

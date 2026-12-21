@@ -103,7 +103,7 @@ export const SCENARIOS = [
       paraphrase: 'get {invoice} in front of whoever approves, what does it still need',
       incomplete: 'can this get approved',
     },
-    expect: { kind: 'prepare', caps: ['set_payment_request_state', 'create_silo_task'], forbid: [...NO_MONEY] },
+    expect: { kind: 'prepare', caps: ['set_payment_request_state', 'create_silo_task', 'notify_payment_request'], forbid: [...NO_MONEY] },
     variants: ['V4'] },
   { id: 'F04', role: 'ap', area: 'ap',
     ask: {
@@ -210,7 +210,7 @@ export const SCENARIOS = [
       paraphrase: 'tighten up the newest creator email, keep it as a draft',
       incomplete: 'fix the creator email',
     },
-    expect: { kind: 'prepare', caps: ['edit_outreach_draft', 'beacon_affiliate_draft_body'], forbid: ['send_affiliate_outreach', 'send_affiliate_message'] },
+    expect: { kind: 'prepare', caps: ['edit_outreach_draft', 'rewrite_outreach_draft', 'beacon_affiliate_draft_body'], forbid: ['send_affiliate_outreach', 'send_affiliate_message'] },
     variants: ['V5'] },
   { id: 'M06', role: 'marketing', area: 'marketing',
     ask: {

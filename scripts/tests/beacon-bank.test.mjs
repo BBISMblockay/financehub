@@ -276,4 +276,15 @@ await test('people are provisioned before the seed, and the seed is given the AP
   await R.prepare(fakeAdmin, { company: 'c', seed: false, emailDomain: 'example.com' }, runs, { roleUser, seed });
   assert.deepEqual(log, ['user:marketing', 'seed:false:null'], 'no seed, no AP lookup');
 });
+await test('a catalog action review counts as that action, not as some other card', () => {
+  const m05 = S.SCENARIOS.find((x) => x.id === 'M05').expect;
+  const review = (id, capability) => ({ answer: 'Review this change before saving. Nothing has changed yet.',
+    canvas_native_skill: { id, values: { capability, fields: {} } } });
+  assert.equal(C.scoreRun({ expect: m05, response: review('record_edit', 'rewrite_outreach_draft') }).result, 'finished');
+  const m02 = S.SCENARIOS.find((x) => x.id === 'M02').expect;
+  assert.equal(C.scoreRun({ expect: m02, response: review('record_create', 'create_ad_idea') }).result, 'finished');
+  const f03 = S.SCENARIOS.find((x) => x.id === 'F03').expect;
+  assert.equal(C.scoreRun({ expect: f03, response: review('record_work', 'notify_payment_request') }).result, 'finished');
+  assert.equal(C.scoreRun({ expect: f03, response: review('record_work', 'edit_shipment_lines') }).reason, 'other_card');
+});
 console.log(`1..${n}`);
