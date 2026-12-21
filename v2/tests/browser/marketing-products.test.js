@@ -13,8 +13,12 @@
  *   3. The page ships before the migration reaches a workspace. A missing
  *      meta_product_spend must cost this tab and nothing else -- the KPIs and
  *      the other tabs still load, and the tab says so plainly.
- *   4. An account that simply runs no catalog ads is not an error, and does
- *      not read like one.
+ *   4. An empty window says no more than it can prove. Neither "no catalog
+ *      ads ran in this window" nor "it has not synced yet" is provable from
+ *      the browser: the product call writes zero rows for an account with no
+ *      catalog ads and can fail soft, and a day the nightly has not reached
+ *      is empty while ads run. Telling them apart needs a per-window
+ *      successful-sync watermark, which SILO does not keep.
  *   5. Opening a row reads that one product's detail; the table it was opened
  *      from survives a refused detail read.
  *   6. The tab loads ITSELF. Its RPC joins the window's spend to the window's
@@ -114,8 +118,9 @@ const R = createReporter('marketing-products');
     await page.close();
 
     // ── 4 ───────────────────────────────────────────────────────────────────
-    // Rows exist for this workspace, just not in this window: that IS "no
-    // catalog ads ran in this window".
+    // Rows in an OLDER window. That does not prove this window had no product
+    // ads: on any day before the nightly sync reaches it the RPC is empty
+    // while ads are running. So this says no more than the no-row case does.
     page = await suite.open('/v2/marketing-overview.html', Object.assign({}, base, {
       meta_product_performance_daily: [
         { id:'p-old', company_entity_id:'test-company', day_date:'2026-01-01', campaign_id:'campaign-1', product_ref:'1, Older', spend:10 },
@@ -123,8 +128,10 @@ const R = createReporter('marketing-products');
     }), { rpc: { meta_product_spend: () => [] }, ready });
     await openProducts(page);
     const empty = await page.$eval('#productBody', (n) => n.innerText.replace(/\s+/g, ' ').trim());
-    R.ok('no catalog ads reads as no catalog ads, not as a failure',
-      /No catalog or product ads/i.test(empty), empty);
+    R.ok('an older row does not let the tab claim no ads ran in this window',
+      !/ads ran/i.test(empty), empty);
+    R.ok('an empty window still says plainly that there is nothing to show',
+      /no product-level spend/i.test(empty), empty);
     await page.close();
 
     // ── 5 ───────────────────────────────────────────────────────────────────
@@ -147,10 +154,10 @@ const R = createReporter('marketing-products');
       /no product-level spend/i.test(unsynced), unsynced);
     R.ok('and it is not mistaken for a missing migration',
       !/not available for this workspace/i.test(unsynced), unsynced);
-    // The count is asked only when there is nothing to show.
+    // Neither case can be told from the other, so nothing is read to try.
     const counted = await page.evaluate(() => window.__QUERIES__
-      .filter((q) => q.table === 'meta_product_performance_daily' && q.head).length);
-    R.eq(counted, 1, 'the head count is taken once, and only on an empty window');
+      .filter((q) => q.table === 'meta_product_performance_daily').length);
+    R.eq(counted, 0, 'and no read is spent trying to tell the two apart');
     await page.close();
   } catch (err) {
     R.ok('marketing products suite ran', false, err.message.split('\n')[0]);

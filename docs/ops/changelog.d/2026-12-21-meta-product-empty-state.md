@@ -1,11 +1,10 @@
-## The Products tab says "not synced yet" when that is the truth (2026-12-21)
+## The Products tab's empty state says only what it can prove (2026-12-21)
 
-- **Marketing Performance → Products:** a workspace the ad sync has not reached yet read
-  "No catalog or product ads ran in this window", which is false — it is what Blake saw on the
-  day #1891 shipped, before the first nightly. An empty window and a workspace with no product
-  row at all give the same answer from `meta_product_spend()`, so the tab now takes one head
-  count of `meta_product_performance_daily`, only when there is nothing to show. A row in another
-  window PROVES catalog ads ran and were synced, so that keeps the old wording; zero rows anywhere
-  proves nothing — the product call upserts zero rows for an account with no catalog ads at all,
-  and can fail soft — so it asserts neither, and reads "No product-level spend recorded for this
-  workspace." A refused count falls back to the window wording rather than guessing.
+- **Marketing Performance → Products:** both halves of the old copy asserted something the browser
+  cannot know. "No catalog or product ads ran in this window" is false on any day before the
+  nightly ad sync reaches it, whatever rows older windows hold; "Product spend has not synced yet"
+  is false for an account that runs no catalog ads, because the product call completes and writes
+  nothing. Telling the two apart needs a per-window successful-sync watermark, and SILO keeps none
+  — `product_rows_upserted` is returned and logged, never persisted. One line now:
+  "No product-level spend recorded for this window." The head count that tried to distinguish them
+  is gone, so an empty tab spends no read on a question it cannot answer.
