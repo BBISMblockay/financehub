@@ -167,6 +167,11 @@ async function deletionRefusedThenDone(page, { label, tab, click, table, id, sta
 (async () => {
   const suite = await startSuite();
   try {
+    // The agenda shows the next two weeks from today. Past the 20th, D20 is
+    // behind it and DNEXT (the 12th) beyond it, so the agenda was empty and
+    // the suite red for the last ten days of every month. The page's today is
+    // pinned to the 12th of the fixtures' own month.
+    await suite.context.clock.setFixedTime(new Date(now.getFullYear(), now.getMonth(), 12, 12));
     // delete_launch_if_empty answers like the real one: ok for a launch with
     // nothing attached, and not_empty for l-a, which has a child row in every
     // table. The page must archive instead when it hears not_empty.
