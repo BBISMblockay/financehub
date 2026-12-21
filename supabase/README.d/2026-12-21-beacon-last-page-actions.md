@@ -1,0 +1,6 @@
+## Beacon last page actions (20261221020000)
+
+- 26 page record saves declared from each page's own fields (launch assets, comments, readiness, live slots, kept views, launch links, sample links, queued PO emails, task order, dashboard views, saved reports, report schedules, SEO tasks and publications, revenue projections, review templates, goals, employees, reviews, affiliate program and templates, cash forecast, buy plan, card rules and sources, discarding a draft journal). New declaration keys: `find` (the column a person names the record by) and `records` (a plain uuid column that links another table).
+- `beacon_file_comp_request`, `beacon_decide_comp_request`, `beacon_edit_payment_request`, `beacon_mark_bill_paid`, `beacon_confirm_receiving`: INVOKER, each asks `silo_operation_on_for_me` and compares what the person reviewed (status, amount, lines and received date) before writing; activity lines as the pages write them.
+- `stripe_sync_invoice` refuses a payload whose status ranks below the stored one (draft < open < uncollectible < paid/void), which clears the safeguard owed on `send_customer_invoice` and `void_customer_invoice`.
+- Every moved row is behind `beacon_create_pilot_<cap>`, chained to its previous gate.
