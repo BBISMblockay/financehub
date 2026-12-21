@@ -449,6 +449,11 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     const preview = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
       cachedCompany: CO, ready: READY, rpc: RPC, edge: { 'silo-chat': { body: SALES_ANSWER } }
     });
+    await until(preview, READY);
+    R.ok('Beacon Today reaches ready state with the business map available', await preview.evaluate(() =>
+      !!document.querySelector('header.tc-bar-top')
+      && !!document.querySelector('[data-canvas-map]')
+      && !!document.querySelector('#tc-beacon-map .tc-map-modes')));
     R.eq(await text(preview, '[data-canvas-greeting]'), 'Hello, Jenny', 'use the signed-in profile name');
     await preview.setViewportSize({ width: 1440, height: 900 });
     R.eq(await preview.locator('header.tc-bar-top [data-pulse]').count(), 1, 'the live feed lives in the Today header');

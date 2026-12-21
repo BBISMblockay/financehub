@@ -4895,7 +4895,7 @@
       mapHead.appendChild(close);
       mapDialog.appendChild(mapHead);
       if (S.preview) {
-        mapModeHome = el('div', 'tc-map-modes');
+        var mapModeHome = el('div', 'tc-map-modes');
         mapModeHome.appendChild(bg);
         mapModeHome.appendChild(bt);
         var mapWatch = el('span', 'tc-map-watch-note bcn-mono');
