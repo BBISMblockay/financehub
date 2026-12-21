@@ -669,6 +669,107 @@ export async function fetchMetaAdLevelRows(connection, window, { chunkDays = 1 }
   return collected.rows();
 }
 
+/** Meta's product_id, split.
+ *
+ * Meta returns ONE string: "<shopify variant id>, <product title>" -- e.g.
+ * "12418843213894, Hercules". Measured on a live account 2026-12-21, 118 of
+ * 120 sampled ids were a Shopify variant id that joined straight to
+ * shopify_product_skus, so nothing has to read the catalogue feed (which this
+ * app is not approved to read anyway).
+ *
+ * The rest are COLLECTION ads' tile cards, whose id is a hex digest or a short
+ * alphanumeric like "83bfFLHSS61". Those get variantId null and keep their
+ * label: under 1% of spend, but money that must not vanish because it could
+ * not be matched.
+ *
+ * Only a run of digits counts as a variant id. A title containing a comma is
+ * safe, because the split is on the FIRST comma alone. */
+export function parseMetaProductId(raw) {
+  const text = String(raw ?? '').trim();
+  if (!text) return { variantId: null, label: null };
+  const comma = text.indexOf(',');
+  const head = (comma === -1 ? text : text.slice(0, comma)).trim();
+  const label = comma === -1 ? null : text.slice(comma + 1).trim() || null;
+  return { variantId: /^\d+$/.test(head) ? head : null, label };
+}
+
+/** Campaign-level daily Meta insights broken down by product
+ * (breakdowns=product_id), for catalog / PLA ads.
+ *
+ * THREE decisions worth keeping:
+ *
+ * 1. A SEPARATE request, never a parameter on the ad-level one. Only ads tied
+ *    to a product catalog return anything under this breakdown -- 58% of one
+ *    real account's spend, measured. Folding it in would silently undercount
+ *    the other 42%.
+ * 2. CAMPAIGN grain, not ad grain. Both were measured on the same day and tie
+ *    out to the cent; campaign grain is under half the rows (1,469 vs 3,334 a
+ *    day), and "which campaigns push this product" is the question being
+ *    asked.
+ * 3. `actions` is NOT requested. Under this breakdown Meta answered a request
+ *    carrying it with "Service temporarily unavailable" -- a 400, repeatably,
+ *    while the same request without it returned 3,196 rows. `action_values`
+ *    (the purchase value) is fine and is what the product report shows.
+ *
+ * Day-by-day like the ad-level fetcher, for the same reason: it is the
+ * smallest window the API supports, and this breakdown multiplies rows per
+ * campaign by the products in it. */
+export async function fetchMetaProductLevelRows(connection, window, { chunkDays = 1 } = {}) {
+  const token = connection.access_token;
+  if (!token) throw new Error('No access token stored on connection');
+  if (!connection.meta_ad_account_id) throw new Error('meta_ad_account_id not configured on connection');
+
+  const acct = String(connection.meta_ad_account_id);
+  // Identity exactly as the meta_product_performance_daily row_hash covers it.
+  const collected = createDailyRowDeduper(
+    (r) => [r.accountId, r.campaignId, r.productRef, r.day].join('|'),
+    'Meta insights (product level)',
+  );
+  const endAll = new Date(`${window.endDate}T00:00:00Z`);
+
+  for (let s = new Date(`${window.startDate}T00:00:00Z`); s <= endAll;) {
+    const e = new Date(Math.min(s.getTime() + (chunkDays - 1) * 86400000, endAll.getTime()));
+    const since = isoDateOnly(s);
+    const until = isoDateOnly(e);
+    let url = `https://graph.facebook.com/${META_API_VERSION}/${acct}/insights?` + new URLSearchParams({
+      level: 'campaign',
+      breakdowns: 'product_id',
+      time_increment: '1',
+      time_range: JSON.stringify({ since, until }),
+      fields: 'account_id,campaign_id,campaign_name,impressions,clicks,spend,action_values',
+      // 500 is what this breakdown answers at without `actions`; it was 200
+      // only while that field was still in the list. At ~1,500 product rows a
+      // day this is three requests a day rather than eight.
+      limit: '500',
+      access_token: token,
+    }).toString();
+    while (url) {
+      const data = await fetchMetaJsonOrThrow(url, {}, 'Meta product-level insights');
+      for (const r of data.data ?? []) {
+        const { variantId, label } = parseMetaProductId(r.product_id);
+        const purchaseValue = pickAction(r.action_values, 'purchase');
+        collected.add({
+          accountId: r.account_id,
+          day: r.date_start,
+          campaignId: r.campaign_id, campaignName: r.campaign_name,
+          productRef: String(r.product_id ?? ''),
+          productVariantId: variantId,
+          productLabel: label,
+          impressions: r.impressions, clicks: r.clicks, spend: r.spend,
+          // Purchases themselves ride in `actions`, which this request cannot
+          // ask for (see 3 above), so conversions stay 0 here and the value is
+          // what Meta claims the ad earned for this product.
+          conversions: 0,
+          conversionValue: purchaseValue?.value ?? 0,
+        }, { inRange: r.date_start >= since && r.date_start <= until });
+      }
+      url = data.paging?.next ?? null;
+    }
+    s = new Date(e.getTime() + 86400000);
+  }
+  return collected.rows().filter((r) => r.productRef);
+}
+
 /** The optional creative fields, as an ACTIVE SET that loses exactly what Meta
  * refuses -- not a fixed ladder.
  *
@@ -1326,6 +1427,52 @@ export async function runMetaAdLevelSync(supabase, connection, {
     'row_hash', ['reach', 'frequency'],
   );
 
+  // Product grain, for catalog / PLA ads. FAIL-SOFT on purpose, and the only
+  // write in this function that is: it is a THIRD request against the same
+  // window, an account may run no catalog ads at all, and an ad account's
+  // spend and creatives must never be lost because the product breakdown was
+  // refused or the table has not been migrated yet.
+  let productUpserted = 0;
+  let productRowsFetched = 0;
+  let productError = null;
+  try {
+    const productRaw = await fetchMetaProductLevelRows(connection, window);
+    productRowsFetched = productRaw.length;
+    const productRows = productRaw
+      .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(String(r.day ?? '')))
+      .map((r) => ({
+        company_entity_id: connection.company_entity_id,
+        connection_id: connection.id,
+        account_id: r.accountId != null ? String(r.accountId) : null,
+        day_date: r.day,
+        campaign_id: r.campaignId != null ? String(r.campaignId) : null,
+        campaign_name: r.campaignName ?? null,
+        product_ref: String(r.productRef),
+        product_variant_id: r.productVariantId ?? null,
+        product_label: r.productLabel ?? null,
+        impressions: Math.round(Number(String(r.impressions ?? '').replace(/[,$\s]/g, '')) || 0),
+        clicks: Math.round(Number(String(r.clicks ?? '').replace(/[,$\s]/g, '')) || 0),
+        spend: Number(String(r.spend ?? '').replace(/[,$\s]/g, '')) || 0,
+        conversions: Number(String(r.conversions ?? '').replace(/[,$\s]/g, '')) || 0,
+        conversion_value: Number(String(r.conversionValue ?? '').replace(/[,$\s]/g, '')) || 0,
+        // Identity only, like every other table here -- restatements upsert in
+        // place. product_ref, not the parsed variant id: two unmatched tile
+        // cards in one campaign on one day are two different rows.
+        row_hash: hashRow([connection.company_entity_id, 'meta_ads_product', r.accountId, r.campaignId, r.productRef, r.day]),
+        source: PLATFORM_SOURCES.meta_ads,
+        synced_at: syncedAt,
+        sync_batch_id: batchId || null,
+      }));
+    productUpserted = await upsertInChunks(
+      supabase, 'meta_product_performance_daily',
+      dedupeOnConflictKey(productRows, 'row_hash', 'meta_product_performance_daily'),
+      'row_hash',
+    );
+  } catch (err) {
+    productError = err?.message || String(err);
+    console.warn('[warn] Meta product-level insights skipped:', productError);
+  }
+
   // Ad-grain custom conversions. The names were already refreshed by the
   // campaign pass in the same run, so this pass skips the lookup request
   // (withNames: false) rather than paying for it twice.
@@ -1377,6 +1524,9 @@ export async function runMetaAdLevelSync(supabase, connection, {
     custom_conversions: customConversions,
     ad_rows_fetched: raw.length,
     ad_rows_upserted: perfUpserted,
+    product_rows_fetched: productRowsFetched,
+    product_rows_upserted: productUpserted,
+    product_error: productError,
     creatives_upserted: creativesUpserted,
     previews_upserted: previewsUpserted,
     // Which ads' creatives were fetched this run: the orchestrator archives

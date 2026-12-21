@@ -1696,6 +1696,25 @@ jobs:
             echo "mutation $m failed the suite, as it must"
           done
 
+      # Product-grain spend: the THIRD insights call, breakdowns=product_id.
+      # Only catalog ads return product rows, so it can never replace the
+      # ad-level call. The mutations defend the comma split (Meta sends
+      # "<variant id>, <title>"), the row_hash keyed on Meta's own product_id
+      # rather than the parsed variant, the day-at-a-time window, and the
+      # fail-soft wrapper that must never cost the ad-level write.
+      - name: Meta product-level insights
+        run: node scripts/tests/meta-product-level-sync.test.mjs
+      - name: The product-level guards, removed, must break it
+        run: |
+          set -u
+          for m in 1 2 3 4 5; do
+            if node scripts/tests/meta-product-level-sync.test.mjs --mutate=$m >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "mutation $m failed the suite, as it must"
+          done
+
       # Click-to-connect: the account picker's stored values, and Reconnect
       # writing fresh tokens only onto the row it was started for.
       - name: Ad-platform account picker and in-place reconnect
@@ -3988,6 +4007,22 @@ jobs:
       # recording migration lands the catalog where production is -- twice.
       - name: Execute report catalog cleanup regressions
         run: node scripts/tests/report-catalog-cleanup-database.test.mjs
+
+      # Meta spend at product grain, and the product's own sales beside it.
+      # The mutations defend the view's security_invoker, the unmatched tile
+      # cards keeping their spend, the sales window at both ends, and the
+      # de-duplicated catalogue join that keeps one variant from multiplying
+      # a product's spend.
+      - name: Execute Meta product-grain spend regressions
+        run: |
+          node scripts/tests/meta-product-spend-database.test.mjs
+          for m in view-definer drop-unmatched sales-ignore-window catalog-plain-join; do
+            if META_PRODUCT_DB_MUTATION="$m" node scripts/tests/meta-product-spend-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
 
   suite-board-database:
     name: Board regressions

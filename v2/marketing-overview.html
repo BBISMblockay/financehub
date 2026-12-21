@@ -80,6 +80,20 @@
        one would be false. See the mo-note under the Facebook card. */
     .mo-na { font-family:var(--bcn-mono); font-size:10.5px; color:var(--bcn-ink-4); font-style:italic; }
     .mo-filter-row { display:flex; align-items:center; gap:8px; margin-left:auto; }
+    /* Products tab. The flagged row is the point of the table: spend that
+       bought no sales. */
+    .mo-prod-sub { font-size:11px; color:var(--bcn-ink-3); margin-top:1px; }
+    .mo-prod-flag td { background:var(--bcn-neg-soft); }
+    .mo-prod-caret { color:var(--bcn-ink-4); font-size:10px; margin-right:5px; }
+    .mo-prod-drill td { padding:0 !important; background:var(--bcn-sunken) !important; }
+    .mo-prod-drill .in { display:grid; grid-template-columns:1fr 1fr; gap:18px; padding:12px 16px;
+      border-top:1px solid var(--bcn-accent-border); text-align:left; }
+    .mo-prod-drill h4 { margin:0 0 6px; font-size:10px; letter-spacing:.05em; text-transform:uppercase;
+      color:var(--bcn-ink-3); font-weight:700; }
+    .mo-prod-drill table { width:100%; border-collapse:collapse; font-size:12px; }
+    .mo-prod-drill td.k { padding:4px 0; border-bottom:1px dashed var(--bcn-border); }
+    .mo-prod-drill td.v { padding:4px 0; border-bottom:1px dashed var(--bcn-border); text-align:right;
+      font-family:var(--bcn-mono); font-variant-numeric:tabular-nums; }
     /* A linked launch and its unlink control travel together: inline-flex so
        the x sits with the pill it removes, never wrapping onto its own line. */
 
@@ -140,6 +154,7 @@
       <button class="bcn-tab bcn-tab--active" data-tab="overview">Summary</button>
       <button class="bcn-tab" data-tab="campaigns">Campaigns</button>
       <button class="bcn-tab" data-tab="creatives">Creatives</button>
+      <button class="bcn-tab" data-tab="products">Products</button>
       <button class="bcn-tab" data-tab="redo">Email &amp; SMS</button>
       <button class="bcn-tab" data-tab="funnel">Funnel</button>
       <button class="bcn-tab" data-tab="channels">Channels</button>
@@ -224,6 +239,29 @@
             </table>
           </div>
           <div class="mo-note">Flags: <b>review</b> = active, ≥$500 spend in window, ROAS &lt; 1 (may be intentional for upper-funnel campaigns) · <b>scale?</b> = ROAS ≥ 5 on ≥$1k spend. Thumbnails refresh nightly from Meta.</div>
+        </div>
+      </div>
+
+      <!-- ── Products ─────────────────────────────────────────────
+           Meta charges a catalog ad's spend to whichever variant it rendered
+           (89% of one product's spend landed on a single size, measured), so
+           every number a person reads here is rolled to the PRODUCT. The size
+           split is diagnostic and lives in the drill-down. -->
+      <div data-panel="products" hidden>
+        <div class="bcn-card">
+          <div class="bcn-card-header">
+            <h2>Where the ad dollars went</h2>
+            <span id="prodMeta" class="bcn-card-meta" style="margin-left:auto;font-family:var(--bcn-mono);font-size:11.5px;color:var(--bcn-ink-3)"></span>
+          </div>
+          <div class="bcn-card-body" style="padding:0;overflow:auto">
+            <table class="mo-tbl">
+              <thead><tr>
+                <th>Product</th><th>Meta spend</th><th>Units sold</th><th>Net sales</th>
+                <th title="Net sales ÷ Meta spend">ROAS</th><th title="What Meta credits this product with earning">Meta's claim</th>
+              </tr></thead>
+              <tbody id="productBody"><tr><td class="mo-empty" colspan="6"><span class="mo-spinner"></span>Loading…</td></tr></tbody>
+            </table>
+          </div>
         </div>
       </div>
 
@@ -421,7 +459,7 @@
   // and written by marketing-explorer-panel.js through this page. They are the
   // same keys /v2/marketing-explorer.html used before it was folded in, so
   // every old link still lands on the same selection.
-  const TABS = ['overview','campaigns','creatives','redo','funnel','channels','organic'];
+  const TABS = ['overview','campaigns','creatives','products','redo','funnel','channels','organic'];
   const urlParam = k => new URLSearchParams(location.search).get(k);
   function setUrlParams(changes){
     const url = new URL(location.href);
@@ -591,6 +629,45 @@
       try { return await q(CREATIVE_COLS); }
       catch(e2){ console.warn('meta_ad_creatives unavailable', e2); return []; }
     }
+  }
+  // Products. The spend half and the sales half are read for the SAME window
+  // inside one function in the database (meta_product_spend), because a view
+  // cannot be told a window and matching them in the browser would mean
+  // reading the whole catalogue's sales to show twenty rows.
+  //
+  // Fail-soft, like every tab that depends on a table a workspace may not have
+  // yet: an account that runs no catalog ads, or a database the migration has
+  // not reached, must not take the rest of this page down.
+  async function loadProducts(){
+    try {
+      const { data, error } = await sb.rpc('meta_product_spend', {
+        p_start: sinceIso(),
+        p_end: isFixedRange() ? RANGE.end : todayIso(),
+        p_limit: 200,
+      });
+      if (error) throw error;
+      return Array.isArray(data) ? data : [];
+    } catch(e){ console.warn('product-level spend unavailable', e); return null; }
+  }
+  // One product's detail, read only when a row is opened: which campaigns
+  // bought it, and how the spend fell across its sizes. The size split is here
+  // and nowhere else on purpose -- see the panel's comment.
+  async function loadProductDetail(productId){
+    const rows = await loadPaged(() => scopeQ(sb.from('meta_product_performance_v')
+      .select('campaign_name,variant_title,spend')
+      .eq('shopify_product_id', productId)
+      .gte('day_date', sinceIso())
+      .lte('day_date', isFixedRange() ? RANGE.end : todayIso())
+      .order('campaign_name', { ascending:true })));
+    const sum = (key) => {
+      const by = new Map();
+      for (const r of rows){
+        const k = r[key] || '—';
+        by.set(k, (by.get(k) || 0) + Number(r.spend || 0));
+      }
+      return [...by.entries()].sort((a,b) => b[1] - a[1]);
+    };
+    return { campaigns: sum('campaign_name'), sizes: sum('variant_title') };
   }
   async function loadRedo(){
     try {
@@ -1093,6 +1170,88 @@
     if(st==='scheduled'||st==='queued')return `Scheduled ${d}`;
     return `Sent ${d} · no measurement in this window`;
   }
+  // ── Products ──────────────────────────────────────────────────
+  // undefined: not read yet for this window. null: read and refused (no
+  // migration, or no permission). An array: read, possibly empty.
+  let _products = undefined;
+  let _productsPending = null;
+  async function openProductsTab(){
+    if (_products !== undefined && !_productsPending) { renderProducts(); return; }
+    el('productBody').innerHTML = '<tr><td class="mo-empty" colspan="6"><span class="mo-spinner"></span>Loading\u2026</td></tr>';
+    el('prodMeta').textContent = '';
+    const mine = _productsPending = loadProducts();
+    const got = await mine;
+    // A window changed while this was in flight: the newer read wins.
+    if (mine !== _productsPending) return;
+    _productsPending = null;
+    _products = got;
+    renderProducts();
+  }
+  function renderProducts(){
+    const body = el('productBody');
+    if (_products === null || _products === undefined){
+      body.innerHTML = '<tr><td class="mo-empty" colspan="6">Product-level spend is not available for this workspace yet.</td></tr>';
+      el('prodMeta').textContent = '';
+      return;
+    }
+    if (!_products.length){
+      body.innerHTML = '<tr><td class="mo-empty" colspan="6">No catalog or product ads ran in this window.</td></tr>';
+      el('prodMeta').textContent = '';
+      return;
+    }
+    const total = _products.reduce((a,r) => a + Number(r.spend || 0), 0);
+    // Only a row that COULD have sales can be flagged for having none. A
+    // collection ad's tile card is not a product and never will be, so
+    // flagging it would park a permanent red row at the bottom of the table.
+    const sellable = (r) => !!r.shopify_product_id;
+    const noSale = _products.filter(r => sellable(r) && Number(r.spend||0) >= 250 && Number(r.net_sales||0) <= 0);
+    el('prodMeta').textContent = `${_products.length.toLocaleString()} products · ${money(total)}`
+      + (noSale.length ? ` · ${noSale.length} with no sales` : '');
+    body.innerHTML = _products.map((r,i) => {
+      const spend = Number(r.spend || 0), net = Number(r.net_sales || 0);
+      const roas = spend > 0 ? net / spend : null;
+      // Flagged on SILO's own sales, never on Meta's claim -- the two diverge,
+      // and Meta's is the one that cannot see that nothing was bought.
+      const flag = sellable(r) && spend >= 250 && roas !== null && roas < 0.5;
+      const openable = !!r.shopify_product_id;
+      return `<tr class="${flag ? 'mo-prod-flag' : ''}" data-prod="${esc(r.shopify_product_id || '')}" data-row="${i}"${openable ? ' style="cursor:pointer"' : ''}>
+        <td><div>${openable ? '<span class="mo-prod-caret">&#9656;</span>' : ''}${esc(r.product_title || 'Unmatched')}</div>
+            <div class="mo-prod-sub">${esc(r.product_type || (r.shopify_product_id ? '' : 'collection ad, not one product'))}${r.variants > 1 ? ` · ${r.variants} variants` : ''}</div></td>
+        <td>${money(spend)}</td>
+        <td>${sellable(r) ? numFmt(r.units_sold) : '&mdash;'}</td>
+        <td>${sellable(r) ? money(net) : '&mdash;'}</td>
+        <td>${sellable(r) ? ratioFmt(roas) : '&mdash;'}</td>
+        <td style="color:var(--bcn-ink-3)">${money(r.meta_conversion_value)}</td>
+      </tr>`;
+    }).join('');
+  }
+  // Opening a row reads that one product's detail. Its own try: a refused
+  // detail read must leave the table it was opened from standing.
+  el('productBody').addEventListener('click', async (ev) => {
+    const tr = ev.target.closest('tr[data-prod]');
+    if (!tr || !tr.dataset.prod) return;
+    const next = tr.nextElementSibling;
+    if (next && next.classList.contains('mo-prod-drill')){ next.remove(); return; }
+    document.querySelectorAll('#productBody .mo-prod-drill').forEach(n => n.remove());
+    const drill = document.createElement('tr');
+    drill.className = 'mo-prod-drill';
+    drill.innerHTML = '<td colspan="6"><div class="in">Loading…</div></td>';
+    tr.after(drill);
+    try {
+      const d = await loadProductDetail(tr.dataset.prod);
+      const list = (rows) => rows.length
+        ? `<table>${rows.slice(0,8).map(([k,v]) => `<tr><td class="k">${esc(k)}</td><td class="v">${money(v)}</td></tr>`).join('')}</table>`
+        : '<div class="mo-empty" style="padding:8px">—</div>';
+      drill.innerHTML = `<td colspan="6"><div class="in">
+        <div><h4>Campaigns pushing it</h4>${list(d.campaigns)}</div>
+        <div><h4>Spend by size</h4>${list(d.sizes)}</div>
+      </div></td>`;
+    } catch(e){
+      console.warn('product detail unavailable', e);
+      drill.innerHTML = '<td colspan="6"><div class="in">Detail unavailable.</div></td>';
+    }
+  });
+
   function renderRedo(){
     el('redoFocus').hidden=!focusedRedo && !focusedKlaviyo;
     const money=(v,cur)=>new Intl.NumberFormat('en-US',{style:'currency',currency:/^[A-Z]{3}$/.test(cur)?cur:'USD'}).format(v);
@@ -1498,6 +1657,12 @@
         loadRows(), loadMer(), loadAdPerf(), loadCreatives(), loadOrganic(), loadPageInsights(), loadLaunchLinks(), loadRedo(),
         loadIgAccount(), loadIgAccountDays(), loadPagePosts(), loadCustomConversions(), loadKlaviyo(),
       ]);
+      // Products is NOT read here. Its RPC joins the window's spend to the
+      // window's sales, so it is the slowest read on the page, and making
+      // every visitor wait for a tab most of them never open is the wrong
+      // trade. It loads when the tab is first opened, and again whenever the
+      // window changes -- see openProductsTab().
+      _products = undefined;
       let priorRows = null, priorMer = null;
       if (compareRange) {
         const [pr, pm] = await Promise.allSettled([loadRows(compareRange), loadMer(compareRange)]);
@@ -1510,6 +1675,9 @@
       renderPlatformTable(rows, priorRows);
       renderDailyTable(rows, merRows);
       renderCreatives();
+      // Repaint the Products tab only if it is the one on screen; otherwise it
+      // reloads itself the next time it is opened.
+      if (!document.querySelector('[data-panel="products"]')?.hidden) openProductsTab();
       renderRedo();
       renderFunnel(rows);
       renderCustomConversions(customConv);
@@ -1549,6 +1717,7 @@
     tab.addEventListener('click', () => {
       document.querySelectorAll('.bcn-tab[data-tab]').forEach(t => t.classList.toggle('bcn-tab--active', t === tab));
       document.querySelectorAll('[data-panel]').forEach(p => { p.hidden = p.dataset.panel !== tab.dataset.tab; });
+      if (tab.dataset.tab === 'products') openProductsTab();
       // Summary is normally the absence of `tab`. With a focused ad, campaign
       // or message in the address bar it has to be written down, or a refresh
       // would reopen that focus's tab instead of the Summary someone chose.
