@@ -4970,12 +4970,12 @@
       bg.className = 'tc-mode-chip';
       bt.className = 'tc-mode-chip';
     } else {
-      right.insertBefore(bg, bt);
       right.insertBefore(bt, br);
+      right.insertBefore(bg, bt);
     }
     if (S.preview && !RING()) {
-      right.insertBefore(bg, bt);
       right.insertBefore(bt, br);
+      right.insertBefore(bg, bt);
     }
     var db = el('button', 'tc-donebtn');
     db.type = 'button';
