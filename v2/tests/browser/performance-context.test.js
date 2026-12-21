@@ -129,9 +129,9 @@ const typeRange = (page, start, end) => page.evaluate(([s, e]) => {
     // ── 1. Nothing was lost ──────────────────────────────────────────────
     let page = await suite.open('/v2/marketing-overview.html?days=14', TABLES, { ready: overviewReady });
     R.eq(await page.$$eval('.bcn-tab[data-tab]', (t) => t.map((x) => x.dataset.tab)),
-      ['overview', 'campaigns', 'creatives', 'redo', 'funnel', 'channels', 'organic'], 'Overview tabs');
+      ['overview', 'campaigns', 'creatives', 'products', 'redo', 'funnel', 'channels', 'organic'], 'Overview tabs');
     R.eq(await page.$$eval('[data-panel]', (p) => [...new Set(p.map((x) => x.dataset.panel))].sort()),
-      ['campaigns', 'channels', 'creatives', 'funnel', 'organic', 'overview', 'redo'], 'every tab still has its panel');
+      ['campaigns', 'channels', 'creatives', 'funnel', 'organic', 'overview', 'products', 'redo'], 'every tab still has its panel');
     // Explorer's quick picks were 7d/30d/90d/1y/YTD/All; Overview's had no All
     // until the fold, and keeping it is the point of folding rather than
     // deleting (2026-12-01).
