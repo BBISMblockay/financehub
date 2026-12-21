@@ -452,8 +452,13 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await text(preview, '[data-canvas-greeting]'), 'Hello, Jenny', 'use the signed-in profile name');
     await preview.setViewportSize({ width: 1440, height: 900 });
     R.eq(await preview.locator('header.tc-bar-top [data-pulse]').count(), 1, 'the live feed lives in the Today header');
-    R.eq(await text(preview, '[data-bg-toggle]'), 'Working', 'short background control label');
-    R.eq(await text(preview, '[data-blind-toggle]'), 'Watched', 'short visibility control label');
+    R.ok('Shopify sales strip uses the integration mark instead of row labels', await preview.locator('header .tc-pulse--shopify .tc-pulse-mark').count() === 1);
+    await preview.click('[data-canvas-map]');
+    await until(preview, () => document.querySelector('#tc-beacon-map').open);
+    R.eq(await text(preview, '#tc-beacon-map [data-bg-toggle]'), 'Working', 'short background control label');
+    R.eq(await text(preview, '#tc-beacon-map [data-blind-toggle]'), 'Watched only', 'short visibility control label');
+    await preview.keyboard.press('Escape');
+    await until(preview, () => !document.querySelector('#tc-beacon-map').open);
     R.eq(await preview.getByRole('button', { name: 'Workflows', exact: true }).evaluate(e => getComputedStyle(e).borderTopWidth), '0px', 'header buttons are unboxed');
     R.eq(await preview.locator('[data-done] .tc-done-n').evaluate(e => getComputedStyle(e).borderRadius), '50%', 'completion icon stays circled');
     await preview.getByRole('button', { name: 'Workflows', exact: true }).click();

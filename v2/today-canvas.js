@@ -41,6 +41,7 @@
   var IMG_OK = /^https:\/\/[A-Za-z0-9.-]+\/[^\s"'<>]*$/;
   var KEY_CAP = 20;         // record keys a card query is handed per type
   var NS = 'http://www.w3.org/2000/svg';
+  var INTEGRATION_SPRITE = '/assets/landing/integration-icons.svg?v=20261216a';
 
   // The header every check answers with. A check missing one is COUNTED as
   // broken, never drawn with blanks.
@@ -508,6 +509,17 @@
     var r = d && !d.failed && d.rows[0];
     return r && fig(r.value) !== null ? fmtFigure(r.value, r.format) : null;
   }
+  function shopifyPulseMark() {
+    var svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'tc-pulse-mark');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('aria-hidden', 'true');
+    var use = document.createElementNS(NS, 'use');
+    use.setAttributeNS('http://www.w3.org/1999/xlink', 'href', INTEGRATION_SPRITE + '#icon-shopify');
+    use.setAttribute('href', INTEGRATION_SPRITE + '#icon-shopify');
+    svg.appendChild(use);
+    return svg;
+  }
   function renderPulse() {
     var host = S.root && S.root.querySelector('[data-pulse]');
     if (!host) return;
@@ -518,12 +530,18 @@
     host.hidden = !areas.length;
     areas.forEach(function (area) {
       var d = S.pulseData[area];
-      var band = el('section', 'tc-pulse' + (d.failed ? ' tc-pulse--stale' : ''));
+      var shopifyStrip = S.preview && area === 'sales';
+      var band = el('section', 'tc-pulse' + (d.failed ? ' tc-pulse--stale' : '') + (shopifyStrip ? ' tc-pulse--shopify' : ''));
       band.setAttribute('data-pulse-area', area);
-      band.setAttribute('aria-label', isArea(area) ? areaLabel(area) : area);
+      band.setAttribute('aria-label', shopifyStrip ? 'Shopify sales' : (isArea(area) ? areaLabel(area) : area));
+      if (shopifyStrip && d.rows.length) band.appendChild(shopifyPulseMark());
       d.rows.forEach(function (r) {
         var f = el('div', 'tc-fig');
-        f.appendChild(el('div', 'tc-fig-l bcn-mono', r.label));
+        if (!shopifyStrip) f.appendChild(el('div', 'tc-fig-l bcn-mono', r.label));
+        else {
+          f.setAttribute('title', r.label);
+          f.setAttribute('aria-label', r.label);
+        }
         var v = el('div', 'tc-fig-v bcn-mono', fmtFigure(r.value, r.format));
         var t = d.ticks[r.label];
         if (t) {
@@ -2642,20 +2660,23 @@
     return row;
   }
   function renderBgToggle() {
-    var t = S.root && S.root.querySelector('[data-bg-toggle]');
-    if (!t) return;
-    t.hidden = S.prepOff;
-    var on = !!S.grant;
-    t.setAttribute('aria-pressed', on ? 'true' : 'false');
-    t.textContent = '';
-    t.appendChild(el('i', 'tc-sw' + (on ? ' tc-sw--on' : '')));
-    // Short on the bar (it shares a line with the clock and breaks); the
-    // whole sentence is its name.
-    t.appendChild(document.createTextNode(S.preview
-      ? 'Working'
-      : (on ? 'Away · ' + dayLabel(S.grant.expires_at) : 'Away')));
-    t.setAttribute('aria-label', on ? 'Working while you\'re away, until ' + dayLabel(S.grant.expires_at) + '. Press to stop.' : 'Work while I\'m away');
-    if (S.bgErr) t.title = S.bgErr; else t.removeAttribute('title');
+    var nodes = S.root ? S.root.querySelectorAll('[data-bg-toggle]') : [];
+    Array.prototype.forEach.call(nodes, function (t) {
+      t.hidden = S.prepOff;
+      var on = !!S.grant;
+      t.setAttribute('aria-pressed', on ? 'true' : 'false');
+      t.textContent = '';
+      if (S.preview) {
+        t.className = 'tc-mode-chip' + (on ? ' tc-mode-chip--on' : '');
+        t.appendChild(document.createTextNode('Working'));
+      } else {
+        t.className = 'tc-blind-tog';
+        t.appendChild(el('i', 'tc-sw' + (on ? ' tc-sw--on' : '')));
+        t.appendChild(document.createTextNode(on ? 'Away · ' + dayLabel(S.grant.expires_at) : 'Away'));
+      }
+      t.setAttribute('aria-label', on ? 'Working while you\'re away, until ' + dayLabel(S.grant.expires_at) + '. Press to stop.' : 'Work while I\'m away');
+      if (S.bgErr) t.title = S.bgErr; else t.removeAttribute('title');
+    });
   }
   async function setBg(on) {
     var r = on ? await S.db.rpc('silo_delegate_grant_start', { p_days: 14 }) : await S.db.rpc('silo_delegate_grant_stop');
@@ -2822,24 +2843,43 @@
     now.appendChild(el('i', 'tc-now-dot' + (S.live ? ' tc-now-dot--on' : '')));
     now.appendChild(el('span', null, 'Watching ' + watched + ' of ' + S.areas.length + ' areas' + (S.live ? ', live' : '')));
   }
-  /* The "Show unwatched" switch in the top bar: only while some area is unwatched. */
+  /* The "Show unwatched" switch: only while some area is unwatched. */
   function renderBlindToggle() {
-    var t = S.root && S.root.querySelector('[data-blind-toggle]');
-    if (!t) return;
+    var nodes = S.root ? S.root.querySelectorAll('[data-blind-toggle]') : [];
     var w = watchByArea();
     var blind = S.areas.filter(function (a) { var x = w[a.area_key]; return !((x && (x.checks || x.figure)) || S.loops[a.area_key]); }).length;
-    t.hidden = !blind;
-    var showAll = showBlind();
-    var on = S.preview ? !showAll : showAll;
-    t.setAttribute('aria-pressed', on ? 'true' : 'false');
-    t.textContent = '';
-    t.appendChild(el('i', 'tc-sw' + (on ? ' tc-sw--on' : '')));
-    t.appendChild(document.createTextNode(S.preview ? 'Watched'
-      : (on ? 'Unwatched shown' : blind + ' unwatched hidden')));
-    if (S.preview) {
-      t.setAttribute('aria-label', 'Show watched areas only');
-      t.title = 'Show watched areas only';
-    }
+    Array.prototype.forEach.call(nodes, function (t) {
+      t.hidden = !blind;
+      var showAll = showBlind();
+      var on = S.preview ? !showAll : showAll;
+      t.setAttribute('aria-pressed', on ? 'true' : 'false');
+      t.textContent = '';
+      if (S.preview) {
+        t.className = 'tc-mode-chip' + (on ? ' tc-mode-chip--on' : '');
+        t.appendChild(document.createTextNode('Watched only'));
+        t.setAttribute('aria-label', 'Show watched areas only on the business map');
+        t.title = 'Show watched areas only';
+      } else {
+        t.className = 'tc-blind-tog';
+        t.appendChild(el('i', 'tc-sw' + (on ? ' tc-sw--on' : '')));
+        t.appendChild(document.createTextNode(on ? 'Unwatched shown' : blind + ' unwatched hidden'));
+      }
+    });
+  }
+  function renderWorkingBadge() {
+    var b = S.root && S.root.querySelector('[data-working-badge]');
+    if (!b) return;
+    if (!S.preview || S.prepOff || !S.grant) { b.hidden = true; return; }
+    b.hidden = false;
+    b.textContent = 'Working until ' + dayLabel(S.grant.expires_at);
+    b.setAttribute('aria-label', 'SILO is working while you are away until ' + dayLabel(S.grant.expires_at) + '. Open the business map to change.');
+  }
+  function renderMapWatchNote() {
+    var n = S.root && S.root.querySelector('[data-map-watch-note]');
+    if (!n) return;
+    var w = watchByArea();
+    var watched = S.areas.filter(function (a) { var x = w[a.area_key]; return (x && (x.checks || x.figure)) || !!S.loops[a.area_key]; }).length;
+    n.textContent = 'Watching ' + watched + ' of ' + S.areas.length + ' areas' + (S.live ? ', live' : '');
   }
 
   function renderBreaks() {
@@ -2918,6 +2958,8 @@
     renderBreaks();
     renderBlindToggle();
     renderBgToggle();
+    renderWorkingBadge();
+    renderMapWatchNote();
     renderDone();
     var list = live();
     if (S.mode === 'gap' && !S.handoffs[S.gap]) S.mode = 'story';
@@ -4640,31 +4682,43 @@
     var mapDialog = null;
     var mapOpen = null;
     var bar = el(S.preview ? 'header' : 'div', 'tc-bar-top');
+    if (S.preview) bar.classList.add('tc-bar-top--beacon');
+    var greet = null;
     if (S.preview) {
       var identity = el('div', 'tc-header-identity');
       identity.appendChild(el('h1', 'tc-header-title', 'Today'));
-      var greet = el('div', 'tc-canvas-greeting', S.firstName ? 'Hello, ' + S.firstName : 'Hello');
+      greet = el('div', 'tc-canvas-greeting', S.firstName ? 'Hello, ' + S.firstName : 'Hello');
       greet.setAttribute('data-canvas-greeting', '');
       identity.appendChild(greet);
       bar.appendChild(identity);
     }
-    var left = el('div', 'tc-bar-l');
     var liveEl = el('div', 'tc-live');
     liveEl.appendChild(el('i'));
     var c = el('span', 'bcn-mono');
     c.setAttribute('data-clock', '');
     liveEl.appendChild(c);
-    left.appendChild(liveEl);
     var pulse = el('div', 'tc-pulses');
     pulse.setAttribute('data-pulse', '');
     if (S.preview) {
       pulse.setAttribute('role', 'region');
-      pulse.setAttribute('aria-label', 'Live business metrics');
+      pulse.setAttribute('aria-label', 'Shopify sales');
       pulse.tabIndex = 0;
+      var meta = el('div', 'tc-bar-meta');
+      meta.appendChild(liveEl);
+      var workingBadge = el('button', 'tc-working-badge');
+      workingBadge.type = 'button';
+      workingBadge.hidden = true;
+      workingBadge.setAttribute('data-working-badge', '');
+      meta.appendChild(workingBadge);
+      bar.appendChild(meta);
+    } else {
+      var left = el('div', 'tc-bar-l');
+      left.appendChild(liveEl);
+      pulse.hidden = true;
+      left.appendChild(pulse);
+      bar.appendChild(left);
     }
     pulse.hidden = true;
-    left.appendChild(pulse);
-    bar.appendChild(left);
     var right = el('div', 'tc-bar-r');
     var br = el('button', 'tc-breaks');
     br.type = 'button';
@@ -4682,13 +4736,22 @@
     bt.hidden = true;
     bt.setAttribute('data-blind-toggle', '');
     bt.addEventListener('click', function () { setShowBlind(!showBlind()); });
-    right.insertBefore(bt, br);
     var bg = el('button', 'tc-blind-tog');
     bg.type = 'button';
     bg.hidden = true;
     bg.setAttribute('data-bg-toggle', '');
     bg.addEventListener('click', function () { setBg(!S.grant); });
-    right.insertBefore(bg, bt);
+    if (S.preview) {
+      bg.className = 'tc-mode-chip';
+      bt.className = 'tc-mode-chip';
+    } else {
+      right.insertBefore(bg, bt);
+      right.insertBefore(bt, br);
+    }
+    if (S.preview && !RING()) {
+      right.insertBefore(bg, bt);
+      right.insertBefore(bt, br);
+    }
     var db = el('button', 'tc-donebtn');
     db.type = 'button';
     db.setAttribute('data-done', '');
@@ -4804,6 +4867,11 @@
       root.appendChild(wd);
     }
     bar.appendChild(right);
+    if (S.preview) {
+      var barPulse = el('div', 'tc-bar-pulse');
+      barPulse.appendChild(pulse);
+      bar.appendChild(barPulse);
+    }
     root.appendChild(bar);
 
 
@@ -4826,6 +4894,17 @@
       mapHead.appendChild(mapTitle);
       mapHead.appendChild(close);
       mapDialog.appendChild(mapHead);
+      if (S.preview) {
+        mapModeHome = el('div', 'tc-map-modes');
+        mapModeHome.appendChild(bg);
+        mapModeHome.appendChild(bt);
+        var mapWatch = el('span', 'tc-map-watch-note bcn-mono');
+        mapWatch.setAttribute('data-map-watch-note', '');
+        mapModeHome.appendChild(mapWatch);
+        mapDialog.appendChild(mapModeHome);
+      }
+      var workingBadgeBtn = root.querySelector('[data-working-badge]');
+      if (workingBadgeBtn) workingBadgeBtn.addEventListener('click', function () { if (mapOpen) mapOpen.click(); });
       var mapHelp = el('div', 'tc-map-guide');
       mapHelp.appendChild(el('p', null, 'Watching means SILO checks an area for changes. A break means it found something that may need attention.'));
       mapHelp.appendChild(el('p', null, 'Prepared work is something SILO investigated for you. It shows what changed and a proposed next step, not an action already taken.'));
