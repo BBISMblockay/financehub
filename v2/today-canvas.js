@@ -520,6 +520,22 @@
     svg.appendChild(use);
     return svg;
   }
+  function shopifyFigHint(label) {
+    var l = String(label || '').trim().toLowerCase();
+    if (l.indexOf('net sales') !== -1) return 'Today';
+    if (l === 'orders') return 'Orders';
+    if (l.indexOf('last year') !== -1) return 'LY';
+    if (l === 'yesterday') return 'Prior day';
+    return String(label || '').trim();
+  }
+  function shopifyFigCompare(r, d) {
+    var note = r.note ? String(r.note) : '';
+    if (r.at && r.banner_word && !note) note = 'updated ' + ago(r.at);
+    if (!note || note.indexOf('updated ') === 0) return { note: note, vs: false };
+    if (/last year|yesterday|prior|same day|whole day|to match/i.test(note)
+        || shopifyFigHint(r.label) === 'LY' || shopifyFigHint(r.label) === 'Prior day') return { note: note, vs: true };
+    return { note: note, vs: false };
+  }
   function renderPulse() {
     var host = S.root && S.root.querySelector('[data-pulse]');
     if (!host) return;
@@ -536,11 +552,12 @@
       band.setAttribute('aria-label', shopifyStrip ? 'Shopify sales' : (isArea(area) ? areaLabel(area) : area));
       if (shopifyStrip && d.rows.length) band.appendChild(shopifyPulseMark());
       d.rows.forEach(function (r) {
-        var f = el('div', 'tc-fig');
-        if (!shopifyStrip) f.appendChild(el('div', 'tc-fig-l bcn-mono', r.label));
-        else {
+        var f = el('div', 'tc-fig' + (shopifyStrip ? ' tc-fig--shopify' : ''));
+        if (!shopifyStrip) {
+          f.appendChild(el('div', 'tc-fig-l bcn-mono', r.label));
+        } else {
+          f.appendChild(el('span', 'tc-fig-hint bcn-mono', shopifyFigHint(r.label)));
           f.setAttribute('title', r.label);
-          f.setAttribute('aria-label', r.label);
         }
         var v = el('div', 'tc-fig-v bcn-mono', fmtFigure(r.value, r.format));
         var t = d.ticks[r.label];
@@ -549,10 +566,25 @@
           f.classList.add('tc-fig--moved');
         }
         f.appendChild(v);
-        var note = r.note ? String(r.note) : '';
+        var cmp = shopifyStrip ? shopifyFigCompare(r, d) : null;
+        var note = cmp ? cmp.note : (r.note ? String(r.note) : '');
         // How fresh a moving figure is, where its note leaves room for it.
-        if (r.at && r.banner_word && !note) note = 'updated ' + ago(r.at);
-        if (note) f.appendChild(el('div', 'tc-fig-n', note));
+        if (!shopifyStrip && r.at && r.banner_word && !note) note = 'updated ' + ago(r.at);
+        if (!shopifyStrip && note) f.appendChild(el('div', 'tc-fig-n', note));
+        else if (shopifyStrip && note) {
+          var row = el('span', 'tc-fig-compare-wrap');
+          if (cmp.vs) {
+            var vs = el('span', 'tc-fig-vs');
+            vs.setAttribute('aria-hidden', 'true');
+            vs.textContent = '⇄';
+            row.appendChild(vs);
+          }
+          row.appendChild(el('span', 'tc-fig-compare bcn-mono', note));
+          f.appendChild(row);
+        }
+        if (shopifyStrip) {
+          f.setAttribute('aria-label', r.label + (note ? '. ' + note : ''));
+        }
         band.appendChild(f);
       });
       if (d.failed) band.appendChild(el('div', 'tc-fig-n tc-fig-n--bad', d.rows.length ? 'Could not be read just now; these are the last figures read.' : 'Could not be read just now.'));
