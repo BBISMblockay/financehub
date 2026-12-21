@@ -1,0 +1,51 @@
+name: Google Product Spend Probe
+
+# Read-only diagnostic of the Google Ads API's product-level reporting
+# (shopping_performance_view segmented by item id) -- see
+# scripts/google-product-probe.mjs. It runs SELECTs and prints a summary;
+# it writes nothing, to Google or to SILO. Manual trigger only.
+#
+# It exists as its own workflow because the Google Ads developer token is a
+# `sync` environment secret, and that environment is only reachable from the
+# default branch -- a dispatch of the sync workflow on a feature branch fails
+# before its first step.
+on:
+  workflow_dispatch:
+    inputs:
+      # Required, no default: the probe reads one company's Google Ads account.
+      connection_id:
+        description: "ad_platform_connections.id of the google_ads connection (required)"
+        required: true
+        type: string
+      days_back:
+        description: "Trailing window in days (default 30)"
+        required: false
+        type: string
+
+jobs:
+  probe-google-products:
+    runs-on: ubuntu-latest
+    environment: sync
+
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Install dependencies
+        run: npm install
+
+      - name: Probe Google Ads product-level reporting
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          GOOGLE_CLIENT_ID: ${{ secrets.GOOGLE_CLIENT_ID }}
+          GOOGLE_CLIENT_SECRET: ${{ secrets.GOOGLE_CLIENT_SECRET }}
+          GOOGLE_ADS_DEVELOPER_TOKEN: ${{ secrets.GOOGLE_ADS_DEVELOPER_TOKEN }}
+          PROBE_CONNECTION_ID: ${{ inputs.connection_id }}
+          PROBE_DAYS: ${{ inputs.days_back }}
+        run: node scripts/google-product-probe.mjs

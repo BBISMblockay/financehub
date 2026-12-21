@@ -266,6 +266,8 @@ on:
       - 'supabase/migrations/*card_coding_evidence_and_rules.sql'
       - '.github/workflows/redo-backfill.yml'
       - '.github/workflows/redo-marketing-probe.yml'
+      - 'scripts/google-product-probe.mjs'
+      - '.github/workflows/google-product-probe.yml'
       # Redo marketing reporting: the sync driver, its workflow and the
       # migration the database suite executes.
       - 'scripts/redo-marketing-sync.mjs'
