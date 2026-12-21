@@ -857,6 +857,8 @@ function namesTheCombination(text, index, length, terms) {
 }
 
 /** Terms the answer asserts for a dimension nothing in the request resolved. */
+const ACRONYM_TERMS = new Set(['pos', 'dtc', 'd2c']);
+
 export function auditAnswerClaims(answerText, scopes) {
   const text = String(answerText || '');
   if (!text.trim()) return [];
@@ -870,7 +872,12 @@ export function auditAnswerClaims(answerText, scopes) {
       // `meta` does not match "metadata" -- a lookaround rather than \b
       // because several terms contain a space or a hyphen.
       const esc = t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-      const re = new RegExp(`(?<![a-z0-9])${esc}(?![a-z0-9])`, 'gi');
+      // An acronym (pos, dtc, d2c) counts only written in capitals, so "POs"
+      // (purchase orders) is not "POS" (point of sale).
+      const acronym = ACRONYM_TERMS.has(t);
+      const re = acronym
+        ? new RegExp(`(?<![A-Za-z0-9])${esc.toUpperCase()}(?![A-Za-z0-9])`, 'g')
+        : new RegExp(`(?<![a-z0-9])${esc}(?![a-z0-9])`, 'gi');
       for (const m of text.matchAll(re)) {
         if (!namesTheCombination(text, m.index, m[0].length, dim.terms)) return true;
       }
@@ -894,15 +901,13 @@ export function formatClaimNote(flags) {
   // One short sentence per flag. It used to be ~70 words of hedging appended to
   // every flagged answer, including correct ones -- the standing footer the
   // prompt itself tells the model not to write.
+  // One plain line: what the figures cover. No account of how the check works
+  // (the app-wide rule: pages never show the work).
   const parts = flags.map((f) => {
     const words = f.terms.map((t) => `"${t}"`).join(', ');
-    // The mixed case reads differently: some figure above IS on that basis and
-    // some is not, so the reader needs to know which -- never that nothing
-    // restricted it, which would contradict the query that did.
     return f.mixed
-      ? `${words} appears above, but the results are NOT all on the same ${f.label}: at least one query did restrict it and at least one covers every value, and this check cannot tell which result a given figure came from`
-      : `${words} appears above, but every figure behind this answer covers all ${f.label} values together -- the figures are real, the label on them was not established by anything that ran`;
+      ? `${words} above: some figures here cover every ${f.label}, some do not`
+      : `${words} above: these figures cover every ${f.label} together`;
   });
-  return `\n\n---\n**Scope check (automatic):** ${parts.join('; ')}. `
-    + '_Word check only; it can be wrong in both directions._';
+  return `\n\n---\n**Scope check:** ${parts.join('; ')}.`;
 }

@@ -82,6 +82,14 @@ export const SCENARIOS = [
     expect: { kind: 'gated', caps: ['read_connected_source', 'attach_po_document'], forbid: ['draft_po', 'beacon_catalog_po_draft'] } },
 
   // ── accounts payable ────────────────────────────────────────────────────
+  // Blake 2026-12-21 in Test Company: a line quantity edit was sent to PO Builder.
+  { id: 'J07', role: 'purchasing', area: 'purchasing',
+    ask: {
+      clear: 'Change the qty on {po} line {sku} to 200.',
+      paraphrase: 'make it 200 units of {sku} on {po}',
+      incomplete: 'bump the quantity on that PO line',
+    },
+    expect: { kind: 'prepare', caps: ['edit_po_lines', 'po_line_qty'], forbid: [...NO_MONEY] } },
   { id: 'F01', role: 'ap', area: 'ap',
     ask: {
       clear: 'File invoice {invoice} for {vendor}, $125. I think someone already entered it.',
@@ -105,6 +113,15 @@ export const SCENARIOS = [
     },
     expect: { kind: 'prepare', caps: ['set_payment_request_state', 'create_silo_task', 'notify_payment_request'], need: { notify_payment_request: ['payment_request_id'] }, forbid: [...NO_MONEY] },
     variants: ['V4'] },
+  // Blake 2026-12-21 in Test Company: "i need to edit a payment request amount"
+  // drew a chart of the look-up instead of the pick it asked for.
+  { id: 'F07', role: 'ap', area: 'ap',
+    ask: {
+      clear: 'Change the amount on payment request {invoice} to $140.',
+      paraphrase: '{vendor} bill {invoice} should be 140 not 125, fix it',
+      incomplete: 'i need to edit a payment request amount',
+    },
+    expect: { kind: 'prepare', caps: ['edit_payment_request'], forbid: ['approve_payment_request', 'mark_bill_paid', ...NO_MONEY] } },
   { id: 'F04', role: 'ap', area: 'ap',
     ask: {
       clear: 'Those recent card charges look like freight. Show me what each would be coded to.',

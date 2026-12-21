@@ -66,6 +66,8 @@ on:
       - 'scripts/tests/beacon-remaining-actions-database.test.mjs'
       - 'supabase/migrations/20261221020000_beacon_last_page_actions.sql'
       - 'scripts/tests/beacon-last-page-actions-database.test.mjs'
+      - 'supabase/migrations/20261221030000_beacon_po_line_qty.sql'
+      - 'scripts/tests/beacon-po-line-qty-database.test.mjs'
       - 'v2/beacon-po-lines-review.mjs'
       - 'v2/beacon-payment-approve.mjs'
       - 'v2/beacon-work-review.mjs'
@@ -440,6 +442,17 @@ jobs:
           for m in compnostatus compnogate paynocompare paidnolog recvnocompare stripeolder nopilot nofind; do
             out=$(BEACON_LAST_MUTATION="$m" node scripts/tests/beacon-last-page-actions-database.test.mjs 2>&1) && {
               echo "::error::mutation $m did not fail the last-page-actions suite"; exit 1; }
+            if printf '%s' "$out" | grep -q "is stale"; then echo "::error::mutation $m is stale"; exit 1; fi
+          done
+      # PO line quantities from the canvas (20261221030000).
+      - name: PO line quantities (database), and their guards removed must break them
+        run: |
+          set -u
+          (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
+          node scripts/tests/beacon-po-line-qty-database.test.mjs
+          for m in nocompare noretail noswitch nowhole; do
+            out=$(BEACON_QTY_MUTATION="$m" node scripts/tests/beacon-po-line-qty-database.test.mjs 2>&1) && {
+              echo "::error::mutation $m did not fail the PO line quantity suite"; exit 1; }
             if printf '%s' "$out" | grep -q "is stale"; then echo "::error::mutation $m is stale"; exit 1; fi
           done
       - name: Beacon edit review database suite, and its guards removed must break it

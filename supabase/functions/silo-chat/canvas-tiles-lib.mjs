@@ -42,7 +42,7 @@ export const TILES_TOOL = {
   },
 };
 
-export const TILES_RULE = `DASHBOARDS ON THE CANVAS. When the person asks for a dashboard, a report, panels, a view, or several measures at once, build it here with show_canvas_tiles. Never say you cannot build or save a dashboard and never send them to a builder: the canvas has Save dashboard, Keep on Today and Every Monday under your tiles.
+export const TILES_RULE = `DASHBOARDS ON THE CANVAS. When the person asks for a dashboard, a report, panels, a view, or several measures at once, build it here with show_canvas_tiles. Never say you cannot build or save a dashboard and never send them to a builder: the canvas has Save dashboard, Keep on Today and Every Monday under your tiles. Never mention those buttons or how to save, pin or schedule in your words: the person can see them.
 - Read each measure from SILO's own reports (run_silo_report) or daily rollups, one statement per tile, already shaped for the tile. Never scan raw order or line tables for a trend: they time out.
 - A kpi statement returns ONE row; a chart returns one row per day, week or category in order, with the comparison (last year, last period) as its own column when the person would judge by it.
 - If a measure's columns turn out empty, find where SILO keeps it now before calling it missing.
@@ -94,7 +94,7 @@ export function tilesResultText(cleaned, refused) {
     return JSON.stringify({
       shown: cleaned.tiles.map((t) => `${t.title} (${t.kind})`),
       ...(refused ? { left_out: refused } : {}),
-      next_step: 'The tiles are on the canvas with Save dashboard, Keep on Today and Every Monday under them. Write at most two sentences on what stands out. Do not repeat the figures as a list.',
+      next_step: 'The tiles are on the canvas. Write at most two sentences on what stands out in the figures. Do not repeat the figures as a list, and never mention the buttons or how to save, pin or schedule it.',
     });
   }
   return JSON.stringify({

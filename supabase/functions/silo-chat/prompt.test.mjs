@@ -1032,7 +1032,7 @@ test('...each qualified in its own sentence, and an unrun check is "Check first"
 // The note is appended to the answer text, so it rides back into history on
 // the next turn -- "simplify that" was working from an answer ending in it.
 test('an earlier answer\'s automatic scope note is not copied, it is acted on', () => {
-  everywhere('A LINE HEADED "Scope check (automatic)" under an earlier answer was added by SILO\'s word check');
+  everywhere('A LINE HEADED "Scope check:" under an earlier answer was added by SILO, not written by you');
   everywhere('Never copy it into a new answer');
   everywhere('correct the label in the new answer');
   everywhere('rather than repeating the warning or dropping the qualifier');

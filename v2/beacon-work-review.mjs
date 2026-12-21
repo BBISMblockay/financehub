@@ -33,6 +33,7 @@ export function workForm(row) {
     const p = inputs.properties[f.key] || {};
     f.type = p.type === 'object' ? 'lines' : p.type === 'array' ? 'list' : p.type === 'number' || p.type === 'integer' ? 'number' : 'text';
     if (f.type === 'lines' || f.type === 'list') f.max = 20000;
+    if (kind === 'call' && reviewedColumn(f.key) && f.kind !== 'record' && f.type !== 'lines') { f.hidden = true; f.required = false; }
   }
   const modes = kind === 'record' ? (Array.isArray(inputs['x-silo-modes']) ? inputs['x-silo-modes'] : [])
     .filter((m) => ['create', 'edit', 'delete'].includes(m)) : ['run'];
@@ -44,10 +45,18 @@ export function workForm(row) {
   return { kind, fields, modes, target };
 }
 
+// A function that edits one record names it p_<table>_id (a picked record)
+// and takes what the person saw as p_reviewed_<column>: SILO fills that from
+// the record itself, never the person. p_<column> beside it is the new value,
+// shown with the record's current one.
+export function reviewedColumn(key) { const m = /^p_reviewed_([a-z0-9_]+)$/.exec(key); return m ? m[1] : null; }
+export function argColumn(key) { const m = /^p_([a-z0-9_]+)$/.exec(key); return m && !reviewedColumn(key) ? m[1] : null; }
+const LONG = /(?:^|_)(?:notes?|detail|details|body|description|justification|comment|message|memo|rationale|text)$/;
+
 // What is still missing or malformed, by title.
 export function workNeeds(form, mode, values, chosen) {
   if (mode === 'delete') return chosen ? [] : ['the record'];
-  const fields = mode === 'edit' ? form.fields.map((f) => ({ ...f, required: false })) : form.fields;
+  const fields = (mode === 'edit' ? form.fields.map((f) => ({ ...f, required: false })) : form.fields).filter((f) => !f.hidden);
   const out = stillNeeded(fields.filter((f) => f.type === 'text'), values);
   for (const f of fields) {
     const v = String(values[f.key] ?? '').trim();
@@ -68,11 +77,13 @@ function parseValue(f, v) {
 }
 
 // The values that go to the database: only what the person filled.
-export function workPayload(form, values, only) {
+export function workPayload(form, values, only, current = null) {
   const out = {};
   for (const f of form.fields) {
     if (only && !only.has(f.key)) continue;
     const v = String(values[f.key] ?? '').trim();
+    // A value still the record's own is not a change: it is not sent.
+    if (current && !f.hidden && Object.hasOwn(current, f.key) && v === current[f.key]) continue;
     if (!v) { if (only) out[f.key] = null; continue; }
     out[f.key] = parseValue(f, v);
   }
@@ -167,9 +178,9 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
       label.append(search, find);
       loaders.push(load);
     } else {
-      const long = f.type === 'lines' || f.type === 'list' || f.max > 300;
-      input = node(long ? 'textarea' : 'input');
-      if (long) input.rows = f.type === 'lines' ? 6 : 3;
+      const long = f.type === 'lines' || f.type === 'list' || (f.type === 'text' && f.max > 300 && LONG.test(f.key));
+      input = node(long ? 'textarea' : 'input', '', f.type === 'number' ? 'bcn-field bcn-field--mono' : 'bcn-field');
+      if (long) input.rows = f.type === 'lines' ? 6 : 2;
       else { input.type = f.kind === 'date' ? 'date' : 'text'; if (f.type === 'number') input.inputMode = 'decimal'; }
       if (f.type === 'text') input.maxLength = f.max;
       input.value = given || f.fallback || '';
@@ -179,6 +190,8 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
     const sync = () => { values[f.key] = input.value; refresh(); };
     input.addEventListener('input', sync); input.addEventListener('change', sync);
     label.append(input); grid.append(label); inputs[f.key] = { input, label };
+    if (f.hidden) label.hidden = true;
+    if (f.kind === 'record' && form.kind === 'call') input.addEventListener('change', () => { void picked(f, input.value); });
   }
   const needs = node('p', '', 'tc-muted'); needs.setAttribute('aria-live', 'polite');
   const press = node('button', '', 'bcn-btn bcn-btn--primary'); press.type = 'button';
@@ -186,18 +199,51 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
   open.href = row.page_href || '#'; open.target = '_blank'; open.rel = 'noopener noreferrer'; open.hidden = !row.page_href;
   const actions = node('div', '', 'tc-row'); actions.append(press, open);
   const result = node('p', '', 'tc-muted'); result.setAttribute('role', 'status');
-  panel.append(tabs, target.el, grid, needs, actions, result);
+  const head = node('p', '', 'tc-muted bcn-mono'); head.hidden = true; head.setAttribute('data-record-head', '');
+  panel.append(tabs, head, target.el, grid, needs, actions, result);
   root.replaceChildren(panel);
 
   let request = crypto.randomUUID();
-  let rows = [], chosen = null, busy = false, done = false;
+  let rows = [], chosen = null, busy = false, done = false, current = null;
+
+  // A function that edits one record: once the person picks it, SILO reads
+  // it as them, fills what they saw (hidden) and shows its current values in
+  // the fields they can change. A newer pick wins over a slower older read.
+  let pickSeq = 0;
+  async function picked(f, id) {
+    const mine = ++pickSeq;
+    current = null; head.hidden = true; head.textContent = '';
+    for (const g of form.fields) if (g.hidden) { values[g.key] = ''; inputs[g.key].input.value = ''; }
+    refresh();
+    if (!ID.test(id || '')) return;
+    const { data, error } = await ctx.db.from(f.record.table).select('*').eq('id', id).eq('company_entity_id', ctx.companyId).maybeSingle();
+    if (mine !== pickSeq) return;
+    if (error || !data) { needs.textContent = 'Could not read that record.'; return; }
+    const shown = (v) => v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v);
+    current = {};
+    const bits = [];
+    for (const g of form.fields) {
+      const col = g.hidden ? reviewedColumn(g.key) : argColumn(g.key);
+      if (!col || g.kind === 'record' || !Object.hasOwn(data, col)) continue;
+      const v = shown(data[col]);
+      inputs[g.key].input.value = v; values[g.key] = v;
+      if (!g.hidden) { current[g.key] = v; if (v) bits.push(g.title + ' ' + v); }
+    }
+    const name = shown(data[f.record.find_by]);
+    head.textContent = [name, ...bits.slice(0, 3)].filter(Boolean).join(' · ');
+    head.hidden = !head.textContent;
+    refresh();
+  }
 
   async function layout() {
     request = crypto.randomUUID(); done = false; result.textContent = '';
     for (const b of tabs.children) b.setAttribute('aria-selected', String(b.dataset.mode === mode));
-    press.textContent = modeName[mode] === 'New' ? 'Create' : mode === 'edit' ? 'Save' : modeName[mode];
+    press.textContent = modeName[mode] === 'New' ? 'Create' : mode === 'edit' ? 'Save change'
+      : form.fields.some((f) => f.hidden) ? 'Save change' : 'Confirm';
     press.className = 'bcn-btn ' + (mode === 'delete' ? 'bcn-btn--danger' : 'bcn-btn--primary');
     target.el.hidden = !(mode === 'edit' || mode === 'delete');
+    // tc-row is a flex row, which outranks the hidden attribute.
+    if (target.el.style) target.el.style.display = target.el.hidden ? 'none' : '';
     grid.hidden = mode === 'delete';
     if (!target.el.hidden) {
       fill(false);
@@ -223,7 +269,8 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
   }) : [];
   function refresh() {
     const missing = workNeeds(form, mode, values, chosen);
-    const nothing = mode === 'edit' && chosen && !changed().length;
+    const nothing = (mode === 'edit' && chosen && !changed().length)
+      || (current && !form.fields.some((f) => Object.hasOwn(current, f.key) && String(values[f.key] ?? '').trim() !== current[f.key]));
     needs.textContent = missing.length ? 'Needs: ' + missing.join(', ') : nothing ? 'No changes yet' : '';
     press.disabled = busy || done || missing.length > 0 || nothing;
   }
@@ -237,7 +284,7 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
 
   press.addEventListener('click', async () => {
     if (busy || done || workNeeds(form, mode, values, chosen).length) return;
-    busy = true; refresh(); result.textContent = 'Working…';
+    busy = true; refresh(); result.textContent = 'Saving…';
     try {
       let res, line;
       if (form.kind === 'record') {
@@ -249,22 +296,22 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
         res = await ctx.db.rpc('beacon_save_record', { p_capability: capability, p_mode: mode, p_id: chosen?.id ?? null,
           p_values: mode === 'delete' ? null : workPayload(form, values, mode === 'edit' ? new Set(diff.map((f) => f.key)) : null),
           p_expect: mode === 'create' ? null : expect, p_request: request });
-        if (ctx.isCurrent && !ctx.isCurrent()) return;
+        if (root.isConnected === false) return;
         if (res.error) throw Error(res.error.message);
         if (res.data === null) { result.textContent = 'Not changed: it changed since you opened it, or you can’t change it.'; return; }
         line = ({ create: 'Created', edit: 'Saved', delete: 'Deleted' })[mode] + ' · ' + (res.data.title || row.label);
         if (mode === 'delete') rows = rows.filter((r) => r.id !== chosen.id);
         if (mode === 'edit') for (const f of diff) chosen[f.key] = values[f.key];
       } else if (form.kind === 'call') {
-        res = await ctx.db.rpc('beacon_call', { p_capability: capability, p_args: workPayload(form, values), p_request: request });
-        if (ctx.isCurrent && !ctx.isCurrent()) return;
+        res = await ctx.db.rpc('beacon_call', { p_capability: capability, p_args: workPayload(form, values, null, current), p_request: request });
+        if (root.isConnected === false) return;
         if (res.error) throw Error(res.error.message);
         line = ['Done', resultLine(res.data?.result)].filter(Boolean).join(' · ');
       } else {
         const ask = await ctx.db.rpc('beacon_edge_request', { p_capability: capability, p_args: workPayload(form, values), p_request: request });
         if (ask.error || !ask.data?.function) throw Error(ask.error?.message || 'Not available here. Nothing was changed.');
         const sent = await ctx.db.functions.invoke(ask.data.function, { body: ask.data.body });
-        if (ctx.isCurrent && !ctx.isCurrent()) return;
+        if (root.isConnected === false) return;
         if (sent.error || sent.data?.error) throw Error(sent.data?.error || sent.error?.message || 'Not confirmed.');
         line = ['Done', resultLine(sent.data)].filter(Boolean).join(' · ');
       }
@@ -275,7 +322,10 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
       // twice. A function or edge call may not be retry-safe: say so.
       result.textContent = (e && e.message) || (form.kind === 'record'
         ? 'Not confirmed. Press again: it will not save twice.' : 'Not confirmed. Check the page before running it again.');
-    } finally { busy = false; refresh(); }
+    } finally {
+      busy = false; refresh();
+      if (result.textContent === 'Saving…') result.textContent = 'Not confirmed. Check the page before pressing again.';
+    }
   });
   for (const load of loaders) void load();
   ready = true;

@@ -23,7 +23,7 @@ const PAGE_LINK = /\]\((?:https?:\/\/[^)\s]*)?\/v[23]\/[^)\s]+\)|(?:^|[\s(`'"])\
 
 const REVIEW_ACTION = Object.freeze({
   po_expected_arrival: 'set_po_arrival', launch_archive_review: 'archive_launch', customer_invoice_draft: 'draft_customer_invoice',
-  po_line_costs: 'set_po_line_costs', shipment_receive: 'receive_shipment', payment_approve: 'approve_payment_request',
+  po_line_costs: 'set_po_line_costs', po_line_qty: 'edit_po_lines', shipment_receive: 'receive_shipment', payment_approve: 'approve_payment_request',
 });
 
 /** The capabilities this response put in front of the person. */

@@ -3589,7 +3589,8 @@
     // It replaces the single picture rather than adding to it.
     a.tiles = S.preview && res.tiles && window.SiloTodayTiles
       ? { title: res.tiles.title, tiles: res.tiles.tiles.map(function (t) { return { tile: t }; }) } : null;
-    var sql = a.tiles ? null : ASK().pictureQuery(res);
+    // A pick is the answer: the look-up behind it is never drawn or kept.
+    var sql = a.tiles || res.choice ? null : ASK().pictureQuery(res);
     // The completed answer is ready now. A separate, permission-checked read
     // for its chart should never keep Beacon on the loading screen.
     var progressive = !!(S.preview && (sql || a.tiles));
@@ -4130,7 +4131,20 @@
         mail.node.appendChild(footer);
       } else row.appendChild(p);
     });
-    var sql = a.tiles ? null : A.pictureQuery(a.res);
+    var picking = !isArtifactAnswer && a.res.choice;
+    if (picking) {
+      var pick = el('div', 'tc-row tc-choice');
+      pick.setAttribute('data-choice', '');
+      pick.setAttribute('role', 'group');
+      if (a.res.choice.question) pick.setAttribute('aria-label', a.res.choice.question);
+      a.res.choice.options.forEach(function (o) {
+        var b = ghost(o.label, function () { submitCanvasQuestion(o.ask); });
+        b.setAttribute('data-choice-option', '');
+        pick.appendChild(b);
+      });
+      main.appendChild(pick);
+    }
+    var sql = a.tiles || picking ? null : A.pictureQuery(a.res);
     if (a.tiles && !isArtifactAnswer) {
       var dash = primary(a.saved.dashboardId ? '✓ Saved to Dashboards' : 'Save dashboard', function () { saving(a, 'dashboard', saveDashboard, dash); });
       dash.setAttribute('data-save-dashboard', '');
@@ -4172,7 +4186,7 @@
       all.setAttribute('data-all-actions', '');
       row.appendChild(all);
     }
-    if (!mailPreview && !isArtifactAnswer) {
+    if (!mailPreview && !isArtifactAnswer && !picking) {
       var send = ghost('Send to someone', function () {
         var inp = S.root.querySelector('.tc-cmd input');
         if (inp) { inp.value = 'Email this answer to '; inp.focus(); }

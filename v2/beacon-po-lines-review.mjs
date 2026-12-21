@@ -1,5 +1,7 @@
 // Two canvas reviews over one PO's lines (20261221010000):
 //   costs   -- PO Builder's line cost save (beacon_save_po_line_costs)
+//   qty     -- PO Builder's line quantity save (beacon_save_po_line_qty,
+//              20261221030000), then the page's own Pipeline sync
 //   receive -- Shipments' receive: status, received date and each line's units
 //              (beacon_receive_shipment)
 // The person finds the PO by its exact number, sees every line with what it
@@ -52,6 +54,34 @@ export function costChanges(lines, values) {
   return out;
 }
 
+export function qtyChanges(lines, values) {
+  const out = [];
+  for (const l of lines) {
+    const raw = values[l.id];
+    if (raw == null || String(raw).trim() === '') continue;
+    const to = amount(String(raw).replace(/,/g, ''));
+    if (to == null || !Number.isInteger(to)) return null;
+    const from = l.qty == null ? null : Number(l.qty);
+    if (from !== to) out.push({ id: l.id, from, to });
+  }
+  return out;
+}
+
+// PO Builder runs its Pipeline sync after every line save
+// (v2/po-pipeline-sync.js): the PO's product totals feed expected units. The
+// canvas runs the same sync, loading the page's own script when it is absent.
+function pipeline(d) {
+  const w = d.defaultView;
+  if (w?.SiloPoPipeline?.sync) return Promise.resolve(w.SiloPoPipeline);
+  return new Promise((resolve, reject) => {
+    const s = d.createElement('script');
+    s.src = '/v2/po-pipeline-sync.js';
+    s.onload = () => (w?.SiloPoPipeline?.sync ? resolve(w.SiloPoPipeline) : reject(Error('no pipeline')));
+    s.onerror = () => reject(Error('no pipeline'));
+    d.head.append(s);
+  });
+}
+
 export function receiveChanges(lines, held, values) {
   const out = [];
   for (const l of lines) {
@@ -71,11 +101,12 @@ function today() { return new Date().toISOString().slice(0, 10); }
 
 export function mountPoLines(root, ctx, intent = {}, mode = 'costs') {
   const receive = mode === 'receive';
+  const qty = mode === 'qty';
   const d = root.ownerDocument;
   const node = (tag, text = '', cls = '') => { const n = d.createElement(tag); if (text) n.textContent = text; if (cls) n.className = cls; return n; };
   const panel = node('section', '', 'tc-sheet tc-native-work');
-  panel.setAttribute('data-native-work', receive ? 'shipment_receive' : 'po_line_costs');
-  const title = node('h2', receive ? 'Receive a shipment' : 'Change PO line costs', 'tc-headline');
+  panel.setAttribute('data-native-work', receive ? 'shipment_receive' : qty ? 'po_line_qty' : 'po_line_costs');
+  const title = node('h2', receive ? 'Receive a shipment' : qty ? 'Change PO line quantities' : 'Change PO line costs', 'tc-headline');
   const top = node('div', '', 'tc-tracker-controls');
   const field = (caption, control) => { const l = node('label', caption); l.append(control); top.append(l); return control; };
   const poName = field('PO number', node('input')); poName.maxLength = 100; poName.required = true; poName.value = intent.poName || '';
@@ -85,7 +116,7 @@ export function mountPoLines(root, ctx, intent = {}, mode = 'costs') {
   if (received) { received.type = 'date'; received.value = day(intent.date) || today(); }
   const table = node('table', '', 'bcn-table');
   const note = node('p', '', 'tc-muted'); note.setAttribute('aria-live', 'polite');
-  const save = node('button', receive ? 'Receive' : 'Save costs', 'bcn-btn bcn-btn--primary'); save.type = 'button'; save.disabled = true;
+  const save = node('button', receive ? 'Receive' : qty ? 'Save quantities' : 'Save costs', 'bcn-btn bcn-btn--primary'); save.type = 'button'; save.disabled = true;
   const open = node('a', receive ? 'Open Shipments' : 'Open PO Builder', 'bcn-btn bcn-btn--ghost');
   open.href = receive ? '/v2/shipments.html' : '/v2/po-builder.html'; open.target = '_blank'; open.rel = 'noopener noreferrer';
   const actions = node('div', '', 'tc-row'); actions.append(find, save, open);
@@ -95,27 +126,28 @@ export function mountPoLines(root, ctx, intent = {}, mode = 'costs') {
 
   let po = null, lines = [], ships = [], ship = null, held = new Map(), values = {}, busy = false, seq = 0, said = intent.lines || {};
 
-  function changes() { return receive ? receiveChanges(lines, held, values) : costChanges(lines, values); }
+  function changes() { return receive ? receiveChanges(lines, held, values) : qty ? qtyChanges(lines, values) : costChanges(lines, values); }
   function redraw() {
     const c = changes();
     const okDate = !receive || day(received.value);
     save.disabled = busy || !po || (receive && !ship) || !okDate || !c || !c.length;
-    if (po && c === null) note.textContent = receive ? 'Units must be whole numbers.' : 'Costs must be numbers.';
+    if (po && c === null) note.textContent = receive || qty ? 'Units must be whole numbers.' : 'Costs must be numbers.';
   }
   function drawLines() {
     table.replaceChildren();
     if (!po) return;
     const head = node('tr');
-    for (const h of receive ? ['SKU', 'Ordered', 'On shipment', 'Arrived'] : ['SKU', 'Qty', 'Unit cost', 'New cost']) head.append(node('th', h));
+    for (const h of receive ? ['SKU', 'Ordered', 'On shipment', 'Arrived'] : qty ? ['SKU', 'Unit cost', 'Qty', 'New qty'] : ['SKU', 'Qty', 'Unit cost', 'New cost']) head.append(node('th', h));
     const thead = node('thead'); thead.append(head);
     const body = node('tbody');
     for (const l of lines) {
       const tr = node('tr');
-      const now = receive ? (held.has(l.id) ? String(held.get(l.id) ?? '') : '—') : (l.unit_cost == null ? '—' : String(l.unit_cost));
-      tr.append(node('td', String(l.sku_snapshot || 'Line'), 'bcn-mono'), node('td', String(l.qty ?? '—'), 'bcn-num'), node('td', now, 'bcn-num'));
+      const cost = l.unit_cost == null ? '—' : String(l.unit_cost);
+      const now = receive ? (held.has(l.id) ? String(held.get(l.id) ?? '') : '—') : qty ? String(l.qty ?? '—') : cost;
+      tr.append(node('td', String(l.sku_snapshot || 'Line'), 'bcn-mono'), node('td', qty ? cost : String(l.qty ?? '—'), 'bcn-num'), node('td', now, 'bcn-num'));
       const cell = node('td');
-      const input = node('input', '', 'bcn-field bcn-field--mono'); input.inputMode = 'decimal'; input.value = values[l.id] ?? '';
-      input.setAttribute('aria-label', (receive ? 'Units arrived for ' : 'New cost for ') + (l.sku_snapshot || 'line'));
+      const input = node('input', '', 'bcn-field bcn-field--mono'); input.inputMode = qty ? 'numeric' : 'decimal'; input.value = values[l.id] ?? '';
+      input.setAttribute('aria-label', (receive ? 'Units arrived for ' : qty ? 'New quantity for ' : 'New cost for ') + (l.sku_snapshot || 'line'));
       input.disabled = receive && !ship;
       input.addEventListener('input', () => { values[l.id] = input.value; redraw(); });
       cell.append(input); tr.append(cell); body.append(tr);
@@ -174,7 +206,7 @@ export function mountPoLines(root, ctx, intent = {}, mode = 'costs') {
       } else {
         values = { ...fill };
         drawLines(); redraw();
-        status.textContent = 'Check the new costs before saving.';
+        status.textContent = qty ? 'Check the new quantities before saving.' : 'Check the new costs before saving.';
       }
     } catch (e) { if (mine === seq) { status.textContent = e.message; po = null; drawLines(); redraw(); } }
   }
@@ -190,6 +222,7 @@ export function mountPoLines(root, ctx, intent = {}, mode = 'costs') {
       const r = receive
         ? await ctx.db.rpc('beacon_receive_shipment', { p_shipment: ship.id, p_from_status: ship.shipment_status ?? null,
             p_from_received: ship.received_date ?? null, p_received: received.value, p_lines: c })
+        : qty ? await ctx.db.rpc('beacon_save_po_line_qty', { p_po: po.id, p_lines: c })
         : await ctx.db.rpc('beacon_save_po_line_costs', { p_po: po.id, p_lines: c });
       if (r.error) {
         const m = String(r.error.message || '');
@@ -197,10 +230,20 @@ export function mountPoLines(root, ctx, intent = {}, mode = 'costs') {
           : /changed since/i.test(m) ? m : 'Nothing was saved. ' + (m.length < 160 ? m : ''));
       }
       top.remove(); table.remove(); find.remove(); save.remove(); note.textContent = '';
-      title.textContent = receive ? 'Shipment received' : 'Costs saved';
+      title.textContent = receive ? 'Shipment received' : qty ? 'Quantities saved' : 'Costs saved';
       status.textContent = receive
         ? po.po_name + ': ' + c.map((x) => (lines.find((l) => l.id === x.po_line_id)?.sku_snapshot || 'line') + ' ' + x.to).join(', ') + ' received ' + received.value + '.'
         : po.po_name + ': ' + c.map((x) => (lines.find((l) => l.id === x.id)?.sku_snapshot || 'line') + ' ' + x.to).join(', ') + '.';
+      if (qty) {
+        // The save stands either way; a Pipeline that did not follow is said.
+        try {
+          const h = await ctx.db.from('po_headers').select('*').eq('id', po.id).eq('company_entity_id', ctx.companyId).maybeSingle();
+          if (h.error || !h.data) throw Error('read');
+          const P = await pipeline(d);
+          const res = await P.sync(ctx.db, { po: h.data, companyId: ctx.companyId, create: !!h.data.is_new_product_po });
+          if (res?.errors?.length) throw Error('sync');
+        } catch { status.textContent += ' Pipeline not updated: open the PO in PO Builder to sync it.'; }
+      }
     } catch (e) { status.textContent = e.message; }
     finally { busy = false; redraw(); }
   });
