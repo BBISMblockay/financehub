@@ -1,0 +1,3 @@
+- **Beacon Today chats:** slide-over panel from a **Chats** control in the header action row (not tucked under the title).
+- **Beacon Shopify pulses:** compact comparison lines (e.g. `+15% vs LY`, `Dec 21` for LY/prior-day figures).
+- **Delegate grant:** “Working until …” only in the business map overlay, not in the top bar.

@@ -99,6 +99,14 @@ const press = (page, sel) => page.evaluate((s) => document.querySelector(s).disp
       edge: { 'silo-chat': { body: NEW_ANSWER } } });
 
     R.test('the person\'s own chats are listed, with New chat', async () => {});
+    R.ok('chats do not inset the Beacon canvas on a wide screen', await page.evaluate(() => {
+      const root = document.querySelector('.tc-preview-beacon');
+      return !!root && parseFloat(getComputedStyle(root).paddingLeft) < 1;
+    }));
+    R.ok('Chats control is an icon in the header actions', await page.evaluate(() => {
+      const b = document.querySelector('header .tc-bar-r [data-chats-toggle]');
+      return !!b && !!b.querySelector('.tc-chats-ico') && b.getAttribute('aria-label') === 'Chats';
+    }));
     R.ok('New chat is there', await page.$('[data-new-chat]') !== null);
     R.eq(await page.$eval('[data-chat]', (e) => e.querySelector('.tc-chat-title').textContent), 'Open purchase orders', 'the past chat by its title');
 

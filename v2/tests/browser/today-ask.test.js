@@ -166,6 +166,14 @@ const ANSWERS = (args) => {
       ['2026-12-12', 120291, 96970], ['2026-12-13', 137634, 107004], ['2026-12-14', 50705, 92359]]
       .map((r) => ({ day: r[0], net_sales: r[1], net_sales_ly: r[2] }));
   }
+  if (s.includes('SALES_PULSE')) {
+    return [
+      { sort: 1, label: 'Net sales today', value: 11389.12, format: 'usd', note: '15% past all of the same day last year', at: new Date().toISOString(), banner_word: 'net sales' },
+      { sort: 2, label: 'Orders', value: 205, format: 'count', note: null, at: new Date().toISOString(), banner_word: 'orders' },
+      { sort: 3, label: 'Same day last year', value: 29606.44, format: 'usd', note: 'Sun Dec 21, 2025 · whole day', at: null, banner_word: null },
+      { sort: 4, label: 'Yesterday', value: 39448.01, format: 'usd', note: 'Sat Dec 20 · whole day', at: null, banner_word: null },
+    ];
+  }
   if (s.includes('HOBREAKX')) return [{ state: 'break', label: '4 in 14 days, nothing linked', n: 4, open_href: null,
     headline: '4 launches in the next 14 days have nothing linked.' }];
   if (s.includes('SCHEDULED')) return [{ record_id: 'b2' }, { record_id: 'b4' }];
@@ -446,18 +454,31 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
 
     // Feature-opt-in exercises the actual page, not a separate mockup.
     R.test('Beacon preview ring closes without resetting an Ask chart or draft', () => {});
-    const preview = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
+    const beaconBase = () => Object.assign({}, BASE(), {
+      silo_today_pulses: [{ area_key: 'sales', company_entity_id: CO.id, slot: 10,
+        query: "select 'SALES_PULSE' as m from t where company_entity_id = {{company}}", active: true }],
+    });
+    const preview = await suite.open('/v2/today.html?canvas=beacon', beaconBase(), {
       cachedCompany: CO, ready: READY, rpc: RPC, edge: { 'silo-chat': { body: SALES_ANSWER } }
     });
     await until(preview, READY);
     R.ok('Beacon Today reaches ready state with the business map available', await preview.evaluate(() =>
       !!document.querySelector('header.tc-bar-top')
       && !!document.querySelector('[data-canvas-map]')
-      && !!document.querySelector('#tc-beacon-map .tc-map-modes')));
+      && !!document.querySelector('#tc-beacon-map [data-map-read-note]')));
     R.eq(await text(preview, '[data-canvas-greeting]'), 'Hello, Jenny', 'use the signed-in profile name');
     await preview.setViewportSize({ width: 1440, height: 900 });
     R.eq(await preview.locator('header.tc-bar-top [data-pulse]').count(), 1, 'the live feed lives in the Today header');
     R.ok('Shopify sales strip uses the integration mark instead of row labels', await preview.locator('header .tc-pulse--shopify .tc-pulse-mark').count() === 1);
+    R.ok('Shopify strip keeps LY and prior-day hints with comparison notes', await preview.evaluate(() => {
+      const band = document.querySelector('header .tc-pulse--shopify');
+      if (!band) return false;
+      const hints = [...band.querySelectorAll('.tc-fig-hint')].map((n) => n.textContent.trim());
+      const notes = [...band.querySelectorAll('.tc-fig-compare')].map((n) => n.textContent.trim());
+      return hints.includes('Today') && hints.includes('LY') && hints.includes('Prior day')
+        && notes.some((t) => /vs LY/.test(t))
+        && notes.some((t) => /^Dec \d/.test(t));
+    }));
     await preview.click('[data-canvas-map]');
     await until(preview, () => document.querySelector('#tc-beacon-map').open);
     R.eq(await text(preview, '#tc-beacon-map [data-bg-toggle]'), 'Working', 'short background control label');
