@@ -339,6 +339,12 @@ async function syncConnection(connection) {
         });
         result.ad_level = adResult;
         console.log(`[ok] ${label}: ad-level ${adResult.ad_rows_upserted} rows, ${adResult.creatives_upserted} creatives`);
+        // Product grain rides inside runMetaAdLevelSync and is fail-soft
+        // there, so it reports itself: silence would read as "no catalog ads"
+        // when it could equally be a refusal.
+        console.log(adResult.product_error
+          ? `[warn] ${label}: product-level spend skipped: ${adResult.product_error}`
+          : `[ok] ${label}: product-level ${adResult.product_rows_upserted} rows from ${adResult.product_rows_fetched} fetched`);
         // Keep a copy of each image: thumbnail_url expires about four days
         // after it is fetched. Its own try, so a storage failure never marks
         // the ad-level rows above as failed.
