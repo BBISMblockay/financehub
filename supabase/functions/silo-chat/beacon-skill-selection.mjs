@@ -33,6 +33,15 @@ function workSpec(row) {
   return modes.length ? { props: i.properties, modes, kind } : null;
 }
 
+// The record a field review finds by, where it is not the record's plain name
+// (v2/beacon-reviewed-fields.mjs labelColumn). Bank run 7: "the shipment on
+// BANK-PO-104" was reviewed with the PO as its name, which finds no shipment.
+const FIELD_NAME_BY = [['incoming_shipment_', 'its tracking number; look it up from the PO first'], ['booking_', 'its booking reference']];
+function fieldNameHint(id) {
+  const hit = FIELD_NAME_BY.find(([prefix]) => id.startsWith(prefix));
+  return hit ? ' (name = ' + hit[1] + ')' : '';
+}
+
 export function beaconSkillOffer(rows) {
   const eligible = new Map();
   const creates = new Map();
@@ -65,7 +74,7 @@ export function beaconSkillOffer(rows) {
     }
     if (row.service_kind !== 'reviewed_field') continue;
     const id = typeof row.capability === 'string' && row.capability.startsWith('field_') ? row.capability.slice(6) : '';
-    if (REVIEWED_FIELDS.has(id) && typeof row.label === 'string') eligible.set(id,row.label.slice(0,80));
+    if (REVIEWED_FIELDS.has(id) && typeof row.label === 'string') eligible.set(id,row.label.slice(0,80)+fieldNameHint(id));
   }
   if (!eligible.size) return null;
   return {
@@ -114,7 +123,7 @@ export function beaconFieldClarification(selection, question) {
 
 export function readBeaconSkillChoice(offer, use, latestUserText) {
   if (!offer || use?.name !== BEACON_SKILL_TOOL || typeof latestUserText !== 'string') return null;
-  const x = use.input;
+  let x = use.input;
   if (!x || Array.isArray(x) || typeof x !== 'object' || !offer.eligible.has(x.skill)) return null;
   const text = (v, max) => (typeof v === 'string' && v.trim() && v.length <= max ? v.trim() : null);
   // What was said that this review does not take: left for the person to
@@ -194,7 +203,11 @@ export function readBeaconSkillChoice(offer, use, latestUserText) {
     if (Object.hasOwn(x, 'title')) { const v = text(x.title, 160); if (v == null) dropped.push('title'); else values.title = v; }
     return withDropped({ id: x.skill, values });
   }
-  for (const k of Object.keys(x)) if (!FIELD_KEYS.includes(k)) dropped.push(k);
+  // A date sent as `date` is the value of a date field (bank run 7: the ETA
+  // arrived as date, was dropped, and the review asked for it again).
+  const dateAsValue = !Object.hasOwn(x, 'value') && typeof x.date === 'string' && x.date.trim();
+  for (const k of Object.keys(x)) if (!FIELD_KEYS.includes(k) && !(k === 'date' && dateAsValue)) dropped.push(k);
+  if (dateAsValue) x = { ...x, value: x.date };
   const intent = { id: x.skill };
   for (const [key, max] of [['name', 150], ['value', 1000]]) {
     // An empty value is not said yet: the review opens for the person to fill.
