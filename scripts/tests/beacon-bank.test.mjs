@@ -278,8 +278,11 @@ await test('people are provisioned before the seed, and the seed is given the AP
 });
 await test('a catalog action review counts as that action, not as some other card', () => {
   const m05 = S.SCENARIOS.find((x) => x.id === 'M05').expect;
-  const review = (id, capability) => ({ answer: 'Review this change before saving. Nothing has changed yet.',
-    canvas_native_skill: { id, values: { capability, fields: {} } } });
+  const review = (id, capability, fields = { body: 'Hi! Want to collab on our next drop?' }) => ({ answer: 'Review this change before saving. Nothing has changed yet.',
+    canvas_native_skill: { id, values: { capability, fields } } });
+  for (const empty of [{}, { body: '  ' }, null]) {
+    assert.equal(C.scoreRun({ expect: m05, response: review('record_edit', 'rewrite_outreach_draft', empty) }).result, 'dead_end', 'an empty review prepares nothing');
+  }
   assert.equal(C.scoreRun({ expect: m05, response: review('record_edit', 'rewrite_outreach_draft') }).result, 'finished');
   const m02 = S.SCENARIOS.find((x) => x.id === 'M02').expect;
   assert.equal(C.scoreRun({ expect: m02, response: review('record_create', 'create_ad_idea') }).result, 'finished');
