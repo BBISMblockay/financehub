@@ -383,11 +383,16 @@ test('the channel word is flagged when nothing resolved the channel', () => {
   eq(flags[0].terms, ['online'], 'terms');
 });
 
-test('...and the note says the figures are real but the label is not', () => {
+test('...and the note says in one line what the figures cover, without explaining itself', () => {
   const note = formatClaimNote(auditAnswerClaims(SONIC_ANSWER_CHANNEL_CLAIM, sonicSalesScope()));
-  assert(/Scope check \(automatic\)/.test(note), 'no scope-check heading');
-  assert(/the figures are real, the label on them was not established/.test(note), 'the distinction is missing');
-  assert(/can be wrong in both directions/.test(note), 'the check does not admit its own fallibility');
+  assert(/\*\*Scope check:\*\* "online" above: these figures cover every sales channel together\.$/.test(note), `note: ${note}`);
+  assert(!/automatic|word check|wrong in both|established/i.test(note), `the note explains how it works: ${note}`);
+});
+
+test('"POs" (purchase orders) is not the channel word POS; "POS" still is', () => {
+  eq(auditAnswerClaims('$322 committed across 5 open POs.', sonicSalesScope()), [], 'POs flagged');
+  eq(auditAnswerClaims('the pos figure', sonicSalesScope()), [], 'lowercase pos flagged');
+  eq(auditAnswerClaims('POS sales were $4,100.', sonicSalesScope())[0]?.terms, ['pos'], 'POS not flagged');
 });
 
 test('a result that groups the channel does NOT clear the pooled one', () => {
@@ -417,8 +422,8 @@ test('the mixed note says the figures are on different bases, not that none rest
     "select sum(net_sales) from sales_by_product_title_daily_v where location_tag = 'online'", INDEX, {},
   )];
   const note = formatClaimNote(auditAnswerClaims(SONIC_ANSWER_CHANNEL_CLAIM, mixed));
-  assert(/NOT all on the same sales channel/.test(note), `mixed wording missing: ${note}`);
-  assert(!/nothing that was queried restricted/.test(note), 'the mixed case used the nothing-restricted wording');
+  assert(/some figures here cover every sales channel, some do not/.test(note), `mixed wording missing: ${note}`);
+  assert(!/these figures cover every/.test(note), 'the mixed case used the all-pooled wording');
 });
 
 test('...and the mixed note does not then close by contradicting itself (cycle-2 finding)', () => {
@@ -431,19 +436,18 @@ test('...and the mixed note does not then close by contradicting itself (cycle-2
     "select sum(net_sales) from sales_by_product_title_daily_v where location_tag = 'online'", INDEX, {},
   )];
   const note = formatClaimNote(auditAnswerClaims(SONIC_ANSWER_CHANNEL_CLAIM, mixed));
-  assert(!/was not established by anything that ran/.test(note),
-    `the mixed note still claims nothing established the label: ${note}`);
-  assert(/at least one query did restrict it/i.test(note), `the mixed closing is missing: ${note}`);
-  assert(/cannot tell which result/.test(note), `the mixed closing does not say what it cannot do: ${note}`);
+  assert(!/these figures cover every/.test(note),
+    `the mixed note still claims every figure is pooled: ${note}`);
+  assert(/some do not/.test(note), `the mixed closing is missing: ${note}`);
 });
 
 test('a wholly pooled scope KEEPS the nothing-established closing', () => {
   // The other half of the branch: where no query restricted the dimension the
   // strong sentence is accurate and must not be softened away with it.
   const note = formatClaimNote(auditAnswerClaims(SONIC_ANSWER_CHANNEL_CLAIM, sonicSalesScope()));
-  assert(/was not established by anything that ran/.test(note),
+  assert(/these figures cover every sales channel together/.test(note),
     `the pooled note lost its accurate closing: ${note}`);
-  assert(!/at least one query did restrict it/i.test(note),
+  assert(!/some do not/i.test(note),
     `the pooled note used the mixed closing: ${note}`);
 });
 
@@ -536,7 +540,7 @@ test('...and against a pooled result as well it is MIXED, never "nothing restric
     describeEvidenceScope(ONLINE_SALES_SQL, INDEX, {}), describeEvidenceScope(ALL_SALES_SQL, INDEX, {}),
   ]);
   eq(flags.map((f) => f.mixed), [true], `flags: ${JSON.stringify(flags)}`);
-  assert(!/was not established by anything that ran/.test(formatClaimNote(flags)), 'mixed note says nothing restricted it');
+  assert(!/these figures cover every/.test(formatClaimNote(flags)), 'mixed note says every figure is pooled');
 });
 test('a pooled result is still flagged when an unqualified channel word labels it', () => {
   eq(auditAnswerClaims('Online sales were $1.07M.', [describeEvidenceScope(ALL_SALES_SQL, INDEX, {})]).length, 1,
@@ -561,8 +565,7 @@ test('...but only in the clause that names it: a pooling word beside ANOTHER fig
 test('the note is one short line per flag, not a standing footer', () => {
   const note = formatClaimNote(auditAnswerClaims('Online sales were $1.07M.', [describeEvidenceScope(ALL_SALES_SQL, INDEX, {})]));
   const words = note.split(/\s+/).filter(Boolean).length;
-  assert(words <= 50, `note is ${words} words`);
-  assert(/can be wrong in both directions/.test(note), 'the check no longer admits its fallibility');
+  assert(words <= 20, `note is ${words} words`);
 });
 
 // Live 2026-09-27 03:20:22: every sales query filtered

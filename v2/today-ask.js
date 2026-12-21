@@ -32,6 +32,24 @@
   }
   function sleep(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
+  /* A pick the answer is waiting on (silo-chat offer_choice): the options are
+   * the answer. Each is a label and the ask it sends when pressed. */
+  function choiceOf(c) {
+    if (!c || typeof c !== 'object' || !Array.isArray(c.options)) return null;
+    var options = c.options.filter(function (o) {
+      return o && typeof o.label === 'string' && o.label.trim() && typeof o.ask === 'string' && o.ask.trim();
+    }).slice(0, 8).map(function (o) { return { label: o.label.trim().slice(0, 140), ask: o.ask.trim().slice(0, 600) }; });
+    return options.length ? { question: typeof c.question === 'string' ? c.question.slice(0, 200) : '', options: options } : null;
+  }
+
+  /* A dashboard's words say what stands out, never how to use the buttons
+   * drawn under it: a sentence about saving, pinning or scheduling goes. */
+  var HOW_TO = /\b(buttons?|save dashboard|keep on today|pin (?:it )?to today|every monday|schedule it)\b/i;
+  function noButtonHowTo(text) {
+    var kept = text.split(/(?<=[.!?])\s+/).filter(function (s) { return !HOW_TO.test(s); });
+    return kept.length ? kept.join(' ') : text;
+  }
+
   /* What the server said, in the one shape the page draws. A failure keeps
    * the server's own words: they say whether asking again can work. */
   function normalise(status, data) {
@@ -41,16 +59,18 @@
     var good = Array.isArray(data.successful_query_indices)
       ? data.successful_query_indices.filter(function (i) { return Number.isInteger(i) && i >= 0 && i < queries.length; })
       : [];
+    var tiles = ok ? tilesOf(data.canvas_tiles, queries, good) : null;
     return {
       ok: ok,
       status: status,
-      answer: ok ? String(data.answer || '') : '',
+      answer: ok ? (tiles ? noButtonHowTo(String(data.answer || '')) : String(data.answer || '')) : '',
       queries: queries,
       good: good,
-      tiles: ok ? tilesOf(data.canvas_tiles, queries, good) : null,
+      tiles: tiles,
       canvasNativeSkill: ok && data.canvas_native_skill && !Array.isArray(data.canvas_native_skill) &&
         typeof data.canvas_native_skill === 'object' ? data.canvas_native_skill : null,
       trackerDraft: ok && typeof data.canvas_tracker_draft?.title === 'string' ? data.canvas_tracker_draft : null,
+      choice: ok ? choiceOf(data.choice) : null,
       reports: ok && Array.isArray(data.silo_reports_used) ? data.silo_reports_used.slice(0, 16) : [],
       sources: ok && Array.isArray(data.sources) ? data.sources.slice(0, 16) : [],
       actions: ok && Array.isArray(data.proposed_actions) ? data.proposed_actions.filter(function (a) { return a && a.id; }) : [],
@@ -108,7 +128,12 @@
     if (!out.length) return null;
     var order = { kpi: 0, line: 1, bars: 1, table: 2 };
     out.sort(function (a, b) { return order[a.kind] - order[b.kind]; });
-    return { title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0, 80) : 'Dashboard', tiles: out };
+    var next = (Array.isArray(raw.next) ? raw.next : []).filter(function (n) {
+      return n && typeof n.label === 'string' && n.label.trim() && typeof n.ask === 'string' && n.ask.trim();
+    }).slice(0, 4).map(function (n) { return { label: n.label.trim().slice(0, 40), ask: n.ask.trim().slice(0, 300) }; });
+    var model = { title: typeof raw.title === 'string' && raw.title.trim() ? raw.title.trim().slice(0, 80) : 'Dashboard', tiles: out };
+    if (next.length) model.next = next;
+    return model;
   }
 
   /* Ask, exactly as Ask SILO asks. history is [{role, content}] of this
@@ -203,6 +228,11 @@
   var DATE = /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}(:?\d{2})?)?)?$/;
   var MONEY = /(amount|revenue|sales|spend|cost|total|price|usd|dollars|value|balance|paid|due|owed|net|gross|profit|margin_usd|aov|subtotal)/i;
   var PCT = /(pct|percent|rate|share|ratio)$/i;
+  // A count named with a money word ("total_units", "units_sold", "order_count")
+  // is a count: the count word wins.
+  var COUNT = /(^|_)(units|qty|quantity|quantities|count|counts|orders|items|transactions|txns|customers|skus|pieces|pcs|cartons|days)(_|$)/i;
+  var MONEY_WORD = /(amount|revenue|spend|cost|price|usd|dollars|balance|profit|subtotal|aov)/i;
+  function isMoney(col) { return MONEY_WORD.test(col) || (MONEY.test(col) && !COUNT.test(col)); }
   var LY = /(^|_)(ly|last_year|prior|previous|prev|before|last_week|lw|baseline|target|plan|budget)(_|$)/i;
 
   /* Each column's kind from its values: number, date, text. A column with no
@@ -256,13 +286,13 @@
     var n = num(v);
     if (n === null) return v === null || v === undefined || v === '' ? '—' : String(v);
     if (PCT.test(col)) return (Math.abs(n) <= 1.5 && !/pct|percent/i.test(col) ? Math.round(n * 1000) / 10 : Math.round(n * 10) / 10) + '%';
-    if (MONEY.test(col)) return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: Math.abs(n) < 100 ? 2 : 0 });
+    if (isMoney(col)) return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US', { maximumFractionDigits: Math.abs(n) < 100 ? 2 : 0 });
     return n.toLocaleString('en-US', { maximumFractionDigits: 2 });
   }
   function shortFmt(v, col) {
     var n = num(v);
     if (n === null) return '';
-    var a = Math.abs(n), m = MONEY.test(col);
+    var a = Math.abs(n), m = isMoney(col);
     var s = a >= 1e6 ? (a / 1e6).toFixed(a >= 1e7 ? 0 : 1) + 'M' : a >= 1e4 ? Math.round(a / 1e3) + 'k' : a >= 1e3 ? (a / 1e3).toFixed(1) + 'k' : String(Math.round(a * 10) / 10);
     return (n < 0 ? '-' : '') + (m ? '$' : '') + s;
   }

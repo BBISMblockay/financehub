@@ -85,6 +85,10 @@
       title: 'Change PO line costs',
       read(source) { return { poName: plain(source.poName, 100), lines: lineMap(source.lines) }; }
     }),
+    po_line_qty: Object.freeze({
+      title: 'Change PO line quantities',
+      read(source) { return { poName: plain(source.poName, 100), lines: lineMap(source.lines) }; }
+    }),
     shipment_receive: Object.freeze({
       title: 'Receive a shipment',
       read(source) { return { poName: plain(source.poName, 100), date: plain(source.date, 10), lines: lineMap(source.lines) }; }
@@ -245,13 +249,13 @@
       if (skill.id === 'launch_archive_review' && typeof v.archive !== 'boolean') return null;
       return prepare(skill.id, v);
     }
-    if (skill.id === 'po_line_costs' || skill.id === 'shipment_receive' || skill.id === 'payment_approve') {
+    if (skill.id === 'po_line_costs' || skill.id === 'po_line_qty' || skill.id === 'shipment_receive' || skill.id === 'payment_approve') {
       // A prefill the person checks: the review reads the PO (or bill) again
       // and nothing saves until they press.
       if (keys.some(key => key !== 'id' && key !== 'values')) return null;
       const v = skill.values || {};
       if (typeof v !== 'object' || Array.isArray(v)) return null;
-      const allowed = skill.id === 'po_line_costs' ? ['poName', 'lines'] : skill.id === 'shipment_receive' ? ['poName', 'date', 'lines'] : ['name'];
+      const allowed = skill.id === 'po_line_costs' || skill.id === 'po_line_qty' ? ['poName', 'lines'] : skill.id === 'shipment_receive' ? ['poName', 'date', 'lines'] : ['name'];
       if (!Object.keys(v).every(key => allowed.includes(key))) return null;
       for (const key of ['poName', 'date', 'name']) {
         if (key in v && (typeof v[key] !== 'string' || /[\u0000-\u001f\u007f]/.test(v[key]))) return null;
@@ -358,13 +362,13 @@
         .catch(() => { root.textContent = 'Could not open the arrival update. Return to the canvas and retry.'; });
       return root;
     }
-    if (draft.id === 'po_line_costs' || draft.id === 'shipment_receive') {
+    if (draft.id === 'po_line_costs' || draft.id === 'po_line_qty' || draft.id === 'shipment_receive') {
       const root = host.ownerDocument.createElement('div');
       root.setAttribute('data-native-work', draft.id);
       root.textContent = 'Finding the purchase order…';
       host.appendChild(root);
       import('./beacon-po-lines-review.mjs?v=po-lines')
-        .then(mod => mod.mountPoLines(root, options || {}, draft.values, draft.id === 'shipment_receive' ? 'receive' : 'costs'))
+        .then(mod => mod.mountPoLines(root, options || {}, draft.values, draft.id === 'shipment_receive' ? 'receive' : draft.id === 'po_line_qty' ? 'qty' : 'costs'))
         .catch(() => { root.textContent = 'Could not open this review. Nothing was changed.'; });
       return root;
     }
@@ -533,7 +537,7 @@
   const CAPABILITY = Object.freeze({
     purchase_order_draft: 'draft_po', po_expected_arrival: 'set_po_arrival',
     launch_archive_review: 'archive_launch', customer_invoice_draft: 'draft_customer_invoice',
-    po_line_costs: 'set_po_line_costs', shipment_receive: 'receive_shipment', payment_approve: 'approve_payment_request',
+    po_line_costs: 'set_po_line_costs', po_line_qty: 'edit_po_lines', shipment_receive: 'receive_shipment', payment_approve: 'approve_payment_request',
     private_report_save: 'save_report', private_report_rename: 'edit_saved_report', report_schedule_preview: 'schedule_report',
   });
   function capabilityOf(draft) {

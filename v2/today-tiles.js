@@ -269,6 +269,9 @@
     lg.appendChild(document.createTextNode(was || A().words(ser.compare)));
     return lg;
   }
+  var STATUS = /(^|_)(status|state|stage)$/i;
+  var DONE = /^(confirmed|approved|paid|done|complete|completed|received|delivered|active|live|sent|closed|shipped)$/i;
+  var WAIT = /(pending|waiting|draft|review|sent to|in transit|open|due|overdue|hold|late|new)/i;
   function table(rows, tile) {
     var cs = cols(rows).slice(0, 6);
     var t = el('table', 'bcn-table tc-tile-table');
@@ -278,7 +281,19 @@
     var tb = el('tbody');
     rows.slice(0, 12).forEach(function (r) {
       var tr = el('tr');
-      cs.forEach(function (c) { tr.appendChild(el('td', A().num(r[c]) !== null ? 'bcn-mono tc-n' : null, A().num(r[c]) !== null ? A().fmt(r[c], c) : String(display(A().fmt(r[c], c))))); });
+      cs.forEach(function (c) {
+        var n = A().num(r[c]) !== null;
+        var td = el('td', n ? 'bcn-mono tc-n' : null, n ? A().fmt(r[c], c) : String(display(A().fmt(r[c], c))));
+        // A status reads as a status: a dot before its word.
+        if (!n && STATUS.test(c) && r[c] != null && r[c] !== '') {
+          td.textContent = '';
+          var st = el('span', 'tc-tile-status' + (DONE.test(String(r[c])) ? ' is-ok' : WAIT.test(String(r[c])) ? ' is-wait' : ''));
+          st.appendChild(el('i'));
+          st.appendChild(document.createTextNode(String(display(r[c]))));
+          td.appendChild(st);
+        }
+        tr.appendChild(td);
+      });
       tb.appendChild(tr);
     });
     t.appendChild(tb);
@@ -339,6 +354,23 @@
       if (flat) card.setAttribute('data-orient', 'horizontal');
       card.appendChild(flat ? hbars(ser, x.tile, w - 26) : chart(ser, x.tile, w - 26));
       return card;
+    }
+    // One chart and a table: the table leads, the chart beside it.
+    // Only a chart of categories pairs up; a trend keeps the full width.
+    var categories = function (x) {
+      if (!x || x.tile.kind !== 'bars' || !readable(x)) return false;
+      var ser = series(x.rows, x.tile);
+      return !!ser && !ser.points.some(function (p) { return /^\d{4}-\d{2}-\d{2}/.test(String(p.label)); });
+    };
+    var pair = categories(main) && !side.length && tables.length && width >= 900 ? tables.shift() : null;
+    if (pair) {
+      var duo = el('div', 'tc-tiles-band tc-tiles-band--pair');
+      var tW = Math.floor((width - 12) * 0.58), cW = width - 12 - tW;
+      duo.style.gridTemplateColumns = tW + 'px ' + cW + 'px';
+      duo.appendChild(tileCard(pair, tW, false));
+      duo.appendChild(tileCard(main, cW, true));
+      root.appendChild(duo);
+      main = null;
     }
     if (main) {
       if (side.length && width >= 640) {

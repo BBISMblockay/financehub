@@ -74,7 +74,8 @@ test('line costs: the PO is found by its number, the named SKU is filled in, and
   assert.equal(inputFor(root, 'New cost for SKU-A').value, '4.2');
   assert.equal(inputFor(root, 'New cost for SKU-B').value, '');
   assert.ok(root.all().some((n) => n.textContent === 'Not on this PO: sku-q'), 'a SKU the PO lacks is named');
-  const save = button(root, 'Save costs');
+  const save = button(root, 'Save 1 line');
+  assert.ok(save, 'the press says how many lines it saves');
   assert.equal(save.disabled, false);
   save.fire('click'); await tick();
   assert.deepEqual(calls, [['beacon_save_po_line_costs', { p_po: PO, p_lines: [{ id: L1, from: 4, to: 4.2 }] }]]);
@@ -92,6 +93,26 @@ test('line costs: editing the PO number clears the review and keeps Save off', a
   assert.equal(inputFor(root, 'New cost for SKU-A'), undefined, 'the old PO\'s lines are gone');
 });
 
+test('quantities: whole numbers only, only changed lines sent, then PO Builder\'s Pipeline sync runs on the PO', async () => {
+  const { mountPoLines, qtyChanges } = await import('../../beacon-po-lines-review.mjs');
+  assert.deepEqual(qtyChanges(lines(), { [L1]: '1,200', [L2]: '10' }), [{ id: L1, from: 20, to: 1200 }]);
+  assert.equal(qtyChanges(lines(), { [L1]: '2.5' }), null, 'a fraction is not a quantity');
+  const calls = [], synced = [];
+  const db = fakeDb({ po_headers: (q) => (q.eq.id ? [{ id: PO, po_name: 'PO-1', is_new_product_po: false }] : [{ id: PO, po_name: 'PO-1' }]), po_lines: lines }, calls);
+  db.from = ((from) => (t) => { const c = from(t); c.maybeSingle = async () => ({ data: { id: PO, po_name: 'PO-1', is_new_product_po: false }, error: null }); return c; })(db.from.bind(db));
+  const doc = fakeDocument();
+  doc.defaultView = { SiloPoPipeline: { sync: async (_db, o) => { synced.push(o); return { errors: [] }; } } };
+  const root = doc.createElement('div');
+  mountPoLines(root, { db, companyId: 'co' }, { poName: 'PO-1', lines: { 'SKU-A': '200' } }, 'qty');
+  await tick();
+  assert.equal(inputFor(root, 'New quantity for SKU-A').value, '200');
+  assert.ok(root.all().some((n) => n.textContent === 'Units 30 → 210'), 'the change to the PO is spelled out: ' + root.all().filter((n) => n.className === 'tc-review-effect-item').map((n) => n.textContent).join(' | '));
+  button(root, 'Save 1 line').fire('click'); await tick(10);
+  assert.deepEqual(calls, [['beacon_save_po_line_qty', { p_po: PO, p_lines: [{ id: L1, from: 20, to: 200 }] }]]);
+  assert.deepEqual(synced.map((o) => [o.po.id, o.companyId, o.create]), [[PO, 'co', false]]);
+  assert.ok(!root.all().some((n) => /Pipeline not updated/.test(n.textContent)), 'the sync was reported as failed');
+});
+
 test('receiving: one shipment is the one; units the person named are filled in and sent with what the shipment held', async () => {
   const { mountPoLines } = await import('../../beacon-po-lines-review.mjs');
   const calls = [];
@@ -101,7 +122,7 @@ test('receiving: one shipment is the one; units the person named are filled in a
   const root = fakeDocument().createElement('div');
   mountPoLines(root, { db, companyId: 'co' }, { poName: 'PO-1', date: '2026-12-21', lines: { 'SKU-A': '18' } }, 'receive');
   await tick(10);
-  button(root, 'Receive').fire('click'); await tick();
+  button(root, 'Receive 18 units').fire('click'); await tick();
   assert.deepEqual(calls, [['beacon_receive_shipment', { p_shipment: S1, p_from_status: 'In Transit', p_from_received: null,
     p_received: '2026-12-21', p_lines: [{ po_line_id: L1, held: false, from: null, to: 18 }] }]]);
 });

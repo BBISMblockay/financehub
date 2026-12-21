@@ -163,3 +163,9 @@ test('line costs, receiving, approval and the customer invoice open as their own
  // Nothing the model says reaches the invoice: the person picks the customer.
  opensWithout(o,{skill:'customer_invoice_draft',name:'cus_123',fields:{amount:'60'}},'q',{id:'customer_invoice_draft'},'invoice takes nothing');
 });
+test('PO line quantities open as their own review with whole numbers only',()=>{
+ const o=beaconSkillOffer([row({capability:'edit_po_lines',service_kind:'record_write'})]);
+ assert.deepEqual(o.tool.input_schema.properties.skill.enum,['po_line_qty']);
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'po_line_qty',po:'BANK-PO-104',fields:{'01-2XL':200}}),'q'),
+  {id:'po_line_qty',values:{poName:'BANK-PO-104',lines:{'01-2XL':'200'}}});
+});

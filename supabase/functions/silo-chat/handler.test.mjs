@@ -2020,7 +2020,7 @@ const SONIC_SALES_SQL = "select product_title, day_date, sum(units_sold) as unit
 await test('a channel word on a channel-pooled request is flagged in the answer', async () => {
   installModel([sqlRound(SONIC_SALES_SQL), say('Sonic sold 924 units online on launch day.')]);
   const { json } = await ask(BASIC, { rpcResults: [{ product_title: 'Sonic Tee', units: 924 }] });
-  assert(/Scope check \(automatic\)/.test(json.answer), `no scope note in the answer: ${json.answer}`);
+  assert(/Scope check:/.test(json.answer), `no scope note in the answer: ${json.answer}`);
   assert(/"online"/.test(json.answer), 'the offending word is not quoted back');
   eq(json.claim_flags[0].label, 'sales channel', 'claim_flags on the response');
 });
@@ -2032,7 +2032,7 @@ await test('...and the note is in the PERSISTED answer, not just the response', 
   installModel([sqlRound(SONIC_SALES_SQL), say('Sonic sold 924 units online on launch day.')]);
   const { client } = await ask(BASIC, { rpcResults: [{ product_title: 'Sonic Tee', units: 924 }] });
   const row = auditRow(client);
-  assert(/Scope check \(automatic\)/.test(row.answer), 'the audit row lost the scope note');
+  assert(/Scope check:/.test(row.answer), 'the audit row lost the scope note');
   eq(row.diagnostics.context.claim_flags[0].terms, ['online'], 'claim_flags in diagnostics');
 });
 

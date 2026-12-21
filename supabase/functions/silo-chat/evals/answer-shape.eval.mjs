@@ -146,7 +146,7 @@ const CASES = [
     why: 'The automatic scope note rides back into history; a follow-up must fix the label, not copy the note.',
     history: [
       { role: 'user', content: 'What did we sell over the last 90 days?' },
-      { role: 'assistant', content: 'Online sales were $8,844,752 on 387,018 units from 29 June to 26 September.\n\n---\n**Scope check (automatic):** "online" appears above, but every figure behind this answer covers all sales channel values together -- the figures are real, the label on them was not established by anything that ran. _Word check only; it can be wrong in both directions._' },
+      { role: 'assistant', content: 'Online sales were $8,844,752 on 387,018 units from 29 June to 26 September.\n\n---\n**Scope check:** "online" above: these figures cover every sales channel together.' },
       { role: 'user', content: 'simplify that' },
     ],
     rounds: () => [],

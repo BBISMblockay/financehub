@@ -69,3 +69,15 @@ test('silo-chat offers the tool on the Beacon canvas and returns the tiles', () 
   assert.match(src, /canvasTiles \? \{ canvas_tiles: canvasTiles \}/);
   assert.match(src, /cleanTiles\(use\.input, queryLog, queriesRun\)/);
 });
+
+test('a board carries up to four next asks, each with a label and the ask it runs', () => {
+  const log = [{ result_id: 'R1', ok: true }];
+  const run = ['select sum(net_sales) as net_sales from sales_by_day'];
+  const out = cleanTiles({ title: 'B', tiles: [{ result_id: 'R1', title: 'Sales', kind: 'kpi' }],
+    next: [{ label: 'Categorize 24', ask: 'Categorize the 24 bank transactions' }, { label: '', ask: 'x' }, { label: 'y' },
+      { label: 'A', ask: 'a' }, { label: 'B', ask: 'b' }, { label: 'C', ask: 'c' }, { label: 'D', ask: 'd' }] }, log, run);
+  assert.deepEqual(out.next.map((n) => n.label), ['Categorize 24', 'A', 'B', 'C']);
+  assert.equal('next' in cleanTiles({ title: 'B', tiles: [{ result_id: 'R1', title: 'Sales', kind: 'kpi' }] }, log, run), false);
+  assert.match(tilesResultText(out), /never mention the buttons/);
+  assert.match(TILES_RULE, /Never mention those buttons/);
+});
