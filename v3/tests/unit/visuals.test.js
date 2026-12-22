@@ -172,9 +172,9 @@ test('naming a line_measure draws it as a line anyway', () => {
   const opt = C.optionFor('combo', cShape, { line_measures: ['target_sales'] });
   eq(opt.series.map((s) => s.type), ['bar', 'line']);
 });
-test('...and without naming one, combo is just bars', () => {
+test('...and without naming one, the first measure is bars and the rest are lines', () => {
   const opt = C.optionFor('combo', cShape, {});
-  eq(opt.series.map((s) => s.type), ['bar', 'bar']);
+  eq(opt.series.map((s) => s.type), ['bar', 'line']);
 });
 
 // ── Ratios in the chart path ──────────────────────────────────────────

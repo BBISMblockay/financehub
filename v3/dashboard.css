@@ -229,6 +229,8 @@
   background: var(--bcn-bg); color: var(--bcn-ink);
 }
 .v3-inspector.open { display: block; }
+/* The phone tab bar belongs to the page behind. */
+body:has(.v3-inspector.open) .silo-tabbar { display: none; }
 /* GridStack's resize handles sit at z-index 100, over anything opened on top. */
 #grid { isolation: isolate; }
 .v3-inspector [hidden] { display: none; }
@@ -236,7 +238,7 @@
   position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px;
   padding: 10px 24px; background: var(--bcn-surface); border-bottom: 1px solid var(--bcn-border);
 }
-.v3-inspector > .bcn-status { position: fixed; z-index: 6; top: 64px; right: 24px; max-width: min(480px, calc(100vw - 32px)); border-radius: 8px; box-shadow: 0 8px 24px rgba(15, 23, 42, .16); }
+.v3-inspector > .bcn-status { position: fixed; z-index: 6; bottom: 20px; left: 50%; translate: -50% 0; max-width: min(560px, calc(100vw - 32px)); pointer-events: none; border-radius: 8px; box-shadow: 0 8px 24px rgba(15, 23, 42, .16); }
 .v3-tile-title {
   flex: 1 1 240px; min-width: 0; margin-left: -8px; padding: 5px 8px; font: inherit; font-size: 19px; font-weight: 700;
   letter-spacing: -.015em; color: inherit; background: none; border: 1px solid transparent; border-radius: 6px;
@@ -367,12 +369,12 @@ button.v3-tog, .v3-edit, .v3-new, .v3-link { cursor: pointer; }
 @media (max-width: 760px) {
   .v3-inspector-head { padding: 10px 16px; }
   .v3-inspector-page { padding: 14px 16px 32px; }
-  .v3-tile-title { flex-basis: 100%; }
-  .v3-inspector-head .rb-segmented { flex: 1 1 auto; }
+  .v3-tile-title { flex: 1 1 120px; }
+  .v3-inspector-head .rb-segmented { flex: 1 1 100%; order: 1; }
   .v3-visual-opts { flex-wrap: nowrap; overflow-x: auto; }
   .v3-visual-opt { flex: 0 0 46px; height: 44px; }
-  .v3-fld { flex: 1 1 150px; flex-wrap: wrap; }
-  .v3-fld .bcn-field { flex: 1 1 130px; max-width: none; min-height: 44px; }
+  .v3-fld { flex: 1 1 130px; flex-direction: column; align-items: stretch; gap: 4px; }
+  .v3-fld .bcn-field { width: 100%; max-width: none; min-height: 44px; }
   .v3-ready { grid-template-columns: minmax(0, 1fr); }
   .v3-step { width: 100%; }
   .v3-steps .bcn-field, .v3-maker-head .bcn-field { min-height: 44px; }

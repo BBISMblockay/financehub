@@ -307,7 +307,7 @@
         const user = measureUsing(w, s.columns.map((c) => c.as));
         const by = s.on.map((p) => labelOf(w, p.base)).join(' and ');
         return `<span class="v3-set">${esc(s.title)}<small>by ${esc(by)}</small><button type="button" class="v3-x" data-set-remove="${i}"
-          aria-label="Remove ${esc(s.title)}" ${user ? `disabled title="${esc(user)} uses it"` : ''}>×</button></span>`;
+          aria-label="Remove ${esc(s.title)}" ${user || draft ? `disabled title="${user ? `${esc(user)} uses it` : 'Save or cancel the measure first'}"` : ''}>×</button></span>`;
       }).join('');
       return picker + query + parts.join('')
         + `<button type="button" class="bcn-btn" id="btnAddData">+ Add data</button>${sets}${source}`;
@@ -574,23 +574,28 @@
     function showDraft() {
       const w = tile();
       const state = readDraft(w);
+      const key = draft.key || DRAFT;
       if (state.checked) {
         if (!draft.formatPicked) draft.semantic = FORMATS.some(([id]) => id === state.checked.semantic) ? state.checked.semantic : 'number';
-        const key = draft.key || DRAFT;
-        const cfg = cfgOf(w);
-        const { across } = reading(w);
-        let look;
-        if (w.visual_type === 'kpi') look = { config: { y_field: key, compare: undefined, compare_field: undefined } };
-        else if (w.visual_type === 'table') look = { config: Array.isArray(cfg.columns) && cfg.columns.length ? { columns: cfg.columns.filter((n) => n !== key).concat(key) } : {} };
-        else {
-          look = { visual_type: MANY.includes(w.visual_type) ? undefined : 'bar',
-            config: { x_field: across, measures: [key], y_field: key, split: undefined, target_field: undefined, line_measures: undefined, axis_label: undefined, limit: 0,
-              ...(MANY.includes(w.visual_type) ? null : { sort: 'none', aggregate: undefined }) } };
-        }
-        runtime.updateWidget(w.id, { preview: { ...look, parameters: state.inputs,
-          measures: { [key]: { semantic: draft.semantic, source: 'measure', label: draft.label.trim() || 'New measure', formula: draft.formula.trim() } } } });
-        runtime.redraw(w.id);
+        draft.drawn = { parameters: state.inputs, measures: { [key]: { semantic: draft.semantic, source: 'measure', label: draft.label.trim() || 'New measure', formula: draft.formula.trim() } } };
       }
+      // While a step is unfinished the last answer stays up, on the tile as it is set now.
+      if (!draft.drawn) return state;
+      const cfg = cfgOf(w);
+      // Read without the last look, or a control moved since stays where it was.
+      runtime.updateWidget(w.id, { preview: undefined });
+      const { across } = reading(w);
+      const many = MANY.includes(w.visual_type);
+      let look;
+      if (w.visual_type === 'kpi') look = { config: { y_field: key, compare: undefined, compare_field: undefined } };
+      else if (w.visual_type === 'table') look = { config: Array.isArray(cfg.columns) && cfg.columns.length ? { columns: cfg.columns.filter((n) => n !== key).concat(key) } : {} };
+      else {
+        look = { visual_type: many ? undefined : 'bar',
+          config: { x_field: across, measures: [key], y_field: key, split: undefined, target_field: undefined, line_measures: undefined, axis_label: undefined, limit: 0,
+            ...(many ? null : { sort: 'none', aggregate: undefined }) } };
+      }
+      runtime.updateWidget(w.id, { preview: { ...look, ...draft.drawn } });
+      runtime.redraw(w.id);
       return state;
     }
 
@@ -793,14 +798,14 @@
         md[key] = entry;
         // Measures that name this one by its old name follow the new one.
         if (old && old !== label) {
-          for (const m of Object.values(md)) if (m && m.source === 'measure' && m !== entry) m.formula = m.formula.split(`[${old}]`).join(`[${label}]`);
+          for (const m of Object.values(md)) if (m && m.source === 'measure' && m !== entry) m.formula = window.SiloFormula.rename(m.formula, old, label);
         }
         for (const i of inputs) if (!params.some((p) => p.key === i.key)) params.push(i);
       };
       // A column from another report exists on this tile only, and so does a
       // measure that reads one.
       const local = readsColumn(c.formulas, entry.formula, Added.setsOf(w).flatMap((s) => s.columns.map((x) => x.as)));
-      await applyMeasure(w, d, write, { local, done: `${label} saved.`, show: d.key ? null : key });
+      await applyMeasure(w, d, write, { local, done: `${label} saved.`, show: d.key ? null : key, renamed: old && old !== label ? [old, label] : null });
     }
 
     async function deleteMeasure() {
@@ -810,11 +815,11 @@
         .some((n) => window.SiloMetrics.keyNamed(c.formulas, n) === draft.key));
       if (user) { setStatus(`${c.formulas[user].label} uses this measure.`, 'neg', 5000); return; }
       const key = draft.key;
-      await applyMeasure(w, draft, (md) => { delete md[key]; }, { done: 'Measure deleted.' });
+      await applyMeasure(w, draft, (md) => { delete md[key]; }, { done: 'Measure deleted.', gone: key });
     }
 
     /** Save to the report, or to this tile where the report is not theirs. */
-    async function applyMeasure(w, d, write, { local, done: said, show }) {
+    async function applyMeasure(w, d, write, { local, done: said, show, renamed, gone }) {
       for (const b of el('inspMeasure').querySelectorAll('button')) b.disabled = true;
       const mine = cfgOf(w).local_measures || {};
       const own = d.key && Object.prototype.hasOwnProperty.call(mine, d.key);
@@ -827,6 +832,15 @@
         write(md, params);
         runtime.updateWidget(w.id, { visual_config: { ...cfgOf(w), local_measures: md, local_parameters: params } });
         markDirty();
+      }
+      // Measures kept on a tile read the report's by name, and tiles by key.
+      for (const x of runtime.getWidgets().filter((y) => y.id === w.id || (onReport && y.report_id === w.report_id))) {
+        const cfg = cfgOf(x);
+        const change = gone && !window.SiloMetrics.measuresFor(x)[gone] ? without(cfg, [gone]) : {};
+        if (renamed && onReport && cfg.local_measures) {
+          change.local_measures = Object.fromEntries(Object.entries(cfg.local_measures).map(([k, m]) => [k, { ...m, formula: window.SiloFormula.rename(m.formula, ...renamed) }]));
+        }
+        if (Object.keys(change).length) { runtime.updateWidget(x.id, { visual_config: { ...cfg, ...change } }); markDirty(); }
       }
       if (still) dropDraft();
       if (show && still) showColumn(w, show);
@@ -1053,19 +1067,28 @@
       if (tile() === w) render();
     }
 
+    /** What to change so a tile stops pointing at columns that are gone. */
+    function without(cfg, names) {
+      const change = {};
+      for (const k of ['measures', 'columns', 'line_measures', 'bar_columns']) {
+        if (!Array.isArray(cfg[k]) || !cfg[k].some((n) => names.includes(n))) continue;
+        const left = cfg[k].filter((n) => !names.includes(n));
+        change[k] = left.length ? left : undefined;
+      }
+      const cut = (x) => names.includes(x.col) || (/_col$/.test(x.op) && names.includes(x.value));
+      if (Array.isArray(cfg.rules) && cfg.rules.some(cut)) change.rules = cfg.rules.filter((x) => !cut(x));
+      for (const k of ['y_field', 'target_field', 'compare_field', 'bubble_x', 'bubble_y', 'bubble_size', 'range_from', 'range_to', 'range_mid']) if (names.includes(cfg[k])) change[k] = undefined;
+      if (change.measures) change.y_field = change.measures[0];
+      return change;
+    }
+
     async function removeSet(i) {
       const w = tile();
       const cfg = cfgOf(w);
       const gone = Added.setsOf(w)[i];
       const names = gone.columns.map((c) => c.as);
-      const change = { added: Added.setsOf(w).filter((s) => s !== gone) };
-      if (!change.added.length) change.added = undefined;
-      for (const k of ['measures', 'columns', 'line_measures', 'bar_columns']) {
-        if (Array.isArray(cfg[k])) { const left = cfg[k].filter((n) => !names.includes(n)); change[k] = left.length ? left : undefined; }
-      }
-      if (Array.isArray(cfg.rules)) change.rules = cfg.rules.filter((x) => !names.includes(x.col) && !(/_col$/.test(x.op) && names.includes(x.value)));
-      for (const k of ['y_field', 'target_field', 'compare_field', 'bubble_x', 'bubble_y', 'bubble_size', 'range_from', 'range_to', 'range_mid']) if (names.includes(cfg[k])) change[k] = undefined;
-      if (change.measures) change.y_field = change.measures[0];
+      const left = Added.setsOf(w).filter((s) => s !== gone);
+      const change = { ...without(cfg, names), added: left.length ? left : undefined };
       runtime.updateWidget(w.id, { visual_config: { ...cfg, ...change } });
       markDirty();
       onWidgetsChange();

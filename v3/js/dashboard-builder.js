@@ -407,7 +407,7 @@
         if (rec.visual_type === 'kpi') runtime.updateWidget(widget.id, { layout: { ...widget.layout, w: 3, h: 2 } });
         await runtime.rerenderWidget(widget.id);
         seedReportSemantics(widget, rows);
-        setStatus(`Added "${report.title}" as a ${rec.visual_type}. Click the type badge to change it.`, 'info', 5000);
+        setStatus(`Added "${report.title}" as a ${rec.visual_type}.`, 'info', 5000);
       } else {
         setStatus(`Added "${report.title}".`, 'info', 4000);
       }
@@ -589,6 +589,17 @@
       const grid = runtime.grid;
       const el = grid && grid.el.querySelector(`.grid-stack-item[gs-id="${CSS.escape(id)}"]`);
       if (grid && el) grid.update(el, { w, h });
+    }
+
+    const editor = window.SiloTileEditor.create({
+      sb, runtime, setStatus, markDirty, isDirty, onWidgetsChange, resizeTile, saveToReport,
+      pickReport: openAddWidget, closePicker: closeAddWidget, drillTargets: () => dashboardsForDrill,
+    });
+
+    /** Escape closes the picker, then whatever the open tile has on top. */
+    function escape() {
+      if (el('addBackdrop').classList.contains('open')) { closeAddWidget(); return true; }
+      return editor.escape();
     }
 
     // ── Persistence ──────────────────────────────────────────────────────
@@ -827,17 +838,6 @@
         setStatus(`Added "${report.title}" and saved. Query ${shown} is showing; open the tile to switch.`, 'info', 9000);
       }
       return saved;
-    }
-
-    const editor = window.SiloTileEditor.create({
-      sb, runtime, setStatus, markDirty, isDirty, onWidgetsChange, resizeTile, saveToReport,
-      pickReport: openAddWidget, closePicker: closeAddWidget, drillTargets: () => dashboardsForDrill,
-    });
-
-    /** Escape closes the picker, then whatever the open tile has on top. */
-    function escape() {
-      if (el('addBackdrop').classList.contains('open')) { closeAddWidget(); return true; }
-      return editor.escape();
     }
 
     bind();

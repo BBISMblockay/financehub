@@ -107,7 +107,7 @@ function suite(g, { test: t = test } = {}) {
   t('a mistake is named, never guessed at', () => {
     has(check('slaes / orders').error, 'Nothing here is called slaes');
     has(check('channel / orders').error, 'channel is not a number');
-    has(check('sales +').error, 'stops early'); has(check('sales orders').error, 'missing before');
+    has(check('sales +').error, 'Add a column or a number at the end'); has(check('sales orders').error, 'missing before');
     has(check('sales * {{weeks}}').error, 'Add an input called weeks');
     has(check('constructor(1)').error, 'No function called constructor');
     has(check('sales; drop').error, "Can't read"); has(check('').error, 'Add a formula');
@@ -172,7 +172,7 @@ const MUTATIONS = [
   ['metrics.js', 'if (check.error && !own.has(key)) continue;', '', 'a broken measure becomes a column'],
   ['chart-adapter.js', 'M.isMeasure(g.rows, f) ||', '', 'chart groups summed'],
   ['chart-adapter.js', 'if (byRows) {', 'if (false) {', 'matrix totals summed'],
-  ['chart-adapter.js', "if (global.SiloMetrics && global.SiloMetrics.isMeasure(rows, name)) type = 'number';\n      else if", 'if', 'all-blank measure vanishes'],
+  ['chart-adapter.js', "if (global.SiloMetrics && global.SiloMetrics.isMeasure(rows, name)) type = 'number';", 'if (false) {}', 'all-blank measure vanishes'],
   ['report-params.js', 'Array.from(new Set(keys.concat(M.measureInputs(widget))))', 'keys', 'inputs not shown'],
   ['report-builder.js', "calc.id !== 'diff' &&", 'false &&', 'builder ratio not pooled'],
 ];

@@ -152,14 +152,11 @@
   function aggregate(rows, field, semantic, options) {
     const opts = options || {};
     const requested = opts.aggregate;
-    let list = rows || [];
+    const list = rows || [];
     if (!list.length) return { value: null, note: 'no rows' };
 
     const measure = measureOf(list, field);
     if (measure && !PICKS_A_ROW.has(requested)) return aggregateMeasure(list, field, measure);
-    // Rows that only carry another report's columns say nothing about this one.
-    const A = global.SiloAddedData;
-    if (A && !measure && !A.isAddedColumn(list, field)) list = A.ownRows(list);
 
     const nums = list.map((r) => num(r[field])).filter((n) => n !== null);
     if (!nums.length) return { value: null, note: 'no numeric values' };

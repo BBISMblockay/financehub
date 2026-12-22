@@ -217,5 +217,13 @@
   /** How a name is written inside a formula. */
   const nameIn = (n) => (PLAIN.test(n) && !reserved(n.toLowerCase()) ? n : `[${n}]`);
 
-  global.SiloFormula = { parse, evaluate, addsUp, nameIn, reserved };
+  /** The same formula after something it names was renamed. */
+  function rename(formula, from, to) {
+    const same = (n) => n.trim().toLowerCase() === from.trim().toLowerCase();
+    // Quoted text and {{inputs}} are not names, so they are matched first and kept.
+    return String(formula).replace(/"[^"]*"|\{\{[^}]*\}\}|\[([^\]]+)\]|[A-Za-z_]\w*(?!\w|\s*\()/g,
+      (hit, bracketed) => (same(bracketed || hit) ? nameIn(to) : hit));
+  }
+
+  global.SiloFormula = { parse, evaluate, addsUp, nameIn, rename, reserved };
 })(window);

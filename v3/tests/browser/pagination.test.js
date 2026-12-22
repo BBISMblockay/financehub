@@ -113,7 +113,7 @@ const ok = (n, c, x) => { if (c) { console.log('  ok   ' + n); pass++; } else { 
 
     // The picker recommends a visual off the raw profile; force table since
     // pagination is table-only (see dashboard-renderer.js's header).
-    await inspectorTab(p, 'visual');
+    await inspectorTab(p, 'build');
     await p.click('.v3-visual-opt:has(input[value="table"])');
     await p.waitForTimeout(250);
     ok('table tile rendered', (await p.locator('.dw-table').count()) === 1);
