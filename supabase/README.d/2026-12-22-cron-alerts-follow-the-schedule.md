@@ -1,4 +1,4 @@
-## Job alerts follow the schedule, and clear (20261222190000)
+## Job alerts follow the schedule, and clear (20261222190417)
 
 - `silo_cron_watchdog()` calls a job late only when BOTH its `overdue_minutes`
   since the last good run AND its next scheduled turn (plus up to two hours) have

@@ -215,7 +215,7 @@ let recordSql = await readFile('supabase/migrations/20261214050000_cron_jobs_rec
 // applied to both for that reason.
 let timeoutSql = await readFile('supabase/migrations/20261214180000_cron_timeout_per_job.sql', 'utf8');
 // The LAST definition of the watchdog, so the one its mutations must bite.
-let alertSql = await readFile('supabase/migrations/20261222190000_cron_alerts_follow_the_schedule.sql', 'utf8');
+let alertSql = await readFile('supabase/migrations/20261222190417_cron_alerts_follow_the_schedule.sql', 'utf8');
 
 const WATCHDOG_MUTATIONS = new Set([
   'skippedisdead', 'nonever', 'noprune', 'selfblind', 'selfjudge', 'flatprune', 'datekey',
@@ -252,12 +252,12 @@ for (const [name, [from]] of Object.entries(MUTATIONS)) {
     continue;
   }
   if (WATCHDOG_MUTATIONS.has(name)) {
-    // Aimed at the LAST definition of the watchdog, which since 20261222190000
+    // Aimed at the LAST definition of the watchdog, which since 20261222190417
     // is that file: a mutation that bit an earlier copy would be silently
     // overwritten by the later one and the guard it tests would go untested.
     assert.ok(
       alertSql.includes(from),
-      `mutation ${name} no longer matches 20261222190000, the LAST definition of the watchdog: fix its pattern, or the guard it tests is untested`,
+      `mutation ${name} no longer matches 20261222190417, the LAST definition of the watchdog: fix its pattern, or the guard it tests is untested`,
     );
     continue;
   }

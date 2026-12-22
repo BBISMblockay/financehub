@@ -1,8 +1,8 @@
--- ── Job alerts follow the schedule and clear (20261222190000) ───────────────
+-- ── Job alerts follow the schedule and clear (20261222190417) ───────────────
 select
   case
     when to_regprocedure('public.silo_cron_next_turn(text, timestamptz)') is null
-      then 'MISSING: silo_cron_next_turn (20261222190000 not applied); a weekly job is reported as stopped before its first turn'
+      then 'MISSING: silo_cron_next_turn (20261222190417 not applied); a weekly job is reported as stopped before its first turn'
     when has_function_privilege('anon', to_regprocedure('public.silo_cron_next_turn(text, timestamptz)'), 'execute')
       or has_function_privilege('authenticated', to_regprocedure('public.silo_cron_next_turn(text, timestamptz)'), 'execute')
       then 'BROKEN: silo_cron_next_turn is callable from the browser'
@@ -11,7 +11,7 @@ select
     when pg_get_functiondef(to_regprocedure('public.silo_cron_watchdog()')) not like '%resolved_at = now()%'
       then 'BROKEN: silo_cron_watchdog no longer clears alerts for jobs that recovered'
     when pg_get_viewdef(to_regclass('public.silo_notifications_v')) not like '%resolved_at IS NULL%'
-      then 'BROKEN: silo_notifications_v lists resolved alerts again. Re-apply 20261222190000'
+      then 'BROKEN: silo_notifications_v lists resolved alerts again. Re-apply 20261222190417'
     when not coalesce((select 'security_invoker=true' = any (c.reloptions) from pg_class c
                         where c.oid = to_regclass('public.silo_notifications_v')), false)
       then 'CRITICAL: silo_notifications_v is not security_invoker; it would show other people''s notifications'
