@@ -640,10 +640,15 @@ await test('wiring: every function and entry point uses the rules in the right o
   // And so must every workflow that runs a sync script, or the nightly run is
   // the thing that discovers the gap.
   for (const wf of ['shopify-sync', 'shopify-orders-backfill', 'shopify-attribution',
-    'shopify-attribution-coverage', 'sales-freshness-check']) {
+    'shopify-attribution-coverage', 'sales-freshness-check',
+    // The first import. It spawns shopify-sync.mjs with its own environment,
+    // and was the one left off this list: every retry past the token's hour
+    // failed on "credentials are not configured".
+    'integration-bootstrap']) {
     const src = read(`.github/workflows/${wf}.yml`);
-    assert.match(src, /SHOPIFY_CLIENT_ID: \$\{\{ secrets\.SHOPIFY_CLIENT_ID \}\}/, `${wf}.yml`);
-    assert.match(src, /SHOPIFY_PUBLIC_CLIENT_ID: \$\{\{ secrets\.SHOPIFY_PUBLIC_CLIENT_ID \}\}/, `${wf}.yml`);
+    for (const key of ['SHOPIFY_CLIENT_ID', 'SHOPIFY_CLIENT_SECRET', 'SHOPIFY_PUBLIC_CLIENT_ID', 'SHOPIFY_PUBLIC_CLIENT_SECRET']) {
+      assert.match(src, new RegExp(`^      ${key}: \\$\\{\\{ secrets\\.${key} \\}\\}$`, 'm'), `${wf}.yml must pass ${key}`);
+    }
   }
 
   // access_token is withheld from members by column privilege: no reader

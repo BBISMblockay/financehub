@@ -71,9 +71,17 @@ jobs:
     env:
       SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
       SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+      # The Shopify apps' credentials. The access token lives on the connection
+      # row, but it EXPIRES after about an hour and only the app that issued it
+      # can renew it -- so an import that runs, or retries, past that hour needs
+      # both pairs here, exactly as shopify-sync.yml carries them.
+      SHOPIFY_PUBLIC_CLIENT_ID: ${{ secrets.SHOPIFY_PUBLIC_CLIENT_ID }}
+      SHOPIFY_PUBLIC_CLIENT_SECRET: ${{ secrets.SHOPIFY_PUBLIC_CLIENT_SECRET }}
+      SHOPIFY_CLIENT_ID: ${{ secrets.SHOPIFY_CLIENT_ID }}
+      SHOPIFY_CLIENT_SECRET: ${{ secrets.SHOPIFY_CLIENT_SECRET }}
       # The stages inherit this environment, so every credential any stage's
-      # own script reads has to be here. Shopify and Redo credentials live on
-      # their connection rows; Google needs the shared OAuth client to redeem
+      # own script reads has to be here. Redo credentials live on their
+      # connection rows; Google needs the shared OAuth client to redeem
       # per-connection refresh tokens, exactly as ad-platforms-sync.yml does,
       # and a connection whose platform has no credentials configured is
       # skipped rather than failed by that script.
