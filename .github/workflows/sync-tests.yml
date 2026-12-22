@@ -378,6 +378,9 @@ on:
       - 'scripts/tests/silo-builds-database.test.mjs'
       - 'supabase/migrations/20261222030000_silo_builds.sql'
       - 'supabase/verify_v2_schema.d/silo_builds.sql'
+      - 'scripts/tests/bank-balances-view-database.test.mjs'
+      - 'supabase/migrations/20261222090000_bank_balances_view.sql'
+      - 'supabase/verify_v2_schema.d/bank_account_balances_v.sql'
       - 'scripts/tests/silo-build-runner.test.mjs'
       - 'scripts/tests/silo-build-core.test.mjs'
       - 'supabase/functions/silo-build-run/**'
@@ -3519,6 +3522,18 @@ jobs:
           done
       - name: Execute Plaid authority, lifecycle and audit regressions
         run: node scripts/tests/plaid-bank-feed-database.test.mjs
+      # Bank balances view (20261222090000): invoker, no sync plumbing, in the
+      # chat catalog, only connected depository accounts count as cash, per currency.
+      - name: Execute bank balances view regressions
+        run: |
+          node scripts/tests/bank-balances-view-database.test.mjs
+          for mutation in definer leakcursor nocatalog cardiscash disconnectediscash mixcurrency; do
+            if BANK_BALANCES_MUTATION="$mutation" node scripts/tests/bank-balances-view-database.test.mjs; then
+              echo "::error::$mutation did not fail the bank balances view suite"
+              exit 1
+            fi
+            echo "$mutation failed the suite, as it must"
+          done
 
       # Prepared coding suggestions: stored apart from coding, never recorded
       # against unread facts, dismissals persist, and acceptance re-checks the
