@@ -1,6 +1,6 @@
 import { TILES_TOOL, cleanTiles, tilesResultText } from './canvas-tiles-lib.mjs';
 import { BUILD_TOOL, BUILD_RULE, cleanBuild, cleanBuildContext, buildContextMessage, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
-import { BEACON_SKILL_TOOL, beaconSkillOffer, beaconSkillInputHelp, beaconFieldClarification, readBeaconSkillChoice } from './beacon-skill-selection.mjs';
+import { BEACON_SKILL_TOOL, beaconSkillOffer, beaconSkillInputHelp, beaconFieldClarification, readBeaconSkillChoice, scrubInternalNames } from './beacon-skill-selection.mjs';
 import { visibleGmailQuestion, gmailActionItemIntent, selectGmailSearch, createGmailReadPlan, authorizeGmailRunnerCall, gmailCheckedAnswer } from './beacon-gmail-read-lib.mjs';
 import { TRACKER_TOOL, ARTIFACT_KINDS, canvasArtifactIntent, cleanTrackerDraft, artifactContextMessage, artifactResultText, requestedWhatIfConnections, whatIfVisibleTeamCount } from './canvas-tracker-lib.mjs';
 import { invoiceLookupIntent, lookupInvoice } from './invoice-lookup.mjs';
@@ -2523,7 +2523,11 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // so a stray block is never shown as text.
       rawText = gmailCheckedAnswer(rawText, gmailReadIntent, gmailReadPlan);
       if (trackerRequest) rawText = buildResultText(canvasBuild, buildContext);
-      const { text, steps: nextSteps } = takeNextSteps(rawText, { allow: nextStepsOn });
+      const { text: stepped, steps: nextSteps } = takeNextSteps(rawText, { allow: nextStepsOn });
+      const text = scrubInternalNames(stepped, [
+        BEACON_SKILL_TOOL, ...requestTools.map((t) => String(t.name ?? '')),
+        ...(nativeSkillOffer ? nativeSkillOffer.eligible.keys() : []),
+      ]);
       const companyNow = await readActiveCompany();
       // Cannot establish it => cannot deliver. See readActiveCompany: letting an
       // unverifiable company through is the same outcome as not checking at all,
@@ -3014,6 +3018,27 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           ...(clarification ? { why: 'asked_for_detail' }
             : selected ? {} : { why: nativeSkillOffer.eligible.has(String(sentObj.skill ?? '')) ? 'input' : 'not_offered' }),
         });
+        if (selected && (selected as { id?: string }).id === 'task_create') {
+          // The same private task card "create a task called …" makes: the
+          // runner drafts it as the person, and nothing is created until
+          // they save it.
+          let made: Record<string, unknown> | null = null;
+          try {
+            const routed = await fetch(`${SUPABASE_URL}/functions/v1/silo-action-run`, {
+              method: 'POST',
+              headers: { Authorization: `Bearer ${jwt}`, apikey: SUPABASE_ANON_KEY, 'Content-Type': 'application/json' },
+              body: JSON.stringify({ mode: 'draft', capability: 'create_silo_task',
+                target: (selected as { title: string }).title, expected_company: companyAtStart.companyId }),
+            });
+            const out = await routed.json().catch(() => ({}));
+            if (routed.ok && out?.ok && out?.action) made = out.action;
+          } catch { /* said below */ }
+          if (made) {
+            proposedActions.push(made);
+            return await finishWithAnswer('Nothing has been created yet. Review the private task below, then save it to SILO Task Manager.', { toolRounds: round + 1 });
+          }
+          return await finishWithAnswer('The task card could not be made just now. Nothing was created.', { toolRounds: round + 1 });
+        }
         if (selected) {
           if (clarification) return await finishWithAnswer(clarification, { toolRounds: round + 1 });
           return await finishWithAnswer('Review this change before saving. Nothing has changed yet.',

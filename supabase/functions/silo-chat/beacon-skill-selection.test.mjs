@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
-import {BEACON_SKILL_TOOL,beaconSkillOffer,beaconFieldClarification,readBeaconSkillChoice, beaconSkillInputHelp} from './beacon-skill-selection.mjs';
+import {BEACON_SKILL_TOOL,beaconSkillOffer,beaconFieldClarification,readBeaconSkillChoice, beaconSkillInputHelp, scrubInternalNames} from './beacon-skill-selection.mjs';
 const row=(extra={})=>({capability:'field_task_due_date',label:'Change a task due date',allowed:true,money:false,service_kind:'reviewed_field',press:'person',safeguards:[],...extra});
 const use=input=>({name:BEACON_SKILL_TOOL,input});
 // What does not fit a review is left out and named; the review still opens
@@ -174,4 +174,27 @@ test('PO line quantities open as their own review with whole numbers only',()=>{
  assert.deepEqual(o.tool.input_schema.properties.skill.enum,['po_line_qty']);
  assert.deepEqual(readBeaconSkillChoice(o,use({skill:'po_line_qty',po:'BANK-PO-104',fields:{'01-2XL':200}}),'q'),
   {id:'po_line_qty',values:{poName:'BANK-PO-104',lines:{'01-2XL':'200'}}});
+});
+test('"create a task to …" offers task_create beside edit_task, and an edit with no name points to it',()=>{
+ const editTask=row({capability:'edit_task',service_kind:'record_write',catalog_state:'canvas',label:'Edit a task',
+  inputs:{type:'object','x-silo-record':true,'x-silo-modes':['edit'],required:['task_title'],properties:{task_title:{type:'string'},notes:{type:'string'}}}});
+ const create=row({capability:'create_silo_task',service_kind:'runner',label:'Create a task',inputs:{}});
+ const o=beaconSkillOffer([editTask,create]);
+ assert.ok(o.eligible.has('task_create'),'create path offered');
+ assert.ok(o.tool.input_schema.properties.skill.enum.includes('task_create'));
+ const q='create a task to sync my gmail with my silo tracker for action tems';
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'task_create',title:'Sync my Gmail with my SILO tracker for action items'}),q),
+  {id:'task_create',title:'Sync my Gmail with my SILO tracker for action items'});
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'task_create',fields:{task_title:'Sync Gmail'}}),q),{id:'task_create',title:'Sync Gmail'});
+ assert.equal(readBeaconSkillChoice(o,use({skill:'task_create'}),q),null,'no title, no card');
+ assert.match(beaconSkillInputHelp(o,use({skill:'task_create'})),/title/);
+ assert.match(beaconSkillInputHelp(o,use({skill:'edit_task',fields:{notes:'x'}})),/task_create/,'retry points to the create');
+ for(const r of [{...create,allowed:false},{...create,safeguards:['pending']},{...create,service_kind:'rpc'}])
+  assert.equal(beaconSkillOffer([r])?.eligible.has('task_create')??false,false,'only the allowed runner row');
+});
+test('internal ids never reach the answer',()=>{
+ const names=['edit_task','task_create','select_beacon_canvas_review','run_sql'];
+ assert.equal(scrubInternalNames("I couldn't use `edit_task` here, and task_create wasn't run.",names),"I couldn't use edit task here, and task create wasn't run.");
+ assert.equal(scrubInternalNames('Run sql edit, not edit_tasks or my_edit_task_x.',names),'Run sql edit, not edit_tasks or my_edit_task_x.','whole ids only');
+ assert.equal(scrubInternalNames('plain words',['plain','words']),'plain words','single words never touched');
 });

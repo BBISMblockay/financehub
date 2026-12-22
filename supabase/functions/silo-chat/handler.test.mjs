@@ -4946,5 +4946,40 @@ await test('Beacon offers the PO review and canvas tiles together; each settles 
   eq(wrote(p2.client, 'silo_action_requests').length, 0, 'no card written');
 });
 
+await test('"create a task to …" makes the private task card, never edit_task, and no internal name is shown', async () => {
+  const rows = [
+    { capability: 'edit_task', label: 'Edit a task', allowed: true, press: 'person', money: false, safeguards: [], service_kind: 'record_write', catalog_state: 'canvas',
+      inputs: { type: 'object', 'x-silo-record': true, 'x-silo-modes': ['edit'], required: ['task_title'], properties: { task_title: { type: 'string' }, notes: { type: 'string' } } } },
+    { capability: 'create_silo_task', label: 'Create a task', allowed: true, press: 'person', money: false, safeguards: [], service_kind: 'runner', inputs: {} },
+  ];
+  const q = 'create a task to sync my gmail with my silo tracker for action tems';
+  const run = async (turns, runnerOk = true) => {
+    const sent = []; const runner = [];
+    globalThis.fetch = async (url, init) => {
+      if (String(url).includes('/functions/v1/silo-action-run')) {
+        runner.push(JSON.parse(init.body));
+        return { ok: runnerOk, status: runnerOk ? 200 : 500, json: async () => runnerOk
+          ? { ok: true, action: { id: '55555555-5555-4555-8555-555555555555', kind: 'runner', capability: 'create_silo_task' } } : { ok: false } };
+      }
+      if (!String(url).includes('api.anthropic.com') || !turns.length) throw new Error('unexpected fetch ' + url);
+      sent.push(JSON.parse(init.body));
+      const arrived = turns.shift();
+      return { ok: true, status: 200, json: async () => arrived, text: async () => JSON.stringify(arrived) };
+    };
+    const r = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: q }] }, { siloActionsEnabled: true, operationRows: rows });
+    return { ...r, sent, runner };
+  };
+  const made = await run([nativeSkillRound({ skill: 'task_create', title: 'Sync my Gmail with my SILO tracker for action items' })]);
+  assert(made.sent[0].tools.find((t) => t.name === 'select_beacon_canvas_review').input_schema.properties.skill.enum.includes('task_create'), 'create offered');
+  eq(made.runner.map((b) => [b.mode, b.capability, b.target]), [['draft', 'create_silo_task', 'Sync my Gmail with my SILO tracker for action items']], 'runner drafts the card');
+  eq(made.json.proposed_actions.map((a) => a.capability), ['create_silo_task'], 'the task card');
+  eq(made.json.canvas_native_skill, undefined, 'no edit review');
+  eq(made.client.__state.updates.length, 0, 'nothing saved');
+  const failed = await run([nativeSkillRound({ skill: 'task_create', title: 'Sync Gmail' })], false);
+  assert(/Nothing was created/.test(failed.json.answer), 'a failed card says nothing was created');
+  const leaked = await run([nativeSkillRound({ skill: 'edit_task', fields: { notes: 'sync' } }), say("I couldn't open `edit_task` for that.")]);
+  assert(/task_create/.test(JSON.stringify(leaked.sent[1].messages.at(-1))), 'the retry points to task_create');
+  assert(!/edit_task|task_create|select_beacon/.test(leaked.json.answer), 'internal names scrubbed: ' + leaked.json.answer);
+});
 console.log(`\n${run - failures}/${run} passed`);
 process.exit(failures ? 1 : 0);
