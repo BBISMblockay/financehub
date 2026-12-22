@@ -21,6 +21,7 @@ const CHART = { kpi: 1, line: 1, bars: 1, table: 1 };
 const SOURCE_ID = /^[RCS][1-9]\d{0,2}$/;
 const TYPE_LABEL = { text: 'Text', money: 'Money', number: 'Number', percent: 'Percent', date: 'Date', choice: 'Choice',
   person: 'Person', checkbox: 'Check', link: 'Link', record: 'Record' };
+const NUMERIC = new Set(['number', 'money', 'percent']);
 const CADENCE_LABEL = { weekdays: 'Weekdays', daily: 'Every day', monday: 'Mondays', month_first: '1st of month' };
 const KIND_LABEL = { tracker: 'Tracker', tech_pack: 'Tech pack', brief: 'Brief', plan: 'Plan', comparison: 'Comparison',
   workspace: 'Workspace', what_if: 'What-if' };
@@ -305,7 +306,14 @@ function drawGrid(host, build, ctl, canEdit, readError, editing) {
   card.setAttribute('data-build-grid', '');
   const head = el('div', 'bcn-card-header sb-grid-head');
   head.appendChild(el('h3', null, grid.title || build.title));
-  head.appendChild(el('span', 'bcn-pill bcn-mono', (build.rows || []).length + ' rows'));
+  const side = el('div', 'sb-row');
+  side.appendChild(el('span', 'bcn-pill bcn-mono', (build.rows || []).length + ' rows'));
+  if (canEdit && grid.columns.length < C.COLUMNS_MAX) {
+    const add = btn('+ Column', 'bcn-btn--ghost', () => ctl.addColumn());
+    add.setAttribute('data-col-add', '');
+    side.appendChild(add);
+  }
+  head.appendChild(side);
   card.appendChild(head);
   if (readError) card.appendChild(el('p', 'sb-error', readError));
   if (canEdit && editing != null && grid.columns[editing]) card.appendChild(columnBar(grid.columns[editing], editing, ctl));
@@ -313,7 +321,7 @@ function drawGrid(host, build, ctl, canEdit, readError, editing) {
   const table = el('table', 'bcn-table sb-table');
   const thead = el('thead'); const hr = el('tr');
   grid.columns.forEach((c, i) => {
-    const th = el('th');
+    const th = el('th', NUMERIC.has(c.type) ? null : 'bcn-th-left');
     th.setAttribute('data-col', c.name);
     if (canEdit) {
       const b = el('button', 'sb-col-name' + (editing === i ? ' is-on' : ''), c.name); b.type = 'button';
@@ -324,16 +332,13 @@ function drawGrid(host, build, ctl, canEdit, readError, editing) {
     hr.appendChild(th);
   });
   const actions = grid.actions || [];
-  if (actions.length || canEdit) hr.appendChild(el('th', 'sb-th-act'));
-  if (canEdit && grid.columns.length < C.COLUMNS_MAX) {
-    const th = el('th', 'sb-th-add');
-    const add = btn('+ Column', 'bcn-btn--ghost', () => ctl.addColumn());
-    add.setAttribute('data-col-add', '');
-    th.appendChild(add); hr.appendChild(th);
-  }
+  const rows = build.rows || [];
+  // The last column holds row actions and a manual row's remove: only drawn
+  // when a row has one, so an empty or read-only grid has no blank column.
+  const actCol = rows.length > 0 && (actions.length > 0 || (canEdit && rows.some((r) => r._manual)));
+  if (actCol) hr.appendChild(el('th', 'sb-th-act'));
   thead.appendChild(hr); table.appendChild(thead);
   const tb = el('tbody');
-  const rows = build.rows || [];
   rows.slice(0, 500).forEach((r, ri) => {
     const tr = el('tr');
     tr.setAttribute('data-row', String(r._key));
@@ -342,7 +347,7 @@ function drawGrid(host, build, ctl, canEdit, readError, editing) {
       td.appendChild(cellInput(c, r[c.name], (v) => ctl.setCell(ri, c.name, v), !canEdit || !!c.field));
       tr.appendChild(td);
     });
-    if (actions.length || canEdit) {
+    if (actCol) {
       const td = el('td', 'sb-td-act');
       actions.forEach((a) => {
         const b = btn(a.label || 'Open', 'bcn-btn--ghost', () => ctl.openReview(a, r));
@@ -360,7 +365,7 @@ function drawGrid(host, build, ctl, canEdit, readError, editing) {
   });
   if (!rows.length) {
     const tr = el('tr'); const td = el('td', 'sb-empty', grid.source ? 'No rows yet' : 'No rows');
-    td.colSpan = grid.columns.length + 2; tr.appendChild(td); tb.appendChild(tr);
+    td.colSpan = grid.columns.length; tr.appendChild(td); tb.appendChild(tr);
   }
   table.appendChild(tb); scroll.appendChild(table); card.appendChild(scroll);
   if (rows.length > 500) card.appendChild(el('p', 'sb-muted', 'First 500 of ' + rows.length));
@@ -604,7 +609,8 @@ export function mount(host, build, o) {
     const pills = el('div', 'sb-pills');
     if (b.spec.kind && KIND_LABEL[b.spec.kind] && b.spec.kind !== 'tracker') pills.appendChild(el('span', 'bcn-pill', KIND_LABEL[b.spec.kind]));
     sourcePills(b).forEach((n) => { const p = el('span', 'bcn-pill sb-src', n); p.setAttribute('data-build-source', n); pills.appendChild(p); });
-    if (b.schedule) { const p = el('span', 'bcn-pill bcn-mono sb-sched', C.scheduleLabel(b.schedule)); p.setAttribute('data-build-schedule-label', ''); pills.appendChild(p); }
+    // A schedule runs only on a saved build: until then the pill says so.
+    if (b.schedule) { const p = el('span', 'bcn-pill bcn-mono sb-sched', C.scheduleLabel(b.schedule) + (b.id ? '' : ' · starts when saved')); p.setAttribute('data-build-schedule-label', ''); if (!b.id) p.setAttribute('data-build-schedule-pending', ''); pills.appendChild(p); }
     if (b.shared) pills.appendChild(el('span', 'bcn-pill', 'Shared'));
     if (b.last_run_at) pills.appendChild(el('span', 'bcn-pill bcn-mono' + (b.last_run_outcome === 'failed' ? ' sb-bad' : ''),
       'Ran ' + new Date(b.last_run_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) +

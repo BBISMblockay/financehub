@@ -59,6 +59,10 @@ const MUTATIONS = {
   sharedlist: ['/silo-builds.mjs', "    o.db.rpc('silo_builds_shared', {}),", "    Promise.resolve({ data: [] }),"],
   // A board answer drawn as a build drops the approval it proposed.
   tilesnoact: ['/today-canvas.js', "(a.build && (a.res.build || a.buildRevision))", "a.build"],
+  // An unsaved build's schedule reads as if it already runs.
+  pendinghidden: ['/silo-builds.mjs', "(b.id ? '' : ' · starts when saved')", "''"],
+  // A grid with no row actions still draws a blank last column.
+  blankcol: ['/silo-builds.mjs', "  const actCol = rows.length > 0 && (actions.length > 0 || (canEdit && rows.some((r) => r._manual)));", "  const actCol = actions.length > 0 || canEdit;"],
   editlosespress: ['/silo-builds.mjs', "    if (sv) { sv.textContent = st.saving ? 'Saving…' : 'Save'; sv.disabled = st.saving; } else paintHead();", "    paintHead();"],
 };
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -132,7 +136,8 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.test('a build is one thing: title, where it reads from, schedule, an editable typed table', async () => {});
     R.eq(await text(page, '[data-build-title]'), 'Brett emails');
     R.eq(JSON.stringify(await page.$$eval('[data-build-source]', (es) => es.map((e) => e.textContent))), JSON.stringify(['Gmail', 'SILO']));
-    R.eq(await text(page, '[data-build-schedule-label]'), 'Every day 7:00 AM · adds new rows');
+    R.eq(await text(page, '[data-build-schedule-label]'), 'Every day 7:00 AM · adds new rows · starts when saved', 'an unsaved build says its schedule waits for Save');
+    R.eq(JSON.stringify(await page.$$eval('[data-build-grid] thead th[data-col]', (es) => es.map((e) => getComputedStyle(e).textAlign))), JSON.stringify(['left', 'left', 'left', 'left']), 'text headers sit left');
     R.eq(JSON.stringify(await page.$$eval('[data-build-grid] thead th[data-col]', (es) => es.map((e) => e.getAttribute('data-col')))),
       JSON.stringify(['Subject', 'From', 'Status', 'Notes']));
     R.eq(await page.locator('[data-build-grid] tbody tr[data-row="t1"] input[aria-label="Subject"]').count(), 0, 'a column from the source is not typed over');
@@ -167,6 +172,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await until(page, () => /Saved/.test(document.querySelector('[data-build-save]').textContent));
     const ins = (await writes(page, 'silo_builds', 'insert'))[0].rows;
     R.eq(Object.keys(ins).sort().join(','), 'company_entity_id,rows,schedule,spec,title', 'no id, owner, version or run fields from the page');
+    R.eq(await text(page, '[data-build-schedule-label]'), 'Every day 7:00 AM · adds new rows', 'saved, the schedule is live');
     R.eq(ins.company_entity_id, CO.id);
     R.eq(ins.schedule, { cadence: 'daily', at: '07:00', mode: 'append' });
     R.eq(ins.spec.blocks.find((b) => b.type === 'grid').columns.map((c) => c.name), ['Subject', 'From', 'Status', 'Notes', 'Owner']);
@@ -288,6 +294,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await re.getByRole('button', { name: 'Builds', exact: true }).click();
     await re.getByRole('button', { name: 'Brett emails', exact: true }).click();
     await until(re, () => /Saved/.test((document.querySelector('[data-silo-build="b-3"] [data-build-save]') || {}).textContent || ''));
+    R.eq(await re.locator('[data-build-grid] thead th').count(), 2, 'no blank column when no row has an action');
     await re.click('[data-build-run]');
     await until(re, () => /edited/.test((document.querySelector('[data-build-grid] tr[data-row="t1"]') || {}).textContent || ''));
     R.eq(await text(re, '[data-build-save]'), 'Save', 'the changed row waits for Save');

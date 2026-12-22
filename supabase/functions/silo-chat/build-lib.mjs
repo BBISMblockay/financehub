@@ -28,6 +28,8 @@ export const BUILD_TOOL = {
     + 'Blocks: kpi (one row: value column, optional compare), line or bars (one row per day/week/category in order: label + value), table (at most 12 rows), '
     + 'grid (ONE editable table with typed columns: a column with `field` comes from its source and refreshes; a column without `field` is the person\'s own, such as Status, Owner or Notes, and is kept on every refresh; give `key`, the source field that identifies a row, such as id; a grid with no source holds `rows` you write, e.g. a checklist of steps), '
     + 'checklist, notes, what_if (calculation: named inputs, binary steps, outputs; unknown inputs null). '
+    + 'A grid\'s columns are what a person reads and acts on: what it is (subject, title, name), who, when, how much; a `field` may be a dotted path into the read\'s rows (messages.0.subject, from.email). An id goes in `key`, never a column of its own. '
+    + 'A board leads with the figure it is named for (a cash board with cash on hand). '
     + 'Lead with 2 to 4 kpi blocks when there are headline figures, then one chart, then the grid or table. '
     + 'schedule: only when the person asked for it to happen on its own ("every morning", "each Monday"): cadence weekdays|daily|monday|month_first, at HH:MM, mode refresh (re-read) or append (add only rows not seen before, e.g. new emails). '
     + 'actions: on a grid, up to 3 reviews a row can open (a listed review skill and the column that names the record); each still needs the person\'s press. '
