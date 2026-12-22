@@ -408,6 +408,8 @@ function makeClient({
       // gate must not consume a queued result or shift a call index.
       if (name === 'silo_actions_enabled') return { data: siloActionsEnabled, error: null };
       if (name === 'silo_operation_catalog') return { data: operationRows, error: null };
+      // The business's zone for the date line is not a report query either.
+      if (name === 'silo_business_timezone') return { data: 'America/Los_Angeles', error: null };
       // Recording which relations a workspace uses is not a report query
       // either: it must not consume a queued result or shift a call index,
       // and it is captured separately so a test can assert on it.
