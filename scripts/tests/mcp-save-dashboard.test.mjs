@@ -50,6 +50,8 @@ test('reading a query: strings, comments and lists are told apart', () => {
   assert.deepEqual(typedDates(r), ['2019-01-01', '2026-05-01', '2026-06-01'], 'a date in a typed list is part of the list');
   assert.equal(r.lists[0].rows, 2);
   assert.deepEqual(relationsIn(readSql("select * from (values (1),(2)) v(n)")), []);
+  assert.deepEqual(relationsIn(readSql('with a as(select 1), b as not materialized(select 2) select * from a join b on true')), []);
+  assert.deepEqual(relationsIn(readSql("with r as (select public.weekly_report(public.silo_business_today()) as j) select j ->> 'x' from r")), ['weekly_report']);
   assert.deepEqual(typedYears(readSql('select 1 from t where extract(year from day) = 2026 and qty > 2050 and n = 20261')), ['2026']);
   assert.deepEqual(typedDates(readSql('select make_date(2026, 3, 1)')), ['2026-03-01']);
 });

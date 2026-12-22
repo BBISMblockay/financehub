@@ -498,6 +498,7 @@ export const HOW_TO_BUILD_A_DASHBOARD = [
     + 'goes in a snapshot, which is dated.',
   'Dates are filters with a default that moves, such as today-27d or month_start. Use the same keys in every query, so '
     + 'one control moves the whole page. Work the comparison period out from them in SQL.',
+  'No total rows; they count twice.',
   'Rates are measures ("net_sales / orders"), never an average of a rate column.',
   'A list you made up, such as tags per ad, can sit in the SQL as VALUES when it joins to SILO data. Name it in typed_list.',
   'Put the name people know in the table (PO, product, vendor, launch): SILO links those rows to the record.',

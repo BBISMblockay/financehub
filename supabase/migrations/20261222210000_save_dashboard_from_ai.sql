@@ -399,8 +399,8 @@ begin
     end if;
     if v_type = 'enum' then
       if jsonb_typeof(coalesce(v_item -> 'options', 'null'::jsonb)) <> 'array'
-         or jsonb_array_length(v_item -> 'options') not between 1 and 200 then
-        raise exception 'invalid_filter: % needs between 1 and 200 options', v_key using errcode = 'check_violation';
+         or jsonb_array_length(v_item -> 'options') not between 1 and 2000 then
+        raise exception 'invalid_filter: % needs between 1 and 2000 options', v_key using errcode = 'check_violation';
       end if;
       v_clean := v_clean || jsonb_build_object('options',
         (select jsonb_agg(o) from jsonb_array_elements_text(v_item -> 'options') o where o <> ''));

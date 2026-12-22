@@ -93,7 +93,7 @@ const ROW_MAKERS = /^(generate_series|unnest|values|json_\w+|jsonb_\w+|regexp_\w
 export function relationsIn(read) {
   let code = read.code.toLowerCase().replace(/"/g, '');
   const ctes = new Set();
-  for (const m of code.matchAll(/(?:\bwith\s+(?:recursive\s+)?|,\s*)(\w+)\s*(?:\([^()]*\)\s*)?as\s+(?:not\s+)?(?:materialized\s+)?\(/g)) ctes.add(m[1]);
+  for (const m of code.matchAll(/(?:\bwith\s+(?:recursive\s+)?|,\s*)(\w+)\s*(?:\([^()]*\)\s*)?as\s*(?:(?:not\s+)?materialized\s*)?\(/g)) ctes.add(m[1]);
   // The FROMs that are not a FROM: extract(day from x), is distinct from y.
   code = code.replace(/\bdistinct\s+from\b/g, ' ');
   for (let was = ''; was !== code;) { was = code; code = code.replace(/\b(extract|substring|trim|overlay|position)\s*\(([^()]*?)\bfrom\b/g, '$1($2 '); }
@@ -104,6 +104,8 @@ export function relationsIn(read) {
     if (/^(pg_catalog|information_schema)\./.test(name) || /^pg_/.test(name)) continue;
     out.add(name);
   }
+  // select public.some_report(…): SILO data too. Asking what day it is, is not.
+  for (const m of code.matchAll(/\bpublic\s*\.\s*(\w+)\s*\(/g)) if (!/today|timezone|active_company/.test(m[1])) out.add(m[1]);
   return [...out];
 }
 
