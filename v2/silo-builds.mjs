@@ -232,28 +232,6 @@ function sourcePills(build) {
   return names;
 }
 
-function drawCharts(host, build, data, width) {
-  const T = global().SiloTodayTiles;
-  const charts = build.spec.blocks.filter((b) => CHART[b.type]);
-  if (!charts.length || !T) return;
-  const model = { title: build.title, tiles: charts.map((b) => {
-    const s = build.spec.sources.find((x) => x.id === b.source);
-    const d = data[b.source] || {};
-    const tile = { kind: b.type, title: b.title, sql: s.sql };
-    for (const k of ['value', 'compare', 'label', 'format']) if (b[k]) tile[k] = b[k];
-    return { tile, rows: d.rows || null, error: d.error || (d.rows ? null : 'Not read yet') };
-  }) };
-  const wrap = el('div', 'sb-charts');
-  host.appendChild(wrap);
-  const guess = width || Math.max(320, (host.clientWidth || 960) - 2);
-  const node = T.draw(model, guess);
-  wrap.appendChild(node);
-  requestAnimationFrame(() => {
-    const w = wrap.clientWidth;
-    if (w && Math.abs(w - guess) > 16 && node.isConnected) node.replaceWith(T.draw(model, w));
-  });
-}
-
 /** An ISO date ("2026-12-22") or time ("2026-12-22T18:28:55Z") as a person
  *  reads it, in their own time zone; null for anything else. */
 export function readableTime(raw) {
@@ -584,6 +562,7 @@ export function mount(host, build, o) {
     const before = JSON.stringify(st.build.rows || []);
     const out = await refresh(st.build, o, { withApps: true });
     st.data = out.data; st.readError = out.gridError; st.reading = false;
+    showFigures();
     if (st.build.id && JSON.stringify(st.build.rows || []) !== before) st.dirty = true;
     draw();
   }
@@ -592,6 +571,7 @@ export function mount(host, build, o) {
     st.reading = true; paintHead();
     const out = await refresh(st.build, o, { grid: false });
     st.data = out.data; st.reading = false;
+    showFigures();
     draw();
   }
 
@@ -641,6 +621,20 @@ export function mount(host, build, o) {
     });
     t.appendChild(tb); box.appendChild(t);
     return box;
+  }
+
+  let figures = null;
+  /** Figures are dashboard tiles (silo-boards.mjs), drawn from what was just
+   *  read as this person. */
+  function showFigures() {
+    const B = global().SiloBoards;
+    if (!B || !st.build.spec.blocks.some((b) => CHART[b.type])) return;
+    if (!figures) {
+      const node = el('div', 'sb-charts');
+      node.setAttribute('data-build-figures', '');
+      figures = { node, tiles: B.tiles(node, { db: o.db, setStatus: say }) };
+    }
+    figures.tiles.show(clone(st.build), st.data).catch((e) => { figures.node.replaceChildren(el('p', 'sb-error', String(e && e.message || e))); });
   }
 
   let headEl = null;
@@ -724,7 +718,8 @@ export function mount(host, build, o) {
     if (st.panel === 'versions') root.appendChild(versionsPanel());
     const body = el('div', 'sb-body');
     root.appendChild(body);
-    drawCharts(body, st.build, st.data);
+    // The figures keep their node: a cell edit redraws the build around them.
+    if (figures) body.appendChild(figures.node);
     const canEdit = mine();
     st.build.spec.blocks.forEach((b, bi) => {
       if (b.type === 'grid') drawGrid(body, st.build, ctl, canEdit, st.readError, st.editing);
@@ -763,6 +758,7 @@ export function mount(host, build, o) {
     st.reading = true; paintHead();
     const out = await refresh(st.build, o, { withApps: false });
     st.data = out.data; st.readError = out.gridError; st.reading = false;
+    showFigures();
     if (root.isConnected || !host.isConnected) draw();
   }
   return { root, get build() { return clone(st.build); }, get dirty() { return st.dirty; }, save, refresh: run,
@@ -771,39 +767,52 @@ export function mount(host, build, o) {
 
 /* ------------------------------------------------------------ the list */
 
-/* The person's builds and the ones shared with them, newest first. */
+/* Every board the person can open: dashboards, their builds, and the builds
+ * shared with them, last changed first. */
 export async function list(host, o) {
   const box = el('section', 'sb-list');
   box.setAttribute('data-build-list', '');
   host.appendChild(box);
   // Yours from the table; the workspace's shared ones as their design only
   // (silo_builds_shared never returns the rows its owner's reads produced).
-  const [r, sh] = await Promise.all([
+  // A dashboard is read through its view, so RLS decides which are offered.
+  const [r, sh, d] = await Promise.all([
     o.db.from('silo_builds')
       .select('id, title, spec, schedule, shared, created_by, updated_at, next_run_at, last_run_at, last_run_outcome')
       .eq('company_entity_id', o.companyId).order('updated_at', { ascending: false }).limit(100),
     o.db.rpc('silo_builds_shared', {}),
+    o.db.from('dashboards_v').select('id, name, source, visibility, created_by, updated_at').order('updated_at', { ascending: false }).limit(500),
   ]);
-  if (r.error) { box.appendChild(el('p', 'sb-error', 'Builds could not be read.')); return; }
-  const rows = [...(r.data || []), ...(sh && !sh.error && Array.isArray(sh.data) ? sh.data : [])]
+  if (r.error || d.error) box.appendChild(el('p', 'sb-error', (r.error ? 'Builds' : 'Dashboards') + ' could not be read.'));
+  const rows = [...(r.data || []), ...(sh && !sh.error && Array.isArray(sh.data) ? sh.data : []),
+    ...(d.data || []).map((x) => ({ id: x.id, title: x.name, dashboard: true, created_by: x.created_by, silo: x.source === 'system',
+      shared: x.visibility !== 'private', updated_at: x.updated_at }))]
     .sort((x, y) => String(y.updated_at).localeCompare(String(x.updated_at)));
-  if (!rows.length) { box.appendChild(el('p', 'sb-muted', 'No builds yet')); return; }
+  if (!rows.length) { box.appendChild(el('p', 'sb-muted', 'No boards yet')); return; }
+  const find = el('input', 'bcn-field sb-find');
+  find.type = 'search'; find.placeholder = 'Find a board'; find.setAttribute('aria-label', 'Find a board');
+  find.addEventListener('input', () => {
+    const q = find.value.trim().toLowerCase();
+    box.querySelectorAll('tbody tr').forEach((tr) => { tr.hidden = !tr.querySelector('.sb-open').textContent.toLowerCase().includes(q); });
+  });
+  box.appendChild(find);
   const t = el('table', 'bcn-table sb-list-table');
   const th = el('thead'); const hr = el('tr');
-  ['Build', 'Reads', 'Schedule', 'Last run', 'Updated'].forEach((h) => hr.appendChild(el('th', null, h)));
+  ['Board', 'Reads', 'Schedule', 'Last run', 'Updated'].forEach((h) => hr.appendChild(el('th', null, h)));
   th.appendChild(hr); t.appendChild(th);
   const tb = el('tbody');
   rows.forEach((b) => {
     const tr = el('tr');
-    tr.setAttribute('data-build-row', b.id);
+    tr.setAttribute(b.dashboard ? 'data-board-row' : 'data-build-row', b.id);
     const name = el('td');
     const open = el('button', 'sb-open', b.title); open.type = 'button';
-    open.addEventListener('click', () => { if (o.open) o.open(b.id); });
+    open.addEventListener('click', () => { if (b.dashboard) o.openBoard(b.id); else if (o.open) o.open(b.id); });
     name.appendChild(open);
-    if (b.created_by !== o.userId) name.appendChild(el('span', 'bcn-pill', 'Shared with you'));
+    if (b.silo) name.appendChild(el('span', 'bcn-pill bcn-pill--accent', 'SILO'));
+    else if (b.created_by !== o.userId) name.appendChild(el('span', 'bcn-pill', 'Shared with you'));
     else if (b.shared) name.appendChild(el('span', 'bcn-pill', 'Shared'));
     tr.appendChild(name);
-    const kinds = [...new Set(((b.spec && b.spec.sources) || []).map((s) => s.kind === 'sql' ? 'SILO' : s.connection))];
+    const kinds = b.dashboard ? ['SILO'] : [...new Set(((b.spec && b.spec.sources) || []).map((s) => s.kind === 'sql' ? 'SILO' : s.connection))];
     tr.appendChild(el('td', null, kinds.join(', ') || '—'));
     tr.appendChild(el('td', 'bcn-mono', b.schedule ? C.scheduleLabel(C.cleanSchedule(b.schedule)) : '—'));
     const missedAt = missedRun(b);

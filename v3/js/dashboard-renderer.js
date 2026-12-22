@@ -163,6 +163,8 @@
     const onPointClick = options.onPointClick || function () {};
     /** A tile's rows arrived and were drawn. */
     const onDrawn = options.onDrawn || function () {};
+    /** sql -> its first page, when whoever is drawing has just read it. */
+    const held = options.held || function () { return null; };
 
     let grid = null;
     let widgets = [];
@@ -217,6 +219,26 @@
       compact: { cellHeight: 58, margin: 5 },
     };
 
+    function onBrokenImage(e) {
+      const img = e.target;
+      if (!img || img.tagName !== 'IMG' || !img.classList.contains('dw-thumb') || !img.closest('.dw')) return;
+      const holder = document.createElement('span');
+      holder.innerHTML = window.SiloChart.imagePlaceholderHtml();
+      img.replaceWith(holder.firstChild);
+    }
+
+    /** Let go of everything outside this grid. A page never calls it (leaving
+        the page does the same); the canvas opens one board after another. */
+    function destroy() {
+      document.removeEventListener('error', onBrokenImage, true);
+      for (const id of Array.from(warmTimers.keys())) clearWarmPoll(id);
+      for (const id of Array.from(charts.keys())) disposeChart(id);
+      if (resizeObserver) resizeObserver.disconnect();
+      widgets = [];
+      if (grid) grid.destroy(true);
+      grid = null;
+    }
+
     function initGrid() {
       const d = DENSITY[density] || DENSITY.comfortable;
       grid = GridStack.init({
@@ -249,13 +271,7 @@
       // expire days after a sync) becomes the same placeholder as a row that
       // never had one. 'error' does not bubble, hence the capture phase.
       // On the document, because a tile open full size is outside the grid.
-      document.addEventListener('error', (e) => {
-        const img = e.target;
-        if (!img || img.tagName !== 'IMG' || !img.classList.contains('dw-thumb') || !img.closest('.dw')) return;
-        const holder = document.createElement('span');
-        holder.innerHTML = window.SiloChart.imagePlaceholderHtml();
-        img.replaceWith(holder.firstChild);
-      }, true);
+      document.addEventListener('error', onBrokenImage, true);
       // Charts do not reflow on their own. A ResizeObserver on each body
       // catches every cause -- grid resize, sidebar drawer, window, the
       // browser zoom -- where listening to gridstack's resizestop alone
@@ -473,6 +489,8 @@
      * holding a skeleton for the full eight seconds.
      */
     async function runQuery(sql, offset, onInterim) {
+      const first = offset ? null : held(sql);
+      if (first) return { rows: first };
       const kept = readRemembered(sql, offset);
       let live = null;
       kept.then((m) => {
@@ -1699,7 +1717,7 @@
       parameterDeclarations, getParamValues, setParamValues, resolveSql,
       ensureParamDefaults, participationFor, widgetParamKeys,
       setDensity, resizeCharts, toggleSection, sectionMembers, expandAllSections, sizeFor, setReportLayout,
-      setTableView, getTableView, tableCsvFor, applyConstraints,
+      setTableView, getTableView, tableCsvFor, applyConstraints, destroy,
       get grid() { return grid; },
     };
   }
