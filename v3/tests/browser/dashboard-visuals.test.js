@@ -41,6 +41,8 @@ const REPORTS = {
     parameters: [{ key: 'weeks', label: 'Weeks', type: 'number', default: '13' }, { key: 'sell_through', label: 'Sell through %', type: 'number', default: '70' }] },
   MONTHS: { sql: 'select months', rows: MONTHS },
   REGIONS: { sql: 'select regions', rows: REGIONS },
+  // SILO's own report: nobody in a company can write to it.
+  SYSTEM: { sql: 'select system', rows: REGIONS, source: 'system', company_entity_id: null },
 };
 const tile = (id, report_id, title, visual_type, visual_config, layout) => ({ id, report_id, title, visual_type, visual_config, layout });
 const BOARD = [
@@ -72,6 +74,7 @@ const BOARD = [
   const ok = (name, cond, extra) => { assert.ok(cond, name + (extra === undefined ? '' : ` — got ${JSON.stringify(extra)}`)); n += 1; console.log('  ok   ' + name); };
   try {
     const { page, errors } = await suite.newPage();
+    page.setDefaultTimeout(8000);
     const prepare = async (p) => {
       await p.addInitScript(PERSIST_FAKE_DB);
       await p.addInitScript((reports) => {
@@ -89,7 +92,8 @@ const BOARD = [
       const base = db.silo_chat_saved_reports.find((r) => r.id === 'R1');
       for (const [id, r] of Object.entries(reports)) {
         if (!db.silo_chat_saved_reports.some((x) => x.id === id)) {
-          db.silo_chat_saved_reports.push({ ...base, id, title: id, queries_run: [r.sql], columns_metadata: r.columns_metadata || {}, parameters: r.parameters || [] });
+          db.silo_chat_saved_reports.push({ ...base, id, title: id, queries_run: [r.sql], columns_metadata: r.columns_metadata || {}, parameters: r.parameters || [],
+            ...(r.source ? { source: r.source, company_entity_id: r.company_entity_id } : {}) });
         }
       }
       db.dashboard_widgets = t.map((w, i) => ({ dashboard_id: 'D1', query_index: 0, sort_order: i, ...w }));
@@ -275,6 +279,36 @@ const BOARD = [
     await configure('TAB', 'format');
     await page.selectOption('#ruleOp', 'gt_col');
     ok('a column rule asks for a column', await page.isVisible('#ruleValueCol') && !(await page.isVisible('#ruleValue')));
+
+    console.log('\n── a report that is not yours, and a report saved again ──');
+    await seed(page, [tile('SYS', 'SYSTEM', 'Orders', 'table', {}, { x: 0, y: 0, w: 6, h: 4 }), tile('SYS2', 'SYSTEM', 'Orders too', 'table', {}, { x: 6, y: 0, w: 6, h: 4 })]);
+    await open(page, '&edit=1');
+    await settled(page, 'SYS2');
+    await configure('SYS', 'data');
+    await page.click('[data-ms-new]');
+    await page.fill('#msName', 'Doubled');
+    await page.fill('#msFormula', 'orders * 2');
+    await page.click('[data-ms-save]');
+    await page.waitForSelector('[gs-id="SYS"] th:has-text("Doubled")');
+    ok('the measure stays on that tile', await page.locator('[gs-id="SYS2"] th:has-text("Doubled")').count() === 0);
+    ok('...and the shared report is untouched', !(await page.evaluate(() => window.__FAKE_DB__.silo_chat_saved_reports.find((x) => x.id === 'SYSTEM').columns_metadata.doubled)));
+    await page.locator('#inspector button[aria-label*="lose"]').first().click();
+    await page.click('#btnSave');
+    await page.waitForSelector('#status:has-text("Dashboard saved")');
+    await open(page);
+    await page.waitForSelector('[gs-id="SYS"] th:has-text("Doubled")');
+    ok('it is there after a reload', true);
+
+    await page.goto(`${suite.BASE}/v3/report-builder.html?id=TYPES`);
+    await page.waitForSelector('#btnSave:has-text("Save changes")');
+    await page.locator('.rb-preview-trigger:visible').first().click();
+    await page.waitForFunction(() => window.__FAKE_DB__.rpcCalls.length > 0);
+    await page.waitForTimeout(300);
+    await page.click('#btnSave');
+    await page.click('#btnConfirmSave');
+    await page.waitForTimeout(500);
+    const resaved = await meta();
+    ok('saving the report again keeps its measures and inputs', !!resaved.columns_metadata.buy_low && resaved.parameters.length >= 2, resaved.columns_metadata);
 
     console.log('\n── moved by hand ──');
     await seed(page, BOARD.map((w) => ({ ...w, visual_config: { ...w.visual_config } })));
