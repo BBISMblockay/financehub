@@ -16,6 +16,8 @@
 //   overwrite     a run stores its rows over an edit saved meanwhile
 //   doubleclaim   a claimed build stays due, so two runs take one slot
 //   noversion     a change keeps no earlier version
+//   ownercheck    the runner check reads current_user, the OWNER inside a definer
+//                 function, so the real runner is refused (20261222100000)
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -23,10 +25,11 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
 const MIGRATION = new URL('../../supabase/migrations/20261222030000_silo_builds.sql', import.meta.url);
+const RUNNER_ROLE = new URL('../../supabase/migrations/20261222100000_silo_build_runner_role.sql', import.meta.url);
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_builds.sql', import.meta.url);
 
 const MUT = process.env.SILO_BUILDS_MUTATION || '';
-const MUTS = ['sharedrows', 'sharedanyco', 'forgedclaim', 'anysql', 'readasrunner', 'nolive', 'overwrite', 'doubleclaim', 'noversion'];
+const MUTS = ['sharedrows', 'sharedanyco', 'forgedclaim', 'anysql', 'readasrunner', 'nolive', 'overwrite', 'doubleclaim', 'noversion', 'ownercheck'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 function mutate(sql) {
   const swap = (from, to) => {
@@ -89,6 +92,7 @@ grant usage on schema public to anon, authenticated, service_role;
 insert into auth.users values ('${U1}'), ('${U2}'), ('${U3}');
 create function public.silo_api_claims() returns jsonb language sql stable as $$ select coalesce(nullif(current_setting('request.jwt.claims', true), '')::jsonb, '{}'::jsonb) $$;
 create function auth.uid() returns uuid language sql stable as $$ select nullif(public.silo_api_claims() ->> 'sub', '')::uuid $$;
+create function auth.role() returns text language sql stable as $$ select nullif(public.silo_api_claims() ->> 'role', '') $$;
 create function public.silo_api_is_integration() returns boolean language sql stable as $$ select coalesce(public.silo_api_claims() ->> 'client_id', '') <> '' $$;
 create function public.silo_api_grant() returns table (company_entity_id uuid) language sql stable as $$ select null::uuid where false $$;
 create table public.silo_delegate_grants (id uuid, company_entity_id uuid, user_id uuid);
@@ -131,11 +135,26 @@ revoke all on function public.chat_run_readonly_query(text, integer) from public
 grant execute on function public.chat_run_readonly_query(text, integer) to authenticated;
 `);
 
-const raw = mutate(await readFile(MIGRATION, 'utf8'));
+// 20261222100000 re-creates claim and store_run, so every mutation is applied
+// to both files together: a pattern that only reached 030000 would test a dead copy.
+let roleFix = await readFile(RUNNER_ROLE, 'utf8');
+if (MUT === 'ownercheck') roleFix = roleFix.split("coalesce(auth.role()::text, '') <> 'service_role'").join("current_user <> 'service_role' and not (select rolsuper from pg_roles where rolname = current_user)");
+const raw = mutate((await readFile(MIGRATION, 'utf8')) + '\n' + roleFix);
 const apply = async () => { await asOwner(); for (const s of splitSqlStatements(raw)) if (s.text.trim()) await db.exec(s.text); };
 await apply();
 await apply();
 await db.exec(`grant all on all tables in schema public to service_role;`);
+// On Supabase the functions' owner (postgres) is NOT a superuser, and inside a
+// SECURITY DEFINER function current_user is that owner. PGlite's owner is a
+// superuser, which hid a check that refused the real runner on every call.
+await db.exec(`
+create role fn_owner nosuperuser bypassrls;
+grant all on schema public, auth to fn_owner;
+grant all on all tables in schema public to fn_owner;
+grant execute on all functions in schema public, auth to fn_owner;
+alter function public.silo_build_claim(integer) owner to fn_owner;
+alter function public.silo_build_store_run(uuid, integer, jsonb, text, text, integer) owner to fn_owner;
+`);
 
 const SUM = "select sum(amount)::int as total from public.sales";
 const SPEC = JSON.stringify({ sources: [{ id: 'S1', kind: 'sql', sql: SUM }], blocks: [{ type: 'kpi', source: 'S1', title: 'Sales', value: 'total' }] });

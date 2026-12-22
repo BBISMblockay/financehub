@@ -22,6 +22,15 @@ const SOURCE_ID = /^[RCS][1-9]\d{0,2}$/;
 const TYPE_LABEL = { text: 'Text', money: 'Money', number: 'Number', percent: 'Percent', date: 'Date', choice: 'Choice',
   person: 'Person', checkbox: 'Check', link: 'Link', record: 'Record' };
 const NUMERIC = new Set(['number', 'money', 'percent']);
+// A saved, scheduled build whose slot passed without the runner moving it
+// (the runner claims every 5 minutes and moves the slot as it claims): the
+// run did not happen. Returns the missed slot, or null.
+export const MISSED_AFTER_MS = 20 * 60 * 1000;
+export function missedRun(b, now = Date.now()) {
+  if (!b || !b.id || !b.schedule || !b.next_run_at) return null;
+  const at = new Date(b.next_run_at);
+  return Number.isFinite(at.getTime()) && now - at.getTime() > MISSED_AFTER_MS ? at : null;
+}
 const CADENCE_LABEL = { weekdays: 'Weekdays', daily: 'Every day', monday: 'Mondays', month_first: '1st of month' };
 const KIND_LABEL = { tracker: 'Tracker', tech_pack: 'Tech pack', brief: 'Brief', plan: 'Plan', comparison: 'Comparison',
   workspace: 'Workspace', what_if: 'What-if' };
@@ -612,9 +621,13 @@ export function mount(host, build, o) {
     // A schedule runs only on a saved build: until then the pill says so.
     if (b.schedule) { const p = el('span', 'bcn-pill bcn-mono sb-sched', C.scheduleLabel(b.schedule) + (b.id ? '' : ' · starts when saved')); p.setAttribute('data-build-schedule-label', ''); if (!b.id) p.setAttribute('data-build-schedule-pending', ''); pills.appendChild(p); }
     if (b.shared) pills.appendChild(el('span', 'bcn-pill', 'Shared'));
-    if (b.last_run_at) pills.appendChild(el('span', 'bcn-pill bcn-mono' + (b.last_run_outcome === 'failed' ? ' sb-bad' : ''),
+    const missed = missedRun(b);
+    if (missed) { const p = el('span', 'bcn-pill bcn-mono sb-bad', 'Missed ' + missed.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })); p.setAttribute('data-build-missed', ''); pills.appendChild(p); }
+    if (b.last_run_at) { const p = el('span', 'bcn-pill bcn-mono' + (b.last_run_outcome === 'failed' ? ' sb-bad' : ''),
       'Ran ' + new Date(b.last_run_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) +
-      (b.last_run_outcome && b.last_run_outcome !== 'ok' ? ' · ' + b.last_run_outcome : '')));
+      (b.last_run_outcome && b.last_run_outcome !== 'ok' ? ' · ' + b.last_run_outcome : ''));
+      if (b.last_run_note) p.title = b.last_run_note;
+      pills.appendChild(p); }
     top.appendChild(pills);
     headEl.appendChild(top);
     const acts = el('div', 'sb-actions');
@@ -712,7 +725,7 @@ export async function list(host, o) {
   // (silo_builds_shared never returns the rows its owner's reads produced).
   const [r, sh] = await Promise.all([
     o.db.from('silo_builds')
-      .select('id, title, spec, schedule, shared, created_by, updated_at, last_run_at, last_run_outcome')
+      .select('id, title, spec, schedule, shared, created_by, updated_at, next_run_at, last_run_at, last_run_outcome')
       .eq('company_entity_id', o.companyId).order('updated_at', { ascending: false }).limit(100),
     o.db.rpc('silo_builds_shared', {}),
   ]);
@@ -738,7 +751,9 @@ export async function list(host, o) {
     const kinds = [...new Set(((b.spec && b.spec.sources) || []).map((s) => s.kind === 'sql' ? 'SILO' : s.connection))];
     tr.appendChild(el('td', null, kinds.join(', ') || '—'));
     tr.appendChild(el('td', 'bcn-mono', b.schedule ? C.scheduleLabel(C.cleanSchedule(b.schedule)) : '—'));
-    tr.appendChild(el('td', 'bcn-mono' + (b.last_run_outcome === 'failed' ? ' sb-bad' : ''), b.last_run_at ? new Date(b.last_run_at).toLocaleDateString() + (b.last_run_outcome && b.last_run_outcome !== 'ok' ? ' · ' + b.last_run_outcome : '') : '—'));
+    const missedAt = missedRun(b);
+    tr.appendChild(el('td', 'bcn-mono' + (missedAt || b.last_run_outcome === 'failed' ? ' sb-bad' : ''), missedAt ? 'Missed ' + missedAt.toLocaleDateString()
+      : b.last_run_at ? new Date(b.last_run_at).toLocaleDateString() + (b.last_run_outcome && b.last_run_outcome !== 'ok' ? ' · ' + b.last_run_outcome : '') : '—'));
     tr.appendChild(el('td', 'bcn-mono', new Date(b.updated_at).toLocaleDateString()));
     tb.appendChild(tr);
   });

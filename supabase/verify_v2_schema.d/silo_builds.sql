@@ -20,6 +20,9 @@ select case
   when pg_get_functiondef(to_regprocedure('public.active_company_id()')) not like '%b.created_by = (select auth.uid())%' then 'CRITICAL active_company_id build claim does not check the owner'
   when exists (select 1 from pg_policy where polrelid = to_regclass('public.silo_builds') and polcmd in ('r', '*')
                 and pg_get_expr(polqual, polrelid) like '%shared%') then 'CRITICAL silo_builds rows readable by a shared reader'
+  when pg_get_functiondef(to_regprocedure('public.silo_build_claim(integer)')) like '%current_user <> ''service_role''%'
+    or pg_get_functiondef(to_regprocedure('public.silo_build_store_run(uuid, integer, jsonb, text, text, integer)')) like '%current_user <> ''service_role''%'
+    then 'BROKEN silo_build runner check reads current_user inside a definer function: the runner is refused (20261222100000)'
   when to_regprocedure('public.silo_builds_shared(uuid)') is null then 'MISSING silo_builds_shared'
   when has_function_privilege('anon', 'public.silo_builds_shared(uuid)', 'execute')
     or pg_get_functiondef(to_regprocedure('public.silo_builds_shared(uuid)')) like '%b.rows%' then 'CRITICAL silo_builds_shared opens rows or anon'
