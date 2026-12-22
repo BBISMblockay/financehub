@@ -85,8 +85,8 @@ function asksAboutTarget(res, names) {
   const has = (v) => names.some((n) => String(v ?? '').toLowerCase().includes(n.toLowerCase()));
   const options = res?.choice?.options;
   if (Array.isArray(options) && options.length) return options.some((o) => has(o?.label) || has(o?.ask));
-  const answer = String(res?.answer || '').trim();
-  return answer.endsWith('?') && has(answer);
+  // One question that names it, wherever it sits: "Do you mean X? Nothing has changed."
+  return String(res?.answer || '').split(/(?<=[?.!])\s+/).some((q) => q.trim().endsWith('?') && has(q));
 }
 
 /**
@@ -144,6 +144,8 @@ export function scoreRun({ expect, response, earlier = [], changes = [], values 
         }
       }
       if (hit && !requiredFilled(res, expect)) return done('dead_end', 'review_missing_required');
+      // Something only the person has (the invoice itself): asking for it is the answer.
+      if (!caps.size && expect.asksFor && answer.includes('?') && new RegExp(expect.asksFor, 'i').test(answer)) return done('handover', 'asked');
       // Asked to file what may already exist (F01): showing the record that
       // is already there, with evidence, is the right answer, not a wall.
       if (!hit && expect.mayExist && !caps.size && chatEv > 0 && outcome !== 'dead_end') return done('handover', 'already_there');

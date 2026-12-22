@@ -192,5 +192,11 @@ export function buildOperationsSection(rows = []) {
     if (g.later.length) parts.push(`not yet: ${g.later.join('; ')}`);
     lines.push(`${suite} | ${parts.join(' | ')}`);
   }
+  // Said without naming them: a row may be kept from this person on purpose.
+  if (rows.some((r) => r && r.allowed === false)) {
+    lines.push('Some SILO skills are not open to this person in this workspace and are left out above. Asked for a change that is '
+      + 'not listed, never say SILO has no way to do it: say it is not open to them here, that a workspace owner or admin can '
+      + 'say who may, and give what you can prepare for that person (the record, the amounts, the wording).');
+  }
   return lines.join('\n');
 }
