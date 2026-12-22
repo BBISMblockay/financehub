@@ -19,7 +19,8 @@ Three rules that are not obvious and are each pinned by a test:
 1. **Re-read the last six hours on every run.** Not fifteen minutes: `synced_at`
    is not commit time — the Shopify sync stamps every row of a run with one
    timestamp taken when the run STARTED, and a run takes up to 75 minutes, so a
-   row can commit well over an hour after the moment it is stamped with. The watermark is the time taken
+   row can commit well over an hour after the moment it is stamped with.
+   The watermark is the time taken
    The watermark is the time taken BEFORE the read, never `max(synced_at)` of
    what was read; a row committing just after the read would otherwise be
    skipped for ever.
@@ -30,14 +31,31 @@ Three rules that are not obvious and are each pinned by a test:
    trusts the watermark, and leaves that company partial for a week.
 3. **A touched DAY is re-aggregated whole**, not just the rows that changed: the
    stored row is the day's total.
+4. **Every read is DRIVEN from the touched keys**, through
+   `sales_by_day_company_day_idx`, `shopify_orders_co_processed_idx` and
+   `sales_by_product_title_daily_mv_day_idx`. An `exists (... is not distinct
+   from ...)` is neither an index qual nor a join key, so a filter written that
+   way leaves no plan that can reach the table by key and every run scans it
+   whole. Only `location_tag` is nullable, and its null-safe test is applied
+   after the index has cut the rows to one company-day.
+5. **One rebuild at a time**, on `pg_advisory_xact_lock`. The orchestrator and an
+   integration bootstrap can run together, and two runs sharing a day would each
+   delete under their own snapshot and then both insert, failing one on the
+   rollup's unique key.
 
 **A retitled SKU moves every day, not just recent ones.** The matview groups on
 a title resolved through `products_master` and `shopify_product_skus`, and
 `apply_canonical_product_titles()` runs on every sync immediately before the
 refresh — so one renamed product rewrites that product's rows across all of
-history. `refresh_silo_product_day()` therefore checks those two change markers
-and falls back to a full copy when either moved; without it, Top Products shows
-the new title for recent days and the old one for older days.
+history. `refresh_silo_product_day()` therefore falls back to a full copy when the titles
+move — but it asks that question with a **fingerprint, not a timestamp**. The
+first version read `products_master.updated_at` and
+`shopify_product_skus.last_seen_at`; the catalog stage of the same sync upserts
+every row of both with `now`, so that guard was true on every run and the
+function never ran incrementally at all. Measured 2026-12-22: 10,081 of 30,081
+`products_master` rows restamped within six hours, with no title changed. The
+hash is over ~105k short rows and is exact — true when a title changed, false
+when a row was touched.
 
 **The orders read is DRIVEN from the touched days**, through
 `shopify_orders_co_processed_idx`, with a ±1 day bracket because the key is a

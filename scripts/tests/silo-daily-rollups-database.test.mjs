@@ -60,6 +60,10 @@ const VERIFY = readFileSync('supabase/verify_v2_schema.sql', 'utf8');
 //                                  test, so one company's repair is ignored
 //   ROLLUPS_MUTATION=notitleguard  a retitled SKU no longer forces a full copy,
 //                                  so old days keep the old product title
+//   ROLLUPS_MUTATION=titlebytimestamp  the guard asks whether a title SOURCE was
+//                                  touched rather than whether a TITLE changed --
+//                                  true on every sync, so the copy is never
+//                                  incremental at all
 const ROLLUPS_MUT = process.env.ROLLUPS_MUTATION || '';
 const INCREMENTAL = (() => {
   let sql = readFileSync('supabase/migrations/20261222001500_incremental_silo_rollups.sql', 'utf8');
@@ -86,9 +90,11 @@ const INCREMENTAL = (() => {
     sql = must(sql.split("constant interval := interval '6 hours'").join("constant interval := interval '0 minutes'"), 'nolag');
   }
   if (ROLLUPS_MUT === 'ordersbyage') {
-    sql = must(sql.replace(`     and (o.synced_at is null
+    sql = must(sql.replace(`     and (v_orders_wm is null
+          or o.synced_at is null
           or (o.synced_at > v_orders_wm - v_lag and o.synced_at <= v_cut));`,
-      `     and o.shopify_processed_at >= v_cut - interval '45 days';`), 'ordersbyage');
+      `     and (v_orders_wm is null
+          or o.shopify_processed_at >= v_cut - interval '45 days');`), 'ordersbyage');
   }
   if (ROLLUPS_MUT === 'globalempty') {
     const from = sql.split('  if exists (\n    select 1 from public.entities e\n     where e.entity_type = \'company\'\n       and exists (select 1 from public.sales_by_day s where s.company_entity_id = e.id)\n       and not exists (select 1 from public.silo_sales_day r where r.company_entity_id = e.id)\n  ) then v_sales_wm := null; end if;');
@@ -96,16 +102,25 @@ const INCREMENTAL = (() => {
     sql = from.join('  if not exists (select 1 from public.silo_sales_day) then v_sales_wm := null; end if;');
   }
   if (ROLLUPS_MUT === 'notitleguard') {
-    sql = must(sql.replace(`  if v_wm is not null and (
+    sql = must(sql.replace(`  if v_wm is not null and v_titles is distinct from (
+       select w.source_fingerprint from public.silo_rollup_watermark w
+        where w.rollup = 'silo_product_day') then
+    v_wm := null;
+  end if;
+`, ''), 'notitleguard');
+  }
+  // The guard as it was first written: "did a title SOURCE get touched", which
+  // the catalog stage makes true on every single sync.
+  if (ROLLUPS_MUT === 'titlebytimestamp') {
+    sql = must(sql.replace(`  if v_wm is not null and v_titles is distinct from (
+       select w.source_fingerprint from public.silo_rollup_watermark w
+        where w.rollup = 'silo_product_day') then`,
+      `  if v_wm is not null and (
        exists (select 1 from public.products_master pm
                 where pm.updated_at > v_wm - v_lag and pm.updated_at <= v_cut)
     or exists (select 1 from public.shopify_product_skus ps
                 where ps.last_seen_at > v_wm - v_lag and ps.last_seen_at <= v_cut
-                  and ps.product_title is not null)
-  ) then
-    v_wm := null;
-  end if;
-`, ''), 'notitleguard');
+                  and ps.product_title is not null)) then`), 'titlebytimestamp');
   }
   if (ROLLUPS_MUT === 'unboundlines') {
     sql = must(sql.replace(`     where v_orders_wm is null
@@ -1602,6 +1617,30 @@ await test('service_role can run the repair the docs tell people to run', async 
   const [{ ok }] = await q(`select has_function_privilege('service_role',
     'public.rebuild_silo_rollups_full()', 'EXECUTE') ok`);
   assert.equal(ok, true, '"run it by hand after a backfill" is an rpc call; without this it is permission denied');
+});
+
+
+await test('a title source merely restamped does NOT force the full copy', async () => {
+  // The catalog stage of every sync upserts every products_master row with
+  // `now`. A guard that reads those timestamps is true on every run, so the
+  // copy would never be incremental -- measured on production 2026-12-22:
+  // 10,081 of 30,081 rows restamped in six hours with no title changed.
+  await asAdmin('select public.rebuild_silo_rollups_full()');
+  await db.exec(`update sales_by_day set synced_at = now() - interval '12 hours'`);
+  await asAdmin('select public.refresh_silo_product_day()');
+  const [{ day_date: quiet }] = await q(`select day_date from silo_product_day
+    where company_entity_id = $1 order by day_date limit 1`, [CO_A]);
+  await asAdmin(`update silo_product_day set units_sold = -1
+    where company_entity_id = $1 and day_date = $2`, [CO_A, quiet]);
+
+  // Same titles, new timestamps: what a catalog sync does.
+  await asAdmin(`update products_master set updated_at = now()`);
+  await asAdmin(`update shopify_product_skus set last_seen_at = now()`);
+  await asAdmin('select public.refresh_silo_product_day()');
+
+  const [{ u }] = await q(`select min(units_sold)::int u from silo_product_day
+    where company_entity_id = $1 and day_date = $2`, [CO_A, quiet]);
+  assert.equal(u, -1, 'a restamped title source is not a changed title; the copy must stay day-scoped');
 });
 
 console.log(`\n${passed} checks passed`);

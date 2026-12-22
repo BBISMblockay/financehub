@@ -28,9 +28,18 @@ select 'incremental silo rollups' as check_name,
     when coalesce(position('from _silo_touched_orders d' in
             pg_get_functiondef(to_regprocedure('public.refresh_silo_daily_rollups()'))), 0) = 0
       then 'BROKEN — the orders read is no longer driven from the touched days: a filter above a materialized CTE is a fence, and every sync then spools all 1.1M orders'
-    when coalesce(position('products_master pm' in
+    when coalesce(position('source_fingerprint' in
             pg_get_functiondef(to_regprocedure('public.refresh_silo_product_day()'))), 0) = 0
       then 'BROKEN — a retitled SKU no longer forces a full product copy, so Top Products shows the new title for recent days and the old one for older days'
+    when coalesce(position('pm.updated_at >' in
+            pg_get_functiondef(to_regprocedure('public.refresh_silo_product_day()'))), 0) > 0
+      then 'BROKEN — the title guard is back on a timestamp; the catalog sync restamps every row every run, so the product copy is never incremental'
+    when coalesce(position('pg_advisory_xact_lock' in
+            pg_get_functiondef(to_regprocedure('public.refresh_silo_daily_rollups()'))), 0) = 0
+      then 'BROKEN — two rebuilds can run together again, and the one that loses fails its sync on the rollup''s unique key'
+    when coalesce(position('join _silo_touched_sales t' in
+            pg_get_functiondef(to_regprocedure('public.refresh_silo_daily_rollups()'))), 0) = 0
+      then 'BROKEN — the sales insert is no longer driven from the touched keys, so every run scans all 1.6M sales_by_day rows'
     when not has_function_privilege('service_role', 'public.rebuild_silo_rollups_full()', 'EXECUTE')
       then 'BROKEN — service_role cannot run the repair the runbook tells people to run after a backfill'
     when (select count(*) from cron.job where jobname = 'silo_rollups_full_rebuild') = 0

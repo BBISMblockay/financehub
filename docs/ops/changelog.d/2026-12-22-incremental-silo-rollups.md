@@ -24,6 +24,14 @@ and rebuilds only the keys whose source moved, from a watermark per rollup.
 `rebuild_silo_rollups_full()` is the repair path and runs weekly, which is what
 catches a wholly deleted day or an order edited onto a different day.
 
+Two further faults were caught in review, both of which would have left the PR
+looking bounded while reading whole tables anyway: the orders read was filtered
+*above* a `materialized` CTE (an optimisation fence, so all 1.1M orders were
+still spooled first), and the "a retitled SKU forces a full copy" guard read
+timestamps that the catalog stage restamps on every row of every sync — so the
+product copy would never have run incrementally at all. The guard is now a
+fingerprint of the titles themselves.
+
 The suite caught the first draft: it keyed orders on "processed in the last 45
 days" rather than on what changed, so a history backfill was invisible until the
 weekly rebuild. **A bounded-by-age window answers "what is recent", not "what

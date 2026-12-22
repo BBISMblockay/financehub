@@ -53,8 +53,11 @@
 --   2. An order processed more than 45 days ago but EDITED today (a late refund,
 --      a cancellation) moves a day outside the orders window.
 --   3. A clock skew or a transaction that commits after this run read -- covered
---      by re-reading the last `v_lag` (15 minutes) on every run, which is cheap
---      because it is the same keys the next run would touch anyway.
+--      by re-reading the last `v_lag` (SIX HOURS) on every run, which is cheap
+--      because it is the same keys the next run would touch anyway. Six and not
+--      fifteen minutes because `synced_at` is not commit time: the sync stamps
+--      every row of a run with the moment the run STARTED, and a run takes up
+--      to 75 minutes.
 --
 -- (1) and (2) are what `rebuild_silo_rollups_full()` is for: it clears the
 -- watermarks and does exactly what these functions used to do every two hours,
@@ -65,6 +68,14 @@
 -- The tie-out checks (`report-tieouts-nightly.yml`) compare these rollups against
 -- their base tables every night, so a drift this does not catch is caught there
 -- rather than quietly reported to somebody.
+
+-- `sales_by_day_synced_at_idx` exists on production but NO migration in this
+-- repo creates it -- it was made by hand at some point, which means a rebuilt
+-- database would not have it and both sales increments would scan 3.0 GB twice
+-- per run. Named here so it is part of the schema rather than part of the
+-- folklore.
+create index if not exists sales_by_day_synced_at_idx
+  on public.sales_by_day (synced_at);
 
 -- Change detection for the orders rollup needs this: `shopify_orders` carries
 -- `synced_at` and had no index on it. One scan of a 970 MB table at apply time
@@ -85,6 +96,11 @@ create table if not exists public.silo_rollup_watermark (
   synced_through timestamptz not null,
   rebuilt_at     timestamptz not null default now()
 );
+
+-- What the canonical product titles looked like at the last rebuild. Not a
+-- timestamp: see refresh_silo_product_day().
+alter table public.silo_rollup_watermark
+  add column if not exists source_fingerprint text;
 
 comment on table public.silo_rollup_watermark is
   'How far each SILO daily rollup has folded its source in. No company column on purpose: the rollups are rebuilt for every company at once, and a per-company watermark would let one company''s failure strand another''s. Written only by the rebuild functions, which are definer.';
@@ -135,6 +151,12 @@ declare
   v_sales_wm     timestamptz;
   v_orders_wm    timestamptz;
 begin
+  -- One rebuild at a time. The orchestrator and an integration bootstrap can run
+  -- together (see the header), and two runs whose touched sets share a day would
+  -- each delete under their own snapshot and then both insert, so one fails that
+  -- sync's rpc on silo_sales_day_key. The old `delete where true` raced the same
+  -- way; it is worth closing now that a rebuild is cheap enough to wait for.
+  perform pg_advisory_xact_lock(hashtext('silo_rollup_rebuild'));
   perform set_config('work_mem', '256MB', true);
 
   select w.synced_through into v_sales_wm
@@ -161,7 +183,12 @@ begin
   if exists (
     select 1 from public.entities e
      where e.entity_type = 'company'
-       and exists (select 1 from public.shopify_orders o where o.company_entity_id = e.id)
+       -- `shopify_processed_at is not null` is the rollup's own condition: a
+       -- company whose orders are all drafts has orders and no rollup rows for
+       -- ever, and a bare existence test would then force a FULL rebuild on
+       -- every single run.
+       and exists (select 1 from public.shopify_orders o
+                    where o.company_entity_id = e.id and o.shopify_processed_at is not null)
        and not exists (select 1 from public.silo_orders_day r where r.company_entity_id = e.id)
   ) then v_orders_wm := null; end if;
 
@@ -172,24 +199,29 @@ begin
   create temp table _silo_touched_sales on commit drop as
   select distinct s.company_entity_id, s.location_tag, s.day_date
     from public.sales_by_day s
-   where v_sales_wm is not null
+     -- On a FULL rebuild this is every key, so the insert below can be one
+     -- statement driven from this table rather than two near-identical ones.
      -- `synced_at is null` is not dead code: production has none, but a row
      -- imported by a path that forgets the stamp would otherwise be invisible
      -- to every incremental run until the weekly full rebuild.
-     and (s.synced_at is null
-          or (s.synced_at > v_sales_wm - v_lag and s.synced_at <= v_cut));
+   where v_sales_wm is null
+      or s.synced_at is null
+      or (s.synced_at > v_sales_wm - v_lag and s.synced_at <= v_cut);
 
   if v_sales_wm is null then
     -- `where true` is not decoration: Supabase preloads pg_safeupdate for API
     -- sessions, which refuses a DELETE with no WHERE even inside a definer
-    -- function -- and the sync calls this through the API (rpc).
+    -- function -- and the sync calls this through the API (rpc). A keyed delete
+    -- would also do on this path, but it would read the rollup through the
+    -- touched set for every key in it, which is the whole table in a different
+    -- order.
     delete from public.silo_sales_day where true;
   else
     delete from public.silo_sales_day d
      using _silo_touched_sales t
-     where d.company_entity_id is not distinct from t.company_entity_id
-       and d.location_tag      is not distinct from t.location_tag
-       and d.day_date          =  t.day_date;
+     where d.company_entity_id =  t.company_entity_id
+       and d.day_date          =  t.day_date
+       and d.location_tag      is not distinct from t.location_tag;
   end if;
 
   insert into public.silo_sales_day (
@@ -210,15 +242,23 @@ begin
          sum(s.total_orders)::bigint,
          count(*)::bigint
     from public.sales_by_day s
-   where (v_sales_wm is null
-          or exists (select 1 from _silo_touched_sales t
-                      where t.company_entity_id is not distinct from s.company_entity_id
-                        and t.location_tag      is not distinct from s.location_tag
-                        and t.day_date          =  s.day_date))
+     -- DRIVEN from the touched keys through sales_by_day_company_day_idx, not
+     -- filtered above the table. `is not distinct from` is neither an index qual
+     -- nor a join key, so the obvious `exists (... is not distinct from ...)`
+     -- leaves no plan that can reach the table by key and every run sequentially
+     -- scans 1.6M rows -- the same mistake, in the same file, that the orders
+     -- read was fixed for. company_entity_id is NOT NULL; only location_tag is
+     -- nullable, so only it needs the null-safe test, and it is applied after
+     -- the index has already cut the rows down to one company-day.
+     join _silo_touched_sales t
+       on t.company_entity_id = s.company_entity_id
+      and t.day_date          = s.day_date
+      and t.location_tag is not distinct from s.location_tag
+   where
      -- Unchanged: a better_reports row is dropped where the same key also has a
      -- shopify_api row. Both rows are inside the key being rebuilt, so this
      -- decides the same way per key as it did over the whole table.
-     and not (s.source = 'better_reports' and exists (
+     not (s.source = 'better_reports' and exists (
            select 1 from public.sales_by_day api
             where api.company_entity_id = s.company_entity_id
               and api.location_tag      = s.location_tag
@@ -233,16 +273,19 @@ begin
   drop table if exists _silo_touched_orders;
   create temp table _silo_touched_orders on commit drop as
   with tz as materialized (
-    select c.company_entity_id, public.silo_company_timezone(c.company_entity_id) as tz
-      from (select distinct o.company_entity_id from public.shopify_orders o) c
+    -- From `entities` (21 rows), not `select distinct company_entity_id from
+    -- shopify_orders`, which walks 1.1M index entries in a function whose whole
+    -- purpose is to stop reading whole tables.
+    select e.id as company_entity_id, public.silo_company_timezone(e.id) as tz
+      from public.entities e where e.entity_type = 'company'
   )
   select distinct o.company_entity_id,
          (o.shopify_processed_at at time zone t.tz)::date as day_date
     from public.shopify_orders o
     join tz t on t.company_entity_id = o.company_entity_id
-   where v_orders_wm is not null
-     and o.shopify_processed_at is not null
-     and (o.synced_at is null
+   where o.shopify_processed_at is not null
+     and (v_orders_wm is null
+          or o.synced_at is null
           or (o.synced_at > v_orders_wm - v_lag and o.synced_at <= v_cut));
 
   if v_orders_wm is null then
@@ -250,8 +293,8 @@ begin
   else
     delete from public.silo_orders_day d
      using _silo_touched_orders t
-     where d.company_entity_id is not distinct from t.company_entity_id
-       and d.day_date          =  t.day_date;
+     where d.company_entity_id = t.company_entity_id
+       and d.day_date          = t.day_date;
   end if;
 
   insert into public.silo_orders_day (
@@ -262,8 +305,8 @@ begin
     -- Once per company, never per row. silo_company_timezone() is the one
     -- definition of a company's calendar (and of the fallback when a company has
     -- no setting), so this must not be inlined as a column read.
-    select c.company_entity_id, public.silo_company_timezone(c.company_entity_id) as tz
-      from (select distinct o.company_entity_id from public.shopify_orders o) c
+    select e.id as company_entity_id, public.silo_company_timezone(e.id) as tz
+      from public.entities e where e.entity_type = 'company'
   ), scoped as materialized (
     -- Every order on a touched DAY, not only the orders that changed: the row
     -- being rebuilt is the day's total, so a day must be re-aggregated whole.
@@ -288,17 +331,7 @@ begin
         on o.company_entity_id = d.company_entity_id
        and o.shopify_processed_at >= (d.day_date - 1)::timestamp at time zone 'UTC'
        and o.shopify_processed_at <  (d.day_date + 2)::timestamp at time zone 'UTC'
-     where v_orders_wm is not null
-       and (o.shopify_processed_at at time zone t.tz)::date = d.day_date
-    union all
-    select o.company_entity_id, o.shop_domain, o.order_id, o.source_name,
-           o.cancelled_at, o.subtotal_price, o.total_discounts, o.total_tax,
-           o.total_shipping, o.total_price,
-           (o.shopify_processed_at at time zone t.tz)::date
-      from public.shopify_orders o
-      join tz t on t.company_entity_id = o.company_entity_id
-     where v_orders_wm is null
-       and o.shopify_processed_at is not null
+     where (o.shopify_processed_at at time zone t.tz)::date = d.day_date
   ), lines as materialized (
     -- Bounded by the orders actually being rebuilt. Unbounded, this read every
     -- one of 3.2M order lines on every sync.
@@ -349,10 +382,12 @@ set search_path to 'public'
 set statement_timeout to '900s'
 as $function$
 declare
-  v_lag  constant interval := interval '6 hours';   -- see refresh_silo_daily_rollups()
-  v_cut  timestamptz := clock_timestamp();
-  v_wm   timestamptz;
+  v_lag    constant interval := interval '6 hours';   -- see refresh_silo_daily_rollups()
+  v_cut    timestamptz := clock_timestamp();
+  v_wm     timestamptz;
+  v_titles text;
 begin
+  perform pg_advisory_xact_lock(hashtext('silo_rollup_rebuild'));
   perform set_config('work_mem', '256MB', true);
 
   select w.synced_through into v_wm
@@ -368,20 +403,39 @@ begin
   ) then v_wm := null; end if;
 
   -- A RETITLED SKU MOVES EVERY DAY, not just recent ones. The matview groups on
-  -- a title resolved through products_master and shopify_product_skus, and
-  -- `apply_canonical_product_titles()` runs on every sync immediately before the
-  -- refresh -- so one renamed product rewrites that product's rows across all of
-  -- history, and a day-scoped copy would show the new title for recent days and
-  -- the old one for older days until the weekly rebuild. Cheap to detect, so it
-  -- is detected rather than documented away: a title source that moved inside
-  -- the window forces the full copy.
-  if v_wm is not null and (
-       exists (select 1 from public.products_master pm
-                where pm.updated_at > v_wm - v_lag and pm.updated_at <= v_cut)
-    or exists (select 1 from public.shopify_product_skus ps
-                where ps.last_seen_at > v_wm - v_lag and ps.last_seen_at <= v_cut
-                  and ps.product_title is not null)
-  ) then
+  -- a title resolved through products_master and shopify_product_skus, so one
+  -- renamed product rewrites that product's rows across all of history, and a
+  -- day-scoped copy would show the new title for recent days and the old one for
+  -- older days until the weekly rebuild.
+  --
+  -- A FINGERPRINT, NOT A TIMESTAMP, and that distinction is the whole fix. The
+  -- first version of this guard asked whether `products_master.updated_at` or
+  -- `shopify_product_skus.last_seen_at` had moved inside the window. The catalog
+  -- stage of the same sync upserts EVERY row of both with `now` on every run, so
+  -- the guard was true every time and this function never ran incrementally at
+  -- all -- it did the full 874k-row rewrite it exists to avoid, while reading
+  -- as if it were bounded. Measured 2026-12-22: 10,081 of 30,081
+  -- `products_master` rows and 12,737 of 74,538 sku rows carried a stamp from
+  -- the last six hours, with no title having changed.
+  --
+  -- So the question is asked of the TITLES themselves. ~105k short rows hashed
+  -- per run, against a 309 MB ordered re-insert avoided -- and it is exact: it
+  -- is true when a title changed and false when a row was merely touched.
+  select md5(string_agg(x, '|' order by x)) into v_titles from (
+    select pm.company_entity_id::text || '/' || coalesce(pm.sku, '')
+             || '=' || coalesce(pm.product_title, '')
+             || '/' || coalesce(pm.product_type, '') as x
+      from public.products_master pm
+    union all
+    select ps.company_entity_id::text || '#' || coalesce(ps.sku, '')
+             || '=' || coalesce(ps.product_title, '')
+      from public.shopify_product_skus ps
+     where ps.product_title is not null
+  ) t;
+
+  if v_wm is not null and v_titles is distinct from (
+       select w.source_fingerprint from public.silo_rollup_watermark w
+        where w.rollup = 'silo_product_day') then
     v_wm := null;
   end if;
 
@@ -392,9 +446,9 @@ begin
   create temp table _silo_touched_product on commit drop as
   select distinct s.company_entity_id, s.day_date
     from public.sales_by_day s
-   where v_wm is not null
-     and (s.synced_at is null
-          or (s.synced_at > v_wm - v_lag and s.synced_at <= v_cut));
+   where v_wm is null
+      or s.synced_at is null
+      or (s.synced_at > v_wm - v_lag and s.synced_at <= v_cut);
 
   if v_wm is null then
     -- `where true`: see the note in refresh_silo_daily_rollups().
@@ -402,8 +456,8 @@ begin
   else
     delete from public.silo_product_day d
      using _silo_touched_product t
-     where d.company_entity_id is not distinct from t.company_entity_id
-       and d.day_date          =  t.day_date;
+     where d.company_entity_id = t.company_entity_id
+       and d.day_date          = t.day_date;
   end if;
 
   -- The ORDER BY is the point of this table, not decoration: it is what puts the
@@ -420,16 +474,20 @@ begin
   select m.company_entity_id, m.day_date, m.location_tag, m.product_title,
          m.units_sold::bigint, m.orders::bigint, m.net_sales
     from public.sales_by_product_title_daily_mv m
-   where v_wm is null
-      or exists (select 1 from _silo_touched_product t
-                  where t.company_entity_id is not distinct from m.company_entity_id
-                    and t.day_date          =  m.day_date)
+     -- Driven from the touched days through
+     -- sales_by_product_title_daily_mv_day_idx (company, day), for the same
+     -- reason the sales insert is: an `exists` with `is not distinct from`
+     -- cannot be an index qual, and the fallback is a scan of all 874k rows.
+     join _silo_touched_product t
+       on t.company_entity_id = m.company_entity_id
+      and t.day_date          = m.day_date
    order by m.company_entity_id, m.day_date;
 
-  insert into public.silo_rollup_watermark (rollup, synced_through, rebuilt_at)
-  values ('silo_product_day', v_cut, now())
+  insert into public.silo_rollup_watermark (rollup, synced_through, rebuilt_at, source_fingerprint)
+  values ('silo_product_day', v_cut, now(), v_titles)
   on conflict (rollup) do update
-    set synced_through = excluded.synced_through, rebuilt_at = excluded.rebuilt_at;
+    set synced_through = excluded.synced_through, rebuilt_at = excluded.rebuilt_at,
+        source_fingerprint = excluded.source_fingerprint;
 end;
 $function$;
 
