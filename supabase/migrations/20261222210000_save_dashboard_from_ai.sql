@@ -323,7 +323,6 @@ declare
     when 'shipment_receipt' then 'draft_shipment_receipt'
     when 'po_email_claim' then 'send_po_email'
     when 'dashboard' then 'edit_dashboard'
-    when 'dashboard' then 'edit_dashboard'
   end;
 begin
   if v_cap is not null and public.silo_operation_switched_off(new.user_id, new.company_entity_id, v_cap) then
