@@ -230,6 +230,33 @@ async function ask(url, anon, who, company, text, history = []) {
 }
 
 /**
+ * One run as a conversation: each earlier turn is sent for real and its answer
+ * carried into the next, as a person's would be. A turn that times out, errors
+ * or answers nothing ends the conversation there (no empty assistant turn is
+ * made up), and failedTurn says which; the last request sent is `last`.
+ */
+export async function converse(askFn, turns) {
+  const history = [];
+  const sent = [];
+  for (let i = 0; i < turns.length; i++) {
+    const got = await askFn(turns[i], history);
+    sent.push(got);
+    const answer = got.response && !got.response.error ? String(got.response.answer || '') : '';
+    if (i < turns.length - 1) {
+      if (!answer.trim()) return { last: got, sent, failedTurn: i };
+      history.push({ role: 'user', content: turns[i] }, { role: 'assistant', content: answer });
+    }
+  }
+  return { last: sent[sent.length - 1], sent, failedTurn: null };
+}
+
+/** Seconds, rounds and cents over every request a run sent; a figure any request could not report is unknown (null). */
+export function totalUsage(list) {
+  const add = (k) => (list.some((x) => x[k] == null) ? null : Math.round(list.reduce((a, x) => a + x[k], 0) * 10) / 10);
+  return { seconds: add('seconds'), rounds: add('rounds'), provider: add('provider'), charged: add('charged') };
+}
+
+/**
  * People first, then the seed: the seed assigns the BANK payment request to
  * the AP user, so that user has to exist (provisioned on a first run) before
  * the seed writes, and its id is read back rather than rebuilt from a domain.
@@ -267,27 +294,25 @@ async function main() {
   for (const run of runs) {
     const before = await snapshot(admin, args.company);
     const text = fill(run.text, values);
-    // A chat run sends each earlier turn for real and carries its answer, so
-    // the scored turn leans on what SILO actually said, as a person's would.
-    const history = [];
-    let earlierSeconds = 0;
-    for (const turn of (run.turns || []).slice(0, -1)) {
-      const said = fill(turn, values);
-      const prior = await ask(url, anon, people[run.role], args.company, said, history);
-      earlierSeconds += prior.seconds;
-      history.push({ role: 'user', content: said }, { role: 'assistant', content: String(prior.response?.answer || '') });
-    }
-    const got = await ask(url, anon, people[run.role], args.company, text, history);
-    got.seconds = Math.round((got.seconds + earlierSeconds) * 10) / 10;
+    const said = (run.turns || [run.text]).map((t) => fill(t, values));
+    const conv = await converse((q, h) => ask(url, anon, people[run.role], args.company, q, h), said);
+    const got = conv.last;
     const changes = diff(before, await snapshot(admin, args.company));
     if (changes.length && args.seed) await seed(admin, args.company, true, { approverId });
-    const audit = await admin.from('silo_chat_audit_log').select('tool_rounds').eq('request_id', got.requestId).maybeSingle();
-    const reservation = await admin.from('ai_credit_reservations').select('provider_cost_micros').eq('id', got.requestId).maybeSingle();
-    const s = scoreRun({ expect: run.expect, response: got.response, changes, values });
-    const c = cents(got.response, reservation.data);
-    rows.push({ key: run.key, role: run.role, area: run.scenario.area, text: run.turns ? run.turns.map((t) => fill(t, values)).join(' / ') : text, ...s, outcome: got.response?.outcome ?? null,
-      seconds: got.seconds, rounds: audit.data?.tool_rounds ?? null, provider_cents: c.provider, charged_cents: c.charged,
-      changes, request_id: got.requestId });
+    // Every request the run sent is metered: a chat's earlier turns cost too.
+    const usage = [];
+    for (const r of conv.sent) {
+      const audit = await admin.from('silo_chat_audit_log').select('tool_rounds').eq('request_id', r.requestId).maybeSingle();
+      const reservation = await admin.from('ai_credit_reservations').select('provider_cost_micros').eq('id', r.requestId).maybeSingle();
+      usage.push({ seconds: r.seconds, rounds: audit.data?.tool_rounds ?? null, ...cents(r.response, reservation.data) });
+    }
+    const u = totalUsage(usage);
+    const s = conv.failedTurn == null
+      ? scoreRun({ expect: run.expect, response: got.response, changes, values })
+      : { result: 'dead_end', reason: `turn ${conv.failedTurn + 1} of ${said.length} failed: ${got.response?.error || 'no answer'}`, offered: [] };
+    rows.push({ key: run.key, role: run.role, area: run.scenario.area, text: run.turns ? said.join(' / ') : text, ...s, outcome: got.response?.outcome ?? null,
+      seconds: u.seconds, rounds: u.rounds, provider_cents: u.provider, charged_cents: u.charged, turns: said.length,
+      changes, request_id: got.requestId, request_ids: conv.sent.map((r) => r.requestId) });
     console.log(`${run.key.padEnd(16)} ${s.result.padEnd(9)} ${s.reason}`);
   }
   const report = { company: args.company, at: new Date().toISOString(), summary: summarize(rows), not_run: notRun(), rows };
