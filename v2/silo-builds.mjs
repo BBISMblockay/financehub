@@ -267,6 +267,31 @@ export function readableTime(raw) {
   return Number.isNaN(d.getTime()) ? null : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 }
 
+/** A number as a person reads it: money with its sign and separators, other
+ *  numbers with separators (a percent's scale is the source's, so no mark is
+ *  guessed); anything that is not a number is left as it came. */
+export function readableNumber(type, value) {
+  if (value === '' || value == null) return '—';
+  const n = Number(value);
+  if (!Number.isFinite(n)) return String(value);
+  if (type === 'money') {
+    const cents = !Number.isInteger(n);
+    return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: 2 });
+  }
+  // A count or rate keeps every digit the source gave (0.004 is not 0.00).
+  return n.toLocaleString('en-US', { maximumFractionDigits: 20 });
+}
+
+/** A due date (a column named for one) that is already behind today. */
+export function pastDue(name, raw, now = new Date()) {
+  if (!/\bdue\b/i.test(String(name || ''))) return false;
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(raw || ''));
+  if (!m) return false;
+  const due = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return due < today;
+}
+
 function cellInput(col, value, onChange, readOnly) {
   if (readOnly) {
     // A source's address and time are drawn for a person, whatever type the
@@ -281,8 +306,16 @@ function cellInput(col, value, onChange, readOnly) {
       return a;
     }
     const when = readableTime(raw);
-    if (when) { const t = el('span', 'bcn-mono', when); t.title = raw; return t; }
-    return el('span', col.type === 'money' || col.type === 'number' || col.type === 'percent' ? 'bcn-num' : null, value === '' || value == null ? '—' : value);
+    if (when) {
+      const t = el('span', 'bcn-mono', when); t.title = raw;
+      if (!pastDue(col.name, raw)) return t;
+      const w = el('span'); w.appendChild(t); w.appendChild(document.createTextNode(' '));
+      const pill = el('span', 'bcn-pill bcn-pill--neg', 'Past due'); pill.setAttribute('data-past-due', '');
+      w.appendChild(pill);
+      return w;
+    }
+    if (NUMERIC.has(col.type)) return el('span', 'bcn-num', readableNumber(col.type, value));
+    return el('span', null, value === '' || value == null ? '—' : value);
   }
   let n;
   if (col.type === 'choice') {
@@ -373,6 +406,8 @@ function drawGrid(host, build, ctl, canEdit, readError, editing) {
     tr.setAttribute('data-row', String(r._key));
     grid.columns.forEach((c) => {
       const td = el('td');
+      // Numbers line up under their right-aligned header.
+      if (NUMERIC.has(c.type)) td.style.textAlign = 'right';
       td.appendChild(cellInput(c, r[c.name], (v) => ctl.setCell(ri, c.name, v), !canEdit || !!c.field));
       tr.appendChild(td);
     });
