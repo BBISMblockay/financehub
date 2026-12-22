@@ -44,11 +44,11 @@ function fakeDb({ due = [], reads = {}, refuseStoreOnce = false, latest = null }
     calls,
     async rpc(name, args) {
       calls.push([name, args]);
-      if (name === 'silo_build_claim') { const d = due.splice(0); return { data: d, error: null }; }
+      if (name === 'silo_build_claim_v2') { const d = due.splice(0); return { data: d, error: null }; }
       if (name === 'silo_build_read_as_owner') return { data: reads[args.p_sql] ?? [], error: null };
       if (name === 'silo_actions_enabled') return { data: true, error: null };
       if (name === 'silo_build_owner_connections') return { data: [{ id: 'c1', label: 'Gmail', company_entity_id: 'co', tool_allowlist: ['search_threads', 'send_message'], write_allowlist: ['send_message'], enabled: true }], error: null };
-      if (name === 'silo_build_store_run') {
+      if (name === 'silo_build_store_run_v2') {
         if (refuseStoreOnce && !refused && args.p_rows) { refused = true; return { data: false, error: null }; }
         if (latest && args.p_rows && args.p_version !== latest.version) return { data: false, error: null };
         return { data: true, error: null };
@@ -63,7 +63,7 @@ const build = (over = {}) => ({ id: 'b1', company_entity_id: 'co', created_by: O
   schedule: { cadence: 'daily', at: '07:00', mode: 'refresh' },
   spec: { sources: [{ id: 'R1', kind: 'sql', sql: SQL }], blocks: [{ type: 'grid', title: 'Bills', source: 'R1', key: 'id', columns: cols }] },
   rows: [{ _key: '1', _source: 'R1', Bill: 'Old', Amount: 1, Status: 'Done' }], ...over });
-const stored = (db) => db.calls.filter(([n]) => n === 'silo_build_store_run').map(([, a]) => a);
+const stored = (db) => db.calls.filter(([n]) => n === 'silo_build_store_run_v2').map(([, a]) => a);
 
 test('the clock\'s key is required', async () => {
   const h = H.createBuildRunHandler({ env: (k) => (k === 'SILO_CRON_KEY' ? 'k3y' : ''), createDb: () => fakeDb() });
@@ -141,4 +141,51 @@ test('a connected app is read through the owner\'s visible connections, read too
   const db2 = fakeDb();
   assert.equal(await H.runBuild({ db: db2, build: writeBuild }), 'failed');
   assert.match(stored(db2)[0].p_note, /changes something outside SILO/);
+});
+
+test('scheduled app refresh fails closed on malformed or unknown rows, preserving human columns', async () => {
+  const columns = [{ name: 'Subject', field: 'subject' }, { name: 'Status' }, { name: 'Notes' }];
+  const appBuild = build({ spec:{sources:[{id:'C1',kind:'app',connection:'Gmail',tool:'search_threads'}],blocks:[{type:'grid',source:'C1',key:'id',rows_path:'threads',columns}]}, rows:[{_key:'a',_source:'C1',Subject:'Before',Status:'Done',Notes:'Keep'}] });
+  for (const response of [{ok:true,text:'plain prose'}, {ok:true,structured:{wrong:[]}}, {ok:true,structured:{threads:[42]}}, {ok:true,structured:{threads:null}}, {ok:true,structured:{threads:[{id:'unexpected',value:'other'}]}}]) {
+    const db = fakeDb();
+    assert.equal(await H.runBuild({db,build:appBuild,read:async()=>response}), 'failed');
+    assert.equal(stored(db)[0].p_rows,null);
+    assert.equal(stored(db)[0].p_outcome,'failed');
+  }
+  const db = fakeDb();
+  assert.equal(await H.runBuild({db,build:appBuild,read:async()=>({ok:true,text:JSON.stringify({threads:[{id:'a',subject:'After'}]})})}),'ok');
+  assert.deepEqual(stored(db)[0].p_rows,[{...appBuild.rows[0],Subject:'After'}]);
+  const empty = fakeDb();
+  assert.equal(await H.runBuild({db:empty,build:appBuild,read:async()=>({ok:true,structured:{threads:[]}})}),'ok');
+  assert.deepEqual(stored(empty)[0].p_rows,[]);
+});
+
+test('scheduled SQL refresh fails closed if the RPC returns a non-array', async () => {
+  const db = fakeDb({ reads:{[SQL]:{error:'wrong shape'}} });
+  assert.equal(await H.runBuild({db,build:build()}),'failed');
+  assert.equal(stored(db)[0].p_rows,null);
+});
+
+test('two append slots and replay never duplicate rows, retain manual notes', async () => {
+  const columns=[{name:'Subject',field:'subject'},{name:'Status'},{name:'Notes'}];
+  const appBuild=build({spec:{sources:[{id:'C1',kind:'app',connection:'Gmail',tool:'search_threads'}],blocks:[{type:'grid',source:'C1',key:'id',rows_path:'threads',columns}]},rows:[{_key:'a',_source:'C1',Subject:'Old',Status:'Done',Notes:'Keep'}],schedule:{mode:'append'}});
+  for(const ids of [['a','b'],['b','c'],['b','c']]) {
+    const db=fakeDb();
+    assert.equal(await H.runBuild({db,build:appBuild,read:async()=>({ok:true,structured:{threads:ids.map(id=>({id,subject:id}))}})}),'ok');
+    appBuild.rows=stored(db)[0].p_rows;
+  }
+  assert.deepEqual(appBuild.rows.map(x=>x._key),['c','b','a']);
+  assert.equal(appBuild.rows[2].Notes,'Keep');
+  assert.equal(appBuild.rows[2].Status,'Done');
+});
+
+test('scheduled refresh refuses mixed good and malformed keyed rows instead of writing empty source cells', async () => {
+  const columns=[{name:'Subject',field:'subject'},{name:'Status'}];
+  const appBuild=build({spec:{sources:[{id:'C1',kind:'app',connection:'Gmail',tool:'search_threads'}],blocks:[{type:'grid',source:'C1',key:'id',rows_path:'threads',columns}]},rows:[{_key:'a',_source:'C1',Subject:'Old A',Status:'Done'},{_key:'b',_source:'C1',Subject:'Old B',Status:'Open'}]});
+  const db=fakeDb();
+  const before=structuredClone(appBuild.rows);
+  assert.equal(await H.runBuild({db,build:appBuild,read:async()=>({ok:true,structured:{threads:[{id:'a',subject:'Updated'},{id:'b',status:'Done'}]}})}),'failed');
+  assert.equal(stored(db)[0].p_rows,null);
+  assert.equal(stored(db)[0].p_outcome,'failed');
+  assert.deepEqual(appBuild.rows,before);
 });
