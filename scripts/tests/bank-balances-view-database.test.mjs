@@ -17,7 +17,7 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
 const MIGRATIONS = ['20261222090000_bank_balances_view.sql', '20261222200000_bank_balances_last_known.sql'];
-const MUTATIONS = ['', 'definer', 'leakcursor', 'nocatalog', 'cardiscash', 'disconnectediscash', 'mixcurrency', 'cardislastknown', 'oneaccount'];
+const MUTATIONS = ['', 'definer', 'leakcursor', 'nocatalog', 'cardiscash', 'disconnectediscash', 'mixcurrency', 'cardislastknown', 'oneaccount', 'newestdate'];
 const MUT = process.env.BANK_BALANCES_MUTATION || '';
 assert.ok(MUTATIONS.includes(MUT), `Unknown mutation ${MUT}`);
 
@@ -33,6 +33,7 @@ if (MUT === 'cardiscash') swap("case when a.type = 'depository' and", "case when
 if (MUT === 'disconnectediscash') swap("case when a.type = 'depository' and c.status is distinct from 'disconnected' then", "case when a.type = 'depository' then");
 if (MUT === 'cardislastknown') swap("case when a.type = 'depository' then a.current_balance end as last_known_cash_balance", "a.current_balance as last_known_cash_balance");
 if (MUT === 'oneaccount') swap("the headline is LAST KNOWN CASH = sum(last_known_cash_balance) per currency, labelled last known, never one account's balance alone;", "the headline is the largest account's balance;");
+if (MUT === 'newestdate') swap('a total of several accounts carries the OLDEST balance_updated_at among them (or the range, oldest to newest), never only the newest, and is called stale when that oldest date', 'a total carries the latest balance_updated_at, and is called stale when that date');
 if (MUT === 'mixcurrency') swap('CASH ON HAND = sum(cash_balance) GROUPED BY currency -- never add two currencies into one figure; show one total per currency.', 'CASH ON HAND = sum(cash_balance).');
 
 const db = new PGlite();
@@ -159,7 +160,10 @@ await test('with no connected cash, last known cash is every deposit account, ne
   const [v] = await all("select description from public.silo_chat_schema_catalog where relname = 'bank_account_balances_v'");
   assert.match(v.description, /LAST KNOWN CASH = sum\(last_known_cash_balance\) per currency/);
   assert.match(v.description, /never one account's balance alone/);
-  assert.match(v.description, /EVERY balance figure, headline included, carries "as of"/);
+  assert.match(v.description, /EVERY balance figure carries "as of"/);
+  // Mixed ages: a $43k balance from 90 days ago and $110 from today must not read "as of today".
+  assert.match(v.description, /a total of several accounts carries the OLDEST balance_updated_at among them/);
+  assert.match(v.description, /never only the newest, and is called stale when that oldest date/);
 });
 
 console.log(`bank balances view: ${passed} passed${MUT ? ` (mutation ${MUT})` : ''}`);

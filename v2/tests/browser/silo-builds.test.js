@@ -61,6 +61,8 @@ const MUTATIONS = {
   rawcells: ['/silo-builds.mjs', "    const when = readableTime(raw);", "    const when = null;"],
   // A sourced amount is drawn as it came ("5"), and left-aligned.
   rawmoney: ['/silo-builds.mjs', "    if (NUMERIC.has(col.type)) return el('span', 'bcn-num', readableNumber(col.type, value));", "    if (NUMERIC.has(col.type)) return el('span', 'bcn-num', value);"],
+  // A rate is cut to two places, so 0.004 reads as 0.00.
+  roundrate: ['/silo-builds.mjs', "  return n.toLocaleString('en-US', { maximumFractionDigits: 20 });", "  return n.toLocaleString('en-US', { maximumFractionDigits: 2 });"],
   leftmoney: ['/silo-builds.mjs', "      if (NUMERIC.has(c.type)) td.style.textAlign = 'right';", "      void 0;"],
   // A due date already behind today reads like any other.
   nopastdue: ['/silo-builds.mjs', "      if (!pastDue(col.name, raw)) return t;", "      return t;"],
@@ -344,9 +346,9 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     // ── Bills: amounts read as money under their header; a due date behind today is flagged ──
     const bills = { ...mail, id: 'b-7', title: 'Bills board',
       spec: { sources: [GMAIL], blocks: [{ type: 'grid', title: 'Open bills', source: 'C1', key: 'id', columns: [
-        { name: 'Amount due', type: 'money', field: 'amount' }, { name: 'Due date', type: 'date', field: 'due' }] }] },
-      rows: [{ _key: 'p1', _source: 'C1', 'Amount due': 1250, 'Due date': '2020-06-16' },
-        { _key: 'p2', _source: 'C1', 'Amount due': 5, 'Due date': '2999-01-01' }] };
+        { name: 'Amount due', type: 'money', field: 'amount' }, { name: 'Due date', type: 'date', field: 'due' }, { name: 'Rate', type: 'number', field: 'rate' }] }] },
+      rows: [{ _key: 'p1', _source: 'C1', 'Amount due': 1250, 'Due date': '2020-06-16', Rate: 0.004 },
+        { _key: 'p2', _source: 'C1', 'Amount due': 5.5, 'Due date': '2999-01-01', Rate: 12500 }] };
     const bd = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [bills] }, { cachedCompany: CO, ready: READY, rpc: RPC });
     await bd.getByRole('button', { name: 'Workflows', exact: true }).click();
     await bd.getByRole('button', { name: 'Builds', exact: true }).click();
@@ -356,6 +358,10 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq(p1[0], '$1,250', 'an amount reads as money');
     R.ok('the past due date is flagged', /Jun 16, 2020/.test(p1[1]) && /Past due/.test(p1[1]), JSON.stringify(p1));
     R.eq(await bd.locator('[data-build-grid] tr[data-row="p2"] [data-past-due]').count(), 0, 'a future due date is not flagged');
+    R.eq(p1[2], '0.004', 'a small rate keeps its digits, never reads as zero');
+    const p2 = await bd.locator('[data-build-grid] tr[data-row="p2"] td').allInnerTexts();
+    R.eq(p2[0], '$5.50', 'cents show as two places');
+    R.eq(p2[2], '12,500', 'a count takes separators');
     R.eq(await bd.locator('[data-build-grid] tr[data-row="p1"] td').first().evaluate((e) => getComputedStyle(e).textAlign), 'right', 'money lines up under its right-aligned header');
     await bd.close();
   } catch (e) {

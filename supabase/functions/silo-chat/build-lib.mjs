@@ -30,6 +30,7 @@ export const BUILD_TOOL = {
     + 'checklist, notes, what_if (calculation: named inputs, binary steps, outputs; unknown inputs null). '
     + 'A grid\'s columns are what a person reads and acts on: what it is (subject, title, name), who, when, how much; a `field` may be a dotted path into the read\'s rows (messages.0.subject, from.email). An id goes in `key`, never a column of its own. '
     + 'Type every column by what it holds: an amount is money, a count number, a date date, a URL link. '
+    + 'A list of open items holds EVERY open row: never drop a row because a date, owner or other field the person did not filter on is empty, and never sort it out of a LIMIT. '
     + 'A board leads with the figure it is named for, as the TOTAL the source defines (a cash board leads with cash across every account the source counts, per currency, never one account), and a figure that is not current says so in its title ("last known", "as of <date>"). '
     + 'Lead with 2 to 4 kpi blocks when there are headline figures, then one chart, then the grid or table. '
     + 'schedule: only when the person asked for it to happen on its own ("every morning", "each Monday"): cadence weekdays|daily|monday|month_first, at HH:MM, mode refresh (re-read) or append (add only rows not seen before, e.g. new emails). '

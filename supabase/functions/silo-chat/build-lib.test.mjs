@@ -80,4 +80,6 @@ test('a board leads with the source total, says when a figure is not current, an
   assert.match(d, /never one account/);
   assert.match(d, /"last known", "as of <date>"/);
   assert.match(d, /an amount is money, a count number, a date date, a URL link/);
+  // Open bills showed two of three: the one with no due date was left out.
+  assert.match(d, /never drop a row because a date, owner or other field the person did not filter on is empty/);
 });

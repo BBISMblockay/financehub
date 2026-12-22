@@ -274,10 +274,12 @@ export function readableNumber(type, value) {
   if (value === '' || value == null) return '—';
   const n = Number(value);
   if (!Number.isFinite(n)) return String(value);
-  const cents = Math.abs(n % 1) > 0.0001;
-  const fmt = (x) => x.toLocaleString('en-US', { minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: 2 });
-  if (type === 'money') return (n < 0 ? '-$' : '$') + fmt(Math.abs(n));
-  return fmt(n);
+  if (type === 'money') {
+    const cents = !Number.isInteger(n);
+    return (n < 0 ? '-$' : '$') + Math.abs(n).toLocaleString('en-US', { minimumFractionDigits: cents ? 2 : 0, maximumFractionDigits: 2 });
+  }
+  // A count or rate keeps every digit the source gave (0.004 is not 0.00).
+  return n.toLocaleString('en-US', { maximumFractionDigits: 20 });
 }
 
 /** A due date (a column named for one) that is already behind today. */
