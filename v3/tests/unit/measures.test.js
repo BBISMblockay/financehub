@@ -96,6 +96,13 @@ function suite(g, { test: t = test } = {}) {
     near(whole('min(orders, 3) + max(orders, 3)'), 18);
   });
 
+  t('a filter and its opposite add back to the total, blanks included', () => {
+    const part = [{ ch: 'Online', s: 10 }, { ch: 'Store', s: 5 }, { ch: null, s: 2 }, { ch: '', s: 1 }];
+    const over = (f) => M.aggregate(make({ m: f }, {}, part), 'm', 'number').value;
+    eq([over('sum(s, ch = "Online")'), over('sum(s, ch <> "Online")'), over('sum(s)')], [10, 8, 18]);
+    eq(over('sum(s, ch <> "Online", ch <> "")'), 5);
+  });
+
   const check = (f, extra) => M.checkFormula(f, { columns: C.profileColumns(rows), semantics: sem, measures: {}, inputs: [], ...extra });
   t('a mistake is named, never guessed at', () => {
     has(check('slaes / orders').error, 'Nothing here is called slaes');

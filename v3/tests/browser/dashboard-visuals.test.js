@@ -192,8 +192,21 @@ const BOARD = [
     await open(page);
     await settled(page, 'SM');
     const [bub, tree, tgt, tab] = await boxes(page, ['BUB', 'TREE', 'TGT', 'TAB']);
-    ok('read at 8 and 4 after a reload', bub.w === 8 && tree.w === 4 && bub.top === tree.top, { bub, tree });
-    ok('...and 4 and 8 where the second tile is the wide one', tgt.w === 4 && tab.w === 8 && tgt.top === tab.top, { tgt, tab });
+    ok('read at 7 and 5 after a reload', bub.w === 7 && tree.w === 5 && bub.top === tree.top, { bub, tree });
+    ok('...and the rows below split evenly', tgt.w === 6 && tab.w === 6 && tgt.top === tab.top, { tgt, tab });
+    const edges = await page.evaluate(() => {
+      const box = (q) => document.querySelector(q).getBoundingClientRect();
+      const card = (id) => box(`[gs-id="${id}"] .grid-stack-item-content`);
+      const tops = [...document.querySelectorAll('.grid-stack-item:not([data-reader-kind="section"]) .grid-stack-item-content')]
+        .map((e) => e.getBoundingClientRect().top).sort((a, b) => a - b);
+      const gaps = [...document.querySelectorAll('.grid-stack-item[data-reader-kind="section"]')].map((head) => {
+        const last = [...head.querySelectorAll('.dw-section-title, .dw-section-note')].pop().getBoundingClientRect().bottom;
+        return tops.find((y) => y > last) - last;
+      });
+      return { page: box('#btnFilters').left, tile: card('BUB').left, gaps };
+    });
+    ok('tiles start on the same edge as the filters', Math.abs(edges.page - edges.tile) <= 1.5, edges);
+    ok('every heading sits close to its tiles', edges.gaps.length > 1 && edges.gaps.every((v) => v > 0 && v < 32), edges);
     ok('charts fill their tiles', await page.locator('[gs-id="BUB"] .dw-chart').evaluate((e) => {
       const b = e.closest('.dw-body'); return e.getBoundingClientRect().height > b.clientHeight * 0.85; }));
     ok('nothing scrolls sideways', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));

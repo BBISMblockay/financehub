@@ -15,6 +15,8 @@
 
   // Tiles that read across, so they take the wide half of an uneven pair.
   const WIDE = new Set(['table', 'matrix', 'heatmap', 'waterfall', 'combo', 'answer']);
+  // Tiles that list rows, so they need the taller row to show enough of them.
+  const ROWS = new Set(['table', 'matrix']);
   const isWide = (w) => WIDE.has(w.visual_type) || !!(w.visual_config || {}).split;
 
   /** Split `n` tiles into rows of at most `max`, never leaving one alone when it can be avoided. */
@@ -36,9 +38,12 @@
     if (kind === 'story') return tiles.map(() => [12]);
     if (kind === 'grid') return chunk(n, 2).map((c) => (c === 2 ? [6, 6] : [12]));
     if (n === 1) return [[12]];
-    if (n === 3 && !first) return [[4, 4, 4]];
-    const lead = isWide(tiles[1]) && !isWide(tiles[0]) ? [4, 8] : [8, 4];
-    return [lead].concat(chunk(n - 2, 3).map((c) => Array(c).fill(12 / c)));
+    const even = (count) => chunk(count, 3).map((c) => Array(c).fill(12 / c));
+    // One uneven row, at the top. Below it every row splits evenly, so the
+    // gaps between tiles line up down the page.
+    if (!first) return even(n);
+    const lead = isWide(tiles[1]) && !isWide(tiles[0]) ? [5, 7] : [7, 5];
+    return [lead].concat(even(n - 2));
   }
 
   /**
@@ -74,8 +79,9 @@
       for (const c of chunk(kpis.length, 4)) { placeRow(kpis.slice(k, k + c), Array(c).fill(12 / c), 2); k += c; }
       let r = 0;
       rowsFor(kind, rest, first).forEach((widths, i) => {
-        const h = kind === 'story' || (kind === 'lead' && first && i === 0) ? 5 : 4;
-        placeRow(rest.slice(r, r + widths.length), widths, h);
+        const row = rest.slice(r, r + widths.length);
+        const tall = kind === 'story' || (kind === 'lead' && first && i === 0) || row.some((w) => ROWS.has(w.visual_type));
+        placeRow(row, widths, tall ? 5 : 4);
         r += widths.length;
       });
       if (rest.length) first = false;

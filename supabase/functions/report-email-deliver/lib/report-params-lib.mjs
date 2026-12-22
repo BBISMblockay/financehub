@@ -357,6 +357,19 @@ const window = {};
     return { sql: text.replace(TOKEN_RE, (_m, k) => literals.get(k.toLowerCase())) };
   }
 
+  /** What a widget's report declares, plus any input kept on the tile itself. */
+  function declarationsOf(widget) {
+    const own = ((widget || {}).visual_config || {}).local_parameters;
+    return normalizeDeclarations([].concat((widget || {}).report_parameters || [], Array.isArray(own) ? own : []));
+  }
+
+  /** Every key a widget reads: in its SQL, or in a measure it draws. */
+  function widgetTokens(widget) {
+    const keys = tokensIn(widget && widget.query_sql);
+    const M = global.SiloMetrics;
+    return M && M.measureInputs ? Array.from(new Set(keys.concat(M.measureInputs(widget)))) : keys;
+  }
+
   // ── Dashboard-level merge ──────────────────────────────────────────
   /**
    * The union of parameters declared across a dashboard's widgets, keyed by
@@ -372,18 +385,22 @@ const window = {};
     const merged = new Map();
     for (const w of widgets || []) {
       if (!w || !w.query_sql) continue;
-      const decls = normalizeDeclarations(w.report_parameters);
-      const used = new Set(tokensIn(w.query_sql));
+      const decls = declarationsOf(w);
+      const used = new Set(widgetTokens(w));
+      const inSql = new Set(tokensIn(w.query_sql));
       for (const d of decls) {
         // A parameter the report declares but never uses is dead weight in
         // the header. Only declarations the SQL actually reads get a control.
         if (!used.has(d.key)) continue;
         const prev = merged.get(d.key);
         if (!prev) {
-          merged.set(d.key, Object.assign({}, d, { usedBy: [w.id] }));
+          // `filters` is false while only formulas read it: such an input
+          // changes a calculation, and no tile is "not filtered" by it.
+          merged.set(d.key, Object.assign({}, d, { usedBy: [w.id], filters: inSql.has(d.key) }));
           continue;
         }
         prev.usedBy.push(w.id);
+        prev.filters = prev.filters || inSql.has(d.key);
         if (prev.type !== d.type) prev.conflict = `declared as both ${prev.type} and ${d.type}`;
         if (prev.type === 'date' && d.type === 'date' && prev.date_basis !== d.date_basis) {
           prev.conflict = 'reports use different calendars; use separate date parameters';
@@ -412,7 +429,7 @@ const window = {};
 
   global.SiloReportParams = {
     TYPES, OPTION_SOURCES, KEY_RE, DATE_HINT,
-    normalizeDeclarations, tokensIn, toLiteral, effectiveValue,
+    normalizeDeclarations, declarationsOf, tokensIn, widgetTokens, toLiteral, effectiveValue,
     substitute, mergeDeclarations, defaultsFor, resolveDateExpr, localISO,
     PERIOD_KEYS, PERIOD_LOCAL, PERIOD_SQL,
   };

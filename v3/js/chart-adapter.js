@@ -1524,7 +1524,7 @@
         // The size test above is by area; a tall sliver passes it and still
         // cannot hold its own name.
         labelLayout: (p) => (p.text && p.rect
-          && Math.max(...String(p.text).split('\n').map((l) => l.length)) * 7 + 6 > p.rect.width ? { x: -9999 } : {}),
+          && Math.max(...String(p.text).split('\n').map((l) => l.length)) * 7 + 14 > p.rect.width ? { x: -9999 } : {}),
         levels: tree.groupField ? [
           { itemStyle: { borderWidth: 0, gapWidth: 4, borderColor: t.surface } },
           {
@@ -1544,6 +1544,13 @@
           : (tree.groups[0] ? boxes(tree.groups[0], t.palette[0]) : []),
       }],
     };
+  }
+
+  /** "0.6x" of a target; two places where one would round a near miss up to "1.0x". */
+  function timesText(ratio) {
+    const near = ratio !== 1 && ratio.toFixed(1) === '1.0';
+    // Never rounded across the target: 0.996 is still short of it.
+    return `${near ? (ratio < 1 ? Math.min(ratio, 0.99) : Math.max(ratio, 1.01)).toFixed(2) : ratio.toFixed(1)}x`;
   }
 
   /** How far `to` moved from `from`: points for a rate, a percentage otherwise. */
@@ -1677,7 +1684,7 @@
           children.push({
             type: 'text',
             style: {
-              text: `${(v / goal).toFixed(1)}x`, fill: t.ink, font: `600 11px ${MONO}`,
+              text: timesText(v / goal), fill: t.ink, font: `600 11px ${MONO}`,
               ...(horizontal ? { x: ex + 9, y: ey, verticalAlign: 'middle' } : { x: ex, y: ey - 7, align: 'center', verticalAlign: 'bottom' }),
             },
           });

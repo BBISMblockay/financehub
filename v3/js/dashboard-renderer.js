@@ -1375,6 +1375,7 @@
       const next = mode === 'compact' ? 'compact' : 'comfortable';
       if (next === density) return;
       density = next;
+      gridEl.classList.toggle('is-compact', next === 'compact');
       const d = DENSITY[density];
       if (grid) { grid.cellHeight(d.cellHeight); grid.margin(d.margin); }
       // The grid reflows on the next frame; charts have to be told after.

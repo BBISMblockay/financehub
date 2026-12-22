@@ -1913,7 +1913,7 @@ body.is-report-view, .is-report-view .silo-app, .is-report-view .silo-main { hei
   }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-filter-chip-note { color: var(--bcn-ink-3); }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-slicer-actions {
-    grid-area: actions; margin: 0; gap: 5px; flex-wrap: wrap;
+    grid-area: actions; margin: 0; gap: 5px;
   }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-slicer-fields:not([hidden]) {
     grid-area: fields; margin-top: 9px; padding-top: 9px; border-top: 1px solid var(--reader-divider);
@@ -1990,6 +1990,14 @@ body.is-report-view, .is-report-view .silo-app, .is-report-view .silo-main { hei
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid.is-arranged > [data-reader-kind="kpi"] > .grid-stack-item-content {
     border-width: 1px; border-radius: 9px; background: var(--bcn-surface);
   }
+  /* The grid's own margins would set the outer tiles in from the page edge. */
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid.is-arranged { margin-inline: -8px; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid.is-arranged.is-compact { margin-inline: -5px; }
+  /* A heading sits on the tiles it introduces; spare room goes above it. */
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid.is-arranged > [data-reader-kind="section"] .dw { height: 100%; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid.is-arranged > [data-reader-kind="section"] :is(.dw-head, .dw-body) { flex: none; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid.is-arranged > [data-reader-kind="kpi"] .dw-head { padding: 12px 14px 0; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid.is-arranged > [data-reader-kind="kpi"] .dw-body { padding: 4px 14px 12px; }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid.is-arranged .dw-kpi {
     height: 100%; flex-flow: column nowrap; align-items: flex-start; justify-content: center;
   }
@@ -2037,7 +2045,7 @@ body.is-report-view, .is-report-view .silo-app, .is-report-view .silo-main { hei
     grid-template-columns: auto minmax(0, 1fr);
     grid-template-areas: "toggle actions" "chips chips" "fields fields"; row-gap: 5px;
   }
-  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-slicer-actions { justify-content: flex-end; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-slicer-actions { justify-content: flex-end; flex-wrap: wrap; }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid:not(.is-arranged) > .grid-stack-item:not([data-reader-kind="kpi"]) { grid-column: 1 / -1; }
 }
 @media screen and (max-width: 360px) {
