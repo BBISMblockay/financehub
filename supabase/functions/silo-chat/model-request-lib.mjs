@@ -18,6 +18,23 @@ export function resolveEffort(configured) {
   return CHAT_EFFORTS.includes(v) ? v : DEFAULT_CHAT_EFFORT;
 }
 
+/** The models a scenario-bank ask may name, so two can be compared on the same
+ *  asks before the default changes for everyone. Each has an ai_provider_rates
+ *  row; anything else is ignored. */
+export const BANK_CHAT_MODELS = Object.freeze(['claude-sonnet-5', 'claude-sonnet-5-6']);
+
+/** The model one request runs on: the one it names, only in a workspace that
+ *  allows the bank (entities.meta.scenario_bank) and only from the list above.
+ *  @param {unknown} asked the request's bank_model
+ *  @param {unknown} meta the active workspace's entities.meta
+ *  @param {string} fallback the platform's model
+ *  @returns {string} */
+export function bankChatModel(asked, meta, fallback) {
+  const allowed = meta && typeof meta === 'object'
+    && /** @type {Record<string, unknown>} */ (meta).scenario_bank === 'allowed';
+  return allowed && typeof asked === 'string' && BANK_CHAT_MODELS.includes(asked) ? asked : fallback;
+}
+
 /** Whether the model accepts tool_choice {type:'tool'} (or 'any'). The 5.5
  *  and 5.6 Sonnet/Opus models, and Fable/Mythos 5.1 onward, answer a forced
  *  tool with a 400, so on those the request leaves the choice to the model

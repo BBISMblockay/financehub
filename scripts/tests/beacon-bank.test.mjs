@@ -269,6 +269,15 @@ await test('a chat sends every turn, meters every request, and fails on a failed
   const empty = await R.converse(fake([{ answer: '  ' }]), ['a', 'b']);
   assert.equal(empty.failedTurn, 0, 'an empty answer is a failed turn, never a made-up empty reply');
 });
+await test('--model travels with every ask and writes no workspace setting', () => {
+  assert.equal(R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111', '--model', 'claude-sonnet-5-6']).model, 'claude-sonnet-5-6');
+  const src = readFileSync(join(BANK, 'run.mjs'), 'utf8');
+  assert.match(src, /ask\(url, anon, people\[run\.role\], args\.company, q, h, args\.model\)/);
+  assert.match(src, /model \? \{ bank_model: model \}/);
+  assert.doesNotMatch(src, /from\('entities'\)\.update/);
+  const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');
+  assert.ok(wf.includes('[ -n "$MODEL" ] && args+=(--model "$MODEL")'));
+});
 await test('manual bank workflow forwards no_variants only when enabled', () => {
   const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');
   assert.match(wf, /^      no_variants:\n        description: [^\n]+\n        type: boolean\n        default: false$/m);

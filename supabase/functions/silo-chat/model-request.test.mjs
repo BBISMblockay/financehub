@@ -2,7 +2,7 @@
 // model accepts one. Run: node supabase/functions/silo-chat/model-request.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { resolveEffort, forcedToolChoiceSupported, modelRequestControls, steerForcedTool, DEFAULT_CHAT_EFFORT } from './model-request-lib.mjs';
+import { resolveEffort, forcedToolChoiceSupported, modelRequestControls, steerForcedTool, bankChatModel, BANK_CHAT_MODELS, DEFAULT_CHAT_EFFORT } from './model-request-lib.mjs';
 
 test('effort is always set, and a bad secret falls back to the default', () => {
   assert.equal(resolveEffort('HIGH'), 'high');
@@ -36,4 +36,13 @@ test('an unforced tool is steered on the last user turn only, without changing t
   assert.equal(steerForcedTool(msgs, { model: 'claude-sonnet-5-6', forceAnswer: true, forceTool: 'x' }), msgs);
   const s = steerForcedTool([{ role: 'user', content: 'make a board' }], { model: 'claude-sonnet-5-6', forceTool: 'b' });
   assert.deepEqual(s[0].content[0], { type: 'text', text: 'make a board' });
+});
+
+test('a named model counts only in a workspace that allows the bank, and only from the list', () => {
+  const on = { scenario_bank: 'allowed' };
+  for (const m of BANK_CHAT_MODELS) {
+    assert.equal(bankChatModel(m, on, 'claude-live'), m);
+    for (const meta of [null, undefined, {}, { scenario_bank: 'no' }, 'allowed']) assert.equal(bankChatModel(m, meta, 'claude-live'), 'claude-live');
+  }
+  for (const m of [undefined, null, 5, '', 'claude-opus-5-6']) assert.equal(bankChatModel(m, on, 'claude-live'), 'claude-live');
 });
