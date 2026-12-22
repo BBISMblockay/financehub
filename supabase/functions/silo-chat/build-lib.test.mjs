@@ -104,3 +104,16 @@ test('the tool publishes the calculation\'s shape, and a block that is not made 
   assert.match(buildResultText(b, null, leftOut), /Not included: Freight calculator, Sales\.$/);
   assert.doesNotMatch(buildResultText(b, null), /Not included/);
 });
+
+test('every block asked for is either made or named: over the limit, empty, or of a type there is none of', () => {
+  const notes = (n) => Array.from({ length: n }, (_, i) => ({ type: 'notes', title: 'Note ' + (i + 1), text: 'x' }));
+  const made = (blocks) => { const leftOut = []; const b = cleanBuild({ title: 'Plan', blocks }, { leftOut }); return { b, leftOut }; };
+  const over = made(notes(18));
+  assert.equal(over.b.spec.blocks.length, 10);
+  assert.deepEqual(over.leftOut.map((x) => x.title), notes(18).slice(10).map((x) => x.title));
+  assert.match(over.leftOut[0].why, /at most 10 blocks/);
+  assert.match(buildResultText(over.b, null, over.leftOut), /Not included: Note 11, Note 12, Note 13, Note 14 and 4 more\.$/);
+  assert.equal(BUILD_TOOL.input_schema.properties.blocks.maxItems, 10);
+  assert.deepEqual(made([...notes(1), { type: 'checklist', title: 'Steps', items: [] }, { type: 'notes', title: 'Blank', text: ' ' }, { type: 'map', title: 'Stores' }]).leftOut.map((x) => x.title),
+    ['Steps', 'Blank', 'Stores']);
+});

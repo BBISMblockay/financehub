@@ -42,7 +42,7 @@ export const BUILD_TOOL = {
     properties: {
       title: { type: 'string', maxLength: 100 },
       kind: { type: 'string', enum: ARTIFACT_KINDS },
-      blocks: { type: 'array', minItems: 1, maxItems: 16, items: {
+      blocks: { type: 'array', minItems: 1, maxItems: BLOCKS_MAX, items: {
         type: 'object', additionalProperties: false, required: ['type'],
         properties: {
           type: { type: 'string', enum: BLOCK_TYPES },
@@ -111,7 +111,7 @@ export function buildContextMessage(context, kind) {
 }
 
 export function buildResultText(build, context, leftOut = []) {
-  const missing = build && leftOut.length ? ' Not included: ' + leftOut.slice(0, 4).map((b) => b.title).join(', ') + '.' : '';
+  const missing = build && leftOut.length ? ' Not included: ' + leftOut.slice(0, 4).map((b) => b.title).join(', ') + (leftOut.length > 4 ? ` and ${leftOut.length - 4} more` : '') + '.' : '';
   return resultLine(build, context) + missing;
 }
 
@@ -154,10 +154,13 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
   let rows = null;
   let kpis = 0;
   let gridSeen = false;
-  for (const raw of input.blocks.slice(0, 16)) {
-    if (blocks.length >= BLOCKS_MAX || !raw || typeof raw !== 'object' || !BLOCK_TYPES.includes(raw.type)) continue;
+  for (const raw of input.blocks.slice(0, 40)) {
+    if (!raw || typeof raw !== 'object') continue;
     const bt = text(raw.title, 80);
-    const skip = (why) => { leftOut.push({ title: bt || raw.type.replace(/_/g, ' '), type: raw.type, why }); };
+    const type = text(raw.type, 40) || 'block';
+    const skip = (why) => { leftOut.push({ title: bt || type.replace(/_/g, ' '), type, why }); };
+    if (!BLOCK_TYPES.includes(raw.type)) { skip(`type must be one of ${BLOCK_TYPES.join(', ')}`); continue; }
+    if (blocks.length >= BLOCKS_MAX) { skip(`at most ${BLOCKS_MAX} blocks in a build`); continue; }
     if (CHART.has(raw.type)) {
       const s = ran.get(String(raw.source || ''));
       if (!s || s.kind !== 'sql') { skip('its source must be a SILO statement that ran clean in this answer'); continue; }
@@ -202,10 +205,12 @@ export function cleanBuild(input, { queryLog = [], queriesRun = [], appReads = [
       blocks.push(b);
     } else if (raw.type === 'checklist') {
       const items = (Array.isArray(raw.items) ? raw.items : []).map((i) => ({ text: text(i?.text, 200), done: i?.done === true })).filter((i) => i.text).slice(0, 40);
-      if (items.length) blocks.push({ type: 'checklist', title: bt || 'Checklist', items });
+      if (!items.length) skip('it needs at least one item with text');
+      else blocks.push({ type: 'checklist', title: bt || 'Checklist', items });
     } else if (raw.type === 'notes') {
       const t = text(raw.text, 4000);
-      if (t) blocks.push({ type: 'notes', title: bt || 'Notes', text: t });
+      if (!t) skip('it needs text');
+      else blocks.push({ type: 'notes', title: bt || 'Notes', text: t });
     } else if (raw.type === 'what_if') {
       const { calculation, problem } = checkCalculation(raw.calculation);
       if (!calculation) skip(problem);

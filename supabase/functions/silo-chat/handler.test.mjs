@@ -4551,6 +4551,16 @@ await test('a build missing its calculator is fixed once, and a part still missi
   assert(/Not included: Units open/.test(b.json.answer), 'says what is missing: ' + b.json.answer);
 });
 
+await test('an eleventh valid block is not lost quietly: one try to fit it, then the answer names it', async () => {
+  const eleven = { title: 'Launch plan', blocks: Array.from({ length: 11 }, (_, i) => ({ type: 'notes', title: 'Part ' + (i + 1), text: 'Step ' + (i + 1) })) };
+  const model = installModel([artifactTool(eleven), artifactTool(eleven)]);
+  const { json } = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'Make a tracker' }] }, { siloActionsEnabled: true });
+  eq(model.sent.length, 2, 'told once, then answered');
+  assert(/at most 10 blocks/.test(JSON.stringify(model.sent[1].messages.at(-1))), 'the limit is named to the model');
+  eq(json.canvas_build.spec.blocks.length, 10, 'ten kept');
+  assert(/Not included: Part 11\./.test(json.answer), 'the lost one is named: ' + json.answer);
+});
+
 await test('the first reply of a chat that only asks is sent back once to look; a follow-up or a plain answer is not', async () => {
   const rows = [{ capability: 'field_task_due_date', label: 'Change a task due date', allowed: true, press: 'person', money: false, safeguards: [], service_kind: 'reviewed_field' }];
   const go = (history) => ask({ ...BASIC, surface: 'beacon', history }, { siloActionsEnabled: true, operationRows: rows });
