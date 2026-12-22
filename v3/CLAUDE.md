@@ -24,6 +24,10 @@ and the gate. `product_concepts` detail: `docs/agents/database.md`.
 **Read `v3/README.md` before changing them.** It records what was deliberately left out. Table detail
 (`dashboards`, `dashboard_widgets`, `silo_chat_saved_reports`, `dashboard_filter_views`):
 `docs/agents/database.md`.
+- **`dashboard.html` also runs on SILO's canvas** (`v2/silo-boards.mjs` starts `js/dashboard-page.js`
+  with a host, inside `/v2/today.html`). Page code goes in `dashboard-page.js`, never inline; a window
+  listener takes `signal`, and nothing outside the board is touched when `host` is set. Suite:
+  `v2/tests/browser/silo-boards.test.js`.
 - Dashboards are stored as CONFIGURATION, never HTML. A new visual option goes in schemaless
   `visual_config`; only a new `visual_type` needs a migration (the CHECK constraint).
 - `js/chart-adapter.js` is the only file that talks to ECharts. Its defaults apply to every tile on

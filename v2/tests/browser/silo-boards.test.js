@@ -34,6 +34,10 @@ const MUTATIONS = {
   notclosed: ['/today-canvas.js', '    if (S.board) S.board.ctl.destroy();\n    var query', '    var query'],
   // A link that carries filters opens without them.
   nofilters: ['/today-canvas.js', "if (k.indexOf('f.') === 0) carried.set(k, v);", ''],
+  // A reload of a filtered board comes back unfiltered.
+  dropsfilters: ['/today-canvas.js', "if (k.indexOf('f.') === 0) url.searchParams.set(k, v);", ''],
+  // The way back from an answer leaves the board it was asked over.
+  losesboard: ['/today-canvas.js', "    a.board = S.mode === 'board' && S.board ? S.board.id", "    a.board = false ? S.board.id"],
   // The address forgets which board is open.
   noaddress: ['/today-canvas.js', "    if (id) url.searchParams.set('board', id);", ''],
   // A question over a board is asked blind.
@@ -159,7 +163,8 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(700)
       await page.getByRole('button', { name: 'Boards', exact: true }).click();
       await page.getByRole('button', { name, exact: true }).click();
     };
-    await board('Stock to buy');
+    R.eq(await page.$eval('[data-ask] .tc-back', (e) => e.textContent), '← Stock to buy', 'and it goes back to its board');
+    await page.click('[data-ask] .tc-back');
     await until(page, (id) => new URLSearchParams(location.search).get('board') === id, D1);
     R.ok('the board on screen is', true);
     await drawn(page, 5);
@@ -232,6 +237,7 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(700)
     await drawn(linked, 5);
     await until(linked, () => /4\.6k|5,500|\$730/.test(document.querySelector('.dw[data-widget-id="K1"]').innerText));
     R.ok('4. a link\'s filters are applied', true);
+    R.eq(await linked.evaluate(() => new URLSearchParams(location.search).get('f.region')), 'North', 'and stay in the address');
     await linked.close();
     const gone = await suite.open(CANVAS + '&board=33333333-3333-4333-8333-333333333333', TABLES(), opts());
     await until(gone, () => /does not exist, or it is private/.test(document.getElementById('status').textContent));
