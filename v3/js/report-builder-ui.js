@@ -771,7 +771,7 @@
 
   function checkParams() {
     const sql = currentSql() || '';
-    const { errors, warnings } = RB.validateParameters(sql, cfg.parameters);
+    const { errors, warnings } = RB.validateParameters(sql, cfg.parameters, savedMeasureInputs());
     el('paramWarn').innerHTML = errors.map((m) => `<div class="rb-warn rb-warn--bad">${esc(m)}</div>`)
       .concat(warnings.map((m) => `<div class="rb-warn">${esc(m)}</div>`)).join('');
     return errors;
@@ -1052,10 +1052,22 @@
    * calculation knows what it produced, so it wins.
    */
   function currentMetadata(rows) {
-    if (!source) return null;
-    const md = RB.metadataFromCatalog(source, null, rows) || {};
-    Object.assign(md, RB.metadataForMeasures(source, cfg.summarise ? cfg.measures : []));
+    // Measures are written on a dashboard and kept on the report. Saving
+    // the report's columns again must not drop them.
+    const md = {};
+    for (const [k, v] of Object.entries(savedMeasures())) if (v.source === 'measure') md[k] = v;
+    if (source) {
+      Object.assign(md, RB.metadataFromCatalog(source, null, rows));
+      Object.assign(md, RB.metadataForMeasures(source, cfg.summarise ? cfg.measures : []));
+    }
     return Object.keys(md).length ? md : null;
+  }
+
+  function savedMeasures() {
+    return window.SiloMetrics.measuresFor({ report_columns_metadata: editing && editing.metadata });
+  }
+  function savedMeasureInputs() {
+    return window.SiloMetrics.measureInputs({ visual_type: 'table', report_columns_metadata: editing && editing.metadata });
   }
 
   // ── Editing an existing report ───────────────────────────────────────
@@ -1106,6 +1118,7 @@
     editing = {
       id, source: rep.source, createdBy: rep.created_by, canWrite, usage,
       queryCount: queries.length,
+      metadata: rep.columns_metadata || null,
       // What this report declared when it was opened. The parameter-removal
       // warning needs the BEFORE picture; cfg.parameters is the after.
       declaredKeys: cfg.parameters.map((d) => d.key).filter(Boolean),

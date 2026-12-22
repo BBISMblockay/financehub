@@ -155,6 +155,9 @@
     const list = rows || [];
     if (!list.length) return { value: null, note: 'no rows' };
 
+    const measure = measureOf(list, field);
+    if (measure && !PICKS_A_ROW.has(requested)) return aggregateMeasure(list, field, measure);
+
     const nums = list.map((r) => num(r[field])).filter((n) => n !== null);
     if (!nums.length) return { value: null, note: 'no numeric values' };
 
@@ -223,6 +226,190 @@
       return { value: nums.reduce((a, b) => a + b, 0), method: 'sum' };
     }
     return { value: null, refused: true, note: `${semantic} values do not add up` };
+  }
+
+  // ── Calculated measures ──────────────────────────────────────────────
+  /* A measure is a formula saved on the report beside its other column
+     facts: columns_metadata[key] = { semantic, label, formula }. It is a
+     column like any other to a chart, a table or a KPI, with one difference
+     that matters: a group's value is the formula worked out over the
+     group's rows, never the sum of its rows' values. Gross margin % by
+     month and its total both divide the right two sums.
+
+     The definitions travel ON the rows, under a symbol no caller lists or
+     prints, because every roll-up already receives rows and nothing else in
+     common. Copying a row keeps it. */
+  const MODEL = Symbol('silo.measures');
+  const modelOf = (rows) => (rows && rows[0] && rows[0][MODEL]) || null;
+  const measureOf = (rows, field) => { const m = modelOf(rows); return m ? m.defs.get(field) || null : null; };
+  const isMeasure = (rows, field) => !!measureOf(rows, field);
+
+  /** Every formula saved for a widget: its report's, then its own. */
+  function measuresFor(widget) {
+    const out = {};
+    const add = (from) => {
+      for (const [k, v] of Object.entries(from || {})) {
+        if (v && typeof v === 'object' && typeof v.formula === 'string') out[k] = v;
+      }
+    };
+    if (!widget) return out;
+    add(widget.report_columns_metadata);
+    add((widget.visual_config || {}).local_measures);
+    return out;
+  }
+
+  /** The typed inputs a widget's drawn measures read, however deep. */
+  function measureInputs(widget) {
+    const defs = measuresFor(widget);
+    const keys = Object.keys(defs);
+    if (!keys.length) return [];
+    const { local_measures: _own, local_parameters: _in, field_semantics: _sem, ...cfg } = widget.visual_config || {};
+    const drawn = new Set();
+    const read = (v) => {
+      if (typeof v === 'string') drawn.add(v);
+      else if (v && typeof v === 'object') Object.values(v).forEach(read);
+    };
+    read(cfg);
+    const everything = widget.visual_type === 'table' && !(Array.isArray(cfg.columns) && cfg.columns.length);
+    const queue = keys.filter((k) => everything || drawn.has(k));
+    const seen = new Set();
+    const inputs = new Set();
+    while (queue.length) {
+      const k = queue.pop();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const f = global.SiloFormula.parse(defs[k].formula);
+      if (f.error) continue;
+      f.inputs.forEach((i) => inputs.add(i));
+      queue.push(...f.names.map((n) => keyNamed(defs, n)).filter(Boolean));
+    }
+    return Array.from(inputs);
+  }
+
+  /** A measure can be named by its key or by the name a person gave it. */
+  function keyNamed(defs, name) {
+    if (Object.prototype.hasOwnProperty.call(defs, name)) return name;
+    const want = String(name).trim().toLowerCase();
+    return Object.keys(defs).find((k) => String(defs[k].label || '').trim().toLowerCase() === want) || null;
+  }
+
+  function envFor(model) {
+    if (!model.env) {
+      model.env = {
+        all: model.all, totals: new Map(),
+        input: (k) => { const v = model.inputs[k]; const n = v === '' || v === null || v === undefined ? NaN : Number(v); return Number.isFinite(n) ? n : null; },
+        roll: (rows, name, fn) => {
+          const key = model.columns.has(name) ? name : keyNamed(model.formulas, name);
+          const def = key && model.defs.get(key);
+          if (def && !model.columns.has(key)) return global.SiloFormula.evaluate(def.ast, rows, model.env);
+          const sem = model.semantics[name];
+          const res = aggregate(rows, name, sem, { aggregate: fn || 'sum' });
+          if (res.refused) model.note = res.note;
+          return res.value === undefined ? null : res.value;
+        },
+      };
+    }
+    return model.env;
+  }
+
+  function aggregateMeasure(rows, field, def) {
+    const model = modelOf(rows);
+    if (def.error) return { value: null, refused: true, note: def.error };
+    model.note = null;
+    const value = global.SiloFormula.evaluate(def.ast, rows, envFor(model));
+    if (value === null && model.note) return { value: null, refused: true, note: model.note };
+    return { value, method: 'calculated' };
+  }
+
+  /**
+   * Check a formula against what a report returns. `columns` is the result's
+   * own columns ({name, type}); `measures` the other saved formulas.
+   *
+   * @returns {{ast, names, inputs, addsUp, semantic}|{error}}
+   */
+  function checkFormula(formula, { key, columns, measures, semantics, inputs }) {
+    const F = global.SiloFormula;
+    const parsed = F.parse(formula);
+    if (parsed.error) return parsed;
+    const byName = new Map((columns || []).map((c) => [c.name, c]));
+    const defs = Object.assign({}, measures, key ? { [key]: { ...((measures || {})[key] || {}), formula } } : null);
+    // Names a filter reads may be text; names that are rolled up may not.
+    const rolled = new Set();
+    (function walk(n) {
+      if (!n || typeof n !== 'object') return;
+      if (n.k === 'name') rolled.add(n.v);
+      if (n.k === 'roll' && n.arg) { if (n.fn !== 'count') rolled.add(n.arg.v); return; }
+      [n.arg, n.l, n.r].concat(n.args || []).forEach(walk);
+    })(parsed.ast);
+    for (const n of parsed.names) {
+      const col = byName.get(n);
+      if (!col && !keyNamed(defs, n)) return { error: `Nothing here is called ${n}` };
+      if (col && rolled.has(n) && col.type !== 'number' && col.nonNull !== 0) return { error: `${n} is not a number` };
+    }
+    // sum( ) of a measure means that measure over the matching rows. The
+    // others would need a number per row, which a measure does not have.
+    let misused = null;
+    (function walk(n) {
+      if (!n || typeof n !== 'object') return;
+      if (n.k === 'roll' && n.arg && n.fn !== 'sum' && !byName.has(n.arg.v)) misused = n.arg.v;
+      [n.arg, n.l, n.r].concat(n.args || []).forEach(walk);
+    })(parsed.ast);
+    if (misused) return { error: `${misused} is a measure: use it on its own or inside sum( )` };
+    if (inputs) {
+      const missing = parsed.inputs.find((i) => !inputs.includes(i));
+      if (missing) return { error: `Add an input called ${missing}` };
+    }
+    // Follow measures through measures; meeting one again is a loop.
+    const visit = (k, path) => {
+      if (path.includes(k)) return true;
+      const f = F.parse(defs[k].formula);
+      return !f.error && f.names.some((n) => { const next = byName.has(n) ? null : keyNamed(defs, n); return next && visit(next, path.concat(k)); });
+    };
+    if (key && visit(key, [])) return { error: 'This measure refers back to itself' };
+    if (!key && parsed.names.some((n) => { const k = byName.has(n) ? null : keyNamed(defs, n); return k && visit(k, []); })) {
+      return { error: 'This measure refers back to itself' };
+    }
+
+    const sem = (n) => (semantics || {})[n];
+    const nameAddsUp = (n) => {
+      if (byName.has(n)) return !isRatio(n, sem(n));
+      const f = F.parse(defs[keyNamed(defs, n)].formula);
+      return !f.error && F.addsUp(f.ast, nameAddsUp);
+    };
+    const adds = F.addsUp(parsed.ast, nameAddsUp);
+    const firstOf = (names) => names.map((n) => (byName.has(n) ? sem(n) : (defs[keyNamed(defs, n)] || {}).semantic)).find(Boolean);
+    return { ...parsed, addsUp: adds, semantic: adds ? firstOf(Array.from(rolled)) || 'number' : 'number' };
+  }
+
+  /**
+   * The report's rows with every measure worked out as a column. Rows come
+   * back untouched when there is nothing to add, so a report without
+   * measures costs nothing.
+   */
+  function withMeasures(rows, formulas, { columns, semantics, inputs } = {}) {
+    if (!Array.isArray(rows) || !rows.length || !Object.keys(formulas || {}).length) return rows;
+    const cols = columns || Object.keys(rows[0]).map((name) => ({ name, type: 'number' }));
+    const own = new Set(cols.map((c) => c.name));
+    const model = { defs: new Map(), columns: own, formulas, semantics: semantics || {}, inputs: inputs || {}, env: null, note: null };
+    for (const key of Object.keys(formulas)) {
+      const check = checkFormula(formulas[key].formula, { key: own.has(key) ? undefined : key, columns: cols, measures: formulas, semantics });
+      // A report of several queries keeps its measures together, so one
+      // written for another query's columns is simply not this one's.
+      if (check.error && !own.has(key)) continue;
+      model.defs.set(key, check);
+    }
+    if (!model.defs.size) return rows;
+    const added = Array.from(model.defs.keys()).filter((k) => !own.has(k));
+    const out = rows.map((r) => Object.assign({}, r, { [MODEL]: model }));
+    model.all = out;
+    for (const r of out) for (const k of added) r[k] = aggregateMeasure([r], k, model.defs.get(k)).value;
+    return out;
+  }
+
+  /** Do this column's values add up across groups? */
+  function addsUp(rows, field, semantic) {
+    const m = measureOf(rows, field);
+    return m && !m.error ? m.addsUp : !isRatio(field, semantic);
   }
 
   /**
@@ -334,7 +521,8 @@
 
   global.SiloMetrics = {
     LABELS, RATIOS, SUMMABLE,
-    label, isRate, isRatio, ratioFor, aggregate, change,
+    label, isRate, isRatio, ratioFor, aggregate, change, addsUp,
+    withMeasures, measuresFor, measureInputs, checkFormula, isMeasure, keyNamed,
     inclusiveDays, priorPeriod, priorYear, canCompare,
     _num: num, _iso: iso, _parse: parse,
   };

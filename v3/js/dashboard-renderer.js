@@ -141,6 +141,7 @@
     // to gain a drag handle.
     let editable = !!options.editable;
     const onLayoutChange = options.onLayoutChange || function () {};
+    const onArrangementChange = options.onArrangementChange || function () {};
     const readerPresentation = options.readerPresentation === true;
     /** Called when a reader clicks a point or a dimension cell. The page
         turns it into a filter or a drill-through; the renderer has no
@@ -224,6 +225,9 @@
         columnOpts: { breakpoints: [{ w: 700, c: 1 }], layout: 'list' },
       }, gridEl);
 
+      // Someone placed a tile by hand: from here on the board is read the way
+      // it was arranged, not re-flowed. Programmatic moves do not count.
+      grid.on('dragstop resizestop', () => { if (editable && grid.getColumn() === 12) setArrangement('custom'); });
       grid.on('change', () => { if (editable) onLayoutChange(); });
       // A thumbnail whose URL stopped resolving (Meta's signed image links
       // expire days after a sync) becomes the same placeholder as a row that
@@ -319,7 +323,7 @@
       for (const w of widgets) {
         if (w.visual_type === 'section' || w.visual_type === 'answer') continue;
         if (!w.query_sql) continue;
-        const tokens = window.SiloReportParams.tokensIn(w.query_sql);
+        const tokens = window.SiloReportParams.widgetTokens(w);
         (tokens.includes(key) ? supported : unsupported).push(w.id);
       }
       return { supported, unsupported };
@@ -329,7 +333,7 @@
     function widgetParamKeys(id) {
       const w = widgets.find((x) => x.id === id);
       if (!w || !w.query_sql) return [];
-      return window.SiloReportParams.tokensIn(w.query_sql);
+      return window.SiloReportParams.widgetTokens(w);
     }
 
     /**
@@ -350,7 +354,7 @@
       if (!changed.size) return Promise.resolve();
       const affected = widgets.filter((w) => {
         if (!w.query_sql) return false;
-        return window.SiloReportParams.tokensIn(w.query_sql).some((k) => changed.has(k));
+        return window.SiloReportParams.widgetTokens(w).some((k) => changed.has(k));
       });
       return Promise.all(affected.map(loadWidget));
     }
@@ -511,6 +515,24 @@
       });
     }
 
+    /** A tile's rows with its report's calculated measures worked out. */
+    const measuredRows = new WeakMap();
+    function measured(widget, rows) {
+      const formulas = window.SiloMetrics.measuresFor(widget);
+      if (!rows.length || !Object.keys(formulas).length) return rows;
+      const P = window.SiloReportParams;
+      const inputs = {};
+      for (const d of P.declarationsOf(widget)) inputs[d.key] = P.effectiveValue(d, paramValues);
+      const semantics = semanticsFor(widget, rows);
+      const key = JSON.stringify([formulas, inputs, semantics]);
+      const kept = measuredRows.get(rows);
+      if (kept && kept.key === key) return kept.rows;
+      const out = window.SiloMetrics.withMeasures(rows, formulas, {
+        columns: window.SiloChart.profileColumns(rows), semantics, inputs });
+      measuredRows.set(rows, { key, rows: out });
+      return out;
+    }
+
     // ── Rendering one tile ─────────────────────────────────────────────
     function renderBody(widget, state) {
       const el = tileEl(widget.id);
@@ -570,7 +592,7 @@
         return;
       }
 
-      const rows = state.rows || [];
+      const rows = measured(widget, state.rows || []);
       const cfg = widget.visual_config || {};
 
       if (widget.visual_type === 'section') {
@@ -696,40 +718,51 @@
             </div>`;
           return;
         }
-        // A bridge is its SEQUENCE: sorting a waterfall by size destroys
-        // the one thing it is for, so the query's own order is forced here
-        // rather than left to a config that defaults to 'desc'.
-        const drawCfg = widget.visual_type === 'waterfall'
-          ? Object.assign({}, cfg, { sort: 'none' }) : cfg;
-        const shaped = window.SiloChart.shape(rows, drawCfg, semantics);
+        const { cfg: drawCfg, shaped } = window.SiloChart.shapeFor(widget.visual_type, rows, cfg, semantics);
         if (!shaped) {
           body.innerHTML = `<div class="dw-empty">This visual needs a dimension and a measure. ${editable ? 'Open the type badge to pick them.' : ''}</div>`;
           return;
         }
-        body.innerHTML = '<div class="dw-chart" data-role="chart"></div>';
-        const host = body.querySelector('[data-role="chart"]');
-        const chart = echarts.init(host, null, { renderer: 'canvas' });
-        // Shorter, human-facing labels only. Series IDs, units, data,
-        // drill dimensions and the stored visual_config remain untouched.
-        const chartCfg = readerPresentation
-          ? Object.assign({}, drawCfg, { readerSeriesLabels: widget.report_columns_metadata || {} })
-          : drawCfg;
-        const option = window.SiloChart.optionFor(widget.visual_type, shaped, chartCfg);
-        chart.setOption(option, true);
-        // Click-to-filter and drill-through both start here: a click on a
-        // point hands the page the dimension VALUE it was drawn from. The
-        // page decides what that means -- neither is a chart concern.
-        chart.on('click', (p) => {
-          // pointForClick undoes the horizontal chart's reversal, which the
-          // raw dataIndex does not: on a ranked bar the drawn index 0 is the
-          // LAST of shaped.points. It returns null where the click was not
-          // on a row of the result (a donut's "Other" slice), and the page
-          // is told nothing rather than filtered by a row that is not there.
-          const value = window.SiloChart.pointForClick(shaped, option, p);
-          if (value === null || value === undefined) return;
-          onPointClick(widget, { field: shaped.xField, value });
-        });
-        charts.set(widget.id, chart);
+        drawCfg.fieldLabels = widget.report_columns_metadata || {};
+        const split = window.SiloChart.splitPanels(widget.visual_type, rows, drawCfg, semantics);
+        if (split) {
+          renderSplit(widget, body, split);
+        } else {
+          body.innerHTML = window.SiloChart.keyHtml(widget.visual_type, shaped, drawCfg)
+            + '<div class="dw-chart" data-role="chart"></div>';
+          body.classList.toggle('has-key', !!body.querySelector('.dw-key'));
+          const host = body.querySelector('[data-role="chart"]');
+          const chart = echarts.init(host, null, { renderer: 'canvas' });
+          // Shorter, human-facing labels only. Series IDs, units, data,
+          // drill dimensions and the stored visual_config remain untouched.
+          const chartCfg = readerPresentation
+            ? Object.assign({}, drawCfg, { readerSeriesLabels: widget.report_columns_metadata || {} })
+            : drawCfg;
+          // Which names fit in a treemap, and how big a bubble may be, depend
+          // on the tile's own size, so those two are drawn again on a resize.
+          const sized = ['treemap', 'bubble'].includes(widget.visual_type);
+          const build = () => window.SiloChart.optionFor(widget.visual_type, shaped,
+            Object.assign({}, chartCfg, { hostWidth: host.clientWidth, hostHeight: host.clientHeight }));
+          const option = build();
+          chart.setOption(option, true);
+          // Click-to-filter and drill-through both start here: a click on a
+          // point hands the page the dimension VALUE it was drawn from. The
+          // page decides what that means -- neither is a chart concern.
+          chart.on('click', (p) => {
+            // pointForClick undoes the horizontal chart's reversal, which the
+            // raw dataIndex does not: on a ranked bar the drawn index 0 is the
+            // LAST of shaped.points. It returns null where the click was not
+            // on a row of the result (a donut's "Other" slice), and the page
+            // is told nothing rather than filtered by a row that is not there.
+            const value = window.SiloChart.pointForClick(shaped, option, p);
+            if (value === null || value === undefined) return;
+            onPointClick(widget, { field: shaped.xField, value });
+          });
+          charts.set(widget.id, sized ? {
+            resize: () => { chart.resize(); chart.setOption(build(), true); },
+            dispose: () => chart.dispose(),
+          } : chart);
+        }
         // Say what the chart is actually showing. Grouping is invisible
         // otherwise: "top 10 of 46" reads very differently once you know
         // those 46 were rolled up from 1,204 rows.
@@ -742,6 +775,8 @@
         // mis-weighted number that does not admit it is mis-weighted is the
         // thing the metric layer exists to prevent.
         if (shaped.ratioNote) parts.push(shaped.ratioNote);
+        if (shaped.notDrawn) parts.push(`${shaped.notDrawn} not drawn: ${widget.visual_type === 'treemap' ? 'zero or below' : 'no value'}`);
+        if (split && split.count > split.panels.length) parts.push(`${split.panels.length} of ${split.count} charts`);
         foot.textContent = parts.join(' · ');
       }
 
@@ -941,6 +976,31 @@
       renderBody(widget, { rows: page.rows });
     }
 
+    /** Small charts side by side. One entry in `charts`, however many panels. */
+    function renderSplit(widget, body, split) {
+      body.innerHTML = `<div class="dw-split">${split.panels.map((p) => `
+          <div class="dw-split-panel">
+            <div class="dw-split-title" title="${esc(p.title)}">${esc(p.title)}</div>
+            <div class="dw-split-peak">${p.peak === null ? '' : `peak ${esc(window.SiloChart.compact(p.peak, p.semantic))}`}</div>
+            <div class="dw-split-chart" data-role="panel"></div>
+          </div>`).join('')}</div>`;
+      const drawn = Array.from(body.querySelectorAll('[data-role="panel"]')).map((host, i) => {
+        const chart = echarts.init(host, null, { renderer: 'canvas' });
+        chart.setOption(window.SiloChart.panelOption(widget.visual_type, split.panels[i]), true);
+        chart.on('click', (p) => {
+          const point = split.shaped.points[p.dataIndex];
+          if (point && point.label !== null && point.label !== undefined) {
+            onPointClick(widget, { field: split.shaped.xField, value: point.label });
+          }
+        });
+        return chart;
+      });
+      charts.set(widget.id, {
+        resize: () => drawn.forEach((c) => c.resize()),
+        dispose: () => drawn.forEach((c) => c.dispose()),
+      });
+    }
+
     // ── Public surface ─────────────────────────────────────────────────
     /**
      * Minimum tile height, in grid rows.
@@ -975,6 +1035,9 @@
       waterfall: { minW: 4, minH: 3, w: 8, h: 4 },
       combo: { minW: 4, minH: 3, w: 8, h: 4 },
       answer: { minW: 3, minH: 3, w: 6, h: 5 },
+      bubble: { minW: 4, minH: 3, w: 8, h: 5 },
+      treemap: { minW: 3, minH: 3, w: 6, h: 5 },
+      range: { minW: 3, minH: 3, w: 6, h: 4 },
     };
     const sizeFor = (type) => SIZE[type] || SIZE._default;
     const minWidthFor = (w) => sizeFor(w && w.visual_type).minW;
@@ -985,6 +1048,7 @@
       if (resizeObserver) resizeObserver.disconnect();
       grid.removeAll();
       widgets = (next || []).slice().sort((a, b) => (a.sort_order || 0) - (b.sort_order || 0));
+      markArranged();
 
       /* DOM order is READING order -- top to bottom, then left to right --
          not sort_order. On the desktop it makes no difference: every item
@@ -1200,6 +1264,40 @@
 
     function getWidgets() { return widgets; }
 
+    // ── Arrangement ────────────────────────────────────────────────────
+    /**
+     * null for a board nobody has arranged: reading it re-flows the tiles
+     * into halves and full rows. Once arranged ('lead', 'grid', 'story' or
+     * 'custom') it reads at the sizes it was given. Kept on each tile's
+     * visual_config, which copying a board already carries across.
+     */
+    function arrangement() {
+      const w = widgets.find((x) => (x.visual_config || {}).arranged);
+      return w ? w.visual_config.arranged : null;
+    }
+
+    function setArrangement(kind) {
+      for (const w of widgets) {
+        const cfg = Object.assign({}, w.visual_config || {});
+        if (kind) cfg.arranged = kind; else delete cfg.arranged;
+        w.visual_config = cfg;
+      }
+      markArranged();
+      onArrangementChange(kind || null);
+    }
+
+    function markArranged() { gridEl.classList.toggle('is-arranged', !!arrangement()); }
+
+    /** Put every tile at the given geometry. Redrawn from cache, no queries. */
+    function applyArrangement(kind, geometry) {
+      for (const w of widgets) {
+        const geo = geometry.get(String(w.id));
+        if (geo) w.layout = Object.assign({}, geo);
+      }
+      setArrangement(kind);
+      return setWidgets(widgets);
+    }
+
     // ── Table interaction ──────────────────────────────────────────────
     /**
      * Search / sort a table WITHOUT touching its config.
@@ -1247,7 +1345,7 @@
       const w = widgets.find((x) => x.id === id);
       if (!w) return null;
       const page = pageState.get(id);
-      const rows = page ? page.rows : (rowsFor(id) || []);
+      const rows = page ? measured(w, page.rows) : (rowsFor(id) || []);
       if (!rows.length) return null;
       const view = getTableView(id);
       const csv = window.SiloChart.tableCsv(rows, w.visual_config || {}, semanticsFor(w, rows), {
@@ -1420,7 +1518,7 @@
       const r = resolveSql(w);
       if (!r.sql) return null;
       const entry = dataCache.get(r.sql);
-      return entry && entry.rows ? entry.rows : null;
+      return entry && entry.rows ? measured(w, entry.rows) : null;
     }
 
     function updateWidget(id, patch) {
@@ -1439,6 +1537,7 @@
 
     return {
       setWidgets, addWidget, removeWidget, rerenderWidget, refresh, refreshWidget, loadMoreWidget,
+      arrangement, applyArrangement,
       layout, getWidgets, updateWidget, retheme, rowsFor, setEditable, semanticsFor,
       parameterDeclarations, getParamValues, setParamValues, resolveSql,
       ensureParamDefaults, participationFor, widgetParamKeys,

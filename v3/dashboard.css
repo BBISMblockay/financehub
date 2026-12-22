@@ -126,6 +126,45 @@
 
 .dw-body { flex: 1; min-height: 0; overflow: auto; padding: 6px 12px 10px; }
 .dw-chart { width: 100%; height: 100%; min-height: 90px; }
+.dw-body.has-key { display: flex; flex-direction: column; }
+.dw-body.has-key .dw-chart { flex: 1; min-height: 90px; }
+
+/* What a chart's marks mean, where the marks need saying. */
+.dw-key { display: flex; flex-wrap: wrap; gap: 4px 14px; padding-bottom: 6px; font-size: 11px; color: var(--bcn-ink-2); flex-shrink: 0; }
+.dw-key span { display: inline-flex; align-items: center; gap: 6px; }
+.dw-key i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; }
+.dw-key i.dw-key-dot { border-radius: 50%; }
+.dw-key i.dw-key-tick { width: 3px; height: 13px; border-radius: 0; }
+
+/* Small charts side by side */
+.dw-split { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); grid-auto-rows: minmax(130px, 1fr); gap: 12px 20px; height: 100%; }
+.dw-split-panel { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.dw-split-title { font-size: 12px; font-weight: 700; color: var(--bcn-ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.dw-split-peak { font-size: 11px; color: var(--bcn-ink-3); min-height: 15px; }
+.dw-split-chart { flex: 1; min-height: 70px; min-width: 0; }
+
+/* Measures, written in the inspector */
+.v3-measure { display: flex; flex-direction: column; gap: 2px; width: 100%; padding: 7px 9px; margin-bottom: 5px; font: inherit; text-align: left; border: 1px solid var(--bcn-border); border-radius: 8px; background: var(--bcn-surface); color: var(--bcn-ink); cursor: pointer; }
+.v3-measure:hover { border-color: var(--bcn-accent-border); }
+.v3-measure b { font-size: 12px; }
+.v3-measure code { font-family: var(--bcn-mono); font-size: 11px; color: var(--bcn-ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.v3-measure-editor { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--bcn-accent-border); border-radius: 10px; }
+.v3-measure-editor textarea.bcn-field { width: 100%; height: auto; min-height: 66px; padding: 8px; resize: vertical; font-size: 12px; line-height: 1.5; }
+.v3-measure-value { font-family: var(--bcn-mono); font-variant-numeric: tabular-nums; font-size: 20px; font-weight: 600; color: var(--bcn-ink); }
+.v3-measure-input { display: grid; grid-template-columns: minmax(0, 1fr) 84px auto; gap: 5px; align-items: center; }
+.v3-measure-input .bcn-field { min-width: 0; width: 100%; }
+.v3-measure-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.v3-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+.v3-chip { font: inherit; font-size: 11px; font-weight: 600; padding: 3px 8px; border: 1px solid var(--bcn-border); border-radius: 999px; background: var(--bcn-surface); color: var(--bcn-ink-2); cursor: pointer; }
+.v3-chip:hover { border-color: var(--bcn-accent-border); color: var(--bcn-accent); }
+
+.v3-rule-add .bcn-field[hidden] { display: none; }
+
+/* Bars inside table cells */
+.dw-cell-bar { display: block; height: 4px; margin: 3px 0 1px auto; min-width: 2px; border-radius: 2px; background: var(--bcn-accent); opacity: .75; }
+.dw-cell-bar--neg, .dw-rule--neg .dw-cell-bar { background: var(--bcn-neg); }
+.dw-rule--pos .dw-cell-bar { background: var(--bcn-pos); }
+.dw-rule--warn .dw-cell-bar { background: var(--bcn-warn); }
 
 .dw-foot:not(:empty) {
   flex-shrink: 0; padding: 5px 14px 7px;
@@ -208,13 +247,15 @@
 .v3-inspector-head h3 { margin: 0; font-size: 13px; font-weight: 700; }
 .v3-inspector-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px; display: flex; flex-direction: column; gap: 14px; }
 
-.v3-visual-opts { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
+.v3-visual-opts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
 .v3-visual-opt {
   position: relative;
-  display: flex; flex-direction: column; gap: 1px; cursor: pointer;
-  padding: 7px 9px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius);
+  display: flex; flex-direction: column; align-items: center; gap: 5px; cursor: pointer;
+  padding: 9px 6px 7px; border: 1px solid var(--bcn-border); border-radius: var(--bcn-radius);
   background: var(--bcn-surface);
 }
+.v3-visual-opt svg { width: 46px; height: 28px; fill: var(--bcn-ink-3); }
+.v3-visual-opt.is-active svg { fill: var(--bcn-accent); }
 /* The radio itself is visually hidden, so the keyboard focus ring has to be
    drawn on the label or tabbing through the visual picker shows nothing. */
 .v3-visual-opt:focus-within { outline: 2px solid var(--bcn-accent); outline-offset: 1px; }
@@ -222,7 +263,10 @@
 .v3-visual-opt.is-active { border-color: var(--bcn-accent-border); background: var(--bcn-accent-soft); }
 .v3-visual-opt input { position: absolute; opacity: 0; pointer-events: none; }
 .v3-visual-label { font-size: 12px; font-weight: 700; color: var(--bcn-ink); }
-.v3-visual-hint { font-size: 10px; color: var(--bcn-ink-3); line-height: 1.3; }
+.v3-layout-btn { display: inline-flex; align-items: center; gap: 6px; }
+.v3-layout-btn svg { width: 18px; height: 13px; fill: currentColor; }
+.v3-layout-btn[aria-pressed="true"] { background: var(--bcn-surface); color: var(--bcn-accent); }
+.v3-area-row { display: grid; grid-template-columns: minmax(0, 1fr) 76px 76px; gap: 6px; align-items: center; margin-top: 6px; font-size: 11.5px; color: var(--bcn-ink-2); }
 
 .v3-insp-source {
   padding: 9px 10px; border: 1px solid var(--bcn-border);
@@ -388,7 +432,6 @@
 
 @media (max-width: 720px) {
   .v3-canvas { padding: 4px 8px 60px; }
-  .v3-visual-opts { grid-template-columns: 1fr; }
 }
 
 /* ==========================================================================
@@ -1674,7 +1717,8 @@ body[data-density="compact"] .v3-canvas { padding-top: 4px; }
 .is-report-layout .dw-title { font-size: 17px; white-space: normal; }
 .is-report-layout .dw-sub { font-size: 11px; white-space: normal; }
 .is-report-layout .dw-body { padding: 12px 22px 22px; overflow: visible; flex: none; }
-.is-report-layout .dw-chart { height: 340px; min-height: 340px; }
+.is-report-layout .dw-chart { height: 340px; min-height: 340px; flex: none; }
+.is-report-layout .dw-split { height: auto; grid-auto-rows: 180px; }
 .is-report-layout .dw-kpi { min-height: 145px; }
 .is-report-layout .dw-kpi-value { font-size: clamp(26px, 3vw, 42px); }
 .is-report-layout .dw-kpi-delta { flex-wrap: wrap; gap: 8px; }
@@ -1886,24 +1930,28 @@ body.is-report-view, .is-report-view .silo-app, .is-report-view .silo-main { hei
     min-width: 0; padding: 15px var(--reader-gutter) 28px;
   }
 
-  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid:not([hidden]) {
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid:not(.is-arranged):not([hidden]) {
     display: grid; grid-template-columns: repeat(12, minmax(0, 1fr)); gap: 12px;
     height: auto !important; min-height: 0 !important; align-items: stretch;
   }
-  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > .grid-stack-item {
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid:not(.is-arranged) > .grid-stack-item {
     grid-column: span 6; position: relative !important; inset: auto !important;
     width: auto !important; height: auto !important; transform: none !important; min-width: 0 !important;
     min-height: 0 !important;
   }
-  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > .grid-stack-item[hidden] { display: none !important; }
-  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > :is(
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid:not(.is-arranged) > .grid-stack-item[hidden] { display: none !important; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid:not(.is-arranged) > :is(
     [gs-w="7"], [gs-w="8"], [gs-w="9"], [gs-w="10"], [gs-w="11"], [gs-w="12"],
     [data-reader-kind="section"], [data-reader-kind="table"], [data-reader-kind="matrix"], [data-reader-kind="answer"]
   ) { grid-column: 1 / -1; }
-  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > [data-reader-kind="kpi"] { grid-column: span 3; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid:not(.is-arranged) > [data-reader-kind="kpi"] { grid-column: span 3; }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > .grid-stack-item > .grid-stack-item-content {
-    position: relative !important; inset: auto !important; height: 100% !important;
     min-width: 0; border: 1px solid var(--reader-divider); border-radius: 9px; box-shadow: none;
+  }
+  /* A board someone arranged is read where they put things: GridStack's own
+     positions stand, and only an unarranged board is re-flowed here. */
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid:not(.is-arranged) > .grid-stack-item > .grid-stack-item-content {
+    position: relative !important; inset: auto !important; height: 100% !important;
   }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > [data-reader-kind="section"] > .grid-stack-item-content {
     border: 0; background: transparent;
@@ -1922,7 +1970,7 @@ body.is-report-view, .is-report-view .silo-app, .is-report-view .silo-main { hei
     font-family: var(--bcn-font); font-size: 11px; white-space: normal; overflow-wrap: anywhere;
   }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-body { padding: 8px 14px 12px; }
-  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-chart {
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid:not(.is-arranged) .dw-chart {
     height: clamp(240px, 23vw, 345px); min-height: 240px;
   }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > [data-reader-kind="kpi"] > .grid-stack-item-content {
@@ -1939,6 +1987,15 @@ body.is-report-view, .is-report-view .silo-app, .is-report-view .silo-main { hei
     height: auto; min-width: 0; display: flex; flex-flow: row wrap;
     align-items: baseline; justify-content: space-between; gap: 4px 8px; padding: 0;
   }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid.is-arranged > [data-reader-kind="kpi"] > .grid-stack-item-content {
+    border-width: 1px; border-radius: 9px; background: var(--bcn-surface);
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid.is-arranged .dw-kpi {
+    height: 100%; flex-flow: column nowrap; align-items: flex-start; justify-content: center;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid.is-arranged .dw-kpi-label { flex: none; order: 2; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid.is-arranged .dw-kpi-delta { flex: none; order: 3; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid.is-arranged .dw-kpi-value { font-size: clamp(20px, 2.1vw, 30px); }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-kpi-label {
     flex: 1 1 6ch; overflow: visible; white-space: normal; overflow-wrap: anywhere;
   }
@@ -1954,8 +2011,9 @@ body.is-report-view, .is-report-view .silo-app, .is-report-view .silo-main { hei
     flex: 0 1 220px; height: 30px; font-size: 12px; border-radius: 6px;
   }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-csv { height: 30px; padding-inline: 10px; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid:not(.is-arranged) .dw-table-wrap { max-height: min(62vh, 680px); }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-table-wrap {
-    max-height: min(62vh, 680px); overflow: auto;
+    overflow: auto;
     border: 1px solid var(--reader-divider); border-radius: 7px;
   }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-table { font-size: 12px; border-collapse: separate; border-spacing: 0; }
@@ -1971,7 +2029,7 @@ body.is-report-view, .is-report-view .silo-app, .is-report-view .silo-main { hei
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid .dw-table th.is-sorted { color: var(--bcn-accent); }
 }
 @media screen and (max-width: 1050px) {
-  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > [data-reader-kind="kpi"] { grid-column: span 6; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid:not(.is-arranged) > [data-reader-kind="kpi"] { grid-column: span 6; }
 }
 @media screen and (max-width: 760px) {
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-header .bcn-header-actions { justify-content: flex-start; margin-inline-start: 0; }
@@ -1980,8 +2038,8 @@ body.is-report-view, .is-report-view .silo-app, .is-report-view .silo-main { hei
     grid-template-areas: "toggle actions" "chips chips" "fields fields"; row-gap: 5px;
   }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) .v3-slicer-actions { justify-content: flex-end; }
-  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > .grid-stack-item:not([data-reader-kind="kpi"]) { grid-column: 1 / -1; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid:not(.is-arranged) > .grid-stack-item:not([data-reader-kind="kpi"]) { grid-column: 1 / -1; }
 }
 @media screen and (max-width: 360px) {
-  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid > [data-reader-kind="kpi"] { grid-column: 1 / -1; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) #grid:not(.is-arranged) > [data-reader-kind="kpi"] { grid-column: 1 / -1; }
 }

@@ -157,7 +157,9 @@
       const vals = sample.map((r) => r[name]).filter((v) => v !== null && v !== undefined && v !== '');
       const distinct = new Set(sample.map((r) => String(r[name]))).size;
       let type = 'string';
-      if (!vals.length) type = 'string';
+      // A measure is a number even where no single row has a value for it.
+      if (global.SiloMetrics && global.SiloMetrics.isMeasure(rows, name)) type = 'number';
+      else if (!vals.length) type = 'string';
       // A jsonb column arrives as a real object or array. It is neither a
       // dimension nor a measure -- there is nothing to plot -- and calling
       // it a string is how it ended up rendered as "[object Object]".
@@ -327,6 +329,13 @@
     }
   }
 
+  /** One grid cell from the rows that fall in it. */
+  function cellValue(cellRows, field, agg) {
+    const M = global.SiloMetrics;
+    if (M && M.isMeasure(cellRows, field)) return M.aggregate(cellRows, field).value;
+    return aggregateValues(cellRows.map((r) => toNumber(r[field])).filter((n) => n !== null), agg);
+  }
+
   /**
    * Apply the widget's dimension/measure/aggregate/sort/limit to the raw
    * rows. Returns null when the config does not name usable fields --
@@ -386,6 +395,10 @@
     if (!xField || !fields.length) return null;
 
     const yField = fields[0];
+    // A bar's target is a reference mark, not a series, so it is aggregated
+    // exactly like the measure but never joins `series` (or the axis choice).
+    const targetField = has(cfg.target_field) && !fields.includes(cfg.target_field) ? cfg.target_field : null;
+    const wanted = targetField ? fields.concat(targetField) : fields;
     const semantic = semanticOf(yField, semantics, prof);
     const agg = AGGREGATES.includes(cfg.aggregate) ? cfg.aggregate : defaultAggregate(semantic);
 
@@ -395,7 +408,7 @@
     if (agg === 'none') {
       points = rows.map((r) => ({
         label: r[xField], row: r,
-        values: Object.fromEntries(fields.map((f) => [f, toNumber(r[f])])),
+        values: Object.fromEntries(wanted.map((f) => [f, toNumber(r[f])])),
       }));
     } else {
       // Map keyed on the STRING label, but the first row's original label is
@@ -405,10 +418,10 @@
       for (const r of rows) {
         const key = r[xField] === null || r[xField] === undefined ? '\u0000null' : String(r[xField]);
         if (!groups.has(key)) {
-          groups.set(key, { label: r[xField], rows: [], nums: Object.fromEntries(fields.map((f) => [f, []])) });
+          groups.set(key, { label: r[xField], rows: [], nums: Object.fromEntries(wanted.map((f) => [f, []])) });
         }
         const g = groups.get(key);
-        for (const f of fields) {
+        for (const f of wanted) {
           const n = toNumber(r[f]);
           if (n !== null) g.nums[f].push(n);
         }
@@ -420,11 +433,11 @@
          below for why a chart discloses where a KPI refuses. */
       const unpooled = new Set();
       points = Array.from(groups.values()).map((g) => ({
-        label: g.label, row: g.rows[0], rowCount: g.rows.length,
+        label: g.label, row: g.rows[0], rows: g.rows, rowCount: g.rows.length,
         // Each measure is aggregated with the aggregate that suits ITS OWN
         // semantic, not the widget's -- summing a ratio next to summing
         // dollars is how a ROAS column becomes 99 instead of 3.3.
-        values: Object.fromEntries(fields.map((f) => {
+        values: Object.fromEntries(wanted.map((f) => {
           const sem = semanticOf(f, semantics, prof);
           const perField = AGGREGATES.includes(cfg.aggregate) && fields.length === 1
             ? cfg.aggregate : defaultAggregate(sem);
@@ -438,9 +451,10 @@
              row as asked; only sum and avg -- the two that manufacture a
              new ratio -- are overridden. */
           const M = global.SiloMetrics;
-          if (M && M.isRatio(f, sem) && g.rows.length > 1) {
+          if (M && (M.isMeasure(g.rows, f) || (M.isRatio(f, sem) && g.rows.length > 1))) {
             const rolled = M.aggregate(g.rows, f, sem, { aggregate: perField });
             if (rolled.value !== null && rolled.value !== undefined) return [f, rolled.value];
+            if (!rolled.refused) return [f, null];
             /* No parts in the result, so it cannot be pooled. A KPI REFUSES
                here, because one headline number has nowhere to put a
                caveat. A chart is a shape over forty bars and blanking it
@@ -480,7 +494,9 @@
     let dropped = [];
     if (truncated) { dropped = points.slice(limit); points = points.slice(0, limit); }
     const remainder = dropped.length
-      ? Object.fromEntries(fields.map((f) => [f, dropped.reduce((a, p) => a + (p.values[f] ?? 0), 0)]))
+      ? Object.fromEntries(fields.map((f) => [f, global.SiloMetrics && global.SiloMetrics.isMeasure(rows, f)
+        ? global.SiloMetrics.aggregate(dropped.flatMap((p) => p.rows || [p.row]), f).value
+        : dropped.reduce((a, p) => a + (p.values[f] ?? 0), 0)]))
       : null;
 
     // Axis assignment. The first measure owns the left axis; a later one
@@ -504,6 +520,7 @@
 
     return {
       xField, yField, fields, points, series, truncated, totalRows,
+      target: targetField ? { field: targetField, semantic: semanticOf(targetField, semantics, prof) } : null,
       // Whether the CATEGORY is time, taken from the column's own profile
       // rather than guessed from a label. A bar chart over time stays
       // vertical and is never shaded as a ranking: time reads left to
@@ -699,6 +716,8 @@
       && !shaped.hasSecondAxis
       && endLabelsFit(shaped);
 
+    const target = targetFor(kind, shaped, cfg);
+
     const catAxis = {
       type: 'category',
       data: horizontal ? labels.slice().reverse() : labels,
@@ -734,11 +753,12 @@
         nameLocation: 'middle',
         nameGap: 38,
         // Four bands rather than ECharts' default five or six: a small
-        // tile with six labelled gridlines is mostly gridline.
-        splitNumber: 4,
+        // tile with six labelled gridlines is mostly gridline. Two where
+        // they run across a narrow tile and their labels would collide.
+        splitNumber: horizontal && cfg.hostWidth < NARROW ? 2 : 4,
         nameTextStyle: { color: t.ink3, fontSize: 10.5, fontFamily: SANS },
         axisLabel: {
-          color: t.ink3, fontSize: 10.5, fontFamily: MONO, margin: 10,
+          color: t.ink3, fontSize: 10.5, fontFamily: MONO, margin: 10, hideOverlap: true,
           formatter: (v) => compact(v, sem),
         },
         // Solid and very light, not dashed. A dashed grid draws attention
@@ -804,7 +824,7 @@
         // keeps its old meaning -- ask for them anywhere up to 24 points --
         // and an author can turn them off under the threshold too, which is
         // why this tests for `=== false` rather than falsiness.
-        label: (showValuesOnMarks(cfg, shaped, multi) ? {
+        label: (!target && showValuesOnMarks(cfg, shaped, multi) ? {
           show: true,
           position: horizontal ? 'right' : 'top',
           fontSize: 10,
@@ -872,6 +892,17 @@
     });
 
     const semanticByField = Object.fromEntries(shaped.series.map((sr) => [sr.field, sr.semantic]));
+    if (target) {
+      semanticByField[target.field] = target.semantic;
+      // One colour for the bars, so the only thing colour says is which side
+      // of the target a bar landed on.
+      const drawn = horizontal ? shaped.points.slice().reverse() : shaped.points;
+      series[0].colorBy = undefined;
+      series[0].data = drawn.map((p) => (targetMissed(p, target)
+        ? { value: p.value, itemStyle: { color: t.neg } } : p.value));
+      series[0].itemStyle = { ...series[0].itemStyle, color: t.palette[0] };
+      series.push(targetSeries(drawn, target, horizontal, t));
+    }
 
     return {
       ...baseOption(t),
@@ -890,8 +921,8 @@
           // Every series at that x, each formatted by its OWN semantic --
           // dollars as dollars and a ratio as a ratio, in one tooltip.
           return head + arr.map((p) => `<div style="display:flex;gap:8px;justify-content:space-between">
-              <span>${p.marker || ''}${multi ? esc(seriesLabel(p.seriesName)) : ''}</span>
-              <span style="font-weight:700">${esc(formatValue(p.value, semanticByField[p.seriesName] || shaped.semantic))}</span>
+              <span>${p.marker || ''}${multi || target ? esc(target ? columnLabel(p.seriesName, readerLabels) : seriesLabel(p.seriesName)) : ''}</span>
+              <span style="font-weight:700">${esc(formatValue(Array.isArray(p.value) ? p.value[1] : p.value, semanticByField[p.seriesName] || shaped.semantic))}</span>
             </div>`).join('');
         },
       },
@@ -915,6 +946,7 @@
         // so the longest bar's figure, the one the reader wants, is the one
         // that gets clipped on a narrow tile.
         right: directLabels ? END_LABEL_GUTTER
+          : (target && horizontal) ? VALUE_LABEL_GUTTER
           : (horizontal && showValuesOnMarks(cfg, shaped, multi)) ? VALUE_LABEL_GUTTER
             : (shaped.hasSecondAxis ? 12 : 14),
         top: (multi && !directLabels && cfg.legend !== 'off') ? 34 : 16,
@@ -1204,6 +1236,571 @@
     };
   }
 
+  // ── Bubble, treemap, range, small charts ─────────────────────────────
+
+  /**
+   * Do two measures belong on one axis? Money with money, quantities with
+   * quantities, and a rate only with a rate stored the same way.
+   */
+  function sameScale(a, b) {
+    const family = (s) => (s === 'count' || s === 'number' ? 'quantity' : s);
+    return family(a) === family(b);
+  }
+
+  /** Which column is across, up and size. `bubble_size: ''` means none was wanted. */
+  function bubbleFields(prof, cfg) {
+    const names = measuresOf(prof).map((c) => c.name);
+    const pick = (want, taken) => (names.includes(want) ? want : names.find((n) => !taken.includes(n)));
+    const x = pick(cfg.bubble_x, [cfg.bubble_y]);
+    const y = pick(cfg.bubble_y, [x]);
+    const size = cfg.bubble_size === '' ? null : (pick(cfg.bubble_size, [x, y]) || null);
+    return { x, y, size };
+  }
+
+  const RANGE_NAMES = {
+    from: /(^|_)(low|min|from|before|prior|previous|p10|p25)(_|$)/i,
+    to: /(^|_)(high|max|to|after|current|p75|p90)(_|$)/i,
+    mid: /(^|_)(typical|median|mid|avg|average|mean|p50)(_|$)/i,
+  };
+
+  /**
+   * The two ends (and, for a low-to-high range, the typical mark). Only
+   * columns that measure the same thing as `from` are eligible: dollars and
+   * units on one line would draw a gap that is not a quantity of anything.
+   */
+  function rangeFields(prof, cfg, semantics) {
+    const names = measuresOf(prof).map((c) => c.name);
+    const sem = (n) => semanticOf(n, semantics, prof);
+    const matching = (n) => names.filter((m) => m !== n && sameScale(sem(n), sem(m)));
+    const from = names.includes(cfg.range_from) ? cfg.range_from
+      : names.find((n) => RANGE_NAMES.from.test(n) && matching(n).length)
+        || names.find((n) => matching(n).length);
+    if (!from) return { from: null, to: null, mid: null, eligible: [] };
+    const eligible = matching(from);
+    const rest = (n) => n !== cfg.range_mid;
+    const to = eligible.includes(cfg.range_to) ? cfg.range_to
+      : eligible.find((n) => RANGE_NAMES.to.test(n)) || eligible.find((n) => rest(n) && !RANGE_NAMES.mid.test(n))
+        || eligible[0] || null;
+    const spare = eligible.filter((n) => n !== to);
+    const mid = cfg.range_mode === 'range' && cfg.range_mid !== ''
+      ? (spare.includes(cfg.range_mid) ? cfg.range_mid
+        : spare.find((n) => RANGE_NAMES.mid.test(n)) || spare[0] || null)
+      : null;
+    return { from, to, mid, eligible };
+  }
+
+  /**
+   * The config a visual is DRAWN from, which is not always the stored one.
+   * Fields a tile has not named are filled in from the result, and settings
+   * left behind by another visual are dropped rather than half-applied.
+   */
+  function drawConfig(visualType, rows, config, semantics) {
+    const cfg = Object.assign({}, config || {});
+    if (visualType !== 'bar') delete cfg.target_field;
+    // A bridge is its SEQUENCE: sorting a waterfall by size destroys the one
+    // thing it is for, so the query's own order is forced here.
+    if (visualType === 'waterfall') cfg.sort = 'none';
+    if (visualType === 'bubble') {
+      const f = bubbleFields(profileColumns(rows), cfg);
+      Object.assign(cfg, { bubble_x: f.x, bubble_y: f.y, bubble_size: f.size || '' });
+      // Size first: it is what a limit should keep, and it puts the small
+      // bubbles on top of the big ones.
+      cfg.measures = [f.size, f.x, f.y].filter(Boolean);
+      cfg.sort = 'desc';
+    }
+    if (visualType === 'range') {
+      const f = rangeFields(profileColumns(rows), cfg, semantics);
+      Object.assign(cfg, { range_from: f.from, range_to: f.to, range_mid: f.mid || '' });
+      cfg.measures = [f.mid, f.to, f.from].filter(Boolean);
+    }
+    return cfg;
+  }
+
+  /** The one entry point a caller needs: config settled, then shaped. */
+  function shapeFor(visualType, rows, config, semantics) {
+    const cfg = drawConfig(visualType, rows, config, semantics);
+    const shaped = visualType === 'treemap' ? treemapOf(rows, cfg, semantics) : shape(rows, cfg, semantics);
+    if (shaped && (visualType === 'bubble' || visualType === 'range')) {
+      const need = visualType === 'bubble' ? [cfg.bubble_x, cfg.bubble_y] : [cfg.range_from, cfg.range_to];
+      shaped.drawnOrder = shaped.points.map((p, i) => i).filter((i) => need.every((f) => shaped.points[i].values[f] !== null));
+      shaped.notDrawn = shaped.points.length - shaped.drawnOrder.length;
+    }
+    return { cfg, shaped };
+  }
+
+  const nameOf = (label) => (label === null || label === undefined || label === '' ? '—' : String(label));
+  const tipRow = (label, value) => `<div style="display:flex;gap:12px;justify-content:space-between">
+      <span>${esc(label)}</span><span style="font-weight:700">${esc(value)}</span></div>`;
+  const tipHead = (label) => `<div style="font-size:11px;opacity:.7">${esc(label)}</div>`;
+  const clip = (v, n) => (String(v).length > n ? String(v).slice(0, n - 1) + '…' : String(v));
+
+  /**
+   * Which side of each bubble its name goes on: the first that clears every
+   * bubble and every name already placed. Worked out on an estimate of the
+   * plot, which is close enough to keep a name off its neighbour.
+   */
+  function bubbleLabelSides(points, fx, fy, sizes, biggest, widest, cfg) {
+    const W = (cfg.hostWidth || 600) - 90;
+    const H = (cfg.hostHeight || 320) - 80;
+    const span = (f) => { const v = points.map((p) => p.values[f]); return [Math.min(0, ...v), Math.max(0, ...v) * 1.08 || 1]; };
+    const [x0, x1] = span(fx);
+    const [y0, y1] = span(fy);
+    const at = points.map((p, i) => ({
+      x: ((p.values[fx] - x0) / (x1 - x0)) * W, y: H - ((p.values[fy] - y0) / (y1 - y0)) * H,
+      r: (biggest > 0 ? Math.max(10, Math.sqrt(sizes[i] / biggest) * widest) : 13) / 2,
+    }));
+    const boxes = at.map((b) => [b.x - b.r, b.y - b.r, b.x + b.r, b.y + b.r]);
+    const hits = (a, b) => a[0] < b[2] && b[0] < a[2] && a[1] < b[3] && b[1] < a[3];
+    const placed = [];
+    return at.map((b, i) => {
+      const w = clip(nameOf(points[i].label), 26).length * 6.2;
+      const box = {
+        right: [b.x + b.r + 4, b.y - 7, b.x + b.r + 4 + w, b.y + 7],
+        left: [b.x - b.r - 4 - w, b.y - 7, b.x - b.r - 4, b.y + 7],
+        top: [b.x - w / 2, b.y - b.r - 18, b.x + w / 2, b.y - b.r - 4],
+        bottom: [b.x - w / 2, b.y + b.r + 4, b.x + w / 2, b.y + b.r + 18],
+      };
+      const pick = Object.keys(box).find((k) => box[k][0] > -10 && box[k][2] < W + 40
+        && !boxes.some((o, j) => j !== i && hits(box[k], o)) && !placed.some((o) => hits(box[k], o))) || 'right';
+      placed.push(box[pick]);
+      return pick;
+    });
+  }
+
+  /** Two measures as position, a third as area. */
+  function bubbleOption(shaped, t, config) {
+    const cfg = config || {};
+    const { bubble_x: fx, bubble_y: fy, bubble_size: fs } = cfg;
+    const labelOf = (f) => columnLabel(f, cfg.fieldLabels);
+    const sem = Object.fromEntries(shaped.series.map((sr) => [sr.field, sr.semantic]));
+    const drawn = shaped.drawnOrder;
+    const sizes = fs ? drawn.map((i) => Math.max(0, shaped.points[i].values[fs] || 0)) : [];
+    const biggest = Math.max(0, ...sizes);
+    const widest = (cfg.hostWidth || 600) < 500 ? 46 : 64;
+    const axis = (f, extra) => ({
+      type: 'value',
+      name: labelOf(f),
+      splitNumber: 4,
+      nameTextStyle: { color: t.ink3, fontSize: 11, fontFamily: SANS },
+      axisLabel: {
+        color: t.ink3, fontSize: 10.5, fontFamily: MONO, hideOverlap: true,
+        formatter: (v) => compact(v, sem[f]),
+      },
+      splitLine: { lineStyle: { color: t.gridline, width: 1 } },
+      axisLine: { show: false },
+      axisTick: { show: false },
+      ...extra,
+    });
+    const area = cfg.area || {};
+    const bound = (v, open) => (toNumber(v) === null ? open : toNumber(v));
+    const side = bubbleLabelSides(drawn.map((i) => shaped.points[i]), fx, fy, sizes, biggest, widest, cfg);
+    const hasArea = ['x_min', 'x_max', 'y_min', 'y_max'].some((k) => toNumber(area[k]) !== null);
+    return {
+      ...baseOption(t),
+      tooltip: {
+        ...baseOption(t).tooltip,
+        formatter: (p) => {
+          const pt = shaped.points[drawn[p.dataIndex]];
+          return pt ? tipHead(nameOf(pt.label))
+            + [fx, fy, fs].filter(Boolean).map((f) => tipRow(labelOf(f), formatValue(pt.values[f], sem[f]))).join('') : '';
+        },
+      },
+      grid: { left: 8, right: 28, top: 30, bottom: 28, containLabel: true },
+      xAxis: axis(fx, { nameLocation: 'middle', nameGap: 28 }),
+      yAxis: axis(fy, { nameTextStyle: { color: t.ink3, fontSize: 11, fontFamily: SANS, align: 'left' } }),
+      siloPointOrder: drawn,
+      series: [{
+        type: 'scatter',
+        data: drawn.map((i, at) => {
+          const p = shaped.points[i];
+          return { name: nameOf(p.label), value: [p.values[fx], p.values[fy]], label: { position: side[at] } };
+        }),
+        // Area, not width, carries the measure.
+        symbolSize: (_, p) => (biggest > 0 ? Math.max(10, Math.sqrt(sizes[p.dataIndex] / biggest) * widest) : 13),
+        itemStyle: { color: t.palette[0], opacity: 0.78, borderColor: t.surface, borderWidth: MARKS.ring },
+        emphasis: { itemStyle: { opacity: 1 } },
+        label: {
+          show: true, position: 'right', color: t.ink, fontSize: 11, fontFamily: SANS,
+          formatter: (p) => clip(p.name, 26),
+        },
+        labelLayout: { hideOverlap: true },
+        markArea: hasArea ? {
+          silent: true,
+          itemStyle: { color: t.ink, opacity: 0.06 },
+          label: { position: 'insideTopLeft', color: t.ink2, fontSize: 11, fontFamily: SANS },
+          data: [[
+            // An open side runs to the edge of the plot, not to the last point.
+            { name: area.label || '', coord: [bound(area.x_min, -Infinity), bound(area.y_min, -Infinity)] },
+            { coord: [bound(area.x_max, Infinity), bound(area.y_max, Infinity)] },
+          ]],
+        } : undefined,
+      }],
+    };
+  }
+
+  /**
+   * Leaves, optionally inside groups. Each group is shaped on its own rows,
+   * so one name under two groups stays two boxes. Past the limit the rest
+   * becomes an Other box in its own group: a part-of-whole chart that drops
+   * parts is no longer one.
+   */
+  function treemapOf(rows, cfg, semantics) {
+    const prof = profileColumns(rows);
+    const dims = dimensionsOf(prof);
+    const leafField = dims.some((d) => d.name === cfg.x_field) ? cfg.x_field : (dims[0] || {}).name;
+    const groupField = cfg.group_field !== leafField && dims.some((d) => d.name === cfg.group_field) ? cfg.group_field : null;
+    const measure = prof.some((c) => c.name === cfg.y_field) ? cfg.y_field : (measuresOf(prof)[0] || {}).name;
+    if (!leafField || !measure) return null;
+
+    const buckets = new Map();
+    for (const r of rows) {
+      const label = groupField ? nameOf(r[groupField]) : '';
+      if (!buckets.has(label)) buckets.set(label, []);
+      buckets.get(label).push(r);
+    }
+    const leafCfg = { x_field: leafField, y_field: measure, aggregate: cfg.aggregate, sort: 'desc', limit: 0 };
+    let first = null;
+    let notDrawn = 0;
+    const leaves = [];
+    for (const [group, sub] of buckets) {
+      const sh = shape(sub, leafCfg, semantics);
+      if (!sh) continue;
+      first = first || sh;
+      for (const p of sh.points) {
+        // A box has an area, and nothing at or below zero has one.
+        if (p.value > 0) leaves.push({ group, label: p.label, value: p.value });
+        else notDrawn += 1;
+      }
+    }
+    if (!first) return null;
+    leaves.sort((a, b) => b.value - a.value);
+    const limit = Number(cfg.limit) || 0;
+    const kept = limit > 0 ? leaves.slice(0, limit) : leaves;
+    const cut = limit > 0 ? leaves.slice(limit) : [];
+    const groups = new Map();
+    const into = (g) => {
+      if (!groups.has(g)) groups.set(g, { label: g, leaves: [], cut: [], value: 0 });
+      return groups.get(g);
+    };
+    for (const l of kept) { const g = into(l.group); g.leaves.push(l); g.value += l.value; }
+    for (const l of cut) { const g = into(l.group); g.cut.push(l); g.value += l.value; }
+    const ordered = Array.from(groups.values()).sort((a, b) => b.value - a.value);
+    return {
+      xField: leafField, yField: measure, groupField, groups: ordered,
+      points: kept, total: ordered.reduce((a, g) => a + g.value, 0),
+      truncated: cut.length > 0, totalRows: leaves.length, droppedCount: cut.length, notDrawn,
+      semantic: first.semantic, aggregate: first.aggregate,
+      aggregatedFrom: rows.length > leaves.length + notDrawn ? rows.length : 0,
+    };
+  }
+
+  function treemapOption(tree, t, config) {
+    const cfg = config || {};
+    const room = (v) => ((cfg.hostWidth || 600) * (cfg.hostHeight || 300) * v) / (tree.total || 1);
+    const share = (v) => `${((v / tree.total) * 100).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`;
+    // Past the palette a group is neutral, never a repeated hue: its name is
+    // printed above it either way.
+    const fillOf = (i) => t.palette[i] || t.other;
+    const leaf = (name, value, fill, click) => ({
+      name, value, siloClick: click, itemStyle: { color: fill }, label: { color: BCT.inkOn(fill) },
+    });
+    const boxes = (g, fill) => g.leaves.map((l) => leaf(nameOf(l.label), l.value, fill, l.label === undefined ? null : l.label))
+      .concat(g.cut.length ? [leaf(`Other (${g.cut.length})`, g.cut.reduce((a, l) => a + l.value, 0), t.other, null)] : []);
+    return {
+      ...baseOption(t),
+      tooltip: {
+        ...baseOption(t).tooltip,
+        formatter: (p) => (p.name ? tipHead(p.name) + tipRow(formatValue(p.value, tree.semantic), share(p.value)) : ''),
+      },
+      series: [{
+        type: 'treemap',
+        roam: false, nodeClick: false, breadcrumb: { show: false },
+        left: 0, right: 0, top: 0, bottom: 0,
+        label: {
+          fontSize: 12, fontWeight: 600, fontFamily: SANS, lineHeight: 17, overflow: 'truncate',
+          // A cropped name is worse than none; the tooltip has it.
+          formatter: (p) => (room(p.value) > p.name.length * 560 ? `${p.name}\n${compact(p.value, tree.semantic)}` : ''),
+        },
+        // The size test above is by area; a tall sliver passes it and still
+        // cannot hold its own name.
+        labelLayout: (p) => (p.text && p.rect
+          && Math.max(...String(p.text).split('\n').map((l) => l.length)) * 7 + 6 > p.rect.width ? { x: -9999 } : {}),
+        levels: tree.groupField ? [
+          { itemStyle: { borderWidth: 0, gapWidth: 4, borderColor: t.surface } },
+          {
+            itemStyle: { borderWidth: 0, gapWidth: MARKS.ring, borderColor: t.surface },
+            upperLabel: {
+              show: true, height: 22, color: t.ink, fontSize: 12, fontWeight: 700, fontFamily: SANS,
+              backgroundColor: t.surface,
+              formatter: (p) => (room(p.value) > 9000 ? `${p.name}  ${compact(p.value, tree.semantic)}` : p.name),
+            },
+          },
+          {},
+        ] : [{ itemStyle: { borderWidth: 0, gapWidth: MARKS.ring, borderColor: t.surface } }, {}],
+        data: tree.groupField
+          ? tree.groups.map((g, i) => ({
+            name: g.label, value: g.value, siloClick: null, itemStyle: { color: fillOf(i) }, children: boxes(g, fillOf(i)),
+          }))
+          : (tree.groups[0] ? boxes(tree.groups[0], t.palette[0]) : []),
+      }],
+    };
+  }
+
+  /** How far `to` moved from `from`: points for a rate, a percentage otherwise. */
+  function changeText(from, to, semantic) {
+    if (from === null || to === null) return '';
+    const sign = (v) => (v > 0 ? '+' : '');
+    if (semantic === 'percent' || semantic === 'fraction') {
+      const scale = semantic === 'fraction' || (Math.abs(from) <= 1 && Math.abs(to) <= 1) ? 100 : 1;
+      const d = Math.round((to - from) * scale * 10) / 10;
+      return `${sign(d)}${d}pp`;
+    }
+    // Nothing is a percentage of zero, and a change from a loss has no
+    // direction a reader could trust.
+    if (from <= 0) return '—';
+    const pct = Math.round((to / from - 1) * 100);
+    return `${sign(pct)}${pct}%`;
+  }
+
+  /** Two values on one line: a low-high range, a gap, or a before and after. */
+  function rangeOption(shaped, t, config) {
+    const cfg = config || {};
+    const { range_from: ff, range_to: ft, range_mid: fm } = cfg;
+    const mode = ['range', 'change'].includes(cfg.range_mode) ? cfg.range_mode : 'gap';
+    const labelOf = (f) => columnLabel(f, cfg.fieldLabels);
+    const semantic = (shaped.series.find((sr) => sr.field === ff) || {}).semantic;
+    const drawn = shaped.drawnOrder;
+    const pts = drawn.map((i) => shaped.points[i]);
+    const pale = BCT.sequential(3, t.dark)[0];
+    return {
+      ...baseOption(t),
+      tooltip: {
+        ...baseOption(t).tooltip,
+        formatter: (p) => {
+          const pt = pts[p.dataIndex];
+          if (!pt) return '';
+          return tipHead(nameOf(pt.label))
+            + [ff, fm, ft].filter(Boolean).map((f) => tipRow(labelOf(f), formatValue(pt.values[f], semantic))).join('')
+            + (mode === 'change' ? tipRow('Change', changeText(pt.values[ff], pt.values[ft], semantic)) : '');
+        },
+      },
+      grid: { left: 8, right: mode === 'change' ? 64 : 24, top: 10, bottom: 4, containLabel: true },
+      xAxis: {
+        type: 'value', splitNumber: cfg.hostWidth < NARROW ? 2 : 4,
+        axisLabel: { color: t.ink3, fontSize: 10.5, fontFamily: MONO, hideOverlap: true, formatter: (v) => compact(v, semantic) },
+        splitLine: { lineStyle: { color: t.gridline, width: 1 } },
+        axisLine: { show: false }, axisTick: { show: false },
+      },
+      yAxis: {
+        type: 'category', inverse: true, data: pts.map((p) => nameOf(p.label)),
+        axisLabel: { color: t.ink3, fontSize: 11, fontFamily: SANS, margin: 10, formatter: (v) => clip(v, 28) },
+        axisLine: { show: false }, axisTick: { show: false },
+      },
+      siloPointOrder: drawn,
+      series: [{
+        type: 'custom',
+        encode: { x: fm ? [1, 2, 3] : [1, 2], y: 0 },
+        data: pts.map((p, i) => [i, p.values[ff], p.values[ft]].concat(fm ? [p.values[fm]] : [])),
+        renderItem: (params, api) => {
+          const row = api.value(0);
+          const a = api.coord([api.value(1), row]);
+          const b = api.coord([api.value(2), row]);
+          const left = Math.min(a[0], b[0]);
+          const right = Math.max(a[0], b[0]);
+          const y = a[1];
+          const dot = (x, fill) => ({ type: 'circle', shape: { cx: x, cy: y, r: 6 }, style: { fill, stroke: t.surface, lineWidth: MARKS.ring } });
+          const children = mode === 'range'
+            ? [{ type: 'rect', shape: { x: left, y: y - 6, width: Math.max(3, right - left), height: 12, r: 6 }, style: { fill: pale } }]
+            : [{ type: 'rect', shape: { x: left, y: y - 1.5, width: right - left, height: 3 }, style: { fill: pale } },
+              dot(a[0], t.other), dot(b[0], t.palette[0])];
+          const mid = fm && pts[row] ? pts[row].values[fm] : null;
+          if (mid !== null && mid !== undefined) {
+            children.push({ type: 'rect', shape: { x: api.coord([mid, row])[0] - 1.5, y: y - 10, width: 3, height: 20 }, style: { fill: t.ink } });
+          }
+          if (mode === 'change') {
+            children.push({
+              type: 'text',
+              style: {
+                text: changeText(pts[row].values[ff], pts[row].values[ft], semantic),
+                x: right + 12, y, verticalAlign: 'middle', fill: t.ink, font: `600 11px ${MONO}`,
+              },
+            });
+          }
+          return { type: 'group', children };
+        },
+      }],
+    };
+  }
+
+  /**
+   * A bar's target, when this chart can honestly carry one: one measure, not
+   * stacked, and a target that measures the same thing the bar does.
+   */
+  function targetFor(kind, shaped, cfg) {
+    if (kind !== 'bar' || !shaped.target || shaped.series.length !== 1 || cfg.stacked) return null;
+    if (Array.isArray(cfg.line_measures) && cfg.line_measures.includes(shaped.yField)) return null;
+    if (!sameScale(shaped.semantic, shaped.target.semantic)) return null;
+    return { ...shaped.target, flag: ['above', 'none'].includes(cfg.target_flag) ? cfg.target_flag : 'below' };
+  }
+
+  function targetMissed(point, target) {
+    const goal = point.values[target.field];
+    if (goal === null || goal === undefined || point.value === null || target.flag === 'none') return false;
+    return target.flag === 'above' ? point.value > goal : point.value < goal;
+  }
+
+  function targetSeries(drawn, target, horizontal, t) {
+    const goals = drawn.map((p) => p.values[target.field]);
+    const ratios = drawn.length <= 24;
+    return {
+      name: target.field,
+      type: 'custom',
+      z: 5,
+      itemStyle: { color: t.ink },
+      encode: horizontal ? { x: 1, y: 0 } : { x: 0, y: 1 },
+      data: goals.map((g, i) => [i, g === undefined ? null : g]),
+      renderItem: (params, api) => {
+        const i = api.value(0);
+        const goal = goals[i];
+        if (goal === null || goal === undefined) return null;
+        const at = (v) => (horizontal ? api.coord([v, i]) : api.coord([i, v]));
+        const [x, y] = at(goal);
+        const half = Math.min(14, Math.abs(horizontal ? api.size([0, 1])[1] : api.size([1, 0])[0]) * 0.42);
+        const children = [{
+          type: 'rect',
+          shape: horizontal ? { x: x - 1.5, y: y - half, width: 3, height: half * 2 } : { x: x - half, y: y - 1.5, width: half * 2, height: 3 },
+          style: { fill: t.ink, stroke: t.surface, lineWidth: 1 },
+        }];
+        const v = drawn[i].value;
+        if (ratios && goal > 0 && v !== null) {
+          const [ex, ey] = at(Math.max(v, goal));
+          children.push({
+            type: 'text',
+            style: {
+              text: `${(v / goal).toFixed(1)}x`, fill: t.ink, font: `600 11px ${MONO}`,
+              ...(horizontal ? { x: ex + 9, y: ey, verticalAlign: 'middle' } : { x: ex, y: ey - 7, align: 'center', verticalAlign: 'bottom' }),
+            },
+          });
+        }
+        return { type: 'group', children };
+      },
+    };
+  }
+
+  /** What the marks mean, for the visuals whose marks need saying. */
+  function keyHtml(visualType, shaped, config) {
+    const cfg = config || {};
+    const t = theme();
+    const labelOf = (f) => columnLabel(f, cfg.fieldLabels);
+    const items = [];
+    if (visualType === 'range') {
+      if (cfg.range_mode === 'range') {
+        items.push([`${labelOf(cfg.range_from)} to ${labelOf(cfg.range_to)}`, BCT.sequential(3, t.dark)[0], 'block']);
+        if (cfg.range_mid) items.push([labelOf(cfg.range_mid), t.ink, 'tick']);
+      } else items.push([labelOf(cfg.range_from), t.other, 'dot'], [labelOf(cfg.range_to), t.palette[0], 'dot']);
+    }
+    const target = visualType === 'bar' && shaped ? targetFor('bar', shaped, cfg) : null;
+    if (target) {
+      items.push([labelOf(shaped.yField), t.palette[0], 'block']);
+      if (target.flag !== 'none') items.push([`${target.flag === 'above' ? 'Above' : 'Below'} target`, t.neg, 'block']);
+      items.push([labelOf(target.field), t.ink, 'tick']);
+    }
+    return items.length ? `<div class="dw-key">${items.map(([label, color, mark]) =>
+      `<span><i class="dw-key-${mark}" style="background:${color}"></i>${esc(label)}</span>`).join('')}</div>` : '';
+  }
+
+  const SPLIT_MAX = 12;
+  /** Below this a sideways value axis has room for three labels, not five. */
+  const NARROW = 440;
+
+  /**
+   * One small chart per measure, or per value of a dimension, all on the same
+   * categories. Panels of one measure share a scale, so their heights can be
+   * compared; panels of different measures cannot, so each has its own.
+   * Null when the tile is not split.
+   */
+  function splitPanels(visualType, rows, config, semantics) {
+    const cfg = drawConfig(visualType, rows, config, semantics);
+    if (!['line', 'bar'].includes(visualType) || !cfg.split) return null;
+    const base = shape(rows, cfg, semantics);
+    if (!base) return null;
+    const keyOf = (l) => (l === null || l === undefined ? '\u0000null' : String(l));
+    const total = (vals) => vals.reduce((a, v) => a + (v || 0), 0);
+    let panels;
+    if (cfg.split === 'measures') {
+      if (base.series.length < 2) return null;
+      panels = base.series.map((sr) => ({ title: columnLabel(sr.field, cfg.fieldLabels), semantic: sr.semantic, values: sr.data }));
+    } else {
+      const dims = dimensionsOf(profileColumns(rows)).map((d) => d.name);
+      if (!dims.includes(cfg.split) || cfg.split === base.xField) return null;
+      const byValue = new Map();
+      for (const r of rows) {
+        const k = nameOf(r[cfg.split]);
+        if (!byValue.has(k)) byValue.set(k, []);
+        byValue.get(k).push(r);
+      }
+      const one = { ...cfg, measures: [base.yField], y_field: base.yField, x_field: base.xField, limit: 0, sort: 'none' };
+      panels = Array.from(byValue, ([title, sub]) => {
+        const sh = shape(sub, one, semantics);
+        const at = new Map(sh.points.map((p) => [keyOf(p.label), p.value]));
+        return { title, semantic: base.semantic, values: base.points.map((p) => (at.has(keyOf(p.label)) ? at.get(keyOf(p.label)) : null)) };
+      }).sort((a, b) => total(b.values) - total(a.values));
+    }
+    const count = panels.length;
+    panels = panels.slice(0, SPLIT_MAX);
+    const shared = cfg.split !== 'measures';
+    const nums = panels.flatMap((p) => p.values).filter((v) => v !== null);
+    const labels = base.points.map((p) => nameOf(p.label));
+    return {
+      shaped: base, cfg, count,
+      panels: panels.map((p) => {
+        const own = p.values.filter((v) => v !== null);
+        return { ...p, peak: own.length ? Math.max(...own) : null, labels, isDate: base.xIsDate, max: shared && nums.length ? Math.max(...nums, 0) : null, min: shared && nums.length ? Math.min(...nums, 0) : null };
+      }),
+    };
+  }
+
+  function panelOption(visualType, panel) {
+    const t = theme();
+    const names = dateColumnLabels(panel.labels) || panel.labels;
+    const last = names.length - 1;
+    const asLine = visualType === 'line';
+    return {
+      ...baseOption(t),
+      tooltip: {
+        ...baseOption(t).tooltip, trigger: 'axis', confine: true,
+        axisPointer: { type: asLine ? 'line' : 'shadow' },
+        formatter: (ps) => {
+          const p = Array.isArray(ps) ? ps[0] : ps;
+          return p ? tipHead(p.name) + `<div style="font-weight:700">${esc(formatValue(p.value, panel.semantic))}</div>` : '';
+        },
+      },
+      grid: { left: 2, right: 4, top: 8, bottom: 20 },
+      xAxis: {
+        type: 'category', data: names, boundaryGap: !asLine,
+        axisLabel: {
+          color: t.ink3, fontSize: 10.5, fontFamily: SANS,
+          // The two ends place a series in time; categories are named while
+          // they fit, and by the tooltip after that.
+          ...(asLine || panel.isDate || names.length > 6 ? {
+            interval: 0, alignMinLabel: 'left', alignMaxLabel: 'right',
+            formatter: (v, i) => (i === 0 || i === last ? clip(v, 14) : ''),
+          } : { hideOverlap: true, formatter: (v) => clip(v, 12) }),
+        },
+        axisLine: { lineStyle: { color: t.gridline } }, axisTick: { show: false },
+      },
+      yAxis: { type: 'value', show: false, ...(panel.max === null ? {} : { min: panel.min, max: panel.max || undefined }) },
+      series: [{
+        type: asLine ? 'line' : 'bar', data: panel.values,
+        symbol: 'circle', symbolSize: MARKS.symbol, showSymbol: asLine && names.length <= 2,
+        smooth: false, barMaxWidth: MARKS.barMaxWidth, barCategoryGap: '20%',
+        lineStyle: { width: 2, color: t.palette[0] },
+        itemStyle: { color: t.palette[0], borderRadius: asLine ? 0 : [3, 3, 0, 0] },
+        areaStyle: asLine ? { color: verticalFade(t.palette[0], t.dark) } : undefined,
+      }],
+    };
+  }
+
   /**
    * Shape a result into (rows x columns x value) for a heatmap. Shares the
    * matrix's rules deliberately -- these two visuals answer the same
@@ -1233,17 +1830,17 @@
     const rowKeys = [];
     const colKeys = [];
     const cells = new Map();
+    const byRows = !!global.SiloMetrics && global.SiloMetrics.isMeasure(rows, valField);
     const cellKey = (rk, ck) => rk + SEP + ck;
     for (const r of rows) {
       const rk = r[rowField] === null || r[rowField] === undefined ? '—' : String(r[rowField]);
       const ck = r[colField] === null || r[colField] === undefined ? '—' : String(r[colField]);
       if (!rowKeys.includes(rk)) rowKeys.push(rk);
       if (!colKeys.includes(ck)) colKeys.push(ck);
-      const n = toNumber(r[valField]);
-      if (n === null) continue;
+      if (toNumber(r[valField]) === null && !byRows) continue;
       const k = cellKey(rk, ck);
       if (!cells.has(k)) cells.set(k, []);
-      cells.get(k).push(n);
+      cells.get(k).push(r);
     }
     if (colType === 'date') colKeys.sort();
 
@@ -1253,8 +1850,9 @@
         const vals = cells.get(cellKey(rowKeys[ri], colKeys[ci]));
         // Absent stays absent: no data point at all, so the cell reads as a
         // gap rather than as the ramp's zero colour.
-        if (!vals) continue;
-        data.push([ci, ri, aggregateValues(vals, agg)]);
+        const v = vals ? cellValue(vals, valField, agg) : null;
+        if (v === null) continue;
+        data.push([ci, ri, v]);
       }
     }
     const colLabels = (colType === 'date' && dateColumnLabels(colKeys)) || colKeys;
@@ -1263,6 +1861,14 @@
       rowField, colField, valField,
       semantic: semanticOf(valField, semantics, prof),
     };
+  }
+
+  /** A formula knows whether its parts add up; a plain column's type says. */
+  function partsAddUp(rows, field, semantics, prof) {
+    const M = global.SiloMetrics;
+    if (M && M.isMeasure(rows, field)) return M.addsUp(rows, field);
+    const sem = semanticOf(field, semantics, prof);
+    return sem !== 'percent' && sem !== 'fraction';
   }
 
   /**
@@ -1298,8 +1904,7 @@
     if (visualType === 'waterfall') {
       if (!dims.length) return { ok: false, reason: 'needs a dimension for the steps' };
       if (!meas.length) return { ok: false, reason: 'needs a numeric column for each step' };
-      const sem = semanticOf((cfg.y_field || meas[0].name), semantics, prof);
-      if (sem === 'percent' || sem === 'fraction') {
+      if (!partsAddUp(rows, cfg.y_field || meas[0].name, semantics, prof)) {
         return { ok: false, reason: 'a bridge adds its steps up, and rates do not add up' };
       }
       return { ok: true };
@@ -1309,13 +1914,23 @@
       if (meas.length < 2) return { ok: false, reason: 'needs two numeric columns — one for the bars, one for the line' };
       return { ok: true };
     }
-    // bar / line / donut
+    if (visualType === 'bubble') {
+      if (!dims.length) return { ok: false, reason: 'needs a dimension — one bubble each' };
+      if (meas.length < 2) return { ok: false, reason: 'needs two numeric columns — one across, one up' };
+      return { ok: true };
+    }
+    if (visualType === 'range') {
+      if (!dims.length) return { ok: false, reason: 'needs a dimension — one row each' };
+      const f = rangeFields(prof, cfg, semantics);
+      if (!f.from || !f.to) return { ok: false, reason: 'needs two numeric columns that measure the same thing' };
+      return { ok: true };
+    }
+    // bar / line / donut / treemap
     if (!dims.length) return { ok: false, reason: 'needs a dimension to plot against' };
     if (!meas.length) return { ok: false, reason: 'needs a numeric column to measure' };
-    if (visualType === 'donut') {
-      const sem = semanticOf((cfg.y_field || meas[0].name), semantics, prof);
-      if (sem === 'percent' || sem === 'fraction') {
-        return { ok: false, reason: 'slices of a whole have to add up, and rates do not' };
+    if (visualType === 'donut' || visualType === 'treemap') {
+      if (!partsAddUp(rows, cfg.y_field || meas[0].name, semantics, prof)) {
+        return { ok: false, reason: 'parts of a whole have to add up, and rates do not' };
       }
     }
     return { ok: true };
@@ -1325,6 +1940,9 @@
     const t = theme();
     if (visualType === 'donut') return donutOption(shaped, t);
     if (visualType === 'waterfall') return waterfallOption(shaped, t, config);
+    if (visualType === 'bubble') return bubbleOption(shaped, t, config);
+    if (visualType === 'treemap') return treemapOption(shaped, t, config);
+    if (visualType === 'range') return rangeOption(shaped, t, config);
     // combo is a bar chart whose named measures are drawn as lines on the
     // right-hand axis. axisChartOption already does exactly that for a
     // measure that needs a second axis; combo makes it an explicit choice
@@ -1489,17 +2107,17 @@
     // First-appearance order, then chronological for a date column.
     const rowKeys = [];
     const colKeys = [];
-    const cells = new Map();                       // "row\u0000col" -> [values]
+    const cells = new Map();                       // "row\u0000col" -> [rows]
+    const byRows = !!global.SiloMetrics && global.SiloMetrics.isMeasure(rows, valField);
     for (const r of rows) {
       const rk = r[rowField] === null || r[rowField] === undefined ? '—' : String(r[rowField]);
       const ck = r[colField] === null || r[colField] === undefined ? '—' : String(r[colField]);
       if (!rowKeys.includes(rk)) rowKeys.push(rk);
       if (!colKeys.includes(ck)) colKeys.push(ck);
       const k = rk + '\u0000' + ck;
-      const n = toNumber(r[valField]);
-      if (n === null) continue;
+      if (toNumber(r[valField]) === null && !byRows) continue;
       if (!cells.has(k)) cells.set(k, []);
-      cells.get(k).push(n);
+      cells.get(k).push(r);
     }
     if (colType === 'date') colKeys.sort();
 
@@ -1517,7 +2135,7 @@
     const body = shownRows.map((rk) => {
       const tds = colKeys.map((ck) => {
         const vals = cells.get(rk + '\u0000' + ck);
-        const v = vals ? aggregateValues(vals, agg) : null;
+        const v = vals ? cellValue(vals, valField, agg) : null;
         // An absent cell is EMPTY, not zero. "No row for August" and
         // "August was zero" are different facts and a matrix that prints
         // 0 for both is the same class of lie as a coalesced velocity.
@@ -1529,14 +2147,22 @@
     // Totals only where a total means something: currency, counts and plain
     // numbers add up, a rate does not. A matrix of percentages gets no
     // totals at all rather than a row of nonsense.
-    const canTotal = TOTALLABLE.has(sem);
+    const canTotal = byRows || TOTALLABLE.has(sem);
     const wantRow = canTotal && (cfg.totals === 'row' || cfg.totals === 'both');
     const wantCol = canTotal && (cfg.totals === 'column' || cfg.totals === 'both');
 
-    const sumOf = (vals) => (vals.length ? vals.reduce((a, b) => a + b, 0) : null);
+    // A measure's total is its formula over those rows, not a sum of cells.
+    const totalOf = (keys) => {
+      if (byRows) {
+        const under = keys.flatMap(([rk, ck]) => cells.get(rk + '\u0000' + ck) || []);
+        return under.length ? cellValue(under, valField, agg) : null;
+      }
+      const vals = keys.map(([rk, ck]) => cellVal(rk, ck)).filter((v) => v !== null);
+      return vals.length ? vals.reduce((a, b) => a + b, 0) : null;
+    };
     const cellVal = (rk, ck) => {
       const vals = cells.get(rk + '\u0000' + ck);
-      return vals ? aggregateValues(vals, agg) : null;
+      return vals ? cellValue(vals, valField, agg) : null;
     };
 
     const headWithTotal = wantCol
@@ -1548,7 +2174,7 @@
         const v = cellVal(rk, ck);
         return `<td class="dw-num${signClass(v, sem)}">${v === null ? '' : esc(formatValue(v, sem))}</td>`;
       }).join('');
-      const rowTotal = sumOf(colKeys.map((ck) => cellVal(rk, ck)).filter((v) => v !== null));
+      const rowTotal = totalOf(colKeys.map((ck) => [rk, ck]));
       return `<tr><th class="dw-matrix-row"><span class="dw-matrix-label" title="${esc(rk)}">${esc(rk)}</span></th>`
         + tds
         + `<td class="dw-num dw-total-cell${signClass(rowTotal, sem)}">${rowTotal === null ? '' : esc(formatValue(rowTotal, sem))}</td></tr>`;
@@ -1557,11 +2183,11 @@
     let matrixFoot = '';
     if (wantRow) {
       const tds = colKeys.map((ck) => {
-        const v = sumOf(shownRows.map((rk) => cellVal(rk, ck)).filter((x) => x !== null));
+        const v = totalOf(shownRows.map((rk) => [rk, ck]));
         return `<td class="dw-num${signClass(v, sem)}">${v === null ? '' : esc(formatValue(v, sem))}</td>`;
       }).join('');
       const grand = wantCol
-        ? sumOf(shownRows.flatMap((rk) => colKeys.map((ck) => cellVal(rk, ck))).filter((x) => x !== null))
+        ? totalOf(shownRows.flatMap((rk) => colKeys.map((ck) => [rk, ck])))
         : null;
       matrixFoot = `<tfoot><tr class="dw-total-row">
           <th class="dw-matrix-row dw-total-label"><span class="dw-matrix-label">Total</span></th>${tds}
@@ -1639,7 +2265,7 @@
    * an error -- same stance as `columns`: a report edited underneath a
    * widget should degrade, not break.
    */
-  function ruleTone(rules, colName, raw) {
+  function ruleTone(rules, colName, raw, row) {
     if (!Array.isArray(rules) || !rules.length) return '';
     const n = toNumber(raw);
     for (const r of rules) {
@@ -1651,7 +2277,11 @@
       else if (r.op === 'lt') hit = n !== null && a !== null && n < a;
       else if (r.op === 'gte') hit = n !== null && a !== null && n >= a;
       else if (r.op === 'lte') hit = n !== null && a !== null && n <= a;
-      else if (r.op === 'between') hit = n !== null && a !== null && b !== null && n >= Math.min(a, b) && n <= Math.max(a, b);
+      // Against another column of the same row: stock below what sold.
+      else if (r.op === 'lt_col' || r.op === 'gt_col') {
+        const other = row ? toNumber(row[r.value]) : null;
+        hit = n !== null && other !== null && (r.op === 'lt_col' ? n < other : n > other);
+      } else if (r.op === 'between') hit = n !== null && a !== null && b !== null && n >= Math.min(a, b) && n <= Math.max(a, b);
       else if (r.op === 'negative') hit = n !== null && n < 0;
       else if (r.op === 'positive') hit = n !== null && n > 0;
       else if (r.op === 'empty') hit = raw === null || raw === undefined || raw === '';
@@ -1659,6 +2289,35 @@
       if (hit) return ` dw-rule dw-rule--${r.tone === 'neg' ? 'neg' : r.tone === 'warn' ? 'warn' : 'pos'}`;
     }
     return '';
+  }
+
+  /**
+   * What a full-width bar stands for in each barred column.
+   *
+   * Columns that measure the same thing share one scale by default, so two
+   * bars in a row can be compared with each other; `bar_scale: 'own'` gives
+   * each column its own. Over the rows ON SCREEN, like the totals row.
+   */
+  function cellBarScale(shown, cols, cfg, semantics, prof) {
+    const barred = Array.isArray(cfg.bar_columns) ? cfg.bar_columns : [];
+    const own = {};
+    for (const c of cols) {
+      if (c.type !== 'number' || !barred.includes(c.name)) continue;
+      const nums = shown.map((r) => toNumber(r[c.name])).filter((n) => n !== null);
+      own[c.name] = nums.length ? Math.max(...nums.map(Math.abs)) : 0;
+    }
+    if (cfg.bar_scale === 'own') return own;
+    const names = Object.keys(own);
+    return Object.fromEntries(names.map((a) => [a, Math.max(...names
+      .filter((b) => sameScale(semanticOf(a, semantics, prof), semanticOf(b, semantics, prof)))
+      .map((b) => own[b]))]));
+  }
+
+  function cellBarHtml(raw, max) {
+    const n = toNumber(raw);
+    if (max === undefined || n === null) return '';
+    const pct = max > 0 ? (Math.abs(n) / max) * 100 : 0;
+    return `<span class="dw-cell-bar${n < 0 ? ' dw-cell-bar--neg' : ''}" aria-hidden="true" style="width:${pct.toFixed(1)}%"></span>`;
   }
 
   /** The visible cell text for a value -- shared by the table and the CSV
@@ -1753,6 +2412,7 @@
         </th>`;
     }).join('');
 
+    const barMax = cellBarScale(shown, cols, cfg, semantics, prof);
     const body = shown.map((r) => `<tr>${cols.map((c) => {
       const raw = r[c.name];
       const sem = semanticOf(c.name, semantics, prof);
@@ -1793,7 +2453,7 @@
       let numClass = c.type === 'number' && !idText ? 'dw-num' : '';
       let cell = idText ? raw : cellText(raw, c, sem);
       if (c.type === 'number' && !idText) numClass += signClass(raw, sem);
-      numClass += ruleTone(cfg.rules, c.name, raw);
+      numClass += ruleTone(cfg.rules, c.name, raw, r);
       const full = cell;
       if (cell.length > 160) cell = cell.slice(0, 157) + '…';
       // data-col / data-value are what click-to-filter and drill-through
@@ -1801,7 +2461,7 @@
       // "$36,393,571" matches nothing.
       return `<td class="${numClass}" data-col="${esc(c.name)}"`
         + ((c.type !== 'number' || idText) && raw !== null && typeof raw !== 'object' ? ` data-value="${esc(raw)}"` : '')
-        + (c.type === 'json' ? ` title="${esc(full)}"` : '') + `>${esc(cell)}</td>`;
+        + (c.type === 'json' ? ` title="${esc(full)}"` : '') + `>${esc(cell)}${idText ? '' : cellBarHtml(raw, barMax[c.name])}</td>`;
     }).join('')}</tr>`).join('');
 
     // A totals row sums the ROWS ON SCREEN, and says so when that is not
@@ -1976,7 +2636,8 @@
 
     const list = rows || [];
     const nums = list.map((r) => toNumber(r[field])).filter((n) => n !== null);
-    if (!nums.length) {
+    const isMeasure = !!global.SiloMetrics && global.SiloMetrics.isMeasure(list, field);
+    if (!nums.length && !isMeasure) {
       // A report can say WHY a measure comes back blank
       // (columns_metadata[col].blank_reason, handed in by the renderer as
       // config.blank_reasons). "No value" alone reads as broken; a blank
@@ -1995,10 +2656,11 @@
     // from its numerator and denominator where the result carries them --
     // and refused, not averaged, where it does not. Averaging 2% over 100
     // sessions with 10% over 10,000 gives 6%; the real rate is 9.9%.
-    const requested = cfg.aggregate || (nums.length === 1 ? 'first' : 'sum');
+    const requested = isMeasure ? 'sum' : cfg.aggregate || (nums.length === 1 ? 'first' : 'sum');
     const rolled = global.SiloMetrics
       ? global.SiloMetrics.aggregate(list, field, semantic, { aggregate: requested })
       : { value: nums.reduce((a, b) => a + b, 0), method: 'sum' };
+    if (isMeasure && rolled.value === null && !rolled.refused) return '<div class="dw-empty">No value</div>';
     if (rolled.value === null || rolled.value === undefined) {
       return `<div class="dw-empty dw-empty--warn">
           <strong>This number cannot be rolled up.</strong>
@@ -2090,7 +2752,7 @@
     // wants $36.4M in a 3-column tile and $36,393,571 in a wide one.
     const shown = cfg.abbreviate ? compact(value, valueSemantic) : formatValue(value, valueSemantic);
     const method = rolled.method && rolled.method.startsWith('pooled') ? rolled.method : null;
-    const aggLabel = nums.length === 1
+    const aggLabel = nums.length === 1 || isMeasure
       ? columnLabel(field, semantics)
       : `${method || agg} of ${columnLabel(field, semantics)} · ${nums.length} rows`;
     // Label first, then the number, then the change, then the shape
@@ -2155,7 +2817,11 @@
    * filtering by one of them would be a lie.
    */
   function pointForClick(shaped, option, params) {
-    if (!shaped || !params) return null;
+    if (!params) return null;
+    // A treemap click lands on a node of a tree, not on an index into points,
+    // so each node carries its own answer -- null for a group or an Other.
+    if (params.data && typeof params.data === 'object' && 'siloClick' in params.data) return params.data.siloClick;
+    if (!shaped) return null;
     const order = option && Array.isArray(option.siloPointOrder) ? option.siloPointOrder : null;
     const i = order ? order[params.dataIndex] : params.dataIndex;
     if (i === -1 || i === undefined) return null;
@@ -2165,9 +2831,10 @@
   }
 
   global.SiloChart = {
-    VISUAL_TYPES: ['table', 'kpi', 'bar', 'line', 'donut', 'matrix', 'combo', 'heatmap', 'waterfall'],
+    VISUAL_TYPES: ['table', 'kpi', 'bar', 'line', 'donut', 'matrix', 'combo', 'heatmap', 'waterfall', 'bubble', 'treemap', 'range'],
     profileColumns, dimensionsOf, measuresOf,
     recommend, shape, optionFor, validateVisual, pointForClick, valuesOnMarks,
+    shapeFor, drawConfig, bubbleFields, rangeFields, sameScale, splitPanels, panelOption, keyHtml,
     grid2dOf, heatmapOption, waterfallOption,
     tableHtml, tableRows, tableCsv, matrixHtml, imagePlaceholderHtml, kpiHtml, kpiField, answerHtml, columnLabel,
     AGGREGATES, defaultAggregate, semanticOf, visibleColumns, ruleTone,

@@ -99,16 +99,20 @@
     return `<span class="bcn-pill${r.visibility === 'private' ? '' : ' bcn-pill--accent'}">${r.visibility === 'private' ? 'Only you' : 'Company'}</span>`;
   }
 
+  /* Picked by picture. Each icon is a 62x38 drawing in the button's own ink. */
   const VISUALS = [
-    { id: 'table', label: 'Table', hint: 'Every column, as returned' },
-    { id: 'kpi',   label: 'KPI',   hint: 'One number, big' },
-    { id: 'bar',   label: 'Bar',   hint: 'Compare categories' },
-    { id: 'line',  label: 'Line',  hint: 'Change over time' },
-    { id: 'combo', label: 'Combo', hint: 'Bars plus a reference line' },
-    { id: 'donut', label: 'Donut', hint: 'Parts of a whole' },
-    { id: 'matrix', label: 'Matrix', hint: 'One thing down, another across' },
-    { id: 'heatmap', label: 'Heatmap', hint: 'The same grid, read as a pattern' },
-    { id: 'waterfall', label: 'Waterfall', hint: 'How one number becomes another' },
+    { id: 'table', label: 'Table', icon: '<path d="M4 4h54v6H4zM4 14h54v2H4zM4 21h54v2H4zM4 28h54v2H4z"/>' },
+    { id: 'kpi', label: 'KPI', icon: '<path d="M8 12h30v14H8zM8 30h18v3H8z"/>' },
+    { id: 'bar', label: 'Bar', icon: '<path d="M6 20h9v16H6zM20 10h9v26h-9zM34 15h9v21h-9zM48 4h9v32h-9z"/>' },
+    { id: 'line', label: 'Line', icon: '<path d="M4 30L20 16l14 8L58 4v5L34 29 20 21 4 35z"/>' },
+    { id: 'combo', label: 'Combo', icon: '<path opacity=".45" d="M6 20h9v16H6zM20 14h9v22h-9zM34 18h9v18h-9zM48 10h9v26h-9z"/><path d="M4 16L20 7l14 4L58 3v3L34 14 20 10 4 19z"/>' },
+    { id: 'donut', label: 'Donut', icon: '<path fill-rule="evenodd" d="M31 2a17 17 0 100 34 17 17 0 000-34zm0 9a8 8 0 110 16 8 8 0 010-16z"/>' },
+    { id: 'matrix', label: 'Matrix', icon: '<path d="M4 4h12v7H4zM19 4h12v7H19zM34 4h12v7H34zM4 14h12v7H4zM4 24h12v7H4z"/><path opacity=".35" d="M19 14h12v7H19zM34 14h12v7H34zM19 24h12v7H19zM34 24h12v7H34z"/>' },
+    { id: 'heatmap', label: 'Heatmap', icon: '<path d="M4 4h12v9H4zM34 15h12v9H34zM19 26h12v9H19z"/><path opacity=".5" d="M19 4h12v9H19zM4 15h12v9H4zM34 26h12v9H34z"/><path opacity=".25" d="M34 4h12v9H34zM19 15h12v9H19zM4 26h12v9H4z"/>' },
+    { id: 'waterfall', label: 'Waterfall', icon: '<path d="M4 12h9v24H4zM49 6h9v30h-9z"/><path opacity=".5" d="M19 6h9v8h-9zM34 6h9v5h-9z"/>' },
+    { id: 'bubble', label: 'Bubble', icon: '<circle cx="16" cy="25" r="9"/><circle cx="37" cy="13" r="11" opacity=".6"/><circle cx="53" cy="28" r="5"/>' },
+    { id: 'treemap', label: 'Treemap', icon: '<path d="M4 3h26v32H4zM32 3h26v17H32zM32 22h12v13H32zM46 22h12v13H46z"/>' },
+    { id: 'range', label: 'Range', icon: '<path opacity=".5" d="M10 5h34v6H10zM20 16h34v6H20zM6 27h28v6H6z"/><path d="M24 2h3v12h-3zM38 13h3v12h-3zM16 24h3v12h-3z"/>' },
   ];
 
   /* The conditional-formatting vocabulary. Small on purpose: a table where
@@ -117,12 +121,13 @@
     gt: 'greater than', lt: 'less than', gte: 'at least', lte: 'at most',
     between: 'between', negative: 'is negative', positive: 'is positive',
     empty: 'is empty', contains: 'contains',
+    lt_col: 'is below column', gt_col: 'is above column',
   };
 
   // Offered only when the widget's report actually has answer text -- an
   // Ask SILO save always does; a manual/system report built from a table or
   // view never does, so this option would silently render nothing there.
-  const ANSWER_VISUAL = { id: 'answer', label: 'Answer', hint: 'The written synthesis, as text' };
+  const ANSWER_VISUAL = { id: 'answer', label: 'Answer', icon: '<path d="M6 6h50v3H6zM6 14h50v3H6zM6 22h50v3H6zM6 30h30v3H6z"/>' };
 
   const SORTS = [
     { id: 'desc',   label: 'Measure: highest → lowest' },
@@ -511,11 +516,12 @@
      * everywhere that report is used.
      */
     async function setFieldSemantic(widget, field, semantic) {
-      const next = { ...(widget.report_columns_metadata || {}) };
-      next[field] = { semantic, source: 'human' };
-      const { error } = await sb.from('silo_chat_saved_reports')
-        .update({ columns_metadata: next }).eq('id', widget.report_id);
-      if (error) {
+      const saved = await saveToReport(widget, (md) => {
+        // Only the type is being corrected: a label or a formula stays.
+        const was = md[field] && typeof md[field] === 'object' ? md[field] : {};
+        md[field] = { ...was, semantic, source: was.formula ? was.source : 'human' };
+      });
+      if (!saved) {
         // A system report (service-role-owned) or someone else's report.
         // Fall back to a widget-local override so the correction still
         // takes effect here rather than silently doing nothing.
@@ -525,11 +531,242 @@
         markDirty();
         setStatus(`Applied to this widget only — this report's column types are not yours to edit.`, 'info', 5000);
       } else {
-        runtime.updateWidget(widget.id, { report_columns_metadata: next });
         setStatus(`"${field}" is now ${semantic} everywhere this report is used.`, 'pos', 4000);
       }
       await runtime.rerenderWidget(widget.id);
       renderInspector();
+    }
+
+    /**
+     * Change the facts saved on a tile's report, and every tile here that
+     * uses it. Reads the report first, because someone else may have added
+     * to it since this board was opened.
+     *
+     * @returns {boolean} false when the report is not this person's to edit.
+     *   RLS refuses that by matching no row, not by an error.
+     */
+    async function saveToReport(widget, change) {
+      if (!widget.report_id || widget.report_source === 'system') return false;
+      const table = () => sb.from('silo_chat_saved_reports');
+      const { data: now, error: readError } = await table().select('columns_metadata, parameters').eq('id', widget.report_id).maybeSingle();
+      if (readError || !now) return false;
+      const copy = (v) => (v ? JSON.parse(JSON.stringify(v)) : v);
+      const metadata = copy(now.columns_metadata) || {};
+      const parameters = copy(now.parameters) || [];
+      const before = JSON.stringify(parameters);
+      change(metadata, parameters);
+      const patch = { columns_metadata: metadata };
+      if (JSON.stringify(parameters) !== before) patch.parameters = parameters;
+      const { data, error } = await table().update(patch).eq('id', widget.report_id).select('id');
+      if (error || !data || !data.length) return false;
+      for (const w of runtime.getWidgets().filter((x) => x.report_id === widget.report_id)) {
+        runtime.updateWidget(w.id, { report_columns_metadata: metadata, report_parameters: patch.parameters || w.report_parameters });
+      }
+      return true;
+    }
+
+    // ── Measures ─────────────────────────────────────────────────────────
+    /* A measure is written once on the report and is then a column in every
+       tile that uses it. `measureDraft` is the one being written. */
+    let measureDraft = null;
+    const FORMATS = [['number', 'Number'], ['count', 'Whole number'], ['currency', 'Money'], ['fraction', 'Percent']];
+
+    function measureContext(w) {
+      const rows = runtime.rowsFor(w.id) || [];
+      const formulas = window.SiloMetrics.measuresFor(w);
+      const profile = window.SiloChart.profileColumns(rows);
+      const written = (n) => formulas[n] && formulas[n].source === 'measure';
+      return {
+        rows, formulas, semantics: runtime.semanticsFor(w, rows),
+        columns: profile.filter((c) => !written(c.name)),
+        mine: Object.keys(formulas).filter(written),
+        inputs: window.SiloReportParams.declarationsOf(w).filter((d) => d.type === 'number'),
+      };
+    }
+
+    function measuresBlock(w) {
+      const ctx = measureContext(w);
+      const F = window.SiloFormula;
+      const list = ctx.mine.map((k) => `
+        <button type="button" class="v3-measure" data-ms-edit="${esc(k)}">
+          <b>${esc(ctx.formulas[k].label || k)}</b><code>${esc(ctx.formulas[k].formula)}</code>
+        </button>`).join('');
+      const d = measureDraft;
+      if (!d || d.widget !== w.id) {
+        return `<div class="bcn-field-group" id="measures">
+          <span class="bcn-label">Calculated measures</span>${list}
+          <button type="button" class="bcn-btn bcn-btn--ghost" data-ms-new>+ New measure</button></div>`;
+      }
+      const chip = (text, insert) => `<button type="button" class="v3-chip" data-ms-insert="${esc(insert)}">${esc(text)}</button>`;
+      const label = (n) => window.SiloChart.columnLabel(n, {});
+      return `<div class="bcn-field-group v3-measure-editor" id="measures">
+          <label class="bcn-label" for="msName">Measure name</label>
+          <input class="bcn-field" id="msName" type="text" maxlength="60" value="${esc(d.label)}" />
+          <label class="bcn-label" for="msFormula">Formula</label>
+          <textarea class="bcn-field bcn-field--mono" id="msFormula" rows="3" spellcheck="false">${esc(d.formula)}</textarea>
+          <div id="msResult" role="status" aria-live="polite">${measureResult(w)}</div>
+          <div class="v3-chips" aria-label="Insert">
+            ${ctx.columns.filter((c) => c.type === 'number').map((c) => chip(label(c.name), F.nameIn(c.name))).join('')}
+            ${ctx.mine.filter((k) => k !== d.key).map((k) => chip(ctx.formulas[k].label || k, F.nameIn(ctx.formulas[k].label || k))).join('')}
+            ${ctx.inputs.map((i) => chip(i.label, `{{${i.key}}}`)).join('')}
+          </div>
+          <div class="v3-chips" aria-label="Functions">
+            ${['sum', 'average', 'min', 'max', 'count', 'total', 'if', 'round'].map((f) => chip(`${f}( )`, `${f}(`)).join('')}
+            ${ctx.columns.filter((c) => c.type === 'string' && c.distinct > 1).slice(0, 4).map((c) => chip(`where ${label(c.name)}`, `, ${F.nameIn(c.name)} = "`)).join('')}
+          </div>
+          <div class="v3-measure-input">
+            <input class="bcn-field" id="msInputName" type="text" maxlength="40" placeholder="New input" aria-label="Input name" />
+            <input class="bcn-field bcn-field--mono" id="msInputValue" type="number" step="any" placeholder="Value" aria-label="Starting value" />
+            <button type="button" class="bcn-btn bcn-btn--ghost" data-ms-input>Add</button>
+          </div>
+          <label class="bcn-label" for="msFormat">Format</label>
+          <select class="bcn-field" id="msFormat">${FORMATS.map(([id, name]) => `<option value="${id}"${id === d.semantic ? ' selected' : ''}>${name}</option>`).join('')}</select>
+          <div class="v3-measure-actions">
+            <button type="button" class="bcn-btn bcn-btn--primary" data-ms-save>Save measure</button>
+            <button type="button" class="bcn-btn bcn-btn--ghost" data-ms-cancel>Cancel</button>
+            ${d.key ? '<button type="button" class="bcn-btn bcn-btn--danger" data-ms-delete>Delete</button>' : ''}
+          </div>
+        </div>`;
+    }
+
+    function checkDraft(w) {
+      const ctx = measureContext(w);
+      const inputs = ctx.inputs.concat(measureDraft.inputs);
+      return { ctx, inputs, check: window.SiloMetrics.checkFormula(measureDraft.formula, {
+        key: measureDraft.key || undefined, columns: ctx.columns, measures: ctx.formulas,
+        semantics: ctx.semantics, inputs: inputs.map((i) => i.key) }) };
+    }
+
+    /** The draft over every row of the tile, or what is wrong with it. */
+    function measureResult(w) {
+      if (!measureDraft.formula.trim()) return '';
+      const { ctx, inputs, check } = checkDraft(w);
+      if (check.error) return `<span class="v3-insp-hint v3-insp-hint--warn">${esc(check.error)}</span>`;
+      if (!measureDraft.formatPicked) measureDraft.semantic = FORMATS.some(([id]) => id === check.semantic) ? check.semantic : 'number';
+      const key = measureDraft.key || ' draft';
+      const values = runtime.getParamValues();
+      const rows = window.SiloMetrics.withMeasures(ctx.rows, { ...ctx.formulas, [key]: { formula: measureDraft.formula } }, {
+        columns: ctx.columns, semantics: ctx.semantics,
+        inputs: Object.fromEntries(inputs.map((i) => [i.key, window.SiloReportParams.effectiveValue(i, values)])),
+      });
+      const res = window.SiloMetrics.aggregate(rows, key, measureDraft.semantic);
+      if (res.refused) return `<span class="v3-insp-hint v3-insp-hint--warn">${esc(res.note)}</span>`;
+      return `<span class="v3-measure-value">${res.value === null ? 'No value' : esc(window.SiloChart.formatValue(res.value, measureDraft.semantic))}</span>`;
+    }
+
+    function repaintMeasure(w) {
+      const out = el('msResult');
+      if (out) out.innerHTML = measureResult(w);
+      const format = el('msFormat');
+      if (format) format.value = measureDraft.semantic;
+    }
+
+    async function saveMeasure(w) {
+      const d = measureDraft;
+      const { ctx, check } = checkDraft(w);
+      const label = d.label.trim();
+      const problem = !label ? 'Name the measure.' : check.error
+        || (ctx.columns.some((c) => c.name.toLowerCase() === label.toLowerCase())
+          || ctx.mine.some((k) => k !== d.key && (ctx.formulas[k].label || k).toLowerCase() === label.toLowerCase())
+          ? 'That name is already used here.' : null);
+      if (problem) { setStatus(problem, 'neg', 5000); return; }
+      // The key never changes after this: tiles point at it.
+      const key = d.key || freeKey(label, ctx.columns.map((c) => c.name).concat(Object.keys(ctx.formulas)));
+      const old = d.key ? ctx.formulas[d.key].label : null;
+      const entry = { semantic: d.semantic, source: 'measure', label, formula: d.formula.trim() };
+      const added = d.inputs.filter((i) => check.inputs.includes(i.key)).map(({ key: k, label: l, type, default: v }) => ({ key: k, label: l, type, default: v }));
+      const write = (md, params) => {
+        md[key] = entry;
+        // Measures that name this one by its old name follow the new one.
+        if (old && old !== label) {
+          for (const m of Object.values(md)) {
+            if (m && m.source === 'measure' && m !== entry) m.formula = m.formula.split(`[${old}]`).join(`[${label}]`);
+          }
+        }
+        for (const i of added) if (!params.some((p) => p.key === i.key)) params.push(i);
+      };
+      await applyMeasure(w, write, `${label} is ready to use.`);
+    }
+
+    async function deleteMeasure(w) {
+      const { ctx } = checkDraft(w);
+      const key = measureDraft.key;
+      const user = ctx.mine.find((k) => {
+        const f = k === key ? {} : window.SiloFormula.parse(ctx.formulas[k].formula);
+        return (f.names || []).some((n) => window.SiloMetrics.keyNamed(ctx.formulas, n) === key);
+      });
+      if (user) { setStatus(`${ctx.formulas[user].label} uses this measure.`, 'neg', 5000); return; }
+      await applyMeasure(w, (md) => { delete md[key]; }, 'Measure deleted.');
+    }
+
+    /** Save to the report, or to this tile where the report is not theirs. */
+    async function applyMeasure(w, write, done) {
+      const local = (w.visual_config || {}).local_measures || {};
+      const own = measureDraft.key && Object.prototype.hasOwnProperty.call(local, measureDraft.key);
+      const onReport = !own && await saveToReport(w, write);
+      if (!onReport) {
+        const md = JSON.parse(JSON.stringify(local));
+        const params = ((w.visual_config || {}).local_parameters || []).slice();
+        write(md, params);
+        runtime.updateWidget(w.id, { visual_config: { ...(w.visual_config || {}), local_measures: md, local_parameters: params } });
+        markDirty();
+      }
+      measureDraft = null;
+      runtime.ensureParamDefaults();
+      onWidgetsChange();
+      setStatus(onReport ? done : `${done} On this tile only, because the report is not yours to edit.`, 'pos', 4000);
+      await Promise.all(runtime.getWidgets().filter((x) => x.id === w.id || (onReport && x.report_id === w.report_id))
+        .map((x) => runtime.rerenderWidget(x.id)));
+      renderInspector();
+    }
+
+    function freeKey(label, taken) {
+      let base = label.toLowerCase().replace(/%/g, ' pct ').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '') || 'measure';
+      if (/^\d/.test(base)) base = `m_${base}`;
+      let key = base;
+      for (let n = 2; taken.includes(key); n += 1) key = `${base}_${n}`;
+      return key;
+    }
+
+    function onMeasureClick(w, target) {
+      const t = target.closest('[data-ms-new],[data-ms-edit],[data-ms-insert],[data-ms-input],[data-ms-save],[data-ms-cancel],[data-ms-delete]');
+      if (!t) return false;
+      const d = t.dataset;
+      if (d.msNew !== undefined) {
+        measureDraft = { widget: w.id, key: null, label: '', formula: '', semantic: 'number', formatPicked: false, inputs: [] };
+      } else if (d.msEdit !== undefined) {
+        const m = window.SiloMetrics.measuresFor(w)[d.msEdit];
+        measureDraft = { widget: w.id, key: d.msEdit, label: m.label || d.msEdit, formula: m.formula, semantic: m.semantic, formatPicked: true, inputs: [] };
+      } else if (d.msCancel !== undefined) measureDraft = null;
+      else if (d.msSave !== undefined) { saveMeasure(w); return true; }
+      else if (d.msDelete !== undefined) { deleteMeasure(w); return true; }
+      else {
+        let text = d.msInsert;
+        if (d.msInput !== undefined) {
+          const label = el('msInputName').value.trim();
+          const value = el('msInputValue').value;
+          if (!label || value === '') { setStatus('Name the input and give it a value.', 'neg', 4000); return true; }
+          const key = freeKey(label, window.SiloReportParams.declarationsOf(w).concat(measureDraft.inputs).map((i) => i.key));
+          measureDraft.inputs.push({ key, label, type: 'number', default: value });
+          el('msInputName').value = '';
+          el('msInputValue').value = '';
+          text = `{{${key}}}`;
+        }
+        const box = el('msFormula');
+        const at = box.selectionStart;
+        const before = box.value.slice(0, at);
+        const gap = before && !/[\s(]$/.test(before) && !text.startsWith(',') ? ' ' : '';
+        box.value = before + gap + text + box.value.slice(box.selectionEnd);
+        measureDraft.formula = box.value;
+        box.focus();
+        box.setSelectionRange((before + gap + text).length, (before + gap + text).length);
+        repaintMeasure(w);
+        return true;
+      }
+      renderInspector();
+      const name = el('msName');
+      if (name && measureDraft) name.focus();
+      return true;
     }
 
     // ── Inspector ────────────────────────────────────────────────────────
@@ -604,6 +841,9 @@
       // one across -- which no other visual has.
       const isGrid2d = w.visual_type === 'matrix' || w.visual_type === 'heatmap';
       const isWaterfall = w.visual_type === 'waterfall';
+      const isBubble = w.visual_type === 'bubble';
+      const isTreemap = w.visual_type === 'treemap';
+      const isRange = w.visual_type === 'range';
       const semantics = rows ? runtime.semanticsFor(w, rows) : {};
 
       el('inspectorHeading').textContent = isSection ? 'Section' : (w.title || w.report_title || 'Widget');
@@ -630,6 +870,21 @@
       const activeMeasures = (Array.isArray(cfg.measures) && cfg.measures.length
         ? cfg.measures
         : [activeY]).filter(Boolean);
+      // What each field of the newer visuals resolves to right now, so a
+      // select shows the column the tile is drawing and not a blank.
+      const semOf = (n) => window.SiloChart.semanticOf(n, semantics, prof);
+      const bubble = isBubble ? window.SiloChart.bubbleFields(prof, cfg) : {};
+      const range = isRange ? window.SiloChart.rangeFields(prof, cfg, semantics) : { eligible: [] };
+      const targets = w.visual_type === 'bar' && activeMeasures.length === 1
+        ? meas.filter((c) => c.name !== activeMeasures[0]
+          && window.SiloChart.sameScale(semOf(c.name), semOf(activeMeasures[0]))) : [];
+      const pick = (id, label, list, selected, none) => `
+        <div class="bcn-field-group">
+          <label class="bcn-label" for="${id}">${label}</label>
+          <select class="bcn-field" id="${id}">
+            ${none ? `<option value="">${none}</option>` : ''}${options(list, selected)}
+          </select>
+        </div>`;
       const measureSemantic = activeMeasures[0] ? semantics[activeMeasures[0]] : null;
       // Does THIS chart draw its series as lines? Only then can the theme
       // name them at their ends instead of drawing a legend -- on a grouped
@@ -686,11 +941,29 @@
         ? `<div class="v3-insp-note">No data loaded for this widget yet, so there are no fields to configure.
              If the tile shows an error, fix that first — the columns come from what the query actually returned.</div>`
         : `
-        ${isChart || isWaterfall ? `
+        ${isChart || isWaterfall || isBubble || isRange || isTreemap ? `
         <div class="bcn-field-group">
-          <label class="bcn-label" for="inspX">Dimension</label>
+          <label class="bcn-label" for="inspX">${isTreemap ? 'Boxes' : isBubble ? 'One bubble per' : 'Dimension'}</label>
           <select class="bcn-field" id="inspX">${options(dims.length ? dims : prof, activeX)}</select>
         </div>` : ''}
+        ${isTreemap ? pick('inspGroup', 'Group by', dims.filter((d) => d.name !== activeX), cfg.group_field, 'None') : ''}
+        ${isBubble ? pick('inspBubbleX', 'Across', meas, bubble.x)
+          + pick('inspBubbleY', 'Up', meas, bubble.y)
+          + pick('inspBubbleSize', 'Size', meas.filter((c) => c.name !== bubble.x && c.name !== bubble.y), bubble.size, 'All the same') : ''}
+        ${isRange ? `
+        <div class="bcn-field-group">
+          <label class="bcn-label" for="inspRangeMode">Show</label>
+          <select class="bcn-field" id="inspRangeMode">
+            <option value="gap">Two values and the gap</option>
+            <option value="change"${cfg.range_mode === 'change' ? ' selected' : ''}>Before and after</option>
+            <option value="range"${cfg.range_mode === 'range' ? ' selected' : ''}>Low, typical, high</option>
+          </select>
+        </div>
+        ${pick('inspRangeFrom', cfg.range_mode === 'range' ? 'Low' : cfg.range_mode === 'change' ? 'Before' : 'First value', meas, range.from)}
+        ${pick('inspRangeTo', cfg.range_mode === 'range' ? 'High' : cfg.range_mode === 'change' ? 'After' : 'Second value',
+          meas.filter((c) => range.eligible.includes(c.name)), range.to)}
+        ${cfg.range_mode === 'range' ? pick('inspRangeMid', 'Typical',
+          meas.filter((c) => range.eligible.includes(c.name) && c.name !== range.to), range.mid, 'None') : ''}` : ''}
         ${isGrid2d ? `
         <div class="bcn-field-group">
           <label class="bcn-label" for="inspRow">Rows (down)</label>
@@ -733,6 +1006,17 @@
           <span class="v3-insp-hint">Name the measure that is the reference line — a target, a budget, a rate.
             Without this, a measure only becomes a line when its scale forces it onto the right-hand axis.</span>
         </div>` : ''}
+        ${isTreemap ? pick('inspY', 'Measure', meas, activeY) : ''}
+        ${targets.length ? pick('inspTarget', 'Target', targets, cfg.target_field, 'None')
+          + (targets.some((c) => c.name === cfg.target_field) ? `
+        <div class="bcn-field-group">
+          <label class="bcn-label" for="inspTargetFlag">Mark red</label>
+          <select class="bcn-field" id="inspTargetFlag">
+            <option value="">Below target</option>
+            <option value="above"${cfg.target_flag === 'above' ? ' selected' : ''}>Above target</option>
+            <option value="none"${cfg.target_flag === 'none' ? ' selected' : ''}>Neither</option>
+          </select>
+        </div>` : '') : ''}
         ${(w.visual_type === 'kpi' || w.visual_type === 'table') ? `
         <div class="bcn-field-group">
           <label class="bcn-label" for="inspY">${w.visual_type === 'table' ? 'Sort by (measure)' : 'Measure'}</label>
@@ -746,7 +1030,7 @@
           <span class="v3-insp-hint v3-insp-hint--warn">This card has ${meas.length} numeric columns and no measure chosen,
             so it is not showing a number. Pick the one the title claims — the title is not used to guess it.</span>` : ''}
         </div>` : ''}
-        ${(isChart || isGrid2d || w.visual_type === 'kpi' || isWaterfall) ? `
+        ${(isChart || isGrid2d || w.visual_type === 'kpi' || isWaterfall || isTreemap) ? `
         <div class="bcn-field-group">
           <label class="bcn-label" for="inspAgg">Aggregation</label>
           <select class="bcn-field" id="inspAgg">
@@ -757,7 +1041,7 @@
             ? 'Rows sharing a dimension value are rolled up before sorting and limiting. Leave on sum unless the query already aggregated.'
             : `${rows.length} row${rows.length === 1 ? '' : 's'} in this dataset. A rate is pooled from its numerator and denominator where the report returns them, never averaged.`}</span>
         </div>` : ''}
-        ${(w.visual_type !== 'kpi' && !isWaterfall) ? `
+        ${(w.visual_type !== 'kpi' && !isWaterfall && !isBubble && !isTreemap) ? `
         <div class="bcn-field-group">
           <label class="bcn-label" for="inspSort">Sort</label>
           <select class="bcn-field" id="inspSort">
@@ -789,8 +1073,9 @@
         <label class="v3-visual-opt${w.visual_type === v.id ? ' is-active' : ''}${v.ok ? '' : ' is-disabled'}"
                ${v.ok ? '' : `title="Not available for this result: ${esc(v.why || '')}"`}>
           <input type="radio" name="visualType" value="${v.id}" ${w.visual_type === v.id ? 'checked' : ''} ${v.ok ? '' : 'disabled'} />
+          <svg viewBox="0 0 62 38" aria-hidden="true">${v.icon}</svg>
           <span class="v3-visual-label">${v.label}</span>
-          <span class="v3-visual-hint">${v.ok ? v.hint : esc(v.why || 'not available here')}</span>
+          ${v.ok ? '' : `<span class="dw-sr-only">${esc(v.why || 'not available here')}</span>`}
         </label>`).join('');
 
       const visualBlock = `
@@ -812,6 +1097,44 @@
           <span class="bcn-label">Visualization</span>
           <div class="v3-visual-opts">${visualOpts}</div>
         </div>
+        ${w.visual_type === 'line' || w.visual_type === 'bar' ? `
+        <div class="bcn-field-group">
+          <label class="bcn-label" for="inspSplit">Split into small charts</label>
+          <select class="bcn-field" id="inspSplit">
+            <option value="">No</option>
+            ${activeMeasures.length > 1 ? `<option value="measures"${cfg.split === 'measures' ? ' selected' : ''}>One per measure</option>` : ''}
+            ${dims.filter((d) => d.name !== activeX).map((d) =>
+              `<option value="${esc(d.name)}"${cfg.split === d.name ? ' selected' : ''}>One per ${esc(window.SiloChart.columnLabel(d.name, semantics))}</option>`).join('')}
+          </select>
+        </div>` : ''}
+        ${isBubble ? `
+        <div class="bcn-field-group">
+          <span class="bcn-label">Shaded area</span>
+          <input class="bcn-field" type="text" data-area="label" value="${esc((cfg.area || {}).label || '')}" placeholder="Label" aria-label="Shaded area label" />
+          ${[['x', bubble.x], ['y', bubble.y]].map(([k, f]) => `
+          <div class="v3-area-row">
+            <span>${esc(f ? window.SiloChart.columnLabel(f, semantics) : '')}</span>
+            ${['min', 'max'].map((end) => `<input class="bcn-field bcn-field--mono" type="number" step="any" data-area="${k}_${end}"
+              value="${esc((cfg.area || {})[`${k}_${end}`] ?? '')}" placeholder="${end}" aria-label="${k === 'x' ? 'Across' : 'Up'} ${end}" />`).join('')}
+          </div>`).join('')}
+        </div>` : ''}
+        ${w.visual_type === 'table' && rows && cfg.table_layout !== 'summary' ? `
+        <div class="bcn-field-group">
+          <span class="bcn-label">Bars in cells</span>
+          <div class="v3-measures">
+            ${meas.map((c) => {
+              const on = Array.isArray(cfg.bar_columns) && cfg.bar_columns.includes(c.name);
+              return `<label class="rb-col${on ? ' is-on' : ''}">
+                <input type="checkbox" data-col-bar="${esc(c.name)}" ${on ? 'checked' : ''} />
+                ${esc(window.SiloChart.columnLabel(c.name, semantics))}</label>`;
+            }).join('')}
+          </div>
+          ${Array.isArray(cfg.bar_columns) && cfg.bar_columns.length > 1 ? `
+          <select class="bcn-field" id="inspBarScale" aria-label="Bar scale">
+            <option value="">Same scale for every bar</option>
+            <option value="own"${cfg.bar_scale === 'own' ? ' selected' : ''}>Each column on its own scale</option>
+          </select>` : ''}
+        </div>` : ''}
         ${(isChart || isWaterfall) && w.visual_type !== 'donut' ? `
         <label class="rb-col${showValuesNow ? ' is-on' : ''}">
           <input type="checkbox" id="inspShowValues" ${showValuesNow ? 'checked' : ''} />
@@ -939,6 +1262,7 @@
             <div class="v3-rule" data-rule="${i}">
               <span class="v3-rule-text">${esc(window.SiloChart.columnLabel(r.col, semantics))} ${esc(RULE_OPS[r.op] || r.op)}${
                 r.op === 'between' ? ` ${esc(r.value)}–${esc(r.value2)}`
+                : /_col$/.test(r.op) ? ` ${esc(window.SiloChart.columnLabel(r.value, semantics))}`
                 : (r.value !== undefined && r.value !== '' ? ` ${esc(r.value)}` : '')} → ${esc(r.tone)}</span>
               <button type="button" class="dw-icon-btn" data-rule-remove="${i}" aria-label="Remove rule">✕</button>
             </div>`).join('')}</div>` : '<span class="v3-insp-hint">No rules — every cell is drawn the same.</span>'}
@@ -948,6 +1272,7 @@
               ${Object.entries(RULE_OPS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}
             </select>
             <input class="bcn-field bcn-field--mono" id="ruleValue" type="text" placeholder="value" />
+            <select class="bcn-field" id="ruleValueCol" aria-label="Compare with column" hidden>${options(meas, (meas[1] || meas[0] || {}).name)}</select>
             <select class="bcn-field" id="ruleTone">
               <option value="pos">green</option><option value="warn">amber</option><option value="neg">red</option>
             </select>
@@ -1006,7 +1331,7 @@
         </div>`}`;
 
       const bodies = {
-        data: sourceBlock + dataBlock,
+        data: sourceBlock + dataBlock + (rows && rows.length && !isSection && !isAnswer ? measuresBlock(w) : ''),
         visual: visualBlock,
         format: formatBlock,
         interactions: interactionsBlock,
@@ -1062,6 +1387,36 @@
       dashboardsForDrill = (data || []).filter((d) => d.id !== dashboard.id);
     }
 
+    // ── Layouts ──────────────────────────────────────────────────────────
+    let beforeLayout = null;
+
+    function renderLayouts() {
+      const now = runtime.arrangement();
+      el('layoutPicker').innerHTML = window.SiloDashboardLayouts.LAYOUTS.map((l) => `
+        <button type="button" class="rb-segmented-btn v3-layout-btn" data-layout="${l.id}" aria-pressed="${now === l.id}">
+          <svg viewBox="0 0 20 15" aria-hidden="true">${l.icon}</svg>${l.label}</button>`).join('')
+        + (beforeLayout ? '<button type="button" class="rb-segmented-btn" data-layout="undo">Undo</button>' : '');
+    }
+
+    async function applyLayout(kind) {
+      const widgets = runtime.getWidgets();
+      if (!widgets.length) return;
+      const geometry = runtime.layout();
+      if (kind === 'undo') {
+        const back = beforeLayout;
+        beforeLayout = null;
+        await runtime.applyArrangement(back.kind, back.geometry);
+      } else {
+        // The first press remembers where the person's own arrangement was;
+        // trying a second layout still undoes to that.
+        if (!beforeLayout) beforeLayout = { kind: runtime.arrangement(), geometry };
+        await runtime.applyArrangement(kind, window.SiloDashboardLayouts.arrange(widgets, geometry, kind));
+      }
+      markDirty();
+      renderLayouts();
+      highlightInspected();
+    }
+
     function resizeTile(id, w, h) {
       const grid = runtime.grid;
       const el = grid && grid.el.querySelector(`.grid-stack-item[gs-id="${CSS.escape(id)}"]`);
@@ -1073,6 +1428,8 @@
       if (!w) return;
       runtime.updateWidget(w.id, { visual_config: { ...(w.visual_config || {}), ...patch } });
       markDirty();
+      // Drawing a measure can bring its typed inputs on to the board.
+      if (Object.keys(window.SiloMetrics.measuresFor(w)).length) { runtime.ensureParamDefaults(); onWidgetsChange(); }
       runtime.rerenderWidget(w.id);
     }
 
@@ -1080,6 +1437,8 @@
     async function save() {
       const widgets = runtime.getWidgets();
       const geometry = runtime.layout();
+      // Every tile carries the board's arrangement, including one added since.
+      const arranged = runtime.arrangement();
 
       const name = (el('dashName').value || '').trim();
       if (!name) { setStatus('Give the dashboard a name before saving.', 'neg', 4000); el('dashName').focus(); return false; }
@@ -1124,7 +1483,7 @@
           query_index: w.query_index,
           title: w.title || null,
           visual_type: w.visual_type,
-          visual_config: w.visual_config || {},
+          visual_config: arranged ? { ...(w.visual_config || {}), arranged } : (w.visual_config || {}),
           layout: geometry.get(w.id) || w.layout || {},
           sort_order: i,
         }));
@@ -1188,6 +1547,8 @@
         }
       }
 
+      beforeLayout = null;
+      renderLayouts();
       markDirty(false);
       setStatus('Dashboard saved.', 'pos', 3000);
       return true;
@@ -1196,6 +1557,10 @@
     // ── Wiring ───────────────────────────────────────────────────────────
     function bind() {
       el('btnAddWidget').addEventListener('click', openAddWidget);
+      el('layoutPicker').addEventListener('click', (e) => {
+        const b = e.target.closest('[data-layout]');
+        if (b) applyLayout(b.dataset.layout);
+      });
 
       el('addBackdrop').addEventListener('click', (e) => {
         if (e.target.id === 'addBackdrop' || e.target.closest('#btnCloseAdd')) { closeAddWidget(); return; }
@@ -1255,6 +1620,8 @@
 
       el('inspector').addEventListener('click', (e) => {
         if (e.target.closest('#btnCloseInspector')) { closeInspector(); return; }
+        const measured = runtime.getWidgets().find((x) => x.id === inspectingId);
+        if (measured && onMeasureClick(measured, e.target)) return;
         if (e.target.closest('#inspRemove')) { removeWidget(inspectingId); return; }
         if (e.target.closest('#inspDuplicate')) { duplicateWidget(inspectingId); return; }
         const del = e.target.closest('[data-rule-remove]');
@@ -1269,7 +1636,7 @@
         if (e.target.closest('#btnAddRule')) {
           const col = el('ruleCol').value;
           const op = el('ruleOp').value;
-          const raw = (el('ruleValue').value || '').trim();
+          const raw = (el(/_col$/.test(op) ? 'ruleValueCol' : 'ruleValue').value || '').trim();
           // An operator that needs a threshold and has none would match
           // every row or none of them; either way the rule is not what the
           // person meant, so it is refused rather than added.
@@ -1305,6 +1672,8 @@
         const w = runtime.getWidgets().find((x) => x.id === inspectingId);
         if (!w) return;
         const t = e.target;
+        if (t.id === 'msFormat') { measureDraft.semantic = t.value; measureDraft.formatPicked = true; repaintMeasure(w); return; }
+        if (String(t.id).startsWith('ms')) return;
         if (t.name === 'visualType') {
           // Carry the field choices across the switch and only fill in what
           // the new visual needs -- the whole point of config-not-code is
@@ -1329,6 +1698,18 @@
             if (!merged.x_field || merged.x_field === merged.row_field) {
               merged.x_field = (dims.find((d) => d.name !== merged.row_field) || {}).name;
             }
+          }
+          // A treemap says most as boxes inside groups. Where the result has a
+          // finer dimension under the one being shown (a product type and its
+          // products), what was shown becomes the group.
+          if (t.value === 'treemap' && rows && merged.group_field === undefined) {
+            const text = window.SiloChart.dimensionsOf(window.SiloChart.profileColumns(rows))
+              .filter((d) => d.type !== 'date' && d.distinct > 1);
+            const now = text.find((d) => d.name === merged.x_field) || text[0];
+            const finer = now && text.filter((d) => d.distinct > now.distinct).sort((a, b) => b.distinct - a.distinct)[0];
+            const coarser = now && text.filter((d) => d.distinct < now.distinct).sort((a, b) => a.distinct - b.distinct)[0];
+            if (finer) { merged.group_field = now.name; merged.x_field = finer.name; }
+            else if (coarser) { merged.group_field = coarser.name; merged.x_field = now.name; }
           }
           runtime.updateWidget(w.id, { visual_type: t.value, visual_config: merged });
           // A KPI is one number; leaving it in a full chart's footprint
@@ -1392,6 +1773,36 @@
           renderInspector();
           return;
         }
+        if (t.dataset.colBar !== undefined) {
+          const cur = Array.isArray(w.visual_config?.bar_columns) ? w.visual_config.bar_columns : [];
+          const next = t.checked ? cur.concat(t.dataset.colBar) : cur.filter((n) => n !== t.dataset.colBar);
+          patchConfig({ bar_columns: next.length ? next : undefined });
+          renderInspector();
+          return;
+        }
+        if (t.dataset.area !== undefined) {
+          const area = { ...(w.visual_config?.area || {}) };
+          if (t.value === '') delete area[t.dataset.area];
+          else area[t.dataset.area] = t.dataset.area === 'label' ? t.value : Number(t.value);
+          patchConfig({ area: Object.keys(area).length ? area : undefined });
+          return;
+        }
+        if (t.id === 'ruleOp') {
+          const col = /_col$/.test(t.value);
+          el('ruleValue').hidden = col;
+          el('ruleValueCol').hidden = !col;
+          return;
+        }
+        // These change which other fields are on offer, so the panel redraws.
+        const FIELD_OF = {
+          inspTarget: 'target_field', inspTargetFlag: 'target_flag', inspSplit: 'split', inspBarScale: 'bar_scale',
+          inspGroup: 'group_field', inspBubbleX: 'bubble_x', inspBubbleY: 'bubble_y',
+          inspRangeMode: 'range_mode', inspRangeFrom: 'range_from', inspRangeTo: 'range_to',
+        };
+        if (FIELD_OF[t.id]) { patchConfig({ [FIELD_OF[t.id]]: t.value || undefined }); renderInspector(); return; }
+        // '' is a choice here ("none"), and unset is the automatic pick.
+        if (t.id === 'inspBubbleSize') { patchConfig({ bubble_size: t.value }); return; }
+        if (t.id === 'inspRangeMid') { patchConfig({ range_mid: t.value }); return; }
         if (t.id === 'inspNote') patchConfig({ note: t.value || undefined });
         else if (t.id === 'inspTableLayout') { patchConfig({ table_layout: t.value || undefined }); renderInspector(); }
         else if (t.id === 'inspSummaryHeading') patchConfig({ summary_heading: t.value || undefined });
@@ -1416,7 +1827,7 @@
             : { compare: undefined, compare_field: t.value || undefined });
         }
         else if (t.id === 'inspRow') patchConfig({ row_field: t.value });
-        else if (t.id === 'inspX') patchConfig({ x_field: t.value });
+        else if (t.id === 'inspX') { patchConfig({ x_field: t.value }); renderInspector(); }
         // Changing the measure can change what aggregation makes sense
         // (sum for dollars, avg for a rate), so re-render the inspector too.
         else if (t.id === 'inspY') { patchConfig({ y_field: t.value || undefined }); renderInspector(); }
@@ -1433,6 +1844,12 @@
       });
 
       el('inspector').addEventListener('input', (e) => {
+        if (measureDraft && (e.target.id === 'msName' || e.target.id === 'msFormula')) {
+          measureDraft[e.target.id === 'msName' ? 'label' : 'formula'] = e.target.value;
+          const w = runtime.getWidgets().find((x) => x.id === inspectingId);
+          if (w && e.target.id === 'msFormula') repaintMeasure(w);
+          return;
+        }
         if (e.target.id !== 'inspTitle') return;
         const w = runtime.updateWidget(inspectingId, { title: e.target.value });
         markDirty();
@@ -1516,6 +1933,7 @@
     }
 
     bind();
+    renderLayouts();
     // Fire and forget: the drill-through list is only read when someone
     // opens the Interactions tab, and a dashboard that fails to load its
     // sibling list should still be editable.
@@ -1523,6 +1941,9 @@
     return {
       save, isDirty, openAddWidget, closeInspector, addReportById, addSection,
       duplicateWidget,
+      /** A tile was dragged or resized: the arrangement is the person's own now. */
+      arrangementChanged: (kind) => { if (kind === 'custom') beforeLayout = null; renderLayouts(); },
+      renderLayouts,
       /** GridStack moved or resized something -- geometry is read at save
           time from grid.save(), so this only has to flip the dirty flag. */
       markLayoutDirty: () => markDirty(),
