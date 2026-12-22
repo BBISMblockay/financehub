@@ -27,6 +27,11 @@ on:
         description: Skip risk variants (run only the selected phrasings)
         type: boolean
         default: false
+      model:
+        description: Answer on this model for the run (blank = the live one)
+        type: choice
+        options: ['', claude-sonnet-5, claude-sonnet-5-6]
+        default: ''
       seed:
         description: Write or reset the BANK- records first
         type: boolean
@@ -62,6 +67,7 @@ jobs:
           ONLY: ${{ inputs.only }}
           PHRASINGS: ${{ inputs.phrasings }}
           NO_VARIANTS: ${{ inputs.no_variants }}
+          MODEL: ${{ inputs.model }}
           SEED: ${{ inputs.seed }}
           PROVISION: ${{ inputs.provision }}
           EMAIL_DOMAIN: ${{ inputs.email_domain }}
@@ -70,6 +76,7 @@ jobs:
           [ -n "$ONLY" ] && args+=(--only "$ONLY")
           [ -n "$PHRASINGS" ] && args+=(--phrasings "$PHRASINGS")
           [ "$NO_VARIANTS" = "true" ] && args+=(--no-variants)
+          [ -n "$MODEL" ] && args+=(--model "$MODEL")
           [ "$SEED" = "true" ] && args+=(--seed)
           # The domain names the bank's users on every run, not only when they are made.
           [ -n "$EMAIL_DOMAIN" ] && args+=(--email-domain "$EMAIL_DOMAIN")

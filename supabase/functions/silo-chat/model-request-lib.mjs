@@ -18,6 +18,20 @@ export function resolveEffort(configured) {
   return CHAT_EFFORTS.includes(v) ? v : DEFAULT_CHAT_EFFORT;
 }
 
+/** The models a workspace may be set to in its own data
+ *  (entities.meta.ask_silo_model), so two can be compared on the same asks
+ *  in one workspace before the default changes for everyone. Each has an
+ *  ai_provider_rates row; anything else is ignored. */
+export const WORKSPACE_CHAT_MODELS = Object.freeze(['claude-sonnet-5', 'claude-sonnet-5-6']);
+
+/** @param {unknown} meta the workspace's entities.meta
+ *  @param {string} fallback the platform's model
+ *  @returns {string} */
+export function workspaceChatModel(meta, fallback) {
+  const v = meta && typeof meta === 'object' ? /** @type {Record<string, unknown>} */ (meta).ask_silo_model : null;
+  return typeof v === 'string' && WORKSPACE_CHAT_MODELS.includes(v) ? v : fallback;
+}
+
 /** Whether the model accepts tool_choice {type:'tool'} (or 'any'). The 5.5
  *  and 5.6 Sonnet/Opus models, and Fable/Mythos 5.1 onward, answer a forced
  *  tool with a 400, so on those the request leaves the choice to the model

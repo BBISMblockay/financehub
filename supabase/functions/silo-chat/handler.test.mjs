@@ -242,6 +242,8 @@ function makeClient({
   receivingDrafts = [],
   receivingVisible = [],
   operationRows = [],
+  // entities.meta of the active company.
+  workspaceMeta = null,
 } = {}) {
   const state = {
     builders: [],
@@ -318,6 +320,9 @@ function makeClient({
     }
     if (b._table === 'incoming_shipment_drafts') {
       return { data: receivingVisible.find((row) => b._eq.every(([col, val]) => row[col] === val)) || null, error: null };
+    }
+    if (b._table === 'entities') {
+      return { data: b._eq.some(([c, v]) => c === 'id' && v === lastCompany) && workspaceMeta ? { meta: workspaceMeta } : null, error: null };
     }
     if (b._table === 'silo_action_capabilities') return { data: capabilities, error: null };
     if (b._table === 'silo_mcp_results') return { data: toolLists, error: null };
@@ -3607,6 +3612,18 @@ await test('the hold is priced against the model that will actually run', async 
   installModel([say('Sales were ...')]);
   await askMetered(BASIC, credit2, { connections: PILOT_CONNECTION, siloActionsEnabled: true });
   eq(creditCalls(credit2, 'ai_credit_open')[0].args.p_model, 'claude-test', 'a full request is priced on the full model');
+});
+
+await test('a workspace set to another listed model is answered, held and logged on it', async () => {
+  const credit = creditDb();
+  const model = installModel([say('Sales were ...')]);
+  const { client } = await askMetered(BASIC, credit, { workspaceMeta: { ask_silo_model: 'claude-sonnet-5-6' } });
+  eq(model.sent[0].model, 'claude-sonnet-5-6', 'the model that answered');
+  eq(creditCalls(credit, 'ai_credit_open')[0].args.p_model, 'claude-sonnet-5-6', 'the model the hold was priced against');
+  eq(auditRow(client).model, 'claude-sonnet-5-6', 'the audit row');
+  const other = installModel([say('Sales were ...')]);
+  await ask(BASIC, { workspaceMeta: { ask_silo_model: 'claude-opus-5-6' } });
+  eq(other.sent[0].model, 'claude-test', 'an unlisted model was used');
 });
 
 await test('no connected system means no action mode, whatever the question says', async () => {

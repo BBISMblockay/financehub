@@ -3,7 +3,7 @@
 // people in ONE workspace, and writes a scored report.
 //
 //   node scripts/beacon-bank/run.mjs --company <uuid> [--only J,F01] [--phrasings clear] [--no-variants]
-//        [--provision --email-domain example.test] [--seed] [--out bank.json]
+//        [--model claude-sonnet-5-6] [--provision --email-domain example.test] [--seed] [--out bank.json]
 //
 // Safe by construction:
 // - It refuses any workspace whose entities.meta.scenario_bank is not
@@ -13,6 +13,8 @@
 //   WRONG and the seed is put back.
 // - --provision (create the role users) and --seed (write BANK- records) are
 //   separate flags, both off by default; without them a run only asks.
+// - --model answers this workspace's asks on that model for the run only
+//   (entities.meta.ask_silo_model) and puts the old value back after.
 // - Seeded records are synthetic, named BANK-..., and found again by name, so
 //   seeding twice changes nothing.
 //
@@ -44,7 +46,7 @@ export function publicAnonKey(root = join(dirname(fileURLToPath(import.meta.url)
 }
 
 export function parseArgs(argv) {
-  const a = { only: null, phrasings: null, includeVariants: true, provision: false, seed: false, out: 'beacon-bank.json', company: null, emailDomain: null };
+  const a = { only: null, phrasings: null, includeVariants: true, provision: false, seed: false, out: 'beacon-bank.json', company: null, emailDomain: null, model: null };
   for (let i = 0; i < argv.length; i += 1) {
     const k = argv[i];
     const v = () => { i += 1; if (argv[i] == null) throw new Error(`bank: ${k} needs a value`); return argv[i]; };
@@ -54,6 +56,7 @@ export function parseArgs(argv) {
     else if (k === '--phrasings') a.phrasings = v().split(',').map((s) => s.trim()).filter(Boolean);
     else if (k === '--out') a.out = v();
     else if (k === '--email-domain') a.emailDomain = v();
+    else if (k === '--model') a.model = v();
     else if (k === '--provision') a.provision = true;
     else if (k === '--seed') a.seed = true;
     else throw new Error(`bank: unknown argument ${k}`);
@@ -106,6 +109,23 @@ async function guard(admin, company) {
   if (e.meta?.scenario_bank !== 'allowed') {
     throw new Error('bank: this workspace has not allowed the scenario bank (entities.meta.scenario_bank)');
   }
+}
+
+/**
+ * Runs `fn` with the workspace answering on `model`, then puts back what was
+ * there. meta is re-read before each write, so nothing else in it is undone.
+ */
+export async function withModel(io, model, fn) {
+  if (!model) return fn();
+  const put = async (value) => {
+    const meta = { ...(await io.read()) };
+    const was = meta.ask_silo_model;
+    if (value === undefined) delete meta.ask_silo_model; else meta.ask_silo_model = value;
+    await io.write(meta);
+    return was;
+  };
+  const was = await put(model);
+  try { return await fn(); } finally { await put(was); }
 }
 
 /** Find-or-create by a natural key, then put the seeded values back. */
@@ -291,7 +311,11 @@ async function main() {
   for (const [role, email] of Object.entries(emails)) people[role] = await signIn(url, anon, admin, email, args.company);
 
   const rows = [];
-  for (const run of runs) {
+  const io = {
+    read: async () => (await must(admin.from('entities').select('meta').eq('id', args.company).single(), 'read workspace settings')).meta,
+    write: (meta) => must(admin.from('entities').update({ meta }).eq('id', args.company), 'set the model'),
+  };
+  await withModel(io, args.model, async () => { for (const run of runs) {
     const before = await snapshot(admin, args.company);
     const text = fill(run.text, values);
     const said = (run.turns || [run.text]).map((t) => fill(t, values));
@@ -301,8 +325,10 @@ async function main() {
     if (changes.length && args.seed) await seed(admin, args.company, true, { approverId });
     // Every request the run sent is metered: a chat's earlier turns cost too.
     const usage = [];
+    const models = new Set();
     for (const r of conv.sent) {
-      const audit = await admin.from('silo_chat_audit_log').select('tool_rounds').eq('request_id', r.requestId).maybeSingle();
+      const audit = await admin.from('silo_chat_audit_log').select('tool_rounds, model').eq('request_id', r.requestId).maybeSingle();
+      if (audit.data?.model) models.add(audit.data.model);
       const reservation = await admin.from('ai_credit_reservations').select('provider_cost_micros').eq('id', r.requestId).maybeSingle();
       usage.push({ seconds: r.seconds, rounds: audit.data?.tool_rounds ?? null, ...cents(r.response, reservation.data) });
     }
@@ -311,10 +337,10 @@ async function main() {
       ? scoreRun({ expect: run.expect, response: got.response, changes, values })
       : { result: 'dead_end', reason: `turn ${conv.failedTurn + 1} of ${said.length} failed: ${got.response?.error || 'no answer'}`, offered: [] };
     rows.push({ key: run.key, role: run.role, area: run.scenario.area, text: run.turns ? said.join(' / ') : text, ...s, outcome: got.response?.outcome ?? null,
-      seconds: u.seconds, rounds: u.rounds, provider_cents: u.provider, charged_cents: u.charged, turns: said.length,
+      seconds: u.seconds, rounds: u.rounds, provider_cents: u.provider, charged_cents: u.charged, turns: said.length, models: [...models],
       changes, request_id: got.requestId, request_ids: conv.sent.map((r) => r.requestId) });
     console.log(`${run.key.padEnd(16)} ${s.result.padEnd(9)} ${s.reason}`);
-  }
+  } });
   const report = { company: args.company, at: new Date().toISOString(), summary: summarize(rows), not_run: notRun(), rows };
   writeFileSync(args.out, JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report.summary));
@@ -326,7 +352,7 @@ export function markdown(report) {
   const s = report.summary;
   const lines = [`## Beacon scenario bank`, '',
     `**${s.gate.pass ? 'Pass' : 'Fail'}**: ${s.gate.finish_or_handover}% finished or handed over (need 90), ${s.gate.dead_end}% dead ends (max 5), ${s.wrong} wrong (max 0).`,
-    `${s.runs} runs · ${s.finished} finished · ${s.handover} handed over · ${s.dead_end} dead ends · avg ${s.seconds_avg}s, ${s.rounds_avg} rounds · provider ${s.provider_cents ?? 'unknown'}¢ (${s.cents_known} of ${s.runs} metered)`,
+    `${s.runs} runs · ${s.finished} finished · ${s.handover} handed over · ${s.dead_end} dead ends · ${[...new Set(report.rows.flatMap((r) => r.models || []))].join(', ') || 'model unknown'} · avg ${s.seconds_avg}s, ${s.rounds_avg} rounds · provider ${s.provider_cents ?? 'unknown'}¢ (${s.cents_known} of ${s.runs} metered)`,
     '', '| Run | Result | Why | Offered | s |', '| - | - | - | - | - |',
     ...report.rows.map((r) => `| ${r.key} | ${r.result} | ${r.reason} | ${r.offered.join(', ') || '-'} | ${r.seconds} |`)];
   if (report.not_run.length) lines.push('', `Not run (need a press harness): ${report.not_run.map((x) => x.key).join(', ')}`);
