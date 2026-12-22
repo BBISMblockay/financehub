@@ -22,6 +22,12 @@
  * being checked -- a company with no sync pipeline is not "stale", it just has
  * no data, and alarming on it would train everyone to ignore this.
  *
+ * DEMO WORKSPACES ARE NOT JUDGED (`company_settings.is_demo`, the same flag the
+ * daily reconcile pass reads). One stale company here re-syncs EVERY store
+ * inline, so a workspace kept for a vendor review, whose store has no buyers,
+ * was starting a second full sync several times a day. This decides only what
+ * the ALARM judges: the syncs themselves still cover a demo workspace.
+ *
  * Covers BOTH nightly feeds, because on 2026-08-27 GitHub dropped both of them
  * on the same morning: shopify-sync (sales_by_day) and ad-platforms-sync
  * (marketing_kpis_daily). Checking only sales would have caught half of it and
@@ -133,10 +139,30 @@ async function companiesFor(connTable) {
   return expectedCompanies(connTable, data);
 }
 
+/**
+ * Workspaces this alarm does not judge.
+ *
+ * A failed read judges EVERYONE rather than stopping. The reconcile pass makes
+ * the opposite choice, but it only reports; this check also decides whether the
+ * self-heal runs, and an unreadable flag must never be why a real store's
+ * dropped sync goes unrepaired. The cost of being wrong this way is one
+ * unneeded re-sync.
+ */
+async function loadDemoCompanies() {
+  const { data, error } = await db.from('company_settings')
+    .select('company_entity_id').eq('is_demo', true);
+  if (error) {
+    console.log(`::warning title=Demo workspaces could not be read::judging every company (${error.message})`);
+    return new Set();
+  }
+  return new Set((data || []).map((row) => row.company_entity_id).filter(Boolean));
+}
+
 async function main() {
   const today = pacificToday();
   const stale = [];
   let checked = 0;
+  const demoCompanies = await loadDemoCompanies();
 
   for (const feed of FEEDS) {
     const companyIds = await companiesFor(feed.connTable);
@@ -146,6 +172,12 @@ async function main() {
     }
 
     for (const companyId of companyIds) {
+      // Said out loud every run, so the flag landing on a real customer is one
+      // log line away.
+      if (demoCompanies.has(companyId)) {
+        console.log(`[freshness] ${feed.label.padEnd(9)} ${companyId}  not judged (company_settings.is_demo)`);
+        continue;
+      }
       // Newest day_date for this company. One indexed descending read, no scan.
       const { data, error } = await db
         .from(feed.table)

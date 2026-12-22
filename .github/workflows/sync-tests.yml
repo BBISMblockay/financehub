@@ -939,6 +939,11 @@ jobs:
       - name: Freshness quiet feeds
         run: node scripts/tests/freshness-quiet.test.mjs
 
+      # The alarm end to end: a demo workspace is never judged, so it cannot
+      # start a full re-sync of every store; a real one beside it still does.
+      - name: Freshness alarm skips demo workspaces
+        run: node --test scripts/tests/freshness-demo-companies.test.mjs
+
       # The heal path of that same alarm: the marketing re-sync carries the
       # shared Google OAuth client (without it every Google connection is
       # skipped google_env_missing and the heal cannot repair the only feed it
