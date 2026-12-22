@@ -24,6 +24,11 @@
 //      not absent.
 //   7. The window is respected at both ends, and on both halves.
 //   8. A duplicated catalogue row cannot multiply a product's spend.
+//   9. An unmatched feed item is identified by platform, ACCOUNT and the
+//      platform's own id: two connected accounts can use the same bare id for
+//      different products.
+//  10. There is no combined claim column. Impressions and clicks add across
+//      platforms; a claim does not, so it is returned per platform only.
 //
 // Run:  node scripts/tests/ad-product-spend-database.test.mjs
 // Needs: npm ci --prefix scripts/tests/finance-db
@@ -35,6 +40,8 @@
 //   AD_PRODUCT_DB_MUTATION=platform-blind      (platform_spend stops splitting by platform)
 //   AD_PRODUCT_DB_MUTATION=skip-meta-copy      (the drop happens without the copy)
 //   AD_PRODUCT_DB_MUTATION=ignore-product-id   (Google's product id is not used to resolve)
+//   AD_PRODUCT_DB_MUTATION=unmatched-id-only   (unmatched rows group on the id alone)
+//   AD_PRODUCT_DB_MUTATION=combined-claim      (a summed cross-platform claim comes back)
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
@@ -42,7 +49,8 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 import { pgcrypto } from './finance-db/node_modules/@electric-sql/pglite/dist/contrib/pgcrypto.js';
 
 const MUTATIONS = ['', 'view-definer', 'drop-unmatched', 'sales-ignore-window',
-  'catalog-plain-join', 'platform-blind', 'skip-meta-copy', 'ignore-product-id'];
+  'catalog-plain-join', 'platform-blind', 'skip-meta-copy', 'ignore-product-id',
+  'unmatched-id-only', 'combined-claim'];
 const mutation = process.env.AD_PRODUCT_DB_MUTATION || '';
 assert.ok(MUTATIONS.includes(mutation), `Unknown mutation ${mutation}`);
 
@@ -153,8 +161,10 @@ const swap = (from, to) => {
 };
 if (mutation === 'view-definer') swap('create view public.ad_product_performance_v\nwith (security_invoker = true) as', 'create view public.ad_product_performance_v as');
 else if (mutation === 'drop-unmatched') {
-  swap("coalesce(v.shopify_product_id, 'unmatched:' || v.product_ref) as group_key",
-    'v.shopify_product_id as group_key');
+  swap(`      coalesce(
+        v.shopify_product_id,
+        'unmatched:' || v.platform || ':' || coalesce(v.account_id, '-') || ':' || v.product_ref
+      ) as group_key,`, '      v.shopify_product_id as group_key,');
   swap('where v.day_date between span.d0 and span.d1',
     'where v.day_date between span.d0 and span.d1 and v.shopify_product_id is not null');
 } else if (mutation === 'sales-ignore-window') {
@@ -173,6 +183,14 @@ else if (mutation === 'drop-unmatched') {
   `    from public.meta_product_performance_daily m
     where false
     on conflict (row_hash) do nothing;`);
+} else if (mutation === 'unmatched-id-only') {
+  swap(`        'unmatched:' || v.platform || ':' || coalesce(v.account_id, '-') || ':' || v.product_ref`,
+    `        'unmatched:' || v.product_ref`);
+} else if (mutation === 'combined-claim') {
+  // The column this RPC deliberately does not have, put back.
+  swap('  platform_claimed jsonb,\n  units_sold bigint,', '  claimed_value numeric,\n  platform_claimed jsonb,\n  units_sold bigint,');
+  swap('      sum(r.clicks) as clicks\n    from rows_in r', '      sum(r.clicks) as clicks,\n      sum(r.conversion_value) as claimed_value\n    from rows_in r');
+  swap('    t.clicks,\n    coalesce(bp.platform_claimed', '    t.clicks,\n    t.claimed_value,\n    coalesce(bp.platform_claimed');
 } else if (mutation === 'ignore-product-id') {
   swap('coalesce(pp.shopify_product_id, s.shopify_product_id) as shopify_product_id,',
     's.shopify_product_id as shopify_product_id,');
@@ -182,10 +200,10 @@ await db.exec(sql);
 // Google's rows arrive after the migration, as the sync writes them.
 const adPerf = async (companyId, platform, day, ref, productId, variantId, label, spend, convValue, campaign) =>
   q(`insert into public.ad_product_performance_daily
-     (company_entity_id, platform, day_date, campaign_id, campaign_name, product_ref,
+     (company_entity_id, platform, account_id, day_date, campaign_id, campaign_name, product_ref,
       product_id, product_variant_id, product_label, impressions, clicks, spend,
       conversions, conversion_value, row_hash)
-     values ($1,$2,$3,'g1',$4,$5,$6,$7,$8,500,5,$9,2,$10,$11)`,
+     values ($1,$2,'acct-1',$3,'g1',$4,$5,$6,$7,$8,500,5,$9,2,$10,$11)`,
     [companyId, platform, day, campaign, ref, productId, variantId, label, spend, convValue, randomUUID()]);
 
 // Shopping and Performance Max both buy the hoodie; the cap is reachable only
@@ -195,6 +213,14 @@ await adPerf(co, 'google_ads', '2026-12-06', 'shopify_us_P1_112', 'P1', '112', '
 await adPerf(co, 'google_ads', '2026-12-06', 'shopify_us_P3_42', 'P3', '42', 'Jackie Robinson Cap', 640, 2500, 'Shopping - All');
 // A bare feed item id that matches nothing, with Google's own label kept.
 await adPerf(co, 'google_ads', '2026-12-06', '7849302847560192', null, null, 'Hate To Lose Tee', 75, 120, 'Shopping - All');
+// THE SAME bare id, in a SECOND connected account of the same workspace, on a
+// different product. Merchant Center ids are per account, so this is a
+// different thing with the same name.
+await q(`insert into public.ad_product_performance_daily
+   (company_entity_id, platform, account_id, day_date, campaign_id, campaign_name,
+    product_ref, product_label, impressions, clicks, spend, conversions, conversion_value, row_hash)
+   values ($1,'google_ads','acct-2','2026-12-06','g9','Shopping - Second Store',
+           '7849302847560192','Second Store Cap',100,2,180,0,0,$2)`, [co, randomUUID()]);
 // Outside the window.
 await adPerf(co, 'google_ads', '2026-11-01', 'shopify_us_P1_111', 'P1', '111', 'Sticks and Stones Hoodie', 4321, 1, 'Shopping - All');
 // Another company, same ids.
@@ -290,18 +316,43 @@ await test('an unmatched feed item keeps its spend, on either platform', async (
   assert.equal(Number(bare.spend), 75);
   assert.equal(bare.shopify_product_id, null);
   const total = rows.reduce((a, r) => a + Number(r.spend), 0);
-  assert.equal(total, 10853.40, 'every dollar in the window is accounted for');
+  assert.equal(total, 11033.40, 'every dollar in the window is accounted for');
+});
+
+await test('one feed item id in two accounts is two products, not one', async () => {
+  // Merchant Center item ids are per account. Grouping unmatched rows on the
+  // id alone would merge two accounts' products into one row carrying one of
+  // their titles and both their spend.
+  const rows = await spendRows();
+  const bare = rows.filter((r) => r.shopify_product_id === null
+    && /Hate To Lose Tee|Second Store Cap/.test(String(r.product_title || '')));
+  assert.equal(bare.length, 2, 'the same id in two accounts stays two rows');
+  assert.deepEqual(bare.map((r) => Number(r.spend)).sort((a, b) => a - b), [75, 180]);
+  assert.ok(!rows.some((r) => r.shopify_product_id === null && Number(r.spend) === 255),
+    'and is never one row carrying both accounts\' spend');
+});
+
+await test('no combined claim is returned, because none could be true', async () => {
+  // The hoodie is claimed by both platforms. A single claim column would be
+  // their sum, and both credit the same order.
+  const rows = await spendRows();
+  const hoodie = rows.find((r) => r.shopify_product_id === 'P1');
+  const combined = Object.values(hoodie.platform_claimed).reduce((a, v) => a + Number(v), 0);
+  assert.equal(combined, 27992, 'the fixture does claim $27,992 across the two');
+  assert.ok(!Object.values(hoodie).some((v) => Number(v) === combined),
+    'and no column of the row carries that sum');
+  assert.ok(!('claimed_value' in hoodie), 'there is no combined claim column at all');
 });
 
 await test('another company sees none of it, through the table or either view', async () => {
   const mine = await asUser(member, () => q('select count(*)::int n from public.ad_product_performance_daily'));
   const theirs = await asUser(outsider, () => q('select count(*)::int n from public.ad_product_performance_daily'));
-  assert.equal(mine[0].n, 12);
+  assert.equal(mine[0].n, 13);
   assert.equal(theirs[0].n, 2, 'only their own rows');
   const viewTheirs = await asUser(outsider, () => q('select coalesce(sum(spend),0)::numeric s from public.ad_product_performance_v'));
   assert.equal(Number(viewTheirs[0].s), 81000, 'the shared view shows them their own spend and no more');
   const viewMine = await asUser(member, () => q('select coalesce(sum(spend),0)::numeric s from public.ad_product_performance_v'));
-  assert.equal(Number(viewMine[0].s), 34061.40, 'and ours shows ours');
+  assert.equal(Number(viewMine[0].s), 34241.40, 'and ours shows ours');
   // Meta's kept view is the same boundary, and shows Meta's rows only.
   const metaView = await asUser(member, () => q('select coalesce(sum(spend),0)::numeric s from public.meta_product_performance_v'));
   assert.equal(Number(metaView[0].s), 28714, 'Meta\'s view still answers exactly what it used to');

@@ -4021,11 +4021,14 @@ jobs:
       # multiplying a product's spend, the per-platform split, Google's route
       # to a product through its own product id, and -- the one this migration
       # adds -- the copy that carries Meta's existing rows across before the
-      # table they live in is dropped.
+      # table they live in is dropped, the per-account identity of an unmatched
+      # feed item (two accounts can use one bare id for different products),
+      # and the absence of a combined claim column, which two platforms
+      # crediting the same order could only make untrue.
       - name: Execute ad product-grain spend regressions
         run: |
           node scripts/tests/ad-product-spend-database.test.mjs
-          for m in view-definer drop-unmatched sales-ignore-window catalog-plain-join platform-blind skip-meta-copy ignore-product-id; do
+          for m in view-definer drop-unmatched sales-ignore-window catalog-plain-join platform-blind skip-meta-copy ignore-product-id unmatched-id-only combined-claim; do
             if AD_PRODUCT_DB_MUTATION="$m" node scripts/tests/ad-product-spend-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

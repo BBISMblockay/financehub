@@ -218,9 +218,9 @@ grant select on public.meta_product_performance_v to authenticated;
 -- column at all.
 --
 -- net_sales/units_sold are SILO's own numbers from sales_by_day, joined on the
--- SKUs of the product. claimed_value is what the PLATFORMS say they earned,
--- kept separate and never added across them: each credits a product that
--- appeared in its ad, and two platforms count the same order.
+-- SKUs of the product. What the PLATFORMS say they earned is returned ONLY as
+-- platform_claimed, per platform, and never as a total: each credits a product
+-- that appeared in its own ad, and two platforms count the same order.
 drop function if exists public.ad_product_spend(date, date, integer);
 create function public.ad_product_spend(p_start date, p_end date, p_limit integer default 200)
 returns table (
@@ -232,7 +232,11 @@ returns table (
   platform_spend jsonb,
   impressions bigint,
   clicks bigint,
-  claimed_value numeric,
+  -- There is NO combined claim column, on purpose. Impressions and clicks add
+  -- across platforms; a claim does not -- each platform credits a product that
+  -- appeared in its own ad, so one $100 order claimed by two platforms would
+  -- read as $200. The claim is returned per platform and nowhere else, so no
+  -- consumer of this RPC can read a total that cannot be true.
   platform_claimed jsonb,
   units_sold bigint,
   net_sales numeric
@@ -247,10 +251,20 @@ as $fn$
            greatest(1, least(coalesce(p_limit, 200), 1000)) as n
   ),
   -- Every row of the window, already carrying the product it belongs to.
+  --
+  -- A row that resolved to a Shopify product groups on THAT, so every platform
+  -- and every account buying it is one row. A row that did not resolve groups
+  -- on the platform, the account and the platform's own product_ref, which is
+  -- the same identity the writer's row_hash keeps: two connected accounts can
+  -- each use the same bare feed item id for different products, and rolling
+  -- those together would merge two products' spend under one of their titles.
   rows_in as (
     select
       v.shopify_product_id,
-      coalesce(v.shopify_product_id, 'unmatched:' || v.product_ref) as group_key,
+      coalesce(
+        v.shopify_product_id,
+        'unmatched:' || v.platform || ':' || coalesce(v.account_id, '-') || ':' || v.product_ref
+      ) as group_key,
       v.platform, v.product_title, v.product_variant_id, v.product_ref,
       v.spend, v.impressions, v.clicks, v.conversion_value
     from public.ad_product_performance_v v, span
@@ -266,8 +280,7 @@ as $fn$
       count(distinct coalesce(r.product_variant_id, r.product_ref)) as variants,
       sum(r.spend) as spend,
       sum(r.impressions) as impressions,
-      sum(r.clicks) as clicks,
-      sum(r.conversion_value) as claimed_value
+      sum(r.clicks) as clicks
     from rows_in r
     group by 1, 2
   ),
@@ -313,7 +326,6 @@ as $fn$
     coalesce(bp.platform_spend, '{}'::jsonb),
     t.impressions,
     t.clicks,
-    t.claimed_value,
     coalesce(bp.platform_claimed, '{}'::jsonb),
     coalesce(sa.units_sold, 0)::bigint,
     coalesce(sa.net_sales, 0)
