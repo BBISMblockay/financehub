@@ -85,9 +85,11 @@ const PURE_MODULES = [
   '../../v2/beacon-chart-theme.js',
   'report-params.js',
   'field-semantics.js',
+  'formula.js',
   'metrics.js',
   'chart-adapter.js',
   'report-builder.js',
+  'dashboard-layouts.js',
 ];
 
 module.exports = { loadV3, PURE_MODULES, REPO_ROOT, V3_JS };

@@ -242,6 +242,15 @@
     return [ink.neg, ink.divMid, ink.pos];
   }
 
+  /** Text drawn ON a filled mark: whichever of the two inks reads better. */
+  function inkOn(fill) {
+    const lum = (hex) => { const [a, b, c] = hexToLin(hex); return 0.2126 * a + 0.7152 * b + 0.0722 * c; };
+    const L = lum(fill);
+    const light = INK_LIGHT.surface;
+    const dark = INK_LIGHT.ink;
+    return (lum(light) + 0.05) / (L + 0.05) >= (L + 0.05) / (lum(dark) + 0.05) ? light : dark;
+  }
+
   function isDark() {
     const el = global.document && global.document.documentElement;
     const attr = el && el.getAttribute ? el.getAttribute('data-theme') : null;
@@ -265,6 +274,6 @@
 
   global.BeaconChartTheme = {
     PALETTE_LIGHT, PALETTE_DARK, INK_LIGHT, INK_DARK, MARKS, SANS, MONO,
-    isDark, theme, sequential, diverging, mixSteps,
+    isDark, theme, sequential, diverging, mixSteps, inkOn,
   };
 })(typeof window !== 'undefined' ? window : globalThis);

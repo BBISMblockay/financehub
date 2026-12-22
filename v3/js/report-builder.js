@@ -242,7 +242,7 @@
    * declaration the SQL never uses runs fine and is merely dead weight in
    * the dashboard header, so it is a warning.
    */
-  function validateParameters(sql, parameters) {
+  function validateParameters(sql, parameters, measureInputs) {
     const decls = window.SiloReportParams.normalizeDeclarations(parameters);
     const declaredKeys = new Set(decls.map((d) => d.key));
     const used = window.SiloReportParams.tokensIn(sql);
@@ -266,7 +266,7 @@
       }
     }
     for (const d of decls) {
-      if (!used.includes(d.key)) {
+      if (!used.includes(d.key) && !(measureInputs || []).includes(d.key)) {
         warnings.push(`"${d.label}" is declared but never used — {{${d.key}}} does not appear in the SQL.`);
       }
       if (d.default) {
@@ -315,7 +315,18 @@
       const calc = calcFor(m);
       if (!calc) continue;
       const semantic = calc.semantic || semanticForColumn(source, m.column);
-      if (semantic) out[measureAlias(m)] = { semantic, source: 'calculation' };
+      if (!semantic) continue;
+      out[measureAlias(m)] = { semantic, source: 'calculation' };
+      // A quotient cannot be added up on a dashboard, so it carries the
+      // formula it can be worked out again from. Where the report does not
+      // return both parts, SiloMetrics refuses the total and names them.
+      if (calc.id !== 'diff' && m.agg === 'sum' && m.agg2 === 'sum') {
+        const part = (column) => {
+          const same = (measures || []).find((x) => !calcFor(x) && x.agg === 'sum' && x.column === column);
+          return window.SiloFormula.nameIn(same ? measureAlias(same) : `sum_${column}`);
+        };
+        out[measureAlias(m)].formula = `${part(m.column)} / ${part(m.column2)}${calc.id === 'pct' ? ' * 100' : ''}`;
+      }
     }
     return out;
   }

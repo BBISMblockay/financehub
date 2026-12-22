@@ -46,6 +46,7 @@
         <button type="button" class="bcn-btn bcn-btn--ghost" id="btnReportView" aria-pressed="false">Report view</button>
         <button type="button" class="bcn-btn bcn-btn--ghost" id="btnPrintReport" hidden>Print / PDF</button>
         <button type="button" class="bcn-btn bcn-btn--ghost" id="btnDensity" title="Switch between comfortable and compact spacing">Compact</button>
+        <div class="rb-segmented" id="layoutPicker" role="group" aria-label="Layout" hidden></div>
         <button type="button" class="bcn-btn bcn-btn--ghost" id="btnAddWidget" hidden>+ Insight</button>
         <button type="button" class="bcn-btn bcn-btn--ghost" id="btnAddSection" hidden>+ Section</button>
         <button type="button" class="bcn-btn bcn-btn--ghost" id="btnSettings" hidden
@@ -219,11 +220,12 @@
 <script src="../v2/nav-config.js"></script>
 <script src="../v2/avatar.js"></script>
 <script src="../v2/silo-chrome.js"></script>
-<script src="js/report-params.js?v=20261217reader"></script>
+<script src="js/report-params.js?v=20261222visuals"></script>
 <script src="js/field-semantics.js?v=20261217reader"></script>
-<script src="js/metrics.js?v=20261217reader"></script>
-<script src="../v2/beacon-chart-theme.js?v=20261217reader"></script>
-<script src="js/chart-adapter.js?v=20261217reader"></script>
+<script src="js/formula.js?v=20261222visuals"></script>
+<script src="js/metrics.js?v=20261222visuals"></script>
+<script src="../v2/beacon-chart-theme.js?v=20261222visuals"></script>
+<script src="js/chart-adapter.js?v=20261222visuals"></script>
 <script src="js/filter-bar.js?v=20261217reader"></script>
 <script src="js/report-catalog.js?v=20261217reader"></script>
 <!-- The dashboard page does not compose SQL, but it does have to READ a
@@ -231,9 +233,10 @@
      model looking up column names. isSchemaProbe/defaultQueryIndex live
      in report-builder.js because that is where "what does this SQL mean"
      belongs; duplicating them here is how the two would drift. -->
-<script src="js/report-builder.js?v=20261217reader"></script>
-<script src="js/dashboard-renderer.js?v=20261217reader"></script>
-<script src="js/dashboard-builder.js?v=20261217reader"></script>
+<script src="js/report-builder.js?v=20261222visuals"></script>
+<script src="js/dashboard-layouts.js?v=20261222visuals"></script>
+<script src="js/dashboard-renderer.js?v=20261222visuals"></script>
+<script src="js/dashboard-builder.js?v=20261222visuals"></script>
 <script src="js/report-library.js?v=20261217reader"></script>
 <script src="js/dashboard-copy.js?v=20261217reader"></script>
 <script src="js/report-preview.js?v=20261217reader"></script>
@@ -300,6 +303,8 @@
     // header pill. Entering edit mode should not cost a permanent band.
     el('metaBar').hidden = true;
     el('btnSettings').setAttribute('aria-expanded', 'false');
+    el('layoutPicker').hidden = !editing;
+    if (editing && builder) builder.renderLayouts();
     el('btnAddWidget').hidden = !editing;
     el('btnAddSection').hidden = !editing;
     el('btnBlankAdd').hidden = !editing;
@@ -371,7 +376,7 @@
    * misread actually is.
    */
   function markUnsupported() {
-    const decls = runtime.parameterDeclarations().filter((d) => !d.conflict);
+    const decls = runtime.parameterDeclarations().filter((d) => !d.conflict && d.filters !== false);
     const active = decls.map((d) => d.key);
     for (const w of runtime.getWidgets()) {
       const tile = el('grid').querySelector(`.dw[data-widget-id="${CSS.escape(w.id)}"]`);
@@ -691,6 +696,7 @@
       paramValues: startValues,
       density: readDensity(),
       onLayoutChange: () => { if (builder) builder.markLayoutDirty(); },
+      onArrangementChange: (kind) => { if (builder) builder.arrangementChanged(kind); },
       onPointClick,
     });
 

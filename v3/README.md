@@ -1229,6 +1229,68 @@ with no database change at all, because both live in `visual_config`.
   another delta double-counts the whole chart. Rates are refused outright — a
   bridge adds its steps up.
 
+## Bubble, treemap and range
+
+`20261222193500` widens the CHECK again. All three go through
+`SiloChart.shapeFor()`, which settles the config first (`drawConfig`: unnamed
+fields are filled in, settings left by another visual are dropped) and then
+shapes it, so pooling a ratio works exactly as it does for a bar.
+
+- **Bubble**: `x_field` is one bubble each; `bubble_x`, `bubble_y`,
+  `bubble_size` (`''` means all the same size). Area carries the size, not
+  width. `area` (`label`, `x_min`, `x_max`, `y_min`, `y_max`) shades a region.
+- **Treemap**: `x_field` boxes sized by `y_field`, inside `group_field` when
+  there is one. The group is any other dimension the report returns. Zero and
+  below have no area, so they are left out and the footer counts them; past the
+  limit the rest become an Other box in their own group. Rates are refused.
+- **Range**: `range_from` to `range_to`, and `range_mid` for the typical mark.
+  `range_mode` is `gap` (default), `change` (adds the % change, or points for a
+  rate) or `range`. Both ends must measure the same thing.
+
+Options on existing visuals, all in `visual_config`: `target_field` and
+`target_flag` on a single-measure bar; `bar_columns` and `bar_scale` on a
+table; `split` on a line or bar (`measures`, each panel on its own scale, or a
+dimension, all panels on one scale); table rules `lt_col` / `gt_col`.
+
+## Measures
+
+A measure is a formula saved beside a report's other column facts:
+`columns_metadata[key] = { semantic, label, formula, source: 'measure' }`. Its
+typed inputs are ordinary number `parameters` of the report, so they appear in
+the filter bar. A person who cannot edit the report gets the measure on that
+tile alone (`visual_config.local_measures`, `local_parameters`).
+
+`js/formula.js` is the grammar: parsed and walked, never evaluated as code.
+`SiloMetrics.withMeasures()` adds each measure to the rows as a column and
+carries the definitions with them, so `SiloMetrics.aggregate()` works the
+formula out over a group's rows. **Nothing may roll a measure up any other
+way**: adding its row values is the bug this design exists to prevent.
+
+| Write | Means |
+|---|---|
+| `net_sales / units` | each column rolled up, then divided |
+| `sum(net_sales, channel = "Online")` | only the matching rows; also `average min max count` |
+| `[Gross margin] / net_sales` | another measure, by key or name |
+| `net_sales / total(net_sales)` | `total` reads every row, whatever the grouping |
+| `typical_units * {{weeks}} / {{sell_through}}%` | typed inputs; `%` divides by 100 |
+| `if(units > 0, a, b)` | also `round abs min max roundup rounddown` |
+
+A missing value or a division by zero stays blank. A donut, treemap or
+waterfall accepts a measure only when its parts add up, which is read from the
+formula. Measures are worked out in the browser over the rows a tile has
+loaded, so a report's emailed file and the connector do not carry them.
+
+## Layouts
+
+`dashboard-layouts.js` is pure geometry: Lead, Grid and Story re-place a
+board's tiles on the same 12 columns, inside their own sections. The result is
+stamped as `visual_config.arranged` on every tile (`lead`, `grid`, `story`, or
+`custom` once a tile is dragged or resized).
+
+That stamp also decides how a board is READ. An unstamped board is re-flowed by
+the `#grid:not(.is-arranged)` rules in `dashboard.css` (halves and full rows);
+a stamped one keeps GridStack's own positions.
+
 ## Reports discovery
 
 The six existing sales pages are also searchable cards in **SILO Reports**
