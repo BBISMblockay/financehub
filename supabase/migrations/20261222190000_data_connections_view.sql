@@ -67,13 +67,15 @@ union all
 select w.company_entity_id, coalesce(w.ds_id, 'windsor'), 'Marketing',
        coalesce(nullif(btrim(w.account_name), ''), w.account_id),
        case when not coalesce(w.sync_enabled, true) then 'off'
-            when w.last_sync_status in ('error', 'unsupported') then 'needs attention'
+            -- partial: fields refused or unanswered, or the run stopped short.
+            when w.last_sync_status in ('error', 'unsupported', 'partial') then 'needs attention'
+            when w.last_sync_status is null then 'not checked yet'
             else 'connected' end,
        left(w.last_sync_error, 300), w.last_synced_at
 from public.windsor_linked_accounts w;
 
 comment on view public.data_connections_v is
-  'One row per connected data source account with its status (connected, needs attention, disconnected, off). No tokens or secrets. security_invoker: each source table''s RLS applies. 20261222190000.';
+  'One row per connected data source account with its status (connected, needs attention, disconnected, off, not checked yet). No tokens or secrets. security_invoker: each source table''s RLS applies. 20261222190000.';
 
 revoke all on public.data_connections_v from public, anon;
 grant select on public.data_connections_v to authenticated;
@@ -89,7 +91,7 @@ begin
   insert into public.silo_chat_schema_catalog (relname, relkind, description, keywords, is_hidden, updated_at)
   values (
     'data_connections_v', 'view',
-    $d$Connected data sources: one row per connected account (store, ad account, accounting file, bank, returns app), with status connected / needs attention / disconnected / off, detail (the last error or what is missing) and last_checked_at. Read it whenever figures from a source look missing, empty, stale or short ("no ad spend", "sales stop on", "no bank balance"), and before saying the business has none of something: a source that is off, disconnected or needs attention explains the gap, so name it and say it needs reconnecting rather than reporting zero. A source with no row here is not connected at all. Rows follow each source's own access: a person who cannot see a source's settings sees no row for it, which means "not visible to you", not "not connected".$d$,
+    $d$Connected data sources: one row per connected account (store, ad account, accounting file, bank, returns app), with status connected / needs attention / disconnected / off / not checked yet, detail (the last error or what is missing) and last_checked_at. Read it whenever figures from a source look missing, empty, stale or short ("no ad spend", "sales stop on", "no bank balance"), and before saying the business has none of something: a source that is off, disconnected or needs attention explains the gap, so name it and say it needs reconnecting rather than reporting zero. A source with no row here is not connected at all. Rows follow each source's own access: a person who cannot see a source's settings sees no row for it, which means "not visible to you", not "not connected".$d$,
     array['connection', 'connected', 'disconnected', 'integration', 'data source', 'sync', 'reconnect', 'missing data', 'stale', 'not syncing'],
     false, now()
   )
