@@ -78,8 +78,9 @@ export function requireRowArray(value) {
 }
 
 // allowEmpty: the caller only ADDS rows (a build in append mode), so an answer
-// that parses but holds no row collection -- Gmail's `{}` for "no matches" --
-// is zero new rows rather than a failure. Replacing reads keep failing closed.
+// that is plainly empty -- Gmail's `{}` for "no matches" -- is zero new rows
+// rather than a failure. Anything else without rows still fails, and
+// replacing reads keep failing closed on `{}` too.
 export function appResultRows(reply, path, { columns = [], key = null } = {}, { allowEmpty = false } = {}) {
   const validate = (rows) => {
     const valid = requireRowArray(rows);
@@ -108,7 +109,9 @@ export function appResultRows(reply, path, { columns = [], key = null } = {}, { 
       if (item && typeof item === 'object') queue.push([item, depth + 1]);
     }
   }
-  if (allowEmpty && value && typeof value === 'object' && !Array.isArray(value)) return [];
+  // Only an answer that is unambiguously empty: `{}`, or nothing but empty
+  // lists ({ threads: [] }). Any other value means the shape is wrong.
+  if (allowEmpty && rowObject(value) && Object.values(value).every((v) => Array.isArray(v) && v.length === 0)) return [];
   return requireRowArray(null);
 }
 

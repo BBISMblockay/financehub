@@ -51,6 +51,8 @@ test('shared grid parser accepts actual JSON rows, never guesses missing or malf
   assert.deepEqual(C.appResultRows({ structured: { threads: [] } }, null, {}, { allowEmpty: true }), []);
   assert.throws(() => C.appResultRows({ structured: {} }), /existing rows were kept/, 'a replacing read still fails closed on {}');
   assert.throws(() => C.appResultRows({ text: 'prose' }, null, {}, { allowEmpty: true }), /existing rows were kept/, 'unparseable is never empty');
+  for (const structured of [{ threads: [42] }, { threads: 'unavailable' }, { error: 'quota' }, { threads: [], nextPageToken: 'x' }])
+    assert.throws(() => C.appResultRows({ structured }, null, {}, { allowEmpty: true }), /existing rows were kept/, 'malformed is not empty: ' + JSON.stringify(structured));
   assert.throws(() => C.appResultRows({ structured: [{ id: 1 }] }, 'threads', {}, { allowEmpty: true }), /existing rows were kept/, 'a named path that is not a list still fails');
   assert.throws(() => C.appResultRows({ structured: [{ id:'wrong', value:'other' }] }, null, {columns:[{field:'subject'}],key:'id'}), /existing rows were kept/);
   assert.throws(() => C.appResultRows({ structured: [{ subject:'a' }] }, null, {columns:[{field:'subject'}],key:'id'}), /existing rows were kept/);
