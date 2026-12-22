@@ -242,6 +242,8 @@ function makeClient({
   receivingDrafts = [],
   receivingVisible = [],
   operationRows = [],
+  // entities.meta of the active company.
+  workspaceMeta = null,
 } = {}) {
   const state = {
     builders: [],
@@ -318,6 +320,9 @@ function makeClient({
     }
     if (b._table === 'incoming_shipment_drafts') {
       return { data: receivingVisible.find((row) => b._eq.every(([col, val]) => row[col] === val)) || null, error: null };
+    }
+    if (b._table === 'entities') {
+      return { data: b._eq.some(([c, v]) => c === 'id' && v === lastCompany) && workspaceMeta ? { meta: workspaceMeta } : null, error: null };
     }
     if (b._table === 'silo_action_capabilities') return { data: capabilities, error: null };
     if (b._table === 'silo_mcp_results') return { data: toolLists, error: null };
@@ -3607,6 +3612,22 @@ await test('the hold is priced against the model that will actually run', async 
   installModel([say('Sales were ...')]);
   await askMetered(BASIC, credit2, { connections: PILOT_CONNECTION, siloActionsEnabled: true });
   eq(creditCalls(credit2, 'ai_credit_open')[0].args.p_model, 'claude-test', 'a full request is priced on the full model');
+});
+
+await test('a bank ask is answered, held and logged on the model it names, only where the bank is allowed', async () => {
+  const NAMED = { ...BASIC, bank_model: 'claude-sonnet-5-6' };
+  const credit = creditDb();
+  const model = installModel([say('Sales were ...')]);
+  const { client } = await askMetered(NAMED, credit, { workspaceMeta: { scenario_bank: 'allowed' } });
+  eq(model.sent[0].model, 'claude-sonnet-5-6', 'the model that answered');
+  eq(creditCalls(credit, 'ai_credit_open')[0].args.p_model, 'claude-sonnet-5-6', 'the model the hold was priced against');
+  eq(auditRow(client).model, 'claude-sonnet-5-6', 'the audit row');
+  const other = installModel([say('Sales were ...')]);
+  await ask(NAMED, { workspaceMeta: { ask_silo_actions: 'on' } });
+  eq(other.sent[0].model, 'claude-test', 'a caller elsewhere chose the model');
+  installModel([say('Sales were ...')]);
+  const plain = await ask(BASIC, { workspaceMeta: { scenario_bank: 'allowed' } });
+  assert(!plain.client.__state.builders.some((b) => b._table === 'entities'), 'an ordinary ask paid for the read');
 });
 
 await test('no connected system means no action mode, whatever the question says', async () => {
