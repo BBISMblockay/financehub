@@ -1702,19 +1702,23 @@ jobs:
             echo "mutation $m failed the suite, as it must"
           done
 
-      # Product-grain spend: the THIRD insights call, breakdowns=product_id.
-      # Only catalog ads return product rows, so it can never replace the
-      # ad-level call. The mutations defend the comma split (Meta sends
-      # "<variant id>, <title>"), the row_hash keyed on Meta's own product_id
-      # rather than the parsed variant, the day-at-a-time window, and the
-      # fail-soft wrapper that must never cost the ad-level write.
-      - name: Meta product-level insights
-        run: node scripts/tests/meta-product-level-sync.test.mjs
+      # Product-grain spend on BOTH platforms: a THIRD call each, Meta's
+      # breakdowns=product_id and Google's own query against
+      # shopping_performance_view. Only catalog / shopping ads return product
+      # rows, so neither can replace its platform's main call. The mutations
+      # defend Meta's comma split ("<variant id>, <title>"), Google's
+      # shopify_<cc>_<pid>_<vid> parse and its refusal to read a bare feed item
+      # id as a product id, the row_hash keyed on the platform's own product id
+      # rather than the parsed one, the platform in that hash (without it the
+      # two platforms overwrite each other), and the fail-soft wrapper that
+      # must never cost either platform its spend.
+      - name: Ad product-level insights (Meta and Google)
+        run: node scripts/tests/ad-product-level-sync.test.mjs
       - name: The product-level guards, removed, must break it
         run: |
           set -u
-          for m in 1 2 3 4 5; do
-            if node scripts/tests/meta-product-level-sync.test.mjs --mutate=$m >/dev/null 2>&1; then
+          for m in 1 2 3 4 5 6 7 8; do
+            if node scripts/tests/ad-product-level-sync.test.mjs --mutate=$m >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi
@@ -4035,16 +4039,22 @@ jobs:
       - name: Execute report catalog cleanup regressions
         run: node scripts/tests/report-catalog-cleanup-database.test.mjs
 
-      # Meta spend at product grain, and the product's own sales beside it.
-      # The mutations defend the view's security_invoker, the unmatched tile
-      # cards keeping their spend, the sales window at both ends, and the
-      # de-duplicated catalogue join that keeps one variant from multiplying
-      # a product's spend.
-      - name: Execute Meta product-grain spend regressions
+      # Ad spend at product grain for every platform, and the product's own
+      # sales beside it. The mutations defend the view's security_invoker, the
+      # unmatched feed items keeping their spend, the sales window at both
+      # ends, the de-duplicated catalogue join that keeps one variant from
+      # multiplying a product's spend, the per-platform split, Google's route
+      # to a product through its own product id, and -- the one this migration
+      # adds -- the copy that carries Meta's existing rows across before the
+      # table they live in is dropped, the per-account identity of an unmatched
+      # feed item (two accounts can use one bare id for different products),
+      # and the absence of a combined claim column, which two platforms
+      # crediting the same order could only make untrue.
+      - name: Execute ad product-grain spend regressions
         run: |
-          node scripts/tests/meta-product-spend-database.test.mjs
-          for m in view-definer drop-unmatched sales-ignore-window catalog-plain-join; do
-            if META_PRODUCT_DB_MUTATION="$m" node scripts/tests/meta-product-spend-database.test.mjs >/dev/null 2>&1; then
+          node scripts/tests/ad-product-spend-database.test.mjs
+          for m in view-definer drop-unmatched sales-ignore-window catalog-plain-join platform-blind skip-meta-copy ignore-product-id unmatched-id-only combined-claim; do
+            if AD_PRODUCT_DB_MUTATION="$m" node scripts/tests/ad-product-spend-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi
