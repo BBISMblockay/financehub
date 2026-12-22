@@ -126,6 +126,180 @@ export function typedDates(read) {
 /** A year typed as a number: extract(year from day) = 2026. */
 export const typedYears = (read) => [...new Set([...read.code.replace(/\bmake_date\s*\([^()]*\)/gi, '').matchAll(/(?:=|>|<|\bin\s*\(|\band)\s*(20[2-4]\d)\b/gi)].map((m) => m[1]))];
 
+/* ── Which columns were typed ───────────────────────────────────────────── */
+
+// A function over a literal is still that literal. Anything else a query calls
+// (count, now, row_number, a report function) is an answer.
+const PLAIN_FUNCTIONS = new Set(['round', 'floor', 'ceil', 'ceiling', 'trunc', 'abs', 'sign', 'mod', 'power', 'sqrt', 'exp', 'ln',
+  'coalesce', 'greatest', 'least', 'nullif', 'sum', 'avg', 'min', 'max', 'any_value', 'cast', 'to_number', 'to_char', 'concat', 'format', 'upper', 'lower', 'initcap']);
+const PLAIN_WORDS = new Set(['null', 'true', 'false', 'and', 'or', 'not', 'case', 'when', 'then', 'else', 'end', 'is', 'in', 'like', 'ilike',
+  'between', 'select', 'distinct', 'from', 'all', 'any']);
+const LIST_ENDS = new Set(['from', 'where', 'group', 'having', 'window', 'order', 'limit', 'offset', 'fetch', 'union', 'intersect', 'except']);
+const SET_OPS = new Set(['union', 'intersect', 'except']);
+
+/**
+ * The columns a query returns whose every value was typed into it, such as
+ * 1000000 in "select 1000000 as revenue from orders_v". Reading a SILO table
+ * does not make a number SILO's: it has to come out of one.
+ *
+ * Follows a name through CTEs, subqueries and both sides of a union. Where it
+ * cannot tell, a column counts as real, so a good query is never refused.
+ */
+export function typedColumns(read, names) {
+  const toks = [];
+  for (const m of read.code.toLowerCase().matchAll(/"((?:[^"]|"")+)"|('\d+')|\{\{\s*(\w+)\s*\}\}|(\d+(?:\.\d+)?(?:e[+-]?\d+)?|\.\d+)|([a-z_][\w$]*)|(::)|(\S)/g)) {
+    if (m[1] !== undefined) toks.push({ t: 'name', v: m[1] });
+    else if (m[2]) toks.push({ t: 'lit', v: m[2] });
+    else if (m[3]) toks.push({ t: 'filter', v: m[3] });
+    else if (m[4]) toks.push({ t: 'lit', v: m[4] });
+    else if (m[5]) toks.push({ t: 'word', v: m[5] });
+    else toks.push({ t: 'op', v: m[6] || m[7] });
+  }
+  const is = (i, v) => !!toks[i] && toks[i].t !== 'name' && toks[i].v === v;
+  const isName = (i) => !!toks[i] && (toks[i].t === 'name' || toks[i].t === 'word');
+  const close = new Map();
+  const opened = [];
+  toks.forEach((k, i) => { if (k.t !== 'op') return; if (k.v === '(') opened.push(i); else if (k.v === ')' && opened.length) close.set(opened.pop(), i); });
+  if (opened.length) return new Set();
+  const after = (i) => (is(i, '(') ? close.get(i) + 1 : i + 1);
+
+  const ctes = new Set();
+  const groups = [];
+
+  // What an item is made of: the names it reads, and whether it is only typed.
+  function item(from, to) {
+    if (is(from, 'distinct') || is(from, 'all')) { from += 1; if (is(from, 'on')) from = after(from + 1); }
+    if (is(to - 1, '*') && (to - from === 1 || is(to - 2, '.'))) return { star: true };
+    const body = [];
+    let depth = 0;
+    let alias = null;
+    for (let i = from; i < to; i += 1) {
+      if (is(i, '(')) depth += 1;
+      if (is(i, ')')) depth -= 1;
+      if (is(i, '::') || (is(i, 'as') && depth)) {
+        i += 1;
+        if (is(i, 'double') || is(i, 'character')) i += 1;
+        if (is(i + 1, '.')) i += 2;
+        if (is(i + 1, '(')) i = close.get(i + 1);
+        while (is(i + 1, '[') || is(i + 1, ']')) i += 1;
+        continue;
+      }
+      if (is(i, 'as') && !depth) { alias = toks[i + 1] && toks[i + 1].v; break; }
+      body.push(i);
+    }
+    const last = body[body.length - 1];
+    if (alias === null && isName(last) && !PLAIN_WORDS.has(toks[last].v)) {
+      const before = body[body.length - 2];
+      alias = toks[last].v;
+      if (before !== undefined && !is(before, '.') && (toks[before].t !== 'op' || is(before, ')'))) body.pop();
+    }
+    const reads = new Set();
+    let data = false;
+    for (const i of body) {
+      const k = toks[i];
+      if (k.t === 'filter') data = true;
+      if (k.t !== 'name' && k.t !== 'word') continue;
+      if (is(i + 1, '.')) continue;
+      if (is(i + 1, '(') && !PLAIN_WORDS.has(k.v)) {
+        // sum(1) counts rows.
+        if (!PLAIN_FUNCTIONS.has(k.v) || (k.v === 'sum' && is(i + 2, '1') && is(i + 3, ')'))) data = true;
+        continue;
+      }
+      if (k.t === 'word' && (PLAIN_WORDS.has(k.v) || (/^(date|time|timestamp|timestamptz|interval)$/.test(k.v) && toks[i + 1] && toks[i + 1].t === 'lit'))) continue;
+      reads.add(k.v);
+    }
+    return { alias, reads, data };
+  }
+
+  // One select, and whether its FROM reads anything but this query's own parts.
+  function select(i, end) {
+    const items = [];
+    let start = i;
+    for (; i < end; i = after(i)) {
+      if (is(i, ',')) { items.push(item(start, i)); start = i + 1; } else if (toks[i].t === 'word' && LIST_ENDS.has(toks[i].v) && !(is(i, 'from') && is(i - 1, 'distinct'))) break;
+    }
+    if (i > start) items.push(item(start, i));
+    let real = false;
+    if (is(i, 'from')) {
+      let next = true;
+      for (i += 1; i < end; i = after(i)) {
+        if (toks[i].t === 'word' && LIST_ENDS.has(toks[i].v) && !(is(i, 'from') && is(i - 1, 'distinct'))) break;
+        if (is(i, ',') || is(i, 'join')) { next = true; continue; }
+        if (!next || is(i, 'lateral') || is(i, 'only')) continue;
+        next = false;
+        if (is(i, '(')) { if (is(i + 1, 'values')) real = true; } else if (!ctes.has(toks[i].v) || is(i + 1, '.')) real = true;
+      }
+    }
+    while (i < end && !(toks[i].t === 'word' && SET_OPS.has(toks[i].v))) i = after(i);
+    return { items, real, at: i };
+  }
+
+  function region(from, to, given, top) {
+    const branches = [];
+    for (let i = from; i < to;) {
+      if (is(i, 'select')) { const s = select(i + 1, to); branches.push(s); i = s.at; } else i = after(i);
+    }
+    if (branches.length) groups.push({ branches, given, top });
+    else if (given && is(from, 'values')) groups.push({ branches: [{ items: given.map(() => ({ data: true, reads: new Set() })), real: true }], given });
+  }
+
+  for (let i = 0; i < toks.length; i += 1) {
+    if (!is(i, '(')) continue;
+    let b = i - 1;
+    if (is(b, 'materialized')) { b -= 1; if (is(b, 'not')) b -= 1; }
+    if (!is(b, 'as')) continue;
+    b -= 1;
+    if (is(b, ')')) b = [...close].find(([, c]) => c === b)[0] - 1;
+    if (isName(b) && (is(b - 1, 'with') || is(b - 1, 'recursive') || is(b - 1, ','))) ctes.add(toks[b].v);
+  }
+  region(0, toks.length, null, true);
+  for (const [open, end] of close) {
+    let b = open - 1;
+    if (is(b, 'materialized')) { b -= 1; if (is(b, 'not')) b -= 1; }
+    let given = null;
+    if (is(b, 'as') && is(b - 1, ')')) {
+      const o = [...close].find(([, c]) => c === b - 1)[0];
+      given = toks.slice(o + 1, b - 1).filter((k) => k.v !== ',').map((k) => k.v);
+    }
+    region(open + 1, end, given, false);
+  }
+
+  // Every place a name is given a value inside the query.
+  const defs = new Map();
+  for (const g of groups) {
+    if (g.top) continue;
+    const first = g.branches[0].items;
+    const stars = g.branches.some((s) => s.items.some((x) => x.star));
+    first.forEach((x, n) => {
+      const name = (g.given && g.given[n]) || x.alias;
+      if (x.star || !name) return;
+      const parts = stars ? [{ x, real: g.branches[0].real }] : g.branches.map((s) => ({ x: s.items[n], real: s.real }));
+      if (!defs.has(name)) defs.set(name, []);
+      defs.get(name).push(parts);
+    });
+  }
+  const typed = new Set();
+  const isTyped = ({ x, real }) => !!x && !x.star && !x.data && (x.reads.size === 0 || (!real && [...x.reads].every((r) => typed.has(r))));
+  for (const [name, all] of defs) if (all.some((parts) => parts.every(({ x }) => x && !x.star && !x.data && !x.reads.size))) typed.add(name);
+  for (let was = -1; was !== typed.size;) {
+    was = typed.size;
+    for (const name of [...typed]) if (!defs.get(name).every((parts) => parts.every(isTyped))) typed.delete(name);
+  }
+
+  const top = groups.find((g) => g.top);
+  if (!top) return new Set();
+  const stars = top.branches.some((s) => s.items.some((x) => x.star));
+  return new Set(names.filter((given) => {
+    const name = given.toLowerCase();
+    const n = top.branches[0].items.findIndex((x) => x.alias === name);
+    if (!stars) return n >= 0 && top.branches.every((s) => isTyped({ x: s.items[n], real: s.real }));
+    return top.branches.every((s) => {
+      const own = s.items.find((x) => x.alias === name);
+      return own ? isTyped({ x: own, real: s.real }) : !s.real && typed.has(name);
+    });
+  }));
+}
+
 const tokensIn = (sql) => [...new Set([...String(sql).matchAll(/\{\{\s*([a-z][a-z0-9_]*)\s*\}\}/gi)].map((m) => m[1].toLowerCase()))];
 
 /* ── Checking that a filter does something ──────────────────────────────── */
@@ -142,14 +316,20 @@ export function otherDate(value, today) {
   return /_(start|end)$/.test(v) ? `prior_${v}` : null;
 }
 
-/** The second set of dates to run a query with, or null when it has none. */
-export function otherWindow(kept) {
+/**
+ * The second set of dates to run a query with, or null when it has none.
+ * `opening` is what the dashboard opens on where that is not the defaults.
+ */
+export function otherWindow(kept, opening = {}) {
   const used = tokensIn(kept.sql);
   const dates = (kept.parameters || []).filter((p) => p.type === 'date' && used.includes(p.key));
   if (!dates.length) return null;
   const out = {};
-  for (const d of dates) { const v = otherDate(d.default, kept.today); if (v) out[d.key] = v; }
-  return Object.keys(out).length ? out : null;
+  for (const d of dates) { const v = otherDate(opening[d.key] ?? d.default, kept.today); if (v) out[d.key] = v; }
+  if (!Object.keys(out).length) return null;
+  // Only the dates change: everything else stays as the dashboard opens.
+  for (const k of used) if (!(k in out) && opening[k] !== undefined) out[k] = opening[k];
+  return out;
 }
 
 /** Has it run over two different windows, and did the rows change? */
@@ -232,6 +412,16 @@ function readQuery(kept, spec, fail) {
     meta[key] = d;
     d.adds = !r.error && r.addsUp;
   }
+  const typed = typedColumns(read, columns.map((c) => c.name));
+  const allTyped = columns.length > 0 && columns.every((c) => typed.has(c.name));
+  // A measure over nothing but typed numbers is typed too.
+  for (let was = -1; was !== typed.size;) {
+    was = typed.size;
+    for (const [key, d] of Object.entries(defs)) {
+      const r = SiloMetrics.checkFormula(d.formula, { key, columns, measures: defs, semantics: semantics(), inputs });
+      if (!r.error && !r.inputs.length && (r.names.length ? r.names.every((n) => typed.has(n)) : !/[a-z]/i.test(d.formula))) typed.add(key);
+    }
+  }
 
   // Dates and lists somebody typed.
   const basis = {};
@@ -247,8 +437,8 @@ function readQuery(kept, spec, fail) {
     basis.fixed = { label: text(fixed.label).slice(0, 60), dates };
   }
   const relations = relationsIn(read);
-  if (!relations.length && !fail.count(label)) {
-    say('it reads nothing in SILO, so every number in it is typed. Join it to SILO data, or save it as a tile of type snapshot, which is dated.');
+  if ((!relations.length || allTyped) && !fail.count(label)) {
+    say(`${relations.length ? 'every value it returns is typed into the SQL.' : 'it reads nothing in SILO, so every number in it is typed.'} Join it to SILO data, or save it as a tile of type snapshot, which is dated.`);
   }
   if (read.lists.length && relations.length) {
     basis.lists = [{ name: (text(spec.typed_list) || 'Typed list').slice(0, 40), as_of: kept.today }];
@@ -257,7 +447,7 @@ function readQuery(kept, spec, fail) {
   const runs = kept.runs || [];
   const first = runs[0] || {};
   return {
-    label, kept, columns, meta, records, find, basis, relations, years: typedYears(read), semantics,
+    label, kept, columns, meta, records, find, basis, typed: allTyped ? new Set() : typed, relations, years: typedYears(read), semantics,
     rows: Math.max(0, ...runs.map((r) => r.row_count || 0)), full: runs.some((r) => r.has_more),
     ms: Math.max(0, ...runs.map((r) => r.ms || 0)), first,
     numbers: () => columns.filter((c) => c.type === 'number').map((c) => c.name).concat(Object.keys(defs)),
@@ -287,9 +477,16 @@ function configFor(tile, q, say) {
     if (!allowed.includes(v)) { say(`${what} must be one of ${allowed.join(', ')}.`); return undefined; }
     return v;
   };
+  // A number shown as SILO's has to come out of SILO.
+  const live = (v, what) => {
+    const n = list(v).filter((c) => q.typed.has(c));
+    if (n.length) say(`${what}: ${n.join(', ')} ${n.length === 1 ? 'is a number' : 'are numbers'} typed into the query, so ${n.length === 1 ? 'it' : 'they'} would never change. Read ${n.length === 1 ? 'it' : 'them'} from SILO, or put ${n.length === 1 ? 'it' : 'them'} in a tile of type snapshot, which is dated.`);
+    return v;
+  };
   const set = (k, v) => { if (v !== undefined && !(Array.isArray(v) && !v.length)) cfg[k] = v; };
 
   const values = cols(tile.values, 'values', type === 'table' ? undefined : 'number');
+  if (type !== 'table') live(values, 'values');
   const across = type === 'table' ? undefined : col(tile.across, 'across', 'dim');
   const need = (n, what) => { if (values.length < n) say(`needs ${what} in values.`); };
 
@@ -302,7 +499,7 @@ function configFor(tile, q, say) {
   if (type === 'kpi') {
     if (values.length !== 1) say('a kpi shows one number: name one column in values.');
     set('y_field', values[0]);
-    set('compare_field', col(tile.compare_to, 'compare_to', 'number'));
+    set('compare_field', live(col(tile.compare_to, 'compare_to', 'number'), 'compare_to'));
     if (text(tile.compare_label)) cfg.compare_label = text(tile.compare_label).slice(0, 60);
     if (tile.compare_previous === true) cfg.compare = 'previous_row';
     if (tile.trend === true) cfg.sparkline = true;
@@ -388,6 +585,10 @@ function configFor(tile, q, say) {
   if (type !== 'table' && q.full) say('the query returns 1,000 rows or more and a chart draws one page, so part of it would be missing. Total it in the SQL.');
   if (type !== 'table' && q.columns.some((c) => c.type === 'json')) say('the query returns a JSON column, which only a table can show.');
   if (Object.keys(q.basis).length) cfg.basis = q.basis;
+  // A goal is somebody's to type. The tile says when they did.
+  if (cfg.target_field && q.typed.has(cfg.target_field)) {
+    cfg.basis = { ...cfg.basis, typed: [{ column: cfg.target_field, name: ((q.meta[cfg.target_field] || {}).label || cfg.target_field.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())).slice(0, 40), as_of: q.kept.today }] };
+  }
   return cfg;
 }
 
@@ -419,6 +620,8 @@ export function checkRequest(args) {
   if (args.layout !== undefined && !LAYOUTS.includes(args.layout)) problems.push(`layout must be one of ${LAYOUTS.join(', ')}.`);
   if (args.dashboard_id !== undefined && !UUID.test(text(args.dashboard_id))) problems.push('dashboard_id must be the id an earlier save returned.');
   if (args.idempotency_key !== undefined && (!text(args.idempotency_key) || args.idempotency_key.length > 100)) problems.push('idempotency_key must be text up to 100 characters.');
+  if (args.filter_values !== undefined && (!args.filter_values || typeof args.filter_values !== 'object' || Array.isArray(args.filter_values)
+    || Object.values(args.filter_values).some((v) => !['string', 'number'].includes(typeof v) || !String(v).trim() || String(v).length > 200))) problems.push('filter_values must be an object of filter keys and values.');
   const tiles = list(args.tiles);
   const shown = tiles.filter((t) => t && t.type !== 'section').length;
   if (!shown || shown > MAX_TILES || tiles.length > 60) problems.push(`a dashboard has 1 to ${MAX_TILES} tiles, sections aside.`);
@@ -447,9 +650,10 @@ export const queryIds = (args) => list(args.queries).map((q) => text(q.query_id)
 /**
  * @param args  the tool's arguments, already through checkRequest
  * @param kept  silo_api_kept_queries' answer
- * @returns {{problems: string[], dashboard, suggestions: string[], notes: string[]}}
+ * @param again true once the opening filters were already checked
+ * @returns {{problems: string[], dashboard, opening, suggestions: string[], notes: string[]}}
  */
-export function buildDashboard(args, kept) {
+export function buildDashboard(args, kept, again = false) {
   const today = (list(kept)[0] || {}).today || new Date().toISOString().slice(0, 10);
   const problems = [];
   const fail = (m) => problems.push(m);
@@ -468,18 +672,44 @@ export function buildDashboard(args, kept) {
     reports.push({ query_id: id, title: text(spec.title), ...(text(spec.description) ? { description: text(spec.description).slice(0, 2000) } : {}), columns, records: q.records });
   }
 
-  // One control per filter across the board, so two queries must agree on it.
+  // One control per filter across the board, so its queries must agree on it.
+  // In tile order, as the page reads them: the first default is the board's.
   const filters = new Map();
-  for (const { q } of queries.values()) {
+  const ordered = [...new Set(list(args.tiles).map((t) => queries.get(text(t.query_id).toLowerCase())).filter(Boolean))];
+  for (const { q } of ordered) {
     const used = tokensIn(q.kept.sql);
     for (const p of q.kept.parameters || []) {
       if (!used.includes(p.key)) continue;
       const was = filters.get(p.key);
       if (was && was.type !== p.type) fail(`Filter ${p.key} is a ${was.type} in one query and a ${p.type} in another. Give one another name.`);
-      else if (was && p.type === 'enum' && !p.options.some((o) => was.options.includes(o))) fail(`Filter ${p.key} has no option its queries share.`);
-      else filters.set(p.key, p);
+      else if (was && p.type === 'enum') {
+        // What every query so far can take, which is what the page offers.
+        const shared = was.options.filter((o) => p.options.includes(o));
+        if (!shared.length && was.options.length) fail(`Filter ${p.key} has no option its queries share.`);
+        filters.set(p.key, { ...was, options: shared });
+      } else if (!was) filters.set(p.key, p);
     }
   }
+
+  // It opens on numbers the person has already been shown: every query has to
+  // have run with exactly the filters the page will open it with.
+  const asked = Object.fromEntries(Object.entries(args.filter_values || {}).map(([k, v]) => [k.toLowerCase(), String(v).trim()]));
+  for (const k of Object.keys(asked)) if (!filters.has(k)) fail(`filter_values: no query on the board has a filter ${k}.`);
+  const opening = {};
+  for (const [k, p] of filters) {
+    opening[k] = asked[k] ?? String(p.default);
+    if (p.type === 'enum' && p.options.length && !p.options.includes(opening[k])) fail(`Filter ${k} opens on ${opening[k]}, which not every query can take. Pass filter_values with one of ${p.options.slice(0, 12).join(', ')}.`);
+  }
+  if (!again) {
+    for (const { q } of ordered) {
+      const used = tokensIn(q.kept.sql).filter((k) => filters.has(k));
+      const runs = q.kept.runs || [];
+      if (!used.length || !runs.length || runs.some((r) => used.every((k) => String((r.params || {})[k] ?? '').trim() === opening[k]))) continue;
+      const say = (o) => used.map((k) => `${k} = ${o[k]}`).join(', ');
+      fail(`Query "${q.label}" has not run with what the dashboard opens on: ${say(opening)}. Run its query_id that way first, or pass filter_values to open on what you showed, such as ${say(runs[runs.length - 1].params || {})}.`);
+    }
+  }
+  const state = Object.fromEntries(Object.entries(opening).filter(([k, v]) => ordered.some(({ q }) => (q.kept.parameters || []).some((p) => p.key === k && String(p.default) !== v))));
 
   const tiles = list(args.tiles);
   const at = place(tiles, args.layout || 'lead', (t, m) => fail(t ? `Tile "${text(t.title)}": ${m}` : m));
@@ -503,14 +733,15 @@ export function buildDashboard(args, kept) {
 
   return {
     problems,
-    dashboard: { name: text(args.name), description: text(args.description), reports, tiles: out },
-    suggestions: problems.length ? [] : suggest(tiles, [...queries.values()].map((x) => x.q), filters),
+    opening,
+    dashboard: { name: text(args.name), description: text(args.description), filter_state: state, reports, tiles: out },
+    suggestions: problems.length ? [] : suggest(tiles, [...queries.values()].map((x) => x.q), filters, opening),
     notes: [...queries.values()].filter(({ q }) => q.ms > 8000).map(({ q }) => `"${q.label}" took ${Math.round(q.ms / 1000)} seconds. SILO keeps its last answer and shows when it was updated.`),
   };
 }
 
 /** What would make it a better board. Never stops the save. */
-function suggest(tiles, queries, filters) {
+function suggest(tiles, queries, filters, opening) {
   const out = [];
   const shown = tiles.filter((t) => t.type !== 'section' && t.type !== 'snapshot');
   const kpis = shown.filter((t) => t.type === 'kpi');
@@ -520,6 +751,8 @@ function suggest(tiles, queries, filters) {
   if (shown.length > 1 && !charts.length) out.push('It is all tables. Show the trend as a line and what drives it as a bar, and keep the table for detail.');
   if (shown.length > 8 && !tiles.some((t) => t.type === 'section')) out.push(`${shown.length} tiles with no sections. Group them under two or three.`);
   if (queries.length && ![...filters.values()].some((f) => f.type === 'date')) out.push('It has no date filter, so nobody can look at another period.');
+  const stuck = [...filters.values()].filter((f) => f.type === 'date' && /^\d{4}-/.test(opening[f.key])).map((f) => `${f.key} ${opening[f.key]}`);
+  if (stuck.length) out.push(`It always opens on ${stuck.join(', ')}. A default such as today-27d or month_start keeps it current.`);
   for (const q of queries) if (q.years.length) out.push(`"${q.label}" compares with ${q.years.join(', ')} typed as a number. Next year it will still say ${q.years[q.years.length - 1]}.`);
   return out;
 }
@@ -601,6 +834,7 @@ export const SAVE_TOOL = {
         },
       },
       layout: s('lead: headline numbers, then one large chart. grid: halves. story: full width, one after another.', { enum: LAYOUTS, default: 'lead' }),
+      filter_values: { type: 'object', additionalProperties: true, description: 'What it opens on, by filter key, when that is not the defaults. Each query must have run with these values.' },
       dashboard_id: s('To replace one you saved before. If the person has edited or shared it since, yours is saved beside it instead.'),
       idempotency_key: s('Your own id for this save. Reuse it if you retry.'),
     },

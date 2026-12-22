@@ -132,6 +132,7 @@
     if (/\bvalues\s*\(/i.test(sql)) {
       for (const l of Array.isArray(basis.lists) ? basis.lists : []) if (l && l.name) out.push(`${l.name} from ${shortDay(l.as_of)}`);
     }
+    for (const l of Array.isArray(basis.typed) ? basis.typed : []) if (l && l.name && l.column === widget.visual_config.target_field) out.push(`${l.name} from ${shortDay(l.as_of)}`);
     return out.join(' · ');
   }
 

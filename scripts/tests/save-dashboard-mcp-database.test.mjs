@@ -202,6 +202,7 @@ if (MUT === 'charts-page') swap("if v_type not in ('table', 'answer') and exists
 if (MUT === 'unlabelled-check') swap('if v_found * 3 >= array_length(v_vals, 1) * 2 then', 'if true then');
 if (MUT === 'partial') swap("raise exception 'invalid_tile: tile % has no visual SILO draws', v_n using errcode = 'check_violation';", 'continue;');
 if (MUT === 'keep-reports') swap("     where v_old.made_in -> 'report_ids' ? r.id::text\n       and", '     where false and');
+if (MUT === 'opens-on-defaults') swap('         filter_state = v_state,', "         filter_state = '{}'::jsonb,");
 if (MUT === 'no-kind') swap("'po_email_claim', 'dashboard'));", "'po_email_claim'));");
 for (let i = 0; i < 2; i += 1) { await db.exec('set role app_owner'); await db.exec(sql); await db.exec('reset role'); }
 
@@ -343,11 +344,13 @@ const count = async (t) => (await one(`select count(*)::int as n from ${t}`)).n;
 
 let saved;
 await check('it lands private, as the person and company of the grant, with everything in place', async () => {
-  saved = await save(board(), { key: 'k1' });
+  saved = await save(board({ filter_state: { from: '2026-12-01' } }), { key: 'k1' });
   assert.equal(saved.saved, true);
   assert.equal(saved.url, `https://get-silo.com/v3/dashboard.html?id=${saved.dashboard_id}`);
   const d = await one('select * from dashboards_v where id = $1', [saved.dashboard_id]);
   assert.deepEqual([d.visibility, d.source, d.created_by, d.company_entity_id, d.made_in.app, d.made_in.tiles], ['private', 'user', ME, A, 'Claude', 4]);
+  assert.deepEqual(d.filter_state, { from: '2026-12-01' }, 'it opens on what the person was shown');
+  for (const filter_state of [[], { from: { a: 1 } }]) await assert.rejects(save(board({ filter_state })), /the filters it opens on/);
   const w = await all('select w.*, r.title as rt, r.visibility, r.queries_run, r.parameters, r.columns_metadata, r.answer, r.source, r.created_by as rb from dashboard_widgets w left join silo_chat_saved_reports r on r.id = w.report_id where dashboard_id = $1 order by sort_order', [saved.dashboard_id]);
   assert.deepEqual(w.map((x) => x.visual_type), ['section', 'line', 'table', 'answer']);
   assert.deepEqual(w[1].queries_run, [DAILY]);

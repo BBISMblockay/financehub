@@ -1059,7 +1059,8 @@
     // What a column was said to be stays with it while the report still
     // returns it. With no table behind the SQL nothing else knows its format.
     const saved = (editing && editing.metadata) || {};
-    const kept = Object.keys((rows && rows[0]) || {}).filter((k) => saved[k] && typeof saved[k] === 'object' && saved[k].source !== 'measure');
+    // No rows says nothing about the columns, so nothing said about them goes.
+    const kept = Object.keys((rows && rows[0]) || saved).filter((k) => saved[k] && typeof saved[k] === 'object' && saved[k].source !== 'measure');
     if (!source) for (const k of kept) md[k] = saved[k];
     if (source) {
       Object.assign(md, RB.metadataFromCatalog(source, null, rows));

@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { build, TARGET } from '../build-mcp-dashboard-lib.mjs';
-import { buildDashboard, checkRequest, otherDate, otherWindow, readSql, relationsIn, SAVE_TOOL, typedDates, typedYears,
+import { buildDashboard, checkRequest, otherDate, otherWindow, readSql, relationsIn, SAVE_TOOL, typedColumns, typedDates, typedYears,
   VISUALS, windowEvidence } from '../../supabase/functions/mcp/save-dashboard.mjs';
 import { createMcpHandler, TOOLS } from '../../supabase/functions/mcp/handler.mjs';
 
@@ -136,7 +136,7 @@ test('what cannot be drawn is refused, by name', () => {
   refused([tile({})], /1,000 rows or more/, {}, { runs: [run({}, 'x', { has_more: true })] });
   refused([tile({ position: { x: 8, y: 0, w: 6, h: 4 } })], /position is x/);
   refused([tile({}), tile({ position: { x: 0, y: 0, w: 6, h: 4 } })], /1 tile of 2 has a position/);
-  assert.deepEqual(made([{ type: 'table', title: 'T', query_id: Q(1) }], {}, { runs: [run({}, 'x', { has_more: true })] }).problems, [], 'a table pages');
+  assert.deepEqual(made([{ type: 'table', title: 'T', query_id: Q(1) }], {}, { runs: [run({ from: 'today-27d', to: 'today' }, 'x', { has_more: true })] }).problems, [], 'a table pages');
   assert.match(buildDashboard(args([tile({})]), []).problems[0], /no query with that id/);
 });
 
@@ -167,7 +167,69 @@ test('typed numbers are never shown as live', () => {
   assert.deepEqual(said.dashboard.tiles[0].visual_config.basis.fixed, { label: 'Nov 27–30', dates: ['2026-11-27', '2026-11-30'] });
 });
 
+test('a number typed beside a SILO table is still typed', () => {
+  const cols = (...c) => ({ parameters: [], columns: c.map((x) => ({ name: x.split(':')[0], type: x.split(':')[1] })) });
+  const kpi = (v, over = {}) => tile({ type: 'kpi', across: undefined, values: [v], ...over });
+  // The review's own case: every value in it is typed.
+  refused([kpi('revenue')], /every value it returns is typed/, {}, { sql: 'SELECT 1000000::numeric AS revenue FROM public.po_headers LIMIT 1', ...cols('revenue:number') });
+  const sql = 'with g as (select 1000000 as revenue, count(*) as pos from po_headers) select revenue, pos from g';
+  refused([kpi('revenue')], /values: revenue is a number typed into the query/, {}, { sql, ...cols('revenue:number', 'pos:number') });
+  refused([kpi('pos', { compare_to: 'revenue' })], /compare_to: revenue is a number typed/, {}, { sql, ...cols('revenue:number', 'pos:number') });
+  refused([kpi('Doubled')], /values: doubled is a number typed/, { measures: [{ name: 'Doubled', formula: 'revenue * 2' }] }, { sql, ...cols('revenue:number', 'pos:number') });
+  refused([kpi('Flat')], /values: flat is a number typed/, { measures: [{ name: 'Flat', formula: '1000000' }] }, { sql, ...cols('revenue:number', 'pos:number') });
+  assert.deepEqual(made([kpi('pos')], {}, { sql, ...cols('revenue:number', 'pos:number') }).problems, []);
+  // A constant beside real columns in a table is a label, such as a contract's rate.
+  assert.deepEqual(made([{ type: 'table', title: 'T', query_id: Q(1) }], {}, { sql, ...cols('revenue:number', 'pos:number') }).problems, []);
+  // A goal is dated on the tile.
+  const goal = made([tile({ values: ['pos'], across: 'day', target: 'goal' })], {}, { sql: 'select day, count(*) as pos, 50 as goal from po_headers group by 1', ...cols('day:date', 'pos:number', 'goal:number') });
+  assert.deepEqual(goal.problems, []);
+  assert.deepEqual(goal.dashboard.tiles[0].visual_config.basis.typed, [{ column: 'goal', name: 'Goal', as_of: '2026-12-22' }]);
+});
+
+test('where a column comes from is followed through the query', () => {
+  const typed = (sql, ...names) => [...typedColumns(readSql(sql), names)];
+  assert.deepEqual(typed("with x as (select '5'::numeric(10,2) as revenue, day from t) select * from x", 'revenue', 'day'), ['revenue']);
+  assert.deepEqual(typed("select 'Jan' as m, 100 as revenue from t union all select 'Feb', 200 from t", 'm', 'revenue'), ['m', 'revenue']);
+  assert.deepEqual(typed('with m(k, v) as (select day, 7 from t) select k, round(max(v) * 2, 1) as v2 from m group by 1', 'k', 'v2'), ['v2']);
+  assert.deepEqual(typed('select 12.5 "Return Rate", cast(9 as numeric) nine, sum(5) s from t', 'Return Rate', 'nine', 's'), ['Return Rate', 'nine', 's']);
+  // None of these is typed.
+  assert.deepEqual(typed("select 'Total' as k, 0 as revenue union all select k, sum(revenue) from t group by 1", 'k', 'revenue'), []);
+  assert.deepEqual(typed('with a as (select net_sales from t), b as (select 0 as net_sales from u) select sum(net_sales) net_sales from a', 'net_sales'), []);
+  assert.deepEqual(typed('select sum(1) n, count(*) c, {{w}} as w, now() as at, case when a then 1 else 0 end f, (select max(x) from u) m from t', 'n', 'c', 'w', 'at', 'f', 'm'), []);
+  assert.deepEqual(typed('with v(day, x) as (values (1, 2)), a as (select 0 as x), b as (select x from v) select x from b', 'x'), [], 'a typed list is dated instead');
+  assert.deepEqual(typed('select (1 as a from t', 'a'), [], 'never throws');
+});
+
+test('it opens on the numbers the person was shown', () => {
+  const shown = { from: '2026-11-01', to: '2026-11-30' };
+  const only = { runs: [run(shown, 'a')] };
+  refused([tile({})], /has not run with what the dashboard opens on: from = today-27d, to = today\. Run its query_id.*such as from = 2026-11-01, to = 2026-11-30/, {}, only);
+  const at = (values, k = [kept(1, only)]) => buildDashboard(args([tile({})], undefined, { filter_values: values }), k);
+  const ok = at(shown);
+  assert.deepEqual(ok.problems, []);
+  assert.deepEqual(ok.dashboard.filter_state, shown);
+  assert.match(ok.suggestions.join(), /always opens on from 2026-11-01, to 2026-11-30/);
+  assert.deepEqual(otherWindow(kept(1, only), shown), { from: '2026-09-27', to: '2026-10-26' }, 'the second window is moved from the opening one');
+  assert.match(at({ from: '2026-11-02', to: '2026-11-30' }).problems.join(), /has not run with/);
+  assert.match(at({ ...shown, store: 'x' }).problems.join(), /no query on the board has a filter store/);
+  assert.deepEqual(made([tile({})]).dashboard.filter_state, {}, 'nothing to keep when it opens on the defaults');
+  assert.match(checkRequest(args([tile({})], undefined, { filter_values: { from: null } })).join(), /filter_values must be/);
+  // One default wins on the page, so the other query has to have run with it.
+  const two = args([tile({}), tile({ query_id: Q(2) })], [query(2, { title: 'Ads' }), query(1)]);
+  const other = kept(2, { parameters: [{ key: 'from', type: 'date', default: 'month_start' }, { key: 'to', type: 'date', default: 'today' }], runs: [run({ from: 'month_start', to: 'today' }, 'z')] });
+  assert.match(buildDashboard(two, [kept(1), other]).problems.join(), /"Ads" has not run with what the dashboard opens on: from = today-27d/);
+});
+
 test('one control per filter across the board', () => {
+  const three = args([1, 2, 3].map((n) => tile({ query_id: Q(n) })), [1, 2, 3].map((n) => query(n, { title: `Q${n}` })));
+  const store = (n, options) => kept(n, { sql: 'select channel, sales from t where store = {{store}}', parameters: [{ key: 'store', type: 'enum', default: options[0], options }], runs: [run({ store: 'B' }, 'a')] });
+  assert.match(buildDashboard(three, [store(1, ['A', 'B']), store(2, ['B', 'C']), store(3, ['C', 'A'])]).problems.join(), /Filter store has no option its queries share/);
+  const shared = [store(1, ['A', 'B']), store(2, ['B', 'C']), store(3, ['B', 'A'])];
+  assert.match(buildDashboard(three, shared).problems.join(), /Filter store opens on A, which not every query can take\. Pass filter_values with one of B/);
+  const ok = buildDashboard({ ...three, filter_values: { store: 'B' } }, shared);
+  assert.deepEqual(ok.problems, []);
+  assert.deepEqual(ok.dashboard.filter_state, { store: 'B' });
+
   const two = args([tile({}), tile({ query_id: Q(2) })], [query(1), query(2, { title: 'Ads' })]);
   assert.match(buildDashboard(two, [kept(1), kept(2, { parameters: [{ key: 'from', type: 'text', default: 'a' }] })]).problems[0], /Filter from is a date in one query and a text/);
   assert.match(buildDashboard(args([tile({})], [query(1), query(2, { title: 'Ads' })]), [kept(1), kept(2)]).problems[0], /"Ads" is listed but no tile uses it/);

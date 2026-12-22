@@ -771,19 +771,19 @@ export function createMcpHandler({ env, fetchImpl }) {
     // Do the dates do anything? Run what has only been seen over one window over
     // another. Three at a time, and none started after 25 seconds: this is a
     // check worth having, not a reason to lose the save.
-    const untried = kept.data.filter((k) => windowEvidence(k) === 'untried' && otherWindow(k));
+    const untried = kept.data.filter((k) => windowEvidence(k) === 'untried' && otherWindow(k, built.opening));
     const until = Date.now() + 25000;
     if (untried.length) {
       const queue = untried.slice();
       await Promise.all([0, 1, 2].map(async () => {
         while (queue.length && Date.now() < until) {
           const k = queue.shift();
-          await callRpc(authorization, 'silo_api_query', { p_query_id: k.id, p_offset: 0, p_params: otherWindow(k) });
+          await callRpc(authorization, 'silo_api_query', { p_query_id: k.id, p_offset: 0, p_params: otherWindow(k, built.opening) });
         }
       }));
       const now = await read();
       if (now.ok) {
-        const second = buildDashboard(args, now.data);
+        const second = buildDashboard(args, now.data, true);
         // A chart can fit one page over one window and not over another.
         if (second.problems.length) return rpcResult(id, toolErr(notSaved(second.problems)));
         kept = now;

@@ -809,7 +809,7 @@ revoke all on function public.silo_api_record_columns(uuid, jsonb, jsonb)
 
 -- ── 8. The save ──────────────────────────────────────────────────────────
 -- p_dashboard:
---   { name, description,
+--   { name, description, filter_state: {filter key: opening value},
 --     reports: [{ query_id, title, description, columns, records } | { title, answer }],
 --     tiles:   [{ report: <index into reports, null for a section>, title,
 --                 visual_type, visual_config, layout: {x, y, w, h} }] }
@@ -841,6 +841,7 @@ declare
   v_name    text;
   v_reports jsonb;
   v_tiles   jsonb;
+  v_state   jsonb;
   v_ids     uuid[] := '{}';
   v_item    jsonb;
   v_kept    public.silo_api_kept_queries;
@@ -894,6 +895,12 @@ begin
   if jsonb_typeof(v_tiles) <> 'array' or jsonb_array_length(v_tiles) not between 1 and 60
      or (select count(*) from jsonb_array_elements(v_tiles) t where t ->> 'visual_type' is distinct from 'section') not between 1 and 40 then
     raise exception 'invalid_dashboard: between 1 and 40 tiles, sections aside' using errcode = 'check_violation';
+  end if;
+
+  v_state := coalesce(p_dashboard -> 'filter_state', '{}'::jsonb);
+  if jsonb_typeof(v_state) <> 'object' or length(v_state::text) > 10000
+     or exists (select 1 from jsonb_each(v_state) e where jsonb_typeof(e.value) <> 'string') then
+    raise exception 'invalid_dashboard: the filters it opens on must be an object of text values' using errcode = 'check_violation';
   end if;
 
   -- Claim the key first, so two retries cannot both save. The ledger's own
@@ -1064,7 +1071,7 @@ begin
   update public.dashboards d
      set name = v_name,
          description = nullif(btrim(coalesce(p_dashboard ->> 'description', '')), ''),
-         filter_state = '{}'::jsonb,
+         filter_state = v_state,
          updated_at = now(),
          made_in = jsonb_build_object('app', v_app, 'saved_at', now(), 'tiles', v_n, 'report_ids', to_jsonb(v_ids))
    where d.id = v_id;

@@ -18,20 +18,22 @@ const daily = DAYS.flatMap((day, i) => CHANNELS.map((channel, c) => ({
   day, channel, net_sales: (3 - c) * (9000 + 700 * ((i * 5) % 9)), last_year: (3 - c) * (8200 + 600 * ((i * 3) % 8)),
   orders: (3 - c) * (100 + ((i * 7) % 20)), sessions: (3 - c) * 4100, ad_spend: c === 0 ? 5200 + 200 * (i % 5) : 0 })));
 const pos = Array.from({ length: 9 }, (_, i) => ({ po_name: `PO ${4100 + i}`, vendor: ['North Mill', 'Harbor Goods'][i % 2], units: 400 * (i + 2), received: 90 * i, cost: 5200 * (i + 1), late_days: i * 3 - 6 }));
-const ads = ['Hook A', 'Hook B', 'Founder', 'Drill', 'Unboxing'].map((ad, i) => ({ ad, tag: ['UGC', 'Studio'][i % 2], spend: 4000 * (i + 1), credited: 9000 * (5 - i), clicks: 700 * (i + 2) }));
+const ads = ['Hook A', 'Hook B', 'Founder', 'Drill', 'Unboxing'].map((ad, i) => ({ ad, tag: ['UGC', 'Studio'][i % 2], spend: 4000 * (i + 1), credited: 9000 * (5 - i), clicks: 700 * (i + 2), goal: 20000 }));
+// What the person was shown, which is not what the filters default to.
+const SHOWN = { from: '2026-11-27', to: '2026-12-20' };
 
 const kept = (n, sql, rows, parameters) => ({ id: Q(n), today: '2026-12-22', sql, parameters,
   columns: Object.entries(rows[0]).map(([name, v]) => ({ name, repeated: false, type: name === 'day' ? 'date' : typeof v === 'number' ? 'number' : 'string' })),
-  runs: [{ params: {}, rows_hash: 'a', row_count: rows.length, has_more: false, ms: 900 }] });
+  runs: [{ params: parameters.length ? SHOWN : {}, rows_hash: 'a', row_count: rows.length, has_more: false, ms: 900 }] });
 const RANGE = [{ key: 'from', type: 'date', label: 'From', default: 'today-27d', date_basis: 'company' }, { key: 'to', type: 'date', label: 'To', default: 'today', date_basis: 'company' }];
 const KEPT = [
   kept(1, 'select daily from sales_v join traffic_v using (day) join spend_v using (day) where day between {{from}} and {{to}}', daily, RANGE),
   kept(2, "select pos from purchase_orders_v where due >= '2026-11-27'", pos, []),
-  kept(3, "with tags(ad, tag) as (values ('Hook A', 'UGC')) select ads from ads_v join tags using (ad) where day between {{from}} and {{to}}", ads, RANGE),
+  kept(3, "with tags(ad, tag) as (values ('Hook A', 'UGC')) select ads, 20000 as goal from ads_v join tags using (ad) where day between {{from}} and {{to}}", ads, RANGE),
 ];
 const d = { query_id: Q(1) }; const p2 = { query_id: Q(2) }; const a = { query_id: Q(3) };
 const ARGS = {
-  name: 'Trading and ads', layout: 'lead',
+  name: 'Trading and ads', layout: 'lead', filter_values: SHOWN,
   queries: [
     { ...d, title: 'Sales, traffic and spend by day', columns: { net_sales: { label: 'Net sales', format: 'currency' }, last_year: { label: 'Last year', format: 'currency' }, ad_spend: { label: 'Ad spend', format: 'currency' } },
       measures: [{ name: 'Conversion', formula: 'orders / sessions', format: 'fraction' }, { name: 'MER', formula: 'net_sales / ad_spend', format: 'number' }] },
@@ -53,6 +55,7 @@ const ARGS = {
     { ...d, type: 'waterfall', title: 'Build-up', across: 'channel', values: ['net_sales'] },
     { type: 'section', title: 'Ads and stock' },
     { ...a, type: 'bubble', title: 'Spend against credit', across: 'ad', values: ['spend', 'credited', 'clicks'] },
+    { ...a, type: 'bar', title: 'Credit by ad', across: 'ad', values: ['credited'], target: 'goal' },
     { ...a, type: 'treemap', title: 'Spend by tag', across: 'ad', group: 'tag', values: ['spend'] },
     { ...p2, type: 'range', title: 'Ordered and received', across: 'po_name', values: ['units', 'received'] },
     { ...p2, type: 'table', title: 'What is late', columns: ['po_name', 'vendor', 'units', 'late_days'], sort_by: 'late_days', bars_in: ['units'], highlight: [{ column: 'late_days', when: 'gt', value: 7, as: 'bad' }] },
@@ -76,7 +79,8 @@ const ARGS = {
     await page.addInitScript((sets) => {
       window.__FAKE_RPC_HANDLERS__ = Object.assign(window.__FAKE_RPC_HANDLERS__ || {}, {
         chat_run_readonly_query: async (args) => {
-          const hit = Object.entries(sets).find(([word]) => new RegExp(`select ${word} from`).test(String(args.query)));
+          (window.__ASKED__ = window.__ASKED__ || []).push(String(args.query));
+          const hit = Object.entries(sets).find(([word]) => new RegExp(`select ${word}\\b`).test(String(args.query)));
           return hit ? { data: hit[1], error: null } : undefined;
         },
       });
@@ -91,7 +95,7 @@ const ARGS = {
         answer: r.answer || null, queries_run: r.query_id ? [sqls[r.query_id].sql] : [], columns_metadata: r.columns ? Object.fromEntries(Object.entries(r.columns).map(([k, m]) => [k, r.records[k] ? { ...m, record: r.records[k] } : m])) : null, parameters: r.query_id ? sqls[r.query_id].parameters : null }));
       db.dashboard_widgets = board.tiles.map((t, i) => ({ id: `T${i}`, dashboard_id: 'D1', query_index: 0, sort_order: i, title: t.title,
         report_id: t.report === null ? null : `AI${t.report}`, visual_type: t.visual_type, visual_config: t.visual_config, layout: t.layout }));
-      Object.assign(db.dashboards[0], { name: board.name, visibility: 'private', made_in: { app: 'Claude', saved_at: '2026-12-22T21:00:00Z', tiles: board.tiles.length, report_ids: [] } });
+      Object.assign(db.dashboards[0], { name: board.name, filter_state: board.filter_state, visibility: 'private', made_in: { app: 'Claude', saved_at: '2026-12-22T21:00:00Z', tiles: board.tiles.length, report_ids: [] } });
       sessionStorage.setItem('__FAKE_DB_STATE__', JSON.stringify({ dashboards: db.dashboards, dashboard_widgets: db.dashboard_widgets,
         silo_chat_saved_reports: db.silo_chat_saved_reports, dashboard_filter_views: db.dashboard_filter_views }));
     }, { board: dashboard, sqls: Object.fromEntries(KEPT.map((k) => [k.id, k])) });
@@ -104,6 +108,9 @@ const ARGS = {
     }
     ok(`all ${ARGS.tiles.length} tiles draw`, await page.locator('.dw-empty, .dw-error, .dw-notice').count() === 0, await page.locator('.dw-empty, .dw-error, .dw-notice').allTextContents());
 
+    const asked = await page.evaluate(() => window.__ASKED__.filter((q) => / between /.test(q)));
+    ok('it opens on the dates the person was shown', asked.length > 0 && asked.every((q) => q.includes("between date '2026-11-27' and date '2026-12-20'")), asked[0]);
+
     const total = (k) => daily.reduce((s, r) => s + r[k], 0);
     const kpi = async (title) => (await page.textContent(`${at(title)} .dw-kpi-value`)).trim();
     ok('a headline is the sum of every row', (await kpi('Net sales')) === `$${(total('net_sales') / 1e6).toFixed(1).replace('.0', '')}M`, await kpi('Net sales'));
@@ -114,6 +121,7 @@ const ARGS = {
     const sub = (title) => page.textContent(`${at(title)} .dw-sub`);
     ok('typed dates are said on the tile', (await sub('What is late')).includes('Fixed: due after Nov 27'), await sub('What is late'));
     ok('a typed list says when it was typed', (await sub('Spend by tag')).includes('Tags from Dec 22'), await sub('Spend by tag'));
+    ok('a typed goal says when it was typed', (await sub('Credit by ad')).includes('Goal from Dec 22'), await sub('Credit by ad'));
     ok('a live tile says neither', !/Fixed|from Dec/.test(await sub('By channel')));
     ok('written text is a dated snapshot', (await sub('What to act on')) === 'Snapshot: Dec 22', await sub('What to act on'));
     ok('the page says where it was made', (await page.textContent('#headerMadeIn')) === 'Made in Claude, saved Dec 22');
@@ -162,6 +170,8 @@ const ARGS = {
     ok('...and drops it with the column', !guided.gone, guided);
     const raw = await resaved('AI1');
     ok('a report written in SQL keeps its labels, formats and records', raw && raw.po_name.label === 'PO' && raw.po_name.record === 'po' && raw.cost.semantic === 'currency', raw);
+    const none = await resaved('AI1', []);
+    ok('...and a preview with no rows takes none of them away', none && none.po_name.label === 'PO' && none.po_name.record === 'po' && none.cost.semantic === 'currency', none);
     assert.deepEqual(errors, []); ok('no page errors', true);
     console.log(`\n${n} checks passed`);
   } finally { await suite.close(); }
