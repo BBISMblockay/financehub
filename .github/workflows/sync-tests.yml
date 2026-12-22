@@ -381,6 +381,8 @@ on:
       - 'scripts/tests/bank-balances-view-database.test.mjs'
       - 'supabase/migrations/20261222090000_bank_balances_view.sql'
       - 'supabase/verify_v2_schema.d/bank_account_balances_v.sql'
+      - 'supabase/migrations/20261222200000_bank_balances_last_known.sql'
+      - 'supabase/verify_v2_schema.d/bank_balances_last_known.sql'
       - 'scripts/tests/data-connections-view-database.test.mjs'
       - 'supabase/migrations/20261222190000_data_connections_view.sql'
       - 'supabase/verify_v2_schema.d/data_connections_v.sql'
@@ -3530,7 +3532,7 @@ jobs:
       - name: Execute bank balances view regressions
         run: |
           node scripts/tests/bank-balances-view-database.test.mjs
-          for mutation in definer leakcursor nocatalog cardiscash disconnectediscash mixcurrency; do
+          for mutation in definer leakcursor nocatalog cardiscash disconnectediscash mixcurrency cardislastknown oneaccount; do
             if BANK_BALANCES_MUTATION="$mutation" node scripts/tests/bank-balances-view-database.test.mjs; then
               echo "::error::$mutation did not fail the bank balances view suite"
               exit 1

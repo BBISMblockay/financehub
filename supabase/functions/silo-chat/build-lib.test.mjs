@@ -71,3 +71,13 @@ test('a kept, timed ask is a build even without the old artifact words', () => {
   assert.equal(scheduledBuildIntent('what were sales yesterday'), false);
   assert.equal(scheduledBuildIntent("don't make a daily tracker"), false);
 });
+
+// The cash board (2026-12-22): it led with one account's last balance, no
+// date, and the grid's amounts were typed as text. The guidance pins all three.
+test('a board leads with the source total, says when a figure is not current, and types its columns', () => {
+  const d = BUILD_TOOL.description;
+  assert.match(d, /as the TOTAL the source defines/);
+  assert.match(d, /never one account/);
+  assert.match(d, /"last known", "as of <date>"/);
+  assert.match(d, /an amount is money, a count number, a date date, a URL link/);
+});

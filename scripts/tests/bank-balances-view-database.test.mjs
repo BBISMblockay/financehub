@@ -16,18 +16,23 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
-const MIGRATION = '20261222090000_bank_balances_view.sql';
-const MUTATIONS = ['', 'definer', 'leakcursor', 'nocatalog', 'cardiscash', 'disconnectediscash', 'mixcurrency'];
+const MIGRATIONS = ['20261222090000_bank_balances_view.sql', '20261222200000_bank_balances_last_known.sql'];
+const MUTATIONS = ['', 'definer', 'leakcursor', 'nocatalog', 'cardiscash', 'disconnectediscash', 'mixcurrency', 'cardislastknown', 'oneaccount'];
 const MUT = process.env.BANK_BALANCES_MUTATION || '';
 assert.ok(MUTATIONS.includes(MUT), `Unknown mutation ${MUT}`);
 
-let sql = await readFile(new URL(`../../supabase/migrations/${MIGRATION}`, import.meta.url), 'utf8');
-const swap = (from, to) => { assert.ok(sql.includes(from), `mutation ${MUT} pattern is stale`); sql = sql.replace(from, to); };
+// Both files, in order: 20261222200000 re-creates the view, so a mutation
+// must reach EVERY copy or it would test one that no longer runs.
+// Each file is applied twice before the next (rerun-safe), as the rebuild runs them in order.
+let sql = (await Promise.all(MIGRATIONS.map((m) => readFile(new URL(`../../supabase/migrations/${m}`, import.meta.url), 'utf8')))).map((s) => s + '\n' + s).join('\n');
+const swap = (from, to) => { assert.ok(sql.includes(from), `mutation ${MUT} pattern is stale`); sql = sql.split(from).join(to); };
 if (MUT === 'definer') swap('with (security_invoker = true)', 'with (security_invoker = false)');
 if (MUT === 'leakcursor') swap('  coalesce(a.last_error_code, c.last_error_code) as last_error_code\nfrom', '  coalesce(a.last_error_code, c.last_error_code) as last_error_code,\n  a.cursor\nfrom');
 if (MUT === 'nocatalog') swap('  if to_regclass(\'public.silo_chat_schema_catalog\') is null then\n    return;', '  if true then\n    return;');
 if (MUT === 'cardiscash') swap("case when a.type = 'depository' and", "case when a.type in ('depository', 'credit') and");
 if (MUT === 'disconnectediscash') swap("case when a.type = 'depository' and c.status is distinct from 'disconnected' then", "case when a.type = 'depository' then");
+if (MUT === 'cardislastknown') swap("case when a.type = 'depository' then a.current_balance end as last_known_cash_balance", "a.current_balance as last_known_cash_balance");
+if (MUT === 'oneaccount') swap("the headline is LAST KNOWN CASH = sum(last_known_cash_balance) per currency, labelled last known, never one account's balance alone;", "the headline is the largest account's balance;");
 if (MUT === 'mixcurrency') swap('CASH ON HAND = sum(cash_balance) GROUPED BY currency -- never add two currencies into one figure; show one total per currency.', 'CASH ON HAND = sum(cash_balance).');
 
 const db = new PGlite();
@@ -92,8 +97,8 @@ create table public.silo_chat_schema_catalog (
 insert into public.silo_chat_schema_catalog (relname, relkind, is_hidden) values ('plaid_accounts', 'table', true);
 `);
 
-// Apply twice, statement by statement, as the rebuild and the SQL editor do.
-for (let i = 0; i < 2; i++) for (const s of splitSqlStatements(sql)) if (s.text.trim()) await db.exec(s.text);
+// Statement by statement, as the rebuild and the SQL editor do.
+for (const s of splitSqlStatements(sql)) if (s.text.trim()) await db.exec(s.text);
 
 await test('a finance user sees only their own company; cash on hand is connected depository, per currency', async () => {
   await as(FIN);
@@ -144,6 +149,17 @@ await test('the catalog lists it, unhidden and findable by cash, while plaid_acc
   assert.match(v.description, /never add two currencies/);
   assert.match(v.description, /disconnected/);
   assert.equal(rows.find((r) => r.relname === 'plaid_accounts').is_hidden, true);
+});
+
+await test('with no connected cash, last known cash is every deposit account, never a card, and each figure carries its date', async () => {
+  await as(FIN);
+  const rows = await all("select currency, sum(last_known_cash_balance)::numeric k from public.bank_account_balances_v group by currency order by currency");
+  assert.deepEqual(rows.map((r) => [r.currency, Number(r.k)]), [['CAD', 5000], ['USD', 83520]]);
+  await db.exec('reset role;');
+  const [v] = await all("select description from public.silo_chat_schema_catalog where relname = 'bank_account_balances_v'");
+  assert.match(v.description, /LAST KNOWN CASH = sum\(last_known_cash_balance\) per currency/);
+  assert.match(v.description, /never one account's balance alone/);
+  assert.match(v.description, /EVERY balance figure, headline included, carries "as of"/);
 });
 
 console.log(`bank balances view: ${passed} passed${MUT ? ` (mutation ${MUT})` : ''}`);

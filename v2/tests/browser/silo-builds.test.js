@@ -59,6 +59,11 @@ const MUTATIONS = {
   sharedlist: ['/silo-builds.mjs', "    o.db.rpc('silo_builds_shared', {}),", "    Promise.resolve({ data: [] }),"],
   // A source's web address or ISO time is drawn raw.
   rawcells: ['/silo-builds.mjs', "    const when = readableTime(raw);", "    const when = null;"],
+  // A sourced amount is drawn as it came ("5"), and left-aligned.
+  rawmoney: ['/silo-builds.mjs', "    if (NUMERIC.has(col.type)) return el('span', 'bcn-num', readableNumber(col.type, value));", "    if (NUMERIC.has(col.type)) return el('span', 'bcn-num', value);"],
+  leftmoney: ['/silo-builds.mjs', "      if (NUMERIC.has(c.type)) td.style.textAlign = 'right';", "      void 0;"],
+  // A due date already behind today reads like any other.
+  nopastdue: ['/silo-builds.mjs', "      if (!pastDue(col.name, raw)) return t;", "      return t;"],
   // A board answer drawn as a build drops the approval it proposed.
   tilesnoact: ['/today-canvas.js', "(a.build && (a.res.build || a.buildRevision))", "a.build"],
   // An unsaved build's schedule reads as if it already runs.
@@ -335,6 +340,24 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.ok('it is drawn as a date and time', cells.some((c) => /Dec 22/.test(c)), JSON.stringify(cells));
     R.eq(await td.locator('[data-build-grid] tr[data-row="t9"] a.sb-link').innerText(), 'mail.google.com', 'a web address is a link named by its site');
     await td.close();
+
+    // ── Bills: amounts read as money under their header; a due date behind today is flagged ──
+    const bills = { ...mail, id: 'b-7', title: 'Bills board',
+      spec: { sources: [GMAIL], blocks: [{ type: 'grid', title: 'Open bills', source: 'C1', key: 'id', columns: [
+        { name: 'Amount due', type: 'money', field: 'amount' }, { name: 'Due date', type: 'date', field: 'due' }] }] },
+      rows: [{ _key: 'p1', _source: 'C1', 'Amount due': 1250, 'Due date': '2020-06-16' },
+        { _key: 'p2', _source: 'C1', 'Amount due': 5, 'Due date': '2999-01-01' }] };
+    const bd = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [bills] }, { cachedCompany: CO, ready: READY, rpc: RPC });
+    await bd.getByRole('button', { name: 'Workflows', exact: true }).click();
+    await bd.getByRole('button', { name: 'Builds', exact: true }).click();
+    await bd.getByRole('button', { name: 'Bills board', exact: true }).click();
+    await until(bd, () => !!document.querySelector('[data-build-grid] tr[data-row="p2"]'));
+    const p1 = await bd.locator('[data-build-grid] tr[data-row="p1"] td').allInnerTexts();
+    R.eq(p1[0], '$1,250', 'an amount reads as money');
+    R.ok('the past due date is flagged', /Jun 16, 2020/.test(p1[1]) && /Past due/.test(p1[1]), JSON.stringify(p1));
+    R.eq(await bd.locator('[data-build-grid] tr[data-row="p2"] [data-past-due]').count(), 0, 'a future due date is not flagged');
+    R.eq(await bd.locator('[data-build-grid] tr[data-row="p1"] td').first().evaluate((e) => getComputedStyle(e).textAlign), 'right', 'money lines up under its right-aligned header');
+    await bd.close();
   } catch (e) {
     R.ok('suite ran without throwing', false, String(e && e.stack || e));
   } finally {
