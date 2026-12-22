@@ -336,12 +336,16 @@
     async function loadPaymentAttention(items, access) {
       if (!access.finance) return;
       const today = todayIso();
+      // No company filter here or on v_po_incoming_summary below: neither view has
+      // a company_entity_id column, so naming one is a 400 and the whole group
+      // silently goes missing. Both are security_invoker, and RLS on the tables
+      // under them already answers for the active company only.
       const [openRes, newRes, needsRes, paidTodayRes, overdueRes] = await Promise.all([
-        safeCount('payment_requests_v', q => { let _q = q.eq('completed', false); if (_co?.id) _q = _q.eq('company_entity_id', _co.id); return _q; }),
-        safeCount('payment_requests_v', q => { let _q = q.eq('completed', false).eq('workflow_status', 'new'); if (_co?.id) _q = _q.eq('company_entity_id', _co.id); return _q; }),
-        safeCount('payment_requests_v', q => { let _q = q.eq('completed', false).eq('workflow_status', 'needs_info'); if (_co?.id) _q = _q.eq('company_entity_id', _co.id); return _q; }),
-        safeCount('payment_requests_v', q => { let _q = q.eq('date_completed', today); if (_co?.id) _q = _q.eq('company_entity_id', _co.id); return _q; }),
-        safeCount('payment_requests_v', q => { let _q = q.eq('completed', false).lt('due_date', today); if (_co?.id) _q = _q.eq('company_entity_id', _co.id); return _q; }),
+        safeCount('payment_requests_v', q => q.eq('completed', false)),
+        safeCount('payment_requests_v', q => q.eq('completed', false).eq('workflow_status', 'new')),
+        safeCount('payment_requests_v', q => q.eq('completed', false).eq('workflow_status', 'needs_info')),
+        safeCount('payment_requests_v', q => q.eq('date_completed', today)),
+        safeCount('payment_requests_v', q => q.eq('completed', false).lt('due_date', today)),
       ]);
       if (!openRes.ok && !newRes.ok) return;
       if (newRes.ok && newRes.count > 0) {
@@ -368,9 +372,7 @@
       const weekEnd = addDaysIso(today, 7);
       let poRows = [];
       try {
-        let _q = db.from('v_po_incoming_summary').select('id,status,expected_arrival_date,effective_arrival_date,po_name').limit(2000);
-        if (_co?.id) _q = _q.eq('company_entity_id', _co.id);
-        const { data, error } = await _q;
+        const { data, error } = await db.from('v_po_incoming_summary').select('id,status,expected_arrival_date,effective_arrival_date,po_name').limit(2000);
         if (error) throw error;
         poRows = data || [];
       } catch (e) { return; }
