@@ -178,3 +178,14 @@ test('two append slots and replay never duplicate rows, retain manual notes', as
   assert.equal(appBuild.rows[2].Notes,'Keep');
   assert.equal(appBuild.rows[2].Status,'Done');
 });
+
+test('scheduled refresh refuses mixed good and malformed keyed rows instead of writing empty source cells', async () => {
+  const columns=[{name:'Subject',field:'subject'},{name:'Status'}];
+  const appBuild=build({spec:{sources:[{id:'C1',kind:'app',connection:'Gmail',tool:'search_threads'}],blocks:[{type:'grid',source:'C1',key:'id',rows_path:'threads',columns}]},rows:[{_key:'a',_source:'C1',Subject:'Old A',Status:'Done'},{_key:'b',_source:'C1',Subject:'Old B',Status:'Open'}]});
+  const db=fakeDb();
+  const before=structuredClone(appBuild.rows);
+  assert.equal(await H.runBuild({db,build:appBuild,read:async()=>({ok:true,structured:{threads:[{id:'a',subject:'Updated'},{id:'b',status:'Done'}]}})}),'failed');
+  assert.equal(stored(db)[0].p_rows,null);
+  assert.equal(stored(db)[0].p_outcome,'failed');
+  assert.deepEqual(appBuild.rows,before);
+});

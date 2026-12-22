@@ -75,3 +75,24 @@ test('manual refresh preserves user rows on an invalid app result; text JSON wor
     assert.deepEqual(build.rows, [{ ...before[0], Subject:'Updated' }]);
   } finally { globalThis.fetch = original; }
 });
+
+test('a partially shaped app collection is refused as a whole; explicit null is legitimate', () => {
+  const grid = {columns:[{field:'subject'},{field:'from'},{name:'Status'}],key:'id'};
+  assert.throws(() => C.appResultRows({structured:{threads:[{id:'a',subject:'Updated',from:'x'},{id:'b',subject:'Other'}]}},'threads',grid),/existing rows were kept/);
+  assert.deepEqual(C.appResultRows({structured:{threads:[{id:'a',subject:'Updated',from:null}]}},'threads',grid),[{id:'a',subject:'Updated',from:null}]);
+});
+
+test('manual refresh rejects mixed valid and malformed rows rather than blanking a previous subject', async () => {
+  const { refresh } = await import('../../v2/silo-builds.mjs');
+  const columns=[{name:'Subject',field:'subject'},{name:'Status'}];
+  const build={spec:{sources:[{id:'C1',kind:'app',connection:'Gmail',tool:'search_threads'}],blocks:[{type:'grid',source:'C1',key:'id',rows_path:'threads',columns}]},rows:[{_key:'a',_source:'C1',Subject:'Old A',Status:'Done'},{_key:'b',_source:'C1',Subject:'Old B',Status:'Open'}],schedule:{mode:'refresh'}};
+  const before=structuredClone(build.rows);
+  const original=globalThis.fetch;
+  try {
+    globalThis.fetch=async()=>new Response(JSON.stringify({ok:true,structured:{threads:[{id:'a',subject:'Updated'},{id:'b',status:'Done'}]}}));
+    const o={db:{auth:{getSession:async()=>({data:{session:{access_token:'fixture'}}})}},functionsUrl:'https://test.invalid'};
+    const out=await refresh(build,o,{withApps:true});
+    assert.match(out.gridError,/existing rows were kept/);
+    assert.deepEqual(build.rows,before);
+  } finally { globalThis.fetch=original; }
+});

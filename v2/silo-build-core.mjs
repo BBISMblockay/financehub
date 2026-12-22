@@ -78,7 +78,7 @@ export function appResultRows(reply, path, { columns = [], key = null } = {}) {
   const validate = (rows) => {
     const valid = requireRowArray(rows);
     const fields = columns.filter((column) => column?.field).map((column) => column.field);
-    if (valid.length && ((fields.length && !valid.some(row => fields.some(field => pick(row, field) !== undefined))) ||
+    if (valid.length && ((fields.length && !valid.every(row => fields.every(field => pick(row, field) !== undefined))) ||
         (key && valid.some(row => { const v = pick(row, key); return v == null || v === ''; })))) {
       throw new Error('The source did not return the expected grid fields; existing rows were kept.');
     }
