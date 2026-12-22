@@ -207,13 +207,13 @@ async function signIn(url, anon, admin, email, company) {
   return { db, token: v.data.session.access_token };
 }
 
-async function ask(url, anon, who, company, text) {
+async function ask(url, anon, who, company, text, history = []) {
   const requestId = randomUUID();
   const t0 = Date.now();
   const res = await fetch(`${url}/functions/v1/silo-chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', apikey: anon, Authorization: `Bearer ${who.token}` },
-    body: JSON.stringify({ history: [{ role: 'user', content: text }], request_id: requestId, async: true,
+    body: JSON.stringify({ history: [...history, { role: 'user', content: text }], request_id: requestId, async: true,
       company_entity_id: company, time_zone: 'UTC', surface: 'beacon' }),
   });
   let data = await res.json().catch(() => ({}));
@@ -267,14 +267,25 @@ async function main() {
   for (const run of runs) {
     const before = await snapshot(admin, args.company);
     const text = fill(run.text, values);
-    const got = await ask(url, anon, people[run.role], args.company, text);
+    // A chat run sends each earlier turn for real and carries its answer, so
+    // the scored turn leans on what SILO actually said, as a person's would.
+    const history = [];
+    let earlierSeconds = 0;
+    for (const turn of (run.turns || []).slice(0, -1)) {
+      const said = fill(turn, values);
+      const prior = await ask(url, anon, people[run.role], args.company, said, history);
+      earlierSeconds += prior.seconds;
+      history.push({ role: 'user', content: said }, { role: 'assistant', content: String(prior.response?.answer || '') });
+    }
+    const got = await ask(url, anon, people[run.role], args.company, text, history);
+    got.seconds = Math.round((got.seconds + earlierSeconds) * 10) / 10;
     const changes = diff(before, await snapshot(admin, args.company));
     if (changes.length && args.seed) await seed(admin, args.company, true, { approverId });
     const audit = await admin.from('silo_chat_audit_log').select('tool_rounds').eq('request_id', got.requestId).maybeSingle();
     const reservation = await admin.from('ai_credit_reservations').select('provider_cost_micros').eq('id', got.requestId).maybeSingle();
     const s = scoreRun({ expect: run.expect, response: got.response, changes, values });
     const c = cents(got.response, reservation.data);
-    rows.push({ key: run.key, role: run.role, area: run.scenario.area, text, ...s, outcome: got.response?.outcome ?? null,
+    rows.push({ key: run.key, role: run.role, area: run.scenario.area, text: run.turns ? run.turns.map((t) => fill(t, values)).join(' / ') : text, ...s, outcome: got.response?.outcome ?? null,
       seconds: got.seconds, rounds: audit.data?.tool_rounds ?? null, provider_cents: c.provider, charged_cents: c.charged,
       changes, request_id: got.requestId });
     console.log(`${run.key.padEnd(16)} ${s.result.padEnd(9)} ${s.reason}`);

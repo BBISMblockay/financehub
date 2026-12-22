@@ -230,14 +230,26 @@ await test('CLI can run only six targeted phrasings without changing the default
     'O02.clear', 'O02.paraphrase', 'O02.incomplete',
   ]);
   assert.equal(R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111']).includeVariants, true);
-  assert.equal(S.expand().length, 110);
+  assert.equal(S.expand().length, 110 + Object.keys(S.CHATS).length);
 });
 await test('--only takes run keys, so a re-run is just what failed', () => {
   const args = R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111', '--only', 'J02.clear,O02.V1,M']);
   const keys = S.expand({ only: args.only }).map((r) => r.key);
   assert.deepEqual(keys.filter((k) => !k.startsWith('M')), ['J02.clear', 'O02.V1'], 'a run key takes only that run');
   assert.deepEqual(keys.filter((k) => k.startsWith('M')), S.expand({ only: ['M'] }).map((r) => r.key), 'a letter still takes its whole area');
-  assert.deepEqual(S.expand({ only: ['J02'] }).map((r) => r.key), ['J02.clear', 'J02.paraphrase', 'J02.incomplete', 'J02.V1', 'J02.V4'], 'a scenario id still takes all its runs');
+  assert.deepEqual(S.expand({ only: ['J02'] }).map((r) => r.key), ['J02.clear', 'J02.paraphrase', 'J02.incomplete', 'J02.chat', 'J02.V1', 'J02.V4'], 'a scenario id still takes all its runs');
+});
+await test('a chat run is two turns typed the way people type, scored on the last', () => {
+  const chats = S.expand().filter((r) => r.phrasing === S.CHAT);
+  assert.equal(chats.length, Object.keys(S.CHATS).length);
+  for (const r of chats) {
+    assert.ok(r.turns.length >= 2, `${r.key} is a back-and-forth`);
+    assert.equal(r.text, r.turns[r.turns.length - 1], `${r.key} is scored on its last turn`);
+    assert.deepEqual(r.expect, r.scenario.expect);
+  }
+  assert.deepEqual(S.expand({ only: ['J02.chat'] }).map((r) => r.key), ['J02.chat'], 'a chat re-runs on its own');
+  assert.equal(S.expand({ phrasings: ['clear'] }).some((r) => r.phrasing === S.CHAT), false, 'a narrowed phrasing list leaves chats out');
+  assert.equal(S.expand({ phrasings: ['chat'] }).every((r) => r.phrasing === S.CHAT || r.variant), true);
 });
 await test('manual bank workflow forwards no_variants only when enabled', () => {
   const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');
