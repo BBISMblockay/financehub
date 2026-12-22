@@ -3144,7 +3144,9 @@
     foot.textContent = '';
     var since = sinceChips();
     if (since) foot.appendChild(since);
-    var pc = id !== 'empty' && prepChips();
+    // Prepared work belongs to Today's own stories, never under an answer,
+    // a build or a review, where it reads as part of what was asked.
+    var pc = /^(beacon-home|story:|area:)/.test(id) && prepChips();
     if (pc) foot.appendChild(pc);
     var left = ranked().length - list.length;
     if (left) foot.appendChild(el('div', 'tc-quiet bcn-mono', left + (left === 1 ? ' story is' : ' stories are') + ' left until it moves.'));

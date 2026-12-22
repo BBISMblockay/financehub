@@ -26,6 +26,8 @@ const { createReporter } = require('../lib/assert');
 const R = createReporter('today-prep');
 
 const MUTATIONS = {
+  // Prepared-work chips sit under whatever is open (an answer, a build), not only the stories.
+  chipseverywhere: ['/today-canvas.js', "    var pc = /^(beacon-home|story:|area:)/.test(id) && prepChips();", "    var pc = id !== 'empty' && prepChips();"],
   // Prepared work never leads, even unseen.
   nolead: ['/today-canvas.js', "    if (fresh && !S.preview && S.mode === 'story' && !S.cur) go('prep', fresh.id);\n", ''],
   // It leads on every visit.
@@ -260,6 +262,7 @@ const shot = async (page, name) => { if (process.env.TODAY_PREP_SHOTS) {
     await press(p5, '[data-prep-chips] [data-prep-key="w-po"]');
     await until(p5, () => !!document.querySelector('[data-prep-focus]'));
     R.ok('a press brings it to the centre', true);
+    R.eq(await p5.locator('[data-prep-chips]').count(), 0, 'and the chips stay with the stories, not under what is open');
     await p5.close();
 
     // ── 6: before the migration ─────────────────────────────────────
