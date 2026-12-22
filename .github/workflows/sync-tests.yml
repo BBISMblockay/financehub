@@ -4839,7 +4839,7 @@ jobs:
       # a check here rather than trusted to review.
       - name: SILO rollup increment regressions
         run: |
-          for m in nowatermark noemptyguard nolag unboundlines ordersbyage; do
+          for m in nowatermark noemptyguard nolag unboundlines ordersbyage globalempty notitleguard; do
             out="$(ROLLUPS_MUTATION="$m" node scripts/tests/silo-daily-rollups-database.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the bound it removes is untested"

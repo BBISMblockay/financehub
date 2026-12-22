@@ -69,6 +69,14 @@
 -- Change detection for the orders rollup needs this: `shopify_orders` carries
 -- `synced_at` and had no index on it. One scan of a 970 MB table at apply time
 -- buys every later sync the right to read only what moved.
+--
+-- THIS BLOCKS WRITES TO `shopify_orders` WHILE IT BUILDS. `create index` takes a
+-- SHARE lock, and CONCURRENTLY cannot run inside a migration's transaction. On
+-- 1.1M rows this is seconds rather than minutes, and the orders sync runs every
+-- two hours and retries, so a merge that lands mid-sync costs that run a retry,
+-- not data. If that is not acceptable on the day, build the index by hand with
+-- CONCURRENTLY first -- `create index if not exists` then finds it and does
+-- nothing.
 create index if not exists shopify_orders_synced_at_idx
   on public.shopify_orders (synced_at);
 
@@ -102,6 +110,9 @@ end;
 $function$;
 
 revoke all on function public.rebuild_silo_rollups_full() from public, anon, authenticated;
+-- service_role, like its two siblings in 20261204214500: "run it by hand after a
+-- backfill" is an rpc call, and without this it is permission denied.
+grant execute on function public.rebuild_silo_rollups_full() to service_role;
 
 create or replace function public.refresh_silo_daily_rollups()
 returns void
@@ -111,7 +122,15 @@ set search_path to 'public'
 set statement_timeout to '900s'
 as $function$
 declare
-  v_lag          constant interval := interval '15 minutes';
+  -- SIX HOURS, not the fifteen minutes this started with. `synced_at` is not
+  -- commit time: the Shopify sync stamps every row of a run with ONE timestamp
+  -- taken when the run STARTED (shopify-sync-core.mjs), and a run takes up to
+  -- 75 minutes -- so a row can be committed well over an hour after the moment
+  -- it is stamped with. Any overlap shorter than the longest run loses those
+  -- rows until the weekly rebuild. Six hours covers a long run plus a bootstrap
+  -- running beside the orchestrator, and costs only the re-aggregation of the
+  -- days that already moved.
+  v_lag          constant interval := interval '6 hours';
   v_cut          timestamptz := clock_timestamp();
   v_sales_wm     timestamptz;
   v_orders_wm    timestamptz;
@@ -127,8 +146,24 @@ begin
   -- goes wrong: somebody truncates a rollup to force a rebuild, the watermark
   -- survives, and every later run rebuilds only yesterday into an empty table.
   -- Treat an empty target as never built, which is also what it is.
-  if not exists (select 1 from public.silo_sales_day) then v_sales_wm := null; end if;
-  if not exists (select 1 from public.silo_orders_day) then v_orders_wm := null; end if;
+  -- PER COMPANY, not globally. The realistic repair in a multi-tenant database
+  -- is to delete ONE company's rollup rows and let the next sync rebuild them;
+  -- a global `not exists` sees the other twenty companies' rows and trusts the
+  -- watermark, leaving that company partial until the weekly rebuild. There are
+  -- 21 companies and both sides are index lookups, so this is cheap.
+  if exists (
+    select 1 from public.entities e
+     where e.entity_type = 'company'
+       and exists (select 1 from public.sales_by_day s where s.company_entity_id = e.id)
+       and not exists (select 1 from public.silo_sales_day r where r.company_entity_id = e.id)
+  ) then v_sales_wm := null; end if;
+
+  if exists (
+    select 1 from public.entities e
+     where e.entity_type = 'company'
+       and exists (select 1 from public.shopify_orders o where o.company_entity_id = e.id)
+       and not exists (select 1 from public.silo_orders_day r where r.company_entity_id = e.id)
+  ) then v_orders_wm := null; end if;
 
   -- ---------------------------------------------------------------- sales ---
   -- The touched keys first, materialised, because the same set drives both the
@@ -229,22 +264,41 @@ begin
     -- no setting), so this must not be inlined as a column read.
     select c.company_entity_id, public.silo_company_timezone(c.company_entity_id) as tz
       from (select distinct o.company_entity_id from public.shopify_orders o) c
-  ), dated as materialized (
+  ), scoped as materialized (
+    -- Every order on a touched DAY, not only the orders that changed: the row
+    -- being rebuilt is the day's total, so a day must be re-aggregated whole.
+    --
+    -- REACHED THROUGH THE DAY, not filtered after reading the table. A first
+    -- draft of this put the day-date expression in a `materialized` CTE and
+    -- tested the touched set above it: materialized is an optimisation FENCE,
+    -- so every incremental run still read and spooled all 1.1M orders before
+    -- anything was filtered -- exactly the IO this migration exists to stop.
+    -- Driving from _silo_touched_orders instead turns it into one index range
+    -- scan per touched day on shopify_orders_co_processed_idx. The +/- 1 day
+    -- bracket is because the key is a COMPANY-LOCAL date and the index is on a
+    -- UTC timestamp; no zone is more than a day from UTC, and the exact local
+    -- date is then re-tested per row.
     select o.company_entity_id, o.shop_domain, o.order_id, o.source_name,
            o.cancelled_at, o.subtotal_price, o.total_discounts, o.total_tax,
            o.total_shipping, o.total_price,
            (o.shopify_processed_at at time zone t.tz)::date as day_date
+      from _silo_touched_orders d
+      join tz t on t.company_entity_id = d.company_entity_id
+      join public.shopify_orders o
+        on o.company_entity_id = d.company_entity_id
+       and o.shopify_processed_at >= (d.day_date - 1)::timestamp at time zone 'UTC'
+       and o.shopify_processed_at <  (d.day_date + 2)::timestamp at time zone 'UTC'
+     where v_orders_wm is not null
+       and (o.shopify_processed_at at time zone t.tz)::date = d.day_date
+    union all
+    select o.company_entity_id, o.shop_domain, o.order_id, o.source_name,
+           o.cancelled_at, o.subtotal_price, o.total_discounts, o.total_tax,
+           o.total_shipping, o.total_price,
+           (o.shopify_processed_at at time zone t.tz)::date
       from public.shopify_orders o
       join tz t on t.company_entity_id = o.company_entity_id
-     where o.shopify_processed_at is not null
-  ), scoped as materialized (
-    -- Every order on a touched DAY, not only the orders that changed: the row
-    -- being rebuilt is the day's total, so a day must be re-aggregated whole.
-    select d.* from dated d
      where v_orders_wm is null
-        or exists (select 1 from _silo_touched_orders t
-                    where t.company_entity_id = d.company_entity_id
-                      and t.day_date          = d.day_date)
+       and o.shopify_processed_at is not null
   ), lines as materialized (
     -- Bounded by the orders actually being rebuilt. Unbounded, this read every
     -- one of 3.2M order lines on every sync.
@@ -295,7 +349,7 @@ set search_path to 'public'
 set statement_timeout to '900s'
 as $function$
 declare
-  v_lag  constant interval := interval '15 minutes';
+  v_lag  constant interval := interval '6 hours';   -- see refresh_silo_daily_rollups()
   v_cut  timestamptz := clock_timestamp();
   v_wm   timestamptz;
 begin
@@ -306,7 +360,30 @@ begin
 
   -- See refresh_silo_daily_rollups(): an empty target is never built, whatever
   -- the watermark says.
-  if not exists (select 1 from public.silo_product_day) then v_wm := null; end if;
+  if exists (
+    select 1 from public.entities e
+     where e.entity_type = 'company'
+       and exists (select 1 from public.sales_by_day s where s.company_entity_id = e.id)
+       and not exists (select 1 from public.silo_product_day r where r.company_entity_id = e.id)
+  ) then v_wm := null; end if;
+
+  -- A RETITLED SKU MOVES EVERY DAY, not just recent ones. The matview groups on
+  -- a title resolved through products_master and shopify_product_skus, and
+  -- `apply_canonical_product_titles()` runs on every sync immediately before the
+  -- refresh -- so one renamed product rewrites that product's rows across all of
+  -- history, and a day-scoped copy would show the new title for recent days and
+  -- the old one for older days until the weekly rebuild. Cheap to detect, so it
+  -- is detected rather than documented away: a title source that moved inside
+  -- the window forces the full copy.
+  if v_wm is not null and (
+       exists (select 1 from public.products_master pm
+                where pm.updated_at > v_wm - v_lag and pm.updated_at <= v_cut)
+    or exists (select 1 from public.shopify_product_skus ps
+                where ps.last_seen_at > v_wm - v_lag and ps.last_seen_at <= v_cut
+                  and ps.product_title is not null)
+  ) then
+    v_wm := null;
+  end if;
 
   -- Which (company, day) pairs moved is decided from sales_by_day, the matview's
   -- own source, not from the matview: a matview carries no change marker, and
@@ -331,8 +408,12 @@ begin
 
   -- The ORDER BY is the point of this table, not decoration: it is what puts the
   -- heap in the order the (company, day) index reads it. On an incremental run
-  -- it orders only the days being re-inserted, which is why the full rebuild
-  -- still exists and still runs weekly.
+  -- it orders only the days being re-inserted, so the clustering DECAYS over the
+  -- week: re-inserted days are appended at the end rather than placed among
+  -- their neighbours. That is a known, bounded cost -- the weekly full rebuild
+  -- restores the order, and a week of appended days is a few thousand rows
+  -- against 874k -- but it is the thing to measure first if Top Products starts
+  -- reading slower towards the end of a week.
   insert into public.silo_product_day (
     company_entity_id, day_date, location_tag, product_title,
     units_sold, orders, net_sales)

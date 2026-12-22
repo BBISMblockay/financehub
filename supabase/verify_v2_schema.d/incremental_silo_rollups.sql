@@ -22,9 +22,17 @@ select 'incremental silo rollups' as check_name,
     when coalesce(position('exists (select 1 from scoped s' in
             pg_get_functiondef(to_regprocedure('public.refresh_silo_daily_rollups()'))), 0) = 0
       then 'BROKEN — the order-lines aggregate is unbounded again: every one of 3.2M lines read to add one day'
-    when coalesce(position('silo_sales_day) then v_sales_wm := null' in
+    when coalesce(position('then v_sales_wm := null' in
             pg_get_functiondef(to_regprocedure('public.refresh_silo_daily_rollups()'))), 0) = 0
-      then 'BROKEN — the empty-rollup guard is gone, so a truncate leaves the rollup permanently partial'
+      then 'BROKEN — the never-built guard is gone, so clearing a rollup leaves it permanently partial'
+    when coalesce(position('from _silo_touched_orders d' in
+            pg_get_functiondef(to_regprocedure('public.refresh_silo_daily_rollups()'))), 0) = 0
+      then 'BROKEN — the orders read is no longer driven from the touched days: a filter above a materialized CTE is a fence, and every sync then spools all 1.1M orders'
+    when coalesce(position('products_master pm' in
+            pg_get_functiondef(to_regprocedure('public.refresh_silo_product_day()'))), 0) = 0
+      then 'BROKEN — a retitled SKU no longer forces a full product copy, so Top Products shows the new title for recent days and the old one for older days'
+    when not has_function_privilege('service_role', 'public.rebuild_silo_rollups_full()', 'EXECUTE')
+      then 'BROKEN — service_role cannot run the repair the runbook tells people to run after a backfill'
     when (select count(*) from cron.job where jobname = 'silo_rollups_full_rebuild') = 0
       then 'BROKEN — the weekly full rebuild is not scheduled; a deleted day or a backdated edit would stay in a rollup for ever'
     else 'ok'
