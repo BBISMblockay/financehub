@@ -124,6 +124,18 @@ export function resultLine(value) {
     .map(([k, v]) => k.replace(/_/g, ' ') + ' ' + v).join(' · ').slice(0, 200);
 }
 
+/** A database refusal in words a person can act on. Row-level security is
+ *  the boundary, so its refusal means the person's own access does not allow
+ *  this change (for example, a change that would hide the record from them). */
+export function plainRefusal(message) {
+  const m = typeof message === 'string' ? message.trim() : '';
+  if (!m) return '';
+  if (/row-level security|permission denied|42501/i.test(m)) {
+    return 'Your access does not allow this change, so nothing was saved. A change that would hide the record from you (such as making someone else\'s task private) is refused.';
+  }
+  return m.slice(0, 300);
+}
+
 /** The server's own reason when a function refuses: the JSON body's `error`,
  *  not the client library's "Edge Function returned a non-2xx status code". */
 export async function edgeRefusal(sent) {
@@ -391,7 +403,7 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
     } catch (e) {
       // A record save keeps its request id, so pressing again cannot save
       // twice. A function or edge call may not be retry-safe: say so.
-      result.textContent = (e && e.message) || (form.kind === 'record'
+      result.textContent = plainRefusal(e && e.message) || (form.kind === 'record'
         ? 'Not confirmed. Press again: it will not save twice.' : 'Not confirmed. Check the page before running it again.');
     } finally {
       busy = false; card.working(false);
