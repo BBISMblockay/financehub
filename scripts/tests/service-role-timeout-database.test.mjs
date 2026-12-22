@@ -5,8 +5,9 @@
 //     without one it inherits authenticator's 8s session budget and the sync's
 //     writes run on a browser's clock
 //   - the value is 60s: Blake's pick, bounded on purpose
-//   - the verify fragment reads MISSING before and ok after, so the drift
-//     check notices if the setting is ever dropped
+//   - the verify fragment reads MISSING before, ok after, and CRITICAL when
+//     the role is put back on 8s or given no budget at all -- a presence test
+//     would pass for the exact fault this migration exists to fix (cycle 1)
 //
 // The one thing this cannot prove is the behaviour itself: whether PostgREST
 // applies a role's settings is PostgREST's business, and PostgREST is not run
@@ -61,7 +62,10 @@ const setting = async (role) => (await q(
      join pg_roles r on r.oid = s.setrole where r.rolname = $1`, [role]))[0]?.cfg || null;
 
 const verifySql = await readFile(new URL('../../supabase/verify_v2_schema.d/service_role_statement_timeout.sql', import.meta.url), 'utf8');
-const verify = async () => (await q(verifySql.slice(verifySql.indexOf('select '))))[0].status;
+// The fragment opens with a CTE, so take it from the first non-comment line
+// rather than from the first `select` -- there is one inside the CTE.
+const verifyBody = verifySql.split('\n').filter((l) => !l.trimStart().startsWith('--')).join('\n');
+const verify = async () => (await q(verifyBody))[0].status;
 
 await test('before the migration, service_role has nothing of its own', async () => {
   assert.equal(await setting('service_role'), null);
@@ -93,6 +97,22 @@ await test('it is recorded as applied, so the drift check does not ask for it ag
   const [{ n }] = await q(`select count(*)::int n from supabase_migrations.schema_migrations
     where version = '20261222014500'`);
   assert.equal(n, 1);
+});
+
+await test('the drift check reads the VALUE, not just the key', async () => {
+  // A role reset to the browser's 8s HAS a statement_timeout of its own, so a
+  // presence test stays green while the sync fails again. Each of these is a
+  // setting; only the last is a budget.
+  for (const bad of ['8s', '8000', '3s', '0']) {
+    await db.exec(`alter role service_role set statement_timeout = '${bad}'`);
+    assert.match(await verify(), /^CRITICAL/, `${bad} must be CRITICAL, not ok`);
+  }
+  // And a later deliberate raise is not a false red.
+  for (const good of ['60s', '90s', '120s']) {
+    await db.exec(`alter role service_role set statement_timeout = '${good}'`);
+    assert.equal(await verify(), 'ok', `${good} must read ok`);
+  }
+  await db.exec(`alter role service_role set statement_timeout = '60s'`);
 });
 
 await test('nothing else was given a number by accident', async () => {

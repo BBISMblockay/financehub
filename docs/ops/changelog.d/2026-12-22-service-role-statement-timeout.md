@@ -26,4 +26,9 @@ API in the first place.
 
 Checked by a new verify fragment, because nothing else would notice the setting
 going away: the sync would simply start failing again the next time the disk is
-slow.
+slow. The fragment checks the VALUE, not the key — a role reset to 8s carries a
+`statement_timeout` of its own and would have passed a presence test while being
+the exact fault this migration exists to fix (cycle 1 of #1913 caught that). It
+reads the bound as an interval rather than comparing to the literal `60s`, so a
+later deliberate raise to 90s or 120s is not a false red; what can never return
+is a budget at or under the browser's, or none at all.
