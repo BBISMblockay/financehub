@@ -4436,36 +4436,41 @@ await test('the tool no longer tells the model an email has to be queued first',
 });
 
 const artifactTool = (input) => ({
-  content: [{ type: 'tool_use', id: 'toolu_canvas_artifact', name: 'draft_canvas_tracker', input }],
+  content: [{ type: 'tool_use', id: 'toolu_canvas_artifact', name: 'compose_silo_build', input }],
   stop_reason: 'tool_use',
 });
 await test('a natural Beacon tech pack recovers from prose and returns one private editable draft', async () => {
   const model = installModel([say('Ask again and connect a tool.'), artifactTool({
-    title: 'Navy cap', kind: 'tracker', items: [{ item: 'Embroidery', notes: 'Placement unverified' }],
+    title: 'Navy cap', kind: 'tracker', blocks: [{ type: 'grid', columns: [{ name: 'Item' }, { name: 'Notes' }],
+      rows: [{ Item: 'Embroidery', Notes: 'Placement unverified' }] }],
   })]);
   const { json, client } = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content:
     'Use last season’s snapback as the base and build me a tech pack.' }] }, { siloActionsEnabled: true });
-  eq(json.canvas_tracker_draft?.title, 'Navy cap', 'title');
-  eq(json.canvas_tracker_draft?.kind, 'tech_pack', 'trusted route kind');
-  eq(json.canvas_tracker_draft?.items, [{ item: 'Embroidery', notes: 'Placement unverified', status: 'Not started' }], 'draft rows');
-  assert(/Save privately/.test(json.answer) && !/ask again|connect a tool/i.test(json.answer), 'honest next step');
+  eq(json.canvas_build?.title, 'Navy cap', 'title');
+  eq(json.canvas_build?.spec?.kind, 'tech_pack', 'trusted route kind');
+  eq(json.canvas_build?.rows, [{ _key: 'r1', _manual: true, Item: 'Embroidery', Notes: 'Placement unverified' }], 'build rows');
+  eq(json.canvas_tracker_draft, undefined, 'the old draft is gone');
+  assert(/not saved yet/.test(json.answer) && !/ask again|connect a tool/i.test(json.answer), 'honest next step');
   eq(model.sent.length, 2, 'one bounded recovery');
-  eq(model.sent[1].tool_choice, { type: 'tool', name: 'draft_canvas_tracker' }, 'draft only');
-  assert(model.sent[0].tools.every(t => ['run_sql','run_silo_report','describe_relations','draft_canvas_tracker'].includes(t.name)), 'private draft has read-only tools');
+  eq(model.sent[1].tool_choice, { type: 'tool', name: 'compose_silo_build' }, 'build only');
+  assert(model.sent[0].tools.every(t => ['run_sql','run_silo_report','describe_relations','compose_silo_build'].includes(t.name)), 'a build with nothing connected has read-only tools');
   eq(wrote(client, 'beacon_private_trackers').length, 0, 'not yet saved');
   eq(json.proposed_actions, undefined, 'no action proposed');
 });
 
 await test('explicit revision keeps prior data as context and bypasses typed approval routing', async () => {
-  const model = installModel([artifactTool({ title: 'Prep', items: [{ item: 'Check inventory', status: 'Done' }] })]);
+  const model = installModel([artifactTool({ title: 'Prep', blocks: [{ type: 'grid', columns: [{ name: 'Item' }, { name: 'Status', type: 'choice', options: ['Not started', 'In progress', 'Done'] }],
+    rows: [{ Item: 'Check inventory', Status: 'Done' }] }] })]);
   const { json, client } = await ask({ ...BASIC, surface: 'beacon',
     canvas_artifact_context: { id: 'do-not-forward', title: 'Prep', kind: 'plan', items: [{ item: 'Check inventory' }] },
     history: [{ role: 'user', content: 'approved' }],
   }, { siloActionsEnabled: true });
-  eq(json.canvas_tracker_draft.kind, 'plan', 'existing format');
-  eq(json.canvas_tracker_draft.items[0].status, 'Done', 'updated draft, not operational state');
+  eq(json.canvas_build.spec.kind, 'plan', 'existing format');
+  eq(json.canvas_build.rows[0].Status, 'Done', 'updated build, not operational state');
+  eq(json.canvas_build.revision, 'revise', 'marked as a revision');
+  assert(/current build/.test(JSON.stringify(model.sent[0].messages)) && /Check inventory/.test(JSON.stringify(model.sent[0].messages)), 'the old tracker reached the model as a build');
   assert(/saved version has not changed/.test(json.answer), 'no claim of save');
-  assert(/untrusted editable document data/.test(JSON.stringify(model.sent[0].messages)), 'draft context is explicitly data');
+  assert(/untrusted document data/.test(JSON.stringify(model.sent[0].messages)), 'build context is explicitly data');
   assert(!JSON.stringify(model.sent[0].messages).includes('do-not-forward'), 'no persisted identifier to model');
   eq(wrote(client, 'beacon_private_trackers').length, 0, 'draft did not overwrite persisted artifact');
 });
@@ -4473,8 +4478,8 @@ await test('explicit revision keeps prior data as context and bypasses typed app
 await test('empty model artifact cannot masquerade as a saved or editable result', async () => {
   installModel([artifactTool({ title: 'Empty', items: [] }), say('Use a connector'), say('Saved!')]);
   const { json } = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'Make a tracker' }] });
-  eq(json.canvas_tracker_draft, undefined, 'no empty draft');
-  assert(/Nothing was saved or sent/.test(json.answer) && !/use a connector/i.test(json.answer), 'specific fallback');
+  eq(json.canvas_build, undefined, 'no empty build');
+  assert(/Nothing was saved/.test(json.answer) && !/use a connector|saved!/i.test(json.answer), 'specific fallback');
 });
 
 await test('Beacon returns an editable what-if graph without treating its assumptions as report writes', async () => {
@@ -4484,14 +4489,14 @@ await test('Beacon returns an editable what-if graph without treating its assump
     outputs: [{ key:'coverage',label:'Required units' }],
   };
   const model = installModel([artifactTool({
-    title:'Inventory what-if',items:[{ item:'Coverage',notes:'Lead time is still unknown' }], calculation,
+    title:'Inventory what-if',blocks:[{ type:'what_if', calculation },{ type:'notes', text:'Lead time is still unknown' }],
   })]);
   const { json, client } = await ask({ ...BASIC, surface:'beacon',history:[{
     role:'user',content:'Build me a what-if calculator for stock cover',
   }] }, { siloActionsEnabled:true });
-  eq(json.canvas_tracker_draft?.kind,'what_if','what-if route owns kind');
-  eq(json.canvas_tracker_draft?.calculation,calculation,'bounded model graph passed to canvas');
-  assert(model.sent[0].tools.every(t => ['run_sql','run_silo_report','describe_relations','draft_canvas_tracker'].includes(t.name)), 'what-if has read-only tools');
+  eq(json.canvas_build?.spec?.kind,'what_if','what-if route owns kind');
+  eq(json.canvas_build?.spec?.blocks?.find(b => b.type === 'what_if')?.calculation,calculation,'bounded model graph passed to canvas');
+  assert(model.sent[0].tools.every(t => ['run_sql','run_silo_report','describe_relations','compose_silo_build'].includes(t.name)), 'what-if has read-only tools');
   eq(wrote(client,'beacon_private_trackers').length,0,'preview is not persisted');
   eq(json.proposed_actions,undefined,'no action proposed');
 });
@@ -4519,11 +4524,11 @@ await test('what-if reads only a named official read-only Linear team list and s
   }))}}];
   const call=(tool,args={})=>({type:'tool_use',id:'tu_'+tool+Object.keys(args).length,name:'call_connected_tool',
     input:{connection:'Linear',tool,arguments:args}});
-  const safeDraft={title:'Capacity calculator',items:[{item:'Only visible teams counted'}],calculation:{
+  const safeDraft={title:'Capacity calculator',blocks:[{type:'notes',text:'Only visible teams counted'},{type:'what_if',calculation:{
     inputs:[{key:'teams',label:'Visible team count',value:2,source:'Linear'},{key:'per_team',label:'Units per team',value:4}],
     steps:[{key:'capacity',op:'multiply',left:'teams',right:'per_team'}],
     outputs:[{key:'capacity',label:'Capacity'}],
-  }};
+  }}]};
   const steps=[{content:[
     call('save_issue'), call('list_issues'), call('list_teams',{query:'do-not-send'}), call('list_teams'),
   ],stop_reason:'tool_use'}, artifactTool(safeDraft)];
@@ -4547,7 +4552,7 @@ await test('what-if reads only a named official read-only Linear team list and s
   assert(observed.sent[0].tools.every(t=>!/^propose/.test(t.name)),'no outbound action offered');
   assert(/visible_team_count/.test(JSON.stringify(observed.sent[1].messages)),'only count passed to model');
   assert(!/keep-hidden/.test(JSON.stringify(observed.sent[1].messages)),'team data minimized');
-  eq(json.canvas_tracker_draft?.calculation?.inputs[0]?.value,2,'verified fixture input');
+  eq(json.canvas_build?.spec?.blocks?.find(b => b.type === 'what_if')?.calculation?.inputs[0]?.value,2,'verified fixture input');
   eq(foundUpserts(client).length,0,'no external items retained in this chat');
   eq(json.proposed_actions,undefined,'no action proposed');
 });
@@ -4917,26 +4922,27 @@ await test('Beacon offers the PO review and canvas tiles together; each settles 
   const dash = installModel([
     { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu-a', name: 'run_sql', input: { query: SALES } }] },
     { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu-b', name: 'run_sql', input: { query: DAILY } }] },
-    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu-t', name: 'show_canvas_tiles', input: { title: 'Sales this week', tiles: [
-      { result_id: 'R2', kind: 'line', title: 'Net sales by day', value: 'net_sales', label: 'day_date' },
-      { result_id: 'R1', kind: 'kpi', title: 'Net sales', value: 'net_sales', compare: 'net_sales_ly', format: 'money' },
-      { result_id: 'R9', kind: 'kpi', title: 'Unknown' },
+    { stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu-t', name: 'compose_silo_build', input: { title: 'Sales this week', blocks: [
+      { source: 'R2', type: 'line', title: 'Net sales by day', value: 'net_sales', label: 'day_date' },
+      { source: 'R1', type: 'kpi', title: 'Net sales', value: 'net_sales', compare: 'net_sales_ly', format: 'money' },
+      { source: 'R9', type: 'kpi', title: 'Unknown' },
     ] } }] },
     say('Sales are up on last year.'),
   ]);
   const d = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'build me a sales dashboard' }] },
     { operationRows: CANVAS_SKILLS, rpcResults: [[{ net_sales: 2, net_sales_ly: 1 }], [{ day_date: '2026-12-01', orders: 3, net_sales: 2 }]] });
   const names = dash.sent[0].tools.map((t) => t.name);
-  assert(names.includes('show_canvas_tiles') && names.includes('select_beacon_canvas_review'), 'both offered: ' + names.join());
+  assert(names.includes('compose_silo_build') && names.includes('select_beacon_canvas_review') && !names.includes('show_canvas_tiles'), 'both offered: ' + names.join());
   eq(d.json.canvas_native_skill, undefined, 'a dashboard opens no review');
-  eq(d.json.canvas_tiles && d.json.canvas_tiles.tiles.map((t) => [t.kind, t.query_index, t.sql]),
-    [['kpi', 0, SALES], ['line', 1, DAILY]], 'tiles carry the statements that ran, unknown id dropped');
+  eq(d.json.canvas_build && d.json.canvas_build.spec.blocks.map((b) => [b.type, b.source]),
+    [['kpi', 'R1'], ['line', 'R2']], 'blocks name the statements that ran, unknown id dropped');
+  eq([...d.json.canvas_build.spec.sources].sort((a, b) => a.id.localeCompare(b.id)), [{ id: 'R1', kind: 'sql', sql: SALES }, { id: 'R2', kind: 'sql', sql: DAILY }], 'sources carry the statements');
   // A PO draft on the same surface: the review, and no tiles.
   const po = installModel([nativeSkillRound({ skill: 'purchase_order_draft' })]);
   const p2 = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'draft new purchase order' }] }, { operationRows: CANVAS_SKILLS });
-  assert(po.sent[0].tools.some((t) => t.name === 'show_canvas_tiles'), 'tiles still offered beside the review');
+  assert(po.sent[0].tools.some((t) => t.name === 'compose_silo_build'), 'build still offered beside the review');
   eq(p2.json.canvas_native_skill, { id: 'purchase_order_draft' }, 'PO draft opens its review');
-  eq(p2.json.canvas_tiles, undefined, 'no tiles on a PO draft');
+  eq(p2.json.canvas_build, undefined, 'no build on a PO draft');
   eq(wrote(p2.client, 'silo_action_requests').length, 0, 'no card written');
 });
 

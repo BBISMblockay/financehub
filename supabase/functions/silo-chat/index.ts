@@ -1,7 +1,8 @@
-import { TILES_TOOL, TILES_RULE, cleanTiles, tilesResultText } from './canvas-tiles-lib.mjs';
+import { TILES_TOOL, cleanTiles, tilesResultText } from './canvas-tiles-lib.mjs';
+import { BUILD_TOOL, BUILD_RULE, cleanBuild, cleanBuildContext, buildContextMessage, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
 import { BEACON_SKILL_TOOL, beaconSkillOffer, beaconSkillInputHelp, beaconFieldClarification, readBeaconSkillChoice } from './beacon-skill-selection.mjs';
 import { visibleGmailQuestion, gmailActionItemIntent, selectGmailSearch, createGmailReadPlan, authorizeGmailRunnerCall, gmailCheckedAnswer } from './beacon-gmail-read-lib.mjs';
-import { TRACKER_TOOL, canvasArtifactIntent, cleanTrackerDraft, artifactContextMessage, artifactResultText, requestedWhatIfConnections, whatIfVisibleTeamCount } from './canvas-tracker-lib.mjs';
+import { TRACKER_TOOL, ARTIFACT_KINDS, canvasArtifactIntent, cleanTrackerDraft, artifactContextMessage, artifactResultText, requestedWhatIfConnections, whatIfVisibleTeamCount } from './canvas-tracker-lib.mjs';
 import { invoiceLookupIntent, lookupInvoice } from './invoice-lookup.mjs';
 import { nativeRecordProposalTool, nativeRecordProposalBody } from './native-record-proposal.mjs';
 import { matchBeaconNativeDiscovery, readBeaconNativeDiscovery } from './beacon-native-discovery.mjs';
@@ -1263,7 +1264,22 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // an unrelated waiting card because its text happens to be "approved".
       return reply({ error: 'This canvas revision could not be read. Open the draft again before revising.', retryable: false }, 400);
     }
-    const artifactKind = artifactContext?.kind ?? (artifactContext ? 'tracker' : isBeaconCanvas ? canvasArtifactIntent(question) : null);
+    // SILO builds (build-lib.mjs): the build being revised or forked, as the
+    // page sent it. An old tracker draft revised from an earlier chat becomes
+    // a build with its three columns.
+    const buildContext = isBeaconCanvas ? (cleanBuildContext(body?.canvas_build_context) ?? (artifactContext ? {
+      title: artifactContext.title, mode: 'revise' as const,
+      spec: { kind: artifactContext.kind ?? 'tracker', sources: [], blocks: [
+        { type: 'grid', title: artifactContext.title, columns: [{ name: 'Item', type: 'text' }, { name: 'Status', type: 'choice', options: ['Not started', 'In progress', 'Done'] }, { name: 'Notes', type: 'text' }] },
+        ...(artifactContext.calculation ? [{ type: 'what_if', title: 'What if', calculation: artifactContext.calculation }] : []) ] },
+      rows: artifactContext.items.map((i, n) => ({ _key: 'r' + (n + 1), _manual: true, Item: i.item, Status: i.status, Notes: i.notes })),
+    } : null)) : null;
+    if (isBeaconCanvas && body?.canvas_build_context != null && !cleanBuildContext(body?.canvas_build_context)) {
+      return reply({ error: 'This build could not be read. Open it again before changing it.', retryable: false }, 400);
+    }
+    const contextKind = buildContext?.spec?.kind;
+    const artifactKind = buildContext ? (typeof contextKind === 'string' && contextKind ? contextKind : 'build')
+      : isBeaconCanvas ? (canvasArtifactIntent(question) ?? (scheduledBuildIntent(question) ? 'tracker' : null)) : null;
     const trackerRequest = !!artifactKind;
 
     // A VERDICT ON THE CARD ALREADY WAITING, carried out by SILO itself.
@@ -1792,7 +1808,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       return { role, content: text };
     });
     if (artifactKind) {
-      messages.push({ role: 'user', content: artifactContextMessage(artifactContext, artifactKind) });
+      messages.push({ role: 'user', content: buildContextMessage(buildContext, artifactKind) });
     }
 
     // Put an assistant turn back on the transcript so the model can be asked
@@ -1895,8 +1911,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // database and in silo-action-run as well; this is what keeps the model
     // from being told about a door it cannot open.
     const whatIfMayRead = artifactKind === 'what_if';
-    const { data: actionsEnabled } = trackerRequest && !whatIfMayRead ? { data: false }
-      : await callerClient.rpc('silo_actions_enabled', {});
+    const { data: actionsEnabled } = await callerClient.rpc('silo_actions_enabled', {});
     const { data: connectionRows } = actionsEnabled === true
       ? await callerClient
         .from('silo_mcp_connections_v')
@@ -1930,7 +1945,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     const connectionsSection = trackerRequest ? (whatIfConnections.length
       ? 'Explicit read-only connected sources for this model. Call at most two, with no arguments. Never send an action.\n'
         + whatIfConnections.map(c => JSON.stringify({ label:c.label, tools:c.tools })).join('\n')
-      : '') : buildConnectionsSection(connections);
+      : buildConnectionsSection(connections)) : buildConnectionsSection(connections);
+    // A build may read a connected app (C1…) as its source, through the same
+    // read-only call; what_if keeps its own narrower rule above.
+    const buildMayReadApps = trackerRequest && !whatIfMayRead && Boolean(connectionsSection);
     let whatIfReadCount = 0;
     const gmailReadIntent = isBeaconCanvas && !trackerRequest ? gmailActionItemIntent(history) : null;
     const gmailReadSource = gmailReadIntent ? selectGmailSearch(connections, mayCall) : null;
@@ -2092,24 +2110,28 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // and the prompt is what it was.
     let operationsSection = '';
     let nativeSkillRows: unknown[] = [];
-    if (isBeaconSurface && !trackerRequest) {
+    if (isBeaconSurface) {
       try {
         const { data: opRows, error: opError } = await callerClient.rpc('silo_operation_catalog', { p_surface: 'canvas' });
         if (!opError) {
-          operationsSection = buildOperationsSection((opRows ?? []) as Array<Record<string, unknown>>);
+          if (!trackerRequest) operationsSection = buildOperationsSection((opRows ?? []) as Array<Record<string, unknown>>);
           nativeSkillRows = Array.isArray(opRows) ? opRows : [];
         }
       } catch { /* the prompt stands without it */ }
     }
     // Dashboards are built HERE (canvas-tiles-lib.mjs), never handed off to a builder.
     const tilesOffered = isBeaconCanvas && !trackerRequest;
+    // The reviews a build's grid row may open: the record skills this person
+    // may do now (the same catalog the review selector reads).
+    const buildSkills = new Set<string>(actionsEnabled === true && isBeaconCanvas
+      ? [...((beaconSkillOffer(nativeSkillRows)?.works?.keys?.() ?? []) as Iterable<string>)] : []);
     // Bank J05: with no mailbox of their own, "send the PO" was answered
     // "there's no PDF attached" -- the PDF is made at send time; the missing
     // piece is the person's connection, and that has a page.
     const noMailboxRule = actionsEnabled === true && !connectionsSection
       ? 'NOTHING OUTSIDE SILO IS CONNECTED FOR THIS PERSON. Sending a purchase-order email, or anything else from their mailbox, needs their own connection first: say so in one line and link [Connect your mailbox](/v2/silo-chat.html), where they connect it. SILO makes the PO\'s PDF when it sends, so a missing PDF is never the reason.'
       : '';
-    const baseActionsSection = [actionsOnlySection, foundSection, nativeCapabilitySection, nextStepsOn ? NEXT_STEPS_RULE : '', beaconReceiptBoundary, operationsSection, tilesOffered ? TILES_RULE : '', noMailboxRule]
+    const baseActionsSection = [actionsOnlySection, foundSection, nativeCapabilitySection, nextStepsOn ? NEXT_STEPS_RULE : '', beaconReceiptBoundary, operationsSection, tilesOffered ? BUILD_RULE : '', noMailboxRule]
       .filter(Boolean).join('\n\n');
     // Concept capability is now an EXPLICIT mode, not inferred intent.
     // Previously the allowlist alone enabled it, so every question a tester
@@ -2266,7 +2288,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // routed here by mistake cannot answer a question about the business with
     // a guess: it has to say it did not look.
     const trackerReads = new Set(['run_sql', 'run_silo_report', 'describe_relations']);
-    const tools = trackerRequest ? [...baseTools.filter(t => trackerReads.has(t.name)), TRACKER_TOOL]
+    const tools = trackerRequest ? [...baseTools.filter(t => trackerReads.has(t.name)), BUILD_TOOL,
+        ...(buildMayReadApps ? CONNECTION_TOOLS.filter(t => t.name === 'call_connected_tool') : [])]
       : actionMode && connectionsSection ? [...CONNECTION_TOOLS]
       : connectionsSection ? [...conceptTools, ...CONNECTION_TOOLS] : conceptTools;
     const nativeProposalTool = actionMode ? null : nativeRecordProposalTool({
@@ -2288,7 +2311,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // buttons -- bank runs 5-8 asked "which one?" in prose with nothing to press.
     const choiceTool = CONNECTION_TOOLS.find((t) => t.name === 'offer_choice');
     if (nativeSkillOffer && choiceTool && !requestTools.some((t) => t.name === 'offer_choice')) requestTools.push(choiceTool);
-    if (tilesOffered && !actionMode) requestTools.push(TILES_TOOL);
+    if (tilesOffered && !actionMode) requestTools.push(BUILD_TOOL);
     let attemptedNativeProposal = false;
     let nativeSkillEligibleForTurn = true;
     // A review asked for badly (beside another call, or with fields that skill
@@ -2403,6 +2426,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // The dashboard this answer drew (show_canvas_tiles). Each tile names a
     // statement from THIS request's log; the model never supplies SQL.
     let canvasTiles: ReturnType<typeof cleanTiles> = null;
+    // The build this answer made (compose_silo_build) and the connected reads
+    // it may stand on (C1, C2…), in the order they ran.
+    let canvasBuild: ReturnType<typeof cleanBuild> = null;
+    const appReads: Array<{ id: string; connection: string; tool: string; arguments: Record<string, unknown>; structured: unknown }> = [];
     // What the connected apps did for this request: how many reads came back,
     // how many did not, and the last one that did not. It is what tells an
     // answer with nothing behind it from one a failed tool left empty-handed.
@@ -2415,6 +2442,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       ...(proposedActions.length ? { proposed_actions: proposedActions } : {}),
       ...(trackerDraft ? { canvas_tracker_draft: trackerDraft } : {}),
       ...(canvasTiles ? { canvas_tiles: canvasTiles } : {}),
+      ...(canvasBuild ? { canvas_build: { ...canvasBuild, ...(buildContext ? { revision: buildContext.mode } : {}) } } : {}),
       ...(pendingChoice && !proposedActions.length ? { choice: pendingChoice } : {}),
     });
 
@@ -2494,7 +2522,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // the steps travel beside it. Stripped even where the buttons are off,
       // so a stray block is never shown as text.
       rawText = gmailCheckedAnswer(rawText, gmailReadIntent, gmailReadPlan);
-      if (trackerRequest) rawText = artifactResultText(trackerDraft, !!artifactContext);
+      if (trackerRequest) rawText = buildResultText(canvasBuild, buildContext);
       const { text, steps: nextSteps } = takeNextSteps(rawText, { allow: nextStepsOn });
       const companyNow = await readActiveCompany();
       // Cannot establish it => cannot deliver. See readActiveCompany: letting an
@@ -2938,7 +2966,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           requestTools,
           {
             ...(round === 0 && gmailReadSource ? { forceTool: 'call_connected_tool' }
-              : forceArtifactTool ? { forceTool: TRACKER_TOOL.name }
+              : forceArtifactTool ? { forceTool: BUILD_TOOL.name }
               : forceNudgeTool ? { forceTool: 'create_product_concept' as const } : {}),
             timeoutMs: roundCallTimeoutMs,
           },
@@ -3062,7 +3090,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           artifactRecoveryUsed = true;
           forceArtifactTool = true;
           pushReplayableTurn(blocks);
-          messages.push({ role: 'user', content: 'Return the editable artifact now using draft_canvas_tracker. Keep real details and explicit open questions; the draft is not being saved or sent.' });
+          messages.push({ role: 'user', content: 'Return the build now using compose_silo_build. Keep real details and explicit open questions; nothing is being saved or sent.' });
           continue;
         }
         // RAW, then trimmed separately. The seam between a cut-off segment and
@@ -3174,12 +3202,25 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: 'This Gmail check is read only and must use the selected Gmail search.' });
           continue;
         }
-        if (trackerRequest && use.name !== TRACKER_TOOL.name && !trackerReads.has(use.name)
-          && !(whatIfConnections.length && use.name === 'call_connected_tool')) {
+        if (trackerRequest && use.name !== BUILD_TOOL.name && !trackerReads.has(use.name)
+          && !((whatIfConnections.length || buildMayReadApps) && use.name === 'call_connected_tool')) {
           toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: 'This request is for an editable private canvas draft only. No outside action or other write was performed.' });
           continue;
         }
-        if (use.name === TRACKER_TOOL.name) {
+        if (use.name === BUILD_TOOL.name && (trackerRequest || tilesOffered)) {
+          let cleaned = cleanBuild(use.input, { queryLog, queriesRun, appReads, context: buildContext, skills: buildSkills });
+          // The route decided the kind (tech pack, plan, what-if…), not the model;
+          // a what-if build without its calculation is no what-if at all.
+          if (cleaned && trackerRequest && ARTIFACT_KINDS.includes(artifactKind as string)) cleaned = { ...cleaned, spec: { ...cleaned.spec, kind: artifactKind as string } };
+          if (cleaned && artifactKind === 'what_if' && !cleaned.spec.blocks.some((b: { type: string }) => b.type === 'what_if')) cleaned = null;
+          if (cleaned) canvasBuild = cleaned;
+          if (trackerRequest && canvasBuild) {
+            return await finishWithAnswer(buildResultText(canvasBuild, buildContext), { toolRounds: round + 1 });
+          }
+          resultContent = trackerRequest && artifactKind === 'what_if' && !cleaned
+            ? 'No valid build yet. Give a title and a what_if block with labeled inputs, steps referencing only existing keys, and labeled outputs. Unknown inputs are null.'
+            : buildToolResult(cleaned);
+        } else if (use.name === TRACKER_TOOL.name) {
           if (artifactKind && !trackerDraft) {
             const cleaned = cleanTrackerDraft(use.input, artifactKind);
             if (cleaned?.items.length) trackerDraft = cleaned;
@@ -3323,7 +3364,12 @@ Deno.serve(withKeepAlive(async (req: Request) => {
                   }
                 } catch { /* see above */ }
               }
+              const appId = 'C' + (appReads.length + 1);
+              appReads.push({ id: appId, connection: String(read.source ?? label), tool: toolName,
+                arguments: ((gmailCallBody as { arguments?: Record<string, unknown> } | null)?.arguments ?? args) as Record<string, unknown>,
+                structured: read.structured ?? parseResultText(read.text) });
               resultContent = JSON.stringify({
+                result_id: appId,
                 source: read.source,
                 tool: read.tool,
                 // When the payload was true, as the server stated it. Null
