@@ -48,7 +48,8 @@ export async function freshRows({ db, build, grid, source, fetchImpl, now, actio
       admin: db, fetchImpl, now, userId: build.created_by,
     });
     if (!got.ok) throw new Refusal(got.error || 'The connected app did not answer.', 502);
-    return rowsFromSource(appResultRows(got, grid.rows_path || source.rows_path || null, grid), { columns: grid.columns, key: grid.key || null, source: source.id });
+    const allowEmpty = build.schedule?.mode === 'append';
+    return rowsFromSource(appResultRows(got, grid.rows_path || source.rows_path || null, grid, { allowEmpty }), { columns: grid.columns, key: grid.key || null, source: source.id });
   }
   throw new Refusal('This build names a source SILO cannot read.', 400);
 }
@@ -84,7 +85,9 @@ export async function runBuild({ db, build, fetchImpl, now, read }) {
   try {
     fresh = await freshRows({ db, build, grid, source, fetchImpl, now, actionsOn, ...(read ? { read } : {}) });
   } catch (error) {
-    const note = error instanceof Refusal ? error.message : 'The source could not be read.';
+    // The core's own refusals name what was wrong with the answer; anything
+    // else (a database or network error) stays generic.
+    const note = error instanceof Refusal || error?.silo_build_core ? error.message : 'The source could not be read.';
     await store(null, 'failed', String(note).slice(0, 300), 0);
     return 'failed';
   }

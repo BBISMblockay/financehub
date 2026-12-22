@@ -63,6 +63,8 @@ const MUTATIONS = {
   pendinghidden: ['/silo-builds.mjs', "(b.id ? '' : ' · starts when saved')", "''"],
   // A grid with no row actions still draws a blank last column.
   blankcol: ['/silo-builds.mjs', "  const actCol = rows.length > 0 && (actions.length > 0 || (canEdit && rows.some((r) => r._manual)));", "  const actCol = actions.length > 0 || canEdit;"],
+  // A scheduled slot that passed without a run reads like any other build.
+  missedhidden: ['/silo-builds.mjs', "  return Number.isFinite(at.getTime()) && now - at.getTime() > MISSED_AFTER_MS ? at : null;", "  return null;"],
   editlosespress: ['/silo-builds.mjs', "    if (sv) { sv.textContent = st.saving ? 'Saving…' : 'Save'; sv.disabled = st.saving; } else paintHead();", "    paintHead();"],
 };
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -282,6 +284,22 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await until(board, () => !!document.querySelector('[data-ask="done"] [data-silo-build]'));
     R.ok('the approval is there', (await board.textContent('[data-ask="done"]')).includes('Mark BANK-PO-104 sent'));
     await board.close();
+
+    // ── A scheduled run that did not happen shows on the build ─────────
+    R.test('a slot the runner never took reads as missed, in the list and on the build', async () => {});
+    const sched = { cadence: 'daily', at: '07:00', mode: 'append' };
+    const late = { ...saved, id: 'b-4', title: 'Late board', schedule: sched, next_run_at: new Date(Date.now() - 2 * 3600e3).toISOString() };
+    const due = { ...saved, id: 'b-5', title: 'Due board', schedule: sched, next_run_at: new Date(Date.now() + 3600e3).toISOString() };
+    const miss = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [late, due] }, { cachedCompany: CO, ready: READY, rpc: RPC });
+    await miss.getByRole('button', { name: 'Workflows', exact: true }).click();
+    await miss.getByRole('button', { name: 'Builds', exact: true }).click();
+    await until(miss, () => !!document.querySelector('[data-build-row="b-5"]'));
+    R.ok('the late one says Missed', /^Missed /.test(await miss.locator('[data-build-row="b-4"] td').nth(3).innerText()));
+    R.ok('the one not yet due does not', !/Missed/.test(await miss.locator('[data-build-row="b-5"] td').nth(3).innerText()));
+    await miss.getByRole('button', { name: 'Late board', exact: true }).click();
+    await until(miss, () => !!document.querySelector('[data-silo-build="b-4"]'));
+    R.eq(await miss.locator('[data-silo-build="b-4"] [data-build-missed]').count(), 1, 'and the build itself shows the missed slot');
+    await miss.close();
 
     // ── Refresh that only changes a row still offers Save ──────────────
     R.test('a refresh that changes a saved row offers Save', async () => {});

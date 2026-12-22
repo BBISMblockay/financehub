@@ -8,6 +8,9 @@
 //   overwrite  a refused store (the owner saved meanwhile) is not retried on the new version
 //   keepown    a refresh drops the person's own columns
 //   stalemerge a retry merges a read made for a source, grid or mode the owner has since changed
+//   emptyfails an append build fails on an app's "no matches" answer ({}), so a quiet day reads as broken
+//   anyempty   an append build takes ANY rowless object as "nothing new", hiding a malformed answer
+//   vaguenote  a refused answer is recorded only as "could not be read", not what was wrong
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdtemp, cp } from 'node:fs/promises';
@@ -16,7 +19,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MUT = process.env.SILO_BUILD_RUNNER_MUTATION || '';
-const MUTS = ['nokeyed', 'ownerdead', 'overwrite', 'keepown', 'stalemerge'];
+const MUTS = ['nokeyed', 'ownerdead', 'overwrite', 'keepown', 'stalemerge', 'emptyfails', 'anyempty', 'vaguenote'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 const FN = new URL('../../supabase/functions/', import.meta.url);
 const dir = await mkdtemp(join(tmpdir(), 'build-run-'));
@@ -27,6 +30,9 @@ const swap = async (file, from, to) => {
   if (!s.includes(from)) throw new Error(`mutation ${MUT} could not find its target`);
   await writeFile(p, s.split(from).join(to));
 };
+if (MUT === 'emptyfails') await swap('silo-build-run/handler.mjs', "    const allowEmpty = build.schedule?.mode === 'append';", "    const allowEmpty = false;");
+if (MUT === 'anyempty') await swap('_shared/silo-build-core.mjs', "rowObject(value) && Object.values(value).every((v) => Array.isArray(v) && v.length === 0)", "rowObject(value)");
+if (MUT === 'vaguenote') await swap('silo-build-run/handler.mjs', "error instanceof Refusal || error?.silo_build_core ? error.message", "error instanceof Refusal ? error.message");
 if (MUT === 'nokeyed') await swap('silo-build-run/handler.mjs', "if (!sameSecret(req.headers.get('x-silo-cron-key'), secret)) return", "if (false) return");
 if (MUT === 'ownerdead') await swap('silo-build-run/handler.mjs', "  if (!build.owner_live) {", "  if (false) {");
 if (MUT === 'overwrite') await swap('silo-build-run/handler.mjs', "    current = { rows: again.rows, version: again.version };", "    current = { rows: again.rows, version: build.version };");
@@ -188,4 +194,38 @@ test('scheduled refresh refuses mixed good and malformed keyed rows instead of w
   assert.equal(stored(db)[0].p_rows,null);
   assert.equal(stored(db)[0].p_outcome,'failed');
   assert.deepEqual(appBuild.rows,before);
+});
+
+test('an append build reads an app\'s "no matches" ({}) as nothing new; a refresh build still fails closed on it', async () => {
+  // Gmail answers a search with no matches as an empty object (its tool docs:
+  // "An empty JSON object {} represents zero matching items, not an error").
+  const columns = [{ name: 'Thread ID', field: 'id' }, { name: 'Messages', field: 'messageCount' }, { name: 'Action Item' }];
+  const spec = { sources: [{ id: 'C1', kind: 'app', connection: 'Gmail', tool: 'search_threads' }], blocks: [{ type: 'grid', source: 'C1', key: 'id', columns }] };
+  const kept = [{ _key: 'a', _source: 'C1', 'Thread ID': 'a', Messages: 2, 'Action Item': 'Reply' }];
+  const append = build({ spec, rows: kept, schedule: { cadence: 'daily', at: '07:00', mode: 'append' } });
+  const db = fakeDb();
+  assert.equal(await H.runBuild({ db, build: append, read: async () => ({ ok: true, structured: {} }) }), 'ok');
+  assert.equal(stored(db)[0].p_outcome, 'ok');
+  assert.equal(stored(db)[0].p_note, 'Nothing new.');
+  assert.deepEqual(stored(db)[0].p_rows, kept, 'rows already there stay as they were');
+  const text = fakeDb();
+  assert.equal(await H.runBuild({ db: text, build: append, read: async () => ({ ok: true, text: '{}' }) }), 'ok');
+  const prose = fakeDb();
+  assert.equal(await H.runBuild({ db: prose, build: append, read: async () => ({ ok: true, text: 'plain prose' }) }), 'failed', 'an unreadable answer is still a failure');
+  for (const structured of [{ threads: [42] }, { threads: 'unavailable' }]) {
+    const bad = fakeDb();
+    assert.equal(await H.runBuild({ db: bad, build: append, read: async () => ({ ok: true, structured }) }), 'failed', 'a malformed answer is not a quiet day');
+    assert.equal(stored(bad)[0].p_rows, null);
+  }
+  const refresh = fakeDb();
+  assert.equal(await H.runBuild({ db: refresh, build: { ...append, schedule: { ...append.schedule, mode: 'refresh' } }, read: async () => ({ ok: true, structured: {} }) }), 'failed');
+  assert.equal(stored(refresh)[0].p_rows, null);
+});
+
+test('a refused answer is recorded with what was wrong, not a generic note', async () => {
+  const columns = [{ name: 'Subject', field: 'subject' }];
+  const appBuild = build({ spec: { sources: [{ id: 'C1', kind: 'app', connection: 'Gmail', tool: 'search_threads' }], blocks: [{ type: 'grid', source: 'C1', key: 'id', rows_path: 'threads', columns }] } });
+  const db = fakeDb();
+  assert.equal(await H.runBuild({ db, build: appBuild, read: async () => ({ ok: true, structured: { threads: [{ id: 'x', other: 1 }] } }) }), 'failed');
+  assert.match(stored(db)[0].p_note, /expected grid fields/);
 });
