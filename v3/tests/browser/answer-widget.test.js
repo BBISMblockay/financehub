@@ -47,25 +47,24 @@ const ok = (n, c, x) => { if (c) { console.log('  ok   ' + n); pass++; } else { 
     answerText.includes('~$24K') && (await p.locator('.dw-answer del').count()) === 0, answerText);
   ok('inspector opened for the new widget', await p.isVisible('#inspector.open'));
 
-  // ── 2. Inspector: Answer is offered, and hides query-shaped fields ───
-  // The panel is Data | Visual | Format | Interactions and opens on Data,
-  // so the visual picker is one click away -- as it is for a person.
-  ok('the inspector opens on the Data tab',
-    await p.isVisible('#inspectorTabs [data-tab="data"].is-active'));
+  // ── 2. The tile page: Answer is offered, and query-shaped fields are not ─
+  ok('the tile opens on Build',
+    await p.isVisible('#inspectorTabs [data-tab="build"].is-active'));
   ok('no Query selector -- query_index is meaningless for an answer widget',
     (await p.locator('#inspQueryIndex').count()) === 0);
   ok('no Sort/Limit fields either', (await p.locator('#inspSort, #inspLimit').count()) === 0);
-  ok('an answer widget offers no Visual or Format tab -- there is nothing to draw',
-    (await p.locator('#inspectorTabs [data-tab="visual"]').count()) === 0);
-  ok('the inspector explains there is nothing to configure',
-    (await p.textContent('#inspectorBody')).includes('no query, no columns'));
+  ok('an answer widget offers no Format tab -- there is nothing to draw',
+    (await p.locator('#inspectorTabs [data-tab="format"]').count()) === 0);
+  ok('Answer is offered beside the charts, and is the one picked',
+    (await p.isChecked('.v3-visual-opt input[value="answer"]')) && (await p.locator('.v3-visual-opt').count()) > 5);
+  ok('there are no rows under a written answer', await p.isHidden('#inspRows'));
 
   // Interactions still applies to an answer widget: it can take part in
   // (or sit out of) the dashboard's filters like any other tile.
   await inspectorTab(p, 'interactions');
-  ok('an answer widget still explains its filter participation',
+  ok('an answer widget still shows its filter participation',
     (await p.textContent('#inspectorBody')).includes('Dashboard filters'));
-  await inspectorTab(p, 'data');
+  await inspectorTab(p, 'build');
   ok('Answer is the active visual type on the tile badge',
     (await p.textContent('.dw-type-badge')).includes('answer'));
 
@@ -73,24 +72,11 @@ const ok = (n, c, x) => { if (c) { console.log('  ok   ' + n); pass++; } else { 
   // This is the fix for the real bug: an existing table widget stuck on a
   // useless query can be switched to Answer from the SAME inspector, no
   // delete-and-re-add required.
-  // An answer widget has no Visual tab (nothing to draw), so the switch is
-  // made through the tile's own type badge, which is the control a person
-  // actually uses to change a visual.
-  await p.evaluate(() => {
-    const d = window.__siloDashboard;
-    const w = d.runtime.getWidgets()[0];
-    d.runtime.updateWidget(w.id, { visual_type: 'table' });
-    return d.runtime.rerenderWidget(w.id);
-  });
+  await p.click('.v3-visual-opt:has(input[value="table"])');
   await p.waitForTimeout(250);
   ok('switching away renders a table off query 1 (not an empty/broken tile)',
     (await p.locator('.dw-table').count()) === 1);
-  await p.evaluate(() => {
-    const d = window.__siloDashboard;
-    const w = d.runtime.getWidgets()[0];
-    d.runtime.updateWidget(w.id, { visual_type: 'answer' });
-    return d.runtime.rerenderWidget(w.id);
-  });
+  await p.click('.v3-visual-opt:has(input[value="answer"])');
   await p.waitForTimeout(250);
   ok('switching back renders the answer again, unchanged',
     (await p.locator('.dw-answer h2').count()) === 1);
@@ -105,7 +91,7 @@ const ok = (n, c, x) => { if (c) { console.log('  ok   ' + n); pass++; } else { 
   ok('a report with no answer text gets no CTA', (await p.locator('.v3-answer-cta').count()) === 0);
   await p.click('[data-query-index="0"]');
   await p.waitForSelector('.dw-chart, .dw-table', { timeout: 5000 });
-  await inspectorTab(p, 'visual');
+  await inspectorTab(p, 'build');
   ok('Answer is not offered in the inspector for a report with no answer text',
     (await p.locator('.v3-visual-opt input[value="answer"]').count()) === 0);
   ok('...but the other visuals are', (await p.locator('.v3-visual-opt').count()) >= 5);

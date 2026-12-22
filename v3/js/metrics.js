@@ -297,6 +297,7 @@
     if (!model.env) {
       model.env = {
         all: model.all, totals: new Map(),
+        count: (rows) => (global.SiloAddedData ? global.SiloAddedData.ownRows(rows) : rows).length,
         input: (k) => { const v = model.inputs[k]; const n = v === '' || v === null || v === undefined ? NaN : Number(v); return Number.isFinite(n) ? n : null; },
         roll: (rows, name, fn) => {
           const key = model.columns.has(name) ? name : keyNamed(model.formulas, name);

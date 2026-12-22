@@ -62,12 +62,8 @@ const ok = (n, c) => { checks++; if (c) console.log('  ok   ' + n); else { conso
   ok('chart canvas rendered', (await page.locator('.dw-chart canvas').count()) >= 1);
 
   // ── 3. Switch visual types, same dataset ────────────────────────────
-  // The visual picker lives on the inspector's Visual tab; the panel opens
-  // on Data. Switching tab per call rather than once, because several of
-  // the assertions below deliberately hop back to Data for the measure
-  // controls.
   const switchTo = async (type) => {
-    await inspectorTab(page, 'visual');
+    await inspectorTab(page, 'build');
     await page.click(`.v3-visual-opt:has(input[value="${type}"])`);
     await page.waitForTimeout(220);
   };
@@ -97,20 +93,18 @@ const ok = (n, c) => { checks++; if (c) console.log('  ok   ' + n); else { conso
 
   // Measures are a multi-select now: adding then removing swaps the measure,
   // and y_field must follow the first one so KPI/table keep working.
-  await inspectorTab(page, 'data');
-  await page.click('.rb-col:has([data-measure="units"])');
+  await inspectorTab(page, 'build');
+  await page.click('[data-measure="units"]');
   await page.waitForTimeout(300);
   ok('adding a second measure keeps both',
     (await page.evaluate(() => (window.__siloDashboard.runtime.getWidgets()[0].visual_config.measures || []).length)) === 2);
-  await page.click('.rb-col:has([data-measure="net_sales"])');
+  await page.click('[data-measure="net_sales"]');
   await page.waitForTimeout(300);
   const cfgNow = await page.evaluate(() => window.__siloDashboard.runtime.getWidgets()[0].visual_config);
   ok('removing the other leaves just units', JSON.stringify(cfgNow.measures) === '["units"]');
   ok('y_field follows the first measure', cfgNow.y_field === 'units');
 
-  // Rename the widget. The title is a FORMAT concern -- what the tile is
-  // called -- so it sits on that tab.
-  await inspectorTab(page, 'format');
+  // The title is in the page's own header, on every tab.
   await page.fill('#inspTitle', 'Top sellers by units');
   await page.waitForTimeout(120);
   ok('tile title follows the inspector', (await page.textContent('.dw-title')) === 'Top sellers by units');
@@ -229,6 +223,7 @@ const ok = (n, c) => { checks++; if (c) console.log('  ok   ' + n); else { conso
   const w2 = await page2.evaluate(() => window.__siloDashboard.runtime.getWidgets()[1]);
   ok('widget bound to query index 1', w2.query_index === 1);
   ok('date dimension auto-suggests a line chart', w2.visual_type === 'line');
+  await page2.click('#btnCloseInspector');
 
   // ── 7b. Semantic typing, grounded in the schema catalog ─────────────
   await page2.click('#btnAddWidget');
@@ -302,7 +297,7 @@ const ok = (n, c) => { checks++; if (c) console.log('  ok   ' + n); else { conso
   // add the other two measures
   for (const m of ['ad_spend', 'roas']) {
     const box = page2.locator(`[data-measure="${m}"]`);
-    if (!(await box.isChecked())) { await page2.click(`.rb-col:has([data-measure="${m}"])`); await page2.waitForTimeout(350); }
+    if ((await box.getAttribute('aria-pressed')) !== 'true') { await box.click(); await page2.waitForTimeout(350); }
   }
   const cfg7 = await page2.evaluate(() =>
     window.__siloDashboard.runtime.getWidgets().find(x => x.report_id === 'R7').visual_config);

@@ -98,6 +98,7 @@ const ok = (n, c, extra) => {
   // `change` only, and every apply rebuilt the whole bar's innerHTML.
   console.log('\n── a typed filter commits, and is never silently discarded ──');
 
+  await page.click('#btnCloseInspector');
   await clearRpc();
   const store = page.locator('#slicerFields [data-param="store"]');
   await store.click();
@@ -398,7 +399,7 @@ const ok = (n, c, extra) => {
   await page.click('.v3-report-card:has-text("Units by size and location")');
   await page.waitForSelector('.dw', { timeout: 5000 });
   await page.waitForTimeout(600);
-  await inspectorTab(page, 'visual');
+  await inspectorTab(page, 'build');
   ok('a two-dimension result offers Heatmap',
     !(await page.isDisabled('.v3-visual-opt input[value="heatmap"]')));
   await page.click('.v3-visual-opt:has(input[value="heatmap"])');
@@ -418,7 +419,7 @@ const ok = (n, c, extra) => {
   await page.click('.v3-report-card:has-text("Top products 30d")');
   await page.waitForSelector('.dw', { timeout: 5000 });
   await page.waitForTimeout(600);
-  await inspectorTab(page, 'visual');
+  await inspectorTab(page, 'build');
   ok('a ONE-dimension result does not offer Heatmap',
     await page.isDisabled('.v3-visual-opt input[value="heatmap"]'));
   ok('...and says what is missing rather than hiding the option',
@@ -441,9 +442,9 @@ const ok = (n, c, extra) => {
   ok('a KPI with no measure chosen says so instead of guessing',
     (await page.textContent('.dw')).includes('no measure selected'));
   await page.click('.dw [data-act="configure"]');
-  await page.waitForSelector('#inspectorTabs [data-tab="data"]');
-  await inspectorTab(page, 'data');
-  await page.selectOption('#inspY', 'net_sales');
+  await page.waitForSelector('#inspectorTabs [data-tab="build"]');
+  await inspectorTab(page, 'build');
+  await page.click('[data-measure="net_sales"]');
   await page.waitForTimeout(400);
   ok('choosing the measure draws it', /\$4[0-9]{2},[0-9]{3}/.test(await page.textContent('.dw-kpi-value')));
 

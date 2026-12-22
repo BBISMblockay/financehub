@@ -121,12 +121,12 @@ const DIR = process.env.V3_SHOT_DIR || '.';
   await page.waitForFunction(() => window.__siloDashboard, { timeout: 10000 });
   await page.waitForTimeout(900);
   await page.click('.dw[data-widget-id="B1"] [data-act="configure"]');
-  await page.waitForSelector('#inspectorTabs [data-tab="visual"]');
+  await page.waitForSelector('#inspectorTabs [data-tab="build"]');
   await page.waitForTimeout(300);
-  ok('the inspector rings the tile it is editing, so the preview is the real tile',
-    (await page.locator('.dw[data-widget-id="B1"].is-inspecting').count()) === 1);
-  ok('all four tabs are offered for an ordinary chart',
-    (await page.locator('#inspectorTabs .v3-insp-tab').count()) === 4);
+  ok('the tile open full size is the real one, lifted off the board',
+    (await page.locator('#inspStage .dw[data-widget-id="B1"]').count()) === 1);
+  ok('all three tabs are offered for an ordinary chart',
+    (await page.locator('#inspectorTabs .v3-insp-tab').count()) === 3);
   if (SHOT) await page.screenshot({ path: `${DIR}/v3-editor.png`, fullPage: false });
 
   // ── Tablet ────────────────────────────────────────────────────────────

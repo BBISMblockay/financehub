@@ -120,6 +120,9 @@
     if (typeof v !== 'string' || v.trim() === '') return false;
     return Number.isFinite(Number(v));
   }
+  /** Without the rows that only hold columns added from another report. */
+  const ownRows = (rows) => (global.SiloAddedData ? global.SiloAddedData.ownRows(rows) : rows);
+
   function looksDate(v) {
     return typeof v === 'string' && DATE_RE.test(v);
   }
@@ -159,6 +162,8 @@
       let type = 'string';
       // A measure is a number even where no single row has a value for it.
       if (global.SiloMetrics && global.SiloMetrics.isMeasure(rows, name)) type = 'number';
+      // So is one brought in from another report, which may start blank.
+      else if (global.SiloAddedData && global.SiloAddedData.isAddedColumn(rows, name)) type = 'number';
       else if (!vals.length) type = 'string';
       // A jsonb column arrives as a real object or array. It is neither a
       // dimension nor a measure -- there is nothing to plot -- and calling
@@ -427,7 +432,7 @@
         }
         g.rows.push(r);
       }
-      aggregatedFrom = rows.length;
+      aggregatedFrom = ownRows(rows).length;
       /* Measures that had to be averaged because the report does not return
          the parts they are a ratio OF. Surfaced in the tile's footer -- see
          below for why a chart discloses where a KPI refuses. */
@@ -780,7 +785,10 @@
       // than the axis heuristic inferring it. Needed when the two measures
       // sit on a SIMILAR scale (sales and target, spend and budget), where
       // nothing about the numbers says one of them is the reference line.
-      const named = Array.isArray(cfg.line_measures) && cfg.line_measures.includes(sr.field);
+      // With none named, a combo's first measure is the bars and the rest are
+      // lines: bars beside bars is the grouped chart next to it in the picker.
+      const named = Array.isArray(cfg.line_measures) && cfg.line_measures.length
+        ? cfg.line_measures.includes(sr.field) : !!cfg.combo && i > 0;
       const asLine = kind === 'line' || named || (multi && sr.axis === 1);
       const data = horizontal ? sr.data.slice().reverse() : sr.data;
       const colour = t.palette[i % t.palette.length];
@@ -864,7 +872,9 @@
         // 8px, not 7: a marker a person is expected to hover for a number is
         // a hit target, and 8 is the floor for one.
         symbolSize: MARKS.symbol,
-        lineStyle: asLine ? { width: MARKS.line, cap: 'round', join: 'round' } : undefined,
+        // Over bars a line needs an edge of its own, or it sinks into them.
+        lineStyle: asLine ? { width: MARKS.line, cap: 'round', join: 'round',
+          ...(cfg.combo ? { shadowColor: t.surface, shadowBlur: 5 } : null) } : undefined,
         emphasis: asLine ? { focus: 'series', scale: 1.5 } : undefined,
         // DIRECT LABELS. Up to MARKS.directLabelMax line series are named at
         // their own end with their latest value, and the legend is dropped
@@ -1490,7 +1500,7 @@
       points: kept, total: ordered.reduce((a, g) => a + g.value, 0),
       truncated: cut.length > 0, totalRows: leaves.length, droppedCount: cut.length, notDrawn,
       semantic: first.semantic, aggregate: first.aggregate,
-      aggregatedFrom: rows.length > leaves.length + notDrawn ? rows.length : 0,
+      aggregatedFrom: ownRows(rows).length > leaves.length + notDrawn ? ownRows(rows).length : 0,
     };
   }
 
@@ -2224,7 +2234,7 @@
   function tableRows(rows, config, ui) {
     const cfg = config || {};
     const state = ui || {};
-    let shown = rows.slice();
+    let shown = ownRows(rows).slice();
 
     const term = String(state.search || '').trim().toLowerCase();
     if (term) {
@@ -2361,8 +2371,8 @@
     if (state.search) scope.push(`filtered by "${state.search}"`);
     if (truncated) scope.push(`limited to ${shown.length} of ${matched} matching rows`);
     if (state.hasMore) scope.push('the source query has more rows than are loaded — use Load more first for the rest');
-    else if (state.totalRows && state.totalRows > rows.length) {
-      scope.push(`${rows.length} of ${state.totalRows} rows loaded`);
+    else if (state.totalRows && state.totalRows > ownRows(rows).length) {
+      scope.push(`${ownRows(rows).length} of ${state.totalRows} rows loaded`);
     }
     if (scope.length) lines.push(`# ${scope.join('; ')}`);
     lines.push(cols.map((c) => q(columnLabel(c.name, semantics))).join(','));
@@ -2479,13 +2489,16 @@
     // otherwise leaves the cell blank rather than averaging.
     let foot = '';
     const refusals = [];
+    // With every row on screen the total also takes in what was added from
+    // another report but belongs to no single row here.
+    const totalled = shown.length === ownRows(rows).length ? rows : shown;
     if (cfg.totals) {
       const cells = cols.map((c, i) => {
         if (i === 0) return '<th class="dw-total-label">Total</th>';
         const sem = semanticOf(c.name, semantics, prof);
         if (c.type !== 'number') return '<td></td>';
         const res = global.SiloMetrics
-          ? global.SiloMetrics.aggregate(shown, c.name, sem, { aggregate: 'sum' })
+          ? global.SiloMetrics.aggregate(totalled, c.name, sem, { aggregate: 'sum' })
           : { value: TOTALLABLE.has(sem) ? shown.map((r) => toNumber(r[c.name])).filter((n) => n !== null).reduce((a, b) => a + b, 0) : null };
         if (res.value === null || res.value === undefined) {
           if (res.refused) refusals.push(`${labelOf(c.name)}: ${res.note}`);
@@ -2515,7 +2528,7 @@
       notes.push(`Showing ${shown.length.toLocaleString()} of ${matched.toLocaleString()} rows`
         + (cfg.totals ? ' — the total covers the rows shown' : ''));
     }
-    if (state.search) notes.push(`Search matched ${matched.toLocaleString()} of ${rows.length.toLocaleString()} loaded rows`);
+    if (state.search) notes.push(`Search matched ${matched.toLocaleString()} of ${ownRows(rows).length.toLocaleString()} loaded rows`);
     if (refusals.length) notes.push('No total for ' + refusals.join('; '));
     const note = notes.length ? `<div class="dw-foot-note">${esc(notes.join(' · '))}</div>` : '';
 
@@ -2637,7 +2650,7 @@
       return `<div class="dw-empty dw-empty--warn dw-kpi-unset">
           <strong>This KPI has no measure selected.</strong>
           <span class="dw-empty-hint">Pick one of ${esc(meas.map((c) => columnLabel(c.name, semantics)).join(', '))}
-          in the widget's <em>Data</em> settings. A card's title is not evidence of which number it shows.</span>
+to show here.</span>
         </div>`;
     }
 

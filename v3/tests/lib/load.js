@@ -86,8 +86,10 @@ const PURE_MODULES = [
   'report-params.js',
   'field-semantics.js',
   'formula.js',
+  'added-data.js',
   'metrics.js',
   'chart-adapter.js',
+  'measure-steps.js',
   'report-builder.js',
   'dashboard-layouts.js',
 ];

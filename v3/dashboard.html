@@ -20,7 +20,7 @@
   BUMP THE VERSION WHENEVER A FILE IN v3/js OR dashboard.css CHANGES.
   It is one find-and-replace across v3/*.html; v3/README.md says so too.
 -->
-  <link rel="stylesheet" href="dashboard.css?v=20261217reader" />
+  <link rel="stylesheet" href="dashboard.css?v=20261222tile" />
   <link rel="stylesheet" href="../v2/beacon-mirrors-unified.css" />
   <link rel="stylesheet" href="../v2/v2-mobile.css" />
   <script src="../v2/v2-shell.js" defer></script>
@@ -164,16 +164,33 @@
   <div class="v3-fs-body" id="fsBody"></div>
 </div>
 
-<!-- Widget inspector: the whole point of storing config instead of HTML is
-     that everything in here is a field update and a re-render. -->
-<aside class="v3-inspector" id="inspector" aria-label="Widget settings">
-  <div class="v3-inspector-head">
-    <h3 id="inspectorHeading">Widget</h3>
-    <button type="button" class="v3-close" id="btnCloseInspector" aria-label="Close">✕</button>
+<!-- One tile, open full size. The tile itself is moved in here, so what is
+     being edited is the real one on its real data. -->
+<section class="v3-inspector" id="inspector" role="dialog" aria-modal="true" aria-labelledby="inspTitle" tabindex="-1">
+  <header class="v3-inspector-head">
+    <input class="v3-tile-title" id="inspTitle" type="text" aria-label="Tile title" autocomplete="off" />
+    <div class="rb-segmented" id="inspectorTabs" role="tablist" aria-label="Tile settings"></div>
+    <button type="button" class="bcn-btn" id="btnCancelInspector">Cancel</button>
+    <button type="button" class="bcn-btn bcn-btn--primary" id="btnCloseInspector">Done</button>
+  </header>
+  <div class="v3-inspector-page">
+    <div class="v3-strip" id="inspectorBody"></div>
+    <div class="v3-stage" id="inspStage"></div>
+    <div class="v3-maker" id="inspMeasure" hidden></div>
+    <div class="v3-rows" id="inspRows" hidden></div>
   </div>
-  <div class="v3-inspector-tabs" id="inspectorTabs" role="tablist" aria-label="Widget settings sections"></div>
-  <div class="v3-inspector-body" id="inspectorBody"></div>
-</aside>
+</section>
+
+<!-- Ready-made measures -->
+<div class="v3-backdrop" id="readyBackdrop">
+  <div class="v3-modal" role="dialog" aria-modal="true" aria-labelledby="readyTitle">
+    <div class="v3-modal-head">
+      <h3 id="readyTitle">New measure</h3>
+      <button type="button" class="v3-close" id="btnCloseReady" aria-label="Close">✕</button>
+    </div>
+    <div class="v3-modal-body" id="readyBody"></div>
+  </div>
+</div>
 
 <!-- Insight picker -->
 <div class="v3-backdrop" id="addBackdrop">
@@ -220,12 +237,13 @@
 <script src="../v2/nav-config.js"></script>
 <script src="../v2/avatar.js"></script>
 <script src="../v2/silo-chrome.js"></script>
-<script src="js/report-params.js?v=20261222visuals"></script>
+<script src="js/report-params.js?v=20261222tile"></script>
 <script src="js/field-semantics.js?v=20261217reader"></script>
-<script src="js/formula.js?v=20261222visuals"></script>
-<script src="js/metrics.js?v=20261222visuals"></script>
-<script src="../v2/beacon-chart-theme.js?v=20261222visuals"></script>
-<script src="js/chart-adapter.js?v=20261222visuals"></script>
+<script src="js/formula.js?v=20261222tile"></script>
+<script src="js/added-data.js?v=20261222tile"></script>
+<script src="js/metrics.js?v=20261222tile"></script>
+<script src="../v2/beacon-chart-theme.js?v=20261222tile"></script>
+<script src="js/chart-adapter.js?v=20261222tile"></script>
 <script src="js/filter-bar.js?v=20261217reader"></script>
 <script src="js/report-catalog.js?v=20261217reader"></script>
 <!-- The dashboard page does not compose SQL, but it does have to READ a
@@ -233,10 +251,12 @@
      model looking up column names. isSchemaProbe/defaultQueryIndex live
      in report-builder.js because that is where "what does this SQL mean"
      belongs; duplicating them here is how the two would drift. -->
-<script src="js/report-builder.js?v=20261222visuals"></script>
-<script src="js/dashboard-layouts.js?v=20261222visuals"></script>
-<script src="js/dashboard-renderer.js?v=20261222visuals"></script>
-<script src="js/dashboard-builder.js?v=20261222visuals"></script>
+<script src="js/report-builder.js?v=20261222tile"></script>
+<script src="js/dashboard-layouts.js?v=20261222tile"></script>
+<script src="js/dashboard-renderer.js?v=20261222tile"></script>
+<script src="js/measure-steps.js?v=20261222tile"></script>
+<script src="js/tile-editor.js?v=20261222tile"></script>
+<script src="js/dashboard-builder.js?v=20261222tile"></script>
 <script src="js/report-library.js?v=20261217reader"></script>
 <script src="js/dashboard-copy.js?v=20261217reader"></script>
 <script src="js/report-preview.js?v=20261217reader"></script>
@@ -311,7 +331,7 @@
     el('btnSave').hidden = !editing;
     el('btnEdit').textContent = editing ? 'Done' : 'Edit';
     document.body.classList.toggle('is-editing-dashboard', editing);
-    if (!editing && builder) builder.closeInspector();
+    if (!editing && builder) builder.closeTile();
     // Keep the mode in the URL so a reload, or a link someone pastes to a
     // colleague, lands in the same mode rather than silently in view mode.
     const url = new URL(location.href);
@@ -677,6 +697,8 @@
     const { data: widgets, error: wErr } = await sb
       .from('dashboard_widgets_v').select('*').eq('dashboard_id', id).order('sort_order');
     if (wErr) { setStatus('Could not load widgets: ' + wErr.message, 'neg'); return; }
+    // Filters asked for by an added data set are the board's filters too.
+    await window.SiloAddedData.load(sb, widgets || []);
 
     // Seed the slicer values BEFORE the runtime draws anything: the first
     // load of a parameterised tile has to substitute, so an empty value map
@@ -684,7 +706,7 @@
     // itself. mergeDeclarations reads the raw view rows, which is exactly
     // what we already hold.
     const startValues = window.SiloReportParams.defaultsFor(
-      window.SiloReportParams.mergeDeclarations(widgets || []),
+      window.SiloReportParams.mergeDeclarations(window.SiloAddedData.reads(widgets || [])),
       dash.filter_state || {});
 
     document.body.classList.add('v3-board-reader');
@@ -698,6 +720,7 @@
       onLayoutChange: () => { if (builder) builder.markLayoutDirty(); },
       onArrangementChange: (kind) => { if (builder) builder.arrangementChanged(kind); },
       onPointClick,
+      onDrawn: (id) => { if (builder) builder.tileDrawn(id); },
     });
 
     filterBar = window.SiloFilterBar.create({
@@ -1096,7 +1119,7 @@
   el('viewName').addEventListener('keydown', (e) => { if (e.key === 'Enter') saveView(); });
 
   // Tile actions that belong to the page rather than to editing.
-  el('grid').addEventListener('click', (e) => {
+  const onTileClick = (e) => {
     if (!runtime) return;
     const tile = e.target.closest('.dw');
     if (!tile) return;
@@ -1114,25 +1137,30 @@
     }
     // A dimension cell is a click target for the same reasons a bar is.
     const cell = e.target.closest('td[data-value]');
-    if (cell) {
+    if (cell && !cell.closest('#inspStage')) {
       const w = runtime.getWidgets().find((x) => x.id === id);
       const cfg = w ? (w.visual_config || {}) : {};
       if (w && (cfg.cross_filter || cfg.drill_to)) {
         onPointClick(w, { field: cell.dataset.col, value: cell.dataset.value });
       }
     }
-  });
+  };
 
   // ── Table reading: search, sort, export ───────────────────────────────
   // All three are READER actions: they change what is on screen and never
   // the dashboard, so none of them marks it dirty and none is saved.
-  el('grid').addEventListener('input', (e) => {
+  const onTileInput = (e) => {
     if (!runtime) return;
     const box = e.target.closest('[data-role="table-search"]');
     if (!box) return;
     const tile = box.closest('.dw');
     if (tile) runtime.setTableView(tile.dataset.widgetId, { search: box.value });
-  });
+  };
+  // A tile open full size is outside the grid and reads the same way.
+  for (const host of ['grid', 'inspStage']) {
+    el(host).addEventListener('click', onTileClick);
+    el(host).addEventListener('input', onTileInput);
+  }
 
   function exportCsv(id) {
     const out = runtime.tableCsvFor(id);
@@ -1236,7 +1264,7 @@
     if (e.key !== 'Escape') return;
     if (fsWidgetId) { closeFullscreen(); return; }
     if (el('viewBackdrop').classList.contains('open')) { el('viewBackdrop').classList.remove('open'); return; }
-    if (builder) builder.closeInspector();
+    if (builder) builder.escape();
   });
 
   // Buffered editing means a stray tab close loses work; the browser's own

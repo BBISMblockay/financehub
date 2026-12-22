@@ -162,9 +162,9 @@ async function startSuite(options = {}) {
 }
 
 /**
- * Open one of the widget inspector's tabs.
+ * Open one of the tile editor's tabs.
  *
- * The panel is Data | Visual | Format | Interactions, and it opens on Data.
+ * The page is Build | Format | Interactions, and it opens on Build.
  * Anything a suite asserts about the visual picker, number formatting or
  * click behaviour therefore has to switch tab first -- exactly as a person
  * does. Centralised so renaming a tab is one edit rather than eight.
