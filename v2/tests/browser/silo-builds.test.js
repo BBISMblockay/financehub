@@ -57,6 +57,8 @@ const MUTATIONS = {
   dirtyonadd: ['/silo-builds.mjs', "    if (st.build.id && JSON.stringify(st.build.rows || []) !== before) st.dirty = true;", "    if (out.added && st.build.id) st.dirty = true;"],
   // The list reads only the table, so a shared build (now owner-only there) never shows.
   sharedlist: ['/silo-builds.mjs', "    o.db.rpc('silo_builds_shared', {}),", "    Promise.resolve({ data: [] }),"],
+  // A board answer drawn as a build drops the approval it proposed.
+  tilesnoact: ['/today-canvas.js', "(a.build && (a.res.build || a.buildRevision))", "a.build"],
   editlosespress: ['/silo-builds.mjs', "    if (sv) { sv.textContent = st.saving ? 'Saving…' : 'Save'; sv.disabled = st.saving; } else paintHead();", "    paintHead();"],
 };
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
@@ -263,6 +265,17 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq((await writes(shared, 'silo_builds', 'insert'))[0].rows.forked_from, 'b-2', 'the copy is the person\'s own');
     R.eq((await writes(shared, 'silo_builds', 'update')).length, 0, 'theirs is untouched');
     await shared.close();
+
+    // ── A board answer keeps the approval it proposed ──────────────────
+    R.test('a board answer drawn as a build still offers the approval it proposed', async () => {});
+    const board = await suite.open('/v2/today.html?canvas=beacon', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC,
+      edge: { 'silo-chat': { body: { answer: 'Cash is $125k.', queries_run: [KPI_SQL], successful_query_indices: [0],
+        canvas_tiles: { title: 'Cash', tiles: [{ query_index: 0, sql: KPI_SQL, kind: 'table', title: 'Cash' }] },
+        proposed_actions: [{ id: '44444444-4444-4444-8444-444444444444', kind: 'set_po_status', title: 'Mark BANK-PO-104 sent' }] } } } });
+    await askIt(board, 'cash, and mark BANK-PO-104 sent');
+    await until(board, () => !!document.querySelector('[data-ask="done"] [data-silo-build]'));
+    R.ok('the approval is there', (await board.textContent('[data-ask="done"]')).includes('Mark BANK-PO-104 sent'));
+    await board.close();
 
     // ── Refresh that only changes a row still offers Save ──────────────
     R.test('a refresh that changes a saved row offers Save', async () => {});

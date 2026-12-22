@@ -4412,7 +4412,9 @@
     }
     // The engine drafted something a connected tool or SILO can carry out:
     // that is the press. Otherwise the answer itself is what can be kept.
-    var isArtifactAnswer = S.preview && (a.res.trackerDraft || a.artifactRevision || a.build);
+    // A build the answer made holds its own actions (row reviews); a board
+    // answer drawn as a build keeps the approval it proposed.
+    var isArtifactAnswer = S.preview && (a.res.trackerDraft || a.artifactRevision || (a.build && (a.res.build || a.buildRevision)));
     var acts = isArtifactAnswer ? [] : (a.res.actions || []);
     var cardEl = null, mailPreview = false;
     acts.slice(0, 1).forEach(function (act) {
