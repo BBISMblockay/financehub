@@ -128,6 +128,11 @@
         <p class="cs-label">It will be able to</p>
         <ul class="cs-list" id="canList"></ul>
 
+        <label class="cs-opt" for="optReports">
+          <input type="checkbox" id="optReports" />
+          <span><strong>Save dashboards.</strong> Private to you until you share them.</span>
+        </label>
+
         <label class="cs-opt" for="optWrite">
           <input type="checkbox" id="optWrite" />
           <span><strong>Also let it open tasks.</strong> It can create a task in this company, marked as this
@@ -404,6 +409,7 @@
   const RECEIVING = (K && K.RECEIVING_SCOPE) || 'receiving:write';
   const PO_STATUS = (K && K.PO_STATUS_SCOPE) || 'po_status:write';
   const PO_EMAIL = (K && K.PO_EMAIL_SCOPE) || 'po_email:send';
+  const REPORTS = (K && K.REPORTS_SCOPE) || 'reports:write';
   const READS = (K && Array.isArray(K.SILO_SCOPES) && K.SILO_SCOPES.length)
     ? K.SILO_SCOPES : ['reports:read', 'data:read'];
 
@@ -414,8 +420,10 @@
     const recv = !!(el('optReceiving') && el('optReceiving').checked);
     const step = !!(el('optPoStatus') && el('optPoStatus').checked);
     const mail = !!(el('optPoEmail') && el('optPoEmail').checked);
+    const boards = !!(el('optReports') && el('optReports').checked);
     return READS.concat(on ? [WRITE] : [], send ? [OUTREACH] : [], codes ? [CODES] : [],
-      recv ? [RECEIVING] : [], step ? [PO_STATUS] : [], mail ? [PO_EMAIL] : []).filter(Boolean);
+      recv ? [RECEIVING] : [], step ? [PO_STATUS] : [], mail ? [PO_EMAIL] : [],
+      boards ? [REPORTS] : []).filter(Boolean);
   }
 
   async function writeGrant(clientId) {
@@ -432,7 +440,7 @@
        the write. Anything unreadable here is NOT treated as a failure: the
        grant exists either way, and blocking the connection over a failed
        verification read would be a worse bug than the one it guards. */
-    const extras = [WRITE, OUTREACH, CODES, RECEIVING, PO_STATUS, PO_EMAIL].filter((s) => wanted.includes(s));
+    const extras = [WRITE, OUTREACH, CODES, RECEIVING, PO_STATUS, PO_EMAIL, REPORTS].filter((s) => wanted.includes(s));
     if (!extras.length) return;
     try {
       const { data } = await db
@@ -450,7 +458,8 @@
             : missing.includes(CODES) ? 'create affiliate codes'
               : missing.includes(RECEIVING) ? 'draft deliveries'
                 : missing.includes(PO_STATUS) ? 'move a purchase order\u2019s step'
-                  : 'send a purchase order to its factory')
+                  : missing.includes(PO_EMAIL) ? 'send a purchase order to its factory'
+                    : 'save dashboards')
           + '. Reload this page and approve again.');
       }
     } catch (e) {
@@ -554,7 +563,8 @@
       const writes = el('optWrite').checked || !!(el('optOutreach') && el('optOutreach').checked)
         || !!(el('optCodes') && el('optCodes').checked)
         || !!(el('optReceiving') && el('optReceiving').checked) || step
-        || !!(el('optPoEmail') && el('optPoEmail').checked);
+        || !!(el('optPoEmail') && el('optPoEmail').checked)
+        || !!(el('optReports') && el('optReports').checked);
       /* With the step box ticked, "change anything that already exists" would
          be a lie: a purchase order's step is exactly that, and it changes with
          no second approval. Say what is still out of reach instead. */
@@ -570,6 +580,7 @@
     if (el('optReceiving')) el('optReceiving').addEventListener('change', paintScopes);
     if (el('optPoStatus')) el('optPoStatus').addEventListener('change', paintScopes);
     if (el('optPoEmail')) el('optPoEmail').addEventListener('change', paintScopes);
+    if (el('optReports')) el('optReports').addEventListener('change', paintScopes);
     paintScopes();
 
     const sel = el('coSelect');

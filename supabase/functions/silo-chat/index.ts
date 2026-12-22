@@ -141,7 +141,7 @@ import { encodeBase64 } from 'jsr:@std/encoding/base64';
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SUPABASE_ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY')!;
 const ANTHROPIC_API_KEY = Deno.env.get('ANTHROPIC_API_KEY') || '';
-const MODEL = Deno.env.get('CHAT_MODEL') || 'claude-sonnet-5';
+const MODEL = Deno.env.get('CHAT_MODEL') || DEFAULT_CHAT_MODEL;
 // THE MODEL FOR A REQUEST THAT NEEDS NO DATABASE (2026-12-07). An outward
 // instruction -- "create a Linear issue titled X" -- is a small, structured
 // job: read the connected server's own tool schema, fill the arguments the
@@ -192,7 +192,7 @@ import {
   renderQueryResult,
 } from './evidence-scope.mjs';
 import { buildSystemBlocks, selectGuidance } from './prompt-lib.mjs';
-import { modelRequestControls, resolveEffort, steerForcedTool, bankChatModel } from './model-request-lib.mjs';
+import { DEFAULT_CHAT_MODEL, modelRequestControls, resolveEffort, steerForcedTool, bankChatModel } from './model-request-lib.mjs';
 import { prefixBlockHashes, promptPrefixSha256 } from './prompt-cache-lib.mjs';
 import { classifyRequestMode } from './request-mode-lib.mjs';
 import {
@@ -3084,12 +3084,13 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       }
       // What spends the review for the rest of the turn: an outside read, a
       // write, or a review already answered. A record-card proposal is judged
-      // AFTER it runs (below): one that made no card wrote nothing, and until
+      // AFTER it runs (below), and so is a choice (buttons that were not made,
+      // e.g. for a single match, 2026-12-22): one that made no card wrote nothing, and until
       // 2026-12-21 it still spent the review, so "move the shipment ETA" got
       // "the review did not open" once the model had tried the card first.
       const spenders = [
         ...blocks.filter((b: {type: string}) => b.type.startsWith('server_tool_')).map((b: {name?: string}) => String(b.name || 'server_tool')),
-        ...toolUses.filter((u: {name: string}) => u.name !== BEACON_SKILL_TOOL && u.name !== 'propose_silo_record_change'
+        ...toolUses.filter((u: {name: string}) => u.name !== BEACON_SKILL_TOOL && u.name !== 'propose_silo_record_change' && u.name !== 'offer_choice'
           && !NATIVE_SKILL_SAFE_READS.has(u.name)).map((u: {name: string}) => u.name),
       ];
       if (nativeSkillOffer && nativeSkillEligibleForTurn && spenders.length) {
@@ -3097,6 +3098,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       }
       if ((containsSkill && !skillRetry) || spenders.length) nativeSkillEligibleForTurn = false;
       const cardsBeforeTools = proposedActions.length;
+      const choiceBeforeTools: unknown = pendingChoice;
 
       // A PAUSED turn: the model is mid-web-search and Anthropic's own tool
       // loop hit its iteration limit. The turn is not over and not cut off --
@@ -4197,10 +4199,11 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         }
         toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: resultContent });
       }
-      // A record card was made: that is a write, so no review opens after it.
-      if (proposedActions.length > cardsBeforeTools && nativeSkillEligibleForTurn) {
+      // A record card was made (a write), or buttons were: no review opens after either.
+      const cardMade = proposedActions.length > cardsBeforeTools;
+      if ((cardMade || pendingChoice !== choiceBeforeTools) && nativeSkillEligibleForTurn) {
         nativeSkillEligibleForTurn = false;
-        if (nativeSkillOffer) nativeSkillLog.push({ skill: 'spent_by', keys: ['propose_silo_record_change'], opened: false, why: 'spent' });
+        if (nativeSkillOffer) nativeSkillLog.push({ skill: 'spent_by', keys: [cardMade ? 'propose_silo_record_change' : 'offer_choice'], opened: false, why: 'spent' });
       }
       messages.push({ role: 'user', content: toolResults });
 

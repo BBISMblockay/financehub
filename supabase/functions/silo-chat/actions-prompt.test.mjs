@@ -320,11 +320,16 @@ test('Beacon gets every skill the person may use, saying where each is done', ()
   ]);
   assert.match(out, /^AP \| on \/v2\/request_manager\.html: Approve a bill for payment\*$/m);
   assert.doesNotMatch(out, /Post a journal/, 'a gate the person does not pass is left out');
+  assert.match(out, /not open to this person in this workspace/, 'but SILO knows something was left out');
+  assert.doesNotMatch(buildOperationsSection([{ suite: 'Tasks', label: 'Move a task', allowed: true, runnable: true }]), /not open to this person/);
   assert.match(out, /^Tasks \| here: Move a task$/m);
   assert.match(out, /^Inventory \| here: Stock position and runway \| not yet: Transfer stock$/m);
   assert.match(out, /^Purchasing \| on \/v2\/po-builder\.html: Delete a draft PO; Change PO lines$/m, 'one page named once');
   assert.match(out, /Never say SILO cannot/);
   assert.equal(buildOperationsSection([]), '', 'no catalog, no section');
+  const none = buildOperationsSection([{ suite: 'GL', label: 'Post a journal to QuickBooks', allowed: false }]);
+  assert.match(none, /not open to this person in this workspace/, 'someone with no skill at all is told too');
+  assert.doesNotMatch(none, /Post a journal/);
 });
 
 test('reviewed field rows are always done here, whatever the catalog release state', () => {

@@ -43,6 +43,7 @@
 import { liveFields, liveQuery, describeLiveFields, parseLiveRange, ROLLUPS } from './windsor-live.mjs';
 import { readTokenClaims } from './integration-gate.mjs';
 import { ICON_PNG_BASE64 } from './icon.mjs';
+import { SAVE_TOOL, buildDashboard, checkRequest, otherWindow, queryIds, windowEvidence } from './save-dashboard.mjs';
 // The training layer: SILO's rules, glossary, routing table and per-report
 // notes. Kept whole in one file and composed in at the three points a
 // client shows it -- see guide.mjs for why it lives there and not here.
@@ -68,7 +69,8 @@ const INSTRUCTIONS = [
   'granted po_email:send, po_emails_to_send hands over the purchase-order emails a person queued in SILO, each with the',
   'PO as a PDF -- the bytes themselves, base64, so you can attach it without reaching SILO over the network -- and with',
   'the cc list a person put on it, for YOU to send from the person\'s own mailbox to the "to" address copying every "cc"',
-  'address and nobody else, and mark_po_email_sent records each one you sent and moves that PO on. Nothing',
+  'address and nobody else, and mark_po_email_sent records each one you sent and moves that PO on. Where they granted',
+  'reports:write, save_dashboard keeps what you built from query as a live dashboard, private to that person. Nothing',
   'else it can do changes anything: no edits, no completing or reassigning work, no money, no approvals,',
   'and SILO itself sends nothing. Asked for one of those, say what you would do and give the person the SILO link.',
   'Reading, in order of use:',
@@ -195,17 +197,37 @@ export const TOOLS = [
     description: 'Run one read-only SELECT (or WITH) over the tables and views describe_tables lists, as the '
       + 'person who connected, for their company only. No semicolons, no writes. 30 seconds at most; up to 1000 '
       + 'rows a page, fewer if the rows are large. Returns row_count, has_more, next_offset and the rows. '
-      + 'Aggregate in SQL rather than paging raw rows.',
+      + 'Aggregate in SQL rather than paging raw rows. Write {{key}} where a date or a choice should be '
+      + 'changeable and declare it in filters. Where it returns a query_id, that id runs the same query again '
+      + 'with other filter_values, and save_dashboard saves by it.',
     inputSchema: {
       type: 'object',
       properties: {
-        sql: { type: 'string', description: 'One SELECT or WITH statement.' },
+        sql: { type: 'string', description: 'One SELECT or WITH statement. Give sql or query_id.' },
+        filters: {
+          type: 'array',
+          description: 'What each {{key}} in the SQL is. SILO puts in a whole literal, so never quote a {{key}}.',
+          items: {
+            type: 'object',
+            properties: {
+              key: { type: 'string', description: 'Lower case letters, numbers and _.' },
+              type: { type: 'string', enum: ['date', 'number', 'enum', 'text'] },
+              label: { type: 'string', description: 'What the person sees.' },
+              default: { type: 'string', description: 'Required. For a date prefer one that moves: today, today-27d, or week_, month_, quarter_, year_ with start or end, each also as prior_.' },
+              options: { type: 'array', items: { type: 'string' }, description: 'enum: the choices.' },
+              options_source: { type: 'string', enum: ['location', 'channel'], description: 'text: offer the company\'s own list.' },
+            },
+            required: ['key', 'type', 'default'],
+            additionalProperties: false,
+          },
+        },
+        filter_values: { type: 'object', additionalProperties: true, description: 'Values for this run, by key. The defaults otherwise.' },
+        query_id: { type: 'string', description: 'Run an earlier query again, with its own filters.' },
         offset: {
           type: 'integer', minimum: 0, default: 0,
           description: 'Rows to skip, for the next page: pass next_offset from the previous result.',
         },
       },
-      required: ['sql'],
       additionalProperties: false,
     },
     annotations: { readOnlyHint: true, openWorldHint: false },
@@ -547,6 +569,7 @@ export const TOOLS = [
     inputSchema: { type: 'object', properties: { suite: { type: 'string', description: 'Only this suite, e.g. Purchasing.' } }, additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },
+  SAVE_TOOL,
 ];
 
 /* Tools that need a scope the connection may not have been given. Only
@@ -567,6 +590,7 @@ const TOOL_SCOPE = {
   set_po_status: 'po_status:write',
   po_emails_to_send: 'po_email:send',
   mark_po_email_sent: 'po_email:send',
+  save_dashboard: 'reports:write',
 };
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -731,6 +755,53 @@ export function createMcpHandler({ env, fetchImpl }) {
     });
   }
 
+  /* Save what an AI built. It names queries SILO already ran, so no SQL is
+     retyped on the way, and it hears about every problem at once. */
+  async function saveDashboard(id, args, authorization) {
+    const wrong = checkRequest(args);
+    if (wrong.length) return rpcResult(id, toolErr(notSaved(wrong)));
+
+    const ids = queryIds(args);
+    const read = async () => (ids.length ? callRpc(authorization, 'silo_api_kept_queries', { p_ids: ids }) : { ok: true, data: [] });
+    let kept = await read();
+    if (!kept.ok) return refusalResponse(id, saveScopeHint(kept), true);
+    let built = buildDashboard(args, kept.data);
+    if (built.problems.length) return rpcResult(id, toolErr(notSaved(built.problems)));
+
+    // Do the dates do anything? Run what has only been seen over one window over
+    // another. Three at a time, and none started after 25 seconds: this is a
+    // check worth having, not a reason to lose the save.
+    const untried = kept.data.filter((k) => windowEvidence(k) === 'untried' && otherWindow(k, built.opening));
+    const until = Date.now() + 25000;
+    if (untried.length) {
+      const queue = untried.slice();
+      await Promise.all([0, 1, 2].map(async () => {
+        while (queue.length && Date.now() < until) {
+          const k = queue.shift();
+          await callRpc(authorization, 'silo_api_query', { p_query_id: k.id, p_offset: 0, p_params: otherWindow(k, built.opening) });
+        }
+      }));
+      const now = await read();
+      if (now.ok) {
+        const second = buildDashboard(args, now.data, true);
+        // A chart can fit one page over one window and not over another.
+        if (second.problems.length) return rpcResult(id, toolErr(notSaved(second.problems)));
+        kept = now;
+        built = second;
+      }
+    }
+    const title = (k) => (args.queries.find((q) => String(q.query_id).trim().toLowerCase() === String(k.id).toLowerCase()) || {}).title;
+    const still = kept.data.filter((k) => windowEvidence(k) === 'still').map((k) => '"' + title(k) + '" gives the same rows for two '
+      + 'different date ranges. Check that its SQL really uses the dates.');
+
+    const body = { p_dashboard: built.dashboard };
+    if (args.idempotency_key != null) body.p_idempotency_key = args.idempotency_key.trim();
+    if (args.dashboard_id != null) body.p_dashboard_id = args.dashboard_id.trim();
+    const r = await callRpc(authorization, 'silo_api_save_dashboard', body);
+    if (!r.ok) return refusalResponse(id, saveScopeHint(r), true);
+    return rpcResult(id, toolOk({ ...r.data, check: still, notes: built.notes, suggestions: built.suggestions }));
+  }
+
   async function onToolCall(id, params, authorization) {
     const name = params && params.name;
     const args = (params && params.arguments && typeof params.arguments === 'object') ? params.arguments : {};
@@ -866,13 +937,28 @@ export function createMcpHandler({ env, fetchImpl }) {
 
     if (name === 'query') {
       const sql = typeof args.sql === 'string' ? args.sql.trim() : '';
-      if (!sql) return rpcResult(id, toolErr('sql must be one SELECT or WITH statement.'));
+      const again = typeof args.query_id === 'string' ? args.query_id.trim() : '';
+      if (!sql && !again) return rpcResult(id, toolErr('sql must be one SELECT or WITH statement.'));
+      if (again && (sql || args.filters != null)) return rpcResult(id, toolErr('Pass sql with its filters, or query_id to run an earlier query again, not both.'));
+      if (again && !UUID.test(again)) return rpcResult(id, toolErr('query_id must be the id an earlier query returned.'));
+      if (args.filters != null && !Array.isArray(args.filters)) return rpcResult(id, toolErr('filters must be a list of {key, type, default}.'));
+      if (args.filter_values != null && (typeof args.filter_values !== 'object' || Array.isArray(args.filter_values))) {
+        return rpcResult(id, toolErr('filter_values must be an object of values by filter key.'));
+      }
       const off = args.offset == null ? 0 : args.offset;
       if (!Number.isInteger(off) || off < 0) return rpcResult(id, toolErr('offset must be a whole number, 0 or more.'));
-      const r = await callRpc(authorization, 'silo_api_query', { p_sql: sql, p_offset: off });
+      const body = again ? { p_query_id: again, p_offset: off } : { p_sql: sql, p_offset: off };
+      if (args.filters != null) body.p_parameters = args.filters;
+      if (args.filter_values != null) body.p_params = args.filter_values;
+      const r = await callRpc(authorization, 'silo_api_query', body);
       if (!r.ok) return refusalResponse(id, dataScopeHint(r), true);
-      return rpcResult(id, toolOk(fitRows(r.data)));
+      const page = fitRows(r.data);
+      // No id when this connection cannot save, and an empty field reads as a fault.
+      if (page && page.query_id == null) delete page.query_id;
+      return rpcResult(id, toolOk(page));
     }
+
+    if (name === 'save_dashboard') return await saveDashboard(id, args, authorization);
 
     if (name === 'create_task') {
       const title = typeof args.title === 'string' ? args.title.trim() : '';
@@ -1415,6 +1501,15 @@ function dataScopeHint(r) {
   if (r.code !== 'insufficient_scope') return r;
   return { ...r, message: 'This connection was approved before SILO allowed data queries. '
     + 'Disconnect SILO in your AI app and connect it again to allow them; reports still work meanwhile.' };
+}
+
+const notSaved = (problems) => 'Nothing was saved. Fix ' + (problems.length === 1 ? 'this' : 'these') + ' and save again:\n'
+  + problems.slice(0, 40).map((p) => '- ' + p).join('\n');
+
+function saveScopeHint(r) {
+  if (r.code !== 'insufficient_scope') return r;
+  return { ...r, message: 'This connection may not save dashboards. Disconnect SILO in your AI app, connect it again '
+    + 'and tick "Save dashboards".' };
 }
 
 /* An AI app refuses a tool result past roughly 60k characters, and toolOk

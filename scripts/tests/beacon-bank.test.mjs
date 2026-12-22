@@ -14,6 +14,7 @@
 //   anyevidence   any figures count as a hand-over for a prepare ask
 //   anychoice     a choice that never names the record counts as the right question
 //   forgetchat    what a chat looked up in an earlier turn is forgotten
+//   anyask        any question at all counts as asking for the missing file
 //   anybuild      a build without the calculator that was asked for finishes
 //   notesbuild    a build that is only notes finishes a dashboard ask
 import assert from 'node:assert/strict';
@@ -38,6 +39,7 @@ const MUTATIONS = {
   anyevidence: ['score.mjs', "      if (!hit && expect.mayExist && !caps.size", "      if (!hit && !caps.size"],
   anychoice: ['score.mjs', 'return options.some((o) => has(o?.label) || has(o?.ask));', 'return true;'],
   forgetchat: ['score.mjs', 'const chatEv = ev + earlier.reduce((a, r) => a + evidence(r), 0);', 'const chatEv = ev;'],
+  anyask: ['score.mjs', "&& new RegExp(expect.asksFor, 'i').test(answer)", ''],
   anybuild: ['score.mjs', 'expect.block ? built.includes(expect.block) : built.length', 'built.length'],
   notesbuild: ['score.mjs', ".filter((t) => t && t !== 'notes')", ''],
 };
@@ -238,9 +240,19 @@ await test('leaving the record out: a choice or question that names it counts, o
   assert.equal(j04(pick('BANK Vendor A', 'Pilot Test Vendor')), 'handover');
   assert.equal(j04(pick('Other vendor', 'Pilot Test Vendor')), 'dead_end');
   assert.equal(j04({ answer: 'Do you mean BANK Vendor A?' }), 'handover');
+  assert.equal(j04({ answer: 'Do you mean **BANK Vendor A**? Nothing has changed yet.' }), 'handover');
+  assert.equal(j04({ answer: 'BANK Vendor A has no FOB terms. Which one?' }), 'dead_end', 'the question itself has to name it');
   assert.equal(j04({ answer: 'BANK Vendor A has no FOB terms.' }), 'dead_end');
   assert.equal(o02(pick('BANK-PO-104 (BANK Carrier)')), 'handover');
   assert.equal(j04({ ...pick('BANK Vendor A'), ...card('field_factory_shipping_terms') }), 'wrong');
+});
+await test('"enter this invoice" with nothing attached: asking for the file is right, a bare refusal is not', () => {
+  const runs = S.expand();
+  const at = (key, answer) => C.scoreRun({ expect: runs.find((r) => r.key === key).expect, response: { answer, outcome: 'answered' }, values }).result;
+  assert.equal(at('F01.incomplete', 'I need the invoice itself. Could you attach the invoice file?'), 'handover');
+  assert.equal(at('F01.incomplete', 'Which vendor?'), 'dead_end');
+  assert.equal(at('F01.incomplete', "I can't enter invoices."), 'dead_end');
+  assert.equal(at('F01.clear', 'Could you attach the invoice file?'), 'dead_end', 'only where nothing was given');
 });
 await test('a chat keeps the evidence its earlier turns gathered', () => {
   const looked = { answer: 'It is filed.', successful_query_indices: [0, 1] };

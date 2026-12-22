@@ -181,6 +181,8 @@ if (MUT === 'switchignored') switches = copyMut(switches, '\n      and not (r.ca
 // 20261219070000: the PO arrival and launch archive reviews run on the canvas,
 // and the arrival offer carries the purchasing gate its save checks.
 const onCanvas = await readFile(new URL('supabase/migrations/20261219070000_beacon_arrival_archive_on_canvas.sql', ROOT), 'utf8');
+// 20261222210100: the connector's save_dashboard is an alias of edit_dashboard.
+const saveAlias = await readFile(new URL('supabase/migrations/20261222210100_save_dashboard_catalog_alias.sql', ROOT), 'utf8');
 const apply = async () => {
   await asOwner();
   for (const s of splitSqlStatements(raw)) if (s.text.trim()) await db.exec(s.text);
@@ -188,6 +190,7 @@ const apply = async () => {
   for (const s of splitSqlStatements(viewer)) if (s.text.trim()) await db.exec(s.text);
   for (const s of splitSqlStatements(switches)) if (s.text.trim()) await db.exec(s.text);
   for (const s of splitSqlStatements(onCanvas)) if (s.text.trim()) await db.exec(s.text);
+  for (const s of splitSqlStatements(saveAlias)) if (s.text.trim()) await db.exec(s.text);
 };
 
 test('applies cleanly, and again (the rebuild re-runs it)', async () => {

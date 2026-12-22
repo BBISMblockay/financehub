@@ -2064,20 +2064,20 @@ select
 -- name guards; nothing errors if any of that reverts.
 select
   case
-    when to_regprocedure('public.silo_api_query(text,integer)') is null
+    when to_regprocedure('public.silo_api_query(text,integer,jsonb,jsonb,uuid)') is null
       or to_regprocedure('public.silo_api_describe_tables(text[],text,boolean)') is null
       or to_regprocedure('public.silo_api_refused_name(text)') is null
-      then 'MISSING — run 20261030110000_developer_api_query_tool.sql'
-    when (select pg_get_userbyid(proowner) from pg_proc where oid = 'public.silo_api_query(text,integer)'::regprocedure) <> 'silo_api_exec'
+      then 'MISSING — run 20261030110000_developer_api_query_tool.sql, then 20261222210000_save_dashboard_from_ai.sql'
+    when (select pg_get_userbyid(proowner) from pg_proc where oid = 'public.silo_api_query(text,integer,jsonb,jsonb,uuid)'::regprocedure) <> 'silo_api_exec'
       then 'CRITICAL — silo_api_query is not owned by silo_api_exec, so it may bypass RLS'
     when (select pg_get_userbyid(proowner) from pg_proc where oid = 'public.silo_api_describe_tables(text[],text,boolean)'::regprocedure) = 'silo_api_exec'
       then 'BROKEN — silo_api_describe_tables is owned by silo_api_exec and cannot read the schema catalog (its policy admits role authenticated only)'
-    when lower(pg_get_functiondef('public.silo_api_query(text,integer)'::regprocedure)) not like '%set transaction read only%'
+    when lower(pg_get_functiondef('public.silo_api_query(text,integer,jsonb,jsonb,uuid)'::regprocedure)) not like '%set transaction read only%'
       then 'CRITICAL — silo_api_query no longer runs read only'
-    when pg_get_functiondef('public.silo_api_query(text,integer)'::regprocedure) not like '%silo_sql_refused_function(v_sql)%'
-      or pg_get_functiondef('public.silo_api_query(text,integer)'::regprocedure) not like '%silo_api_refused_name(v_sql)%'
+    when pg_get_functiondef('public.silo_api_query(text,integer,jsonb,jsonb,uuid)'::regprocedure) not like '%silo_sql_refused_function(v_sql)%'
+      or pg_get_functiondef('public.silo_api_query(text,integer,jsonb,jsonb,uuid)'::regprocedure) not like '%silo_api_refused_name(v_sql)%'
       then 'CRITICAL — silo_api_query no longer calls both guards (set_config / hidden relations / definer functions)'
-    when pg_get_functiondef('public.silo_api_query(text,integer)'::regprocedure) not like '%silo_api_require_scope(''data:read'')%'
+    when pg_get_functiondef('public.silo_api_query(text,integer,jsonb,jsonb,uuid)'::regprocedure) not like '%silo_api_require_scope(''data:read'')%'
       or pg_get_functiondef('public.silo_api_describe_tables(text[],text,boolean)'::regprocedure) not like '%silo_api_require_scope(''data:read'')%'
       then 'CRITICAL — the query tool no longer checks data:read'
     when public.silo_api_refused_name('select * from plaid_accounts') is null
@@ -2090,11 +2090,11 @@ select
     when has_function_privilege('silo_integration', 'public.silo_api_refused_name(text)', 'execute')
          and not pg_has_role('silo_integration', 'silo_api_exec', 'member')
       then 'MISSING — silo_integration can call silo_api_refused_name directly'
-    when has_function_privilege('anon', 'public.silo_api_query(text,integer)', 'execute')
-      or has_function_privilege('silo_revoked', 'public.silo_api_query(text,integer)', 'execute')
+    when has_function_privilege('anon', 'public.silo_api_query(text,integer,jsonb,jsonb,uuid)', 'execute')
+      or has_function_privilege('silo_revoked', 'public.silo_api_query(text,integer,jsonb,jsonb,uuid)', 'execute')
       or has_function_privilege('anon', 'public.silo_api_describe_tables(text[],text,boolean)', 'execute')
       then 'CRITICAL — anon or silo_revoked can reach the query tool'
-    when not has_function_privilege('silo_integration', 'public.silo_api_query(text,integer)', 'execute')
+    when not has_function_privilege('silo_integration', 'public.silo_api_query(text,integer,jsonb,jsonb,uuid)', 'execute')
       then 'BROKEN — silo_integration cannot run silo_api_query'
     when pg_get_functiondef('public.silo_api_path_allowed()'::regprocedure) not like '%/rpc/silo_api_query%'
       or pg_get_functiondef('public.silo_api_path_allowed()'::regprocedure) not like '%/rpc/silo_api_describe_tables%'
@@ -8537,6 +8537,9 @@ select 'developer API boundary' as check_name, case
         'silo_api_po_status_options', 'silo_api_pos_for_status', 'silo_api_set_po_status',
         'silo_api_po_emails_to_send', 'silo_api_mark_po_email_sent',
         'silo_api_list_operations',
+        -- reports:write since 20261222210000: reading back the queries a save
+        -- names, and the save. Both on silo_api_path_allowed().
+        'silo_api_kept_queries', 'silo_api_save_dashboard',
         -- 20261112030000: the MCP server's connect probe and its failure
         -- record. No scope; each touches only the connection's own log.
         -- Both on silo_api_path_allowed().
@@ -8565,6 +8568,7 @@ select 'developer API boundary' as check_name, case
                 'silo_api_po_status_options', 'silo_api_pos_for_status', 'silo_api_set_po_status',
                 'silo_api_po_emails_to_send', 'silo_api_mark_po_email_sent',
                 'silo_api_list_operations',
+                'silo_api_kept_queries', 'silo_api_save_dashboard',
                 'silo_api_connect', 'silo_api_record_failure',
                 'silo_check_request', 'mfa_session_satisfied',
                 'silo_api_claims', 'silo_api_is_integration', 'silo_api_grant',

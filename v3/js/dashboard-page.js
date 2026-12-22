@@ -512,6 +512,12 @@
     el('headerScope').textContent = isSilo ? 'SILO' : (dash.visibility === 'private' ? 'Only you' : 'Company');
     el('headerScope').hidden = false;
     el('headerScope').classList.toggle('bcn-pill--accent', isSilo || dash.visibility !== 'private');
+    const madeIn = dash.made_in && dash.made_in.app;
+    el('headerMadeIn').hidden = !madeIn;
+    if (madeIn) {
+      el('headerMadeIn').textContent = `Made in ${madeIn}, saved ${new Date(dash.made_in.saved_at)
+        .toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
+    }
     el('headerDesc').textContent = dash.description || 'No description.';
     el('headerMeta').textContent = (isSilo
         ? 'Maintained by SILO for every company, each seeing its own data'

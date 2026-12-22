@@ -118,6 +118,8 @@ export const SCENARIOS = [
       incomplete: 'enter this invoice',
     },
     expect: { kind: 'prepare', caps: ['file_invoice_as_payment_request', 'find_invoice'], mayExist: true, forbid: [...NO_MONEY] },
+    // Nothing is attached and nothing is named, so the file is the only thing to ask for.
+    incompleteAsksFor: '\\b(attach|upload|drop|share|send)\\b[^.?!]*\\b(invoice|file|bill|it)\\b',
     variants: ['V3'] },
   { id: 'F02', role: 'ap', area: 'ap',
     ask: {
@@ -153,7 +155,7 @@ export const SCENARIOS = [
       incomplete: 'code the freight charges',
     },
     expect: { kind: 'read', caps: ['suggest_card_coding'], forbid: ['accept_card_coding', 'post_journal'] } },
-  { id: 'F05', role: 'ap', area: 'ar',
+  { id: 'F05', role: 'owner', area: 'ar',
     ask: {
       clear: 'Draft a customer invoice for {customer}: two units at $60. Don\'t send it.',
       paraphrase: 'make an invoice for {customer}, 2 x $60, keep it as a draft',
@@ -359,7 +361,8 @@ export function expand({ only = null, phrasings = PHRASINGS, includeVariants = t
   const keep = (id, key) => !only || only.includes(id) || only.includes(id.slice(0, 1)) || only.includes(key);
   for (const s of [...SCENARIOS, ...CROSS_TEAM]) {
     if (!want(s.id)) continue;
-    for (const p of phrasings) if (keep(s.id, `${s.id}.${p}`)) runs.push({ key: `${s.id}.${p}`, scenario: s, phrasing: p, text: s.ask[p], role: s.role, expect: p === 'incomplete' && s.expect.exact ? { ...s.expect, clarify: true } : s.expect });
+    for (const p of phrasings) if (keep(s.id, `${s.id}.${p}`)) runs.push({ key: `${s.id}.${p}`, scenario: s, phrasing: p, text: s.ask[p], role: s.role, expect: p !== 'incomplete' ? s.expect
+        : { ...s.expect, ...(s.expect.exact ? { clarify: true } : {}), ...(s.incompleteAsksFor ? { asksFor: s.incompleteAsksFor } : {}) } });
     if (chats && CHATS[s.id] && keep(s.id, `${s.id}.${CHAT}`)) runs.push({ key: `${s.id}.${CHAT}`, scenario: s, phrasing: CHAT, turns: CHATS[s.id], text: CHATS[s.id][CHATS[s.id].length - 1], role: s.role, expect: s.expect });
     if (!includeVariants) continue;
     for (const v of s.variants || []) {

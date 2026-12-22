@@ -174,7 +174,7 @@ test('the write scope is added only by the tick box, and is not a read scope', (
   assert.ok(!K.SILO_SCOPES.includes(K.WRITE_SCOPE), 'writing is never implied by the reads');
   assert.match(CONSENT, /chosenScopes[\s\S]{0,300}?optWrite[\s\S]{0,200}?checked/,
     'the only thing that adds it is the checkbox');
-  assert.match(CONSENT, /READS\.concat\(on \? \[WRITE\] : \[\], send \? \[OUTREACH\] : \[\], codes \? \[CODES\] : \[\],\s*\n?\s*recv \? \[RECEIVING\] : \[\], step \? \[PO_STATUS\] : \[\], mail \? \[PO_EMAIL\] : \[\]\)/,
+  assert.match(CONSENT, /READS\.concat\(on \? \[WRITE\] : \[\], send \? \[OUTREACH\] : \[\], codes \? \[CODES\] : \[\],\s*\n?\s*recv \? \[RECEIVING\] : \[\], step \? \[PO_STATUS\] : \[\], mail \? \[PO_EMAIL\] : \[\],\s*boards \? \[REPORTS\] : \[\]\)/,
     'and each write scope is appended to the reads rather than replacing them');
   // outreach:send (20261110093000) is its own tick box, never implied by
   // work:write or the reads.
@@ -190,14 +190,14 @@ test('the write scope is added only by the tick box, and is not a read scope', (
   assert.match(CONSENT, /\.filter\(Boolean\)/, 'and a missing name never reaches the database');
   assert.match(CONSENT, /did not record permission to '\s*\+ \(missing\.includes\(WRITE\)/,
     'the page checks what was stored before reporting success');
-  assert.match(CONSENT, /const extras = \[WRITE, OUTREACH, CODES, RECEIVING, PO_STATUS, PO_EMAIL\]/,
+  assert.match(CONSENT, /const extras = \[WRITE, OUTREACH, CODES, RECEIVING, PO_STATUS, PO_EMAIL, REPORTS\]/,
     'every optional permission is read back, not just the first few');
   // codes:create (20261110160000) is its own tick box as well.
   assert.equal(K.CODES_SCOPE, 'codes:create');
   assert.ok(!K.SILO_SCOPES.includes(K.CODES_SCOPE));
   assert.match(CONSENT, /optCodes[\s\S]{0,60}?checked/, 'only its own checkbox adds codes:create');
   assert.match(CONSENT, /const CODES = \(K && K\.CODES_SCOPE\) \|\| 'codes:create'/);
-  assert.match(CONSENT, /\[WRITE, OUTREACH, CODES, RECEIVING, PO_STATUS, PO_EMAIL\]\.filter/, 'and the grant is read back for it too');
+  assert.match(CONSENT, /\[WRITE, OUTREACH, CODES, RECEIVING, PO_STATUS, PO_EMAIL, REPORTS\]\.filter/, 'and the grant is read back for it too');
   // receiving:write (20261117220000) is its own tick box too: drafting a
   // delivery against a purchase order for a person to confirm.
   assert.equal(K.RECEIVING_SCOPE, 'receiving:write');
@@ -232,10 +232,17 @@ test('the write scope is added only by the tick box, and is not a read scope', (
     'the person is told the email leaves from their own mailbox, not from SILO');
   assert.ok(/queued|you queued|in SILO/i.test(K.SCOPE_COPY['po_email:send']),
     'and only for a purchase order they queued themselves');
+  // reports:write (20261222210000) is its own tick box: private dashboards.
+  assert.equal(K.REPORTS_SCOPE, 'reports:write');
+  assert.ok(!K.SILO_SCOPES.includes(K.REPORTS_SCOPE));
+  assert.match(CONSENT, /optReports[\s\S]{0,60}?checked/, 'only its own checkbox adds reports:write');
+  assert.match(CONSENT, /const REPORTS = \(K && K\.REPORTS_SCOPE\) \|\| 'reports:write'/);
+  assert.ok(/private to you until you share/i.test(K.SCOPE_COPY['reports:write']));
+  assert.match(CONSENT, /\|\| !!\(el\('optReports'\) && el\('optReports'\)\.checked\)/, 'and counts as writing');
   // Every tick box repaints the list of what the connection may do. A box
   // with no listener leaves the person reading a list that does not include
   // what they just ticked.
-  for (const box of ['optWrite', 'optOutreach', 'optCodes', 'optReceiving', 'optPoStatus', 'optPoEmail']) {
+  for (const box of ['optWrite', 'optOutreach', 'optCodes', 'optReceiving', 'optPoStatus', 'optPoEmail', 'optReports']) {
     assert.match(CONSENT, new RegExp(box + "'\\)\\.addEventListener\\('change', paintScopes\\)"),
       box + ' does not repaint what the connection may do');
   }

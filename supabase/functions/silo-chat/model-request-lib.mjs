@@ -9,6 +9,12 @@
 export const CHAT_EFFORTS = Object.freeze(['low', 'medium', 'high', 'xhigh', 'max']);
 export const DEFAULT_CHAT_EFFORT = 'medium';
 
+/** The model Ask SILO answers on unless the CHAT_MODEL secret names another.
+ *  One constant for silo-chat and silo-chat-prompt-warm: a cache entry belongs
+ *  to one model, so warming on a different one pays for an entry no question
+ *  can read. Needs an ai_provider_rates row. */
+export const DEFAULT_CHAT_MODEL = 'claude-sonnet-5-6';
+
 /** The effort a request runs at: the configured value when it is one the API
  *  knows, otherwise the default. A typo in the secret must not 400 every ask.
  *  @param {string | null | undefined} configured

@@ -163,7 +163,13 @@ export function buildActionsSection({ capabilities = [], recent = [], examples =
  *  @returns {string} */
 export function buildOperationsSection(rows = []) {
   const list = (Array.isArray(rows) ? rows : []).filter((r) => r && r.allowed === true && clean(r.label, 80));
-  if (!list.length) return '';
+  // Said without naming them: a row may be kept from this person on purpose.
+  const leftOut = (Array.isArray(rows) ? rows : []).some((r) => r && r.allowed === false)
+    ? 'Some SILO skills are not open to this person in this workspace and are left out of what you are told. Asked for a '
+      + 'change that is not listed, never say SILO has no way to do it: say it is not open to them here, that a workspace '
+      + 'owner or admin can say who may, and give what you can prepare for that person (the record, the amounts, the wording).'
+    : '';
+  if (!list.length) return leftOut && `## Your SILO skills (this person, this workspace)\n${leftOut}`;
   const bySuite = new Map();
   for (const r of list) {
     const suite = clean(r.suite, 40) || 'Other';
@@ -192,5 +198,6 @@ export function buildOperationsSection(rows = []) {
     if (g.later.length) parts.push(`not yet: ${g.later.join('; ')}`);
     lines.push(`${suite} | ${parts.join(' | ')}`);
   }
+  if (leftOut) lines.push(leftOut);
   return lines.join('\n');
 }
