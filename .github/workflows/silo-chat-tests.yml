@@ -262,6 +262,11 @@ jobs:
       - name: Run schema-map assertions
         run: node supabase/functions/silo-chat/schema-map.test.mjs
 
+      # Effort set on every request, and a forced tool never sent to a model
+      # that answers one with a 400 (Sonnet/Opus 5.5+, Fable/Mythos 5.1+).
+      - name: Run model request controls
+        run: node supabase/functions/silo-chat/model-request.test.mjs
+
       # The model EVALUATION is deliberately NOT run here -- it makes paid
       # Anthropic calls and its results are not deterministic, so it would be a
       # red check for reasons unrelated to the change under review (see

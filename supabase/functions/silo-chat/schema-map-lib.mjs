@@ -133,21 +133,46 @@ export function buildSchemaSection(question, rows, indexOpts = {}) {
       detailRelations: [],
     };
   }
-  const q = String(question || '').toLowerCase();
+  // Rank on the PERSON'S OWN WORDS. Callers append page context ("What the
+  // person sees on SILO's Today page ...", "About: ...") to the question, and
+  // that context is often ten times longer than the ask: on 2026-12-22 "make
+  // me a cash board" carried a Today summary about launches and margin, and
+  // every one of the eight cards went to launch and sales relations while the
+  // bank balances view -- the one relation the word "cash" was keyed to --
+  // got none. The appended text is only a tie-break now: it is scored when
+  // the person's words match nothing at all ("yes, do that").
+  const full = String(question || '').toLowerCase();
+  const own = full.split(/\n\n(?:what the person sees on silo's today page|about:)/, 1)[0];
+  const rank = (q) => {
   const tokens = [...new Set(q.match(/[a-z0-9_]{4,}/g) || [])];
-  const scored = rows.map((r) => {
+  return rows.map((r) => {
     const name = r.relname.toLowerCase();
     const desc = (r.description || '').toLowerCase();
     const kws = (r.keywords || []).map((k) => k.toLowerCase());
+    // A name matches on its WORDS, not anywhere inside it: "board" is not
+    // "dashboard", "workboard" or "onboarding". A plural or stem still
+    // matches ("order" / "orders", "launches" / "launch").
+    const parts = name.split('_').filter((p) => p.length >= 4);
+    const nameHit = (t) => parts.some((p) => p === t || p.startsWith(t) || t.startsWith(p));
+    // A curated keyword that IS the word the person used is as strong a
+    // signal as the name: someone wrote it down for exactly that word.
+    const kwExact = (t) => kws.some((k) => k === t || k.split(/\s+/).includes(t));
     let score = 0;
     for (const t of tokens) {
-      if (name.includes(t)) score += 5;
-      if (kws.some((k) => k.includes(t) || t.includes(k))) score += 3;
+      if (nameHit(t)) score += 5;
+      // ... and the more of a relation's keywords are about that word, the
+      // more the relation is: four "cash" keywords outrank one (capped, so a
+      // long keyword list cannot buy its way to the top).
+      if (kwExact(t)) score += 5 + Math.min(3, kws.filter((k) => k.includes(t)).length - 1);
+      else if (kws.some((k) => k.includes(t) || t.includes(k))) score += 3;
       else if (desc.includes(t)) score += 1;
     }
     if (q.includes(name)) score += 10;
     return { r, score };
   });
+  };
+  let scored = rank(own);
+  if (own !== full && !scored.some((s) => s.score > 0)) scored = rank(full);
   const detail = scored
     .filter((s) => s.score > 0)
     .sort((a, b) => b.score - a.score)

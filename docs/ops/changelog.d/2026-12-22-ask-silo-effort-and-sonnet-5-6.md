@@ -1,0 +1,3 @@
+## 2026-12-22 — Ask SILO: explicit effort, consultant-length answers, Sonnet 5.6-safe
+
+Every Ask SILO request now sets effort (`CHAT_EFFORT`, default `medium`; Sonnet 5 had been running at its own default, `high`), and the answer rule reads like a consultant: the answer, what it means, the next move, then stop. A forced tool goes only to models that accept one; Sonnet/Opus 5.5+ and Fable/Mythos 5.1+ get the same intent as one line on the last user turn instead of a 400. Claude Sonnet 5.6 gets its provider rate (20261222183000), so `CHAT_MODEL=claude-sonnet-5-6` is a secret change, not a code change.

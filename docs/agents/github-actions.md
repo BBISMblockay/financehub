@@ -60,8 +60,9 @@ What that means for you:
 - A job that stops running is reported by `silo_cron_watchdog()` as a bell to every
   platform admin, and `verify_v2_schema.sql` fails if the live cron jobs and the
   manifest disagree. That is what replaces a red workflow for these eighteen. A
-  monthly job needs an `overdue_minutes` wider than a month, or it bells everyone
-  for the 29 days it is correctly silent.
+  job is late only after it misses a turn of its own schedule, so `overdue_minutes`
+  may be shorter than the gap between turns; the alert clears itself once the job
+  runs well again.
 - Everything else in the table below is still on GitHub's scheduler, where
   "sometime that day" is a fair promise and a dropped sync is caught by
   `sales-freshness-check.yml` and `reconcile-integrations.yml`.

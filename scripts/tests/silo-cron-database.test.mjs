@@ -60,6 +60,16 @@
 //   SILO_CRON_DB_MUTATION=wrapselfrecorder a job that records itself is wrapped as well
 //   SILO_CRON_DB_MUTATION=sqlerrorisok    a SQL job that raised is recorded as a good run
 //   SILO_CRON_DB_MUTATION=datekey         the bell keys on today's date again
+//   SILO_CRON_DB_MUTATION=windowonly      a job is late by its window alone, whatever its schedule
+//   SILO_CRON_DB_MUTATION=oldschedule     a job is judged by turns its new schedule never had
+//   SILO_CRON_DB_MUTATION=noresolve       an alert outlives the problem it reported
+//   SILO_CRON_DB_MUTATION=resolveall      an alert is cleared while its job is still broken
+//   SILO_CRON_DB_MUTATION=keepkey         a cleared alert silences the next one
+//   SILO_CRON_DB_MUTATION=showresolved    the bell lists cleared alerts
+//   SILO_CRON_DB_MUTATION=perworkspace    switching workspace repeats the alert
+//   SILO_CRON_DB_MUTATION=leavedupes      old per-workspace duplicates break the watchdog
+//   SILO_CRON_DB_MUTATION=prunelastgood   the log forgets a rare job's last good run
+//   SILO_CRON_DB_MUTATION=anddays         both day fields are required when either is enough
 //   SILO_CRON_DB_MUTATION=nobackfill      a working job with no run row stays overdue
 //   SILO_CRON_DB_MUTATION=notimeout       a job's own timeout is never published
 //   SILO_CRON_DB_MUTATION=ignoretimeout   the HTTP seam ignores it and caps at 25s
@@ -90,16 +100,12 @@ const MUTATIONS = {
     "and x.outcome in ('ok')",
   ],
   nonever: [
-    `    if coalesce(
-         r_job.last_good,
-         (select j2.created_at from public.silo_cron_jobs j2 where j2.job_key = r_job.job_key)
-       ) < now() - make_interval(mins => r_job.overdue_minutes)`,
-    '    if r_job.last_good < now() - make_interval(mins => r_job.overdue_minutes)',
+    '    if v_due < now()',
+    '    if v_due < now() and r_job.last_good is not null',
   ],
   noprune: [
-    `  delete from public.silo_cron_runs
-   where started_at < now() - coalesce(v_keep, interval '30 days');`,
-    '',
+    "   where r.started_at < now() - coalesce(v_keep, interval '30 days')",
+    '   where false',
   ],
   // The prune window must be DERIVED from the widest active overdue window. A
   // flat 30 days deletes the row a 32-day window needs, and the monthly job is
@@ -145,10 +151,22 @@ const MUTATIONS = {
     null;`,
   ],
   datekey: [
-    `             'cron_overdue:' || r_job.job_key || ':' ||
-               coalesce(to_char(r_job.last_good at time zone 'UTC', 'YYYYMMDDHH24MISS'), 'never')`,
-    "             'cron_overdue:' || r_job.job_key || ':' || (now() at time zone 'UTC')::date::text",
+    "               coalesce(to_char(r_job.last_good at time zone 'UTC', 'YYYYMMDDHH24MISS'), 'never');",
+    "               clock_timestamp()::text;",
   ],
+  windowonly: [
+    '      public.silo_cron_next_turn(r_job.schedule, greatest(v_ref, r_job.updated_at))',
+    '      null::timestamptz',
+  ],
+  oldschedule: ['greatest(v_ref, r_job.updated_at))', 'v_ref)'],
+  noresolve: ["     and not (coalesce(n.event_key, '') = any (v_keys));", '     and false;'],
+  resolveall: ["     and not (coalesce(n.event_key, '') = any (v_keys));", '     ;'],
+  keepkey: ["event_key   = coalesce(n.event_key, '') || ':resolved:' || n.id::text", 'event_key   = n.event_key'],
+  showresolved: ['     and n.resolved_at is null;\n\nrevoke', ';\n\nrevoke'],
+  perworkspace: ['           and n.company_entity_id is distinct from r_adm.active_company_id;', '           and false;'],
+  leavedupes: ['        and (o.created_at, o.id) > (n.created_at, n.id));', '        and false);'],
+  prunelastgood: ['     and r.id is distinct from (', '     and r.id is not null and gen_random_uuid() is distinct from ('],
+  anddays: ['then v_in_dom and v_in_dow else v_in_dom or v_in_dow end', 'then v_in_dom and v_in_dow else v_in_dom and v_in_dow end'],
   nobackfill: [
     "           and r.status = 'succeeded'",
     "           and r.status = 'no such status'",
@@ -196,12 +214,16 @@ let recordSql = await readFile('supabase/migrations/20261214050000_cron_jobs_rec
 // is silently overwritten by this file and tests nothing. okanystatus is
 // applied to both for that reason.
 let timeoutSql = await readFile('supabase/migrations/20261214180000_cron_timeout_per_job.sql', 'utf8');
+// The LAST definition of the watchdog, so the one its mutations must bite.
+let alertSql = await readFile('supabase/migrations/20261222190417_cron_alerts_follow_the_schedule.sql', 'utf8');
 
 const WATCHDOG_MUTATIONS = new Set([
-  'skippedisdead', 'nonever', 'noprune', 'selfblind', 'selfjudge', 'flatprune',
+  'skippedisdead', 'nonever', 'noprune', 'selfblind', 'selfjudge', 'flatprune', 'datekey',
+  'windowonly', 'oldschedule', 'noresolve', 'resolveall', 'keepkey', 'showresolved', 'perworkspace', 'leavedupes',
+  'prunelastgood', 'anddays',
 ]);
 const RECORD_MUTATIONS = new Set([
-  'nowrap', 'wrapselfrecorder', 'sqlerrorisok', 'datekey', 'nobackfill',
+  'nowrap', 'wrapselfrecorder', 'sqlerrorisok', 'nobackfill',
 ]);
 const TIMEOUT_MUTATIONS = new Set(['notimeout', 'ignoretimeout', 'noclamp']);
 // Re-created by 20261214180000, so the mutation has to bite THAT file as well
@@ -230,12 +252,12 @@ for (const [name, [from]] of Object.entries(MUTATIONS)) {
     continue;
   }
   if (WATCHDOG_MUTATIONS.has(name)) {
-    // Aimed at the LAST definition of the watchdog, which since 20261214050000
+    // Aimed at the LAST definition of the watchdog, which since 20261222190417
     // is that file: a mutation that bit an earlier copy would be silently
     // overwritten by the later one and the guard it tests would go untested.
     assert.ok(
-      recordSql.includes(from),
-      `mutation ${name} no longer matches 20261214050000, the LAST definition of the watchdog: fix its pattern, or the guard it tests is untested`,
+      alertSql.includes(from),
+      `mutation ${name} no longer matches 20261222190417, the LAST definition of the watchdog: fix its pattern, or the guard it tests is untested`,
     );
     continue;
   }
@@ -245,7 +267,9 @@ for (const [name, [from]] of Object.entries(MUTATIONS)) {
   );
 }
 if (MUTATIONS[MUT]) {
-  if (WATCHDOG_MUTATIONS.has(MUT) || RECORD_MUTATIONS.has(MUT)) {
+  if (WATCHDOG_MUTATIONS.has(MUT)) {
+    alertSql = alertSql.replace(MUTATIONS[MUT][0], () => MUTATIONS[MUT][1]);
+  } else if (RECORD_MUTATIONS.has(MUT)) {
     recordSql = recordSql.replace(MUTATIONS[MUT][0], MUTATIONS[MUT][1]);
   } else if (TIMEOUT_MUTATIONS.has(MUT)) {
     timeoutSql = timeoutSql.replace(MUTATIONS[MUT][0], MUTATIONS[MUT][1]);
@@ -357,8 +381,17 @@ await db.exec(`
     severity text not null check (severity in ('info','warn','alert')),
     actor uuid, event_key text,
     created_at timestamptz not null default now(),
-    unique (target_user_id, event_key)
+    department text
   );
+  -- production's key: the workspace is part of it
+  create unique index silo_notifications_event_uq on public.silo_notifications
+    (company_entity_id, kind, coalesce(source_id, '00000000-0000-0000-0000-000000000000'::uuid),
+     coalesce(target_user_id, '00000000-0000-0000-0000-000000000000'::uuid), coalesce(event_key, ''));
+  create table public.silo_notification_reads (
+    notification_id uuid, user_id uuid, read_at timestamptz default now(), primary key (notification_id, user_id));
+  create schema if not exists auth;
+  create or replace function auth.uid() returns uuid language sql stable as
+    $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
   create or replace function public.silo_notify(
     p_company uuid, p_kind text, p_title text, p_url text default null,
     p_source_table text default null, p_source_id uuid default null,
@@ -371,7 +404,7 @@ await db.exec(`
     insert into public.silo_notifications
       (company_entity_id, kind, title, url, source_table, source_id, target_user_id, severity, actor, event_key)
     values (p_company, p_kind, p_title, p_url, p_source_table, p_source_id, p_target_user, p_severity, p_actor, p_event_key)
-    on conflict (target_user_id, event_key) do nothing
+    on conflict do nothing
     returning id into v_id;
     return v_id;
   end $$;
@@ -390,6 +423,7 @@ for (let pass = 0; pass < 2; pass += 1) {
   await db.exec(watchdogSql);
   await db.exec(recordSql);
   await db.exec(timeoutSql);
+  await db.exec(alertSql);
 }
 
 const one = async (sql, params = []) => (await db.query(sql, params)).rows[0];
@@ -514,7 +548,7 @@ await test('the watchdog tells every platform admin, once a day, and only about 
     insert into public.profiles (id, active_company_id) values ('${ADMIN}', '${CO}'), ('${ADMIN_B}', '${CO_B}')
       on conflict (id) do update set active_company_id = excluded.active_company_id;
     -- Every job looks alive except the one we are asking about.
-    update public.silo_cron_jobs set created_at = now();
+    update public.silo_cron_jobs set created_at = now(), updated_at = now() - interval '30 days';
   `);
 
   // A job that has not finished well inside its own limit.
@@ -526,13 +560,13 @@ await test('the watchdog tells every platform admin, once a day, and only about 
   // Its own row is old on purpose: the only thing that can keep this job off
   // the late list is that 'skipped' counts as alive.
   await db.exec(`
-    update public.silo_cron_jobs set created_at = now() - interval '2 days' where job_key = 'silo_integration_bootstrap';
+    update public.silo_cron_jobs set created_at = now() - interval '2 days', updated_at = now() - interval '30 days' where job_key = 'silo_integration_bootstrap';
     insert into public.silo_cron_runs (job_key, started_at, finished_at, outcome)
     values ('silo_integration_bootstrap', now() - interval '5 minutes', now() - interval '5 minutes', 'skipped');
   `);
   // ...and one whose only run failed, which is not alive.
   await db.exec(`
-    update public.silo_cron_jobs set created_at = now() - interval '10 days' where job_key = 'silo_on_deck_prepare';
+    update public.silo_cron_jobs set created_at = now() - interval '10 days', updated_at = now() - interval '30 days' where job_key = 'silo_on_deck_prepare';
     insert into public.silo_cron_runs (job_key, started_at, finished_at, outcome)
     values ('silo_on_deck_prepare', now() - interval '9 days', now() - interval '9 days', 'error');
   `);
@@ -562,8 +596,8 @@ await test('a job that has never run once is caught, not only one that stopped',
   await db.exec(`
     delete from public.silo_notifications;
     delete from public.silo_cron_runs;
-    update public.silo_cron_jobs set created_at = now();
-    update public.silo_cron_jobs set created_at = now() - interval '3 days' where job_key = 'silo_quickbooks_ledger_mirror';
+    update public.silo_cron_jobs set created_at = now(), updated_at = now() - interval '30 days';
+    update public.silo_cron_jobs set created_at = now() - interval '3 days', updated_at = now() - interval '30 days' where job_key = 'silo_quickbooks_ledger_mirror';
   `);
   const res = (await one('select public.silo_cron_watchdog() as r')).r;
   assert.deepEqual(res.late.map((x) => x.job_key), ['silo_quickbooks_ledger_mirror']);
@@ -574,7 +608,7 @@ await test('a job that has never run once is caught, not only one that stopped',
 await test('the run log keeps whatever the widest window needs, and prunes past that', async () => {
   await db.exec(`
     delete from public.silo_cron_runs;
-    update public.silo_cron_jobs set created_at = now();
+    update public.silo_cron_jobs set created_at = now(), updated_at = now() - interval '30 days';
     insert into public.silo_cron_runs (job_key, started_at, finished_at, outcome)
     values ('silo_affiliate_autopay', now() - interval '50 days', now() - interval '50 days', 'ok'),
            ('silo_affiliate_autopay', now() - interval '31 days', now() - interval '31 days', 'ok'),
@@ -600,7 +634,7 @@ await test('a monthly job silent for 31 days is not late, and its run row is sti
   await db.exec(`
     delete from public.silo_notifications;
     delete from public.silo_cron_runs;
-    update public.silo_cron_jobs set created_at = now();
+    update public.silo_cron_jobs set created_at = now(), updated_at = now() - interval '30 days';
     insert into public.silo_cron_runs (job_key, started_at, finished_at, outcome)
     values ('silo_forecast_candidate_run', now() - interval '31 days', now() - interval '31 days', 'ok');
   `);
@@ -636,7 +670,7 @@ await test('the watchdog never reports itself as the silent job', async () => {
     -- Every job defined three hours ago and none has ever run: exactly the
     -- state production was in at 02:07 UTC on 2026-12-05, when the watchdog's
     -- own overdue window (180 minutes) had just passed.
-    update public.silo_cron_jobs set created_at = now() - interval '181 minutes';
+    update public.silo_cron_jobs set created_at = now() - interval '181 minutes', updated_at = now() - interval '30 days';
   `);
   const res = (await one('select public.silo_cron_watchdog() as r')).r;
   assert.equal(res.late.some((x) => x.job_key === 'silo_cron_watchdog'), false,
@@ -696,7 +730,7 @@ await test("a SQL job that fails is recorded with its sqlstate, and the tick sti
       language plpgsql as $fn$ begin raise exception 'no' using errcode = '22012'; end $fn$;
   `);
   await db.query(
-    "select public.silo_cron_define('test_bad_job', 'A job whose SQL raises', '0 4 * * *', 'select public.test_explode();', 60)",
+    "select public.silo_cron_define('test_bad_job', 'A job whose SQL raises', '*/5 * * * *', 'select public.test_explode();', 60)",
   );
   const entry = await one("select command from cron.job where jobname = 'test_bad_job'");
 
@@ -713,8 +747,8 @@ await test("a SQL job that fails is recorded with its sqlstate, and the tick sti
   // An error is not a good run, so the job is late once its window passes --
   // which is the behaviour a false alarm had been drowning.
   await db.exec("update public.silo_cron_runs set started_at = now() - interval '3 hours', finished_at = now() - interval '3 hours' where job_key = 'test_bad_job'");
-  await db.exec("update public.silo_cron_jobs set created_at = now() where job_key <> 'test_bad_job'");
-  await db.exec("update public.silo_cron_jobs set created_at = now() - interval '3 hours' where job_key = 'test_bad_job'");
+  await db.exec("update public.silo_cron_jobs set created_at = now(), updated_at = now() - interval '30 days' where job_key <> 'test_bad_job'");
+  await db.exec("update public.silo_cron_jobs set created_at = now() - interval '3 hours', updated_at = now() - interval '30 days' where job_key = 'test_bad_job'");
   const res = (await one('select public.silo_cron_watchdog() as r')).r;
   assert.ok(res.late.some((x) => x.job_key === 'test_bad_job'));
   await db.exec("delete from public.silo_cron_jobs where job_key in ('test_bad_job', 'test_sql_job')");
@@ -751,8 +785,8 @@ await test('one ongoing failure is one bell item, however long it lasts', async 
   await db.exec(`
     delete from public.silo_notifications;
     delete from public.silo_cron_runs;
-    update public.silo_cron_jobs set created_at = now();
-    update public.silo_cron_jobs set created_at = now() - interval '10 days' where job_key = 'silo_klaviyo_sync';
+    update public.silo_cron_jobs set created_at = now(), updated_at = now() - interval '30 days';
+    update public.silo_cron_jobs set created_at = now() - interval '10 days', updated_at = now() - interval '30 days' where job_key = 'silo_klaviyo_sync';
     insert into public.silo_cron_runs (job_key, started_at, finished_at, outcome)
     values ('silo_klaviyo_sync', now() - interval '6 days', now() - interval '6 days', 'ok');
   `);
@@ -776,6 +810,9 @@ await test('one ongoing failure is one bell item, however long it lasts', async 
   `);
   await db.query('select public.silo_cron_watchdog()');
   assert.equal(await count(), 4, 'a fresh stall after a recovery is news again');
+  assert.equal(
+    (await one("select count(*)::int as n from public.silo_notifications_v where title like '%silo_klaviyo_sync%'")).n, 2,
+    'and the alert about the first stall has left the bell');
 });
 
 // ── M ───────────────────────────────────────────────────────────────────────
@@ -784,7 +821,7 @@ await test('a job that was working all along is given the run pg_cron recorded',
     delete from public.silo_notifications;
     delete from public.silo_cron_runs;
     delete from cron.job_run_details;
-    update public.silo_cron_jobs set created_at = now() - interval '10 days';
+    update public.silo_cron_jobs set created_at = now() - interval '10 days', updated_at = now() - interval '30 days';
     insert into cron.job_run_details (jobid, status, start_time, end_time)
     select c.jobid, 'succeeded', now() - interval '19 hours', now() - interval '19 hours'
       from cron.job c where c.jobname = 'product_cost_cache_refresh';
@@ -792,11 +829,15 @@ await test('a job that was working all along is given the run pg_cron recorded',
 
   // Re-applying the migration is what apply_all_post_merge does anyway.
   await db.exec(recordSql);
+  await db.exec(alertSql); // still the last definition
 
   const run = await one("select outcome, detail, finished_at from public.silo_cron_runs where job_key = 'product_cost_cache_refresh'");
   assert.ok(run, "pg_cron's record of a successful tick must become the run row that was never written");
   assert.equal(run.outcome, 'ok');
   assert.equal(run.detail.backfilled, true);
+
+  // Defining a job restarts its clock, so put both back to ten days old.
+  await db.exec("update public.silo_cron_jobs set updated_at = now() - interval '10 days'");
 
   // ...so the job is not reported one last time for six days of work it did.
   const res = (await one('select public.silo_cron_watchdog() as r')).r;
@@ -807,10 +848,148 @@ await test('a job that was working all along is given the run pg_cron recorded',
 
   // Idempotent: a second apply adds nothing.
   await db.exec(recordSql);
+  await db.exec(alertSql);
   assert.equal(
     (await one("select count(*)::int as n from public.silo_cron_runs where job_key = 'product_cost_cache_refresh' and (detail->>'backfilled')::boolean")).n,
     1,
   );
+});
+
+// ── N: the schedule itself ───────────────────────────────────────────────────
+await test('the next turn is read from the schedule the way pg_cron reads it', async () => {
+  // 2026-12-22 is a Tuesday.
+  const cases = [
+    ['0 10 * * 0', '2026-12-22T01:10:02Z', '2026-12-27T10:00:00Z'],
+    ['0 10 * * 7', '2026-12-22T01:10:02Z', '2026-12-27T10:00:00Z'],
+    ['0 10 * * sun', '2026-12-27T10:00:00Z', '2027-01-03T10:00:00Z'],
+    ['0 13 3 * *', '2026-12-05T19:00:00Z', '2027-01-03T13:00:00Z'],
+    ['35 1,7,13,19 * * *', '2026-12-22T13:35:00Z', '2026-12-22T19:35:00Z'],
+    ['25 */2 * * *', '2026-12-22T23:00:00Z', '2026-12-23T00:25:00Z'],
+    ['3-59/15 * * * *', '2026-12-22T18:49:00Z', '2026-12-22T19:03:00Z'],
+    ['*/5 * * * *', '2026-12-22T18:35:00.045Z', '2026-12-22T18:40:00Z'],
+    ['0 0 13 * 5', '2026-12-22T00:00:00Z', '2026-12-25T00:00:00Z'],
+    ['0 0 $ * *', '2027-02-01T00:00:00Z', '2027-02-28T00:00:00Z'],
+    ['0 0 29 feb *', '2026-12-22T00:00:00Z', '2028-02-29T00:00:00Z'],
+    ['30 seconds', '2026-12-22T00:00:00Z', '2026-12-22T00:00:30Z'],
+    ['@weekly', '2026-12-22T00:00:00Z', '2026-12-27T00:00:00Z'],
+    ['not a schedule', '2026-12-22T00:00:00Z', null],
+    ['61 * * * *', '2026-12-22T00:00:00Z', null],
+    ['0 0 31 2 *', '2026-12-22T00:00:00Z', null],
+  ];
+  for (const [schedule, after, want] of cases) {
+    const { t } = await one('select public.silo_cron_next_turn($1, $2::timestamptz) as t', [schedule, after]);
+    assert.equal(t ? new Date(t).toISOString() : null, want ? new Date(want).toISOString() : null, `${schedule} after ${after}`);
+  }
+  for (const j of await all('select job_key, schedule from public.silo_cron_jobs')) {
+    const { t } = await one('select public.silo_cron_next_turn($1, now()) as t', [j.schedule]);
+    assert.ok(t, `${j.job_key}: ${j.schedule} must be readable`);
+  }
+});
+
+// A weekly schedule whose last turn was `hours` ago, on whatever day this runs.
+const weeklyTurn = async (hours) => (await one(
+  `select extract(minute from t)::int || ' ' || extract(hour from t)::int || ' * * ' || extract(dow from t)::int as s
+     from (select (now() - make_interval(hours => $1)) at time zone 'GMT' as t) x`, [hours])).s;
+const onlyJob = async (hours) => {
+  await db.exec(`
+    delete from public.silo_notifications;
+    delete from public.silo_cron_runs;
+    update public.silo_cron_jobs set created_at = now(), updated_at = now();
+  `);
+  await db.query("select public.silo_cron_define('test_weekly', 'Weekly', $1, 'select 1;', 180)", [await weeklyTurn(hours)]);
+};
+const isLate = async () => (await one('select public.silo_cron_watchdog() as r')).r.late.some((x) => x.job_key === 'test_weekly');
+const age = (what) => db.exec(`update public.silo_cron_jobs set ${what} where job_key = 'test_weekly'`);
+const ran = (ago) => db.query(
+  "insert into public.silo_cron_runs (job_key, started_at, finished_at, outcome) values ('test_weekly', now() - $1::interval, now() - $1::interval, 'ok')", [ago]);
+
+// ── O ───────────────────────────────────────────────────────────────────────
+await test('a job is late only once it has missed a turn of its own schedule', async () => {
+  // Last turn five days ago, added yesterday: nothing has been missed.
+  await onlyJob(120);
+  await age("created_at = now() - interval '1 day', updated_at = now() - interval '1 day'");
+  assert.equal(await isLate(), false, 'a weekly job is not stopped before its first turn');
+
+  // It ran on that turn. The 180 minute window passed days ago.
+  await ran('119 hours 55 minutes');
+  await age("created_at = now() - interval '20 days', updated_at = now() - interval '20 days'");
+  assert.equal(await isLate(), false, 'nor after every good run');
+
+  // A turn five hours ago that it did not take.
+  await onlyJob(5);
+  await ran('7 days');
+  await age("created_at = now() - interval '20 days', updated_at = now() - interval '20 days'");
+  assert.equal(await isLate(), true, 'a missed weekly turn is late the same day');
+
+  // Same facts, but that schedule was only set an hour ago.
+  await age("updated_at = now() - interval '1 hour'");
+  assert.equal(await isLate(), false, 'a new schedule is not judged by turns it never had');
+
+  // A schedule nobody can read still has its window.
+  await age("schedule = 'nonsense'");
+  assert.equal(await isLate(), true, 'an unreadable schedule must not go unwatched');
+});
+
+// ── P ───────────────────────────────────────────────────────────────────────
+await test('an alert leaves the bell when it stops being true, and can come back', async () => {
+  await onlyJob(5);
+  await age("created_at = now() - interval '20 days', updated_at = now() - interval '20 days'");
+  const shown = async () => (await one("select count(*)::int as n from public.silo_notifications_v where title like '%test_weekly%'")).n;
+
+  assert.equal(await isLate(), true);
+  assert.equal(await shown(), 2);
+  assert.equal(await isLate(), true);
+  assert.equal(await shown(), 2, 'it stays while the job is still broken');
+
+  // The false alarm: the job never ran, so its key is still "never".
+  await age('updated_at = now()');
+  assert.equal(await isLate(), false);
+  assert.equal(await shown(), 0, 'gone from the bell');
+  assert.equal((await one("select count(*)::int as n from public.silo_notifications where resolved_at is not null")).n, 2, 'and kept as a record');
+
+  await age("updated_at = now() - interval '20 days'");
+  assert.equal(await isLate(), true);
+  assert.equal(await shown(), 2, 'the cleared alert must not silence a real one with the same key');
+
+  // Other kinds are never touched, and an alert for a deleted job goes.
+  await db.exec(`insert into public.silo_notifications (company_entity_id, kind, title, severity, target_user_id, event_key)
+    values ('${CO}', 'task.assigned', 'A task', 'info', '${ADMIN}', '1')`);
+  await db.exec("delete from public.silo_cron_jobs where job_key = 'test_weekly'");
+  await db.query('select public.silo_cron_watchdog()');
+  assert.equal(await shown(), 0);
+  assert.equal((await one("select count(*)::int as n from public.silo_notifications_v where kind = 'task.assigned'")).n, 1);
+});
+
+// ── Q ───────────────────────────────────────────────────────────────────────
+await test('switching workspace moves the alert instead of repeating it', async () => {
+  await onlyJob(5);
+  await age("created_at = now() - interval '20 days', updated_at = now() - interval '20 days'");
+  await isLate();
+  await db.exec(`update public.profiles set active_company_id = '${CO_B}' where id = '${ADMIN}'`);
+  await isLate();
+  const rows = await all(`select company_entity_id from public.silo_notifications where target_user_id = '${ADMIN}'`);
+  assert.deepEqual(rows.map((r) => r.company_entity_id), [CO_B]);
+
+  // Production already holds the same stall in two workspaces for one person.
+  // Moving both into one would break the unique key and stop the watchdog.
+  await db.exec(`insert into public.silo_notifications (company_entity_id, kind, title, severity, target_user_id, event_key, created_at)
+    select '${CO}', kind, title, severity, target_user_id, event_key, created_at - interval '1 hour'
+      from public.silo_notifications where target_user_id = '${ADMIN}'`);
+  await db.exec(alertSql);
+  assert.equal(await isLate(), true);
+  assert.equal((await one(`select count(*)::int as n from public.silo_notifications_v where target_user_id = '${ADMIN}'`)).n, 1);
+  await db.exec(`update public.profiles set active_company_id = '${CO}' where id = '${ADMIN}'`);
+});
+
+// ── R ───────────────────────────────────────────────────────────────────────
+await test('the last good run of a rare job outlives the prune', async () => {
+  await onlyJob(5);
+  await ran('60 days');
+  await ran('90 days');
+  await isLate();
+  const kept = await all("select round(extract(epoch from now() - started_at) / 86400)::int as d from public.silo_cron_runs where job_key = 'test_weekly'");
+  assert.deepEqual(kept.map((r) => r.d), [60]);
+  await db.exec("delete from public.silo_cron_jobs where job_key = 'test_weekly'");
 });
 
 // ── H ───────────────────────────────────────────────────────────────────────
@@ -827,6 +1006,8 @@ await test('nothing this adds is callable from a browser role', async () => {
     // Executes its argument as the definer. Only pg_cron, which already ran
     // that same SQL as the same role, may reach it.
     'silo_cron_run_sql(text, text)',
+    'silo_cron_field(text, integer, integer, text[])',
+    'silo_cron_next_turn(text, timestamptz)',
   ];
   for (const sig of fns) {
     for (const role of ['anon', 'authenticated']) {
