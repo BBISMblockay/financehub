@@ -381,6 +381,9 @@ on:
       - 'scripts/tests/bank-balances-view-database.test.mjs'
       - 'supabase/migrations/20261222090000_bank_balances_view.sql'
       - 'supabase/verify_v2_schema.d/bank_account_balances_v.sql'
+      - 'scripts/tests/data-connections-view-database.test.mjs'
+      - 'supabase/migrations/20261222190000_data_connections_view.sql'
+      - 'supabase/verify_v2_schema.d/data_connections_v.sql'
       - 'scripts/tests/silo-build-runner.test.mjs'
       - 'scripts/tests/silo-build-core.test.mjs'
       - 'supabase/functions/silo-build-run/**'
@@ -3530,6 +3533,18 @@ jobs:
           for mutation in definer leakcursor nocatalog cardiscash disconnectediscash mixcurrency; do
             if BANK_BALANCES_MUTATION="$mutation" node scripts/tests/bank-balances-view-database.test.mjs; then
               echo "::error::$mutation did not fail the bank balances view suite"
+              exit 1
+            fi
+            echo "$mutation failed the suite, as it must"
+          done
+      # Data connections view (20261222190000): invoker, no tokens or secrets,
+      # in the chat catalog, a broken source never reads as connected.
+      - name: Execute data connections view regressions
+        run: |
+          node scripts/tests/data-connections-view-database.test.mjs
+          for mutation in definer leaktoken nocatalog disconnectedok scopesok expiredok; do
+            if DATA_CONNECTIONS_MUTATION="$mutation" node scripts/tests/data-connections-view-database.test.mjs; then
+              echo "::error::$mutation did not fail the data connections view suite"
               exit 1
             fi
             echo "$mutation failed the suite, as it must"
