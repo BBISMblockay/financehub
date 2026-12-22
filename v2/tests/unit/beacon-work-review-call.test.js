@@ -134,3 +134,13 @@ test('the value the person asked for survives the record pick', async () => {
   await tick(); await tick();
   assert.deepEqual(calls[0][1].p_args, { p_payment_request_id: PR, p_reviewed_amount_due: '125', p_amount_due: '200' });
 });
+
+test('a refused function call shows the server\'s reason, not the client library\'s', async () => {
+  const { edgeRefusal } = await import('../../beacon-work-review.mjs');
+  const res = { clone() { return this; }, json: async () => ({ error: 'Request is not marked paid yet' }) };
+  assert.equal(await edgeRefusal({ data: null, error: { message: 'Edge Function returned a non-2xx status code', context: res } }), 'Request is not marked paid yet');
+  assert.equal(await edgeRefusal({ data: { error: 'No requester email on file' }, error: null }), 'No requester email on file');
+  const bad = { json: async () => { throw new Error('html'); } };
+  const fallback = await edgeRefusal({ data: null, error: { message: 'Edge Function returned a non-2xx status code', context: bad } });
+  assert.ok(!/non-2xx/.test(fallback), 'never the library text');
+});

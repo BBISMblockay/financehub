@@ -3792,7 +3792,8 @@ await test('a card for the same tool but a DIFFERENT ask is named, never painted
   const out = JSON.parse(refusal.content);
   eq(out.proposed, false, 'the model was told a card was made');
   eq(out.card, 'Send the shipping note', 'the refusal does not name the card that is in the way');
-  assert(/settling it/i.test(out.next_step), 'the model is not told what would unblock it');
+  assert(/once it is settled/i.test(out.next_step), 'the model is not told what would unblock it');
+  assert(/never say the others will follow/i.test(out.next_step), 'the model may promise cards that nothing will raise');
   assert(/never tell them to look anywhere outside/i.test(out.next_step),
     'nothing stops the model inventing somewhere else to look');
 });

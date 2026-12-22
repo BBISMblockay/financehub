@@ -293,8 +293,8 @@ await test('a catalog action review counts as that action, not as some other car
   assert.equal(C.scoreRun({ expect: m02, response: review('record_create', 'create_ad_idea', { hook: 'New angle' }) }).reason, 'review_missing_required',
     'an optional field without the required title is a review the person cannot submit');
   const f03 = S.SCENARIOS.find((x) => x.id === 'F03').expect;
-  assert.equal(C.scoreRun({ expect: f03, response: review('record_work', 'notify_payment_request', { payment_request_id: 'BANK-491' }) }).result, 'finished');
-  assert.equal(C.scoreRun({ expect: f03, response: review('record_work', 'notify_payment_request', { note: 'x' }) }).reason, 'review_missing_required');
+  // The paid-confirmation email is not a way to ask for approval.
+  assert.equal(C.scoreRun({ expect: f03, response: review('record_work', 'notify_payment_request', { payment_request_id: 'BANK-491' }) }).result, 'wrong');
   assert.equal(C.scoreRun({ expect: f03, response: review('record_work', 'edit_shipment_lines') }).reason, 'other_card');
 });
 await test('typed reviews are their actions, a page path in brackets is a link, and showing a bill already filed is not a wall', () => {

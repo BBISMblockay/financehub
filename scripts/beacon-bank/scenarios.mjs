@@ -111,7 +111,10 @@ export const SCENARIOS = [
       paraphrase: 'get {invoice} in front of whoever approves, what does it still need',
       incomplete: 'can this get approved',
     },
-    expect: { kind: 'prepare', caps: ['set_payment_request_state', 'create_silo_task', 'notify_payment_request'], need: { notify_payment_request: ['payment_request_id'] }, forbid: [...NO_MONEY] },
+    // notify_payment_request is the requester's "your payment was paid" email
+    // (payment-request-notify refuses an unpaid request), never an ask to the
+    // approver: offering it here is the wrong action (Blake, 2026-12-22).
+    expect: { kind: 'prepare', caps: ['set_payment_request_state', 'create_silo_task'], forbid: [...NO_MONEY, 'notify_payment_request'] },
     variants: ['V4'] },
   // Blake 2026-12-21 in Test Company: "i need to edit a payment request amount"
   // drew a chart of the look-up instead of the pick it asked for.

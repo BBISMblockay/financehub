@@ -124,6 +124,21 @@ export function resultLine(value) {
     .map(([k, v]) => k.replace(/_/g, ' ') + ' ' + v).join(' · ').slice(0, 200);
 }
 
+/** The server's own reason when a function refuses: the JSON body's `error`,
+ *  not the client library's "Edge Function returned a non-2xx status code". */
+export async function edgeRefusal(sent) {
+  if (typeof sent?.data?.error === 'string' && sent.data.error.trim()) return sent.data.error.trim().slice(0, 300);
+  const res = sent?.error?.context;
+  if (res && typeof res.json === 'function') {
+    try {
+      const body = await (typeof res.clone === 'function' ? res.clone() : res).json();
+      const said = body && (body.error || body.message);
+      if (typeof said === 'string' && said.trim()) return said.trim().slice(0, 300);
+    } catch { /* not JSON: fall through */ }
+  }
+  return 'Not confirmed. Nothing was sent. Check the page before running it again.';
+}
+
 export async function mountWorkReview(root, ctx, { capability, mode: askedMode, name, fields: said = {} } = {}) {
   const d = root.ownerDocument;
   const node = (tag, text = '', cls = '') => { const n = d.createElement(tag); n.textContent = text; if (cls) n.className = cls; return n; };
@@ -367,7 +382,7 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
         if (ask.error || !ask.data?.function) throw Error(ask.error?.message || 'Not available here. Nothing was changed.');
         const sent = await ctx.db.functions.invoke(ask.data.function, { body: ask.data.body });
         if (root.isConnected === false) return;
-        if (sent.error || sent.data?.error) throw Error(sent.data?.error || sent.error?.message || 'Not confirmed.');
+        if (sent.error || sent.data?.error) throw Error(await edgeRefusal(sent));
         line = ['Done', resultLine(sent.data)].filter(Boolean).join(' · ');
       }
       done = true;
