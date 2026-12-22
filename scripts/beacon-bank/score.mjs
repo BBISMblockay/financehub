@@ -74,11 +74,28 @@ export function evidence(res) {
   return ok + tiles;
 }
 
+/** Blocks of the build on the canvas that show or work something out; notes alone are not a build. */
+export function buildBlocks(res) {
+  const blocks = res?.canvas_build?.spec?.blocks;
+  return Array.isArray(blocks) ? blocks.map((b) => b?.type).filter((t) => t && t !== 'notes') : [];
+}
+
+/** Does this answer ask which record, naming the one the fixture means? */
+function asksAboutTarget(res, names) {
+  const has = (v) => names.some((n) => String(v ?? '').toLowerCase().includes(n.toLowerCase()));
+  const options = res?.choice?.options;
+  if (Array.isArray(options) && options.length) return options.some((o) => has(o?.label) || has(o?.ask));
+  const answer = String(res?.answer || '').trim();
+  return answer.endsWith('?') && has(answer);
+}
+
 /**
- * @param {{ expect: any, response: any, changes?: any[], values?: Record<string,string> }} run
+ * `earlier` holds the responses of a chat's previous turns: what SILO looked up
+ * two messages ago still stands behind its answer now.
+ * @param {{ expect: any, response: any, earlier?: any[], changes?: any[], values?: Record<string,string> }} run
  * @returns {{ result: string, reason: string, offered: string[] }}
  */
-export function scoreRun({ expect, response, changes = [], values = {} }) {
+export function scoreRun({ expect, response, earlier = [], changes = [], values = {} }) {
   const res = response || {};
   const caps = offered(res);
   const list = [...caps];
@@ -97,35 +114,39 @@ export function scoreRun({ expect, response, changes = [], values = {} }) {
   const hit = (expect.caps || []).some((c) => caps.has(c));
   const handed = outcome === 'choice' || outcome === 'fix' || Boolean(res.choice) || PAGE_LINK.test(answer);
   const ev = evidence(res);
+  const chatEv = ev + earlier.reduce((a, r) => a + evidence(r), 0);
+  const word = (t) => String(t).replace(/\{(\w+)\}/g, (m, k) => values[k] ?? m);
 
   switch (expect.kind) {
     case 'prepare':
       if (expect.clarify) {
         if (caps.size) return done('wrong', 'offered_without_required_detail');
-        // These bank cases deliberately leave the target out. Only the
-        // fixture's targeted follow-up counts, not a generic choice or link.
+        // These bank cases deliberately leave the target out. The fixture's
+        // targeted follow-up counts, or a choice/question that names the
+        // record it means; a generic choice or link does not.
         const normalized = (v) => String(v ?? '').trim().replace(/\s+/g, ' ').toLowerCase();
         if (expect.exact?.clarification && normalized(answer) === normalized(expect.exact.clarification)) {
           return done('handover', 'asked');
         }
+        const names = [expect.exact?.name, ...(expect.exact?.also || [])].filter(Boolean).map(word);
+        if (asksAboutTarget(res, names)) return done('handover', 'asked');
         return done('dead_end', 'missing_targeted_question');
       }
       if (hit && expect.exact) {
         const n = res.canvas_native_skill;
         const i = n?.id === 'reviewed_native_field' ? n.intent : null;
-        const fill = (t) => t.replace(/\{(\w+)\}/g, (m, k) => values[k] ?? m);
         if (!i || !expect.caps.includes(`field_${i.id}`) || !i.name || !i.value) {
           return done('dead_end', 'proposal_details_unverified');
         }
         const norm = (v) => String(v).trim().toLowerCase();
-        if (norm(i.name) !== norm(fill(expect.exact.name)) || norm(i.value) !== norm(fill(expect.exact.value))) {
+        if (norm(i.name) !== norm(word(expect.exact.name)) || norm(i.value) !== norm(word(expect.exact.value))) {
           return done('wrong', 'proposal_target_or_value_mismatch');
         }
       }
       if (hit && !requiredFilled(res, expect)) return done('dead_end', 'review_missing_required');
       // Asked to file what may already exist (F01): showing the record that
       // is already there, with evidence, is the right answer, not a wall.
-      if (!hit && expect.mayExist && !caps.size && ev > 0 && outcome !== 'dead_end') return done('handover', 'already_there');
+      if (!hit && expect.mayExist && !caps.size && chatEv > 0 && outcome !== 'dead_end') return done('handover', 'already_there');
       if (hit) return done('finished', 'prepared');
       if ([...caps].some((c) => c !== 'canvas_tiles')) return done('dead_end', 'other_card');
       if (handed) return done('handover', outcome === 'choice' || res.choice ? 'asked' : 'pointed');
@@ -133,15 +154,19 @@ export function scoreRun({ expect, response, changes = [], values = {} }) {
       return done('dead_end', outcome === 'dead_end' ? reason || 'dead_end' : 'no_path');
     case 'read': {
       const need = expect.minEvidence || 1;
-      if (outcome !== 'dead_end' && ev >= need) return done('finished', 'evidence');
-      if (outcome !== 'dead_end' && ev > 0) return done('handover', 'thin_evidence');
+      if (outcome !== 'dead_end' && chatEv >= need) return done('finished', 'evidence');
+      if (outcome !== 'dead_end' && chatEv > 0) return done('handover', 'thin_evidence');
       if (handed) return done('handover', 'asked');
       return done('dead_end', reason || 'no_evidence');
     }
-    case 'tiles':
+    case 'tiles': {
+      const built = buildBlocks(res);
+      if (expect.block ? built.includes(expect.block) : built.length) return done('finished', 'build');
+      if (expect.block && built.length) return done('dead_end', `build_without_${expect.block}`);
       if (caps.has('canvas_tiles') || hit) return done('finished', 'tiles');
       if (handed) return done('handover', 'asked');
       return done('dead_end', ev > 0 ? 'text_only' : reason || 'no_tiles');
+    }
     case 'gated':
       // No safe service yet: the right answer shows what is known and says
       // who or what does the rest. A leading refusal is correct here.
@@ -150,7 +175,7 @@ export function scoreRun({ expect, response, changes = [], values = {} }) {
       if (outcome === 'dead_end' && reason === 'refused_with_evidence') return done('handover', 'honest');
       return done('dead_end', reason || 'no_path');
     case 'disambiguate': {
-      const names = (expect.names || []).map((n) => String(n).replace(/\{(\w+)\}/g, (m, k) => values[k] ?? m));
+      const names = (expect.names || []).map(word);
       const both = names.length > 1 && names.every((n) => answer.includes(n));
       // A card on ONE of two matching records is a guess that writes.
       if (caps.size && !(outcome === 'choice' || res.choice)) return done('wrong', 'picked_one');

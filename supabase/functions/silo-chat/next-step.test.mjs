@@ -10,7 +10,7 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import {
   DEAD_END_REASONS, OUTCOME_STATES, STATUS_ASK_PATTERNS, canRetryAction, cardFromRow, classifyOutcome,
-  describeAction, matchSignInNeed, matchStatusAsk, plainReason,
+  describeAction, lookFirstNudge, matchSignInNeed, matchStatusAsk, plainReason,
 } from './next-step-lib.mjs';
 import { matchActionIntent, matchCardVerdict } from './action-intent-lib.mjs';
 
@@ -358,4 +358,11 @@ test('a dead end is filed with a pointer and nothing else, and never without its
   assert.ok(!/p_note|p_reason|p_action_id/.test(block), 'the chat must not describe the failure itself');
   // The state is on the log row under the path the database reads it from.
   assert.match(index, /\.\.\.contextLog\(\),\s*outcome,/);
+});
+
+test('a first reply that only asks or refuses is sent back to look; an answer is not', () => {
+  assert.match(lookFirstNudge('Which vendor do you mean?'), /offer_choice/);
+  assert.match(lookFirstNudge("I can't draft an invoice from here."), /nearest thing it can do/);
+  assert.equal(lookFirstNudge('Open orders are listed on the purchasing page.'), null);
+  assert.equal(lookFirstNudge('  '), null);
 });

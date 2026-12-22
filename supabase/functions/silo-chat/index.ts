@@ -227,7 +227,7 @@ import {
 } from './connections-lib.mjs';
 import { ACTION_INTENT_EXAMPLES, matchActionIntent, matchNativeTask, matchCardVerdict } from './action-intent-lib.mjs';
 import {
-  STATUS_WINDOW_MS, canRetryAction, cardFromRow, classifyOutcome, describeAction, matchSignInNeed, matchStatusAsk,
+  STATUS_WINDOW_MS, canRetryAction, cardFromRow, classifyOutcome, describeAction, lookFirstNudge, matchSignInNeed, matchStatusAsk,
 } from './next-step-lib.mjs';
 import { buildActionsSection, buildOperationsSection, RECENT_ACTION_HOURS, RECENT_ACTION_LIMIT } from './actions-prompt-lib.mjs';
 import { buildNativeCapabilitySection } from '../_shared/native-capability-catalog.mjs';
@@ -2331,6 +2331,11 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // does not take) is sent back with what to fix, twice at most. Until
     // 2026-12-19 the first miss ended it: "the review card didn't open".
     let nativeSkillTries = 0;
+    let lookFirstUsed = false;
+    // A build refused this many times is not going to be made by asking again:
+    // one what-if ran 25 rounds (2026-12-22) before the clock stopped it.
+    const BUILD_TRIES_MAX = 4;
+    let buildTries = 0;
     // Each review call and what came of it (skill, keys sent, what was left
     // out or why it was turned down): never values, only names. Bank run 5
     // could not tell why "the review card didn't open"; this record can.
@@ -2442,6 +2447,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // The build this answer made (compose_silo_build) and the connected reads
     // it may stand on (C1, C2…), in the order they ran.
     let canvasBuild: ReturnType<typeof cleanBuild> = null;
+    // Blocks the kept build was asked for and does not have; the answer names them.
+    let buildLeftOut: Array<{ title: string; type: string; why: string }> = [];
     const appReads: Array<{ id: string; connection: string; tool: string; arguments: Record<string, unknown>; structured: unknown }> = [];
     // What the connected apps did for this request: how many reads came back,
     // how many did not, and the last one that did not. It is what tells an
@@ -2501,6 +2508,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       relations_found_mid_request: relationsFound,
       find_calls_used: findCallsUsed,
       native_skill_calls: nativeSkillLog,
+      look_first_nudge: lookFirstUsed,
+      build_tries_refused: buildTries,
       correction_round_granted: correctionRoundGranted,
       // The inputs to that decision, so a refusal is diagnosable from the record
       // rather than being indistinguishable from "no correctable error".
@@ -2536,7 +2545,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // the steps travel beside it. Stripped even where the buttons are off,
       // so a stray block is never shown as text.
       rawText = gmailCheckedAnswer(rawText, gmailReadIntent, gmailReadPlan);
-      if (trackerRequest) rawText = buildResultText(canvasBuild, buildContext);
+      if (trackerRequest) rawText = buildResultText(canvasBuild, buildContext, buildLeftOut);
       const { text: stepped, steps: nextSteps } = takeNextSteps(rawText, { allow: nextStepsOn });
       const text = scrubInternalNames(stepped, [
         BEACON_SKILL_TOOL, ...requestTools.map((t) => String(t.name ?? '')),
@@ -3145,6 +3154,16 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         // Treating any non-empty text as "done" shipped that fragment to
         // the user as if it were complete. Never accept a cut-off response
         // as final, even a long one; ask it to finish instead.
+        // The first reply of a chat that only asked or refused, with nothing
+        // looked up: send it back once to look (lookFirstNudge).
+        const nudge = nativeSkillOffer && round === 0 && !lookFirstUsed && history.length === 1
+          && data.stop_reason !== 'max_tokens' ? lookFirstNudge(text) : null;
+        if (nudge) {
+          lookFirstUsed = true;
+          pushReplayableTurn(blocks);
+          messages.push({ role: 'user', content: nudge });
+          continue;
+        }
         if (text && data.stop_reason !== 'max_tokens') {
           return await finishWithAnswer((answerSoFar + rawText).trim(), { toolRounds: round + 1 });
         }
@@ -3247,18 +3266,25 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           continue;
         }
         if (use.name === BUILD_TOOL.name && (trackerRequest || tilesOffered)) {
-          let cleaned = cleanBuild(use.input, { queryLog, queriesRun, appReads, context: buildContext, skills: buildSkills });
+          const leftOut: Array<{ title: string; type: string; why: string }> = [];
+          let cleaned = cleanBuild(use.input, { queryLog, queriesRun, appReads, context: buildContext, skills: buildSkills, leftOut: leftOut as never[] });
           // The route decided the kind (tech pack, plan, what-if…), not the model;
           // a what-if build without its calculation is no what-if at all.
           if (cleaned && trackerRequest && ARTIFACT_KINDS.includes(artifactKind as string)) cleaned = { ...cleaned, spec: { ...cleaned.spec, kind: artifactKind as string } };
           if (cleaned && artifactKind === 'what_if' && !cleaned.spec.blocks.some((b: { type: string }) => b.type === 'what_if')) cleaned = null;
-          if (cleaned) canvasBuild = cleaned;
-          if (trackerRequest && canvasBuild) {
-            return await finishWithAnswer(buildResultText(canvasBuild, buildContext), { toolRounds: round + 1 });
+          if (cleaned) { canvasBuild = cleaned; buildLeftOut = leftOut; }
+          if (!cleaned || leftOut.length) buildTries++;
+          // Everything asked for is there, or fixing what is missing was tried once.
+          if (trackerRequest && canvasBuild && (cleaned ? !leftOut.length || buildTries >= 2 : buildTries >= BUILD_TRIES_MAX)) {
+            return await finishWithAnswer(buildResultText(canvasBuild, buildContext, buildLeftOut), { toolRounds: round + 1 });
+          }
+          if (!cleaned && buildTries >= BUILD_TRIES_MAX && trackerRequest) {
+            return await finishWithAnswer(buildResultText(null, buildContext), { toolRounds: round + 1 });
           }
           resultContent = trackerRequest && artifactKind === 'what_if' && !cleaned
-            ? 'No valid build yet. Give a title and a what_if block with labeled inputs, steps referencing only existing keys, and labeled outputs. Unknown inputs are null.'
-            : buildToolResult(cleaned);
+            ? 'No valid build yet. ' + (leftOut.length ? 'Fix this and call again: ' + leftOut.slice(0, 4).map((b) => b.why).join('; ') + '. ' : '')
+              + 'Give a title and a what_if block with labeled inputs, steps referencing only existing keys, and labeled outputs. Unknown inputs are null.'
+            : buildToolResult(cleaned, leftOut, buildTries < BUILD_TRIES_MAX);
         } else if (use.name === TRACKER_TOOL.name) {
           if (artifactKind && !trackerDraft) {
             const cleaned = cleanTrackerDraft(use.input, artifactKind);

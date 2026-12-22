@@ -9,7 +9,7 @@ export const BEACON_SKILL_TOOL = 'select_beacon_canvas_review';
 const CANVAS_WORK = Object.freeze({
   set_po_arrival: { id: 'po_expected_arrival', kind: 'record_write', label: "Change an existing PO's expected arrival date (pass po and date YYYY-MM-DD when the person named them)" },
   archive_launch: { id: 'launch_archive_review', kind: 'record_write', label: 'Archive or restore a launch (archive true to archive, false to restore; title when named)' },
-  set_po_line_costs: { id: 'po_line_costs', kind: 'record_write', label: "Change unit costs on an existing PO's lines, e.g. from a factory quote (pass po, and fields as SKU -> new unit cost)" },
+  set_po_line_costs: { id: 'po_line_costs', kind: 'record_write', label: "Change unit costs on an existing PO's lines, e.g. from a factory quote (pass po, and fields as SKU -> new unit cost; when no quote or figure is on file, open it with only po so the person types the costs)" },
   edit_po_lines: { id: 'po_line_qty', kind: 'record_write', label: "Change quantities on an existing PO's lines (pass po, and fields as SKU -> new quantity, a whole number)" },
   receive_shipment: { id: 'shipment_receive', kind: 'record_write', label: "Receive a PO's shipment, in full or short (pass po, date YYYY-MM-DD when said, and fields as SKU -> units that arrived)" },
   approve_payment_request: { id: 'payment_approve', kind: 'rpc', label: 'Approve a payment request as the person, only when they ask to approve it themselves; never to ask someone else (pass name = its invoice number)' },

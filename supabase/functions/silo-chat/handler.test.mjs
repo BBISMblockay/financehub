@@ -4522,6 +4522,62 @@ await test('Beacon returns an editable what-if graph without treating its assump
   eq(json.proposed_actions,undefined,'no action proposed');
 });
 
+const BAD_WHAT_IF = { title: 'Margin what-if', blocks: [{ type: 'notes', text: 'Freight is unknown' },
+  { type: 'what_if', title: 'Freight calculator', calculation: { inputs: [{ key: 'freight', label: 'Freight', value: null }], steps: [{ key: 'm', op: 'subtract', left: 'price', right: 'freight' }], outputs: [{ key: 'm', label: 'Margin' }] } }] };
+const askWhatIf = () => ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'Build me a margin what-if calculator' }] }, { siloActionsEnabled: true });
+
+await test('a refused what-if is told what is wrong, and stops after four tries instead of running out the clock', async () => {
+  const onlyBad = { title: 'Margin what-if', blocks: [BAD_WHAT_IF.blocks[1]] };
+  const model = installModel(Array.from({ length: 4 }, () => artifactTool(onlyBad)));
+  const { json } = await askWhatIf();
+  eq(model.sent.length, 4, 'four tries, then an honest answer');
+  assert(/step m left \\*"price/.test(JSON.stringify(model.sent[1].messages)), 'the fault is named: ' + JSON.stringify(model.sent[1].messages.at(-1)));
+  eq(json.canvas_build, undefined, 'no build claimed');
+  assert(json.answer.trim().length > 0, 'an answer is given');
+});
+
+await test('a build missing its calculator is fixed once, and a part still missing is said out loud', async () => {
+  const good = { ...BAD_WHAT_IF, blocks: [{ ...BAD_WHAT_IF.blocks[1], calculation: { inputs: [{ key: 'price', label: 'Price', value: 20 }, { key: 'freight', label: 'Freight', value: null }],
+    steps: [{ key: 'm', op: 'subtract', left: 'price', right: 'freight' }], outputs: [{ key: 'm', label: 'Margin' }] } }] };
+  const fixed = installModel([artifactTool(BAD_WHAT_IF), artifactTool(good)]);
+  const a = await askWhatIf();
+  eq(fixed.sent.length, 2, 'one more try');
+  assert(a.json.canvas_build.spec.blocks.some((b) => b.type === 'what_if'), 'the calculator is there');
+  assert(!/Not included/.test(a.json.answer), 'nothing missing to report');
+  const half = { title: 'Orders', blocks: [{ type: 'grid', columns: [{ name: 'Order' }] }, { type: 'kpi', title: 'Units open', source: 'R9' }] };
+  const still = installModel([artifactTool(half), artifactTool(half)]);
+  const b = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'Make a tracker' }] }, { siloActionsEnabled: true });
+  eq(still.sent.length, 2, 'tried twice, not more');
+  assert(/Not included: Units open/.test(b.json.answer), 'says what is missing: ' + b.json.answer);
+});
+
+await test('an eleventh valid block is not lost quietly: one try to fit it, then the answer names it', async () => {
+  const eleven = { title: 'Launch plan', blocks: Array.from({ length: 11 }, (_, i) => ({ type: 'notes', title: 'Part ' + (i + 1), text: 'Step ' + (i + 1) })) };
+  const model = installModel([artifactTool(eleven), artifactTool(eleven)]);
+  const { json } = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'Make a tracker' }] }, { siloActionsEnabled: true });
+  eq(model.sent.length, 2, 'told once, then answered');
+  assert(/at most 10 blocks/.test(JSON.stringify(model.sent[1].messages.at(-1))), 'the limit is named to the model');
+  eq(json.canvas_build.spec.blocks.length, 10, 'ten kept');
+  assert(/Not included: Part 11\./.test(json.answer), 'the lost one is named: ' + json.answer);
+});
+
+await test('the first reply of a chat that only asks is sent back once to look; a follow-up or a plain answer is not', async () => {
+  const rows = [{ capability: 'field_task_due_date', label: 'Change a task due date', allowed: true, press: 'person', money: false, safeguards: [], service_kind: 'reviewed_field' }];
+  const go = (history) => ask({ ...BASIC, surface: 'beacon', history }, { siloActionsEnabled: true, operationRows: rows });
+  const user = (content) => ({ role: 'user', content });
+  let model = installModel([say('Which task do you mean?'), say('Do you mean the supply review?')]);
+  let { json } = await go([user('push that follow-up')]);
+  eq(model.sent.length, 2, 'sent back exactly once, even when the second reply asks again');
+  assert(/looked up/.test(JSON.stringify(model.sent[1].messages.at(-1))), 'told to look first');
+  eq(json.answer, 'Do you mean the supply review?', 'only the second reply reaches the person');
+  model = installModel([say('Which task do you mean?')]);
+  await go([user('hi'), { role: 'assistant', content: 'Hello.' }, user('push that follow-up')]);
+  eq(model.sent.length, 1, 'a follow-up already has a conversation behind it');
+  model = installModel([say('Your tasks are on the Tasks page.')]);
+  await go([user('where are my tasks')]);
+  eq(model.sent.length, 1, 'a plain answer goes straight out');
+});
+
 await test('an invalid what-if revision cannot fall through to unrelated approval routing', async () => {
   const model = installModel([say('Unexpected fallback')]);
   const { res,json,client } = await ask({ ...BASIC,surface:'beacon',
