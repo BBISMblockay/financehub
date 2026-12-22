@@ -151,6 +151,9 @@ const MODEL = Deno.env.get('CHAT_MODEL') || 'claude-sonnet-5';
 // map left out, the same card costs about 1c. See request-mode-lib.mjs for
 // which requests qualify, and why the bar is so high.
 const ACTION_MODEL = Deno.env.get('CHAT_ACTION_MODEL') || 'claude-haiku-5-5';
+// How hard the model thinks on each round (CHAT_EFFORT secret; low, medium,
+// high, xhigh or max; anything else means the default, medium).
+const CHAT_EFFORT = resolveEffort(Deno.env.get('CHAT_EFFORT'));
 // HOW MANY WAITING CARDS THE PROMPT NAMES. A person with more than a handful
 // of cards open at once has a different problem from the one this bounds, and
 // the list goes into the prompt, so it is not unbounded.
@@ -189,6 +192,7 @@ import {
   renderQueryResult,
 } from './evidence-scope.mjs';
 import { buildSystemBlocks, selectGuidance } from './prompt-lib.mjs';
+import { modelRequestControls, resolveEffort, steerForcedTool } from './model-request-lib.mjs';
 import { prefixBlockHashes, promptPrefixSha256 } from './prompt-cache-lib.mjs';
 import { classifyRequestMode } from './request-mode-lib.mjs';
 import {
@@ -495,12 +499,16 @@ async function callAnthropic(
           // enforcement instead of a request the model can (and, live, did)
           // answer past with a prose apology instead.
           tools,
-          ...(opts.forceAnswer
-            ? { tool_choice: { type: 'none' } }
-            : opts.forceTool
-            ? { tool_choice: { type: 'tool', name: opts.forceTool } }
-            : {}),
-          messages,
+          // Effort is explicit (models differ in their default), and a forced
+          // tool is sent only to a model that accepts one -- see
+          // model-request-lib.mjs.
+          ...modelRequestControls({
+            model: opts.model || MODEL, effort: CHAT_EFFORT,
+            forceAnswer: opts.forceAnswer, forceTool: opts.forceTool,
+          }),
+          messages: steerForcedTool(messages as Array<{ role: string; content: unknown }>, {
+            model: opts.model || MODEL, forceAnswer: opts.forceAnswer, forceTool: opts.forceTool,
+          }),
         }),
       });
     } catch (err) {
@@ -2491,6 +2499,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       correction_round_granted: correctionRoundGranted,
       // The inputs to that decision, so a refusal is diagnosable from the record
       // rather than being indistinguishable from "no correctable error".
+      effort: CHAT_EFFORT,
       model_call_ms: modelCallMs,
       // The deadline each of those calls actually carried (0 = unbounded). The
       // pair is what makes the enforcement boundary auditable: model_call_ms
