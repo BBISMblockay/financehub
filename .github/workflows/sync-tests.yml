@@ -405,6 +405,7 @@ on:
       - 'supabase/migrations/20261221230000_report_cache_tick_budget.sql'
       - 'scripts/tests/silo-daily-rollups-database.test.mjs'
       - 'supabase/migrations/20261222001500_incremental_silo_rollups.sql'
+      - 'supabase/migrations/20261222013000_rollup_rebuild_lock_order.sql'
       - 'supabase/verify_v2_schema.d/incremental_silo_rollups.sql'
       - 'supabase/verify_v2_schema.d/report_cache_tick_budget.sql'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
@@ -4849,7 +4850,7 @@ jobs:
       # a check here rather than trusted to review.
       - name: SILO rollup increment regressions
         run: |
-          for m in nowatermark noemptyguard nolag unboundlines ordersbyage globalempty notitleguard titlebytimestamp; do
+          for m in nowatermark noemptyguard nolag unboundlines ordersbyage globalempty notitleguard titlebytimestamp lockafterdelete; do
             out="$(ROLLUPS_MUTATION="$m" node scripts/tests/silo-daily-rollups-database.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the bound it removes is untested"
