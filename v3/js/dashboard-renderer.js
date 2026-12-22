@@ -104,6 +104,38 @@
             : ''}`;
   }
 
+  /** "Dec 22", with the year once it is not this one. */
+  function shortDay(iso) {
+    const [y, m, d] = String(iso || '').split('-').map(Number);
+    if (!y || !m || !d) return '';
+    return new Date(y, m - 1, d).toLocaleDateString('en-US',
+      { month: 'short', day: 'numeric', ...(y === new Date().getFullYear() ? {} : { year: 'numeric' }) });
+  }
+
+  /**
+   * What on this tile does not move with the data: text written once, dates
+   * fixed in the SQL, a list somebody typed (visual_config.basis, written when
+   * an AI saves a dashboard). The last two are about the SQL, so each goes
+   * when the SQL no longer holds what it describes.
+   */
+  function basisText(widget) {
+    const basis = (widget.visual_config || {}).basis;
+    if (!basis || typeof basis !== 'object') return '';
+    if (widget.visual_type === 'answer') {
+      const day = shortDay(basis.snapshot);
+      return day ? `Snapshot: ${day}` : '';
+    }
+    const sql = String(widget.query_sql || '');
+    const out = [];
+    const fixed = basis.fixed || {};
+    if (fixed.label && ((fixed.dates || []).some((d) => sql.includes(d)) || /\bmake_date\s*\(/i.test(sql))) out.push(`Fixed: ${fixed.label}`);
+    if (/\bvalues\s*\(/i.test(sql)) {
+      for (const l of Array.isArray(basis.lists) ? basis.lists : []) if (l && l.name) out.push(`${l.name} from ${shortDay(l.as_of)}`);
+    }
+    for (const l of Array.isArray(basis.typed) ? basis.typed : []) if (l && l.name && l.column === widget.visual_config.target_field) out.push(`${l.name} from ${shortDay(l.as_of)}`);
+    return out.join(' · ');
+  }
+
   function tileShell(widget, editable) {
     if (widget.visual_type === 'section') {
       return `
@@ -117,8 +149,8 @@
       </div>`;
     }
     const title = widget.title || widget.report_title || 'Untitled';
-    const sub = widget.report_title && widget.title && widget.title !== widget.report_title
-      ? widget.report_title : '';
+    const sub = [widget.report_title && widget.title && widget.title !== widget.report_title ? widget.report_title : '',
+      basisText(widget)].filter(Boolean).join(' · ');
     return `
       <div class="dw" data-widget-id="${esc(widget.id)}">
         <header class="dw-head">
@@ -706,7 +738,7 @@
         // answer TEXT, not anything queries_run returned. loadWidget() never
         // fetches for this type; it either got here with report_answer set
         // or with a notice already rendered, so this is the only path left.
-        body.innerHTML = '<p class="dw-saved-answer-note">Saved answer — wording does not update with filters or Refresh.</p>'
+        body.innerHTML = (basisText(widget) ? '' : '<p class="dw-saved-answer-note">Saved answer — wording does not update with filters or Refresh.</p>')
           + window.SiloChart.answerHtml(widget.report_answer);
         return;
       }

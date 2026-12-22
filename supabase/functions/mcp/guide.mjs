@@ -54,7 +54,7 @@
 
 import { listNativeCapabilityGuidance } from '../_shared/native-capability-catalog.mjs';
 
-export const GUIDE_VERSION = '2026-11-05b';
+export const GUIDE_VERSION = '2026-12-22';
 
 /* ── The rules, for the system prompt ───────────────────────────────────────
  *
@@ -86,8 +86,8 @@ const RULES = [
   'Name the report and its window and pass its caveats on: its description says what it counts.',
   'Do not assemble an answer from reports that measure different things; query the tables.',
   'This connection cannot see the screen, open a page or change anything that already exists -- no editing,',
-  'completing, reassigning, money, approvals or messages. Where the person granted write access it can open',
-  'a task, or draft a delivery for a person to confirm; asked for more, say what you would do and give them the',
+  'completing, reassigning, money, approvals or messages. Where the person granted it, it can open a task,',
+  'draft a delivery to confirm or save a dashboard; asked for more, say what you would do and give the',
   'SILO page. A task is not an answer: create_task refuses when SILO already reports what was asked',
   'for, and hands you that report to run. Send the dashboard link when a report has one: it is the page,',
   'not one tile. Two tiles are two different measures -- ordered is not owed, and a filtered view and an',
@@ -484,6 +484,30 @@ export const WHERE_IN_SILO = {
   ],
 };
 
+/* ── What a good dashboard is ───────────────────────────────────────────────
+ *
+ * For save_dashboard. Read once with the guide, so it can be fuller than a tool
+ * description.
+ */
+export const HOW_TO_BUILD_A_DASHBOARD = [
+  'Start from the decision it is for, then the numbers that change it. Join whatever that takes: sales with spend, '
+    + 'stock with open purchase orders. One query may be long.',
+  'Order: two to four headline numbers, each against the prior period or last year; the trend; what drives it, by '
+    + 'channel, product or campaign; the detail as a table; then a snapshot saying what to act on. Give each part a section.',
+  'Every number comes from a query. Never type a figure SILO could work out. A takeaway or a figure SILO does not hold '
+    + 'goes in a snapshot, which is dated.',
+  'Dates are filters with a default that moves, such as today-27d or month_start. Use the same keys in every query, so '
+    + 'one control moves the whole page. Work the comparison period out from them in SQL.',
+  'No total rows; they count twice.',
+  'Rates are measures ("net_sales / orders"), never an average of a rate column.',
+  'A list you made up, such as tags per ad, can sit in the SQL as VALUES when it joins to SILO data. Name it in typed_list.',
+  'Put the name people know in the table (PO, product, vendor, launch): SILO links those rows to the record.',
+  'Line for time, bar for ranking, combo for spend against return, heatmap for two '
+    + 'labels, waterfall for what moved a total, bubble for two measures at once, treemap for shares of many, table for detail.',
+  'Query first, look at the rows, and check a total against SILO\'s own report before saving. Then give the person the '
+    + 'link, and pass on anything in check or suggestions you did not act on.',
+];
+
 /* ── The tools ─────────────────────────────────────────────────────────────*/
 
 export const GUIDE_TOOL_NAME = 'how_to_use_silo';
@@ -509,6 +533,7 @@ export const GUIDE_TOOL = {
 const TOOL_NOTES = {
   query: 'For a source the company connected for AI (list_connections), query_connection reads it live and '
     + 'can return fields these tables do not store.',
+  save_dashboard: 'Read how_to_build_a_dashboard in ' + GUIDE_TOOL_NAME + ' first. The person shares it from SILO, you cannot.',
   list_reports: 'Each report\'s description carries its own caveats: read them, and read '
     + GUIDE_TOOL_NAME + ' for which report to choose.',
   create_task: 'Only when the person asked for a task. One call per task, and the same idempotency_key if '
@@ -555,6 +580,7 @@ export function buildGuide() {
     glossary: GLOSSARY,
     reports: Object.entries(REPORT_NOTES).map(([id, r]) => ({ id, ...r })),
     where_in_silo: WHERE_IN_SILO,
+    how_to_build_a_dashboard: HOW_TO_BUILD_A_DASHBOARD,
     native_operations: listNativeCapabilityGuidance().map(({ operation, href }) => ({ operation, href })),
     native_operations_note: 'Navigation only; native UI controls enforce access. This does not enable MCP tools.',
   };

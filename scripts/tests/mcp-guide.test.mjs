@@ -201,7 +201,7 @@ test('the guide is one modest call, and the instructions are compact', () => {
   const guide = JSON.stringify(buildGuide()).length;
   // One call, but a client returns it twice (text plus structured), and it has
   // to fit in the same conversation as a ~63k catalog.
-  assert.ok(guide < 24000, `${guide} characters -- one call, but it still has to fit beside the catalog`);
+  assert.ok(guide < 25000, `${guide} characters -- one call, but it still has to fit beside the catalog`);
   // The instructions can land in a system prompt on every turn, so they are
   // held far tighter than the guide itself.
   assert.ok(instructionsWithTraining('').length < 2500, 'the connect-time instructions are compact');
