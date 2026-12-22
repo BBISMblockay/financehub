@@ -3549,7 +3549,7 @@
     query.set('id', id);
     var board = S.board = { id: id, name: 'this board', params: params };
     board.ctl = window.SiloBoards.mount(S.root.querySelector('[data-board-host]'), { sb: S.db, params: query, setStatus: status,
-      open: openBoard, reload: function () { mountBoard(id); }, onLoad: function (d) { board.name = d.name; } });
+      open: openBoard, reload: function () { mountBoard(id, params); }, onLoad: function (d) { board.name = d.name; } });
   }
   function blankBuild() {
     return window.SiloBuilds.normalise({ title: 'New build', spec: { kind: 'tracker', sources: [], blocks: [{ type: 'grid', title: 'New build',
