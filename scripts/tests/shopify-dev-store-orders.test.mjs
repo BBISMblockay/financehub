@@ -4,14 +4,16 @@
 // fetched, 0 rows written, and the stage still reported "done" (requirement
 // 2.1.4, "the data didn't sync properly").
 //
-// Three things are pinned here, for both copies of the core:
+// Four things are pinned here, for both copies of the core:
 //   1. test orders count only on a store Shopify itself calls a development
 //      store, read from the store and cached on the connection as data;
 //   2. a refused Shopify call carries its status, so an empty error body can
 //      never again be reported as the bare word "Error";
 //   3. a store with no Shopify Payments SKIPS payouts (402/403/404) instead of
 //      failing the step -- raising there abandoned the rest of the run, so
-//      collections, customers, inventory and the catalog never imported.
+//      collections, customers, inventory and the catalog never imported;
+//   4. a temporary 5xx on a READ is asked again, a bounded number of times,
+//      instead of abandoning the store for the whole run.
 import {
   includesTestOrders,
   readShopPlan,
@@ -21,6 +23,9 @@ import {
   ordersToOrderRows,
   orderNeedsPaidDate,
   runPayoutsSync,
+  getAll,
+  fetchOrderPaidDates,
+  fetchWithRetry,
   DEV_STORE_PLAN_NAMES,
 } from '../lib/shopify-sync-core.mjs';
 import * as edge from '../../supabase/functions/shopify-sync-run/lib/shopify-sync-core.mjs';
@@ -283,7 +288,11 @@ function stubFetch(status, body = '') {
     ok: false, status, statusText: '', headers: new Map(),
     text: async () => body, json: async () => ({}),
   });
-  return () => { globalThis.fetch = original; };
+  // A 5xx is now waited out before it is thrown. The waits themselves are
+  // pinned further down; here they would only add a minute to the suite.
+  const realTimer = globalThis.setTimeout;
+  globalThis.setTimeout = (fn, _ms, ...args) => realTimer(fn, 0, ...args);
+  return () => { globalThis.fetch = original; globalThis.setTimeout = realTimer; };
 }
 
 for (const [label, lib] of [['node', { runPayoutsSync }], ['edge', edge]]) {
@@ -351,6 +360,75 @@ await test('"nothing to read" completes a manual run; a missing scope still fail
   eq(one('scope_skipped').exitCode, 1, 'a missing scope still has a fix to point at');
   eq(one('error').exitCode, 1, 'and a refusal is still a failure');
   ok(STAGE_STATES.includes('nothing_to_read'), 'the state must be a declared one');
+});
+
+// A single 503 on orders.json skipped the largest store for a whole run
+// (2026-12-22). Driven through the real getAll with only fetch and the wait
+// replaced, so pagination and the thrown refusal are the shipped ones.
+for (const [label, lib] of [['node', { getAll, fetchWithRetry }], ['edge', edge]]) {
+  const url = 'https://x.myshopify.com/admin/api/2025-01/orders.json';
+  const page = (rows, next) => new Response(JSON.stringify({ orders: rows }), {
+    status: 200, headers: next ? { link: `<${next}>; rel="next"` } : {},
+  });
+  const drive = async (answers, run) => {
+    const real = globalThis.fetch;
+    const asked = [];
+    const waits = [];
+    globalThis.fetch = async (u) => { asked.push(String(u)); return answers[Math.min(asked.length - 1, answers.length - 1)](); };
+    try {
+      const out = await run(async (ms) => { waits.push(ms); });
+      return { out, asked, waits };
+    } catch (err) { return { err, asked, waits }; } finally { globalThis.fetch = real; }
+  };
+  const down = (status, headers) => () => new Response('<html>busy</html>', { status, headers });
+
+  await test(`${label}: a 503 on the second page is asked again and no row is lost or repeated`, async () => {
+    const r = await drive([() => page([{ id: 1 }], `${url}?p=2`), down(503), down(502), () => page([{ id: 2 }])],
+      (wait) => lib.getAll({}, url, { wait }));
+    eq(r.out, [{ id: 1 }, { id: 2 }], 'rows');
+    eq(r.asked, [url, `${url}?p=2`, `${url}?p=2`, `${url}?p=2`], 'requests');
+    eq(r.waits, [2000, 5000], 'waits');
+  });
+  await test(`${label}: a store that stays down fails after four attempts, with its status`, async () => {
+    const r = await drive([down(503)], (wait) => lib.getAll({}, url, { wait }));
+    eq(r.asked.length, 4, 'attempts');
+    eq(r.err?.status, 503, 'status');
+    ok(/503/.test(r.err?.message || ''), 'the message names the status');
+  });
+  await test(`${label}: Retry-After is honoured, and capped`, async () => {
+    const r = await drive([down(503, { 'retry-after': '9' }), down(503, { 'retry-after': '3600' }), () => page([])],
+      (wait) => lib.getAll({}, url, { wait }));
+    eq(r.waits, [9000, 15000], 'waits');
+  });
+  await test(`${label}: a refusal is not a temporary error`, async () => {
+    for (const status of [401, 403, 404]) {
+      const r = await drive([down(status)], (wait) => lib.getAll({}, url, { wait }));
+      eq([r.asked.length, r.err?.status], [1, status], `a ${status}`);
+    }
+  });
+  await test(`${label}: a caller that must not wait gets the refusal at once`, async () => {
+    const r = await drive([down(503)], (wait) => lib.getAll({}, url, { wait, waits: [] }));
+    eq([r.asked.length, r.waits.length, r.err?.status], [1, 0, 503], 'one request, no wait');
+  });
+  await test(`${label}: the shared request helper still never repeats a POST on a 5xx`, async () => {
+    const r = await drive([down(503)], () => lib.fetchWithRetry(url, { method: 'POST' }));
+    eq([r.asked.length, r.out?.status], [1, 503], 'one POST');
+  });
+}
+
+// One lookup per order: waiting out an outage on each would take hours.
+await test('the per-order paid-date lookup does not wait out a 5xx', async () => {
+  const real = globalThis.fetch;
+  let asked = 0;
+  globalThis.fetch = async () => { asked += 1; return new Response('busy', { status: 503 }); };
+  try {
+    const orders = [1, 2, 3].map((id) => ({ id, financial_status: 'paid', payment_terms: { id: 1 }, source_name: 'web' }));
+    const started = Date.now();
+    const { stats } = await fetchOrderPaidDates({}, 'https://x.myshopify.com/admin/api/2025-01', orders);
+    ok(stats.candidates === 3, `the fixture orders must need a lookup, got ${JSON.stringify(stats)}`);
+    eq([asked, stats.failed], [3, 3], 'one request per order, each counted as failed');
+    ok(Date.now() - started < 1500, 'it waited');
+  } finally { globalThis.fetch = real; }
 });
 
 console.log(`\n${count - failures}/${count} passed`);
