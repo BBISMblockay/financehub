@@ -117,12 +117,32 @@ export async function shopifyHttpError(res, url) {
   return err;
 }
 
-export async function getAll(headers, url) {
+/** One temporary 5xx used to abandon the whole store for the run: on
+ *  2026-12-22 a single 503 on orders.json skipped the largest store.
+ *  fetchWithRetry leaves a 5xx alone on purpose, because it also carries
+ *  POSTs, which are not safe to repeat. getAll only ever reads, so it waits
+ *  and asks again: four attempts in all, then the refusal is thrown as
+ *  before. Retry-After is honoured, capped so a store cannot hold a run. */
+const SERVER_ERROR_WAITS_MS = [2_000, 5_000, 15_000];
+const RETRYABLE_STATUS = new Set([500, 502, 503, 504]);
+
+async function getPage(headers, url, { wait, waits }) {
+  for (let i = 0; ; i += 1) {
+    const res = await fetchWithRetry(url, { headers });
+    if (!RETRYABLE_STATUS.has(res.status) || i >= waits.length) return res;
+    const asked = Number(res.headers.get('retry-after')) * 1000 || 0;
+    // Let the connection go; nothing reads this body.
+    await res.body?.cancel?.().catch(() => {});
+    await wait(Math.min(Math.max(waits[i], asked), 15_000));
+  }
+}
+
+export async function getAll(headers, url, { wait = sleep, waits = SERVER_ERROR_WAITS_MS } = {}) {
   let out = [];
   let nextUrl = url;
 
   while (nextUrl) {
-    const res = await fetchWithRetry(nextUrl, { headers });
+    const res = await getPage(headers, nextUrl, { wait, waits });
     if (!res.ok) throw await shopifyHttpError(res, nextUrl);
 
     const data = await res.json();
