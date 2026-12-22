@@ -8,7 +8,7 @@ const WHAT_IF = /\b(?:what[ -]if\s+(?:workspaces?|boards?|canvases?|models?|tool
 const calculationKeySchema = { type: 'string', pattern: CALCULATION_KEY.source };
 const calculationLabelSchema = { type: 'string', maxLength: 80 };
 const calculationUnitSchema = { type: 'string', maxLength: 24 };
-const calculationSchema = {
+export const calculationSchema = {
   type: 'object', additionalProperties: false, required: ['inputs', 'steps', 'outputs'],
   properties: {
     inputs: { type: 'array', minItems: 1, maxItems: 8, items: {
@@ -146,15 +146,27 @@ const validCalcKey = (key) => typeof key === 'string' && CALCULATION_KEY.test(ke
 // change a calculation. Only bounded data reaches the client; user input and
 // model tool arguments share the same validator.
 export function cleanCalculation(raw) {
-  if (!raw || !Array.isArray(raw.inputs) || !Array.isArray(raw.steps) || !Array.isArray(raw.outputs)
-    || raw.inputs.length < 1 || raw.inputs.length > 8 || raw.steps.length < 1 || raw.steps.length > 16
-    || raw.outputs.length < 1 || raw.outputs.length > 8) return null;
+  return checkCalculation(raw).calculation;
+}
+
+/** The checked calculation, or the FIRST thing wrong with it in words the
+ *  model can act on. A what-if was once refused 25 times in a row with the
+ *  same general sentence (2026-12-22): nothing said which part was wrong. */
+export function checkCalculation(raw) {
+  const no = (problem) => ({ calculation: null, problem });
+  if (!raw || typeof raw !== 'object') return no('calculation is missing: give { inputs, steps, outputs }');
+  for (const [k, max] of [['inputs', 8], ['steps', 16], ['outputs', 8]]) {
+    if (!Array.isArray(raw[k]) || raw[k].length < 1 || raw[k].length > max) return no(`${k} must be a list of 1 to ${max}`);
+  }
+  const named = (v) => JSON.stringify(typeof v === 'string' ? v.slice(0, 40) : v ?? null);
+  const badKey = (where, key) => `${where} key ${named(key)} must be lowercase letters, digits and _ (starting with a letter) and used once`;
   const keys = new Set();
   const inputs = [];
   for (const row of raw.inputs) {
     const key = row?.key, label = text(row?.label, 80), value = row?.value;
-    if (!validCalcKey(key) || keys.has(key) || !label
-      || (value !== null && (!Number.isFinite(value) || Math.abs(value) > 1e12))) return null;
+    if (!validCalcKey(key) || keys.has(key)) return no(badKey('input', key));
+    if (!label) return no(`input ${key} needs a label`);
+    if (value !== null && (!Number.isFinite(value) || Math.abs(value) > 1e12)) return no(`input ${key} value must be a number, or null when unknown`);
     const unit = text(row?.unit, 24), source = text(row?.source, 140);
     keys.add(key);
     inputs.push({ key, label, value, ...(unit ? { unit } : {}), ...(source ? { source } : {}) });
@@ -162,19 +174,23 @@ export function cleanCalculation(raw) {
   const steps = [];
   for (const row of raw.steps) {
     const key = row?.key, op = row?.op, left = row?.left, right = row?.right;
-    if (!validCalcKey(key) || keys.has(key) || !CALCULATION_OPERATIONS.includes(op)
-      || !keys.has(left) || !keys.has(right)) return null;
+    if (!validCalcKey(key) || keys.has(key)) return no(badKey('step', key));
+    if (!CALCULATION_OPERATIONS.includes(op)) return no(`step ${key} op must be one of ${CALCULATION_OPERATIONS.join(', ')}`);
+    for (const [side, v] of [['left', left], ['right', right]]) {
+      if (!keys.has(v)) return no(`step ${key} ${side} ${named(v)} must be the key of an input or an EARLIER step; a fixed number is an input of its own`);
+    }
     keys.add(key);
     steps.push({ key, op, left, right });
   }
   const outputs = [], outputKeys = new Set();
   for (const row of raw.outputs) {
     const key = row?.key, label = text(row?.label, 80), unit = text(row?.unit, 24);
-    if (!keys.has(key) || outputKeys.has(key) || !label) return null;
+    if (!keys.has(key) || outputKeys.has(key)) return no(`output ${named(key)} must be the key of an input or step, used once`);
+    if (!label) return no(`output ${key} needs a label`);
     outputKeys.add(key);
     outputs.push({ key, label, ...(unit ? { unit } : {}) });
   }
-  return { inputs, steps, outputs };
+  return { calculation: { inputs, steps, outputs }, problem: null };
 }
 
 export function cleanTrackerDraft(raw, expectedKind) {

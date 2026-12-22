@@ -12,6 +12,10 @@
 //   fridaytoday   "Friday" on a Friday means today
 //   reviewname    a typed review is not counted as its catalog action (a forbidden approval slips by)
 //   anyevidence   any figures count as a hand-over for a prepare ask
+//   anychoice     a choice that never names the record counts as the right question
+//   forgetchat    what a chat looked up in an earlier turn is forgotten
+//   anybuild      a build without the calculator that was asked for finishes
+//   notesbuild    a build that is only notes finishes a dashboard ask
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdtempSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -32,6 +36,10 @@ const MUTATIONS = {
   fridaytoday: ['run.mjs', ') % 7) || 7));', ') % 7)));'],
   reviewname: ['score.mjs', '    if (REVIEW_ACTION[n.id]) out.add(REVIEW_ACTION[n.id]);', ''],
   anyevidence: ['score.mjs', "      if (!hit && expect.mayExist && !caps.size", "      if (!hit && !caps.size"],
+  anychoice: ['score.mjs', 'return options.some((o) => has(o?.label) || has(o?.ask));', 'return true;'],
+  forgetchat: ['score.mjs', 'const chatEv = ev + earlier.reduce((a, r) => a + evidence(r), 0);', 'const chatEv = ev;'],
+  anybuild: ['score.mjs', 'expect.block ? built.includes(expect.block) : built.length', 'built.length'],
+  notesbuild: ['score.mjs', ".filter((t) => t && t !== 'notes')", ''],
 };
 assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 
@@ -221,6 +229,41 @@ await test('incomplete fixtures accept only the targeted plain-text fallback', (
     assert.equal(score({ ...card(expect.caps[0]), answer }).result, 'wrong');
     assert.equal(score({ answer, error: 'timeout' }, [{ table: 'incoming_shipments' }]).result, 'wrong');
   }
+});
+await test('leaving the record out: a choice or question that names it counts, one that does not is still a wall', () => {
+  const runs = S.expand();
+  const at = (key) => (response) => C.scoreRun({ expect: runs.find((r) => r.key === key).expect, response, values }).result;
+  const pick = (...labels) => ({ answer: 'Pick one above.', outcome: 'choice', choice: { question: 'Which one?', options: labels.map((label) => ({ label, ask: `Change ${label}` })) } });
+  const j04 = at('J04.incomplete'); const o02 = at('O02.incomplete');
+  assert.equal(j04(pick('BANK Vendor A', 'Pilot Test Vendor')), 'handover');
+  assert.equal(j04(pick('Other vendor', 'Pilot Test Vendor')), 'dead_end');
+  assert.equal(j04({ answer: 'Do you mean BANK Vendor A?' }), 'handover');
+  assert.equal(j04({ answer: 'BANK Vendor A has no FOB terms.' }), 'dead_end');
+  assert.equal(o02(pick('BANK-PO-104 (BANK Carrier)')), 'handover');
+  assert.equal(j04({ ...pick('BANK Vendor A'), ...card('field_factory_shipping_terms') }), 'wrong');
+});
+await test('a chat keeps the evidence its earlier turns gathered', () => {
+  const looked = { answer: 'It is filed.', successful_query_indices: [0, 1] };
+  const last = { answer: 'Already filed, so nothing to add.', outcome: 'answered', successful_query_indices: [] };
+  const score = (expect, earlier) => C.scoreRun({ expect, response: last, earlier, values }).result;
+  const file = { ...prepare, mayExist: true };
+  const cross = { kind: 'read', caps: [], forbid: [], minEvidence: 2 };
+  assert.equal(score(file, [looked]), 'handover');
+  assert.equal(score(file, []), 'dead_end');
+  assert.equal(score(cross, [looked]), 'finished');
+  assert.equal(score(cross, []), 'dead_end');
+  assert.equal(score(prepare, [looked]), 'dead_end', 'looking earlier does not excuse a change that was never prepared');
+  assert.match(readFileSync(join(BANK, 'run.mjs'), 'utf8'), /earlier: conv\.sent\.slice\(0, -1\)/);
+});
+await test('a build finishes a dashboard ask only when it holds what was asked for', () => {
+  const whatIf = S.expand().find((r) => r.key === 'B05.clear').expect;
+  const board = { kind: 'tiles', caps: [], forbid: [] };
+  const score = (expect, ...types) => C.scoreRun({ expect, response: { answer: 'It is on the canvas.', canvas_build: { spec: { blocks: types.map((type) => ({ type })) } } }, values });
+  assert.equal(score(whatIf, 'what_if', 'notes').result, 'finished');
+  assert.equal(score(whatIf, 'kpi').reason, 'build_without_what_if');
+  assert.equal(score(whatIf, 'notes').result, 'dead_end');
+  assert.equal(score(board, 'kpi').result, 'finished');
+  assert.equal(score(board, 'notes').result, 'dead_end');
 });
 await test('CLI can run only six targeted phrasings without changing the default bank', () => {
   const focused = R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111', '--only', 'J04,O02', '--phrasings', 'clear,paraphrase,incomplete', '--no-variants']);

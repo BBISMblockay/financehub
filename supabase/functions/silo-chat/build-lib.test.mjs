@@ -83,3 +83,24 @@ test('a board leads with the source total, says when a figure is not current, an
   // Open bills showed two of three: the one with no due date was left out.
   assert.match(d, /never drop a row because a date, owner or other field the person did not filter on is empty/);
 });
+
+test('the tool publishes the calculation\'s shape, and a block that is not made is named with its reason', () => {
+  const calc = BUILD_TOOL.input_schema.properties.blocks.items.properties.calculation;
+  assert.deepEqual(Object.keys(calc.properties).sort(), ['inputs', 'outputs', 'steps']);
+  assert.ok(calc.properties.steps.items.properties.op.enum.includes('subtract'));
+  const leftOut = [];
+  const b = cleanBuild({ title: 'Margin', blocks: [
+    { type: 'notes', title: 'Assumptions', text: 'Freight unknown' },
+    { type: 'what_if', title: 'Freight calculator', calculation: { inputs: [], steps: [], outputs: [] } },
+    { type: 'kpi', title: 'Sales', source: 'R2' },
+  ] }, { queryLog: log, queriesRun: run, leftOut });
+  assert.deepEqual(b.spec.blocks.map((x) => x.type), ['notes']);
+  assert.deepEqual(leftOut.map((x) => x.title), ['Freight calculator', 'Sales']);
+  const told = JSON.parse(buildToolResult(b, leftOut));
+  assert.match(told.not_made[0], /Freight calculator \(what_if\): inputs must be a list/);
+  assert.match(told.next_step, /WITHOUT .*Call compose_silo_build again/);
+  assert.match(JSON.parse(buildToolResult(b, leftOut, false)).next_step, /Do not call it again/);
+  assert.match(JSON.parse(buildToolResult(null, leftOut, false)).next_step, /Do not call it again/);
+  assert.match(buildResultText(b, null, leftOut), /Not included: Freight calculator, Sales\.$/);
+  assert.doesNotMatch(buildResultText(b, null), /Not included/);
+});

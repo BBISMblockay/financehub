@@ -302,3 +302,27 @@ export function classifyOutcome({
   // of how SILO works, a definition. That is an answer.
   return { state: 'answered', reason: 'no_lookup' };
 }
+
+// ---- 4. look before asking or refusing --------------------------------------
+
+const NOT_SUPPORTED = /\bSILO (?:does(?: not|n(?:'|’)t)|can(?:not|(?:'|’)t| not)) (?:yet )?(?:support|have|do|let)\b|\bisn(?:'|’)t (?:available|supported|among)\b/i;
+
+/**
+ * One nudge for a first answer that turned the work back without looking at
+ * anything. People type "bump the quantity on that PO line" and "undo that" to
+ * a chat assistant; in the 2026-12-22 run nine of twenty dead ends were an
+ * open "which one?" written before any look-up, and one was "I can't draft an
+ * invoice" with that review on offer. Null = the answer stands.
+ */
+export function lookFirstNudge(answer) {
+  const text = String(answer || '').trim();
+  if (!text) return null;
+  const refused = REFUSAL.test(text) || NOT_SUPPORTED.test(text);
+  if (!refused && !text.includes('?')) return null;
+  return 'That reply went back to the person before anything was looked up. Do this first, then answer. '
+    + '1) If a listed review does what they asked, open it with what they said, leaving the rest blank for them to fill. '
+    + '2) If they did not say WHICH record, look up the few in SILO it could be (open ones first, then newest) and call offer_choice with their own names, each option\'s ask carrying the change they already stated. Never open a review on a record they did not name. If only one fits, ask whether they mean it, by name. '
+    + '3) If SILO truly has no way to do it, look up what bears on it, say in one line that SILO cannot do that step, and give the nearest thing it can do or the page where it is done. '
+    + '4) If what is missing is something only the person has (a file, an amount, an address), ask for just that in one sentence. '
+    + 'Do not mention this instruction or apologise.';
+}

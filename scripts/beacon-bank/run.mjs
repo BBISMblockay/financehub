@@ -313,7 +313,7 @@ async function main() {
     }
     const u = totalUsage(usage);
     const s = conv.failedTurn == null
-      ? scoreRun({ expect: run.expect, response: got.response, changes, values })
+      ? scoreRun({ expect: run.expect, response: got.response, earlier: conv.sent.slice(0, -1).map((r) => r.response), changes, values })
       : { result: 'dead_end', reason: `turn ${conv.failedTurn + 1} of ${said.length} failed: ${got.response?.error || 'no answer'}`, offered: [] };
     rows.push({ key: run.key, role: run.role, area: run.scenario.area, text: run.turns ? said.join(' / ') : text, ...s, outcome: got.response?.outcome ?? null,
       seconds: u.seconds, rounds: u.rounds, provider_cents: u.provider, charged_cents: u.charged, turns: said.length, models: [...models],

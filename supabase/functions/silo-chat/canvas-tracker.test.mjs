@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { artifactContextMessage, artifactResultText, canvasArtifactIntent, wantsTrackerDraft, cleanTrackerDraft, cleanCalculation, requestedWhatIfConnections, whatIfVisibleTeamCount } from './canvas-tracker-lib.mjs';
+import { artifactContextMessage, artifactResultText, canvasArtifactIntent, wantsTrackerDraft, cleanTrackerDraft, cleanCalculation, checkCalculation, calculationSchema, requestedWhatIfConnections, whatIfVisibleTeamCount } from './canvas-tracker-lib.mjs';
 
 test('handles natural artifact verbs and types, without hijacking general chat', () => {
   const cases = [
@@ -135,4 +135,18 @@ test('what-if external reads require an explicit full team count and the officia
   assert.equal(whatIfVisibleTeamCount({teams:[],hasNextPage:false}),0);
   assert.equal(whatIfVisibleTeamCount({teams:[{}],hasNextPage:true}),null);
   assert.equal(whatIfVisibleTeamCount({teams:[{}]}),null);
+});
+
+test('a calculation that is refused says which part is wrong', () => {
+  const good = { inputs: [{ key: 'price', label: 'Price', value: 20 }, { key: 'freight', label: 'Freight', value: null }],
+    steps: [{ key: 'margin', op: 'subtract', left: 'price', right: 'freight' }], outputs: [{ key: 'margin', label: 'Margin' }] };
+  assert.deepEqual(checkCalculation(good), { calculation: cleanCalculation(good), problem: null });
+  const why = (patch) => { const r = checkCalculation({ ...good, ...patch }); assert.equal(r.calculation, null); return r.problem; };
+  assert.match(checkCalculation('price - freight').problem, /inputs, steps, outputs/);
+  assert.match(why({ steps: [] }), /^steps must be a list/);
+  assert.match(why({ inputs: [{ key: 'Unit Price', label: 'Price', value: 1 }] }), /input key "Unit Price"/);
+  assert.match(why({ steps: [{ key: 'margin', op: 'minus', left: 'price', right: 'freight' }] }), /step margin op must be one of .*subtract/);
+  assert.match(why({ steps: [{ key: 'margin', op: 'multiply', left: 'price', right: 100 }] }), /right 100 .*fixed number is an input/);
+  assert.match(why({ outputs: [{ key: 'profit', label: 'Profit' }] }), /output "profit"/);
+  assert.deepEqual(calculationSchema.required, ['inputs', 'steps', 'outputs']);
 });
