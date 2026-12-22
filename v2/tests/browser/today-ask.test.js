@@ -489,8 +489,8 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await preview.locator('[data-done] .tc-done-n').evaluate(e => getComputedStyle(e).borderRadius), '50%', 'completion icon stays circled');
     await preview.getByRole('button', { name: 'Workflows', exact: true }).click();
     const workflows = preview.getByRole('dialog', { name: 'Workflows' });
-    R.ok('Workflows separates reports, builds, and suggestions', await workflows.getByRole('button', {name:'Saved reports'}).isVisible()
-      && await workflows.getByRole('button', {name:'Builds', exact: true}).isVisible()
+    R.ok('Workflows separates reports, boards, and suggestions', await workflows.getByRole('button', {name:'Saved reports'}).isVisible()
+      && await workflows.getByRole('button', {name: 'Boards', exact: true}).isVisible()
       && await workflows.getByRole('button', {name:'Suggested'}).isVisible());
     await workflows.getByRole('button', { name: 'Close' }).click();
     await preview.fill('.tc-cmd input', 'how did sales do this week vs last year?');
@@ -836,7 +836,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       rows:[{ _key:'r1', _manual:true, Item:'Confirm sample date', Status:'Not started', Notes:'' }] };
     const reopen = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds:[migrated] }, {cachedCompany:CO, ready:READY, rpc:RPC});
     await reopen.getByRole('button',{name:'Workflows',exact:true}).click();
-    await reopen.getByRole('button',{name:'Builds',exact:true}).click();
+    await reopen.getByRole('button',{name: 'Boards',exact:true}).click();
     await reopen.getByRole('button',{name:'Vendor follow-up',exact:true}).click();
     const reopened = reopen.locator('[data-silo-build="b-old"]');
     await reopened.waitFor();
@@ -924,7 +924,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       rows:[{_key:'1',_source:'R1',Check:'Missing costs',Status:'Open'}],schedule:null};
     const review = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds:[sched] },{cachedCompany:CO,ready:READY,rpc:RPC});
     await review.getByRole('button',{name:'Workflows',exact:true}).click();
-    await review.getByRole('button',{name:'Builds',exact:true}).click();
+    await review.getByRole('button',{name: 'Boards',exact:true}).click();
     await review.getByRole('button',{name:sched.title,exact:true}).click();
     const sb = review.locator('[data-silo-build="b-sched"]');
     await sb.locator('[data-build-schedule]').click();

@@ -1226,12 +1226,17 @@ table.bcn-table.sb-table td { padding: 2px 6px; vertical-align: middle; }
 .sb-find { max-width: 320px; margin-bottom: 8px; }
 
 /* ------------------------------------------- a saved dashboard on the canvas */
-.tc-board { display: none; flex-direction: column; min-width: 0; }
-.tc-board-on .tc-board { display: flex; }
-.tc-board-on .tc-field, .tc-board-on .tc-stage > :not(.tc-board) { display: none; }
+.tc-board { display: none; flex-direction: column; min-width: 0; min-height: 0; }
+.tc-board-on .tc-board { display: flex; grid-area: 1 / 1 / -1 / -1; }
+.tc-board-on .tc-field > :not(.tc-board) { display: none; }
 .tc-board-nav { flex: none; padding: 6px 0; }
 .tc-board-host { flex: 1; min-height: 0; min-width: 0; }
-@media (min-width: 761px) {
-  .tc-board-on .tc-board { height: 100%; }
-  .tc-board-host { overflow: auto; }
-}
+@media (min-width: 761px) { .tc-board-host { overflow: auto; } }
+/* The canvas is already the frame, so the board's own bars sit flush in it. */
+#silo-app .tc-board-host > .bcn-header, #silo-app .tc-board-host > .v3-slicer-bar, #silo-app .tc-board-host > .v3-header-info,
+#silo-app .tc-board-host > .bcn-filter-bar, #silo-app .tc-board-host #canvas { padding-inline: 0; background: transparent; }
+#silo-app .tc-board-host > .bcn-header { padding-block: 2px 10px; }
+#silo-app .tc-board-host > .bcn-header h1 { font-size: 22px; }
+.tc-board-on .tc-now { display: none; }
+table.bcn-table.sb-list-table th { text-align: left; }
+.sb-charts [data-act="fullscreen"] { display: none; }

@@ -5243,6 +5243,7 @@
             wd.close();
             window.SiloBuilds.load(bo, id).then(function (m) { if (m) openSiloBuild(m); else status('That build could not be opened.', 'error'); });
           } };
+          trackers.replaceChildren();
           void window.SiloBuilds.list(trackers, bo);
         }
       }

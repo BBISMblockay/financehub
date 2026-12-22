@@ -247,6 +247,10 @@
         margin: d.margin,
         float: false,
         animate: true,
+        // Its row heights are rules added to a <style>, which a browser
+        // empties when that element is moved. A build moves its tiles each
+        // time it redraws around them.
+        styleInHead: true,
         disableDrag: !editable,
         disableResize: !editable,
         handle: '.dw-head',
