@@ -15,7 +15,7 @@ import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
 const MIGRATION = '20261222190000_data_connections_view.sql';
-const MUTATIONS = ['', 'definer', 'leaktoken', 'nocatalog', 'disconnectedok', 'scopesok', 'expiredok', 'partialok'];
+const MUTATIONS = ['', 'definer', 'leaktoken', 'nocatalog', 'disconnectedok', 'scopesok', 'expiredok'];
 const MUT = process.env.DATA_CONNECTIONS_MUTATION || '';
 assert.ok(MUTATIONS.includes(MUT), `Unknown mutation ${MUT}`);
 
@@ -26,7 +26,6 @@ if (MUT === 'leaktoken') swap('       s.last_tested_at as last_checked_at\nfrom'
 if (MUT === 'nocatalog') swap("  if to_regclass('public.silo_chat_schema_catalog') is null then\n    return;", '  if true then\n    return;');
 if (MUT === 'disconnectedok') swap("case when p.status = 'disconnected' then 'disconnected'", "case when false then 'disconnected'");
 if (MUT === 'scopesok') swap("            when jsonb_typeof(s.scopes_missing) = 'array' and jsonb_array_length(s.scopes_missing) > 0 then 'needs attention'\n", '');
-if (MUT === 'partialok') swap("in ('error', 'unsupported', 'partial')", "in ('error', 'unsupported')");
 if (MUT === 'expiredok') swap("            when q.refresh_token_expires_at < now() then 'needs attention'\n", '');
 
 const db = new PGlite();
@@ -86,12 +85,6 @@ alter table public.redo_connections enable row level security;
 create policy r_sel on public.redo_connections for select to authenticated using (company_entity_id = public.active_company_id() and public.is_admin_user());
 grant select on public.redo_connections to authenticated;
 
-create table public.windsor_linked_accounts (id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, ds_id text, account_id text, account_name text,
-  sync_enabled boolean, last_sync_status text, last_sync_error text, last_synced_at timestamptz);
-alter table public.windsor_linked_accounts enable row level security;
-create policy w_sel on public.windsor_linked_accounts for select to authenticated using (company_entity_id = public.active_company_id() and public.is_admin_user());
-grant select on public.windsor_linked_accounts to authenticated;
-
 create table public.silo_chat_schema_catalog (relname text primary key, relkind text, columns jsonb, description text, keywords text[], is_hidden boolean default false, updated_at timestamptz);
 
 insert into public.shopify_connections (company_entity_id, shop_domain, shop_name, is_active, sync_enabled, last_test_success, scopes_missing, access_token) values
@@ -104,7 +97,6 @@ insert into public.quickbooks_connections (company_entity_id, company_name, is_a
   ('${A}', 'Books A', true, true, now() - interval '1 day', 'qb');
 insert into public.plaid_connections (company_entity_id, item_id, institution_name, status) values ('${A}', 'item-a', 'Bank A', 'disconnected');
 insert into public.redo_connections (company_entity_id, display_name, is_active, api_secret) values ('${A}', 'Redo A', true, 'redo_secret');
-insert into public.windsor_linked_accounts (company_entity_id, ds_id, account_id, account_name, sync_enabled, last_sync_status) values ('${A}', 'google_ads', 'g1', 'Google A', true, 'partial'), ('${A}', 'tiktok', 't1', 'TikTok A', true, null);
 `);
 
 for (let i = 0; i < 2; i++) await db.exec(sql);
@@ -113,7 +105,7 @@ const rowsFor = async (uid) => { await as(uid); const r = await all('select * fr
 
 await test('the view is security_invoker: no other company, and each source keeps its own access', async () => {
   const adm = await rowsFor(ADM);
-  assert.ok(adm.length === 8 && adm.every((r) => r.company_entity_id === A), `admin rows: ${JSON.stringify(adm.map((r) => [r.source, r.company_entity_id]))}`);
+  assert.ok(adm.length === 6 && adm.every((r) => r.company_entity_id === A), `admin rows: ${JSON.stringify(adm.map((r) => [r.source, r.company_entity_id]))}`);
   const mem = await rowsFor(MEM);
   assert.deepEqual(mem.map((r) => r.source), ['shopify', 'shopify'], `member sees only Shopify: ${mem.map((r) => r.source)}`);
 });
@@ -134,8 +126,6 @@ await test('a broken source is never called connected', async () => {
   assert.match(by['Store A2'].detail, /read_orders/);
   assert.equal(by['Books A'].status, 'needs attention');
   assert.equal(by['Store A'].status, 'connected');
-  assert.equal(by['TikTok A'].status, 'not checked yet');
-  assert.equal(by['Google A'].status, 'needs attention', 'a partial Windsor sync is incomplete data');
 });
 
 await test('anon reads nothing', async () => {

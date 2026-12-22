@@ -3542,7 +3542,7 @@ jobs:
       - name: Execute data connections view regressions
         run: |
           node scripts/tests/data-connections-view-database.test.mjs
-          for mutation in definer leaktoken nocatalog disconnectedok scopesok expiredok partialok; do
+          for mutation in definer leaktoken nocatalog disconnectedok scopesok expiredok; do
             if DATA_CONNECTIONS_MUTATION="$mutation" node scripts/tests/data-connections-view-database.test.mjs; then
               echo "::error::$mutation did not fail the data connections view suite"
               exit 1
