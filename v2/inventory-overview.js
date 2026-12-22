@@ -122,7 +122,13 @@
   function queries(filters) {
     const f = filters || {};
     const stale = `sum(case when total_available_quantity > 0 and velocity_matched`
-      + ` and (last_sold_date is null or last_sold_date < (public.silo_business_today() - ${STALE_DAYS}))`
+      // `(select public.silo_business_today())`, NOT a bare call. A STABLE
+      // function in a row expression is evaluated PER ROW: measured on
+      // production 2026-12-22, this aggregate took 8,447 ms over 68,704 rows
+      // (90,868 extra buffers) called bare, and 257 ms wrapped -- the page met
+      // the 8s cap and reported "canceling statement due to statement timeout".
+      // Wrapped in a scalar subquery it becomes an InitPlan, evaluated once.
+      + ` and (last_sold_date is null or last_sold_date < ((select public.silo_business_today()) - ${STALE_DAYS}))`
       + ` then total_available_inventory_value else 0 end) as stale_value`;
 
     const byLocation = `select coalesce(nullif(location_name, ''), nullif(location, ''), location_tag, '—') as loc,
