@@ -166,6 +166,46 @@ export function typedColumns(read, names) {
   const ctes = new Set();
   const groups = [];
 
+  // The one literal a stretch of tokens is, "null", or undefined.
+  function literal(from, to) {
+    let found;
+    for (let i = from; i < to; i += 1) {
+      if (is(i, '::')) { i += is(i + 1, 'double') ? 2 : 1; if (is(i + 1, '(')) i = close.get(i + 1); continue; }
+      if (is(i, 'case')) { const c = caseAt(i); if (!c || c.value === undefined || found !== undefined) return undefined; found = c.value; i = c.end; continue; }
+      if (is(i, '(') || is(i, ')') || is(i, '+')) continue;
+      if (is(i, '-')) { if (found !== undefined) return undefined; continue; }
+      const v = toks[i].t === 'lit' ? toks[i].v.replace(/^'(\d+)'$/, (_, n) => read.strings[n].value) : is(i, 'null') ? 'null' : undefined;
+      if (v === undefined || found !== undefined) return undefined;
+      found = v.trim() !== '' && Number.isFinite(Number(v)) ? String((is(i - 1, '-') ? -1 : 1) * Number(v)) : v;
+    }
+    return found;
+  }
+
+  // case … end, and its value when every way out of it is the same literal.
+  // "then 5" with nothing else is 5 or blank, so 5. "then 1" is a flag, and
+  // flags are counted.
+  function caseAt(i) {
+    const arms = [];
+    let depth = 0;
+    let from = -1;
+    let hasElse = false;
+    let end = i + 1;
+    const armEnds = () => { if (from >= 0) arms.push(literal(from, end)); from = -1; };
+    for (; end < toks.length; end = after(end)) {
+      if (is(end, 'case')) depth += 1;
+      else if (is(end, 'end')) { if (!depth) break; depth -= 1; }
+      if (depth) continue;
+      if (is(end, 'when') || is(end, 'else')) armEnds();
+      if (is(end, 'then') || is(end, 'else')) from = end + 1;
+      if (is(end, 'else')) hasElse = true;
+    }
+    if (end >= toks.length) return null;
+    armEnds();
+    const values = [...new Set(arms.filter((v) => v !== 'null'))];
+    const open = !hasElse || arms.includes('null');
+    return { end, value: values.length === 1 && !(open && values[0] === '1') ? values[0] : undefined };
+  }
+
   // What an item is made of: the names it reads, and whether it is only typed.
   function item(from, to) {
     if (is(from, 'distinct') || is(from, 'all')) { from += 1; if (is(from, 'on')) from = after(from + 1); }
@@ -195,8 +235,27 @@ export function typedColumns(read, names) {
     }
     const reads = new Set();
     let data = false;
+    let summed = -1;
+    let skip = -1;
     for (const i of body) {
+      if (i <= skip) continue;
       const k = toks[i];
+      if (is(i, 'sum') && is(i + 1, '(')) summed = Math.max(summed, close.get(i + 1));
+      // A sum over rows that match is a count of them, whatever each is worth.
+      if (is(i, 'case') && i > summed) { const c = caseAt(i); if (c && c.value !== undefined) { skip = c.end; continue; } }
+      if (is(i, 'coalesce') && is(i + 1, '(')) {
+        let c = i + 2;
+        while (c < close.get(i + 1) && !is(c, ',')) c = after(c);
+        const v = literal(i + 2, c);
+        if (v !== undefined && v !== 'null') { skip = close.get(i + 1); continue; }
+      }
+      // (select 5 from t) is 5.
+      if (is(i, '(') && is(i + 1, 'select')) {
+        const s = select(i + 2, close.get(i));
+        skip = close.get(i);
+        for (const x of s.items) { if (x.star || x.data || (s.real && x.reads.size)) data = true; for (const r of x.reads) reads.add(r); }
+        continue;
+      }
       if (k.t === 'filter') data = true;
       if (k.t !== 'name' && k.t !== 'word') continue;
       if (is(i + 1, '.')) continue;

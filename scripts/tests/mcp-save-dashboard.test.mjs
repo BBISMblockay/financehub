@@ -192,6 +192,11 @@ test('where a column comes from is followed through the query', () => {
   assert.deepEqual(typed("select 'Jan' as m, 100 as revenue from t union all select 'Feb', 200 from t", 'm', 'revenue'), ['m', 'revenue']);
   assert.deepEqual(typed('with m(k, v) as (select day, 7 from t) select k, round(max(v) * 2, 1) as v2 from m group by 1', 'k', 'v2'), ['v2']);
   assert.deepEqual(typed('select 12.5 "Return Rate", cast(9 as numeric) nine, sum(5) s from t', 'Return Rate', 'nine', 's'), ['Return Rate', 'nine', 's']);
+  // Every way out is the same typed number.
+  assert.deepEqual(typed('SELECT CASE WHEN id IS NOT NULL THEN 1000000::numeric ELSE 1000000::numeric END AS revenue FROM public.po_headers LIMIT 1', 'revenue'), ['revenue']);
+  assert.deepEqual(typed("select case when a then 5 when b then '5.0' end x, max(case when a then case when b then 7 else 7 end else 7 end) y, coalesce(9, a) z, (select 8 from t limit 1) w, case when a then -3 else null end v from t", 'x', 'y', 'z', 'w', 'v'), ['x', 'y', 'z', 'w', 'v']);
+  // Which one, or how many, is SILO's answer.
+  assert.deepEqual(typed('select case when a then 1 end flag, case when a then 5 else -5 end pick, sum(case when a then 5 else 5 end) worth, case when a then b else 5 end c, coalesce(a, 9) d, coalesce(null, a) e, (select max(a) from t) f from t', 'flag', 'pick', 'worth', 'c', 'd', 'e', 'f'), []);
   // None of these is typed.
   assert.deepEqual(typed("select 'Total' as k, 0 as revenue union all select k, sum(revenue) from t group by 1", 'k', 'revenue'), []);
   assert.deepEqual(typed('with a as (select net_sales from t), b as (select 0 as net_sales from u) select sum(net_sales) net_sales from a', 'net_sales'), []);
