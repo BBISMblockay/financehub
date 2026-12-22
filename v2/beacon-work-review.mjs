@@ -148,7 +148,7 @@ export async function edgeRefusal(sent) {
       if (typeof said === 'string' && said.trim()) return said.trim().slice(0, 300);
     } catch { /* not JSON: fall through */ }
   }
-  return 'Not confirmed. Nothing was sent. Check the page before running it again.';
+  return 'Not confirmed. It may have gone through: check its history before running it again.';
 }
 
 export async function mountWorkReview(root, ctx, { capability, mode: askedMode, name, fields: said = {} } = {}) {
