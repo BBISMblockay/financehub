@@ -243,10 +243,19 @@
       </div>
 
       <!-- ── Products ─────────────────────────────────────────────
-           Meta charges a catalog ad's spend to whichever variant it rendered
-           (89% of one product's spend landed on a single size, measured), so
-           every number a person reads here is rolled to the PRODUCT. The size
-           split is diagnostic and lives in the drill-down. -->
+           Every platform that reports a product id, in one table: Meta's
+           catalog ads and Google's Shopping / Performance Max feed today,
+           whatever comes next without a schema change.
+
+           Both platforms charge a feed ad's spend to whichever VARIANT
+           rendered (89% of one product's Meta spend landed on a single size,
+           measured), so every number a person reads here is rolled to the
+           PRODUCT. The size split is diagnostic and lives in the drill-down.
+
+           A platform's claimed revenue is shown PER PLATFORM and never added
+           across them: each credits a product that appeared in its own ad, and
+           two platforms count the same order, so a total would be a number
+           that cannot be true. SILO's own net sales is the column to trust. -->
       <div data-panel="products" hidden>
         <div class="bcn-card">
           <div class="bcn-card-header">
@@ -255,9 +264,9 @@
           </div>
           <div class="bcn-card-body" style="padding:0;overflow:auto">
             <table class="mo-tbl">
-              <thead><tr>
-                <th>Product</th><th>Meta spend</th><th>Units sold</th><th>Net sales</th>
-                <th title="Net sales ÷ Meta spend">ROAS</th><th title="What Meta credits this product with earning">Meta's claim</th>
+              <thead><tr id="productHead">
+                <th>Product</th><th>Ad spend</th><th>Units sold</th><th>Net sales</th>
+                <th title="Net sales ÷ ad spend">ROAS</th><th title="What the ad platforms credit this product with earning">Platforms' claim</th>
               </tr></thead>
               <tbody id="productBody"><tr><td class="mo-empty" colspan="6"><span class="mo-spinner"></span>Loading…</td></tr></tbody>
             </table>
@@ -631,7 +640,7 @@
     }
   }
   // Products. The spend half and the sales half are read for the SAME window
-  // inside one function in the database (meta_product_spend), because a view
+  // inside one function in the database (ad_product_spend), because a view
   // cannot be told a window and matching them in the browser would mean
   // reading the whole catalogue's sales to show twenty rows.
   //
@@ -640,7 +649,7 @@
   // not reached, must not take the rest of this page down.
   async function loadProducts(){
     try {
-      const { data, error } = await sb.rpc('meta_product_spend', {
+      const { data, error } = await sb.rpc('ad_product_spend', {
         p_start: sinceIso(),
         p_end: isFixedRange() ? RANGE.end : todayIso(),
         p_limit: 200,
@@ -653,21 +662,27 @@
   // bought it, and how the spend fell across its sizes. The size split is here
   // and nowhere else on purpose -- see the panel's comment.
   async function loadProductDetail(productId){
-    const rows = await loadPaged(() => scopeQ(sb.from('meta_product_performance_v')
-      .select('campaign_name,variant_title,spend')
+    const rows = await loadPaged(() => scopeQ(sb.from('ad_product_performance_v')
+      .select('platform,campaign_name,variant_title,spend')
       .eq('shopify_product_id', productId)
       .gte('day_date', sinceIso())
       .lte('day_date', isFixedRange() ? RANGE.end : todayIso())
       .order('campaign_name', { ascending:true })));
-    const sum = (key) => {
+    const sum = (keyOf) => {
       const by = new Map();
       for (const r of rows){
-        const k = r[key] || '—';
+        const k = keyOf(r) || '—';
         by.set(k, (by.get(k) || 0) + Number(r.spend || 0));
       }
       return [...by.entries()].sort((a,b) => b[1] - a[1]);
     };
-    return { campaigns: sum('campaign_name'), sizes: sum('variant_title') };
+    // Two platforms name campaigns independently, so the campaign list carries
+    // which platform bought it; without that, two identically named campaigns
+    // read as one.
+    return {
+      campaigns: sum(r => `${platformLabel(r.platform)} · ${r.campaign_name || '—'}`),
+      sizes: sum(r => r.variant_title),
+    };
   }
   async function loadRedo(){
     try {
@@ -1187,9 +1202,39 @@
     _products = got;
     renderProducts();
   }
+  // Which ad platforms a workspace runs is DATA, not code: ad_product_spend()
+  // returns a platform_spend map, so a platform SILO learns to sync tomorrow
+  // gets a column here without a migration or an edit to this page. An
+  // unrecognised key is shown by its own name rather than hidden.
+  const PLATFORM_LABELS = {
+    meta_ads: 'Meta', google_ads: 'Google', tiktok_ads: 'TikTok',
+    snapchat_ads: 'Snapchat', amazon_ads: 'Amazon',
+  };
+  const platformLabel = (key) => PLATFORM_LABELS[key]
+    || String(key || '').replace(/_ads$/, '').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase())
+    || '—';
+  const platformMap = (v) => (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
+  // Ordered by what they actually spent in the window, so the biggest buyer is
+  // the first column whichever platforms a workspace runs.
+  function platformsPresent(rows){
+    const totals = new Map();
+    for (const r of rows){
+      for (const [k, v] of Object.entries(platformMap(r.platform_spend))){
+        totals.set(k, (totals.get(k) || 0) + Number(v || 0));
+      }
+    }
+    return [...totals.entries()].sort((a,b) => b[1] - a[1]).map(([k]) => k);
+  }
+  const PRODUCT_HEAD_DEFAULT = '<th>Product</th><th>Ad spend</th><th>Units sold</th><th>Net sales</th>'
+    + '<th title="Net sales \u00f7 ad spend">ROAS</th>'
+    + '<th title="What the ad platforms credit this product with earning">Platforms&rsquo; claim</th>';
   function renderProducts(){
     const body = el('productBody');
+    // Both empty states are six columns wide, so a header left behind by an
+    // earlier, wider render does not hang over an empty table.
+    const resetHead = () => { const h = el('productHead'); if (h) h.innerHTML = PRODUCT_HEAD_DEFAULT; body.dataset.cols = '6'; };
     if (_products === null || _products === undefined){
+      resetHead();
       body.innerHTML = '<tr><td class="mo-empty" colspan="6">Product-level spend is not available for this workspace yet.</td></tr>';
       el('prodMeta').textContent = '';
       return;
@@ -1203,17 +1248,35 @@
     // window, which SILO does not keep -- product_rows_upserted is returned
     // and logged, never persisted.
     if (!_products.length){
+      resetHead();
       body.innerHTML = '<tr><td class="mo-empty" colspan="6">No product-level spend recorded for this window.</td></tr>';
       el('prodMeta').textContent = '';
       return;
     }
     const total = _products.reduce((a,r) => a + Number(r.spend || 0), 0);
+    const platforms = platformsPresent(_products);
+    // The total column earns its place only when there is more than one
+    // platform to add; with one, it would repeat the column beside it.
+    const showTotal = platforms.length > 1;
+    const cols = 1 + platforms.length + (showTotal ? 1 : 0) + 4;
+    const head = el('productHead');
+    if (head){
+      head.innerHTML = '<th>Product</th>'
+        + platforms.map(k => `<th title="What ${esc(platformLabel(k))} spent on this product in the window">${esc(platformLabel(k))}</th>`).join('')
+        + (showTotal ? '<th>Total spend</th>' : '')
+        + '<th>Units sold</th><th title="SILO\'s own net sales for this product\'s SKUs">Net sales</th>'
+        + '<th title="Net sales ÷ total ad spend">ROAS</th>'
+        + `<th title="What ${platforms.length > 1 ? 'the platforms credit' : 'the platform credits'} this product with earning. Never added across platforms.">Platforms&rsquo; claim</th>`;
+    }
     // Only a row that COULD have sales can be flagged for having none. A
     // collection ad's tile card is not a product and never will be, so
     // flagging it would park a permanent red row at the bottom of the table.
     const sellable = (r) => !!r.shopify_product_id;
     const noSale = _products.filter(r => sellable(r) && Number(r.spend||0) >= 250 && Number(r.net_sales||0) <= 0);
+    const platformTotal = (key) => _products.reduce(
+      (a,r) => a + Number(platformMap(r.platform_spend)[key] || 0), 0);
     el('prodMeta').textContent = `${_products.length.toLocaleString()} products · ${money(total)}`
+      + (platforms.length > 1 ? ` (${platforms.map(k => `${platformLabel(k)} ${money(platformTotal(k))}`).join(' · ')})` : '')
       + (noSale.length ? ` · ${noSale.length} with no sales` : '');
     body.innerHTML = _products.map((r,i) => {
       const spend = Number(r.spend || 0), net = Number(r.net_sales || 0);
@@ -1222,16 +1285,29 @@
       // and Meta's is the one that cannot see that nothing was bought.
       const flag = sellable(r) && spend >= 250 && roas !== null && roas < 0.5;
       const openable = !!r.shopify_product_id;
+      const byPlatform = platformMap(r.platform_spend);
+      // A platform that did not buy this product shows an em dash, never $0:
+      // "not advertised here" and "advertised and spent nothing" are different
+      // facts, and only one of them is a performance problem.
+      const platformCells = platforms.map(k => byPlatform[k] == null
+        ? '<td style="color:var(--bcn-ink-3)">&mdash;</td>'
+        : `<td>${money(byPlatform[k])}</td>`).join('');
+      const claims = platforms
+        .map(k => [k, Number(platformMap(r.platform_claimed)[k] ?? NaN)])
+        .filter(([, v]) => Number.isFinite(v));
       return `<tr class="${flag ? 'mo-prod-flag' : ''}" data-prod="${esc(r.shopify_product_id || '')}" data-row="${i}"${openable ? ' style="cursor:pointer"' : ''}>
         <td><div>${openable ? '<span class="mo-prod-caret">&#9656;</span>' : ''}${esc(r.product_title || 'Unmatched')}</div>
-            <div class="mo-prod-sub">${esc(r.product_type || (r.shopify_product_id ? '' : 'collection ad, not one product'))}${r.variants > 1 ? ` · ${r.variants} variants` : ''}</div></td>
-        <td>${money(spend)}</td>
+            <div class="mo-prod-sub">${esc(r.product_type || (r.shopify_product_id ? '' : 'feed item, not matched to a product'))}${r.variants > 1 ? ` · ${r.variants} variants` : ''}</div></td>
+        ${platformCells}
+        ${showTotal ? `<td>${money(spend)}</td>` : ''}
         <td>${sellable(r) ? numFmt(r.units_sold) : '&mdash;'}</td>
         <td>${sellable(r) ? money(net) : '&mdash;'}</td>
         <td>${sellable(r) ? ratioFmt(roas) : '&mdash;'}</td>
-        <td style="color:var(--bcn-ink-3)">${money(r.meta_conversion_value)}</td>
+        <td style="color:var(--bcn-ink-3)" title="${esc(claims.map(([k,v]) => `${platformLabel(k)} claims ${money(v)}`).join(' · ')) || 'Nothing claimed'}">${claims.length ? claims.map(([k,v]) => claims.length > 1 ? `${platformLabel(k).slice(0,1)} ${money(v)}` : money(v)).join(' &middot; ') : '&mdash;'}</td>
       </tr>`;
     }).join('');
+    // The drill-down row spans whatever the table is this render.
+    body.dataset.cols = String(cols);
   }
   // Opening a row reads that one product's detail. Its own try: a refused
   // detail read must leave the table it was opened from standing.
@@ -1243,20 +1319,21 @@
     document.querySelectorAll('#productBody .mo-prod-drill').forEach(n => n.remove());
     const drill = document.createElement('tr');
     drill.className = 'mo-prod-drill';
-    drill.innerHTML = '<td colspan="6"><div class="in">Loading…</div></td>';
+    const span = Number(el('productBody').dataset.cols || 6) || 6;
+    drill.innerHTML = `<td colspan="${span}"><div class="in">Loading…</div></td>`;
     tr.after(drill);
     try {
       const d = await loadProductDetail(tr.dataset.prod);
       const list = (rows) => rows.length
         ? `<table>${rows.slice(0,8).map(([k,v]) => `<tr><td class="k">${esc(k)}</td><td class="v">${money(v)}</td></tr>`).join('')}</table>`
         : '<div class="mo-empty" style="padding:8px">—</div>';
-      drill.innerHTML = `<td colspan="6"><div class="in">
+      drill.innerHTML = `<td colspan="${span}"><div class="in">
         <div><h4>Campaigns pushing it</h4>${list(d.campaigns)}</div>
         <div><h4>Spend by size</h4>${list(d.sizes)}</div>
       </div></td>`;
     } catch(e){
       console.warn('product detail unavailable', e);
-      drill.innerHTML = '<td colspan="6"><div class="in">Detail unavailable.</div></td>';
+      drill.innerHTML = `<td colspan="${span}"><div class="in">Detail unavailable.</div></td>`;
     }
   });
 

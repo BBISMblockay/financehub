@@ -245,6 +245,128 @@ export async function fetchGoogleAdsRows(env, connection, accessToken, window) {
   return rows;
 }
 
+/** Google's Merchant Center item id → the Shopify ids inside it.
+ *
+ * MEASURED on a live account (customer 7373491765, 30 days, read-only probe):
+ * 3,232 of 3,771 distinct item ids are `shopify_<cc>_<productId>_<variantId>`
+ * -- e.g. `shopify_us_8234567890123_45678901234567` -- and they carry
+ * $65,667 of $68,396 product-grain spend (96%). Every one of the 833 product
+ * ids parsed out of them matched `shopify_product_skus`: a 100% hit rate,
+ * cleaner than Meta's comma-split string.
+ *
+ * The remaining 539 ids are bare 15-20 digit numbers carrying $2,729 (4%).
+ * They are returned with BOTH ids null and keep their label, like Meta's
+ * collection tile cards: money that could not be matched must not vanish.
+ *
+ * It is deliberately NOT guessed at from the title. Every sampled unmatched
+ * title exists in SILO under up to eleven different product ids across as many
+ * shop domains, so a title fallback would charge one shop's spend to another
+ * shop's product -- silently, and in a number people act on. */
+export function parseGoogleProductItemId(raw) {
+  const text = String(raw ?? '').trim();
+  const m = /^shopify_[A-Za-z]{2}_(\d+)_(\d+)$/.exec(text);
+  if (m) return { productId: m[1], variantId: m[2] };
+  return { productId: null, variantId: null };
+}
+
+/** Daily Google Ads spend at PRODUCT grain, from `shopping_performance_view`.
+ *
+ * THREE decisions, each measured before it was written:
+ *
+ * 1. A SEPARATE query, never a segment on the campaign one.
+ *    `segments.product_item_id` on the `campaign` resource is REFUSED outright
+ *    -- `PROHIBITED_SEGMENT_IN_SELECT_OR_WHERE_CLAUSE` -- so there is no
+ *    cheaper shape to fold it into. It is a third call, exactly as Meta's is.
+ * 2. It covers only part of the account, by construction. Of $194,609 of
+ *    account spend, $68,396 (35%) carries a product: Shopping $41,636,
+ *    Performance Max $23,015, Demand Gen $3,844. SEARCH's $93,424 returns
+ *    nothing under this view and never will. So this can never replace the
+ *    campaign-level KPI sync, and the two must not be added together.
+ * 3. One query for the whole window, not a day at a time. 30 days is 14,510
+ *    rows over 2 pages in 2.2s -- Google pages server-side and does not
+ *    multiply rows per campaign the way Meta's breakdown does, so there is
+ *    nothing to chunk.
+ *
+ * `segments.product_title` is requested because it is the only label an
+ * unmatched item will ever have, and dropped on a refusal rather than losing
+ * the whole query: a label is worth less than the spend it sits beside. */
+export async function fetchGoogleProductLevelRows(env, connection, accessToken, window) {
+  if (!env.GOOGLE_ADS_DEVELOPER_TOKEN) throw new Error('GOOGLE_ADS_DEVELOPER_TOKEN not set');
+  if (!connection.google_customer_id) throw new Error('google_customer_id not configured on connection');
+
+  const cid = String(connection.google_customer_id).replace(/-/g, '');
+  const headers = {
+    Authorization: `Bearer ${accessToken}`,
+    'developer-token': env.GOOGLE_ADS_DEVELOPER_TOKEN,
+    'Content-Type': 'application/json',
+  };
+  if (connection.google_login_customer_id) {
+    headers['login-customer-id'] = String(connection.google_login_customer_id).replace(/-/g, '');
+  }
+
+  const buildQuery = (withTitle) => `
+    SELECT
+      customer.id,
+      campaign.id, campaign.name,
+      segments.date, segments.product_item_id${withTitle ? ', segments.product_title' : ''},
+      metrics.impressions, metrics.clicks, metrics.cost_micros,
+      metrics.conversions, metrics.conversions_value
+    FROM shopping_performance_view
+    WHERE segments.date BETWEEN '${window.startDate}' AND '${window.endDate}'
+  `;
+
+  const run = async (withTitle) => {
+    // Identity exactly as the ad_product_performance_daily row_hash covers it:
+    // one row per campaign × item × day. Built per attempt, so a retry without
+    // the title starts from nothing instead of merging two field sets.
+    const collected = createDailyRowDeduper(
+      (r) => [r.accountId, r.campaignId, r.productRef, r.day].join('|'),
+      'Google Ads (product level)',
+    );
+    let pageToken = null;
+    do {
+      const body = { query: buildQuery(withTitle), ...(pageToken ? { pageToken } : {}) };
+      const data = await fetchJsonOrThrow(
+        `https://googleads.googleapis.com/${GOOGLE_ADS_API_VERSION}/customers/${cid}/googleAds:search`,
+        { method: 'POST', headers, body: JSON.stringify(body) },
+        'Google Ads shopping performance',
+      );
+      for (const r of data.results ?? []) {
+        const itemId = r.segments?.productItemId;
+        if (!itemId) continue;
+        const { productId, variantId } = parseGoogleProductItemId(itemId);
+        collected.add({
+          accountId: r.customer?.id ?? cid,
+          day: r.segments?.date,
+          campaignId: r.campaign?.id,
+          campaignName: r.campaign?.name,
+          productRef: String(itemId),
+          productId,
+          productVariantId: variantId,
+          productLabel: r.segments?.productTitle ?? null,
+          impressions: r.metrics?.impressions,
+          clicks: r.metrics?.clicks,
+          spend: Number(r.metrics?.costMicros ?? 0) / 1e6,
+          conversions: r.metrics?.conversions,
+          conversionValue: r.metrics?.conversionsValue,
+        }, { inRange: String(r.segments?.date ?? '') >= window.startDate
+          && String(r.segments?.date ?? '') <= window.endDate });
+      }
+      pageToken = data.nextPageToken ?? null;
+    } while (pageToken);
+    return collected.rows().filter((r) => r.productRef);
+  };
+
+  try {
+    return await run(true);
+  } catch (err) {
+    // The title is optional; the spend is not. Retry once without it rather
+    // than let one refused segment cost the whole product grain.
+    console.warn('[warn] Google product titles refused, retrying without them:', err?.message || err);
+    return await run(false);
+  }
+}
+
 // ── Meta Ads ────────────────────────────────────────────────────────────────
 
 // Meta's `actions` array mixes every event type an ad triggered (clicks,
@@ -691,6 +813,63 @@ export function parseMetaProductId(raw) {
   const head = (comma === -1 ? text : text.slice(0, comma)).trim();
   const label = comma === -1 ? null : text.slice(comma + 1).trim() || null;
   return { variantId: /^\d+$/.test(head) ? head : null, label };
+}
+
+/** Write product-grain rows for ANY platform into ad_product_performance_daily.
+ *
+ * One mapping, one row_hash shape, one table -- which is the whole reason that
+ * table has a `platform` column instead of one table per platform. Meta and
+ * Google differ only in what their fetcher could parse out of the platform's
+ * own product id: Google supplies both Shopify ids, Meta only the variant, and
+ * an unmatched feed item supplies neither.
+ *
+ * The caller wraps this FAIL-SOFT. It is a side-write on top of a sync whose
+ * spend has already landed, and an account that runs no shopping ads at all is
+ * normal, not an error.
+ *
+ * `sourceKey` is the platform's `PLATFORM_SOURCES` value, so a row still says
+ * which API it came from; `platform` is the key itself, which is what the
+ * table, the view and the report group by. */
+export async function writeAdProductRows(supabase, connection, platform, rawRows, {
+  syncedAt, batchId, source,
+} = {}) {
+  const num = (v) => Number(String(v ?? '').replace(/[,$\s]/g, '')) || 0;
+  const rows = (rawRows ?? [])
+    .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(String(r.day ?? '')) && r.productRef)
+    .map((r) => ({
+      company_entity_id: connection.company_entity_id,
+      connection_id: connection.id,
+      platform,
+      account_id: r.accountId != null ? String(r.accountId) : null,
+      day_date: r.day,
+      campaign_id: r.campaignId != null ? String(r.campaignId) : null,
+      campaign_name: r.campaignName ?? null,
+      product_ref: String(r.productRef),
+      product_id: r.productId ?? null,
+      product_variant_id: r.productVariantId ?? null,
+      product_label: r.productLabel ?? null,
+      impressions: Math.round(num(r.impressions)),
+      clicks: Math.round(num(r.clicks)),
+      spend: num(r.spend),
+      conversions: num(r.conversions),
+      conversion_value: num(r.conversionValue),
+      // Identity only, like every other table here -- a platform's restated
+      // numbers upsert in place. Keyed on product_ref, NOT the parsed ids:
+      // two unmatched feed items in one campaign on one day are two rows, and
+      // both are real money.
+      row_hash: hashRow([
+        connection.company_entity_id, `${platform}_product`,
+        r.accountId, r.campaignId, r.productRef, r.day,
+      ]),
+      source: source ?? PLATFORM_SOURCES[platform] ?? platform,
+      synced_at: syncedAt,
+      sync_batch_id: batchId || null,
+    }));
+  return upsertInChunks(
+    supabase, 'ad_product_performance_daily',
+    dedupeOnConflictKey(rows, 'row_hash', 'ad_product_performance_daily'),
+    'row_hash',
+  );
 }
 
 /** Campaign-level daily Meta insights broken down by product
@@ -1438,36 +1617,9 @@ export async function runMetaAdLevelSync(supabase, connection, {
   try {
     const productRaw = await fetchMetaProductLevelRows(connection, window);
     productRowsFetched = productRaw.length;
-    const productRows = productRaw
-      .filter((r) => /^\d{4}-\d{2}-\d{2}$/.test(String(r.day ?? '')))
-      .map((r) => ({
-        company_entity_id: connection.company_entity_id,
-        connection_id: connection.id,
-        account_id: r.accountId != null ? String(r.accountId) : null,
-        day_date: r.day,
-        campaign_id: r.campaignId != null ? String(r.campaignId) : null,
-        campaign_name: r.campaignName ?? null,
-        product_ref: String(r.productRef),
-        product_variant_id: r.productVariantId ?? null,
-        product_label: r.productLabel ?? null,
-        impressions: Math.round(Number(String(r.impressions ?? '').replace(/[,$\s]/g, '')) || 0),
-        clicks: Math.round(Number(String(r.clicks ?? '').replace(/[,$\s]/g, '')) || 0),
-        spend: Number(String(r.spend ?? '').replace(/[,$\s]/g, '')) || 0,
-        conversions: Number(String(r.conversions ?? '').replace(/[,$\s]/g, '')) || 0,
-        conversion_value: Number(String(r.conversionValue ?? '').replace(/[,$\s]/g, '')) || 0,
-        // Identity only, like every other table here -- restatements upsert in
-        // place. product_ref, not the parsed variant id: two unmatched tile
-        // cards in one campaign on one day are two different rows.
-        row_hash: hashRow([connection.company_entity_id, 'meta_ads_product', r.accountId, r.campaignId, r.productRef, r.day]),
-        source: PLATFORM_SOURCES.meta_ads,
-        synced_at: syncedAt,
-        sync_batch_id: batchId || null,
-      }));
-    productUpserted = await upsertInChunks(
-      supabase, 'meta_product_performance_daily',
-      dedupeOnConflictKey(productRows, 'row_hash', 'meta_product_performance_daily'),
-      'row_hash',
-    );
+    productUpserted = await writeAdProductRows(supabase, connection, 'meta_ads', productRaw, {
+      syncedAt, batchId, source: PLATFORM_SOURCES.meta_ads,
+    });
   } catch (err) {
     productError = err?.message || String(err);
     console.warn('[warn] Meta product-level insights skipped:', productError);
@@ -3570,10 +3722,14 @@ export async function runConnectionSync(supabase, env, connection, {
   let raw;
   let amazonWarning = null;
   let snapchatWarning = null;
+  // Held for the product-grain side-write below: a Google access token lasts an
+  // hour and refreshing a second time would mint a token the row never stores.
+  let googleAccessToken = null;
   if (platform === 'google_ads' || platform === 'ga4') {
     if (!connection.refresh_token) throw new Error('No refresh token — reconnect via OAuth');
     const { accessToken, expiresAt } = await refreshGoogleAccessToken(env, connection.refresh_token);
     if (onTokenRefresh) await onTokenRefresh(accessToken, expiresAt);
+    googleAccessToken = accessToken;
     raw = platform === 'google_ads'
       ? await fetchGoogleAdsRows(env, connection, accessToken, window)
       : await fetchGa4Rows(connection, accessToken, window);
@@ -3639,10 +3795,32 @@ export async function runConnectionSync(supabase, env, connection, {
     })
     : null;
 
+  // Product grain, Google only, and FAIL-SOFT for the same reasons Meta's is
+  // (runMetaAdLevelSync): it is a THIRD request against the same window, an
+  // account may run no shopping or Performance Max campaigns at all, and an
+  // account's spend must never be lost because `shopping_performance_view`
+  // was refused or the table has not been migrated yet. It runs AFTER the KPI
+  // upsert has already succeeded, so it can only add.
+  let googleProducts = null;
+  if (platform === 'google_ads' && googleAccessToken) {
+    try {
+      const productRaw = await fetchGoogleProductLevelRows(env, connection, googleAccessToken, window);
+      const upsertedProducts = await writeAdProductRows(supabase, connection, 'google_ads', productRaw, {
+        syncedAt, batchId, source: PLATFORM_SOURCES.google_ads,
+      });
+      googleProducts = { rows_fetched: productRaw.length, rows_upserted: upsertedProducts };
+    } catch (err) {
+      const message = err?.message || String(err);
+      console.warn('[warn] Google product-level spend skipped:', message);
+      googleProducts = { rows_fetched: 0, rows_upserted: 0, error: message };
+    }
+  }
+
   return {
     platform,
     window,
     custom_conversions: customConversions,
+    ...(googleProducts ? { product_level: googleProducts } : {}),
     ...(amazonWarning || snapchatWarning ? { warning: amazonWarning || snapchatWarning } : {}),
     rows_fetched: raw.length,
     kpi_rows_upserted: upserted,
