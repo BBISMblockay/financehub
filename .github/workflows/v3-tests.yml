@@ -38,6 +38,9 @@ on:
       # today-tiles-widget.test.js holds the saved fields to what was drawn.
       - 'v2/today-tiles.js'
       - 'v2/today-ask.js'
+      # What the connector saves for an AI is drawn here by the real page
+      # (ai-saved-dashboard.test.js).
+      - 'supabase/functions/mcp/save-dashboard.mjs'
   pull_request:
     paths: *v3_paths
   workflow_dispatch:

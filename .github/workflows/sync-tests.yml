@@ -511,6 +511,19 @@ on:
       - 'supabase/migrations/*po_email_cc_and_recipients.sql'
       - 'supabase/migrations/*po_email_clean_cc_not_integration_surface.sql'
       - 'scripts/tests/po-email-mcp-database.test.mjs'
+      # A dashboard saved by the person's own AI
+      # (save-dashboard-mcp-database.test.mjs, mcp-save-dashboard.test.mjs),
+      # checked by the page's own code, which mcp/ carries a copy of.
+      - 'supabase/migrations/*save_dashboard_from_ai.sql'
+      - 'supabase/migrations/*save_dashboard_catalog_alias.sql'
+      - 'scripts/tests/save-dashboard-mcp-database.test.mjs'
+      - 'scripts/tests/mcp-save-dashboard.test.mjs'
+      - 'scripts/build-mcp-dashboard-lib.mjs'
+      - 'v3/js/field-semantics.js'
+      - 'v3/js/formula.js'
+      - 'v3/js/metrics.js'
+      - 'v3/js/dashboard-layouts.js'
+      - 'v3/js/chart-adapter.js'
       - 'scripts/tests/po-document.test.mjs'
       - 'supabase/functions/po-document/**'
       # Freight bookings and the one arrival date
@@ -1328,6 +1341,8 @@ jobs:
       # could send a person to a dead link.
       - name: MCP training layer
         run: node --test scripts/tests/mcp-guide.test.mjs
+      - name: What the connector refuses to save, and what it hands the database
+        run: node --test scripts/tests/mcp-save-dashboard.test.mjs
 
       # One SEO row in the sidebar; Studio, Search performance and Keywords
       # are tabs across their existing pages.
@@ -3289,6 +3304,10 @@ jobs:
       # the send, and that a claim costs exactly one write.
       - name: PO email via MCP database (real PostgreSQL)
         run: node scripts/tests/po-email-mcp-database.test.mjs
+      # A dashboard an AI saves: private, the grant's person and company, all or
+      # nothing, by reference to queries SILO ran and kept for that person.
+      - name: Save dashboard via MCP database (real PostgreSQL)
+        run: node scripts/tests/save-dashboard-mcp-database.test.mjs
       # The handoff itself: the PDF travels WITH the email, because a link is
       # no use to an application whose sandbox cannot reach SILO's host (a real
       # send failed that way on 2026-12-02). Bounded, and never fatal -- the
@@ -4011,6 +4030,16 @@ jobs:
           set -u
           for m in not-offered no-path no-scope ignore-pause raw-token no-cap no-kind no-idem any-grant no-evidence keep-token two-live any-company browser-locked keep-claim-token take-back-any no-cc-claim no-recipients app-says-who cap-recipients cc-unclean browser-recipients integration-cleaner; do
             if PO_EMAIL_MUTATION="$m" node scripts/tests/po-email-mcp-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      - name: The save_dashboard guards, removed, must break it
+        run: |
+          set -u
+          for m in no-scope kept-by-anyone any-person expired not-readonly paused shared edited-overwritten shared-overwritten charts-page unlabelled-check any-company partial keep-reports no-kind; do
+            if SAVE_DASHBOARD_MUTATION="$m" node scripts/tests/save-dashboard-mcp-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
             fi

@@ -279,7 +279,7 @@ function configFor(tile, q, say) {
     if (want === 'dim' && !q.dims().includes(c.name)) { say(`${what}: ${c.name} is a ${c.type === 'number' ? 'number, so it cannot be grouped by. Cast it to text if it is a label' : c.type}.`); return undefined; }
     return c.name;
   };
-  const cols = (v, what, want) => list(v).map((n) => col(n, what, want)).filter(Boolean);
+  const cols = (v, what, want) => [...new Set(list(v).map((n) => col(n, what, want)).filter(Boolean))];
   const pick = (v, allowed, what) => {
     if (v === undefined || v === null) return undefined;
     if (!allowed.includes(v)) { say(`${what} must be one of ${allowed.join(', ')}.`); return undefined; }
@@ -304,8 +304,9 @@ function configFor(tile, q, say) {
     if (text(tile.compare_label)) cfg.compare_label = text(tile.compare_label).slice(0, 60);
     if (tile.compare_previous === true) cfg.compare = 'previous_row';
     if (tile.trend === true) cfg.sparkline = true;
-    cfg.abbreviate = tile.abbreviate !== false;
     const v = values[0];
+    // Short form drops the decimals of a small number, which is all of a 2.4 return.
+    cfg.abbreviate = typeof tile.abbreviate === 'boolean' ? tile.abbreviate : !!v && q.adds(v);
     if (v && q.rows > 1 && !q.adds(v) && !q.pools(v) && !['first', 'last', 'min', 'max', 'count'].includes(cfg.aggregate) && !cfg.compare) {
       say(`${v} is a rate over ${q.rows} rows, and rates do not add up. Write it as a measure (${'orders / sessions'}), or have the query return one row.`);
     }
@@ -338,6 +339,9 @@ function configFor(tile, q, say) {
     } else if (type === 'range') {
       need(2, 'two numbers that measure the same thing, from then to');
       set('range_from', values[0]); set('range_to', values[1]);
+      const kind = (n) => { const f = q.semantics()[n] || 'number'; return f === 'count' ? 'number' : f; };
+      const other = values.slice(1).find((n) => kind(n) !== kind(values[0]));
+      if (other) say(`${values[0]} is ${kind(values[0])} and ${other} is ${kind(other)}. A range compares one measure with itself, such as before and after. If they are the same kind, give both the same format in columns.`);
       cfg.range_mode = pick(tile.range_shows, ['gap', 'change', 'range'], 'range_shows') || (values[2] ? 'range' : 'gap');
       cfg.range_mid = values[2] || '';
     } else {
@@ -571,7 +575,7 @@ export const SAVE_TOOL = {
             compare_label: s('kpi: such as "last year".'),
             compare_previous: { type: 'boolean', description: 'kpi: the last row against the one before it.' },
             trend: { type: 'boolean', description: 'kpi: a small line of the rows, in the query\'s order.' },
-            abbreviate: { type: 'boolean', description: 'kpi: $1.2M rather than $1,203,411. On unless false.' },
+            abbreviate: { type: 'boolean', description: 'kpi: $1.2M rather than $1,203,411. On for totals.' },
             aggregate: s('How rows with the same label combine. Usually right when left out.', { enum: AGGREGATES }),
             sort: s('desc or asc by value; x_asc or x_desc by label; none for the query\'s order.', { enum: SORTS }),
             sort_by: s('table: the column to sort on.'),

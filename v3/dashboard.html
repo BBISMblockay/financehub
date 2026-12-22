@@ -36,6 +36,7 @@
       <div class="bcn-header-title v3-header-title">
         <h1 id="headerName">Dashboard</h1>
         <span class="bcn-pill v3-scope-pill" id="headerScope" hidden></span>
+        <span class="bcn-pill v3-scope-pill" id="headerMadeIn" hidden></span>
         <button type="button" class="v3-info-btn" id="btnInfo" hidden
                 aria-expanded="false" aria-controls="headerInfo"
                 title="About this dashboard" aria-label="About this dashboard">i</button>
@@ -253,7 +254,7 @@
      belongs; duplicating them here is how the two would drift. -->
 <script src="js/report-builder.js?v=20261222tile"></script>
 <script src="js/dashboard-layouts.js?v=20261222tile"></script>
-<script src="js/dashboard-renderer.js?v=20261222tile"></script>
+<script src="js/dashboard-renderer.js?v=20261222save"></script>
 <script src="js/measure-steps.js?v=20261222tile"></script>
 <script src="js/tile-editor.js?v=20261222tile"></script>
 <script src="js/dashboard-builder.js?v=20261222tile"></script>
@@ -677,6 +678,12 @@
     el('headerScope').textContent = isSilo ? 'SILO' : (dash.visibility === 'private' ? 'Only you' : 'Company');
     el('headerScope').hidden = false;
     el('headerScope').classList.toggle('bcn-pill--accent', isSilo || dash.visibility !== 'private');
+    const madeIn = dash.made_in && dash.made_in.app;
+    el('headerMadeIn').hidden = !madeIn;
+    if (madeIn) {
+      el('headerMadeIn').textContent = `Made in ${madeIn}, saved ${new Date(dash.made_in.saved_at)
+        .toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}`;
+    }
     el('headerDesc').textContent = dash.description || 'No description.';
     el('headerMeta').textContent = (isSilo
         ? 'Maintained by SILO for every company, each seeing its own data'

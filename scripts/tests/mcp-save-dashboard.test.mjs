@@ -88,7 +88,7 @@ test('a full board saves: every visual, joined, measured, filtered', () => {
   ];
   assert.deepEqual([...new Set(all.map((t) => t.type))].sort(), [...VISUALS].sort());
   assert.deepEqual(checkRequest(args(all)), []);
-  const { problems, dashboard, suggestions } = made(all, { measures: m, columns: { sales: { label: 'Net sales', format: 'currency' }, channel: 'Channel' } });
+  const { problems, dashboard, suggestions } = made(all, { measures: m, columns: { sales: { label: 'Net sales', format: 'currency' }, last_year: { format: 'currency' }, channel: 'Channel' } });
   assert.deepEqual(problems, []);
   assert.deepEqual(suggestions, []);
   assert.equal(dashboard.tiles.length, all.length);
@@ -124,6 +124,8 @@ test('what cannot be drawn is refused, by name', () => {
   refused([tile({ across: undefined })], /needs across/);
   refused([tile({ type: 'kpi', values: ['sales', 'orders'] })], /shows one number/);
   refused([tile({ type: 'donut', values: ['conversion_rate'] })], /is a rate, and donut adds/);
+  refused([tile({ type: 'range', values: ['orders', 'sales'] })], /orders is number and sales is currency/);
+  refused([tile({ type: 'bubble', values: ['orders', 'orders'] })], /needs two numbers/);
   refused([tile({ type: 'matrix' })], /needs down and across/);
   refused([tile({ type: 'bubble' })], /needs two numbers/);
   refused([tile({ type: 'table', values: undefined, columns: undefined, across: undefined, sort: 'desc' })], /sort needs sort_by/);

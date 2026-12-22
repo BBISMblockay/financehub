@@ -508,6 +508,8 @@
     silo_api_windsor_connections: 'read connected sources',
     silo_api_pos_awaiting_receipt: 'looked for a purchase order',
     silo_api_po_lines_for_receiving: 'read a purchase order\u2019s lines',
+    silo_api_kept_queries: 'read back its own queries',
+    silo_api_save_dashboard: 'saved a dashboard',
     silo_api_record_shipment_receipt: 'drafted a delivery for someone to confirm',
     unknown: 'made a call',
   };
@@ -535,8 +537,9 @@
   const RECEIVING = K.RECEIVING_SCOPE || 'receiving:write';
   const PO_STATUS = K.PO_STATUS_SCOPE || 'po_status:write';
   const PO_EMAIL = K.PO_EMAIL_SCOPE || 'po_email:send';
+  const REPORTS = K.REPORTS_SCOPE || 'reports:write';
   const canWrite = (g) => hasScope(g, K.WRITE_SCOPE) || hasScope(g, OUTREACH) || hasScope(g, CODES)
-    || hasScope(g, RECEIVING) || hasScope(g, PO_STATUS);
+    || hasScope(g, RECEIVING) || hasScope(g, PO_STATUS) || hasScope(g, REPORTS);
 
   /* What this connection may write, in words. Pausing stops both. */
   function writeWhat(g) {
@@ -545,6 +548,7 @@
     if (hasScope(g, OUTREACH)) parts.push('send affiliate outreach someone approved, from your own mailbox, and record it as sent');
     if (hasScope(g, CODES)) parts.push('create the affiliate codes someone asked for in your own Shopify store, and record them');
     if (hasScope(g, RECEIVING)) parts.push('draft a delivery against a purchase order, for someone to confirm in PO Report');
+    if (hasScope(g, REPORTS)) parts.push('save dashboards, private to you until you share them');
     if (hasScope(g, PO_STATUS)) parts.push('move a purchase order to a step you allow an AI to set, straight away');
     /* The step permission is the one that changes something that already
        exists, so the closing clause has to stop claiming otherwise. */
@@ -566,6 +570,7 @@
     [() => RECEIVING, 'receiving:write'],
     [() => PO_STATUS, 'po_status:write'],
     [() => PO_EMAIL, 'po_email:send'],
+    [() => REPORTS, 'reports:write'],
   ];
 
   function scopeTags(g) {
@@ -971,6 +976,7 @@
     'codes:create': ['codes:create', 'create affiliate discount codes in your own Shopify'],
     'receiving:write': ['receiving:write', 'draft a delivery against a PO, for someone to confirm'],
     'po_status:write': ['po_status:write', 'move a PO to a step you allow, applied straight away'],
+    'reports:write': ['reports:write', 'save dashboards, private to you until you share them'],
     'po_email:send': ['po_email:send', 'send the PO emails you queued, from your own mailbox'],
   };
   const ALWAYS_SCOPES = new Set(['reports:read', 'data:read']);
@@ -980,7 +986,8 @@
        permission the approval screen leaves unticked. */
     const keys = (K.SILO_SCOPES || []).concat([K.WRITE_SCOPE, K.OUTREACH_SCOPE || 'outreach:send',
       K.CODES_SCOPE || 'codes:create', K.RECEIVING_SCOPE || 'receiving:write',
-      K.PO_STATUS_SCOPE || 'po_status:write', K.PO_EMAIL_SCOPE || 'po_email:send']);
+      K.PO_STATUS_SCOPE || 'po_status:write', K.PO_EMAIL_SCOPE || 'po_email:send',
+      K.REPORTS_SCOPE || 'reports:write']);
     const items = keys.map((key) => {
       const detail = (K.SCOPE_COPY && K.SCOPE_COPY[key]) || key;
       const [label, sub] = SCOPE_LABEL[key] || [key, ''];
