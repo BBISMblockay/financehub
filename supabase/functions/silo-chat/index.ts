@@ -3084,12 +3084,13 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       }
       // What spends the review for the rest of the turn: an outside read, a
       // write, or a review already answered. A record-card proposal is judged
-      // AFTER it runs (below): one that made no card wrote nothing, and until
+      // AFTER it runs (below), and so is a choice (buttons that were not made,
+      // e.g. for a single match, 2026-12-22): one that made no card wrote nothing, and until
       // 2026-12-21 it still spent the review, so "move the shipment ETA" got
       // "the review did not open" once the model had tried the card first.
       const spenders = [
         ...blocks.filter((b: {type: string}) => b.type.startsWith('server_tool_')).map((b: {name?: string}) => String(b.name || 'server_tool')),
-        ...toolUses.filter((u: {name: string}) => u.name !== BEACON_SKILL_TOOL && u.name !== 'propose_silo_record_change'
+        ...toolUses.filter((u: {name: string}) => u.name !== BEACON_SKILL_TOOL && u.name !== 'propose_silo_record_change' && u.name !== 'offer_choice'
           && !NATIVE_SKILL_SAFE_READS.has(u.name)).map((u: {name: string}) => u.name),
       ];
       if (nativeSkillOffer && nativeSkillEligibleForTurn && spenders.length) {
@@ -3097,6 +3098,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       }
       if ((containsSkill && !skillRetry) || spenders.length) nativeSkillEligibleForTurn = false;
       const cardsBeforeTools = proposedActions.length;
+      const choiceBeforeTools: unknown = pendingChoice;
 
       // A PAUSED turn: the model is mid-web-search and Anthropic's own tool
       // loop hit its iteration limit. The turn is not over and not cut off --
@@ -4197,10 +4199,11 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         }
         toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: resultContent });
       }
-      // A record card was made: that is a write, so no review opens after it.
-      if (proposedActions.length > cardsBeforeTools && nativeSkillEligibleForTurn) {
+      // A record card was made (a write), or buttons were: no review opens after either.
+      const cardMade = proposedActions.length > cardsBeforeTools;
+      if ((cardMade || pendingChoice !== choiceBeforeTools) && nativeSkillEligibleForTurn) {
         nativeSkillEligibleForTurn = false;
-        if (nativeSkillOffer) nativeSkillLog.push({ skill: 'spent_by', keys: ['propose_silo_record_change'], opened: false, why: 'spent' });
+        if (nativeSkillOffer) nativeSkillLog.push({ skill: 'spent_by', keys: [cardMade ? 'propose_silo_record_change' : 'offer_choice'], opened: false, why: 'spent' });
       }
       messages.push({ role: 'user', content: toolResults });
 

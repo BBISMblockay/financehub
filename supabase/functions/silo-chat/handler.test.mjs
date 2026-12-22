@@ -4936,6 +4936,18 @@ await test('Beacon still opens a review after a record card that was not made, n
     'what spent it is recorded by name');
   eq(auditRow(made.client).diagnostics.context.native_skill_calls[0].keys, ['propose_silo_record_change'], 'the spender is named');
 });
+await test('buttons that were not made do not spend the review; buttons that were do', async () => {
+  const choice = (...labels) => ({ stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu-c', name: 'offer_choice',
+    input: { question: 'Which task?', options: labels.map((label) => ({ label, ask: 'push ' + label + ' to 2027-01-20' })) } }] });
+  const review = nativeSkillRound({ skill: 'task_due_date', name: 'Supply Review', value: '2027-01-20' });
+  const go = (rounds) => { installModel(rounds); return ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'push the review to 2027-01-20' }] },
+    { siloActionsEnabled: true, operationRows: CANVAS_SKILLS }); };
+  const one = await go([choice('Supply Review'), review]);
+  eq(one.json.canvas_native_skill?.intent?.name, 'Supply Review', 'the only match still opens its review');
+  const two = await go([choice('Supply Review', 'Design Review'), review, say('Pick one above.')]);
+  eq(two.json.canvas_native_skill, undefined, 'no review on one of two the person was asked about');
+  eq(two.json.choice?.options?.length, 2, 'the buttons stand');
+});
 await test('Beacon sends a mis-made review back with what to fix, twice at most', async () => {
   const LOOKUP = "select id, title, due_date from launch_tasks where title ilike '%supply review%'";
   // Beside a look-up: the look-up runs, the review is sent back, then opens alone.
