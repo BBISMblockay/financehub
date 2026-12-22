@@ -37,6 +37,7 @@ const MUTATIONS = {
   twiceurl: ['/today-canvas.js', "    if (outcome.externalUrl && said.indexOf(outcome.externalUrl) !== -1) {", "    if (false) {"],
   // The rows under an answer stay as read before the press.
   stalerows: ['/today-canvas.js', "          try { a.rows = await runAny(a.pictureSql);", "          try { void 0;"],
+  keeprows: ['/today-canvas.js', "catch (e) { a.rows = null; a.plan = null; a.rowsError", "catch (e) { void 0; if (0) a.rowsError"],
   // A follow-up replaces the board with no way back.
   noprior: ['/today-canvas.js', "    if (S.preview && a.prior && a.prior.phase === 'done') {", "    if (false) {"],
   // The Workflows icon has no size again.
@@ -399,6 +400,25 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
     const cells = await moved.$$eval('[data-ask="done"] td', (es) => es.map((e) => e.textContent.trim()));
     R.ok('the row now reads Shipped, not Confirmed', cells.includes('Shipped') && !cells.includes('Confirmed'), JSON.stringify(cells));
     await moved.close();
+
+    R.test('a re-read that fails after the change never leaves the old rows as current', async () => {});
+    const lostRpc = Object.assign({}, RPC, { chat_run_readonly_query: (args) => (String((args && args.query) || '').includes('POSTATE')
+      ? ((typeof window !== 'undefined' && window.__poShipped) ? { not: 'rows' } : [{ po_name: 'BANK-PO-104', status: 'Confirmed' }]) : ANSWERS(args)) });
+    const lost = await suite.open('/v2/today.html?canvas=beacon', BASE(), { cachedCompany: CO, ready: READY, rpc: lostRpc, edge: {
+      'silo-chat': { body: { answer: 'A card to move BANK-PO-104 to Shipped is waiting for your approval.',
+        queries_run: ['select po_name, status from po_headers where POSTATE'], successful_query_indices: [0],
+        proposed_actions: [{ id: ACT, kind: 'record_write', title: 'Move it to Shipped: BANK-PO-104' }] } },
+      'silo-action-run': { body: { ok: true, status: 'done', outcome: 'ok', action_id: ACT, records: 1, changed_records: 1,
+        per_record: [{ record: 'BANK-PO-104', value: 'Shipped', changed: true }] } } } });
+    await askIt(lost, 'move BANK-PO-104 to Shipped');
+    await until(lost, () => /Confirmed/.test((document.querySelector('[data-ask="done"]') || {}).textContent || '') && !!document.querySelector('[data-ask] [data-primary]'));
+    await lost.evaluate(() => { window.__poShipped = true; });
+    await press(lost, '[data-ask] [data-primary]');
+    await until(lost, () => /could not be read/.test(document.querySelector('[data-ask="done"]').textContent), null, 4000).catch(() => {});
+    const lostCells = await lost.$$eval('[data-ask="done"] td', (es) => es.map((e) => e.textContent.trim()));
+    R.ok('the pre-change Confirmed row is gone', !lostCells.includes('Confirmed'), JSON.stringify(lostCells));
+    R.ok('the failed re-read is said', /could not be read/.test(await lost.$eval('[data-ask="done"]', (e) => e.textContent)));
+    await lost.close();
 
     R.test('an outside result is linked once, not printed again beside its link', async () => {});
     const ACT2 = '1741e09c-9943-4d2e-9870-b119f87ec8cf';

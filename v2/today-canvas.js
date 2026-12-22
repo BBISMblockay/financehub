@@ -4614,7 +4614,7 @@
         if ((a.acts[k].state === 'done' || a.acts[k].state === 'partial') && a.pictureSql && S.ask === a) {
           render();
           try { a.rows = await runAny(a.pictureSql); a.plan = ASK().plan(a.rows, S.preview); a.rowsError = null; }
-          catch (e) { /* the earlier rows stay; the receipt above says what changed */ }
+          catch (e) { a.rows = null; a.plan = null; a.rowsError = String((e && e.message) || e); /* never show the rows from before the change as current */ }
         }
       } else {
         if (!r.ok) throw new Error((r.out && (r.out.message || r.out.error)) || ('SILO answered ' + r.status));

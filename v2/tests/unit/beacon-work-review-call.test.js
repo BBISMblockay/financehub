@@ -143,4 +143,13 @@ test('a refused function call shows the server\'s reason, not the client library
   const bad = { json: async () => { throw new Error('html'); } };
   const fallback = await edgeRefusal({ data: null, error: { message: 'Edge Function returned a non-2xx status code', context: bad } });
   assert.ok(!/non-2xx/.test(fallback), 'never the library text');
+  assert.ok(!/nothing was sent/i.test(fallback), 'an unknown outcome never claims nothing went out');
+});
+
+test('a row-level security refusal reads as access, not as Postgres', async () => {
+  const { plainRefusal } = await import('../../beacon-work-review.mjs');
+  const said = plainRefusal('new row violates row-level security policy for table "launch_tasks"');
+  assert.ok(!/row-level|launch_tasks/.test(said), said);
+  assert.ok(/nothing was saved/.test(said));
+  assert.equal(plainRefusal('Request is not marked paid yet'), 'Request is not marked paid yet');
 });
