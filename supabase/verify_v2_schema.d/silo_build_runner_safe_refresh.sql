@@ -1,3 +1,4 @@
+-- ── SILO scheduled build runner safe refresh (20261222163014) ──
 -- Versioned scheduled-build runner: do not reconnect the old parser during deployment.
 select case
   when to_regprocedure('public.silo_build_claim_v2(integer)') is null
