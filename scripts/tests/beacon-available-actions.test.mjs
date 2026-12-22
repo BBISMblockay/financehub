@@ -99,11 +99,11 @@ test('composer opens review, checks scope, and dispatches only the existing draf
   assert.equal(calls.filter(x=>x[0]==='review existing card').length,1);
 });
 
-test('composer on blank offers only private tracker and overlay Enter cannot approve the old card', async () => {
+test('composer on blank offers only a new build and overlay Enter cannot approve the old card', async () => {
   const {doc,window}=fixture();
   const events=[];
   let starts=0;
-  window.SiloBeaconTrackers={mount(){}};
+  window.SiloBuilds={normalise:x=>x};
   const blank={preview:true,mode:'story',company:{id:'a'},userId:'u',db:{rpc(){throw Error('blank should not query');}}};
   const primary={protected:false,calls:0,hasAttribute(){return this.protected;},click(){this.calls++;}};
   const composer={focus(){events.push('focus returned');},closest(){return null;},matches(){return true;}};
@@ -111,17 +111,17 @@ test('composer on blank offers only private tracker and overlay Enter cannot app
   blank.root=stage;
   const from=canvasSource.indexOf('  function choicesScope(');
   const until=canvasSource.indexOf('  function ask(q, revision)',from);
-  const bind=new Function('S','window','current','offersFor','verb','render','ask','prepare','openPrivateBuild',
+  const bind=new Function('S','window','current','offersFor','verb','render','ask','prepare','openSiloBuild','blankBuild',
     canvasSource.slice(from,until)+'\nreturn { openActionChoices, addActionChoices, handleActionChoiceKey };'
   )(blank,window,()=>null,()=>[],()=>'',()=>{},()=>{throw Error('should not ask');},()=>{throw Error('should not prepare');},draft=>{
-    assert.deepEqual(draft,{title:'',items:[]});starts++;
-  });
+    assert.deepEqual(draft,{blank:true});starts++;
+  },()=>({blank:true}));
   bind.openActionChoices();
   await new Promise(resolve=>setImmediate(resolve));
   const host=fakeNode('div',doc);
   bind.addActionChoices(host);
   assert.equal(host.find(x=>x.textContent?.startsWith('Review: ')),undefined);
-  host.find(x=>x.textContent==='Start a private tracker').click();
+  host.find(x=>x.textContent==='Start a build').click();
   assert.equal(starts,1);
   const begin=canvasSource.lastIndexOf("    document.addEventListener('keydown', function (ev) {");
   const end=canvasSource.indexOf("    });",begin)+7;

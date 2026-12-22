@@ -38,6 +38,7 @@ on:
     paths: &prompt_paths
       - 'supabase/functions/_shared/native-capability-catalog*'
       - 'supabase/functions/silo-chat/**'
+      - 'supabase/functions/_shared/silo-build-core.mjs'
       # The page's half of answer delivery: the window it waits for a late
       # answer, and recovering one across a reload.
       - 'v2/silo-chat.html'
@@ -223,6 +224,12 @@ jobs:
       # clean in this answer, never SQL from the model, never a schema probe.
       - name: Run canvas tile assertions
         run: node --test supabase/functions/silo-chat/canvas-tiles.test.mjs
+
+      # SILO builds (build-lib.mjs): a block stands only on a statement or a
+      # connected read that ran in this answer; a grid row opens only a review
+      # the person may do.
+      - name: Run SILO build tool assertions
+        run: node --test supabase/functions/silo-chat/build-lib.test.mjs
 
       # The browser's half of delivery (v2/silo-chat.html): one waiting window
       # rather than three, and an in-flight request id that survives a reload.

@@ -1,0 +1,42 @@
+// The build core (supabase/functions/_shared/silo-build-core.mjs) and its
+// verbatim browser copy (v2/silo-build-core.mjs): one merge rule everywhere.
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import * as C from '../../supabase/functions/_shared/silo-build-core.mjs';
+
+test('the canvas copy is byte-for-byte the shared core', async () => {
+  const a = await readFile(new URL('../../supabase/functions/_shared/silo-build-core.mjs', import.meta.url), 'utf8');
+  const b = await readFile(new URL('../../v2/silo-build-core.mjs', import.meta.url), 'utf8');
+  assert.equal(b, a, 'cp supabase/functions/_shared/silo-build-core.mjs v2/silo-build-core.mjs');
+});
+
+test('rows come from the first array of objects, keyed by their own id', () => {
+  const cols = [{ name: 'Subject', type: 'text', field: 'subject' }, { name: 'From', type: 'text', field: 'from.email' }, { name: 'Status', type: 'choice' }];
+  const rows = C.rowsFromSource(C.findRows({ result: { threads: [{ id: 'a', subject: 'Hi', from: { email: 'b@x' } }, { id: 'a', subject: 'dup' }, { threadId: 'z', subject: 'Z' }] } }), { columns: cols, source: 'C1' });
+  assert.deepEqual(rows, [{ _key: 'a', _source: 'C1', Subject: 'Hi', From: 'b@x' }, { _key: 'z', _source: 'C1', Subject: 'Z', From: '' }]);
+});
+
+test('refresh keeps own columns by key and the person\'s added rows; append adds only new keys first', () => {
+  const cols = [{ name: 'Bill', field: 'title' }, { name: 'Status' }];
+  const cur = [{ _key: '1', Bill: 'a', Status: 'Done' }, { _key: 'm', _manual: true, Bill: 'mine', Status: '' }];
+  const r = C.mergeRows(cur, [{ _key: '2', Bill: 'b' }, { _key: '1', Bill: 'a2' }], cols, 'refresh');
+  assert.deepEqual(r.rows.map((x) => [x._key, x.Bill, x.Status]), [['2', 'b', ''], ['1', 'a2', 'Done'], ['m', 'mine', '']]);
+  assert.equal(r.added, 1);
+  const a = C.mergeRows(cur, [{ _key: '1', Bill: 'changed' }, { _key: '3', Bill: 'c' }], cols, 'append');
+  assert.deepEqual(a.rows.map((x) => [x._key, x.Bill]), [['3', 'c'], ['1', 'a'], ['m', 'mine']]);
+});
+
+test('a rename keeps the values; a removed column goes', () => {
+  const out = C.reshapeRows([{ _key: '1', Owner: 'Jo', Old: 'x' }], [C.cleanColumn({ name: 'Assignee', from: 'Owner' })]);
+  assert.deepEqual(out, [{ _key: '1', Assignee: 'Jo' }]);
+});
+
+test('columns and schedules are cleaned', () => {
+  assert.equal(C.cleanColumn({ name: '_key' }), null);
+  assert.deepEqual(C.cleanColumn({ name: 'S', type: 'choice' }), { name: 'S', type: 'choice', options: ['Open', 'Done'] });
+  assert.equal(C.cleanColumn({ name: 'X', field: 'a;drop' }).field, undefined);
+  assert.equal(C.cleanSchedule({ cadence: 'hourly' }), null);
+  assert.deepEqual(C.cleanSchedule({ cadence: 'daily', at: '25:00', mode: 'append' }), { cadence: 'daily', at: '07:00', mode: 'append' });
+  assert.equal(C.scheduleLabel({ cadence: 'weekdays', at: '07:00', mode: 'append' }), 'Every weekday 7:00 AM · adds new rows');
+});

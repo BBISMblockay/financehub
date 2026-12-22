@@ -137,7 +137,7 @@ const JSON_HEADERS = { ...CORS, 'content-type': 'application/json' };
 
 const reply = (body, status = 200) => new Response(JSON.stringify(body), { status, headers: JSON_HEADERS });
 
-class Refusal extends Error {
+export class Refusal extends Error {
   // `choices` are the connection labels a person may pick between, where the
   // refusal IS a choice. They travel with it so the page can offer buttons;
   // asking somebody to retype a name SILO already knows is how a choice gets
@@ -2250,6 +2250,22 @@ async function callConnectedTool({ label, connectionId, toolName, args, caller, 
     .eq('enabled', true);
   if (listError) throw new Refusal('Connections could not be read.', 502);
 
+  const read = await readVisibleConnection({ rows, label, connectionId, toolName, args, admin, fetchImpl, now, userId });
+  return read.ok ? reply(read) : reply({ ok: false, error: read.error }, 502);
+}
+
+/**
+ * A READ through one connection the person can see (`rows`, already read
+ * under that person's own RLS), with the connection's token. Shared by a
+ * person's own read above and by a SILO build's schedule, which reads its
+ * owner's visible connections under the owner's RLS
+ * (silo_build_owner_connections) and passes them here: the token is still
+ * read only in this file, and only for a connection that person can see.
+ * Throws Refusal for anything the person must fix; resolves { ok:false } for
+ * a server that answered with an error.
+ */
+export async function readVisibleConnection({ rows, label, connectionId, toolName, args, admin, fetchImpl, now, userId }) {
+  if (!toolName) throw new Refusal('Say which tool to call.', 400);
   const visible = connectionId
     ? (rows || []).find(row => row.id === connectionId) || null
     : resolveConnection(rows || [], label);
@@ -2273,6 +2289,9 @@ async function callConnectedTool({ label, connectionId, toolName, args, caller, 
   // because that read is the service role's and sees everything.
   if (connection.owner_user_id && connection.owner_user_id !== userId) {
     throw new Refusal('That connection belongs to somebody else.', 403);
+  }
+  if (visible.company_entity_id && connection.company_entity_id !== visible.company_entity_id) {
+    throw new Refusal('That connection is not available.', 404);
   }
   if (!connection.auth_token) throw new Refusal(`${connection.label} needs signing in again before SILO can read it.`, 409);
   // A connection made on top of a native integration exists for the actions
@@ -2314,7 +2333,7 @@ async function callConnectedTool({ label, connectionId, toolName, args, caller, 
   } catch (error) {
     const message = error instanceof McpError ? error.message : String(error?.message || error);
     await recordCallFailure({ admin, connection, error, message, now });
-    return reply({ ok: false, error: `${connection.label}: ${message}` }, 502);
+    return { ok: false, error: `${connection.label}: ${message}` };
   }
 
   // Kept, with WHEN it was true. The server's own as_of wins; absent, it
@@ -2335,7 +2354,7 @@ async function callConnectedTool({ label, connectionId, toolName, args, caller, 
     .update({ last_ok_at: now().toISOString(), last_error: null, last_checked_at: now().toISOString() })
     .eq('id', connection.id);
 
-  return reply({
+  return {
     ok: true,
     source: connection.label,
     tool: toolName,
@@ -2343,7 +2362,7 @@ async function callConnectedTool({ label, connectionId, toolName, args, caller, 
     stored_as: stored?.id || null,
     text: outcome.text,
     structured: outcome.structured ?? null,
-  });
+  };
 }
 
 // Ask the server what it can do, and keep the answer. Admin only, because it

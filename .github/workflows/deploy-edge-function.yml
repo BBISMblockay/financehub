@@ -125,7 +125,7 @@ jobs:
           #     store's own app secret) before the body is read at all, and the
           #     body is only ever allowed to name a DAY to rebuild, never a
           #     number (20261214100000).
-          NO_JWT_FUNCTIONS="shopify-order-webhook shopify-live-refresh silo-chat-prompt-warm silo-cron-dispatch shopify-compliance-webhook plaid-scheduled-sync card-coding-prepare-scheduled quickbooks-ledger-mirror-scheduled affiliate-payouts-scheduled onboarding-interest tiktok-oauth-callback shopify-app-install meta-oauth-callback klaviyo-oauth-callback amazon-oauth-callback snapchat-oauth-callback mcp-oauth-callback mcp po-document shopify-billing-webhook silo-today-background"
+          NO_JWT_FUNCTIONS="shopify-order-webhook shopify-live-refresh silo-chat-prompt-warm silo-cron-dispatch shopify-compliance-webhook plaid-scheduled-sync card-coding-prepare-scheduled quickbooks-ledger-mirror-scheduled affiliate-payouts-scheduled onboarding-interest tiktok-oauth-callback shopify-app-install meta-oauth-callback klaviyo-oauth-callback amazon-oauth-callback snapchat-oauth-callback mcp-oauth-callback mcp po-document shopify-billing-webhook silo-today-background silo-build-run"
           if [ "$FN" = "all" ]; then
             supabase functions deploy --project-ref "$PROJECT_REF" --yes
             # A plain deploy applies the default verify_jwt, which would leave

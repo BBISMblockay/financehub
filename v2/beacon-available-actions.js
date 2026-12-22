@@ -129,9 +129,9 @@
       actions.appendChild(btn);
     }
     if (typeof build === 'function') {
-      const tracker = node('button','Start a private tracker','bcn-btn tc-gh');
+      const tracker = node('button','Start a build','bcn-btn tc-gh');
       tracker.type = 'button';
-      tracker.setAttribute('data-action-choice-focus','start-tracker');
+      tracker.setAttribute('data-action-choice-focus','start-build');
       tracker.addEventListener('click',build);
       actions.appendChild(tracker);
     }

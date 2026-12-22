@@ -489,8 +489,8 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await preview.locator('[data-done] .tc-done-n').evaluate(e => getComputedStyle(e).borderRadius), '50%', 'completion icon stays circled');
     await preview.getByRole('button', { name: 'Workflows', exact: true }).click();
     const workflows = preview.getByRole('dialog', { name: 'Workflows' });
-    R.ok('Workflows separates reports, private builds, and suggestions', await workflows.getByRole('button', {name:'Saved reports'}).isVisible()
-      && await workflows.getByRole('button', {name:'Private builds'}).isVisible()
+    R.ok('Workflows separates reports, builds, and suggestions', await workflows.getByRole('button', {name:'Saved reports'}).isVisible()
+      && await workflows.getByRole('button', {name:'Builds', exact: true}).isVisible()
       && await workflows.getByRole('button', {name:'Suggested'}).isVisible());
     await workflows.getByRole('button', { name: 'Close' }).click();
     await preview.fill('.tc-cmd input', 'how did sales do this week vs last year?');
@@ -509,7 +509,9 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       const g = document.querySelector('header [data-canvas-greeting]');
       return all.length === 1 && !!g && getComputedStyle(g).display === 'none';
     }));
-    R.ok('the original report controls are still present', await preview.locator('[data-ask] [data-keep]').count() === 1);
+    R.ok('a canvas answer is kept one way, as a build: Save and Schedule, no Keep/Every Monday/Save report',
+      await preview.locator('[data-ask] [data-build-from-answer]').count() === 1 && await preview.locator('[data-ask] [data-build-schedule-answer]').count() === 1
+      && await preview.locator('[data-ask] [data-keep], [data-ask] [data-monday], [data-ask] [data-pin]').count() === 0);
     const heading = await text(preview, '[data-ask] .tc-headline');
     const points = await preview.locator('[data-ask] svg.tc-viz rect').count();
     await preview.fill('.tc-cmd input', 'Narrow this to Oregon');
@@ -588,12 +590,13 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.ok('Show work names reports actually used', (await text(inline, '.tc-ask-work')).includes('Sales by Channel'));
     R.eq(await inline.locator('.tc-ask-work a').count(), 1, 'only the safe source is a link');
     R.eq(await inline.locator('.tc-ask-work pre').count(), 1, 'only successful query shown as evidence');
-    R.eq(await inline.getByRole('button', { name: 'Save report', exact: true }).count(), 1);
+    R.eq(await inline.getByRole('button', { name: 'Save', exact: true }).count(), 1);
+    R.eq(await inline.getByRole('button', { name: 'Save report', exact: true }).count(), 0);
     R.ok('primary and secondary ask actions are readable', await inline.evaluate(() => {
       function channels(s) { return (s.match(/\d+(\.\d+)?/g) || []).slice(0, 3).map(Number); }
       function lum(c) { return c.map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055)**2.4; })
         .reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0); }
-      return ['.tc-canvas-submit', '[data-keep]', '[data-pin]', '[data-send]', '.tc-ask-work summary'].every(sel => {
+      return ['.tc-canvas-submit', '[data-build-from-answer]', '[data-build-schedule-answer]', '[data-send]', '.tc-ask-work summary'].every(sel => {
         const style = getComputedStyle(document.querySelector(sel));
         const fg = lum(channels(style.color)), bg = lum(channels(style.backgroundColor));
         return (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05) >= 4.5;
@@ -718,19 +721,19 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await progressive.getByText('Loading the evidence…', { exact: true }).count(), 0, 'evidence finishes underneath');
     await progressive.close();
 
-    R.test('Beacon saves a complete-day date control from the report action', () => {});
+    R.test('Beacon saves an answer as a build whose window rolls forward with the company day', () => {});
     const dated = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
       cachedCompany: CO, ready: READY, rpc: RPC, edge: { 'silo-chat': { body: {
         ...SALES_ANSWER, queries_run: ["select day, net_sales, net_sales_ly from public.shopify_orders where WEEKSALES and day between date '2026-12-11' and date '2026-12-17'"],
       } } }
     });
     await askIt(dated, 'Sales for the past 7 days');
-    await dated.getByRole('button', { name: 'Save report', exact: true }).click();
-    const adjustable = dated.getByRole('link', { name: 'Open report · Dates adjustable', exact: true });
-    await adjustable.waitFor();
-    const payload = (await inserts(dated, 'silo_chat_saved_reports'))[0];
-    R.eq(payload.parameters.map(p => p.default).join(','), 'today-7d,today-1d');
-    R.has(payload.queries_run[0], 'between {{date_from}} and {{date_to}}');
+    await dated.locator('[data-ask] [data-build-from-answer]').click();
+    await until(dated, () => /Saved/.test(document.querySelector('[data-build-save]')?.textContent || ''));
+    const payload = (await inserts(dated, 'silo_builds'))[0];
+    const sql = payload.spec.sources[0].sql;
+    R.ok('the window is the company day, not the dates asked about', /between \(\(select public\.silo_business_today\(\)\) - 7\) and \(\(select public\.silo_business_today\(\)\) - 1\)/.test(sql) && !/2026-12-1/.test(sql), sql);
+    R.eq(await inserts(dated, 'silo_chat_saved_reports').then(r => r.length), 0, 'no separate report save');
     await dated.close();
 
     R.test('Beacon keeps unlabeled evidence in Show work and only charts named metrics', () => {});
@@ -825,17 +828,27 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await editor.getByText('Saved privately. Reopen it anytime from Workflows.').waitFor();
     await tracker.close();
 
-    // A fresh page only receives the persisted row, not the original chat
-    // or an editor kept in memory. The harness does not exercise live RLS.
-    const reopen = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(),
-      beacon_private_trackers:[{ ...row, updated_at:'2026-12-18T03:20:00Z' }]
-    }, {cachedCompany:CO, ready:READY, rpc:RPC});
+    // A tracker saved before builds opens as a build (the migration copied
+    // it into silo_builds): its rows, its three columns, editable in place.
+    const migrated = { id:'b-old', title:'Vendor follow-up', company_entity_id:CO.id, created_by:USER, version:3, shared:false,
+      updated_at:'2026-12-18T03:20:00Z', schedule:null, spec:{ kind:'tracker', sources:[], blocks:[{ type:'grid', title:'Vendor follow-up',
+        columns:[{name:'Item',type:'text'},{name:'Status',type:'choice',options:['Not started','In progress','Done']},{name:'Notes',type:'text'}] }] },
+      rows:[{ _key:'r1', _manual:true, Item:'Confirm sample date', Status:'Not started', Notes:'' }] };
+    const reopen = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds:[migrated] }, {cachedCompany:CO, ready:READY, rpc:RPC});
     await reopen.getByRole('button',{name:'Workflows',exact:true}).click();
-    await reopen.getByRole('button',{name:'Private builds',exact:true}).click();
+    await reopen.getByRole('button',{name:'Builds',exact:true}).click();
     await reopen.getByRole('button',{name:'Vendor follow-up',exact:true}).click();
-    const reopened = reopen.getByRole('region',{name:'Private canvas tracker'});
+    const reopened = reopen.locator('[data-silo-build="b-old"]');
+    await reopened.waitFor();
     R.eq(await reopened.getByRole('textbox',{name:'Item',exact:true}).inputValue(),'Confirm sample date');
     R.eq(await reopen.locator('dialog[open]').count(),0,'reopened on canvas');
+    await reopened.getByRole('combobox',{name:'Status',exact:true}).selectOption('Done');
+    await reopened.locator('[data-build-save]').click();
+    await until(reopen, () => window.__QUERIES__.some(q => q.table==='silo_builds' && q._op==='update'));
+    const upd = await reopen.evaluate(() => window.__QUERIES__.find(q => q.table==='silo_builds' && q._op==='update'));
+    R.eq(upd.patch.rows[0].Status, 'Done', 'the edit is saved on the same build');
+    R.ok('saved only over the version it opened', upd.filters.some(f => f.col==='version' && f.val===3) && upd.filters.some(f => f.col==='id' && f.val==='b-old'));
+    R.eq(Object.keys(upd.patch).sort().join(','), 'rows,schedule,spec,title', 'writes only what a person may change');
     await reopen.close();
 
     // ── 11: phone ──────────────────────────────────────────────────────
@@ -904,43 +917,27 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq((await inserts(rename,'silo_today_kept')).length,0,'no new pin');
     await rename.close();
 
-    R.test('A saved private build can prepare a recurring review without sending anything', () => {});
-    const source={id:'private-review-source',title:'Assortment exceptions',company_entity_id:CO.id,created_by:USER,
-      items:[{item:'Check missing costs',status:'Not started',notes:'Verify before close'}]};
-    const schedule={id:'review-1',source_id:source.id,company_entity_id:CO.id,cadence:'weekly',weekday:1,
-      local_time:'07:00:00',timezone:'America/Los_Angeles',is_active:true,next_due_at:'2026-12-21T15:00:00Z'};
-    const review = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(),
-      beacon_private_trackers:[source], beacon_review_schedules:[],
-      beacon_review_runs:[{schedule_id:schedule.id,status:'prepared',scheduled_for:'2026-12-14T15:00:00Z',
-        prepared_at:'2026-12-14T15:00:01Z',result:{total_items:1,open_items:source.items}}]
-    },{cachedCompany:CO,ready:READY,rpc:RPC,edge:{'silo-action-run':{body:{}}}});
-    await review.evaluate(s=>{
-      window.__FIXTURE_RPC__.beacon_review_schedule_save = args=>[{
-        ...s, cadence:args.p_cadence,weekday:args.p_weekday,local_time:args.p_local_time,
-        timezone:args.p_timezone,is_active:args.p_active,next_due_at:args.p_active?s.next_due_at:null
-      }];
-    },schedule);
+    R.test('A saved build is scheduled from its own header, and nothing is sent', () => {});
+    const sched={id:'b-sched',title:'Assortment exceptions',company_entity_id:CO.id,created_by:USER,version:1,shared:false,updated_at:'2026-12-18T03:20:00Z',
+      spec:{sources:[{id:'R1',kind:'sql',sql:'select SCHEDSOURCE from t'}],blocks:[{type:'grid',title:'Exceptions',source:'R1',key:'id',
+        columns:[{name:'Check',type:'text',field:'check'},{name:'Status',type:'choice',options:['Open','Done']}]}]},
+      rows:[{_key:'1',_source:'R1',Check:'Missing costs',Status:'Open'}],schedule:null};
+    const review = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds:[sched] },{cachedCompany:CO,ready:READY,rpc:RPC});
     await review.getByRole('button',{name:'Workflows',exact:true}).click();
-    await review.getByRole('button',{name:'Private builds',exact:true}).click();
-    await review.getByRole('button',{name:source.title,exact:true}).click();
-    await review.getByRole('button',{name:'Schedule review',exact:true}).click();
-    const recur=review.getByRole('region',{name:'Recurring review',exact:true});
-    await recur.getByRole('button',{name:'Enable review',exact:true}).waitFor();
-    R.eq(await review.evaluate(()=>window.__QUERIES__.filter(q=>q.table==='rpc:beacon_review_schedule_save').length),0,'opening settings does not schedule');
-    // A fresh schedule opens on Daily, which hides the day picker on purpose,
-    // so the weekly choice this scenario asserts has to be made first.
-    await recur.getByLabel('Repeat',{exact:true}).selectOption('weekly');
-    await recur.getByLabel('Day',{exact:true}).selectOption('4');
-    await recur.getByLabel('Time zone',{exact:true}).fill('America/Los_Angeles');
-    await recur.getByRole('button',{name:'Enable review',exact:true}).click();
-    await recur.getByRole('region',{name:'Latest review',exact:true}).getByText('Check missing costs',{exact:true}).waitFor();
-    const scheduled=await review.evaluate(()=>window.__QUERIES__.find(q=>q.table==='rpc:beacon_review_schedule_save').args);
-    R.eq(scheduled.p_source_id,source.id);
-    R.eq(scheduled.p_weekday,4);
-    R.eq(scheduled.p_active,true);
-    await recur.getByRole('button',{name:'Pause review',exact:true}).click();
-    await recur.getByText('Review paused.',{exact:true}).waitFor();
-    R.eq(await review.evaluate(()=>window.__EDGE_CALLS__.length),0,'review never calls a send or action function');
+    await review.getByRole('button',{name:'Builds',exact:true}).click();
+    await review.getByRole('button',{name:sched.title,exact:true}).click();
+    const sb = review.locator('[data-silo-build="b-sched"]');
+    await sb.locator('[data-build-schedule]').click();
+    await sb.getByLabel('When',{exact:true}).selectOption('weekdays');
+    await sb.getByLabel('What happens',{exact:true}).selectOption('append');
+    await sb.locator('[data-schedule-set]').click();
+    R.eq(await text(review, '[data-build-schedule-label]'), 'Every weekday 7:00 AM · adds new rows');
+    R.eq(await review.evaluate(()=>window.__QUERIES__.filter(q=>q.table==='silo_builds'&&q._op==='update').length),0,'setting it does not save until Save');
+    await sb.locator('[data-build-save]').click();
+    await until(review, () => window.__QUERIES__.some(q => q.table==='silo_builds' && q._op==='update'));
+    const put = await review.evaluate(()=>window.__QUERIES__.find(q=>q.table==='silo_builds'&&q._op==='update').patch);
+    R.eq(put.schedule, {cadence:'weekdays',at:'07:00',mode:'append'});
+    R.eq(await review.evaluate(()=>(window.__EDGE_CALLS__||[]).length),0,'scheduling never calls a send or action function');
     await review.close();
 
     R.test('Beacon edits and reopens the active calculator from the normal composer without saving', () => {});
@@ -1098,7 +1095,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await empty.getByRole('region',{name:'What SILO can do',exact:true}).count(),0,'no list instead of an answer');
     await empty.getByRole('button',{name:'Everything SILO can do',exact:true}).click();
     const emptyChoices=empty.getByRole('region',{name:'What SILO can do',exact:true});
-    await emptyChoices.getByRole('button',{name:'Start a private tracker',exact:true}).waitFor();
+    await emptyChoices.getByRole('button',{name:'Start a build',exact:true}).waitFor();
     R.eq(await emptyChoices.getByRole('button',{name:/^Review:/}).count(),0);
     // This page is opened with no edge stubs at all, so the recorder is never
     // created -- which is itself the proof, and must not read as a crash.

@@ -62,12 +62,13 @@ test('the tool and the rule never send the person elsewhere', () => {
   assert.match(tilesResultText(null), /No tile was drawn/);
 });
 
-test('silo-chat offers the tool on the Beacon canvas and returns the tiles', () => {
+test('the Beacon canvas offers the build tool, not tiles; old tiles still render from an earlier chat', () => {
   const src = readFileSync(new URL('./index.ts', import.meta.url), 'utf8');
   assert.match(src, /const tilesOffered = isBeaconCanvas && !trackerRequest;/);
-  assert.match(src, /if \(tilesOffered && !actionMode\) requestTools\.push\(TILES_TOOL\);/);
-  assert.match(src, /canvasTiles \? \{ canvas_tiles: canvasTiles \}/);
-  assert.match(src, /cleanTiles\(use\.input, queryLog, queriesRun\)/);
+  assert.match(src, /if \(tilesOffered && !actionMode\) requestTools\.push\(BUILD_TOOL\);/);
+  assert.doesNotMatch(src, /requestTools\.push\(TILES_TOOL\)/);
+  assert.match(src, /canvasBuild \? \{ canvas_build:/);
+  assert.match(src, /cleanBuild\(use\.input, \{ queryLog, queriesRun, appReads/);
 });
 
 test('a board carries up to four next asks, each with a label and the ask it runs', () => {

@@ -3039,6 +3039,7 @@
     var edited = head.querySelector('[data-canvas-build]:focus-within, [data-report-rename]:focus-within, [data-canvas-review]:focus-within, [data-native-work]:focus-within');
     if (edited && ((S.mode === 'ask' && S.ask?.editorRoot && edited.contains(S.ask.editorRoot))
         || (S.mode === 'private-build' && S.privateBuild?.editorRoot && edited.contains(S.privateBuild.editorRoot))
+        || (S.mode === 'silo-build' && S.siloBuild?.editorRoot && edited.contains(S.siloBuild.editorRoot))
         || (S.mode === 'kept' && edited.dataset.reportRename === S.keptSel)
         || (S.mode === 'review' && S.review?.root && edited.contains(S.review.root))
         || (S.mode === 'native-work' && edited.contains(S.nativeWork?.root)))) return;
@@ -3065,6 +3066,7 @@
     else if (S.mode === 'ask' && S.ask) { id = 'ask:' + S.ask.at + ':' + S.ask.phase; node = focusAsk(S.ask); }
     else if (S.mode === 'kept') { id = 'kept:' + S.keptSel; node = focusKept(S.keptSel); }
     else if (S.mode === 'private-build' && S.privateBuild) { id = 'build:' + S.privateBuild.key; node = focusPrivateBuild(); }
+    else if (S.mode === 'silo-build' && S.siloBuild) { id = 'silo-build:' + S.siloBuild.key; node = focusSiloBuild(); }
     else if (S.mode === 'native-work' && S.nativeWork) { id = 'native:' + S.nativeWork.key; node = focusNativeWork(); }
     else if (S.mode === 'review' && S.review) { id = 'review:' + S.review.artifact.id; node = focusReview(); }
     else if (S.mode === 'prep') { id = 'prep:' + S.prepSel; node = focusPrep(prepById(S.prepSel)); }
@@ -3482,6 +3484,61 @@
     else S.review.root = window.SiloBeaconReviews.mount(box, S.db, S.company.id, S.review.artifact, S.review.onBack);
     return box;
   }
+  /* ------------------------------------------------------- SILO builds */
+  // One thing, a build (silo-builds.mjs): what an answer made, what the
+  // person saved, and what they open from Workflows. The page keeps the
+  // build's mounted root so a redraw never loses an edit in progress.
+  function buildOptions(state) {
+    return { db: S.db, companyId: S.company && S.company.id, userId: S.userId, functionsUrl: S.functionsUrl, anonKey: S.anonKey,
+      readOnly: runAny, setStatus: status,
+      revise: function (text, context, mode, base) { ask(text, { build: { context: context, mode: mode, base: base } }); },
+      openReview: openBuildReview,
+      openBuild: function (model) { openSiloBuild(model); },
+      ask: function (t) { submitCanvasQuestion(t); },
+      onSaved: function (b) { state.build = b; } };
+  }
+  function mountBuild(holder, state) {
+    if (!state.buildCtl) state.buildCtl = window.SiloBuilds.mount(holder, state.build, buildOptions(state));
+    else if (state.buildCtl.root.parentNode !== holder) holder.appendChild(state.buildCtl.root);
+    state.editorRoot = state.buildCtl.root;
+    return state.buildCtl;
+  }
+  function openSiloBuild(model) {
+    S.siloBuild = { key: model.id || (window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : String(Date.now())), build: model };
+    go('silo-build', null);
+  }
+  function blankBuild() {
+    return window.SiloBuilds.normalise({ title: 'New build', spec: { kind: 'tracker', sources: [], blocks: [{ type: 'grid', title: 'New build',
+      columns: [{ name: 'Item', type: 'text' }, { name: 'Status', type: 'choice', options: ['Not started', 'In progress', 'Done'] }, { name: 'Notes', type: 'text' }] }] }, rows: [] });
+  }
+  function focusSiloBuild() {
+    var box = el('div', 'tc-focus-ask tc-private-build');
+    box.appendChild(back());
+    var work = el('div', 'tc-canvas-build');
+    work.setAttribute('data-canvas-build', '');
+    mountBuild(work, S.siloBuild);
+    box.appendChild(work);
+    return box;
+  }
+  // A grid row's action opens that action's own review, prefilled with the
+  // row's record; nothing changes until the person presses it there.
+  function openBuildReview(capability, name) {
+    var nw = window.SiloBeaconNativeWork;
+    var draft = nw && nw.fromServerSkill({ id: 'record_work', values: name ? { capability: capability, name: name } : { capability: capability } });
+    if (draft) openCanvasNativeWork(draft); else status('That review could not open here.', 'error');
+  }
+  // A plain answer kept: its statement becomes a build's source.
+  function answerToBuild(a, sql, then) {
+    var b = window.SiloBuilds.fromAnswer(a.q, sql, a.plan && a.plan.kind);
+    if (!b) return;
+    window.SiloBuilds.liveDates(b, a.q);
+    a.build = b;
+    render();
+    var ctl = a.buildCtl;
+    if (ctl && then === 'save') void ctl.save();
+    if (ctl && then === 'schedule') ctl.schedule();
+  }
+
   function openPrivateBuild(artifact) {
     var active = S.activeArtifact;
     var activeId = active && (active.saved.tracker?.id || active.artifact?.id || active.artifactRevision?.rowRef?.id);
@@ -3683,8 +3740,8 @@
         prepare(offer);
         return true;
       },
-      build: window.SiloBeaconTrackers?.mount ? function () {
-        if (S.actionChoices === slot && slot.scope === choicesScope()) openPrivateBuild({ title:'', items:[] });
+      build: window.SiloBuilds ? function () {
+        if (S.actionChoices === slot && slot.scope === choicesScope()) openSiloBuild(blankBuild());
       } : null,
       close: function () { if (S.actionChoices === slot) dismissActionChoices(); }
     });
@@ -3725,21 +3782,25 @@
     q = String(q || '').trim().slice(0, 900);
     if (!q || !ASK()) return;
     var d = !revision && S.drill && S.drill.rows ? S.drill : null;
+    var buildAsk = !!(revision && revision.build);
     var asked = q;
     // A question asked on Today is about what Today shows: "the 2 breaks in
     // the loop" means THESE breaks. Without this SILO had to ask what loop.
     if (!d && !revision) { var sc = onScreen(); if (sc) asked = q + '\n\n' + sc; }
+    if (buildAsk) asked = q;
     if (d) asked = q.slice(0, 300) + '\n\nAbout: ' + d.title + ' (' + d.rows.length + ': '
       + d.rows.slice(0, 12).map(function (r) { return [r.record_id ? 'id ' + r.record_id : '', r.label, r.detail].filter(Boolean).join(' '); }).join('; ') + ')';
     var a = { q: q, phase: 'reading', res: null, rows: null, rowsError: null, plan: null, lit: [], at: Date.now(),
       saved: {}, drill: d ? d.check + '|' + d.key : null, acts: {} };
+    a.buildRevision = revision && revision.build ? revision.build : null;
+    if (a.buildRevision) revision = null;
     a.artifactRevision = revision || null;
     a.revisingEditor = revision ? S.activeArtifact : null;
     a.artifactDraftId = (revision && revision.draftId) || null;
     a.previous = S.askLog.slice(S.preview ? 2 - BEACON_HISTORY_MESSAGES : -ASK_TURNS);
     // The answer this one follows from, so it can be gone back to (one step;
     // it keeps its own prior, so the chain walks back as far as it goes).
-    a.prior = S.preview && !revision && !d && S.mode === 'ask' && S.ask && S.ask.phase === 'done' ? S.ask : null;
+    a.prior = S.preview && !revision && !a.buildRevision && !d && S.mode === 'ask' && S.ask && S.ask.phase === 'done' ? S.ask : null;
     for (var depth = 0, p = a.prior; p; p = p.prior, depth++) if (depth >= 5) { p.prior = null; break; }
     S.ask = a;
     if (d) { d.ask = a; d.narrow = null; render(); }
@@ -3747,7 +3808,8 @@
     // The preview gets an activity indicator, not a pretend per-area read.
     if (!S.preview) sweep(a);
     ASK().send({ db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
-      question: asked, history: revision ? [] : S.askLog.slice(-ASK_TURNS), beacon: S.preview, artifactContext: revision && revision.context, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; } })
+      question: asked, history: revision || a.buildRevision ? [] : S.askLog.slice(-ASK_TURNS), beacon: S.preview, artifactContext: revision && revision.context,
+      buildContext: a.buildRevision && a.buildRevision.context, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; } })
       .then(function (res) { if (res && S.ask === a) return answered(a, res, asked); })
       .catch(function (e) { if (S.ask !== a) return; a.phase = 'failed'; a.res = { error: String((e && e.message) || e), retryable: true }; render(); });
   }
@@ -3790,14 +3852,14 @@
   async function answered(a, res, asked) {
     a.res = res;
     if (!res.ok) { a.phase = 'failed'; render(); return; }
-    if (S.preview && !a.drill && !a.artifactRevision && !res.trackerDraft && !res.actions?.length) {
+    if (S.preview && !a.drill && !a.artifactRevision && !a.buildRevision && !res.build && !res.trackerDraft && !res.actions?.length) {
       a.nativeSkill = window.SiloBeaconNativeWork?.fromServerSkill(res.canvasNativeSkill);
       if (a.nativeSkill) res.answer = a.nativeSkill.id === 'purchase_order_draft'
         ? 'Purchase order review is ready. Nothing has been saved or sent.'
         : 'A record update can be reviewed here. Nothing has changed.';
     }
     var reply = { role: 'assistant', content: res.answer.slice(0, BEACON_REPLY_MAX) };
-    var visibleAct = S.preview && !res.trackerDraft && !a.artifactRevision ? res.actions?.[0] : null;
+    var visibleAct = S.preview && !res.trackerDraft && !res.build && !a.artifactRevision && !a.buildRevision ? res.actions?.[0] : null;
     if (BEACON_ACTION_ID.test(visibleAct?.id || '')) reply.action_id = visibleAct.id;
     a.replyTurn = reply;
     S.askLog.push({ role: 'user', content: S.preview ? a.q : asked }, reply);
@@ -3813,6 +3875,21 @@
       return;
     }
     if (a.nativeSkill) { render(); return; }
+    // A build: what the answer made (or, from an earlier chat, its tiles),
+    // laid over the build it changed. Its figures are read as it is drawn.
+    var B = S.preview && window.SiloBuilds;
+    if (B && (res.build || res.tiles || a.buildRevision)) {
+      var made = res.build ? B.normalise(res.build) : res.tiles ? B.fromTiles(res.tiles) : null;
+      if (made) B.liveDates(made, a.q);
+      if (made && a.buildRevision) made = B.applyRevision(a.buildRevision.base, made, a.buildRevision.mode);
+      a.build = made || (a.buildRevision ? B.normalise(a.buildRevision.base) : null);
+      a.buildMissed = !made;
+      if (a.build) {
+        a.lit.forEach(function (k) { if (RING()) RING().ping(k); });
+        if (S.ask === a) go('ask', null);
+        return;
+      }
+    }
     // A dashboard answer: every tile re-read as the reader, side by side.
     // It replaces the single picture rather than adding to it.
     a.tiles = S.preview && res.tiles && window.SiloTodayTiles
@@ -4021,25 +4098,6 @@
       return t && /^(kpi|line|bars|table)$/.test(t.kind) && Number.isInteger(t.query_index) && typeof queries[t.query_index] === 'string';
     }).slice(0, 6).map(function (t) { return Object.assign({}, t, { title: String(t.title || '').slice(0, 60), sql: queries[t.query_index] }); });
     return tiles.length ? { title: String(spec.title || 'Dashboard').slice(0, 80), tiles: tiles } : null;
-  }
-  async function saveDashboard(a) {
-    if (a.saved.dashboardId) return a.saved.dashboardId;
-    var reportId = await saveReport(a);
-    var board = await S.db.from('dashboards').insert({ name: a.saved.title, description: null, visibility: 'private', filter_state: {} })
-      .select('id').single();
-    if (board.error || !board.data) throw new Error((board.error && board.error.message) || 'Not saved');
-    var T = window.SiloTodayTiles, specs = tileSpec(a.tiles).tiles, lay = T.widgetLayout(specs);
-    var w = await S.db.from('dashboard_widgets').insert(specs.map(function (t, i) {
-      return { dashboard_id: board.data.id, report_id: reportId, query_index: t.query_index, title: t.title,
-        visual_type: T.visualType(t.kind), visual_config: T.widgetConfig(t, a.tiles.tiles[i].rows), layout: lay[i], sort_order: i };
-    }));
-    if (w.error) {
-      // never leave an empty board behind
-      await S.db.from('dashboards').delete().eq('id', board.data.id);
-      throw new Error(w.error.message || 'Not saved');
-    }
-    a.saved.dashboardId = board.data.id;
-    return board.data.id;
   }
   function reportTitle(question) {
     var name = String(question || '').trim().replace(/\s+/g, ' ')
@@ -4298,23 +4356,31 @@
     // reads and no wait before drawing the text or an approval.
     // A dashboard is laid out full width under its headline; a single chart
     // sits beside the answer.
-    var visual = S.preview && !a.picturePending && !(a.res.actions || []).length && !a.tiles &&
+    var visual = S.preview && !a.picturePending && !(a.res.actions || []).length && !a.tiles && !a.build &&
       (a.plan && !a.rowsError && /^(bars|platform_spend)$/.test(a.plan.kind));
-    if (S.preview && a.tiles) box.classList.add('tc-ask-board');
+    if (S.preview && (a.tiles || a.build)) box.classList.add('tc-ask-board');
     var main = visual ? el('div', 'tc-answer-main') : box;
     if (visual) {
       box.classList.add('tc-ask-split');
       box.appendChild(main);
     }
     if (S.preview) {
-      main.appendChild(el('h2', 'tc-headline tc-ask-heading', a.tiles ? a.tiles.title : 'SILO’s answer'));
+      if (!a.build) main.appendChild(el('h2', 'tc-headline tc-ask-heading', a.tiles ? a.tiles.title : 'SILO’s answer'));
       var answer = el('article', 'tc-beacon-answer');
       answer.setAttribute('data-current-beacon-answer', '');
       if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(answer, a.res.answer);
       else answer.textContent = a.res.answer;
       main.appendChild(answer);
       appendOriginalProposal(main, a.replyTurn);
-      var artifact = a.res.trackerDraft || (a.artifactRevision && a.artifactRevision.context);
+      if (a.build && window.SiloBuilds) {
+        main.classList.add('tc-build-answer');
+        var holder = el('div', 'tc-canvas-build');
+        holder.setAttribute('data-canvas-build', '');
+        if (a.buildMissed) holder.appendChild(el('p', 'tc-muted', 'No change came back. Your build is as it was.'));
+        mountBuild(holder, a);
+        main.appendChild(holder);
+      }
+      var artifact = !a.build && (a.res.trackerDraft || (a.artifactRevision && a.artifactRevision.context));
       if (artifact && window.SiloBeaconTrackers) {
         main.classList.add('tc-build-answer');
         var build = el('div', 'tc-canvas-build');
@@ -4346,7 +4412,9 @@
     }
     // The engine drafted something a connected tool or SILO can carry out:
     // that is the press. Otherwise the answer itself is what can be kept.
-    var isArtifactAnswer = S.preview && (a.res.trackerDraft || a.artifactRevision);
+    // A build the answer made holds its own actions (row reviews); a board
+    // answer drawn as a build keeps the approval it proposed.
+    var isArtifactAnswer = S.preview && (a.res.trackerDraft || a.artifactRevision || (a.build && (a.res.build || a.buildRevision)));
     var acts = isArtifactAnswer ? [] : (a.res.actions || []);
     var cardEl = null, mailPreview = false;
     acts.slice(0, 1).forEach(function (act) {
@@ -4390,24 +4458,15 @@
       main.appendChild(pick);
     }
     var sql = a.tiles || picking ? null : A.pictureQuery(a.res);
-    if (a.tiles && !isArtifactAnswer) {
-      var dash = primary(a.saved.dashboardId ? '✓ Saved to Dashboards' : 'Save dashboard', function () { saving(a, 'dashboard', saveDashboard, dash); });
-      dash.setAttribute('data-save-dashboard', '');
-      if (a.saved.dashboardId) dash.disabled = true;
-      row.appendChild(dash);
-      var keepT = ghost(a.saved.kept ? '✓ On Today' : 'Keep on Today', function () { saving(a, 'kept', keepAsk, keepT); });
-      keepT.setAttribute('data-keep', '');
-      if (a.saved.kept) keepT.disabled = true;
-      row.appendChild(keepT);
-      var monT = ghost(a.saved.monday ? '✓ Every Monday 7:00' : 'Every Monday 7:00', function () { saving(a, 'monday', scheduleAsk, monT); });
-      monT.setAttribute('data-monday', '');
-      if (a.saved.monday) monT.disabled = true;
-      row.appendChild(monT);
-      if (a.saved.dashboardId) {
-        row.appendChild(ghost('Open dashboard ↗', null, '/v3/dashboard.html?id=' + encodeURIComponent(a.saved.dashboardId)));
-      }
-    }
-    if (sql && !a.rowsError && !isArtifactAnswer) {
+    if (sql && !a.rowsError && !isArtifactAnswer && S.preview && window.SiloBuilds) {
+      // On the canvas an answer is kept one way: as a build (Save, Schedule).
+      var saveB = primary('Save', function () { answerToBuild(a, sql, 'save'); });
+      saveB.setAttribute('data-build-from-answer', '');
+      row.appendChild(saveB);
+      var schedB = ghost('Schedule', function () { answerToBuild(a, sql, 'schedule'); });
+      schedB.setAttribute('data-build-schedule-answer', '');
+      row.appendChild(schedB);
+    } else if (sql && !a.rowsError && !isArtifactAnswer) {
       var keepB = (acts.length ? ghost : primary)(a.saved.kept ? '✓ On Today' : 'Keep on Today', function () { saving(a, 'kept', keepAsk, keepB); });
       keepB.setAttribute('data-keep', '');
       if (a.saved.kept) keepB.disabled = true;
@@ -4456,7 +4515,8 @@
       ev.appendChild(how);
     }
     if (S.preview && (a.res.queries.length || a.res.reports?.length || a.res.sources?.length)) ev.appendChild(showAskWork(a));
-    if (a.picturePending) {
+    if (a.build) { /* the build draws its own figures */ }
+    else if (a.picturePending) {
       var loadingEvidence = el('div', 'tc-muted', 'Loading the evidence…');
       loadingEvidence.setAttribute('role', 'status');
       ev.appendChild(loadingEvidence);
@@ -5095,7 +5155,7 @@
       wd.appendChild(panelGroup);
       var views = [
         { key: 'reports', label: 'Saved reports', description: 'Live reports you kept on Today.' },
-        { key: 'builds', label: 'Private builds', description: 'Edit or continue work only you can see.' },
+        { key: 'builds', label: 'Builds', description: 'Yours, and the ones shared with you.' },
         { key: 'recurring', label: 'Recurring', description: 'Review schedules, pause them, and inspect what SILO prepared.' },
         { key: 'suggested', label: 'Suggested', description: 'Start with work SILO found for you.' }
       ];
@@ -5117,12 +5177,13 @@
             openReview(artifact);
           });
         }
-        if (key === 'builds' && !trackerRead && window.SiloBeaconTrackers) {
+        if (key === 'builds' && !trackerRead && window.SiloBuilds) {
           trackerRead = true;
-          window.SiloBeaconTrackers.list(trackers, S.db, S.company.id, S.userId, function (savedTracker) {
+          var bo = { db: S.db, companyId: S.company.id, userId: S.userId, open: function (id) {
             wd.close();
-            openPrivateBuild(savedTracker);
-          });
+            window.SiloBuilds.load(bo, id).then(function (m) { if (m) openSiloBuild(m); else status('That build could not be opened.', 'error'); });
+          } };
+          void window.SiloBuilds.list(trackers, bo);
         }
       }
       views.forEach(function (v) {
@@ -5403,6 +5464,7 @@
   async function boot(opts) {
     S.activeArtifact = null;
     S.privateBuild = null;
+    S.siloBuild = null;
     S.nativeWork = null;
     void S.paymentWork?.root?.beaconDispose?.();
     S.paymentWork = null;

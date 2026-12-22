@@ -42,26 +42,16 @@ const MUTATIONS = {
   noprior: ['/today-canvas.js', "    if (S.preview && a.prior && a.prior.phase === 'done') {", "    if (false) {"],
   // The Workflows icon has no size again.
   blankflows: ['/today-canvas.css', ".tc-preview-beacon .tc-workflows-ico { width: 20px; height: 20px; }", ".tc-preview-beacon .tc-workflows-ico { width: 0; height: 0; }"],
-  // The single last statement kept instead of the tile set.
-  keeplast: ['/today-canvas.js', "      queries_run: date.plan ? date.plan.queries : (tileSql || [sql]),", "      queries_run: date.plan ? date.plan.queries : [sql],"],
   // Tiles trusted as sent, without checking they ran in this answer.
   trusttiles: ['/today-ask.js', "      if (!Number.isInteger(i) || good.indexOf(i) < 0 || queries[i] !== t.sql || isDiagnostic(t.sql)) return;", "      if (typeof t.sql !== 'string') return;"],
   // A chart axis that starts at the smallest value, not zero.
   notzero: ['/today-tiles.js', "    return { min: nice(lo), max: hi === 0 && lo === 0 ? 1 : nice(hi) };", "    var m = Infinity; points.forEach(function (p) { if (p.v !== null) m = Math.min(m, p.v); }); return { min: m * 0.9, max: nice(hi) };"],
-  // The answer drawn as the old single picture even when tiles came back.
-  notiles: ['/today-canvas.js', "    a.tiles = S.preview && res.tiles && window.SiloTodayTiles", "    a.tiles = false && res.tiles && window.SiloTodayTiles"],
   // A kept dashboard re-read as its last statement only.
   keptlast: ['/today-canvas.js', "        tiles: spec ? keptTiles(spec, q) : null };", "        tiles: null };"],
-  // Save dashboard leaves the widgets unwritten.
-  nowidgets: ['/today-canvas.js', "    var w = await S.db.from('dashboard_widgets').insert(", "    var w = { error: null }; void ("],
-  // Widgets saved with no fields, so the v3 renderer guesses the column.
-  emptyconfig: ['/today-canvas.js', "visual_config: T.widgetConfig(t, a.tiles.tiles[i].rows),", "visual_config: {},"],
   // Any second column treated as an earlier period of the same measure.
   pairasperiod: ['/today-tiles.js', "    if (!hit) return null;", "    if (!hit) return 'prior period';"],
   // A period-suffixed column of a DIFFERENT measure read as this one's past.
   suffixonly: ['/today-tiles.js', "    return base && base === stem(of) ? hit[0] : null;", "    return hit[0];"],
-  // Every Monday mails only the report's default statement.
-  mondayone: ['/today-canvas.js', "      ...(a.tiles ? { query_indices:", "      ...(false ? { query_indices:"],
   // The picture is the last clean statement whatever it is.
   probepicture: ['/today-ask.js', "        if (q && !isDiagnostic(q) && (pass === 1 || !isProbe(q))) return q;", "        if (q) return q;"],
   // Blake's 2026-12-19 test: two charts stacked, no KPI row, 11 channels as
@@ -173,21 +163,21 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
     await until(page, () => !!document.querySelector('[data-ask="done"] [data-canvas-tiles] [data-tile="bars"] rect'));
 
     if (process.env.TODAY_DASHBOARD_SHOTS) { await page.waitForTimeout(400); await page.screenshot({ path: require('path').join(process.env.TODAY_DASHBOARD_SHOTS, 'dashboard.png') }); }
-    R.test('a dashboard answer is drawn as a board under its headline: KPI row, chart, table', async () => {});
-    R.eq(await text(page, '[data-ask] .tc-ask-heading'), 'Business this week', 'the dashboard names itself');
+    R.test('a dashboard answer is drawn as a build: KPI row, chart, table', async () => {});
+    R.eq(await text(page, '[data-ask] [data-build-title]'), 'Business this week', 'the build names itself');
     const kinds = await page.$$eval('[data-canvas-tiles] [data-tile]', (es) => es.map((e) => e.getAttribute('data-tile')));
     R.eq(JSON.stringify(kinds), JSON.stringify(['kpi', 'kpi', 'kpi', 'bars', 'table']), 'KPIs, then the chart, then the table');
-    R.eq(JSON.stringify(await page.$$eval('[data-board-next]', (es) => es.map((e) => e.textContent.trim()))), JSON.stringify(['Chase late POs', 'Add margin']),
-      'what to do from the board follows it, the first one leading');
+    R.eq(JSON.stringify(await page.$$eval('[data-build-next]', (es) => es.map((e) => e.textContent.trim()))), JSON.stringify(['Chase late POs', 'Add margin']),
+      'what to do from the board follows it');
     R.ok('the board\'s words never explain its buttons', !/button/i.test(await text(page, '[data-ask] .tc-beacon-answer')));
     R.ok('the KPIs share one row', await page.$$eval('[data-tile="kpi"]', (es) => new Set(es.map((e) => Math.round(e.getBoundingClientRect().top))).size === 1));
     R.ok('the board runs full width under what stands out (signed-off mockup 2026-12-21)', await page.evaluate(() => {
       const words = document.querySelector('[data-ask] .tc-beacon-answer').getBoundingClientRect();
       const tiles = document.querySelector('[data-canvas-tiles]').getBoundingClientRect();
-      return tiles.top >= words.bottom - 1 && tiles.width > words.width;
+      return tiles.top >= words.bottom - 1 && tiles.width >= words.width - 1;
     }));
     R.ok('nothing is wider than its sheet', await page.evaluate(() => {
-      const sheet = document.querySelector('[data-ask] .tc-sheet--ask').getBoundingClientRect();
+      const sheet = document.querySelector('[data-ask] [data-silo-build]').getBoundingClientRect();
       return [...document.querySelectorAll('[data-canvas-tiles] [data-tile]')].every((e) => e.getBoundingClientRect().right <= sheet.right + 1);
     }));
 
@@ -288,42 +278,29 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
     R.ok('snake_case names read as words', /Meta ads/.test(live.ticks) && live.cells[0] === 'Meta ads' && !/meta_ads/.test(live.ticks), live.ticks);
     R.ok('headers read as words with a capital', live.heads.includes('Claimed roas') && live.heads.includes('Platform'), JSON.stringify(live.heads));
 
-    R.test('Keep saves one report holding every tile\'s statement; Save dashboard writes a board with a widget per tile', async () => {});
-    R.eq(await text(page, '[data-ask] [data-save-dashboard]'), 'Save dashboard', 'saving is the press');
-    await press(page, '[data-ask] [data-keep]');
-    await until(page, () => /On Today/.test(document.querySelector('[data-ask] [data-keep]').textContent));
-    let reps = await inserts(page, 'silo_chat_saved_reports');
-    R.eq(reps.length, 1, 'one report');
-    R.eq(reps[0].visibility, 'private');
-    R.eq(JSON.stringify(reps[0].queries_run), JSON.stringify([Q.sales7, Q.mer, Q.late, Q.daily, Q.pos]), 'every tile, in drawn order');
-    const spec = reps[0].builder_config && reps[0].builder_config.canvas_tiles;
-    R.ok('how each tile is drawn is stored', !!spec && spec.tiles.length === 5 && spec.tiles[3].kind === 'bars' && spec.tiles[3].compare === 'net_sales_ly', JSON.stringify(spec));
-    R.ok('no rows and no SQL in the drawing spec', !/KPISALES|343000/.test(JSON.stringify(spec)));
-    R.eq(reps[0].title, 'Business this week');
-    await press(page, '[data-ask] [data-save-dashboard]');
-    await until(page, () => /Saved to Dashboards/.test(document.querySelector('[data-ask] [data-save-dashboard]').textContent));
-    reps = await inserts(page, 'silo_chat_saved_reports');
-    R.eq(reps.length, 1, 'still one report');
-    const boards = await inserts(page, 'dashboards');
-    R.eq(boards.length, 1, 'one dashboard');
-    R.eq(boards[0].visibility, 'private', 'private to the asker');
-    R.eq(boards[0].name, 'Business this week');
-    const widgets = (await inserts(page, 'dashboard_widgets'))[0] || [];
-    R.eq(widgets.length, 5, 'a widget per tile');
-    R.eq(JSON.stringify(widgets.map((w) => w.query_index)), JSON.stringify([0, 1, 2, 3, 4]), 'each reading its own statement');
-    R.eq(JSON.stringify(widgets.map((w) => w.visual_type)), JSON.stringify(['kpi', 'kpi', 'kpi', 'bar', 'table']));
-    R.eq(JSON.stringify(widgets[0].visual_config), JSON.stringify({ y_field: 'net_sales', aggregate: 'first', compare_field: 'net_sales_ly' }), 'the KPI widget names its figure and comparison');
-    R.eq(JSON.stringify(widgets[3].visual_config && widgets[3].visual_config.measures), JSON.stringify(['net_sales', 'net_sales_ly']), 'the chart widget names the drawn measures, not the first numeric column');
-    R.eq(widgets[3].visual_config && widgets[3].visual_config.x_field, 'day_date', 'the chart widget names its axis');
-    R.ok('all reading the one report', widgets.every((w) => w.report_id === 'fixture-inserted-id'));
-    R.ok('KPIs across the top, then full-width rows', widgets[0].layout.y === 0 && widgets[2].layout.x === 8 && widgets[3].layout.w === 12 && widgets[4].layout.y > widgets[3].layout.y, JSON.stringify(widgets.map((w) => w.layout)));
-    R.ok('Open dashboard appears', await page.locator('[data-ask] a[href^="/v3/dashboard.html?id="]').count() === 1);
-    await press(page, '[data-ask] [data-monday]');
-    await until(page, () => /✓ Every Monday/.test(document.querySelector('[data-ask] [data-monday]').textContent));
-    const sch = await inserts(page, 'report_email_schedules');
-    R.eq(sch.length, 1, 'one schedule');
-    R.eq(sch[0].report_id, 'fixture-inserted-id', 'on the same report');
-    R.eq(JSON.stringify(sch[0].query_indices), JSON.stringify([0, 1, 2, 3, 4]), 'Monday mails every tile');
+    R.test('Save keeps ONE build holding every tile\'s statement and how each is drawn; Schedule rides on it', async () => {});
+    R.eq(await page.locator('[data-ask] [data-keep], [data-ask] [data-save-dashboard], [data-ask] [data-monday], [data-ask] [data-pin]').count(), 0,
+      'no Keep on Today, Save dashboard, Every Monday or Save report');
+    R.eq(await text(page, '[data-ask] [data-build-save]'), 'Save', 'saving is the press');
+    await press(page, '[data-ask] [data-build-save]');
+    await until(page, () => /Saved/.test(document.querySelector('[data-ask] [data-build-save]').textContent));
+    const made = await inserts(page, 'silo_builds');
+    R.eq(made.length, 1, 'one build');
+    R.eq(made[0].company_entity_id, CO.id);
+    R.eq(JSON.stringify(made[0].spec.sources.map((x) => x.sql)), JSON.stringify([Q.sales7, Q.mer, Q.late, Q.daily, Q.pos]), 'every tile\'s own statement, once each, in drawn order');
+    R.eq(JSON.stringify(made[0].spec.blocks.map((b) => b.type)), JSON.stringify(['kpi', 'kpi', 'kpi', 'bars', 'table']), 'how each is drawn is stored');
+    R.ok('blocks name their statement by id, never carry rows', made[0].spec.blocks.every((b) => /^R\d$/.test(b.source)) && !/343000/.test(JSON.stringify(made[0])));
+    R.eq(made[0].title, 'Business this week');
+    R.eq((await inserts(page, 'silo_chat_saved_reports')).length + (await inserts(page, 'dashboards')).length + (await inserts(page, 'report_email_schedules')).length, 0,
+      'no separate report, dashboard or mail schedule');
+    await press(page, '[data-ask] [data-build-schedule]');
+    await page.selectOption('[data-ask] [data-build-schedule-panel] select[aria-label="When"]', 'monday');
+    await press(page, '[data-ask] [data-schedule-set]');
+    await press(page, '[data-ask] [data-build-save]');
+    await until(page, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'update'));
+    const upd = await page.evaluate(() => window.__QUERIES__.find((q) => q.table === 'silo_builds' && q._op === 'update'));
+    R.eq(upd.patch.schedule, { cadence: 'monday', at: '07:00', mode: 'refresh' }, 'Every Monday is now the build\'s own schedule');
+    R.ok('on the same build', upd.filters.some((f) => f.col === 'id' && f.val === 'fixture-inserted-id'));
 
     R.test('the header Workflows control is a visible icon', async () => {});
     R.ok('it has a size and a drawn icon', await page.evaluate(() => {
@@ -335,7 +312,7 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
 
     R.test('a follow-up from the board keeps the board one press away', async () => {});
     const boardAsk = await page.evaluate(() => document.querySelector('[data-ask="done"]').textContent.slice(0, 400));
-    await press(page, '[data-board-next]');
+    await press(page, '[data-build-next]');
     await until(page, () => !!document.querySelector('[data-ask="done"] [data-ask-prior]'));
     R.has(await text(page, '[data-ask-prior]'), 'Business this week', 'named by the board it came from');
     await press(page, '[data-ask-prior]');
@@ -373,11 +350,11 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
     const plain = await suite.open('/v2/today.html?canvas=beacon', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC,
       edge: { 'silo-chat': { body: PROBE_ANSWER } } });
     await askIt(plain, 'inventory by type');
-    await until(plain, () => !!document.querySelector('[data-ask="done"] [data-keep]'));
-    await press(plain, '[data-ask] [data-keep]');
-    await until(plain, () => /On Today/.test(document.querySelector('[data-ask] [data-keep]').textContent));
-    const pr = await inserts(plain, 'silo_chat_saved_reports');
-    R.eq(JSON.stringify(pr[0].queries_run), JSON.stringify([PROBE_ANSWER.queries_run[0]]), 'kept: the measure, not the probe or the schema look-up');
+    await until(plain, () => !!document.querySelector('[data-ask="done"] [data-build-from-answer]'));
+    await press(plain, '[data-ask] [data-build-from-answer]');
+    await until(plain, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'insert'));
+    const pr = await inserts(plain, 'silo_builds');
+    R.eq(JSON.stringify(pr[0].spec.sources.map((x) => x.sql)), JSON.stringify([PROBE_ANSWER.queries_run[0]]), 'kept: the measure, not the probe or the schema look-up');
     await plain.close();
 
     // ── 7: a card that changed a record re-reads the rows under it ─────

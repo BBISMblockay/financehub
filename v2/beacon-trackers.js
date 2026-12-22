@@ -376,5 +376,5 @@
     return {node,read,valid:()=>fields.every(({input})=>!input.validity||input.validity.valid)};
   }
   global.SiloBeaconTrackers={list,open,mount,kindOf,kindLabel:draft=>KINDS[kindOf(draft)],
-    snapshot:node=>snapshots.get(node)?.() || null};
+    snapshot:node=>snapshots.get(node)?.() || null,cleanCalculation,editCalculation};
 })(window);

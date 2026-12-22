@@ -44,7 +44,7 @@
 
   /* A dashboard's words say what stands out, never how to use the buttons
    * drawn under it: a sentence about saving, pinning or scheduling goes. */
-  var HOW_TO = /\b(buttons?|save dashboard|keep on today|pin (?:it )?to today|every monday|schedule it)\b/i;
+  var HOW_TO = /\b(buttons?|save dashboard|keep on today|pin (?:it )?to today|every monday|schedule it|press save|click save)\b/i;
   function noButtonHowTo(text) {
     var kept = text.split(/(?<=[.!?])\s+/).filter(function (s) { return !HOW_TO.test(s); });
     return kept.length ? kept.join(' ') : text;
@@ -60,13 +60,17 @@
       ? data.successful_query_indices.filter(function (i) { return Number.isInteger(i) && i >= 0 && i < queries.length; })
       : [];
     var tiles = ok ? tilesOf(data.canvas_tiles, queries, good) : null;
+    // A build (compose_silo_build): checked again and drawn by silo-builds.mjs.
+    var build = ok && data.canvas_build && typeof data.canvas_build === 'object' && typeof data.canvas_build.title === 'string'
+      && data.canvas_build.spec && Array.isArray(data.canvas_build.spec.blocks) ? data.canvas_build : null;
     return {
       ok: ok,
       status: status,
-      answer: ok ? (tiles ? noButtonHowTo(String(data.answer || '')) : String(data.answer || '')) : '',
+      answer: ok ? (tiles || build ? noButtonHowTo(String(data.answer || '')) : String(data.answer || '')) : '',
       queries: queries,
       good: good,
       tiles: tiles,
+      build: build,
       canvasNativeSkill: ok && data.canvas_native_skill && !Array.isArray(data.canvas_native_skill) &&
         typeof data.canvas_native_skill === 'object' ? data.canvas_native_skill : null,
       trackerDraft: ok && typeof data.canvas_tracker_draft?.title === 'string' ? data.canvas_tracker_draft : null,
@@ -157,7 +161,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json', apikey: o.anonKey || '', Authorization: 'Bearer ' + token },
         body: JSON.stringify({ history: history, request_id: requestId, async: true, company_entity_id: o.companyId,
-          time_zone: tz, conversation_id: o.conversationId || null, ...(o.beacon ? { surface: 'beacon', ...(o.artifactContext ? { canvas_artifact_context: o.artifactContext } : {}) } : {}) })
+          time_zone: tz, conversation_id: o.conversationId || null, ...(o.beacon ? { surface: 'beacon', ...(o.artifactContext ? { canvas_artifact_context: o.artifactContext } : {}), ...(o.buildContext ? { canvas_build_context: o.buildContext } : {}) } : {}) })
       });
       data = await res.json().catch(function () { return {}; });
     } catch (e) {

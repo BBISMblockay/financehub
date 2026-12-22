@@ -1,0 +1,3 @@
+## SILO builds
+
+`silo_builds` (one row per build: `spec` = sources + blocks, `rows` = the grid, `schedule`) and `silo_build_versions` (last 50 per build, written by the before-write trigger) — 20261222030000. RLS: the owner reads and writes; `shared = true` lets the rest of the workspace read. A scheduled build is claimed by `silo-build-run` (cron key, every 5 min), read with `silo_build_read_as_owner` under a `silo_build` claim that `active_company_id()` honours, and its result stored with `silo_build_store_run`. Connected-app reads go through `silo-action-run` mode `call` as the owner; write tools are refused there.
