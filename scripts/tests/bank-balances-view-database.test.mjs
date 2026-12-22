@@ -5,7 +5,9 @@
  *      boundary (a definer view would show every company's balances);
  *   2. expose no sync plumbing (cursor, lease, provider ids);
  *   3. be in the catalog, unhidden, findable by "cash";
- *   4. count only depository accounts as cash (a card balance is owed).
+ *   4. count only depository accounts of a still-connected bank as cash (a
+ *      card balance is owed; a disconnected bank's balance is only last known);
+ *   5. tell the model to total per currency, never across currencies.
  * Applied twice, as the post-merge rebuild re-runs it. Each guard has a
  * mutation below.
  */
@@ -15,17 +17,18 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
 const MIGRATION = '20261222090000_bank_balances_view.sql';
-const MUTATIONS = ['', 'definer', 'leakcursor', 'nocatalog', 'cardiscash'];
+const MUTATIONS = ['', 'definer', 'leakcursor', 'nocatalog', 'cardiscash', 'disconnectediscash', 'mixcurrency'];
 const MUT = process.env.BANK_BALANCES_MUTATION || '';
 assert.ok(MUTATIONS.includes(MUT), `Unknown mutation ${MUT}`);
 
 let sql = await readFile(new URL(`../../supabase/migrations/${MIGRATION}`, import.meta.url), 'utf8');
 const swap = (from, to) => { assert.ok(sql.includes(from), `mutation ${MUT} pattern is stale`); sql = sql.replace(from, to); };
 if (MUT === 'definer') swap('with (security_invoker = true)', 'with (security_invoker = false)');
-if (MUT === 'leakcursor') swap('  a.last_error_code\nfrom', '  a.last_error_code,\n  a.cursor\nfrom');
+if (MUT === 'leakcursor') swap('  coalesce(a.last_error_code, c.last_error_code) as last_error_code\nfrom', '  coalesce(a.last_error_code, c.last_error_code) as last_error_code,\n  a.cursor\nfrom');
 if (MUT === 'nocatalog') swap('  if to_regclass(\'public.silo_chat_schema_catalog\') is null then\n    return;', '  if true then\n    return;');
-if (MUT === 'cardiscash') swap("(a.type = 'depository') as is_cash", "(a.type in ('depository', 'credit')) as is_cash");
-if (MUT === 'cardiscash') swap("case when a.type = 'depository' then a.current_balance end as cash_balance", "case when a.type in ('depository', 'credit') then a.current_balance end as cash_balance");
+if (MUT === 'cardiscash') swap("case when a.type = 'depository' and", "case when a.type in ('depository', 'credit') and");
+if (MUT === 'disconnectediscash') swap("case when a.type = 'depository' and c.status is distinct from 'disconnected' then", "case when a.type = 'depository' then");
+if (MUT === 'mixcurrency') swap('CASH ON HAND = sum(cash_balance) GROUPED BY currency -- never add two currencies into one figure; show one total per currency.', 'CASH ON HAND = sum(cash_balance).');
 
 const db = new PGlite();
 const A = '11111111-1111-1111-1111-111111111111';
@@ -55,6 +58,15 @@ create function public.active_company_id() returns uuid language sql stable secu
 create function public.can_manage_journal_entries() returns boolean language sql stable security definer set search_path = '' as $$ select coalesce((select p.finance from public.profiles p where p.id = auth.uid()), false) $$;
 create function public.is_exec_or_owner() returns boolean language sql stable as $$ select false $$;
 grant execute on function auth.uid(), public.active_company_id(), public.can_manage_journal_entries(), public.is_exec_or_owner() to authenticated, anon;
+create table public.plaid_connections (id uuid primary key, company_entity_id uuid not null, institution_name text, status text not null, last_error_code text, unique (id, company_entity_id));
+alter table public.plaid_connections enable row level security;
+create policy plaid_connections_finance_read on public.plaid_connections for select to authenticated
+  using ((company_entity_id = public.active_company_id()) and (public.can_manage_journal_entries() or public.is_exec_or_owner()));
+grant select on public.plaid_connections to authenticated;
+insert into public.plaid_connections values
+  ('c0000000-0000-4000-8000-00000000000a', '${A}', 'Bank A', 'active', null),
+  ('c0000000-0000-4000-8000-00000000000d', '${A}', 'Old bank', 'disconnected', null),
+  ('c0000000-0000-4000-8000-00000000000b', '${B}', 'Bank B', 'active', null);
 create table public.plaid_accounts (
   id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, connection_id uuid, provider_account_id text,
   name text, official_name text, mask text, type text, subtype text, iso_currency_code text,
@@ -65,12 +77,14 @@ alter table public.plaid_accounts enable row level security;
 create policy plaid_accounts_finance_read on public.plaid_accounts for select to authenticated
   using ((company_entity_id = public.active_company_id()) and (public.can_manage_journal_entries() or public.is_exec_or_owner()));
 grant select on public.plaid_accounts to authenticated;
-insert into public.plaid_accounts (company_entity_id, name, type, subtype, current_balance, cursor, balance_updated_at) values
-  ('${A}', 'Money Market', 'depository', 'money market', 43200, 'secret-cursor', now()),
-  ('${A}', 'Checking', 'depository', 'checking', 110, 'secret-cursor', now()),
-  ('${A}', 'Saving', 'depository', 'savings', 210, 'secret-cursor', now()),
-  ('${A}', 'Credit Card', 'credit', 'credit card', 410, 'secret-cursor', now()),
-  ('${B}', 'Other co checking', 'depository', 'checking', 999999, 'secret-cursor', now());
+insert into public.plaid_accounts (company_entity_id, connection_id, name, type, subtype, iso_currency_code, current_balance, cursor, balance_updated_at) values
+  ('${A}', 'c0000000-0000-4000-8000-00000000000a', 'Money Market', 'depository', 'money market', 'USD', 43200, 'secret-cursor', now()),
+  ('${A}', 'c0000000-0000-4000-8000-00000000000a', 'Checking', 'depository', 'checking', 'USD', 110, 'secret-cursor', now()),
+  ('${A}', 'c0000000-0000-4000-8000-00000000000a', 'Saving', 'depository', 'savings', 'USD', 210, 'secret-cursor', now()),
+  ('${A}', 'c0000000-0000-4000-8000-00000000000a', 'Credit Card', 'credit', 'credit card', 'USD', 410, 'secret-cursor', now()),
+  ('${A}', 'c0000000-0000-4000-8000-00000000000a', 'CAD Savings', 'depository', 'savings', 'CAD', 5000, 'secret-cursor', now()),
+  ('${A}', 'c0000000-0000-4000-8000-00000000000d', 'Closed Checking', 'depository', 'checking', 'USD', 40000, 'secret-cursor', now() - interval '90 days'),
+  ('${B}', 'c0000000-0000-4000-8000-00000000000b', 'Other co checking', 'depository', 'checking', 'USD', 999999, 'secret-cursor', now());
 create table public.silo_chat_schema_catalog (
   relname text primary key, relkind text not null, columns jsonb not null default '[]'::jsonb, description text, keywords text[],
   is_hidden boolean not null default false, reportable boolean not null default false, report_priority smallint not null default 0,
@@ -81,13 +95,21 @@ insert into public.silo_chat_schema_catalog (relname, relkind, is_hidden) values
 // Apply twice, statement by statement, as the rebuild and the SQL editor do.
 for (let i = 0; i < 2; i++) for (const s of splitSqlStatements(sql)) if (s.text.trim()) await db.exec(s.text);
 
-await test('a finance user sees only their own company, and cash on hand is the depository total', async () => {
+await test('a finance user sees only their own company; cash on hand is connected depository, per currency', async () => {
   await as(FIN);
   const rows = await all('select account_name, cash_balance, owed_balance from public.bank_account_balances_v order by account_name');
-  assert.equal(rows.length, 4);
-  const [{ cash, owed }] = await all('select sum(cash_balance)::numeric cash, sum(owed_balance)::numeric owed from public.bank_account_balances_v');
-  assert.equal(Number(cash), 43520);
-  assert.equal(Number(owed), 410);
+  assert.equal(rows.length, 6);
+  const totals = await all('select currency, sum(cash_balance)::numeric cash, sum(owed_balance)::numeric owed from public.bank_account_balances_v group by currency order by currency');
+  assert.deepEqual(totals.map((r) => [r.currency, Number(r.cash), r.owed === null ? null : Number(r.owed)]), [['CAD', 5000, null], ['USD', 43520, 410]]);
+});
+
+await test('a disconnected bank keeps its last balance but is not cash on hand', async () => {
+  await as(FIN);
+  const [r] = await all("select connection_status, is_cash, cash_balance, current_balance from public.bank_account_balances_v where account_name = 'Closed Checking'");
+  assert.equal(r.connection_status, 'disconnected');
+  assert.equal(r.is_cash, false);
+  assert.equal(r.cash_balance, null);
+  assert.equal(Number(r.current_balance), 40000);
 });
 
 await test('a member without finance authority and another company see none of it', async () => {
@@ -118,7 +140,9 @@ await test('the catalog lists it, unhidden and findable by cash, while plaid_acc
   assert.ok(v, 'view missing from the catalog');
   assert.equal(v.is_hidden, false);
   assert.ok(v.keywords.includes('cash on hand'));
-  assert.match(v.description, /CASH ON HAND = sum\(cash_balance\)/);
+  assert.match(v.description, /CASH ON HAND = sum\(cash_balance\) GROUPED BY currency/);
+  assert.match(v.description, /never add two currencies/);
+  assert.match(v.description, /disconnected/);
   assert.equal(rows.find((r) => r.relname === 'plaid_accounts').is_hidden, true);
 });
 

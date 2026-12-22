@@ -3523,11 +3523,11 @@ jobs:
       - name: Execute Plaid authority, lifecycle and audit regressions
         run: node scripts/tests/plaid-bank-feed-database.test.mjs
       # Bank balances view (20261222090000): invoker, no sync plumbing, in the
-      # chat catalog, only depository accounts count as cash.
+      # chat catalog, only connected depository accounts count as cash, per currency.
       - name: Execute bank balances view regressions
         run: |
           node scripts/tests/bank-balances-view-database.test.mjs
-          for mutation in definer leakcursor nocatalog cardiscash; do
+          for mutation in definer leakcursor nocatalog cardiscash disconnectediscash mixcurrency; do
             if BANK_BALANCES_MUTATION="$mutation" node scripts/tests/bank-balances-view-database.test.mjs; then
               echo "::error::$mutation did not fail the bank balances view suite"
               exit 1
