@@ -58,7 +58,7 @@
 
   function headActionsHtml(widget, editable) {
     // In edit mode the visual type is the primary control, not a status
-    // pill: it is a button that opens the inspector, with a caret so it
+    // pill: it is a button that opens the tile, with a caret so it
     // reads as "this changes". A plain pill next to a gear icon taught
     // people the type was informational and the gear was for "settings".
     const fs = canFullscreen(widget)
@@ -1619,7 +1619,7 @@
 
     /**
      * The rows currently cached for a widget's query, or null if it has not
-     * loaded (or failed). The builder's inspector needs these to offer real
+     * loaded (or failed). The tile editor needs these to offer real
      * column names in its dimension/measure pickers -- it profiles the data
      * that actually came back rather than guessing from the SQL text.
      */

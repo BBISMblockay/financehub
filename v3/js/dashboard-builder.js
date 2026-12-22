@@ -34,7 +34,7 @@
      the column. columns_metadata and answer had the same shape of bug,
      quieter: a freshly added tile formatted its numbers by profiling and
      reformatted them after a reload, and the Answer visual was missing
-     from the inspector until then.
+     from the visual picker until then.
 
      One list, used by every read, so the next column added to the view is
      added here once rather than in three places. */

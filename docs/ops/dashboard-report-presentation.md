@@ -12,7 +12,7 @@ remain the implementation paths. No new visual type or database migration.
 
 Call paths inspected:
 
-- `dashboard-builder.renderInspector` → `patchConfig` →
+- `tile-editor.render` → `patch` →
   `runtime.rerenderWidget` → `loadWidget` → `renderBody` → `tableHtml`.
   `visual_config` persists through the existing widget upsert. `tableHtml`
   also renders Report Builder previews; the new layout is opt-in.

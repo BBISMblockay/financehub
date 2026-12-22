@@ -317,14 +317,17 @@ change ships and nobody sees it until they hard-refresh.
 |------|------|
 | `dashboards.html` | List / create dashboards |
 | `dashboard.html` | The canvas. `?id=<uuid>` to view, `&edit=1` to edit |
-| `dashboard.css` | Tile chrome, inspector, picker. Beacon tokens only — no new CSS variables |
+| `dashboard.css` | Tile chrome, tile editor, picker. Beacon tokens only — no new CSS variables |
 | `js/metrics.js` | How a column is COMBINED and what a change in it means: ratios pooled from their parts (never averaged), rates compared in percentage points, inclusive period arithmetic. No DOM, no ECharts, pure and unit-tested |
 | `js/filter-bar.js` | The dashboard's filter controls: built once and updated in place, typing held as a named pending state, date ranges paired and inclusive. Produces strings; `report-params.js` still turns them into SQL |
 | `js/report-params.js` | Turns a report's declared parameters plus a dashboard's slicer values into runnable SQL. The **only** place a UI value becomes part of a query — every literal is produced by type, never concatenated. No DOM, no ECharts, pure and unit-tested |
 | `js/field-semantics.js` | What a column *means* (currency / count / percent / date / category), resolved from four layers. No ECharts, no DOM |
 | `js/chart-adapter.js` | The only file that talks to ECharts. Profiles rows, recommends a visual, groups/sorts/limits, builds options, renders table/KPI/**answer** HTML |
 | `js/dashboard-renderer.js` | Owns the GridStack instance and draws widgets from config. Used unchanged in view **and** edit mode |
-| `js/dashboard-builder.js` | Edit mode only: report picker, inspector, buffered save |
+| `js/dashboard-builder.js` | Edit mode only: report picker, layouts, buffered save |
+| `js/tile-editor.js` | One tile open full size: the tile itself (moved out of the board, not copied) over the rows it is drawn from, with Build / Format / Interactions, measures and Add data. Every setting a tile has is here |
+| `js/added-data.js` | Columns a tile takes from another report (`visual_config.added`). **Never a join:** the other report is totalled to the shared columns in SQL and its rows are laid beside the tile's own, so each side sums alone and nothing is counted twice. Pure and unit-tested |
+| `js/measure-steps.js` | A measure as a row of steps. A way to WRITE a formula and to read one back; the formula is what is saved. Pure and unit-tested |
 | `js/dashboard-copy.js` | "Save a copy" of a SILO dashboard: a private board the viewer owns. Pure `buildCopy` is unit-tested |
 | `js/report-library.js` | The Reports hub's rules: which tab a row belongs to, SILO boards first, card badges, search. Pure and unit-tested |
 | `report-builder.html`, `js/report-builder.js`, `js/report-builder-ui.js` | The workbench: build a report from a table/view or write SQL, declare parameters, preview, save. Composition and every safety rule live in `report-builder.js`, which is pure and unit-tested; the `-ui` file only turns clicks into config |
@@ -415,7 +418,7 @@ be corrected, so the only way to fix a report was to save a second one and
 leave the first in the shared list.
 
 `/v3/report-builder.html?id=<uuid>` opens an existing report. Entry points:
-the **Edit this report** link in a widget's inspector — the tile is where you
+the **Edit report** link on an open tile — the tile is where you
 notice a report is wrong — and the URL.
 
 **No new policy.** `silo_chat_saved_reports_update` already said the right
@@ -651,13 +654,13 @@ synthesis that no query, and therefore no table/chart/KPI/matrix, could show.
   `v3-answer-cta` button sits above the per-query list, pitched hardest
   ("analysis, not a dataset") once a report ran more than 3 queries. It
   skips query selection entirely — no Preview, no picking, just the text.
-- The **inspector's Visualization picker**, but only when the widget's
+- The **open tile's visual picker**, but only when the widget's
   `report_answer` is non-empty — a manual/system report never has one
   (`answer` is chat-specific), and offering a choice that would render
   nothing is worse than not offering it.
 
 **Switching is non-destructive.** An existing table/chart widget stuck on a
-useless query can be switched to Answer from its own inspector — same
+useless query can be switched to Answer from its own page — same
 report, same `report_id`, just a different `visual_type` — no delete and
 re-add. The reverse works too: `addAnswerWidgetFromReport()` still resolves
 a real `query_index`/`query_sql` at creation time (via the same

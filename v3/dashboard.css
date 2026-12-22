@@ -804,7 +804,6 @@ button.v3-tog, .v3-edit, .v3-new, .v3-link { cursor: pointer; }
   letter-spacing: .05em; color: var(--bcn-ink-3);
 }
 
-/* Inspector: measure multi-select */
 .v3-measures { display: flex; flex-wrap: wrap; gap: 5px; }
 .v3-measures .rb-col { font-size: 11px; }
 
@@ -1717,7 +1716,6 @@ table.dw-matrix th.dw-total-label {
 .v3-fs-body > [data-role="body"] { flex: 1; min-height: 0; overflow: auto; }
 body.v3-fs-open { overflow: hidden; }
 
-/* ── Inspector tabs ─────────────────────────────────────────────────── */
 .v3-insp-hint--warn { color: var(--bcn-warn); }
 .v3-visual-opt.is-disabled { opacity: .45; cursor: not-allowed; }
 .v3-visual-opt.is-disabled:hover { border-color: var(--bcn-border); }

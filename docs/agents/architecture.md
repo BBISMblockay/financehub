@@ -59,7 +59,8 @@ SILO is an internal operations platform for Baseballism (a baseball-themed brand
 │   ├── js/metrics.js          ← How a column COMBINES (ratios pooled, never averaged) and what a change means
 │   ├── js/filter-bar.js       ← The dashboard's filter controls; built once, updated in place
 │   ├── js/dashboard-renderer.js ← Draws widgets from config; shared by view AND edit mode
-│   ├── js/dashboard-builder.js  ← Edit mode: report picker, inspector, buffered save
+│   ├── js/dashboard-builder.js  ← Edit mode: report picker, layouts, buffered save
+│   ├── js/tile-editor.js      ← One tile open full size: chart, rows, measures, Add data
 │   └── README.md              ← Read this before touching v3
 ├── pages/
 │   ├── config.js              ← window.__SILO_CONFIG__: credentials + active-company helpers
