@@ -60,17 +60,28 @@ const VERIFY = readFileSync('supabase/verify_v2_schema.sql', 'utf8');
 //                                  test, so one company's repair is ignored
 //   ROLLUPS_MUTATION=notitleguard  a retitled SKU no longer forces a full copy,
 //                                  so old days keep the old product title
+//   ROLLUPS_MUTATION=lockafterdelete  the weekly rebuild clears the watermarks
+//                                  before taking the rebuild lock, which is the
+//                                  opposite order to an incremental run and
+//                                  deadlocks against one
 //   ROLLUPS_MUTATION=titlebytimestamp  the guard asks whether a title SOURCE was
 //                                  touched rather than whether a TITLE changed --
 //                                  true on every sync, so the copy is never
 //                                  incremental at all
 const ROLLUPS_MUT = process.env.ROLLUPS_MUTATION || '';
 const INCREMENTAL = (() => {
-  let sql = readFileSync('supabase/migrations/20261222001500_incremental_silo_rollups.sql', 'utf8');
+  let sql = readFileSync('supabase/migrations/20261222001500_incremental_silo_rollups.sql', 'utf8')
+    + '\n' + readFileSync('supabase/migrations/20261222013000_rollup_rebuild_lock_order.sql', 'utf8');
   const must = (next, name) => {
     if (next === sql) throw new Error(`ROLLUPS_MUTATION=${name} matched nothing; the migration it rewrites was reformatted`);
     return next;
   };
+  if (ROLLUPS_MUT === 'lockafterdelete') {
+    sql = must(sql.replace(`  perform pg_advisory_xact_lock(hashtext('silo_rollup_rebuild'));
+  delete from public.silo_rollup_watermark where true;`,
+      `  delete from public.silo_rollup_watermark where true;
+  perform pg_advisory_xact_lock(hashtext('silo_rollup_rebuild'));`), 'lockafterdelete');
+  }
   if (ROLLUPS_MUT === 'nowatermark') {
     sql = must(sql.split(`  insert into public.silo_rollup_watermark (rollup, synced_through, rebuilt_at)
   values ('silo_sales_day', v_cut, now()), ('silo_orders_day', v_cut, now())
@@ -1641,6 +1652,27 @@ await test('a title source merely restamped does NOT force the full copy', async
   const [{ u }] = await q(`select min(units_sold)::int u from silo_product_day
     where company_entity_id = $1 and day_date = $2`, [CO_A, quiet]);
   assert.equal(u, -1, 'a restamped title source is not a changed title; the copy must stay day-scoped');
+});
+
+
+await test('the weekly rebuild takes the lock before it clears the watermarks', async () => {
+  // Lock ORDER, not just presence. The weekly rebuild deletes the watermark
+  // rows (row locks) and then calls a refresh, which waits for the advisory
+  // lock; an incremental run holds the advisory lock and then upserts its
+  // watermark row, which waits for those row locks. Opposite orders deadlock,
+  // and the run PostgreSQL aborts may be the weekly repair -- the only thing
+  // that rebuilds a day whose source rows were all deleted.
+  //
+  // This harness is a single connection, so the deadlock itself cannot be
+  // reproduced here. What is checked is the invariant that prevents it: in the
+  // DEPLOYED function body, the lock is taken before the delete.
+  const [{ def }] = await q(`select pg_get_functiondef(
+    to_regprocedure('public.rebuild_silo_rollups_full()')) as def`);
+  const lock = def.indexOf('pg_advisory_xact_lock');
+  const del = def.indexOf('delete from public.silo_rollup_watermark');
+  assert.ok(lock >= 0, 'the weekly rebuild must take the rebuild lock at all');
+  assert.ok(del >= 0, 'the weekly rebuild must still clear the watermarks');
+  assert.ok(lock < del, 'the lock must come FIRST, or the two paths lock in opposite orders');
 });
 
 console.log(`\n${passed} checks passed`);

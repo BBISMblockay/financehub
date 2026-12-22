@@ -405,6 +405,7 @@ on:
       - 'supabase/migrations/20261221230000_report_cache_tick_budget.sql'
       - 'scripts/tests/silo-daily-rollups-database.test.mjs'
       - 'supabase/migrations/20261222001500_incremental_silo_rollups.sql'
+      - 'supabase/migrations/20261222013000_rollup_rebuild_lock_order.sql'
       - 'supabase/migrations/20261222014500_service_role_statement_timeout.sql'
       - 'scripts/tests/service-role-timeout-database.test.mjs'
       - 'supabase/verify_v2_schema.d/service_role_statement_timeout.sql'
@@ -2812,6 +2813,18 @@ jobs:
       - name: Edge functions pair apikey with bearer
         run: node scripts/tests/edge-apikey-pairing.test.mjs
 
+      # The sync's own query budget (20261222014500): service_role carries a
+      # timeout of its own, so a server job stops running on a browser's 8s.
+      - name: The sync's query budget -- migration
+        run: |
+          set -u
+          node scripts/tests/service-role-timeout-database.test.mjs
+          for m in notimeout browserbudget; do
+            if TIMEOUT_MUTATION="$m" node scripts/tests/service-role-timeout-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m did not fail the suite"; exit 1
+            fi
+          done
+
   finance-database-2:
     name: Finance database regressions (2/4)
     needs: scope
@@ -4713,17 +4726,6 @@ jobs:
               echo "::error::mutation $m did not fail the suite"; exit 1
             fi
           done
-      # The sync's own query budget (20261222014500): service_role carries a
-      # timeout of its own, so a server job stops running on a browser's 8s.
-      - name: The sync's query budget -- migration
-        run: |
-          set -u
-          node scripts/tests/service-role-timeout-database.test.mjs
-          for m in notimeout browserbudget; do
-            if TIMEOUT_MUTATION="$m" node scripts/tests/service-role-timeout-database.test.mjs >/dev/null 2>&1; then
-              echo "::error::mutation $m did not fail the suite"; exit 1
-            fi
-          done
       # Reconnect flags (20261214220000): the expiry views answer the right
       # tenant, carry no token value, and the daily watch bells a workspace's
       # admins once per connection per threshold.
@@ -4863,7 +4865,7 @@ jobs:
       # a check here rather than trusted to review.
       - name: SILO rollup increment regressions
         run: |
-          for m in nowatermark noemptyguard nolag unboundlines ordersbyage globalempty notitleguard titlebytimestamp; do
+          for m in nowatermark noemptyguard nolag unboundlines ordersbyage globalempty notitleguard titlebytimestamp lockafterdelete; do
             out="$(ROLLUPS_MUTATION="$m" node scripts/tests/silo-daily-rollups-database.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the bound it removes is untested"

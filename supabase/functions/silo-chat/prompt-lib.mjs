@@ -417,6 +417,27 @@ DO NOT PROPOSE ANOTHER CARD FOR ANY OF THESE. It is already in front of them, ab
 If their message reads as approving it, declining it, or a misspelling of either, raise NOTHING and call NO tool: say in one line that it is still waiting, and that pressing the button on the card -- each card's button carries its own verb -- or typing "approve" or "cancel" settles it. If they are asking for something genuinely different, do that, and mention in the same line that the earlier card is still waiting.`;
 }
 
+/** "Today's date is …" in the business's own zone, with yesterday named, so a
+ *  date the model writes matches the day SILO's reports resolve. Falls back to
+ *  UTC, said as UTC, when the zone is missing or not one Intl knows. */
+export function todayLine(now = new Date(), timeZone = '') {
+  let zone = '';
+  if (typeof timeZone === 'string' && /^[A-Za-z_+\-/0-9]{1,64}$/.test(timeZone)) {
+    try { new Intl.DateTimeFormat('en-US', { timeZone }); zone = timeZone; } catch { zone = ''; }
+  }
+  const tz = zone || 'UTC';
+  const iso = (d) => new Intl.DateTimeFormat('en-CA', { timeZone: tz, year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
+  const long = (d) => d.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: tz });
+  const today = iso(now);
+  // Yesterday as a calendar day of that zone: step back from noon of today.
+  const noon = new Date(`${today}T12:00:00Z`);
+  const y = new Date(noon.getTime() - 86400000);
+  const yIso = y.toISOString().slice(0, 10);
+  const yLong = y.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' });
+  if (!zone) return `Today's date is ${long(now)} (${today}, UTC).`;
+  return `Today's date is ${long(now)} (${today}) in this business's time zone, ${zone}; yesterday was ${yLong} (${yIso}). These are the days SILO's reports mean by today and today-1d: name dates by them, never by the UTC date.`;
+}
+
 function buildSystemParts({
   notes = [],
   // The map, in its two halves. `schemaCardsSection` changes with every
@@ -453,6 +474,10 @@ function buildSystemParts({
   // PERSON, so it belongs in the request block and never in the workspace one.
   waitingCards = [],
   now = new Date(),
+  // The workspace's own time zone (silo_business_timezone()). "Today" and
+  // "yesterday" are the business's days, the same ones every SILO report
+  // resolves today-1d against; the UTC date runs a day ahead every evening.
+  businessTimeZone = '',
 } = {}) {
   const brandNotes = notes.filter((n) => n.category === 'brand');
   const strategyNotes = notes.filter((n) => n.category === 'strategy');
@@ -460,7 +485,7 @@ function buildSystemParts({
 
   // The model has no other grounding for "today" -- without this it guesses,
   // and guesses wrong. Changes the cache key only when the day rolls over.
-  const dateBlock = `\n\nToday's date is ${now.toLocaleDateString('en-US', { weekday: 'long', year: 'numeric', month: 'long', day: 'numeric', timeZone: 'UTC' })} (${now.toISOString().slice(0, 10)}, UTC). Use this as "today" for any relative-date reasoning (most recent Black Friday, days since launch, this year's seasonality window, etc.) -- never assume or infer the current date from training data or conversation content.
+  const dateBlock = `\n\n${todayLine(now, businessTimeZone)} Use this as "today" for any relative-date reasoning (most recent Black Friday, days since launch, this year's seasonality window, etc.) -- never assume or infer the current date from training data or conversation content.
 
 WHEN THE PERIOD ASKED FOR HAS NO ROWS, SAY SO BEFORE YOU ANSWER ANYTHING ELSE. Data that stops earlier than today is ordinary, not an error. Lead with the boundary ("this workspace's sales end 20 Jun 2025, so there are none this month"), then offer the nearest period that has data, named as the different period it is. Never answer a period nobody asked about as though it were the one they did.`;
 

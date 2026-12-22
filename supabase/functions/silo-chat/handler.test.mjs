@@ -408,6 +408,8 @@ function makeClient({
       // gate must not consume a queued result or shift a call index.
       if (name === 'silo_actions_enabled') return { data: siloActionsEnabled, error: null };
       if (name === 'silo_operation_catalog') return { data: operationRows, error: null };
+      // The business's zone for the date line is not a report query either.
+      if (name === 'silo_business_timezone') return { data: 'America/Los_Angeles', error: null };
       // Recording which relations a workspace uses is not a report query
       // either: it must not consume a queued result or shift a call index,
       // and it is captured separately so a test can assert on it.
@@ -3790,7 +3792,8 @@ await test('a card for the same tool but a DIFFERENT ask is named, never painted
   const out = JSON.parse(refusal.content);
   eq(out.proposed, false, 'the model was told a card was made');
   eq(out.card, 'Send the shipping note', 'the refusal does not name the card that is in the way');
-  assert(/settling it/i.test(out.next_step), 'the model is not told what would unblock it');
+  assert(/once it is settled/i.test(out.next_step), 'the model is not told what would unblock it');
+  assert(/never say the others will follow/i.test(out.next_step), 'the model may promise cards that nothing will raise');
   assert(/never tell them to look anywhere outside/i.test(out.next_step),
     'nothing stops the model inventing somewhere else to look');
 });

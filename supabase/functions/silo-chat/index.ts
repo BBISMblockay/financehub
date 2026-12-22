@@ -2208,7 +2208,15 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // list on the next line is decided by conceptsEnabled (authorization) and
     // nothing else, so no wording of a question can make a write available.
     const guidance = selectGuidance({ history, conceptsEnabled, workflow: activeWorkflow });
+    // The business's own day for the date line (see todayLine). A failed
+    // read falls back to a UTC date that says it is UTC.
+    let businessTimeZone = '';
+    try {
+      const { data: tzData } = await callerClient.rpc('silo_business_timezone');
+      if (typeof tzData === 'string') businessTimeZone = tzData;
+    } catch (_) { /* the UTC line stands */ }
     const systemPrompt = buildSystemBlocks({
+      businessTimeZone,
       notes: (notes ?? []) as Note[],
       // The map in its two halves: the ranked cards belong to THIS question,
       // the index belongs to the workspace and is cached rather than rewritten
@@ -3563,7 +3571,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
                 proposed: false,
                 already_waiting: true,
                 card: waitingTitle,
-                next_step: `NO CARD WAS MADE. A different card for ${toolName} on ${label} is still waiting -- "${waitingTitle}" -- and SILO raises one at a time for the same tool. Do not call any tool. Tell them in one line that this one is waiting on their decision, and that settling it (its own button, or typing approve or cancel) lets the new one be raised. Never tell them to look anywhere outside this chat.`,
+                next_step: `NO CARD WAS MADE. A different card for ${toolName} on ${label} is still waiting -- "${waitingTitle}" -- and SILO raises one at a time for the same tool. Do not call any tool. Tell them in one line that this one is waiting on their decision, and that once it is settled (its own button, or typing approve or cancel) they can ask again for the next one. Nothing is raised on its own afterwards: never say the others will follow, come next or be raised after it. Never tell them to look anywhere outside this chat.`,
               });
               toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: resultContent });
               continue;
