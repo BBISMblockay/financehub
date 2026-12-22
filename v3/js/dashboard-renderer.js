@@ -1286,7 +1286,10 @@
       onArrangementChange(kind || null);
     }
 
-    function markArranged() { gridEl.classList.toggle('is-arranged', !!arrangement()); }
+    function markArranged() {
+      gridEl.classList.toggle('is-arranged', !!arrangement());
+      gridEl.classList.toggle('is-compact', density === 'compact');
+    }
 
     /** Put every tile at the given geometry. Redrawn from cache, no queries. */
     function applyArrangement(kind, geometry) {
