@@ -173,7 +173,7 @@ export function rowOf(build) {
 
 async function readSql(o, sql) {
   const r = await o.readOnly(sql);
-  return Array.isArray(r) ? r : [];
+  return C.requireRowArray(r);
 }
 async function readApp(o, source) {
   const s = await o.db.auth.getSession();
@@ -186,8 +186,7 @@ async function readApp(o, source) {
   });
   const read = await res.json().catch(() => ({}));
   if (!res.ok || read.ok === false) throw new Error(read.error || (source.connection + ' could not be read.'));
-  if (read.structured !== undefined && read.structured !== null) return read.structured;
-  try { return JSON.parse(read.text || 'null'); } catch { return null; }
+  return read;
 }
 
 /* Every SQL block re-read as the person; the grid's app source read through
@@ -203,7 +202,7 @@ export async function refresh(build, o, { withApps = false, grid: withGrid = tru
     try {
       const incoming = src.kind === 'sql'
         ? C.rowsFromSource(data[src.id] && data[src.id].rows, { columns: grid.columns, key: grid.key || null, source: src.id })
-        : C.rowsFromSource(C.findRows(await readApp(o, src), grid.rows_path || src.rows_path || null), { columns: grid.columns, key: grid.key || null, source: src.id });
+        : C.rowsFromSource(C.appResultRows(await readApp(o, src), grid.rows_path || src.rows_path || null, grid), { columns: grid.columns, key: grid.key || null, source: src.id });
       if (src.kind === 'sql' && data[src.id] && data[src.id].error) throw new Error(data[src.id].error);
       const merged = C.mergeRows(build.rows || [], incoming, grid.columns, (build.schedule && build.schedule.mode) || 'refresh');
       build.rows = merged.rows;

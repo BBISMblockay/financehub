@@ -40,3 +40,38 @@ test('columns and schedules are cleaned', () => {
   assert.deepEqual(C.cleanSchedule({ cadence: 'daily', at: '25:00', mode: 'append' }), { cadence: 'daily', at: '07:00', mode: 'append' });
   assert.equal(C.scheduleLabel({ cadence: 'weekdays', at: '07:00', mode: 'append' }), 'Every weekday 7:00 AM · adds new rows');
 });
+
+test('shared grid parser accepts actual JSON rows, never guesses missing or malformed rows', () => {
+  const example = { threads: [{ id: 'a', subject: 'Hi' }] };
+  assert.deepEqual(C.appResultRows({ structured: example }, 'threads'), example.threads);
+  assert.deepEqual(C.appResultRows({ structured: null, text: JSON.stringify(example) }), example.threads);
+  assert.deepEqual(C.appResultRows({ structured: { threads: [] } }, 'threads'), []);
+  assert.deepEqual(C.appResultRows({ text: '[]' }), []);
+  assert.throws(() => C.appResultRows({ structured: [{ id:'wrong', value:'other' }] }, null, {columns:[{field:'subject'}],key:'id'}), /existing rows were kept/);
+  assert.throws(() => C.appResultRows({ structured: [{ subject:'a' }] }, null, {columns:[{field:'subject'}],key:'id'}), /existing rows were kept/);
+  for (const [reply, path] of [
+    [{ text: 'unavailable' }, null], [{ structured: null }, 'threads'],
+    [{ structured: { threads: [] } }, null], [{ structured: example }, 'missing'],
+    [{ structured: { threads: [42, { id: 'a' }] } }, 'threads'],
+    [{ structured: { threads: 'nothing' } }, 'threads'],
+  ]) assert.throws(() => C.appResultRows(reply, path), /existing rows were kept/);
+});
+
+test('manual refresh preserves user rows on an invalid app result; text JSON works again', async () => {
+  const { refresh } = await import('../../v2/silo-builds.mjs');
+  const columns = [{ name: 'Subject', field: 'subject' }, { name: 'Status' }, { name: 'Notes' }];
+  const build = { spec: { sources: [{ id: 'C1', kind: 'app', connection: 'Gmail', tool: 'search_threads' }], blocks: [{ type: 'grid', source: 'C1', rows_path: 'threads', key: 'id', columns }] }, rows: [{ _key: 'a', _source: 'C1', Subject: 'Original', Status: 'Done', Notes: 'Mine' }], schedule: { mode: 'refresh' } };
+  const o = { db: { auth: { getSession: async () => ({data:{session:{access_token:'fixture'}}}) } }, functionsUrl: 'https://test.invalid' };
+  const before = structuredClone(build.rows);
+  const original = globalThis.fetch;
+  try {
+    globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, text: 'unreadable' }));
+    const broken = await refresh(build, o, { withApps: true });
+    assert.match(broken.gridError, /existing rows were kept/);
+    assert.deepEqual(build.rows, before);
+    globalThis.fetch = async () => new Response(JSON.stringify({ ok: true, text: JSON.stringify({ threads: [{ id:'a', subject:'Updated' }] }) }));
+    const corrected = await refresh(build, o, { withApps: true });
+    assert.equal(corrected.gridError, null);
+    assert.deepEqual(build.rows, [{ ...before[0], Subject:'Updated' }]);
+  } finally { globalThis.fetch = original; }
+});

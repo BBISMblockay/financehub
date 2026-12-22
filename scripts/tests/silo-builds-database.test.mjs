@@ -269,3 +269,54 @@ test('G  the verify fragment reads ok', async () => {
   const r = await one(sql.replace(/;\s*$/, ''));
   assert.equal(Object.values(r)[0], 'OK');
 });
+
+test('H  the v2 runner works for the production-shaped non-superuser definer, while old and forged callers remain closed', async () => {
+  await asOwner();
+  await db.exec(`
+    create role build_definer bypassrls;
+    grant usage on schema public to build_definer;
+    grant all on all tables in schema public to build_definer;
+    grant execute on function public.silo_build_owner_live(uuid) to build_definer;
+    alter function public.silo_build_claim(integer) owner to build_definer;
+    alter function public.silo_build_store_run(uuid, integer, jsonb, text, text, integer) owner to build_definer;
+  `);
+  await asRunner();
+  assert.match(String(await refused('select public.silo_build_claim(5)')), /Not the runner/);
+  await asOwner();
+  const migration = await readFile(new URL('../../supabase/migrations/20261222163014_silo_build_runner_safe_refresh.sql', import.meta.url), 'utf8');
+  for(let i=0;i<2;i++) for (const s of splitSqlStatements(migration)) if(s.text.trim()) await db.exec(s.text);
+  await db.exec(`
+    alter function public.silo_build_claim_v2(integer) owner to build_definer;
+    alter function public.silo_build_store_run_v2(uuid, integer, jsonb, text, text, integer) owner to build_definer;
+  `);
+  for (const [oldName,newName] of [['silo_build_claim(integer)','silo_build_claim_v2(integer)'],['silo_build_store_run(uuid, integer, jsonb, text, text, integer)','silo_build_store_run_v2(uuid, integer, jsonb, text, text, integer)']]) {
+    for(const r of ['authenticated','anon','service_role']) assert.equal((await one("select has_function_privilege($1,$2,'execute') ok",[r,'public.'+oldName])).ok,false);
+    for(const r of ['authenticated','anon']) assert.equal((await one("select has_function_privilege($1,$2,'execute') ok",[r,'public.'+newName])).ok,false);
+    assert.equal((await one("select has_function_privilege('service_role',$1,'execute') ok",['public.'+newName])).ok,true);
+    assert.equal((await one("select r.rolsuper from pg_proc p join pg_roles r on r.oid=p.proowner where p.oid=$1::regprocedure",['public.'+newName])).rolsuper,false);
+  }
+  await asOwner();
+  await db.query("update public.silo_builds set next_run_at=now()-interval '1 minute' where id=$1",[b1.id]);
+  const [claim] = await runner('select id, version from public.silo_build_claim_v2(5)');
+  assert.equal(claim.id,b1.id);
+  assert.equal((await runner('select id from public.silo_build_claim_v2(5)')).length,0);
+  await asOwner();
+  const before=await one('select rows from public.silo_builds where id=$1',[b1.id]);
+  const [failure]=await runner("select public.silo_build_store_run_v2($1,$2,null,'failed','unreadable',0) ok",[b1.id,claim.version]);
+  assert.equal(failure.ok,true);
+  await asOwner();
+  assert.deepEqual((await one('select rows from public.silo_builds where id=$1',[b1.id])).rows,before.rows);
+  const [saved]=await runner("select public.silo_build_store_run_v2($1,$2,$3::jsonb,'ok','replay',0) ok",[b1.id,claim.version,JSON.stringify(before.rows)]);
+  assert.equal(saved.ok,true);
+  // Even if a later migration accidentally grants authenticated EXECUTE,
+  // an editable JWT claim is not the database role and cannot run the job.
+  await asOwner();
+  await db.exec('grant execute on function public.silo_build_claim_v2(integer) to authenticated;');
+  await as(U1);
+  await db.query("select set_config('request.jwt.claims',$1,false)",[JSON.stringify({sub:U1,role:'service_role'})]);
+  assert.match(String(await refused('select public.silo_build_claim_v2(5)')), /Not the runner/);
+  await asOwner();
+  await db.exec('revoke execute on function public.silo_build_claim_v2(integer) from authenticated;');
+  const verification = await readFile(new URL('../../supabase/verify_v2_schema.d/silo_build_runner_safe_refresh.sql', import.meta.url), 'utf8');
+  assert.equal(Object.values(await one(verification.replace(/;\s*$/, '')))[0], 'OK');
+});

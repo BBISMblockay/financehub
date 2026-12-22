@@ -64,6 +64,47 @@ export function findRows(structured, path) {
   return [];
 }
 
+// Reads which replace existing data must distinguish a real empty collection
+// from an unreadable or ambiguous result. Draft previews may still use findRows.
+const rowObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
+export function requireRowArray(value) {
+  if (!Array.isArray(value) || !value.every(rowObject)) {
+    throw new Error('The source did not return a recognizable row collection; existing rows were kept.');
+  }
+  return value;
+}
+
+export function appResultRows(reply, path, { columns = [], key = null } = {}) {
+  const validate = (rows) => {
+    const valid = requireRowArray(rows);
+    const fields = columns.filter((column) => column?.field).map((column) => column.field);
+    if (valid.length && ((fields.length && !valid.some(row => fields.some(field => pick(row, field) !== undefined))) ||
+        (key && valid.some(row => { const v = pick(row, key); return v == null || v === ''; })))) {
+      throw new Error('The source did not return the expected grid fields; existing rows were kept.');
+    }
+    return valid;
+  };
+  let value = reply?.structured;
+  if (value == null) {
+    try { value = JSON.parse(reply?.text || 'null'); }
+    catch { value = null; }
+  }
+  if (path) return validate(pick(value, path));
+  if (Array.isArray(value)) return validate(value);
+  // Match the draft's breadth-first discovery, but an unaddressed empty
+  // nested array does not establish which collection is empty.
+  const queue = [[value, 0]];
+  while (queue.length) {
+    const [node, depth] = queue.shift();
+    if (!node || typeof node !== 'object' || depth > MAX_DEPTH) continue;
+    for (const item of Object.values(node)) {
+      if (Array.isArray(item) && item.some(rowObject)) return validate(item);
+      if (item && typeof item === 'object') queue.push([item, depth + 1]);
+    }
+  }
+  return requireRowArray(null);
+}
+
 function keyOf(obj, key) {
   const explicit = key ? pick(obj, key) : undefined;
   if (explicit != null && explicit !== '') return String(explicit).slice(0, 200);

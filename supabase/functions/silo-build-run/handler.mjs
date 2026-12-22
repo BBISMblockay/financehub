@@ -1,5 +1,5 @@
 // SILO builds on a schedule: every five minutes the clock asks this function
-// to run the builds that are due (silo_build_claim moves each slot as it
+// to run the builds that are due (silo_build_claim_v2 moves each slot as it
 // claims it, so one slot is one run).
 //
 // For each build, as its OWNER and never as anyone else:
@@ -14,7 +14,7 @@
 //     adds only rows never seen) and stored only if the build is still the
 //     version that was read, so an edit saved meanwhile always wins.
 // Nothing here writes a business record or sends anything.
-import { mergeRows, rowsFromSource, findRows } from '../_shared/silo-build-core.mjs';
+import { mergeRows, rowsFromSource, appResultRows, requireRowArray } from '../_shared/silo-build-core.mjs';
 import { readVisibleConnection, Refusal } from '../silo-action-run/handler.mjs';
 
 export const RUN_BUDGET_MS = 100000;
@@ -38,7 +38,7 @@ function check({ data, error }) {
 export async function freshRows({ db, build, grid, source, fetchImpl, now, actionsOn, read = readVisibleConnection }) {
   if (source.kind === 'sql') {
     const rows = check(await db.rpc('silo_build_read_as_owner', { p_build: build.id, p_sql: source.sql }));
-    return rowsFromSource(Array.isArray(rows) ? rows : [], { columns: grid.columns, key: grid.key || null, source: source.id });
+    return rowsFromSource(requireRowArray(rows), { columns: grid.columns, key: grid.key || null, source: source.id });
   }
   if (source.kind === 'app') {
     if (!actionsOn) throw new Refusal('Connected apps are not switched on for this workspace.', 403);
@@ -48,7 +48,7 @@ export async function freshRows({ db, build, grid, source, fetchImpl, now, actio
       admin: db, fetchImpl, now, userId: build.created_by,
     });
     if (!got.ok) throw new Refusal(got.error || 'The connected app did not answer.', 502);
-    return rowsFromSource(findRows(got.structured ?? null, grid.rows_path || source.rows_path || null), { columns: grid.columns, key: grid.key || null, source: source.id });
+    return rowsFromSource(appResultRows(got, grid.rows_path || source.rows_path || null, grid), { columns: grid.columns, key: grid.key || null, source: source.id });
   }
   throw new Refusal('This build names a source SILO cannot read.', 400);
 }
@@ -64,7 +64,7 @@ function sameRead(spec, schedule, spec2, schedule2, grid) {
 
 export async function runBuild({ db, build, fetchImpl, now, read }) {
   const store = (rows, outcome, note, added, version = build.version) =>
-    db.rpc('silo_build_store_run', { p_build: build.id, p_version: version, p_rows: rows, p_outcome: outcome, p_note: note, p_added: added });
+    db.rpc('silo_build_store_run_v2', { p_build: build.id, p_version: version, p_rows: rows, p_outcome: outcome, p_note: note, p_added: added });
   if (!build.owner_live) {
     await store(null, 'skipped', 'Its owner is no longer a member of this workspace.', 0);
     return 'skipped';
@@ -122,7 +122,7 @@ export function createBuildRunHandler({ env, createDb, fetchImpl = fetch, now = 
     const outcomes = [];
     try {
       while (deadline - clock() > ROOM_MS && outcomes.length < 20) {
-        const due = check(await db.rpc('silo_build_claim', { p_limit: 3 })) || [];
+        const due = check(await db.rpc('silo_build_claim_v2', { p_limit: 3 })) || [];
         if (!due.length) break;
         for (const build of due) {
           try { outcomes.push(await runBuild({ db, build, fetchImpl, now })); }
