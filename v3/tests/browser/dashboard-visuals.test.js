@@ -102,7 +102,11 @@ const BOARD = [
         silo_chat_saved_reports: db.silo_chat_saved_reports, dashboard_filter_views: db.dashboard_filter_views,
       }));
     }, { tiles, reports: REPORTS });
-    const settled = (p, id) => p.waitForSelector(`[gs-id="${id}"] :is(canvas, .dw-table, .dw-kpi-value)`);
+    // Tiles grow into place over 0.3s, so a size read before that ends is not the tile's.
+    const settled = async (p, id) => {
+      await p.waitForSelector(`[gs-id="${id}"] :is(canvas, .dw-table, .dw-kpi-value)`);
+      await p.waitForFunction(() => ![...document.querySelectorAll('.grid-stack-item')].some((e) => e.getAnimations().length));
+    };
     const shot = async (p, name, full) => {
       if (!SHOTS) return;
       await p.waitForTimeout(500);

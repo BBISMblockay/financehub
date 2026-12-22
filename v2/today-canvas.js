@@ -3518,10 +3518,17 @@
     state.editorRoot = state.buildCtl.root;
     return state.buildCtl;
   }
+  /** Builds with edits nobody has saved. Opening something else keeps them. */
+  function unsavedBuilds() {
+    var all = (S.unsavedBuilds || []).concat(S.siloBuild && (S.unsavedBuilds || []).indexOf(S.siloBuild) < 0 ? [S.siloBuild] : []);
+    return S.unsavedBuilds = all.filter(function (s) { return s.buildCtl && s.buildCtl.dirty; });
+  }
   function openSiloBuild(model) {
+    unsavedBuilds();
     S.siloBuild = { key: model.id || (window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : String(Date.now())), build: model };
     go('silo-build', null);
   }
+  function resumeBuild(state) { S.siloBuild = state; go('silo-build', null); }
   /* ------------------------------------------------- a saved dashboard */
   // The board keeps its place in the page while something else is shown, so
   // its scroll, filters and unsaved edits are there on the way back.
@@ -5244,7 +5251,9 @@
         }
         if (key === 'builds' && !trackerRead && window.SiloBuilds) {
           trackerRead = true;
-          var bo = { db: S.db, companyId: S.company.id, userId: S.userId, openBoard: function (id) { wd.close(); openBoard(id); }, open: function (id) {
+          var bo = { db: S.db, companyId: S.company.id, userId: S.userId,
+            unsaved: unsavedBuilds().map(function (s) { return { build: s.buildCtl.build, open: function () { wd.close(); resumeBuild(s); } }; }),
+            openBoard: function (id) { wd.close(); openBoard(id); }, open: function (id) {
             wd.close();
             window.SiloBuilds.load(bo, id).then(function (m) { if (m) openSiloBuild(m); else status('That build could not be opened.', 'error'); });
           } };
@@ -5542,6 +5551,7 @@
     S.activeArtifact = null;
     S.privateBuild = null;
     S.siloBuild = null;
+    S.unsavedBuilds = [];
     S.board = null;
     S.keptBoard = null;
     S.nativeWork = null;

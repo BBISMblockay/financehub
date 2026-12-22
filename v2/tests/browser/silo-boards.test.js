@@ -34,6 +34,10 @@ const MUTATIONS = {
   notclosed: ['/today-canvas.js', '    if (S.board) S.board.ctl.destroy();\n    var query', '    var query'],
   // A link that carries filters opens without them.
   nofilters: ['/today-canvas.js', "if (k.indexOf('f.') === 0) carried.set(k, v);", ''],
+  // Opening another build drops the edits on this one.
+  dropsbuild: ['/today-canvas.js', 'return S.unsavedBuilds = all.filter(', 'return all.filter('],
+  // A build with unsaved edits reads like any other in the list.
+  hidesunsaved: ['/silo-builds.mjs', "for (const u of o.unsaved || []) {", 'for (const u of []) {'],
   // A reload of a filtered board comes back unfiltered.
   dropsfilters: ['/today-canvas.js', "if (k.indexOf('f.') === 0) url.searchParams.set(k, v);", ''],
   // The way back from an answer leaves the board it was asked over.
@@ -86,7 +90,9 @@ const TABLES = (more) => ({
   silo_today_kept: [], silo_chat_saved_reports: [], silo_chat_responses: [], report_email_schedules: [], supported_business_timezones: [],
   silo_build_versions: [], dashboard_filter_views: [],
   silo_builds: [{ id: 'b-1', title: 'Vendor tracker', company_entity_id: CO.id, created_by: USER, version: 1, shared: false, updated_at: '2026-12-20T10:00:00Z',
-    spec: { sources: [], blocks: [{ type: 'grid', title: 'Vendors', columns: [{ name: 'Vendor', type: 'text' }] }] }, rows: [], schedule: null }],
+    spec: { sources: [], blocks: [{ type: 'grid', title: 'Vendors', columns: [{ name: 'Vendor', type: 'text' }] }] }, rows: [], schedule: null },
+  { id: 'b-2', title: 'Launch notes', company_entity_id: CO.id, created_by: USER, version: 1, shared: false, updated_at: '2026-12-18T10:00:00Z',
+    spec: { sources: [], blocks: [{ type: 'grid', title: 'Launches', columns: [{ name: 'Launch', type: 'text' }] }] }, rows: [], schedule: null }],
   dashboards_v: [
     { id: D1, name: 'Stock to buy', description: 'What to reorder', visibility: 'company', source: 'user', created_by: USER, created_by_name: 'Jenny', company_entity_id: CO.id, updated_at: '2026-12-21T10:00:00Z', filter_state: {}, widget_count: 5 },
     { id: D2, name: 'Sales week', description: null, visibility: 'company', source: 'system', created_by: null, created_by_name: 'SILO', updated_at: '2026-12-19T10:00:00Z', filter_state: {}, widget_count: 1 }],
@@ -207,12 +213,36 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(700)
     R.test('5. Boards lists dashboards with builds', async () => {});
     await page.getByRole('button', { name: 'Workflows', exact: true }).click();
     await page.getByRole('button', { name: 'Boards', exact: true }).click();
-    await until(page, () => document.querySelectorAll('[data-build-list] tbody tr').length === 3);
-    R.eq(JSON.stringify(await page.$$eval('[data-build-list] .sb-open', (es) => es.map((e) => e.textContent))), JSON.stringify(['Stock to buy', 'Vendor tracker', 'Sales week']), 'last changed first');
+    await until(page, () => document.querySelectorAll('[data-build-list] tbody tr').length === 4);
+    R.eq(JSON.stringify(await page.$$eval('[data-build-list] .sb-open', (es) => es.map((e) => e.textContent))), JSON.stringify(['Stock to buy', 'Vendor tracker', 'Sales week', 'Launch notes']), 'last changed first');
     R.eq(await page.locator(`[data-board-row="${D2}"] .bcn-pill`).innerText(), 'SILO');
     await shot(page, 'boards-list');
     await page.fill('.sb-find', 'vend');
     R.eq(JSON.stringify(await page.$$eval('[data-build-list] tbody tr', (es) => es.filter((e) => e.offsetParent).map((e) => e.querySelector('.sb-open').textContent))), JSON.stringify(['Vendor tracker']), 'found by name');
+
+    R.test('3. a build edited, left for a dashboard and opened again still has the edit', async () => {});
+    await page.click('[data-build-list] tbody tr:not([hidden]) .sb-open');
+    await until(page, () => !!document.querySelector('[data-silo-build="b-1"] [data-build-title]'));
+    const rename = async (to) => {
+      await page.click('[data-silo-build] [data-build-title]');
+      await page.fill('.sb-title-input', to); await page.press('.sb-title-input', 'Enter');
+      await until(page, (t) => (document.querySelector('[data-silo-build] [data-build-title]') || {}).textContent === t, to);
+    };
+    await rename('Vendor tracker 2027');
+    await board('Launch notes');
+    await until(page, () => !!document.querySelector('[data-silo-build="b-2"]'));
+    await board('Stock to buy');
+    await until(page, () => (document.getElementById('headerName') || {}).textContent === 'Stock to buy');
+    await page.click('.tc-board-nav .tc-back');
+    await until(page, () => !document.querySelector('.tc-board-on'));
+    await page.getByRole('button', { name: 'Workflows', exact: true }).click();
+    await page.getByRole('button', { name: 'Boards', exact: true }).click();
+    await until(page, () => document.querySelectorAll('[data-build-list] tbody tr').length === 4);
+    R.eq(await page.$eval('[data-build-list] tbody tr', (e) => e.querySelector('.sb-open').textContent + ' | ' + e.querySelector('.bcn-pill').textContent), 'Vendor tracker 2027 | Not saved', 'the list says so, first');
+    await page.click('[data-build-list] tbody tr .sb-open');
+    await until(page, () => !!document.querySelector('[data-silo-build="b-1"]'));
+    R.eq(await page.$eval('[data-silo-build] [data-build-title]', (e) => e.textContent), 'Vendor tracker 2027', 'the edit is there');
+    R.eq(await page.$eval('[data-silo-build] [data-build-save]', (e) => e.textContent), 'Save', 'and waits for Save');
     R.eq(errors.length, 0, 'no page errors: ' + errors.join(' | '));
 
     R.test('a build\'s figures are the same tiles: totals lead when none is named, each read as its own format', async () => {});

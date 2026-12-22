@@ -788,6 +788,11 @@ export async function list(host, o) {
     ...(d.data || []).map((x) => ({ id: x.id, title: x.name, dashboard: true, created_by: x.created_by, silo: x.source === 'system',
       shared: x.visibility !== 'private', updated_at: x.updated_at }))]
     .sort((x, y) => String(y.updated_at).localeCompare(String(x.updated_at)));
+  // Edits still on this page lead, and open as they were left.
+  for (const u of o.unsaved || []) {
+    const at = rows.findIndex((x) => x.id === u.build.id && !x.dashboard);
+    rows.unshift({ ...(at < 0 ? {} : rows.splice(at, 1)[0]), ...u.build, resume: u.open });
+  }
   if (!rows.length) { box.appendChild(el('p', 'sb-muted', 'No boards yet')); return; }
   const find = el('input', 'bcn-field sb-find');
   find.type = 'search'; find.placeholder = 'Find a board'; find.setAttribute('aria-label', 'Find a board');
@@ -803,12 +808,13 @@ export async function list(host, o) {
   const tb = el('tbody');
   rows.forEach((b) => {
     const tr = el('tr');
-    tr.setAttribute(b.dashboard ? 'data-board-row' : 'data-build-row', b.id);
+    tr.setAttribute(b.dashboard ? 'data-board-row' : 'data-build-row', b.id || 'new');
     const name = el('td');
     const open = el('button', 'sb-open', b.title); open.type = 'button';
-    open.addEventListener('click', () => { if (b.dashboard) o.openBoard(b.id); else if (o.open) o.open(b.id); });
+    open.addEventListener('click', () => { if (b.resume) b.resume(); else if (b.dashboard) o.openBoard(b.id); else if (o.open) o.open(b.id); });
     name.appendChild(open);
-    if (b.silo) name.appendChild(el('span', 'bcn-pill bcn-pill--accent', 'SILO'));
+    if (b.resume) name.appendChild(el('span', 'bcn-pill bcn-pill--dark', 'Not saved'));
+    else if (b.silo) name.appendChild(el('span', 'bcn-pill bcn-pill--accent', 'SILO'));
     else if (b.created_by !== o.userId) name.appendChild(el('span', 'bcn-pill', 'Shared with you'));
     else if (b.shared) name.appendChild(el('span', 'bcn-pill', 'Shared'));
     tr.appendChild(name);
@@ -818,7 +824,7 @@ export async function list(host, o) {
     const missedAt = missedRun(b);
     tr.appendChild(el('td', 'bcn-mono' + (missedAt || b.last_run_outcome === 'failed' ? ' sb-bad' : ''), missedAt ? 'Missed ' + missedAt.toLocaleDateString()
       : b.last_run_at ? new Date(b.last_run_at).toLocaleDateString() + (b.last_run_outcome && b.last_run_outcome !== 'ok' ? ' · ' + b.last_run_outcome : '') : '—'));
-    tr.appendChild(el('td', 'bcn-mono', new Date(b.updated_at).toLocaleDateString()));
+    tr.appendChild(el('td', 'bcn-mono', b.updated_at ? new Date(b.updated_at).toLocaleDateString() : '—'));
     tb.appendChild(tr);
   });
   t.appendChild(tb); box.appendChild(t);
