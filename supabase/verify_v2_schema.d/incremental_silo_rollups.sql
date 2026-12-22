@@ -1,4 +1,4 @@
--- 20261222001500: the SILO daily rollups rebuild by day, not from scratch.
+-- ── The SILO daily rollups rebuild by day, not from scratch (20261222001500) ──
 -- A rebuild that goes back to "delete everything and re-aggregate all of
 -- history" does not break a number -- it quietly spends the instance's whole IO
 -- budget every two hours, which is what 2026-12-21 looked like from a browser.
