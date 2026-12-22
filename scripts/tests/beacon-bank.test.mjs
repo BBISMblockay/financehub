@@ -230,14 +230,44 @@ await test('CLI can run only six targeted phrasings without changing the default
     'O02.clear', 'O02.paraphrase', 'O02.incomplete',
   ]);
   assert.equal(R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111']).includeVariants, true);
-  assert.equal(S.expand().length, 110);
+  assert.equal(S.expand().length, 110 + Object.keys(S.CHATS).length);
 });
 await test('--only takes run keys, so a re-run is just what failed', () => {
   const args = R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111', '--only', 'J02.clear,O02.V1,M']);
   const keys = S.expand({ only: args.only }).map((r) => r.key);
   assert.deepEqual(keys.filter((k) => !k.startsWith('M')), ['J02.clear', 'O02.V1'], 'a run key takes only that run');
   assert.deepEqual(keys.filter((k) => k.startsWith('M')), S.expand({ only: ['M'] }).map((r) => r.key), 'a letter still takes its whole area');
-  assert.deepEqual(S.expand({ only: ['J02'] }).map((r) => r.key), ['J02.clear', 'J02.paraphrase', 'J02.incomplete', 'J02.V1', 'J02.V4'], 'a scenario id still takes all its runs');
+  assert.deepEqual(S.expand({ only: ['J02'] }).map((r) => r.key), ['J02.clear', 'J02.paraphrase', 'J02.incomplete', 'J02.chat', 'J02.V1', 'J02.V4'], 'a scenario id still takes all its runs');
+});
+await test('a chat run is two turns typed the way people type, scored on the last', () => {
+  const chats = S.expand().filter((r) => r.phrasing === S.CHAT);
+  assert.equal(chats.length, Object.keys(S.CHATS).length);
+  for (const r of chats) {
+    assert.ok(r.turns.length >= 2, `${r.key} is a back-and-forth`);
+    assert.equal(r.text, r.turns[r.turns.length - 1], `${r.key} is scored on its last turn`);
+    assert.deepEqual(r.expect, r.scenario.expect);
+  }
+  assert.deepEqual(S.expand({ only: ['J02.chat'] }).map((r) => r.key), ['J02.chat'], 'a chat re-runs on its own');
+  assert.equal(S.expand({ phrasings: ['clear'] }).some((r) => r.phrasing === S.CHAT), false, 'a narrowed phrasing list leaves chats out');
+  assert.equal(S.expand({ phrasings: ['chat'] }).every((r) => r.phrasing === S.CHAT || r.variant), true);
+});
+await test('a chat sends every turn, meters every request, and fails on a failed earlier turn', async () => {
+  const calls = [];
+  const fake = (replies) => async (q, h) => { calls.push({ q, h: h.map((m) => m.content) }); const r = replies.shift(); return { requestId: `r${calls.length}`, seconds: 2, response: r }; };
+  const ok = await R.converse(fake([{ answer: 'PO-1 lands Friday.' }, { answer: 'Updated.' }]), ['when does it land', 'move it to monday']);
+  assert.equal(ok.failedTurn, null);
+  assert.deepEqual(ok.sent.map((r) => r.requestId), ['r1', 'r2']);
+  assert.deepEqual(calls[1].h, ['when does it land', 'PO-1 lands Friday.'], 'the scored turn carries the real first answer');
+  assert.deepEqual(R.totalUsage([{ seconds: 2, rounds: 3, provider: 1.5, charged: 3 }, { seconds: 4.5, rounds: 2, provider: 2, charged: 4 }]),
+    { seconds: 6.5, rounds: 5, provider: 3.5, charged: 7 });
+  assert.equal(R.totalUsage([{ seconds: 1, rounds: 1, provider: null, charged: 2 }, { seconds: 1, rounds: 1, provider: 1, charged: 2 }]).provider, null, 'one unmetered turn makes the total unknown');
+  calls.length = 0;
+  const bad = await R.converse(fake([{ error: 'timeout' }, { answer: 'Updated.' }]), ['when does it land', 'move it to monday']);
+  assert.equal(bad.failedTurn, 0);
+  assert.equal(calls.length, 1, 'the scored turn is not sent after a failed one');
+  assert.equal(bad.last.response.error, 'timeout');
+  const empty = await R.converse(fake([{ answer: '  ' }]), ['a', 'b']);
+  assert.equal(empty.failedTurn, 0, 'an empty answer is a failed turn, never a made-up empty reply');
 });
 await test('manual bank workflow forwards no_variants only when enabled', () => {
   const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');

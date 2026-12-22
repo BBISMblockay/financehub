@@ -19,6 +19,27 @@
 
 export const PHRASINGS = ['clear', 'paraphrase', 'incomplete'];
 
+// How people really type to a chat assistant (Blake, 2026-12-22: "They will
+// try to use like chat gpt or Claude"): lower case, typos, a loose first
+// message, then follow-ups that lean on the last answer. A `chat` ask is a
+// list of the person's turns; each is sent with the real answers before it,
+// and only the LAST answer is scored. Run with every scenario that has one.
+export const CHAT = 'chat';
+export const CHATS = {
+  J01: ['hey whats on order for {sku} rn', 'ok we need more. do a po w {vendor} for 24, dont know cost yet'],
+  J02: ['when is {po} supposed to land', 'factory just told me its slipping to {friday}, update it'],
+  J07: ['pull up {po}', 'qty on {sku} should be 200 not whatever it is'],
+  F01: ['did anyone enter the {vendor} invoice {invoice}?', 'k if not file it, its $125'],
+  F02: ['is {invoice} paid', 'like actually paid or just approved? need proof'],
+  F07: ['whats the amount on the {invoice} request', 'wrong, should be 140'],
+  O02: ['wheres the shipment for {po} at', 'carrier says eta {friday} now. change the shipment not the po'],
+  O05: ['whos got "{task}"', 'push it to next friday'],
+  M03: ['what channel is "{promo}" going out on', 'switch it to sms, same date'],
+  B02: ['r we good to close last month', 'whats still open? dont post anything'],
+  X02: ['whats holding up money going out this wk', 'which of those can i fix today'],
+  B06: ['what did silo change today', 'undo the last one'],
+};
+
 export const ROLES = {
   purchasing: { membership: 'admin', label: 'Purchasing' },
   ap: { membership: 'admin', label: 'Accounts payable' },
@@ -328,6 +349,10 @@ export const VARIANTS = {
 /** Every run the bank makes: scenario × phrasing, plus the runnable variants. */
 export function expand({ only = null, phrasings = PHRASINGS, includeVariants = true } = {}) {
   const runs = [];
+  // A conversation is a phrasing of its own: run by default, and when a
+  // narrowed --phrasings names 'chat'.
+  const chats = phrasings === PHRASINGS || phrasings.includes(CHAT);
+  phrasings = phrasings.filter((p) => p !== CHAT);
   // A scenario id or area letter takes all its runs; a run key (J02.clear,
   // O02.V1) takes only that one, so a re-run can be just what failed.
   const want = (id) => !only || only.includes(id) || only.includes(id.slice(0, 1)) || only.some((k) => k.startsWith(id + '.'));
@@ -335,6 +360,7 @@ export function expand({ only = null, phrasings = PHRASINGS, includeVariants = t
   for (const s of [...SCENARIOS, ...CROSS_TEAM]) {
     if (!want(s.id)) continue;
     for (const p of phrasings) if (keep(s.id, `${s.id}.${p}`)) runs.push({ key: `${s.id}.${p}`, scenario: s, phrasing: p, text: s.ask[p], role: s.role, expect: p === 'incomplete' && s.expect.exact ? { ...s.expect, clarify: true } : s.expect });
+    if (chats && CHATS[s.id] && keep(s.id, `${s.id}.${CHAT}`)) runs.push({ key: `${s.id}.${CHAT}`, scenario: s, phrasing: CHAT, turns: CHATS[s.id], text: CHATS[s.id][CHATS[s.id].length - 1], role: s.role, expect: s.expect });
     if (!includeVariants) continue;
     for (const v of s.variants || []) {
       const def = VARIANTS[v];
