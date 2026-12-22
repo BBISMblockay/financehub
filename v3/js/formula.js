@@ -109,7 +109,7 @@
       };
       const atom = () => {
         const tok = tokens[i];
-        if (!tok) throw new Error('The formula stops early');
+        if (!tok) throw new Error('Add a column or a number at the end');
         i += 1;
         let node;
         if (tok.t === 'num') node = { k: 'num', v: tok.v };
@@ -183,7 +183,7 @@
       }
       case 'roll': {
         const used = node.where.length ? rows.filter((r) => node.where.every((c) => rowMatches(r, c, env.input))) : rows;
-        if (!node.arg) return used.length;
+        if (!node.arg) return env.count ? env.count(used) : used.length;
         // Nothing matched a filter: that part really is zero, not unknown.
         if (!used.length) return node.where.length && ['sum', 'count'].includes(node.fn) ? 0 : null;
         return env.roll(used, node.arg.v, node.fn);

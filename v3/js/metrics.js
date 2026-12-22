@@ -152,11 +152,14 @@
   function aggregate(rows, field, semantic, options) {
     const opts = options || {};
     const requested = opts.aggregate;
-    const list = rows || [];
+    let list = rows || [];
     if (!list.length) return { value: null, note: 'no rows' };
 
     const measure = measureOf(list, field);
     if (measure && !PICKS_A_ROW.has(requested)) return aggregateMeasure(list, field, measure);
+    // Rows that only carry another report's columns say nothing about this one.
+    const A = global.SiloAddedData;
+    if (A && !measure && !A.isAddedColumn(list, field)) list = A.ownRows(list);
 
     const nums = list.map((r) => num(r[field])).filter((n) => n !== null);
     if (!nums.length) return { value: null, note: 'no numeric values' };
@@ -297,6 +300,7 @@
     if (!model.env) {
       model.env = {
         all: model.all, totals: new Map(),
+        count: (rows) => (global.SiloAddedData ? global.SiloAddedData.ownRows(rows) : rows).length,
         input: (k) => { const v = model.inputs[k]; const n = v === '' || v === null || v === undefined ? NaN : Number(v); return Number.isFinite(n) ? n : null; },
         roll: (rows, name, fn) => {
           const key = model.columns.has(name) ? name : keyNamed(model.formulas, name);

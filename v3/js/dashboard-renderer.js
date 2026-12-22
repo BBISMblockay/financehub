@@ -133,6 +133,20 @@
       </div>`;
   }
 
+  const Added = window.SiloAddedData;
+
+  /** The rows this visual can place. A KPI and a table take every one. */
+  function placeable(widget, rows) {
+    if (['kpi', 'table', 'section', 'answer'].includes(widget.visual_type) || !rows.length) return rows;
+    const cfg = widget.visual_config || {};
+    const dims = window.SiloChart.dimensionsOf(window.SiloChart.profileColumns(rows)).map((c) => c.name);
+    const grid2d = ['matrix', 'heatmap'].includes(widget.visual_type);
+    const row = grid2d ? cfg.row_field || dims[0] : null;
+    const across = dims.includes(cfg.x_field) && cfg.x_field !== row ? cfg.x_field : dims.find((d) => d !== row);
+    return Added.placeable(rows, [across, row, widget.visual_type === 'treemap' ? cfg.group_field : null,
+      dims.includes(cfg.split) ? cfg.split : null]);
+  }
+
   function createRuntime(options) {
     const sb = options.sb;
     const gridEl = options.gridEl;
@@ -147,6 +161,8 @@
         turns it into a filter or a drill-through; the renderer has no
         opinion about which. */
     const onPointClick = options.onPointClick || function () {};
+    /** A tile's rows arrived and were drawn. */
+    const onDrawn = options.onDrawn || function () {};
 
     let grid = null;
     let widgets = [];
@@ -232,9 +248,10 @@
       // A thumbnail whose URL stopped resolving (Meta's signed image links
       // expire days after a sync) becomes the same placeholder as a row that
       // never had one. 'error' does not bubble, hence the capture phase.
-      gridEl.addEventListener('error', (e) => {
+      // On the document, because a tile open full size is outside the grid.
+      document.addEventListener('error', (e) => {
         const img = e.target;
-        if (!img || img.tagName !== 'IMG' || !img.classList.contains('dw-thumb')) return;
+        if (!img || img.tagName !== 'IMG' || !img.classList.contains('dw-thumb') || !img.closest('.dw')) return;
         const holder = document.createElement('span');
         holder.innerHTML = window.SiloChart.imagePlaceholderHtml();
         img.replaceWith(holder.firstChild);
@@ -257,11 +274,38 @@
       if (c) { c.dispose(); charts.delete(id); }
     }
 
+    /** widget id -> where its tile is drawn while it is open full size. */
+    const hosts = new Map();
     function tileEl(id) {
-      return gridEl.querySelector(`.grid-stack-item[gs-id="${CSS.escape(id)}"]`);
+      return hosts.get(id) || gridEl.querySelector(`.grid-stack-item[gs-id="${CSS.escape(id)}"]`);
+    }
+
+    /**
+     * The tile as it is being drawn. While a measure is being written the
+     * editor lays it over the stored config here, so nothing unfinished is
+     * ever part of what Save writes.
+     */
+    function viewOf(widget) {
+      const p = widget.preview;
+      if (!p) return widget;
+      const cfg = widget.visual_config || {};
+      return Object.assign({}, widget, p.visual_type ? { visual_type: p.visual_type } : null, {
+        visual_config: Object.assign({}, cfg, p.config, {
+          local_measures: Object.assign({}, cfg.local_measures, p.measures),
+          local_parameters: (cfg.local_parameters || []).concat(p.parameters || []),
+        }),
+      });
+    }
+
+    /** What the columns are called and hold: the report's own, then this tile's. */
+    function metadataOf(widget) {
+      return Object.assign({}, widget.report_columns_metadata, Added.metadataOf(widget), (widget.visual_config || {}).local_measures);
     }
 
     // ── Parameters ─────────────────────────────────────────────────────
+    /** Every parameter a tile reads, in its own report and the ones it added. */
+    const tokensOf = (w) => Array.from(new Set(Added.reads([viewOf(w)]).flatMap((x) => window.SiloReportParams.widgetTokens(x))));
+
     /**
      * The SQL this widget should actually run: its stored SQL with every
      * {{token}} replaced by a type-validated literal.
@@ -277,7 +321,7 @@
 
     /** Which parameters this dashboard's widgets actually read. */
     function parameterDeclarations() {
-      return window.SiloReportParams.mergeDeclarations(widgets);
+      return window.SiloReportParams.mergeDeclarations(Added.reads(widgets.map(viewOf)));
     }
 
     function getParamValues() {
@@ -323,8 +367,7 @@
       for (const w of widgets) {
         if (w.visual_type === 'section' || w.visual_type === 'answer') continue;
         if (!w.query_sql) continue;
-        const tokens = window.SiloReportParams.widgetTokens(w);
-        (tokens.includes(key) ? supported : unsupported).push(w.id);
+        (tokensOf(w).includes(key) ? supported : unsupported).push(w.id);
       }
       return { supported, unsupported };
     }
@@ -333,7 +376,7 @@
     function widgetParamKeys(id) {
       const w = widgets.find((x) => x.id === id);
       if (!w || !w.query_sql) return [];
-      return window.SiloReportParams.widgetTokens(w);
+      return tokensOf(w);
     }
 
     /**
@@ -354,7 +397,7 @@
       if (!changed.size) return Promise.resolve();
       const affected = widgets.filter((w) => {
         if (!w.query_sql) return false;
-        return window.SiloReportParams.widgetTokens(w).some((k) => changed.has(k));
+        return tokensOf(w).some((k) => changed.has(k));
       });
       return Promise.all(affected.map(loadWidget));
     }
@@ -510,14 +553,58 @@
       const cfg = widget.visual_config || {};
       return window.SiloFieldSemantics.semanticMap(window.SiloChart.profileColumns(rows), {
         overrides: cfg.field_semantics,
-        reportMetadata: widget.report_columns_metadata,
+        reportMetadata: metadataOf(widget),
         catalogIndex,
       });
     }
 
-    /** A tile's rows with its report's calculated measures worked out. */
+    /* A tile's added columns: what each set's query returned last, read here
+       rather than fetched, because drawing is not a place to wait. */
+    const addedRows = new Map();
+    const stackedRows = new WeakMap();
+
+    async function loadAdded(widget) {
+      const sets = Added.setsOf(widget);
+      if (!sets.length) return [];
+      await Added.load(sb, [widget]);
+      return Promise.all(sets.map(async (set) => {
+        const read = Added.readOf(widget, set);
+        const lost = (why) => ({ ...set, rows: [], problem: `${set.title || 'Added data'} ${why}` });
+        if (!read) return lost('is private to someone else or was deleted');
+        const r = resolveSql(read);
+        if (r.error) return lost(`needs a filter value: ${r.error}`);
+        const got = await fetchAll(r.sql);
+        return got.rows ? { ...set, rows: got.rows } : lost(got.why);
+      }));
+    }
+
+    /** Every page of a query already totalled to a tile's own days or products. */
+    async function fetchAll(sql) {
+      const rows = [];
+      for (let page = 0; page < 5; page += 1) {
+        const entry = await fetchQuery(sql, page * PAGE_CAP);
+        if (entry.warming || entry.tooSlow) return { why: 'is still being worked out' };
+        if (entry.error) return { why: `could not be read: ${entry.error}` };
+        rows.push(...(entry.rows || []));
+        if ((entry.rows || []).length < PAGE_CAP) return { rows };
+      }
+      return { why: 'has too many rows to line up' };
+    }
+
+    function withAdded(widget, rows) {
+      const sets = addedRows.get(widget.id);
+      if (!sets || !rows.length || !Added.setsOf(widget).length) return rows;
+      const kept = stackedRows.get(rows);
+      if (kept && kept.sets === sets) return kept.rows;
+      const out = Added.stack(rows, sets);
+      stackedRows.set(rows, { sets, rows: out });
+      return out;
+    }
+
+    /** A tile's rows with its added columns and calculated measures in place. */
     const measuredRows = new WeakMap();
-    function measured(widget, rows) {
+    function measured(widget, plain) {
+      const rows = withAdded(widget, plain);
       const formulas = window.SiloMetrics.measuresFor(widget);
       if (!rows.length || !Object.keys(formulas).length) return rows;
       const P = window.SiloReportParams;
@@ -534,7 +621,8 @@
     }
 
     // ── Rendering one tile ─────────────────────────────────────────────
-    function renderBody(widget, state) {
+    function renderBody(stored, state) {
+      const widget = viewOf(stored);
       const el = tileEl(widget.id);
       if (!el) return;
       const body = el.querySelector('[data-role="body"]');
@@ -592,8 +680,9 @@
         return;
       }
 
-      const rows = measured(widget, state.rows || []);
+      const everyRow = measured(widget, state.rows || []);
       const cfg = widget.visual_config || {};
+      const rows = placeable(widget, everyRow);
 
       if (widget.visual_type === 'section') {
         // The widget's own title is the content; the shell already renders
@@ -637,7 +726,7 @@
         // the dashboard dirty or become everyone's saved position.
         const page = pageState.get(widget.id);
         const view = tableView.get(widget.id) || {};
-        const meta = widget.report_columns_metadata || {};
+        const meta = metadataOf(widget);
         const labels = {};
         const imageLinks = {};
         for (const k of Object.keys(meta)) {
@@ -654,6 +743,7 @@
           totalRows: widget.report_row_estimate || null,
           hasMore: !!(page && page.hasMore),
         });
+        const loaded = Added.ownRows(rows).length;
         // Pagination lives here, not in the cap-message block below: a table
         // is the one visual where "more" is just more rows in the same
         // shape, so it is the one visual that can offer to fetch them.
@@ -661,19 +751,19 @@
           foot.innerHTML = `<div class="dw-loadmore">
               <button type="button" class="bcn-btn bcn-btn--ghost" data-act="loadmore"
                       ${page.loading ? 'disabled' : ''}>${page.loading ? 'Loading…' : `Load next ${PAGE_CAP} rows`}</button>
-              <span>${rows.length.toLocaleString()} loaded${
+              <span>${loaded.toLocaleString()} loaded${
                 widget.report_row_estimate ? ` of ${Number(widget.report_row_estimate).toLocaleString()}` : ' so far'}</span>
             </div>`;
         } else if (page && page.rows.length > PAGE_CAP) {
           // Pagination ran to completion. Say so once rather than the
           // footer just going quiet after two "loaded so far" updates,
           // which reads as broken -- did it stop, or is that everything?
-          foot.textContent = `${rows.length.toLocaleString()} rows loaded — that's everything.`;
+          foot.textContent = `${loaded.toLocaleString()} rows loaded — that's everything.`;
         }
       } else if (widget.visual_type === 'matrix') {
         body.innerHTML = window.SiloChart.matrixHtml(rows, cfg, semantics);
       } else if (widget.visual_type === 'kpi') {
-        const meta = widget.report_columns_metadata || {};
+        const meta = metadataOf(widget);
         const blankReasons = {};
         for (const k of Object.keys(meta)) if (meta[k] && meta[k].blank_reason) blankReasons[k] = meta[k].blank_reason;
         body.innerHTML = window.SiloChart.kpiHtml(rows, Object.assign({}, cfg, { blank_reasons: blankReasons }), semantics);
@@ -723,7 +813,7 @@
           body.innerHTML = `<div class="dw-empty">This visual needs a dimension and a measure. ${editable ? 'Open the type badge to pick them.' : ''}</div>`;
           return;
         }
-        drawCfg.fieldLabels = widget.report_columns_metadata || {};
+        drawCfg.fieldLabels = metadataOf(widget);
         const split = window.SiloChart.splitPanels(widget.visual_type, rows, drawCfg, semantics);
         if (split) {
           renderSplit(widget, body, split);
@@ -736,7 +826,7 @@
           // Shorter, human-facing labels only. Series IDs, units, data,
           // drill dimensions and the stored visual_config remain untouched.
           const chartCfg = readerPresentation
-            ? Object.assign({}, drawCfg, { readerSeriesLabels: widget.report_columns_metadata || {} })
+            ? Object.assign({}, drawCfg, { readerSeriesLabels: metadataOf(widget) })
             : drawCfg;
           // Which names fit in a treemap, and how big a bubble may be, depend
           // on the tile's own size, so those two are drawn again on a resize.
@@ -755,7 +845,8 @@
             // on a row of the result (a donut's "Other" slice), and the page
             // is told nothing rather than filtered by a row that is not there.
             const value = window.SiloChart.pointForClick(shaped, option, p);
-            if (value === null || value === undefined) return;
+            // Open full size it is being built, not read.
+            if (value === null || value === undefined || hosts.has(widget.id)) return;
             onPointClick(widget, { field: shaped.xField, value });
           });
           charts.set(widget.id, sized ? {
@@ -768,7 +859,8 @@
         // those 46 were rolled up from 1,204 rows.
         const parts = [];
         if (shaped.truncated) parts.push(`Top ${shaped.points.length} of ${shaped.totalRows}`);
-        if (shaped.aggregatedFrom) {
+        // A measure is worked out from totals, not summed from rows.
+        if (shaped.aggregatedFrom && !window.SiloMetrics.isMeasure(rows, shaped.yField)) {
           parts.push(`${shaped.aggregate} of ${shaped.yField} over ${shaped.aggregatedFrom.toLocaleString()} rows`);
         }
         // A ratio that had to be averaged rather than pooled says so. A
@@ -783,10 +875,14 @@
       // PAGE_CAP is the query runner's hard cap per page. A chart cannot
       // page (see the file header), so it still just says so; a table gets
       // the Load more control above instead of this note.
-      if (widget.visual_type !== 'table' && rows.length >= PAGE_CAP) {
+      if (widget.visual_type !== 'table' && (state.rows || []).length >= PAGE_CAP) {
         foot.textContent = (foot.textContent ? foot.textContent + ' · ' : '')
           + `Source query hit the ${PAGE_CAP}-row cap — aggregate in the report itself for a complete picture.`;
       }
+      // A chart missing the column someone added has to say which and why.
+      const missing = (addedRows.get(widget.id) || []).map((s) => s.problem).filter(Boolean);
+      if (missing.length) foot.insertAdjacentHTML('beforeend', `<div class="dw-foot-warn">${esc(missing.join(' · '))}</div>`);
+
       // Rows that were computed earlier say when, on whatever visual drew
       // them. A number with no age is the thing a cache must never be.
       if (state.computedAt) {
@@ -869,10 +965,14 @@
       // currency columns flip to formatted a moment later.
       let settled = false;
       const interim = (state) => {
+        // A tile with added columns waits for them: drawn early it would show
+        // the chart without the thing it was built to compare.
+        if (Added.setsOf(widget).length && !addedRows.has(widget.id)) return;
         catalogIndexPromise.then(() => { if (!settled) renderBody(widget, state); }, () => {});
       };
-      const [entry] = await Promise.all([fetchQuery(resolved.sql, 0, interim), catalogIndexPromise]);
+      const [entry, , added] = await Promise.all([fetchQuery(resolved.sql, 0, interim), catalogIndexPromise, loadAdded(widget)]);
       settled = true;
+      if (added.length) addedRows.set(widget.id, added); else addedRows.delete(widget.id);
       // Every fresh load starts pagination over at page 1 -- a stale
       // "load more" from a previous slicer value or refresh would otherwise
       // point at an offset that no longer matches this query.
@@ -888,6 +988,7 @@
         });
       }
       renderBody(widget, entry);
+      onDrawn(widget.id);
       // Nothing to show yet: the refresh job computes it within the minute,
       // so the tile waits for it rather than making the reader press Retry
       // on something a retry cannot fix.
@@ -1137,8 +1238,10 @@
       clearWarmPoll(id);
       disposeChart(id);
       pageState.delete(id);
-      const el = tileEl(id);
-      if (el) grid.removeWidget(el, true);
+      addedRows.delete(id);
+      unmountTile(id);
+      const item = gridItem(id);
+      if (item) grid.removeWidget(item, true);
       widgets = widgets.filter((w) => w.id !== id);
     }
 
@@ -1176,10 +1279,12 @@
       const w = widgets.find((x) => x.id === id);
       if (!w) return Promise.resolve();
       applyConstraints(w);
+      const item = gridItem(id);
       const el = tileEl(id);
+      if (item) item.dataset.readerKind = w.visual_type;
       if (el) {
-        el.dataset.readerKind = w.visual_type;
-        el.querySelector('.dw-title').textContent = w.title || w.report_title || 'Untitled';
+        const title = el.querySelector('.dw-title, .dw-section-title');
+        if (title) title.textContent = w.title || w.report_title || 'Untitled';
         const badge = el.querySelector('.dw-type-badge');
         if (badge) badge.innerHTML = editable
           ? `${esc(w.visual_type)}<span class="dw-caret" aria-hidden="true">▾</span>`
@@ -1197,7 +1302,9 @@
         // RESOLVED sql -- deleting the stored sql would leave the resolved
         // entry cached and make "refresh" a no-op on any parameterised tile.
         const r = resolveSql(w);
-        if (r.sql) { dataCache.delete(r.sql); inflight.delete(r.sql); }
+        const forget = (sql) => { for (const m of [dataCache, inflight]) for (const k of Array.from(m.keys())) if (k === sql || k.startsWith(`${sql}\u0000`)) m.delete(k); };
+        if (r.sql) forget(r.sql);
+        for (const read of Added.reads([w]).slice(1)) { const a = resolveSql(read); if (a.sql) forget(a.sql); }
       }
       clearWarmPoll(id);
       return loadWidget(w);
@@ -1361,7 +1468,7 @@
       return {
         csv,
         filename: `${(w.title || w.report_title || 'widget').replace(/[^\w.-]+/g, '-').toLowerCase()}.csv`,
-        loaded: rows.length,
+        loaded: Added.ownRows(rows).length,
         hasMore: !!(page && page.hasMore),
         estimate: w.report_row_estimate || null,
       };
@@ -1477,7 +1584,7 @@
           const q = positions.get(b.id) || b.layout || {};
           return (p.y || 0) - (q.y || 0) || (p.x || 0) - (q.x || 0);
         }).forEach((w) => {
-          const item = tileEl(w.id);
+          const item = gridItem(w.id);
           if (!item) return;
           item.dataset.reportKind = w.visual_type;
           gridEl.appendChild(item);
@@ -1517,12 +1624,45 @@
      * that actually came back rather than guessing from the SQL text.
      */
     function rowsFor(id) {
-      const w = widgets.find((x) => x.id === id);
-      if (!w || !w.query_sql) return null;
+      const stored = widgets.find((x) => x.id === id);
+      if (!stored || !stored.query_sql) return null;
+      const w = viewOf(stored);
       const r = resolveSql(w);
       if (!r.sql) return null;
       const entry = dataCache.get(r.sql);
+      const page = pageState.get(id);
+      if (page && page.sql === r.sql) return measured(w, page.rows);
       return entry && entry.rows ? measured(w, entry.rows) : null;
+    }
+
+    /** Draw a tile again from the rows it already has, without a fetch. */
+    function redraw(id) {
+      const w = widgets.find((x) => x.id === id);
+      const page = w && pageState.get(id);
+      if (!page) return w ? loadWidget(w) : Promise.resolve();
+      renderBody(w, Object.assign({}, dataCache.get(page.sql), { rows: page.rows }));
+      return Promise.resolve();
+    }
+
+    /** Lift a tile out of the grid and into `host`, and put it back. The tile
+        itself moves, so what is being edited is the real one. */
+    function mountTile(id, host) {
+      const item = gridItem(id);
+      const tile = item && item.querySelector('.dw');
+      if (!tile) return;
+      host.appendChild(tile);
+      hosts.set(id, host);
+      resizeCharts();
+    }
+    function unmountTile(id) {
+      const host = hosts.get(id);
+      if (!host) return;
+      const item = gridItem(id);
+      const tile = host && host.querySelector('.dw');
+      hosts.delete(id);
+      if (item && tile) item.querySelector('.grid-stack-item-content').appendChild(tile);
+      else if (tile) tile.remove();
+      resizeCharts();
     }
 
     function updateWidget(id, patch) {
@@ -1543,6 +1683,8 @@
       setWidgets, addWidget, removeWidget, rerenderWidget, refresh, refreshWidget, loadMoreWidget,
       arrangement, applyArrangement,
       layout, getWidgets, updateWidget, retheme, rowsFor, setEditable, semanticsFor,
+      redraw, mountTile, unmountTile, viewOf, metadataOf, fetchAll, fetchPage: (sql) => fetchQuery(sql, 0),
+      catalogIndex: () => catalogIndex,
       parameterDeclarations, getParamValues, setParamValues, resolveSql,
       ensureParamDefaults, participationFor, widgetParamKeys,
       setDensity, resizeCharts, toggleSection, sectionMembers, expandAllSections, sizeFor, setReportLayout,
