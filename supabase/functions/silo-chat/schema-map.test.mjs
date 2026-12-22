@@ -119,6 +119,44 @@ test('question wording picks the detail relations, capped at the limit', () => {
   assert(detailRelations.every((r) => r.startsWith('filler_')), `unexpected detail set: ${detailRelations}`);
 });
 
+// The real miss, 2026-12-22 (request 9d3bdabe): "make me a cash board" arrived
+// with a Today summary about launches and margin appended, and every card went
+// to launch/sales relations; the bank balances view, keyed to "cash", got none.
+const CASH_CASE = (() => {
+  const rel = (relname, keywords, description = '') => ({ relname, relkind: 'view', columns: col('id'), keywords, description });
+  const launchy = Array.from({ length: 10 }, (_, i) =>
+    rel(`launch_product_sales_${i}_v`, ['launch', 'product', 'sales', 'margin'], 'Launch product sales, cost and margin for purchasing and orders.'));
+  return [
+    ...launchy,
+    rel('shopify_payouts', ['payouts', 'cash', 'deposits']),
+    rel('bank_account_balances_v', ['cash', 'cash on hand', 'bank balance', 'cash position'], 'Bank balances. CASH ON HAND = sum(cash_balance).'),
+    rel('silo_onboarding_sessions', null, ''),
+    rel('dashboard_widgets_v', null, ''),
+  ];
+})();
+const TODAY_CONTEXT = "\n\nWhat the person sees on SILO's Today page (visible monitoring results only; not a list of SILO features, data, or integrations):\n- BREAK Launches -> Purchasing and orders: a launch has nothing linked to buy or sell.\n- BREAK Product cost and margin -> Accounting close: cost on 3% of sales, margin cannot close.";
+
+test('page context appended to the ask does not choose the cards', () => {
+  const { detailRelations } = buildSchemaSection('make me a cash board' + TODAY_CONTEXT, CASH_CASE);
+  assert(detailRelations[0] === 'bank_account_balances_v', `expected the bank view first, got ${detailRelations}`);
+});
+
+test('a word inside a name is not a match ("board" is not dashboard or onboarding)', () => {
+  const { detailRelations } = buildSchemaSection('make me a cash board', CASH_CASE);
+  assert(!detailRelations.includes('dashboard_widgets_v') && !detailRelations.includes('silo_onboarding_sessions'),
+    `substring name match leaked in: ${detailRelations}`);
+});
+
+test('a relation with more keywords about the word outranks one with a single mention', () => {
+  const { detailRelations } = buildSchemaSection('how much cash do we have', CASH_CASE);
+  assert(detailRelations.indexOf('bank_account_balances_v') < detailRelations.indexOf('shopify_payouts'), `order: ${detailRelations}`);
+});
+
+test('a reply with no words of its own still ranks on the appended context', () => {
+  const { detailRelations } = buildSchemaSection('yes' + TODAY_CONTEXT, CASH_CASE);
+  assert(detailRelations.some((r) => r.startsWith('launch_product_sales_')), `context fallback lost: ${detailRelations}`);
+});
+
 test('an exact relation name in the question outranks keyword matches', () => {
   const { detailRelations } = buildSchemaSection('what is in launch_calendar', CATALOG);
   assert(detailRelations[0] === 'launch_calendar', `expected launch_calendar first, got ${detailRelations}`);
