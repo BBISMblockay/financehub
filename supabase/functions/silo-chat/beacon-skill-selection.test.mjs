@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
-import {BEACON_SKILL_TOOL,beaconSkillOffer,beaconFieldClarification,readBeaconSkillChoice} from './beacon-skill-selection.mjs';
+import {BEACON_SKILL_TOOL,beaconSkillOffer,beaconFieldClarification,readBeaconSkillChoice, beaconSkillInputHelp} from './beacon-skill-selection.mjs';
 const row=(extra={})=>({capability:'field_task_due_date',label:'Change a task due date',allowed:true,money:false,service_kind:'reviewed_field',press:'person',safeguards:[],...extra});
 const use=input=>({name:BEACON_SKILL_TOOL,input});
 // What does not fit a review is left out and named; the review still opens
@@ -108,10 +108,16 @@ test('every declared member action is offered as one review, money and person-pr
   {id:'record_work',values:{capability:'edit_ad_idea',mode:'edit',name:'Bundle',fields:{budget:'300'}}});
  assert.deepEqual(readBeaconSkillChoice(o,use({skill:'approve_journal',fields:{p_adjustment_id:'JE-12'}}),'q'),
   {id:'record_work',values:{capability:'approve_journal',fields:{p_adjustment_id:'JE-12'}}});
- const base={id:'record_work',values:{capability:'edit_ad_idea',fields:{title:'Bundle'}}};
- for(const bad of [{mode:'create'},{mode:'run'},{fields:{title:'Bundle',notes:'x'}},{value:'x'},{name:''}])
-  opensWithout(o,{skill:'edit_ad_idea',fields:{title:'Bundle'},...bad},'q',base,JSON.stringify(bad));
- assert.deepEqual(readBeaconSkillChoice(o,use({skill:'edit_ad_idea',fields:{budget:3}}),'q'),{id:'record_work',values:{capability:'edit_ad_idea',fields:{budget:'3'}}},'a number is text the person checks');
+ const base={id:'record_work',values:{capability:'edit_ad_idea',name:'Bundle',fields:{title:'Bundle'}}};
+ for(const bad of [{mode:'create'},{mode:'run'},{fields:{title:'Bundle',notes:'x'}},{value:'x'}])
+  opensWithout(o,{skill:'edit_ad_idea',name:'Bundle',fields:{title:'Bundle'},...bad},'q',base,JSON.stringify(bad));
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'edit_ad_idea',name:'Bundle',fields:{budget:3}}),'q'),{id:'record_work',values:{capability:'edit_ad_idea',name:'Bundle',fields:{budget:'3'}}},'a number is text the person checks');
+ // A create asked as an edit: new values and no record named does not open;
+ // an empty edit (the person fills it) still does.
+ assert.equal(readBeaconSkillChoice(o,use({skill:'edit_ad_idea',fields:{title:'New idea'}}),'q'),null,'new values with no record is not an edit');
+ assert.equal(readBeaconSkillChoice(o,use({skill:'edit_ad_idea',mode:'edit',name:'',fields:{title:'New idea'}}),'q'),null);
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'edit_ad_idea'}),'q'),{id:'record_work',values:{capability:'edit_ad_idea',fields:{}}},'an empty edit opens for the person to fill');
+ assert.match(beaconSkillInputHelp(o,use({skill:'edit_ad_idea',fields:{title:'x'}})),/for something new use a create/);
 });
 
 test('existing vendor terms and shipment ETA ask for the missing target without opening a review', () => {

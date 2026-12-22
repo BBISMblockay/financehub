@@ -157,6 +157,11 @@ export function readBeaconSkillChoice(offer, use, latestUserText) {
         values.fields[k] = t;
       }
     }
+    // An edit changes a record that exists: new values with no record named
+    // is a create asked as an edit, so it does not open (the retry help says
+    // to name the record or create it instead). An empty edit still opens.
+    const mode = values.mode || work.modes[0];
+    if ((mode === 'edit' || mode === 'delete') && !values.name && Object.keys(values.fields).length) return null;
     return withDropped({ id: 'record_work', values });
   }
   if (offer.creates?.has(x.skill)) {
@@ -272,7 +277,7 @@ export function beaconSkillInputHelp(offer, use) {
   const skill = x && typeof x === 'object' && !Array.isArray(x) ? x.skill : undefined;
   if (!offer?.eligible?.has(skill)) return 'Choose skill from the listed reviews: ' + [...(offer?.eligible?.keys() || [])].join(', ') + '.';
   const work = offer.works?.get(skill);
-  if (work) return 'That review did not open: ' + skill + ' takes mode (' + work.modes.join(' or ') + '), name (which record, for edit or delete) and fields (an object whose keys are only ' +
+  if (work) return 'That review did not open: ' + skill + ' takes mode (' + work.modes.join(' or ') + '), name (which record, for edit or delete: an edit with no record named does not open; for something new use a create or the card that creates it) and fields (an object whose keys are only ' +
     Object.keys(work.props).join(', ') + ', each value text; a date as YYYY-MM-DD; lines or lists as JSON text). Call ' + BEACON_SKILL_TOOL + ' again, alone, with only those fields.';
   const create = offer.creates?.get(skill);
   const want = create ? 'fields (an object whose keys are only ' + Object.keys(create).join(', ') + ', each value text; a date as YYYY-MM-DD; a linked record by its own name)'
