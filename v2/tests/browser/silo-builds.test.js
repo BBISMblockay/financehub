@@ -57,6 +57,8 @@ const MUTATIONS = {
   dirtyonadd: ['/silo-builds.mjs', "    if (st.build.id && JSON.stringify(st.build.rows || []) !== before) st.dirty = true;", "    if (out.added && st.build.id) st.dirty = true;"],
   // The list reads only the table, so a shared build (now owner-only there) never shows.
   sharedlist: ['/silo-builds.mjs', "    o.db.rpc('silo_builds_shared', {}),", "    Promise.resolve({ data: [] }),"],
+  // A source's web address or ISO time is drawn raw.
+  rawcells: ['/silo-builds.mjs', "    const when = readableTime(raw);", "    const when = null;"],
   // A board answer drawn as a build drops the approval it proposed.
   tilesnoact: ['/today-canvas.js', "(a.build && (a.res.build || a.buildRevision))", "a.build"],
   // An unsaved build's schedule reads as if it already runs.
@@ -317,6 +319,22 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await until(re, () => /edited/.test((document.querySelector('[data-build-grid] tr[data-row="t1"]') || {}).textContent || ''));
     R.eq(await text(re, '[data-build-save]'), 'Save', 'the changed row waits for Save');
     await re.close();
+
+    // ── A source's link and time read as a person reads them ──────────
+    const tidy = { ...mail, id: 'b-6', title: 'Inbox board',
+      spec: { sources: [GMAIL], blocks: [{ type: 'grid', title: 'Inbox', source: 'C1', key: 'id', columns: [
+        { name: 'Received', type: 'text', field: 'date' }, { name: 'Open', type: 'text', field: 'viewUrl' }] }] },
+      rows: [{ _key: 't9', _source: 'C1', Received: '2026-12-22T18:28:55Z', Open: 'https://mail.google.com/mail/?authuser=x#all/thread-f:1' }] };
+    const td = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [tidy] }, { cachedCompany: CO, ready: READY, rpc: RPC });
+    await td.getByRole('button', { name: 'Workflows', exact: true }).click();
+    await td.getByRole('button', { name: 'Builds', exact: true }).click();
+    await td.getByRole('button', { name: 'Inbox board', exact: true }).click();
+    await until(td, () => !!document.querySelector('[data-build-grid] tr[data-row="t9"]'));
+    const cells = await td.locator('[data-build-grid] tr[data-row="t9"] td').allInnerTexts();
+    R.ok('an ISO time is not drawn raw', !cells.some((c) => /2026-12-22T/.test(c)), JSON.stringify(cells));
+    R.ok('it is drawn as a date and time', cells.some((c) => /Dec 22/.test(c)), JSON.stringify(cells));
+    R.eq(await td.locator('[data-build-grid] tr[data-row="t9"] a.sb-link').innerText(), 'mail.google.com', 'a web address is a link named by its site');
+    await td.close();
   } catch (e) {
     R.ok('suite ran without throwing', false, String(e && e.stack || e));
   } finally {

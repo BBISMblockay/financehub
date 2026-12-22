@@ -254,13 +254,34 @@ function drawCharts(host, build, data, width) {
   });
 }
 
+/** An ISO date ("2026-12-22") or time ("2026-12-22T18:28:55Z") as a person
+ *  reads it, in their own time zone; null for anything else. */
+export function readableTime(raw) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})(T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:?\d{2})?)?$/.exec(String(raw || ''));
+  if (!m) return null;
+  if (!m[4]) {
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return Number.isNaN(d.getTime()) ? null : d.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' });
+  }
+  const d = new Date(raw);
+  return Number.isNaN(d.getTime()) ? null : d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+}
+
 function cellInput(col, value, onChange, readOnly) {
   if (readOnly) {
-    if (col.type === 'link' && /^https?:\/\//i.test(String(value || ''))) {
-      const a = el('a', 'sb-link', String(value).replace(/^https?:\/\//, '').slice(0, 60));
-      a.href = String(value); a.target = '_blank'; a.rel = 'noopener noreferrer';
+    // A source's address and time are drawn for a person, whatever type the
+    // column was given: a web address is a link named by its site, an ISO
+    // time is the person's local date and time.
+    const raw = String(value ?? '');
+    if (/^https?:\/\/[^\s]+$/i.test(raw)) {
+      let label = raw;
+      try { label = new URL(raw).hostname.replace(/^www\./, ''); } catch (_) { label = raw.slice(0, 40); }
+      const a = el('a', 'sb-link', label);
+      a.href = raw; a.target = '_blank'; a.rel = 'noopener noreferrer'; a.title = raw;
       return a;
     }
+    const when = readableTime(raw);
+    if (when) { const t = el('span', 'bcn-mono', when); t.title = raw; return t; }
     return el('span', col.type === 'money' || col.type === 'number' || col.type === 'percent' ? 'bcn-num' : null, value === '' || value == null ? '—' : value);
   }
   let n;
