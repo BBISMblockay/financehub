@@ -7,6 +7,7 @@
 //   ownerdead  a build whose owner left still runs
 //   overwrite  a refused store (the owner saved meanwhile) is not retried on the new version
 //   keepown    a refresh drops the person's own columns
+//   stalemerge a retry merges a read made for a source, grid or mode the owner has since changed
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile, writeFile, mkdtemp, cp } from 'node:fs/promises';
@@ -15,7 +16,7 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const MUT = process.env.SILO_BUILD_RUNNER_MUTATION || '';
-const MUTS = ['nokeyed', 'ownerdead', 'overwrite', 'keepown'];
+const MUTS = ['nokeyed', 'ownerdead', 'overwrite', 'keepown', 'stalemerge'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 const FN = new URL('../../supabase/functions/', import.meta.url);
 const dir = await mkdtemp(join(tmpdir(), 'build-run-'));
@@ -29,6 +30,7 @@ const swap = async (file, from, to) => {
 if (MUT === 'nokeyed') await swap('silo-build-run/handler.mjs', "if (!sameSecret(req.headers.get('x-silo-cron-key'), secret)) return", "if (false) return");
 if (MUT === 'ownerdead') await swap('silo-build-run/handler.mjs', "  if (!build.owner_live) {", "  if (false) {");
 if (MUT === 'overwrite') await swap('silo-build-run/handler.mjs', "    current = { rows: again.rows, version: again.version };", "    current = { rows: again.rows, version: build.version };");
+if (MUT === 'stalemerge') await swap('silo-build-run/handler.mjs', "    if (!sameRead(spec, build.schedule, again.spec, again.schedule, grid)) {", "    if (false) {");
 if (MUT === 'keepown') await swap('_shared/silo-build-core.mjs', "    for (const n of own) row[n] = was && n in was ? was[n] : (row[n] ?? '');", "    for (const n of own) row[n] = '';");
 const H = await import(pathToFileURL(join(dir, 'silo-build-run', 'handler.mjs')).href);
 
@@ -98,6 +100,21 @@ test('an edit saved meanwhile wins: the run merges into the new version', async 
   assert.equal(s.length, 2);
   assert.equal(s[1].p_version, 4);
   assert.equal(s[1].p_rows[0].Status, 'Paid by me');
+});
+
+test('a save meanwhile that changed what is read: the stale read is not merged in', async () => {
+  const changed = {
+    source: { ...build().spec, sources: [{ id: 'R1', kind: 'sql', sql: SQL + ' where paid' }] },
+    columns: { ...build().spec, blocks: [{ ...build().spec.blocks[0], columns: [...cols, { name: 'Owner', type: 'person' }] }] },
+  };
+  for (const [what, spec, schedule] of [['source', changed.source], ['columns', changed.columns], ['mode', build().spec, { cadence: 'daily', at: '07:00', mode: 'append' }]]) {
+    const latest = { version: 4, spec, schedule: schedule || build().schedule, rows: [{ _key: '1', Bill: 'Old', Amount: 1, Status: 'Paid by me' }] };
+    const db = fakeDb({ reads: { [SQL]: [{ id: 1, title: 'Creytex', amount: 50 }] }, latest });
+    assert.equal(await H.runBuild({ db, build: build() }), 'skipped', what);
+    const s = stored(db);
+    assert.equal(s.filter((x) => x.p_rows).length, 1, `${what}: only the first, refused, store carried rows`);
+    assert.equal(s.at(-1).p_outcome, 'skipped');
+  }
 });
 
 test('a build whose owner left is skipped, and nothing is read', async () => {

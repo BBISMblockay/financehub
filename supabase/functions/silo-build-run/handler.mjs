@@ -53,6 +53,15 @@ export async function freshRows({ db, build, grid, source, fetchImpl, now, actio
   throw new Refusal('This build names a source SILO cannot read.', 400);
 }
 
+function sameRead(spec, schedule, spec2, schedule2, grid) {
+  const g2 = (spec2?.blocks || []).find((b) => b?.type === 'grid' && b.source);
+  if (!g2 || g2.source !== grid.source) return false;
+  const src = (x) => JSON.stringify((x?.sources || []).find((s) => s?.id === grid.source) || null);
+  const shape = (g) => JSON.stringify({ columns: g.columns || [], key: g.key || null, rows_path: g.rows_path || null });
+  const mode = (sc) => (sc?.mode === 'append' ? 'append' : 'refresh');
+  return src(spec) === src(spec2) && shape(grid) === shape(g2) && mode(schedule) === mode(schedule2);
+}
+
 export async function runBuild({ db, build, fetchImpl, now, read }) {
   const store = (rows, outcome, note, added, version = build.version) =>
     db.rpc('silo_build_store_run', { p_build: build.id, p_version: version, p_rows: rows, p_outcome: outcome, p_note: note, p_added: added });
@@ -87,10 +96,15 @@ export async function runBuild({ db, build, fetchImpl, now, read }) {
     const stored = check(await store(merged.rows, 'ok', note, merged.added, current.version));
     if (stored === true) return 'ok';
     // The owner saved meanwhile: read the build again and merge into that.
-    const again = check(await db.from('silo_builds').select('rows,version,spec').eq('id', build.id).maybeSingle());
+    const again = check(await db.from('silo_builds').select('rows,version,spec,schedule').eq('id', build.id).maybeSingle());
     if (!again) return 'failed';
-    const g2 = (again.spec?.blocks || []).find((b) => b?.type === 'grid' && b.source === grid.source);
-    if (!g2) { await store(null, 'skipped', 'The build changed while it ran.', 0); return 'skipped'; }
+    // Merge into the new save only when what was read still means the same
+    // thing: the same source, the same grid columns and key, the same mode.
+    // Otherwise this read is stale; the next run reads the build as it is now.
+    if (!sameRead(spec, build.schedule, again.spec, again.schedule, grid)) {
+      await store(null, 'skipped', 'The build changed while it ran; it will read again next time.', 0);
+      return 'skipped';
+    }
     current = { rows: again.rows, version: again.version };
   }
   await store(null, 'partial', 'The build kept changing while it ran; it will try again next time.', 0);

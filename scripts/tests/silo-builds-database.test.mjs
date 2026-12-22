@@ -11,7 +11,8 @@
 //   anysql        the runner may run any statement, not only the build's own
 //   readasrunner  the read never drops to the owner: it runs as the runner
 //   nolive        a removed member's build still reads as them
-//   sharedwrite   a shared build can be changed by anyone who can read it
+//   sharedrows    a shared build's row (its owner-read rows) is readable by the workspace
+//   sharedanyco   the shared list reaches past the active workspace
 //   overwrite     a run stores its rows over an edit saved meanwhile
 //   doubleclaim   a claimed build stays due, so two runs take one slot
 //   noversion     a change keeps no earlier version
@@ -25,7 +26,7 @@ const MIGRATION = new URL('../../supabase/migrations/20261222030000_silo_builds.
 const VERIFY = new URL('../../supabase/verify_v2_schema.d/silo_builds.sql', import.meta.url);
 
 const MUT = process.env.SILO_BUILDS_MUTATION || '';
-const MUTS = ['forgedclaim', 'anysql', 'readasrunner', 'nolive', 'sharedwrite', 'overwrite', 'doubleclaim', 'noversion'];
+const MUTS = ['sharedrows', 'sharedanyco', 'forgedclaim', 'anysql', 'readasrunner', 'nolive', 'overwrite', 'doubleclaim', 'noversion'];
 if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
 function mutate(sql) {
   const swap = (from, to) => {
@@ -39,7 +40,8 @@ function mutate(sql) {
     swap("  if not public.silo_build_owner_live(p_build) then\n    raise exception", "  if false then\n    raise exception");
     swap("               and public.silo_build_owner_live(b.id))\n", ")\n");
   }
-  if (MUT === 'sharedwrite') swap("create policy silo_builds_update_own on public.silo_builds for update to authenticated\n  using (created_by = (select auth.uid()) and", "create policy silo_builds_update_own on public.silo_builds for update to authenticated\n  using ((created_by = (select auth.uid()) or shared) and");
+  if (MUT === 'sharedrows') swap("         and created_by = (select auth.uid()));\ndrop policy if exists silo_builds_insert_own", "         and (created_by = (select auth.uid()) or shared));\ndrop policy if exists silo_builds_insert_own");
+  if (MUT === 'sharedanyco') swap("     and b.company_entity_id = public.active_company_id()\n", "\n");
   if (MUT === 'overwrite') swap("     where id = p_build and version = p_version;", "     where id = p_build;");
   if (MUT === 'doubleclaim') swap("       set next_run_at = public.silo_routine_next_run_at(public.silo_build_cadence(b.schedule),\n             public.silo_company_timezone(b.company_entity_id), now()),\n           last_run_at = now()", "       set last_run_at = now()");
   if (MUT === 'noversion') swap("    insert into public.silo_build_versions (build_id, company_entity_id, version, title, spec, rows, created_by)", "    insert into public.silo_build_versions (build_id, company_entity_id, version, title, spec, rows, created_by) select * from (");
@@ -167,12 +169,20 @@ test('B  a build is its owner\'s; shared reads but never writes; versions kept a
   await as(U1);
   await db.query('update public.silo_builds set shared = true where id = $1', [b1.id]);
   await as(U2);
-  assert.equal((await all('select id from public.silo_builds where id = $1', [b1.id])).length, 1, 'shared: the workspace reads it');
+  assert.equal((await all('select id from public.silo_builds where id = $1', [b1.id])).length, 0, 'shared: the row itself (its owner-read rows) stays the owner\'s');
+  const seen = await all('select * from public.silo_builds_shared($1)', [b1.id]);
+  assert.equal(seen.length, 1, 'shared: the workspace reads its design');
+  assert.equal(seen[0].title, 'Sales board');
+  assert.ok(!('rows' in seen[0]), 'never the rows its owner\'s reads produced');
+  assert.equal((await all('select * from public.silo_builds_shared()')).length, 1, 'listed for the workspace');
   await db.query("update public.silo_builds set title = 'mine now' where id = $1", [b1.id]);
   await asOwner();
   assert.equal((await one('select title from public.silo_builds where id = $1', [b1.id])).title, 'Sales board', 'a reader cannot change it');
   await as(U3);
   assert.equal((await all('select id from public.silo_builds where id = $1', [b1.id])).length, 0, 'never another workspace');
+  assert.equal((await all('select id from public.silo_builds_shared($1)', [b1.id])).length, 0, 'nor its shared list');
+  await as(U1);
+  assert.equal((await all('select id from public.silo_builds_shared()')).length, 0, 'the owner reads their own row, not the shared list');
   await as(U1);
   await db.query("update public.silo_builds set title = 'Sales board v2' where id = $1", [b1.id]);
   await db.query("update public.silo_builds set shared = false where id = $1", [b1.id]);

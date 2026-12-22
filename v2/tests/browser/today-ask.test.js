@@ -1095,7 +1095,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await empty.getByRole('region',{name:'What SILO can do',exact:true}).count(),0,'no list instead of an answer');
     await empty.getByRole('button',{name:'Everything SILO can do',exact:true}).click();
     const emptyChoices=empty.getByRole('region',{name:'What SILO can do',exact:true});
-    await emptyChoices.getByRole('button',{name:'Start a private tracker',exact:true}).waitFor();
+    await emptyChoices.getByRole('button',{name:'Start a build',exact:true}).waitFor();
     R.eq(await emptyChoices.getByRole('button',{name:/^Review:/}).count(),0);
     // This page is opened with no edge stubs at all, so the recorder is never
     // created -- which is itself the proof, and must not read as a crash.

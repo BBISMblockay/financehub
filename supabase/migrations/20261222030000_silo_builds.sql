@@ -60,10 +60,14 @@ revoke all on public.silo_builds from public, anon, authenticated;
 grant select, insert, delete on public.silo_builds to authenticated;
 grant update (title, spec, rows, schedule, shared) on public.silo_builds to authenticated;
 
+-- Only the owner reads the row itself: `rows` holds what the build read AS
+-- its owner (their Gmail, their SILO access), so a shared build is read by
+-- the workspace through silo_builds_shared(), which never returns rows.
 drop policy if exists silo_builds_read on public.silo_builds;
-create policy silo_builds_read on public.silo_builds for select to authenticated
+drop policy if exists silo_builds_read_own on public.silo_builds;
+create policy silo_builds_read_own on public.silo_builds for select to authenticated
   using (company_entity_id = (select public.active_company_id())
-         and (created_by = (select auth.uid()) or shared));
+         and created_by = (select auth.uid()));
 drop policy if exists silo_builds_insert_own on public.silo_builds;
 create policy silo_builds_insert_own on public.silo_builds for insert to authenticated
   with check (created_by = (select auth.uid()) and company_entity_id = (select public.active_company_id()));
@@ -76,7 +80,31 @@ create policy silo_builds_delete_own on public.silo_builds for delete to authent
   using (created_by = (select auth.uid()) and company_entity_id = (select public.active_company_id()));
 
 comment on table public.silo_builds is
-  'SILO builds: a person''s canvas object (sources, blocks, one editable grid, optional schedule). Owner reads/writes; shared = readable by the workspace, whose SQL blocks still run as the reader. Versions in silo_build_versions. 20261222030000.';
+  'SILO builds: a person''s canvas object (sources, blocks, one editable grid, optional schedule). Only the owner reads or writes the row; shared = its design (never its rows) is readable by the workspace through silo_builds_shared(), and the reader''s own reads fill it. Versions in silo_build_versions. 20261222030000.';
+
+-- A shared build as the rest of the workspace sees it: its design, never the
+-- rows its owner's reads produced. Definer, so the tenant boundary is the
+-- explicit active_company_id() filter here.
+create or replace function public.silo_builds_shared(p_id uuid default null)
+returns table (id uuid, title text, spec jsonb, schedule jsonb, shared boolean, created_by uuid,
+               version integer, updated_at timestamptz)
+language sql
+stable
+security definer
+set search_path = public, pg_temp
+as $$
+  select b.id, b.title, b.spec, b.schedule, b.shared, b.created_by, b.version, b.updated_at
+    from public.silo_builds b
+   where b.shared
+     and auth.uid() is not null
+     and b.company_entity_id = public.active_company_id()
+     and b.created_by is distinct from auth.uid()
+     and (p_id is null or b.id = p_id)
+   order by b.updated_at desc
+   limit 200;
+$$;
+revoke all on function public.silo_builds_shared(uuid) from public, anon;
+grant execute on function public.silo_builds_shared(uuid) to authenticated;
 
 -- ── 2. Versions ──────────────────────────────────────────────────────────
 create table if not exists public.silo_build_versions (

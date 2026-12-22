@@ -7,8 +7,9 @@
  *
  * One thing, a build: sources (SILO statements, connected-app reads), blocks
  * (figures, charts, an editable typed grid, checklist, notes, what-if), an
- * optional schedule, and versions. Saved in silo_builds (RLS: the owner, or
- * anyone in the workspace when shared). Every figure is read here, as the
+ * optional schedule, and versions. Saved in silo_builds (RLS: the owner
+ * only; a shared build's design reaches the workspace through
+ * silo_builds_shared, never its rows). Every figure is read here, as the
  * person looking, never trusted from the answer.
  *
  * The merge rule (what a refresh keeps) is silo-build-core.mjs, the same file
@@ -73,7 +74,9 @@ export function normalise(raw) {
     spec: { ...(typeof spec.kind === 'string' ? { kind: spec.kind } : {}), sources, blocks,
       ...(Array.isArray(spec.next) ? { next: spec.next.filter((n) => n && str(n.label, 40) && str(n.ask, 300)).slice(0, 4) } : {}) },
     rows: (Array.isArray(raw.rows) ? raw.rows : []).filter((r) => r && typeof r === 'object' && r._key != null).slice(0, C.ROWS_MAX),
-    schedule: C.cleanSchedule(raw.schedule),
+    // Left undefined when the answer said nothing about it, so a revision
+    // keeps the build's schedule (applyRevision); null only when cleared.
+    schedule: raw.schedule === undefined ? undefined : C.cleanSchedule(raw.schedule),
   };
   for (const k of ['id', 'version', 'shared', 'created_by', 'forked_from', 'last_run_at', 'last_run_outcome', 'last_run_note', 'last_run_added', 'updated_at', 'next_run_at']) {
     if (raw[k] !== undefined && raw[k] !== null) out[k] = raw[k];
@@ -188,14 +191,14 @@ async function readApp(o, source) {
 
 /* Every SQL block re-read as the person; the grid's app source read through
  * their own connection when `withApps`. Returns how many grid rows were new. */
-export async function refresh(build, o, { withApps = false } = {}) {
+export async function refresh(build, o, { withApps = false, grid: withGrid = true } = {}) {
   const data = {};
   await Promise.all(build.spec.sources.filter((s) => s.kind === 'sql').map((s) =>
     readSql(o, s.sql).then((rows) => { data[s.id] = { rows }; }, (e) => { data[s.id] = { error: String(e && e.message || e) }; })));
   const grid = build.spec.blocks.find((b) => b.type === 'grid');
   const src = grid && grid.source ? build.spec.sources.find((s) => s.id === grid.source) : null;
   let added = 0, gridError = null;
-  if (src && (src.kind === 'sql' || withApps)) {
+  if (withGrid && src && (src.kind === 'sql' || withApps)) {
     try {
       const incoming = src.kind === 'sql'
         ? C.rowsFromSource(data[src.id] && data[src.id].rows, { columns: grid.columns, key: grid.key || null, source: src.id })
@@ -509,9 +512,17 @@ export function mount(host, build, o) {
 
   async function run() {
     st.reading = true; paintHead();
+    const before = JSON.stringify(st.build.rows || []);
     const out = await refresh(st.build, o, { withApps: true });
     st.data = out.data; st.readError = out.gridError; st.reading = false;
-    if (out.added && st.build.id) st.dirty = true;
+    if (st.build.id && JSON.stringify(st.build.rows || []) !== before) st.dirty = true;
+    draw();
+  }
+
+  async function readFigures() {
+    st.reading = true; paintHead();
+    const out = await refresh(st.build, o, { grid: false });
+    st.data = out.data; st.reading = false;
     draw();
   }
 
@@ -553,7 +564,8 @@ export function mount(host, build, o) {
       const back = btn('Restore', 'bcn-btn--ghost', () => {
         const old = normalise({ ...st.build, title: v.title, spec: v.spec, rows: v.rows });
         if (!old) { say('That version could not be read.', 'error'); return; }
-        Object.assign(st.build, { title: old.title, spec: old.spec, rows: old.rows }); st.panel = null; touch(); void run();
+        // The version's own rows, as saved: figures re-read, the grid untouched.
+        Object.assign(st.build, { title: old.title, spec: old.spec, rows: old.rows }); st.panel = null; touch(); void readFigures();
       });
       back.setAttribute('data-version-restore', String(v.version));
       td.appendChild(back); tr.appendChild(td); tb.appendChild(tr);
@@ -690,11 +702,17 @@ export async function list(host, o) {
   const box = el('section', 'sb-list');
   box.setAttribute('data-build-list', '');
   host.appendChild(box);
-  const r = await o.db.from('silo_builds')
-    .select('id, title, spec, schedule, shared, created_by, updated_at, last_run_at, last_run_outcome')
-    .eq('company_entity_id', o.companyId).order('updated_at', { ascending: false }).limit(100);
+  // Yours from the table; the workspace's shared ones as their design only
+  // (silo_builds_shared never returns the rows its owner's reads produced).
+  const [r, sh] = await Promise.all([
+    o.db.from('silo_builds')
+      .select('id, title, spec, schedule, shared, created_by, updated_at, last_run_at, last_run_outcome')
+      .eq('company_entity_id', o.companyId).order('updated_at', { ascending: false }).limit(100),
+    o.db.rpc('silo_builds_shared', {}),
+  ]);
   if (r.error) { box.appendChild(el('p', 'sb-error', 'Builds could not be read.')); return; }
-  const rows = r.data || [];
+  const rows = [...(r.data || []), ...(sh && !sh.error && Array.isArray(sh.data) ? sh.data : [])]
+    .sort((x, y) => String(y.updated_at).localeCompare(String(x.updated_at)));
   if (!rows.length) { box.appendChild(el('p', 'sb-muted', 'No builds yet')); return; }
   const t = el('table', 'bcn-table sb-list-table');
   const th = el('thead'); const hr = el('tr');
@@ -723,7 +741,11 @@ export async function list(host, o) {
 
 export async function load(o, id) {
   const r = await o.db.from('silo_builds').select('*').eq('id', id).maybeSingle();
-  return r.error || !r.data ? null : normalise(r.data);
+  if (!r.error && r.data) return normalise(r.data);
+  // Someone else's shared build: its design, filled by this reader's own reads.
+  const sh = await o.db.rpc('silo_builds_shared', { p_id: id });
+  const row = !sh.error && Array.isArray(sh.data) ? sh.data[0] : null;
+  return row ? normalise({ ...row, rows: [] }) : null;
 }
 
 if (typeof window !== 'undefined') {

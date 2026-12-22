@@ -18,5 +18,10 @@ select case
     or has_function_privilege('authenticated', 'public.silo_build_store_run(uuid, integer, jsonb, text, text, integer)', 'execute') then 'CRITICAL silo_builds runner calls open to clients'
   when (select prosecdef from pg_proc where oid = to_regprocedure('public.silo_build_read_as_owner(uuid, text)')) then 'CRITICAL silo_build_read_as_owner must not be SECURITY DEFINER'
   when pg_get_functiondef(to_regprocedure('public.active_company_id()')) not like '%b.created_by = (select auth.uid())%' then 'CRITICAL active_company_id build claim does not check the owner'
+  when exists (select 1 from pg_policy where polrelid = to_regclass('public.silo_builds') and polcmd in ('r', '*')
+                and pg_get_expr(polqual, polrelid) like '%shared%') then 'CRITICAL silo_builds rows readable by a shared reader'
+  when to_regprocedure('public.silo_builds_shared(uuid)') is null then 'MISSING silo_builds_shared'
+  when has_function_privilege('anon', 'public.silo_builds_shared(uuid)', 'execute')
+    or pg_get_functiondef(to_regprocedure('public.silo_builds_shared(uuid)')) like '%b.rows%' then 'CRITICAL silo_builds_shared opens rows or anon'
   else 'OK'
 end as silo_builds;
