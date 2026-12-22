@@ -19,11 +19,17 @@ const SALES = DAYS.flatMap((day, i) => [['Online', 9000 + i * 400, 90 + i * 4], 
 // Two rows a day here too, and one day the tile does not have.
 const ADS = ['2026-12-07'].concat(DAYS).flatMap((spend_date, i) => ['Meta', 'Google'].map((platform, p) => ({ spend_date, platform, ad_spend: 900 + i * 20 + p * 300, ad_clicks: 400 + i * 10 })));
 const TRAFFIC = DAYS.slice(0, 9).map((day, i) => ({ day, sessions: 3000 + i * 50 }));
+// Oldest first, so every day the tile has is past the first page of 1,000.
+const dayBefore = (n) => new Date(Date.UTC(2026, 11, 21) - n * 864e5).toISOString().slice(0, 10);
+const OLDEST_FIRST = Array.from({ length: 1200 }, (_, i) => ({ sent_on: dayBefore(1199 - i), emails: 100 + i }));
 const REPORTS = {
   SALES: { title: 'Daily sales', sql: 'select sales', rows: SALES, columns_metadata: { net_sales: { semantic: 'currency' }, discounts: { semantic: 'currency' }, day: { semantic: 'date' } } },
   ADS: { title: 'Ad spend by day', sql: 'select ads -- by platform', rows: ADS, columns_metadata: { ad_spend: { semantic: 'currency' } }, visibility: 'private' },
   TRAFFIC: { title: 'Store traffic', sql: 'select traffic', rows: TRAFFIC, columns_metadata: { day: { semantic: 'date' }, sessions: { semantic: 'count' } } },
   TYPES: { title: 'Product types', sql: 'select types', rows: [{ product_type: 'Tees', styles: 40 }, { product_type: 'Caps', styles: 12 }] },
+  LATE: { title: 'Emails sent', sql: 'select emails', rows: OLDEST_FIRST },
+  HUGE: { title: 'Every visit', sql: 'select visits', rows: Array.from({ length: 5200 }, (_, i) => ({ visitor: `v${i}`, visits: 1 })) },
+  BROKEN: { title: 'Broken later', sql: 'select broken', rows: OLDEST_FIRST, fails_after: 1000 },
 };
 const BOARD = [
   { id: 'T1', report_id: 'SALES', title: 'Net sales', visual_type: 'combo', visual_config: { x_field: 'day', measures: ['net_sales'], y_field: 'net_sales', sort: 'none' }, layout: { x: 0, y: 0, w: 6, h: 4 } },
@@ -48,7 +54,9 @@ const total = (rows, k) => rows.reduce((n, r) => n + r[k], 0);
             const sql = String(args.query).trim();
             window.__QUERIES__.push(sql);
             const plain = reports.find((r) => sql === r.sql);
-            if (plain) return { data: plain.rows, error: null };
+            const at = args.p_offset || 0;
+            if (plain && plain.fails_after && at >= plain.fails_after) return { data: null, error: { message: 'connection lost' } };
+            if (plain) return { data: plain.rows.slice(at, at + 1000), error: null };
             // What Postgres does with the one query shape Add data writes.
             const inner = reports.find((r) => sql.includes(`(\n${r.sql}\n) as added`));
             if (!inner) return undefined;
@@ -60,7 +68,7 @@ const total = (rows, k) => rows.reduce((n, r) => n + r[k], 0);
               if (!out.has(k)) out.set(k, Object.fromEntries(keys.map((x) => [x, r[x]]).concat(sums.map((x) => [x, 0]))));
               for (const x of sums) out.get(k)[x] += Number(r[x]);
             }
-            return { data: [...out.values()], error: null };
+            return { data: [...out.values()].slice(at, at + 1000), error: null };
           },
         });
       }, Object.values(REPORTS));
@@ -120,6 +128,19 @@ const total = (rows, k) => rows.reduce((n, r) => n + r[k], 0);
     ok('the tile\'s own report is not offered', await q('[data-report="SALES"]') === 0);
     await page.click('[data-report="TYPES"]');
     await page.waitForSelector('#addBody .v3-empty:has-text("Nothing in common")');
+    await page.click('#addBody [data-act="back"]');
+    await page.click('[data-report="LATE"]');
+    await page.waitForSelector('#addBody .v3-match, #addBody .v3-empty:not([role])');
+    ok('days past a report\'s first 1,000 rows are found', await q('.v3-match') === 1 && (await page.textContent('.v3-match b')) === '14 of 14', await page.textContent('#addBody'));
+    ok('...and their totals are whole', number(await page.textContent('.v3-ticks label:has([data-add-col="emails"]) span')) === total(OLDEST_FIRST.slice(-14), 'emails'));
+    await page.click('#addBody [data-act="back"]');
+    await page.click('[data-report="HUGE"]');
+    await page.waitForSelector('#addBody .v3-empty:not([role])');
+    ok('a report too long to read through says how far it was read', (await page.textContent('#addBody .v3-empty')) === 'Nothing in common in this report\'s first 5,000 rows.', await page.textContent('#addBody'));
+    await page.click('#addBody [data-act="back"]');
+    await page.click('[data-report="BROKEN"]');
+    await page.waitForSelector('#addBody .v3-empty:not([role])');
+    ok('a report that stops part way is not called unrelated', (await page.textContent('#addBody .v3-empty')) === 'This report could not be read: connection lost.', await page.textContent('#addBody'));
     await page.click('#addBody [data-act="back"]');
     await page.click('[data-report="TRAFFIC"]');
     await page.waitForSelector('#btnAddColumns');

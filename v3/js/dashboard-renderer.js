@@ -578,17 +578,28 @@
       }));
     }
 
-    /** Every page of a query already totalled to a tile's own days or products. */
-    async function fetchAll(sql) {
+    /**
+     * A query's pages, up to a fixed number of them.
+     *
+     * @returns {{rows, all?:boolean, tooMany?:boolean, why?:string}} without
+     *   `all`, rows holds what was read before `why` stopped it.
+     */
+    async function fetchPages(sql) {
       const rows = [];
       for (let page = 0; page < 5; page += 1) {
         const entry = await fetchQuery(sql, page * PAGE_CAP);
-        if (entry.warming || entry.tooSlow) return { why: 'is still being worked out' };
-        if (entry.error) return { why: `could not be read: ${entry.error}` };
+        if (entry.warming || entry.tooSlow) return { rows, why: 'is still being worked out' };
+        if (entry.error) return { rows, why: `could not be read: ${entry.error}` };
         rows.push(...(entry.rows || []));
-        if ((entry.rows || []).length < PAGE_CAP) return { rows };
+        if ((entry.rows || []).length < PAGE_CAP) return { rows, all: true };
       }
-      return { why: 'has too many rows to line up' };
+      return { rows, tooMany: true, why: 'has too many rows to line up' };
+    }
+
+    /** Every page of a query already totalled to a tile's own days or products. */
+    async function fetchAll(sql) {
+      const got = await fetchPages(sql);
+      return got.all ? { rows: got.rows } : { why: got.why };
     }
 
     function withAdded(widget, rows) {
@@ -1683,7 +1694,7 @@
       setWidgets, addWidget, removeWidget, rerenderWidget, refresh, refreshWidget, loadMoreWidget,
       arrangement, applyArrangement,
       layout, getWidgets, updateWidget, retheme, rowsFor, setEditable, semanticsFor,
-      redraw, mountTile, unmountTile, viewOf, metadataOf, fetchAll, fetchPage: (sql) => fetchQuery(sql, 0),
+      redraw, mountTile, unmountTile, viewOf, metadataOf, fetchAll, fetchPages,
       catalogIndex: () => catalogIndex,
       parameterDeclarations, getParamValues, setParamValues, resolveSql,
       ensureParamDefaults, participationFor, widgetParamKeys,

@@ -1000,12 +1000,15 @@
       const say = (html) => { el('addTitle').textContent = report.title; el('addBody').innerHTML = back + html; };
       say('<div class="v3-empty" role="status">Reading…</div>');
       const read = window.SiloReportParams.substitute((report.queries_run || [])[index], report.parameters, runtime.getParamValues());
-      const got = read.error ? { error: read.error } : await runtime.fetchPage(read.sql);
+      const got = read.error ? { rows: [], why: `could not be read: ${read.error}` } : await runtime.fetchPages(read.sql);
       if (!here()) return;
-      if (got.error) { say(`<div class="v3-empty">${esc(got.error)}</div>`); return; }
-      if (got.warming || got.tooSlow) { say('<div class="v3-empty">This report is still being worked out. Try again in a minute.</div>'); return; }
       const { rows, across } = reading(w);
       const ways = got.rows.length ? Added.waysToMatch(rows, got.rows, { across }) : [];
+      // Only a report read to its end can be said to share nothing.
+      if (!ways.length && !got.all) {
+        say(`<div class="v3-empty">${got.tooMany ? `Nothing in common in this report's first ${got.rows.length.toLocaleString()} rows.` : `This report ${esc(got.why)}.`}</div>`);
+        return;
+      }
       const columns = Added.addable(got.rows, report.columns_metadata, runtime.catalogIndex());
       if (!ways.length || !columns.length) {
         say(`<div class="v3-empty">${!got.rows.length ? 'This report has no rows right now.' : ways.length ? 'Nothing in this report adds up to a total.' : 'Nothing in common with this tile.'}</div>`);
