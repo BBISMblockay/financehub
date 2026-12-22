@@ -1,0 +1,127 @@
+// supabase/functions/silo-build-run: a scheduled build runs as its owner,
+// merges without losing the person's own columns, never overwrites an edit
+// saved meanwhile, and reads a connected app only through a read tool.
+//
+// Mutations (SILO_BUILD_RUNNER_MUTATION=<name>, CI requires a FAIL each):
+//   nokeyed    the clock's key is not checked
+//   ownerdead  a build whose owner left still runs
+//   overwrite  a refused store (the owner saved meanwhile) is not retried on the new version
+//   keepown    a refresh drops the person's own columns
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile, writeFile, mkdtemp, cp } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const MUT = process.env.SILO_BUILD_RUNNER_MUTATION || '';
+const MUTS = ['nokeyed', 'ownerdead', 'overwrite', 'keepown'];
+if (MUT && !MUTS.includes(MUT)) throw new Error(`unknown mutation ${MUT}`);
+const FN = new URL('../../supabase/functions/', import.meta.url);
+const dir = await mkdtemp(join(tmpdir(), 'build-run-'));
+await cp(FN, dir, { recursive: true });
+const swap = async (file, from, to) => {
+  const p = join(dir, file);
+  const s = await readFile(p, 'utf8');
+  if (!s.includes(from)) throw new Error(`mutation ${MUT} could not find its target`);
+  await writeFile(p, s.split(from).join(to));
+};
+if (MUT === 'nokeyed') await swap('silo-build-run/handler.mjs', "if (!sameSecret(req.headers.get('x-silo-cron-key'), secret)) return", "if (false) return");
+if (MUT === 'ownerdead') await swap('silo-build-run/handler.mjs', "  if (!build.owner_live) {", "  if (false) {");
+if (MUT === 'overwrite') await swap('silo-build-run/handler.mjs', "    current = { rows: again.rows, version: again.version };", "    current = { rows: again.rows, version: build.version };");
+if (MUT === 'keepown') await swap('_shared/silo-build-core.mjs', "    for (const n of own) row[n] = was && n in was ? was[n] : (row[n] ?? '');", "    for (const n of own) row[n] = '';");
+const H = await import(pathToFileURL(join(dir, 'silo-build-run', 'handler.mjs')).href);
+
+const OWNER = 'aaaaaaaa-0000-4000-8000-000000000001';
+const SQL = 'select id, title, amount from bills';
+const cols = [{ name: 'Bill', type: 'text', field: 'title' }, { name: 'Amount', type: 'money', field: 'amount' }, { name: 'Status', type: 'choice', options: ['Open', 'Done'] }];
+function fakeDb({ due = [], reads = {}, refuseStoreOnce = false, latest = null } = {}) {
+  const calls = [];
+  let refused = false;
+  const db = {
+    calls,
+    async rpc(name, args) {
+      calls.push([name, args]);
+      if (name === 'silo_build_claim') { const d = due.splice(0); return { data: d, error: null }; }
+      if (name === 'silo_build_read_as_owner') return { data: reads[args.p_sql] ?? [], error: null };
+      if (name === 'silo_actions_enabled') return { data: true, error: null };
+      if (name === 'silo_build_owner_connections') return { data: [{ id: 'c1', label: 'Gmail', company_entity_id: 'co', tool_allowlist: ['search_threads', 'send_message'], write_allowlist: ['send_message'], enabled: true }], error: null };
+      if (name === 'silo_build_store_run') {
+        if (refuseStoreOnce && !refused && args.p_rows) { refused = true; return { data: false, error: null }; }
+        if (latest && args.p_rows && args.p_version !== latest.version) return { data: false, error: null };
+        return { data: true, error: null };
+      }
+      return { data: null, error: { message: 'unexpected ' + name } };
+    },
+    from() { return { select() { return { eq() { return { maybeSingle: async () => ({ data: latest, error: null }) }; } }; } }; },
+  };
+  return db;
+}
+const build = (over = {}) => ({ id: 'b1', company_entity_id: 'co', created_by: OWNER, title: 'Bills', version: 3, owner_live: true,
+  schedule: { cadence: 'daily', at: '07:00', mode: 'refresh' },
+  spec: { sources: [{ id: 'R1', kind: 'sql', sql: SQL }], blocks: [{ type: 'grid', title: 'Bills', source: 'R1', key: 'id', columns: cols }] },
+  rows: [{ _key: '1', _source: 'R1', Bill: 'Old', Amount: 1, Status: 'Done' }], ...over });
+const stored = (db) => db.calls.filter(([n]) => n === 'silo_build_store_run').map(([, a]) => a);
+
+test('the clock\'s key is required', async () => {
+  const h = H.createBuildRunHandler({ env: (k) => (k === 'SILO_CRON_KEY' ? 'k3y' : ''), createDb: () => fakeDb() });
+  const bad = await h(new Request('https://x', { method: 'POST', headers: { 'x-silo-cron-key': 'nope' }, body: '{}' }));
+  assert.equal(bad.status, 401);
+  const good = await h(new Request('https://x', { method: 'POST', headers: { 'x-silo-cron-key': 'k3y' }, body: '{}' }));
+  assert.equal(good.status, 200);
+});
+
+test('a refresh re-reads as the owner and keeps the person\'s own column on the same row', async () => {
+  const db = fakeDb({ reads: { [SQL]: [{ id: 1, title: 'Creytex', amount: 50 }, { id: 2, title: 'Duerr', amount: 9 }] } });
+  assert.equal(await H.runBuild({ db, build: build() }), 'ok');
+  const [s] = stored(db);
+  assert.equal(s.p_version, 3);
+  assert.deepEqual(s.p_rows.map((r) => [r._key, r.Bill, r.Status]), [['1', 'Creytex', 'Done'], ['2', 'Duerr', '']]);
+  assert.ok(db.calls.some(([n, a]) => n === 'silo_build_read_as_owner' && a.p_sql === SQL && a.p_build === 'b1'));
+});
+
+test('append adds only rows never seen, newest first, and says how many', async () => {
+  const db = fakeDb({ reads: { [SQL]: [{ id: 1, title: 'x', amount: 1 }, { id: 3, title: 'New', amount: 2 }] } });
+  await H.runBuild({ db, build: build({ schedule: { cadence: 'daily', at: '07:00', mode: 'append' } }) });
+  const [s] = stored(db);
+  assert.deepEqual(s.p_rows.map((r) => r._key), ['3', '1']);
+  assert.equal(s.p_rows[1].Bill, 'Old', 'an existing row is left as it was');
+  assert.equal(s.p_added, 1);
+  assert.match(s.p_note, /Added 1 new/);
+});
+
+test('an edit saved meanwhile wins: the run merges into the new version', async () => {
+  const latest = { version: 4, spec: build().spec, rows: [{ _key: '1', Bill: 'Old', Amount: 1, Status: 'Paid by me' }] };
+  const db = fakeDb({ reads: { [SQL]: [{ id: 1, title: 'Creytex', amount: 50 }] }, latest });
+  assert.equal(await H.runBuild({ db, build: build() }), 'ok');
+  const s = stored(db);
+  assert.equal(s.length, 2);
+  assert.equal(s[1].p_version, 4);
+  assert.equal(s[1].p_rows[0].Status, 'Paid by me');
+});
+
+test('a build whose owner left is skipped, and nothing is read', async () => {
+  const db = fakeDb();
+  assert.equal(await H.runBuild({ db, build: build({ owner_live: false }) }), 'skipped');
+  assert.ok(!db.calls.some(([n]) => n === 'silo_build_read_as_owner'));
+  assert.equal(stored(db)[0].p_outcome, 'skipped');
+});
+
+test('a connected app is read through the owner\'s visible connections, read tools only', async () => {
+  const appBuild = build({ spec: { sources: [{ id: 'C1', kind: 'app', connection: 'Gmail', tool: 'search_threads', arguments: { query: 'from:brett newer_than:1d' } }],
+    blocks: [{ type: 'grid', title: 'Brett', source: 'C1', key: 'id', columns: [{ name: 'Subject', type: 'text', field: 'subject' }, { name: 'Status', type: 'choice', options: ['Open', 'Done'] }] }] },
+    rows: [], schedule: { cadence: 'daily', at: '07:00', mode: 'append' } });
+  const seen = [];
+  const read = async (a) => { seen.push(a); return { ok: true, structured: { threads: [{ id: 't1', subject: 'Invoice' }, { id: 't2', subject: 'Export' }] } }; };
+  const db = fakeDb();
+  assert.equal(await H.runBuild({ db, build: appBuild, read }), 'ok');
+  assert.equal(seen[0].userId, OWNER, 'as the owner');
+  assert.equal(seen[0].rows[0].label, 'Gmail', 'the owner\'s own visible connections');
+  assert.deepEqual(seen[0].args, { query: 'from:brett newer_than:1d' });
+  assert.deepEqual(stored(db)[0].p_rows.map((r) => r.Subject), ['Invoice', 'Export']);
+  // The real read refuses a write tool before any token is touched.
+  const writeBuild = { ...appBuild, spec: { ...appBuild.spec, sources: [{ ...appBuild.spec.sources[0], tool: 'send_message' }] } };
+  const db2 = fakeDb();
+  assert.equal(await H.runBuild({ db: db2, build: writeBuild }), 'failed');
+  assert.match(stored(db2)[0].p_note, /changes something outside SILO/);
+});
