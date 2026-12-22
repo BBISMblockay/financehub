@@ -113,7 +113,7 @@
         query(
           'select h.po_name, f.factory_name, h.status,' +
           ' h.expected_arrival_date::text as eta,' +
-          ' (public.silo_business_today() - h.expected_arrival_date) as days_late,' +
+          ' ((select public.silo_business_today()) - h.expected_arrival_date) as days_late,' +
           ' sum(coalesce(l.qty, 0))::bigint as units,' +
           ' count(distinct l.title_snapshot)::bigint as titles' +
           ' from public.po_headers h' +
@@ -121,7 +121,7 @@
           ' left join public.factories f on f.id = h.factory_id' +
           " where coalesce(h.status, '') not in ('Draft','Cancelled','Closed','Received')" +
           ' and h.expected_arrival_date is not null' +
-          ' and h.expected_arrival_date < public.silo_business_today()' +
+          ' and h.expected_arrival_date < (select public.silo_business_today())' +
           ' group by h.po_name, f.factory_name, h.status, h.expected_arrival_date' +
           ' order by h.expected_arrival_date limit 200'),
         // The workspace's own numbers, read from the table rather than from
