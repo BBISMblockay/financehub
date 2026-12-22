@@ -13,8 +13,8 @@
 //   WRONG and the seed is put back.
 // - --provision (create the role users) and --seed (write BANK- records) are
 //   separate flags, both off by default; without them a run only asks.
-// - --model answers this workspace's asks on that model for the run only
-//   (entities.meta.ask_silo_model) and puts the old value back after.
+// - --model travels with each ask; it writes no setting, so runs can overlap
+//   and nothing needs putting back.
 // - Seeded records are synthetic, named BANK-..., and found again by name, so
 //   seeding twice changes nothing.
 //
@@ -109,23 +109,6 @@ async function guard(admin, company) {
   if (e.meta?.scenario_bank !== 'allowed') {
     throw new Error('bank: this workspace has not allowed the scenario bank (entities.meta.scenario_bank)');
   }
-}
-
-/**
- * Runs `fn` with the workspace answering on `model`, then puts back what was
- * there. meta is re-read before each write, so nothing else in it is undone.
- */
-export async function withModel(io, model, fn) {
-  if (!model) return fn();
-  const put = async (value) => {
-    const meta = { ...(await io.read()) };
-    const was = meta.ask_silo_model;
-    if (value === undefined) delete meta.ask_silo_model; else meta.ask_silo_model = value;
-    await io.write(meta);
-    return was;
-  };
-  const was = await put(model);
-  try { return await fn(); } finally { await put(was); }
 }
 
 /** Find-or-create by a natural key, then put the seeded values back. */
@@ -227,14 +210,14 @@ async function signIn(url, anon, admin, email, company) {
   return { db, token: v.data.session.access_token };
 }
 
-async function ask(url, anon, who, company, text, history = []) {
+async function ask(url, anon, who, company, text, history = [], model = null) {
   const requestId = randomUUID();
   const t0 = Date.now();
   const res = await fetch(`${url}/functions/v1/silo-chat`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', apikey: anon, Authorization: `Bearer ${who.token}` },
     body: JSON.stringify({ history: [...history, { role: 'user', content: text }], request_id: requestId, async: true,
-      company_entity_id: company, time_zone: 'UTC', surface: 'beacon' }),
+      company_entity_id: company, time_zone: 'UTC', surface: 'beacon', ...(model ? { bank_model: model } : {}) }),
   });
   let data = await res.json().catch(() => ({}));
   if (res.status === 202 && data?.pending) {
@@ -311,15 +294,11 @@ async function main() {
   for (const [role, email] of Object.entries(emails)) people[role] = await signIn(url, anon, admin, email, args.company);
 
   const rows = [];
-  const io = {
-    read: async () => (await must(admin.from('entities').select('meta').eq('id', args.company).single(), 'read workspace settings')).meta,
-    write: (meta) => must(admin.from('entities').update({ meta }).eq('id', args.company), 'set the model'),
-  };
-  await withModel(io, args.model, async () => { for (const run of runs) {
+  for (const run of runs) {
     const before = await snapshot(admin, args.company);
     const text = fill(run.text, values);
     const said = (run.turns || [run.text]).map((t) => fill(t, values));
-    const conv = await converse((q, h) => ask(url, anon, people[run.role], args.company, q, h), said);
+    const conv = await converse((q, h) => ask(url, anon, people[run.role], args.company, q, h, args.model), said);
     const got = conv.last;
     const changes = diff(before, await snapshot(admin, args.company));
     if (changes.length && args.seed) await seed(admin, args.company, true, { approverId });
@@ -340,7 +319,7 @@ async function main() {
       seconds: u.seconds, rounds: u.rounds, provider_cents: u.provider, charged_cents: u.charged, turns: said.length, models: [...models],
       changes, request_id: got.requestId, request_ids: conv.sent.map((r) => r.requestId) });
     console.log(`${run.key.padEnd(16)} ${s.result.padEnd(9)} ${s.reason}`);
-  } });
+  }
   const report = { company: args.company, at: new Date().toISOString(), summary: summarize(rows), not_run: notRun(), rows };
   writeFileSync(args.out, JSON.stringify(report, null, 2));
   console.log(JSON.stringify(report.summary));

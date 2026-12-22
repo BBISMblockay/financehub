@@ -269,19 +269,12 @@ await test('a chat sends every turn, meters every request, and fails on a failed
   const empty = await R.converse(fake([{ answer: '  ' }]), ['a', 'b']);
   assert.equal(empty.failedTurn, 0, 'an empty answer is a failed turn, never a made-up empty reply');
 });
-await test('--model holds for the run only, and leaves the rest of the settings alone', async () => {
-  let meta = { scenario_bank: 'allowed', ask_silo_model: 'claude-sonnet-5' };
-  const io = { read: async () => meta, write: async (m) => { meta = m; } };
-  await assert.rejects(R.withModel(io, 'claude-sonnet-5-6', async () => {
-    assert.equal(meta.ask_silo_model, 'claude-sonnet-5-6');
-    meta = { ...meta, other: 1 };
-    throw new Error('run broke');
-  }), /run broke/);
-  assert.deepEqual(meta, { scenario_bank: 'allowed', ask_silo_model: 'claude-sonnet-5', other: 1 });
-  meta = {};
-  assert.equal(await R.withModel(io, 'claude-sonnet-5-6', async () => 7), 7);
-  assert.deepEqual(meta, {}, 'unset before, unset after');
-  await R.withModel({ read: () => assert.fail('no model, no read') }, null, async () => {});
+await test('--model travels with every ask and writes no workspace setting', () => {
+  assert.equal(R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111', '--model', 'claude-sonnet-5-6']).model, 'claude-sonnet-5-6');
+  const src = readFileSync(join(BANK, 'run.mjs'), 'utf8');
+  assert.match(src, /ask\(url, anon, people\[run\.role\], args\.company, q, h, args\.model\)/);
+  assert.match(src, /model \? \{ bank_model: model \}/);
+  assert.doesNotMatch(src, /from\('entities'\)\.update/);
   const wf = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');
   assert.ok(wf.includes('[ -n "$MODEL" ] && args+=(--model "$MODEL")'));
 });
