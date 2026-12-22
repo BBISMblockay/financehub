@@ -66,21 +66,27 @@ export function findRows(structured, path) {
 
 // Reads which replace existing data must distinguish a real empty collection
 // from an unreadable or ambiguous result. Draft previews may still use findRows.
+// A refusal of the answer's shape, worded for the person; the runner records
+// its message as the run's note.
+const shapeError = (message) => Object.assign(new Error(message), { silo_build_core: true });
 const rowObject = (value) => value && typeof value === 'object' && !Array.isArray(value);
 export function requireRowArray(value) {
   if (!Array.isArray(value) || !value.every(rowObject)) {
-    throw new Error('The source did not return a recognizable row collection; existing rows were kept.');
+    throw shapeError('The source did not return a recognizable row collection; existing rows were kept.');
   }
   return value;
 }
 
-export function appResultRows(reply, path, { columns = [], key = null } = {}) {
+// allowEmpty: the caller only ADDS rows (a build in append mode), so an answer
+// that parses but holds no row collection -- Gmail's `{}` for "no matches" --
+// is zero new rows rather than a failure. Replacing reads keep failing closed.
+export function appResultRows(reply, path, { columns = [], key = null } = {}, { allowEmpty = false } = {}) {
   const validate = (rows) => {
     const valid = requireRowArray(rows);
     const fields = columns.filter((column) => column?.field).map((column) => column.field);
     if (valid.length && ((fields.length && !valid.every(row => fields.every(field => pick(row, field) !== undefined))) ||
         (key && valid.some(row => { const v = pick(row, key); return v == null || v === ''; })))) {
-      throw new Error('The source did not return the expected grid fields; existing rows were kept.');
+      throw shapeError('The source did not return the expected grid fields; existing rows were kept.');
     }
     return valid;
   };
@@ -102,6 +108,7 @@ export function appResultRows(reply, path, { columns = [], key = null } = {}) {
       if (item && typeof item === 'object') queue.push([item, depth + 1]);
     }
   }
+  if (allowEmpty && value && typeof value === 'object' && !Array.isArray(value)) return [];
   return requireRowArray(null);
 }
 

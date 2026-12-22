@@ -211,7 +211,7 @@ export async function refresh(build, o, { withApps = false, grid: withGrid = tru
     try {
       const incoming = src.kind === 'sql'
         ? C.rowsFromSource(data[src.id] && data[src.id].rows, { columns: grid.columns, key: grid.key || null, source: src.id })
-        : C.rowsFromSource(C.appResultRows(await readApp(o, src), grid.rows_path || src.rows_path || null, grid), { columns: grid.columns, key: grid.key || null, source: src.id });
+        : C.rowsFromSource(C.appResultRows(await readApp(o, src), grid.rows_path || src.rows_path || null, grid, { allowEmpty: (build.schedule && build.schedule.mode) === 'append' }), { columns: grid.columns, key: grid.key || null, source: src.id });
       if (src.kind === 'sql' && data[src.id] && data[src.id].error) throw new Error(data[src.id].error);
       const merged = C.mergeRows(build.rows || [], incoming, grid.columns, (build.schedule && build.schedule.mode) || 'refresh');
       build.rows = merged.rows;

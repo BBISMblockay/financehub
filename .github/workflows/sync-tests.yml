@@ -377,7 +377,6 @@ on:
       - 'supabase/migrations/20261217040000_silo_today_background.sql'
       - 'scripts/tests/silo-builds-database.test.mjs'
       - 'supabase/migrations/20261222030000_silo_builds.sql'
-      - 'supabase/migrations/20261222100000_silo_build_runner_role.sql'
       - 'supabase/verify_v2_schema.d/silo_builds.sql'
       - 'scripts/tests/bank-balances-view-database.test.mjs'
       - 'supabase/migrations/20261222090000_bank_balances_view.sql'
