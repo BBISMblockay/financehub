@@ -3267,7 +3267,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         }
         if (use.name === BUILD_TOOL.name && (trackerRequest || tilesOffered)) {
           const leftOut: Array<{ title: string; type: string; why: string }> = [];
-          let cleaned = cleanBuild(use.input, { queryLog, queriesRun, appReads, context: buildContext, skills: buildSkills, leftOut });
+          let cleaned = cleanBuild(use.input, { queryLog, queriesRun, appReads, context: buildContext, skills: buildSkills, leftOut: leftOut as never[] });
           // The route decided the kind (tech pack, plan, what-if…), not the model;
           // a what-if build without its calculation is no what-if at all.
           if (cleaned && trackerRequest && ARTIFACT_KINDS.includes(artifactKind as string)) cleaned = { ...cleaned, spec: { ...cleaned.spec, kind: artifactKind as string } };
