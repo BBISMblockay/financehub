@@ -32,6 +32,7 @@ import {
 } from '../silo-chat/schema-map-lib.mjs';
 import { buildReportsSection, normalizeReports } from '../silo-chat/silo-reports-lib.mjs';
 import { TOOLS } from '../silo-chat/tools-lib.mjs';
+import { DEFAULT_CHAT_MODEL } from '../silo-chat/model-request-lib.mjs';
 import {
   prefixBlockHashes, promptPrefixSha256, WARM_PLACEHOLDER, warmSystemBlocks,
 } from '../silo-chat/prompt-cache-lib.mjs';
@@ -160,7 +161,7 @@ export function createPromptWarmHandler({
     // The SAME env var and the same default as silo-chat (index.ts: CHAT_MODEL),
     // because a cache entry belongs to one model: warming on a different model
     // writes an entry the questions can never read.
-    const model = env('CHAT_MODEL') || 'claude-sonnet-5';
+    const model = env('CHAT_MODEL') || DEFAULT_CHAT_MODEL;
     if (!apiKey) return json({ error_code: 'model_api_key_missing' }, 500);
 
     const db = createDb();

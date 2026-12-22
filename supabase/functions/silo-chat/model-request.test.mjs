@@ -2,7 +2,7 @@
 // model accepts one. Run: node supabase/functions/silo-chat/model-request.test.mjs
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { resolveEffort, forcedToolChoiceSupported, modelRequestControls, steerForcedTool, bankChatModel, BANK_CHAT_MODELS, DEFAULT_CHAT_EFFORT } from './model-request-lib.mjs';
+import { resolveEffort, forcedToolChoiceSupported, modelRequestControls, steerForcedTool, bankChatModel, BANK_CHAT_MODELS, DEFAULT_CHAT_EFFORT, DEFAULT_CHAT_MODEL } from './model-request-lib.mjs';
 
 test('effort is always set, and a bad secret falls back to the default', () => {
   assert.equal(resolveEffort('HIGH'), 'high');
@@ -45,4 +45,10 @@ test('a named model counts only in a workspace that allows the bank, and only fr
     for (const meta of [null, undefined, {}, { scenario_bank: 'no' }, 'allowed']) assert.equal(bankChatModel(m, meta, 'claude-live'), 'claude-live');
   }
   for (const m of [undefined, null, 5, '', 'claude-opus-5-6']) assert.equal(bankChatModel(m, on, 'claude-live'), 'claude-live');
+});
+
+test('the live default is a model the bank compared, and it is never sent a forced tool', () => {
+  assert.ok(BANK_CHAT_MODELS.includes(DEFAULT_CHAT_MODEL));
+  const sent = modelRequestControls({ model: DEFAULT_CHAT_MODEL, effort: undefined, forceTool: 'build_tool' });
+  assert.equal(forcedToolChoiceSupported(DEFAULT_CHAT_MODEL) ? 'forced' : sent.tool_choice, undefined);
 });

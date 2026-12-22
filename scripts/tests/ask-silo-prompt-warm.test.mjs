@@ -17,12 +17,14 @@
 // Run: node --test scripts/tests/ask-silo-prompt-warm.test.mjs
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { readFileSync } from 'node:fs';
 import {
   buildWarmPrefix, createPromptWarmHandler, MAX_WORKSPACES_PER_RUN, MIN_CALL_MS,
   RUN_BUDGET_MS, WARM_TIMEOUT_MS,
 } from '../../supabase/functions/silo-chat-prompt-warm/handler.mjs';
 import { prefixBlockHashes, promptPrefixSha256 } from '../../supabase/functions/silo-chat/prompt-cache-lib.mjs';
 import { normalizeReports } from '../../supabase/functions/silo-chat/silo-reports-lib.mjs';
+import { DEFAULT_CHAT_MODEL } from '../../supabase/functions/silo-chat/model-request-lib.mjs';
 
 const CO = '11111111-1111-1111-1111-111111111111';
 const CO2 = '22222222-2222-2222-2222-222222222222';
@@ -200,7 +202,9 @@ test('the same model as the answer path, from the same env var', async () => {
   assert.equal(provider.calls[0].body.model, 'claude-sonnet-5-5',
     'a cache entry belongs to one model: warming on another writes one no question can read');
   const dflt = await run();
-  assert.equal(dflt.provider.calls[0].body.model, 'claude-sonnet-5', 'and the default matches index.ts');
+  assert.equal(dflt.provider.calls[0].body.model, DEFAULT_CHAT_MODEL, 'and the default is the answer path\'s own');
+  const answers = readFileSync(new URL('../../supabase/functions/silo-chat/index.ts', import.meta.url), 'utf8');
+  assert.match(answers, /const MODEL = Deno\.env\.get\('CHAT_MODEL'\) \|\| DEFAULT_CHAT_MODEL;/);
 });
 
 test('a prefix that does not match what questions send spends nothing', async () => {
