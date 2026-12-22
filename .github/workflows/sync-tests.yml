@@ -403,6 +403,9 @@ on:
       # What the warm loop is allowed to cost (report-cache-budget-database.test.mjs).
       - 'scripts/tests/report-cache-budget-database.test.mjs'
       - 'supabase/migrations/20261221230000_report_cache_tick_budget.sql'
+      - 'scripts/tests/silo-daily-rollups-database.test.mjs'
+      - 'supabase/migrations/20261222001500_incremental_silo_rollups.sql'
+      - 'supabase/verify_v2_schema.d/incremental_silo_rollups.sql'
       - 'supabase/verify_v2_schema.d/report_cache_tick_budget.sql'
       # Shopify customers / marketing consent (shopify-customers-sync.test.mjs).
       - 'scripts/tests/shopify-customers-sync.test.mjs'
@@ -4840,6 +4843,24 @@ jobs:
       # day straddling their cut -- the fault that refused the first apply.
       - name: SILO daily rollups database (real PostgreSQL)
         run: node scripts/tests/silo-daily-rollups-database.test.mjs
+      # And the bounds that keep the rebuilds incremental (20261222001500).
+      # Undoing any one of them does not move a number -- it spends the
+      # instance's whole IO budget every two hours -- so each is proved to fail
+      # a check here rather than trusted to review.
+      - name: SILO rollup increment regressions
+        run: |
+          for m in nowatermark noemptyguard nolag unboundlines ordersbyage globalempty notitleguard titlebytimestamp; do
+            out="$(ROLLUPS_MUTATION="$m" node scripts/tests/silo-daily-rollups-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the bound it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'matched nothing'; then
+              echo "::error::mutation $m no longer matches the migration -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "mutation $m caught"
+          done
       # The purchase order itself, as a PDF: what it says, and the two ways in
       # (a hashed single-use link, or the person's own session with RLS
       # deciding). pdf-lib is an esm.sh import, so the renderer runs against a

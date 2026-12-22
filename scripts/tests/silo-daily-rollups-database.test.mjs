@@ -40,6 +40,99 @@ const ROLLUPS = readFileSync('supabase/migrations/20261204214500_silo_daily_sale
 const REPORTS = readFileSync('supabase/migrations/20261204215000_silo_reports_on_daily_rollups.sql', 'utf8');
 const VERIFY = readFileSync('supabase/verify_v2_schema.sql', 'utf8');
 
+// 20261222001500 turned these rebuilds from "delete everything and re-aggregate
+// all of history, on every sync" into "rebuild the keys whose source moved".
+// ROLLUPS_MUTATION rewrites it before it is applied, so that undoing a bound is
+// proved to fail a check here:
+//
+//   ROLLUPS_MUTATION=nowatermark   never record how far a run read, so every run
+//                                  rebuilds from scratch again
+//   ROLLUPS_MUTATION=noemptyguard  trust the watermark over an empty table, so a
+//                                  truncate leaves the rollup permanently partial
+//   ROLLUPS_MUTATION=nolag         no overlap window, so a row committed during a
+//                                  run is never folded in
+//   ROLLUPS_MUTATION=unboundlines  the order-lines aggregate unbounded again --
+//                                  3.2M rows read to add one day
+//   ROLLUPS_MUTATION=ordersbyage   orders keyed by "processed in the last 45
+//                                  days" instead of by what changed, which is
+//                                  the bug the suite caught in the first draft
+//   ROLLUPS_MUTATION=globalempty   the empty-rollup guard back to one global
+//                                  test, so one company's repair is ignored
+//   ROLLUPS_MUTATION=notitleguard  a retitled SKU no longer forces a full copy,
+//                                  so old days keep the old product title
+//   ROLLUPS_MUTATION=titlebytimestamp  the guard asks whether a title SOURCE was
+//                                  touched rather than whether a TITLE changed --
+//                                  true on every sync, so the copy is never
+//                                  incremental at all
+const ROLLUPS_MUT = process.env.ROLLUPS_MUTATION || '';
+const INCREMENTAL = (() => {
+  let sql = readFileSync('supabase/migrations/20261222001500_incremental_silo_rollups.sql', 'utf8');
+  const must = (next, name) => {
+    if (next === sql) throw new Error(`ROLLUPS_MUTATION=${name} matched nothing; the migration it rewrites was reformatted`);
+    return next;
+  };
+  if (ROLLUPS_MUT === 'nowatermark') {
+    sql = must(sql.split(`  insert into public.silo_rollup_watermark (rollup, synced_through, rebuilt_at)
+  values ('silo_sales_day', v_cut, now()), ('silo_orders_day', v_cut, now())
+  on conflict (rollup) do update
+    set synced_through = excluded.synced_through, rebuilt_at = excluded.rebuilt_at;`).join(''), 'nowatermark');
+  }
+  if (ROLLUPS_MUT === 'noemptyguard') {
+    sql = must(sql.replace(`  if exists (
+    select 1 from public.entities e
+     where e.entity_type = 'company'
+       and exists (select 1 from public.sales_by_day s where s.company_entity_id = e.id)
+       and not exists (select 1 from public.silo_sales_day r where r.company_entity_id = e.id)
+  ) then v_sales_wm := null; end if;
+`, ''), 'noemptyguard');
+  }
+  if (ROLLUPS_MUT === 'nolag') {
+    sql = must(sql.split("constant interval := interval '6 hours'").join("constant interval := interval '0 minutes'"), 'nolag');
+  }
+  if (ROLLUPS_MUT === 'ordersbyage') {
+    sql = must(sql.replace(`     and (v_orders_wm is null
+          or o.synced_at is null
+          or (o.synced_at > v_orders_wm - v_lag and o.synced_at <= v_cut));`,
+      `     and (v_orders_wm is null
+          or o.shopify_processed_at >= v_cut - interval '45 days');`), 'ordersbyage');
+  }
+  if (ROLLUPS_MUT === 'globalempty') {
+    const from = sql.split('  if exists (\n    select 1 from public.entities e\n     where e.entity_type = \'company\'\n       and exists (select 1 from public.sales_by_day s where s.company_entity_id = e.id)\n       and not exists (select 1 from public.silo_sales_day r where r.company_entity_id = e.id)\n  ) then v_sales_wm := null; end if;');
+    if (from.length !== 2) throw new Error('ROLLUPS_MUTATION=globalempty matched nothing; the guard it rewrites was reformatted');
+    sql = from.join('  if not exists (select 1 from public.silo_sales_day) then v_sales_wm := null; end if;');
+  }
+  if (ROLLUPS_MUT === 'notitleguard') {
+    sql = must(sql.replace(`  if v_wm is not null and v_titles is distinct from (
+       select w.source_fingerprint from public.silo_rollup_watermark w
+        where w.rollup = 'silo_product_day') then
+    v_wm := null;
+  end if;
+`, ''), 'notitleguard');
+  }
+  // The guard as it was first written: "did a title SOURCE get touched", which
+  // the catalog stage makes true on every single sync.
+  if (ROLLUPS_MUT === 'titlebytimestamp') {
+    sql = must(sql.replace(`  if v_wm is not null and v_titles is distinct from (
+       select w.source_fingerprint from public.silo_rollup_watermark w
+        where w.rollup = 'silo_product_day') then`,
+      `  if v_wm is not null and (
+       exists (select 1 from public.products_master pm
+                where pm.updated_at > v_wm - v_lag and pm.updated_at <= v_cut)
+    or exists (select 1 from public.shopify_product_skus ps
+                where ps.last_seen_at > v_wm - v_lag and ps.last_seen_at <= v_cut
+                  and ps.product_title is not null)) then`), 'titlebytimestamp');
+  }
+  if (ROLLUPS_MUT === 'unboundlines') {
+    sql = must(sql.replace(`     where v_orders_wm is null
+        or exists (select 1 from scoped s
+                    where s.company_entity_id = l.company_entity_id
+                      and s.shop_domain       = l.shop_domain
+                      and s.order_id          = l.order_id)
+`, ''), 'unboundlines');
+  }
+  return sql;
+})();
+
 // The verify arm for these rollups, lifted verbatim out of verify_v2_schema.sql
 // so the test runs what the drift check runs rather than a paraphrase.
 const VERIFY_BLOCK = (() => {
@@ -80,14 +173,29 @@ create schema auth;
 create function auth.uid() returns uuid language sql stable as
   $$ select nullif(current_setting('test.user', true), '')::uuid $$;
 
-create table entities(id uuid primary key, entity_key text);
+create table entities(id uuid primary key, entity_key text, entity_type text default 'company');
 create table company_settings(company_entity_id uuid primary key, business_timezone text);
+-- The two title sources sales_by_product_title_daily_mv resolves through in
+-- production. Empty here: this suite's matview is the simplified one, and what
+-- the rollup migration needs from them is their CHANGE MARKERS.
+create table products_master(company_entity_id uuid, sku text, product_title text,
+  product_type text, updated_at timestamptz default now());
+create table shopify_product_skus(company_entity_id uuid, sku text, product_title text,
+  last_seen_at timestamptz default now());
 
 create function active_company_id() returns uuid language sql stable as
   $$ select nullif(current_setting('test.company', true), '')::uuid $$;
 
 -- The one definition of a company's calendar, fallback included, exactly as
 -- production layers them.
+create schema if not exists supabase_migrations;
+create table if not exists supabase_migrations.schema_migrations (version text primary key, name text);
+create table silo_cron_jobs (job_key text primary key, purpose text, schedule text,
+  command text, overdue_minutes integer);
+create function silo_cron_define(p_job_key text, p_purpose text, p_schedule text,
+  p_command text, p_overdue_minutes integer) returns void language sql as $$
+  insert into public.silo_cron_jobs values (p_job_key, p_purpose, p_schedule, p_command, p_overdue_minutes)
+    on conflict (job_key) do update set schedule = excluded.schedule, command = excluded.command $$;
 create function silo_company_timezone(p_company_entity_id uuid) returns text
   language sql stable security definer as $$
   select coalesce((select cs.business_timezone from company_settings cs
@@ -157,6 +265,7 @@ create table shopify_orders(
   source_name text, cancelled_at timestamptz, shopify_processed_at timestamptz,
   subtotal_price numeric, total_discounts numeric, total_tax numeric,
   total_shipping numeric, total_price numeric, line_item_count integer default 0,
+  synced_at timestamptz default now(),
   unique (shop_domain, order_id, company_entity_id));
 alter table shopify_orders enable row level security;
 create policy so_select on shopify_orders for select to authenticated
@@ -400,6 +509,7 @@ for (const r of PRE_ROLLUP_REPORTS) {
 // ---------------------------------------------------------------------------
 await db.exec(ROLLUPS);
 await db.exec(REPORTS);
+await db.exec(INCREMENTAL);
 
 await test('the rebuild is chained inside refresh_wow_sales_daily_mv()', async () => {
   const [{ def }] = await q(`select pg_get_functiondef(p.oid) def from pg_proc p
@@ -1343,5 +1453,194 @@ await test('the drift check names the break when the slicer loses security_invok
   await db.exec('rollback');
 });
 
+
+
+// ---------------------------------------------------------------------------
+// 20261222001500: the rebuilds are incremental, and still equal a full rebuild.
+// ---------------------------------------------------------------------------
+
+// Every rollup row, as one string, so "the incremental run and the full rebuild
+// agree" is one comparison rather than a per-column assertion that can drift.
+const rollupPrint = async () => (await q(`select
+  (select md5(coalesce(string_agg(x, '|' order by x), '')) from (
+     select company_entity_id::text || coalesce(location_tag,'~') || day_date::text || total_net_sales
+            || total_quantity_sold || sku_rows as x from silo_sales_day) a) as sales,
+  (select md5(coalesce(string_agg(x, '|' order by x), '')) from (
+     select company_entity_id::text || shop_domain || coalesce(source_name,'~') || day_date::text
+            || is_cancelled || orders || coalesce(units,0) || total_price as x
+       from silo_orders_day) b) as orders,
+  (select md5(coalesce(string_agg(x, '|' order by x), '')) from (
+     select company_entity_id::text || day_date::text || coalesce(location_tag,'~') || product_title
+            || units_sold || orders || net_sales as x from silo_product_day) c) as product`))[0];
+
+await test('applying the incremental migration twice changes nothing, and schedules the full rebuild', async () => {
+  await db.exec(INCREMENTAL);
+  const [{ n }] = await q(`select count(*)::int n from silo_cron_jobs where job_key = 'silo_rollups_full_rebuild'`);
+  assert.equal(n, 1, 'the weekly full rebuild is what catches a deleted day; it must be scheduled');
+  const [{ c }] = await q(`select count(*)::int c from pg_proc p join pg_namespace s on s.oid = p.pronamespace
+    where s.nspname = 'public' and p.proname = 'refresh_silo_daily_rollups'`);
+  assert.equal(c, 1, 'exactly one signature: verify_v2_schema.sql probes the zero-argument one by name');
+});
+
+await test('an incremental run leaves the rollups exactly where a full rebuild would', async () => {
+  await asAdmin('select public.rebuild_silo_rollups_full()');
+  const full = await rollupPrint();
+
+  // A day nobody has rolled up yet, in both sources.
+  const day = '2026-03-20';
+  await asAdmin(`insert into sales_by_day(company_entity_id, location_tag, day_date, source,
+      total_quantity_sold, total_orders, total_gross_sales, total_discounts, total_refunds,
+      total_net_sales, total_sales, taxes, shipping, product_name, sku, product_type)
+    values($1, 'online', $2, 'shopify_api', 5, 1, 90, 0, 0, 90, 90, 0, 0, 'Incremental tee', 'sku-inc', 'tee')`, [CO_A, day]);
+  await order(CO_A, ONLINE, 'web', day, 9, { units: 3, subtotal: 70 });
+  await db.exec('refresh materialized view sales_by_product_title_daily_mv');
+
+  await asAdmin('select public.refresh_silo_daily_rollups()');
+  await asAdmin('select public.refresh_silo_product_day()');
+  const incremental = await rollupPrint();
+  assert.notEqual(incremental.sales, full.sales, 'the new day must actually have been folded in');
+
+  await asAdmin('select public.rebuild_silo_rollups_full()');
+  const rebuilt = await rollupPrint();
+  assert.deepEqual(incremental, rebuilt,
+    'an incremental run must leave byte-identical rollups to a rebuild from scratch');
+});
+
+await test('an untouched day is not rebuilt, which is the whole point', async () => {
+  // Every fixture row was stamped seconds ago, so without this they all fall
+  // inside the overlap window and nothing here would be "untouched".
+  // Older than the six-hour overlap window, or nothing here is "untouched".
+  await db.exec(`update sales_by_day set synced_at = now() - interval '12 hours';
+                 update shopify_orders set synced_at = now() - interval '12 hours';`);
+  await asAdmin('select public.rebuild_silo_rollups_full()');
+
+  // Vandalise a day whose source has not moved. An incremental run must leave it
+  // alone; only the full rebuild repairs it. This is the one assertion that
+  // proves work is actually being SKIPPED rather than merely repeated correctly.
+  const [{ day_date: quiet }] = await q(`select day_date from silo_sales_day
+    where company_entity_id = $1 order by day_date limit 1`, [CO_A]);
+  await asAdmin(`update silo_sales_day set total_net_sales = -1
+    where company_entity_id = $1 and day_date = $2`, [CO_A, quiet]);
+
+  await asAdmin('select public.refresh_silo_daily_rollups()');
+  const [{ net }] = await q(`select min(total_net_sales) net from silo_sales_day
+    where company_entity_id = $1 and day_date = $2`, [CO_A, quiet]);
+  assert.equal(Number(net), -1, 'an incremental run must not re-read a day whose source has not moved');
+
+  await asAdmin('select public.rebuild_silo_rollups_full()');
+  const [{ net: fixed }] = await q(`select min(total_net_sales) net from silo_sales_day
+    where company_entity_id = $1 and day_date = $2`, [CO_A, quiet]);
+  assert.notEqual(Number(fixed), -1, 'the weekly full rebuild must repair what the increment cannot see');
+});
+
+await test('a truncated rollup is rebuilt in full, whatever the watermark says', async () => {
+  await db.exec('truncate silo_sales_day');
+  await asAdmin('select public.refresh_silo_daily_rollups()');
+  const [{ n }] = await q('select count(*)::int n from silo_sales_day');
+  assert.ok(n > 1, `an empty rollup is never built, however recent the watermark: found ${n} rows`);
+});
+
+await test('a row committed while a run was reading is still folded in', async () => {
+  await asAdmin('select public.rebuild_silo_rollups_full()');
+  const day = '2026-03-21';
+  // synced_at BEFORE the watermark the rebuild just wrote: this is what a
+  // transaction that started before the run and committed after it looks like.
+  await asAdmin(`insert into sales_by_day(company_entity_id, location_tag, day_date, source,
+      total_quantity_sold, total_orders, total_gross_sales, total_discounts, total_refunds,
+      total_net_sales, total_sales, taxes, shipping, synced_at)
+    values($1, 'online', $2, 'shopify_api', 2, 1, 40, 0, 0, 40, 40, 0, 0, now() - interval '5 minutes')`,
+    [CO_A, day]);
+  await asAdmin('select public.refresh_silo_daily_rollups()');
+  const [{ n }] = await q(`select count(*)::int n from silo_sales_day where day_date = $1`, [day]);
+  assert.equal(n, 1, 'the overlap window is what stops a late commit being skipped for ever');
+});
+
+await test('the order-lines aggregate is bounded by the orders being rebuilt', async () => {
+  const [{ def }] = await q(`select pg_get_functiondef(p.oid) def from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public' and p.proname = 'refresh_silo_daily_rollups'`);
+  assert.match(def, /lines as materialized \([\s\S]*?exists \(select 1 from scoped s/,
+    'unbounded, this aggregates every order line in the database on every sync');
+});
+
+
+await test('one company\'s rollup being cleared rebuilds THAT company, not nothing', async () => {
+  await asAdmin('select public.rebuild_silo_rollups_full()');
+  await db.exec(`update sales_by_day set synced_at = now() - interval '12 hours';
+                 update shopify_orders set synced_at = now() - interval '12 hours';`);
+  await asAdmin('select public.rebuild_silo_rollups_full()');
+  // The repair a person actually performs in a multi-tenant database.
+  await asAdmin(`delete from silo_sales_day where company_entity_id = $1`, [CO_B]);
+
+  await asAdmin('select public.refresh_silo_daily_rollups()');
+  const [{ n }] = await q(`select count(*)::int n from silo_sales_day where company_entity_id = $1`, [CO_B]);
+  assert.ok(n > 0, 'a company with no rollup rows has never been built, whatever the watermark says');
+  const [{ a }] = await q(`select count(*)::int a from silo_sales_day where company_entity_id = $1`, [CO_A]);
+  assert.ok(a > 0, "and company A's rows must survive the repair");
+});
+
+await test('a retitled SKU forces the full product copy, not a day-scoped one', async () => {
+  await asAdmin('select public.rebuild_silo_rollups_full()');
+  await db.exec(`update sales_by_day set synced_at = now() - interval '12 hours'`);
+  await asAdmin('select public.refresh_silo_product_day()');
+  // Nothing has moved: an incremental run must leave a vandalised old day.
+  const [{ day_date: quiet }] = await q(`select day_date from silo_product_day
+    where company_entity_id = $1 order by day_date limit 1`, [CO_A]);
+  await asAdmin(`update silo_product_day set units_sold = -1
+    where company_entity_id = $1 and day_date = $2`, [CO_A, quiet]);
+  await asAdmin('select public.refresh_silo_product_day()');
+  const [{ u }] = await q(`select min(units_sold)::int u from silo_product_day
+    where company_entity_id = $1 and day_date = $2`, [CO_A, quiet]);
+  assert.equal(u, -1, 'with nothing moved, the copy must be day-scoped');
+
+  // A canonical title moving rewrites the matview for ALL of that product's
+  // history, so the copy has to be full or old days keep the old title.
+  await asAdmin(`insert into products_master(company_entity_id, sku, product_title, updated_at)
+    values($1, 'sku-1', 'Renamed tee', now())`, [CO_A]);
+  await asAdmin('select public.refresh_silo_product_day()');
+  const [{ u: fixed }] = await q(`select min(units_sold)::int u from silo_product_day
+    where company_entity_id = $1 and day_date = $2`, [CO_A, quiet]);
+  assert.notEqual(fixed, -1, 'a title source that moved must force the whole copy');
+});
+
+await test('the orders read is driven FROM the touched days, not filtered after them', async () => {
+  const [{ def }] = await q(`select pg_get_functiondef(p.oid) def from pg_proc p
+    join pg_namespace n on n.oid = p.pronamespace
+   where n.nspname = 'public' and p.proname = 'refresh_silo_daily_rollups'`);
+  assert.match(def, /from _silo_touched_orders d\s+join tz t/,
+    'the touched days must DRIVE the orders read; a materialized CTE above the filter is an optimisation fence, and every run then spools all 1.1M orders');
+  assert.doesNotMatch(def, /dated as materialized/,
+    'the fenced shape is the one that made this read the whole table anyway');
+});
+
+await test('service_role can run the repair the docs tell people to run', async () => {
+  const [{ ok }] = await q(`select has_function_privilege('service_role',
+    'public.rebuild_silo_rollups_full()', 'EXECUTE') ok`);
+  assert.equal(ok, true, '"run it by hand after a backfill" is an rpc call; without this it is permission denied');
+});
+
+
+await test('a title source merely restamped does NOT force the full copy', async () => {
+  // The catalog stage of every sync upserts every products_master row with
+  // `now`. A guard that reads those timestamps is true on every run, so the
+  // copy would never be incremental -- measured on production 2026-12-22:
+  // 10,081 of 30,081 rows restamped in six hours with no title changed.
+  await asAdmin('select public.rebuild_silo_rollups_full()');
+  await db.exec(`update sales_by_day set synced_at = now() - interval '12 hours'`);
+  await asAdmin('select public.refresh_silo_product_day()');
+  const [{ day_date: quiet }] = await q(`select day_date from silo_product_day
+    where company_entity_id = $1 order by day_date limit 1`, [CO_A]);
+  await asAdmin(`update silo_product_day set units_sold = -1
+    where company_entity_id = $1 and day_date = $2`, [CO_A, quiet]);
+
+  // Same titles, new timestamps: what a catalog sync does.
+  await asAdmin(`update products_master set updated_at = now()`);
+  await asAdmin(`update shopify_product_skus set last_seen_at = now()`);
+  await asAdmin('select public.refresh_silo_product_day()');
+
+  const [{ u }] = await q(`select min(units_sold)::int u from silo_product_day
+    where company_entity_id = $1 and day_date = $2`, [CO_A, quiet]);
+  assert.equal(u, -1, 'a restamped title source is not a changed title; the copy must stay day-scoped');
+});
 
 console.log(`\n${passed} checks passed`);
