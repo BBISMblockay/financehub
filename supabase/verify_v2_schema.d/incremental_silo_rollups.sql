@@ -35,6 +35,16 @@ select 'incremental silo rollups' as check_name,
             pg_get_functiondef(to_regprocedure('public.refresh_silo_product_day()'))), 0) > 0
       then 'BROKEN — the title guard is back on a timestamp; the catalog sync restamps every row every run, so the product copy is never incremental'
     when coalesce(position('pg_advisory_xact_lock' in
+            pg_get_functiondef(to_regprocedure('public.rebuild_silo_rollups_full()'))), 0) = 0
+      -- Both positions, or the comparison is against a 0 that means "absent".
+      or (coalesce(position('delete from public.silo_rollup_watermark' in
+            pg_get_functiondef(to_regprocedure('public.rebuild_silo_rollups_full()'))), 0) > 0
+        and coalesce(position('pg_advisory_xact_lock' in
+            pg_get_functiondef(to_regprocedure('public.rebuild_silo_rollups_full()'))), 0)
+          > coalesce(position('delete from public.silo_rollup_watermark' in
+            pg_get_functiondef(to_regprocedure('public.rebuild_silo_rollups_full()'))), 0))
+      then 'MISSING — run 20261222013000; the weekly rebuild locks in the opposite order to an incremental run and the two deadlock'
+    when coalesce(position('pg_advisory_xact_lock' in
             pg_get_functiondef(to_regprocedure('public.refresh_silo_daily_rollups()'))), 0) = 0
       then 'BROKEN — two rebuilds can run together again, and the one that loses fails its sync on the rollup''s unique key'
     when coalesce(position('join _silo_touched_sales t' in
