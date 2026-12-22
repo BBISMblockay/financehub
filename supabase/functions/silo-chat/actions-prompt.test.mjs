@@ -327,6 +327,9 @@ test('Beacon gets every skill the person may use, saying where each is done', ()
   assert.match(out, /^Purchasing \| on \/v2\/po-builder\.html: Delete a draft PO; Change PO lines$/m, 'one page named once');
   assert.match(out, /Never say SILO cannot/);
   assert.equal(buildOperationsSection([]), '', 'no catalog, no section');
+  const none = buildOperationsSection([{ suite: 'GL', label: 'Post a journal to QuickBooks', allowed: false }]);
+  assert.match(none, /not open to this person in this workspace/, 'someone with no skill at all is told too');
+  assert.doesNotMatch(none, /Post a journal/);
 });
 
 test('reviewed field rows are always done here, whatever the catalog release state', () => {
