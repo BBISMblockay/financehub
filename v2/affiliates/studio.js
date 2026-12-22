@@ -844,10 +844,11 @@ async function loadProgramData() {
     batches: by('affiliate_outreach_batches').order('created_at', { ascending: false }).limit(50),
     codes: by('affiliate_codes').order('starts_on', { ascending: false }),
     // Each code's Shopify store rows (20261204010000): a program can sell
-    // through several stores, and a discount belongs to one store. Fail-soft
-    // like seeding -- before the migration there is no table, and every code
-    // then reads as the one store it has always been in.
-    codeShops: by('affiliate_code_shops'),
+    // through several stores, and a discount belongs to one store. Company-wide
+    // even on one program: the rows name a code, never a program, so by()
+    // would filter on a column that is not there and every read would be a 400.
+    // codeStores() picks each code's own rows.
+    codeShops: loadCodeShops(),
     links: by('affiliate_links').order('starts_on', { ascending: false }),
     attributions: by('affiliate_attributions').order('order_day', { ascending: false }).limit(300),
     performance: by('affiliate_performance_v'),
@@ -920,9 +921,9 @@ async function loadProgramData() {
     d[keys[i]] = r.data ?? (keys[i] === 'health' ? null : []);
     if (r.error && keys[i] === 'seeds') { d.seeds = null; return; }
     if (r.error && keys[i] === 'content') { d.content = null; return; }
-    // Before 20261204010000 there is no per-store table: no rows is the right
-    // answer, and a code reads as being in its program's one store.
-    if (r.error && keys[i] === 'codeShops') { d.codeShops = []; return; }
+    // Not read is not "in no store": an empty list would say every code is
+    // missing from every store and offer to add it. Null claims nothing.
+    if (r.error && keys[i] === 'codeShops') { d.codeShops = null; return; }
     // Before 20261203080000 there is no auto-pay log. An empty list is the
     // right answer then, and Money leaves the card out.
     if (r.error && keys[i] === 'autopayRuns') { d.autopayRuns = []; return; }
@@ -1119,6 +1120,19 @@ async function loadSuppressions() {
       return error ? null : (data || []);
     } catch (_) { return null; }
   });
+}
+
+// Paged, because a list cut off at one page reads as codes missing from a store.
+async function loadCodeShops() {
+  const data = await pagedCollect(async (i) => {
+    try {
+      const { data: rows, error } = await db.from('affiliate_code_shops').select('*').eq('company_entity_id', CO)
+        .order('id', { ascending: true })
+        .range(i * OV_PAGE_SIZE, i * OV_PAGE_SIZE + OV_PAGE_SIZE - 1);
+      return error ? null : (rows || []);
+    } catch (_) { return null; }
+  });
+  return data ? { data, error: null } : { data: null, error: { message: 'affiliate_code_shops could not be read' } };
 }
 
 // Every prospect the company has, newest first, in pages with id breaking
