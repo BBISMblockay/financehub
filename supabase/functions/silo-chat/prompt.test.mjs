@@ -24,7 +24,7 @@ import { dirname, join } from 'node:path';
 import {
   CORE_BEFORE_SCHEMA, CORE_AFTER_SCHEMA, MARKETING_GUIDANCE, SEO_GUIDANCE,
   PRODUCT_CONCEPT_GUIDANCE, CONCEPT_MODE_HINT, GUIDANCE_ORDER, RECENT_USER_TURNS,
-  buildSystemPrompt, buildSystemBlocks, CORE_PROMPT, selectGuidance, recentConversationText,
+  buildSystemPrompt, buildSystemBlocks, CORE_PROMPT, selectGuidance, recentConversationText, todayLine,
 } from './prompt-lib.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -1144,6 +1144,23 @@ test('broad paid-performance questions bring SILO order-side attribution into sc
   has(text, 'Never add the same order across four windows', 'deduplication rule');
   has(text, 'code-only redemptions do not prove an observed path', 'journey evidence');
   has(text, 'do not label today complete', 'complete-day window');
+});
+
+test("today and yesterday are the business's days, not UTC's", () => {
+  // 00:56 UTC on 22 Dec is 16:56 on 21 Dec in Los Angeles: the UTC date is a
+  // day ahead, which is how "yesterday" was named as the 21st for the 20th.
+  const at = new Date('2026-12-22T00:56:10Z');
+  const line = todayLine(at, 'America/Los_Angeles');
+  has(line, 'Monday, December 21, 2026 (2026-12-21)', 'today in the business zone');
+  has(line, 'yesterday was Sunday, December 20, 2026 (2026-12-20)', 'yesterday named');
+  has(line, 'America/Los_Angeles', 'the zone is said');
+  assert(!line.includes('2026-12-22'), 'the UTC date never appears');
+  const text = buildSystemPrompt({ now: at, businessTimeZone: 'America/Los_Angeles' });
+  has(text, 'yesterday was Sunday, December 20, 2026', 'the prompt carries it');
+  has(todayLine(at, ''), '(2026-12-22, UTC)', 'no zone: UTC, said as UTC');
+  has(todayLine(at, 'Not/AZone'), '(2026-12-22, UTC)', 'an unknown zone falls back');
+  has(todayLine(new Date('2026-03-08T10:30:00Z'), 'America/Los_Angeles'), 'yesterday was Saturday, March 7, 2026', 'across a DST change');
+  assert(/rpc\('silo_business_timezone'\)/.test(SRC) && /businessTimeZone,/.test(SRC), 'the handler passes the zone');
 });
 
 console.log(`\n${run - failures}/${run} passed`);

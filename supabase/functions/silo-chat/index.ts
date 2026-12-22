@@ -2208,7 +2208,15 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // list on the next line is decided by conceptsEnabled (authorization) and
     // nothing else, so no wording of a question can make a write available.
     const guidance = selectGuidance({ history, conceptsEnabled, workflow: activeWorkflow });
+    // The business's own day for the date line (see todayLine). A failed
+    // read falls back to a UTC date that says it is UTC.
+    let businessTimeZone = '';
+    try {
+      const { data: tzData } = await callerClient.rpc('silo_business_timezone');
+      if (typeof tzData === 'string') businessTimeZone = tzData;
+    } catch (_) { /* the UTC line stands */ }
     const systemPrompt = buildSystemBlocks({
+      businessTimeZone,
       notes: (notes ?? []) as Note[],
       // The map in its two halves: the ranked cards belong to THIS question,
       // the index belongs to the workspace and is cached rather than rewritten
