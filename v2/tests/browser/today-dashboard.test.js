@@ -33,6 +33,14 @@ const R = createReporter('today-dashboard');
 
 const MUT = process.env.TODAY_DASHBOARD_MUTATION || '';
 const MUTATIONS = {
+  // The receipt prints the outside address again beside its link.
+  twiceurl: ['/today-canvas.js', "    if (outcome.externalUrl && said.indexOf(outcome.externalUrl) !== -1) {", "    if (false) {"],
+  // The rows under an answer stay as read before the press.
+  stalerows: ['/today-canvas.js', "          try { a.rows = await runAny(a.pictureSql);", "          try { void 0;"],
+  // A follow-up replaces the board with no way back.
+  noprior: ['/today-canvas.js', "    if (S.preview && a.prior && a.prior.phase === 'done') {", "    if (false) {"],
+  // The Workflows icon has no size again.
+  blankflows: ['/today-canvas.css', ".tc-preview-beacon .tc-workflows-ico { width: 20px; height: 20px; }", ".tc-preview-beacon .tc-workflows-ico { width: 0; height: 0; }"],
   // The single last statement kept instead of the tile set.
   keeplast: ['/today-canvas.js', "      queries_run: date.plan ? date.plan.queries : (tileSql || [sql]),", "      queries_run: date.plan ? date.plan.queries : [sql],"],
   // Tiles trusted as sent, without checking they ran in this answer.
@@ -315,6 +323,23 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
     R.eq(sch.length, 1, 'one schedule');
     R.eq(sch[0].report_id, 'fixture-inserted-id', 'on the same report');
     R.eq(JSON.stringify(sch[0].query_indices), JSON.stringify([0, 1, 2, 3, 4]), 'Monday mails every tile');
+
+    R.test('the header Workflows control is a visible icon', async () => {});
+    R.ok('it has a size and a drawn icon', await page.evaluate(() => {
+      const b = document.querySelector('header .tc-workflows-open');
+      const i = b && b.querySelector('svg.tc-workflows-ico');
+      const r = i && i.getBoundingClientRect();
+      return !!r && r.width >= 16 && r.height >= 16;
+    }));
+
+    R.test('a follow-up from the board keeps the board one press away', async () => {});
+    const boardAsk = await page.evaluate(() => document.querySelector('[data-ask="done"]').textContent.slice(0, 400));
+    await press(page, '[data-board-next]');
+    await until(page, () => !!document.querySelector('[data-ask="done"] [data-ask-prior]'));
+    R.has(await text(page, '[data-ask-prior]'), 'Business this week', 'named by the board it came from');
+    await press(page, '[data-ask-prior]');
+    await until(page, () => !!document.querySelector('[data-ask="done"] [data-canvas-tiles]') && !document.querySelector('[data-ask-prior]'));
+    R.eq(await page.evaluate(() => document.querySelector('[data-ask="done"]').textContent.slice(0, 400)), boardAsk, 'the same board, as it was');
     await page.close();
 
     // ── 5: a kept dashboard on the next visit ──────────────────────────
@@ -353,6 +378,44 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
     const pr = await inserts(plain, 'silo_chat_saved_reports');
     R.eq(JSON.stringify(pr[0].queries_run), JSON.stringify([PROBE_ANSWER.queries_run[0]]), 'kept: the measure, not the probe or the schema look-up');
     await plain.close();
+
+    // ── 7: a card that changed a record re-reads the rows under it ─────
+    R.test('after an approved change, the rows under the answer show the new state', async () => {});
+    const ACT = '0641e09c-9943-4d2e-9870-b119f87ec8cf';
+    const cardRpc = Object.assign({}, RPC, { chat_run_readonly_query: (args) => (String((args && args.query) || '').includes('POSTATE')
+      ? [{ po_name: 'BANK-PO-104', status: (typeof window !== 'undefined' && window.__poShipped) ? 'Shipped' : 'Confirmed' }] : ANSWERS(args)) });
+    const moved = await suite.open('/v2/today.html?canvas=beacon', BASE(), { cachedCompany: CO, ready: READY, rpc: cardRpc, edge: {
+      'silo-chat': { body: { answer: 'A card to move BANK-PO-104 to Shipped is waiting for your approval.',
+        queries_run: ['select po_name, status from po_headers where POSTATE'], successful_query_indices: [0],
+        proposed_actions: [{ id: ACT, kind: 'record_write', title: 'Move it to Shipped: BANK-PO-104' }] } },
+      'silo-action-run': { body: { ok: true, status: 'done', outcome: 'ok', action_id: ACT, records: 1, changed_records: 1,
+        per_record: [{ record: 'BANK-PO-104', value: 'Shipped', changed: true }] } } } });
+    await askIt(moved, 'move BANK-PO-104 to Shipped');
+    await until(moved, () => /Confirmed/.test((document.querySelector('[data-ask="done"]') || {}).textContent || '') && !!document.querySelector('[data-ask] [data-primary]'));
+    await moved.evaluate(() => { window.__poShipped = true; });
+    await press(moved, '[data-ask] [data-primary]');
+    await until(moved, () => /when the action ran/.test(document.querySelector('[data-ask="done"]').textContent));
+    await until(moved, () => [...document.querySelectorAll('[data-ask="done"] td')].some((td) => td.textContent.trim() === 'Shipped'), null, 4000).catch(() => {});
+    const cells = await moved.$$eval('[data-ask="done"] td', (es) => es.map((e) => e.textContent.trim()));
+    R.ok('the row now reads Shipped, not Confirmed', cells.includes('Shipped') && !cells.includes('Confirmed'), JSON.stringify(cells));
+    await moved.close();
+
+    R.test('an outside result is linked once, not printed again beside its link', async () => {});
+    const ACT2 = '1741e09c-9943-4d2e-9870-b119f87ec8cf';
+    const URLX = 'https://linear.app/acme/issue/SIL-9/po-missing-date';
+    const ext = await suite.open('/v2/today.html?canvas=beacon', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC, edge: {
+      'silo-chat': { body: { answer: 'A card to create the issue in Linear is waiting for your approval.', queries_run: [], successful_query_indices: [],
+        proposed_actions: [{ id: ACT2, kind: 'call_connected_tool', title: 'Save issue', via: 'Linear' }] } },
+      'silo-action-run': { body: { ok: true, status: 'done', action_id: ACT2, message: 'Linear did it: ' + URLX + '.', external_url: URLX } } } });
+    await askIt(ext, 'make a linear issue for it');
+    await until(ext, () => !!document.querySelector('[data-ask] [data-primary]'));
+    await press(ext, '[data-ask] [data-primary]');
+    await until(ext, () => !!document.querySelector('[data-ask] .tc-result-link'));
+    const receipt = await ext.$eval('[data-ask] .tc-result-link', (a) => ({ row: a.parentNode.textContent, text: a.textContent, href: a.href }));
+    R.eq(receipt.href, URLX, 'the link goes to the result');
+    R.eq(receipt.text, 'Open in linear.app', 'named by where it opens');
+    R.ok('the address is not printed again on the receipt line', receipt.row.split(URLX).length === 1, receipt.row);
+    await ext.close();
   } catch (e) {
     R.ok('suite ran without throwing', false, String(e && e.stack || e));
   } finally {

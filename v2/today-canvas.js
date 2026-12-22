@@ -3737,6 +3737,10 @@
     a.revisingEditor = revision ? S.activeArtifact : null;
     a.artifactDraftId = (revision && revision.draftId) || null;
     a.previous = S.askLog.slice(S.preview ? 2 - BEACON_HISTORY_MESSAGES : -ASK_TURNS);
+    // The answer this one follows from, so it can be gone back to (one step;
+    // it keeps its own prior, so the chain walks back as far as it goes).
+    a.prior = S.preview && !revision && !d && S.mode === 'ask' && S.ask && S.ask.phase === 'done' ? S.ask : null;
+    for (var depth = 0, p = a.prior; p; p = p.prior, depth++) if (depth >= 5) { p.prior = null; break; }
     S.ask = a;
     if (d) { d.ask = a; d.narrow = null; render(); }
     else go('ask', null);
@@ -3815,6 +3819,7 @@
       ? { title: res.tiles.title, tiles: res.tiles.tiles.map(function (t) { return { tile: t }; }), next: res.tiles.next || [] } : null;
     // A pick is the answer: the look-up behind it is never drawn or kept.
     var sql = a.tiles || res.choice ? null : ASK().pictureQuery(res);
+    a.pictureSql = sql;
     // The completed answer is ready now. A separate, permission-checked read
     // for its chart should never keep Beacon on the loading screen.
     var progressive = !!(S.preview && (sql || a.tiles));
@@ -4234,7 +4239,18 @@
     var A = ASK();
     var box = el('div', 'tc-focus-ask');
     box.setAttribute('data-ask', a.phase);
-    box.appendChild(back());
+    // A follow-up keeps the answer it came from one press away, drawn as it
+    // was (its board, its rows), never asked again.
+    if (S.preview && a.prior && a.prior.phase === 'done') {
+      var nav = el('div', 'tc-row tc-ask-nav');
+      nav.appendChild(back());
+      var up = el('button', 'tc-back', '← ' + String((a.prior.res && a.prior.res.tiles && a.prior.res.tiles.title) || a.prior.q).slice(0, 60));
+      up.type = 'button';
+      up.setAttribute('data-ask-prior', '');
+      up.addEventListener('click', function () { S.ask = a.prior; go('ask', null); });
+      nav.appendChild(up);
+      box.appendChild(nav);
+    } else box.appendChild(back());
     if (S.preview && a.previous && a.previous.length) {
       var thread = beaconTranscript(a.previous, A);
       if (thread.children.length) box.appendChild(thread);
@@ -4500,9 +4516,16 @@
     } catch (e) { return null; }
   }
   function appendBeaconReceipt(host, outcome, className, prefix, suffix) {
-    var row = el('div', className, (prefix || '') + (outcome.message || 'Confirmed.') + (suffix || ''));
+    var said = outcome.message || 'Confirmed.';
+    // The link is drawn once, as a link: not again as text beside it.
+    if (outcome.externalUrl && said.indexOf(outcome.externalUrl) !== -1) {
+      said = said.split(outcome.externalUrl).join('').replace(/[\s:]+\.?\s*$/, '').trim() + '.';
+    }
+    var row = el('div', className, (prefix || '') + said + (suffix || ''));
     if (outcome.externalUrl) {
-      var link = el('a', 'tc-result-link', 'Open confirmed external result');
+      var site = '';
+      try { site = new URL(outcome.externalUrl).hostname.replace(/^www\./, ''); } catch (e) { site = ''; }
+      var link = el('a', 'tc-result-link', site ? 'Open in ' + site : 'Open the result');
       link.href = outcome.externalUrl; link.target = '_blank'; link.rel = 'noopener noreferrer';
       row.appendChild(link);
     }
@@ -4586,6 +4609,13 @@
         if (!scoped) return unusableBeaconApprovalScope(approvalScope, a.acts[k]);
         a.acts[k] = beaconCardOutcome(act, r);
         reconcileBeaconCard(a, act, a.acts[k]);
+        // The rows under the answer were read before the press: read them
+        // again, so a record the action just changed shows its new state.
+        if ((a.acts[k].state === 'done' || a.acts[k].state === 'partial') && a.pictureSql && S.ask === a) {
+          render();
+          try { a.rows = await runAny(a.pictureSql); a.plan = ASK().plan(a.rows, S.preview); a.rowsError = null; }
+          catch (e) { /* the earlier rows stay; the receipt above says what changed */ }
+        }
       } else {
         if (!r.ok) throw new Error((r.out && (r.out.message || r.out.error)) || ('SILO answered ' + r.status));
         a.acts[k] = { state: 'done', message: r.out.message || null };

@@ -3563,7 +3563,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
                 proposed: false,
                 already_waiting: true,
                 card: waitingTitle,
-                next_step: `NO CARD WAS MADE. A different card for ${toolName} on ${label} is still waiting -- "${waitingTitle}" -- and SILO raises one at a time for the same tool. Do not call any tool. Tell them in one line that this one is waiting on their decision, and that settling it (its own button, or typing approve or cancel) lets the new one be raised. Never tell them to look anywhere outside this chat.`,
+                next_step: `NO CARD WAS MADE. A different card for ${toolName} on ${label} is still waiting -- "${waitingTitle}" -- and SILO raises one at a time for the same tool. Do not call any tool. Tell them in one line that this one is waiting on their decision, and that once it is settled (its own button, or typing approve or cancel) they can ask again for the next one. Nothing is raised on its own afterwards: never say the others will follow, come next or be raised after it. Never tell them to look anywhere outside this chat.`,
               });
               toolResults.push({ type: 'tool_result', tool_use_id: use.id, content: resultContent });
               continue;
