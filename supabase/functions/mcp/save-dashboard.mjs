@@ -13,6 +13,7 @@ import { SiloFieldSemantics, SiloMetrics, SiloDashboardLayouts } from './dashboa
 export const VISUALS = ['kpi', 'line', 'bar', 'combo', 'table', 'matrix', 'heatmap', 'donut', 'treemap', 'waterfall',
   'bubble', 'range', 'section', 'snapshot'];
 const FORMATS = ['currency', 'count', 'number', 'percent', 'fraction', 'date', 'category', 'link', 'image'];
+const NUMBER_FORMATS = new Set(['currency', 'count', 'number', 'percent', 'fraction']);
 const RECORDS = ['po', 'product', 'vendor', 'launch', 'bill'];
 const AGGREGATES = ['sum', 'avg', 'min', 'max', 'count', 'none', 'first', 'last'];
 const SORTS = ['desc', 'asc', 'x_asc', 'x_desc', 'none'];
@@ -417,7 +418,7 @@ const slug = (s) => String(s).toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(
  */
 function readQuery(kept, spec, fail) {
   const read = readSql(kept.sql);
-  const columns = (kept.columns || []).map((c) => ({ name: c.name, type: c.type }));
+  const columns = (kept.columns || []).map((c) => ({ name: c.name, type: c.type, ...(c.blank ? { blank: true } : {}) }));
   const label = text(spec.title) || 'Query';
   const say = (m) => fail(`Query "${label}": ${m}`);
   const meta = {};
@@ -441,6 +442,8 @@ function readQuery(kept, spec, fail) {
     const m = { source: 'report' };
     if (g.format !== undefined) {
       if (!FORMATS.includes(g.format)) say(`the format of ${name} must be one of ${FORMATS.join(', ')}.`); else m.semantic = g.format;
+      // Nothing in it yet, so what it is said to be is all there is to go on.
+      if (c.blank && NUMBER_FORMATS.has(g.format)) c.type = 'number';
     }
     if (text(g.label)) m.label = text(g.label).slice(0, 80);
     if (g.record !== undefined) {
@@ -467,7 +470,8 @@ function readQuery(kept, spec, fail) {
   }
   for (const [key, d] of Object.entries(defs)) {
     const r = SiloMetrics.checkFormula(d.formula, { key, columns, measures: defs, semantics: semantics(), inputs });
-    if (r.error) say(`the measure ${d.label} does not work: ${r.error}.`);
+    const blank = r.error ? columns.filter((c) => c.blank && c.type !== 'number' && r.error.includes(c.name)).map((c) => c.name) : [];
+    if (r.error) say(`the measure ${d.label} does not work: ${r.error}.${blank.length ? ` ${blank.join(', ')} was blank in every row. If it is a number, give it a format in columns.` : ''}`);
     meta[key] = d;
     d.adds = !r.error && r.addsUp;
   }
@@ -526,7 +530,7 @@ function configFor(tile, q, say) {
     if (name === undefined || name === null || name === '') return undefined;
     const c = q.find(name);
     if (!c) { say(`${what}: no column ${name}. ${returns}.`); return undefined; }
-    if (want === 'number' && !q.numbers().includes(c.name)) { say(`${what}: ${c.name} is not a number.`); return undefined; }
+    if (want === 'number' && !q.numbers().includes(c.name)) { say(`${what}: ${c.name} ${c.blank ? 'was blank in every row, so SILO cannot tell it is a number. Give it a format in columns, such as currency or count' : 'is not a number'}.`); return undefined; }
     if (want === 'dim' && !q.dims().includes(c.name)) { say(`${what}: ${c.name} is a ${c.type === 'number' ? 'number, so it cannot be grouped by. Cast it to text if it is a label' : c.type}.`); return undefined; }
     return c.name;
   };
@@ -651,8 +655,11 @@ function configFor(tile, q, say) {
   return cfg;
 }
 
-/** Where everything goes: the AI's own positions, or one of SILO's layouts. */
-function place(tiles, layout, say) {
+/**
+ * Where everything goes: the AI's own positions, or one of SILO's layouts.
+ * `widths` is how many columns each table draws.
+ */
+function place(tiles, layout, widths, say) {
   const own = tiles.filter((t) => t.position && typeof t.position === 'object');
   if (own.length === tiles.length && tiles.length) {
     return tiles.map((t) => {
@@ -664,7 +671,7 @@ function place(tiles, layout, say) {
     });
   }
   if (own.length) say(null, `${plural(own.length, 'tile')} of ${tiles.length} ${own.length === 1 ? 'has' : 'have'} a position. Place every tile, or none and choose a layout.`);
-  const widgets = tiles.map((t, i) => ({ id: i, visual_type: t.type === 'snapshot' ? 'answer' : t.type, visual_config: t.split ? { split: t.split } : {}, sort_order: i, layout: { x: 0, y: i } }));
+  const widgets = tiles.map((t, i) => ({ id: i, visual_type: t.type === 'snapshot' ? 'answer' : t.type, visual_config: t.split ? { split: t.split } : {}, column_count: widths[i], sort_order: i, layout: { x: 0, y: i } }));
   const at = SiloDashboardLayouts.arrange(widgets, new Map(), layout);
   return tiles.map((t, i) => at.get(String(i)));
 }
@@ -771,22 +778,25 @@ export function buildDashboard(args, kept, again = false) {
   const state = Object.fromEntries(Object.entries(opening).filter(([k, v]) => ordered.some(({ q }) => (q.kept.parameters || []).some((p) => p.key === k && String(p.default) !== v))));
 
   const tiles = list(args.tiles);
-  const at = place(tiles, args.layout || 'lead', (t, m) => fail(t ? `Tile "${text(t.title)}": ${m}` : m));
+  const widths = [];
   const arranged = tiles.some((t) => t.position) ? 'custom' : args.layout || 'lead';
   const used = new Set();
-  const out = tiles.map((t, i) => {
+  const drawn = tiles.map((t, i) => {
     const say = (m) => fail(`Tile ${i + 1} "${text(t.title)}": ${m}`);
-    const base = { title: text(t.title), layout: at[i] };
-    if (t.type === 'section') return { ...base, report: null, visual_type: 'section', visual_config: { arranged, ...(text(t.note) ? { note: text(t.note).slice(0, 500) } : {}) } };
+    if (t.type === 'section') return { report: null, visual_type: 'section', visual_config: { arranged, ...(text(t.note) ? { note: text(t.note).slice(0, 500) } : {}) } };
     if (t.type === 'snapshot') {
       reports.push({ title: text(t.title), answer: t.text.trim() });
-      return { ...base, report: reports.length - 1, visual_type: 'answer', visual_config: { arranged, basis: { snapshot: today } } };
+      return { report: reports.length - 1, visual_type: 'answer', visual_config: { arranged, basis: { snapshot: today } } };
     }
     const found = queries.get(text(t.query_id).toLowerCase());
     if (!found) return null;
     used.add(found.index);
-    return { ...base, report: found.index, visual_type: t.type, visual_config: { arranged, ...configFor(t, found.q, say) } };
+    const cfg = configFor(t, found.q, say);
+    if (t.type === 'table') widths[i] = (cfg.columns || found.q.columns).length;
+    return { report: found.index, visual_type: t.type, visual_config: { arranged, ...cfg } };
   });
+  const at = place(tiles, args.layout || 'lead', widths, (t, m) => fail(t ? `Tile "${text(t.title)}": ${m}` : m));
+  const out = drawn.map((d, i) => d && { title: text(tiles[i].title), layout: at[i], ...d });
   for (const { q, index } of queries.values()) if (!used.has(index)) fail(`Query "${q.label}" is listed but no tile uses it.`);
   if (reports.length > 40) fail('A dashboard can hold 40 queries and snapshots.');
 
@@ -806,6 +816,11 @@ function suggest(tiles, queries, filters, opening) {
   const kpis = shown.filter((t) => t.type === 'kpi');
   const charts = shown.filter((t) => !['kpi', 'table'].includes(t.type));
   if (shown.length && !kpis.length) out.push('It has no headline numbers. Lead with two to four kpi tiles.');
+  // Per section, because a long board may lead each part with its own.
+  let most = 0;
+  let run = 0;
+  for (const t of tiles) { run = t.type === 'section' ? 0 : run + (t.type === 'kpi' ? 1 : 0); most = Math.max(most, run); }
+  if (most > 4) out.push(`${most} headline numbers together. Keep the two to four that matter most, and show the rest as a chart or as columns of the table.`);
   if (kpis.length && !kpis.some((t) => t.compare_to || t.compare_previous)) out.push('No headline number is compared with anything. Return the prior period or last year beside it and name it in compare_to.');
   if (shown.length > 1 && !charts.length) out.push('It is all tables. Show the trend as a line and what drives it as a bar, and keep the table for detail.');
   if (shown.length > 8 && !tiles.some((t) => t.type === 'section')) out.push(`${shown.length} tiles with no sections. Group them under two or three.`);
@@ -854,11 +869,11 @@ export const SAVE_TOOL = {
         },
       },
       tiles: {
-        type: 'array', description: 'In reading order. Up to 40, plus sections.',
+        type: 'array', description: 'In reading order: two to four kpi tiles, then mostly charts and tables. Up to 40, plus sections.',
         items: {
           type: 'object',
           properties: {
-            type: s('kpi one number; line over time; bar ranking; combo bars and a line; table detail; matrix and heatmap two labels; donut and treemap parts of a whole; waterfall steps; bubble two or three numbers per item; range from and to; section a heading; snapshot dated text.', { enum: VISUALS }),
+            type: s('kpi one number, two to four on a board; line over time; bar ranking; combo bars and a line; table detail; matrix and heatmap two labels; donut and treemap parts of a whole; waterfall steps; bubble two or three numbers per item; range from and to; section a heading; snapshot dated text.', { enum: VISUALS }),
             title: s('What it shows.'),
             query_id: s('One of queries. Not for section or snapshot.'),
             across: s('Label or date column along the axis. The slices of a donut, the boxes of a treemap.'),

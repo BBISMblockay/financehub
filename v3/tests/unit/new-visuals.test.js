@@ -46,6 +46,16 @@ function suite(g, test) {
     eq((html.match(/dw-rule--neg/g) || []).length, 2); has(html, 'dw-cell-bar');
   });
 
+  test('a table of many columns has a row to itself, and nothing moves past it', () => {
+    const t = (id, visual_type, more = {}) => ({ id, visual_type, sort_order: Number(id), visual_config: {}, ...more });
+    const cols = (n) => ({ visual_config: { columns: Array.from({ length: n }, (_, i) => `c${i}`) } });
+    const at = (list, kind) => { const m = g.SiloDashboardLayouts.arrange(list, new Map(), kind); return list.map((w) => { const b = m.get(w.id); return [b.x, b.y, b.w]; }); };
+    eq(at([t('1', 'bar'), t('2', 'table', cols(5))], 'lead'), [[0, 0, 5], [5, 0, 7]]);
+    eq(at([t('1', 'bar'), t('2', 'table', cols(6))], 'lead'), [[0, 0, 12], [0, 5, 12]]);
+    eq(at([t('1', 'table', { column_count: 9 }), t('2', 'bar'), t('3', 'bar')], 'lead'), [[0, 0, 12], [0, 5, 6], [6, 5, 6]]);
+    eq(at([t('1', 'bar'), t('2', 'bar'), t('3', 'table', cols(9)), t('4', 'bar'), t('5', 'bar')], 'grid').map((b) => b[2]), [6, 6, 12, 6, 6]);
+  });
+
   const widgets = ['A', 'B', 'S', 'C', 'D'].map((id, i) => ({ id, sort_order: i, visual_type: id === 'S' ? 'section' : 'bar', visual_config: {} }));
   const at = new Map(widgets.map((w, i) => [w.id, { x: 0, y: i * 4, w: 12, h: 4 }]));
   for (const kind of ['lead', 'grid', 'story']) {

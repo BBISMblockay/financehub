@@ -41,7 +41,7 @@ const ARGS = {
     { ...a, title: 'Ads with their tags', columns: { spend: { format: 'currency' }, credited: { format: 'currency' } }, typed_list: 'Tags' },
   ],
   tiles: [
-    { ...d, type: 'kpi', title: 'Net sales', values: ['net_sales'], compare_to: 'last_year', compare_label: 'last year', trend: true },
+    { ...d, type: 'kpi', title: 'Net sales', values: ['net_sales'], compare_to: 'last_year', compare_label: 'the same 24 days last year' },
     { ...d, type: 'kpi', title: 'Conversion', values: ['Conversion'] },
     { ...d, type: 'kpi', title: 'MER', values: ['MER'] },
     { ...p2, type: 'kpi', title: 'On order', values: ['cost'] },
@@ -58,7 +58,7 @@ const ARGS = {
     { ...a, type: 'bar', title: 'Credit by ad', across: 'ad', values: ['credited'], target: 'goal' },
     { ...a, type: 'treemap', title: 'Spend by tag', across: 'ad', group: 'tag', values: ['spend'] },
     { ...p2, type: 'range', title: 'Ordered and received', across: 'po_name', values: ['units', 'received'] },
-    { ...p2, type: 'table', title: 'What is late', columns: ['po_name', 'vendor', 'units', 'late_days'], sort_by: 'late_days', bars_in: ['units'], highlight: [{ column: 'late_days', when: 'gt', value: 7, as: 'bad' }] },
+    { ...p2, type: 'table', title: 'What is late', columns: ['po_name', 'vendor', 'units', 'received', 'cost', 'late_days'], sort_by: 'late_days', bars_in: ['units'], highlight: [{ column: 'late_days', when: 'gt', value: 7, as: 'bad' }] },
     { type: 'snapshot', title: 'What to act on', text: 'Chase **PO 4108**.' },
   ],
 };
@@ -117,6 +117,22 @@ const ARGS = {
     ok('a rate is pooled, not averaged', (await kpi('Conversion')).startsWith((100 * total('orders') / total('sessions')).toFixed(1)), await kpi('Conversion'));
     ok('a rate over two sources is too', Number(await kpi('MER')).toFixed(1) === (total('net_sales') / total('ad_spend')).toFixed(1), await kpi('MER'));
     ok('the headline says what it is against', (await page.textContent(at('Net sales'))).includes('last year'));
+
+    // At 1440 and at a narrow laptop, where names and comparisons run long.
+    for (const width of [1440, 1100]) {
+      await page.setViewportSize({ width, height: 1000 });
+      await page.waitForTimeout(300);
+      const cut = await page.evaluate(() => [...document.querySelectorAll('[data-reader-kind="kpi"]')].flatMap((t) => {
+        const head = t.querySelector('.dw-head').getBoundingClientRect();
+        const box = t.querySelector('.grid-stack-item-content').getBoundingClientRect();
+        return [...t.querySelectorAll('.dw-kpi-value, .dw-kpi-label, .dw-kpi-delta')].map((e) => [t.textContent.trim().slice(0, 20), e.className, e.getBoundingClientRect()])
+          .filter(([, , r]) => r.top < head.bottom - 1 || r.bottom > box.bottom + 1).map(([a, b]) => `${a} ${b}`);
+      }));
+      ok(`no headline number is cut off at ${width}`, cut.length === 0, cut);
+      ok(`a wide table has the whole row at ${width}`, await page.evaluate((s) => document.querySelector(s).offsetWidth > document.querySelector('#grid').clientWidth * 0.95, at('What is late')));
+    }
+    await page.setViewportSize({ width: 1440, height: 1000 });
+    ok('a headline is captioned with its column\'s label', /Net sales ·/.test(await page.textContent(`${at('Net sales')} .dw-kpi-label`)), await page.textContent(`${at('Net sales')} .dw-kpi-label`));
 
     const sub = (title) => page.textContent(`${at(title)} .dw-sub`);
     ok('typed dates are said on the tile', (await sub('What is late')).includes('Fixed: due after Nov 27'), await sub('What is late'));

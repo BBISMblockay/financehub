@@ -567,6 +567,13 @@
         + (beforeLayout ? '<button type="button" class="rb-segmented-btn" data-layout="undo">Undo</button>' : '');
     }
 
+    /** A table left on "every column" is as wide as its rows are. */
+    function withColumnCount(w) {
+      if (w.visual_type !== 'table') return w;
+      const row = (runtime.rowsFor(w.id) || [])[0];
+      return row ? Object.assign({}, w, { column_count: Object.keys(row).length }) : w;
+    }
+
     async function applyLayout(kind) {
       const widgets = runtime.getWidgets();
       if (!widgets.length) return;
@@ -579,7 +586,7 @@
         // The first press remembers where the person's own arrangement was;
         // trying a second layout still undoes to that.
         if (!beforeLayout) beforeLayout = { kind: runtime.arrangement(), geometry };
-        await runtime.applyArrangement(kind, window.SiloDashboardLayouts.arrange(widgets, geometry, kind));
+        await runtime.applyArrangement(kind, window.SiloDashboardLayouts.arrange(widgets.map(withColumnCount), geometry, kind));
       }
       markDirty();
       renderLayouts();

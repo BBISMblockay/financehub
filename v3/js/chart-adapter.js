@@ -2654,6 +2654,8 @@ to show here.</span>
         </div>`;
     }
 
+    // A report's own column label wins over the name-derived one, as in a table.
+    const labelOf = (name) => (cfg.labels && cfg.labels[name]) || columnLabel(name, semantics);
     const list = rows || [];
     const nums = list.map((r) => toNumber(r[field])).filter((n) => n !== null);
     const isMeasure = !!global.SiloMetrics && global.SiloMetrics.isMeasure(list, field);
@@ -2707,7 +2709,7 @@ to show here.</span>
         : { value: list.map((r) => toNumber(r[cfg.compare_field])).filter((n) => n !== null).reduce((a, b) => a + b, 0) };
       if (p2.value !== null && p2.value !== undefined) {
         prior = p2.value;
-        priorLabel = columnLabel(cfg.compare_field, semantics);
+        priorLabel = labelOf(cfg.compare_field);
       } else if (p2.refused) {
         compareRefusal = p2.note;
       }
@@ -2746,18 +2748,18 @@ to show here.</span>
               <span aria-hidden="true">${dir === 'up' ? '▲' : dir === 'down' ? '▼' : '▬'}</span>
               ${esc(magnitude)}
             </span>
-            <span class="dw-kpi-delta-note">${esc(dir === 'flat' ? 'unchanged vs' : `${dir} vs`)} ${esc(priorLabel)} (${esc(formatValue(prior, valueSemantic))})${esc(extra)}</span>
+            <span class="dw-kpi-delta-note" title="${esc(dir === 'flat' ? 'unchanged vs' : `${dir} vs`)} ${esc(priorLabel)} (${esc(formatValue(prior, valueSemantic))})${esc(extra)}">${esc(dir === 'flat' ? 'unchanged vs' : `${dir} vs`)} ${esc(priorLabel)} (${esc(formatValue(prior, valueSemantic))})${esc(extra)}</span>
           </div>`;
       } else if (ch && ch.ok) {
         delta = `<div class="dw-kpi-delta dw-kpi-delta--flat">
-            <span class="dw-kpi-delta-note">${esc(formatValue(ch.absolute, valueSemantic))} vs ${esc(priorLabel)} — no percentage, the prior value is zero</span>
+            <span class="dw-kpi-delta-note" title="${esc(formatValue(ch.absolute, valueSemantic))} vs ${esc(priorLabel)} — no percentage, the prior value is zero">${esc(formatValue(ch.absolute, valueSemantic))} vs ${esc(priorLabel)} — no percentage, the prior value is zero</span>
           </div>`;
       }
     } else if (compareRefusal) {
       // Say why there is no comparison rather than silently dropping it:
       // a card configured to compare and showing none reads as a bug.
       delta = `<div class="dw-kpi-delta dw-kpi-delta--none">
-          <span class="dw-kpi-delta-note">No comparison — ${esc(compareRefusal)}</span>
+          <span class="dw-kpi-delta-note" title="No comparison — ${esc(compareRefusal)}">No comparison — ${esc(compareRefusal)}</span>
         </div>`;
     }
 
@@ -2772,9 +2774,8 @@ to show here.</span>
     // wants $36.4M in a 3-column tile and $36,393,571 in a wide one.
     const shown = cfg.abbreviate ? compact(value, valueSemantic) : formatValue(value, valueSemantic);
     const method = rolled.method && rolled.method.startsWith('pooled') ? rolled.method : null;
-    const aggLabel = nums.length === 1 || isMeasure
-      ? columnLabel(field, semantics)
-      : `${method || agg} of ${columnLabel(field, semantics)} · ${nums.length} rows`;
+    const name = labelOf(field);
+    const aggLabel = nums.length === 1 || isMeasure ? name : `${method || agg} of ${name} · ${nums.length} rows`;
     // Label first, then the number, then the change, then the shape
     // behind it. The number used to lead with its own caption underneath,
     // which meant reading the tile bottom-up to find out what the figure
