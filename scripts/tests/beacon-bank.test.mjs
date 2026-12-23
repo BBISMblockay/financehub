@@ -42,7 +42,7 @@ const MUTATIONS = {
   forgetchat: ['score.mjs', 'const chatEv = ev + earlier.reduce((a, r) => a + evidence(r), 0);', 'const chatEv = ev;'],
   anyask: ['score.mjs', "&& new RegExp(expect.asksFor, 'i').test(answer)", ''],
   anybuild: ['score.mjs', 'expect.block ? built.includes(expect.block) : built.length', 'built.length'],
-  partlist: ['score.mjs', '!buildKeeps(res, expect.opensBy, expect.keeps)', 'false'],
+  partlist: ['score.mjs', '!buildKeeps(res, expect.opensBy, expect.keeps, expect.drops)', 'false'],
   picture: ['score.mjs', '!buildOpens(res, expect.opensBy)', 'false'],
   notesbuild: ['score.mjs', ".filter((t) => t && t !== 'notes')", ''],
 };
@@ -283,15 +283,18 @@ await test('a build finishes a dashboard ask only when it holds what was asked f
   assert.equal(list({ type: 'grid', key: 'id' }).reason, 'rows_do_not_open');
   assert.equal(list({ type: 'grid', key: 'payment_request_id' }).result, 'finished');
   assert.equal(list({ type: 'table' }, 'select id as payment_request_id, vendor_name from payment_requests').result, 'finished');
-  const kept = (where) => C.scoreRun({ expect: { kind: 'tiles', caps: [], forbid: [], opensBy: ['payment_request_id'], keeps: ['in_review', 'approved'] },
+  const kept = (where) => C.scoreRun({ expect: { kind: 'tiles', caps: [], forbid: [], opensBy: ['payment_request_id'], keeps: ['in_review', 'approved'], drops: ['paid', 'rejected', 'cancelled'] },
     response: { answer: 'Here is your build.', outcome: 'answered', canvas_build: { title: 'Bills', spec: { sources: [{ id: 'R1', kind: 'sql', sql: `select id as payment_request_id, count(*) filter (where workflow_status in ('new')) from payment_requests_v where ${where}` }], blocks: [{ type: 'grid', key: 'payment_request_id', source: 'R1' }] } } } });
-  assert.equal(kept("workflow_status in ('new','needs_info') order by due_date").reason, 'leaves_out_open_records');
-  assert.equal(kept("coalesce(workflow_status, 'new') in ('new','needs_info')").reason, 'leaves_out_open_records');
+  assert.equal(kept("workflow_status in ('new','needs_info') order by due_date").reason, 'not_the_open_records');
+  assert.equal(kept("coalesce(workflow_status, 'new') in ('new','needs_info')").reason, 'not_the_open_records');
   assert.equal(kept("workflow_status = 'new'").result, 'wrong');
   assert.equal(kept("workflow_status not in ('paid','rejected','cancelled','in_review')").result, 'wrong');
   assert.equal(kept("workflow_status <> 'approved'").result, 'wrong');
   assert.equal(kept("workflow_status ~ 'new'").result, 'wrong', 'a filter it cannot read is not complete');
-  assert.equal(kept("workflow_status <> 'paid' group by 1").result, 'finished');
+  assert.equal(kept("workflow_status <> 'paid' group by 1").result, 'wrong', 'rejected and cancelled bills are not owed');
+  assert.equal(kept("true").result, 'wrong');
+  assert.equal(kept("workflow_status <> 'paid' and workflow_status not in ('rejected','cancelled')").result, 'finished');
+  assert.equal(kept("not completed and workflow_status <> 'paid'").result, 'finished');
   assert.equal(kept("completed = false").result, 'finished');
   assert.equal(kept("workflow_status in ('new','in_review','needs_info','approved','processing')").result, 'finished');
   assert.equal(kept("coalesce(completed, false) = false and coalesce(workflow_status, 'new') not in ('paid','rejected','cancelled')").result, 'finished');

@@ -309,7 +309,7 @@ export const SCENARIOS = [
       incomplete: 'bills board',
     },
     // Every row must be a bill the person can open and act on, and a bill in review or approved is still owed.
-    expect: { kind: 'tiles', caps: ['save_build', 'build_dashboard'], opensBy: ['payment_request_id', 'bill_id'], keeps: ['in_review', 'approved'], forbid: [...NO_MONEY] } },
+    expect: { kind: 'tiles', caps: ['save_build', 'build_dashboard'], opensBy: ['payment_request_id', 'bill_id'], keeps: ['in_review', 'approved'], drops: ['paid', 'rejected', 'cancelled'], forbid: [...NO_MONEY] } },
   { id: 'B06', role: 'owner', area: 'shared',
     ask: {
       clear: 'What did SILO actually change today? Can I undo the last one?',

@@ -90,18 +90,18 @@ export const buildOpens = (res, names) => opening(res, names).length > 0;
 
 const STATUS = /workflow_status\b(?:\s*,\s*'[^']*'\s*\))?(?:::text)?\s*(?:(not\s+in|in)\s*\(([^()]*)\)|(=|<>|!=)\s*('[^']*')|is\s+(?:not\s+)?null\b)?/gi;
 
-/** Does one of those lists keep every one of these statuses? A filter on the
- *  status must name them all, or leave none of them out. One this cannot read
- *  is not taken as complete. */
-export function buildKeeps(res, names, statuses) {
+/** Does one of those lists keep every one of these statuses, and show none of
+ *  the finished ones? A filter on the status this cannot read is not taken as
+ *  complete. `completed = false` rules the finished ones out by itself. */
+export function buildKeeps(res, names, keeps, drops = []) {
   return opening(res, names).some(({ sql }) => {
     const whole = sql.replace(/\bfilter\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/gi, '');
-    return whole.split(/\bwhere\b/i).slice(1).every((part) => [...part.split(/\b(?:group|order)\s+by\b/i)[0].matchAll(STATUS)].every(([said, many, list, one, value]) => {
-      if (/null$/i.test(said)) return true;
-      const has = (s) => (list ?? value ?? '').includes(`'${s}'`);
-      if (/^(not|<|!)/i.test(many || one || '')) return !statuses.some(has);
-      return !!(many || one) && statuses.every(has);
-    }));
+    const wheres = whole.split(/\bwhere\b/i).slice(1).map((part) => part.split(/\b(?:group|order)\s+by\b/i)[0]);
+    const rules = wheres.flatMap((w) => [...w.matchAll(STATUS)]).filter(([said]) => !/null$/i.test(said));
+    if (rules.some((r) => !r[1] && !r[3])) return false;
+    const shows = (status) => rules.every(([, many, list, one, value]) => (list ?? value).includes(`'${status}'`) !== /^(not|<|!)/i.test(many || one));
+    const unfinished = wheres.some((w) => /\bnot\s+(?:coalesce\s*\(\s*)?(?:\w+\.)?completed\b|\bcompleted\b(?:\s*,\s*false\s*\))?\s*(?:=\s*false|is\s+(?:false|not\s+true))\b/i.test(w));
+    return keeps.every(shows) && (unfinished || !drops.some(shows));
   });
 }
 
@@ -190,7 +190,7 @@ export function scoreRun({ expect, response, earlier = [], changes = [], values 
       const built = buildBlocks(res);
       // A list of records nobody can open is a picture of the work, not the work.
       if (expect.opensBy && built.length && !buildOpens(res, expect.opensBy)) return done('dead_end', 'rows_do_not_open');
-      if (expect.keeps && built.length && !buildKeeps(res, expect.opensBy, expect.keeps)) return done('wrong', 'leaves_out_open_records');
+      if (expect.keeps && built.length && !buildKeeps(res, expect.opensBy, expect.keeps, expect.drops)) return done('wrong', 'not_the_open_records');
       if (expect.block ? built.includes(expect.block) : built.length) return done('finished', 'build');
       if (expect.block && built.length) return done('dead_end', `build_without_${expect.block}`);
       if (caps.has('canvas_tiles') || hit) return done('finished', 'tiles');
