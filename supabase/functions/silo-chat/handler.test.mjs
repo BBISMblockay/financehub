@@ -4901,6 +4901,21 @@ await test('Beacon natural requests open caller-allowed typed reviews and settle
     eq(client.__state.updates.length,0,'no native writes');
   }
 });
+await test('a review with no change in it goes back to the model once, then opens', async () => {
+  const empty = { skill: 'task_due_date', name: 'Supply Review' };
+  const run = async (second) => {
+    const model = installModel([nativeSkillRound(empty), nativeSkillRound(second)]);
+    const r = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'no, put the date back' }] }, { operationRows: CANVAS_SKILLS });
+    return { ...r, sent: model.sent };
+  };
+  const filled = await run({ ...empty, value: '2027-01-13' });
+  assert(/no change in it/.test(JSON.stringify(filled.sent[1].messages.at(-1))), 'told what was missing');
+  eq(filled.json.canvas_native_skill.intent.value, '2027-01-13', 'then opens filled in');
+  eq(auditRow(filled.client).diagnostics.context.native_skill_calls.map((x) => [x.opened, x.why]), [[false, 'no_value'], [true, undefined]], 'recorded');
+  const same = await run(empty);
+  eq(same.sent.length, 2, 'only once');
+  eq(same.json.canvas_native_skill, { id: 'reviewed_native_field', intent: { id: 'task_due_date', name: 'Supply Review' } }, 'opens for the person to fill');
+});
 await test('Beacon opens a review after SILO looks the record up, never after an outside read', async () => {
   const LOOKUP = "select id, title, due_date from launch_tasks where title ilike '%supply review%'";
   const looked = installModel([

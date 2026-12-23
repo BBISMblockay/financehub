@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {readFile} from 'node:fs/promises';
-import {BEACON_SKILL_TOOL,beaconSkillOffer,beaconFieldClarification,readBeaconSkillChoice, beaconSkillInputHelp, scrubInternalNames} from './beacon-skill-selection.mjs';
+import {BEACON_SKILL_TOOL,beaconSkillOffer,beaconFieldClarification,readBeaconSkillChoice, beaconSkillInputHelp, beaconSkillUnfilled, scrubInternalNames} from './beacon-skill-selection.mjs';
 const row=(extra={})=>({capability:'field_task_due_date',label:'Change a task due date',allowed:true,money:false,service_kind:'reviewed_field',press:'person',safeguards:[],...extra});
 const use=input=>({name:BEACON_SKILL_TOOL,input});
 // What does not fit a review is left out and named; the review still opens
@@ -214,4 +214,28 @@ test('internal ids never reach the answer',()=>{
  assert.equal(scrubInternalNames("I couldn't use `edit_task` here, and task_create wasn't run.",names),"I couldn't use edit task here, and task create wasn't run.");
  assert.equal(scrubInternalNames('Run sql edit, not edit_tasks or my_edit_task_x.',names),'Run sql edit, not edit_tasks or my_edit_task_x.','whole ids only');
  assert.equal(scrubInternalNames('plain words',['plain','words']),'plain words','single words never touched');
+});
+test('emptying a field is said by name, never read from a blank value',()=>{
+ const o=beaconSkillOffer([row({capability:'field_marketing_item_notes'}),row({capability:'edit_ad_idea',service_kind:'record_write',catalog_state:'canvas',label:'Edit an ad idea',
+  inputs:{'x-silo-record':true,'x-silo-modes':['edit','delete'],properties:{title:{type:'string'},hook:{type:'string'}},'x-target':{find_by:'title'}}})]);
+ const note={skill:'marketing_item_notes',name:'Weekend promo'};
+ assert.deepEqual(readBeaconSkillChoice(o,use({...note,clear:['value']}),'q'),{id:'reviewed_native_field',intent:{id:'marketing_item_notes',name:'Weekend promo',clear:true}});
+ assert.deepEqual(readBeaconSkillChoice(o,use({...note,value:''}),'q').intent,{id:'marketing_item_notes',name:'Weekend promo'},'a blank value is not a clear');
+ assert.deepEqual(readBeaconSkillChoice(o,use({...note,value:'New',clear:['value']}),'q').intent,{id:'marketing_item_notes',name:'Weekend promo',value:'New'},'a value wins');
+ const idea={skill:'edit_ad_idea',mode:'edit',name:'Bundle'};
+ assert.deepEqual(readBeaconSkillChoice(o,use({...idea,clear:['hook','made_up']}),'q').values.fields,{hook:''});
+ assert.deepEqual(readBeaconSkillChoice(o,use({...idea,fields:{hook:'x'},clear:['hook']}),'q').values.fields,{hook:'x'});
+ assert.deepEqual(readBeaconSkillChoice(o,use({...idea,mode:'delete',clear:['hook']}),'q').values.fields,{});
+});
+test('an edit with no change in it is sent back, unless the person only asked to open it',()=>{
+ const o=beaconSkillOffer([row({capability:'field_marketing_item_notes'}),row({capability:'field_task_complete'}),row({capability:'edit_ad_idea',service_kind:'record_write',catalog_state:'canvas',label:'Edit an ad idea',
+  inputs:{'x-silo-record':true,'x-silo-modes':['edit','delete'],properties:{title:{type:'string'}},'x-target':{find_by:'title'}}})]);
+ const back=(input,q='put it back')=>beaconSkillUnfilled(o,readBeaconSkillChoice(o,use(input),q),q);
+ assert.match(back({skill:'edit_ad_idea',mode:'edit',name:'Bundle'}),/fields .*earlier wording/);
+ assert.match(back({skill:'edit_ad_idea',name:'Bundle'}),/fields/,'edit is the default mode');
+ assert.match(back({skill:'marketing_item_notes',name:'Promo',value:''}),/clear with \["value"\]/);
+ for(const input of [{skill:'edit_ad_idea',mode:'edit',name:'Bundle',fields:{title:'New'}},{skill:'edit_ad_idea',mode:'delete',name:'Bundle'},
+  {skill:'marketing_item_notes',name:'Promo',value:'x'},{skill:'marketing_item_notes',name:'Promo',clear:['value']},{skill:'task_complete',name:'Count stock'}])
+  assert.equal(back(input),null,JSON.stringify(input));
+ assert.equal(back({skill:'edit_ad_idea',mode:'edit',name:'Bundle'},'open the edit for Bundle'),null);
 });

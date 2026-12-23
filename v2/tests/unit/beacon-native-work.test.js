@@ -149,4 +149,7 @@ test('server skill choices can open native review, never a URL or a write', () =
     intent: { id: 'task_due_date', recordId: 'client-picked-id' } }), null);
   assert.equal(W.fromServerSkill({ id: 'reviewed_native_field',
     intent: { id: 'unregistered_action' } }), null);
+  assert.equal(W.fromServerSkill({ id: 'reviewed_native_field', intent: { id: 'task_due_date', name: 'Review samples', clear: true } }).intent.clear, true);
+  for (const more of [{ clear: 'yes' }, { clear: true, value: '2027-01-12' }])
+    assert.equal(W.fromServerSkill({ id: 'reviewed_native_field', intent: { id: 'task_due_date', ...more } }), null, JSON.stringify(more));
 });
