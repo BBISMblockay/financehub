@@ -81,12 +81,20 @@ export function buildBlocks(res) {
 }
 
 /** Does a list on the build carry one of these columns, which is what its rows open by? */
-export function buildOpens(res, names) {
+const opening = (res, names) => {
   const { blocks = [], sources = [] } = res?.canvas_build?.spec || {};
-  return blocks.some((b) => {
-    if (b?.type === 'grid') return names.includes(b.key);
-    const sql = b?.type === 'table' && sources.find((s) => s.id === b.source)?.sql;
-    return typeof sql === 'string' && names.some((n) => new RegExp('\\b' + n + '\\b').test(sql));
+  return blocks.map((b) => ({ b, sql: String(sources.find((s) => s.id === b?.source)?.sql || '') }))
+    .filter(({ b, sql }) => (b?.type === 'grid' ? names.includes(b.key) : b?.type === 'table' && names.some((n) => new RegExp('\\b' + n + '\\b').test(sql))));
+};
+export const buildOpens = (res, names) => opening(res, names).length > 0;
+
+/** Does one of those lists keep every one of these statuses? A list that names
+ *  the statuses it wants (`workflow_status in ('new', ...)`) must name them all. */
+export function buildKeeps(res, names, statuses) {
+  return opening(res, names).some(({ sql }) => {
+    const where = sql.replace(/\bfilter\s*\((?:[^()]|\([^()]*\))*\)/gi, '');
+    const wants = /\bwhere\b[\s\S]*?workflow_status(?:\s*,\s*'new'\s*\))?\s*(?:=\s*('[^']*')|in\s*\(([^)]*)\))/i.exec(where);
+    return !wants || statuses.every((s) => (wants[1] || wants[2]).includes(`'${s}'`));
   });
 }
 
@@ -175,6 +183,7 @@ export function scoreRun({ expect, response, earlier = [], changes = [], values 
       const built = buildBlocks(res);
       // A list of records nobody can open is a picture of the work, not the work.
       if (expect.opensBy && built.length && !buildOpens(res, expect.opensBy)) return done('dead_end', 'rows_do_not_open');
+      if (expect.keeps && built.length && !buildKeeps(res, expect.opensBy, expect.keeps)) return done('wrong', 'leaves_out_open_records');
       if (expect.block ? built.includes(expect.block) : built.length) return done('finished', 'build');
       if (expect.block && built.length) return done('dead_end', `build_without_${expect.block}`);
       if (caps.has('canvas_tiles') || hit) return done('finished', 'tiles');

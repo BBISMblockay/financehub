@@ -2076,7 +2076,7 @@ jobs:
       - name: Beacon scenario bank scorer
         run: |
           node --test scripts/tests/beacon-bank.test.mjs
-          for m in nochanges noforbid noclaim anycard guessone viewercard gateloose fridaytoday reviewname anyevidence anychoice forgetchat anyask anybuild picture notesbuild; do
+          for m in nochanges noforbid noclaim anycard guessone viewercard gateloose fridaytoday reviewname anyevidence anychoice forgetchat anyask anybuild picture partlist notesbuild; do
             if BEACON_BANK_MUTATION=$m node scripts/tests/beacon-bank.test.mjs >/dev/null 2>&1; then
               echo "::error::BEACON_BANK_MUTATION=$m did not fail the bank suite"; exit 1
             fi

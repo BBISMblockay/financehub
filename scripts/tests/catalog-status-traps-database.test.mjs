@@ -166,5 +166,22 @@ for (const [relname, marker] of MARKERS) {
   assert.equal(d.split(marker).length - 1, 1, `${relname} carries ${marker} more than once`);
 }
 
+// ── 4. What counts as an open bill (20261223220000) ───────────────────────
+check('every unpaid status is open, and the old short list is gone');
+const seeded = (await readFile(new URL('supabase/migrations/20261103190000_chat_catalog_coverage.sql', root), 'utf8'))
+  .match(/\('payment_requests_v',\s*\$d\$([\s\S]*?)\$d\$/)[1];
+assert.match(seeded, /Open AP is workflow_status in \('new','needs_info'\)/, 'the wording being replaced');
+await q(`insert into public.silo_chat_schema_catalog (relname, relkind, description) values ('payment_requests_v', 'view', $1), ('payment_requests', 'table', 'x')`, [seeded]);
+const bills = await readFile(new URL('supabase/migrations/20261223220000_open_bills_include_approved.sql', root), 'utf8');
+await db.exec(bills); await db.exec(bills);
+const open = (await cat('payment_requests_v')).description;
+const constraint = ['new', 'in_review', 'needs_info', 'approved', 'processing', 'paid', 'rejected', 'cancelled'];
+for (const s of constraint) assert.ok(open.includes(`'${s}'`), `${s} is not explained`);
+assert.doesNotMatch(open, /Open AP is/);
+const verify = await readFile(new URL('supabase/verify_v2_schema.d/open_bills_include_approved.sql', root), 'utf8');
+assert.equal((await first(verify)).open_bills_include_approved, 'ok');
+await q(`update public.silo_chat_schema_catalog set description = $1 where relname = 'payment_requests_v'`, [seeded]);
+assert.match((await first(verify)).open_bills_include_approved, /^MISSING/);
+
 console.log(`${checks} catalog status-trap checks passed${mutation ? ` (mutation ${mutation})` : ''}`);
 await db.close();

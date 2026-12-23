@@ -121,6 +121,9 @@ const MUTATIONS = {
   // An action this person may not run is offered.
   // Every button is on screen at once.
   allout: [W, '    menu(false);\n', '    menu(true);\n'],
+  // A line keeps a second copy of what its own "More" holds, or loses what it does not.
+  twice: [W, 'void tidy(named);', ''],
+  stripsall: [W, 'if (offers(type, b.dataset.rowAction)) b.remove();', 'b.remove();'],
   offersall: [W, 'filter((r) => can.has(r.capability))', 'filter(() => true)'],
   // An action about some other kind of record is offered.
   offersany: [W, '&& takesRecord(c, T.target_table)', ''],
@@ -564,6 +567,7 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     R.test('16. so do the rows of a list SILO made, with no tiles beside it', async () => {});
     const G = TABLES();
     G.silo_builds = [{ ...G.silo_builds[0], id: 'b-2', title: 'Bills list', spec: { sources: [{ id: 'S1', kind: 'sql', sql: 'select BILLS' }], blocks: [{ type: 'grid', title: 'Open bills', source: 'S1', key: 'bill_id',
+      actions: [{ label: 'Send', skill: 'send_away', name_column: 'Vendor' }, { label: 'Other', skill: 'not_mine', name_column: 'Vendor' }],
       columns: [{ name: 'Vendor', type: 'text', field: 'vendor_name' }, { name: 'Amount', type: 'money', field: 'amount_due' }, { name: 'My note', type: 'text' }] }] } }];
     const listed = await suite.open(CANVAS, G, opts());
     listed.on('pageerror', (e) => errors.push(String(e)));
@@ -573,6 +577,8 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     await until(listed, () => document.querySelectorAll('[data-build-grid] .tc-row-open').length === 2);
     R.eq(JSON.stringify(await listed.$$eval('[data-build-grid] .tc-row-open', (es) => es.map((e) => e.innerText + '=' + e.getAttribute('aria-expanded')))), '["Northline=false","Beam=false"]');
     await until(listed, () => document.querySelectorAll('[data-board-needs] li').length >= 2);
+    await until(listed, () => document.querySelectorAll('[data-row-action="send_away"]').length === 1);
+    R.eq(JSON.stringify(await listed.$$eval('[data-build-grid] tr[data-row]', (es) => es.map((e) => [...e.querySelectorAll('[data-row-action]')].map((b) => b.textContent).join()))), '["Other","Send,Other","Other"]', 'what a row\'s "More" holds is not repeated on its line; what it does not hold stays');
     await listed.click('[data-build-grid] .tc-row-open');
     await act(listed, 'Approve…');
     R.eq(await listed.$eval('[data-build-grid] .tc-row-work', (e) => e.previousElementSibling.innerText.includes('Northline')), true);
@@ -615,7 +621,6 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     await last.close();
     R.eq(errors.length, 0, 'no page errors: ' + errors.join(' | '));
 
-    R.test('8. a phone, and dark', async () => {});
     R.test('17. a slow catalog never holds back the record\'s own actions', async () => {});
     const late = await suite.open(CANVAS + '&board=' + D1, TABLES(), opts());
     await late.addInitScript(() => { window.__LATE__ = true; }); await late.reload(); await ready(late);
@@ -626,6 +631,7 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     R.ok('and they work', await late.waitForSelector('.tc-row-review input[type="date"]').then(() => true, () => false));
     await late.close();
 
+    R.test('8. a phone, and dark', async () => {});
     const phone = await suite.open(CANVAS + '&board=' + D1, TABLES(), opts({ viewport: { width: 390, height: 844 } }));
     await phone.setViewportSize({ width: 390, height: 844 });
     await ready(phone);
