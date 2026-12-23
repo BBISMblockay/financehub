@@ -697,7 +697,9 @@
         hasContent.set(stored.id, !state.rows || stored.visual_type === 'answer' || state.rows.some((r) => !field || (r[field] !== null && r[field] !== undefined)));
         placeSections();
       }
-      if (absent.has(stored.id)) return;
+      // An empty table off the board is still drawn, so whoever follows its rows
+      // hears that there are none.
+      if (absent.has(stored.id) && stored.visual_type !== 'table') return;
       const widget = viewOf(stored);
       const el = tileEl(widget.id);
       if (!el) return;
@@ -812,7 +814,8 @@
           if (!meta[k] || typeof meta[k] !== 'object') continue;
           if (meta[k].label) labels[k] = meta[k].label;
           if (meta[k].link_column) imageLinks[k] = meta[k].link_column;
-          if (opens && meta[k].record) records[k] = { kind: meta[k].record, key: meta[k].record_key };
+          // Where rows open in place, only another board is a link.
+          if (opens && meta[k].record && (!options.onTable || meta[k].record === 'dashboard')) records[k] = { kind: meta[k].record, key: meta[k].record_key };
         }
         body.innerHTML = window.SiloChart.tableHtml(rows, cfg, semantics, {
           labels,
@@ -1242,7 +1245,8 @@
       for (const s of widgets) {
         if (s.visual_type !== 'section' || !(s.visual_config || {}).hide_empty || collapsed.has(s.id)) continue;
         const members = sectionMembers(s.id);
-        const show = members.some((m) => hasContent.get(m.id));
+        const show = members.some((m) => hasContent.get(m.id)
+          || (tileEl(m.id) && tileEl(m.id).querySelector('.tc-row-detail'))); // a record open in the table
         if (show === !absent.has(s.id)) continue;
         // Loading the next filter's rows: leave it as it is until they are in.
         if (!show && !members.every((m) => hasContent.has(m.id))) continue;

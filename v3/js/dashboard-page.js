@@ -977,9 +977,8 @@
     if (e.target.closest('[data-act="collapse"]')) { runtime.toggleSection(id); return; }
     const record = e.target.closest('a[data-record]');
     if (record) {
-      // Another board opens where this one is; a record opens its own page,
-      // which on the canvas must not replace the canvas.
-      if (record.dataset.record !== 'dashboard') { if (host) record.target = '_blank'; return; }
+      // Another board opens where this one is; a record opens its own page.
+      if (record.dataset.record !== 'dashboard') return;
       if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
       e.preventDefault();
       openBoard(record.dataset.recordKey, new URLSearchParams());
