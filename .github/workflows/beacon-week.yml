@@ -27,6 +27,10 @@ on:
         description: Domain of the test users' addresses
         required: false
         default: 'example.com'
+      reset:
+        description: Delete what the test users kept from an earlier run
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -63,9 +67,11 @@ jobs:
           COMPANY: ${{ inputs.company }}
           ONLY: ${{ inputs.only }}
           EMAIL_DOMAIN: ${{ inputs.email_domain }}
+          RESET: ${{ inputs.reset }}
         run: |
           args=(--company "$COMPANY" --email-domain "$EMAIL_DOMAIN" --out "$RUNNER_TEMP/week")
           [ -n "$ONLY" ] && args+=(--only "$ONLY")
+          [ "$RESET" = "true" ] && args+=(--reset)
           node scripts/beacon-bank/week-run.mjs "${args[@]}"
       - name: Encrypt what it saw
         if: always()

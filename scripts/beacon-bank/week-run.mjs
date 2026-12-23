@@ -3,7 +3,7 @@
 // bank's own finance and marketing users of ONE workspace.
 //
 //   node scripts/beacon-bank/week-run.mjs --company <uuid> --email-domain example.com
-//        [--only fin-mon,mkt] [--base https://…] [--out week-out]
+//        [--only fin-mon,mkt] [--base https://…] [--out week-out] [--reset]
 //
 // Safe by construction:
 // - Only a workspace whose entities.meta.scenario_bank is 'allowed'.
@@ -11,8 +11,9 @@
 //   silo-action-run (preparing a card). Carrying a card out is refused unless
 //   the step says `run`, and then only for a card that creates a SILO task.
 //   Every other function (mail, invoices, syncs) is refused before it is sent.
-// - What it makes belongs to the two users it signs in as; it is cleared by
-//   owner and workspace, at the start of the next run and at the end of this.
+// - What it makes belongs to the two users it signs in as, and is deleted at
+//   the end. A run stops if they already have records (kept to be read, or left
+//   by a run that was cut off); --reset is what deletes those.
 // - What SILO answered can hold a company's figures, so it goes only to
 //   --out. The console prints ids, counts and seconds.
 import { mkdirSync, writeFileSync } from 'node:fs';
@@ -27,9 +28,10 @@ const here = dirname(fileURLToPath(import.meta.url));
 const TURN_MS = 180_000;
 
 export function parseArgs(argv) {
-  const a = { company: null, emailDomain: null, only: null, base: 'https://get-silo.com', out: 'week-out' };
+  const a = { company: null, emailDomain: null, only: null, base: 'https://get-silo.com', out: 'week-out', reset: false };
   const names = { '--company': 'company', '--email-domain': 'emailDomain', '--only': 'only', '--base': 'base', '--out': 'out' };
   for (let i = 0; i < argv.length; i += 2) {
+    if (argv[i] === '--reset') { a.reset = true; i -= 1; continue; }
     const k = names[argv[i]];
     if (!k) throw new Error(`week: unknown argument ${argv[i]}`);
     if (argv[i + 1] == null) throw new Error(`week: ${argv[i]} needs a value`);
@@ -138,15 +140,36 @@ export async function act(page, step, state = {}) {
 
 /* ----------------------------------------------------------- the records */
 
-/** Rows the week's own two users made, in this workspace. Nothing else. */
+/** What the week's own two users have in this workspace, by table. */
 const OWNED = ['silo_builds', 'payment_requests', 'launch_tasks', 'ad_ideas'];
-export async function clear(admin, company, users) {
-  const left = [];
+export async function owned(admin, company, users) {
+  const out = {};
   for (const t of OWNED) {
-    const { error } = await admin.from(t).delete().eq('company_entity_id', company).in('created_by', users);
+    const rows = await must(admin.from(t).select('id').eq('company_entity_id', company).in('created_by', users).limit(1000), `list ${t}`);
+    if (rows.length) out[t] = rows.map((r) => r.id);
+  }
+  return out;
+}
+
+/** Delete exactly the rows listed, still only the two users' own. */
+export async function clear(admin, company, users, rows) {
+  const left = [];
+  for (const [t, ids] of Object.entries(rows)) {
+    const { error } = await admin.from(t).delete().eq('company_entity_id', company).in('created_by', users).in('id', ids);
     if (error) left.push(`${t}: ${error.code || error.message}`);
   }
   return left;
+}
+
+/** A run starts with nothing of theirs, so what they have at the end is what
+ *  it made. Records kept from before stop it, unless `reset` says to drop them. */
+export async function startClean(admin, company, users, reset) {
+  const kept = await owned(admin, company, users);
+  const names = Object.entries(kept).map(([t, ids]) => `${ids.length} ${t}`);
+  if (!names.length) return;
+  if (!reset) throw new Error(`week: the test users still have ${names.join(', ')}; read them, then run with --reset to delete them`);
+  const left = await clear(admin, company, users, kept);
+  if (left.length) throw new Error(`week: could not delete ${left.join('; ')}`);
 }
 
 const addDays = (iso, n) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
@@ -185,8 +208,7 @@ async function main() {
     people[who] = { email, id: p[0].id };
   }
   const ids = Object.values(people).map((p) => p.id);
-  const uncleared = await clear(admin, args.company, ids);
-  if (uncleared.length) throw new Error(`week: last run's records are still here: ${uncleared.join('; ')}`);
+  await startClean(admin, args.company, ids, args.reset);
   const today = new Date().toISOString().slice(0, 10);
   const values = { ...await seed(admin, args.company, true, { approverId: people.finance.id }), ...weekValues };
   await must(admin.from('payment_requests').insert(weekBills(today, nextFriday()).map((r) => ({ ...r, company_entity_id: args.company,
@@ -201,7 +223,7 @@ async function main() {
   } finally {
     await browser.close();
     writeFileSync(join(args.out, 'week.json'), JSON.stringify({ at: new Date().toISOString(), base: args.base, people: PEOPLE, chats }, null, 2));
-    const left = await clear(admin, args.company, ids);
+    const left = await clear(admin, args.company, ids, await owned(admin, args.company, ids));
     await seed(admin, args.company, true, { approverId: people.finance.id });
     if (left.length) console.log(`not cleared: ${left.join('; ')}`);
   }

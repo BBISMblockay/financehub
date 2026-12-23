@@ -18,8 +18,10 @@ const MUTATIONS = {
   anyfunction: ["  if (name !== 'silo-action-run' || !body || typeof body !== 'object') return false;", ''],
   carryany: ['return !body.mode && allowRun.has(body.action_id);', 'return true;'],
   anymode: ["typeof body.mode === 'string' && body.mode.startsWith('draft')", 'true'],
-  clearall: [".in('created_by', users)", ''],
-  clearanywhere: [".eq('company_entity_id', company).in(", '.in('],
+  clearall: [".delete().eq('company_entity_id', company).in('created_by', users).in('id', ids)", ".delete().eq('company_entity_id', company).in('id', ids)"],
+  clearanywhere: [".delete().eq('company_entity_id', company)", '.delete()'],
+  clearunlisted: [".in('id', ids);", ';'],
+  resetalways: ['  if (!reset) throw', '  if (false) throw'],
   noguard: ['  await guard(admin, args.company);\n', ''],
 };
 assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
@@ -57,24 +59,39 @@ test('a card is carried out only when the step says so, and only that card', () 
   assert.match(runner, /step\.run \? new Set\(\[\.\.\.cards\]\.filter\(\(\[, cap\]\) => cap === 'create_silo_task'\)/);
 });
 
-test('it clears only what its own users made, in this workspace', async () => {
-  const seen = [];
-  const admin = { from: (table) => ({ delete: () => {
-    const q = { table, eq: {}, in: {} }; seen.push(q);
-    const c = { eq: (k, v) => { q.eq[k] = v; return c; }, in: (k, v) => { q.in[k] = v; return c; }, then: (ok) => ok({ error: table === 'ad_ideas' ? { code: '23503' } : null }) };
-    return c;
-  } }) };
-  const left = await W.clear(admin, 'co', ['u1', 'u2']);
-  assert.ok(seen.length >= 4);
-  for (const q of seen) { assert.equal(q.eq.company_entity_id, 'co', q.table); assert.deepEqual(q.in.created_by, ['u1', 'u2'], q.table); }
+/** `has` = { table: [ids] } the two users already own; records every delete. */
+function fakeAdmin(has = {}, refuse = null) {
+  const deleted = [];
+  return { deleted, from: (table) => {
+    const q = { table, eq: {}, in: {} };
+    const chain = (end) => { const c = { eq: (k, v) => { q.eq[k] = v; return c; }, in: (k, v) => { q.in[k] = v; return c; }, limit: () => c, then: (ok) => ok(end()) }; return c; };
+    return { select: () => chain(() => ({ data: (has[table] || []).map((id) => ({ id })), error: null })),
+      delete: () => { deleted.push(q); return chain(() => ({ error: table === refuse ? { code: '23503' } : null })); } };
+  } };
+}
+
+test('it deletes only the listed rows, its own users\', in this workspace', async () => {
+  const admin = fakeAdmin({ silo_builds: ['b1'], ad_ideas: ['i1', 'i2'] }, 'ad_ideas');
+  const left = await W.clear(admin, 'co', ['u1', 'u2'], await W.owned(admin, 'co', ['u1', 'u2']));
+  assert.deepEqual(admin.deleted.map((q) => [q.table, q.in.id]), [['silo_builds', ['b1']], ['ad_ideas', ['i1', 'i2']]]);
+  for (const q of admin.deleted) { assert.equal(q.eq.company_entity_id, 'co'); assert.deepEqual(q.in.created_by, ['u1', 'u2']); }
   assert.deepEqual(left, ['ad_ideas: 23503'], 'what could not be cleared is said');
+});
+
+test('records kept from an earlier run stop the next one; only --reset deletes them', async () => {
+  const kept = fakeAdmin({ silo_builds: ['b1'] });
+  await assert.rejects(W.startClean(kept, 'co', ['u1'], false), /still have 1 silo_builds/);
+  assert.equal(kept.deleted.length, 0);
+  await W.startClean(kept, 'co', ['u1'], true);
+  assert.deepEqual(kept.deleted.map((q) => q.in.id), [['b1']]);
+  await W.startClean(fakeAdmin(), 'co', ['u1'], false);
 });
 
 test('the workspace is checked before anyone is signed in or anything is written', () => {
   const main = runner.slice(runner.indexOf('async function main()'), runner.indexOf('async function play('));
   const at = main.indexOf('await guard(admin, args.company);');
   assert.ok(at > 0);
-  for (const later of ['roleUser(', 'clear(', 'seed(', 'chromium.launch']) assert.ok(main.indexOf(later) > at, later);
+  for (const later of ['roleUser(', 'startClean(', 'clear(', 'seed(', 'chromium.launch']) assert.ok(main.indexOf(later) > at, later);
   assert.doesNotMatch(runner, /549324ed|3bd934c9/, 'no workspace id in code');
 });
 
@@ -96,6 +113,8 @@ test('both people have ordinary access, and every word is filled', () => {
 test('arguments are checked', () => {
   const co = '11111111-1111-4111-8111-111111111111';
   assert.deepEqual(W.parseArgs(['--company', co, '--email-domain', 'example.com', '--only', 'fin-, mkt-mon']).only, ['fin-', 'mkt-mon']);
+  const r = W.parseArgs(['--reset', '--company', co, '--email-domain', 'example.com']);
+  assert.ok(r.reset && r.company === co && !W.parseArgs(['--company', co, '--email-domain', 'e.com']).reset);
   assert.throws(() => W.parseArgs(['--email-domain', 'example.com']), /--company/);
   assert.throws(() => W.parseArgs(['--company', co]), /--email-domain/);
   assert.throws(() => W.parseArgs(['--company', co, '--nope', '1']), /unknown/);
