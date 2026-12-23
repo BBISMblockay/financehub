@@ -571,6 +571,7 @@
       onArrangementChange: (kind) => { if (builder) builder.arrangementChanged(kind); },
       onPointClick,
       onDrawn: (id) => { if (builder) builder.tileDrawn(id); },
+      onTable: host && host.onTable,
     });
 
     filterBar = window.SiloFilterBar.create({
@@ -1103,6 +1104,17 @@
 
   return {
     isDirty: () => !!(builder && builder.isDirty()),
+    /** Every tile read again, as Refresh does. */
+    refresh: () => runtime && runtime.refresh(),
+    redraw: (id) => runtime && runtime.redraw(id),
+    whatIf: (fn) => runtime && runtime.setOverlay(fn),
+    /** The reader's view of a table: sort, search, columns. Never saved. */
+    view: (id, patch) => runtime && runtime.setTableView(id, patch),
+    filters: () => (runtime ? runtime.parameterDeclarations().filter((d) => !d.conflict) : []),
+    async filter(key, value) {
+      await runtime.setParamValues({ [key]: value });
+      filterBar.paint(); markUnsupported();
+    },
     /** What is on this board right now, in words, for a question about it. */
     context() {
       if (!dashboard || !runtime) return null;
