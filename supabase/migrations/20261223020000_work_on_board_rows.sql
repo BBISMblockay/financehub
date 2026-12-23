@@ -107,6 +107,23 @@ select h.key,
  order by rank, h.eta, h.key$q$
  where record_type = 'po' and company_entity_id is null;
 
+-- Whoever may change a bill may record that they did. The activity log took a
+-- line only from an admin, or the bill's creator or assignee, so a finance
+-- member changing anyone else's bill (here, approving one, or editing its
+-- amount) had the whole change rolled back by its own log line.
+alter policy payment_request_activity_active_insert on public.payment_request_activity
+  with check (
+    company_entity_id = public.active_company_id()
+    and exists (
+      select 1 from public.payment_requests pr
+       where pr.id = payment_request_activity.payment_request_id
+         and (public.current_user_can_manage_payment_requests()
+              or public.is_admin_user()
+              or pr.created_by = auth.uid()
+              or pr.assigned_to = auth.uid())
+    )
+  );
+
 -- One gate for both: the same people who may edit a bill on Request Manager.
 create or replace function public.beacon_set_bill_due_date(p_id uuid, p_reviewed_due date, p_due date)
 returns jsonb language plpgsql security invoker set search_path to '' as $function$

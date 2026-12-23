@@ -1,7 +1,8 @@
 // 20261223020000 on real PostgreSQL (PGlite), applied twice: what a board's
 // row is and what it offers are data on silo_record_types, and the two writes
 // a board adds (a bill's due date, who is on it) run as the caller, refuse a
-// bill that changed since it was read, and leave an activity line.
+// bill that changed since it was read, and leave an activity line -- under the
+// log's own row security, as a finance member who is not an admin.
 //
 // Mutations (BOARD_ROWS_DB_MUTATION=<name>; CI requires each to FAIL): see MUTS.
 import assert from 'node:assert/strict';
@@ -21,6 +22,9 @@ const MUTS = {
   needsclosed: ['so.is_open and lower', 'lower'],
   needsapproved: [" and b.status in ('new', 'in_review', 'needs_info')", ''],
   needsother: ['   where p.company_entity_id = {{company}} and p.id::text = any({{keys}})', '   where p.id::text = any({{keys}}) and {{company}} is not null'],
+  loggate: ['public.current_user_can_manage_payment_requests()\n              or public.is_admin_user()', 'public.is_admin_user()'],
+  loganyone: ['(public.current_user_can_manage_payment_requests()\n', '(true\n'],
+  logcompany: ['    company_entity_id = public.active_company_id()\n    and exists', '    exists'],
   anoncall: ['revoke all on function public.beacon_set_bill_due_date(uuid, date, date) from public, anon;\n', ''],
 };
 if (MUT && !MUTS[MUT]) throw new Error(`unknown mutation ${MUT}`);
@@ -48,6 +52,7 @@ create schema auth; grant usage on schema auth, public to anon, authenticated;
 create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
 create function public.active_company_id() returns uuid language sql stable as $$ select nullif(current_setting('test.company', true), '')::uuid $$;
 create function public.current_user_can_manage_payment_requests() returns boolean language sql stable as $$ select auth.uid() <> '${N}'::uuid $$;
+create function public.is_admin_user() returns boolean language sql stable as $$ select false $$;
 create function public.silo_operation_on_for_me(p text) returns boolean language sql stable as $$ select p <> coalesce(current_setting('test.off', true), '') $$;
 create table public.entities (id uuid primary key);
 insert into public.entities values ('${A}'), ('${B}');
@@ -59,7 +64,7 @@ create table public.silo_record_types (id uuid primary key default gen_random_uu
 insert into public.silo_record_types (record_type) values ('bill'), ('po'), ('product'), ('vendor'), ('launch');
 insert into public.silo_record_types (record_type, company_entity_id) values ('po', '${A}');
 create table public.payment_requests (id uuid primary key, company_entity_id uuid not null, invoice_number text, vendor_name text,
-  amount_due numeric, due_date date, assigned_to uuid, workflow_status text default 'new', completed boolean default false, updated_by uuid);
+  amount_due numeric, due_date date, created_by uuid, assigned_to uuid, workflow_status text default 'new', completed boolean default false, updated_by uuid);
 insert into public.payment_requests (id, company_entity_id, invoice_number, vendor_name, due_date, workflow_status) values
   ('${P1}', '${A}', 'INV-1', 'Mill', null, 'new'), ('${P2}', '${A}', 'INV-2', 'Mill', '2026-12-01', 'paid'),
   ('${P3}', '${A}', 'INV-2', 'Dye', '2026-12-05', 'new'), ('${PB}', '${B}', 'INV-1', 'Other', null, 'new');
@@ -73,6 +78,10 @@ insert into public.po_headers (company_entity_id, po_name, status, expected_arri
   ('${A}', 'PO-1', 'confirmed', null), ('${A}', 'PO-2', 'Confirmed', '2026-12-22'), ('${A}', 'PO-3', 'Confirmed', '2027-01-05'), ('${A}', 'PO-4', 'Received', null), ('${B}', 'PO-5', 'Confirmed', null);
 create table public.payment_request_activity (id uuid primary key default gen_random_uuid(), company_entity_id uuid, payment_request_id uuid,
   activity_type text, field_name text, old_value text, new_value text, message text, created_by uuid);
+alter table public.payment_request_activity enable row level security;
+create policy payment_request_activity_active_insert on public.payment_request_activity for insert with check (
+  company_entity_id = active_company_id() and exists (select 1 from payment_requests pr where pr.id = payment_request_activity.payment_request_id
+    and (is_admin_user() or pr.created_by = auth.uid() or pr.assigned_to = auth.uid())));
 grant select, insert, update on public.payment_requests, public.payment_request_activity to authenticated;
 grant select on public.profiles, public.entity_memberships, public.silo_record_types to authenticated;
 `);
@@ -118,7 +127,13 @@ assert.match(await fails(TO, [P1, N, X]) || '', /not in this workspace/);
 await db.query(TO, [P1, N, null]);
 assert.equal((await owner("select message from public.payment_request_activity where field_name = 'assigned_to' and old_value = 'Unassigned'"))[0].message, 'Assignment changed from Unassigned to Ned');
 
+// The log takes a line from whoever may change the bill, and from nobody else.
+const LOG = 'insert into public.payment_request_activity (company_entity_id, payment_request_id, activity_type) values ($1, $2, $3)';
+await as(U);
+assert.equal(await fails(LOG, [A, P3, 'note_added']), null, "a finance member notes someone else's bill");
+assert.match(await fails(LOG, [B, P3, 'note_added']) || '', /row-level security/, 'never under another workspace');
 await as(N);
+assert.match(await fails(LOG, [A, P3, 'note_added']) || '', /row-level security/, 'not someone who may not change bills');
 assert.match(await fails(DUE, [P1, null, '2027-01-01']) || '', /not available to you/);
 assert.match(await fails(TO, [P1, null, N]) || '', /not available to you/);
 await as(U, 'edit_payment_request');

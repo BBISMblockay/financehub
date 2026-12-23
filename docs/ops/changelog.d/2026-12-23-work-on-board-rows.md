@@ -17,6 +17,8 @@ person left for another page and found it again.
   caller, under the same gate as editing a bill, refusing a bill that changed since it was read.
 - **Small asks change the board** without a model call: sort by, show only, hide or add a column, "what if X slips two
   weeks", "approve X" (opens the review). Anything it does not know exactly, or that names two records, goes to SILO.
+- **Finance members' bill changes go through.** A finance member who is not an admin was refused when approving or editing
+  a bill they had not entered: the change was allowed, its activity line was not, and both were rolled back.
 
 Files: `supabase/migrations/20261223020000_work_on_board_rows.sql`, `v2/board-work.mjs` (new), `v2/silo-boards.mjs`,
 `v2/silo-builds.mjs`, `v2/today-canvas.js`, `v2/today-canvas.css`, `v2/today.html`, `v3/js/chart-adapter.js`,

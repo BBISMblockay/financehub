@@ -5,3 +5,6 @@
   needs a person (`needs_query`) and which date can be moved (`date_columns`, saved by `date_action`).
   `beacon_set_bill_due_date()` and `beacon_assign_bill()` run as the caller under the `edit_payment_request` gate and
   refuse a bill that changed since it was read.
+  `payment_request_activity`'s insert policy now also takes a line from anyone who may change bills
+  (`current_user_can_manage_payment_requests()`): a finance member who is not an admin had every such change, approvals
+  included, rolled back by its log line.
