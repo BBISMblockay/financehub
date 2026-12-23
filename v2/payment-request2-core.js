@@ -69,6 +69,19 @@ export function applySuggestions(fields, suggestion) {
   }
   return { fields: next, applied };
 }
+// What the person typed in the ask, as form fields. Only what this form takes
+// and would accept; a typed bill is an ordinary vendor bill unless they said.
+export function typedFields(values) {
+  const out = applySuggestions({}, values && typeof values === 'object' ? { ...values, currency: null } : {}).applied;
+  const notes = values?.notes_comments;
+  if (typeof notes === 'string' && notes.trim()) out.notes_comments = notes.trim().slice(0, 2000);
+  return out;
+}
+// May a new bill go on this form without covering another? Only when no bill is
+// on it yet: two bills can say exactly the same.
+export function takesNewBill(fields) {
+  return !['vendor_name', 'invoice_number', 'amount_due'].some(key => String(fields[key] ?? '').trim());
+}
 export function clearSourceSuggestions(fields, applied) {
   const next = { ...fields };
   for (const [key, value] of Object.entries(applied || {})) {

@@ -169,6 +169,23 @@ test('line costs, receiving, approval and the customer invoice open as their own
  // Nothing the model says reaches the invoice: the person picks the customer.
  opensWithout(o,{skill:'customer_invoice_draft',name:'cus_123',fields:{amount:'60'}},'q',{id:'customer_invoice_draft'},'invoice takes nothing');
 });
+test('a bill the person typed opens the payment request form with what they said, and only what fits',()=>{
+ const bill=row({capability:'file_invoice_as_payment_request',service_kind:'runner',verb:'prepare',label:'File an invoice as a payment request'});
+ const o=beaconSkillOffer([bill]);
+ assert.deepEqual(o.tool.input_schema.properties.skill.enum,['payment_request_draft']);
+ for(const no of [{allowed:false},{safeguards:['owed']},{service_kind:'rpc'}]) assert.equal(beaconSkillOffer([{...bill,...no}]),null);
+ const said={vendor_name:'BANK Vendor A',invoice_number:'WEEK-704',amount_due:301,due_date:'2026-12-25'};
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'payment_request_draft',fields:said}),'wait its 301 not 310'),
+  {id:'payment_request_draft',values:{...said,amount_due:'301'}});
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'payment_request_draft',name:'Acme',date:'2026-12-25',fields:{amount_due:'$1,210.55'}}),'q'),
+  {id:'payment_request_draft',values:{amount_due:'1210.55',vendor_name:'Acme',due_date:'2026-12-25'}});
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'payment_request_draft',mode:'edit',fields:{invoice_number:'W-2'}}),'q'),{id:'payment_request_draft',values:{invoice_number:'W-2'},correction:true});
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'payment_request_draft',mode:'create',fields:{vendor_name:'Acme'}}),'q'),{id:'payment_request_draft',values:{vendor_name:'Acme'}},'a second bill is not a correction');
+ opensWithout(o,{skill:'payment_request_draft',mode:'run',fields:{vendor_name:'Acme',amount_due:'about 300',due_date:'2026-02-30',request_type:'wire',requester_email:'x@example.com',workflow_status:'approved'}},'q',
+  {id:'payment_request_draft',values:{vendor_name:'Acme'}},'a state, a requester or a guess never reaches the form');
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'payment_request_draft'}),'add a bill'),{id:'payment_request_draft'});
+ assert.match(beaconSkillInputHelp(o,use({skill:'payment_request_draft'})),/vendor_name, amount_due/);
+});
 test('PO line quantities open as their own review with whole numbers only',()=>{
  const o=beaconSkillOffer([row({capability:'edit_po_lines',service_kind:'record_write'})]);
  assert.deepEqual(o.tool.input_schema.properties.skill.enum,['po_line_qty']);
