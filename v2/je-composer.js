@@ -25,7 +25,11 @@
  *                                             // database read-back, no edit step (an
  *                                             // entry staged by an RPC, e.g. a reclass)
  *     onStaged: (id) => { ... },              // refresh a drafts list
- *     onPosted: (result) => { ... }           // refresh the report here
+ *     onPosted: (result) => { ... },          // refresh the report here
+ *     host: element,                          // draw it here, in the page, not over it
+ *     saveFirst: true,                        // "Save draft" leads; the review is beside it
+ *     guard: async () => { ... },             // throws when this may no longer be written
+ *     onClose: () => { ... }
  *   });
  */
 (function () {
@@ -159,6 +163,8 @@
       .je-meta span { font-family: var(--bcn-mono, monospace); font-size: 9.5px;
         text-transform: uppercase; letter-spacing: .04em; color: var(--bcn-ink-3, #74857d); }
       .je-meta strong { font-size: 12.5px; font-weight: 650; }
+      .je-inline .je-modal { width: 100%; max-height: none; box-shadow: none; }
+      .je-inline .je-body { overflow-x: auto; }
     `;
     document.head.appendChild(el);
   }
@@ -185,7 +191,7 @@
     };
 
     const scrim = document.createElement('div');
-    scrim.className = 'je-scrim';
+    scrim.className = opts.host ? 'je-inline' : 'je-scrim';
     scrim.innerHTML = `
       <div class="je-modal" role="dialog" aria-modal="true" aria-label="Post adjustment">
         <div class="je-head">
@@ -233,10 +239,18 @@
           <span class="je-msg" id="jeMsg"></span>
         </div>
       </div>`;
-    document.body.appendChild(scrim);
+    if (opts.host) {
+      opts.host.replaceChildren(scrim);
+      scrim.firstElementChild.setAttribute('role', 'group');
+      scrim.firstElementChild.removeAttribute('aria-modal');
+    } else document.body.appendChild(scrim);
 
     const $ = (id) => scrim.querySelector('#' + id);
-    $('jeContext').textContent = context || '';
+    if (opts.saveFirst) {
+      $('jeSaveDraft').classList.add('bcn-btn--primary');
+      $('jeStage').classList.remove('bcn-btn--primary');
+    }
+    $('jeContext').textContent = opts.host ? '' : context || '';
     $('jeDate').value = state.entryDate;
     $('jeMemo').value = state.memo;
 
@@ -451,9 +465,13 @@
     $('jeMemo').addEventListener('input', renderTotals);
     $('jeDate').addEventListener('change', renderTotals);
 
-    const close = () => scrim.remove();
+    const close = () => {
+      if (!scrim.isConnected) return;
+      scrim.remove();
+      if (opts.onClose) opts.onClose();
+    };
     $('jeClose').addEventListener('click', close);
-    scrim.addEventListener('mousedown', (e) => { if (e.target === scrim) close(); });
+    scrim.addEventListener('mousedown', (e) => { if (e.target === scrim && !opts.host) close(); });
     document.addEventListener('keydown', function onEsc(e) {
       if (e.key === 'Escape' && document.body.contains(scrim)) close();
       if (!document.body.contains(scrim)) document.removeEventListener('keydown', onEsc);
@@ -524,6 +542,7 @@
         throw new Error(`This entry is ${storedStatus}, not a draft, so it cannot be restaged. `
           + 'Reopen the approval under Adjustments to edit it, or post it as it stands.');
       }
+      if (opts.guard) await opts.guard();
       const payload = {
         entry_date: $('jeDate').value,
         memo: $('jeMemo').value.trim(),
@@ -718,6 +737,7 @@
       let postErrorCode = null;
 
       try {
+        if (opts.guard) await opts.guard();
         // Approving is a separate write from posting so a failure at Intuit
         // leaves a retryable approved entry rather than an untouched draft.
         const { error: apErr } = await db.rpc('approve_journal_adjustment', {
