@@ -164,5 +164,57 @@ test('a LINE chart never stacks, even when asked', () => {
   truthy(o.series.every((sr) => !sr.stack), 'a stacked line is an area chart nobody asked for');
 });
 
+// ── A stacked ranking ─────────────────────────────────────────────────
+console.log('\n── stacked ranking ──');
+const PIECES = ['shared', 'own', 'other'];
+const PSEM = { shared: 'currency', own: 'currency', other: 'currency' };
+// The longest bar on the chart is made almost entirely of its SECOND piece.
+const ADS = [
+  { item: 'Shared one', shared: 900, own: 0, other: 10 },
+  { item: 'Shared two', shared: 800, own: 0, other: 5 },
+  { item: 'Shared three', shared: 700, own: 0, other: 400 },
+  { item: 'Own only, by far the biggest', shared: 2, own: 5000, other: 0 },
+];
+const stackCfg = { x_field: 'item', y_field: 'shared', measures: PIECES, sort: 'desc', stacked: true };
+const names = (s) => s.points.map((p) => p.label);
+test('a stacked bar is ranked and cut by its whole length, not its first piece', () => {
+  const { shaped } = C.shapeFor('bar', ADS, { ...stackCfg, limit: 2 }, PSEM);
+  eq(names(shaped).join('|'), 'Own only, by far the biggest|Shared three');
+});
+test('smallest first uses the whole length too', () =>
+  eq(names(C.shapeFor('bar', ADS, { ...stackCfg, sort: 'asc' }, PSEM).shaped)[0], 'Shared two'));
+test('side by side bars, and a line, still rank by the first measure', () => {
+  eq(names(C.shapeFor('bar', ADS, { ...stackCfg, stacked: undefined }, PSEM).shaped)[0], 'Shared one');
+  eq(names(C.shapeFor('line', ADS, stackCfg, PSEM).shaped)[0], 'Shared one');
+});
+test('mixed kinds do not stack, so they still rank by the first measure', () =>
+  eq(names(C.shapeFor('bar', ADS, stackCfg, { ...PSEM, other: 'ratio' }).shaped)[0], 'Shared one'));
+test('a small piece stays in the stack instead of becoming a line', () => {
+  const rows = [1, 2, 3].map((i) => ({ item: `i${i}`, shared: 9000 * i, own: 3 * i, other: 100 * i }));
+  const { cfg, shaped } = C.shapeFor('bar', rows, stackCfg, PSEM);
+  const o = C.optionFor('bar', shaped, cfg);
+  truthy(o.series.every((sr) => sr.type === 'bar' && sr.stack === 'total'), 'a piece left the stack');
+  const loose = C.shapeFor('bar', rows, { ...stackCfg, stacked: undefined }, PSEM).shaped;
+  truthy(loose.hasSecondAxis, 'side by side, a far smaller measure still gets its own axis');
+});
+test('a piece named as a line is not part of the length', () => {
+  const { shaped } = C.shapeFor('bar', ADS, { ...stackCfg, line_measures: ['own'] }, PSEM);
+  eq(names(shaped)[0], 'Shared three');
+});
+test('a stacked ranking over long names puts them beside the bars', () => {
+  const { cfg, shaped } = C.shapeFor('bar', ADS, stackCfg, PSEM);
+  const o = C.optionFor('bar', shaped, cfg);
+  eq(o.yAxis.type, 'category');
+  eq(o.yAxis.data[o.yAxis.data.length - 1], 'Own only, by far the biggest');
+});
+test('every bar is named while its row has room, and not after', () => {
+  const { cfg, shaped } = C.shapeFor('bar', ADS, stackCfg, PSEM);
+  const at = (hostHeight) => C.optionFor('bar', shaped, { ...cfg, hostHeight, hostWidth: 900 }).yAxis.axisLabel;
+  eq(at(200).interval, 0);
+  eq(at(80).interval, undefined);
+  eq(at(80).hideOverlap, true);
+  eq(at(200).formatter('Own only, by far the biggest'), 'Own only, by far the biggest');
+});
+
 const r = R.summary();
 process.exit(r.fail ? 1 : 0);
