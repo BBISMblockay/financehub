@@ -267,12 +267,13 @@
     if (skill.id === 'payment_request_draft') {
       // What the person typed about a new bill (silo-chat checks the same
       // shape): the form checks it again and nothing is filed until they press.
-      if (keys.some(key => key !== 'id' && key !== 'values')) return null;
+      if (keys.some(key => !['id', 'values', 'correction'].includes(key)) || ('correction' in skill && skill.correction !== true)) return null;
       const draft = prepare('payment_request_draft');
       const v = 'values' in skill ? skill.values : {};
       if (!v || typeof v !== 'object' || Array.isArray(v) || !Object.keys(v).every(key => BILL_FIELDS.includes(key)) ||
           Object.values(v).some(x => typeof x !== 'string' || x.length > 2000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(x))) return null;
       draft.values = { ...v };
+      if (skill.correction) draft.correction = true;
       return draft;
     }
     if (skill.id === 'customer_invoice_draft') {
@@ -464,7 +465,7 @@
         .then(mod => mod.openPaymentWorkspace(root, { ...(options || {}), fields: draft.values }))
         .catch(() => { root.textContent = 'Could not open the invoice draft. Return to the canvas and retry.'; });
       root.beaconAddFiles = async files => { const controller = await ready; return controller?.addFiles(files); };
-      root.beaconFill = async fields => { const controller = await ready; return controller?.fill(fields); };
+      root.beaconFill = async (fields, correction) => { const controller = await ready; return controller?.fill(fields, correction); };
       root.beaconDispose = async () => { const controller = await ready; controller?.dispose(); };
       return root;
     }

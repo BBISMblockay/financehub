@@ -1,4 +1,4 @@
-import { REQUEST_TYPES, ACTIVE_PO_STATUSES, FIELD_NAMES, normalizeName, validateFields, applySuggestions, typedFields, sameBill, clearSourceSuggestions, documentMime } from './payment-request2-core.js';
+import { REQUEST_TYPES, ACTIVE_PO_STATUSES, FIELD_NAMES, normalizeName, validateFields, applySuggestions, typedFields, takesNewBill, clearSourceSuggestions, documentMime } from './payment-request2-core.js';
 import { saveDraft, listDrafts } from './payment-request2-drafts.js';
 import { readDocumentOnDevice } from './payment-request2-reader-browser.js';
 import { mountPdfPreview } from './payment-request2-preview.js';
@@ -299,19 +299,20 @@ function useSuggestions() {
   }
   changed(); renderPOs(); feedback('Suggestions filled. Confirm the request type, payee, amount, currency and PO links before submitting.');
 }
-// Details typed in an ask, put on the form for the person to check. A changed
-// detail replaces the old one; a different bill starts its own request, and an
-// unsent one it takes over from stays in the drafts on this device.
-async function fill(values) {
+// Details typed in an ask, put on the form for the person to check. A said
+// correction changes the open bill; any other bill starts its own request, and
+// the unsent one stays in the drafts on this device.
+async function fill(values, correction = false) {
   const typed = typedFields(values);
   if (!Object.keys(typed).length || busy || invalidSession) return false;
   if (!$('success').hidden) {
+    if (correction) { feedback('This bill is already filed.', 'neg'); return false; }
     draft = newDraft(); $('success').hidden = true; $('app').hidden = false;
   } else if (draft.payload) {
     feedback('This request has already started. Finish it before adding another.', 'neg'); return false;
   } else {
     capture();
-    if (!sameBill(draft.fields, typed)) { await checkpoint(draft); draft = newDraft(); await showDraftShelf(); }
+    if (!correction && !takesNewBill(draft.fields, typed)) { await checkpoint(draft); draft = newDraft(); await showDraftShelf(); }
   }
   draft.fields = { ...draft.fields, ...typed };
   if (!draft.fields.request_type) draft.fields.request_type = 'invoice_vendor_payment';
@@ -494,7 +495,7 @@ return {
     await showDraftShelf();
   },
   async addFiles(files) { await ready; if (!draft || $('app').hidden) return; await addFiles(files); },
-  async fill(values) { await ready; if (!draft || ($('app').hidden && $('success').hidden)) return false; return fill(values); },
+  async fill(values, correction) { await ready; if (!draft || ($('app').hidden && $('success').hidden)) return false; return fill(values, correction); },
   get busy() { return busy; },
   dispose() {
     lifecycle.abort(); authSubscription?.unsubscribe();

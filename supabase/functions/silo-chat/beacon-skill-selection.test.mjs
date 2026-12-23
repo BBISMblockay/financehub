@@ -179,7 +179,9 @@ test('a bill the person typed opens the payment request form with what they said
   {id:'payment_request_draft',values:{...said,amount_due:'301'}});
  assert.deepEqual(readBeaconSkillChoice(o,use({skill:'payment_request_draft',name:'Acme',date:'2026-12-25',fields:{amount_due:'$1,210.55'}}),'q'),
   {id:'payment_request_draft',values:{amount_due:'1210.55',vendor_name:'Acme',due_date:'2026-12-25'}});
- opensWithout(o,{skill:'payment_request_draft',mode:'create',fields:{vendor_name:'Acme',amount_due:'about 300',due_date:'2026-02-30',request_type:'wire',requester_email:'x@example.com',workflow_status:'approved'}},'q',
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'payment_request_draft',mode:'edit',fields:{invoice_number:'W-2'}}),'q'),{id:'payment_request_draft',values:{invoice_number:'W-2'},correction:true});
+ assert.deepEqual(readBeaconSkillChoice(o,use({skill:'payment_request_draft',mode:'create',fields:{vendor_name:'Acme'}}),'q'),{id:'payment_request_draft',values:{vendor_name:'Acme'}},'a second bill is not a correction');
+ opensWithout(o,{skill:'payment_request_draft',mode:'run',fields:{vendor_name:'Acme',amount_due:'about 300',due_date:'2026-02-30',request_type:'wire',requester_email:'x@example.com',workflow_status:'approved'}},'q',
   {id:'payment_request_draft',values:{vendor_name:'Acme'}},'a state, a requester or a guess never reaches the form');
  assert.deepEqual(readBeaconSkillChoice(o,use({skill:'payment_request_draft'}),'add a bill'),{id:'payment_request_draft'});
  assert.match(beaconSkillInputHelp(o,use({skill:'payment_request_draft'})),/vendor_name, amount_due/);

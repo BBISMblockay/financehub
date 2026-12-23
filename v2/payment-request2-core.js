@@ -77,12 +77,11 @@ export function typedFields(values) {
   if (typeof notes === 'string' && notes.trim()) out.notes_comments = notes.trim().slice(0, 2000);
   return out;
 }
-// Is this the bill already on the form? A correction names the same vendor and
-// invoice, or leaves out what has not changed; anything else is another bill.
-export function sameBill(fields, values) {
-  const differs = (a, b) => a && b && a !== b;
-  return !differs(normalizeName(fields.vendor_name), normalizeName(values.vendor_name))
-    && !differs(normalizeInvoice(fields.invoice_number), normalizeInvoice(values.invoice_number));
+// May a new bill go on this form without covering another? Only when no bill is
+// on it yet, or when it already says exactly this.
+export function takesNewBill(fields, typed) {
+  return !['vendor_name', 'invoice_number', 'amount_due'].some(key => String(fields[key] ?? '').trim())
+    || Object.entries(typed).every(([key, value]) => String(fields[key] ?? '') === value);
 }
 export function clearSourceSuggestions(fields, applied) {
   const next = { ...fields };

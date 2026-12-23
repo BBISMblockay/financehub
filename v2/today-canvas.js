@@ -3735,7 +3735,7 @@
       // A bill typed, or corrected, since the form was opened.
       if (draft !== S.paymentWork.filled && Object.keys(draft.values || {}).length) {
         S.paymentWork.filled = draft;
-        if (S.nativeWork.root) void S.nativeWork.root.beaconFill(draft.values);
+        if (S.nativeWork.root) void S.nativeWork.root.beaconFill(draft.values, draft.correction === true);
         else S.paymentWork.draft = draft;
       }
       go('native-work', null);

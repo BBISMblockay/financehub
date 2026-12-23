@@ -106,6 +106,9 @@ test('line costs, receiving, approval and the invoice open from what was said, a
   for (const bad of [{ workflow_status: 'approved' }, { amount_due: 301 }, { vendor_name: 'x'.repeat(2001) }]) {
     assert.equal(W.fromServerSkill({ id: 'payment_request_draft', values: bad }), null, JSON.stringify(bad).slice(0, 40));
   }
+  assert.equal(W.fromServerSkill({ id: 'payment_request_draft', values: bill, correction: true }).correction, true);
+  assert.equal(W.fromServerSkill({ id: 'payment_request_draft', values: bill }).correction, undefined);
+  assert.equal(W.fromServerSkill({ id: 'payment_request_draft', values: bill, correction: 'yes' }), null);
   assert.equal(W.capabilityOf({ id: 'payment_request_draft' }), 'file_invoice_as_payment_request');
   assert.equal(W.fromServerSkill({ id: 'customer_invoice_draft', values: { customer: 'cus_1' } }), null, 'nothing reaches the invoice');
   assert.equal(W.capabilityOf({ id: 'payment_approve' }), 'approve_payment_request', 'the off switch names the action');

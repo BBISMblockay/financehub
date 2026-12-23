@@ -53,16 +53,15 @@ const { pathToFileURL } = require('node:url');
     };
     return { state, args, options };
   }
-  await test('a typed bill fills only what the form takes, and a correction is the same bill', async () => {
+  await test('a typed bill fills only what the form takes, and a new bill never covers another', async () => {
     const typed = core.typedFields({ vendor_name: ' Acme ', amount_due: '301', due_date: '2026-02-30', request_type: 'wire', notes_comments: 'rush', workflow_status: 'approved', requester_email: 'x@example.com' });
     assert.deepEqual(typed, { vendor_name: ' Acme ', amount_due: '301', notes_comments: 'rush' });
     assert.deepEqual(core.typedFields(null), {});
     const on = { vendor_name: 'BANK Vendor A', invoice_number: 'WEEK-704', amount_due: '310' };
-    assert.equal(core.sameBill(on, { amount_due: '301' }), true);
-    assert.equal(core.sameBill(on, { vendor_name: 'bank vendor a', invoice_number: 'week 704' }), true);
-    assert.equal(core.sameBill(on, { vendor_name: 'BANK Vendor A', invoice_number: 'WEEK-705' }), false);
-    assert.equal(core.sameBill(on, { vendor_name: 'Other Co' }), false);
-    assert.equal(core.sameBill({}, on), true, 'an empty form takes any bill');
+    assert.equal(core.takesNewBill(on, { vendor_name: 'BANK Vendor A', amount_due: '86' }), false, 'a second bill from the same vendor, no invoice named');
+    assert.equal(core.takesNewBill({ vendor_name: 'BANK Vendor A' }, { vendor_name: 'BANK Vendor A', amount_due: '86' }), false);
+    assert.equal(core.takesNewBill(on, { ...on }), true, 'the same words again are not another bill');
+    assert.equal(core.takesNewBill({ requester_name: 'Jo', request_type: 'invoice_vendor_payment' }, on), true, 'an empty form takes any bill');
   });
   await test('database insert failures remain visible and safe', async () => {
     const failure = safeInsertFailure({ code: '42501', message: ' new row\nviolates row-level security policy ', details: 'x'.repeat(300) });

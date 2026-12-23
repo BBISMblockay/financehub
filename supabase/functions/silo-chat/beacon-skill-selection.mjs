@@ -15,7 +15,7 @@ const CANVAS_WORK = Object.freeze({
   approve_payment_request: { id: 'payment_approve', kind: 'rpc', label: 'Approve a payment request as the person, only when they ask to approve it themselves; never to ask someone else (pass name = its invoice number)' },
   // The runner's card files an ATTACHED invoice; this is the typed one, which
   // had no way in ("add a bill from …" pointed at a button that was not there).
-  file_invoice_as_payment_request: { id: 'payment_request_draft', kind: 'runner', label: 'Add a NEW vendor bill / payment request from details the person typed, no file needed; also to correct those details before it is filed (pass fields: vendor_name, amount_due as a number, due_date YYYY-MM-DD, invoice_number, notes_comments, location_name; request_type only when it is not an ordinary vendor bill: inventory_deposit, inventory_balance, inventory_freight, employee_reimbursement, customer_refund, payroll_payment). For a bill already on file use edit_payment_request' },
+  file_invoice_as_payment_request: { id: 'payment_request_draft', kind: 'runner', label: 'Add a NEW vendor bill / payment request from details the person typed, no file needed; also to correct those details before it is filed (pass mode: create for a new bill, also a second one from the same vendor; edit only when they correct the bill you just opened; and fields: vendor_name, amount_due as a number, due_date YYYY-MM-DD, invoice_number, notes_comments, location_name; request_type only when it is not an ordinary vendor bill: inventory_deposit, inventory_balance, inventory_freight, employee_reimbursement, customer_refund, payroll_payment). For a bill already on file use edit_payment_request' },
   draft_customer_invoice: { id: 'customer_invoice_draft', kind: 'edge', label: 'Draft a customer invoice in Stripe; it stays a draft, nothing is sent (takes nothing: the person picks the customer and lines)' },
 });
 // What a typed bill may carry (v2/payment-request2-core.js FIELD_NAMES, less
@@ -264,7 +264,8 @@ export function readBeaconSkillChoice(offer, use, latestUserText) {
     for (const [from, to] of [['name', 'vendor_name'], ['date', 'due_date'], ['value', 'amount_due']]) {
       if (Object.hasOwn(x, from) && !Object.hasOwn(f, to)) f[to] = x[from];
     }
-    for (const k of Object.keys(x)) if (!['skill', 'fields', 'name', 'date', 'value'].includes(k)) dropped.push(k);
+    for (const k of Object.keys(x)) if (!['skill', 'fields', 'name', 'date', 'value', 'mode'].includes(k)) dropped.push(k);
+    if (Object.hasOwn(x, 'mode') && !['create', 'edit'].includes(x.mode)) dropped.push('mode');
     const values = {};
     for (const [k, v] of Object.entries(f)) {
       let t = null;
@@ -280,7 +281,9 @@ export function readBeaconSkillChoice(offer, use, latestUserText) {
       if (t == null) { if (!(typeof v === 'string' && !v.trim())) dropped.push('fields.' + k); continue; }
       values[k] = t;
     }
-    return withDropped(Object.keys(values).length ? { id: x.skill, values } : { id: x.skill });
+    // Whether this corrects the open bill is said, never guessed from fields
+    // that may be missing or be the very thing corrected. Unsaid = a new bill.
+    return withDropped(Object.keys(values).length ? { id: x.skill, values, ...(x.mode === 'edit' ? { correction: true } : {}) } : { id: x.skill });
   }
   if (x.skill === 'payment_approve') {
     for (const k of Object.keys(x)) if (!['skill', 'name'].includes(k)) dropped.push(k);
@@ -335,7 +338,7 @@ export function beaconSkillInputHelp(offer, use) {
     : skill === 'po_line_qty' ? 'po (the PO number) and fields (an object of SKU -> new quantity as a whole number)'
     : skill === 'shipment_receive' ? 'po (the PO number), date (YYYY-MM-DD it arrived) and fields (an object of SKU -> units that arrived as a number)'
     : skill === 'customer_invoice_draft' ? 'nothing besides skill'
-    : skill === 'payment_request_draft' ? 'fields (an object with only vendor_name, amount_due as a number, due_date as YYYY-MM-DD, invoice_number, notes_comments, location_name, request_type)'
+    : skill === 'payment_request_draft' ? 'mode (create, or edit to correct the bill just opened) and fields (an object with only vendor_name, amount_due as a number, due_date as YYYY-MM-DD, invoice_number, notes_comments, location_name, request_type)'
     : skill === 'payment_approve' ? 'name (the request\'s invoice number)'
     : skill === 'launch_archive_review' ? 'archive (true to archive, false to restore, required) and title (the launch\'s own name)'
     : 'name (the record\'s own name as SILO shows it) and value (the new value, a date as YYYY-MM-DD)';
