@@ -359,6 +359,9 @@ on:
       - 'supabase/verify_v2_schema.d/silo_board*.sql'
       - 'v2/today-board.js'
       - 'v2/today-circuit.js'
+      # The built-in dashboards (built-in-dashboard*-database.test.mjs).
+      - 'scripts/tests/built-in-dashboard*-database.test.mjs'
+      - 'supabase/migrations/*built_in_dashboard*.sql'
       # Today as one canvas (silo-today-canvas-database.test.mjs).
       - 'scripts/tests/silo-today-canvas-database.test.mjs'
       - 'scripts/tests/silo-today-events-database.test.mjs'
@@ -2857,6 +2860,16 @@ jobs:
             fi
           done
 
+      # 20261223090000: the rebuilt built-in boards. Every report query runs and
+      # every tile column exists. Mutation-tested: BOARDS_MUTATION.
+      - name: Execute rebuilt built-in dashboard regressions
+        run: |
+          node scripts/tests/built-in-dashboards-rebuilt-database.test.mjs
+          for m in received wholeline otherhidden closed delivered lastyear ga4 cancelled nofactory oldtiles staletie definer; do
+            out="$(BOARDS_MUTATION=$m node scripts/tests/built-in-dashboards-rebuilt-database.test.mjs 2>&1)" && { echo "mutation $m passed"; exit 1; }
+            if grep -q 'could not find its target' <<<"$out"; then echo "mutation $m is stale"; exit 1; fi
+          done
+
   finance-database-2:
     name: Finance database regressions (2/4)
     needs: scope
@@ -4603,16 +4616,6 @@ jobs:
           node scripts/tests/built-in-dashboard-numbers-database.test.mjs
           for m in utc appids earlysend resend over100 staletie tilecolumn cover eta; do
             out="$(BUILTIN_MUTATION=$m node scripts/tests/built-in-dashboard-numbers-database.test.mjs 2>&1)" && { echo "mutation $m passed"; exit 1; }
-            if grep -q 'could not find its target' <<<"$out"; then echo "mutation $m is stale"; exit 1; fi
-          done
-
-      # 20261223090000: the rebuilt built-in boards. Every report query runs and
-      # every tile column exists. Mutation-tested: BOARDS_MUTATION.
-      - name: Execute rebuilt built-in dashboard regressions
-        run: |
-          node scripts/tests/built-in-dashboards-rebuilt-database.test.mjs
-          for m in received wholeline otherhidden closed delivered lastyear ga4 cancelled nofactory oldtiles staletie definer; do
-            out="$(BOARDS_MUTATION=$m node scripts/tests/built-in-dashboards-rebuilt-database.test.mjs 2>&1)" && { echo "mutation $m passed"; exit 1; }
             if grep -q 'could not find its target' <<<"$out"; then echo "mutation $m is stale"; exit 1; fi
           done
 
