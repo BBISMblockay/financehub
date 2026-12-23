@@ -58,10 +58,9 @@ const { pathToFileURL } = require('node:url');
     assert.deepEqual(typed, { vendor_name: ' Acme ', amount_due: '301', notes_comments: 'rush' });
     assert.deepEqual(core.typedFields(null), {});
     const on = { vendor_name: 'BANK Vendor A', invoice_number: 'WEEK-704', amount_due: '310' };
-    assert.equal(core.takesNewBill(on, { vendor_name: 'BANK Vendor A', amount_due: '86' }), false, 'a second bill from the same vendor, no invoice named');
-    assert.equal(core.takesNewBill({ vendor_name: 'BANK Vendor A' }, { vendor_name: 'BANK Vendor A', amount_due: '86' }), false);
-    assert.equal(core.takesNewBill(on, { ...on }), true, 'the same words again are not another bill');
-    assert.equal(core.takesNewBill({ requester_name: 'Jo', request_type: 'invoice_vendor_payment' }, on), true, 'an empty form takes any bill');
+    assert.equal(core.takesNewBill(on), false);
+    assert.equal(core.takesNewBill({ vendor_name: 'BANK Vendor A' }), false);
+    assert.equal(core.takesNewBill({ requester_name: 'Jo', request_type: 'invoice_vendor_payment' }), true, 'an empty form takes any bill');
   });
   await test('database insert failures remain visible and safe', async () => {
     const failure = safeInsertFailure({ code: '42501', message: ' new row\nviolates row-level security policy ', details: 'x'.repeat(300) });

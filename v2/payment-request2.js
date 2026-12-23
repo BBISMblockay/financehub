@@ -312,7 +312,7 @@ async function fill(values, correction = false) {
     feedback('This request has already started. Finish it before adding another.', 'neg'); return false;
   } else {
     capture();
-    if (!correction && !takesNewBill(draft.fields, typed)) { await checkpoint(draft); draft = newDraft(); await showDraftShelf(); }
+    if (!correction && !takesNewBill(draft.fields)) { await checkpoint(draft); draft = newDraft(); await showDraftShelf(); }
   }
   draft.fields = { ...draft.fields, ...typed };
   if (!draft.fields.request_type) draft.fields.request_type = 'invoice_vendor_payment';

@@ -78,10 +78,9 @@ export function typedFields(values) {
   return out;
 }
 // May a new bill go on this form without covering another? Only when no bill is
-// on it yet, or when it already says exactly this.
-export function takesNewBill(fields, typed) {
-  return !['vendor_name', 'invoice_number', 'amount_due'].some(key => String(fields[key] ?? '').trim())
-    || Object.entries(typed).every(([key, value]) => String(fields[key] ?? '') === value);
+// on it yet: two bills can say exactly the same.
+export function takesNewBill(fields) {
+  return !['vendor_name', 'invoice_number', 'amount_due'].some(key => String(fields[key] ?? '').trim());
 }
 export function clearSourceSuggestions(fields, applied) {
   const next = { ...fields };
