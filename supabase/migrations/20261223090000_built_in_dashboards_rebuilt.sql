@@ -653,7 +653,7 @@ on conflict (id) do update set company_entity_id = null, created_by = null, titl
   source = excluded.source, visibility = excluded.visibility;
 
 insert into public.silo_chat_saved_reports (id, company_entity_id, created_by, title, description, queries_run, parameters, columns_metadata, source, visibility) values
-('b0a4d000-0000-4000-a000-000000000005', null, null, 'Open Order Position', 'Every open order by when it arrives: late, upcoming and undated, by month and by factory. Open is each status the company marks as open, and units are what is still to come.',
+('b0a4d000-0000-4000-a000-000000000005', null, null, 'Purchase Order Position', 'Every open order by when it arrives: late, upcoming and undated, by month and by factory. Open is each status the company marks as open, and units are what is still to come.',
 array[
 $q$with today as (
   select (select silo_business_today()) as d

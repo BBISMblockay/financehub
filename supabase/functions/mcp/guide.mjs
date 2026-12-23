@@ -54,7 +54,7 @@
 
 import { listNativeCapabilityGuidance } from '../_shared/native-capability-catalog.mjs';
 
-export const GUIDE_VERSION = '2026-12-22';
+export const GUIDE_VERSION = '2026-12-23';
 
 /* ── The rules, for the system prompt ───────────────────────────────────────
  *
@@ -232,6 +232,40 @@ export const HOW_TO_CHOOSE = [
  * sentence or two each, because this rides on every list_reports call.
  */
 export const REPORT_NOTES = {
+  // The reports behind SILO's own dashboards: several result sets each, so
+  // read every query_index the question touches.
+  'b0a4d000-0000-4000-a000-000000000001': {
+    title: 'Business Overview',
+    when_to_use:
+      'Start here for "how is the business doing" or "what needs my attention": headline numbers against last year, '
+      + 'what is wrong now, best sellers with the stock left, and the next arrivals.',
+  },
+  'b0a4d000-0000-4000-a000-000000000002': {
+    title: 'Sales Headlines',
+    when_to_use:
+      'Gross to net, stores, channels and products over one window against the same weekdays last year. '
+      + 'Sales vs Last Year is the one for month or year to date.',
+  },
+  'b0a4d000-0000-4000-a000-000000000003': {
+    title: 'Marketing Headlines',
+    when_to_use:
+      'Spend against online sales and last year, and the products getting the most ad spend beside the stock left. '
+      + 'Credited is each platform\'s own claim; claims overlap.',
+  },
+  'b0a4d000-0000-4000-a000-000000000004': {
+    title: 'Stock Position',
+    when_to_use:
+      'What sells out before a reorder can land, ranked by sales at stake, and what is not moving. On order here is '
+      + 'every open purchase order less what has arrived, so it can differ from Inventory Summary, which counts '
+      + 'confirmed statuses at ordered units.',
+  },
+  'b0a4d000-0000-4000-a000-000000000005': {
+    title: 'Purchase Order Position',
+    when_to_use:
+      'How many orders are open, late and due, with units and cost still to come, by month and factory. '
+      + 'Open Purchase Orders is the one for a single PO\'s status.',
+  },
+
   // Sales
   'c3000000-0000-4000-a000-000000000001': {
     title: 'Sales vs Last Year',

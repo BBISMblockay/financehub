@@ -32,6 +32,7 @@
     'c1000000-0000-4000-a000-000000000006', // Running thin
     'c3000000-0000-4000-a000-000000000001', // Sales vs last year
     'c3000000-0000-4000-a000-000000000006', // Marketing efficiency by day
+    'b0a4d000-0000-4000-a000-000000000001', // Business Overview
   ]);
   const OVERVIEW_TITLES = new Set([
     'daily sales',

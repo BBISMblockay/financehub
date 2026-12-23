@@ -1508,6 +1508,9 @@ table.dw-matrix {
 .dw-table--headless thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
 .dw-table--headless td:last-child { text-align: right; white-space: nowrap; font-weight: 600; }
 
+/* Off the board: a collapsed section's tiles, and a section with no source. */
+.grid-stack-item[hidden] { display: none !important; }
+
 /* A plain tile is its title and its content: which report it reads, and the
    tools for working a table, are there when it is opened full size. */
 .grid-stack-item :is(.dw--plain .dw-sub, .dw--plain .dw-table-tools, .dw--plain .dw-kpi-label, .dw--plain .dw-nofilter) { display: none; }

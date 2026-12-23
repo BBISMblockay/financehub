@@ -84,7 +84,7 @@ const KEPT = { 'c3000000-0000-4000-a000-000000000009': [LINE.map((r) => ({ day_d
     queries_run: r.queries.map((sql, i) => `select '${r.id}#${i}' ${[...new Set(sql.match(/\{\{\w+\}\}/g) || [])].join(' ')}`) }))
     .concat(keptIds.map((id) => ({ id, title: `Kept ${id}`, parameters: [], columns_metadata: {}, queries_run: [`select '${id}#0'`, `select '${id}#1'`] })));
 
-  async function open(name, { results = { ...RESULTS, ...KEPT }, viewport } = {}) {
+  async function open(name, { results = { ...RESULTS, ...KEPT }, viewport, mine } = {}) {
     const { page, errors } = await suite.newPage();
     if (viewport) await page.setViewportSize(viewport);
     page.setDefaultTimeout(8000);
@@ -101,17 +101,17 @@ const KEPT = { 'c3000000-0000-4000-a000-000000000009': [LINE.map((r) => ({ day_d
     }, results);
     await page.goto(`${suite.BASE}/v3/dashboard.html?id=D1`);
     await page.waitForFunction(() => window.__siloDashboard);
-    await page.evaluate(({ boards, tiles, reports: list }) => {
+    await page.evaluate(({ boards, tiles, reports: list, own }) => {
       const db = window.__FAKE_DB__;
       const base = db.silo_chat_saved_reports.find((r) => r.id === 'R1');
       for (const r of list) db.silo_chat_saved_reports.push({ ...base, ...r, source: 'system', company_entity_id: null, created_by: null });
       const like = db.dashboards.find((d) => d.id === 'D1');
-      for (const b of boards) db.dashboards.push({ ...like, ...b, source: 'system', company_entity_id: null, created_by: null, visibility: 'company' });
+      for (const b of boards) db.dashboards.push({ ...like, ...b, visibility: 'company', ...(own ? {} : { source: 'system', company_entity_id: null, created_by: null }) });
       db.dashboard_widgets = tiles;
       db.silo_report_options = [{ source: 'factory', value: 'KCM Tar', label: 'KCM Tar' }, { source: 'platform', value: 'meta_ads', label: 'Meta' }];
       sessionStorage.setItem('__FAKE_DB_STATE__', JSON.stringify({ dashboards: db.dashboards, dashboard_widgets: db.dashboard_widgets, silo_chat_saved_reports: db.silo_chat_saved_reports,
         dashboard_filter_views: db.dashboard_filter_views, silo_report_options: db.silo_report_options }));
-    }, { boards: BOARDS, tiles: TILES, reports });
+    }, { boards: BOARDS, tiles: TILES, reports, own: !!mine });
     await page.goto(`${suite.BASE}/v3/dashboard.html?id=${board(name).id}`);
     await page.waitForFunction(() => window.__siloDashboard);
     await page.waitForFunction(() => document.querySelectorAll('.grid-stack-item').length && ![...document.querySelectorAll('.dw-skeleton, .dw-loading')].some((e) => e.offsetParent));
@@ -199,6 +199,41 @@ const KEPT = { 'c3000000-0000-4000-a000-000000000009': [LINE.map((r) => ({ day_d
       const tile = (t) => on('Marketing').find((x) => x.title === t).id;
       const gap = await page.evaluate(([a, b]) => { const r = (id) => document.querySelector(`[gs-id="${id}"]`).getBoundingClientRect(); return Math.round(r(b).top - r(a).bottom); }, [tile('Products getting the most ad spend'), tile('Email and SMS, Klaviyo')]);
       ok('with no hole above it', gap >= -1 && gap < 30, gap);
+      await page.close();
+    }
+
+    {
+      const { page, errors } = await open('Marketing', { results: RESULTS, mine: true });
+      const hidden = (list) => !list.some((t) => /Email|Search|Klaviyo/.test(t));
+      const before = await titles(page);
+      const order = on('Marketing').map((t) => t.id);
+      ok('a copy reads the same', hidden(before), before);
+      await page.evaluate(() => window.__siloDashboard.runtime.setReportLayout(true));
+      ok('and so does its report view', hidden(await titles(page)));
+      await page.evaluate(() => { const r = window.__siloDashboard.runtime; r.setReportLayout(false); r.setEditable(true); });
+      await page.waitForTimeout(500);
+      const editing = await titles(page);
+      ok('editing it brings every section back', editing.length === order.length, [editing, order.length]);
+      const at = await page.evaluate(() => [...window.__siloDashboard.runtime.layout()].map(([id, l]) => [id, l.x, l.y, l.w, l.h]));
+      const saved = Object.fromEntries(on('Marketing').map((t) => [t.id, t.layout]));
+      ok('where the board put them, so Save changes nothing', at.every(([id, x, y, w, h]) => ['x', 'y', 'w', 'h'].every((k, i) => saved[id][k] === [x, y, w, h][i])), at.filter(([id, x, y, w, h]) => JSON.stringify([x, y, w, h]) !== JSON.stringify(['x', 'y', 'w', 'h'].map((k) => saved[id][k]))));
+      await page.evaluate(() => window.__siloDashboard.runtime.setEditable(false));
+      await page.waitForTimeout(300);
+      ok('and leaving takes the empty ones away again', hidden(await titles(page)));
+      ok('no page errors', errors.length === 0, errors);
+      await page.close();
+    }
+    {
+      const { page } = await open('Marketing', { results: { ...RESULTS, ...KEPT } });
+      const redo = on('Marketing').find((t) => t.title === 'Email and SMS, Redo').id;
+      const chart = on('Marketing').find((t) => t.title === 'Credited sales by day').id;
+      await page.evaluate(() => { window.__EMPTY__ = true; const h = window.__FAKE_RPC_HANDLERS__; const real = h.chat_run_readonly_query; h.chat_run_readonly_query = async (a) => (/c3000000/.test(a.query) ? { data: [], error: null } : real(a)); return window.__siloDashboard.runtime.refresh(); });
+      await page.waitForTimeout(400);
+      ok('a source that stops leaves after a refresh', !(await titles(page)).includes('Email and SMS, Redo'));
+      await page.evaluate(() => { const h = window.__FAKE_RPC_HANDLERS__; h.chat_run_readonly_query = async (a) => (/c3000000/.test(a.query) ? { data: null, error: { message: 'permission denied' } } : { data: [], error: null }); return window.__siloDashboard.runtime.refresh(); });
+      await page.waitForTimeout(400);
+      const shown = await page.evaluate((ids) => ids.map((id) => !document.querySelector(`[gs-id="${id}"]`).hidden), [redo, chart]);
+      ok('one that fails is shown failing, never hidden', shown.every(Boolean), shown);
       await page.close();
     }
 

@@ -1273,10 +1273,18 @@
       const here = inReadingOrder().filter((w) => !absent.has(w.id));
       if (grid.getColumn() !== 12) { stackForNarrowScreen(here); return; }
       grid.batchUpdate();
-      for (const w of here) {
-        const item = gridItem(w.id);
-        const { x, y, w: wide, h } = w.layout || {};
-        if (item && item.gridstackNode) grid.update(item, { x, y, w: wide, h });
+      // Moving one tile can push another that was already home, so go round
+      // again until all of them are. Gaps close at commit, not before.
+      for (let pass = 0, moved = true; moved && pass < 5; pass += 1) {
+        moved = false;
+        for (const w of here) {
+          const item = gridItem(w.id);
+          const node = item && item.gridstackNode;
+          const { x, y, w: wide, h } = w.layout || {};
+          if (!node || (node.x === x && node.y === y && node.w === wide && node.h === h)) continue;
+          grid.update(item, { x, y, w: wide, h });
+          moved = true;
+        }
       }
       grid.commit();
     }
@@ -1783,13 +1791,14 @@
       // would read geometry GridStack compacted rather than geometry a
       // person arranged, and Save would write it.
       if (next) expandAllSections();
+      // Set first: drawing the returning tiles would otherwise hide them again.
+      editable = !!next;
       if (next && absent.size) {
         const back = widgets.filter((w) => absent.has(w.id));
         for (const w of back) setPresent(w, true);
         settleLayout();
         for (const w of back) rerenderWidget(w.id);
       }
-      editable = !!next;
       if (grid) { grid.enableMove(editable); grid.enableResize(editable); }
       gridEl.classList.toggle('is-editing', editable);
       for (const w of widgets) {
@@ -1799,6 +1808,7 @@
         if (actions) actions.innerHTML = w.visual_type === 'section'
           ? sectionActionsHtml(w, editable) : headActionsHtml(w, editable);
       }
+      placeSections();
     }
 
     /**
