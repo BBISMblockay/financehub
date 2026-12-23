@@ -1311,3 +1311,38 @@ table.bcn-table.sb-list-table th { text-align: left; }
 .tc-dot:hover .tc-dot-day, .tc-dot:focus-visible .tc-dot-day, .tc-dot.is-held .tc-dot-day { opacity: 1; }
 .tc-ghost { position: absolute; top: 50%; width: 12px; height: 12px; margin: -6px 0 0 -6px; box-sizing: border-box; border-radius: 50%; border: 1.5px dashed var(--bcn-ink-3); }
 @media (max-width: 760px) { :is(#silo-app, .v3-fs) .dw-table.tc-lined tr > .tc-track-cell.tc-track-cell { min-width: 300px; } .tc-day:nth-child(2), .tc-day:nth-child(4), .tc-day:nth-child(6) { display: none; } }
+
+/* An answer's foot: three small presses, then one quiet line about sources. */
+.tc-preview-beacon.tc-at-work :is(.tc-now, [data-rest]) { display: none; }
+.tc-acts { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 12px; }
+.tc-preview-beacon .tc-focus .tc-acts .tc-act:not(:disabled) {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 0 11px;
+  color: var(--bcn-ink-2); border-color: var(--bcn-border); font-size: 13px; font-weight: 550;
+}
+.tc-preview-beacon .tc-focus .tc-acts .tc-act:hover { color: var(--bcn-ink); border-color: var(--bcn-border-strong); }
+.tc-act-ico { width: 16px; height: 16px; flex: none; }
+.tc-preview-beacon .tc-focus .tc-ask-work > summary {
+  display: inline-flex; align-items: center; gap: 8px; padding: 6px 0; min-height: 28px; list-style: none;
+  color: var(--bcn-ink-2); background: transparent; border: 0; font-size: 12.5px;
+}
+.tc-ask-work > summary::-webkit-details-marker { display: none; }
+.tc-ask-work > summary::after { content: '›' / ''; }
+.tc-ask-work[open] > summary::after { transform: rotate(90deg); }
+.tc-src-missed { color: var(--bcn-ink); font-weight: 600; }
+.tc-srcs { list-style: none; margin: 2px 0 8px; padding: 0; max-width: 30rem; }
+.tc-srcs[hidden] { display: none; }
+.tc-src { display: flex; align-items: center; gap: 8px; min-height: 28px; font-size: 13px; color: var(--bcn-ink); }
+.tc-src-mark { flex: none; width: 16px; display: inline-grid; place-items: center; color: var(--bcn-pos); font-weight: 700; }
+.tc-src--partial .tc-src-mark { color: var(--bcn-warn); }
+.tc-src--unavailable .tc-src-mark { color: var(--bcn-neg); }
+.tc-src-name { min-width: 0; overflow-wrap: anywhere; }
+a.tc-src-name { color: var(--bcn-accent); margin-inline-start: 24px; }
+.tc-src-state { flex: none; margin-inline-start: auto; color: var(--bcn-ink-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.tc-preview-beacon .tc-sheet--busy[hidden] { display: none; }
+@media (max-width: 760px) {
+  .tc-preview-beacon .tc-focus .tc-ask-work > summary { min-height: 44px; }
+}
+@media (max-width: 340px) {
+  .tc-act-word { display: none; }
+  .tc-preview-beacon .tc-focus .tc-acts .tc-act:not(:disabled) { min-width: 44px; justify-content: center; }
+}
