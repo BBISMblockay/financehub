@@ -697,11 +697,15 @@
     }
 
     // ── Rendering one tile ─────────────────────────────────────────────
+    const lifted = new WeakMap();
     function renderBody(stored, state) {
       const widget = viewOf(stored);
       const el = tileEl(widget.id);
       if (!el) return;
-      const body = el.querySelector('[data-role="body"]');
+      // Full screen lifts the body out of its tile; it is still the one to draw in.
+      const body = el.querySelector('[data-role="body"]') || lifted.get(el);
+      if (!body) return;
+      lifted.set(el, body);
       const foot = el.querySelector('[data-role="foot"]');
       disposeChart(widget.id);
       foot.textContent = '';

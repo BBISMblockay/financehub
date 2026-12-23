@@ -85,6 +85,10 @@ const MUTATIONS = {
   fromtoday: [W, '|| !base || base < now ? now : base', '|| true ? now : base'],
   // Approve in words approves.
   wordsapprove: [W, '  function openOn(at, action, person) {', "  function openOn(at, action, person) {\n    if (action === 'approve_payment_request') void rpc('beacon_approve_payment_request', {});"],
+  // A tile opened full screen cannot open its rows.
+  fullscreen: [W, 'seen.get(id)[2];', "o.root.querySelector('.dw[data-widget-id=\"' + CSS.escape(id) + '\"] [data-role=\"body\"]');"],
+  // Full screen, the tile is never read again.
+  fsstale: ['/dashboard-renderer.js', ' || lifted.get(el);', ';'],
   // A build's rows are words only.
   buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable }', 'setStatus: say }'],
   // A step carried out from a row leaves the board as it was.
@@ -309,6 +313,23 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await until(page, () => window.__RUNS__.length === 2);
     await until(page, (n) => window.__WORLD__.reads > n, polls);
     R.ok('approved, then the board is read again', true);
+
+    R.test('2. full screen too', async () => {});
+    if (await page.locator('.tc-row-work').count()) { await page.focus('.tc-row-acts button'); await page.keyboard.press('Escape'); }
+    await page.click('.dw[data-widget-id="T1"] [data-act="fullscreen"]');
+    await page.waitForSelector('.v3-fs .tc-row-open');
+    await page.click('.v3-fs .tc-row-open');
+    await page.waitForSelector('.v3-fs .tc-row-acts button');
+    await shot(page, 'row-fullscreen');
+    await act(page, 'Due date…');
+    await page.fill('.v3-fs .tc-review input[type=date]', '2027-03-03');
+    const drawnAgain = await page.evaluate(() => { document.querySelector('.v3-fs tbody tr').dataset.old = '1'; return window.__WORLD__.reads; });
+    await page.click('.v3-fs .tc-review .bcn-btn--primary');
+    await until(page, (n) => window.__WORLD__.reads > n && !document.querySelector('.v3-fs [data-old]') && document.querySelectorAll('.v3-fs .tc-row-open').length === 2 && /is due Mar 3, 2027/.test(document.querySelector('.v3-fs').innerText), drawnAgain);
+    R.ok('saved and read again there', true);
+    await page.focus('.v3-fs .tc-row-acts button'); await page.keyboard.press('Escape');
+    R.eq(await page.locator('.v3-fs .tc-row-open').count() > 0, true, 'Escape closes the row, not the tile');
+    await page.click('#btnCloseFs');
 
     R.test('8. not while editing', async () => {});
     await until(page, () => !!document.querySelector('.dw[data-widget-id="T1"] .tc-row-open'));

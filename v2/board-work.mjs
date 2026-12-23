@@ -144,7 +144,8 @@ export function createWork(o) {
     if (b) { b.setAttribute('aria-expanded', 'true'); b.closest('tr').after(open.tr); } else tbody.prepend(open.tr);
     if (b && open.focus) { open.focus = false; b.focus({ preventScroll: true }); }
   }
-  const bodyOf = (id) => o.root.querySelector('.dw[data-widget-id="' + CSS.escape(id) + '"] [data-role="body"]');
+  // The tile's own body: full screen lifts the tile out of the board.
+  const bodyOf = (id) => seen.get(id)[2];
 
   function close(back) {
     if (!open) return;
@@ -731,7 +732,7 @@ export function createWork(o) {
       if (held) (now.querySelector('button') || open.node).focus();
     },
     /** What a record is was just read (again): look at the drawn tables. */
-    again() { for (const a of [...seen.values()]) if (o.root.contains(a[2])) void table(...a); },
+    again() { for (const a of [...seen.values()]) if (a[2].isConnected || o.root.contains(a[2])) void table(...a); },
     destroy() { closed = true; open = null; clearTimeout(timer); strip.remove(); bar.remove(); },
   };
 }
