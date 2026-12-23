@@ -21,6 +21,11 @@ const CHART = new Set(['kpi', 'line', 'bars', 'table']);
 export const BLOCKS_MAX = 10;
 export const NEXT_MAX = 4;
 
+/** The column that says which record a row is, by kind: what the canvas opens a
+ *  row by (silo_record_types.key_columns, 20261223020000). */
+export const RECORD_KEYS = Object.freeze({ 'a bill (payment_requests.id)': 'payment_request_id', 'a purchase order': 'po_name',
+  'a product': 'product_title', 'a vendor': 'vendor_name', 'a launch': 'launch_title' });
+
 export const BUILD_TOOL = {
   name: 'compose_silo_build',
   description: 'Make (or revise) the person\'s SILO build on the canvas: a live board, tracker, custom report, checklist, plan or what-if, from what ran in this answer. '
@@ -29,6 +34,7 @@ export const BUILD_TOOL = {
     + 'grid (ONE editable table with typed columns: a column with `field` comes from its source and refreshes; a column without `field` is the person\'s own, such as Status, Owner or Notes, and is kept on every refresh; give `key`, the source field that identifies a row, such as id; a grid with no source holds `rows` you write, e.g. a checklist of steps), '
     + 'checklist, notes, what_if (calculation: inputs the person edits, then steps that each combine two earlier keys, then the outputs to show; a fixed number is an input; unknown inputs null; a second scenario is its own inputs, steps and outputs in the same block, e.g. freight_a and freight_b). '
     + 'A grid\'s columns are what a person reads and acts on: what it is (subject, title, name), who, when, how much; a `field` may be a dotted path into the read\'s rows (messages.0.subject, from.email). An id goes in `key`, never a column of its own. '
+    + `When each row IS one of these records, its statement also selects the column that names it, under exactly this name (${Object.entries(RECORD_KEYS).map(([k, v]) => k + ': ' + v).join(', ')}), and a grid gives it as \`key\`: that is what lets the person open the row and act on it. `
     + 'Type every column by what it holds: an amount is money, a count number, a date date, a URL link. '
     + 'A list of open items holds EVERY open row: never drop a row because a date, owner or other field the person did not filter on is empty, and never sort it out of a LIMIT. '
     + 'A board leads with the figure it is named for, as the TOTAL the source defines (a cash board leads with cash across every account the source counts, per currency, never one account), and a figure that is not current says so in its title ("last known", "as of <date>"). '

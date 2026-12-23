@@ -375,6 +375,8 @@ on:
       - 'supabase/migrations/20261223080000_follow_through_on_boards.sql'
       - 'supabase/migrations/20261223180000_follow_up_reads_vendor_emails.sql'
       - 'supabase/verify_v2_schema.d/follow_up_reads_vendor_emails.sql'
+      - 'supabase/migrations/20261223200000_send_a_bill_to_pay_from_a_board.sql'
+      - 'supabase/verify_v2_schema.d/send_a_bill_to_pay_from_a_board.sql'
       - 'supabase/verify_v2_schema.d/follow_through_on_boards.sql'
       - 'scripts/tests/silo-today-events-database.test.mjs'
       - 'supabase/migrations/*silo_today_*.sql'
@@ -2076,7 +2078,7 @@ jobs:
       - name: Beacon scenario bank scorer
         run: |
           node --test scripts/tests/beacon-bank.test.mjs
-          for m in nochanges noforbid noclaim anycard guessone viewercard gateloose fridaytoday reviewname anyevidence anychoice forgetchat anyask anybuild notesbuild; do
+          for m in nochanges noforbid noclaim anycard guessone viewercard gateloose fridaytoday reviewname anyevidence anychoice forgetchat anyask anybuild picture notesbuild; do
             if BEACON_BANK_MUTATION=$m node scripts/tests/beacon-bank.test.mjs >/dev/null 2>&1; then
               echo "::error::BEACON_BANK_MUTATION=$m did not fail the bank suite"; exit 1
             fi

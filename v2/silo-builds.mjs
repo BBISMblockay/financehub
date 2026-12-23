@@ -382,8 +382,11 @@ function drawGrid(host, build, ctl, canEdit, readError, editing) {
   rows.slice(0, 500).forEach((r, ri) => {
     const tr = el('tr');
     tr.setAttribute('data-row', String(r._key));
+    tr.dataset.at = String(ri);
     grid.columns.forEach((c) => {
       const td = el('td');
+      // A value from the source can name a record; the person's own cells are theirs to type in.
+      if (c.field) { td.dataset.col = c.field; td.dataset.value = String(r[c.name] ?? ''); }
       // Numbers line up under their right-aligned header.
       if (NUMERIC.has(c.type)) td.style.textAlign = 'right';
       td.appendChild(cellInput(c, r[c.name], (v) => ctl.setCell(ri, c.name, v), !canEdit || !!c.field));
@@ -624,7 +627,21 @@ export function mount(host, build, o) {
     return box;
   }
 
-  let figures = null;
+  /** The grid's rows by the source's own column names, with the one that says
+   *  which record a row is. */
+  const gridRows = (g) => (st.build.rows || []).map((r) => ({
+    ...Object.fromEntries(g.columns.filter((c) => c.field).map((c) => [c.field, r[c.name]])), ...(g.key && !r._manual ? { [g.key]: r._key } : {}) }));
+  // Rows are worked on in one place for the whole build, tiles and grid alike.
+  const body = el('div', 'sb-body');
+  let figures = null, work = null;
+  const still = { refresh() {}, redraw() {}, whatIf() {}, view() {}, filters: () => [], filter() {} };
+  const hasGrid = () => { const g = grid(); return !!(g && g.source); };
+  const onRows = (...table) => {
+    if (!o.rowWork) return undefined;
+    // Its grid is only as new as the last read, so a change reads it all again.
+    work ||= o.rowWork(body, () => { const f = figures ? figures.tiles : still; return hasGrid() ? { ...f, refresh: () => void run() } : f; });
+    return work(...table);
+  };
   /** Figures are dashboard tiles (silo-boards.mjs), drawn from what was just
    *  read as this person. */
   function showFigures() {
@@ -633,8 +650,7 @@ export function mount(host, build, o) {
     if (!figures) {
       const node = el('div', 'sb-charts');
       node.setAttribute('data-build-figures', '');
-      const onTable = o.rowWork && o.rowWork(node, () => figures.tiles);
-      figures = { node, tiles: B.tiles(node, { db: o.db, setStatus: say, onTable }) };
+      figures = { node, tiles: B.tiles(node, { db: o.db, setStatus: say, onTable: o.rowWork && onRows }) };
     }
     figures.tiles.show(clone(st.build), st.data).catch((e) => { figures.node.replaceChildren(el('p', 'sb-error', String(e && e.message || e))); });
   }
@@ -718,8 +734,9 @@ export function mount(host, build, o) {
     paintHead();
     if (st.panel === 'schedule') root.appendChild(schedulePanel());
     if (st.panel === 'versions') root.appendChild(versionsPanel());
-    const body = el('div', 'sb-body');
     root.appendChild(body);
+    // What SILO says about these rows stays put while they are drawn again.
+    for (const n of [...body.children]) if (!n.matches('[data-board-needs], .tc-tried')) n.remove();
     // The figures keep their node: a cell edit redraws the build around them.
     if (figures) body.appendChild(figures.node);
     const canEdit = mine();
@@ -729,6 +746,8 @@ export function mount(host, build, o) {
       else if (b.type === 'notes') drawNotes(body, b, bi, ctl, canEdit);
       else if (b.type === 'what_if') drawWhatIf(body, b, bi, ctl);
     });
+    const g = grid(), table = g && g.source && body.querySelector('[data-build-grid]');
+    if (table) void onRows({ id: 'grid', title: g.title || '' }, gridRows(g), table, null);
     const next = st.build.spec.next || [];
     const form = el('form', 'sb-revise');
     form.setAttribute('data-build-revise', '');

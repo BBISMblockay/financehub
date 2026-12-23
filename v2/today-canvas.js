@@ -673,7 +673,7 @@
       var offer = S.loopActs[k];
       var d = offer && S.drafts[offer.key];
       if (!d) {
-        var b = el('button', 'bcn-btn' + (i === 0 && !row ? ' bcn-btn--primary' : ''), itemVerb(cap));
+        var b = el('button', 'bcn-btn' + (i === 0 && !row ? ' bcn-btn--primary' : ''), row && !cap.record_write ? verb(cap) + '…' : itemVerb(cap));
         b.type = 'button'; b.dataset.step = cap.capability;
         b.addEventListener('click', function () {
           var o = S.loopActs[k] = { cap: cap, rec: { type: item.type, key: item.key, label: item.title }, entry: row ? null : loopEntry(area, item),
@@ -3607,9 +3607,9 @@
         if (r.error) throw new Error(r.error.message || 'It could not be started.');
         void reload();
       },
-      native: function (host, skill) {
+      native: function (host, skill, record) {
         var nw = window.SiloBeaconNativeWork, draft = nw.fromServerSkill(skill);
-        return nw.mount(host, draft, { db: S.db, companyId: companyId, userId: userId, isCurrent: here, onBack: function () { host.replaceChildren(); } });
+        return nw.mount(host, draft, { db: S.db, companyId: companyId, userId: userId, isCurrent: here, record: record || null, onBack: function () { host.replaceChildren(); } });
       } });
   }
   function blankBuild() {

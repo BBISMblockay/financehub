@@ -49,3 +49,18 @@ test('a server action skill opens the shared review; a malformed one opens nothi
     { capability: 'edit_ad_idea', id: 'x' }])
     assert.equal(w.fromServerSkill({ id: 'record_work', values: bad }), null, JSON.stringify(bad));
 });
+
+test('which actions take a record that is already open, and how', async () => {
+  const { takesRecord } = await import('../../beacon-work-review.mjs');
+  const pick = (table) => ({ type: 'string', title: 'Record', 'x-record': { table, find_by: 'name', column: 'rec' } });
+  const act = (more, required = ['rec'], table = 'bills') => ({ service_ref: 'notes', service_kind: 'record_write', ...more,
+    inputs: { type: 'object', required, properties: { rec: pick(table), body: { type: 'string', title: 'Body' } }, 'x-target': { find_by: 'body' }, ...more.inputs } });
+  const record = (modes) => ({ inputs: { 'x-silo-record': true, 'x-silo-modes': modes } });
+  assert.deepEqual(takesRecord(act({ service_kind: 'edge', inputs: { 'x-silo-edge': true } }), 'bills'), { modes: ['run'], field: 'rec', find_by: 'name' });
+  assert.equal(takesRecord(act({ service_kind: 'edge', inputs: { 'x-silo-edge': true } }), 'launches'), null, 'another kind of record');
+  assert.equal(takesRecord(act({ service_kind: 'edge', inputs: { 'x-silo-edge': true } }, []), 'bills'), null, 'only mentions one');
+  assert.deepEqual(takesRecord(act(record(['create', 'delete'])), 'bills').modes, ['create'], 'a line can be added from it, not picked from under it');
+  assert.equal(takesRecord(act(record(['edit'])), 'bills'), null);
+  assert.deepEqual(takesRecord(act({ ...record(['create', 'edit', 'delete']), service_ref: 'bills' }), 'bills'), { modes: ['edit', 'delete'], field: null, find_by: 'body' });
+  assert.equal(takesRecord(act(record(['create'])), null), null);
+});

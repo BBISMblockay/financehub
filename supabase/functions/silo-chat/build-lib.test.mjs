@@ -2,7 +2,8 @@
 // what ran in this answer (build-lib.mjs).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { BUILD_TOOL, BUILD_RULE, cleanBuild, cleanBuildContext, buildContextMessage, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
+import { readFileSync } from 'node:fs';
+import { BUILD_TOOL, BUILD_RULE, RECORD_KEYS, cleanBuild, cleanBuildContext, buildContextMessage, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
 
 const SALES = 'select sum(net_sales) as net_sales from sales_by_day';
 const log = [{ result_id: 'R1', ok: true }, { result_id: 'R2', ok: false }, { result_id: 'R3', ok: true }];
@@ -116,4 +117,12 @@ test('every block asked for is either made or named: over the limit, empty, or o
   assert.equal(BUILD_TOOL.input_schema.properties.blocks.maxItems, 10);
   assert.deepEqual(made([...notes(1), { type: 'checklist', title: 'Steps', items: [] }, { type: 'notes', title: 'Blank', text: ' ' }, { type: 'map', title: 'Stores' }]).leftOut.map((x) => x.title),
     ['Steps', 'Blank', 'Stores']);
+});
+
+test('a row that is a record carries the column the canvas opens it by', () => {
+  const sql = readFileSync(new URL('../../migrations/20261223020000_work_on_board_rows.sql', import.meta.url), 'utf8');
+  for (const [kind, col] of Object.entries(RECORD_KEYS)) {
+    assert.ok(sql.includes(`'${col}'`), `${col} is a key column`);
+    assert.ok(BUILD_TOOL.description.includes(`${kind}: ${col}`), kind);
+  }
 });
