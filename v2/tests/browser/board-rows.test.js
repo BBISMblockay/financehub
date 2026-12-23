@@ -21,6 +21,8 @@
  *  12. a small ask changes the board: sort, columns, search, a tried date, a
  *      review opened for the person named; an ask it does not know exactly, or
  *      that names two records, goes to SILO
+ *  13. a tile whose last row went: nothing on it "needs you", the receipt stays
+ *  14. the CSV has the columns on screen, and a build's refresh keeps the what-if
  *
  * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS. */
 'use strict';
@@ -91,6 +93,16 @@ const MUTATIONS = {
   fsstale: ['/dashboard-renderer.js', ' || lifted.get(el);', ';'],
   // A build's rows are words only.
   buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable }', 'setStatus: say }'],
+  // The last row went, and SILO still speaks about it.
+  emptyspeaks: ['/dashboard-renderer.js', "if (onTable && widget.visual_type === 'table') onTable(widget, rows, body, metadataOf(widget), {});", ''],
+  // The receipt goes with the last row.
+  emptyreceipt: [W, 'if (!body.contains(open.node)) body.prepend(open.node); return;', 'return;'],
+  // A hidden column is still in the file.
+  csvhidden: ['/dashboard-renderer.js', 'tableCsv(rows, shownAs(w, w.visual_config || {})', 'tableCsv(rows, (w.visual_config || {})'],
+  // A build read again draws the old dates under a bar that says otherwise.
+  buildforgets: ['/silo-boards.mjs', 'if (trying) runtime.setOverlay(trying);', ''],
+  // A build read again throws away what stands beside its tiles.
+  buildclears: ['/silo-boards.mjs', 'if (was) was.replaceWith(grid); else node.append(grid);', 'node.replaceChildren(grid);'],
   // A step carried out from a row leaves the board as it was.
   stepquiet: ['/today-canvas.js', "if (d.state === 'done') row.done();", ''],
 };
@@ -162,7 +174,7 @@ const RPC = {
     if (q.includes('RUNNING')) return [{ bill_id: B + '1', due_date: '2026-12-20', running_total: 125 }];
     if (q.includes('TOTALS')) return [{ due_total: 214 }];
     if (q.includes('ALIAS_bill')) return q.includes("'INV-2'") ? [{ label: 'INV-2', key: B + '2' }] : [];
-    if (q.includes('BILLS')) { w.reads += 1; return [
+    if (q.includes('BILLS')) { w.reads += 1; if (window.__EMPTY__) return []; return [
       { bill_id: B + '1', vendor_name: 'Northline', amount_due: 125, due_date: '2026-12-20' },
       { bill_id: B + '3', vendor_name: 'Ghost Co', amount_due: 9, due_date: null },
       { bill_id: B + '2', vendor_name: 'Beam', amount_due: 80, due_date: null }]; }
@@ -429,6 +441,9 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     R.eq(await names(), 'Ghost Co|Beam|Northline');
     await tell('hide the due date column');
     R.eq(await heads(), 2);
+    const [file] = await Promise.all([say.waitForEvent('download'), say.click('.dw[data-widget-id="T1"] [data-act="export-csv"]')]);
+    const csv = require('fs').readFileSync(await file.path(), 'utf8');
+    R.ok('14. the file has the columns on screen', /Northline/.test(csv) && !/due date/i.test(csv) && !csv.includes('2026-12-20'), csv);
     await tell('add the due date column');
     R.eq(await heads(), 3);
     await tell('show only beam');
@@ -475,7 +490,42 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await build.click('[data-build-figures] .tc-row-open');
     await until(build, () => /Due date/.test((document.querySelector('[data-build-figures] .tc-row-acts') || {}).innerText || ''));
     await shot(build, 'row-build');
+    await act(build, 'Due date…');
+    await build.fill('.tc-review input[type=date]', '2027-04-04');
+    await build.click('.tc-review button:has-text("Try it first")');
+    await until(build, () => /2027-04-04/.test(document.querySelector('[data-build-figures]').innerText));
+    await build.evaluate(() => { document.querySelector('[data-build-figures] tbody tr').dataset.old = '1'; });
+    await build.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await until(build, () => !!document.querySelector('[data-build-figures] tbody tr') && !document.querySelector('[data-build-figures] [data-old]'));
+    R.eq(await build.evaluate(() => [/2027-04-04/.test(document.querySelector('[data-build-figures]').innerText), !!document.querySelector('[data-what-if]')].join()), 'true,true', '14. a refresh keeps the date being tried');
     await build.close();
+
+    R.test('13. the last row went', async () => {});
+    const Z = TABLES(); Z.dashboard_widgets_v = [Z.dashboard_widgets_v[0]];
+    const last = await suite.open(CANVAS + '&board=' + D1, Z, opts());
+    last.on('pageerror', (e) => errors.push(String(e)));
+    await last.waitForSelector('.tc-onyou');
+    await last.click('.dw[data-widget-id="T1"] .tc-row-open');
+    await act(last, 'Due date…');
+    await last.fill('.tc-review input[type=date]', '2027-03-03');
+    await last.evaluate(() => { window.__EMPTY__ = true; });
+    await last.click('.tc-review .bcn-btn--primary');
+    await until(last, () => /No rows matched/.test(document.querySelector('.dw[data-widget-id="T1"]').innerText));
+    await last.waitForTimeout(700);
+    R.eq(await last.locator('.tc-onyou').count(), 0, 'nothing that left the board still needs you');
+    R.has(await last.$eval('.dw[data-widget-id="T1"]', (e) => e.innerText), 'is due Mar 3, 2027', 'and the receipt stays');
+    R.eq(await last.evaluate(() => {
+      const r = document.querySelector('.tc-row-detail .tc-review-outcome').getBoundingClientRect(), hit = document.elementFromPoint(r.x + 20, r.y + r.height / 2);
+      return !!(hit && hit.closest('.tc-row-detail'));
+    }), true, 'where it can be seen');
+    R.eq(await last.evaluate(() => document.querySelector('.tc-row-detail').getBoundingClientRect().right <= document.querySelector('.dw[data-widget-id="T1"]').getBoundingClientRect().right), true, 'inside its tile');
+    await shot(last, 'last-row');
+    await last.evaluate(() => { window.__EMPTY__ = false; });
+    await last.click('.dw[data-widget-id="T1"] [data-act="reload"]');
+    await until(last, () => /is due Mar 3, 2027/.test((document.querySelector('.dw[data-widget-id="T1"] tr.tc-row-work') || {}).innerText || ''));
+    R.ok('and goes back under its row when the row returns', true);
+    await last.close();
+    R.eq(errors.length, 0, 'no page errors: ' + errors.join(' | '));
 
     R.test('8. a phone, and dark', async () => {});
     const phone = await suite.open(CANVAS + '&board=' + D1, TABLES(), opts({ viewport: { width: 390, height: 844 } }));

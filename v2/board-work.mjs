@@ -90,7 +90,7 @@ export function createWork(o) {
     const types = o.types();
     const trs = [...body.querySelectorAll('tbody tr[data-row]')].slice(0, MOST);
     if (open && open.widget === widget.id) place(body);
-    if (!rows.length) return;
+    if (!rows.length) { held.set(widget.id, []); soon(); return; }
     const shows = (tr, col) => [...tr.children].find((c) => c.dataset.col === col);
     const drawn = (col) => (trs[0] && shows(trs[0], col) ? 1 : 0);
     // A key the tile hides (a bill's id) says what the whole row is, so it
@@ -135,11 +135,13 @@ export function createWork(o) {
   function place(body) {
     const b = [...body.querySelectorAll('.tc-row-open')].find((x) => x.dataset.recordType === open.type && x.dataset.recordKey === open.key);
     const tbody = body.querySelector('tbody');
-    if (!tbody) return;
+    // Its row was the last one: the record and its receipt stay, above the tile's words.
+    if (!tbody) { if (!body.contains(open.node)) body.prepend(open.node); return; }
     if (!open.tr) {
       open.tr = document.createElement('tr'); open.tr.className = 'tc-row-work';
-      const td = document.createElement('td'); td.className = 'tc-row-cell'; td.append(open.node); open.tr.append(td);
+      const td = document.createElement('td'); td.className = 'tc-row-cell'; open.tr.append(td);
     }
+    if (open.node.parentNode !== open.tr.firstChild) open.tr.firstChild.append(open.node);
     open.tr.firstChild.colSpan = body.querySelectorAll('thead th').length || 1;
     if (b) { b.setAttribute('aria-expanded', 'true'); b.closest('tr').after(open.tr); } else tbody.prepend(open.tr);
     if (b && open.focus) { open.focus = false; b.focus({ preventScroll: true }); }
@@ -149,9 +151,10 @@ export function createWork(o) {
 
   function close(back) {
     if (!open) return;
-    const { widget, type, key, tr } = open;
+    const { widget, type, key, tr, node } = open;
     open = null;
     if (tr) tr.remove();
+    node.remove();
     const b = [...(bodyOf(widget)?.querySelectorAll('.tc-row-open') || [])].find((x) => x.dataset.recordType === type && x.dataset.recordKey === key);
     if (b) { b.setAttribute('aria-expanded', 'false'); if (back) b.focus(); }
   }

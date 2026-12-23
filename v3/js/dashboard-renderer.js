@@ -697,6 +697,13 @@
     }
 
     // ── Rendering one tile ─────────────────────────────────────────────
+    /** A table's settings with the columns the reader hid or brought in, for
+        the screen and the CSV alike. Like the sort, never saved. */
+    function shownAs(widget, cfg) {
+      const view = tableView.get(widget.id);
+      return view && view.columns ? Object.assign({}, cfg, { columns: view.columns }) : cfg;
+    }
+
     const lifted = new WeakMap();
     function renderBody(stored, state) {
       const widget = viewOf(stored);
@@ -794,6 +801,7 @@
                 ? `The query ran fine with ${esc(applied.join(', '))}. Widening a filter is the usual fix.`
                 : 'The query ran fine and returned nothing — this report has no data for its own window.'}</span>
           </div>`;
+        if (onTable && widget.visual_type === 'table') onTable(widget, rows, body, metadataOf(widget), {});
         return;
       }
 
@@ -814,8 +822,7 @@
           if (meta[k].label) labels[k] = meta[k].label;
           if (meta[k].link_column) imageLinks[k] = meta[k].link_column;
         }
-        // Columns the reader hid or brought in, like the sort: never saved.
-        body.innerHTML = window.SiloChart.tableHtml(rows, view.columns ? Object.assign({}, cfg, { columns: view.columns }) : cfg, semantics, {
+        body.innerHTML = window.SiloChart.tableHtml(rows, shownAs(widget, cfg), semantics, {
           labels,
           imageLinks,
           search: view.search || '',
@@ -1545,7 +1552,7 @@
       const rows = page ? measured(w, page.rows) : (rowsFor(id) || []);
       if (!rows.length) return null;
       const view = getTableView(id);
-      const csv = window.SiloChart.tableCsv(rows, w.visual_config || {}, semanticsFor(w, rows), {
+      const csv = window.SiloChart.tableCsv(rows, shownAs(w, w.visual_config || {}), semanticsFor(w, rows), {
         search: view.search,
         sortCol: view.sortCol,
         sortDir: view.sortDir,

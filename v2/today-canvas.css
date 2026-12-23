@@ -1250,6 +1250,7 @@ table.bcn-table.sb-list-table th { text-align: left; }
 :is(#silo-app, .v3-fs) .dw-table tr.tc-row-work:hover > td.tc-row-cell { background: var(--bcn-surface); }
 .dw-table-wrap:has(.tc-row-work) { container-type: inline-size; }
 .tc-row-detail { position: sticky; left: 0; box-sizing: border-box; width: 100cqi; padding: 12px; display: grid; gap: 10px; text-align: left; font-size: 13px; }
+[data-role="body"] > .tc-row-detail { width: 100%; }
 .tc-row-detail > .tc-rec { max-width: none; }
 .tc-row-acts, .tc-row-acts .ts-acts { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0; }
 .tc-row-review:empty { display: none; }

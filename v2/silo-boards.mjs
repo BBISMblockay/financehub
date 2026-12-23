@@ -168,7 +168,7 @@ export function widgetsOf(build, data) {
 /** Draw a build's figures in `node` with the dashboard's own tiles. Returns
  *  { show(build, data), destroy }. */
 export function tiles(node, o) {
-  let runtime = null, closed = false, seq = 0, reading = null;
+  let runtime = null, closed = false, trying = null, seq = 0, reading = null;
   node.classList.add('v3-board-reader');
   const onClick = (e) => { const t = runtime && e.target.closest('.dw'); if (t) reading.click(e, t.dataset.widgetId); };
   node.addEventListener('click', onClick);
@@ -186,13 +186,16 @@ export function tiles(node, o) {
       if (runtime) runtime.destroy();
       const grid = document.createElement('div');
       grid.className = 'grid-stack v3-tiles';
-      node.replaceChildren(grid);
+      // Only the tiles are replaced: "Needs you" and a what-if live beside them.
+      const was = node.querySelector(':scope > .v3-tiles, :scope > .sb-error');
+      if (was) was.replaceWith(grid); else node.append(grid);
       runtime = window.SiloDashboardRenderer.createRuntime({ sb: o.db, gridEl: grid, readerPresentation: true, held, onTable: o.onTable });
+      if (trying) runtime.setOverlay(trying);   // dates being tried outlive a refresh
       await runtime.setWidgets(widgetsOf(build, data));
     },
     refresh: () => runtime && runtime.refresh(),
     redraw: (id) => runtime && runtime.redraw(id),
-    whatIf: (fn) => runtime && runtime.setOverlay(fn),
+    whatIf: (fn) => { trying = fn; if (runtime) runtime.setOverlay(fn); },
     view: (id, patch) => runtime && runtime.setTableView(id, patch),
     filters: () => [],
     destroy() { closed = true; if (runtime) runtime.destroy(); },
