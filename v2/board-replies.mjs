@@ -47,14 +47,17 @@ export function namesAnother(words, own, known = []) {
   return [...rest.matchAll(/\b(?:p\.?o\.?s?|orders?)[\s#-]*(?:no\.?|number)?[\s#-]*([a-z-]*\d[\w-]*)/gi)].some((m) => !own.some((n) => bare(n) === bare(m[0]) || bare(n) === bare(m[1]) || bare(n) === 'po' + bare(m[1])));
 }
 
+/** One mailbox, written one way: Gmail ignores dots, and may hand the address back without them. */
+const address = (s) => { const [who, at] = String(s).trim().toLowerCase().split('@'); return at === 'gmail.com' || at === 'googlemail.com' ? who.replace(/\./g, '') + '@gmail.com' : who + '@' + at; };
+
 /** The newest answer among what the mailbox gave back, or null. */
 export function matchReply(threads, w, others = []) {
-  const from = new Set((w.from || []).map((x) => String(x).toLowerCase())), since = Date.parse(w.since);
+  const from = new Set((w.from || []).map(address)), since = Date.parse(w.since);
   let best = null;
   for (const t of threads || []) for (const m of t.messages || []) {
-    const sender = (String(m.sender || '').match(/[^\s<>"',;]+@[^\s<>"',;]+/) || [''])[0].toLowerCase(), at = Date.parse(m.date);
+    const sender = (String(m.sender || '').match(/[^\s<>"',;]+@[^\s<>"',;]+/) || [''])[0], at = Date.parse(m.date);
     const said = String(m.subject || '') + '\n' + String(m.snippet || '');
-    if (!from.has(sender) || !(at > since) || !(w.names || []).some((n) => names(said, n))) continue;
+    if (!from.has(address(sender)) || !(at > since) || !(w.names || []).some((n) => names(said, n))) continue;
     if (!best || at > best.at) best = { at, m };
   }
   if (!best) return null;

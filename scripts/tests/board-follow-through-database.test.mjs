@@ -10,6 +10,8 @@ import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/inde
 
 const MUT = process.env.BOARD_FOLLOW_DB_MUTATION || '';
 const MUTS = {
+  // The PO emails are read whole, which a signed-in person may not.
+  allcolumns: [],
   shape: ["    and position('{{company}}' in waiting_query) > 0\n", ''],
   paidonly: ["   where b.is_open and b.status = 'approved'\n", '   where b.is_open\n'],
   answered: [" and z.created_by is distinct from y.created_by)", ' and false)'],
@@ -39,7 +41,8 @@ const MUTS = {
 };
 if (MUT && !MUTS[MUT]) throw new Error(`unknown mutation ${MUT}`);
 let sql = await readFile(new URL('../../supabase/migrations/20261223080000_follow_through_on_boards.sql', import.meta.url), 'utf8');
-if (MUT) {
+const cols = await readFile(new URL('../../supabase/migrations/20261223180000_follow_up_reads_vendor_emails.sql', import.meta.url), 'utf8');
+if (MUT === 'allcolumns') { /* the later file is not run, below */ } else if (MUT) {
   if (!sql.includes(MUTS[MUT][0])) throw new Error(`mutation ${MUT} could not find its target`);
   sql = sql.split(MUTS[MUT][0]).join(MUTS[MUT][1]);
 }
@@ -113,7 +116,7 @@ insert into public.po_headers values
   ('${P5}', '${A}', 'PO-5', 'Received', '2026-12-01', null, null, '${U}', '2026-12-20 18:00+00'),
   ('${PB}', '${B}', 'PO-9', 'Confirmed', '2026-12-28', null, null, '${X}', '2026-12-20 18:00+00');
 create table public.po_vendor_emails (id uuid primary key default gen_random_uuid(), company_entity_id uuid, po_header_id uuid, to_email text, cc_emails text[],
-  subject text, status text, sent_at timestamptz, queued_by uuid);
+  subject text, status text, sent_at timestamptz, queued_by uuid, doc_token_hash text);
 insert into public.po_vendor_emails (company_entity_id, po_header_id, to_email, cc_emails, subject, status, sent_at, queued_by) values
   ('${A}', '${P1}', 'Mia@Harbor.example', array['ops@harbor.example', 'ann@us.example'], 'PO-1', 'sent', '2026-12-22 18:00+00', '${U}'),
   ('${A}', '${P2}', 'mia@harbor.example', null, 'PO-2', 'sent', '2026-12-17 18:00+00', '${N}'),
@@ -130,8 +133,12 @@ create table public.silo_today_watch_offers (offer_key text, company_entity_id u
   check_query text not null, backtest_query text not null, ready_query text, connect_href text, connect_label text, active boolean default true);
 grant select, update on public.po_headers to authenticated;
 grant select on all tables in schema public to authenticated;
+-- As production has it: a person reads some of an email's columns.
+revoke select on public.po_vendor_emails from authenticated;
+grant select (id, company_entity_id, po_header_id, to_email, cc_emails, subject, status, sent_at, queued_by) on public.po_vendor_emails to authenticated;
 `);
 await db.exec(sql); await db.exec(sql);
+if (MUT !== 'allcolumns') { await db.exec(cols); await db.exec(cols); }
 
 const types = Object.fromEntries((await owner('select * from public.silo_record_types where company_entity_id is null')).map((t) => [t.record_type, t]));
 assert.ok(types.po.row_actions.includes('assign_po'));
@@ -143,22 +150,22 @@ const waits = async (t, keys) => (await db.query(fill(types[t].waiting_query, ke
 const brief = (rows) => rows.map((r) => [r.kind, r.headline, r.detail, r.action, r.overdue]);
 
 // Bills: approved and not paid; a question nobody else answered; given away.
-await as(U, { role: 'postgres' });
+await as(U);
 assert.deepEqual(brief(await waits('bill', [B1, B2, B3, B4, B5, B6, BB])), [
   ['paid', 'Harbor Mill: $125.00 to be paid', 'You approved it Dec 22', 'create_silo_task', true],
   ['answer', 'Dye House: Is it the dye lot?', 'You asked Dec 20, no answer yet', 'note_payment_request', true],
   ['given', 'Ned has INV-3', 'You gave it Dec 22', 'assign_bill', false],
   ['done', 'Cartons is paid', 'Ned, Dec 22', '', false],
 ], 'what was finished since yesterday, and nothing older; asking twice is not an answer; a teammate touching it is; a bill sent back is not waiting to be paid');
-await as(N, { role: 'postgres' });
+await as(N);
 assert.deepEqual(brief(await waits('bill', [B1, B2, B3])).map((r) => r[1] + ' / ' + r[2]), ['Harbor Mill: $125.00 to be paid / Ann approved it Dec 22', 'Dye House: Is it the dye lot? / Ann asked Dec 20, no answer yet', 'INV-3 is with Ned / Ann, Dec 22'], 'what I gave away is mine to follow, not everyone\'s');
 
-await as(M, { role: 'postgres' });
+await as(M);
 assert.equal((await waits('bill', [B3])).filter((r) => r.kind === 'given').length, 0, 'nor a bystander\'s');
 
 // POs: emailed, and nothing has moved since.
 const G = 'select public.beacon_assign_po($1, $2, $3) as r';
-await as(U, { role: 'postgres' });
+await as(U);
 const po = await waits('po', ['PO-1', 'PO-2', 'PO-3', 'PO-4', 'PO-5', 'PO-9']);
 assert.deepEqual(brief(po), [
   ['reply', 'Harbor Mill to answer about PO-1', 'You emailed Dec 22, no arrival date since', 'send_po_email', false],
@@ -177,11 +184,11 @@ assert.match(await fails(G, [P2, N, M]) || '', /cannot open this purchase order/
 await db.query(G, [P3, null, M]);
 assert.match(await fails(G, [PB, null, U]) || '', /changed since/, "another workspace's PO");
 await db.query(G, [P2, N, null]); await db.query(G, [P2, null, N]);
-await as(U, { role: 'postgres' });
+await as(U);
 assert.deepEqual(brief(await waits('po', ['PO-2', 'PO-3'])).map((r) => [r[0], r[1]]), [['reply', 'Harbor Mill to answer about PO-2'], ['given', 'Mia has PO-3']],
   'handing a PO over, even twice, is not the PO moving');
 await owner(`update public.po_headers set expected_arrival_date = '2027-01-20' where id = '${P2}'`);
-await as(U, { role: 'postgres' });
+await as(U);
 assert.deepEqual((await waits('po', ['PO-2'])).map((r) => r.headline), ['Ned has PO-2'], 'a new date is');
 await as(N);
 assert.match(await fails(G, [P4, null, U]) || '', /not available to you/, 'without PO editing');
@@ -208,4 +215,8 @@ assert.equal((await run('ap.past_due_unapproved', 'check_query')).length, 0, 'no
 
 const verify = await readFile(new URL('../../supabase/verify_v2_schema.d/follow_through_on_boards.sql', import.meta.url), 'utf8');
 assert.equal((await owner(verify))[0].follow_through_on_boards, 'ok');
+const reads = await readFile(new URL('../../supabase/verify_v2_schema.d/follow_up_reads_vendor_emails.sql', import.meta.url), 'utf8');
+assert.equal((await owner(reads))[0].follow_up_reads_vendor_emails, 'ok');
+await db.exec(sql);
+assert.match((await owner(reads))[0].follow_up_reads_vendor_emails, /^BROKEN/, 'the old question is named');
 console.log('board-follow-through: ok');

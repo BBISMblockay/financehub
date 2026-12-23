@@ -172,7 +172,7 @@ export function createWork(o) {
   strip.className = 'bcn-card tc-onyou'; strip.setAttribute('data-board-needs', '');
   const asideKey = 'silo.board.aside.' + o.companyId + '.' + o.userId;
   const aside = () => { try { return JSON.parse(localStorage.getItem(asideKey) || '[]'); } catch { return []; } };
-  let timer = 0, turn = 0, all = false, allWaits = false, needs = [], waits = [], finishedNow = [];
+  let timer = 0, turn = 0, all = false, allWaits = false, needs = [], waits = [], finishedNow = [], unread = false;
   function soon() { clearTimeout(timer); timer = setTimeout(() => void speak(), 250); }
   async function speak() {
     const mine = ++turn, types = o.types(), where = new Map();
@@ -192,9 +192,11 @@ export function createWork(o) {
         await ask(type, t.needs_query, (n) => found.push(n));
       }
     } catch { /* not read is not "nothing": the last answer stays */ return; }
-    // What is waited on is beside it: unread, it never hides what needs a person.
+    // What is waited on is beside it: unread, it never hides what needs a person,
+    // and says that it was not read.
+    let missed = false;
     for (const [type, t] of Object.entries(types)) {
-      try { await ask(type, t.waiting_query, (n, r) => (r.kind === 'done' ? done : waiting).push({ ...n, kind: text(r.kind), overdue: r.overdue === true, since: text(r.since), reply: r.reply })); } catch { /* read next time */ }
+      try { await ask(type, t.waiting_query, (n, r) => (r.kind === 'done' ? done : waiting).push({ ...n, kind: text(r.kind), overdue: r.overdue === true, since: text(r.since), reply: r.reply })); } catch (e) { missed = true; console.warn('What is waited on could not be read.', type, e); }
     }
     if (closed || mine !== turn) return;
     found.sort((a, b) => a.rank - b.rank);
@@ -215,7 +217,7 @@ export function createWork(o) {
       const at = s.records.map((r) => where.get(r.type + '|' + r.key)).find(Boolean);
       if (at && s.headline) found.push({ at, headline: s.headline, detail: s.detail, action: '' });
     }
-    needs = found; waits = follow; finishedNow = done.slice(0, 4); paint(); markTiles();
+    needs = found; waits = follow; finishedNow = done.slice(0, 4); unread = missed; paint(); markTiles();
     // An answer in the person's own mailbox arrives after the board is drawn.
     const asked = waiting.filter((w) => w.reply);
     if (!asked.length || !o.app) return;
@@ -238,7 +240,7 @@ export function createWork(o) {
   }
   function paint() {
     const put = aside(), list = needs.filter((n) => !put.includes(n.at.key + '|' + n.headline)), hid = needs.length - list.length;
-    if (!list.length && !waits.length && !finishedNow.length) { strip.remove(); return; }
+    if (!list.length && !waits.length && !finishedNow.length && !unread) { strip.remove(); return; }
     const make = (tag, cls, words) => { const n = document.createElement(tag); if (cls) n.className = cls; if (words) n.textContent = words; return n; };
     const press = (label, primary, fn) => { const b = make('button', 'bcn-btn' + (primary ? ' bcn-btn--primary' : ' bcn-btn--ghost'), label); b.type = 'button'; b.addEventListener('click', fn); return b; };
     const keep = (list) => { try { localStorage.setItem(asideKey, JSON.stringify(list.slice(-200))); } catch { /* private window */ } paint(); };
@@ -260,6 +262,7 @@ export function createWork(o) {
     if (waits.length) strip.append(...group('SILO is following up', 'waits', (allWaits ? waits : waits.slice(0, 6)).map((w) =>
       line(w, press(AGAIN[w.kind] || 'Open', false, () => openOn(w.at, w.action, w.kind === 'given' ? ME : '')))), waits.length));
     if (waits.length > 6) { const b = press(allWaits ? 'Show fewer' : (waits.length - 6) + ' more', false, () => { allWaits = !allWaits; paint(); }); b.classList.add('tc-onyou-more'); strip.append(b); }
+    if (unread) strip.append(make('p', 'tc-onyou-unread', 'Some of what SILO is following up could not be read.'));
     if (finishedNow.length) strip.append(...group('Done since yesterday', 'done', finishedNow.map((d) => line(d))));
     if (hid) { const b = press('Show ' + hid + ' set aside', false, () => { const gone = needs.map((n) => n.at.key + '|' + n.headline); keep(aside().filter((k) => !gone.includes(k))); }); b.classList.add('tc-onyou-more'); strip.append(b); }
     const before = o.root.querySelector('#canvas') || o.root.firstElementChild;

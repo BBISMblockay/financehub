@@ -1275,6 +1275,7 @@ table.bcn-table.sb-list-table th { text-align: left; }
 .tc-onyou-words b { font-size: 14px; color: var(--bcn-ink); overflow-wrap: anywhere; }
 .tc-onyou-words span { font-size: 12px; color: var(--bcn-ink-3); }
 .tc-onyou-acts { display: flex; flex-wrap: wrap; gap: 8px; }
+.tc-onyou-unread { margin: 8px 0 0; font-size: 13px; color: var(--bcn-warn); }
 .tc-onyou-more { margin-top: 4px; }
 .tc-onyou-list + .tc-onyou-title, .tc-onyou-more + .tc-onyou-title { margin-top: 14px; }
 .tc-onyou-list[data-group="done"] b { font-weight: 500; }

@@ -37,7 +37,7 @@ const MUTATIONS = {
   // Nobody answered, and it never comes back.
   neverback: [W, 'else if (w.overdue && !about.length)', 'else if (false)'],
   // Anyone's email about it reads as the vendor's answer.
-  anysender: [V, '!from.has(sender) || ', ''],
+  anysender: [V, '!from.has(address(sender)) || ', ''],
   // An email from before SILO asked is the answer.
   oldmail: [V, '!(at > since) || ', ''],
   // PO-70's answer is taken for PO-7's.
@@ -51,7 +51,9 @@ const MUTATIONS = {
   // The search is not allowed, and is made.
   notallowed: [V, " && (c.tool_allowlist || []).includes('search_threads')", ''],
   // One read that fails takes what needs a person with it.
-  hides: [W, 'catch { /* read next time */ }', 'catch { return; }'],
+  hides: [W, 'catch (e) { missed = true;', 'catch (e) { return;'],
+  // One read is refused, and the board says nothing.
+  silent: [W, 'unread = missed;', ''],
   // The mailbox is searched on every refresh.
   searchesagain: [V, 'return !k || Date.now() - k.at > FRESH;', 'return true;'],
   // The date the vendor gave is left for the person to type.
@@ -219,6 +221,8 @@ const searches = (page) => page.evaluate(() => window.__EDGE_CALLS__.filter((c) 
     R.eq((await searches(page)).length, 3, 'read again, the mailbox is not searched again');
     R.has((await group(page, 'needs')).join(), 'Harbor Mill replied. PO-7', 'and the answer is still there');
 
+    R.eq(await page.locator('.tc-onyou-unread').count(), 0, 'read: nothing to say about reading');
+
     R.test('3. the answer opens the date', async () => {});
     await page.click('[data-group="needs"] li:nth-child(3) button');
     await page.waitForSelector('.tc-review input[type=date]');
@@ -305,6 +309,7 @@ const searches = (page) => page.evaluate(() => window.__EDGE_CALLS__.filter((c) 
     const part = await open({ silo_record_types: T.silo_record_types }, []);
     R.has((await group(part, 'needs')).join(), 'Vendor 2 is not approved.', 'a read that failed hides nothing else');
     R.has((await group(part, 'waits')).join(), 'PO-7');
+    R.eq(await part.$eval('.tc-onyou-unread', (e) => e.innerText), 'Some of what SILO is following up could not be read.', 'and says it was not read');
     await part.close();
 
     const other = await open({ po_headers: [...TABLES().po_headers, { id: poId(9), company_entity_id: CO.id, po_name: 'Fall Tees', expected_arrival_date: null }] },
