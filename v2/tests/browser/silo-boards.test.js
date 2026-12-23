@@ -31,7 +31,7 @@ const MUTATIONS = {
   // Opening another board drops the edits on this one.
   dropsedits: ['/today-canvas.js', 'if (S.board && S.board.ctl.isDirty()) {', 'if (false) {'],
   // Another board opened over one leaves the first one's listeners and tiles alive.
-  notclosed: ['/today-canvas.js', '    if (S.board) S.board.ctl.destroy();\n    var query', '    var query'],
+  notclosed: ['/today-canvas.js', '    if (S.board) { S.board.work.destroy(); S.board.ctl.destroy(); }\n    var query', '    var query'],
   // A link that carries filters opens without them.
   nofilters: ['/today-canvas.js', "if (k.indexOf('f.') === 0) carried.set(k, v);", ''],
   // Opening another build drops the edits on this one.

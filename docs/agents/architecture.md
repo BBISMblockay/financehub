@@ -48,6 +48,9 @@ SILO is an internal operations platform for Baseballism (a baseball-themed brand
 │   ├── dept-guard.js          ← Soft redirect off finance pages for non-finance departments
 │   ├── lib/supabase-js.min.js ← Local Supabase SDK copy (calendar.html + launch-calendar.html only;
 │   │                            every other page loads the SDK from the jsDelivr CDN)
+│   ├── silo-boards.mjs        ← A saved dashboard, or a build's tiles, on SILO's canvas (today.html?canvas=beacon&board=<id>)
+│   ├── board-work.mjs         ← What is done on those rows: open in place, "Needs you", what-if dates, small asks.
+│   │                            What a row is and offers is data (silo_record_types), never a list here
 │   ├── hidden/                ← Parked pages, deliberately not in nav (bi-dashboard, bi-returns)
 │   ├── licensing/             ← Retained microsite assets; entry page retired 2026-10-01
 │   └── [page].html            ← One file per tool

@@ -467,6 +467,11 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     R.eq(await phone.evaluate(() => document.documentElement.scrollWidth), 390);
     R.eq(await phone.evaluate(() => [...document.querySelectorAll('.tc-row-detail button, .tc-row-detail input')].every((b) => { const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= 390; })), true, 'every control is on the screen');
     await shot(phone, 'row-phone');
+    await phone.click('.dw[data-widget-id="T1"] [data-timeline]'); await phone.waitForSelector('.tc-dot');
+    await phone.$eval('.dw[data-widget-id="T1"] .dw-table-wrap', (e) => { e.scrollLeft = 1e4; });
+    R.eq(await phone.evaluate(() => document.documentElement.scrollWidth), 390, 'nor does the timeline widen the page');
+    await phone.focus('.tc-dot'); await phone.keyboard.press('PageUp'); await phone.waitForSelector('[data-what-if]');
+    await shot(phone, 'timeline-phone');
     await phone.setViewportSize({ width: 1440, height: 900 });
     await phone.evaluate(() => localStorage.setItem('silo.theme', 'dark')); await phone.reload(); await ready(phone);
     await phone.click('.dw[data-widget-id="T1"] .tc-row-open');
