@@ -45,8 +45,8 @@ const MUTATIONS = {
   // End labels are printed even when two of them would land on each other.
   overprint: [ADAPTER, '&& endLabelsFit(shaped);', '&& true;'],
   // A ranking stays vertical, where its category names truncate.
-  novertical: [ADAPTER, 'const horizontal = rankable && (labels.length <= HORIZONTAL_MAX_BARS || longLabels);',
-    'const horizontal = rankable && longLabels;'],
+  novertical: [ADAPTER, '(rankable && (labels.length <= HORIZONTAL_MAX_BARS || longLabels))',
+    '(rankable && longLabels)'],
   // A ranking is painted in eight identities instead of one stepped hue.
   noshading: [ADAPTER, 'const rankedShading = horizontal && !cfg.stacked', 'const rankedShading = false && horizontal && !cfg.stacked'],
   // The ramp runs against the ranking when the sort is ascending.

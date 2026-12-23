@@ -114,7 +114,7 @@ const ARGS = {
     const total = (k) => daily.reduce((s, r) => s + r[k], 0);
     const kpi = async (title) => (await page.textContent(`${at(title)} .dw-kpi-value`)).trim();
     ok('a headline is the sum of every row', (await kpi('Net sales')) === `$${(total('net_sales') / 1e6).toFixed(1).replace('.0', '')}M`, await kpi('Net sales'));
-    ok('a rate is pooled, not averaged', (await kpi('Conversion')).startsWith((100 * total('orders') / total('sessions')).toFixed(1)), await kpi('Conversion'));
+    ok('a rate is pooled, not averaged', (await kpi('Conversion')) === `${Number((100 * total('orders') / total('sessions')).toFixed(2))}%`, await kpi('Conversion'));
     ok('a rate over two sources is too', Number(await kpi('MER')).toFixed(1) === (total('net_sales') / total('ad_spend')).toFixed(1), await kpi('MER'));
     ok('the headline says what it is against', (await page.textContent(at('Net sales'))).includes('last year'));
 

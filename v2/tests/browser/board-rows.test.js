@@ -105,6 +105,8 @@ const MUTATIONS = {
   buildforgets: ['/silo-boards.mjs', 'if (trying) runtime.setOverlay(trying);', ''],
   // A build read again throws away what stands beside its tiles.
   buildclears: ['/silo-boards.mjs', 'if (was) was.replaceWith(grid); else node.append(grid);', 'node.replaceChildren(grid);'],
+  // A labelled record is also a link, so one press does two things.
+  linksinside: ['/dashboard-renderer.js', '(!options.onTable || ', '(true || '],
   // A step carried out from a row leaves the board as it was.
   stepquiet: ['/today-canvas.js', "if (d.state === 'done') row.done();", ''],
 };
@@ -151,7 +153,7 @@ const TABLES = (more) => ({
   dashboard_widgets_v: [
     widget('T1', 'Open bills', 'select BILLS', 0, { columns: ['vendor_name', 'amount_due', 'due_date'] }),
     widget('T2', 'Invoices', 'select INVOICES', 6),
-    widget('T3', 'On order', 'select POS', 12)],
+    { ...widget('T3', 'On order', 'select POS', 12), report_columns_metadata: { po_name: { record: 'po' } } }],
   ...more,
 });
 const RPC = {
@@ -212,6 +214,7 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     R.eq(JSON.stringify(await opens(page, 'T1')), JSON.stringify(['Northline=bill', 'Beam=bill']), 'a hidden bill id opens from the row\'s first words; an id nobody holds does not');
     R.eq(JSON.stringify(await opens(page, 'T2')), JSON.stringify(['INV-2=bill', 'Northline=vendor']), 'an invoice number on two bills stays text');
     R.eq(JSON.stringify(await opens(page, 'T3')), JSON.stringify(['PO-7=po']));
+    R.eq(await page.$$eval('.dw a.dw-record', (es) => es.length), 0, 'a labelled record opens under its row here, not on another page');
 
     R.test('10. SILO speaks first', async () => {});
     await until(page, () => document.querySelectorAll('[data-board-needs] li').length === 3);

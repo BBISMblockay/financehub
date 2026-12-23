@@ -1496,6 +1496,28 @@ table.dw-matrix {
   color: var(--bcn-ink-3);
 }
 
+.dw-kpi-delta--level .dw-kpi-delta-pill { background: var(--bcn-sunken); color: var(--bcn-ink-2); }
+.dw-kpi-detail { order: 3; max-width: 100%; font-size: 11.5px; color: var(--bcn-ink-3); }
+
+/* A cell that opens its record, and the line that goes under a name. */
+.dw-record { color: inherit; text-decoration: none; }
+.dw-record:hover, .dw-record:focus-visible { color: var(--bcn-accent); text-decoration: underline; }
+.dw-cell-detail { display: block; font-size: 11.5px; font-weight: 400; color: var(--bcn-ink-3); }
+
+/* A list that needs no column names: the header stays for screen readers. */
+.dw-table--headless thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.dw-table--headless td:last-child { text-align: right; white-space: nowrap; font-weight: 600; }
+
+/* Off the board: a collapsed section's tiles, and a section with no source. */
+.grid-stack-item[hidden] { display: none !important; }
+
+/* A plain tile is its title and its content: which report it reads, and the
+   tools for working a table, are there when it is opened full size. */
+.grid-stack-item :is(.dw--plain .dw-sub, .dw--plain .dw-table-tools, .dw--plain .dw-kpi-label, .dw--plain .dw-nofilter) { display: none; }
+.grid-stack-item .dw--plain .dw-table td:not(.dw-num) { max-width: 150px; }
+.grid-stack-item .dw--plain .dw-table td:first-child { max-width: 210px; }
+.dw--plain .dw-table--headless td:first-child { max-width: none; white-space: normal; }
+
 /* ── Totals ───────────────────────────────────────────────────────────
    A total is a conclusion, so it reads heavier than the rows above it and
    sits behind a rule rather than floating as one more row. */
@@ -2098,6 +2120,9 @@ body.is-report-view, .is-report-view .silo-app, .is-report-view .silo-main { hei
   }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles).is-arranged .dw-kpi-delta { flex-wrap: nowrap; max-width: 100%; }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles).is-arranged .dw-kpi-delta-pill { flex: none; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles).gs-12 > .dw-fifth {
+    width: 20% !important; left: calc(20% * var(--fifth)) !important;
+  }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles) .dw-table-tools {
     min-height: 33px; gap: 8px; flex-wrap: wrap; justify-content: flex-end; padding-bottom: 7px;
   }

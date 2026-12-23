@@ -101,10 +101,10 @@ test('the same ratio declared percent keeps its x100 scale', () => {
   const r = M.aggregate(CONV, 'conversion_rate', 'percent', {});
   truthy(Math.abs(r.value - (1002 / 10100) * 100) < 1e-9);
 });
-test('the KPI renders the pooled fraction as 9.9%, not 992%', () => {
+test('the KPI renders the pooled fraction as 9.92%, not 992%', () => {
   const html = C.kpiHtml(CONV, { y_field: 'conversion_rate' },
     { store: 'category', conversion_rate: 'fraction', orders: 'count', sessions: 'count' });
-  has(html, '9.9%');
+  has(html, '9.92%');
   not(html, '992');
 });
 test('a chart grouping the ratio pools it on the same scale', () => {

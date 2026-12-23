@@ -278,11 +278,11 @@
       });
     }
     if (semantic === 'fraction') {
-      // Declared 0-1: always x100, whatever the size. Small rates keep two
-      // decimals -- an unsubscribe rate of 0.17% printed as 0.2% loses the
-      // only digit anyone compares.
+      // Declared 0-1: always x100, whatever the size. Rates under 10%
+      // keep two decimals -- a conversion rate of 2.97% printed as 3%, or an
+      // unsubscribe rate of 0.17% as 0.2%, loses the digit anyone compares.
       const scaled = n * 100;
-      return `${scaled.toLocaleString(undefined, { maximumFractionDigits: Math.abs(scaled) < 1 ? 2 : 1 })}%`;
+      return `${scaled.toLocaleString(undefined, { maximumFractionDigits: Math.abs(scaled) < 10 ? 2 : 1 })}%`;
     }
     if (semantic === 'percent') {
       // Values arrive either as 0-1 fractions or as already-scaled 0-100
@@ -299,14 +299,22 @@
     return n.toLocaleString(undefined, { maximumFractionDigits: Math.abs(n) >= 100 ? 0 : 2 });
   }
 
+  /** "Dec 24" for a YYYY-MM-DD value, with the year when it is not this one. */
+  function shortDay(v) {
+    const m = /^(\d{4})-(\d{2})-(\d{2})(?:T|$)/.exec(String(v));
+    if (!m) return v;
+    const d = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
+    return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(d.getFullYear() === new Date().getFullYear() ? null : { year: 'numeric' }) });
+  }
+
   // Compact axis labels -- a y-axis reading "1,250,000" three times over
   // eats the plot area a small tile does not have.
-  function compact(v, semantic) {
+  function compact(v, semantic, headline) {
     const n = toNumber(v);
     if (n === null) return '';
     const abs = Math.abs(n);
     const unit = abs >= 1e9 ? ['e9', 1e9] : abs >= 1e6 ? ['M', 1e6] : abs >= 1e3 ? ['k', 1e3] : ['', 1];
-    const short = `${(n / unit[1]).toLocaleString(undefined, { maximumFractionDigits: unit[1] === 1 ? 0 : 1 })}${unit[0] === 'e9' ? 'B' : unit[0]}`;
+    const short = `${(n / unit[1]).toLocaleString(undefined, { maximumFractionDigits: unit[1] === 1 ? 0 : headline ? (unit[1] === 1e3 ? 0 : 2) : 1 })}${unit[0] === 'e9' ? 'B' : unit[0]}`;
     return semantic === 'currency' ? (n < 0 ? `-$${short.slice(1)}` : `$${short}`) : (semantic === 'percent' || semantic === 'fraction') ? formatValue(n, semantic) : short;
   }
 
@@ -647,6 +655,15 @@
     return true;
   }
 
+  /**
+   * A series that MEANS something by its colour (late units, last year):
+   * `series_tones` is { column: 'neg' | 'pos' | 'warn' | 'muted' }.
+   */
+  function toneColour(cfg, field, t) {
+    const tone = (cfg.series_tones || {})[field];
+    return { neg: t.neg, pos: t.pos, warn: t.warn, muted: t.other }[tone] || null;
+  }
+
   function axisChartOption(kind, shaped, t, config) {
     const cfg = config || {};
     const readerLabels = cfg.readerSeriesLabels;
@@ -688,7 +705,10 @@
     // label or by the query's own ORDER BY keeps its orientation.
     const valueSorted = cfg.sort === undefined || cfg.sort === 'desc' || cfg.sort === 'asc';
     const rankable = kind === 'bar' && !multi && !dateCategory && valueSorted;
-    const horizontal = rankable && (labels.length <= HORIZONTAL_MAX_BARS || longLabels);
+    // `horizontal` asks for it outright, for a stacked bar over long names: the
+    // rows keep the order they arrived in.
+    const horizontal = (rankable && (labels.length <= HORIZONTAL_MAX_BARS || longLabels))
+      || (kind === 'bar' && cfg.horizontal === true && !dateCategory && !shaped.hasSecondAxis);
     // A ranking is MAGNITUDE, not eight identities: one hue stepped by value
     // reads as an order, where eight hues read as eight unrelated things.
     // Only when the bars are actually sorted -- an unsorted bar chart that
@@ -733,7 +753,8 @@
         hideOverlap: true,
         // Long product titles are the norm in this data set; truncate
         // rather than rotate, the tooltip carries the full name.
-        formatter: (v) => (String(v).length > 22 ? String(v).slice(0, 21) + '…' : v),
+        formatter: (v) => (cfg.plain && shaped.xIsDate ? shortDay(v)
+          : String(v).length > 22 ? String(v).slice(0, 21) + '…' : v),
       },
       // No baseline and no ticks. The gridlines already state the scale,
       // and a drawn rule under every bar plus a tick per category is the
@@ -791,7 +812,8 @@
         ? cfg.line_measures.includes(sr.field) : !!cfg.combo && i > 0;
       const asLine = kind === 'line' || named || (multi && sr.axis === 1);
       const data = horizontal ? sr.data.slice().reverse() : sr.data;
-      const colour = t.palette[i % t.palette.length];
+      const tone = toneColour(cfg, sr.field, t);
+      const colour = tone || t.palette[i % t.palette.length];
       // Marks only overlap when several series share a category, or when
       // bars are stacked -- and a ring is only worth having where the mark
       // is wider than the ring. A line's symbols are 8px whatever the
@@ -854,6 +876,7 @@
         // line's ring lands on its symbols, where two series crossing would
         // otherwise blend into one dot.
         itemStyle: {
+          ...(tone ? { color: tone } : null),
           borderRadius: !asLine ? (horizontal ? [0, MARKS.radius, MARKS.radius, 0] : [MARKS.radius, MARKS.radius, 0, 0]) : 0,
           borderColor: ringed ? t.surface : undefined,
           borderWidth: ringed ? MARKS.ring : 0,
@@ -873,7 +896,7 @@
         // a hit target, and 8 is the floor for one.
         symbolSize: MARKS.symbol,
         // Over bars a line needs an edge of its own, or it sinks into them.
-        lineStyle: asLine ? { width: MARKS.line, cap: 'round', join: 'round',
+        lineStyle: asLine ? { width: MARKS.line, cap: 'round', join: 'round', ...(tone ? { color: tone } : null),
           ...(cfg.combo ? { shadowColor: t.surface, shadowBlur: 5 } : null) } : undefined,
         emphasis: asLine ? { focus: 'series', scale: 1.5 } : undefined,
         // DIRECT LABELS. Up to MARKS.directLabelMax line series are named at
@@ -1719,7 +1742,7 @@
     const target = visualType === 'bar' && shaped ? targetFor('bar', shaped, cfg) : null;
     if (target) {
       items.push([labelOf(shaped.yField), t.palette[0], 'block']);
-      if (target.flag !== 'none') items.push([`${target.flag === 'above' ? 'Above' : 'Below'} target`, t.neg, 'block']);
+      if (target.flag !== 'none') items.push([`${target.flag === 'above' ? 'Above' : 'Below'} ${labelOf(target.field).toLowerCase()}`, t.neg, 'block']);
       items.push([labelOf(target.field), t.ink, 'tick']);
     }
     return items.length ? `<div class="dw-key">${items.map(([label, color, mark]) =>
@@ -2403,6 +2426,23 @@
     return '<span class="dw-thumb dw-thumb--none" role="img" aria-label="No image available">No image</span>';
   }
 
+  /** Where each kind of record (silo_record_types, and a dashboard) opens. */
+  const RECORD_PAGES = {
+    product: '/v2/inventory.html?q=',
+    po: '/v2/po-report.html?q=',
+    bill: '/v2/request_manager.html?request=',
+    dashboard: '/v3/dashboard.html?id=',
+  };
+
+  /** A cell that names a record opens it. `key` is the column holding what
+      identifies it, when that is not the name on screen. */
+  function recordLink(record, row, raw, text) {
+    const page = record && RECORD_PAGES[record.kind];
+    const key = record && record.key ? row[record.key] : raw;
+    if (!page || key === null || key === undefined || key === '' || !text) return esc(text);
+    return `<a class="dw-record" href="${esc(page + encodeURIComponent(key))}" data-record="${esc(record.kind)}" data-record-key="${esc(key)}">${esc(text)}</a>`;
+  }
+
   function tableHtml(rows, config, semantics, ui) {
     if (!Array.isArray(rows) || !rows.length) return '<div class="dw-empty">0 rows</div>';
     const prof = profileColumns(rows);
@@ -2414,6 +2454,8 @@
     // here is a flat name -> semantic map.
     const labelOf = (name) => (state.labels && state.labels[name]) || columnLabel(name, semantics);
     const imageLinks = state.imageLinks || {};
+    const records = state.records || {};
+    const details = cfg.detail_fields || {};
 
     const cols = visibleColumns(prof, cfg);
     const head = cols.map((c) => {
@@ -2470,7 +2512,7 @@
       // 120,238,471,650,190,610 is wrong however numeric it looks.
       const idText = sem === 'category' && c.type === 'number' && typeof raw === 'string';
       let numClass = c.type === 'number' && !idText ? 'dw-num' : '';
-      let cell = idText ? raw : cellText(raw, c, sem);
+      let cell = idText ? raw : cfg.plain && c.type === 'date' ? String(raw === null || raw === undefined ? '' : shortDay(raw)) : cellText(raw, c, sem);
       if (c.type === 'number' && !idText) numClass += signClass(raw, sem);
       numClass += ruleTone(cfg.rules, c.name, raw, r);
       const full = cell;
@@ -2480,7 +2522,8 @@
       // "$36,393,571" matches nothing.
       return `<td class="${numClass}" data-col="${esc(c.name)}"`
         + ((c.type !== 'number' || idText) && raw !== null && typeof raw !== 'object' ? ` data-value="${esc(raw)}"` : '')
-        + (c.type === 'json' ? ` title="${esc(full)}"` : '') + `>${esc(cell)}${idText ? '' : cellBarHtml(raw, barMax[c.name])}</td>`;
+        + (c.type === 'json' ? ` title="${esc(full)}"` : '') + `>${recordLink(records[c.name], r, raw, cell)}${idText ? '' : cellBarHtml(raw, barMax[c.name])}${
+          details[c.name] && r[details[c.name]] ? `<span class="dw-cell-detail">${esc(r[details[c.name]])}</span>` : ''}</td>`;
     }).join('')}</tr>`).join('');
 
     // A totals row sums the ROWS ON SCREEN, and says so when that is not
@@ -2554,7 +2597,7 @@
         + (foot ? `<div class="dw-table-wrap"><table class="dw-table"><thead><tr>${head}</tr></thead>${foot}</table></div>` : '') + note;
     }
     return tools + `<div class="dw-table-wrap" tabindex="0" role="region"
-        aria-label="Table, scroll horizontally for more columns"><table class="dw-table">
+        aria-label="Table, scroll horizontally for more columns"><table class="dw-table${cfg.headless ? ' dw-table--headless' : ''}">
       <thead><tr>${head}</tr></thead><tbody>${body}</tbody>${foot}</table></div>${note}`;
   }
 
@@ -2745,12 +2788,15 @@ to show here.</span>
           : `${Math.abs(ch.percent).toLocaleString(undefined, { maximumFractionDigits: 1 })}%`;
         const extra = ch.unit === 'pp' && ch.percent !== null
           ? ` (${Math.abs(ch.percent).toLocaleString(undefined, { maximumFractionDigits: 1 })}% relative)` : '';
-        delta = `<div class="dw-kpi-delta dw-kpi-delta--${dir}">
+        // Refunds going up is not good news, and spend going up is not news
+        // of either kind: `good` is 'down' or 'none', unset is up.
+        const mood = cfg.good === 'none' ? 'level' : cfg.good === 'down' && dir !== 'flat' ? (dir === 'up' ? 'down' : 'up') : dir;
+        delta = `<div class="dw-kpi-delta dw-kpi-delta--${mood}">
             <span class="dw-kpi-delta-pill">
               <span aria-hidden="true">${dir === 'up' ? '▲' : dir === 'down' ? '▼' : '▬'}</span>
               ${esc(magnitude)}
             </span>
-            <span class="dw-kpi-delta-note" title="${esc(dir === 'flat' ? 'unchanged vs' : `${dir} vs`)} ${esc(priorLabel)} (${esc(formatValue(prior, valueSemantic))})${esc(extra)}">${esc(dir === 'flat' ? 'unchanged vs' : `${dir} vs`)} ${esc(priorLabel)} (${esc(formatValue(prior, valueSemantic))})${esc(extra)}</span>
+            <span class="dw-kpi-delta-note" title="${esc(dir === 'flat' ? 'unchanged vs' : `${dir} vs`)} ${esc(priorLabel)} (${esc(formatValue(prior, valueSemantic))})${esc(extra)}">${esc(dir === 'flat' ? 'unchanged vs' : `${dir} vs`)} ${esc(priorLabel)}${cfg.plain ? '' : ` (${esc(formatValue(prior, valueSemantic))})${esc(extra)}`}</span>
           </div>`;
       } else if (ch && ch.ok) {
         delta = `<div class="dw-kpi-delta dw-kpi-delta--flat">
@@ -2765,6 +2811,10 @@ to show here.</span>
         </div>`;
     }
 
+    // A line of the report's own under the number ("194,824 units, $1.6M").
+    const detail = cfg.detail_field ? list.map((r) => r[cfg.detail_field]).find((v) => v !== null && v !== undefined && v !== '') : null;
+    if (detail) delta += `<div class="dw-kpi-detail" title="${esc(detail)}">${esc(detail)}</div>`;
+
     // The sparkline is the shape behind the number, and only means anything
     // when the rows are in a meaningful order -- which is the query's, so it
     // is drawn from the rows as they arrived rather than from anything
@@ -2774,7 +2824,7 @@ to show here.</span>
 
     // Abbreviation is a WIDGET choice, not a report one: the same measure
     // wants $36.4M in a 3-column tile and $36,393,571 in a wide one.
-    const shown = cfg.abbreviate ? compact(value, valueSemantic) : formatValue(value, valueSemantic);
+    const shown = cfg.abbreviate ? compact(value, valueSemantic, cfg.plain) : formatValue(value, valueSemantic);
     const method = rolled.method && rolled.method.startsWith('pooled') ? rolled.method : null;
     const name = labelOf(field);
     const aggLabel = nums.length === 1 || isMeasure ? name : `${method || agg} of ${name} · ${nums.length} rows`;
