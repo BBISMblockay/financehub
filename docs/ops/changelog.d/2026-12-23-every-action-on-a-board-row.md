@@ -7,3 +7,7 @@
   says when it was sent.
 - A workspace can open SILO's actions for the people it names in `entities.meta.working_boards`. Their own access, the
   action switches and row-level security still decide.
+- The rows of a list SILO makes for someone (a build's grid) open the same way, and SILO asks for the column that says
+  which record a row is. Before, only chart tables did.
+- Opening a board's address no longer sometimes says "The board could not load" when the page is quick: it waits for the
+  board's own scripts.

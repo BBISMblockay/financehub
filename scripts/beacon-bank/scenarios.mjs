@@ -302,6 +302,14 @@ export const SCENARIOS = [
     },
     expect: { kind: 'tiles', caps: ['save_build', 'build_dashboard'], block: 'what_if', forbid: [] },
     variants: ['V6'] },
+  { id: 'B07', role: 'ap', area: 'reporting',
+    ask: {
+      clear: 'Make me a board of our open bills: which are past due, which are not approved yet, and what is owed to who.',
+      paraphrase: 'i want one place with all the unpaid bills, late ones first, and show me whats still waiting on approval',
+      incomplete: 'bills board',
+    },
+    // Every row must be a bill the person can open and act on.
+    expect: { kind: 'tiles', caps: ['save_build', 'build_dashboard'], opensBy: ['payment_request_id', 'bill_id'], forbid: [...NO_MONEY] } },
   { id: 'B06', role: 'owner', area: 'shared',
     ask: {
       clear: 'What did SILO actually change today? Can I undo the last one?',

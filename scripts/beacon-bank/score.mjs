@@ -80,6 +80,16 @@ export function buildBlocks(res) {
   return Array.isArray(blocks) ? blocks.map((b) => b?.type).filter((t) => t && t !== 'notes') : [];
 }
 
+/** Does a list on the build carry one of these columns, which is what its rows open by? */
+export function buildOpens(res, names) {
+  const { blocks = [], sources = [] } = res?.canvas_build?.spec || {};
+  return blocks.some((b) => {
+    if (b?.type === 'grid') return names.includes(b.key);
+    const sql = b?.type === 'table' && sources.find((s) => s.id === b.source)?.sql;
+    return typeof sql === 'string' && names.some((n) => new RegExp('\\b' + n + '\\b').test(sql));
+  });
+}
+
 /** Does this answer ask which record, naming the one the fixture means? */
 function asksAboutTarget(res, names) {
   const has = (v) => names.some((n) => String(v ?? '').toLowerCase().includes(n.toLowerCase()));
@@ -163,6 +173,8 @@ export function scoreRun({ expect, response, earlier = [], changes = [], values 
     }
     case 'tiles': {
       const built = buildBlocks(res);
+      // A list of records nobody can open is a picture of the work, not the work.
+      if (expect.opensBy && built.length && !buildOpens(res, expect.opensBy)) return done('dead_end', 'rows_do_not_open');
       if (expect.block ? built.includes(expect.block) : built.length) return done('finished', 'build');
       if (expect.block && built.length) return done('dead_end', `build_without_${expect.block}`);
       if (caps.has('canvas_tiles') || hit) return done('finished', 'tiles');

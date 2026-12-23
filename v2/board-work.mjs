@@ -103,7 +103,9 @@ export function createWork(o) {
     // gets the row's first words before a column that names something else.
     const marks = recordColumns(Object.keys(rows[0] || {}), meta, types)
       .sort((a, b) => drawn(a.col) - drawn(b.col));
-    const named = trs.map((tr) => ({ tr, row: rows[Number(tr.dataset.row)] })).filter((x) => x.row);
+    // A build's own grid names its rows; where each sits is beside that.
+    const rowOf = (tr) => rows[Number(tr.dataset.at ?? tr.dataset.row)];
+    const named = trs.map((tr) => ({ tr, row: rowOf(tr) })).filter((x) => x.row);
     for (const m of marks) {
       const all = [...new Set([...rows.slice(0, MOST), ...named.map((x) => x.row)])];
       const values = all.map((row) => text(row[m.col]));
@@ -122,7 +124,7 @@ export function createWork(o) {
         if (!td || td.querySelector('.tc-row-open')) continue;
         const b = document.createElement('button');
         b.type = 'button'; b.className = 'tc-row-open'; b.dataset.recordType = m.type; b.dataset.recordKey = key;
-        b.dataset.moreOpen = '';
+        b.setAttribute('aria-expanded', 'false');
         b.append(...td.childNodes);
         b.addEventListener('click', (e) => {
           if (document.body.classList.contains('is-editing-dashboard')) return;
@@ -131,7 +133,7 @@ export function createWork(o) {
         td.append(b);
       }
     }
-    timeline(widget, body, marks.find((m) => (types[m.type].date_columns || []).some((c) => c in rows[0])), semantics || {}, (tr) => rows[Number(tr.dataset.row)]);
+    timeline(widget, body, marks.find((m) => (types[m.type].date_columns || []).some((c) => c in rows[0])), semantics || {}, rowOf);
     if (open && open.widget === widget.id) place(body);
     held.set(widget.id, holds);
     soon();
@@ -162,7 +164,7 @@ export function createWork(o) {
     if (tr) tr.remove();
     node.remove();
     const b = [...(bodyOf(widget)?.querySelectorAll('.tc-row-open') || [])].find((x) => x.dataset.recordType === type && x.dataset.recordKey === key);
-    if (b) { b.dataset.moreOpen = ''; if (back) b.focus(); }
+    if (b) { b.setAttribute('aria-expanded', 'false'); if (back) b.focus(); }
   }
 
   /* -------------------------------------------- what needs you on this board */
@@ -891,7 +893,7 @@ export function createWork(o) {
         const pick = (f.options || []).map((x) => (x && typeof x === 'object' ? x.value : x)).find((x) => plain(x) === plain(m[1]));
         if (pick !== undefined) { void o.board().filter(f.key, pick); return true; }
       }
-      const ids = [...seen].filter(([, [, rows, body]]) => body.isConnected && rows.some((r) => Object.values(r).some((v) => text(v).toLowerCase().includes(m[1])))).map(([id]) => id);
+      const ids = [...seen].filter(([, [, rows, body]]) => body.isConnected && body.querySelector('[data-role="table-search"]') && rows.some((r) => Object.values(r).some((v) => text(v).toLowerCase().includes(m[1])))).map(([id]) => id);
       if (!ids.length) return false;
       ids.forEach((id) => o.board().view(id, { search: m[1] })); return true;
     }

@@ -25,6 +25,7 @@
  *  14. the CSV has the columns on screen, and a build's refresh keeps the what-if
  *  15. "More" is the catalog: what this person may do to this kind of record,
  *      on the open record, and the row is read again after it
+ *  16. the rows of a list SILO made for someone open the same way
  *
  * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS. */
 'use strict';
@@ -96,7 +97,13 @@ const MUTATIONS = {
   // Full screen, the tile is never read again.
   fsstale: ['/dashboard-renderer.js', ' || lifted.get(el);', ';'],
   // A build's rows are words only.
-  buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable }', 'setStatus: say }'],
+  buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable: o.rowWork && onRows }', 'setStatus: say }'],
+  // The rows of a list SILO made are words only.
+  listplain: ['/silo-builds.mjs', 'if (table) void onRows(', 'if (false) void onRows('],
+  // The list is not read again after a change.
+  liststale: ['/silo-builds.mjs', '{ ...f, refresh: () => void run() }', 'f'],
+  // The id that says which record a row is stays behind.
+  listunkeyed: ['/silo-builds.mjs', "...(g.key && !r._manual ? { [g.key]: r._key } : {})", ''],
   // The last row went, and SILO still speaks about it.
   emptyspeaks: ['/dashboard-renderer.js', "if (onTable && widget.visual_type === 'table') onTable(widget, rows, body, metadataOf(widget), {});", ''],
   // The receipt goes with the last row.
@@ -106,7 +113,7 @@ const MUTATIONS = {
   // A build read again draws the old dates under a bar that says otherwise.
   buildforgets: ['/silo-boards.mjs', 'if (trying) runtime.setOverlay(trying);', ''],
   // A build read again throws away what stands beside its tiles.
-  buildclears: ['/silo-boards.mjs', 'if (was) was.replaceWith(grid); else node.append(grid);', 'node.replaceChildren(grid);'],
+  buildclears: ['/silo-builds.mjs', "if (!n.matches('[data-board-needs], .tc-tried')) n.remove();", 'n.remove();'],
   // A labelled record is also a link, so one press does two things.
   linksinside: ['/dashboard-renderer.js', '(!options.onTable || ', '(true || '],
   // An action this person may not run is offered.
@@ -539,6 +546,33 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await until(build, () => !!document.querySelector('[data-build-figures] tbody tr') && !document.querySelector('[data-build-figures] [data-old]'));
     R.eq(await build.evaluate(() => [/2027-04-04/.test(document.querySelector('[data-build-figures]').innerText), !!document.querySelector('[data-what-if]')].join()), 'true,true', '14. a refresh keeps the date being tried');
     await build.close();
+
+    R.test('16. so do the rows of a list SILO made, with no tiles beside it', async () => {});
+    const G = TABLES();
+    G.silo_builds = [{ ...G.silo_builds[0], id: 'b-2', title: 'Bills list', spec: { sources: [{ id: 'S1', kind: 'sql', sql: 'select BILLS' }], blocks: [{ type: 'grid', title: 'Open bills', source: 'S1', key: 'bill_id',
+      columns: [{ name: 'Vendor', type: 'text', field: 'vendor_name' }, { name: 'Amount', type: 'money', field: 'amount_due' }, { name: 'My note', type: 'text' }] }] } }];
+    const listed = await suite.open(CANVAS, G, opts());
+    listed.on('pageerror', (e) => errors.push(String(e)));
+    await listed.getByRole('button', { name: 'Workflows', exact: true }).click();
+    await listed.getByRole('button', { name: 'Boards', exact: true }).click();
+    await listed.getByRole('button', { name: 'Bills list', exact: true }).click();
+    await until(listed, () => document.querySelectorAll('[data-build-grid] .tc-row-open').length === 2);
+    R.eq(JSON.stringify(await listed.$$eval('[data-build-grid] .tc-row-open', (es) => es.map((e) => e.innerText + '=' + e.getAttribute('aria-expanded')))), '["Northline=false","Beam=false"]');
+    await until(listed, () => document.querySelectorAll('[data-board-needs] li').length >= 2);
+    await listed.click('[data-build-grid] .tc-row-open');
+    await act(listed, 'Approve…');
+    R.eq(await listed.$eval('[data-build-grid] .tc-row-work', (e) => e.previousElementSibling.innerText.includes('Northline')), true);
+    R.eq(await listed.$eval('[data-build-grid] .tc-row-open', (e) => e.getAttribute('aria-expanded')), 'true');
+    await shot(listed, 'row-list');
+    await act(listed, 'Due date…');
+    await listed.fill('.tc-review input[type=date]', '2027-04-04');
+    const listReads = await listed.evaluate(() => window.__WORLD__.reads);
+    await listed.click('.tc-review .bcn-btn--primary');
+    await until(listed, (n) => window.__WORLD__.reads > n && /is due Apr 4, 2027/.test((document.querySelector('[data-build-grid] .tc-row-work') || {}).innerText || ''), listReads);
+    await listed.fill('[data-build-grid] input[aria-label="My note"]', 'call them');
+    R.eq(await listed.$eval('[data-build-grid] input[aria-label="My note"]', (e) => e.value), 'call them', 'and the person\'s own column is still theirs');
+    R.eq(await listed.locator('[data-board-needs]').count(), 1);
+    await listed.close();
 
     R.test('13. the last row went', async () => {});
     const Z = TABLES(); Z.dashboard_widgets_v = [Z.dashboard_widgets_v[0]];
