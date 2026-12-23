@@ -361,6 +361,10 @@ on:
       - 'v2/today-circuit.js'
       # Today as one canvas (silo-today-canvas-database.test.mjs).
       - 'scripts/tests/silo-today-canvas-database.test.mjs'
+      # What a board's row is and does (work-on-board-rows-database.test.mjs).
+      - 'scripts/tests/work-on-board-rows-database.test.mjs'
+      - 'supabase/migrations/20261223020000_work_on_board_rows.sql'
+      - 'supabase/verify_v2_schema.d/work_on_board_rows.sql'
       - 'scripts/tests/silo-today-events-database.test.mjs'
       - 'supabase/migrations/*silo_today_*.sql'
       - 'supabase/verify_v2_schema.d/silo_today_*.sql'
@@ -4217,6 +4221,28 @@ jobs:
           if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
           for m in $names; do
             out="$(SILO_TODAY_MUTATION="$m" node --test scripts/tests/silo-today-canvas-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'could not find its target'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # What a board's row is, what it offers and what needs a person are data;
+      # a bill's due date and who is on it change only as the person, against
+      # what they saw.
+      - name: Execute board row regressions
+        run: |
+          node --test scripts/tests/work-on-board-rows-database.test.mjs
+          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/work-on-board-rows-database.test.mjs','utf8');const b=s.split('const MUTS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
+          for m in $names; do
+            out="$(BOARD_ROWS_DB_MUTATION="$m" node --test scripts/tests/work-on-board-rows-database.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

@@ -61,7 +61,7 @@ export function parts() {
 
 /**
  * Open a dashboard in `root`. o = { sb, params, open(id, params), reload(),
- * onLoad(dashboard), setStatus }. Returns { isDirty, context, destroy }; the
+ * onLoad(dashboard), onTable, setStatus }. Returns { isDirty, context, refresh, redraw, whatIf, view, filters, filter, destroy }; the
  * board may still be loading.
  */
 export function mount(root, o) {
@@ -83,6 +83,12 @@ export function mount(root, o) {
   return {
     isDirty: () => !!(page && page.isDirty()),
     context: () => page && page.context(),
+    refresh: () => page && page.refresh(),
+    redraw: (id) => page && page.redraw(id),
+    whatIf: (fn) => page && page.whatIf(fn),
+    view: (id, patch) => page && page.view(id, patch),
+    filters: () => (page ? page.filters() : []),
+    filter: (key, value) => page.filter(key, value),
     destroy() {
       closed = true;
       if (page) page.destroy();
@@ -113,6 +119,7 @@ export function describe(c) {
 
 /* ------------------------------------------------------ a build's figures */
 
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const SEMANTIC = { money: 'currency', number: 'number', ratio: 'number' };
 
 /** A build's figure blocks as dashboard tiles. `data` is what was just read
@@ -133,6 +140,12 @@ export function widgetsOf(build, data) {
       const top = Math.max(...rows.map((r) => Math.abs(Number(r[config.y_field])) || 0), 0);
       const semantic = b.format === 'percent' ? (top <= 1.5 ? 'fraction' : 'percent') : SEMANTIC[b.format];
       if (semantic) config.field_semantics = Object.fromEntries([...measures, config.compare_field].filter(Boolean).map((m) => [m, semantic]));
+    }
+    // A record's id opens its row; nobody reads one.
+    if (b.type === 'table' && rows.length) {
+      const cols = config.columns || Object.keys(rows[0]);
+      const read = cols.filter((c) => !rows.every((r) => UUID.test(r[c])));
+      if (read.length && read.length < cols.length) config.columns = read;
     }
     if (config.compare_field) config.compare_label = T.against(config.compare_field, config.y_field);
     return widget('b' + i, b.title, b, T.visualType(b.type), config);
@@ -155,7 +168,7 @@ export function widgetsOf(build, data) {
 /** Draw a build's figures in `node` with the dashboard's own tiles. Returns
  *  { show(build, data), destroy }. */
 export function tiles(node, o) {
-  let runtime = null, closed = false, seq = 0, reading = null;
+  let runtime = null, closed = false, trying = null, seq = 0, reading = null;
   node.classList.add('v3-board-reader');
   const onClick = (e) => { const t = runtime && e.target.closest('.dw'); if (t) reading.click(e, t.dataset.widgetId); };
   node.addEventListener('click', onClick);
@@ -173,10 +186,18 @@ export function tiles(node, o) {
       if (runtime) runtime.destroy();
       const grid = document.createElement('div');
       grid.className = 'grid-stack v3-tiles';
-      node.replaceChildren(grid);
-      runtime = window.SiloDashboardRenderer.createRuntime({ sb: o.db, gridEl: grid, readerPresentation: true, held });
+      // Only the tiles are replaced: "Needs you" and a what-if live beside them.
+      const was = node.querySelector(':scope > .v3-tiles, :scope > .sb-error');
+      if (was) was.replaceWith(grid); else node.append(grid);
+      runtime = window.SiloDashboardRenderer.createRuntime({ sb: o.db, gridEl: grid, readerPresentation: true, held, onTable: o.onTable });
+      if (trying) runtime.setOverlay(trying);   // dates being tried outlive a refresh
       await runtime.setWidgets(widgetsOf(build, data));
     },
+    refresh: () => runtime && runtime.refresh(),
+    redraw: (id) => runtime && runtime.redraw(id),
+    whatIf: (fn) => { trying = fn; if (runtime) runtime.setOverlay(fn); },
+    view: (id, patch) => runtime && runtime.setTableView(id, patch),
+    filters: () => [],
     destroy() { closed = true; if (runtime) runtime.destroy(); },
   };
 }

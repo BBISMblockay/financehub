@@ -195,8 +195,19 @@
     const onPointClick = options.onPointClick || function () {};
     /** A tile's rows arrived and were drawn. */
     const onDrawn = options.onDrawn || function () {};
+    /** A table was drawn, also after a sort or a search: (widget, its rows,
+        its body, column metadata, semantics). Its lines then carry their row number. */
+    const onTable = options.onTable || null;
     /** sql -> its first page, when whoever is drawing has just read it. */
     const held = options.held || function () { return null; };
+
+    /** (widget, rows, column metadata) -> the rows to draw instead, or the same
+        ones: a what-if over what was read. Never saved, never fetched. */
+    let overlay = null;
+    function setOverlay(fn) {
+      overlay = fn || null;
+      for (const w of widgets) if (pageState.has(w.id)) redraw(w.id);
+    }
 
     let grid = null;
     let widgets = [];
@@ -669,7 +680,7 @@
     /** A tile's rows with its added columns and calculated measures in place. */
     const measuredRows = new WeakMap();
     function measured(widget, plain) {
-      const rows = withAdded(widget, plain);
+      const rows = withAdded(widget, overlay ? overlay(widget, plain, metadataOf(widget)) : plain);
       const formulas = window.SiloMetrics.measuresFor(widget);
       if (!rows.length || !Object.keys(formulas).length) return rows;
       const P = window.SiloReportParams;
@@ -686,11 +697,22 @@
     }
 
     // ── Rendering one tile ─────────────────────────────────────────────
+    /** A table's settings with the columns the reader hid or brought in, for
+        the screen and the CSV alike. Like the sort, never saved. */
+    function shownAs(widget, cfg) {
+      const view = tableView.get(widget.id);
+      return view && view.columns ? Object.assign({}, cfg, { columns: view.columns }) : cfg;
+    }
+
+    const lifted = new WeakMap();
     function renderBody(stored, state) {
       const widget = viewOf(stored);
       const el = tileEl(widget.id);
       if (!el) return;
-      const body = el.querySelector('[data-role="body"]');
+      // Full screen lifts the body out of its tile; it is still the one to draw in.
+      const body = el.querySelector('[data-role="body"]') || lifted.get(el);
+      if (!body) return;
+      lifted.set(el, body);
       const foot = el.querySelector('[data-role="foot"]');
       disposeChart(widget.id);
       foot.textContent = '';
@@ -779,6 +801,7 @@
                 ? `The query ran fine with ${esc(applied.join(', '))}. Widening a filter is the usual fix.`
                 : 'The query ran fine and returned nothing — this report has no data for its own window.'}</span>
           </div>`;
+        if (onTable && widget.visual_type === 'table') onTable(widget, rows, body, metadataOf(widget), {});
         return;
       }
 
@@ -799,7 +822,7 @@
           if (meta[k].label) labels[k] = meta[k].label;
           if (meta[k].link_column) imageLinks[k] = meta[k].link_column;
         }
-        body.innerHTML = window.SiloChart.tableHtml(rows, cfg, semantics, {
+        body.innerHTML = window.SiloChart.tableHtml(rows, shownAs(widget, cfg), semantics, {
           labels,
           imageLinks,
           search: view.search || '',
@@ -807,7 +830,9 @@
           sortDir: view.sortDir || 'desc',
           totalRows: widget.report_row_estimate || null,
           hasMore: !!(page && page.hasMore),
+          numbered: !!onTable,
         });
+        if (onTable) onTable(widget, rows, body, meta, semantics);
         const loaded = Added.ownRows(rows).length;
         // Pagination lives here, not in the cap-message block below: a table
         // is the one visual where "more" is just more rows in the same
@@ -1527,7 +1552,7 @@
       const rows = page ? measured(w, page.rows) : (rowsFor(id) || []);
       if (!rows.length) return null;
       const view = getTableView(id);
-      const csv = window.SiloChart.tableCsv(rows, w.visual_config || {}, semanticsFor(w, rows), {
+      const csv = window.SiloChart.tableCsv(rows, shownAs(w, w.visual_config || {}), semanticsFor(w, rows), {
         search: view.search,
         sortCol: view.sortCol,
         sortDir: view.sortDir,
@@ -1752,7 +1777,7 @@
       setWidgets, addWidget, removeWidget, rerenderWidget, refresh, refreshWidget, loadMoreWidget,
       arrangement, applyArrangement,
       layout, getWidgets, updateWidget, retheme, rowsFor, setEditable, semanticsFor,
-      redraw, mountTile, unmountTile, viewOf, metadataOf, fetchAll, fetchPages,
+      redraw, setOverlay, mountTile, unmountTile, viewOf, metadataOf, fetchAll, fetchPages,
       catalogIndex: () => catalogIndex,
       parameterDeclarations, getParamValues, setParamValues, resolveSql,
       ensureParamDefaults, participationFor, widgetParamKeys,

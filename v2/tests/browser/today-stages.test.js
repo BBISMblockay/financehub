@@ -53,7 +53,7 @@ const MUTATIONS = {
     "          prepare(o).then(function () { if (S.drafts[o.key] && S.drafts[o.key].action) approve(o); render(); });"],
   // After acting, the loop is not read again: it still shows the old count.
   // Both paths that re-read a loop after an act: its own, and the page's refresh.
-  noloopreread: ['/today-canvas.js', "offer.state = d.state === 'done' ? 'done' : 'open'; runLoop(area);", "offer.state = d.state === 'done' ? 'done' : 'open';",
+  noloopreread: ['/today-canvas.js', 'row.done(); } else runLoop(area);', 'row.done(); }',
     '.concat(Object.keys(S.loops || {}).map(runLoop))', ''],
   // A live write no longer reaches the loop.
   liveskiploop: ['/today-canvas.js', '    Object.keys(areas).forEach(function (a) { if (S.loopData[a]) runLoop(a); });', ''],

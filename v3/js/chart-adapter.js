@@ -2430,7 +2430,9 @@
     }).join('');
 
     const barMax = cellBarScale(shown, cols, cfg, semantics, prof);
-    const body = shown.map((r) => `<tr>${cols.map((c) => {
+    // Which row of `rows` each line is, for whoever opens a row in place.
+    const at = state.numbered ? new Map(rows.map((r, i) => [r, i])) : null;
+    const body = shown.map((r) => `<tr${at ? ` data-row="${at.get(r)}"` : ''}>${cols.map((c) => {
       const raw = r[c.name];
       const sem = semanticOf(c.name, semantics, prof);
 
