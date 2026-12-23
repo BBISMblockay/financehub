@@ -63,7 +63,6 @@
 #silo-app .tc-preview-beacon .tc-bar-r > .tc-breaks { color: var(--bcn-neg); }
 #silo-app .tc-preview-beacon .tc-bar-r > .tc-breaks--weak { color: var(--bcn-ink); }
 #silo-app .tc-preview-beacon .tc-bar-r > .tc-map-open { min-width: 36px; padding: 0; }
-#silo-app .tc-preview-beacon :is(.tc-chats-ico, .tc-workflows-ico) { width: 18px; height: 18px; }
 
 /* ----------------------------------------------------------- the command bar */
 #silo-app .tc-preview-beacon .tc-cmd {
