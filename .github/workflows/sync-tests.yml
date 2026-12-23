@@ -4601,7 +4601,7 @@ jobs:
       - name: Execute built-in dashboard number regressions
         run: |
           node scripts/tests/built-in-dashboard-numbers-database.test.mjs
-          for m in utc appids earlysend over100 staletie tilecolumn cover eta; do
+          for m in utc appids earlysend resend over100 staletie tilecolumn cover eta; do
             out="$(BUILTIN_MUTATION=$m node scripts/tests/built-in-dashboard-numbers-database.test.mjs 2>&1)" && { echo "mutation $m passed"; exit 1; }
             if grep -q 'could not find its target' <<<"$out"; then echo "mutation $m is stale"; exit 1; fi
           done

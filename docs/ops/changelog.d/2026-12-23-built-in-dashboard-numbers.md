@@ -7,6 +7,6 @@ Found by running every tile of the five boards on live data. `20261223060000` fi
 - Weeks of cover shows cover over the product types that sell. It was blank whenever one type with stock had no sales.
 - Inventory by product type and by SKU show units sold; both named a column their query does not have.
 - Sales by Channel groups unmapped Shopify app numbers as "Other apps".
-- Email and SMS rates are blank when the message was sent before the window, instead of reading 595,586%.
+- Email and SMS rates are blank for a campaign sent before the window, or an automation whose deliveries mostly were, instead of reading 595,586%.
 
 Dashboards people copied keep their own tiles; the report fixes reach them, the tile fixes do not.

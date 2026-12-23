@@ -67,17 +67,31 @@ begin
       ('c3000000-0000-4000-a000-000000000003'::uuid, array[
         array['select resolved_channel_name as channel',
               $n$select case when resolved_channel_name ~ '^[0-9]+$' then 'Other apps' else resolved_channel_name end as channel$n$]]),
-      -- Email & SMS Performance. A rate needs its deliveries: it is blank when
-      -- most of them belong to sends from before the window, and never above 100%.
+      -- Email & SMS Performance. The mirror counts per day, not per send, so a
+      -- campaign's rates are its own only when it was never sent before the
+      -- window: an earlier send's late opens cannot be told apart. An automation
+      -- sends every day and reads as a rate for the period, blank when most of
+      -- its deliveries belong to earlier sends. No rate is ever above 100%.
       ('c3000000-0000-4000-a000-000000000008'::uuid, array[
+        array[$o$select kind, coalesce(name, redo_id) as message, channel,$o$,
+              $n$with first_sends as materialized (
+  select redo_id as sent_id, channel as sent_channel, min(day_date) as first_sent
+    from redo_marketing_daily_v where sends > 0 group by 1, 2
+)
+select kind, coalesce(name, redo_id) as message, channel,$n$],
+        array[$o$  from redo_marketing_daily_v
+ where day_date$o$,
+              $n$  from redo_marketing_daily_v
+  left join first_sends on sent_id = redo_id and sent_channel = channel
+ where day_date$n$],
         array[$o$round(100 * sum(delivered)::numeric / nullif(sum(sends), 0), 1) as delivery_rate$o$,
-              $n$case when sum(delivered) <= sum(sends) then round(100 * sum(delivered)::numeric / nullif(sum(sends), 0), 1) end as delivery_rate$n$],
+              $n$case when (kind <> 'campaign' or min(first_sent) >= min(day_date)) and sum(delivered) <= sum(sends) then round(100 * sum(delivered)::numeric / nullif(sum(sends), 0), 1) end as delivery_rate$n$],
         array[$o$case when channel = 'EMAIL' then round($o$,
-              $n$case when channel = 'EMAIL' and sum(delivered) <= 2 * sum(sends) and sum(unique_opens) <= sum(delivered) then round($n$],
+              $n$case when channel = 'EMAIL' and (kind <> 'campaign' or min(first_sent) >= min(day_date)) and sum(delivered) <= 2 * sum(sends) and sum(unique_opens) <= sum(delivered) then round($n$],
         array[$o$round(100 * sum(unique_clicks)::numeric / nullif(sum(delivered), 0), 1) as click_rate$o$,
-              $n$case when sum(delivered) <= 2 * sum(sends) and sum(unique_clicks) <= sum(delivered) then round(100 * sum(unique_clicks)::numeric / nullif(sum(delivered), 0), 1) end as click_rate$n$],
+              $n$case when (kind <> 'campaign' or min(first_sent) >= min(day_date)) and sum(delivered) <= 2 * sum(sends) and sum(unique_clicks) <= sum(delivered) then round(100 * sum(unique_clicks)::numeric / nullif(sum(delivered), 0), 1) end as click_rate$n$],
         array[$o$round(100 * sum(orders)::numeric / nullif(sum(delivered), 0), 2) as order_rate$o$,
-              $n$case when sum(delivered) <= 2 * sum(sends) and sum(orders) <= sum(delivered) then round(100 * sum(orders)::numeric / nullif(sum(delivered), 0), 2) end as order_rate$n$]])
+              $n$case when (kind <> 'campaign' or min(first_sent) >= min(day_date)) and sum(delivered) <= 2 * sum(sends) and sum(orders) <= sum(delivered) then round(100 * sum(orders)::numeric / nullif(sum(delivered), 0), 2) end as order_rate$n$]])
     ) as v(report_id, edits)
   loop
     select * into r from public.silo_chat_saved_reports

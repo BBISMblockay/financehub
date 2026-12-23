@@ -7,6 +7,7 @@
 //   BUILTIN_MUTATION=utc         leave current_date in Overdue Purchase Orders
 //   BUILTIN_MUTATION=appids      leave app numbers as channel names
 //   BUILTIN_MUTATION=earlysend   rate a message sent before the window
+//   BUILTIN_MUTATION=resend      rate a campaign also sent before the window
 //   BUILTIN_MUTATION=over100     drop the "never above 100%" half of the rates
 //   BUILTIN_MUTATION=staletie    leave the tie-out fingerprints behind
 //   BUILTIN_MUTATION=tilecolumn  leave the inventory tiles' column names
@@ -27,6 +28,7 @@ const MUTATIONS = {
   utc: swap("'(select public.silo_business_today())'", "'(current_date + 0)'"),
   appids: swap("then 'Other apps' else", 'then resolved_channel_name else'),
   earlysend: swap('sum(delivered) <= 2 * sum(sends) and ', ''),
+  resend: swap("(kind <> 'campaign' or min(first_sent) >= min(day_date)) and ", ''),
   over100: swap('and sum(orders) <= sum(delivered) ', ''),
   staletie: swap('set check_sql = replace(check_sql, old_mark, new_mark)', 'set check_sql = check_sql'),
   tilecolumn: swap("(2, 'sku_units_365d', 'units_365d')", "(2, 'no_such_column', 'units_365d')"),
@@ -101,6 +103,12 @@ insert into redo_marketing_daily_v values
  ('campaign','Sent before','2','EMAIL','USD','2026-12-01',0,22,20,1,1,0,90,0),
  ('campaign','Stragglers','3','SMS','USD','2026-12-01',13,105,0,40,195,0,80,0),
  ('automation','Edge of window','4','EMAIL','USD','2026-12-01',100,101,50,5,2,0,70,1),
+ ('campaign','Sent twice','6','EMAIL','USD','2026-11-29',90,0,0,0,0,0,0,0),
+ ('campaign','Sent twice','6','EMAIL','USD','2026-12-01',100,100,80,4,2,0,50,1),
+ ('automation','Every day','7','EMAIL','USD','2026-11-30',50,50,20,2,1,0,30,1),
+ ('automation','Every day','7','EMAIL','USD','2026-12-01',50,50,20,2,1,0,30,1),
+ ('automation','Mostly earlier','8','EMAIL','USD','2026-11-30',90,0,0,0,0,0,0,1),
+ ('automation','Mostly earlier','8','EMAIL','USD','2026-12-01',10,90,80,2,1,0,20,1),
  ('campaign','Late orders','5','EMAIL','USD','2026-12-01',10,10,12,3,11,0,60,1);
 `);
 
@@ -121,7 +129,7 @@ const addCheck = async (id, name, sql) => {
   await q('insert into silo_report_tieouts(report_id, name, check_sql) values ($1,$2,$3)', [id, name, sql.replace('%MARK%', mark ?? '')]);
 };
 await addCheck(CHANNEL, 'orders', guarded(CHANNEL, channelSql, 'orders', 'select sum(orders) from silo_orders_day_v'));
-await addCheck(EMAIL, 'revenue', guarded(EMAIL, emailSql, 'attributed_revenue', 'select sum(revenue) from redo_marketing_daily_v'));
+await addCheck(EMAIL, 'revenue', guarded(EMAIL, emailSql, 'attributed_revenue', "select sum(revenue) from redo_marketing_daily_v where day_date between date '2026-12-01' and date '2026-12-21'"));
 await addCheck(CHANNEL, 'not fingerprinted', "select 1, length('select resolved_channel_name as channel')");
 
 await q("insert into dashboards values (1,'Inventory','system'),(2,'A copy','user')");
@@ -175,6 +183,9 @@ await test('a rate is blank without its own deliveries, and never above 100%', a
   assert.deepEqual(by['Sent before'], [null, null, null, null]);
   assert.deepEqual(by.Stragglers, [null, null, null, null]);
   assert.deepEqual(by['Edge of window'], [null, 49.5, 5, 1.98]);
+  assert.deepEqual(by['Sent twice'], [null, null, null, null]);
+  assert.deepEqual(by['Every day'], [100, 40, 4, 2]);
+  assert.deepEqual(by['Mostly earlier'], [null, null, null, null]);
   assert.deepEqual(by['Late orders'], [100, null, 30, null]);
 });
 
