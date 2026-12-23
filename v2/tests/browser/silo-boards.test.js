@@ -209,6 +209,19 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(700)
     R.eq(await page.locator('.v3-inspector').count(), 1, 'the first board is closed: one editor in the page');
     R.eq(await page.locator('#btnEdit').isVisible(), false, 'a SILO board is not edited');
     R.eq(await page.locator('#btnCopy').isVisible(), true, 'but it can be copied');
+    const base = TABLES();
+    // What the two inserts make, as the views then answer it.
+    const COPY = 'fixture-inserted-id';
+    const copier = await suite.open(CANVAS + '&board=' + D2, TABLES({
+      dashboards_v: [...base.dashboards_v, { ...base.dashboards_v[0], id: COPY, name: 'Sales week (copy)', visibility: 'private' }],
+      dashboard_widgets_v: [...base.dashboard_widgets_v, widget('Z2', COPY, 'Week sales', 'kpi', { y_field: 'net_sales', aggregate: 'sum' }, { x: 0, y: 0, w: 6, h: 2 }, DAYS)] }), opts());
+    await drawn(copier, 1);
+    await copier.click('#btnCopy');
+    await until(copier, (id) => { const b = new URLSearchParams(location.search).get('board'); return b && b !== id; }, D2);
+    await until(copier, () => document.body.classList.contains('is-editing-dashboard'));
+    R.eq(await copier.$eval('#headerName', (e) => e.textContent), 'Sales week (copy)', 'the copy opens on the canvas, ready to edit');
+    R.ok('and the SILO board itself is never written', await copier.evaluate((id) => !window.__QUERIES__.some((q) => /^dashboard/.test(q.table) && ['update', 'delete', 'upsert'].includes(q._op) && JSON.stringify(q.filters || []).includes(id)), D2));
+    await copier.close();
 
     R.test('5. Boards lists dashboards with builds', async () => {});
     await page.getByRole('button', { name: 'Workflows', exact: true }).click();
