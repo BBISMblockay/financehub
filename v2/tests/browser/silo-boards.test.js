@@ -57,7 +57,15 @@ const MUTATIONS = {
   // The editor is drawn into the canvas a second time by a second open.
   leavesparts: ['/silo-boards.mjs', '      over.forEach((n) => n.remove());', ''],
   // Every company is offered the button.
-  everyone: ['/dashboard-page.js', "company?.meta?.working_boards === 'on'", 'true'],
+  everyone: ['/dashboard-page.js', "(boardsOn === 'on' || (", "(true || ("],
+  // Named people have it on, and so does everyone else.
+  notnamed: ['/dashboard-page.js', ' && boardsOn.includes(user.id)', ''],
+  // Named people have it on, and do not see it.
+  onlyall: ['/dashboard-page.js', " || (Array.isArray(boardsOn) && boardsOn.includes(user.id))", ''],
+  // A notice covers the command bar, and runs behind the tab bar.
+  coversask: ['/today-canvas.css', 'position: absolute; right: 0; bottom: calc(100% + 8px);', 'position: fixed; right: 18px; bottom: 18px;'],
+  // At home, on a phone, a notice runs behind the tab bar.
+  behindtabs: ['/today-canvas.css', 'bottom: calc(68px + env(safe-area-inset-bottom, 0px)); max-width: none;', 'max-width: none;'],
   // The button loses the filters the person has set.
   worknofilter: ['/dashboard-page.js', "if (k.startsWith('f.')) to.append(k, v);", ''],
 };
@@ -295,6 +303,28 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(700)
     await flagged.click('#btnWorkOn');
     R.eq(await flagged.getAttribute('#btnWorkOn', 'href'), CANVAS + '&board=' + D1 + '&f.region=South', 'it opens this board, filtered as it is');
     await flagged.close();
+    for (const [who, sees] of [[[USER], true], [['someone-else'], false], [[], false]]) {
+      const some = await suite.open('/v3/dashboard.html?id=' + D1, TABLES(), opts({ cachedCompany: { ...CO, meta: { working_boards: who } }, ready: () => document.querySelectorAll('#grid .dw').length === 5 }));
+      await drawn(some, 5);
+      R.eq(await some.locator('#btnWorkOn').isVisible(), sees, 'on for ' + (who.join() || 'nobody'));
+      await some.close();
+    }
+
+    R.test('10. a notice never covers the command bar or the tab bar', async () => {});
+    for (const [name, url, width, height] of [['board on a phone', CANVAS + '&board=' + D1, 390, 844], ['home on a phone', CANVAS, 390, 844], ['board', CANVAS + '&board=' + D1, 1280, 800]]) {
+      const p = await suite.open(url, TABLES(), opts({ viewport: { width, height } }));
+      await p.setViewportSize({ width, height });
+      if (url !== CANVAS) await drawn(p, 5);
+      await p.evaluate(() => { for (const key of ['a', 'b']) window.SiloTodayLoop.showLive({ key, title: 'Purchasing and orders', text: 'Someone updated 1 purchase order' }); });
+      await p.waitForTimeout(500);
+      const at = await p.evaluate(() => {
+        const box = (q) => { const r = document.querySelector(q).getBoundingClientRect(); return { l: r.left, r: r.right, t: r.top, b: r.bottom, h: r.height }; };
+        return { n: box('.tc-banners'), ask: box('.tc-cmd'), tabs: box('.silo-tabbar') };
+      });
+      const apart = (a, b) => !b.h || a.b <= b.t || a.t >= b.b || a.r <= b.l || a.l >= b.r;
+      R.ok(name, at.n.h > 60 && at.n.t >= 0 && at.n.l >= 0 && at.n.r <= width && at.n.b <= height && apart(at.n, at.ask) && apart(at.n, at.tabs), JSON.stringify(at));
+      await p.close();
+    }
 
     R.test('8. a phone, dark, and Today without boards', async () => {});
     const today = await suite.open(CANVAS, TABLES(), opts());

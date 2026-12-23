@@ -504,9 +504,11 @@
     if (host) host.onLoad(dash); else document.title = `SILO · ${dash.name}`;
     // The canvas has its own way out and no page to print.
     el('btnReportView').hidden = !!host;
-    // The same board on SILO's canvas, for a company that has it on
-    // (entities.meta.working_boards), keeping the filters as they are now.
-    if (!host && company?.meta?.working_boards === 'on') {
+    // The same board on SILO's canvas, keeping the filters as they are now:
+    // entities.meta.working_boards is 'on' for a whole company, or the ids of
+    // the people who have it.
+    const boardsOn = company?.meta?.working_boards;
+    if (!host && (boardsOn === 'on' || (Array.isArray(boardsOn) && boardsOn.includes(user.id)))) {
       const work = el('btnWorkOn');
       work.addEventListener('click', () => {
         const to = new URLSearchParams({ canvas: 'beacon', board: id });

@@ -91,8 +91,8 @@ const MUTATIONS = {
     "      var entry = { check: check, rows: [], pending: true, failed: false, broken: false, shape: null };"],
   // The composer's grid column sized by its min-content again, so it reaches
   // past the right edge of a phone.
-  cmdoverflow: ['/today-canvas.css', ".tc-bottom { flex: none; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center;",
-    ".tc-bottom { flex: none; display: grid; justify-items: center;"],
+  cmdoverflow: ['/today-canvas.css', ".tc-bottom { position: relative; flex: none; display: grid; grid-template-columns: minmax(0, 1fr); justify-items: center;",
+    ".tc-bottom { position: relative; flex: none; display: grid; justify-items: center;"],
 };
 const MUT = process.env.TODAY_ASK_MUTATION || '';
 if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
