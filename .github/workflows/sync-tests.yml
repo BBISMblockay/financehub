@@ -2084,7 +2084,7 @@ jobs:
             fi
           done
           node --test scripts/tests/beacon-week.test.mjs
-          for m in anyfunction carryany anymode clearall clearanywhere clearunlisted halfreset resetalways noguard; do
+          for m in anyfunction carryany anymode clearall clearanywhere clearunlisted halfreset resetalways noguard anybuild anyversion anyopened pressdelete pressapproval presstrusted anyrecord unreadsafe anyrpc anymoney anytable samecontent anycontent anysource anystate anyupsert anychat; do
             if BEACON_WEEK_MUTATION=$m node scripts/tests/beacon-week.test.mjs >/dev/null 2>&1; then
               echo "::error::BEACON_WEEK_MUTATION=$m did not fail the week suite"; exit 1
             fi

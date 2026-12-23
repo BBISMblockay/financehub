@@ -9,12 +9,14 @@
 //
 // A step is one of:
 //   'text'            typed into the ask box and sent
-//   { press: /re/ }   the page's own review button whose words match; `quiet`
-//                     says a missing button is not a fault (the person may
-//                     simply have been asked something first)
+//   { press: /re/ }   open the review SILO offers and press its save, or press
+//                     the card whose words match; `quiet` says a missing
+//                     button is not a fault (they may have been asked first)
 //   { save: true }    Save on the build that is open
 //   { change: 'text' }  the build's own "Change this build" box
-//   { reopen: true }  leave, open Boards, open the build saved last
+//   { reopen: true }  leave, open Boards, open the build saved last: the same
+//                     id at its newest version, listed once;
+//                     `billsDue` = the days ahead its bills must look
 // `run: true` on a press lets SILO carry out its own task card. Nothing else
 // that leaves SILO can be reached: week-run.mjs refuses those requests.
 
@@ -64,6 +66,7 @@ export const WEEK = [
     { reopen: true },
     { change: 'actually make it 14 days' },
     { save: true },
+    { reopen: true, billsDue: 14 },
   ] },
   { id: 'fin-thu-close', who: 'finance', day: 'Thu', steps: [
     'how close are we to closing last month',
@@ -123,6 +126,8 @@ export const WEEK = [
     { press: PRESS },
     'change the title to driveway catch',
     { press: PRESS },
+    'no the first title was better, put it back',
+    { press: PRESS },
     'what ad ideas do we have',
   ] },
   { id: 'mkt-wed-build', who: 'brand', day: 'Wed', steps: [
@@ -157,6 +162,8 @@ export const WEEK = [
     'write me 3 subject lines for {promo}',
     'funnier',
     'put the second one in the notes on that promo',
+    { press: PRESS },
+    'actually take that note off again',
     { press: PRESS },
   ] },
   { id: 'mkt-fri-weekly', who: 'brand', day: 'Fri', steps: [

@@ -161,7 +161,7 @@ export async function seed(admin, company, write, { approverId = null } = {}) {
   await upsertBy(admin, 'launch_tasks', company, { task_title: values.task },
     { launch_id: launch, due_date: fri, status: 'open', priority: 'normal', completed_at: null });
   await upsertBy(admin, 'launch_channel_items', company, { item_title: values.promo },
-    { launch_id: launch, channel: 'email', scheduled_date: addDays(fri, 1) });
+    { launch_id: launch, channel: 'email', scheduled_date: addDays(fri, 1), notes: null });
   await upsertBy(admin, 'ad_ideas', company, { title: 'BANK idea: weak hook' }, { status: 'testing' });
   // One creator draft, stamped now, so "the latest outreach email" names one record.
   const program = await upsertBy(admin, 'affiliate_programs', company, { slug: 'bank-program' },

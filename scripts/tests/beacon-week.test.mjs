@@ -23,6 +23,23 @@ const MUTATIONS = {
   clearunlisted: [".in('id', ids);", ';'],
   halfreset: ['  if (Object.keys(await owned(admin, company, users)).length) throw', '  if (false) throw'],
   resetalways: ['  if (!reset) throw', '  if (false) throw'],
+  anybuild: ["  if (added.length) return { ok: false, why: 'made_another' };\n", ''],
+  anyversion: ["last.version !== now.version", 'false'],
+  anyopened: ["last.id !== saved", 'false'],
+  pressdelete: ['|submit)', '|submit|delete)'],
+  pressapproval: ["=== 'payment_approve'", "=== 'never'"],
+  presstrusted: ['r.ok && !moved.length', 'false'],
+  anyrecord: ['ids.every((id) => ours.has(id))', 'true'],
+  unreadsafe: ['    if (error) return false;', ''],
+  anyrpc: ['if (!REVIEW_SAVES.has(rpc) || ', 'if ('],
+  anymoney: ["NEVER.test(String(j.p_capability || ''))", 'false'],
+  anytable: ["table === 'payment_requests' && method === 'POST'", 'true'],
+  samecontent: ['same(was.spec, now.spec)', 'false'],
+  anycontent: ['billsDue && ', 'false && '],
+  anysource: ["/\\bpayment_requests(_v)?\\b/i.test(q) && ", ''],
+  anystate: ["return method === 'PATCH' && id.length === 1 && ", 'return true || '],
+  anyupsert: ['!/resolution=/.test(prefer) && ', ''],
+  anychat: ['if (users.includes(r.created_by)) ours', 'ours'],
   noguard: ['  await guard(admin, args.company);\n', ''],
 };
 assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
@@ -91,6 +108,86 @@ test('records kept from an earlier run stop the next one; only --reset deletes t
   await W.startClean(fakeAdmin(), 'co', ['u1'], false);
   // More rows than one list holds: the reset must not pass for complete.
   await assert.rejects(W.startClean(fakeAdmin({ silo_builds: ['b1'] }, null, { silo_builds: ['b1001'] }), 'co', ['u1'], true), /still have records/);
+});
+
+test('a save is judged by the builds kept: one build, changed in place', () => {
+  const b = (id, version, days = version) => ({ id, version, spec: { sources: [{ sql: `d <= today + ${days}` }] } });
+  assert.deepEqual(W.keptBuild([], [b('a', 1)]), { ok: true, id: 'a' });
+  assert.equal(W.keptBuild([], [b('a', 1), b('b', 1)]).ok, false);
+  assert.equal(W.keptBuild([], []).ok, false);
+  assert.equal(W.keptBuild([b('a', 1), b('z', 3)], [b('a', 2), b('z', 3)], 'a').ok, true);
+  assert.equal(W.keptBuild([b('a', 1)], [b('a', 2), b('b', 1)], 'a').why, 'made_another');
+  assert.equal(W.keptBuild([b('a', 1)], [b('a', 1)], 'a').why, 'not_changed');
+  assert.equal(W.keptBuild([b('a', 1, 7)], [b('a', 2, 7)], 'a').why, 'same_content', 'a new version of the same thing kept nothing');
+});
+
+test('a reopen must read the saved build, its newest version and the change asked for', () => {
+  const at = (version, days, id = 'a') => ({ id, version, spec: { sources: [{ sql: `select 1 from payment_requests_v where due_date <= today + ${days}`, id: 'R1' }] } });
+  const now = [at(3, 14)];
+  const open = (o) => W.reopenedBuild(now, now, 'a', o, 14);
+  assert.equal(open([at(3, 14)]).ok, true);
+  assert.equal(open([{ ...at(3, 14), spec: { sources: [{ id: 'R1', sql: 'select 1 from payment_requests_v where due_date <= today + 14' }] } }]).ok, true, 'key order is not content');
+  assert.equal(open([at(3, 14, 'b')]).why, 'opened_another');
+  assert.equal(open([]).why, 'opened_another');
+  assert.equal(open([at(2, 14)]).why, 'opened_an_older_version');
+  assert.equal(open([at(3, 7)]).why, 'opened_other_content');
+  assert.equal(W.reopenedBuild([at(3, 7)], [at(3, 7)], 'a', [at(3, 7)], 14).why, 'bills_look_ahead:7', 'the version moved, the window did not');
+  const mixed = { ...at(3, 7) }; mixed.spec = { sources: [...mixed.spec.sources, { id: 'R2', sql: 'select due_date from card_transactions where d <= today + 14 limit 14' }] };
+  assert.equal(W.reopenedBuild([mixed], [mixed], 'a', [mixed], 14).why, 'bills_look_ahead:7', 'a 14 in another source is not the bills');
+  const w = (...sql) => W.billWindows({ sources: sql.map((q) => ({ sql: `select * from payment_requests where due_date ${q}` })) });
+  assert.deepEqual([w("<= current_date + interval '14 days'"), w('<= t + make_interval(days => 14)'), w('<= t + 7', '<= t + 14'), w('is not null limit 14')], [[14], [14], [7, 14], []]);
+  assert.equal(W.reopenedBuild(now, [at(4, 14)], 'a', [at(4, 14)]).why, 'reopening_changed_it');
+  const bills = WEEK.find((c) => c.id === 'fin-wed-build').steps;
+  assert.ok(bills.at(-1).reopen && bills.at(-1).billsDue === 14 && bills.at(-2).save, 'the last save is reopened and read');
+});
+
+test('a review is saved with its own save, never a lookup, a delete or an approval', () => {
+  assert.equal(W.saveButton(['Find record', 'Propose clearing this value', 'Approve and save']), 2);
+  assert.equal(W.saveButton(['Find', 'Change amount due to 480']), 1);
+  for (const t of ['Delete BANK idea', 'Approve', 'Pay', 'Find', 'Open page', 'Back to previous work']) assert.equal(W.saveButton([t]), -1, t);
+  assert.match(runner, /=== 'payment_approve'\) return \{ ok: false/);
+  assert.match(runner, /step\.press && r\.ok && !moved\.length\) r = \{ ok: false/, 'a press that saved nothing is a miss');
+});
+
+test('a database write leaves only as page state, or as a review save naming records', () => {
+  const at = (p) => 'https://x.supabase.co/rest/v1/' + p;
+  const id = '11111111-1111-4111-8111-111111111111'; const me = '22222222-2222-4222-8222-222222222222'; const request = '33333333-3333-4333-8333-333333333333';
+  const call = (rpc, body) => W.writeTargets('POST', at('rpc/' + rpc), JSON.stringify(body), [me]);
+  assert.equal(W.writeTargets('GET', at('payment_requests?id=eq.' + id), null), true);
+  assert.equal(call('chat_run_readonly_query', { q: id }), true);
+  assert.deepEqual(W.writeTargets('PATCH', at('silo_builds?id=eq.' + id + '&version=eq.2'), '{}'), [id], 'a saved board is checked like any record');
+  assert.equal(W.writeTargets('POST', at('beacon_chats?select=id'), '{}', [], 'return=representation'), true);
+  assert.deepEqual(call('beacon_call', { p_capability: 'edit_payment_request', p_args: { id: id.toUpperCase(), by: me }, p_request: request }), [id], 'what it names, less the request and the person');
+  assert.deepEqual(call('beacon_create_record', { p_capability: 'create_ad_idea', p_values: { title: 't' }, p_request: request }), []);
+  assert.deepEqual(W.writeTargets('POST', at('payment_requests'), JSON.stringify({ id: request, workflow_status: 'new' })), []);
+  const never = [
+    call('beacon_save_record', { p_mode: 'edit', p_values: {} }), // names no record
+    call('beacon_save_record', { p_mode: 'delete', p_id: id }),
+    call('beacon_call', { p_capability: 'approve_payment_request', p_args: { id } }),
+    call('beacon_call', { p_capability: 'mark_bill_paid', p_args: { id } }),
+    call('beacon_approve_payment_request', { p_id: id }), call('something_new', { p_id: id }), call('beacon_edge_request', { p_id: id }),
+    W.writeTargets('PATCH', at('payment_requests?id=eq.' + id), '{}'), W.writeTargets('PATCH', at('payment_requests'), '{"workflow_status":"new"}'),
+    W.writeTargets('POST', at('payment_requests'), JSON.stringify({ workflow_status: 'approved' })),
+    W.writeTargets('DELETE', at('launch_tasks?id=eq.' + id), null), W.writeTargets('POST', at('rpc/beacon_call'), 'not json'),
+    W.writeTargets('DELETE', at('silo_builds?id=eq.' + id), null), W.writeTargets('PATCH', at('silo_builds?title=eq.x'), '{}'), W.writeTargets('PATCH', at('silo_builds?id=in.(' + id + ')'), '{}'),
+    W.writeTargets('POST', at('silo_builds'), '{}', [], 'resolution=merge-duplicates'), W.writeTargets('POST', at('silo_builds?on_conflict=id'), '{}'),
+  ];
+  never.forEach((v, i) => assert.equal(v, false, `case ${i}`));
+});
+
+test('every record a save names must be read back as the test\'s own', async () => {
+  const admin = (rows, broken) => ({ from: (t) => { const c = { select: () => c, eq: () => c, in: (_k, ids) => Promise.resolve(t === broken ? { data: null, error: { code: '57014' } } : { data: (rows[t] || []).filter((r) => ids.includes(r.id)), error: null }) }; return c; } });
+  const rows = { payment_requests: [{ id: 'real', created_by: 'x', vendor_name: 'Bankers Co' }, { id: 'mine', created_by: 'u1' }], launch_calendar: [{ id: 'seed', created_by: null, title: 'BANK Test Launch' }],
+    silo_builds: [{ id: 'board', created_by: 'u1' }, { id: 'theirs', created_by: 'x', title: 'BANK board' }] };
+  const ask = (ids, broken) => W.allOurs(admin(rows, broken), 'co', ['u1'], ids);
+  assert.equal(await ask(['mine', 'seed']), true);
+  assert.equal(await ask(['mine', 'real']), false);
+  assert.equal(await ask(['board']), true);
+  assert.equal(await ask(['theirs']), false, 'another person\'s board, whatever it is called');
+  assert.equal(await ask(['nowhere']), false, 'not found is not ours');
+  assert.equal(await ask(['mine'], 'launch_calendar'), false, 'a failed read is a no');
+  assert.equal(await ask([]), true, 'a new record names none');
+  assert.match(runner, /writeTargets\(r\.method\(\)[\s\S]{0,200}allOurs\(admin[\s\S]{0,60}\.catch\(\(\) => false\)/);
 });
 
 test('the workspace is checked before anyone is signed in or anything is written', () => {
