@@ -1,4 +1,4 @@
-import { mountPaymentRequest } from './payment-request2.js?v=beacon-inline';
+import { mountPaymentRequest } from './payment-request2.js?v=typed-bill';
 
 // Read only the versioned, same-origin form markup. Never import the page's
 // shell, scripts, header, or navigation. The actual controller runs here.

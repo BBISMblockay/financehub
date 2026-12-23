@@ -13,8 +13,15 @@ const CANVAS_WORK = Object.freeze({
   edit_po_lines: { id: 'po_line_qty', kind: 'record_write', label: "Change quantities on an existing PO's lines (pass po, and fields as SKU -> new quantity, a whole number)" },
   receive_shipment: { id: 'shipment_receive', kind: 'record_write', label: "Receive a PO's shipment, in full or short (pass po, date YYYY-MM-DD when said, and fields as SKU -> units that arrived)" },
   approve_payment_request: { id: 'payment_approve', kind: 'rpc', label: 'Approve a payment request as the person, only when they ask to approve it themselves; never to ask someone else (pass name = its invoice number)' },
+  // The runner's card files an ATTACHED invoice; this is the typed one, which
+  // had no way in ("add a bill from …" pointed at a button that was not there).
+  file_invoice_as_payment_request: { id: 'payment_request_draft', kind: 'runner', label: 'Add a NEW vendor bill / payment request from details the person typed, no file needed; also to correct those details before it is filed (pass fields: vendor_name, amount_due as a number, due_date YYYY-MM-DD, invoice_number, notes_comments, location_name; request_type only when it is not an ordinary vendor bill: inventory_deposit, inventory_balance, inventory_freight, employee_reimbursement, customer_refund, payroll_payment). For a bill already on file use edit_payment_request' },
   draft_customer_invoice: { id: 'customer_invoice_draft', kind: 'edge', label: 'Draft a customer invoice in Stripe; it stays a draft, nothing is sent (takes nothing: the person picks the customer and lines)' },
 });
+// What a typed bill may carry (v2/payment-request2-core.js FIELD_NAMES, less
+// the requester, who is always the person signed in, and the currency).
+const BILL_TEXT = { vendor_name: 200, invoice_number: 100, location_name: 150, notes_comments: 2000 };
+const BILL_TYPES = new Set(['invoice_vendor_payment', 'inventory_deposit', 'inventory_balance', 'inventory_freight', 'employee_reimbursement', 'customer_refund', 'payroll_payment']);
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 
 // A catalog row whose inputs carry "x-silo-create" is a create review: the
@@ -252,6 +259,29 @@ export function readBeaconSkillChoice(offer, use, latestUserText) {
     }
     return withDropped({ id: x.skill, values });
   }
+  if (x.skill === 'payment_request_draft') {
+    const f = x.fields && typeof x.fields === 'object' && !Array.isArray(x.fields) ? { ...x.fields } : {};
+    for (const [from, to] of [['name', 'vendor_name'], ['date', 'due_date'], ['value', 'amount_due']]) {
+      if (Object.hasOwn(x, from) && !Object.hasOwn(f, to)) f[to] = x[from];
+    }
+    for (const k of Object.keys(x)) if (!['skill', 'fields', 'name', 'date', 'value'].includes(k)) dropped.push(k);
+    const values = {};
+    for (const [k, v] of Object.entries(f)) {
+      let t = null;
+      if (Object.hasOwn(BILL_TEXT, k)) t = text(v, BILL_TEXT[k]);
+      else if (k === 'request_type') t = BILL_TYPES.has(v) ? v : null;
+      else if (k === 'due_date') {
+        const d = typeof v === 'string' && DAY.test(v) ? new Date(v + 'T00:00:00Z') : null;
+        t = d && Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === v ? v : null;
+      } else if (k === 'amount_due') {
+        const n = String(v ?? '').trim().replace(/^\$\s*/, '').replace(/,(?=\d{3}(?:\D|$))/g, '');
+        t = /^\d{1,10}(?:\.\d{1,2})?$/.test(n) ? n : null;
+      }
+      if (t == null) { if (!(typeof v === 'string' && !v.trim())) dropped.push('fields.' + k); continue; }
+      values[k] = t;
+    }
+    return withDropped(Object.keys(values).length ? { id: x.skill, values } : { id: x.skill });
+  }
   if (x.skill === 'payment_approve') {
     for (const k of Object.keys(x)) if (!['skill', 'name'].includes(k)) dropped.push(k);
     const values = {};
@@ -305,6 +335,7 @@ export function beaconSkillInputHelp(offer, use) {
     : skill === 'po_line_qty' ? 'po (the PO number) and fields (an object of SKU -> new quantity as a whole number)'
     : skill === 'shipment_receive' ? 'po (the PO number), date (YYYY-MM-DD it arrived) and fields (an object of SKU -> units that arrived as a number)'
     : skill === 'customer_invoice_draft' ? 'nothing besides skill'
+    : skill === 'payment_request_draft' ? 'fields (an object with only vendor_name, amount_due as a number, due_date as YYYY-MM-DD, invoice_number, notes_comments, location_name, request_type)'
     : skill === 'payment_approve' ? 'name (the request\'s invoice number)'
     : skill === 'launch_archive_review' ? 'archive (true to archive, false to restore, required) and title (the launch\'s own name)'
     : 'name (the record\'s own name as SILO shows it) and value (the new value, a date as YYYY-MM-DD)';

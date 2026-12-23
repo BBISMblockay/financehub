@@ -40,6 +40,8 @@ const { createReporter } = require('../lib/assert');
 const R = createReporter('today-ask');
 
 const MUTATIONS = {
+  billkept: ['/today-canvas.js', 'if (S.nativeWork.root) void S.nativeWork.root.beaconFill(draft.values);', 'if (false) {}'],
+  billmixed: ['/payment-request2.js', 'if (!sameBill(draft.fields, typed))', 'if (false)'],
   mapescape: ['/today-canvas.js', "      if ((mapDialog && mapDialog.open) || (beaconTools && beaconTools.dialog.open) || document.querySelector('#tc-workflows-dialog[open], .tc-tracker-dialog[open]')) return;", "      if ((beaconTools && beaconTools.dialog.open) || document.querySelector('#tc-workflows-dialog[open], .tc-tracker-dialog[open]')) return;"],
   // The open story put after the hand-offs, where the cap can cut it.
   openlast: ['/today-canvas.js', "    if (!out.length) return '';", "    out.push(out.shift());\n    if (!out.length) return '';"],
@@ -1081,6 +1083,31 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await natural.locator('[data-native-work="reviewed_native_field"] form').waitFor();
     R.eq(await natural.evaluate(()=>window.__QUERIES__.filter(q=>q._op==='update').length),0);
     await natural.close();
+
+    R.test('a bill typed in the ask opens filled in; a correction refills it; another bill starts its own', () => {});
+    const billOf = (v) => ({ body: { answer: 'Ready to review', canvas_native_skill: { id: 'payment_request_draft', values: v } } });
+    const typedBill = { vendor_name: 'BANK Vendor A', invoice_number: 'WEEK-704', amount_due: '310', due_date: '2027-01-08' };
+    const bills = await suite.open('/v2/today.html?canvas=beacon', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC,
+      edge: { 'silo-chat': [billOf(typedBill), billOf({ ...typedBill, amount_due: '301' }), billOf({ vendor_name: 'BANK Print Shop', amount_due: '86' })] } });
+    const billField = (k) => bills.locator('.beacon-payment-workspace [id$="-' + k + '"]');
+    const openBill = async (q, amount) => {
+      await askIt(bills, q);
+      const open = bills.getByRole('button', { name: 'Review this bill', exact: true }).last();
+      await open.waitFor(); await open.click();
+      await bills.waitForFunction((want) => document.querySelector('.beacon-payment-workspace [id$="-amount_due"]')?.value === want, amount);
+    };
+    await openBill('add a bill from BANK Vendor A, invoice WEEK-704, 310 due jan 8', '310');
+    R.eq([await billField('vendor_name').inputValue(), await billField('invoice_number').inputValue(), await billField('due_date').inputValue(), await billField('request_type').inputValue()],
+      ['BANK Vendor A', 'WEEK-704', '2027-01-08', 'invoice_vendor_payment'], 'what they said is on the form');
+    R.ok('the form is open to check, not confirmed for them', await billField('submitBtn').isVisible() && !(await billField('reviewed').isChecked()));
+    await billField('flex_id').fill('KEEP');
+    await openBill('wait its 301 not 310', '301');
+    R.eq([await billField('vendor_name').inputValue(), await billField('flex_id').inputValue()], ['BANK Vendor A', 'KEEP'], 'the rest of the form stays');
+    await openBill('add another one, print shop 86', '86');
+    R.eq([await billField('vendor_name').inputValue(), await billField('invoice_number').inputValue(), await billField('flex_id').inputValue()], ['BANK Print Shop', '', ''], 'nothing carries over');
+    await bills.getByRole('button', { name: /BANK Vendor A · Resume draft/ }).waitFor();
+    R.eq(await bills.evaluate(() => window.__QUERIES__.filter((q) => ['insert', 'update', 'upsert'].includes(q._op) && /payment_request/.test(q.table || q._table || '')).length), 0, 'nothing filed');
+    await bills.close();
 
     R.test('Beacon discovers reviewable actions through normal chat without executing them', () => {});
     const availability='silo_action_record_write_options';

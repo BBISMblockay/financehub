@@ -53,6 +53,17 @@ const { pathToFileURL } = require('node:url');
     };
     return { state, args, options };
   }
+  await test('a typed bill fills only what the form takes, and a correction is the same bill', async () => {
+    const typed = core.typedFields({ vendor_name: ' Acme ', amount_due: '301', due_date: '2026-02-30', request_type: 'wire', notes_comments: 'rush', workflow_status: 'approved', requester_email: 'x@example.com' });
+    assert.deepEqual(typed, { vendor_name: ' Acme ', amount_due: '301', notes_comments: 'rush' });
+    assert.deepEqual(core.typedFields(null), {});
+    const on = { vendor_name: 'BANK Vendor A', invoice_number: 'WEEK-704', amount_due: '310' };
+    assert.equal(core.sameBill(on, { amount_due: '301' }), true);
+    assert.equal(core.sameBill(on, { vendor_name: 'bank vendor a', invoice_number: 'week 704' }), true);
+    assert.equal(core.sameBill(on, { vendor_name: 'BANK Vendor A', invoice_number: 'WEEK-705' }), false);
+    assert.equal(core.sameBill(on, { vendor_name: 'Other Co' }), false);
+    assert.equal(core.sameBill({}, on), true, 'an empty form takes any bill');
+  });
   await test('database insert failures remain visible and safe', async () => {
     const failure = safeInsertFailure({ code: '42501', message: ' new row\nviolates row-level security policy ', details: 'x'.repeat(300) });
     assert.deepEqual(failure, {

@@ -100,6 +100,13 @@ test('line costs, receiving, approval and the invoice open from what was said, a
   assert.equal(W.fromServerSkill({ id: 'payment_approve', values: { name: 'INV-1' } }).values.name, 'INV-1');
   assert.equal(W.fromServerSkill({ id: 'payment_approve', values: { name: 'INV-1', amount: 125 } }), null);
   assert.equal(W.fromServerSkill({ id: 'customer_invoice_draft' }).id, 'customer_invoice_draft');
+  const bill = { vendor_name: 'Acme', amount_due: '301', due_date: '2026-12-25', invoice_number: 'A-1' };
+  assert.deepEqual(JSON.parse(JSON.stringify(W.fromServerSkill({ id: 'payment_request_draft', values: bill }).values)), bill, 'a typed bill keeps what was said');
+  assert.deepEqual(JSON.parse(JSON.stringify(W.fromServerSkill({ id: 'payment_request_draft' }).values)), {});
+  for (const bad of [{ workflow_status: 'approved' }, { amount_due: 301 }, { vendor_name: 'x'.repeat(2001) }]) {
+    assert.equal(W.fromServerSkill({ id: 'payment_request_draft', values: bad }), null, JSON.stringify(bad).slice(0, 40));
+  }
+  assert.equal(W.capabilityOf({ id: 'payment_request_draft' }), 'file_invoice_as_payment_request');
   assert.equal(W.fromServerSkill({ id: 'customer_invoice_draft', values: { customer: 'cus_1' } }), null, 'nothing reaches the invoice');
   assert.equal(W.capabilityOf({ id: 'payment_approve' }), 'approve_payment_request', 'the off switch names the action');
   assert.equal(W.capabilityOf({ id: 'shipment_receive' }), 'receive_shipment');

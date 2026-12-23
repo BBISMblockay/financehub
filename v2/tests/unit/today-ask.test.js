@@ -78,6 +78,21 @@ t('anything else is a table; empty columns are left out', () => {
   const p = A.plan([{ a: 'x', b: 'y', c: 1, d: 2, e: 3, n: null }, { a: 'z', b: 'w', c: 1, d: 2, e: 3, n: null }]);
   assert.equal(p.kind, 'table'); assert.ok(!p.cols.includes('n'));
 });
+t('a record id, a list or an object never labels a picture', () => {
+  const id = (n) => '3788757a-7078-4111-8111-11111111111' + n;
+  const p = A.plan([{ id: id(1), vendor: 'Acme', amount_due: 450 }, { id: id(2), vendor: 'Beta', amount_due: 125 }]);
+  assert.equal(p.kind, 'bars'); assert.equal(p.label, 'vendor');
+  const bare = A.plan([{ id: id(1), amount_due: 450 }, { id: id(2), amount_due: 125 }]);
+  assert.deepEqual(bare, { kind: 'table', cols: ['amount_due'] });
+  assert.equal(A.plan([{ id: id(1), lines: { a: 1 } }, { id: id(2), lines: [2] }]).kind, 'unlabeled');
+});
+t('a dashboard answer loses its button talk and keeps its paragraphs', () => {
+  const build = { title: 'B', spec: { blocks: [] } };
+  const say = (answer) => A.normalise(200, { answer, canvas_build: build }).answer;
+  assert.equal(say('Sales were $5. Press save to keep it. Spend was $2.\n\n---\n**Scope check:** "online" above.'),
+    'Sales were $5. Spend was $2.\n\n---\n**Scope check:** "online" above.');
+  assert.equal(say('Press save to keep it.'), 'Press save to keep it.', 'never an empty answer');
+});
 t('no rows is no picture', () => { assert.equal(A.plan([]).kind, 'none'); });
 t('money reads as money, a null never as $0', () => {
   assert.equal(A.fmt(50705, 'net_sales'), '$50,705');

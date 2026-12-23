@@ -10,6 +10,8 @@
   const reportId = (v) => typeof v === 'string' && UUID.test(v) ? v : '';
   const currency = (v) => typeof v === 'string' && /^[A-Z]{3}$/.test(v) ? v : '';
 
+  const BILL_FIELDS = ['vendor_name', 'request_type', 'amount_due', 'invoice_number', 'due_date', 'location_name', 'notes_comments'];
+
   // SKU -> number text, as silo-chat sends it; anything else is dropped.
   function lineMap(source) {
     const out = {};
@@ -262,6 +264,17 @@
       }
       return prepare(skill.id, v);
     }
+    if (skill.id === 'payment_request_draft') {
+      // What the person typed about a new bill (silo-chat checks the same
+      // shape): the form checks it again and nothing is filed until they press.
+      if (keys.some(key => key !== 'id' && key !== 'values')) return null;
+      const draft = prepare('payment_request_draft');
+      const v = 'values' in skill ? skill.values : {};
+      if (!v || typeof v !== 'object' || Array.isArray(v) || !Object.keys(v).every(key => BILL_FIELDS.includes(key)) ||
+          Object.values(v).some(x => typeof x !== 'string' || x.length > 2000 || /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(x))) return null;
+      draft.values = { ...v };
+      return draft;
+    }
     if (skill.id === 'customer_invoice_draft') {
       // Opens empty: the person picks a customer Stripe knows.
       return keys.every(key => key === 'id') ? prepare('customer_invoice_draft') : null;
@@ -447,10 +460,11 @@
       root.setAttribute('data-native-work', draft.id);
       root.textContent = 'Opening private payment request draft…';
       host.appendChild(root);
-      const ready = import('./beacon-payment-workspace.js?v=beacon-inline')
-        .then(mod => mod.openPaymentWorkspace(root, options || {}))
+      const ready = import('./beacon-payment-workspace.js?v=typed-bill')
+        .then(mod => mod.openPaymentWorkspace(root, { ...(options || {}), fields: draft.values }))
         .catch(() => { root.textContent = 'Could not open the invoice draft. Return to the canvas and retry.'; });
       root.beaconAddFiles = async files => { const controller = await ready; return controller?.addFiles(files); };
+      root.beaconFill = async fields => { const controller = await ready; return controller?.fill(fields); };
       root.beaconDispose = async () => { const controller = await ready; controller?.dispose(); };
       return root;
     }
@@ -538,6 +552,7 @@
     purchase_order_draft: 'draft_po', po_expected_arrival: 'set_po_arrival',
     launch_archive_review: 'archive_launch', customer_invoice_draft: 'draft_customer_invoice',
     po_line_costs: 'set_po_line_costs', po_line_qty: 'edit_po_lines', shipment_receive: 'receive_shipment', payment_approve: 'approve_payment_request',
+    payment_request_draft: 'file_invoice_as_payment_request',
     private_report_save: 'save_report', private_report_rename: 'edit_saved_report', report_schedule_preview: 'schedule_report',
   });
   function capabilityOf(draft) {

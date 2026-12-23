@@ -69,6 +69,21 @@ export function applySuggestions(fields, suggestion) {
   }
   return { fields: next, applied };
 }
+// What the person typed in the ask, as form fields. Only what this form takes
+// and would accept; a typed bill is an ordinary vendor bill unless they said.
+export function typedFields(values) {
+  const out = applySuggestions({}, values && typeof values === 'object' ? { ...values, currency: null } : {}).applied;
+  const notes = values?.notes_comments;
+  if (typeof notes === 'string' && notes.trim()) out.notes_comments = notes.trim().slice(0, 2000);
+  return out;
+}
+// Is this the bill already on the form? A correction names the same vendor and
+// invoice, or leaves out what has not changed; anything else is another bill.
+export function sameBill(fields, values) {
+  const differs = (a, b) => a && b && a !== b;
+  return !differs(normalizeName(fields.vendor_name), normalizeName(values.vendor_name))
+    && !differs(normalizeInvoice(fields.invoice_number), normalizeInvoice(values.invoice_number));
+}
 export function clearSourceSuggestions(fields, applied) {
   const next = { ...fields };
   for (const [key, value] of Object.entries(applied || {})) {
