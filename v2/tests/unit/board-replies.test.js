@@ -1,0 +1,27 @@
+/* What counts as a vendor's answer, and which day it gives (v2/board-replies.mjs). */
+'use strict';
+const assert = require('node:assert/strict');
+const path = require('node:path');
+const { pathToFileURL } = require('node:url');
+
+(async () => {
+  const { arrivalIn, names, matchReply } = await import(pathToFileURL(path.join(__dirname, '../../board-replies.mjs')));
+  const SENT = '2026-12-22T10:00:00Z';
+  for (const [words, day] of [
+    ['It will arrive Jan 19.', '2027-01-19'], ['ETA 2027-01-19', '2027-01-19'], ['PO-7 arriving 19 January', '2027-01-19'],
+    ['We ship Jan 5. ETA is January 19th, 2027.', '2027-01-19'],
+    ['Ships Jan 10, arrives Jan 19', null], ['Arrives 1/19', null], ['It will not arrive Jan 5', null],
+    ['Arrives Jan 19. Delivery Jan 20.', null], ['We ship Jan 5.', null], ['Arrives Feb 30', null], ['Thanks!', null], ['It arrived 2026-11-01.', null],
+  ]) assert.equal(arrivalIn(words, SENT), day, words);
+  assert.ok(names('about PO-7, hi', 'PO-7'));
+  for (const near of ['PO-70', 'PO-7-B', 'XPO-7']) assert.ok(!names(near, 'PO-7'), near);
+
+  const w = { from: ['mia@harbor.example'], names: ['PO-7'], since: SENT };
+  const m = (snippet, more) => ({ messages: [{ subject: 'Re: PO-7', snippet, sender: 'mia@harbor.example', date: '2026-12-23T10:00:00Z', ...more }] });
+  assert.equal(matchReply([m('Arrives Jan 19'), m('Arrives Jan 25', { date: '2026-12-23T12:00:00Z' })], w).date, '2027-01-25', 'the newest');
+  assert.equal(matchReply([m('ok. On Mon, Dec 21 Acme wrote: PO-7 arrives Jan 5')], w).words, 'ok.', 'what was quoted back is not the answer');
+  assert.equal(matchReply([m('Arrives Jan 19', { viewUrl: 'javascript:alert(1)' })], w).url, '', 'only a link into the mailbox');
+  assert.equal(matchReply([m('x', { sender: 'Mia mia@harbor.example.evil.test' })], w), null);
+  assert.equal(matchReply(undefined, w), null);
+  console.log('board-replies: ok');
+})().catch((e) => { console.error(e); process.exit(1); });

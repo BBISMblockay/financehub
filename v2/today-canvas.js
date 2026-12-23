@@ -244,8 +244,13 @@
       S.db.from('silo_today_watch_offers').select('*').eq('active', true),
       S.db.from('silo_today_watch_mutes').select('id, check_key, until'),
       // What a board's row is and can do. Its own read for the same reason.
-      S.db.from('silo_record_types').select('record_type, company_entity_id, key_columns, alias_columns, alias_query, row_actions, needs_query, date_columns, date_action').eq('active', true)
+      S.db.from('silo_record_types').select('*').eq('active', true),
+      // Who may start a watch; the database decides again when they press.
+      S.company && S.company.id && S.userId
+        ? S.db.from('entity_memberships').select('role').eq('entity_id', S.company.id).eq('user_id', S.userId).maybeSingle()
+        : Promise.resolve({ data: null })
     ]);
+    S.isAdmin = /^(owner_)?admin$/.test((res[14] && res[14].data && res[14].data.role) || '');
     if (res[0].error) throw new Error(res[0].error.message || 'Checks could not be read');
     // A check this person paused (until a date) or stopped just for them is
     // not run for them: its area reads as unwatched, with a way back.
@@ -271,7 +276,7 @@
     // A workspace's own type that says nothing about rows keeps the shipped answer.
     var says = function (w) { return (w.key_columns || []).length + (w.alias_columns || []).length + (w.row_actions || []).length > 0; };
     ((res[13] && !res[13].error && res[13].data) || []).slice().sort(function (a, b) { return !!a.company_entity_id - !!b.company_entity_id; })
-      .forEach(function (w) { if (S.types[w.record_type] && says(w)) Object.assign(S.types[w.record_type], { key_columns: w.key_columns, alias_columns: w.alias_columns, alias_query: w.alias_query, row_actions: w.row_actions, needs_query: w.needs_query, date_columns: w.date_columns, date_action: w.date_action }); });
+      .forEach(function (w) { if (S.types[w.record_type] && says(w)) Object.assign(S.types[w.record_type], { key_columns: w.key_columns, alias_columns: w.alias_columns, alias_query: w.alias_query, row_actions: w.row_actions, needs_query: w.needs_query, date_columns: w.date_columns, date_action: w.date_action, waiting_query: w.waiting_query, next_offer: w.next_offer }); });
     works().forEach(function (w) { w.again(); });
     S.caps = (res[2].data || []).filter(function (c) { return c && c.target_table; });
     S.marks = res[3].data || [];
@@ -669,7 +674,7 @@
       var d = offer && S.drafts[offer.key];
       if (!d) {
         var b = el('button', 'bcn-btn' + (i === 0 && !row ? ' bcn-btn--primary' : ''), itemVerb(cap));
-        b.type = 'button';
+        b.type = 'button'; b.dataset.step = cap.capability;
         b.addEventListener('click', function () {
           var o = S.loopActs[k] = { cap: cap, rec: { type: item.type, key: item.key, label: item.title }, entry: row ? null : loopEntry(area, item),
             key: 'loop|' + k, area: area, state: 'open' };
@@ -2308,10 +2313,13 @@
   function checksOf(area) { return S.checksAll.filter(function (c) { return c.area_key === area; }); }
   function muteOf(key) { return S.mutes.filter(function (m) { return m.check_key === key; })[0] || null; }
   /* An offer not yet started for this workspace (a started one is a check). */
-  function offerFor(area) {
-    return S.offers.filter(function (o) {
-      return o.area_key === area && !S.checksAll.some(function (c) { return c.check_key.indexOf(o.offer_key + '.w') === 0; });
-    })[0] || null;
+  function offerFor(area) { return S.offers.filter(function (o) { return o.area_key === area && !started(o); })[0] || null; }
+  function started(o) { return S.checksAll.some(function (c) { return c.check_key.indexOf(o.offer_key + '.w') === 0; }); }
+  /* The watcher that brings the next ones like a record just worked on: only
+   * for someone who may start one, and only until it is running. */
+  function nextOffer(type) {
+    var key = S.isAdmin && S.types[type] && S.types[type].next_offer;
+    return key && S.offers.filter(function (o) { return o.offer_key === key && !started(o); })[0] || null;
   }
   // Postgres sends a stop "just for me" as the text 'infinity', which Date
   // cannot read (NaN): it is the one mute that never ends.
@@ -3590,6 +3598,13 @@
       },
       // What Today already found, for the ones about a record on this board.
       stories: function () { return live().map(function (e) { return { headline: String(e.rows[0].headline || ''), detail: String(e.rows[0].stake_label || ''), records: recordsOf(e.rows[0]) }; }); },
+      app: function (source) { return window.SiloBuilds.readApp({ db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey }, source); },
+      next: nextOffer,
+      startNext: async function (offer) {
+        var r = await S.db.rpc('silo_today_watch_start', { p_offer: offer.offer_key });
+        if (r.error) throw new Error(r.error.message || 'It could not be started.');
+        void reload();
+      },
       native: function (host, skill) {
         var nw = window.SiloBeaconNativeWork, draft = nw.fromServerSkill(skill);
         return nw.mount(host, draft, { db: S.db, companyId: companyId, userId: userId, isCurrent: here, onBack: function () { host.replaceChildren(); } });

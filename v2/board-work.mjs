@@ -13,6 +13,7 @@
 import { reviewCard, changeRow } from './beacon-review-card.mjs';
 import { approvable, approveArgs } from './beacon-payment-approve.mjs';
 import { saveReviewedArrival } from './beacon-po-arrival.js';
+import { findReplies } from './board-replies.mjs';
 
 const MOST = 200;      // rows of one tile looked up
 const BATCH = 100;     // keys one query is handed
@@ -20,6 +21,9 @@ const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 const LABEL = { amount_due: 'amount', due_date: 'due date', workflow_status: 'status', expected_arrival_date: 'arrival date' };
 const NEED = { approve_payment_request: 'Approve…', set_bill_due_date: 'Set due date…', set_po_arrival: 'Set arrival date…' };
+// What a person can do about something SILO is waiting on, by what it is.
+const AGAIN = { reply: 'Ask again…', answer: 'Ask again…', paid: 'Create a task…', given: 'Take it back…' };
+const ME = '@me';
 /** Where a drawn row and the record as it is now disagree, in words. */
 export function changedSince(row, record) {
   const out = [];
@@ -57,6 +61,7 @@ const dayWords = (d) => (d ? new Date(d + 'T12:00:00').toLocaleDateString('en-US
 const money = (n) => Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 
 /** o = { root, say(words, tone, ms), board() -> { refresh(), redraw(id), whatIf(fn), view(id, patch), filters(), filter(key, value) }, types(), run(sql), fill(sql), keys(list, cap), db, companyId, userId, isCurrent(),
+ *        app(source) -> a read through one of this person's own connections, next(type) -> the watcher that brings the next ones, startNext(offer),
  *        card(type, key, row), steps(rec, actions, done, fresh), stories(), native(host, skill) } */
 export function createWork(o) {
   const cards = new Map();     // 'type|key' -> card row, or null when nothing answers
@@ -167,66 +172,106 @@ export function createWork(o) {
   strip.className = 'bcn-card tc-onyou'; strip.setAttribute('data-board-needs', '');
   const asideKey = 'silo.board.aside.' + o.companyId + '.' + o.userId;
   const aside = () => { try { return JSON.parse(localStorage.getItem(asideKey) || '[]'); } catch { return []; } };
-  let timer = 0, turn = 0, all = false, needs = [];
+  let timer = 0, turn = 0, all = false, needs = [], waits = [], finishedNow = [];
   function soon() { clearTimeout(timer); timer = setTimeout(() => void speak(), 250); }
   async function speak() {
     const mine = ++turn, types = o.types(), where = new Map();
     for (const [widget, list] of held) for (const h of list) if (!where.has(h.type + '|' + h.key)) where.set(h.type + '|' + h.key, { ...h, widget });
-    const found = [];
-    for (const [type, t] of Object.entries(types)) {
+    const found = [], waiting = [], done = [];
+    const ask = async (type, query, take) => {
       const keys = [...where.values()].filter((h) => h.type === type).map((h) => h.key);
-      for (let i = 0; t.needs_query && i < keys.length; i += BATCH) {
-        try {
-          for (const r of await o.run(o.fill(t.needs_query).split('{{keys}}').join(o.keys(keys.slice(i, i + BATCH), BATCH)))) {
-            const at = where.get(type + '|' + r.key);
-            if (at) found.push({ at, headline: text(r.headline), detail: text(r.detail), action: text(r.action), rank: Number(r.rank) || 9 });
-          }
-        } catch { /* not read is not "nothing": the last answer stays */ if (mine === turn) return; }
+      for (let i = 0; query && i < keys.length; i += BATCH) {
+        for (const r of await o.run(o.fill(query).split('{{keys}}').join(o.keys(keys.slice(i, i + BATCH), BATCH)))) {
+          const at = where.get(type + '|' + r.key);
+          if (at) take({ at, headline: text(r.headline), detail: text(r.detail), action: text(r.action), rank: Number(r.rank) || 9 }, r);
+        }
       }
+    };
+    try {
+      for (const [type, t] of Object.entries(types)) {
+        await ask(type, t.needs_query, (n) => found.push(n));
+      }
+    } catch { /* not read is not "nothing": the last answer stays */ return; }
+    // What is waited on is beside it: unread, it never hides what needs a person.
+    for (const [type, t] of Object.entries(types)) {
+      try { await ask(type, t.waiting_query, (n, r) => (r.kind === 'done' ? done : waiting).push({ ...n, kind: text(r.kind), overdue: r.overdue === true, since: text(r.since), reply: r.reply })); } catch { /* read next time */ }
     }
     if (closed || mine !== turn) return;
     found.sort((a, b) => a.rank - b.rank);
+    const follow = [];
+    for (const w of waiting) {
+      const about = found.filter((n) => n.at === w.at);
+      if (w.kind === 'given') {
+        // Handed over: out of this person's list until it has sat too long, and
+        // gone altogether once the record needs nobody.
+        if (!about.length) continue;
+        if (w.overdue) { about[0].detail = [about[0].detail, w.headline].filter(Boolean).join(' · '); continue; }
+        for (const n of about) found.splice(found.indexOf(n), 1);
+        follow.push({ ...w, detail: about[0].headline + ' ' + w.detail });
+      } else if (w.overdue && !about.length) found.push({ ...w, back: true });
+      else follow.push(w);
+    }
     for (const s of o.stories()) {
       const at = s.records.map((r) => where.get(r.type + '|' + r.key)).find(Boolean);
       if (at && s.headline) found.push({ at, headline: s.headline, detail: s.detail, action: '' });
     }
-    needs = found; paint(); markTiles();
+    needs = found; waits = follow; finishedNow = done.slice(0, 4); paint(); markTiles();
+    // An answer in the person's own mailbox arrives after the board is drawn.
+    const asked = waiting.filter((w) => w.reply);
+    if (!asked.length || !o.app) return;
+    const got = await findReplies(o, asked.map((w) => ({ id: w.at.type + '|' + w.at.key, since: w.since, ...w.reply })));
+    if (closed || mine !== turn || !got.size) return;
+    for (const w of asked) {
+      const r = got.get(w.at.type + '|' + w.at.key); if (!r) continue;
+      waits = waits.filter((x) => x.at !== w.at);
+      // The answer stands for what it answers: the same record, the same step.
+      needs = needs.filter((x) => !(x.at === w.at && (x.back || x.action === text(w.reply.action))));
+      const name = (cards.get(w.at.type + '|' + w.at.key) || {}).name || w.at.key;
+      needs.unshift({ at: w.at, headline: text(w.reply.who) + ' replied' + (r.date ? '. ' + name + ' arrives ' + dayWords(r.date) + '.' : ' about ' + name + '.'), detail: r.words, action: text(w.reply.action), hint: r });
+    }
+    paint();
   }
   function paint() {
-    const put = aside(), list = needs.filter((n) => !put.includes(n.at.key + '|' + n.headline));
-    if (!list.length) { strip.remove(); return; }
+    const put = aside(), list = needs.filter((n) => !put.includes(n.at.key + '|' + n.headline)), hid = needs.length - list.length;
+    if (!list.length && !waits.length && !finishedNow.length) { strip.remove(); return; }
     const make = (tag, cls, words) => { const n = document.createElement(tag); if (cls) n.className = cls; if (words) n.textContent = words; return n; };
     const press = (label, primary, fn) => { const b = make('button', 'bcn-btn' + (primary ? ' bcn-btn--primary' : ' bcn-btn--ghost'), label); b.type = 'button'; b.addEventListener('click', fn); return b; };
-    const head = make('h2', 'tc-onyou-title', 'Needs you'); head.append(make('span', 'bcn-num', String(list.length)));
-    const rows = make('ul', 'tc-onyou-list');
-    for (const n of all ? list : list.slice(0, 3)) {
-      const li = make('li'), words = make('div', 'tc-onyou-words'), acts = make('div', 'tc-onyou-acts');
-      words.append(make('b', '', n.headline)); if (n.detail) words.append(make('span', '', n.detail));
-      const does = o.types()[n.at.type].row_actions || [];
-      const give = does.includes('assign_bill') ? 'assign_bill' : does.includes('create_silo_task') ? 'create_silo_task' : '';
-      acts.append(press(NEED[n.action] || 'Open', true, () => openOn(n.at, n.action)));
-      if (give && n.action) acts.append(press('Give to…', false, () => openOn(n.at, give)));
-      acts.append(press('Not now', false, () => { try { localStorage.setItem(asideKey, JSON.stringify([...aside(), n.at.key + '|' + n.headline].slice(-200))); } catch { /* private window */ } paint(); }));
-      li.append(words, acts); rows.append(li);
+    const keep = (list) => { try { localStorage.setItem(asideKey, JSON.stringify(list.slice(-200))); } catch { /* private window */ } paint(); };
+    const line = (n, ...acts) => { const li = make('li'), words = make('div', 'tc-onyou-words'), box = make('div', 'tc-onyou-acts');
+      words.append(make('b', '', n.headline)); if (n.detail) words.append(make('span', '', n.detail)); box.append(...acts); li.append(words); if (acts.length) li.append(box); return li; };
+    const group = (title, name, lines) => { const ul = make('ul', 'tc-onyou-list'); ul.dataset.group = name; ul.append(...lines);
+      const h = make('h2', 'tc-onyou-title', title); if (name !== 'done') h.append(make('span', 'bcn-num', String(name === 'needs' ? list.length : lines.length))); return [h, ul]; };
+    strip.replaceChildren();
+    if (list.length) {
+      strip.append(...group('Needs you', 'needs', (all ? list : list.slice(0, 3)).map((n) => {
+        const does = o.types()[n.at.type].row_actions || [];
+        const give = ['assign_bill', 'assign_po', 'create_silo_task'].find((a) => does.includes(a));
+        return line(n, press((n.back && AGAIN[n.kind]) || (n.hint && n.hint.date && 'Update the date…') || NEED[n.action] || 'Open', true, () => openOn(n.at, n.action, '', n.hint)),
+          ...(give && n.action && give !== n.action ? [press('Give to…', false, () => openOn(n.at, give))] : []),
+          press('Not now', false, () => keep([...aside(), n.at.key + '|' + n.headline])));
+      })));
+      if (list.length > 3) { const b = press(all ? 'Show fewer' : (list.length - 3) + ' more', false, () => { all = !all; paint(); }); b.classList.add('tc-onyou-more'); strip.append(b); }
     }
-    strip.replaceChildren(head, rows);
-    if (list.length > 3) { const b = press(all ? 'Show fewer' : (list.length - 3) + ' more', false, () => { all = !all; paint(); }); b.classList.add('tc-onyou-more'); strip.append(b); }
+    if (waits.length) strip.append(...group('SILO is following up', 'waits', waits.slice(0, 6).map((w) =>
+      line(w, press(AGAIN[w.kind] || 'Open', false, () => openOn(w.at, w.action, w.kind === 'given' ? ME : ''))))));
+    if (finishedNow.length) strip.append(...group('Done since yesterday', 'done', finishedNow.map((d) => line(d))));
+    if (hid) { const b = press('Show ' + hid + ' set aside', false, () => { const gone = needs.map((n) => n.at.key + '|' + n.headline); keep(aside().filter((k) => !gone.includes(k))); }); b.classList.add('tc-onyou-more'); strip.append(b); }
     const before = o.root.querySelector('#canvas') || o.root.firstElementChild;
     if (before && before !== strip && strip.nextElementSibling !== before) before.before(strip);
   }
   /** Open a record in its row, on one of its reviews. */
-  function openOn(at, action, person) {
+  function openOn(at, action, person, hint) {
     forWhom = person || '';
-    if (!open || open.type !== at.type || open.key !== at.key) { if (open) close(false); toggle(at.widget, at.type, at.key, at.row, action); }
-    else { open.action = action; void show(open); }
+    if (!open || open.type !== at.type || open.key !== at.key) { if (open) close(false); toggle(at.widget, at.type, at.key, at.row, action, hint); }
+    else { open.action = action; open.hint = hint; void show(open); }
   }
 
-  function toggle(widget, type, key, row, action) {
+  function toggle(widget, type, key, row, action, hint) {
     const same = open && open.widget === widget && open.type === type && open.key === key;
     close(same);
     if (same) return;
     const node = document.createElement('div'); node.className = 'tc-row-detail';
-    open = { widget, type, key, node, row, action };
+    open = { widget, type, key, node, row, action, hint };
     node.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(true); } });
     place(bodyOf(widget));
     void show(open).then(() => node.scrollIntoView({ block: 'nearest' }));
@@ -254,23 +299,27 @@ export function createWork(o) {
     };
     const ctx = { rec, at, work, done: (r) => finished(at, r) };
     const bill = at.type === 'bill' ? await one('payment_requests', 'id,invoice_number,vendor_name,amount_due,due_date,workflow_status,completed,assigned_to', 'id', at.key) : null;
-    const po = type.target_table === 'po_headers' ? await one('po_headers', 'id,company_entity_id,po_name,expected_arrival_date', 'po_name', at.key) : null;
+    const po = type.target_table === 'po_headers' ? await one('po_headers', '*', 'po_name', at.key) : null;
+    const on = (bill || po || {}).assigned_to, who = on && (await team().catch(() => [])).find((p) => p.id === on);
     if (closed || open !== at) return;
     // The tile can be hours old. What it says differently is said here.
     const moved = receipt ? [] : changedSince(was.get(at.row) || at.row, bill || po);
     if (moved.length) { const p = document.createElement('p'); p.className = 'tc-row-moved'; p.textContent = 'Changed since this board was read: ' + moved.join(' · '); acts.before(p); }
+    if (who) { const p = document.createElement('p'); p.className = 'tc-row-with'; p.textContent = 'With ' + (who.id === o.userId ? 'you' : who.name); acts.before(p); }
     const OFFER = {
       approve_payment_request: () => bill && approvable(bill) && ['Approve…', () => approve(ctx, bill)],
       set_bill_due_date: () => bill && !bill.completed && ['Due date…', () => changeDate(ctx, bill, 'set_bill_due_date')],
       set_po_arrival: () => po && ['Arrival date…', () => changeDate(ctx, po, 'set_po_arrival')],
       note_payment_request: () => bill && ['Add a note…', () => note(ctx, bill)],
-      assign_bill: () => bill && ['Give to…', () => giveBill(ctx, bill)],
+      assign_bill: () => bill && ['Give to…', () => give(ctx, bill, 'beacon_assign_bill')],
+      assign_po: () => po && ['Give to…', () => give(ctx, po, 'beacon_assign_po')],
       create_silo_task: () => ['Create a task…', () => task(ctx)],
       receive_shipment: () => po && ['Receive…', () => receive(ctx, po)],
     };
     const offered = (type.row_actions || []).filter((a) => OFFER[a]).map((a) => OFFER[a]()).filter(Boolean);
     offered.forEach(([label, fn], i) => press(label, i === 0, fn));
     const want = at.action && OFFER[at.action] && (type.row_actions || []).includes(at.action) && OFFER[at.action]();
+    const step = want ? '' : at.action;
     at.action = '';
     if (want) { work.replaceChildren(); void want[1](); }
     // A step or an email is prepared and approved on SILO's own card.
@@ -278,6 +327,8 @@ export function createWork(o) {
     if (steps.length) {
       at.steps = (fresh) => o.steps(rec, steps, () => finished(at), fresh);
       at.stepsNode = at.steps(!receipt); acts.append(at.stepsNode);
+      // Asked for by name: SILO prepares it, and nothing goes until the press.
+      const b = step && at.stepsNode.querySelector('[data-step="' + CSS.escape(step) + '"]'); if (b) b.click();
     }
   }
 
@@ -296,11 +347,17 @@ export function createWork(o) {
     o.board().refresh();
   }
 
+  // A saved record is drawn again: what follows from its receipt goes there.
+  const workOf = (ctx) => ctx.at.node.querySelector('.tc-row-review') || ctx.work;
   /** One small review: fields, one press, the refusal in the database's words. */
-  function review(ctx, { title, facts, fields = [], effect, go, save, undo, extra }) {
+  function review(ctx, { title, facts, fields = [], effect, go, save, undo, extra, next, quote }) {
     const card = reviewCard(document, { kind: o.types()[ctx.rec.type].label, title });
     if (facts) card.setChips(facts);
     if (effect) card.setEffect([effect]);
+    if (quote) {
+      card.setNote('“' + quote.words + '”');
+      if (quote.url) card.note.append(' ', Object.assign(document.createElement('a'), { href: quote.url, target: '_blank', rel: 'noopener', textContent: 'Open the email' }));
+    }
     const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn bcn-btn--primary'; b.textContent = go;
     const rows = fields.map((f) => { const r = changeRow(document, { label: f.label, control: f.control, wide: f.wide }); if (f.was !== undefined) r.setWas(f.was); card.body.append(r.el); return r; });
     const sync = () => { rows.forEach((r) => r.mark()); b.disabled = !!busy || fields.some((f) => f.ready && !f.ready(f.control.value)); };
@@ -311,17 +368,25 @@ export function createWork(o) {
       busy = true; sync(); card.working(true); card.clearOutcome();
       try {
         const line = await save();
-        card.done(line, undo ? [undoButton(ctx, undo)] : []);
+        card.done(line, [undo && undoButton(ctx, undo), next && nextButton(ctx)]);
         await ctx.done(card.el);
       } catch (e) { card.problem(String((e && e.message) || e)); }
       finally { busy = false; card.working(false); sync(); }
     });
     if (extra) card.actions.append(extra);
     card.actions.append(b);
-    ctx.work.replaceChildren(card.el);
+    workOf(ctx).replaceChildren(card.el);
     sync();
     card.el.scrollIntoView({ block: 'nearest' });
     (fields[0] ? fields[0].control : b).focus({ preventScroll: true });
+  }
+  /** After the work: the watcher that brings the next ones like it. */
+  function nextButton(ctx) {
+    const offer = o.next && o.next(ctx.rec.type); if (!offer) return null;
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn'; b.textContent = 'Get the next ones ready for me';
+    b.addEventListener('click', () => review(ctx, { title: 'Get the next ones ready for me', facts: [offer.cadence], effect: offer.rule, go: 'Start',
+      save: async () => { await o.startNext(offer); return 'SILO is watching for the next ones'; } }));
+    return b;
   }
   /** Puts back what was there, as its own reviewed change. */
   function undoButton(ctx, undo) {
@@ -330,7 +395,7 @@ export function createWork(o) {
       b.disabled = true;
       const card = reviewCard(document, {});
       try { card.done(await undo()); await ctx.done(card.el); }
-      catch (e) { card.problem(String((e && e.message) || e)); ctx.work.replaceChildren(card.el); }
+      catch (e) { card.problem(String((e && e.message) || e)); workOf(ctx).replaceChildren(card.el); }
     });
     return b;
   }
@@ -345,7 +410,7 @@ export function createWork(o) {
     review(ctx, { title: 'Approve ' + (bill.vendor_name || 'this bill'),
       facts: [bill.amount_due == null ? 'No amount' : money(bill.amount_due), bill.invoice_number || 'No invoice number', bill.due_date ? 'Due ' + dayWords(bill.due_date) : 'No due date'],
       effect: 'Nothing is paid yet. An approval cannot be undone here.',
-      go: 'Approve' + (bill.amount_due == null ? '' : ' ' + money(bill.amount_due)),
+      next: true, go: 'Approve' + (bill.amount_due == null ? '' : ' ' + money(bill.amount_due)),
       save: async () => { await rpc('beacon_approve_payment_request', approveArgs(bill)); return (bill.vendor_name || 'The bill') + ' is approved for payment'; } });
   }
   // A record's one movable date: how it is read, and how it is saved.
@@ -358,12 +423,12 @@ export function createWork(o) {
       save: (r, to) => saveReviewedArrival({ db: o.db, companyId: o.companyId, userId: o.userId, po: r, next: to, reviewed: true }) },
   };
   function changeDate(ctx, record, action) {
-    const D = DATES[action], from = record[D.col];
-    const input = field('input', from || '', { type: 'date' });
+    const D = DATES[action], from = record[D.col], hint = ctx.at.hint; ctx.at.hint = null;
+    const input = field('input', (hint && hint.date) || from || '', { type: 'date' });
     const say = (to) => ctx.rec.name + (to ? ' ' + (D.word === 'due' ? 'is due ' : 'arrives ') + dayWords(to) : ' has no ' + D.label.toLowerCase() + ' date');
     const attempt = document.createElement('button'); attempt.type = 'button'; attempt.className = 'bcn-btn'; attempt.textContent = 'Try it first';
     attempt.addEventListener('click', () => { if (!input.value || input.value === from) return; const at = ctx.at; close(false); stage(at.type, at.key, ctx.rec.name, from, input.value); });
-    review(ctx, { title: D.title, go: D.go, extra: attempt,
+    review(ctx, { title: D.title, go: D.go, extra: attempt, quote: hint, next: action === 'set_po_arrival',
       fields: [{ label: D.label, control: input, was: from || '', ready: (v) => v !== (from || '') && (D.clear || !!v) }],
       save: async () => { await D.save(record, input.value || null); return say(input.value); },
       undo: from || D.clear ? async () => { await D.save({ ...record, [D.col]: input.value || null }, from); return say(from); } : null });
@@ -580,32 +645,36 @@ export function createWork(o) {
   }
   async function team() {
     people ||= (async () => {
-      const m = await o.db.from('entity_memberships').select('user_id').eq('entity_id', o.companyId);
+      const m = await o.db.from('entity_memberships').select('user_id,role').eq('entity_id', o.companyId);
       if (m.error) throw Error('The people here could not be read.');
       const p = await o.db.from('profiles').select('id,name,email,is_active').in('id', (m.data || []).map((x) => x.user_id));
       if (p.error) throw Error('The people here could not be read.');
-      return (p.data || []).filter((x) => x.is_active !== false).map((x) => ({ id: x.id, name: x.name || x.email })).sort((a, b) => a.name.localeCompare(b.name));
+      return (p.data || []).filter((x) => x.is_active !== false).map((x) => ({ id: x.id, name: x.name || x.email, admin: /admin$/.test(((m.data || []).find((y) => y.user_id === x.id) || {}).role || '') })).sort((a, b) => a.name.localeCompare(b.name));
     })().catch((e) => { people = null; throw e; });
     return people;
   }
-  async function personPicker(ctx, current, none) {
+  async function personPicker(ctx, current, none, can = () => true) {
     let list;
-    try { list = await team(); } catch (e) { ctx.work.textContent = e.message; return null; }
+    try { list = (await team()).filter((p) => p.id === current || can(p)); } catch (e) { ctx.work.textContent = e.message; return null; }
     const s = field('select');
     if (none) s.append(new Option(none, ''));
     list.forEach((p) => s.append(new Option(p.id === o.userId ? p.name + ' (you)' : p.name, p.id)));
     // "Give it to Sam": the one person here that names.
-    const said = forWhom ? list.filter((p) => plain(p.name) === forWhom || plain(p.name).split(' ')[0] === forWhom) : [];
+    const mine = forWhom === ME && list.find((p) => p.id === o.userId);
+    const said = mine ? [mine] : forWhom ? list.filter((p) => plain(p.name) === forWhom || plain(p.name).split(' ')[0] === forWhom) : [];
     forWhom = '';
     s.value = said.length === 1 ? said[0].id : current || (none ? '' : o.userId);
     return s;
   }
-  async function giveBill(ctx, bill) {
-    const s = await personPicker(ctx, bill.assigned_to, 'Nobody');
+  // A bill or a PO. A PO goes to someone who can already open it; the database
+  // refuses anyone else.
+  async function give(ctx, record, fn) {
+    const on = record.assigned_to || null;
+    const s = await personPicker(ctx, on, 'Nobody', (p) => fn !== 'beacon_assign_po' || p.admin || p.id === record.created_by);
     if (!s) return;
-    review(ctx, { title: 'Give this bill to someone', go: 'Give it to them', fields: [{ label: 'Who', control: s, ready: (v) => v !== (bill.assigned_to || '') }],
-      save: async () => { await rpc('beacon_assign_bill', { p_id: bill.id, p_reviewed_to: bill.assigned_to, p_to: s.value || null }); return s.value ? 'With ' + s.selectedOptions[0].text : 'With nobody now'; },
-      undo: async () => { await rpc('beacon_assign_bill', { p_id: bill.id, p_reviewed_to: s.value || null, p_to: bill.assigned_to }); return 'Put back'; } });
+    review(ctx, { title: 'Who is on ' + ctx.rec.name, go: 'Give it to them', fields: [{ label: 'Who', control: s, ready: (v) => v !== (on || '') }],
+      save: async () => { await rpc(fn, { p_id: record.id, p_reviewed_to: on, p_to: s.value || null }); return s.value ? 'With ' + s.selectedOptions[0].text : 'With nobody now'; },
+      undo: async () => { await rpc(fn, { p_id: record.id, p_reviewed_to: s.value || null, p_to: on }); return 'Put back'; } });
   }
   async function task(ctx) {
     const s = await personPicker(ctx, o.userId);
@@ -713,7 +782,7 @@ export function createWork(o) {
       stage(r.type, r.key, (cards.get(k) || {}).name || r.key, from, to); return true;
     }
     if ((m = t.match(/^(approve|open|give|assign|hand|set (?:the )?(?:due|arrival) date (?:for|on|of)|add a note (?:to|on|for))\b/))) {
-      const verb = m[1].split(' ')[0], wants = { approve: ['approve_payment_request'], give: ['assign_bill', 'create_silo_task'], assign: ['assign_bill', 'create_silo_task'], hand: ['assign_bill', 'create_silo_task'], set: ['set_bill_due_date', 'set_po_arrival'], add: ['note_payment_request'], open: [''] }[verb];
+      const verb = m[1].split(' ')[0], wants = { approve: ['approve_payment_request'], give: ['assign_bill', 'assign_po', 'create_silo_task'], assign: ['assign_bill', 'assign_po', 'create_silo_task'], hand: ['assign_bill', 'assign_po', 'create_silo_task'], set: ['set_bill_due_date', 'set_po_arrival'], add: ['note_payment_request'], open: [''] }[verb];
       const who = named(t, (T) => wants.some((a) => !a || (T.row_actions || []).includes(a))); if (who.length !== 1) return false;
       const action = wants.find((a) => !a || o.types()[who[0].type].row_actions.includes(a));
       const to = /^(give|assign|hand)/.test(verb) && t.match(/ to ([\w' -]+)$/);

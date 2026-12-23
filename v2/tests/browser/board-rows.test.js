@@ -58,7 +58,7 @@ const MUTATIONS = {
   // Sorting shuffles which record a line is.
   wrongrow: ['/chart-adapter.js', 'data-row="${at.get(r)}"', 'data-row="${shown.indexOf(r)}"'],
   // SILO speaks about records that are not on this board.
-  needsall: [W, '            if (at) found.push(', '            found.push('],
+  needsall: [W, 'if (at) take(', 'take('],
   // Its button opens the record and leaves the person to find the review.
   needsopen: [W, 'if (want) {', 'if (false) {'],
   // What Today found about a record here goes unsaid.
@@ -86,7 +86,7 @@ const MUTATIONS = {
   // "Two weeks" is always counted from today.
   fromtoday: [W, '|| !base || base < now ? now : base', '|| true ? now : base'],
   // Approve in words approves.
-  wordsapprove: [W, '  function openOn(at, action, person) {', "  function openOn(at, action, person) {\n    if (action === 'approve_payment_request') void rpc('beacon_approve_payment_request', {});"],
+  wordsapprove: [W, '  function openOn(at, action, person, hint) {', "  function openOn(at, action, person, hint) {\n    if (action === 'approve_payment_request') void rpc('beacon_approve_payment_request', {});"],
   // A tile opened full screen cannot open its rows.
   fullscreen: [W, 'seen.get(id)[2];', "o.root.querySelector('.dw[data-widget-id=\"' + CSS.escape(id) + '\"] [data-role=\"body\"]');"],
   // Full screen, the tile is never read again.
