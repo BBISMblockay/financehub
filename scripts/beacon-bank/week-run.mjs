@@ -71,11 +71,16 @@ const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
 /** What a database request may touch. true = no business record; false = never
  *  leaves; an array = the records it names, each of which must be the test's
  *  own (`allOurs`). Anything not known here is refused. */
-export function writeTargets(method, url, body, self = []) {
+export function writeTargets(method, url, body, self = [], prefer = '') {
   if (method === 'GET' || method === 'HEAD') return true;
   const [, rpc, table] = new URL(url).pathname.match(/\/rest\/v1\/(?:rpc\/(\w+)|(\w+))$/) || [];
   if (rpc && READS.has(rpc)) return true;
-  if (table && OWN_STATE.has(table)) return true;
+  // Page state: a new row, or a change to one row it names. Nothing else.
+  if (table && OWN_STATE.has(table)) {
+    if (method === 'POST') return !/resolution=/.test(prefer) && !new URL(url).searchParams.has('on_conflict');
+    const id = new URL(url).searchParams.getAll('id');
+    return method === 'PATCH' && id.length === 1 && /^eq\.[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id[0]) ? [id[0].slice(3).toLowerCase()] : false;
+  }
   let j; try { j = JSON.parse(body); } catch { return false; }
   if (!j || typeof j !== 'object') return false;
   if (table) return table === 'payment_requests' && method === 'POST' && !Array.isArray(j) && j.workflow_status === 'new' ? [] : false;
@@ -95,6 +100,11 @@ export async function allOurs(admin, company, users, ids) {
     const { data, error } = await admin.from(t).select('*').eq('company_entity_id', company).in('id', ids);
     if (error) return false;
     for (const r of data || []) if (isOurs(r, users)) ours.add(r.id);
+  }
+  for (const t of OWN_STATE) {
+    const { data, error } = await admin.from(t).select('id, created_by').eq('company_entity_id', company).in('id', ids);
+    if (error) return false;
+    for (const r of data || []) if (users.includes(r.created_by)) ours.add(r.id);
   }
   return ids.every((id) => ours.has(id));
 }
@@ -209,17 +219,25 @@ export function keptBuild(before, after, saved = null) {
   return same(was.spec, now.spec) ? { ok: false, why: 'same_content' } : { ok: true, id: saved };
 }
 
+/** How many days ahead a build's bills look, read from the bills' own SQL and
+ *  no other source's: every distinct window it adds to a date. */
+export function billWindows(spec) {
+  const days = (spec?.sources || []).map((s) => String(s.sql || '')).filter((q) => /\bpayment_requests(_v)?\b/i.test(q) && /\bdue_date\b/i.test(q))
+    .flatMap((q) => [...q.matchAll(/\+\s*(?:interval\s*)?'?(\d+)\b|make_interval\(\s*days\s*=>\s*(\d+)/gi)].map((m) => Number(m[1] ?? m[2])));
+  return [...new Set(days)].sort((a, b) => a - b);
+}
+
 /** After a reopen: the page read the build saved last, at the version it was
- *  and with the content it was saved with; `holds` = what its reads must say
- *  (the change asked for); and reading it made nothing and changed nothing. */
-export function reopenedBuild(before, after, saved, opened, holds = null) {
+ *  and with the content it was saved with; `billsDue` = the days ahead its
+ *  bills must look; and reading it made nothing and changed nothing. */
+export function reopenedBuild(before, after, saved, opened, billsDue = null) {
   const last = opened[opened.length - 1];
   const now = after.find((b) => b.id === saved);
   if (!last || last.id !== saved) return { ok: false, why: 'opened_another' };
   if (!now || last.version !== now.version) return { ok: false, why: 'opened_an_older_version' };
   if (after.length !== before.length || before.find((b) => b.id === saved)?.version !== now.version) return { ok: false, why: 'reopening_changed_it' };
   if (!same(last.spec, now.spec)) return { ok: false, why: 'opened_other_content' };
-  if (holds && !(last.spec?.sources || []).some((s) => holds.test(String(s.sql || '')))) return { ok: false, why: 'change_not_kept' };
+  if (billsDue && billWindows(last.spec).join() !== String(billsDue)) return { ok: false, why: `bills_look_ahead:${billWindows(last.spec).join() || 'unknown'}` };
   return { ok: true };
 }
 
@@ -262,7 +280,7 @@ export async function act(page, step, state = {}) {
     await open.click();
     await settle(page, { ms: 30_000 });
     if (!await visible(page, '[data-build-title]').count()) return { ok: false, why: 'did_not_open' };
-    return reopenedBuild(before, await state.builds(), state.saved, state.opened, step.holds);
+    return reopenedBuild(before, await state.builds(), state.saved, state.opened, step.billsDue);
   }
   if (step.press) return press(page, step.press);
   throw new Error('week: unknown step');
@@ -374,7 +392,7 @@ async function play(browser, { chat, args, admin, url, anon, ref, person, users,
   await page.route('**/rest/v1/**', async (route) => {
     const r = route.request();
     if (r.method() === 'OPTIONS') return route.continue();
-    const targets = writeTargets(r.method(), r.url(), r.postData(), [args.company, person.id]);
+    const targets = writeTargets(r.method(), r.url(), r.postData(), [args.company, person.id], r.headers().prefer);
     const ok = Array.isArray(targets) ? await allOurs(admin, args.company, users, targets).catch(() => false) : targets;
     if (ok) return route.continue();
     note('refused_calls', r.url().split('/rest/v1/')[1].split('?')[0]); return route.abort();
@@ -431,7 +449,7 @@ async function play(browser, { chat, args, admin, url, anon, ref, person, users,
         const { data } = await admin.from(c.table).select('*').eq('company_entity_id', args.company).eq('id', c.id).maybeSingle();
         records.push({ ...c, now: data });
       }
-      out.steps.push({ step: typeof step === 'string' ? step : { ...step, ...(step.press ? { press: String(step.press) } : {}), ...(step.holds ? { holds: String(step.holds) } : {}) },
+      out.steps.push({ step: typeof step === 'string' ? step : { ...step, ...(step.press ? { press: String(step.press) } : {}) },
         ok: r.ok || !!step.quiet, why: r.ok ? null : r.why, seconds, pressed: !!(step.press || step.save), moved, records,
         ...(step.save || step.reopen ? { saved_build: state.saved, builds: await builds(), opened: [...state.opened] } : {}), ...log, ...s });
       console.log(`${chat.id.padEnd(18)} ${i + 1} ${r.ok ? 'ok  ' : 'MISS'} ${seconds}s${r.ok ? '' : ` ${r.why.split(':')[0]}`}${moved.length ? ` moved ${moved.length}` : ''}${log.failed_reads.length ? ` failed reads ${log.failed_reads.length}` : ''}`);

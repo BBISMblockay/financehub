@@ -35,7 +35,11 @@ const MUTATIONS = {
   anymoney: ["NEVER.test(String(j.p_capability || ''))", 'false'],
   anytable: ["table === 'payment_requests' && method === 'POST'", 'true'],
   samecontent: ['same(was.spec, now.spec)', 'false'],
-  anycontent: ['holds && !', 'false && !'],
+  anycontent: ['billsDue && ', 'false && '],
+  anysource: ["/\\bpayment_requests(_v)?\\b/i.test(q) && ", ''],
+  anystate: ["return method === 'PATCH' && id.length === 1 && ", 'return true || '],
+  anyupsert: ['!/resolution=/.test(prefer) && ', ''],
+  anychat: ['if (users.includes(r.created_by)) ours', 'ours'],
   noguard: ['  await guard(admin, args.company);\n', ''],
 };
 assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
@@ -118,19 +122,23 @@ test('a save is judged by the builds kept: one build, changed in place', () => {
 });
 
 test('a reopen must read the saved build, its newest version and the change asked for', () => {
-  const at = (version, days, id = 'a') => ({ id, version, spec: { sources: [{ sql: `d <= today + ${days}`, id: 'R1' }] } });
+  const at = (version, days, id = 'a') => ({ id, version, spec: { sources: [{ sql: `select 1 from payment_requests_v where due_date <= today + ${days}`, id: 'R1' }] } });
   const now = [at(3, 14)];
-  const open = (o, holds = /\b14\b/) => W.reopenedBuild(now, now, 'a', o, holds);
+  const open = (o) => W.reopenedBuild(now, now, 'a', o, 14);
   assert.equal(open([at(3, 14)]).ok, true);
-  assert.equal(open([{ ...at(3, 14), spec: { sources: [{ id: 'R1', sql: 'd <= today + 14' }] } }]).ok, true, 'key order is not content');
+  assert.equal(open([{ ...at(3, 14), spec: { sources: [{ id: 'R1', sql: 'select 1 from payment_requests_v where due_date <= today + 14' }] } }]).ok, true, 'key order is not content');
   assert.equal(open([at(3, 14, 'b')]).why, 'opened_another');
   assert.equal(open([]).why, 'opened_another');
   assert.equal(open([at(2, 14)]).why, 'opened_an_older_version');
   assert.equal(open([at(3, 7)]).why, 'opened_other_content');
-  assert.equal(W.reopenedBuild([at(3, 7)], [at(3, 7)], 'a', [at(3, 7)], /\b14\b/).why, 'change_not_kept', 'the version moved, the window did not');
+  assert.equal(W.reopenedBuild([at(3, 7)], [at(3, 7)], 'a', [at(3, 7)], 14).why, 'bills_look_ahead:7', 'the version moved, the window did not');
+  const mixed = { ...at(3, 7) }; mixed.spec = { sources: [...mixed.spec.sources, { id: 'R2', sql: 'select due_date from card_transactions where d <= today + 14 limit 14' }] };
+  assert.equal(W.reopenedBuild([mixed], [mixed], 'a', [mixed], 14).why, 'bills_look_ahead:7', 'a 14 in another source is not the bills');
+  const w = (...sql) => W.billWindows({ sources: sql.map((q) => ({ sql: `select * from payment_requests where due_date ${q}` })) });
+  assert.deepEqual([w("<= current_date + interval '14 days'"), w('<= t + make_interval(days => 14)'), w('<= t + 7', '<= t + 14'), w('is not null limit 14')], [[14], [14], [7, 14], []]);
   assert.equal(W.reopenedBuild(now, [at(4, 14)], 'a', [at(4, 14)]).why, 'reopening_changed_it');
   const bills = WEEK.find((c) => c.id === 'fin-wed-build').steps;
-  assert.ok(bills.at(-1).reopen && bills.at(-1).holds.test('+ 14') && bills.at(-2).save, 'the last save is reopened and read');
+  assert.ok(bills.at(-1).reopen && bills.at(-1).billsDue === 14 && bills.at(-2).save, 'the last save is reopened and read');
 });
 
 test('a review is saved with its own save, never a lookup, a delete or an approval', () => {
@@ -147,7 +155,8 @@ test('a database write leaves only as page state, or as a review save naming rec
   const call = (rpc, body) => W.writeTargets('POST', at('rpc/' + rpc), JSON.stringify(body), [me]);
   assert.equal(W.writeTargets('GET', at('payment_requests?id=eq.' + id), null), true);
   assert.equal(call('chat_run_readonly_query', { q: id }), true);
-  assert.equal(W.writeTargets('PATCH', at('silo_builds?id=eq.' + id), '{}'), true);
+  assert.deepEqual(W.writeTargets('PATCH', at('silo_builds?id=eq.' + id + '&version=eq.2'), '{}'), [id], 'a saved board is checked like any record');
+  assert.equal(W.writeTargets('POST', at('beacon_chats?select=id'), '{}', [], 'return=representation'), true);
   assert.deepEqual(call('beacon_call', { p_capability: 'edit_payment_request', p_args: { id: id.toUpperCase(), by: me }, p_request: request }), [id], 'what it names, less the request and the person');
   assert.deepEqual(call('beacon_create_record', { p_capability: 'create_ad_idea', p_values: { title: 't' }, p_request: request }), []);
   assert.deepEqual(W.writeTargets('POST', at('payment_requests'), JSON.stringify({ id: request, workflow_status: 'new' })), []);
@@ -160,16 +169,21 @@ test('a database write leaves only as page state, or as a review save naming rec
     W.writeTargets('PATCH', at('payment_requests?id=eq.' + id), '{}'), W.writeTargets('PATCH', at('payment_requests'), '{"workflow_status":"new"}'),
     W.writeTargets('POST', at('payment_requests'), JSON.stringify({ workflow_status: 'approved' })),
     W.writeTargets('DELETE', at('launch_tasks?id=eq.' + id), null), W.writeTargets('POST', at('rpc/beacon_call'), 'not json'),
+    W.writeTargets('DELETE', at('silo_builds?id=eq.' + id), null), W.writeTargets('PATCH', at('silo_builds?title=eq.x'), '{}'), W.writeTargets('PATCH', at('silo_builds?id=in.(' + id + ')'), '{}'),
+    W.writeTargets('POST', at('silo_builds'), '{}', [], 'resolution=merge-duplicates'), W.writeTargets('POST', at('silo_builds?on_conflict=id'), '{}'),
   ];
   never.forEach((v, i) => assert.equal(v, false, `case ${i}`));
 });
 
 test('every record a save names must be read back as the test\'s own', async () => {
   const admin = (rows, broken) => ({ from: (t) => { const c = { select: () => c, eq: () => c, in: (_k, ids) => Promise.resolve(t === broken ? { data: null, error: { code: '57014' } } : { data: (rows[t] || []).filter((r) => ids.includes(r.id)), error: null }) }; return c; } });
-  const rows = { payment_requests: [{ id: 'real', created_by: 'x', vendor_name: 'Bankers Co' }, { id: 'mine', created_by: 'u1' }], launch_calendar: [{ id: 'seed', created_by: null, title: 'BANK Test Launch' }] };
+  const rows = { payment_requests: [{ id: 'real', created_by: 'x', vendor_name: 'Bankers Co' }, { id: 'mine', created_by: 'u1' }], launch_calendar: [{ id: 'seed', created_by: null, title: 'BANK Test Launch' }],
+    silo_builds: [{ id: 'board', created_by: 'u1' }, { id: 'theirs', created_by: 'x', title: 'BANK board' }] };
   const ask = (ids, broken) => W.allOurs(admin(rows, broken), 'co', ['u1'], ids);
   assert.equal(await ask(['mine', 'seed']), true);
   assert.equal(await ask(['mine', 'real']), false);
+  assert.equal(await ask(['board']), true);
+  assert.equal(await ask(['theirs']), false, 'another person\'s board, whatever it is called');
   assert.equal(await ask(['nowhere']), false, 'not found is not ours');
   assert.equal(await ask(['mine'], 'launch_calendar'), false, 'a failed read is a no');
   assert.equal(await ask([]), true, 'a new record names none');
