@@ -589,17 +589,17 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
       window.__ASK_PURIFY__.FORBID_TAGS.includes('img') && window.__ASK_PURIFY__.FORBID_ATTR.includes('style')));
     R.eq(await inline.locator('[data-ask] .ac-credit-note, #creditPill').count(), 0, 'no answer cost or balance');
     R.eq(await inline.locator('.tc-beacon-answer img, .tc-beacon-answer [onerror]').count(), 0, 'untrusted model markup cannot load an image');
-    await inline.getByText('Show work', { exact: true }).click();
-    R.ok('Show work names reports actually used', (await text(inline, '.tc-ask-work')).includes('Sales by Channel'));
+    await inline.locator('.tc-ask-work > summary').click();
+    R.ok('Sources checked names reports actually used', (await text(inline, '.tc-ask-work')).includes('Sales by Channel'));
     R.eq(await inline.locator('.tc-ask-work a').count(), 1, 'only the safe source is a link');
-    R.eq(await inline.locator('.tc-ask-work pre').count(), 1, 'only successful query shown as evidence');
+    R.eq(await inline.locator('.tc-ask-work pre').count(), 0, 'never the statement itself');
     R.eq(await inline.getByRole('button', { name: 'Save', exact: true }).count(), 1);
     R.eq(await inline.getByRole('button', { name: 'Save report', exact: true }).count(), 0);
     R.ok('primary and secondary ask actions are readable', await inline.evaluate(() => {
       function channels(s) { return (s.match(/\d+(\.\d+)?/g) || []).slice(0, 3).map(Number); }
       function lum(c) { return c.map(v => { v /= 255; return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055)**2.4; })
         .reduce((a, v, i) => a + v * [0.2126, 0.7152, 0.0722][i], 0); }
-      return ['.tc-canvas-submit', '[data-build-from-answer]', '[data-build-schedule-answer]', '[data-send]', '.tc-ask-work summary'].every(sel => {
+      return ['.tc-canvas-submit', '[data-build-from-answer]', '[data-build-schedule-answer]', '[data-send]'].every(sel => {
         const style = getComputedStyle(document.querySelector(sel));
         const fg = lum(channels(style.color)), bg = lum(channels(style.backgroundColor));
         return (Math.max(fg, bg) + .05) / (Math.min(fg, bg) + .05) >= 4.5;
@@ -739,7 +739,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq(await inserts(dated, 'silo_chat_saved_reports').then(r => r.length), 0, 'no separate report save');
     await dated.close();
 
-    R.test('Beacon keeps unlabeled evidence in Show work and only charts named metrics', () => {});
+    R.test('Beacon only charts named metrics', () => {});
     const spend = await suite.open('/v2/today.html?canvas=beacon', BASE(), {
       cachedCompany: CO, ready: READY, rpc: RPC,
       edge: { 'silo-chat': [
@@ -751,8 +751,7 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await askIt(spend, 'ad spend last 30 days');
     await spend.getByText('No labeled fields to visualize.', { exact: true }).waitFor();
     R.eq(await spend.locator('[data-ask] .tc-fig-tile').count(), 0, 'numeric positions are not KPIs');
-    await spend.getByText('Show work', { exact: true }).click();
-    R.has(await text(spend, '[data-ask] .tc-ask-work pre'), 'UNLABELEDEVIDENCE', 'the successful evidence is preserved');
+    R.eq(await spend.locator('[data-ask] .tc-ask-work').textContent().then((t) => /UNLABELEDEVIDENCE/.test(t)), false, 'no statement under the answer');
     await askIt(spend, 'show spend by platform');
     await spend.locator('.tc-spend-chart').waitFor();
     R.has(await text(spend, '.tc-spend-chart li:first-child'), 'Meta Ads');

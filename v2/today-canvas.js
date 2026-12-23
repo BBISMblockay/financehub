@@ -3031,6 +3031,8 @@
     renderDone();
     var boardOn = S.mode === 'board' && !!S.board;
     S.root.classList.toggle('tc-board-on', boardOn);
+    // Today's own watching line belongs to Today, not under work being done.
+    S.root.classList.toggle('tc-at-work', !!S.preview && /^(ask|private-build|silo-build|native-work|review)$/.test(S.mode));
     if (S.preview && S.addressed !== (boardOn ? S.board : null)) { S.addressed = boardOn ? S.board : null; boardAddress(boardOn && S.board.id, boardOn && S.board.params); }
     var list = live();
     if (S.mode === 'gap' && !S.handoffs[S.gap]) S.mode = 'story';
@@ -3925,7 +3927,14 @@
     if (!S.preview) sweep(a);
     ASK().send({ db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
       question: asked, history: revision || a.buildRevision ? [] : S.askLog.slice(-ASK_TURNS), beacon: S.preview, artifactContext: revision && revision.context,
-      buildContext: a.buildRevision && a.buildRevision.context, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; } })
+      buildContext: a.buildRevision && a.buildRevision.context, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; },
+      onProgress: S.preview ? function (list) {
+        a.live = list;
+        var host = S.ask === a && a.phase === 'reading' && S.root.querySelector('[data-live-sources]');
+        if (!host) return;
+        liveSources(host, list);
+        host.previousElementSibling.hidden = true;
+      } : null })
       .then(function (res) { if (res && S.ask === a) return answered(a, res, asked); })
       .catch(function (e) { if (S.ask !== a) return; a.phase = 'failed'; a.res = { error: String((e && e.message) || e), retryable: true }; render(); });
   }
@@ -4316,33 +4325,99 @@
       });
   }
 
-  function showAskWork(a) {
-    var work = el('details', 'tc-more tc-ask-work');
-    work.appendChild(el('summary', null, 'Show work'));
-    var good = a.res.good || [];
-    var queries = a.res.queries || [];
-    if (queries.length) work.appendChild(el('p', null, good.length + ' of ' + queries.length + ' queries completed successfully.'));
-    var reports = (a.res.reports || []).filter(function (r) { return r && typeof r.title === 'string'; });
-    if (reports.length) {
-      var list = el('ul');
-      reports.forEach(function (r) { list.appendChild(el('li', null, r.title + (r.status === 'partial' ? ' (partial)' : ''))); });
-      work.appendChild(el('strong', null, 'SILO reports'));
-      work.appendChild(list);
-    }
-    var web = el('ul');
-    (a.res.sources || []).forEach(function (source) {
-      if (!source || typeof source.url !== 'string') return;
-      var uri;
-      try { uri = new URL(source.url); } catch (e) { return; }
-      if (uri.protocol !== 'https:' && uri.protocol !== 'http:') return;
-      var item = el('li');
-      var link = el('a', null, source.title || uri.hostname);
-      link.href = uri.href; link.target = '_blank'; link.rel = 'noopener noreferrer';
-      item.appendChild(link); web.appendChild(item);
+  /* One source, in words: what it is and what came of reading it. */
+  function sourceLine(x) {
+    var li = el('li', 'tc-src tc-src--' + x.state);
+    var mark = el('span', 'tc-src-mark', x.state === 'checking' ? '' : x.state === 'read' ? '✓' : '!');
+    mark.setAttribute('aria-hidden', 'true');
+    if (x.state === 'checking') mark.appendChild(el('span', 'tc-spin'));
+    li.appendChild(mark);
+    li.appendChild(el('span', 'tc-src-name', x.label));
+    var at = x.at ? new Date(x.at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
+    li.appendChild(el('span', 'tc-src-state', x.state === 'checking' ? 'Checking…'
+      : x.state === 'unavailable' ? 'Couldn’t be read'
+      : (x.state === 'partial' ? 'Partly read' : x.empty ? 'Nothing matched' : 'Read') + (at ? ' ' + at : '')));
+    return li;
+  }
+  /* While SILO reads: only sources it has really asked for. */
+  function liveSources(host, list) {
+    host.textContent = '';
+    (list || []).forEach(function (x) { host.appendChild(sourceLine(x)); });
+    host.hidden = !host.children.length;
+  }
+  /* What the answer read. An answer from before the server kept the list says
+   * what its own statements show. */
+  function checkedSources(a) {
+    if (a.res.checked) return a.res.checked;
+    var out = [], good = a.res.good || [];
+    (a.res.queries || []).forEach(function (q, i) {
+      tablesIn(q).forEach(function (t) {
+        var noun = String((S.sources && S.sources[t] && S.sources[t].nouns) || '');
+        var label = noun ? noun.charAt(0).toUpperCase() + noun.slice(1) : 'Other SILO records';
+        var had = out.filter(function (x) { return x.label === label; })[0];
+        if (!had) out.push(had = { label: label, state: 'unavailable', empty: false, at: null });
+        if (good.indexOf(i) >= 0) had.state = 'read';
+      });
     });
-    if (web.children.length) { work.appendChild(el('strong', null, 'Web sources')); work.appendChild(web); }
-    good.forEach(function (i) { if (queries[i]) work.appendChild(el('pre', null, queries[i])); });
+    return out;
+  }
+  function showSources(a) {
+    var checked = checkedSources(a);
+    var reports = (a.res.reports || []).filter(function (r) { return r && typeof r.title === 'string'; });
+    var web = (a.res.sources || []).map(function (source) {
+      var uri;
+      try { uri = new URL(source.url); } catch (e) { return null; }
+      return uri.protocol === 'https:' || uri.protocol === 'http:' ? { href: uri.href, title: source.title || uri.hostname } : null;
+    }).filter(Boolean);
+    var n = checked.length + reports.length + web.length;
+    if (!n) return null;
+    var missed = checked.concat(reports.map(function (r) { return { state: r.status === 'partial' ? 'partial' : 'read' }; }))
+      .filter(function (x) { return x.state !== 'read'; }).length;
+    var work = el('details', 'tc-ask-work');
+    // Today redraws when a check answers or the window turns: opened stays open.
+    work.open = !!a.sourcesOpen;
+    work.addEventListener('toggle', function () { a.sourcesOpen = work.open; });
+    var head = el('summary', null, 'Sources checked · ' + n);
+    if (missed) head.appendChild(el('span', 'tc-src-missed', missed + ' not fully read'));
+    work.appendChild(head);
+    var list = el('ul', 'tc-srcs');
+    checked.forEach(function (x) { list.appendChild(sourceLine(x)); });
+    reports.forEach(function (r) { list.appendChild(sourceLine({ label: r.title, state: r.status === 'partial' ? 'partial' : 'read' })); });
+    web.forEach(function (w) {
+      var li = el('li', 'tc-src');
+      var link = el('a', 'tc-src-name', w.title);
+      link.href = w.href; link.target = '_blank'; link.rel = 'noopener noreferrer';
+      li.appendChild(link);
+      list.appendChild(li);
+    });
+    work.appendChild(list);
+    if (a.lit.length) {
+      var areas = el('div', 'tc-scope');
+      a.lit.forEach(function (k) {
+        var b = el('button', 'tc-scope-f', 'Open ' + areaLabel(k));
+        b.type = 'button';
+        b.addEventListener('click', function () { pressArea(k); });
+        areas.appendChild(b);
+      });
+      work.appendChild(areas);
+    }
     return work;
+  }
+  /* Keeping or passing on an answer: small, together, and quieter than it. */
+  var ACT_ICONS = {
+    Save: ['M19 21l-7-5-7 5V5a2 2 0 0 1 2-2h10a2 2 0 0 1 2 2z'],
+    Schedule: ['M8 2v4M16 2v4M3 10h18', 'M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z'],
+    Share: ['M12 15V3M8 7l4-4 4 4', 'M4 12v7a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-7']
+  };
+  function answerAct(label, fn, hint) {
+    var b = el('button', 'bcn-btn bcn-btn--ghost tc-act');
+    b.type = 'button';
+    b.setAttribute('aria-label', label);
+    b.title = hint || label;
+    b.appendChild(strokeIcon('tc-act-ico', ACT_ICONS[label]));
+    b.appendChild(el('span', 'tc-act-word', label));
+    b.addEventListener('click', fn);
+    return b;
   }
   function appendOriginalProposal(host, turn) {
     if (typeof turn?.proposal !== 'string' || !turn.proposal) return;
@@ -4459,9 +4534,17 @@
       box.appendChild(el('h2', 'tc-headline tc-shimmer', a.revisingEditor ? 'Updating your draft…' : 'SILO is reading the business…'));
       var sh = el('div', 'tc-sheet tc-sheet--busy');
       sh.appendChild(S.preview ? miniRing(true) : el('span', 'tc-spin'));
-      sh.appendChild(el('span', null, a.revisingEditor ? 'Your current draft stays here while SILO prepares the revision.' : S.preview ? 'Checking sources for this question…'
+      sh.appendChild(el('span', null, a.revisingEditor ? 'Your current draft stays here while SILO prepares the revision.' : S.preview ? 'Reading your question…'
         : 'Asking across ' + S.areas.length + ' areas. Answers that run deep take a minute.'));
       box.appendChild(sh);
+      if (S.preview) {
+        var asked = el('ul', 'tc-srcs');
+        asked.setAttribute('data-live-sources', '');
+        asked.setAttribute('aria-label', 'Sources');
+        liveSources(asked, a.live);
+        sh.hidden = !!a.live;
+        box.appendChild(asked);
+      }
       row.appendChild(ghost('Stop', function () {
         S.ask = null;
         if (a.revisingEditor) { S.privateBuild = a.revisingEditor; go('private-build', null); }
@@ -4596,14 +4679,19 @@
       main.appendChild(pick);
     }
     var sql = a.tiles || picking ? null : A.pictureQuery(a.res);
+    var keep = el('div', 'tc-acts');
+    keep.setAttribute('role', 'group');
+    keep.setAttribute('aria-label', 'This answer');
     if (sql && !a.rowsError && !isArtifactAnswer && S.preview && window.SiloBuilds) {
       // On the canvas an answer is kept one way: as a build (Save, Schedule).
-      var saveB = primary('Save', function () { answerToBuild(a, sql, 'save'); });
+      var saveB = answerAct('Save', function () { answerToBuild(a, sql, 'save'); });
       saveB.setAttribute('data-build-from-answer', '');
-      row.appendChild(saveB);
-      var schedB = ghost('Schedule', function () { answerToBuild(a, sql, 'schedule'); });
+      // Enter presses it, unless something is waiting for approval.
+      if (!acts.length) saveB.setAttribute('data-primary', '');
+      keep.appendChild(saveB);
+      var schedB = answerAct('Schedule', function () { answerToBuild(a, sql, 'schedule'); });
       schedB.setAttribute('data-build-schedule-answer', '');
-      row.appendChild(schedB);
+      keep.appendChild(schedB);
     } else if (sql && !a.rowsError && !isArtifactAnswer) {
       var keepB = (acts.length ? ghost : primary)(a.saved.kept ? '✓ On Today' : 'Keep on Today', function () { saving(a, 'kept', keepAsk, keepB); });
       keepB.setAttribute('data-keep', '');
@@ -4629,19 +4717,21 @@
       row.appendChild(all);
     }
     if (!mailPreview && !isArtifactAnswer && !picking) {
-      var send = ghost('Send to someone', function () {
+      var toSomeone = function () {
         var inp = S.root.querySelector('.tc-cmd input');
         if (inp) { inp.value = 'Email this answer to '; inp.focus(); }
-      });
+      };
+      var send = S.preview ? answerAct('Share', toSomeone, 'Send to someone') : ghost('Send to someone', toSomeone);
       send.setAttribute('data-send', '');
-      row.appendChild(send);
+      (S.preview ? keep : row).appendChild(send);
     }
     var board = S.preview && a.tiles && !isArtifactAnswer;
     if (row.children.length && !board) main.appendChild(row);
+    if (keep.children.length && !board) main.appendChild(keep);
 
     var ev = el('div', 'tc-sheet tc-sheet--story tc-sheet--ask');
     if (cardEl) ev.appendChild(cardEl);
-    if (a.lit.length || a.res.queries.length) {
+    if (!S.preview && (a.lit.length || a.res.queries.length)) {
       var how = el('div', 'tc-scope');
       a.lit.forEach(function (k) {
         var b = el('button', 'tc-scope-f bcn-mono', areaLabel(k));
@@ -4652,7 +4742,6 @@
       how.appendChild(el('span', 'tc-scope-k bcn-mono', a.res.queries.length + (a.res.queries.length === 1 ? ' read' : ' reads')));
       ev.appendChild(how);
     }
-    if (S.preview && (a.res.queries.length || a.res.reports?.length || a.res.sources?.length)) ev.appendChild(showAskWork(a));
     if (a.build) { /* the build draws its own figures */ }
     else if (a.picturePending) {
       var loadingEvidence = el('div', 'tc-muted', 'Loading the evidence…');
@@ -4668,8 +4757,8 @@
       rest.slice(0, 12).forEach(function (p) { more.appendChild(el('p', null, p)); });
       ev.appendChild(more);
     }
-    // On a board the tiles lead; how it was read follows them.
-    if (board && ev.lastChild && ev.lastChild.hasAttribute && ev.lastChild.hasAttribute('data-canvas-tiles')) ev.insertBefore(ev.lastChild, ev.firstChild);
+    var read = S.preview && showSources(a);
+    if (read) ev.appendChild(read);
     if (ev.children.length) box.appendChild(ev);
     if (board) {
       // What to do from the board, then keeping it.
@@ -4681,6 +4770,7 @@
       });
       if (next.children.length) box.appendChild(next);
       if (row.children.length) { row.classList.add('tc-board-keep'); box.appendChild(row); }
+      if (keep.children.length) box.appendChild(keep);
     }
     return box;
   }
@@ -5118,9 +5208,9 @@
     m.setAttribute('aria-hidden', 'true');
     return m;
   }
-  function chatsToggleIcon() {
+  function strokeIcon(cls, paths) {
     var svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('class', 'tc-chats-ico');
+    svg.setAttribute('class', cls);
     svg.setAttribute('viewBox', '0 0 24 24');
     svg.setAttribute('aria-hidden', 'true');
     svg.setAttribute('fill', 'none');
@@ -5128,28 +5218,15 @@
     svg.setAttribute('stroke-width', '2');
     svg.setAttribute('stroke-linecap', 'round');
     svg.setAttribute('stroke-linejoin', 'round');
-    var p = document.createElementNS(NS, 'path');
-    p.setAttribute('d', 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z');
-    svg.appendChild(p);
-    return svg;
-  }
-  function workflowsToggleIcon() {
-    var svg = document.createElementNS(NS, 'svg');
-    svg.setAttribute('class', 'tc-workflows-ico');
-    svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('aria-hidden', 'true');
-    svg.setAttribute('fill', 'none');
-    svg.setAttribute('stroke', 'currentColor');
-    svg.setAttribute('stroke-width', '2');
-    svg.setAttribute('stroke-linecap', 'round');
-    svg.setAttribute('stroke-linejoin', 'round');
-    [['M12 2 2 7l10 5 10-5-10-5z'], ['M2 13l10 5 10-5'], ['M2 17l10 5 10-5']].forEach(function (d) {
+    paths.forEach(function (d) {
       var p = document.createElementNS(NS, 'path');
-      p.setAttribute('d', d[0]);
+      p.setAttribute('d', d);
       svg.appendChild(p);
     });
     return svg;
   }
+  function chatsToggleIcon() { return strokeIcon('tc-chats-ico', ['M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z']); }
+  function workflowsToggleIcon() { return strokeIcon('tc-workflows-ico', ['M12 2 2 7l10 5 10-5-10-5z', 'M2 13l10 5 10-5', 'M2 17l10 5 10-5']); }
 
   function shell(root) {
     root.textContent = '';

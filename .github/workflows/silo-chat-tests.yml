@@ -249,6 +249,9 @@ jobs:
       - name: Run keepalive assertions
         run: node supabase/functions/silo-chat/keepalive.test.mjs
 
+      - name: The list of sources an answer really read
+        run: node supabase/functions/silo-chat/source-ledger.test.mjs
+
       # Provider pushback: which model-API failures are retried, how long a
       # retry may wait, and what usage is recorded. Pure, no network.
       - name: Run provider-retry assertions
