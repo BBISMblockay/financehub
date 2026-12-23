@@ -1572,12 +1572,15 @@
         const y = (w.layout || {}).y ?? 0;
         rows.set(y, (rows.get(y) || []).concat(w));
       }
-      for (const row of rows.values()) {
+      for (const [y, row] of rows) {
+        const box = (w) => Object.assign({ y: 0, h: 1 }, w.layout);
+        const beside = widgets.filter((w) => box(w).y < y + Math.max(...row.map((k) => box(k).h)) && box(w).y + box(w).h > y);
+        const five = row.length === 5 && beside.length === 5;
         row.sort((a, b) => ((a.layout || {}).x ?? 0) - ((b.layout || {}).x ?? 0));
         row.forEach((w, i) => {
           const item = gridItem(w.id);
           if (!item) return;
-          item.classList.toggle('dw-fifth', row.length === 5);
+          item.classList.toggle('dw-fifth', five);
           item.style.setProperty('--fifth', String(i));
         });
       }
@@ -1812,6 +1815,7 @@
         if (actions) actions.innerHTML = w.visual_type === 'section'
           ? sectionActionsHtml(w, editable) : headActionsHtml(w, editable);
       }
+      markFives();
       placeSections();
     }
 

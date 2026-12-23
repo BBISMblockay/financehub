@@ -30,9 +30,10 @@ select h.company_entity_id,
   left join public.factories f on f.id = h.factory_id
   left join public.po_lines l on l.po_header_id = h.id
   left join (
-    select sl.po_line_id, sum(sl.qty) as units
+    select sl.po_line_id, sum(coalesce(sl.qty, pl.qty, 0)) as units
       from public.incoming_shipment_lines sl
       join public.incoming_shipments s on s.id = sl.shipment_id
+      join public.po_lines pl on pl.id = sl.po_line_id -- no quantity means the whole line
      where s.received_date is not null or s.shipment_status in ('Received', 'Delivered')
      group by sl.po_line_id
   ) r on r.po_line_id = l.id
@@ -327,7 +328,7 @@ select s.step, round(s.amount, 2) as amount
     (1, 'Gross', t.gross), (2, 'Discounts', -t.discounts), (3, 'Refunds', -t.refunds),
     (4, 'Other', t.net - (t.gross - t.discounts - t.refunds)), (5, 'Net', t.net)
   ) s(ord, step, amount)
- where t.net is not null and (s.ord <> 4 or abs(s.amount) >= 0.01 * abs(t.net))
+ where t.net is not null and (s.ord <> 4 or round(s.amount, 2) <> 0)
  order by s.ord$q$,
 $q$with days as materialized (
   select location_tag, total_net_sales as net_sales, null::numeric as net_sales_ly from silo_sales_day_v
@@ -768,7 +769,7 @@ begin
       ('b0a4d000-0000-4000-a000-000000000003'::uuid, 1, 'Ad spend agrees with the shared marketing view', 'reconciliation', 'max(ad_spend)', '(select sum(ad_spend) from public.v_marketing_mer_daily where day_date between (select public.silo_business_today()) - 28 and (select public.silo_business_today()) - 1)', 0.01::numeric),
       ('b0a4d000-0000-4000-a000-000000000003'::uuid, 4, 'Platforms add up to the ad spend', 'sanity', 'sum(spend)', '(select sum(ad_spend) from public.v_marketing_mer_daily where day_date between (select public.silo_business_today()) - 28 and (select public.silo_business_today()) - 1)', 0.1::numeric),
       ('b0a4d000-0000-4000-a000-000000000004'::uuid, 1, 'Units on hand agree with live inventory', 'reconciliation', 'max(units_on_hand)', '(select sum(total_available_quantity) from public.inventory_on_hand_current_v where company_entity_id = (select public.active_company_id()) and nullif(btrim(product_title), '''') is not null and lower(btrim(product_title)) not in (''x-redo'', ''shipping'') and product_title not ilike ''%package protection%'')', 0::numeric),
-      ('b0a4d000-0000-4000-a000-000000000005'::uuid, 1, 'Units still to come agree with order lines less receipts', 'reconciliation', 'max(units_open)', '(select sum(greatest(coalesce(l.qty, 0) - coalesce((select sum(sl.qty) from public.incoming_shipment_lines sl join public.incoming_shipments s on s.id = sl.shipment_id where sl.po_line_id = l.id and (s.received_date is not null or s.shipment_status in (''Received'', ''Delivered''))), 0), 0)) from public.po_lines l join public.po_headers h on h.id = l.po_header_id where h.company_entity_id = (select public.active_company_id()) and exists (select 1 from public.po_status_options o where o.company_entity_id = h.company_entity_id and lower(btrim(o.name)) = lower(btrim(h.status)) and o.is_open))', 0::numeric)
+      ('b0a4d000-0000-4000-a000-000000000005'::uuid, 1, 'Units still to come agree with order lines less receipts', 'reconciliation', 'max(units_open)', '(select sum(greatest(coalesce(l.qty, 0) - coalesce((select sum(coalesce(sl.qty, l.qty)) from public.incoming_shipment_lines sl join public.incoming_shipments s on s.id = sl.shipment_id where sl.po_line_id = l.id and (s.received_date is not null or s.shipment_status in (''Received'', ''Delivered''))), 0), 0)) from public.po_lines l join public.po_headers h on h.id = l.po_header_id where h.company_entity_id = (select public.active_company_id()) and exists (select 1 from public.po_status_options o where o.company_entity_id = h.company_entity_id and lower(btrim(o.name)) = lower(btrim(h.status)) and o.is_open))', 0::numeric)
     ) v(report_id, query_no, name, kind, left_sql, right_sql, tolerance)
   loop
     select queries_run[t.query_no], md5(queries_run::text || parameters::text)

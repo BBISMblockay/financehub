@@ -150,6 +150,21 @@ const KEPT = { 'c3000000-0000-4000-a000-000000000009': [LINE.map((r) => ({ day_d
       const kpis = on('Overview').filter((t) => t.visual_type === 'kpi').map((t) => t.id);
       const b = await boxes(page, kpis);
       ok('five numbers share one row in equal widths', new Set(b.map((r) => r.y)).size === 1 && Math.max(...b.map((r) => r.w)) - Math.min(...b.map((r) => r.w)) <= 1, b);
+      const mixed = await page.evaluate(() => {
+        const r = window.__siloDashboard.runtime;
+        const all = r.getWidgets();
+        const five = all.filter((w) => w.visual_type === 'kpi').slice(0, 5);
+        const chart = all.find((w) => w.visual_type !== 'kpi' && w.visual_type !== 'section');
+        const was = [...five, chart].map((w) => [w, w.layout]);
+        five.forEach((w, i) => { w.layout = { x: i * 2, y: 0, w: 2, h: 2 }; });
+        chart.layout = { x: 10, y: 1, w: 2, h: 4 };
+        r.setEditable(true); r.setEditable(false);
+        const marked = document.querySelectorAll('.dw-fifth').length;
+        for (const [w, l] of was) w.layout = l;
+        r.setEditable(true); r.setEditable(false);
+        return [marked, document.querySelectorAll('.dw-fifth').length];
+      });
+      ok('five numbers beside another tile keep their own widths', mixed[0] === 0 && mixed[1] === 5, mixed);
       ok('Overview filters by date alone', !(await page.locator('#filterBar, .v3-filterbar, .bcn-filter-bar').allTextContents()).join(' ').match(/Location|Channel|Factory|Platform/));
       const first = page.locator('a[data-record="dashboard"]').first();
       ok('each attention line links to its board', (await page.locator('a[data-record="dashboard"]').count()) === 5);

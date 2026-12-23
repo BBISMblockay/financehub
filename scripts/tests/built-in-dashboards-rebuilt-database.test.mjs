@@ -6,6 +6,8 @@
 //
 // Mutations (each must fail at least one assertion):
 //   BOARDS_MUTATION=received    count received units as still to come
+//   BOARDS_MUTATION=wholeline   miss a line received whole, which carries no quantity
+//   BOARDS_MUTATION=otherhidden drop a small unexplained step from gross to net
 //   BOARDS_MUTATION=closed      count closed orders as open
 //   BOARDS_MUTATION=delivered   take the arrival date from a delivered shipment
 //   BOARDS_MUTATION=lastyear    compare with the same dates, not the same weekdays
@@ -28,6 +30,8 @@ const swap = (from, to) => (sql) => {
 const MUTATIONS = {
   '': (s) => s,
   received: swap('- coalesce(r.units, 0)', '- 0'),
+  wholeline: swap('coalesce(sl.qty, pl.qty, 0)', 'sl.qty'),
+  otherhidden: swap('round(s.amount, 2) <> 0', 'abs(s.amount) >= 0.01 * abs(t.net)'),
   closed: swap('and o.is_open)', ')'),
   delivered: swap("where s.received_date is null and coalesce(s.shipment_status, '') not in ('Received', 'Delivered')", 'where true'),
   lastyear: swap('- 364', '- 365'),
@@ -156,6 +160,7 @@ insert into po_headers (id, company_entity_id, factory_id, po_name, status, expe
   ('00000000-0000-4000-a000-0000000000c5', '${B}', null, 'OTHER-1', 'Confirmed', '2026-12-01');
 insert into po_lines (id, po_header_id, title_snapshot, product_type_snapshot, qty, unit_cost) values
   ('00000000-0000-4000-a000-0000000000d1', '00000000-0000-4000-a000-0000000000c1', 'Old Thing', 'Bags', 100, 2),
+  ('00000000-0000-4000-a000-0000000000d6', '00000000-0000-4000-a000-0000000000c1', 'Old Thing', 'Bags', 30, 2),
   ('00000000-0000-4000-a000-0000000000d2', '00000000-0000-4000-a000-0000000000c2', 'Fine Hat', 'Hats', 50, 4),
   ('00000000-0000-4000-a000-0000000000d3', '00000000-0000-4000-a000-0000000000c3', 'Fine Hat', 'Hats', 7, 0),
   ('00000000-0000-4000-a000-0000000000d4', '00000000-0000-4000-a000-0000000000c4', 'Fast Tee', 'Tees', 900, 1),
@@ -164,7 +169,8 @@ insert into shipment_bookings values ('00000000-0000-4000-a000-0000000000b1', '2
 insert into incoming_shipments (id, po_header_id, booking_id, shipment_status, eta, received_date) values
   ('00000000-0000-4000-a000-0000000000e1', '00000000-0000-4000-a000-0000000000c1', null, 'Received', '2027-03-01', '2026-12-15'),
   ('00000000-0000-4000-a000-0000000000e2', '00000000-0000-4000-a000-0000000000c2', '00000000-0000-4000-a000-0000000000b1', 'In Transit', '2026-12-01', null);
-insert into incoming_shipment_lines values ('00000000-0000-4000-a000-0000000000e1', '00000000-0000-4000-a000-0000000000d1', 60);
+insert into incoming_shipment_lines values ('00000000-0000-4000-a000-0000000000e1', '00000000-0000-4000-a000-0000000000d1', 60),
+  ('00000000-0000-4000-a000-0000000000e1', '00000000-0000-4000-a000-0000000000d6', null);
 `);
 
 await test('sales compare the same weekdays last year, and leave today out', async () => {
@@ -173,6 +179,11 @@ await test('sales compare the same weekdays last year, and leave today out', asy
   const [s] = (await run(SALES, 0)).map(num);
   assert.equal(s.gross_sales, 1700); assert.equal(s.discount_share, '5.9% of gross, 0.0% last year');
   assert.deepEqual((await run(SALES, 3)).map((x) => [x.step, Number(x.amount)]), [['Gross', 1700], ['Discounts', -100], ['Refunds', -50], ['Net', 1550]]);
+  // Whatever the three steps do not explain is on the chart, however small.
+  await db.exec('update silo_sales_day_v set total_net_sales = total_net_sales - 0.5 where total_net_sales = 850');
+  const odd = (await run(SALES, 3)).map((x) => [x.step, Number(x.amount)]);
+  await db.exec('update silo_sales_day_v set total_net_sales = total_net_sales + 0.5 where total_net_sales = 849.5');
+  assert.deepEqual(odd.slice(3), [['Other', -0.5], ['Net', 1549.5]]);
 });
 
 await test('the day line puts last year on the matching day', async () => {
