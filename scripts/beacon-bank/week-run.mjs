@@ -175,7 +175,7 @@ async function choose(form) {
  *  choose the record it found, tick what must be ticked, press its save. */
 async function press(page, words) {
   const task = visible(page, '.tc-focus-ask button.bcn-btn--primary').filter({ hasText: words });
-  const offer = visible(page, '.tc-focus-ask button').filter({ hasText: /^Review this update/ });
+  const offer = visible(page, '.tc-focus-ask button').filter({ hasText: /^Review this (update|bill)/ });
   if (!await offer.count()) {
     if (!await task.count()) return { ok: false, why: 'no_button' };
     if (await task.last().isDisabled()) return { ok: false, why: 'button_off' };
