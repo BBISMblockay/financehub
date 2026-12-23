@@ -5,7 +5,6 @@
  *   one primary      the accent, and nothing else, is the thing to press
  *   one card         a hairline, one radius, no shadow unless it floats
  *   one table        quiet header, no column rules, tabular figures
- *   one mark         SILO's own square, not a second palette
  *   colour is news   blue is normal; red and amber only for the exception */
 
 /* ------------------------------------------------------------- the presses */
@@ -40,19 +39,20 @@
 #silo-app .tc-preview-beacon .dw-kpi-delta--down .dw-kpi-delta-pill { color: color-mix(in oklab, var(--bcn-neg) 78%, var(--bcn-ink)); }
 
 /* -------------------------------------------------------------- SILO's mark */
-#silo-app .tc-preview-beacon .tc-mini-ring {
+/* The four-colour ring stays in the page's header, on the business map; where SILO speaks, it is the blue square. */
+#silo-app .tc-preview-beacon .tc-mini-ring:not(.tc-map-open > *) {
   width: 22px; height: 22px; border-radius: var(--bcn-radius); background: var(--bcn-accent);
   color: var(--bcn-surface); font: 600 12px/1 var(--bcn-mono);
 }
-#silo-app .tc-preview-beacon .tc-mini-ring::before { background: none; }
-#silo-app .tc-preview-beacon .tc-mini-ring::after { display: none; }
-#silo-app .tc-preview-beacon .tc-mini-ring:has(img) { background: transparent; }
-#silo-app .tc-preview-beacon .tc-mini-ring img { width: 22px; height: 22px; }
-#silo-app .tc-preview-beacon .tc-mini-ring--busy::before {
-  inset: -4px; z-index: 0; border: 2px solid color-mix(in srgb, var(--bcn-accent) 24%, transparent);
-  border-top-color: var(--bcn-accent); border-radius: 50%;
+#silo-app .tc-preview-beacon .tc-mini-ring:not(.tc-map-open > *)::before { background: none; }
+#silo-app .tc-preview-beacon .tc-mini-ring:not(.tc-map-open > *)::after { display: none; }
+#silo-app .tc-preview-beacon .tc-mini-ring:not(.tc-map-open > *):has(img) { background: transparent; }
+#silo-app .tc-preview-beacon .tc-mini-ring:not(.tc-map-open > *) img { width: 22px; height: 22px; }
+/* Working: the square becomes one turning blue ring. */
+#silo-app .tc-preview-beacon .tc-mini-ring--busy:not(.tc-map-open > *) { border-radius: 50%; background: transparent; color: var(--bcn-ink); font-size: 10px; }
+#silo-app .tc-preview-beacon .tc-mini-ring--busy:not(.tc-map-open > *)::before {
+  box-sizing: border-box; border: 2px solid color-mix(in srgb, var(--bcn-accent) 28%, transparent); border-top-color: var(--bcn-accent);
 }
-#silo-app .tc-preview-beacon .tc-mini-ring--busy { width: 18px; height: 18px; margin: 2px; font-size: 10px; }
 
 /* ----------------------------------------------------------------- the head */
 #silo-app .tc-preview-beacon .tc-bar-top { border-bottom-color: var(--bcn-border); }
