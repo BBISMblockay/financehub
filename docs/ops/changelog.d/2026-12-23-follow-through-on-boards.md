@@ -14,6 +14,12 @@ A bill approved, a question asked, a PO emailed or handed to someone left the bo
   already open it, refusing a PO given to someone else meanwhile. An open row says who it is with.
 - **"Get the next ones ready for me"** after an approval or an arrival date starts the Today watcher for it: bills past
   due without approval, POs a week from shipping with no arrival date. Workspace admins only, as every watch.
+- **A pushed date is the date that is saved.** The arrival form opened on the saved date and ignored one just tried on the
+  board; it now opens on it, and the what-if clears once saved. "Save this date" saves in one press, with Undo, when the
+  record is still what the board showed; where it moved, the change is shown first.
+- **A PO is known by its number**: "push 003 a week" finds TEST-PILOT-003 when only one has that number. With no date to
+  push from, its arrival date is asked for on the board. Neither calls the model.
+- **A task made from a row says why** ("PO-9 has no arrival date") and is shown, with "Mark it done", on that record.
 - An Undo that is refused now says so; its words went to a card no longer on the page.
 
 Files: `supabase/migrations/20261223080000_follow_through_on_boards.sql`, `v2/board-replies.mjs` (new),

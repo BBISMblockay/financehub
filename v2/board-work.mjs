@@ -172,7 +172,7 @@ export function createWork(o) {
   strip.className = 'bcn-card tc-onyou'; strip.setAttribute('data-board-needs', '');
   const asideKey = 'silo.board.aside.' + o.companyId + '.' + o.userId;
   const aside = () => { try { return JSON.parse(localStorage.getItem(asideKey) || '[]'); } catch { return []; } };
-  let timer = 0, turn = 0, all = false, needs = [], waits = [], finishedNow = [];
+  let timer = 0, turn = 0, all = false, allWaits = false, needs = [], waits = [], finishedNow = [];
   function soon() { clearTimeout(timer); timer = setTimeout(() => void speak(), 250); }
   async function speak() {
     const mine = ++turn, types = o.types(), where = new Map();
@@ -219,7 +219,7 @@ export function createWork(o) {
     // An answer in the person's own mailbox arrives after the board is drawn.
     const asked = waiting.filter((w) => w.reply);
     if (!asked.length || !o.app) return;
-    const got = await findReplies(o, asked.map((w) => ({ id: w.at.type + '|' + w.at.key, since: w.since, ...w.reply })));
+    const got = await findReplies({ ...o, names: orderNames }, asked.map((w) => ({ id: w.at.type + '|' + w.at.key, since: w.since, ...w.reply })));
     if (closed || mine !== turn || !got.size) return;
     for (const w of asked) {
       const r = got.get(w.at.type + '|' + w.at.key); if (!r) continue;
@@ -231,6 +231,11 @@ export function createWork(o) {
     }
     paint();
   }
+  async function orderNames() {
+    const r = await o.db.from('po_headers').select('po_name').eq('company_entity_id', o.companyId).order('updated_at', { ascending: false }).limit(1000);
+    if (r.error) throw Error(r.error.message);
+    return (r.data || []).map((x) => text(x.po_name)).filter(Boolean);
+  }
   function paint() {
     const put = aside(), list = needs.filter((n) => !put.includes(n.at.key + '|' + n.headline)), hid = needs.length - list.length;
     if (!list.length && !waits.length && !finishedNow.length) { strip.remove(); return; }
@@ -239,8 +244,8 @@ export function createWork(o) {
     const keep = (list) => { try { localStorage.setItem(asideKey, JSON.stringify(list.slice(-200))); } catch { /* private window */ } paint(); };
     const line = (n, ...acts) => { const li = make('li'), words = make('div', 'tc-onyou-words'), box = make('div', 'tc-onyou-acts');
       words.append(make('b', '', n.headline)); if (n.detail) words.append(make('span', '', n.detail)); box.append(...acts); li.append(words); if (acts.length) li.append(box); return li; };
-    const group = (title, name, lines) => { const ul = make('ul', 'tc-onyou-list'); ul.dataset.group = name; ul.append(...lines);
-      const h = make('h2', 'tc-onyou-title', title); if (name !== 'done') h.append(make('span', 'bcn-num', String(name === 'needs' ? list.length : lines.length))); return [h, ul]; };
+    const group = (title, name, lines, count) => { const ul = make('ul', 'tc-onyou-list'); ul.dataset.group = name; ul.append(...lines);
+      const h = make('h2', 'tc-onyou-title', title); if (name !== 'done') h.append(make('span', 'bcn-num', String(count))); return [h, ul]; };
     strip.replaceChildren();
     if (list.length) {
       strip.append(...group('Needs you', 'needs', (all ? list : list.slice(0, 3)).map((n) => {
@@ -249,11 +254,12 @@ export function createWork(o) {
         return line(n, press((n.back && AGAIN[n.kind]) || (n.hint && n.hint.date && 'Update the date…') || NEED[n.action] || 'Open', true, () => openOn(n.at, n.action, '', n.hint)),
           ...(give && n.action && give !== n.action ? [press('Give to…', false, () => openOn(n.at, give))] : []),
           press('Not now', false, () => keep([...aside(), n.at.key + '|' + n.headline])));
-      })));
+      }), list.length));
       if (list.length > 3) { const b = press(all ? 'Show fewer' : (list.length - 3) + ' more', false, () => { all = !all; paint(); }); b.classList.add('tc-onyou-more'); strip.append(b); }
     }
-    if (waits.length) strip.append(...group('SILO is following up', 'waits', waits.slice(0, 6).map((w) =>
-      line(w, press(AGAIN[w.kind] || 'Open', false, () => openOn(w.at, w.action, w.kind === 'given' ? ME : ''))))));
+    if (waits.length) strip.append(...group('SILO is following up', 'waits', (allWaits ? waits : waits.slice(0, 6)).map((w) =>
+      line(w, press(AGAIN[w.kind] || 'Open', false, () => openOn(w.at, w.action, w.kind === 'given' ? ME : '')))), waits.length));
+    if (waits.length > 6) { const b = press(allWaits ? 'Show fewer' : (waits.length - 6) + ' more', false, () => { allWaits = !allWaits; paint(); }); b.classList.add('tc-onyou-more'); strip.append(b); }
     if (finishedNow.length) strip.append(...group('Done since yesterday', 'done', finishedNow.map((d) => line(d))));
     if (hid) { const b = press('Show ' + hid + ' set aside', false, () => { const gone = needs.map((n) => n.at.key + '|' + n.headline); keep(aside().filter((k) => !gone.includes(k))); }); b.classList.add('tc-onyou-more'); strip.append(b); }
     const before = o.root.querySelector('#canvas') || o.root.firstElementChild;
@@ -306,6 +312,7 @@ export function createWork(o) {
     const moved = receipt ? [] : changedSince(was.get(at.row) || at.row, bill || po);
     if (moved.length) { const p = document.createElement('p'); p.className = 'tc-row-moved'; p.textContent = 'Changed since this board was read: ' + moved.join(' · '); acts.before(p); }
     if (who) { const p = document.createElement('p'); p.className = 'tc-row-with'; p.textContent = 'With ' + (who.id === o.userId ? 'you' : who.name); acts.before(p); }
+    void openTasks(at, bill, acts);
     const OFFER = {
       approve_payment_request: () => bill && approvable(bill) && ['Approve…', () => approve(ctx, bill)],
       set_bill_due_date: () => bill && !bill.completed && ['Due date…', () => changeDate(ctx, bill, 'set_bill_due_date')],
@@ -313,7 +320,7 @@ export function createWork(o) {
       note_payment_request: () => bill && ['Add a note…', () => note(ctx, bill)],
       assign_bill: () => bill && ['Give to…', () => give(ctx, bill, 'beacon_assign_bill')],
       assign_po: () => po && ['Give to…', () => give(ctx, po, 'beacon_assign_po')],
-      create_silo_task: () => ['Create a task…', () => task(ctx)],
+      create_silo_task: () => ['Create a task…', () => task(ctx, bill)],
       receive_shipment: () => po && ['Receive…', () => receive(ctx, po)],
     };
     const offered = (type.row_actions || []).filter((a) => OFFER[a]).map((a) => OFFER[a]()).filter(Boolean);
@@ -424,13 +431,15 @@ export function createWork(o) {
   };
   function changeDate(ctx, record, action) {
     const D = DATES[action], from = record[D.col], hint = ctx.at.hint; ctx.at.hint = null;
-    const input = field('input', (hint && hint.date) || from || '', { type: 'date' });
+    // A date tried on this board is the one this form opens on.
+    const k = ctx.rec.type + '|' + ctx.rec.key, pushed = tried.get(k);
+    const input = field('input', (hint && hint.date) || (pushed && pushed.to) || from || '', { type: 'date' });
     const say = (to) => ctx.rec.name + (to ? ' ' + (D.word === 'due' ? 'is due ' : 'arrives ') + dayWords(to) : ' has no ' + D.label.toLowerCase() + ' date');
     const attempt = document.createElement('button'); attempt.type = 'button'; attempt.className = 'bcn-btn'; attempt.textContent = 'Try it first';
     attempt.addEventListener('click', () => { if (!input.value || input.value === from) return; const at = ctx.at; close(false); stage(at.type, at.key, ctx.rec.name, from, input.value); });
     review(ctx, { title: D.title, go: D.go, extra: attempt, quote: hint, next: action === 'set_po_arrival',
       fields: [{ label: D.label, control: input, was: from || '', ready: (v) => v !== (from || '') && (D.clear || !!v) }],
-      save: async () => { await D.save(record, input.value || null); return say(input.value); },
+      save: async () => { await D.save(record, input.value || null); if (tried.delete(k)) retry(); return say(input.value); },
       undo: from || D.clear ? async () => { await D.save({ ...record, [D.col]: input.value || null }, from); return say(from); } : null });
   }
 
@@ -490,46 +499,61 @@ export function createWork(o) {
       const b = document.createElement('b'); b.textContent = 'What if'; words.append(b);
       for (const t of tried.values()) { const s = document.createElement('span'); s.textContent = t.name + ' ' + (t.from ? dayWords(t.from) : 'no date') + ' → ' + dayWords(t.to); words.append(s); }
       const acts = document.createElement('div'); acts.className = 'tc-onyou-acts';
-      acts.append(button(tried.size === 1 ? 'Save this date…' : 'Save ' + tried.size + ' dates…', 'bcn-btn--primary', () => void saveTried()),
+      acts.append(button(tried.size === 1 ? 'Save this date' : 'Save ' + tried.size + ' dates', 'bcn-btn--primary', () => void saveTried()),
         button('Drop it', 'bcn-btn--ghost', () => { tried.clear(); retry(); }));
       bar.append(words, acts);
     } else bar.append(button('Close', 'bcn-btn--ghost', () => bar.remove()));
     const before = strip.isConnected ? strip : o.root.querySelector('#canvas') || o.root.firstElementChild;
     if (before && before !== bar && !bar.isConnected) before.before(bar);
   }
-  // Each record read again first: what is saved is what is shown here.
+  // Each record is read again first. Where it still says what this board said,
+  // the press saves what the bar shows; where it moved, that is shown first.
   async function saveTried() {
     const card = reviewCard(document, { kind: 'What if', title: tried.size === 1 ? 'Save this date' : 'Save ' + tried.size + ' dates' });
     const lines = [];
     for (const t of tried.values()) lines.push({ t, D: DATES[o.types()[t.type].date_action], now: null });
     await Promise.all(lines.map(async (l) => { l.now = l.D && await l.D.read(l.t.key); }));
     if (closed) return;
+    const ready = lines.filter((l) => l.now), same = ready.length === lines.length && lines.every((l) => (l.now[l.D.col] || null) === l.t.from);
     for (const l of lines) {
       const p = document.createElement('p'); p.className = 'tc-tried-line';
       p.textContent = l.now ? l.t.name + ': ' + dayWords(l.now[l.D.col]) + ' → ' + dayWords(l.t.to) : l.t.name + ' could not be read, so it is left as it is.';
       card.body.append(p);
     }
     const go = document.createElement('button'); go.type = 'button'; go.className = 'bcn-btn bcn-btn--primary';
-    const ready = lines.filter((l) => l.now);
     go.textContent = ready.length === 1 ? 'Save 1 date' : 'Save ' + ready.length + ' dates'; go.disabled = !ready.length;
     const back = document.createElement('button'); back.type = 'button'; back.className = 'bcn-btn bcn-btn--ghost'; back.textContent = 'Cancel';
     back.addEventListener('click', () => paintTried());
-    go.addEventListener('click', async () => {
+    const save = async () => {
       if (!o.isCurrent()) return;
       go.disabled = back.disabled = true; card.working(true);
-      const bad = []; let saved = 0;
+      const bad = [], did = []; let saved = 0;
       for (const l of ready) {
-        try { await l.D.save(l.now, l.t.to); saved += 1; tried.delete(l.t.type + '|' + l.t.key); }
+        try { await l.D.save(l.now, l.t.to); saved += 1; did.push(l); tried.delete(l.t.type + '|' + l.t.key); }
         catch (e) { bad.push(l.t.name + ': ' + String((e && e.message) || e)); }
       }
       card.working(false);
       const words = saved === 1 ? '1 date saved' : saved + ' dates saved';
-      if (bad.length) card.problem((saved ? words + '. ' : '') + 'Not saved: ' + bad.join(' ')); else card.done(words);
+      if (bad.length) card.problem((saved ? words + '. ' : '') + 'Not saved: ' + bad.join(' ')); else card.done(words, [did.every((l) => l.D.clear || l.now[l.D.col]) && undoAll(did)]);
       retry(); paintTried(card.el);
       if (saved) o.board().refresh();
-    });
+    };
+    if (same) { await save(); return; }
+    go.addEventListener('click', () => void save());
     card.actions.append(back, go);
     bar.replaceChildren(card.el); go.focus();
+  }
+  /** Each date put back, against the one just saved. */
+  function undoAll(lines) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn'; b.textContent = 'Undo';
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      const card = reviewCard(document, { kind: 'What if' }), bad = [];
+      for (const l of lines) { try { await l.D.save({ ...l.now, [l.D.col]: l.t.to }, l.now[l.D.col]); } catch (e) { bad.push(l.t.name + ': ' + String((e && e.message) || e)); } }
+      if (bad.length) card.problem('Not put back: ' + bad.join(' ')); else card.done('Put back');
+      paintTried(card.el); o.board().refresh();
+    });
+    return b;
   }
 
   /* --------------------------------------------------- dates on a timeline */
@@ -676,17 +700,48 @@ export function createWork(o) {
       save: async () => { await rpc(fn, { p_id: record.id, p_reviewed_to: on, p_to: s.value || null }); return s.value ? 'With ' + s.selectedOptions[0].text : 'With nobody now'; },
       undo: async () => { await rpc(fn, { p_id: record.id, p_reviewed_to: s.value || null, p_to: on }); return 'Put back'; } });
   }
-  async function task(ctx) {
+  // What a task made here says it is about; two vendors can use one invoice number.
+  const about = (type, name, bill) => o.types()[type].label + ': ' + (bill ? [bill.vendor_name, bill.invoice_number].filter(Boolean).join(' ') || name : name);
+  /** Tasks made about this record and still open, each with a way to finish it:
+   *  what they were for may be what was just done. */
+  async function openTasks(at, bill, before) {
+    const name = (cards.get(at.type + '|' + at.key) || {}).name || at.key;
+    const r = await o.db.from('launch_tasks').select('id,task_title,assigned_to_user_id,status').eq('company_entity_id', o.companyId).eq('status', 'open')
+      .in('notes', [about(at.type, name, bill)]).limit(3);
+    if (r.error || !r.data?.length) return;
+    const list = await team().catch(() => []);
+    if (closed || open !== at || !before.isConnected) return;
+    for (const t of r.data) {
+      const p = document.createElement('p'); p.className = 'tc-row-with tc-row-task';
+      const who = list.find((x) => x.id === t.assigned_to_user_id);
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn bcn-btn--ghost'; b.textContent = 'Mark it done';
+      b.addEventListener('click', async () => {
+        if (!o.isCurrent()) return;
+        b.disabled = true;
+        try {
+          await allowed('field_task_complete');
+          const done = await o.db.from('launch_tasks').update({ status: 'done', completed_at: new Date().toISOString(), completed_by: o.userId }).eq('id', t.id).eq('company_entity_id', o.companyId).eq('status', 'open').select('id');
+          if (done.error || !done.data?.length) throw Error(done.error ? 'The task was not changed. ' + done.error.message : 'That task was changed by someone else.');
+          p.textContent = 'Task done: ' + t.task_title;
+        } catch (e) { b.disabled = false; o.say(String((e && e.message) || e), 'neg', 6000); }
+      });
+      p.append('Open task: ' + t.task_title + (who ? ' · ' + (who.id === o.userId ? 'you' : who.name) : ''), b);
+      before.before(p);
+    }
+  }
+  async function task(ctx, bill) {
     const s = await personPicker(ctx, o.userId);
     if (!s) return;
-    const title = field('input', 'Look into ' + ctx.rec.name, { maxLength: 200 });
+    // Why it is handed over, when the board says why.
+    const why = needs.find((n) => n.at.type === ctx.rec.type && n.at.key === ctx.rec.key && n.action);
+    const title = field('input', why ? why.headline.replace(/\.$/, '') : 'Look into ' + ctx.rec.name, { maxLength: 200 });
     const due = field('input', '', { type: 'date' });
     review(ctx, { title: 'Create a task', go: 'Create task',
       fields: [{ label: 'Task', control: title, wide: true, ready: (v) => !!v.trim() }, { label: 'For', control: s }, { label: 'Due', control: due }],
       save: async () => {
         await allowed('create_silo_task');
         const r = await o.db.from('launch_tasks').insert({ company_entity_id: o.companyId, task_title: title.value.trim(), status: 'open', assigned_to_user_id: s.value,
-          due_date: due.value || null, notes: o.types()[ctx.rec.type].label + ': ' + ctx.rec.name, created_by: o.userId });
+          due_date: due.value || null, notes: about(ctx.rec.type, ctx.rec.name, bill), created_by: o.userId });
         if (r.error) throw Error('The task was not created. ' + r.error.message);
         return 'Task created for ' + s.selectedOptions[0].text;
       } });
@@ -705,6 +760,18 @@ export function createWork(o) {
         ...Object.values(o.types()).flatMap((x) => (x.key_columns || []).map((c) => h.row[c]))].map(text).filter((n) => says(t, n));
       const n = Math.max(0, ...names.map((x) => x.length));
       if (n && n >= long) { if (n > long) hits.clear(); long = n; if (!hits.has(h.type + '|' + h.key)) hits.set(h.type + '|' + h.key, { ...h, widget }); }
+    }
+    if (hits.size) return [...hits.values()];
+    // "003" for TEST-PILOT-003: a numbered part of a name, never the ask's own
+    // days and dates. Two records with that part are two, and SILO is asked.
+    const rest = t.replace(new RegExp('\\b(?:' + MONTHS + ')[a-z]*\\.? \\d{1,2}(?:st|nd|rd|th)?\\b(?:,? \\d{4}\\b)?|\\b\\d{4}-\\d\\d-\\d\\d\\b|\\b\\d{1,2}/\\d{1,2}\\b|\\b\\d{1,3} (?:day|week|month)s?\\b', 'g'), ' ');
+    const parts = (s) => text(s).toLowerCase().split(/[^a-z0-9]+/).filter((p) => /\d/.test(p)).map((p) => (/^\d+$/.test(p) ? String(Number(p)) : p));
+    const want = parts(rest);
+    if (want.length !== 1) return [];
+    for (const [widget, list] of held) for (const h of list) {
+      if (!can(o.types()[h.type]) || hits.has(h.type + '|' + h.key)) continue;
+      const name = (cards.get(h.type + '|' + h.key) || {}).name || (UUID.test(h.key) ? '' : h.key);
+      if (parts(name).includes(want[0])) hits.set(h.type + '|' + h.key, { ...h, widget });
     }
     return [...hits.values()];
   }
@@ -779,6 +846,8 @@ export function createWork(o) {
       const who = named(t, (T) => T.date_action && DATES[T.date_action]); if (who.length !== 1) return false;
       const r = who[0], T = o.types()[r.type], col = (T.date_columns || []).find((c) => c in r.row); if (!col) return false;
       const k = r.type + '|' + r.key, from = text((was.get(r.row) || r.row)[col]).slice(0, 10) || null, to = dayOf(t, tried.get(k)?.to || from); if (!to) return false;
+      // "Push it a week" with no date to push from: the date is asked for here.
+      if (!from && !tried.has(k) && /\b(\d{1,3}|an?|one|two|three|four|six) (day|week)s?\b/.test(t) && !/\bin (\d|a|one|two|three|four|six)/.test(t)) { openOn(r, T.date_action); o.say(((cards.get(k) || {}).name || r.key) + ' has no date yet. Set one here.', 'warn', 6000); return true; }
       stage(r.type, r.key, (cards.get(k) || {}).name || r.key, from, to); return true;
     }
     if ((m = t.match(/^(approve|open|give|assign|hand|set (?:the )?(?:due|arrival) date (?:for|on|of)|add a note (?:to|on|for))\b/))) {

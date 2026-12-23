@@ -36,6 +36,17 @@ export function arrivalIn(text, sent) {
   return days.size === 1 && only && only >= day ? only : null;
 }
 
+/** Do these words name an order that is not this one? By a name SILO holds, or
+ *  by its shape: "PO-70" beside PO-7, "order 341" beside PO-7. */
+export function namesAnother(words, own, known = []) {
+  let rest = words;
+  for (const n of own) rest = rest.replace(new RegExp('(^|[^\\w-])' + safe(n) + '(?![\\w]|-\\w)', 'gi'), '$1 ');
+  if (known.some((n) => !own.includes(n) && names(rest, n))) return true;
+  if (own.some((n) => /\d/.test(n) && new RegExp('(^|[^\\w])' + safe(n).replace(/\d+/g, '\\d+') + '(?!\\w)', 'i').test(rest))) return true;
+  const bare = (s) => s.toLowerCase().replace(/[^a-z0-9]/g, '');
+  return [...rest.matchAll(/\b(?:p\.?o\.?s?|orders?)[\s#-]*(?:no\.?|number)?[\s#-]*([a-z-]*\d[\w-]*)/gi)].some((m) => !own.some((n) => bare(n) === bare(m[0]) || bare(n) === bare(m[1]) || bare(n) === 'po' + bare(m[1])));
+}
+
 /** The newest answer among what the mailbox gave back, or null. */
 export function matchReply(threads, w, others = []) {
   const from = new Set((w.from || []).map((x) => String(x).toLowerCase())), since = Date.parse(w.since);
@@ -48,8 +59,8 @@ export function matchReply(threads, w, others = []) {
   }
   if (!best) return null;
   const words = decode(best.m.snippet).split(/\bOn .{5,80} wrote:|\bFrom: /)[0].trim(), url = String(best.m.viewUrl || '');
-  // Another order named beside this one: the date could be either's.
-  const both = others.some((n) => !(w.names || []).includes(n) && names(words, n));
+  // Another order named in the same words: the date could be that one's.
+  const both = namesAnother(words, w.names || [], others);
   return { words: words.length > 160 ? words.slice(0, 157).trimEnd() + '…' : words, date: both ? null : arrivalIn(words, best.m.date), url: /^https:\/\/mail\.google\.com\//.test(url) ? url : '' };
 }
 const decode = (s) => String(s || '').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ');
@@ -67,13 +78,20 @@ export async function findReplies(o, waits) {
     .sort((a, b) => Date.parse(b.since) - Date.parse(a.since)).slice(0, MOST);
   const ask = some.filter((w) => { const k = kept.get(key(w)); return !k || Date.now() - k.at > FRESH; });
   const box = ask.length ? await mailbox(o).catch(() => null) : null;
+  let all = null;
   if (box) await Promise.all(ask.map(async (w) => {
     const quote = (s) => '"' + String(s).replace(/["\\]/g, ' ') + '"';
     const query = `from:(${w.from.join(' OR ')}) ${quote(w.names[0])} after:${Math.floor(Date.parse(w.since) / 1000)}`;
     // Kept before it is asked: the board is read again while this is out.
     const k = { at: Date.now(), reply: null, out: null }; kept.set(key(w), k);
     k.out = o.app({ connection: box.label, connection_id: box.id, tool: 'search_threads', arguments: { query, pageSize: 5 } })
-      .then((read) => { const s = read.structured || JSON.parse(read.text || '{}'); k.reply = matchReply(s.threads, w, waits.flatMap((x) => x.names || [])); })
+      .then(async (read) => {
+        const s = read.structured || JSON.parse(read.text || '{}');
+        const reply = matchReply(s.threads, w, waits.flatMap((x) => x.names || []));
+        // Every order this person can see, on this board or not. Not read: no date.
+        if (reply && reply.date) { all ||= Promise.resolve(o.names()).catch(() => null); const known = await all; if (!known || namesAnother(reply.words, w.names, known)) reply.date = null; }
+        k.reply = reply;
+      })
       .catch(() => {});   // asked again when this one is no longer fresh
     await k.out;
   }));

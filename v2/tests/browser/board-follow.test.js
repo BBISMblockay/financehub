@@ -14,6 +14,10 @@
  *      to someone who may not start one, or when it is running
  *   7. "Ask again" prepares the email on SILO's own card
  *   8. a phone and dark
+ *   9. a PO is named by its number in an ask; with no date to push from, its
+ *      date is asked for on the board
+ *
+ *  10. a task says why it was handed over, and is finished from its record
  *
  * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS. */
 'use strict';
@@ -39,7 +43,9 @@ const MUTATIONS = {
   // PO-70's answer is taken for PO-7's.
   anypo: [V, '!(w.names || []).some((n) => names(said, n))', 'false'],
   // Two orders in one email: the date is given to both.
-  bothdates: [V, 'date: both ? null : arrivalIn', 'date: arrivalIn'],
+  bothdates: [V, 'namesAnother(reply.words, w.names, known)) reply.date', 'false) reply.date'],
+  // The seventh thing waited on cannot be reached.
+  sixonly: [W, 'if (waits.length > 6)', 'if (false)'],
   // A mailbox that is not the person's own is searched.
   notmine: [V, 'c.is_mine && ', ''],
   // The search is not allowed, and is made.
@@ -49,7 +55,7 @@ const MUTATIONS = {
   // The mailbox is searched on every refresh.
   searchesagain: [V, 'return !k || Date.now() - k.at > FRESH;', 'return true;'],
   // The date the vendor gave is left for the person to type.
-  nodate: [W, '(hint && hint.date) || from', 'from'],
+  nodate: [W, '(hint && hint.date) || (pushed', '(pushed'],
   // The answer, and the same thing asked for under it.
   twice: [W, '(x.back || x.action === text(w.reply.action))', 'x.back'],
   // The review does not say what the vendor wrote.
@@ -66,6 +72,22 @@ const MUTATIONS = {
   startsearly: [W, "b.addEventListener('click', () => review(ctx, { title: 'Get", "b.addEventListener('click', () => void o.startNext(offer)); b.addEventListener('click', () => review(ctx, { title: 'Get"],
   // "Ask again" leaves the person to find the email.
   noask: [W, ' if (b) b.click();', ''],
+  // Part of a name that two POs share picks one of them.
+  picksone: [W, "if (parts(name).includes(want[0])) hits", "if (!hits.size && parts(name).includes(want[0])) hits"],
+  // "Jan 7" is taken for PO-7.
+  datename: [W, 'const want = parts(rest);', 'const want = parts(t);'],
+  // A PO with no date is pushed from today, unasked.
+  // The form opens on the old date after a push.
+  losespushed: [W, '(pushed && pushed.to) || ', ''],
+  // Saved from the form, and the bar still offers to save it.
+  staystried: [W, 'if (tried.delete(k)) retry(); ', ''],
+  // The task does not say why it was handed over.
+  vaguetask: [W, "why ? why.headline.replace(/\\.$/, '') : ", ''],
+  // A task about another record is offered here.
+  othertask: [W, ".in('notes', [about(at.type, name, bill)])", ''],
+  // Finishing a task ignores the workspace's off switch.
+  taskswitch: [W, "await allowed('field_task_complete');", ''],
+  pushesblank: [W, 'if (!from && !tried.has(k) &&', 'if (false &&'],
   // What was set aside cannot be brought back.
   gone: [W, '    if (hid) {', '    if (false) {'],
 };
@@ -101,7 +123,7 @@ const TABLES = (more) => ({
   silo_mcp_connections_v: [box()],
   silo_record_types: [
     type('bill', 'Bill', 'payment_requests', { key_columns: ['bill_id'], next_offer: 'ap.late', row_actions: ['approve_payment_request', 'note_payment_request', 'assign_bill', 'create_silo_task'] }),
-    type('po', 'Purchase order', 'po_headers', { key_columns: ['po_name'], next_offer: 'po.none', row_actions: ['set_po_arrival', 'send_po_email', 'assign_po', 'create_silo_task'] })],
+    type('po', 'Purchase order', 'po_headers', { key_columns: ['po_name'], next_offer: 'po.none', date_columns: ['expected_arrival_date'], date_action: 'set_po_arrival', row_actions: ['set_po_arrival', 'send_po_email', 'assign_po', 'create_silo_task'] })],
   silo_action_capabilities: [{ capability: 'send_po_email', noun: 'PO email', target_table: 'po_headers', record_write: null, active: true }],
   payment_requests: [1, 2, 3, 4, 5].map((n) => ({ id: bill(n), company_entity_id: CO.id, invoice_number: 'INV-' + n, vendor_name: 'Vendor ' + n, amount_due: 10 * n, due_date: null, workflow_status: n === 1 ? 'approved' : 'new', completed: false, assigned_to: n === 3 ? MATE : null })),
   po_headers: [['PO-7', '2027-01-05'], ['PO-70', '2027-02-01'], ['PO-8', null], ['PO-9', null]].map(([po_name, d], i) => ({ id: poId(i + 1), company_entity_id: CO.id, po_name, expected_arrival_date: d, assigned_to: null, created_by: null })),
@@ -116,6 +138,7 @@ const RPC = {
     const need = (n, headline) => ({ key: B + n, headline, detail: '$' + n + '0.00', action: 'approve_payment_request', rank: 1 });
     const wait = (key, kind, headline, detail, action, overdue, reply) => ({ key, kind, headline, detail, action, overdue: !!overdue, since: '2026-12-22T18:00:00+00:00', reply: reply || null });
     if (q.includes('BROKEN')) return { __error: { message: 'canceling statement due to statement timeout' } };
+    if (q.includes('MANY')) return asked([1, 2, 3, 4, 5].map((n) => wait(B + n, 'paid', 'Vendor ' + n + ' to be paid', 'You approved it', 'create_silo_task')));
     if (q.includes('silo_business_today')) return [{ day: '2026-12-23' }];
     if (q.includes('NEEDS_bill')) return asked([need(2, 'Vendor 2 is not approved.'), need(3, 'Vendor 3 is not approved.'), need(4, 'Vendor 4 is not approved.')]);
     if (q.includes('NEEDS_po')) return asked([{ key: 'PO-9', headline: 'PO-9 has no arrival date.', detail: '', action: 'set_po_arrival', rank: 2 }]);
@@ -133,15 +156,16 @@ const RPC = {
     if (q.includes('CARD_bill')) return asked([1, 2, 3, 4, 5].map((n) => ({ key: B + n, name: 'INV-' + n, facts: [{ text: 'Vendor ' + n }] })));
     if (q.includes('CARD_po')) return asked(['PO-7', 'PO-70', 'PO-8', 'PO-9'].map((key) => ({ key, name: key, facts: [{ text: 'Harbor Mill' }] })));
     if (q.includes('BILLS')) { window.__READS__ = (window.__READS__ || 0) + 1; return [1, 2, 3, 4, 5].map((n) => ({ bill_id: B + n, vendor_name: 'Vendor ' + n, amount_due: 10 * n })); }
-    if (q.includes('POS')) return ['PO-7', 'PO-70', 'PO-8', 'PO-9'].map((po_name) => ({ po_name, units: 400 }));
+    if (q.includes('POS')) return [['PO-7', '2027-01-05'], ['PO-70', '2027-02-01'], ['PO-8', null], ['PO-9', null]].map(([po_name, expected_arrival_date]) => ({ po_name, units: 400, expected_arrival_date }));
     return [];
   },
   silo_business_timezone: () => 'America/Los_Angeles',
-  silo_operation_on_for_me: () => true,
+  silo_operation_on_for_me: (args) => !(window.__OFF__ || []).includes(args.p_capability),
   po_builder_can_write: () => true,
   beacon_approve_payment_request: () => ({ ok: true }),
   beacon_assign_bill: () => ({ saved: true }),
   beacon_assign_po: () => ({ saved: true }),
+  beacon_save_po_arrival: (args) => ({ id: args.p_po, expected_arrival_date: args.p_to }),
   silo_today_watch_start: () => 'ap.late.w1',
 };
 const mail = (snippet, sender, date, subject) => ({ messages: [{ id: 'm' + date, subject: subject || 'Re: your order', snippet, sender, date, viewUrl: 'https://mail.google.com/mail/#all/1' }] });
@@ -282,6 +306,77 @@ const searches = (page) => page.evaluate(() => window.__EDGE_CALLS__.filter((c) 
     R.has((await group(part, 'needs')).join(), 'Vendor 2 is not approved.', 'a read that failed hides nothing else');
     R.has((await group(part, 'waits')).join(), 'PO-7');
     await part.close();
+
+    const other = await open({ po_headers: [...TABLES().po_headers, { id: poId(9), company_entity_id: CO.id, po_name: 'Fall Tees', expected_arrival_date: null }] },
+      [mail('Fall Tees arrives Jan 19.', MIA, '2026-12-22T20:00:00Z', 'Re: PO-7')]);
+    await until(other, () => /replied/.test((document.querySelector('[data-group="needs"]') || {}).innerText || ''));
+    R.has((await group(other, 'needs'))[0], 'Harbor Mill replied about PO-7. / Fall Tees arrives Jan 19. [Set arrival date…', 'an order that is not on this board: no date is offered for PO-7');
+    await other.close();
+
+    T.silo_record_types[0].waiting_query = 'select MANY {{company}} any({{keys}})';
+    const many = await open({ silo_record_types: T.silo_record_types }, []);
+    R.eq(await many.$eval('[data-group="waits"]', (e) => e.previousElementSibling.innerText.replace(/\s+/g, ' ').trim()), 'SILO is following up 7', 'all of them are counted');
+    R.eq((await group(many, 'waits')).length, 6);
+    await many.click('.tc-onyou button:has-text("1 more")');
+    R.eq((await group(many, 'waits')).length, 7, 'and reachable');
+    await many.close();
+
+    R.test('9. named by its number', async () => {});
+    const rows = TABLES().po_headers;
+    const ask = await open({ po_headers: rows }, []);
+    const tell = async (t) => { await ask.fill('.tc-cmd input', t); await ask.press('.tc-cmd input', 'Enter'); await ask.waitForTimeout(350); };
+    const trying = () => ask.$eval('[data-what-if]', (e) => e.innerText).catch(() => '');
+    await tell('Push 7 po a week more');
+    R.has(await trying(), 'PO-7 Jan 5, 2027 → Jan 12, 2027');
+    await tell('push 7 a week');
+    R.has(await trying(), 'Jan 19, 2027', 'and again from where it is now');
+    await tell('push po 70 to Jan 7');
+    R.has(await trying(), 'PO-70 Feb 1, 2027 → Jan 7, 2027');
+    await ask.click('[data-what-if] button:has-text("Save 2 dates")');
+    await until(ask, () => /2 dates saved/.test((document.querySelector('[data-what-if]') || {}).innerText || ''));
+    const saves = JSON.stringify(await ask.evaluate(() => window.__QUERIES__.filter((q) => /po_arrival/.test(q.table) || (q.table === 'po_headers' && q._op === 'update'))));
+    R.ok('both reach the PO', saves.includes('2027-01-19') && saves.includes('2027-01-07'), saves);
+    R.eq(await ask.locator('[data-what-if] .tc-review-foot:not([hidden])').count(), 0, 'one press: the bar already said what it saves');
+    await ask.click('[data-what-if] button:has-text("Close")');
+    await tell('push 70 to Feb 20');
+    await ask.click('.dw[data-widget-id="T2"] .tc-row-open[data-record-key="PO-70"]');
+    await until(ask, () => /PO-70/.test((document.querySelector('.tc-row-detail .tc-rec') || {}).innerText || '') && /Arrival date/.test(document.querySelector('.tc-row-acts').innerText));
+    await ask.click('.tc-row-acts button:has-text("Arrival date…")');
+    R.eq(await ask.$eval('.tc-review input[type=date]', (e) => e.value), '2027-02-20', 'the form opens on the date that was pushed');
+    await ask.click('.tc-row-review .bcn-btn--primary');
+    await until(ask, () => /arrives Feb 20, 2027/.test((document.querySelector('.tc-row-detail') || {}).innerText || ''));
+    R.eq(await ask.locator('[data-what-if]').count(), 0, 'and once saved there is nothing left to save');
+    await tell('push 9 a week');
+    await ask.waitForSelector('.tc-review input[type=date]');
+    R.has(await ask.$eval('.tc-row-detail .tc-rec', (e) => e.innerText), 'PO-9');
+    R.has(await ask.$eval('#status', (e) => e.innerText), 'PO-9 has no date yet');
+    R.eq(await ask.$eval('.tc-review input[type=date]', (e) => e.value), '');
+    R.eq(await ask.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-chat').length), 0, 'none of it asked the model');
+    await ask.close();
+    R.test('10. a task and its reason', async () => {});
+    const tasks = await open({ launch_tasks: [['t1', 'PO-9 has no arrival date', 'PO-9'], ['t2', 'Another one', 'PO-8']].map(([id, task_title, po]) => ({ id, company_entity_id: CO.id, task_title, notes: 'Purchase order: ' + po, status: 'open', assigned_to_user_id: MATE })) }, []);
+    await tasks.click('.dw[data-widget-id="T2"] .tc-row-open[data-record-key="PO-9"]');
+    await tasks.waitForSelector('.tc-row-task');
+    R.eq(JSON.stringify(await tasks.$$eval('.tc-row-task', (e) => e.map((x) => x.innerText.replace(/\s+/g, ' ').trim()))), JSON.stringify(['Open task: PO-9 has no arrival date · Sam Reyes Mark it done']));
+    await tasks.click('.tc-row-acts button:has-text("Create a task…")');
+    await tasks.waitForSelector('.tc-review select');
+    R.eq(await tasks.$eval('.tc-review input:not([type=date])', (e) => e.value), 'PO-9 has no arrival date', 'it says why');
+    await shot(tasks, 'follow-task');
+    const finished = () => tasks.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'launch_tasks' && q._op === 'update'));
+    await tasks.evaluate(() => { window.__OFF__ = ['field_task_complete']; });
+    await tasks.click('.tc-row-task button');
+    await until(tasks, () => /turned off/.test(document.querySelector('#status').innerText));
+    R.eq((await finished()).length, 0);
+    await tasks.evaluate(() => { window.__OFF__ = []; });
+    await tasks.click('.tc-row-task button');
+    await until(tasks, () => /Task done: PO-9/.test(document.querySelector('.tc-row-task').innerText));
+    R.ok('done, and by whom', /"status":"done"/.test(JSON.stringify(await finished())) && JSON.stringify(await finished()).includes(USER), JSON.stringify(await finished()));
+    await tasks.close();
+    const twins = await open({ po_headers: rows }, [], { rpc: { ...RPC, chat_run_readonly_query: new Function('args', 'return (' + RPC.chat_run_readonly_query.toString().split("'PO-70'").join("'B-7'") + ')(args)') } });
+    await twins.fill('.tc-cmd input', 'push 7 a week'); await twins.press('.tc-cmd input', 'Enter');
+    await until(twins, () => window.__EDGE_CALLS__.some((c) => c.name === 'silo-chat'));
+    R.eq(await twins.locator('[data-what-if]').count(), 0, 'two with that number: nothing is guessed');
+    await twins.close();
 
     R.test('8. a phone and dark', async () => {});
     for (const [name, viewport, dark] of [['phone', { width: 390, height: 844 }, false], ['dark', { width: 1440, height: 900 }, true]]) {

@@ -75,6 +75,8 @@ const MUTATIONS = {
   dropsaves: [W, 'if (day !== l.day) stage(mark.type,', 'if (day !== l.day) void DATES.set_bill_due_date.save({ id: dot.dataset.key, due_date: l.day }, day); if (day !== l.day) stage(mark.type,'],
   // What is saved is compared with the tile, not with the record as it is.
   staletry: [W, 'l.now = l.D && await l.D.read(l.t.key);', 'l.now = { ...(await l.D.read(l.t.key)), due_date: l.t.from };'],
+  // A record that moved since is saved over, unseen.
+  savesmoved: [W, 'if (same) {', 'if (true) {'],
   // Drop it leaves the board drawn with the tried dates.
   dropkeeps: [W, 'tried.clear(); retry(); }', 'tried.clear(); paintTried(); }'],
   // Undo writes the same date again.
@@ -303,7 +305,7 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await page.click('.tc-review .bcn-btn--primary');
     await until(page, () => window.__QUERIES__.some((q) => q.table === 'launch_tasks' && q._op === 'insert'));
     const task = await page.evaluate(() => JSON.stringify(window.__QUERIES__.find((q) => q.table === 'launch_tasks' && q._op === 'insert')));
-    R.ok('it names the PO and the person', /Look into PO-7/.test(task) && task.includes(MATE), task);
+    R.ok('it names the PO and the person', /Look into PO-7/.test(task) && /Purchase order: PO-7/.test(task) && task.includes(MATE), task);
 
     R.test('6. a PO email goes through SILO\'s card', async () => {});
     await until(page, () => /Task created/.test((document.querySelector('.tc-row-detail') || {}).innerText || ''));
@@ -393,7 +395,7 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await tryer.focus('.tc-dot'); await tryer.keyboard.press('ArrowRight');
     await until(tryer, () => /Save 2 dates/.test(document.querySelector('[data-what-if]').innerText));
     R.eq(await tryer.evaluate(() => document.activeElement.className.includes('tc-dot')), true, 'the keyboard keeps its place');
-    await tryer.click('[data-what-if] button:has-text("Save 2 dates…")');
+    await tryer.click('[data-what-if] button:has-text("Save 2 dates")');
     await until(tryer, () => /Northline: Jan 5, 2027 → Dec 23, 2026/.test(document.querySelector('[data-what-if]').innerText));
     R.ok('Save shows each record as it is now, not as the tile had it', true);
     await tryer.click('[data-what-if] button:has-text("Cancel")');
@@ -408,13 +410,15 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await tryer.fill('.tc-review input[type=date]', '2027-01-20');
     await tryer.click('.tc-review button:has-text("Try it first")');
     await until(tryer, () => /INV-1/.test((document.querySelector('[data-what-if]') || {}).innerText || ''));
-    await tryer.click('[data-what-if] button:has-text("Save this date…")');
-    await until(tryer, () => /Jan 5, 2027 → Jan 20, 2027/.test(document.querySelector('[data-what-if]').innerText));
+    R.has(await tryer.$eval('[data-what-if]', (e) => e.innerText), 'Jan 5, 2027 → Jan 20, 2027');
     R.eq((await calls(tryer, 'rpc:beacon_set_bill_due_date')).length, 0);
     await shot(tryer, 'what-if-save');
-    await tryer.click('[data-what-if] .bcn-btn--primary');
+    await tryer.click('[data-what-if] button:has-text("Save this date")');
     await until(tryer, () => /1 date saved/.test(document.querySelector('[data-what-if]').innerText));
     R.eq(JSON.stringify(await calls(tryer, 'rpc:beacon_set_bill_due_date')), JSON.stringify([{ p_id: B1, p_reviewed_due: '2027-01-05', p_due: '2027-01-20' }]), 'against the record as it is now, not as the tile had it');
+    await tryer.click('[data-what-if] .tc-review-outcome button:has-text("Undo")');
+    await until(tryer, () => /Put back/.test(document.querySelector('[data-what-if]').innerText));
+    R.eq(JSON.stringify((await calls(tryer, 'rpc:beacon_set_bill_due_date'))[1]), JSON.stringify({ p_id: B1, p_reviewed_due: '2027-01-20', p_due: '2027-01-05' }), 'and Undo puts it back');
     await tryer.click('[data-what-if] button:has-text("Close")');
 
     await until(tryer, () => !!document.querySelector('.dw[data-widget-id="T1"] .tc-row-open'));
@@ -423,8 +427,8 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await tryer.fill('.tc-review input[type=date]', '2027-02-02');
     await tryer.click('.tc-review .bcn-btn--primary');
     await tryer.click('.tc-review-outcome button:has-text("Undo")');
-    await until(tryer, () => window.__QUERIES__.filter((q) => q.table === 'rpc:beacon_set_bill_due_date').length === 3);
-    R.eq(JSON.stringify((await calls(tryer, 'rpc:beacon_set_bill_due_date'))[2]), JSON.stringify({ p_id: B1, p_reviewed_due: '2027-02-02', p_due: '2027-01-05' }), 'Undo puts the old date back');
+    await until(tryer, () => window.__QUERIES__.filter((q) => q.table === 'rpc:beacon_set_bill_due_date').length === 4);
+    R.eq(JSON.stringify((await calls(tryer, 'rpc:beacon_set_bill_due_date'))[3]), JSON.stringify({ p_id: B1, p_reviewed_due: '2027-02-02', p_due: '2027-01-05' }), 'Undo puts the old date back');
     R.eq(errors.length, 0, 'no page errors: ' + errors.join(' | '));
     await tryer.close();
 

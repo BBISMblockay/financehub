@@ -1273,6 +1273,7 @@ table.bcn-table.sb-list-table th { text-align: left; }
 .tc-onyou-list + .tc-onyou-title, .tc-onyou-more + .tc-onyou-title { margin-top: 14px; }
 .tc-onyou-list[data-group="done"] b { font-weight: 500; }
 .tc-row-with { margin: 0; color: var(--bcn-ink-2); }
+.tc-row-task { display: flex; flex-wrap: wrap; gap: 4px 8px; align-items: center; }
 .tc-tried { position: sticky; top: 0; z-index: 6; display: flex; flex-flow: row wrap; gap: 8px 16px; align-items: center; justify-content: space-between; padding: 10px 16px; margin: 12px 0 0; border-color: var(--bcn-warn); }
 .tc-tried .tc-review { flex: 1 1 100%; margin: 0; box-shadow: none; }
 .tc-tried-words { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: 13px; min-width: 0; }
