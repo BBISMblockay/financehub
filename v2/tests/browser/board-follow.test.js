@@ -66,7 +66,7 @@ const MUTATIONS = {
   // The answer, and the same thing asked for under it.
   twice: [W, '(x.back || x.action === text(w.reply.action))', 'x.back'],
   // The review does not say what the vendor wrote.
-  noquote: [W, "    if (quote) {\n", '    if (false) {\n'],
+  noquote: [W, "    if (quote && quote.words) {\n", '    if (false) {\n'],
   // The old date stands after the vendor's answer.
   anyone: [W, "(p) => fn !== 'beacon_assign_po' || p.admin || p.id === record.created_by", '() => true'],
   // Taking it back leaves it with whoever has it.

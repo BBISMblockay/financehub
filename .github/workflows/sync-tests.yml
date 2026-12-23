@@ -392,6 +392,10 @@ on:
       - 'scripts/tests/silo-today-watch-all-database.test.mjs'
       - 'scripts/tests/silo-today-background-database.test.mjs'
       - 'supabase/migrations/20261217040000_silo_today_background.sql'
+      - 'scripts/tests/silo-findings-database.test.mjs'
+      - 'supabase/migrations/20261224010000_silo_findings.sql'
+      - 'supabase/migrations/20261224010100_bills_due_names_bills.sql'
+      - 'supabase/verify_v2_schema.d/silo_findings.sql'
       - 'scripts/tests/silo-builds-database.test.mjs'
       - 'supabase/migrations/20261222030000_silo_builds.sql'
       - 'supabase/verify_v2_schema.d/silo_builds.sql'
@@ -4413,6 +4417,29 @@ jobs:
             fi
             echo "$m failed the suite, as it must"
           done
+
+      # What SILO finds by itself (20261224010000): each check runs as the
+      # person it is for, one item per issue follows them until a read made
+      # after it was dealt with says so, and nobody else can touch it.
+      - name: Execute findings regressions
+        run: |
+          set -u
+          node --test scripts/tests/silo-findings-database.test.mjs
+          names="$(node scripts/tests/silo-findings-database.test.mjs --list)"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the findings suite"; exit 1; fi
+          one() {
+            out="$(SILO_FINDINGS_MUTATION="$1" node --test scripts/tests/silo-findings-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $1 did not fail the findings suite -- the guard it removes is untested"; return 1
+            fi
+            if printf '%s' "$out" | grep -q 'could not find its target'; then
+              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; return 1
+            fi
+            echo "$1 failed the suite, as it must"
+          }
+          export -f one
+          printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
 
       # Today, working while you're away: a background read runs as the
       # person, under their grant, through a declared tool, and stops the

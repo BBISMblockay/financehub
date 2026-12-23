@@ -527,6 +527,26 @@ test('V  passed by bigger ones is not over', async () => {
   assert.equal((await items()).filter((x) => /^stock\|Big/.test(x.issue_key)).length, 5, 'and only the biggest few start one');
 });
 
+test('X  the bills story names the bills themselves, ones awaiting a decision first, and its sums do not move', async () => {
+  const shipped = (await sqlFile('migrations/20261213090000_silo_today_canvas.sql')).match(/\('money\.bills_due'[^$]*\$q\$([\s\S]*?)\$q\$/)[1];
+  await own("delete from public.payment_requests");
+  await own("delete from public.silo_today_checks where check_key = 'money.bills_due'");
+  await own("insert into public.silo_today_checks (check_key, area_key, title, query) values ('money.bills_due', 'ap', 'Bills falling due', $1)", [shipped]);
+  await own(`insert into public.payment_requests (id, company_entity_id, vendor_name, amount_due, due_date, completed, workflow_status) values
+    ($1, $5, 'Settled soonest', 5000, '2026-12-24', false, 'approved'), ($2, $5, 'Later', 100, '2026-12-30', false, 'new'), ($3, $5, 'Sooner', 50, '2026-12-28', false, 'needs_info'), ($4, $6, 'Theirs', 9, '2026-12-24', false, 'new')`,
+  [po(911), po(912), po(913), po(914), A, B]);
+  const read = async () => { await asOwner(); return all((await one("select query from public.silo_today_checks where check_key = 'money.bills_due'")).query.replaceAll('{{company}}', `'${A}'::uuid`)); };
+  const before = await read();
+  const step = await sqlFile('migrations/20261224010100_bills_due_names_bills.sql');
+  await db.exec(step); await db.exec(step);
+  const after = await read();
+  const strip = (rows) => rows.map(({ records, as_of, ...r }) => r);
+  assert.deepEqual(strip(after), strip(before));
+  assert.deepEqual(after[0].records.map((r) => [r.type, r.key]), [['bill', po(913)], ['bill', po(912)], ['vendor', 'Settled soonest'], ['vendor', 'Later']]);
+  await own("update public.silo_today_checks set query = replace(query, 'named as (', 'other as (') where check_key = 'money.bills_due'");
+  assert.match(await refused(step), /unexpected shape/, 'a query someone changed is not half rewritten');
+});
+
 test('W  verify fragment reads OK', async () => {
   await asOwner();
   const v = (await sqlFile('verify_v2_schema.d/silo_findings.sql')).replace(/^\s*--.*$/gm, '').trim().replace(/;$/, '');

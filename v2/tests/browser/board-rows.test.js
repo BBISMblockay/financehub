@@ -95,7 +95,7 @@ const MUTATIONS = {
   // Approve in words approves.
   wordsapprove: [W, '  function openOn(at, action, person, hint) {', "  function openOn(at, action, person, hint) {\n    if (action === 'approve_payment_request') void rpc('beacon_approve_payment_request', {});"],
   // A tile opened full screen cannot open its rows.
-  fullscreen: [W, 'seen.get(id)[2];', "o.root.querySelector('.dw[data-widget-id=\"' + CSS.escape(id) + '\"] [data-role=\"body\"]');"],
+  fullscreen: [W, 'seen.get(id)?.[2];', "o.root.querySelector('.dw[data-widget-id=\"' + CSS.escape(id) + '\"] [data-role=\"body\"]');"],
   // Full screen, the tile is never read again.
   fsstale: ['/dashboard-renderer.js', ' || lifted.get(el);', ';'],
   // A build's rows are words only.
