@@ -365,6 +365,10 @@ on:
       - 'scripts/tests/work-on-board-rows-database.test.mjs'
       - 'supabase/migrations/20261223020000_work_on_board_rows.sql'
       - 'supabase/verify_v2_schema.d/work_on_board_rows.sql'
+      # What SILO follows up after it (board-follow-through-database.test.mjs).
+      - 'scripts/tests/board-follow-through-database.test.mjs'
+      - 'supabase/migrations/20261223080000_follow_through_on_boards.sql'
+      - 'supabase/verify_v2_schema.d/follow_through_on_boards.sql'
       - 'scripts/tests/silo-today-events-database.test.mjs'
       - 'supabase/migrations/*silo_today_*.sql'
       - 'supabase/verify_v2_schema.d/silo_today_*.sql'
@@ -4243,6 +4247,27 @@ jobs:
           if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
           for m in $names; do
             out="$(BOARD_ROWS_DB_MUTATION="$m" node --test scripts/tests/work-on-board-rows-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
+              exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'could not find its target'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"
+              exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+
+      # What SILO is waiting on is read from the records, never stored; a PO goes
+      # only to someone who can open it, against what the person saw.
+      - name: Execute board follow-through regressions
+        run: |
+          node --test scripts/tests/board-follow-through-database.test.mjs
+          names="$(node -e "const s=require('fs').readFileSync('scripts/tests/board-follow-through-database.test.mjs','utf8');const b=s.split('const MUTS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
+          echo "mutations: $names"
+          if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
+          for m in $names; do
+            out="$(BOARD_FOLLOW_DB_MUTATION="$m" node --test scripts/tests/board-follow-through-database.test.mjs 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

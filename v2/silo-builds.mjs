@@ -184,14 +184,14 @@ async function readSql(o, sql) {
   const r = await o.readOnly(sql);
   return C.requireRowArray(r);
 }
-async function readApp(o, source) {
+export async function readApp(o, source) {
   const s = await o.db.auth.getSession();
   const token = s && s.data && s.data.session && s.data.session.access_token;
   if (!token) throw new Error('Your sign-in has expired. Reload the page.');
   const res = await fetch(o.functionsUrl + '/silo-action-run', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', apikey: o.anonKey || '', Authorization: 'Bearer ' + token },
-    body: JSON.stringify({ mode: 'call', connection: source.connection, tool: source.tool, arguments: source.arguments || {} }),
+    body: JSON.stringify({ mode: 'call', connection: source.connection, connection_id: source.connection_id, tool: source.tool, arguments: source.arguments || {} }),
   });
   const read = await res.json().catch(() => ({}));
   if (!res.ok || read.ok === false) throw new Error(read.error || (source.connection + ' could not be read.'));
@@ -841,5 +841,5 @@ export async function load(o, id) {
 }
 
 if (typeof window !== 'undefined') {
-  window.SiloBuilds = Object.freeze({ normalise, fromTiles, fromAnswer, liveDates, applyRevision, contextOf, rowOf, refresh, mount, list, load, core: C });
+  window.SiloBuilds = Object.freeze({ normalise, fromTiles, fromAnswer, liveDates, applyRevision, contextOf, rowOf, refresh, readApp, mount, list, load, core: C });
 }
