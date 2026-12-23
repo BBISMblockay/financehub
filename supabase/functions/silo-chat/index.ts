@@ -202,6 +202,7 @@ import { NEXT_STEPS_RULE, takeNextSteps } from './next-chips-lib.mjs';
 import { argumentNoun, cleanChoice, fitToAllowed } from './choice-lib.mjs';
 import { rewriteSlowShapes, timeoutHint } from './query-shape-lib.mjs';
 import { withKeepAlive } from './keepalive-lib.mjs';
+import { createSourceLedger, labelMap, OTHER_SOURCE } from './source-ledger.mjs';
 import { addUsage, createCreditMeter, estimateInputTokens, usageFromResponse } from './ai-credit-lib.mjs';
 import {
   BUSY_STATUSES,
@@ -1116,6 +1117,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
   let creditFailOutcome: 'failed' | 'timed_out' = 'failed';
   let history: { role: string; content: string; action_id?: string; imageUrls?: string[]; conceptId?: string }[] = [];
   let queriesRun: string[] = [];
+  // Ends the live list of sources (silo_chat_progress), whatever the exit.
+  let endProgress: (() => Promise<void>) | null = null;
   // What the request had done when a provider refusal ended it: rounds used and
   // the diagnostics (per-call usage, retries, query outcomes) gathered so far.
   // Set once the loop's state exists, read by the outer catch -- without it a
@@ -1881,6 +1884,10 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // decide WHAT THE CACHED INDEX CARRIES -- never what may be queried, which
     // stays RLS's job. A failed read yields no rows and therefore the complete
     // index, which is what every workspace had before this existed.
+    // What a person calls each source. Its own read, so a workspace database
+    // without the column still answers, with "other SILO records".
+    const { data: labelRows } = await callerClient
+      .from('silo_chat_schema_catalog').select('relname, label').eq('is_hidden', false);
     const { data: relationUseRows } = await callerClient
       .from('silo_chat_relation_use')
       .select('relname')
@@ -2372,6 +2379,25 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // Per-query outcomes, for the audit row. Never result rows -- see
     // buildDiagnostics.
     const queryLog: Array<Record<string, unknown>> = [];
+    // What this answer really read. Shown live to a page that waits for a
+    // deferred answer, and sent with the answer.
+    const sourceLabels = labelMap(labelRows);
+    const progressClient = callerClient;
+    const progressCompany = COMPANY_AT_START.get(req) ?? null;
+    const showsProgress = body?.async === true && body?.surface === 'beacon' && Boolean(requestId && progressCompany);
+    const ledger = createSourceLedger({
+      publish: showsProgress
+        ? async (sources: unknown[]) => await progressClient.from('silo_chat_progress').upsert({
+          request_id: requestId, company_entity_id: progressCompany, sources, updated_at: new Date().toISOString(),
+        }, { onConflict: 'request_id' })
+        : null,
+    });
+    if (showsProgress) {
+      endProgress = async () => {
+        await ledger.close();
+        await progressClient.from('silo_chat_progress').delete().eq('request_id', requestId);
+      };
+    }
     // Which SILO reports this answer drew on, for the reply and the page.
     // One entry per distinct report AND parameter set (an August-vs-September
     // comparison runs the same report twice and both feed the answer), and
@@ -2658,6 +2684,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         // The SILO reports the answer ran, so the page can say where the
         // figures came from. Absent when none were used.
         ...(siloReportsUsed.length ? { silo_reports_used: siloReportsUsed } : {}),
+        // Every source a read was sent to, and what came of it.
+        ...(ledger.list().length ? { sources_checked: ledger.list() } : {}),
         // Customer-priced, settled cost of THIS answer (or why there is none).
         ai_credit: aiCredit,
         // Only when something was flagged. A consumer that wants to render the
@@ -2718,9 +2746,11 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       queriesRun.push(executed);
       const resultId = `R${queriesRun.length}`;
       const startedQueryAt = Date.now();
+      const settleSource = ledger.start(relationsInStatement(query).map((rel) => sourceLabels.get(rel) ?? OTHER_SOURCE));
       try {
         const { data: rows, error } = await queryClient.rpc('chat_run_readonly_query', { query: executed });
         if (error) throw new Error(error.message);
+        settleSource({ ok: true, rows: Array.isArray(rows) ? rows.length : (rows == null ? 0 : 1) });
         // The rows no longer travel alone. What they are -- and are not --
         // restricted to is derived here and returned WITH them, because by
         // the time the answer is written the model is looking at a dozen
@@ -2754,6 +2784,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         });
         return { ok: true, resultId, content };
       } catch (err) {
+        settleSource({ ok: false });
         const rawMessage = String((err as Error)?.message || err);
         const content = `Error: ${annotateColumnError(rawMessage, query, catalogIndex)}`;
         if (/statement timeout/i.test(content)) sawTimeout = true;
@@ -3373,6 +3404,11 @@ Deno.serve(withKeepAlive(async (req: Request) => {
             }
             whatIfReadCount += 1;
           }
+          // Named only as the connection this workspace really has: a name the
+          // model made up is not a source.
+          const connectedName = ((connectionRows ?? []) as Array<{ label?: string }>)
+            .map((row) => String(row.label ?? '')).find((name) => name && name.toLowerCase() === label.toLowerCase());
+          const settleConnected = ledger.start([gmailReadIntent ? 'Gmail' : whatIfSource?.label ?? connectedName ?? 'Connected app']);
           try {
             const callRes = await fetch(`${SUPABASE_URL}/functions/v1/silo-action-run`, {
               method: 'POST',
@@ -3386,6 +3422,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
                 : gmailCallBody ?? { mode: 'call', connection: label, tool: toolName, arguments: args }),
             });
             const read = await callRes.json().catch(() => ({}));
+            settleConnected({ ok: callRes.ok && read?.ok !== false });
             if (!callRes.ok || read?.ok === false) {
               // Relay the real reason rather than retrying: a refusal here is
               // an allowlist, a sign-in or the server itself, and none of
@@ -3450,6 +3487,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               });
             }
           } catch (err) {
+            settleConnected({ ok: false });
             resultContent = `Error: the connected system could not be reached -- ${String((err as Error)?.message || err)}`;
             connectedReads.failed += 1;
             lastToolFailure = { tool: toolName, error: String((err as Error)?.message || err) };
@@ -3804,6 +3842,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           if (!spend.ok) {
             resultContent = `Error: ${spend.reason}`;
           } else {
+            const settlePage = ledger.start(['Store page']);
             try {
               // The CALLER'S JWT is forwarded, not a service-role key and not
               // an assertion by this function about who is asking. page-inspect
@@ -3821,6 +3860,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
                 body: JSON.stringify({ url: target }),
               });
               const ins = await insRes.json().catch(() => ({}));
+              settlePage({ ok: insRes.ok && ins?.ok !== false });
               if (!insRes.ok || ins?.ok === false) {
                 // Surface the real reason. no_allowlisted_hosts and
                 // host_not_allowed are both legitimate refusals the model
@@ -3864,6 +3904,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
                 });
               }
             } catch (err) {
+              settlePage({ ok: false });
               resultContent = `Error: could not reach the page inspector -- ${String((err as Error)?.message || err)}`;
             }
           }
@@ -4438,6 +4479,7 @@ Then stop. Do not fill the shape of the question with the piece you did not get 
     }
     return reply({ error: errorMessage, retryable: true }, 500);
   } finally {
+    if (endProgress) await endProgress().catch(() => { /* a leftover row shows nothing once the answer is in */ });
     // Every exit that did not deliver an answer: free to the customer. A
     // no-op when finishWithAnswer already settled, or when nothing was opened.
     // Errors here must not replace the response being returned.

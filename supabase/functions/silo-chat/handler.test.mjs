@@ -1215,6 +1215,29 @@ await test('a slow request asking for deferred delivery gets 202, then its answe
   }
 });
 
+// The list of sources is the reads themselves: what was sent, and what came of
+// it. The page gets it live from its own row, and again with the answer.
+await test('each source is named as it is really read, live for a page that waits, and again with the answer', async () => {
+  const RID = '88888888-8888-4888-8888-888888888888';
+  const labelled = CATALOG_FIXTURE.map((r) => (r.relname === 'marketing_kpis_daily' ? { ...r, label: 'Ad spend' } : r));
+  installModel([sqlRound("select 1 from marketing_kpis_daily m join sales_by_day s on true where m.day_date = '2026-09-01'"), say('done')]);
+  const { json, client } = await ask({ ...BASIC, request_id: RID, async: true, surface: 'beacon' }, { catalog: labelled, rpcResults: [{ a: 1 }] });
+  eq(json.sources_checked.map((s) => [s.label, s.state]), [['Ad spend', 'read'], ['Other SILO records', 'read']], 'with the answer');
+  assert(!JSON.stringify(json.sources_checked).includes('sales_by_day'), 'a table name reached the page');
+  const live = client.__state.upserts.filter((u) => u.table === 'silo_chat_progress').map((u) => u.payload);
+  assert(live.length >= 1, 'nothing was written while it read');
+  eq(live[0].sources.map((s) => s.state), ['checking', 'checking'], 'first it is being checked');
+  assert(live.every((p) => p.request_id === RID && p.company_entity_id === COMPANY_A), 'filed under this request, in the company it was asked in');
+});
+await test('a source that could not be read says so, and no source is named when none was read', async () => {
+  installModel([sqlRound('select nope from sales_by_day'), say('done')]);
+  eq((await ask(BASIC, { rpcError: { message: 'column "nope" does not exist' } })).json.sources_checked.map((s) => s.state), ['unavailable'], 'state');
+  installModel([say('Hello.')]);
+  const quiet = await ask(BASIC);
+  assert(!('sources_checked' in quiet.json), 'a source was claimed');
+  eq(quiet.client.__state.upserts.filter((u) => u.table === 'silo_chat_progress').length, 0, 'and a page that is not waiting costs no write');
+});
+
 await test('a statement needing no rewrite runs verbatim and logs no rewrite', async () => {
   const sql = "select sum(total_net_sales) from sales_by_day where day_date between '2026-09-01' and '2026-09-27'";
   installModel([sqlRound(sql), say('done')]);

@@ -710,6 +710,8 @@ on:
       - 'v2/ad-studio.html'
       - 'supabase/migrations/*silo_chat_responses*.sql'
       - 'scripts/tests/silo-chat-responses-database.test.mjs'
+      - 'supabase/migrations/*silo_chat_live_sources*.sql'
+      - 'scripts/tests/silo-chat-progress-database.test.mjs'
       - 'v2/seo-keywords.html'
       - 'v2/seo-keywords.js'
       # SEO suite: one sidebar row, three tabs (seo-suite.test.mjs).
@@ -2585,6 +2587,11 @@ jobs:
       - name: Execute Ask SILO deferred-reply database regressions
         run: node scripts/tests/silo-chat-responses-database.test.mjs
 
+      # The live list of sources (20261223233000): the asker's own row only.
+      # Mutations: SILO_PROGRESS_DB_MUTATION=exec-reads | any-writer | no-company | unbounded | shown | no-labels
+      - name: Execute Ask SILO live-sources database regressions
+        run: node scripts/tests/silo-chat-progress-database.test.mjs
+
       # Shopify-initiated install of the public app (20261007120000): both
       # handlers executed with fakes, then the claim function against Postgres.
       - name: Shopify install from the App Store (handlers)
@@ -3184,6 +3191,14 @@ jobs:
               exit 1
             fi
             echo "$m failed the suite, as it must"
+          done
+      - name: The live-sources guards, removed, must break it
+        run: |
+          set -u
+          for m in exec-reads any-writer no-company unbounded shown no-labels; do
+            out="$(SILO_PROGRESS_DB_MUTATION="$m" node scripts/tests/silo-chat-progress-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then echo "::error::mutation $m did not fail the suite"; exit 1; fi
+            if printf '%s' "$out" | grep -q 'pattern missing'; then echo "::error::mutation $m is stale"; exit 1; fi
           done
       - name: The Shopify install guards, removed, must break it
         run: |

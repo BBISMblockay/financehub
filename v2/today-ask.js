@@ -52,6 +52,20 @@
     }).filter(Boolean).join('\n\n') || text;
   }
 
+  /* The sources an answer read (silo-chat source-ledger.mjs), live or final.
+   * Only what the server recorded, and only the states it knows. */
+  var SOURCE_STATES = { checking: 1, read: 1, partial: 1, unavailable: 1 };
+  function sourcesOf(raw) {
+    var seen = {};
+    return (Array.isArray(raw) ? raw : []).slice(0, 40).filter(function (x) {
+      if (!x || typeof x.label !== 'string' || !x.label.trim() || SOURCE_STATES[x.state] !== 1 || seen['$' + x.label]) return false;
+      return (seen['$' + x.label] = true);
+    }).map(function (x) {
+      return { label: x.label.trim().slice(0, 80), state: x.state, empty: x.empty === true,
+        at: typeof x.read_at === 'string' && !isNaN(Date.parse(x.read_at)) ? x.read_at : null };
+    });
+  }
+
   /* What the server said, in the one shape the page draws. A failure keeps
    * the server's own words: they say whether asking again can work. */
   function normalise(status, data) {
@@ -78,6 +92,8 @@
       trackerDraft: ok && typeof data.canvas_tracker_draft?.title === 'string' ? data.canvas_tracker_draft : null,
       choice: ok ? choiceOf(data.choice) : null,
       reports: ok && Array.isArray(data.silo_reports_used) ? data.silo_reports_used.slice(0, 16) : [],
+      // null: an answer from before the server kept the list.
+      checked: ok && Array.isArray(data.sources_checked) ? sourcesOf(data.sources_checked) : null,
       sources: ok && Array.isArray(data.sources) ? data.sources.slice(0, 16) : [],
       actions: ok && Array.isArray(data.proposed_actions) ? data.proposed_actions.filter(function (a) { return a && a.id; }) : [],
       error: ok ? null : String(data.error || ('SILO answered ' + status)),
@@ -144,7 +160,28 @@
 
   /* Ask, exactly as Ask SILO asks. history is [{role, content}] of this
    * Today conversation; the new question is appended here. */
+  /* While SILO reads, its own row says which sources it has asked for
+   * (silo_chat_progress, the asker's only). Collected beside the answer: a
+   * read that fails or finds nothing changes nothing on the page. */
+  async function follow(o, requestId, done) {
+    var shown = '';
+    while (!done() && !(o.cancelled && o.cancelled())) {
+      await sleep(o.progressEvery || 1500);
+      if (done()) return;
+      var got;
+      try { got = await o.db.from('silo_chat_progress').select('sources').eq('request_id', requestId).maybeSingle(); } catch (e) { return; }
+      if (!got || got.error) return;
+      var list = got.data ? sourcesOf(got.data.sources) : [], key = JSON.stringify(list);
+      if (list.length && key !== shown && !done() && !(o.cancelled && o.cancelled())) { shown = key; o.onProgress(list); }
+    }
+  }
+
   async function send(o) {
+    var finished = false, end = function (x) { finished = true; return x; };
+    try { return end(await ask(o, function (id) { if (o.onProgress) void follow(o, id, function () { return finished; }); })); }
+    finally { finished = true; }
+  }
+  async function ask(o, started) {
     var s = await o.db.auth.getSession();
     var token = s && s.data && s.data.session && s.data.session.access_token;
     if (!token) return normalise(401, { error: 'Your sign-in has expired. Reload the page, then ask again.', retryable: false });
@@ -158,6 +195,7 @@
     try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null; } catch (e) { tz = null; }
     var askedAt = Date.now();
     var res, data;
+    started(requestId);
     try {
       res = await fetch(o.functionsUrl + '/silo-chat', {
         method: 'POST',
