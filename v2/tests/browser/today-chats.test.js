@@ -133,9 +133,9 @@ const press = (page, sel) => page.evaluate((s) => document.querySelector(s).disp
 
     R.test('a past chat opens whole: its board drawn again, no approval offered from history', async () => {});
     await press(page, `[data-chat="${OLD}"]`);
-    await until(page, () => !!document.querySelector('[data-ask="done"] [data-canvas-tiles] [data-tile="table"] tbody tr'));
+    await until(page, () => !!document.querySelector('[data-ask="done"] [data-build-figures] [data-reader-kind="table"] tbody tr'));
     R.ok('the question it was asked', (await page.textContent('[data-ask="done"]')).includes('show me open purchase orders'));
-    R.ok('the board, read again', (await page.textContent('[data-canvas-tiles]')).includes('BANK-PO-104'));
+    R.ok('the board, read again', (await page.textContent('[data-build-figures]')).includes('BANK-PO-104'));
     R.ok('no approval offered again', !(await page.textContent('[data-ask="done"]')).includes('Mark BANK-PO-104 sent'));
     if (process.env.TODAY_CHATS_SHOTS) { await page.waitForTimeout(300); await page.screenshot({ path: require('path').join(process.env.TODAY_CHATS_SHOTS, 'chats-2.png') }); }
     R.ok('it is the current chat', await page.$eval(`[data-chat="${OLD}"]`, (e) => e.getAttribute('aria-current') === 'true'));

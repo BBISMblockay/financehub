@@ -55,6 +55,7 @@ SILO is an internal operations platform for Baseballism (a baseball-themed brand
 │   ├── dashboards.html        ← List / create dashboards
 │   ├── dashboard.html         ← The canvas (?id=<uuid>, &edit=1 to edit)
 │   ├── dashboard.css
+│   ├── js/dashboard-page.js   ← What dashboard.html does. Also started on SILO's canvas by v2/silo-boards.mjs
 │   ├── js/chart-adapter.js    ← The only file that talks to ECharts
 │   ├── js/metrics.js          ← How a column COMBINES (ratios pooled, never averaged) and what a change means
 │   ├── js/filter-bar.js       ← The dashboard's filter controls; built once, updated in place

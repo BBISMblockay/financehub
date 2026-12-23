@@ -68,6 +68,12 @@ function chromiumPath() {
   return undefined;
 }
 
+function vendored(rel) {
+  const file = path.join(__dirname, '..', 'node_modules', rel);
+  if (!fs.existsSync(file)) throw new Error(`missing ${rel}: run npm install in v2/tests`);
+  return file;
+}
+
 function requirePlaywright() {
   try {
     return require('playwright');
@@ -819,6 +825,17 @@ async function startSuite(options = {}) {
   await context.route('https://cdn.tailwindcss.com', (route) =>
     route.fulfill({ contentType: 'text/javascript', body: 'window.tailwind={config:{}};' }));
 
+
+  // A board on the canvas draws with the dashboard page's own libraries
+  // (v2/silo-boards.mjs), so they are the real ones, at the versions
+  // v3/dashboard.html pins.
+  const library = (pattern, rel, contentType) => context.route(pattern, (route) =>
+    route.fulfill({ contentType, body: fs.readFileSync(vendored(rel)) }));
+  await library('**/cdn.jsdelivr.net/**/echarts**', 'echarts/dist/echarts.min.js', 'text/javascript');
+  await library('**/cdn.jsdelivr.net/**/gridstack-all.js', 'gridstack/dist/gridstack-all.js', 'text/javascript');
+  await library('**/cdn.jsdelivr.net/**/gridstack.min.css', 'gridstack/dist/gridstack.min.css', 'text/css');
+  await library('**/cdn.jsdelivr.net/**/marked**', 'marked/lib/marked.umd.js', 'text/javascript');
+  await library('**/cdn.jsdelivr.net/**/purify.min.js', 'dompurify/dist/purify.min.js', 'text/javascript');
 
   /**
    * Open a page with a table -> rows fixture map.

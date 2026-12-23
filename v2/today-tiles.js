@@ -123,6 +123,23 @@
     return out.slice(0, 4);
   }
 
+  /* The columns those derived totals add up, for a board whose tiles work
+   * their own figures out: { title, col, from: 'chart' | 'table' }. */
+  function totals(main, tableX) {
+    var out = [];
+    var ser = main && main.rows && main.rows.length ? series(main.rows, main.tile) : null;
+    if (ser && additive(ser.value)) out.push({ title: cap('total ' + A().words(ser.value)), col: ser.value, from: 'chart' });
+    if (tableX && tableX.rows && tableX.rows.length > 1) {
+      cols(tableX.rows).forEach(function (c) {
+        if (out.length >= 4 || !additive(c)) return;
+        if (!tableX.rows.some(function (r) { return A().num(r[c]) !== null; }) || out.some(function (k) { return k.col === c; })) return;
+        if (tableX.rows.some(function (r) { return r[c] != null && A().num(r[c]) === null; })) return;
+        out.push({ title: cap('total ' + A().words(c)), col: c, from: 'table' });
+      });
+    }
+    return out;
+  }
+
   /* How a figure reads. format is the tile's own word; without one the
    * column's name decides, as the rest of Today does. */
   function show(v, col, format) {
@@ -429,5 +446,5 @@
     return {};
   }
 
-  global.SiloTodayTiles = { display: display, heading: heading, sideways: sideways, topN: topN, derivedKpis: derivedKpis, against: against, period: period, draw: draw, kpi: kpi, series: series, axis: axis, show: show, widgetLayout: widgetLayout, widgetConfig: widgetConfig, visualType: function (k) { return VISUAL[k] || 'table'; } };
+  global.SiloTodayTiles = { display: display, heading: heading, sideways: sideways, topN: topN, derivedKpis: derivedKpis, totals: totals, against: against, period: period, draw: draw, kpi: kpi, series: series, axis: axis, show: show, widgetLayout: widgetLayout, widgetConfig: widgetConfig, visualType: function (k) { return VISUAL[k] || 'table'; } };
 })(typeof window !== 'undefined' ? window : globalThis);

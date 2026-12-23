@@ -42,6 +42,8 @@ const MUTATIONS = {
   noprior: ['/today-canvas.js', "    if (S.preview && a.prior && a.prior.phase === 'done') {", "    if (false) {"],
   // The Workflows icon has no size again.
   blankflows: ['/today-canvas.css', ".tc-preview-beacon .tc-workflows-ico { width: 20px; height: 20px; }", ".tc-preview-beacon .tc-workflows-ico { width: 0; height: 0; }"],
+  // The tiles lose their heights when the build redraws around them.
+  lostheights: ['/dashboard-renderer.js', "        styleInHead: true,\n", ""],
   // Tiles trusted as sent, without checking they ran in this answer.
   trusttiles: ['/today-ask.js', "      if (!Number.isInteger(i) || good.indexOf(i) < 0 || queries[i] !== t.sql || isDiagnostic(t.sql)) return;", "      if (typeof t.sql !== 'string') return;"],
   // A chart axis that starts at the smallest value, not zero.
@@ -160,30 +162,34 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
     const page = await suite.open('/v2/today.html?canvas=beacon', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC,
       edge: { 'silo-chat': { body: DASH_ANSWER } } });
     await askIt(page, 'make me a dashboard: sales trend, MER, late POs');
-    await until(page, () => !!document.querySelector('[data-ask="done"] [data-canvas-tiles] [data-tile="bars"] rect'));
+    await until(page, () => !!document.querySelector('[data-ask="done"] [data-build-figures] canvas'));
 
     if (process.env.TODAY_DASHBOARD_SHOTS) { await page.waitForTimeout(400); await page.screenshot({ path: require('path').join(process.env.TODAY_DASHBOARD_SHOTS, 'dashboard.png') }); }
     R.test('a dashboard answer is drawn as a build: KPI row, chart, table', async () => {});
     R.eq(await text(page, '[data-ask] [data-build-title]'), 'Business this week', 'the build names itself');
-    const kinds = await page.$$eval('[data-canvas-tiles] [data-tile]', (es) => es.map((e) => e.getAttribute('data-tile')));
-    R.eq(JSON.stringify(kinds), JSON.stringify(['kpi', 'kpi', 'kpi', 'bars', 'table']), 'KPIs, then the chart, then the table');
+    const kinds = await page.$$eval('[data-build-figures] [data-reader-kind]', (es) => es.map((e) => e.getAttribute('data-reader-kind')));
+    R.eq(JSON.stringify(kinds), JSON.stringify(['kpi', 'kpi', 'kpi', 'bar', 'table']), 'KPIs, then the chart, then the table');
     R.eq(JSON.stringify(await page.$$eval('[data-build-next]', (es) => es.map((e) => e.textContent.trim()))), JSON.stringify(['Chase late POs', 'Add margin']),
       'what to do from the board follows it');
     R.ok('the board\'s words never explain its buttons', !/button/i.test(await text(page, '[data-ask] .tc-beacon-answer')));
-    R.ok('the KPIs share one row', await page.$$eval('[data-tile="kpi"]', (es) => new Set(es.map((e) => Math.round(e.getBoundingClientRect().top))).size === 1));
+    R.ok('the KPIs share one row', await page.$$eval('[data-reader-kind="kpi"]', (es) => new Set(es.map((e) => Math.round(e.getBoundingClientRect().top))).size === 1));
     R.ok('the board runs full width under what stands out (signed-off mockup 2026-12-21)', await page.evaluate(() => {
       const words = document.querySelector('[data-ask] .tc-beacon-answer').getBoundingClientRect();
-      const tiles = document.querySelector('[data-canvas-tiles]').getBoundingClientRect();
+      const tiles = document.querySelector('[data-build-figures]').getBoundingClientRect();
       return tiles.top >= words.bottom - 1 && tiles.width >= words.width - 1;
     }));
     R.ok('nothing is wider than its sheet', await page.evaluate(() => {
       const sheet = document.querySelector('[data-ask] [data-silo-build]').getBoundingClientRect();
-      return [...document.querySelectorAll('[data-canvas-tiles] [data-tile]')].every((e) => e.getBoundingClientRect().right <= sheet.right + 1);
+      return [...document.querySelectorAll('[data-build-figures] .dw')].every((e) => e.getBoundingClientRect().right <= sheet.right + 1);
     }));
 
     await page.setViewportSize({ width: 390, height: 844 });
     await page.waitForTimeout(250);
     R.ok('at 390px nothing runs off the side', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+    R.ok('and every tile keeps its height, one to a row', await page.$$eval('[data-build-figures] .dw', (es) => {
+      const at = es.map((e) => e.getBoundingClientRect());
+      return at.every((b, i) => b.height > 80 && (!i || b.top >= at[i - 1].bottom - 1));
+    }));
     await page.setViewportSize({ width: 1440, height: 900 });
 
     R.test('only the tiles\' own statements are re-read; probes, failures and forged SQL never', async () => {});
@@ -192,19 +198,20 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
     R.ok('the schema look-up is not re-read', !got.some((q) => /information_schema/.test(q)));
     R.ok('the failed statement is not re-read', !got.some((q) => q.includes('BROKEN')));
     R.ok('the forged statement is never run', !got.some((q) => /secrets/.test(q)));
-    R.ok('no tile is titled after them', !/Tables|Broken|Forged/.test(await text(page, '[data-canvas-tiles]')));
+    R.ok('no tile is titled after them', !/Tables|Broken|Forged/.test(await text(page, '[data-build-figures]')));
 
     R.test('figures are true: deltas against the comparison, bars from zero', async () => {});
-    const kpiText = await page.$$eval('[data-tile="kpi"]', (es) => es.map((e) => e.textContent));
-    R.has(kpiText[0], '$343k', 'net sales'); R.has(kpiText[0], '+17.1% vs last year', 'its change against last year');
-    R.has(kpiText[1], '3.40×', 'MER as a ratio'); R.has(kpiText[1], '−0.30 vs prior period', 'its change in the ratio');
+    const kpiText = await page.$$eval('[data-reader-kind="kpi"]', (es) => es.map((e) => e.innerText.replace(/\s+/g, ' ')));
+    R.has(kpiText[0], '$343,000', 'net sales'); R.has(kpiText[0], '17.1% up vs last year ($293,000)', 'its change against last year');
+    R.has(kpiText[1], '3.4', 'MER as a ratio, not money'); R.not(kpiText[1], '$', 'MER is not money'); R.has(kpiText[1], 'down vs prior period (3.7)', 'its change in the ratio');
     R.has(kpiText[2], '3', 'late POs');
-    const bars = await page.$$eval('[data-tile="bars"] rect.tc-tile-bar', (es) => es.map((e) => ({ h: +e.getAttribute('height'), y: +e.getAttribute('y') })));
-    R.eq(bars.length, 4, 'one bar per day');
-    R.ok('a value twice as large is a bar twice as tall (axis from zero)', Math.abs(bars[2].h / bars[0].h - 2) < 0.02, JSON.stringify(bars));
-    R.ok('all bars stand on one baseline', new Set(bars.map((b) => Math.round(b.y + b.h))).size === 1);
-    R.eq(await page.locator('[data-tile="bars"] rect.tc-tile-bar--down').count(), 2, 'the two days under last year are marked');
-    R.eq(await page.locator('[data-tile="table"] tbody tr').count(), 2, 'the table rows');
+    const chart = await page.evaluate(() => {
+      const o = window.echarts.getInstanceByDom(document.querySelector('[data-build-figures] [_echarts_instance_]')).getOption();
+      return { series: o.series.map((x) => [x.name, x.type, x.data.map((d) => (d && typeof d === 'object' ? d.value : d))]), min: o.yAxis[0].min || 0, scale: !!o.yAxis[0].scale };
+    });
+    R.eq(JSON.stringify(chart.series.map((x) => x[2])), JSON.stringify([[10000, 40000, 20000, 30000], [20000, 30000, 25000, 30000]]), 'each day beside last year, in day order');
+    R.ok('bars stand on zero', chart.min === 0 && !chart.scale, JSON.stringify(chart));
+    R.eq(await page.locator('[data-reader-kind="table"] tbody tr').count(), 2, 'the table rows');
 
     R.test('two different measures side by side: named by their columns, no up/down', async () => {});
     const pair = await page.evaluate(() => {
@@ -214,7 +221,9 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
         { tile: { kind: 'bars', title: 'Ad spend vs online net sales', value: 'ad_spend', compare: 'online_net_sales', label: 'day' }, rows },
         { tile: { kind: 'kpi', title: 'Ad spend', value: 'ad_spend', compare: 'online_net_sales', format: 'money' }, rows: rows.slice(0, 1) },
       ] }, 800);
+      const plain = T.draw({ title: 'x', tiles: [{ tile: { kind: 'bars', title: 'Orders', value: 'orders', label: 'day' }, rows: [{ day: '2026-12-01', orders: 30 }, { day: '2026-12-02', orders: 60 }] }] }, 800);
       return { legend: node.querySelector('.tc-tile-legend').textContent, down: node.querySelectorAll('.tc-tile-bar--down').length,
+        heights: [...plain.querySelectorAll('rect.tc-tile-bar')].map((e) => +e.getAttribute('height')),
         kpi: node.querySelector('[data-tile="kpi"]').textContent,
         cfg: T.widgetConfig({ kind: 'kpi', value: 'ad_spend', compare: 'online_net_sales' }, rows) };
     });
@@ -236,6 +245,7 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
     R.eq(suffixed.cfg.compare_field, undefined, 'its saved widget compares with nothing');
     R.eq(JSON.stringify(suffixed.same), JSON.stringify(['last year', 'last year', 'prior period', 'plan', null]), 'a measure\'s own past or plan is still recognised');
     R.ok('legend names both measures, never "now"', !/now/.test(pair.legend) && /spend/i.test(pair.legend) && /online net sales/i.test(pair.legend), pair.legend);
+    R.ok('Today\'s own bars: twice the value is twice the height', Math.abs(pair.heights[1] / pair.heights[0] - 2) < 0.02, JSON.stringify(pair.heights));
     R.eq(pair.down, 0, 'no bar is marked down against a different measure');
     R.ok('a KPI shows no change against a different measure', !/vs /.test(pair.kpi) && !/%/.test(pair.kpi), pair.kpi);
     R.eq(pair.cfg.compare_field, undefined, 'and its saved widget compares with nothing');
@@ -316,7 +326,7 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
     await until(page, () => !!document.querySelector('[data-ask="done"] [data-ask-prior]'));
     R.has(await text(page, '[data-ask-prior]'), 'Business this week', 'named by the board it came from');
     await press(page, '[data-ask-prior]');
-    await until(page, () => !!document.querySelector('[data-ask="done"] [data-canvas-tiles]') && !document.querySelector('[data-ask-prior]'));
+    await until(page, () => !!document.querySelector('[data-ask="done"] [data-build-figures] canvas') && !document.querySelector('[data-ask-prior]'));
     R.eq(await page.evaluate(() => document.querySelector('[data-ask="done"]').textContent.slice(0, 400)), boardAsk, 'the same board, as it was');
     await page.close();
 

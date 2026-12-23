@@ -1484,9 +1484,11 @@
   }
 
   function back() {
-    var b = el('button', 'tc-back', '← Today');
+    // An answer asked over a board goes back to that board.
+    var board = S.mode === 'ask' && S.ask && S.ask.board && S.board && S.ask.board === S.board.id;
+    var b = el('button', 'tc-back', '← ' + (board ? S.board.name : 'Today'));
     b.type = 'button';
-    b.addEventListener('click', function () { go('story', null); });
+    b.addEventListener('click', function () { go(board ? 'board' : 'story', null); });
     return b;
   }
   function ctx(tone, words) {
@@ -2837,13 +2839,14 @@
 
   /* ----------------------------------------------------------------- page */
 
-  function status(msg, type) {
+  function status(msg, type, ms) {
     var s = document.getElementById('status');
     if (!s) return;
     s.className = 'bcn-status bcn-status--' + (type || 'info');
     s.textContent = msg;
     s.hidden = false;
-    setTimeout(function () { s.hidden = true; }, 4000);
+    clearTimeout(S.statusTimer);
+    S.statusTimer = setTimeout(function () { s.hidden = true; }, ms || 4000);
   }
 
   function readStatusLine(pending, total, broke) {
@@ -3008,6 +3011,9 @@
     renderWorkingBadge();
     renderMapWatchNote();
     renderDone();
+    var boardOn = S.mode === 'board' && !!S.board;
+    S.root.classList.toggle('tc-board-on', boardOn);
+    if (S.preview && S.addressed !== (boardOn ? S.board : null)) { S.addressed = boardOn ? S.board : null; boardAddress(boardOn && S.board.id, boardOn && S.board.params); }
     var list = live();
     if (S.mode === 'gap' && !S.handoffs[S.gap]) S.mode = 'story';
     if (S.mode === 'prep' && !prepById(S.prepSel)) S.mode = 'story';
@@ -3048,6 +3054,13 @@
         !list.some(function (entry) { return entry.check.check_key === S.cur; })) {
       S.cur = null;
       S.drill = null;
+    }
+    // A board is drawn by its own page's code beside this one's.
+    if (boardOn) {
+      S.root.classList.remove('tc-beacon-at-home');
+      var bar = S.root.querySelector('.tc-bottom');
+      if (bar.previousElementSibling !== stage) stage.after(bar);
+      return;
     }
     var landing = beaconLanding();
     if (S.preview) {
@@ -3505,9 +3518,45 @@
     state.editorRoot = state.buildCtl.root;
     return state.buildCtl;
   }
+  /** Builds with edits nobody has saved. Opening something else keeps them. */
+  function unsavedBuilds() {
+    var all = (S.unsavedBuilds || []).concat(S.siloBuild && (S.unsavedBuilds || []).indexOf(S.siloBuild) < 0 ? [S.siloBuild] : []);
+    return S.unsavedBuilds = all.filter(function (s) { return s.buildCtl && s.buildCtl.dirty; });
+  }
   function openSiloBuild(model) {
+    unsavedBuilds();
     S.siloBuild = { key: model.id || (window.crypto && window.crypto.randomUUID ? window.crypto.randomUUID() : String(Date.now())), build: model };
     go('silo-build', null);
+  }
+  function resumeBuild(state) { S.siloBuild = state; go('silo-build', null); }
+  /* ------------------------------------------------- a saved dashboard */
+  // The board keeps its place in the page while something else is shown, so
+  // its scroll, filters and unsaved edits are there on the way back.
+  function boardAddress(id, params) {
+    var url = new URL(window.location.href);
+    Array.from(url.searchParams.keys()).forEach(function (k) { if (k === 'board' || k.indexOf('f.') === 0) url.searchParams.delete(k); });
+    if (id) url.searchParams.set('board', id);
+    if (id) new URLSearchParams(params || '').forEach(function (v, k) { if (k.indexOf('f.') === 0) url.searchParams.set(k, v); });
+    window.history.replaceState(null, '', url);
+  }
+  function openBoard(id, params) {
+    if (!window.SiloBoards) { status('The board could not load. Refresh to try again.', 'warn'); render(); return; }
+    if (S.board && S.board.ctl.isDirty()) {
+      go('board', null);
+      status('Save or discard your changes to ' + S.board.name + ' first.', 'warn', 6000);
+      return;
+    }
+    if (S.board && S.board.id === id && !params) { go('board', null); return; }
+    mountBoard(id, params);
+    go('board', null);
+  }
+  function mountBoard(id, params) {
+    if (S.board) S.board.ctl.destroy();
+    var query = new URLSearchParams(params || '');
+    query.set('id', id);
+    var board = S.board = { id: id, name: 'this board', params: params };
+    board.ctl = window.SiloBoards.mount(S.root.querySelector('[data-board-host]'), { sb: S.db, params: query, setStatus: status,
+      open: openBoard, reload: function () { mountBoard(id, params); }, onLoad: function (d) { board.name = d.name; } });
   }
   function blankBuild() {
     return window.SiloBuilds.normalise({ title: 'New build', spec: { kind: 'tracker', sources: [], blocks: [{ type: 'grid', title: 'New build',
@@ -3794,6 +3843,7 @@
       + d.rows.slice(0, 12).map(function (r) { return [r.record_id ? 'id ' + r.record_id : '', r.label, r.detail].filter(Boolean).join(' '); }).join('; ') + ')';
     var a = { q: q, phase: 'reading', res: null, rows: null, rowsError: null, plan: null, lit: [], at: Date.now(),
       saved: {}, drill: d ? d.check + '|' + d.key : null, acts: {} };
+    a.board = S.mode === 'board' && S.board ? S.board.id : S.mode === 'ask' && S.ask ? S.ask.board : null;
     a.buildRevision = revision && revision.build ? revision.build : null;
     if (a.buildRevision) revision = null;
     a.artifactRevision = revision || null;
@@ -3821,6 +3871,7 @@
    * the screen; nothing new is read for it. */
   function onScreen() {
     var name = function (k) { var r = S.areas.filter(function (x) { return x.area_key === k; })[0]; return r ? (r.label || k) : k; };
+    if (S.mode === 'board' && S.board) return window.SiloBoards.describe(S.board.ctl.context());
     var out = [];
     // The open story goes first: the whole block is capped, and what the
     // person is looking at must never be the part that is cut.
@@ -4073,6 +4124,8 @@
   // The drawn width follows the sheet it lands in; a second pass corrects the
   // first guess once the sheet is laid out, so nothing is stretched.
   function tilesInto(host, model) {
+    var build = S.preview && window.SiloBoards && window.SiloBuilds && window.SiloBuilds.fromTiles(model);
+    if (build) { boardTilesInto(host, model, build); return; }
     var full = host.closest && host.closest('.tc-ask-board');
     var guess = full ? Math.min(1360, S.root.clientWidth || 1100) - 40
       : window.innerWidth >= 1050 ? Math.min(1360, S.root.clientWidth || 1100) * 0.6 - 40 : (S.root.clientWidth || 360) - 40;
@@ -4082,6 +4135,23 @@
       var w = node.clientWidth;
       if (w && Math.abs(w - guess) > 16 && node.isConnected) node.replaceWith(window.SiloTodayTiles.draw(model, w));
     });
+  }
+  // On the canvas a kept board draws through the dashboard's own tiles, like
+  // every other board there; its node is kept until its rows are read again.
+  function boardTilesInto(host, model, build) {
+    if (!S.keptBoard || S.keptBoard.model !== model) {
+      if (S.keptBoard) S.keptBoard.tiles.destroy();
+      var data = {};
+      build.spec.sources.forEach(function (s) {
+        var x = model.tiles.filter(function (t) { return t.tile.sql === s.sql; })[0] || {};
+        data[s.id] = x.error ? { error: x.error } : { rows: x.rows || [] };
+      });
+      var node = el('div', 'sb-charts');
+      node.setAttribute('data-canvas-tiles', '');
+      S.keptBoard = { model: model, node: node, tiles: window.SiloBoards.tiles(node, { db: S.db, setStatus: status }) };
+      S.keptBoard.tiles.show(build, data).catch(function (e) { node.textContent = String((e && e.message) || e); });
+    }
+    host.appendChild(S.keptBoard.node);
   }
   // What is stored about each tile: how to draw it and which statement of the
   // report it reads. Never the rows.
@@ -5157,7 +5227,7 @@
       wd.appendChild(panelGroup);
       var views = [
         { key: 'reports', label: 'Saved reports', description: 'Live reports you kept on Today.' },
-        { key: 'builds', label: 'Builds', description: 'Yours, and the ones shared with you.' },
+        { key: 'builds', label: 'Boards', description: 'Yours, and the ones shared with you.' },
         { key: 'recurring', label: 'Recurring', description: 'Review schedules, pause them, and inspect what SILO prepared.' },
         { key: 'suggested', label: 'Suggested', description: 'Start with work SILO found for you.' }
       ];
@@ -5181,10 +5251,13 @@
         }
         if (key === 'builds' && !trackerRead && window.SiloBuilds) {
           trackerRead = true;
-          var bo = { db: S.db, companyId: S.company.id, userId: S.userId, open: function (id) {
+          var bo = { db: S.db, companyId: S.company.id, userId: S.userId,
+            unsaved: unsavedBuilds().map(function (s) { return { build: s.buildCtl.build, open: function () { wd.close(); resumeBuild(s); } }; }),
+            openBoard: function (id) { wd.close(); openBoard(id); }, open: function (id) {
             wd.close();
             window.SiloBuilds.load(bo, id).then(function (m) { if (m) openSiloBuild(m); else status('That build could not be opened.', 'error'); });
           } };
+          trackers.replaceChildren();
           void window.SiloBuilds.list(trackers, bo);
         }
       }
@@ -5298,6 +5371,16 @@
         mapOpen.focus({ preventScroll: true });
       });
     } else stage.appendChild(ring);
+    if (S.preview) {
+      var board = el('div', 'tc-board');
+      var out = el('div', 'tc-board-nav');
+      out.appendChild(back());
+      board.appendChild(out);
+      var boardHost = el('div', 'tc-board-host');
+      boardHost.setAttribute('data-board-host', '');
+      board.appendChild(boardHost);
+      stage.appendChild(board);
+    }
     var focus = el('main', 'tc-focus');
     focus.setAttribute('data-head', '');
     focus.setAttribute('aria-live', 'polite');
@@ -5411,6 +5494,7 @@
       var palEl = S.root.querySelector('[data-pal]');
       if (palEl && !palEl.hidden) { if (ev.key === 'Escape') { ev.preventDefault(); palOpen(false); } return; }
       if (handleActionChoiceKey(ev)) return;
+      if (S.mode === 'board' && (ev.key === 'Enter' || (window.SiloBoards && window.SiloBoards.hasOverlay()))) return;
       var t = ev.target;
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
       if (ev.key === 'ArrowRight' && S.mode === 'story' && !beaconLanding()) step(1);
@@ -5467,6 +5551,9 @@
     S.activeArtifact = null;
     S.privateBuild = null;
     S.siloBuild = null;
+    S.unsavedBuilds = [];
+    S.board = null;
+    S.keptBoard = null;
     S.nativeWork = null;
     void S.paymentWork?.root?.beaconDispose?.();
     S.paymentWork = null;
@@ -5496,13 +5583,23 @@
     });
     window.addEventListener('resize', fit);
     window.addEventListener('resize', refit);
+    // A board's own address opens on it, ahead of Today's own reads: a
+    // "Work on it" press, a reload, a link. Its module runs before this event.
+    var asked = new URLSearchParams(window.location.search);
+    var boardAsked = S.preview && UUID.test(asked.get('board') || '');
+    if (boardAsked) {
+      if (document.readyState === 'loading') await new Promise(function (go) { document.addEventListener('DOMContentLoaded', go, { once: true }); });
+      var carried = new URLSearchParams();
+      asked.forEach(function (v, k) { if (k.indexOf('f.') === 0) carried.set(k, v); });
+      openBoard(asked.get('board'), carried);
+    }
     try {
       await loadAll();
       if (S.preview) {
         try {
           await loadChats();
           // A reload comes back to the chat it was on, whole.
-          if (S.ask && S.ask.restored && chatOf(S.askConversationId)) await openChat(S.askConversationId);
+          if (!boardAsked && S.ask && S.ask.restored && chatOf(S.askConversationId)) await openChat(S.askConversationId);
         } catch (e) { S.chats = S.chats || []; }
       }
       // Kept answers are personal and optional: before 20261215100000 is

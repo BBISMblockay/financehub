@@ -154,8 +154,8 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq(await page.locator('[data-build-grid] tbody tr[data-row="t1"] input[aria-label="Subject"]').count(), 0, 'a column from the source is not typed over');
     R.eq(await page.locator('[data-build-grid] tbody tr[data-row="t1"] select[aria-label="Status"]').count(), 1, 'the person\'s own column is editable, by its type');
     R.eq(await page.locator('[data-ask] [data-keep], [data-ask] [data-monday], [data-ask] [data-pin], [data-ask] [data-save-dashboard]').count(), 0, 'no old answer buttons');
-    await until(page, () => /\$125k/.test((document.querySelector('[data-silo-build] [data-tile="kpi"]') || {}).textContent || ''));
-    R.eq(await page.locator('[data-silo-build] [data-tile="kpi"]').count(), 1, 'a block naming a source the build does not hold is never drawn');
+    await until(page, () => /\$125,000/.test((document.querySelector('[data-silo-build] [data-reader-kind="kpi"]') || {}).textContent || ''));
+    R.eq(await page.locator('[data-silo-build] [data-reader-kind="kpi"]').count(), 1, 'a block naming a source the build does not hold is never drawn');
 
     R.test('drawing reads SILO as the person and never calls the connected app', async () => {});
     R.eq((await edges(page, 'silo-action-run')).length, 0, 'no app call on draw');
@@ -237,7 +237,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     { cachedCompany: CO, ready: READY, rpc: RPC, edge: { 'silo-chat': { body: { answer: 'Here is the new build.', queries_run: [], canvas_build: {
       title: 'Cash by bank', spec: saved.spec, revision: 'fork' } } } } });
     await fork.getByRole('button', { name: 'Workflows', exact: true }).click();
-    await fork.getByRole('button', { name: 'Builds', exact: true }).click();
+    await fork.getByRole('button', { name: 'Boards', exact: true }).click();
     await fork.getByRole('button', { name: 'Cash board', exact: true }).click();
     await until(fork, () => !!document.querySelector('[data-silo-build="b-1"]'));
     await fork.click('[data-build-versions]');
@@ -245,7 +245,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await fork.click('[data-version-restore="3"]');
     R.eq(await text(fork, '[data-build-title]'), 'Cash (old)', 'Versions restores an earlier one');
     R.eq(await text(fork, '[data-build-save]'), 'Save', 'and it waits for Save');
-    await until(fork, () => /\$125k/.test((document.querySelector('[data-silo-build] [data-tile="kpi"]') || {}).textContent || ''));
+    await until(fork, () => /\$125,000/.test((document.querySelector('[data-silo-build] [data-reader-kind="kpi"]') || {}).textContent || ''));
     R.eq(JSON.stringify(await fork.$$eval('[data-build-grid] tbody tr', (trs) => trs.map((tr) => tr.getAttribute('data-row')))), JSON.stringify(['90000']), 'with that version\'s rows, not a fresh read over them');
     await fork.click('[data-build-share]');
     await until(fork, () => (window.__QUERIES__ || []).some((q) => q.table === 'silo_builds' && q._op === 'update' && q.patch.shared === true));
@@ -268,7 +268,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     const { rows: _theirRows, company_entity_id: _co, ...design } = theirs;
     const shared = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds_shared: [design] }, { cachedCompany: CO, ready: READY, rpc: RPC });
     await shared.getByRole('button', { name: 'Workflows', exact: true }).click();
-    await shared.getByRole('button', { name: 'Builds', exact: true }).click();
+    await shared.getByRole('button', { name: 'Boards', exact: true }).click();
     R.eq(await shared.locator('[data-build-row="b-2"] .bcn-pill').innerText(), 'Shared with you');
     await shared.getByRole('button', { name: 'Ops board', exact: true }).click();
     await until(shared, () => !!document.querySelector('[data-silo-build="b-2"]'));
@@ -301,7 +301,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     const due = { ...saved, id: 'b-5', title: 'Due board', schedule: sched, next_run_at: new Date(Date.now() + 3600e3).toISOString() };
     const miss = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [late, due] }, { cachedCompany: CO, ready: READY, rpc: RPC });
     await miss.getByRole('button', { name: 'Workflows', exact: true }).click();
-    await miss.getByRole('button', { name: 'Builds', exact: true }).click();
+    await miss.getByRole('button', { name: 'Boards', exact: true }).click();
     await until(miss, () => !!document.querySelector('[data-build-row="b-5"]'));
     R.ok('the late one says Missed', /^Missed /.test(await miss.locator('[data-build-row="b-4"] td').nth(3).innerText()));
     R.ok('the one not yet due does not', !/Missed/.test(await miss.locator('[data-build-row="b-5"] td').nth(3).innerText()));
@@ -318,7 +318,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     const re = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [mail] }, { cachedCompany: CO, ready: READY, rpc: RPC,
       edge: { 'silo-action-run': { body: { ok: true, structured: { threads: [{ id: 't1', subject: 'Invoice 44 (edited)' }] } } } } });
     await re.getByRole('button', { name: 'Workflows', exact: true }).click();
-    await re.getByRole('button', { name: 'Builds', exact: true }).click();
+    await re.getByRole('button', { name: 'Boards', exact: true }).click();
     await re.getByRole('button', { name: 'Brett emails', exact: true }).click();
     await until(re, () => /Saved/.test((document.querySelector('[data-silo-build="b-3"] [data-build-save]') || {}).textContent || ''));
     R.eq(await re.locator('[data-build-grid] thead th').count(), 2, 'no blank column when no row has an action');
@@ -334,7 +334,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
       rows: [{ _key: 't9', _source: 'C1', Received: '2026-12-22T18:28:55Z', Open: 'https://mail.google.com/mail/?authuser=x#all/thread-f:1' }] };
     const td = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [tidy] }, { cachedCompany: CO, ready: READY, rpc: RPC });
     await td.getByRole('button', { name: 'Workflows', exact: true }).click();
-    await td.getByRole('button', { name: 'Builds', exact: true }).click();
+    await td.getByRole('button', { name: 'Boards', exact: true }).click();
     await td.getByRole('button', { name: 'Inbox board', exact: true }).click();
     await until(td, () => !!document.querySelector('[data-build-grid] tr[data-row="t9"]'));
     const cells = await td.locator('[data-build-grid] tr[data-row="t9"] td').allInnerTexts();
@@ -351,7 +351,7 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
         { _key: 'p2', _source: 'C1', 'Amount due': 5.5, 'Due date': '2999-01-01', Rate: 12500 }] };
     const bd = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [bills] }, { cachedCompany: CO, ready: READY, rpc: RPC });
     await bd.getByRole('button', { name: 'Workflows', exact: true }).click();
-    await bd.getByRole('button', { name: 'Builds', exact: true }).click();
+    await bd.getByRole('button', { name: 'Boards', exact: true }).click();
     await bd.getByRole('button', { name: 'Bills board', exact: true }).click();
     await until(bd, () => !!document.querySelector('[data-build-grid] tr[data-row="p2"]'));
     const p1 = await bd.locator('[data-build-grid] tr[data-row="p1"] td').allInnerTexts();

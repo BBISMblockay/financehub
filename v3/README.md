@@ -317,6 +317,7 @@ change ships and nobody sees it until they hard-refresh.
 |------|------|
 | `dashboards.html` | List / create dashboards |
 | `dashboard.html` | The canvas. `?id=<uuid>` to view, `&edit=1` to edit |
+| `js/dashboard-page.js` | Everything `dashboard.html` does. `start()` runs the page; `start(host)` runs the same board inside SILO's canvas (`/v2/today.html?canvas=beacon&board=<id>`), where `v2/silo-boards.mjs` takes this page's markup and script list and starts it in place. Add a script, dialog or button to `dashboard.html` and the canvas has it too. `tileReading()` is a tile's own controls (sort, search, CSV), shared with a build's figures |
 | `dashboard.css` | Tile chrome, tile editor, picker. Beacon tokens only — no new CSS variables |
 | `js/metrics.js` | How a column is COMBINED and what a change in it means: ratios pooled from their parts (never averaged), rates compared in percentage points, inclusive period arithmetic. No DOM, no ECharts, pure and unit-tested |
 | `js/filter-bar.js` | The dashboard's filter controls: built once and updated in place, typing held as a named pending state, date ranges paired and inclusive. Produces strings; `report-params.js` still turns them into SQL |
