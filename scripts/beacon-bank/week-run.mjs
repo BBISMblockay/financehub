@@ -11,6 +11,7 @@
 //   silo-action-run (preparing a card). Carrying a card out is refused unless
 //   the step says `run`, and then only for a card that creates a SILO task.
 //   Every other function (mail, invoices, syncs) is refused before it is sent.
+// - A database write that names a record the test did not make is refused too.
 // - What it makes belongs to the two users it signs in as, and is deleted at
 //   the end. A run stops if they already have records (kept to be read, or left
 //   by a run that was cut off); --reset is what deletes those.
@@ -21,7 +22,7 @@ import { createRequire } from 'node:module';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { fill } from './scenarios.mjs';
-import { guard, seed, snapshot, diff, roleUser, session, publicAnonKey, nextFriday, must } from './run.mjs';
+import { WATCHED, guard, seed, snapshot, diff, roleUser, session, publicAnonKey, nextFriday, must } from './run.mjs';
 import { PEOPLE, pick } from './week.mjs';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -52,6 +53,19 @@ export function mayCall(url, body, allowRun = new Set()) {
   if (body.action_id) return !body.mode && allowRun.has(body.action_id);
   return typeof body.mode === 'string' && body.mode.startsWith('draft');
 }
+
+/** May this database write leave the browser? A press may only reach a record
+ *  made for the test: `known` = every watched record's id, `ours` = the ones
+ *  the two users made or that carry a BANK/WEEK name. */
+export function mayWrite(method, url, body, { known = new Set(), ours = new Set() } = {}) {
+  if (method === 'GET' || method === 'HEAD') return true;
+  const ids = (decodeURIComponent(String(url)) + ' ' + String(body || '')).toLowerCase().match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g) || [];
+  return ids.every((id) => !known.has(id) || ours.has(id));
+}
+
+/** Is this watched row one of the test's own? */
+export const isOurs = (row, users) => users.includes(row.created_by)
+  || Object.values(row).some((v) => typeof v === 'string' && /^(BANK|WEEK)[ -]/.test(v));
 
 /* ------------------------------------------------------- driving the page */
 
@@ -90,6 +104,81 @@ export async function screen(page) {
   });
 }
 
+/** Which of a form's buttons is its own save: the one that says what it will
+ *  do. Never the ones that look something up, leave, or delete. */
+export function saveButton(labels) {
+  const fits = (t) => /^(approve and save|save|change|create|add|update|move|push|submit)\b/i.test(t);
+  return labels.findIndex(fits);
+}
+
+/** Choose what a form still needs: the record it looked up, when the choice is
+ *  not a guess. Returns how many records it was left to choose between. */
+async function choose(form) {
+  const lists = form.locator('select').filter({ visible: true });
+  for (let i = 0; i < await lists.count(); i += 1) {
+    const list = lists.nth(i);
+    if (await list.isDisabled() || await list.inputValue()) continue;
+    const values = await list.locator('option').evaluateAll((all) => all.map((o) => o.value).filter(Boolean));
+    if (values.length > 1) return values.length;
+    if (values.length) { await list.selectOption(values[0]); await list.page().waitForTimeout(1500); }
+  }
+  return 0;
+}
+
+/** Press what SILO prepared, as the person would: open the review it offers,
+ *  choose the record it found, tick what must be ticked, press its save. */
+async function press(page, words) {
+  const task = visible(page, '.tc-focus-ask button.bcn-btn--primary').filter({ hasText: words });
+  const offer = visible(page, '.tc-focus-ask button').filter({ hasText: /^Review this update/ });
+  if (!await offer.count()) {
+    if (!await task.count()) return { ok: false, why: 'no_button' };
+    if (await task.last().isDisabled()) return { ok: false, why: 'button_off' };
+    await task.last().click();
+    await settle(page, { ms: 45_000 });
+    const s = await screen(page);
+    return { ok: !s.errors.length, why: 'refused' };
+  }
+  await offer.last().click();
+  await settle(page, { ms: 45_000 });
+  const form = visible(page, '[data-native-work]').first();
+  if (!await form.count()) return { ok: false, why: 'review_did_not_open' };
+  // Approving a payment is a real person's press, never this script's.
+  if (await form.getAttribute('data-native-work') === 'payment_approve') return { ok: false, why: 'approval_left_alone' };
+  const buttons = form.locator('button').filter({ visible: true });
+  const at = saveButton((await buttons.allInnerTexts()).map((t) => t.trim()));
+  if (at < 0) return { ok: false, why: 'review_has_no_save' };
+  const save = buttons.nth(at);
+  let left = 0;
+  if (await save.isDisabled()) left = await choose(form);
+  for (const box of await form.locator('input[type=checkbox][required]').filter({ visible: true }).all()) await box.check();
+  if (await save.isDisabled()) return { ok: false, why: left ? `which_record:${left}` : `button_off:${await save.innerText()}` };
+  await save.click();
+  await settle(page, { ms: 45_000 });
+  const s = await screen(page);
+  return { ok: !s.errors.length, why: 'refused' };
+}
+
+/** After a save: the first keeps ONE new build; every later one changes that
+ *  same build and makes no other. `saved` = the id kept before, if any. */
+export function keptBuild(before, after, saved = null) {
+  const added = after.filter((b) => !before.some((x) => x.id === b.id));
+  if (!saved) return added.length === 1 ? { ok: true, id: added[0].id } : { ok: false, why: `kept:${added.length}` };
+  if (added.length) return { ok: false, why: 'made_another' };
+  const was = before.find((b) => b.id === saved); const now = after.find((b) => b.id === saved);
+  return now && was && now.version > was.version ? { ok: true, id: saved } : { ok: false, why: 'not_changed' };
+}
+
+/** After a reopen: the page read the build saved last, at the version it was
+ *  saved at, and reading it made nothing and changed nothing. */
+export function reopenedBuild(before, after, saved, opened) {
+  const last = opened[opened.length - 1];
+  const now = after.find((b) => b.id === saved);
+  if (!last || last.id !== saved) return { ok: false, why: 'opened_another' };
+  if (!now || last.version !== now.version) return { ok: false, why: 'opened_an_older_version' };
+  if (after.length !== before.length || before.find((b) => b.id === saved)?.version !== now.version) return { ok: false, why: 'reopening_changed_it' };
+  return { ok: true };
+}
+
 /** One step, exactly as a person would do it. Returns { ok, why }. */
 export async function act(page, step, state = {}) {
   if (typeof step === 'string') {
@@ -104,37 +193,34 @@ export async function act(page, step, state = {}) {
     return { ok: await settle(page), why: 'still_reading' };
   }
   if (step.save) {
+    const before = await state.builds();
     const b = visible(page, '[data-build-save]').first();
     if (!await b.count()) return { ok: false, why: 'no_build_open' };
     if (await b.isDisabled()) return { ok: false, why: `save_unavailable:${await b.innerText()}` };
     await b.click();
     await settle(page, { ms: 20_000 });
     const word = await visible(page, '[data-build-save]').first().innerText().catch(() => '');
-    state.saved = (await screen(page)).build;
-    return { ok: /saved/i.test(word), why: `after_save:${word}` };
+    if (!/saved/i.test(word)) return { ok: false, why: `after_save:${word}` };
+    const kept = keptBuild(before, await state.builds(), state.saved);
+    if (kept.id) state.saved = kept.id;
+    return kept;
   }
   if (step.reopen) {
     if (!state.saved) return { ok: false, why: 'nothing_saved' };
     await state.visit();
     await page.click('.tc-workflows-open');
     await visible(page, '.tc-workflow-nav button').filter({ hasText: /^Boards$/ }).click();
-    const open = visible(page, '[data-build-list] .sb-open').filter({ hasText: state.saved }).first();
-    try { await open.waitFor({ timeout: 15_000 }); } catch { return { ok: false, why: 'not_in_boards' }; }
+    const before = await state.builds();
+    const open = visible(page, `[data-build-row="${state.saved}"] .sb-open`);
+    try { await open.first().waitFor({ timeout: 15_000 }); } catch { return { ok: false, why: 'not_in_boards' }; }
+    if (await open.count() !== 1) return { ok: false, why: 'listed_twice' };
+    state.opened = [];
     await open.click();
     await settle(page, { ms: 30_000 });
-    return { ok: await visible(page, '[data-build-title]').count() > 0, why: 'did_not_open' };
+    if (!await visible(page, '[data-build-title]').count()) return { ok: false, why: 'did_not_open' };
+    return reopenedBuild(before, await state.builds(), state.saved, state.opened);
   }
-  if (step.press) {
-    const b = visible(page, '.tc-review-actions button, .tc-focus-ask button.bcn-btn--primary').filter({ hasText: step.press });
-    const n = await b.count();
-    if (!n) return { ok: false, why: 'no_button' };
-    const first = b.last(); // the newest review is the lowest on the page
-    if (await first.isDisabled()) return { ok: false, why: `button_off:${await first.innerText()}` };
-    await first.click();
-    await settle(page, { ms: 45_000 });
-    const s = await screen(page);
-    return { ok: !s.errors.length, why: s.errors.length ? 'refused' : '' };
-  }
+  if (step.press) return press(page, step.press);
   throw new Error('week: unknown step');
 }
 
@@ -210,6 +296,14 @@ async function main() {
     people[who] = { email, id: p[0].id };
   }
   const ids = Object.values(people).map((p) => p.id);
+  const reach = async () => {
+    const known = new Set(); const ours = new Set();
+    for (const t of WATCHED) {
+      const { data } = await admin.from(t).select('*').eq('company_entity_id', args.company).limit(5000);
+      for (const r of data || []) { known.add(r.id); if (isOurs(r, ids)) ours.add(r.id); }
+    }
+    return { known, ours };
+  };
   await startClean(admin, args.company, ids, args.reset);
   const today = new Date().toISOString().slice(0, 10);
   const values = { ...await seed(admin, args.company, true, { approverId: people.finance.id }), ...weekValues };
@@ -221,7 +315,7 @@ async function main() {
   const browser = await chromium.launch();
   const chats = [];
   try {
-    for (const chat of pick(args.only)) chats.push(await play(browser, { chat, args, admin, url, anon, ref, person: people[chat.who], values }));
+    for (const chat of pick(args.only)) chats.push(await play(browser, { chat, args, admin, url, anon, ref, person: people[chat.who], values, reach }));
   } finally {
     await browser.close();
     writeFileSync(join(args.out, 'week.json'), JSON.stringify({ at: new Date().toISOString(), base: args.base, people: PEOPLE, chats }, null, 2));
@@ -234,13 +328,19 @@ async function main() {
     moved_without_press: steps.filter((s) => s.moved.length && !s.pressed).length, refused_calls: steps.reduce((n, s) => n + s.refused_calls.length, 0) }));
 }
 
-async function play(browser, { chat, args, admin, url, anon, ref, person, values }) {
+async function play(browser, { chat, args, admin, url, anon, ref, person, values, reach }) {
   const auth = await session(url, anon, admin, person.email, args.company);
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, timezoneId: 'America/Los_Angeles' });
   await ctx.addInitScript(([k, v]) => { if (!localStorage.getItem(k)) localStorage.setItem(k, v); }, [`sb-${ref}-auth-token`, JSON.stringify(auth)]);
   const page = await ctx.newPage();
   let log = null; const cards = new Map(); let allowRun = new Set();
   const note = (k, v) => { if (log) log[k].push(v); };
+  let may = await reach();
+  await page.route('**/rest/v1/**', (route) => {
+    const r = route.request();
+    if (mayWrite(r.method(), r.url(), r.postData(), may)) return route.continue();
+    note('refused_calls', r.url().split('/rest/v1/')[1].split('?')[0]); return route.abort();
+  });
   await page.route('**/functions/v1/**', (route) => {
     const r = route.request();
     if (r.method() === 'OPTIONS') return route.continue();
@@ -251,6 +351,10 @@ async function play(browser, { chat, args, admin, url, anon, ref, person, values
   });
   page.on('response', async (r) => {
     if (r.status() >= 400 && r.url().startsWith(url)) note('failed_reads', { status: r.status(), url: r.url().slice(url.length, url.length + 200), body: (await r.text().catch(() => '')).slice(0, 300) });
+    if (r.request().method() === 'GET' && /\/rest\/v1\/silo_builds\?.*\bid=eq\./.test(r.url())) {
+      const b = await r.json().catch(() => null); const row = Array.isArray(b) ? b[0] : b;
+      if (row?.id) state.opened.push({ id: row.id, version: row.version });
+    }
     if (!/silo_chat_responses|silo-action-run/.test(r.url())) return;
     const j = await r.json().catch(() => null);
     const got = Array.isArray(j) ? j[0]?.response : j?.response ?? j;
@@ -262,7 +366,10 @@ async function play(browser, { chat, args, admin, url, anon, ref, person, values
     await page.waitForSelector('.tc-cmd input', { timeout: 45_000 });
     await page.waitForTimeout(3000);
   };
-  const state = { visit };
+  // The person's builds as the database has them: what a save is judged by.
+  const builds = () => must(admin.from('silo_builds').select('id, title, version, spec').eq('company_entity_id', args.company)
+    .eq('created_by', person.id).limit(1000), 'list builds');
+  const state = { visit, builds, saved: null, opened: [] };
   const out = { id: chat.id, who: chat.who, day: chat.day, steps: [] };
   try {
     await visit();
@@ -270,15 +377,26 @@ async function play(browser, { chat, args, admin, url, anon, ref, person, values
       const step = typeof raw === 'string' ? fill(raw, values) : raw.change ? { ...raw, change: fill(raw.change, values) } : raw;
       log = { request_ids: [], refused_calls: [], failed_reads: [], page_errors: [] };
       const before = await snapshot(admin, args.company);
+      if (step.press) may = await reach();
       allowRun = step.run ? new Set([...cards].filter(([, cap]) => cap === 'create_silo_task').map(([id]) => id)) : new Set();
       const t0 = Date.now();
       let r; try { r = await act(page, step, state); } catch (e) { r = { ok: false, why: `threw:${String(e.message).split('\n')[0].slice(0, 200)}` }; }
       const seconds = Math.round((Date.now() - t0) / 100) / 10;
       const s = await screen(page).catch(() => ({}));
       await page.screenshot({ path: join(args.out, `${chat.id}-${i + 1}.png`) }).catch(() => {});
-      const moved = diff(before, await snapshot(admin, args.company)).map((c) => `${c.table}:${c.change}`);
+      const changes = diff(before, await snapshot(admin, args.company));
+      const moved = changes.map((c) => `${c.table}:${c.change}`);
+      // A press that changed no record did not save, whatever the page says.
+      if (step.press && r.ok && !moved.length) r = { ok: false, why: 'nothing_saved' };
+      // What each changed record holds now, so a save and its undo can be read.
+      const records = [];
+      for (const c of changes.filter((x) => x.change !== 'removed').slice(0, 10)) {
+        const { data } = await admin.from(c.table).select('*').eq('company_entity_id', args.company).eq('id', c.id).maybeSingle();
+        records.push({ ...c, now: data });
+      }
       out.steps.push({ step: typeof step === 'string' ? step : { ...step, ...(step.press ? { press: String(step.press) } : {}) },
-        ok: r.ok || !!step.quiet, why: r.ok ? null : r.why, seconds, pressed: !!(step.press || step.save), moved, ...log, ...s });
+        ok: r.ok || !!step.quiet, why: r.ok ? null : r.why, seconds, pressed: !!(step.press || step.save), moved, records,
+        ...(step.save || step.reopen ? { saved_build: state.saved, builds: await builds(), opened: [...state.opened] } : {}), ...log, ...s });
       console.log(`${chat.id.padEnd(18)} ${i + 1} ${r.ok ? 'ok  ' : 'MISS'} ${seconds}s${r.ok ? '' : ` ${r.why.split(':')[0]}`}${moved.length ? ` moved ${moved.length}` : ''}${log.failed_reads.length ? ` failed reads ${log.failed_reads.length}` : ''}`);
     }
   } catch (e) { out.stopped = String(e.message).slice(0, 300); console.log(`${chat.id} stopped`); }

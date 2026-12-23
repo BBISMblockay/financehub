@@ -23,6 +23,13 @@ const MUTATIONS = {
   clearunlisted: [".in('id', ids);", ';'],
   halfreset: ['  if (Object.keys(await owned(admin, company, users)).length) throw', '  if (false) throw'],
   resetalways: ['  if (!reset) throw', '  if (false) throw'],
+  anybuild: ["  if (added.length) return { ok: false, why: 'made_another' };\n", ''],
+  anyversion: ["last.version !== now.version", 'false'],
+  anyopened: ["last.id !== saved", 'false'],
+  pressdelete: ['|submit)', '|submit|delete)'],
+  pressapproval: ["=== 'payment_approve'", "=== 'never'"],
+  presstrusted: ['r.ok && !moved.length', 'false'],
+  anyrecord: ['!known.has(id) || ours.has(id)', 'true'],
   noguard: ['  await guard(admin, args.company);\n', ''],
 };
 assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
@@ -91,6 +98,49 @@ test('records kept from an earlier run stop the next one; only --reset deletes t
   await W.startClean(fakeAdmin(), 'co', ['u1'], false);
   // More rows than one list holds: the reset must not pass for complete.
   await assert.rejects(W.startClean(fakeAdmin({ silo_builds: ['b1'] }, null, { silo_builds: ['b1001'] }), 'co', ['u1'], true), /still have records/);
+});
+
+test('a save is judged by the builds kept: one build, changed in place', () => {
+  const b = (id, version) => ({ id, version });
+  assert.deepEqual(W.keptBuild([], [b('a', 1)]), { ok: true, id: 'a' });
+  assert.equal(W.keptBuild([], [b('a', 1), b('b', 1)]).ok, false);
+  assert.equal(W.keptBuild([], []).ok, false);
+  assert.equal(W.keptBuild([b('a', 1), b('z', 3)], [b('a', 2), b('z', 3)], 'a').ok, true);
+  assert.equal(W.keptBuild([b('a', 1)], [b('a', 2), b('b', 1)], 'a').why, 'made_another');
+  assert.equal(W.keptBuild([b('a', 1)], [b('a', 1)], 'a').why, 'not_changed');
+});
+
+test('a reopen must read the saved build at its newest version, and change nothing', () => {
+  const now = [{ id: 'a', version: 3 }];
+  assert.equal(W.reopenedBuild(now, now, 'a', [{ id: 'a', version: 3 }]).ok, true);
+  assert.equal(W.reopenedBuild(now, now, 'a', [{ id: 'b', version: 3 }]).why, 'opened_another');
+  assert.equal(W.reopenedBuild(now, now, 'a', []).why, 'opened_another');
+  assert.equal(W.reopenedBuild(now, now, 'a', [{ id: 'a', version: 2 }]).why, 'opened_an_older_version');
+  assert.equal(W.reopenedBuild(now, [{ id: 'a', version: 4 }], 'a', [{ id: 'a', version: 4 }]).why, 'reopening_changed_it');
+  const bills = WEEK.find((c) => c.id === 'fin-wed-build').steps;
+  assert.ok(bills.at(-1).reopen && bills.at(-2).save, 'the last save is reopened');
+});
+
+test('a review is saved with its own save, never a lookup, a delete or an approval', () => {
+  assert.equal(W.saveButton(['Find record', 'Propose clearing this value', 'Approve and save']), 2);
+  assert.equal(W.saveButton(['Find', 'Change amount due to 480']), 1);
+  for (const t of ['Delete BANK idea', 'Approve', 'Pay', 'Find', 'Open page', 'Back to previous work']) assert.equal(W.saveButton([t]), -1, t);
+  assert.match(runner, /=== 'payment_approve'\) return \{ ok: false/);
+  assert.match(runner, /step\.press && r\.ok && !moved\.length\) r = \{ ok: false/, 'a press that saved nothing is a miss');
+});
+
+test('a press reaches only records the test made', () => {
+  const real = '11111111-1111-4111-8111-111111111111'; const mine = '22222222-2222-4222-8222-222222222222';
+  const request = '33333333-3333-4333-8333-333333333333';
+  const may = { known: new Set([real, mine]), ours: new Set([mine]) };
+  const rpc = 'https://x.supabase.co/rest/v1/rpc/beacon_call';
+  assert.equal(W.mayWrite('POST', rpc, JSON.stringify({ p_args: { id: mine }, p_request: request }), may), true);
+  assert.equal(W.mayWrite('POST', rpc, JSON.stringify({ p_args: { id: real.toUpperCase() } }), may), false);
+  assert.equal(W.mayWrite('PATCH', `https://x.supabase.co/rest/v1/payment_requests?id=eq.${real}`, '{}', may), false);
+  assert.equal(W.mayWrite('GET', `https://x.supabase.co/rest/v1/payment_requests?id=eq.${real}`, null, may), true);
+  assert.equal(W.isOurs({ created_by: 'u1' }, ['u1']) && W.isOurs({ created_by: 'x', title: 'BANK Test Launch' }, ['u1']), true);
+  assert.equal(W.isOurs({ created_by: 'x', vendor_name: 'Bankers Co' }, ['u1']), false);
+  assert.match(runner, /if \(step\.press\) may = await reach\(\)/);
 });
 
 test('the workspace is checked before anyone is signed in or anything is written', () => {
