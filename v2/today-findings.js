@@ -158,6 +158,7 @@
     var menu = null;              // the finding whose "Not now" is open
     var review = null;            // { id, version, kind, sent }
     var waiting = false;          // something arrived while a review was open
+    var done = {};               // done here, though the server was not told: id -> what it was at
     var opened = {}, all = {};
 
     function byId(id) { return data.list.filter(function (f) { return f.id === id; })[0] || null; }
@@ -192,11 +193,21 @@
         o.say(receipt + '. SILO is following it up.', 'pos', 5000);
       } catch (e) {
         // The work itself is done: say so, and never offer it as undone.
-        f.status = 'waiting'; f.acted = { receipt: receipt, at: new Date().toISOString() };
+        done[f.id] = { version: f.version, acted: { receipt: receipt }, at: new Date().toISOString() };
+        settle();
         o.say(receipt + ', but SILO could not start following it up. ' + e.message, 'warn', 9000);
       }
       paint();
       o.reload();
+    }
+
+    /** A read that does not know yet what was done here must not offer it again. */
+    function settle() {
+      data.list.forEach(function (f) {
+        var d = done[f.id];
+        if (!d) return;
+        if (f.status === 'open' && f.version === d.version) { f.status = 'waiting'; f.acted = d.acted; f.acted_at = d.at; } else if (f.acted !== d.acted) delete done[f.id];
+      });
     }
 
     /* ---------------------------------------------------------- the reviews */
@@ -519,7 +530,7 @@
     function back(f, label) {
       return button(label, 'bcn-btn--ghost', async function (ev) {
         ev.currentTarget.disabled = true;
-        try { await rpc('silo_finding_bring_back', { p_id: f.id }); f.status = 'open'; openId = f.id; paint(); }
+        try { await rpc('silo_finding_bring_back', { p_id: f.id }); delete done[f.id]; f.status = 'open'; openId = f.id; paint(); }
         catch (e) { o.say(e.message, 'neg', 6000); }
         o.reload();
       });
@@ -609,6 +620,7 @@
       update: function (d) {
         var was = review;
         data = d;
+        settle();
         if (was) { waiting = true; return; }
         paint();
       },

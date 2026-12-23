@@ -22,6 +22,8 @@ const MUTATIONS = {
   noguard: [B, 'if (ctx.at.guard) await ctx.at.guard();', ''],
   // Opening an email's review also sends it.
   sendonopen: [F, "fill(first);\n      lock(false);", "fill(first);\n      lock(false); void press();"],
+  // Done, but SILO could not note it: the next read offers it a second time.
+  offeredagain: [F, "        data = d;\n        settle();\n", '        data = d;\n'],
   // Words changed in the email are not what goes.
   oldwords: [F, 'if (!same(ready)) {', 'if (false) {'],
   // An email someone already wrote for the order is written over.
@@ -121,12 +123,12 @@ const TABLES = (over = {}) => ({
 // tables, so a press changes what the next read answers.
 const RPC = {
   silo_findings_state: () => window.__FIXTURE_TABLES__.found_state[0],
-  silo_findings_list: () => window.__FIXTURE_TABLES__.silo_findings,
+  silo_findings_list: () => JSON.parse(JSON.stringify(window.__FIXTURE_TABLES__.silo_findings)),
   silo_finding_opened: () => null,
   silo_finding_ready: (a) => window.__FIXTURE_TABLES__.silo_findings.some((f) => f.id === a.p_id && f.version === a.p_version && f.status === 'open'),
   silo_finding_set_aside: (a) => { const f = window.__FIXTURE_TABLES__.silo_findings.find((x) => x.id === a.p_id); f.status = 'snoozed'; f.snooze_until = a.p_until; return a.p_until; },
   silo_finding_bring_back: (a) => { window.__FIXTURE_TABLES__.silo_findings.find((x) => x.id === a.p_id).status = 'open'; return null; },
-  silo_finding_acted: (a) => { const f = window.__FIXTURE_TABLES__.silo_findings.find((x) => x.id === a.p_id);
+  silo_finding_acted: (a) => { if (window.__NO_NOTE__) return { __error: { message: 'The connection was lost.' } }; const f = window.__FIXTURE_TABLES__.silo_findings.find((x) => x.id === a.p_id);
     Object.assign(f, { status: 'waiting', acted: { capability: a.p_capability, receipt: a.p_receipt }, acted_at: new Date().toISOString(), waiting_on: a.p_waiting_on, check_at: a.p_check_at, read_back: null }); return null; },
   silo_operation_on_for_me: () => true, silo_operation_catalog: () => [], po_builder_can_write: () => true,
   beacon_save_po_arrival: (a) => { const p = window.__FIXTURE_TABLES__.po_headers[0]; p.expected_arrival_date = a.p_to; return { id: p.id, expected_arrival_date: a.p_to }; },
@@ -293,6 +295,23 @@ const RPC = {
     await p.locator('.sf-review').getByRole('button', { name: 'Create task' }).click();
     await p.locator('[data-section="follow"]').waitFor();
     R.ok('it waits on that person', /Task created for Marcus Lee.*Waiting on Marcus Lee/s.test(await txt(p, '[data-section="follow"]')));
+    await p.close();
+  });
+
+  await part('done but not noted', async () => {
+    const p = await open(); await mailServer(p);
+    await p.evaluate(() => { window.__NO_NOTE__ = true; });
+    await p.locator(item('f-tote') + ' [data-review]').click();
+    await p.waitForFunction(() => { const t = document.querySelector('.sf-review textarea'); return t && !t.disabled; });
+    await p.locator('.sf-review').getByRole('button', { name: 'Send email' }).click();
+    await p.locator('[data-section="follow"]').waitFor({ timeout: 4000 }).catch(() => {});
+    await p.evaluate(async () => {
+      const reads = () => window.__QUERIES__.filter((q) => q.table === 'rpc:silo_findings_list').length, before = reads();
+      window.__FIXTURE_TABLES__.silo_findings[1].headline = 'MOVED';
+      while (reads() < before + 2) { await window.SiloToday.refresh(); await new Promise((r) => setTimeout(r, 30)); }
+      await new Promise((r) => setTimeout(r, 200));
+    });
+    R.ok('an email that went is not offered again because SILO lost its note', await p.locator(item('f-tote')).count() === 0 && /Email sent/.test(await txt(p, '[data-section="follow"]').catch(() => '')));
     await p.close();
   });
 
