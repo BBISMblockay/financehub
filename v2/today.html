@@ -49,15 +49,18 @@
 <script src="../pages/report-date-freeze.js?v=beacon-auto-dates"></script>
 <script src="beacon-trackers.js?v=silo-builds"></script>
 <script src="beacon-reviews.js?v=1"></script>
-<script src="beacon-native-work.js?v=arrival-archive-prefill"></script>
+<script src="beacon-native-work.js?v=on-record"></script>
 <script src="beacon-available-actions.js?v=catalog-areas-2"></script>
 <script src="today-tiles.js?v=boards"></script>
 <script type="module" src="silo-builds.mjs?v=4"></script>
 <script type="module" src="silo-boards.mjs?v=2"></script>
-<script type="module" src="board-work.mjs?v=3"></script>
-<script src="today-canvas.js?v=notices"></script>
+<script type="module" src="board-work.mjs?v=4"></script>
+<script src="today-canvas.js?v=on-record"></script>
 <script>
 (async () => {
+  // Boards and builds are modules, run just before this event: a session
+  // already in hand must not open one sooner.
+  const modules = new Promise((go) => document.addEventListener('DOMContentLoaded', go, { once: true }));
   function setStatus(msg, type = 'info', ms = 0) {
     const el = document.getElementById('status');
     el.className = `bcn-status bcn-status--${type}`;
@@ -121,6 +124,7 @@
   if (nativeAdapters && (await nativeAdapters).some(result => result.status === 'rejected')) {
     setStatus('Some inline tools could not load. Refresh to try again.', 'warn');
   }
+  await modules;
   await window.SiloToday.boot({
     db, company, beaconPreview, profileName,
     functionsUrl: SUPABASE_URL.replace(/\/rest\/v1\/?$/, '').replace(/\/$/, '') + '/functions/v1',

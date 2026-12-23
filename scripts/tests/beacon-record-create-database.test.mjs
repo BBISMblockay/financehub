@@ -22,6 +22,9 @@ const MUTS = {
   anyparent: ["where t.id = $1 and t.company_entity_id = $2', v_spec", "where t.id = $1 and $2 is not null', v_spec"],
   noenum: ["    if v_prop ? 'enum' and not ((v_prop -> 'enum') ? v_text) then", "    if false then"],
   norequired: ["      if v_key = any (v_required) then", "      if false then"],
+  // The people named (20261223210000): anyone here, or anyone where boards are on.
+  anynamed: ["     and e.meta -> 'working_boards' ? auth.uid()::text\n", ''],
+  anycompany: ['   where e.id = public.active_company_id()\n     and jsonb', '   where jsonb'],
 };
 if (MUT && !MUTS[MUT]) throw new Error(`unknown mutation ${MUT}`);
 
@@ -48,8 +51,8 @@ await db.exec(`
 create role anon; create role authenticated;
 create schema auth;
 create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
-create table public.entities (id uuid primary key);
-insert into public.entities values ('${A}'), ('${B}');
+create table public.entities (id uuid primary key, meta jsonb);
+insert into public.entities (id) values ('${A}'), ('${B}');
 create function public.active_company_id() returns uuid language sql stable as $$ select nullif(current_setting('test.company', true), '')::uuid $$;
 create function public.po_builder_can_write() returns boolean language sql stable as $$ select auth.uid() <> '${V}'::uuid $$;
 create function public.attach_stamp_company_entity_id_triggers() returns void language sql as $$ select $$;
@@ -90,9 +93,12 @@ grant select on public.silo_action_capabilities to authenticated;
 const base = await readFile(new URL('../../supabase/migrations/20261219042000_beacon_field_receipts.sql', import.meta.url), 'utf8');
 const fix = await readFile(new URL('../../supabase/migrations/20261219044000_beacon_reviewed_field_save.sql', import.meta.url), 'utf8');
 let sql = await readFile(new URL('../../supabase/migrations/20261220010000_beacon_record_create.sql', import.meta.url), 'utf8');
-if (MUT) { assert.ok(sql.includes(MUTS[MUT][0]), `mutation ${MUT} is stale`); sql = sql.split(MUTS[MUT][0]).join(MUTS[MUT][1]); }
+const NAMED = ['anynamed', 'anycompany'].includes(MUT);
+let people = await readFile(new URL('../../supabase/migrations/20261223210000_silo_actions_for_named_people.sql', import.meta.url), 'utf8');
+if (NAMED) { assert.ok(people.includes(MUTS[MUT][0]), `mutation ${MUT} is stale`); people = people.split(MUTS[MUT][0]).join(MUTS[MUT][1]); }
+else if (MUT) { assert.ok(sql.includes(MUTS[MUT][0]), `mutation ${MUT} is stale`); sql = sql.split(MUTS[MUT][0]).join(MUTS[MUT][1]); }
 await db.exec(base); await db.exec(fix); await db.exec(sql);
-await db.exec(base); await db.exec(fix); await db.exec(sql);
+await db.exec(base); await db.exec(fix); await db.exec(sql); await db.exec(people); await db.exec(people);
 
 let passed = 0;
 const check = async (name, fn) => { await fn(); passed += 1; console.log(`ok ${passed} - ${name}`); };
@@ -109,6 +115,23 @@ await check('pilot is closed by default, cannot be opened by a member, and check
   }
   await as(V, A);
   assert.equal((await db.query('select public.beacon_create_pilot_log_sample() as allowed')).rows[0].allowed, false);
+});
+
+await check('a workspace names people one by one: them only, there only, and each action keeps its own gate', async () => {
+  const open = async (uid, co, cap = 'create_ad_idea') => { await as(uid, co); return (await db.query('select public.beacon_create_pilot_' + cap + '() as a')).rows[0].a; };
+  const name = (meta) => owner('update public.entities set meta = $2 where id = $1', [B, JSON.stringify(meta)]);
+  assert.equal(await open(U, B), false, 'nobody is named yet');
+  await name({ working_boards: [U] });
+  assert.equal(await open(U, B), true);
+  assert.equal(await open(V, B), false, 'a colleague who is not named');
+  await name({ working_boards: 'on' });
+  assert.equal(await open(U, B), false, 'boards for everyone open no actions');
+  await name({ working_boards: [V] });
+  assert.equal(await open(V, B, 'log_sample'), false, "named, and the action's own gate still refuses");
+  await owner("delete from public.beacon_create_pilot");
+  assert.equal(await open(V, A), false, 'named in one workspace is nothing in another');
+  await owner('insert into public.beacon_create_pilot(company_entity_id) values ($1)', [A]);
+  await name({});
 });
 
 await check('the four creates are declared on the canvas; log_sample carries the purchasing gate', async () => {

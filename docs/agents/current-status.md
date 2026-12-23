@@ -66,6 +66,9 @@ than this section.
 - **Boards on SILO's canvas** (`/v2/today.html?canvas=beacon&board=<id>`) — any dashboard opens there as
   itself, and builds draw with the same tiles. The "Work on it" button on a dashboard shows only where
   `entities.meta.working_boards` is `'on'` (the whole company) or a list of `profiles.id` (those people).
+  The people on that list can also use SILO's catalog actions (`beacon_create_pilot_for_me()`); `'on'` does not open
+  those. A row's "More…" is the catalog itself: an action appears there because its form takes a record of that table
+  (`takesRecord()` in `v2/beacon-work-review.mjs`), so a new one needs no code on boards.
 - **Dashboards** (`/v3/dashboards.html`, `/v3/dashboard.html`) — the v3 dashboard runtime: saved Ask
   SILO reports arranged on a drag/resize GridStack canvas, drawn by ECharts from stored config.
   First `/v3/` pages; they load the v2 Beacon shell unchanged, so v3 is a feature folder (dashboards, and since 2026-09-30 Product Studio), not a

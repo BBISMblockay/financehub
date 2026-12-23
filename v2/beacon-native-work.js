@@ -417,7 +417,7 @@
       root.setAttribute('data-native-work', draft.id);
       root.textContent = 'Opening…';
       host.appendChild(root);
-      import('./beacon-work-review.mjs?v=pick-explicit')
+      import('./beacon-work-review.mjs?v=on-record')
         .then(mod => mod.mountWorkReview(root, options || {}, draft.values))
         .catch(() => { root.textContent = 'Could not open this action. Nothing was changed.'; });
       return root;

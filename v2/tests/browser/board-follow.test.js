@@ -30,6 +30,9 @@ const SHOTS = process.env.V2_SHOT_DIR;
 const MUT = process.env.BOARD_FOLLOW_MUTATION || '';
 const W = '/board-work.mjs', V = '/board-replies.mjs';
 const MUTATIONS = {
+  // A step only the catalog knows goes unnamed, or opens the row and nothing else.
+  unnamed: ['/board-work.mjs', '.some((w) => w.action && !does(w.at.type, w.action))', '.some(() => false)'],
+  nameonly: ['/board-work.mjs', 'if (asked) {', 'if (false) {'],
   // Handed over, and still on the person's own list.
   keepsgiven: [W, 'for (const n of about) found.splice(found.indexOf(n), 1);', ''],
   // Following something that needs nobody any more.
@@ -140,6 +143,7 @@ const RPC = {
     const need = (n, headline) => ({ key: B + n, headline, detail: '$' + n + '0.00', action: 'approve_payment_request', rank: 1 });
     const wait = (key, kind, headline, detail, action, overdue, reply) => ({ key, kind, headline, detail, action, overdue: !!overdue, since: '2026-12-22T18:00:00+00:00', reply: reply || null });
     if (q.includes('BROKEN')) return { __error: { message: 'canceling statement due to statement timeout' } };
+    if (q.includes('PAYS')) return asked([wait(B + 1, 'paid', 'Vendor 1 to be paid', 'You approved it', 'send_away')]);
     if (q.includes('MANY')) return asked([1, 2, 3, 4, 5].map((n) => wait(B + n, 'paid', 'Vendor ' + n + ' to be paid', 'You approved it', 'create_silo_task')));
     if (q.includes('silo_business_today')) return [{ day: '2026-12-23' }];
     if (q.includes('NEEDS_bill')) return asked([need(2, 'Vendor 2 is not approved.'), need(3, 'Vendor 3 is not approved.'), need(4, 'Vendor 4 is not approved.')]);
@@ -166,6 +170,7 @@ const RPC = {
   po_builder_can_write: () => true,
   beacon_approve_payment_request: () => ({ ok: true }),
   beacon_assign_bill: () => ({ saved: true }),
+  silo_operation_catalog: () => [{ capability: 'send_away', runnable: true }],
   beacon_assign_po: () => ({ saved: true }),
   beacon_save_po_arrival: (args) => ({ id: args.p_po, expected_arrival_date: args.p_to }),
   silo_today_watch_start: () => 'ap.late.w1',
@@ -382,6 +387,16 @@ const searches = (page) => page.evaluate(() => window.__EDGE_CALLS__.filter((c) 
     await until(twins, () => window.__EDGE_CALLS__.some((c) => c.name === 'silo-chat'));
     R.eq(await twins.locator('[data-what-if]').count(), 0, 'two with that number: nothing is guessed');
     await twins.close();
+
+    R.test('11. a wait names a step from the catalog, and opens it on its record', async () => {});
+    const pays = TABLES().silo_record_types.map((t) => (t.record_type === 'bill' ? { ...t, waiting_query: 'select PAYS {{company}} any({{keys}})' } : t));
+    const pay = await open({ silo_record_types: pays, silo_action_capabilities: [{ capability: 'send_away', label: 'Send it away', catalog_state: 'canvas', active: false, service_kind: 'edge', service_ref: 'send-away', page_href: null,
+      inputs: { type: 'object', 'x-silo-edge': true, required: ['r'], properties: { r: { type: 'string', title: 'Bill', 'x-record': { table: 'payment_requests', column: 'r', find_by: 'invoice_number' } } } } }] }, THREADS);
+    R.eq((await group(pay, 'waits'))[0], 'Vendor 1 to be paid / You approved it [Send it away]');
+    await pay.click('[data-group="waits"] li button');
+    await until(pay, () => { const b = document.querySelector('.tc-row-review .tc-review .bcn-btn--primary'); return b && !b.disabled && b.textContent === 'Send it away'; });
+    R.has(await pay.$eval('.tc-row-review .tc-review', (e) => e.innerText), 'INV-1', 'nothing is sent, its review is open');
+    await pay.close();
 
     R.test('8. a phone and dark', async () => {});
     for (const [name, viewport, dark] of [['phone', { width: 390, height: 844 }, false], ['dark', { width: 1440, height: 900 }, true]]) {

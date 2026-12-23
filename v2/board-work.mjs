@@ -13,6 +13,7 @@
 import { reviewCard, changeRow } from './beacon-review-card.mjs';
 import { approvable, approveArgs } from './beacon-payment-approve.mjs';
 import { saveReviewedArrival } from './beacon-po-arrival.js';
+import { takesRecord } from './beacon-work-review.mjs?v=on-record';
 import { findReplies } from './board-replies.mjs';
 
 const MOST = 200;      // rows of one tile looked up
@@ -121,7 +122,7 @@ export function createWork(o) {
         if (!td || td.querySelector('.tc-row-open')) continue;
         const b = document.createElement('button');
         b.type = 'button'; b.className = 'tc-row-open'; b.dataset.recordType = m.type; b.dataset.recordKey = key;
-        b.setAttribute('aria-expanded', 'false');
+        b.dataset.moreOpen = '';
         b.append(...td.childNodes);
         b.addEventListener('click', (e) => {
           if (document.body.classList.contains('is-editing-dashboard')) return;
@@ -161,7 +162,7 @@ export function createWork(o) {
     if (tr) tr.remove();
     node.remove();
     const b = [...(bodyOf(widget)?.querySelectorAll('.tc-row-open') || [])].find((x) => x.dataset.recordType === type && x.dataset.recordKey === key);
-    if (b) { b.setAttribute('aria-expanded', 'false'); if (back) b.focus(); }
+    if (b) { b.dataset.moreOpen = ''; if (back) b.focus(); }
   }
 
   /* -------------------------------------------- what needs you on this board */
@@ -198,6 +199,7 @@ export function createWork(o) {
     for (const [type, t] of Object.entries(types)) {
       try { await ask(type, t.waiting_query, (n, r) => (r.kind === 'done' ? done : waiting).push({ ...n, kind: text(r.kind), overdue: r.overdue === true, since: text(r.since), reply: r.reply })); } catch (e) { missed = true; console.warn('What is waited on could not be read.', type, e); }
     }
+    if (waiting.some((w) => w.action && !does(w.at.type, w.action))) await catalog();
     if (closed || mine !== turn) return;
     found.sort((a, b) => a.rank - b.rank);
     const follow = [];
@@ -238,6 +240,8 @@ export function createWork(o) {
     if (r.error) throw Error(r.error.message);
     return (r.data || []).map((x) => text(x.po_name)).filter(Boolean);
   }
+  const does = (type, action) => (o.types()[type].row_actions || []).includes(action);
+  const again = (w) => (does(w.at.type, w.action) ? AGAIN[w.kind] : (moreFor(w.at.type).find((c) => c.capability === w.action) || {}).label) || 'Open';
   function paint() {
     const put = aside(), list = needs.filter((n) => !put.includes(n.at.key + '|' + n.headline)), hid = needs.length - list.length;
     if (!list.length && !waits.length && !finishedNow.length && !unread) { strip.remove(); return; }
@@ -251,16 +255,15 @@ export function createWork(o) {
     strip.replaceChildren();
     if (list.length) {
       strip.append(...group('Needs you', 'needs', (all ? list : list.slice(0, 3)).map((n) => {
-        const does = o.types()[n.at.type].row_actions || [];
-        const give = ['assign_bill', 'assign_po', 'create_silo_task'].find((a) => does.includes(a));
-        return line(n, press((n.back && AGAIN[n.kind]) || (n.hint && n.hint.date && 'Update the date…') || NEED[n.action] || 'Open', true, () => openOn(n.at, n.action, '', n.hint)),
+        const give = ['assign_bill', 'assign_po', 'create_silo_task'].find((a) => does(n.at.type, a));
+        return line(n, press((n.back && again(n)) || (n.hint && n.hint.date && 'Update the date…') || NEED[n.action] || 'Open', true, () => openOn(n.at, n.action, '', n.hint)),
           ...(give && n.action && give !== n.action ? [press('Give to…', false, () => openOn(n.at, give))] : []),
           press('Not now', false, () => keep([...aside(), n.at.key + '|' + n.headline])));
       }), list.length));
       if (list.length > 3) { const b = press(all ? 'Show fewer' : (list.length - 3) + ' more', false, () => { all = !all; paint(); }); b.classList.add('tc-onyou-more'); strip.append(b); }
     }
     if (waits.length) strip.append(...group('SILO is following up', 'waits', (allWaits ? waits : waits.slice(0, 6)).map((w) =>
-      line(w, press(AGAIN[w.kind] || 'Open', false, () => openOn(w.at, w.action, w.kind === 'given' ? ME : '')))), waits.length));
+      line(w, press(again(w), false, () => openOn(w.at, w.action, w.kind === 'given' ? ME : '')))), waits.length));
     if (waits.length > 6) { const b = press(allWaits ? 'Show fewer' : (waits.length - 6) + ' more', false, () => { allWaits = !allWaits; paint(); }); b.classList.add('tc-onyou-more'); strip.append(b); }
     if (unread) strip.append(make('p', 'tc-onyou-unread', 'Some of what SILO is following up could not be read.'));
     if (finishedNow.length) strip.append(...group('Done since yesterday', 'done', finishedNow.map((d) => line(d))));
@@ -330,6 +333,7 @@ export function createWork(o) {
     offered.forEach(([label, fn], i) => press(label, i === 0, fn));
     const want = at.action && OFFER[at.action] && (type.row_actions || []).includes(at.action) && OFFER[at.action]();
     const step = want ? '' : at.action;
+    void more(ctx, type, bill || po, step, acts);
     at.action = '';
     if (want) { work.replaceChildren(); void want[1](); }
     // A step or an email is prepared and approved on SILO's own card.
@@ -340,6 +344,59 @@ export function createWork(o) {
       // Asked for by name: SILO prepares it, and nothing goes until the press.
       const b = step && at.stepsNode.querySelector('[data-step="' + CSS.escape(step) + '"]'); if (b) b.click();
     }
+  }
+
+  /* Everything else this person can do to the record. Which actions exist, who
+   * may use them and what each asks for is SILO's one catalog; an action takes
+   * a row here because its own form asks for a record of that table. A new one
+   * needs nothing in this file. */
+  let ops = null, known = [];
+  function catalog() {
+    ops ||= Promise.all([o.db.rpc('silo_operation_catalog', { p_surface: 'canvas' }),
+      o.db.from('silo_action_capabilities').select('capability,label,inputs,service_kind,service_ref').eq('catalog_state', 'canvas')])
+      .then(([may, rows]) => {
+        if (may.error || rows.error || !Array.isArray(may.data)) throw Error('unread');
+        const can = new Set(may.data.filter((r) => r.runnable === true).map((r) => r.capability));
+        known = (rows.data || []).filter((r) => can.has(r.capability));
+      }).catch(() => { ops = null; });
+    return ops;
+  }
+  const moreFor = (type) => { const T = o.types()[type]; return known.filter((c) => !(T.row_actions || []).includes(c.capability) && takesRecord(c, T.target_table)); };
+  async function more(ctx, type, record, step, acts) {
+    await catalog();
+    if (closed || open !== ctx.at || !acts.isConnected) return;
+    const list = moreFor(ctx.rec.type).sort((a, b) => a.label.localeCompare(b.label));
+    const run = async (c) => {
+      const by = takesRecord(c, type.target_table).find_by;
+      const row = record || (UUID.test(ctx.rec.key) ? { id: ctx.rec.key } : by && await one(type.target_table, 'id', by, ctx.rec.key));
+      if (closed || open !== ctx.at) return;
+      // A name two records share is not one of them: the form asks which.
+      settle(ctx, o.native(ctx.work, { id: 'record_work', values: { capability: c.capability, ...(row ? {} : { name: ctx.rec.name.slice(0, 150) }) } },
+        row && { table: type.target_table, id: row.id, name: ctx.rec.name }));
+    };
+    const asked = step && list.find((c) => c.capability === step);
+    if (asked) { ctx.work.replaceChildren(); void run(asked); }
+    if (!list.length) return;
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn'; b.textContent = 'More…'; b.dataset.moreOpen = '';
+    b.addEventListener('click', () => {
+      const box = document.createElement('div'); box.className = 'tc-row-acts'; box.dataset.more = '';
+      for (const c of list) {
+        const x = document.createElement('button'); x.type = 'button'; x.className = 'bcn-btn bcn-btn--ghost'; x.textContent = c.label;
+        x.addEventListener('click', () => { ctx.work.replaceChildren(); void run(c); });
+        box.append(x);
+      }
+      ctx.work.replaceChildren(box); box.firstElementChild.focus({ preventScroll: true });
+    });
+    acts.append(b);
+  }
+  /** One of SILO's own reviews, opened in the row: once done, the row is read again. */
+  function settle(ctx, root) {
+    if (!root) return;
+    const watch = new MutationObserver(() => {
+      const card = ctx.work.querySelector('[data-review-state="done"]');
+      if (card) { watch.disconnect(); void ctx.done(card); }
+    });
+    watch.observe(ctx.work, { attributes: true, subtree: true, attributeFilter: ['data-review-state'] });
   }
 
   async function one(tableName, columns, by, key) {
@@ -649,13 +706,7 @@ export function createWork(o) {
 
   // The delivery's own review: its lines, and the units that arrived.
   function receive(ctx, po) {
-    const root = o.native(ctx.work, { id: 'shipment_receive', values: { poName: po.po_name } });
-    if (!root) return;
-    const watch = new MutationObserver(() => {
-      const card = ctx.work.querySelector('[data-review-state="done"]');
-      if (card) { watch.disconnect(); void ctx.done(card); }
-    });
-    watch.observe(ctx.work, { attributes: true, subtree: true, attributeFilter: ['data-review-state'] });
+    settle(ctx, o.native(ctx.work, { id: 'shipment_receive', values: { poName: po.po_name } }));
   }
   function note(ctx, bill) {
     const input = field('textarea', '', { rows: 2, maxLength: 5000 });

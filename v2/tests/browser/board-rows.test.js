@@ -23,6 +23,8 @@
  *      that names two records, goes to SILO
  *  13. a tile whose last row went: nothing on it "needs you", the receipt stays
  *  14. the CSV has the columns on screen, and a build's refresh keeps the what-if
+ *  15. "More" is the catalog: what this person may do to this kind of record,
+ *      on the open record, and the row is read again after it
  *
  * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS. */
 'use strict';
@@ -107,6 +109,14 @@ const MUTATIONS = {
   buildclears: ['/silo-boards.mjs', 'if (was) was.replaceWith(grid); else node.append(grid);', 'node.replaceChildren(grid);'],
   // A labelled record is also a link, so one press does two things.
   linksinside: ['/dashboard-renderer.js', '(!options.onTable || ', '(true || '],
+  // An action this person may not run is offered.
+  offersall: [W, 'filter((r) => can.has(r.capability))', 'filter(() => true)'],
+  // An action about some other kind of record is offered.
+  offersany: [W, '&& takesRecord(c, T.target_table)', ''],
+  // The record is not handed over, and is asked for again.
+  asksagain: [W, 'row && { table:', 'false && { table:'],
+  // The row is not read again after it.
+  moresilent: [W, 'if (card) { watch.disconnect(); void ctx.done(card); }', ''],
   // A step carried out from a row leaves the board as it was.
   stepquiet: ['/today-canvas.js', "if (d.state === 'done') row.done();", ''],
 };
@@ -142,7 +152,10 @@ const TABLES = (more) => ({
       row_actions: ['approve_payment_request', 'set_bill_due_date', 'note_payment_request', 'assign_bill', 'create_silo_task'] }),
     type('po', 'Purchase order', 'po_headers', { key_columns: ['po_name'], row_actions: ['set_po_arrival', 'send_po_email', 'create_silo_task'] }),
     type('vendor', 'Vendor', null, { key_columns: ['vendor_name'] })],
-  silo_action_capabilities: [{ capability: 'send_po_email', noun: 'PO email', target_table: 'po_headers', record_write: null, active: true }],
+  silo_action_capabilities: [{ capability: 'send_po_email', noun: 'PO email', target_table: 'po_headers', record_write: null, active: true },
+    ...[['send_away', 'Send it away', 'payment_requests'], ['not_mine', 'Not for me', 'payment_requests'], ['other_kind', 'Something on a launch', 'launch_calendar']].map(([capability, label, table]) => ({
+      capability, label, catalog_state: 'canvas', active: false, service_kind: 'edge', service_ref: 'send-away', page_href: '/v2/request_manager.html',
+      inputs: { type: 'object', 'x-silo-edge': true, required: ['the_record'], properties: { the_record: { type: 'string', title: 'Payment request', 'x-record': { table, column: 'the_record', find_by: 'invoice_number' } } } } }))],
   payment_requests: [
     { id: B1, company_entity_id: CO.id, invoice_number: 'INV-1', vendor_name: 'Northline', amount_due: 125, due_date: '2027-01-05', workflow_status: 'new', completed: false, assigned_to: null },
     { id: B2, company_entity_id: CO.id, invoice_number: 'INV-2', vendor_name: 'Beam', amount_due: 80, due_date: null, workflow_status: 'approved', completed: false, assigned_to: null }],
@@ -191,6 +204,8 @@ const RPC = {
   po_builder_can_write: () => true,
   beacon_set_bill_due_date: (args) => { window.__WORLD__.due = args.p_due; return { id: args.p_id, due_date: args.p_due, saved: true }; },
   beacon_assign_bill: () => ({ saved: true }),
+  silo_operation_catalog: () => ['send_away', 'other_kind'].map((capability) => ({ capability, runnable: true })).concat([{ capability: 'not_mine', runnable: false }]),
+  beacon_edge_request: (args) => ({ function: 'send-away', body: { ...args.p_args, once: true } }),
   beacon_approve_payment_request: () => ({ __error: { message: 'Not approved: the bill changed since you reviewed it, or it is not yours to approve.' } }),
 };
 const EDGE = { 'silo-chat': { body: { answer: 'ok', queries_run: [] } } };
@@ -244,7 +259,8 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await until(page, () => !!document.querySelector('.tc-row-acts button'));
     R.eq(await page.$eval('.tc-row-work', (e) => e.previousElementSibling.innerText.includes('Northline') && e.closest('.dw').dataset.widgetId), 'T1', 'right under its line, on the board');
     R.has(await page.$eval('.tc-row-detail', (e) => e.innerText), 'due date is now Jan 5, 2027', 'the tile said Dec 20');
-    R.eq(JSON.stringify(await page.$$eval('.tc-row-acts button', (es) => es.map((e) => e.textContent))), JSON.stringify(['Approve…', 'Due date…', 'Add a note…', 'Give to…', 'Create a task…']));
+    await page.waitForSelector('[data-more-open]');
+    R.eq(JSON.stringify(await page.$$eval('.tc-row-acts button', (es) => es.map((e) => e.textContent))), JSON.stringify(['Approve…', 'Due date…', 'Add a note…', 'Give to…', 'Create a task…', 'More…']));
     await shot(page, 'row-open');
 
     R.test('4. a refusal is shown', async () => {});
@@ -282,8 +298,25 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await until(page, () => window.__QUERIES__.some((q) => q.table === 'rpc:beacon_assign_bill'));
     R.eq(JSON.stringify((await calls(page, 'rpc:beacon_assign_bill'))[0]), JSON.stringify({ p_id: B1, p_reviewed_to: null, p_to: MATE }));
 
-    R.test('7. sorting keeps it open; Escape closes it', async () => {});
     await until(page, () => /With Sam Reyes/.test((document.querySelector('.tc-row-detail') || {}).innerText || ''));
+    R.test('15. everything else SILO can do to it comes from the catalog', async () => {});
+    await page.waitForSelector('[data-more-open]');
+    await act(page, 'More…');
+    R.eq(JSON.stringify(await page.$$eval('[data-more] button', (es) => es.map((e) => e.textContent))), '["Send it away"]', 'what this person may do to this kind of record, and nothing else');
+    await page.click('[data-more] button');
+    await until(page, () => { const b = document.querySelector('.tc-row-review .tc-review .bcn-btn--primary'); return b && !b.disabled; });
+    R.has(await page.$eval('.tc-row-review .tc-review', (e) => e.innerText), 'INV-1', 'about the open record');
+    R.eq(await page.$$eval('.tc-row-review .tc-review select, .tc-row-review .tc-review input', (es) => es.filter((e) => e.offsetParent).length), 0, 'which is not asked for again');
+    R.eq((await calls(page, 'rpc:beacon_edge_request')).length, 0, 'nothing runs before the press');
+    await shot(page, 'row-more');
+    const readsThen = await page.evaluate(() => window.__WORLD__.reads);
+    await page.click('.tc-row-review .tc-review .bcn-btn--primary');
+    await until(page, (n) => window.__WORLD__.reads > n, readsThen);
+    R.eq(JSON.stringify((await calls(page, 'rpc:beacon_edge_request'))[0].p_args), JSON.stringify({ the_record: B1 }));
+    R.eq(JSON.stringify(await page.evaluate(() => window.__INVOKES__.filter((i) => i.name === 'send-away').map((i) => i.body))), JSON.stringify([{ the_record: B1, once: true }]), 'sent once');
+    await until(page, () => /Done/.test((document.querySelector('.tc-row-review') || {}).innerText || ''));
+
+    R.test('7. sorting keeps it open; Escape closes it', async () => {});
     await until(page, () => !!document.querySelector('.dw[data-widget-id="T1"] [data-sort-col="amount_due"]'));
     await page.click('.dw[data-widget-id="T1"] [data-sort-col="amount_due"]');
     await page.click('.dw[data-widget-id="T1"] [data-sort-col="amount_due"]');

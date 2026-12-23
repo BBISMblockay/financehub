@@ -3605,9 +3605,9 @@
         if (r.error) throw new Error(r.error.message || 'It could not be started.');
         void reload();
       },
-      native: function (host, skill) {
+      native: function (host, skill, record) {
         var nw = window.SiloBeaconNativeWork, draft = nw.fromServerSkill(skill);
-        return nw.mount(host, draft, { db: S.db, companyId: companyId, userId: userId, isCurrent: here, onBack: function () { host.replaceChildren(); } });
+        return nw.mount(host, draft, { db: S.db, companyId: companyId, userId: userId, isCurrent: here, record: record || null, onBack: function () { host.replaceChildren(); } });
       } });
   }
   function blankBuild() {
