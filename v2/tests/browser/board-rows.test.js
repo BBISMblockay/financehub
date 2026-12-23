@@ -23,6 +23,9 @@
  *      that names two records, goes to SILO
  *  13. a tile whose last row went: nothing on it "needs you", the receipt stays
  *  14. the CSV has the columns on screen, and a build's refresh keeps the what-if
+ *  15. "More" is the catalog: what this person may do to this kind of record,
+ *      on the open record, and the row is read again after it
+ *  16. the rows of a list SILO made for someone open the same way
  *
  * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS. */
 'use strict';
@@ -60,7 +63,9 @@ const MUTATIONS = {
   // SILO speaks about records that are not on this board.
   needsall: [W, 'if (at) take(', 'take('],
   // Its button opens the record and leaves the person to find the review.
-  needsopen: [W, 'if (want) {', 'if (false) {'],
+  needsopen: [W, 'if (want) go(want);', ''],
+  // The record's own actions wait for the catalog to be read.
+  holdsback: [W, '    const mine = type.row_actions || [];', '    await catalog(); const mine = type.row_actions || [];'],
   // What Today found about a record here goes unsaid.
   nostories: [W, 'for (const s of o.stories()) {', 'for (const s of []) {'],
   // "Not now" is forgotten.
@@ -94,7 +99,13 @@ const MUTATIONS = {
   // Full screen, the tile is never read again.
   fsstale: ['/dashboard-renderer.js', ' || lifted.get(el);', ';'],
   // A build's rows are words only.
-  buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable }', 'setStatus: say }'],
+  buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable: o.rowWork && onRows }', 'setStatus: say }'],
+  // The rows of a list SILO made are words only.
+  listplain: ['/silo-builds.mjs', 'if (table) void onRows(', 'if (false) void onRows('],
+  // The list is not read again after a change.
+  liststale: ['/silo-builds.mjs', '{ ...f, refresh: () => void run() }', 'f'],
+  // The id that says which record a row is stays behind.
+  listunkeyed: ['/silo-builds.mjs', "...(g.key && !r._manual ? { [g.key]: r._key } : {})", ''],
   // The last row went, and SILO still speaks about it.
   emptyspeaks: ['/dashboard-renderer.js', "if (onTable && widget.visual_type === 'table') onTable(widget, rows, body, metadataOf(widget), {});", ''],
   // The receipt goes with the last row.
@@ -104,9 +115,19 @@ const MUTATIONS = {
   // A build read again draws the old dates under a bar that says otherwise.
   buildforgets: ['/silo-boards.mjs', 'if (trying) runtime.setOverlay(trying);', ''],
   // A build read again throws away what stands beside its tiles.
-  buildclears: ['/silo-boards.mjs', 'if (was) was.replaceWith(grid); else node.append(grid);', 'node.replaceChildren(grid);'],
+  buildclears: ['/silo-builds.mjs', "if (!n.matches('[data-board-needs], .tc-tried')) n.remove();", 'n.remove();'],
   // A labelled record is also a link, so one press does two things.
   linksinside: ['/dashboard-renderer.js', '(!options.onTable || ', '(true || '],
+  // An action this person may not run is offered.
+  // Every button is on screen at once.
+  allout: [W, '    menu(false);\n', '    menu(true);\n'],
+  offersall: [W, 'filter((r) => can.has(r.capability))', 'filter(() => true)'],
+  // An action about some other kind of record is offered.
+  offersany: [W, '&& takesRecord(c, T.target_table)', ''],
+  // The record is not handed over, and is asked for again.
+  asksagain: [W, 'row && { table:', 'false && { table:'],
+  // The row is not read again after it.
+  moresilent: [W, 'if (card) { watch.disconnect(); void ctx.done(card); }', ''],
   // A step carried out from a row leaves the board as it was.
   stepquiet: ['/today-canvas.js', "if (d.state === 'done') row.done();", ''],
 };
@@ -142,7 +163,10 @@ const TABLES = (more) => ({
       row_actions: ['approve_payment_request', 'set_bill_due_date', 'note_payment_request', 'assign_bill', 'create_silo_task'] }),
     type('po', 'Purchase order', 'po_headers', { key_columns: ['po_name'], row_actions: ['set_po_arrival', 'send_po_email', 'create_silo_task'] }),
     type('vendor', 'Vendor', null, { key_columns: ['vendor_name'] })],
-  silo_action_capabilities: [{ capability: 'send_po_email', noun: 'PO email', target_table: 'po_headers', record_write: null, active: true }],
+  silo_action_capabilities: [{ capability: 'send_po_email', noun: 'PO email', target_table: 'po_headers', record_write: null, active: true },
+    ...[['send_away', 'Send it away', 'payment_requests'], ['not_mine', 'Not for me', 'payment_requests'], ['other_kind', 'Something on a launch', 'launch_calendar']].map(([capability, label, table]) => ({
+      capability, label, catalog_state: 'canvas', active: false, service_kind: 'edge', service_ref: 'send-away', page_href: '/v2/request_manager.html',
+      inputs: { type: 'object', 'x-silo-edge': true, required: ['the_record'], properties: { the_record: { type: 'string', title: 'Payment request', 'x-record': { table, column: 'the_record', find_by: 'invoice_number' } } } } }))],
   payment_requests: [
     { id: B1, company_entity_id: CO.id, invoice_number: 'INV-1', vendor_name: 'Northline', amount_due: 125, due_date: '2027-01-05', workflow_status: 'new', completed: false, assigned_to: null },
     { id: B2, company_entity_id: CO.id, invoice_number: 'INV-2', vendor_name: 'Beam', amount_due: 80, due_date: null, workflow_status: 'approved', completed: false, assigned_to: null }],
@@ -191,6 +215,8 @@ const RPC = {
   po_builder_can_write: () => true,
   beacon_set_bill_due_date: (args) => { window.__WORLD__.due = args.p_due; return { id: args.p_id, due_date: args.p_due, saved: true }; },
   beacon_assign_bill: () => ({ saved: true }),
+  silo_operation_catalog: () => window.__LATE__ ? { __delay: 6e4, rows: [] } : ['send_away', 'other_kind'].map((capability) => ({ capability, runnable: true })).concat([{ capability: 'not_mine', runnable: false }]),
+  beacon_edge_request: (args) => ({ function: 'send-away', body: { ...args.p_args, once: true } }),
   beacon_approve_payment_request: () => ({ __error: { message: 'Not approved: the bill changed since you reviewed it, or it is not yours to approve.' } }),
 };
 const EDGE = { 'silo-chat': { body: { answer: 'ok', queries_run: [] } } };
@@ -199,7 +225,15 @@ const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms
 const opens = (page, tile) => page.$$eval(`.dw[data-widget-id="${tile}"] .tc-row-open`, (es) => es.map((e) => e.innerText.trim() + '=' + e.dataset.recordType));
 const calls = (page, table) => page.evaluate((t) => window.__QUERIES__.filter((q) => q.table === t).map((q) => q.args || q.rows || q.patch), table);
 const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(500); await page.screenshot({ path: `${SHOTS}/${name}.png` }); } };
-const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`);
+const press = '.tc-row-acts > button:has-text("$"), .tc-row-rest button:has-text("$")';
+/** One button and "More": whatever is not the first thing is in the list. */
+const act = async (page, name) => {
+  const b = page.locator(press.split('$').join(name)).first();
+  await b.waitFor({ state: 'attached' });
+  if (!(await b.isVisible())) await page.click('.tc-row-acts [data-more]');
+  await b.click();
+};
+const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest button', (es) => es.map((e) => (e.closest('.tc-row-rest') ? '· ' : '') + e.textContent));
 
 (async () => {
   const suite = await startSuite({ viewport: { width: 1440, height: 900 }, transform, secureContext: true });
@@ -244,7 +278,9 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await until(page, () => !!document.querySelector('.tc-row-acts button'));
     R.eq(await page.$eval('.tc-row-work', (e) => e.previousElementSibling.innerText.includes('Northline') && e.closest('.dw').dataset.widgetId), 'T1', 'right under its line, on the board');
     R.has(await page.$eval('.tc-row-detail', (e) => e.innerText), 'due date is now Jan 5, 2027', 'the tile said Dec 20');
-    R.eq(JSON.stringify(await page.$$eval('.tc-row-acts button', (es) => es.map((e) => e.textContent))), JSON.stringify(['Approve…', 'Due date…', 'Add a note…', 'Give to…', 'Create a task…']));
+    await page.waitForSelector('.tc-row-rest button:has-text("Send it away")', { state: 'attached' });
+    R.eq(JSON.stringify(await offered(page)), JSON.stringify(['Approve…', 'More', '· Due date…', '· Add a note…', '· Give to…', '· Create a task…', '· Send it away']), 'the next step for it, then everything else this person may do to this kind of record');
+    R.eq(await page.$$eval('.tc-row-acts button, .tc-row-rest button', (es) => es.filter((e) => e.offsetParent).length), 2, 'two buttons are on screen');
     await shot(page, 'row-open');
 
     R.test('4. a refusal is shown', async () => {});
@@ -282,8 +318,26 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await until(page, () => window.__QUERIES__.some((q) => q.table === 'rpc:beacon_assign_bill'));
     R.eq(JSON.stringify((await calls(page, 'rpc:beacon_assign_bill'))[0]), JSON.stringify({ p_id: B1, p_reviewed_to: null, p_to: MATE }));
 
-    R.test('7. sorting keeps it open; Escape closes it', async () => {});
     await until(page, () => /With Sam Reyes/.test((document.querySelector('.tc-row-detail') || {}).innerText || ''));
+    R.test('15. everything else SILO can do to it comes from the catalog', async () => {});
+    await page.waitForSelector('.tc-row-acts [data-more]');
+    await page.click('.tc-row-acts [data-more]');
+    await shot(page, 'row-menu');
+    await act(page, 'Send it away');
+    R.eq(await page.$eval('.tc-row-rest', (e) => e.hidden), true, 'the list closes behind it');
+    await until(page, () => { const b = document.querySelector('.tc-row-review .tc-review .bcn-btn--primary'); return b && !b.disabled; });
+    R.has(await page.$eval('.tc-row-review .tc-review', (e) => e.innerText), 'INV-1', 'about the open record');
+    R.eq(await page.$$eval('.tc-row-review .tc-review select, .tc-row-review .tc-review input', (es) => es.filter((e) => e.offsetParent).length), 0, 'which is not asked for again');
+    R.eq((await calls(page, 'rpc:beacon_edge_request')).length, 0, 'nothing runs before the press');
+    await shot(page, 'row-more');
+    const readsThen = await page.evaluate(() => window.__WORLD__.reads);
+    await page.click('.tc-row-review .tc-review .bcn-btn--primary');
+    await until(page, (n) => window.__WORLD__.reads > n, readsThen);
+    R.eq(JSON.stringify((await calls(page, 'rpc:beacon_edge_request'))[0].p_args), JSON.stringify({ the_record: B1 }));
+    R.eq(JSON.stringify(await page.evaluate(() => window.__INVOKES__.filter((i) => i.name === 'send-away').map((i) => i.body))), JSON.stringify([{ the_record: B1, once: true }]), 'sent once');
+    await until(page, () => /Done/.test((document.querySelector('.tc-row-review') || {}).innerText || ''));
+
+    R.test('7. sorting keeps it open; Escape closes it', async () => {});
     await until(page, () => !!document.querySelector('.dw[data-widget-id="T1"] [data-sort-col="amount_due"]'));
     await page.click('.dw[data-widget-id="T1"] [data-sort-col="amount_due"]');
     await page.click('.dw[data-widget-id="T1"] [data-sort-col="amount_due"]');
@@ -296,7 +350,7 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
 
     R.test('a task for a teammate, and the off switch', async () => {});
     await page.click('.dw[data-widget-id="T3"] .tc-row-open');
-    await until(page, () => /Create a task/.test((document.querySelector('.tc-row-acts') || {}).innerText || ''));
+    await page.waitForSelector('.tc-row-acts [data-more]');
     await page.evaluate(() => { window.__OFF__ = ['create_silo_task']; });
     await act(page, 'Create a task…');
     await page.waitForSelector('.tc-review select');
@@ -321,7 +375,7 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
         return new Response(JSON.stringify(out), { status: 200, headers: { 'Content-Type': 'application/json' } });
       };
     });
-    await page.click('.tc-row-acts .ts-acts button');
+    await act(page, 'Send the PO email…');
     await until(page, () => /Email PO-7 to Harbor Mill/.test(document.querySelector('.tc-row-acts').innerText));
     R.eq(JSON.stringify(await page.evaluate(() => window.__RUNS__.map((r) => r.mode || 'run'))), '["draft"]', 'prepared, not sent');
     await shot(page, 'row-step');
@@ -495,7 +549,7 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await until(build, () => document.querySelectorAll('[data-build-figures] .tc-row-open').length === 2);
     R.eq(await build.$eval('[data-build-figures] thead', (e) => /bill/i.test(e.innerText)), false, 'an id column is not shown');
     await build.click('[data-build-figures] .tc-row-open');
-    await until(build, () => /Due date/.test((document.querySelector('[data-build-figures] .tc-row-acts') || {}).innerText || ''));
+    await build.waitForSelector('[data-build-figures] .tc-row-acts [data-more]');
     await shot(build, 'row-build');
     await act(build, 'Due date…');
     await build.fill('.tc-review input[type=date]', '2027-04-04');
@@ -506,6 +560,33 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await until(build, () => !!document.querySelector('[data-build-figures] tbody tr') && !document.querySelector('[data-build-figures] [data-old]'));
     R.eq(await build.evaluate(() => [/2027-04-04/.test(document.querySelector('[data-build-figures]').innerText), !!document.querySelector('[data-what-if]')].join()), 'true,true', '14. a refresh keeps the date being tried');
     await build.close();
+
+    R.test('16. so do the rows of a list SILO made, with no tiles beside it', async () => {});
+    const G = TABLES();
+    G.silo_builds = [{ ...G.silo_builds[0], id: 'b-2', title: 'Bills list', spec: { sources: [{ id: 'S1', kind: 'sql', sql: 'select BILLS' }], blocks: [{ type: 'grid', title: 'Open bills', source: 'S1', key: 'bill_id',
+      columns: [{ name: 'Vendor', type: 'text', field: 'vendor_name' }, { name: 'Amount', type: 'money', field: 'amount_due' }, { name: 'My note', type: 'text' }] }] } }];
+    const listed = await suite.open(CANVAS, G, opts());
+    listed.on('pageerror', (e) => errors.push(String(e)));
+    await listed.getByRole('button', { name: 'Workflows', exact: true }).click();
+    await listed.getByRole('button', { name: 'Boards', exact: true }).click();
+    await listed.getByRole('button', { name: 'Bills list', exact: true }).click();
+    await until(listed, () => document.querySelectorAll('[data-build-grid] .tc-row-open').length === 2);
+    R.eq(JSON.stringify(await listed.$$eval('[data-build-grid] .tc-row-open', (es) => es.map((e) => e.innerText + '=' + e.getAttribute('aria-expanded')))), '["Northline=false","Beam=false"]');
+    await until(listed, () => document.querySelectorAll('[data-board-needs] li').length >= 2);
+    await listed.click('[data-build-grid] .tc-row-open');
+    await act(listed, 'Approve…');
+    R.eq(await listed.$eval('[data-build-grid] .tc-row-work', (e) => e.previousElementSibling.innerText.includes('Northline')), true);
+    R.eq(await listed.$eval('[data-build-grid] .tc-row-open', (e) => e.getAttribute('aria-expanded')), 'true');
+    await shot(listed, 'row-list');
+    await act(listed, 'Due date…');
+    await listed.fill('.tc-review input[type=date]', '2027-04-04');
+    const listReads = await listed.evaluate(() => window.__WORLD__.reads);
+    await listed.click('.tc-review .bcn-btn--primary');
+    await until(listed, (n) => window.__WORLD__.reads > n && /is due Apr 4, 2027/.test((document.querySelector('[data-build-grid] .tc-row-work') || {}).innerText || ''), listReads);
+    await listed.fill('[data-build-grid] input[aria-label="My note"]', 'call them');
+    R.eq(await listed.$eval('[data-build-grid] input[aria-label="My note"]', (e) => e.value), 'call them', 'and the person\'s own column is still theirs');
+    R.eq(await listed.locator('[data-board-needs]').count(), 1);
+    await listed.close();
 
     R.test('13. the last row went', async () => {});
     const Z = TABLES(); Z.dashboard_widgets_v = [Z.dashboard_widgets_v[0]];
@@ -535,13 +616,23 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     R.eq(errors.length, 0, 'no page errors: ' + errors.join(' | '));
 
     R.test('8. a phone, and dark', async () => {});
+    R.test('17. a slow catalog never holds back the record\'s own actions', async () => {});
+    const late = await suite.open(CANVAS + '&board=' + D1, TABLES(), opts());
+    await late.addInitScript(() => { window.__LATE__ = true; }); await late.reload(); await ready(late);
+    await late.click('.dw[data-widget-id="T1"] .tc-row-open');
+    await late.waitForSelector('.tc-row-acts [data-more]');
+    R.eq(JSON.stringify(await offered(late)), JSON.stringify(['Approve…', 'More', '· Due date…', '· Add a note…', '· Give to…', '· Create a task…']));
+    await act(late, 'Due date…');
+    R.ok('and they work', await late.waitForSelector('.tc-row-review input[type="date"]').then(() => true, () => false));
+    await late.close();
+
     const phone = await suite.open(CANVAS + '&board=' + D1, TABLES(), opts({ viewport: { width: 390, height: 844 } }));
     await phone.setViewportSize({ width: 390, height: 844 });
     await ready(phone);
     await phone.waitForSelector('[data-board-needs] li'); await shot(phone, 'needs-phone');
     await phone.click('.dw[data-widget-id="T1"] .tc-row-open');
     await phone.waitForSelector('.tc-row-acts button');
-    await phone.click('.tc-row-acts button:has-text("Due date…")');
+    await act(phone, 'Due date…');
     R.eq(await phone.evaluate(() => document.documentElement.scrollWidth), 390);
     R.eq(await phone.evaluate(() => [...document.querySelectorAll('.tc-row-detail button, .tc-row-detail input')].every((b) => { const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= 390; })), true, 'every control is on the screen');
     await shot(phone, 'row-phone');
@@ -554,7 +645,7 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await phone.evaluate(() => localStorage.setItem('silo.theme', 'dark')); await phone.reload(); await ready(phone);
     await phone.click('.dw[data-widget-id="T1"] .tc-row-open');
     await phone.waitForSelector('.tc-row-acts button');
-    await phone.click('.tc-row-acts button:has-text("Approve…")');
+    await act(phone, 'Approve…');
     await shot(phone, 'row-dark');
     await phone.close();
   } catch (e) {

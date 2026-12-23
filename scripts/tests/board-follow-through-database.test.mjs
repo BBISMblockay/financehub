@@ -37,12 +37,19 @@ const MUTS = {
   anoncall: ['revoke all on function public.beacon_assign_po(uuid, uuid, uuid) from public, anon;\n', ''],
   watchapproved: ["     and coalesce(p.workflow_status, 'new') in ('new', 'in_review', 'needs_info')\n),\nt as", '),\nt as'],
   watchdated: ['and h.expected_arrival_date is null and h.req_ship_date <= d.today + 7', 'and h.req_ship_date <= d.today + 7'],
+  // A bill already sent is offered again; one with nowhere to go is offered.
+  sentagain: ['case when f.at is null and exists', 'case when exists'],
+  noinbox: ["and nullif(btrim(s.bill_pay_forward_email), '') is not null)", ')'],
   watchtwice: ['o.offer_key = v.offer_key and o.company_entity_id is null', 'false'],
 };
 if (MUT && !MUTS[MUT]) throw new Error(`unknown mutation ${MUT}`);
 let sql = await readFile(new URL('../../supabase/migrations/20261223080000_follow_through_on_boards.sql', import.meta.url), 'utf8');
 const cols = await readFile(new URL('../../supabase/migrations/20261223180000_follow_up_reads_vendor_emails.sql', import.meta.url), 'utf8');
-if (MUT === 'allcolumns') { /* the later file is not run, below */ } else if (MUT) {
+let pay = await readFile(new URL('../../supabase/migrations/20261223200000_send_a_bill_to_pay_from_a_board.sql', import.meta.url), 'utf8');
+if (['sentagain', 'noinbox'].includes(MUT)) {
+  if (!pay.includes(MUTS[MUT][0])) throw new Error(`mutation ${MUT} could not find its target`);
+  pay = pay.split(MUTS[MUT][0]).join(MUTS[MUT][1]);
+} else if (MUT === 'allcolumns') { /* the later file is not run, below */ } else if (MUT) {
   if (!sql.includes(MUTS[MUT][0])) throw new Error(`mutation ${MUT} could not find its target`);
   sql = sql.split(MUTS[MUT][0]).join(MUTS[MUT][1]);
 }
@@ -102,6 +109,8 @@ insert into public.payment_request_activity (company_entity_id, payment_request_
   ('${A}', '${B6}', 'status_changed', 'paid', null, '${N}', '2026-12-20 18:00+00'),
   ('${A}', '${B2}', 'assignment_changed', 'Unassigned', null, '${U}', '2026-12-20 20:00+00'),
   ('${A}', '${BB}', 'status_changed', 'approved', null, '${X}', '2026-12-22 18:00+00');
+create table public.company_settings (company_entity_id uuid, bill_pay_provider text, bill_pay_forward_email text);
+insert into public.company_settings values ('${A}', 'melio', ' '), ('${B}', 'bill', 'ap@b.example');
 create table public.factories (id uuid primary key, factory_name text);
 insert into public.factories values ('${id(1, 'f')}', 'Harbor Mill');
 create table public.po_status_options (company_entity_id uuid, name text, is_open boolean);
@@ -139,6 +148,7 @@ grant select (id, company_entity_id, po_header_id, to_email, cc_emails, subject,
 `);
 await db.exec(sql); await db.exec(sql);
 if (MUT !== 'allcolumns') { await db.exec(cols); await db.exec(cols); }
+if (MUT !== 'paidonly') { await db.exec(pay); await db.exec(pay); }
 
 const types = Object.fromEntries((await owner('select * from public.silo_record_types where company_entity_id is null')).map((t) => [t.record_type, t]));
 assert.ok(types.po.row_actions.includes('assign_po'));
@@ -162,6 +172,13 @@ assert.deepEqual(brief(await waits('bill', [B1, B2, B3])).map((r) => r[1] + ' / 
 
 await as(M);
 assert.equal((await waits('bill', [B3])).filter((r) => r.kind === 'given').length, 0, 'nor a bystander\'s');
+
+// Where bills are paid through an inbox, an approved one is sent there once.
+const paid = async () => { await as(U); return (await waits('bill', [B1]))[0]; };
+await owner(`update public.company_settings set bill_pay_forward_email = 'pay@a.example' where company_entity_id = '${A}'`);
+assert.deepEqual([(await paid()).action, (await paid()).detail], ['forward_bills', 'You approved it Dec 22']);
+await owner(`insert into public.payment_request_activity (company_entity_id, payment_request_id, activity_type, created_by, created_at) values ('${A}', '${B1}', 'forwarded_to_bill_pay', '${U}', '2026-12-23 18:00+00')`);
+assert.deepEqual([(await paid()).action, (await paid()).detail], ['create_silo_task', 'You approved it Dec 22, sent to bill pay Dec 23']);
 
 // POs: emailed, and nothing has moved since.
 const G = 'select public.beacon_assign_po($1, $2, $3) as r';

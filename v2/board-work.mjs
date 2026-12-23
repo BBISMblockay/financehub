@@ -13,6 +13,7 @@
 import { reviewCard, changeRow } from './beacon-review-card.mjs';
 import { approvable, approveArgs } from './beacon-payment-approve.mjs';
 import { saveReviewedArrival } from './beacon-po-arrival.js';
+import { takesRecord } from './beacon-work-review.mjs?v=on-record';
 import { findReplies } from './board-replies.mjs';
 
 const MOST = 200;      // rows of one tile looked up
@@ -102,7 +103,9 @@ export function createWork(o) {
     // gets the row's first words before a column that names something else.
     const marks = recordColumns(Object.keys(rows[0] || {}), meta, types)
       .sort((a, b) => drawn(a.col) - drawn(b.col));
-    const named = trs.map((tr) => ({ tr, row: rows[Number(tr.dataset.row)] })).filter((x) => x.row);
+    // A build's own grid names its rows; where each sits is beside that.
+    const rowOf = (tr) => rows[Number(tr.dataset.at ?? tr.dataset.row)];
+    const named = trs.map((tr) => ({ tr, row: rowOf(tr) })).filter((x) => x.row);
     for (const m of marks) {
       const all = [...new Set([...rows.slice(0, MOST), ...named.map((x) => x.row)])];
       const values = all.map((row) => text(row[m.col]));
@@ -130,7 +133,7 @@ export function createWork(o) {
         td.append(b);
       }
     }
-    timeline(widget, body, marks.find((m) => (types[m.type].date_columns || []).some((c) => c in rows[0])), semantics || {}, (tr) => rows[Number(tr.dataset.row)]);
+    timeline(widget, body, marks.find((m) => (types[m.type].date_columns || []).some((c) => c in rows[0])), semantics || {}, rowOf);
     if (open && open.widget === widget.id) place(body);
     held.set(widget.id, holds);
     soon();
@@ -198,6 +201,7 @@ export function createWork(o) {
     for (const [type, t] of Object.entries(types)) {
       try { await ask(type, t.waiting_query, (n, r) => (r.kind === 'done' ? done : waiting).push({ ...n, kind: text(r.kind), overdue: r.overdue === true, since: text(r.since), reply: r.reply })); } catch (e) { missed = true; console.warn('What is waited on could not be read.', type, e); }
     }
+    if (waiting.some((w) => w.action && !does(w.at.type, w.action))) await catalog();
     if (closed || mine !== turn) return;
     found.sort((a, b) => a.rank - b.rank);
     const follow = [];
@@ -238,6 +242,8 @@ export function createWork(o) {
     if (r.error) throw Error(r.error.message);
     return (r.data || []).map((x) => text(x.po_name)).filter(Boolean);
   }
+  const does = (type, action) => (o.types()[type].row_actions || []).includes(action);
+  const again = (w) => (does(w.at.type, w.action) ? AGAIN[w.kind] : (moreFor(w.at.type).find((c) => c.capability === w.action) || {}).label) || 'Open';
   function paint() {
     const put = aside(), list = needs.filter((n) => !put.includes(n.at.key + '|' + n.headline)), hid = needs.length - list.length;
     if (!list.length && !waits.length && !finishedNow.length && !unread) { strip.remove(); return; }
@@ -251,16 +257,15 @@ export function createWork(o) {
     strip.replaceChildren();
     if (list.length) {
       strip.append(...group('Needs you', 'needs', (all ? list : list.slice(0, 3)).map((n) => {
-        const does = o.types()[n.at.type].row_actions || [];
-        const give = ['assign_bill', 'assign_po', 'create_silo_task'].find((a) => does.includes(a));
-        return line(n, press((n.back && AGAIN[n.kind]) || (n.hint && n.hint.date && 'Update the date…') || NEED[n.action] || 'Open', true, () => openOn(n.at, n.action, '', n.hint)),
+        const give = ['assign_bill', 'assign_po', 'create_silo_task'].find((a) => does(n.at.type, a));
+        return line(n, press((n.back && again(n)) || (n.hint && n.hint.date && 'Update the date…') || NEED[n.action] || 'Open', true, () => openOn(n.at, n.action, '', n.hint)),
           ...(give && n.action && give !== n.action ? [press('Give to…', false, () => openOn(n.at, give))] : []),
           press('Not now', false, () => keep([...aside(), n.at.key + '|' + n.headline])));
       }), list.length));
       if (list.length > 3) { const b = press(all ? 'Show fewer' : (list.length - 3) + ' more', false, () => { all = !all; paint(); }); b.classList.add('tc-onyou-more'); strip.append(b); }
     }
     if (waits.length) strip.append(...group('SILO is following up', 'waits', (allWaits ? waits : waits.slice(0, 6)).map((w) =>
-      line(w, press(AGAIN[w.kind] || 'Open', false, () => openOn(w.at, w.action, w.kind === 'given' ? ME : '')))), waits.length));
+      line(w, press(again(w), false, () => openOn(w.at, w.action, w.kind === 'given' ? ME : '')))), waits.length));
     if (waits.length > 6) { const b = press(allWaits ? 'Show fewer' : (waits.length - 6) + ' more', false, () => { allWaits = !allWaits; paint(); }); b.classList.add('tc-onyou-more'); strip.append(b); }
     if (unread) strip.append(make('p', 'tc-onyou-unread', 'Some of what SILO is following up could not be read.'));
     if (finishedNow.length) strip.append(...group('Done since yesterday', 'done', finishedNow.map((d) => line(d))));
@@ -300,12 +305,6 @@ export function createWork(o) {
     if (!row) { at.node.textContent = 'This record could not be read just now. Close it and try again.'; return; }
     at.node.append(o.card(at.type, at.key, row), acts, work);
     if (receipt) work.append(receipt);
-    const press = (label, primary, fn) => {
-      const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn' + (primary ? ' bcn-btn--primary' : '');
-      b.textContent = label;
-      b.addEventListener('click', () => { work.replaceChildren(); void fn(); });
-      acts.append(b);
-    };
     const ctx = { rec, at, work, done: (r) => finished(at, r) };
     const bill = at.type === 'bill' ? await one('payment_requests', 'id,invoice_number,vendor_name,amount_due,due_date,workflow_status,completed,assigned_to', 'id', at.key) : null;
     const po = type.target_table === 'po_headers' ? await one('po_headers', '*', 'po_name', at.key) : null;
@@ -326,20 +325,91 @@ export function createWork(o) {
       create_silo_task: () => ['Create a task…', () => task(ctx, bill)],
       receive_shipment: () => po && ['Receive…', () => receive(ctx, po)],
     };
-    const offered = (type.row_actions || []).filter((a) => OFFER[a]).map((a) => OFFER[a]()).filter(Boolean);
-    offered.forEach(([label, fn], i) => press(label, i === 0, fn));
-    const want = at.action && OFFER[at.action] && (type.row_actions || []).includes(at.action) && OFFER[at.action]();
-    const step = want ? '' : at.action;
-    at.action = '';
-    if (want) { work.replaceChildren(); void want[1](); }
-    // A step or an email is prepared and approved on SILO's own card.
-    const steps = (type.row_actions || []).filter((a) => !OFFER[a]);
+    const mine = type.row_actions || [];
+    // A step or an email is prepared and approved on SILO's own card, which
+    // keeps its place here; its first press is in the list with the others.
+    const steps = mine.filter((a) => !OFFER[a]);
     if (steps.length) {
       at.steps = (fresh) => o.steps(rec, steps, () => finished(at), fresh);
-      at.stepsNode = at.steps(!receipt); acts.append(at.stepsNode);
-      // Asked for by name: SILO prepares it, and nothing goes until the press.
-      const b = step && at.stepsNode.querySelector('[data-step="' + CSS.escape(step) + '"]'); if (b) b.click();
+      at.stepsNode = at.steps(!receipt);
     }
+    const stepOf = (a) => at.stepsNode && at.stepsNode.querySelector('[data-step="' + CSS.escape(a) + '"]');
+    // One button: what this record is waiting for, or the usual first thing.
+    // The rest is one press away.
+    const due = [...needs, ...waits.filter((w) => w.kind === 'paid')].filter((n) => n.at.type === at.type && n.at.key === at.key && n.action).map((n) => n.action);
+    const can = []; let main = null, pressed = false;
+    const rest = document.createElement('div'); rest.className = 'tc-row-rest';
+    const flip = document.createElement('button'); flip.type = 'button'; flip.className = 'bcn-btn'; flip.textContent = 'More'; flip.dataset.more = '';
+    const menu = (on) => { rest.hidden = !on; flip.setAttribute('aria-expanded', String(on)); };
+    flip.addEventListener('click', () => { menu(rest.hidden); if (!rest.hidden) rest.firstElementChild.focus({ preventScroll: true }); });
+    menu(false);
+    acts.after(rest);
+    if (at.stepsNode) acts.append(at.stepsNode);
+    const go = (c) => { pressed = true; menu(false); work.replaceChildren(); void c.run(); };
+    const press = (c, cls) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn ' + cls; b.textContent = c.label;
+      b.addEventListener('click', () => go(c));
+      return b;
+    };
+    const put = (list, all) => {
+      for (const c of list) { c.node = press(c, 'bcn-btn--ghost'); can.push(c); rest.append(c.node); }
+      // What it waits for may be an action still being read: then nothing
+      // leads yet, so the button never changes under a hand.
+      const next = due.map((a) => can.find((c) => c.action === a)).find(Boolean);
+      if (!main && (next || all || !due.length)) {
+        main = next || can[0];
+        if (main) { main.node.remove(); acts.prepend(press(main, 'bcn-btn--primary')); }
+      }
+      if (!rest.childElementCount) flip.remove();
+      else if (!flip.isConnected) acts.insertBefore(flip, at.stepsNode || null);
+      // Asked for by name: its review opens, and nothing goes until the press.
+      const want = !pressed && at.action && can.find((c) => c.action === at.action);
+      if (want || all) at.action = '';
+      if (want) go(want);
+    };
+    put(mine.map((a) => {
+      const [label, run] = (OFFER[a] ? OFFER[a]() : stepOf(a) && [stepOf(a).textContent, () => { const b = stepOf(a); if (b) b.click(); }]) || [];
+      return label && { action: a, label, run };
+    }).filter(Boolean), false);
+    // The record's own actions never wait for the catalog.
+    await catalog();
+    if (closed || open !== at || !acts.isConnected) return;
+    put(moreFor(at.type).sort((a, b) => a.label.localeCompare(b.label))
+      .map((c) => ({ action: c.capability, label: c.label, run: () => fromCatalog(ctx, type, bill || po, c) })), true);
+  }
+
+  /* Everything else this person can do to the record. Which actions exist, who
+   * may use them and what each asks for is SILO's one catalog; an action takes
+   * a row here because its own form asks for a record of that table. A new one
+   * needs nothing in this file. */
+  let ops = null, known = [];
+  function catalog() {
+    ops ||= Promise.all([o.db.rpc('silo_operation_catalog', { p_surface: 'canvas' }),
+      o.db.from('silo_action_capabilities').select('capability,label,inputs,service_kind,service_ref').eq('catalog_state', 'canvas')])
+      .then(([may, rows]) => {
+        if (may.error || rows.error || !Array.isArray(may.data)) throw Error('unread');
+        const can = new Set(may.data.filter((r) => r.runnable === true).map((r) => r.capability));
+        known = (rows.data || []).filter((r) => can.has(r.capability));
+      }).catch(() => { ops = null; });
+    return ops;
+  }
+  const moreFor = (type) => { const T = o.types()[type]; return known.filter((c) => !(T.row_actions || []).includes(c.capability) && takesRecord(c, T.target_table)); };
+  async function fromCatalog(ctx, type, record, c) {
+    const by = takesRecord(c, type.target_table).find_by;
+    const row = record || (UUID.test(ctx.rec.key) ? { id: ctx.rec.key } : by && await one(type.target_table, 'id', by, ctx.rec.key));
+    if (closed || open !== ctx.at) return;
+    // A name two records share is not one of them: the form asks which.
+    settle(ctx, o.native(ctx.work, { id: 'record_work', values: { capability: c.capability, ...(row ? {} : { name: ctx.rec.name.slice(0, 150) }) } },
+      row && { table: type.target_table, id: row.id, name: ctx.rec.name }));
+  }
+  /** One of SILO's own reviews, opened in the row: once done, the row is read again. */
+  function settle(ctx, root) {
+    if (!root) return;
+    const watch = new MutationObserver(() => {
+      const card = ctx.work.querySelector('[data-review-state="done"]');
+      if (card) { watch.disconnect(); void ctx.done(card); }
+    });
+    watch.observe(ctx.work, { attributes: true, subtree: true, attributeFilter: ['data-review-state'] });
   }
 
   async function one(tableName, columns, by, key) {
@@ -649,13 +719,7 @@ export function createWork(o) {
 
   // The delivery's own review: its lines, and the units that arrived.
   function receive(ctx, po) {
-    const root = o.native(ctx.work, { id: 'shipment_receive', values: { poName: po.po_name } });
-    if (!root) return;
-    const watch = new MutationObserver(() => {
-      const card = ctx.work.querySelector('[data-review-state="done"]');
-      if (card) { watch.disconnect(); void ctx.done(card); }
-    });
-    watch.observe(ctx.work, { attributes: true, subtree: true, attributeFilter: ['data-review-state'] });
+    settle(ctx, o.native(ctx.work, { id: 'shipment_receive', values: { poName: po.po_name } }));
   }
   function note(ctx, bill) {
     const input = field('textarea', '', { rows: 2, maxLength: 5000 });
@@ -840,7 +904,7 @@ export function createWork(o) {
         const pick = (f.options || []).map((x) => (x && typeof x === 'object' ? x.value : x)).find((x) => plain(x) === plain(m[1]));
         if (pick !== undefined) { void o.board().filter(f.key, pick); return true; }
       }
-      const ids = [...seen].filter(([, [, rows, body]]) => body.isConnected && rows.some((r) => Object.values(r).some((v) => text(v).toLowerCase().includes(m[1])))).map(([id]) => id);
+      const ids = [...seen].filter(([, [, rows, body]]) => body.isConnected && body.querySelector('[data-role="table-search"]') && rows.some((r) => Object.values(r).some((v) => text(v).toLowerCase().includes(m[1])))).map(([id]) => id);
       if (!ids.length) return false;
       ids.forEach((id) => o.board().view(id, { search: m[1] })); return true;
     }

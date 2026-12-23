@@ -1204,7 +1204,7 @@ table.bcn-table.tc-tile-table th.tc-n, table.bcn-table.tc-tile-table td.tc-n { t
 .sb-body { display: flex; flex-direction: column; gap: 12px; }
 .sb-grid-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .sb-grid-head h3, .sb-build .bcn-card-header h3 { margin: 0; font: 600 14px var(--bcn-font); color: var(--bcn-ink); }
-.sb-grid-scroll { overflow-x: auto; max-height: 560px; overflow-y: auto; }
+.sb-grid-scroll { container-type: inline-size; overflow-x: auto; max-height: 560px; overflow-y: auto; }
 table.bcn-table.sb-table { width: 100%; border-collapse: collapse; }
 table.bcn-table.sb-table th { position: sticky; top: 0; background: var(--bcn-surface); z-index: 1; white-space: nowrap; vertical-align: top; }
 table.bcn-table.sb-table td { padding: 2px 6px; vertical-align: middle; }
@@ -1252,8 +1252,8 @@ table.bcn-table.sb-list-table th { text-align: left; }
 .tc-row-open:hover, .tc-row-open[aria-expanded="true"] { color: var(--bcn-accent); text-decoration-color: currentColor; }
 .tc-row-open:focus-visible { outline: 2px solid var(--bcn-accent); outline-offset: 2px; border-radius: 2px; }
 .is-editing-dashboard .tc-row-open { cursor: inherit; text-decoration: none; }
-:is(#silo-app, .v3-fs) .dw-table tr.tc-row-work > td.tc-row-cell { padding: 0; white-space: normal; background: var(--bcn-surface); }
-:is(#silo-app, .v3-fs) .dw-table tr.tc-row-work:hover > td.tc-row-cell { background: var(--bcn-surface); }
+:is(#silo-app, .v3-fs) :is(.dw-table, .sb-table) tr.tc-row-work > td.tc-row-cell { padding: 0; white-space: normal; background: var(--bcn-surface); }
+:is(#silo-app, .v3-fs) :is(.dw-table, .sb-table) tr.tc-row-work:hover > td.tc-row-cell { background: var(--bcn-surface); }
 .dw-table-wrap:has(.tc-row-work) { container-type: inline-size; }
 .tc-row-detail { position: sticky; left: 0; box-sizing: border-box; width: 100cqi; padding: 12px; display: grid; gap: 10px; text-align: left; font-size: 13px; }
 [data-role="body"] > .tc-row-detail { width: 100%; }
@@ -1263,7 +1263,12 @@ table.bcn-table.sb-list-table th { text-align: left; }
 .tc-row-review .tc-review { margin: 0; max-width: 640px; }
 .tc-row-review [data-review-state="done"] > :not(.tc-review-outcome) { display: none; }
 .tc-row-moved { margin: 0; color: var(--bcn-warn); font-weight: 600; }
-@media (max-width: 760px) { .tc-row-acts .bcn-btn { min-height: 40px; } }
+/* The first press of a step is in the list; its card, once prepared, stays here. */
+.tc-row-acts > .ts-acts > [data-step] { display: none; }
+.tc-row-rest { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 2px 8px; padding: 6px; border: 1px solid var(--bcn-border); border-radius: 6px; max-width: 640px; }
+.tc-row-rest[hidden] { display: none; }
+.tc-row-rest .bcn-btn { justify-content: flex-start; text-align: left; white-space: normal; border-color: transparent; }
+@media (max-width: 760px) { :is(.tc-row-acts, .tc-row-rest) .bcn-btn { min-height: 40px; } }
 .tc-row-review .tc-review-body:empty { display: none; }
 .tc-onyou { padding: 14px 16px 6px; margin: 12px 0 0; }
 .is-editing-dashboard .tc-onyou { display: none; }

@@ -59,6 +59,7 @@ on:
       - 'supabase/migrations/20261219044000_beacon_reviewed_field_save.sql'
       - 'scripts/tests/beacon-field-receipts-database.test.mjs'
       - 'supabase/migrations/20261220010000_beacon_record_create.sql'
+      - 'supabase/migrations/20261223210000_silo_actions_for_named_people.sql'
       - 'scripts/tests/beacon-record-create-database.test.mjs'
       - 'supabase/migrations/20261220030000_beacon_record_edit.sql'
       - 'scripts/tests/beacon-record-edit-database.test.mjs'
@@ -420,7 +421,7 @@ jobs:
           set -u
           (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
           node scripts/tests/beacon-record-create-database.test.mjs
-          for m in norun undeclared noreplay anyparent noenum norequired; do
+          for m in norun undeclared noreplay anyparent noenum norequired anynamed anycompany; do
             if BEACON_CREATE_MUTATION="$m" node scripts/tests/beacon-record-create-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the create review suite"; exit 1
             fi

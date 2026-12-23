@@ -46,6 +46,22 @@ export function workForm(row) {
   return { kind, fields, modes, target };
 }
 
+/** How an action takes one record of `table`: the action works on the record
+ *  itself, or it needs one such record in a field. Null when it does neither. */
+export function takesRecord(row, table) {
+  const form = table ? workForm(row) : null;
+  if (!form) return null;
+  if (form.kind === 'record' && row.service_ref === table) {
+    const modes = form.modes.filter((m) => m !== 'create');
+    return modes.length ? { modes, field: null, find_by: form.target.find_by } : null;
+  }
+  const f = form.fields.find((x) => x.kind === 'record' && x.required && x.record.table === table);
+  // A line under the record can be added from it. Which one to change or take
+  // away is a second pick, and that is the whole form's work.
+  const modes = form.kind === 'record' ? form.modes.filter((m) => m === 'create') : form.modes;
+  return f && modes.length ? { modes, field: f.key, find_by: f.record.find_by } : null;
+}
+
 // A function that edits one record names it p_<table>_id (a picked record)
 // and takes what the person saw as p_reviewed_<column>: SILO fills that from
 // the record itself, never the person. p_<column> beside it is the new value,
@@ -162,6 +178,16 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
   if (!form || (form.kind === 'record' && !COL.test(row.service_ref || ''))) {
     status.textContent = 'This action is not available here. Nothing was changed.'; return;
   }
+  // Opened from a record on screen (ctx.record, set by the page and never by
+  // an answer): that record is the one, so there is nothing to pick.
+  const taken = ctx.record ? takesRecord(row, ctx.record.table) : null;
+  let on = null;
+  if (ctx.record) {
+    const got = taken && ID.test(ctx.record.id || '')
+      ? await ctx.db.from(ctx.record.table).select('*').eq('id', ctx.record.id).eq('company_entity_id', ctx.companyId).maybeSingle() : null;
+    if (!got || got.error || !got.data) { status.textContent = taken ? 'Could not read that record. Nothing was changed.' : 'This action is not available here. Nothing was changed.'; return; }
+    on = got.data; form.modes = taken.modes;
+  }
   let mode = form.modes.includes(askedMode) ? askedMode : form.modes[0];
 
   const recordField = form.fields.find((f) => f.kind === 'record');
@@ -220,7 +246,10 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
       find.addEventListener('click', load);
       const pickBox = node('span', '', 'tc-review-pick'); pickBox.append(search, find);
       pickers.push([f.key, pickBox]);
-      loaders.push(load);
+      if (on && f.key === taken.field) {
+        input.replaceChildren(Object.assign(node('option', String(ctx.record.name || '')), { value: on.id }));
+        input.value = on.id;
+      } else loaders.push(load);
     } else {
       const long = f.type === 'lines' || f.type === 'list' || (f.type === 'text' && f.max > 300 && LONG.test(f.key));
       input = node(long ? 'textarea' : 'input', '', f.type === 'number' ? 'bcn-field bcn-field--mono' : 'bcn-field');
@@ -240,7 +269,7 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
       wide: input.tagName === 'TEXTAREA' || !!pb });
     const label = line.el;
     grid.append(label); inputs[f.key] = { input, label, line };
-    if (f.hidden) label.hidden = true;
+    if (f.hidden || (on && f.key === taken.field)) { label.hidden = true; if (label.style) label.style.display = 'none'; }
     if (f.kind === 'record' && form.kind === 'call') input.addEventListener('change', () => { void picked(f, input.value); });
   }
   // What is missing shows in the card's note line.
@@ -307,11 +336,16 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
       : form.fields.some((f) => f.hidden) ? 'Save change' : row.label;
     press.textContent = baseWords;
     press.className = 'bcn-btn ' + (mode === 'delete' ? 'bcn-btn--danger' : 'bcn-btn--primary');
-    target.el.hidden = !(mode === 'edit' || mode === 'delete');
+    const ofOne = mode === 'edit' || mode === 'delete';
+    target.el.hidden = !ofOne || !!on;
     // tc-row is a flex row, which outranks the hidden attribute.
     if (target.el.style) target.el.style.display = target.el.hidden ? 'none' : '';
     grid.hidden = mode === 'delete';
-    if (!target.el.hidden) {
+    if (ofOne && on) {
+      rows = [on];
+      picker.replaceChildren(Object.assign(node('option', String(ctx.record.name || '')), { value: on.id }));
+      picker.value = on.id; fill(false);
+    } else if (ofOne) {
       fill(false);
       if (!loaded) { loaded = true; await target.load(); }
     } else { chosen = null; refresh(); }
@@ -415,4 +449,8 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
   for (const load of loaders) void load();
   ready = true;
   await layout();
+  if (on && taken.field) {
+    if (form.kind === 'call') await picked(form.fields.find((f) => f.key === taken.field), on.id);
+    else { recordName = String(ctx.record.name || ''); card.setRecord(recordName || row.label, facts(on)); }
+  }
 }

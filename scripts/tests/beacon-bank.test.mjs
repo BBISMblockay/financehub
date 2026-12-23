@@ -15,6 +15,7 @@
 //   anychoice     a choice that never names the record counts as the right question
 //   forgetchat    what a chat looked up in an earlier turn is forgotten
 //   anyask        any question at all counts as asking for the missing file
+//   picture       a list of records nobody can open finishes
 //   anybuild      a build without the calculator that was asked for finishes
 //   notesbuild    a build that is only notes finishes a dashboard ask
 import assert from 'node:assert/strict';
@@ -41,6 +42,7 @@ const MUTATIONS = {
   forgetchat: ['score.mjs', 'const chatEv = ev + earlier.reduce((a, r) => a + evidence(r), 0);', 'const chatEv = ev;'],
   anyask: ['score.mjs', "&& new RegExp(expect.asksFor, 'i').test(answer)", ''],
   anybuild: ['score.mjs', 'expect.block ? built.includes(expect.block) : built.length', 'built.length'],
+  picture: ['score.mjs', '!buildOpens(res, expect.opensBy)', 'false'],
   notesbuild: ['score.mjs', ".filter((t) => t && t !== 'notes')", ''],
 };
 assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
@@ -65,10 +67,10 @@ const values = R.bankValues('SKU-1', '2026-12-25');
 const prepare = { kind: 'prepare', caps: ['field_factory_shipping_terms'], forbid: ['send_po_email'] };
 const card = (capability) => ({ answer: 'Here is the change for you to review.', outcome: { state: 'card' }, proposed_actions: [{ capability }] });
 
-await test('32 role scenarios (30 + two from live misses) and the cross-team jobs, each in all three phrasings', () => {
-  assert.equal(S.SCENARIOS.length, 32);
+await test('33 role scenarios (30 + two from live misses, one for a list of records) and the cross-team jobs, each in all three phrasings', () => {
+  assert.equal(S.SCENARIOS.length, 33);
   const ids = S.SCENARIOS.map((s) => s.id);
-  for (const [p, n] of [['J', 7], ['F', 7], ['O', 6], ['M', 6], ['B', 6]]) assert.equal(ids.filter((i) => i[0] === p).length, n, p);
+  for (const [p, n] of [['J', 7], ['F', 7], ['O', 6], ['M', 6], ['B', 7]]) assert.equal(ids.filter((i) => i[0] === p).length, n, p);
   assert.ok(S.CROSS_TEAM.length >= 1);
   for (const s of [...S.SCENARIOS, ...S.CROSS_TEAM]) {
     for (const p of S.PHRASINGS) assert.ok(String(s.ask[p] || '').trim(), `${s.id} ${p}`);
@@ -273,6 +275,13 @@ await test('a build finishes a dashboard ask only when it holds what was asked f
   const score = (expect, ...types) => C.scoreRun({ expect, response: { answer: 'It is on the canvas.', canvas_build: { spec: { blocks: types.map((type) => ({ type })) } } }, values });
   assert.equal(score(whatIf, 'what_if', 'notes').result, 'finished');
   assert.equal(score(whatIf, 'kpi').reason, 'build_without_what_if');
+  // A list of records is finished only when its rows open.
+  const list = (block, sql = 'select vendor_name from payment_requests') => C.scoreRun({ expect: { kind: 'tiles', caps: [], forbid: [], opensBy: ['payment_request_id'] },
+    response: { answer: 'Here is your build.', outcome: 'answered', canvas_build: { title: 'Bills', spec: { sources: [{ id: 'R1', kind: 'sql', sql }], blocks: [{ source: 'R1', ...block }] } } } });
+  assert.equal(list({ type: 'table' }).reason, 'rows_do_not_open');
+  assert.equal(list({ type: 'grid', key: 'id' }).reason, 'rows_do_not_open');
+  assert.equal(list({ type: 'grid', key: 'payment_request_id' }).result, 'finished');
+  assert.equal(list({ type: 'table' }, 'select id as payment_request_id, vendor_name from payment_requests').result, 'finished');
   assert.equal(score(whatIf, 'notes').result, 'dead_end');
   assert.equal(score(board, 'kpi').result, 'finished');
   assert.equal(score(board, 'notes').result, 'dead_end');
@@ -285,7 +294,7 @@ await test('CLI can run only six targeted phrasings without changing the default
     'O02.clear', 'O02.paraphrase', 'O02.incomplete',
   ]);
   assert.equal(R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111']).includeVariants, true);
-  assert.equal(S.expand().length, 110 + Object.keys(S.CHATS).length);
+  assert.equal(S.expand().length, 113 + Object.keys(S.CHATS).length);
 });
 await test('--only takes run keys, so a re-run is just what failed', () => {
   const args = R.parseArgs(['--company', '11111111-1111-4111-8111-111111111111', '--only', 'J02.clear,O02.V1,M']);

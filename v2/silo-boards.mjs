@@ -186,9 +186,7 @@ export function tiles(node, o) {
       if (runtime) runtime.destroy();
       const grid = document.createElement('div');
       grid.className = 'grid-stack v3-tiles';
-      // Only the tiles are replaced: "Needs you" and a what-if live beside them.
-      const was = node.querySelector(':scope > .v3-tiles, :scope > .sb-error');
-      if (was) was.replaceWith(grid); else node.append(grid);
+      node.replaceChildren(grid);
       runtime = window.SiloDashboardRenderer.createRuntime({ sb: o.db, gridEl: grid, readerPresentation: true, held, onTable: o.onTable });
       if (trying) runtime.setOverlay(trying);   // dates being tried outlive a refresh
       await runtime.setWidgets(widgetsOf(build, data));
