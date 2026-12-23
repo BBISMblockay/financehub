@@ -412,6 +412,8 @@ async function syncConnection(connection) {
       });
       if (result.last_order_sync_at) {
         const meta = { ...(connection.meta || {}), last_order_sync_at: result.last_order_sync_at, last_sales_sync_at: result.last_sales_sync_at };
+        // Only a run that made the two-day pass moves its own stamp.
+        if (result.last_deep_order_sync_at) meta.last_deep_order_sync_at = result.last_deep_order_sync_at;
         const { error: metaErr } = await supabase.from('shopify_connections').update({ meta }).eq('id', connection.id);
         if (metaErr) throw new Error(`meta update failed: ${metaErr.message}`);
         // Without this, connection.meta stays the stale pre-run snapshot for

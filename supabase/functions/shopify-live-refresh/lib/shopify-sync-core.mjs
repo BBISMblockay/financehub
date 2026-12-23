@@ -117,6 +117,12 @@ export function sleep(ms) {
  * errors) the same way we already retry 429s. */
 const FETCH_TIMEOUT_MS = 60_000;
 
+/** How often, and for how long, this process was told to slow down (429).
+ *  The waits are silent by design, which left an 81-minute sync beside a
+ *  25-minute one doing the same work with nothing on record to say why.
+ *  runIncrementalSales stores its own share on the job. */
+const throttle = { count: 0, waited_ms: 0 };
+
 export async function fetchWithRetry(url, opts = {}, tries = 5) {
   let lastErr;
   for (let i = 0; i < tries; i++) {
@@ -127,6 +133,8 @@ export async function fetchWithRetry(url, opts = {}, tries = 5) {
       const res = await fetch(url, { ...opts, signal });
       if (res.status !== 429) return res;
       const retryAfter = Number(res.headers.get('retry-after')) || 2;
+      throttle.count += 1;
+      throttle.waited_ms += retryAfter * 1000;
       await sleep(retryAfter * 1000);
     } catch (err) {
       opts.signal?.throwIfAborted();
@@ -351,6 +359,29 @@ export function computeSinceISO(now, lastSyncAt, daysBack) {
   const d = new Date(now);
   d.setDate(d.getDate() - Number(daysBack || 2));
   return d.toISOString();
+}
+
+/**
+ * How far behind the watermark an incremental sync looks.
+ *
+ * Every touched order costs a re-fetch of its whole creation day, so the
+ * overlap is the run's price: at two days, five syncs a day each re-read about
+ * 139,000 orders of the largest store to pick up what changed since the last
+ * one (measured 2026-12-23; six hours reads about 86,000). The overlap only
+ * has to cover Shopify listing an order a little late, so most runs look back
+ * six hours. The two-day pass still happens once a day, as the wider net.
+ *
+ * `lastDeepAt` is when that pass last SUCCEEDED (the caller stores it with the
+ * watermark). Absent, unreadable or in the future means a deep run.
+ */
+export const SHORT_OVERLAP_HOURS = 6;
+export const DEEP_OVERLAP_EVERY_HOURS = 20;
+
+export function planIncrementalWindow(now, { lastSyncAt, lastDeepAt, daysBack } = {}) {
+  const sinceDeep = new Date(now).getTime() - Date.parse(lastDeepAt || '');
+  const deep = !lastSyncAt || !(sinceDeep >= 0 && sinceDeep < DEEP_OVERLAP_EVERY_HOURS * 3_600_000);
+  if (deep) return { deep, sinceISO: computeSinceISO(now, lastSyncAt, daysBack) };
+  return { deep, sinceISO: new Date(new Date(lastSyncAt).getTime() - SHORT_OVERLAP_HOURS * 3_600_000).toISOString() };
 }
 
 export function computeHistoryRange(now, historyDays) {
@@ -1603,10 +1634,14 @@ export function settledPaidAt(order, transactions) {
  * errors). A failed lookup is COUNTED and left out of the map, so the
  * stored paid_at is left as it was rather than overwritten with NULL, and
  * the next sync or backfill tries again.
+ *
+ * `reusable` (loadReusablePaidDates) names the orders whose stored answer still
+ * stands. They cost no call and are left out of the map, which keeps the
+ * stored paid_at.
  */
-export async function fetchOrderPaidDates(headers, base, orders, { checkedAt = new Date().toISOString(), includeTestOrders: keepTest = false } = {}) {
+export async function fetchOrderPaidDates(headers, base, orders, { checkedAt = new Date().toISOString(), includeTestOrders: keepTest = false, reusable = null } = {}) {
   const paid = new Map();
-  const stats = { candidates: 0, not_settled: 0, looked_up: 0, settled: 0, no_payment_found: 0, failed: 0 };
+  const stats = { candidates: 0, not_settled: 0, reused: 0, looked_up: 0, settled: 0, no_payment_found: 0, failed: 0 };
   for (const order of orders || []) {
     if (!orderNeedsPaidDate(order, { includeTestOrders: keepTest })) continue;
     stats.candidates += 1;
@@ -1614,6 +1649,10 @@ export async function fetchOrderPaidDates(headers, base, orders, { checkedAt = n
     if (!SETTLED_FINANCIAL_STATUSES.has(order.financial_status)) {
       stats.not_settled += 1;
       paid.set(id, { paid_at: null, paid_at_checked_at: checkedAt });
+      continue;
+    }
+    if (reusable?.has(id)) {
+      stats.reused += 1;
       continue;
     }
     try {
@@ -1632,6 +1671,50 @@ export async function fetchOrderPaidDates(headers, base, orders, { checkedAt = n
     }
   }
   return { paid, stats };
+}
+
+/**
+ * Which of `orders` already have a paid-date answer that cannot have changed:
+ * looked up at or after Shopify last updated the order. A rebuilt day re-reads
+ * every order on it, so without this each sync asked again about the same
+ * orders -- 2,636 calls a run on the largest store, 2,618 of them for orders
+ * unchanged since the last time (2026-12-23).
+ *
+ * A stored "no payment found" is reused only for an order with nothing to pay.
+ * With money due it may just have been early, so it is asked again.
+ *
+ * Only ever an economy: if the read fails, everything is looked up.
+ */
+export async function loadReusablePaidDates(supabase, connection, orders) {
+  const reusable = new Set();
+  const byId = new Map();
+  const keepTest = includesTestOrders(connection);
+  for (const o of orders || []) {
+    if (!orderNeedsPaidDate(o, { includeTestOrders: keepTest })) continue;
+    if (SETTLED_FINANCIAL_STATUSES.has(o.financial_status)) byId.set(String(o.id), o);
+  }
+  try {
+    for (const ids of chunk([...byId.keys()], 200)) {
+      const { data, error } = await supabase
+        .from('shopify_orders')
+        .select('order_id,paid_at,paid_at_checked_at')
+        .eq('company_entity_id', connection.company_entity_id)
+        .eq('shop_domain', connection.shop_domain)
+        .in('order_id', ids);
+      if (error) throw new Error(error.message);
+      for (const row of data || []) {
+        const order = byId.get(String(row.order_id));
+        if (!order) continue;
+        const current = Date.parse(row.paid_at_checked_at || '') >= Date.parse(order.updated_at || '');
+        const nothingToPay = order.total_price != null && Number(order.total_price) === 0;
+        if (current && (row.paid_at || nothingToPay)) reusable.add(String(row.order_id));
+      }
+    }
+  } catch (err) {
+    console.warn(`[paid-date] stored answers unreadable, looking every order up: ${String(err?.message || err).slice(0, 200)}`);
+    return new Set();
+  }
+  return reusable;
 }
 
 /**
@@ -1730,13 +1813,18 @@ export function ordersToOrderRows({ orders, connection, skuMeta, syncedAt, batch
  * disappear entirely from an edited order, and upsert alone can't remove a
  * row that's no longer in the incoming set.
  */
-export async function upsertOrderFacts(supabase, connection, { orders, skuMeta, syncedAt, batchId, shopify = null }) {
+export async function upsertOrderFacts(supabase, connection, { orders, skuMeta, syncedAt, batchId, shopify = null, reusePaidDates = false }) {
   // With Shopify credentials, look up paid dates for the draft / terms
   // orders in this batch (fetchOrderPaidDates). Without them (the on-demand
-  // copy, tests), paid_at is simply not written.
+  // copy, tests), paid_at is simply not written. The recurring syncs reuse
+  // stored answers; a backfill does not, because re-deriving them is its job.
   const paidLookup = shopify?.headers && shopify?.base
     ? await fetchOrderPaidDates(shopify.headers, shopify.base, orders,
-      { checkedAt: syncedAt, includeTestOrders: includesTestOrders(connection) })
+      {
+        checkedAt: syncedAt,
+        includeTestOrders: includesTestOrders(connection),
+        reusable: reusePaidDates ? await loadReusablePaidDates(supabase, connection, orders) : null,
+      })
     : null;
   const { orderRows, lineRows } = ordersToOrderRows({
     orders, connection, skuMeta, syncedAt, batchId, paidDates: paidLookup?.paid || null,
@@ -1855,7 +1943,7 @@ async function upsertOrderRows(supabase, rows) {
 /** Adds one upsertOrderFacts() paid_dates tally into a running total. */
 export function addPaidDatesTally(total, part) {
   if (!part) return total || null;
-  const t = total || { candidates: 0, not_settled: 0, looked_up: 0, settled: 0, no_payment_found: 0, failed: 0 };
+  const t = total || { candidates: 0, not_settled: 0, reused: 0, looked_up: 0, settled: 0, no_payment_found: 0, failed: 0 };
   for (const k of Object.keys(t)) t[k] += Number(part[k] || 0);
   return t;
 }
@@ -3071,6 +3159,8 @@ export async function rebuildSalesDays(supabase, connection, {
   let paymentTermsSkipped = null;
   let paidDates = null;
   let paidDatesSkipped = null;
+  let ordersFetchMs = 0;
+  let factsMs = 0;
   const skippedTotals = { cancelled_orders: 0, gift_card_lines: 0, no_location_lines: 0, test_orders: 0 };
   const wanted = [...new Set((dates || []).filter(Boolean))].sort();
 
@@ -3081,7 +3171,9 @@ export async function rebuildSalesDays(supabase, connection, {
     // Over-fetch one UTC day on each side so shop-local dates are complete.
     const fetchStart = isoDateOnly(addDays(new Date(`${run.start}T00:00:00Z`), -1));
     const fetchEnd = isoDateOnly(addDays(new Date(`${run.end}T00:00:00Z`), 1));
+    const fetchBegan = Date.now();
     const orders = await fetchOrdersInWindow(headers, base, fetchStart, fetchEnd);
+    ordersFetchMs += Date.now() - fetchBegan;
 
     const { salesRows, skipped } = ordersToSalesRows({
       orders,
@@ -3117,7 +3209,11 @@ export async function rebuildSalesDays(supabase, connection, {
       (new Date(`${run.end}T00:00:00Z`) - new Date(`${run.start}T00:00:00Z`)) / 86400000,
     ) + 1;
 
-    const orderFacts = await upsertOrderFacts(supabase, connection, { orders, skuMeta, syncedAt, batchId, shopify: { headers, base } });
+    const factsBegan = Date.now();
+    const orderFacts = await upsertOrderFacts(supabase, connection, {
+      orders, skuMeta, syncedAt, batchId, shopify: { headers, base }, reusePaidDates: true,
+    });
+    factsMs += Date.now() - factsBegan;
     ordersUpserted += orderFacts.orders_upserted;
     orderLinesUpserted += orderFacts.order_lines_upserted;
     paymentTerms = addPaymentTermsTally(paymentTerms, orderFacts.payment_terms);
@@ -3136,6 +3232,8 @@ export async function rebuildSalesDays(supabase, connection, {
     paid_dates: paidDates,
     paid_dates_skipped: paidDatesSkipped,
     rows_skipped: skippedTotals,
+    orders_fetch_ms: ordersFetchMs,
+    order_facts_ms: factsMs,
   };
 }
 
@@ -3154,7 +3252,10 @@ export async function runIncrementalSales(supabase, connection, {
   const now = new Date();
   const syncedAt = now.toISOString();
   const meta = readMeta(connection);
-  const sinceISO = computeSinceISO(now, meta.last_order_sync_at, daysBack);
+  const throttleBefore = { ...throttle };
+  const { deep, sinceISO } = planIncrementalWindow(now, {
+    lastSyncAt: meta.last_order_sync_at, lastDeepAt: meta.last_deep_order_sync_at, daysBack,
+  });
 
   const apiVersion = connection.api_version || DEFAULT_API_VERSION;
   const base = `https://${connection.shop_domain}/admin/api/${apiVersion}`;
@@ -3213,6 +3314,7 @@ export async function runIncrementalSales(supabase, connection, {
     payment_terms: paymentTerms, payment_terms_skipped: paymentTermsSkipped,
     paid_dates: paidDates, paid_dates_skipped: paidDatesSkipped,
     rows_skipped: skippedTotals,
+    orders_fetch_ms: ordersFetchMs, order_facts_ms: orderFactsMs,
   } = built;
 
   // The live path reads this same catalogue (shopify_live_state.sku_meta,
@@ -3226,6 +3328,8 @@ export async function runIncrementalSales(supabase, connection, {
   return {
     job_type: 'incremental_sales',
     window_since: sinceISO.slice(0, 10),
+    window_since_at: sinceISO,
+    deep_overlap: deep,
     orders_fetched: touched.length,
     days_rebuilt: daysRebuilt,
     sales_rows_upserted: rowsUpserted,
@@ -3236,8 +3340,16 @@ export async function runIncrementalSales(supabase, connection, {
     ...(paidDates ? { paid_dates: paidDates } : {}),
     ...(paidDatesSkipped ? { paid_dates_skipped: paidDatesSkipped } : {}),
     rows_skipped: skippedTotals,
+    // Where the run's time went, so a slow one can be explained afterwards.
+    timing: {
+      orders_fetch_ms: ordersFetchMs,
+      order_facts_ms: orderFactsMs,
+      shopify_throttled: throttle.count - throttleBefore.count,
+      shopify_throttled_wait_ms: throttle.waited_ms - throttleBefore.waited_ms,
+    },
     newest_order_stamp: newestOrderStamp,
     last_order_sync_at: newestUpdatedStamp || syncedAt,
+    ...(deep ? { last_deep_order_sync_at: syncedAt } : {}),
     last_sales_sync_at: syncedAt,
   };
 }
