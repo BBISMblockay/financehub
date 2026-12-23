@@ -133,10 +133,21 @@ export function createWork(o) {
         td.append(b);
       }
     }
+    void tidy(named);
     timeline(widget, body, marks.find((m) => (types[m.type].date_columns || []).some((c) => c in rows[0])), semantics || {}, rowOf);
     if (open && open.widget === widget.id) place(body);
     held.set(widget.id, holds);
     soon();
+  }
+
+  /** A list can carry its own buttons on every line. Where the line opens as a
+   *  record that offers the same thing, once is enough. */
+  async function tidy(named) {
+    const twice = named.flatMap(({ tr }) => [...tr.querySelectorAll('[data-row-action]')].map((b) => ({ b, type: tr.querySelector('.tc-row-open')?.dataset.recordType })))
+      .filter((x) => x.type);
+    if (!twice.length) return;
+    await catalog();
+    for (const { b, type } of twice) if (offers(type, b.dataset.rowAction)) b.remove();
   }
 
   /** Put the open record back under its row, or first when the row is gone. */
@@ -394,6 +405,7 @@ export function createWork(o) {
     return ops;
   }
   const moreFor = (type) => { const T = o.types()[type]; return known.filter((c) => !(T.row_actions || []).includes(c.capability) && takesRecord(c, T.target_table)); };
+  const offers = (type, action) => (o.types()[type].row_actions || []).includes(action) || moreFor(type).some((c) => c.capability === action);
   async function fromCatalog(ctx, type, record, c) {
     const by = takesRecord(c, type.target_table).find_by;
     const row = record || (UUID.test(ctx.rec.key) ? { id: ctx.rec.key } : by && await one(type.target_table, 'id', by, ctx.rec.key));
