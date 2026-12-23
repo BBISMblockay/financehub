@@ -3577,7 +3577,7 @@
   function rowWork(root, board) {
     var companyId = S.company && S.company.id, userId = S.userId;
     var here = function () { return S.company?.id === companyId && S.userId === userId; };
-    return window.SiloBoardWork.createWork({ root: root, board: board, db: S.db, companyId: companyId, userId: userId, isCurrent: here,
+    return window.SiloBoardWork.createWork({ root: root, board: board, db: S.db, companyId: companyId, userId: userId, isCurrent: here, say: status,
       types: function () { return S.types; }, run: run, fill: fill, keys: keysLiteral,
       card: function (type, key, row) { S.cards[type + '|' + key] = row; return card({ type: type, key: key }); },
       steps: function (rec, actions, done, fresh) {
@@ -3836,6 +3836,10 @@
   }
 
   function submitCanvasQuestion(q) {
+    // A small ask over the board (sort it, move a date, open a record) changes
+    // the board. Anything it does not know exactly goes to SILO as before.
+    var over = S.mode === 'board' && S.board ? S.board.work : S.mode === 'silo-build' && S.siloBuild ? S.siloBuild.work : null;
+    if (over && over.command(q)) return;
     // "What can you do" on an open record lists that record's reviewable
     // actions in place. Anywhere else SILO answers it (it carries the person's
     // skills list) and the full list by area opens from that answer.

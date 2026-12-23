@@ -18,6 +18,9 @@
  *      review; tiles over the same rows follow, one that did its own totals
  *      says it does not; nothing is written until Save, which reads the record
  *      again; Drop it puts everything back; a saved date can be undone
+ *  12. a small ask changes the board: sort, columns, search, a tried date, a
+ *      review opened for the person named; an ask it does not know exactly, or
+ *      that names two records, goes to SILO
  *
  * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS. */
 'use strict';
@@ -74,6 +77,14 @@ const MUTATIONS = {
   dropkeeps: [W, 'tried.clear(); retry(); }', 'tried.clear(); paintTried(); }'],
   // Undo writes the same date again.
   undosame: [W, 'await D.save({ ...record, [D.col]: input.value || null }, from); return say(from)', 'await D.save(record, input.value || null); return say(from)'],
+  // Every ask over a board is swallowed by it.
+  swallows: [W, '    return false;\n  }\n\n  return {', '    return true;\n  }\n\n  return {'],
+  // An ask naming two records picks one of them.
+  guesses: [W, "|| (T.row_actions || []).includes(a))); if (who.length !== 1) return false;", "|| (T.row_actions || []).includes(a))); if (!who.length) return false;"],
+  // "Two weeks" is always counted from today.
+  fromtoday: [W, '|| !base || base < now ? now : base', '|| true ? now : base'],
+  // Approve in words approves.
+  wordsapprove: [W, '  function openOn(at, action, person) {', "  function openOn(at, action, person) {\n    if (action === 'approve_payment_request') void rpc('beacon_approve_payment_request', {});"],
   // A build's rows are words only.
   buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable }', 'setStatus: say }'],
   // A step carried out from a row leaves the board as it was.
@@ -138,7 +149,8 @@ const RPC = {
       { key: B + '2', headline: 'Beam has no due date.', detail: '$80.00', action: 'set_bill_due_date', rank: 2 },
       ...(w.due < '2027-01-10' ? [{ key: B + '1', headline: 'Northline is not approved.', detail: '$125.00', action: 'approve_payment_request', rank: 1 }] : []),
       { key: B + '7', headline: 'Someone else is past due.', detail: '', action: 'approve_payment_request', rank: 1 }];
-    if (q.includes('CARD_bill')) return asked([{ key: B + '1', name: 'INV-1', facts: [{ text: 'Northline' }, { text: 'Due ' + w.due }] }, { key: B + '2', name: 'INV-2', facts: [{ text: 'Beam' }] }]);
+    if (q.includes('TWINS')) return ['4', '5'].map((n) => ({ bill_id: B + n, who: 'Twin', total: 5 }));
+    if (q.includes('CARD_bill')) return asked([...['4', '5'].map((n) => ({ key: B + n, name: 'Twin', facts: [] })), { key: B + '1', name: 'INV-1', facts: [{ text: 'Northline' }, { text: 'Due ' + w.due }] }, { key: B + '2', name: 'INV-2', facts: [{ text: 'Beam' }] }]);
     if (q.includes('CARD_po')) return asked([{ key: 'PO-7', name: 'PO-7', facts: [{ text: 'Harbor Mill' }] }]);
     if (q.includes('CARD_vendor')) return asked([{ key: 'Northline', name: 'Northline', facts: [] }]);
     // One bill holds INV-2; INV-9 is on two, so nothing answers for it.
@@ -382,6 +394,55 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     R.eq(JSON.stringify((await calls(tryer, 'rpc:beacon_set_bill_due_date'))[2]), JSON.stringify({ p_id: B1, p_reviewed_due: '2027-02-02', p_due: '2027-01-05' }), 'Undo puts the old date back');
     R.eq(errors.length, 0, 'no page errors: ' + errors.join(' | '));
     await tryer.close();
+
+    R.test('12. a small ask changes the board', async () => {});
+    const Y = TABLES();
+    Y.dashboard_widgets_v[1] = widget('T2', 'Invoices', 'select TWINS', 6);
+    const say = await suite.open(CANVAS + '&board=' + D1, Y, opts());
+    say.on('pageerror', (e) => errors.push(String(e)));
+    await until(say, () => ['T1', 'T2'].every((t) => document.querySelector(`.dw[data-widget-id="${t}"] .tc-row-open`)));
+    const tell = async (t) => { await say.fill('.tc-cmd input', t); await say.press('.tc-cmd input', 'Enter'); await say.waitForTimeout(350); };
+    const names = () => say.$$eval('.dw[data-widget-id="T1"] tbody tr[data-row]', (es) => es.map((e) => e.children[0].innerText).join('|'));
+    const heads = () => say.$$eval('.dw[data-widget-id="T1"] th', (e) => e.length);
+    await tell('sort by amount due, smallest first');
+    R.eq(await names(), 'Ghost Co|Beam|Northline');
+    await tell('hide the due date column');
+    R.eq(await heads(), 2);
+    await tell('add the due date column');
+    R.eq(await heads(), 3);
+    await tell('show only beam');
+    R.eq(await names(), 'Beam');
+    await tell('show everything');
+    R.eq(await names(), 'Ghost Co|Beam|Northline');
+    await tell('give Beam to Sam');
+    await say.waitForSelector('.tc-review select');
+    R.eq(await say.$eval('.tc-review select', (e) => e.selectedOptions[0].text), 'Sam Reyes', 'the review, for the person named');
+    await tell('approve Northline');
+    await say.waitForSelector('.tc-review:has-text("Approve Northline")');
+    R.eq((await calls(say, 'rpc:beacon_approve_payment_request')).length, 0, 'asking opens the review; the press is still the person\'s');
+    const trying = () => say.$eval('[data-what-if]', (e) => e.innerText);
+    await tell('what if Northline slips 2 weeks');
+    R.has(await trying(), 'Jan 6, 2027', 'a past date slips from today');
+    await tell('push Northline a week');
+    R.has(await trying(), 'Jan 13, 2027', 'and again from where it is now');
+    await tell('push Northline to Feb 3');
+    R.has(await trying(), 'Feb 3, 2027');
+    await tell('drop it');
+    R.eq(await say.locator('[data-what-if]').count(), 0);
+    const chats = (p) => p.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-chat').length);
+    R.eq(await chats(say), 0, 'none of it asked the model');
+    await shot(say, 'ask-board');
+    await tell('approve Twin');
+    await until(say, () => window.__EDGE_CALLS__.some((c) => c.name === 'silo-chat'));
+    R.ok('two bills by that name: SILO is asked, nothing is guessed', true);
+    await say.close();
+    const why = await suite.open(CANVAS + '&board=' + D1, TABLES(), opts());
+    await ready(why);
+    await why.fill('.tc-cmd input', 'why is Northline so late?'); await why.press('.tc-cmd input', 'Enter');
+    await until(why, () => window.__EDGE_CALLS__.some((c) => c.name === 'silo-chat'));
+    R.ok('a question is still a question', true);
+    await why.close();
+    R.eq(errors.length, 0, 'no page errors: ' + errors.join(' | '));
 
     R.test('9. a build\'s rows open the same way', async () => {});
     const build = await suite.open(CANVAS, TABLES(), opts());

@@ -56,7 +56,7 @@ const text = (v) => (v === null || v === undefined || typeof v === 'object' ? ''
 const dayWords = (d) => (d ? new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'No date');
 const money = (n) => Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 
-/** o = { root, board() -> { refresh(), redraw(id), whatIf(fn) }, types(), run(sql), fill(sql), keys(list, cap), db, companyId, userId, isCurrent(),
+/** o = { root, say(words, tone, ms), board() -> { refresh(), redraw(id), whatIf(fn), view(id, patch), filters(), filter(key, value) }, types(), run(sql), fill(sql), keys(list, cap), db, companyId, userId, isCurrent(),
  *        card(type, key, row), steps(rec, actions, done, fresh), stories(), native(host, skill) } */
 export function createWork(o) {
   const cards = new Map();     // 'type|key' -> card row, or null when nothing answers
@@ -64,7 +64,7 @@ export function createWork(o) {
   const seen = new Map();      // widget id -> the arguments its table was last drawn with
   let open = null;             // { widget, type, key, node, row }
   const held = new Map();      // widget id -> the records its rows name: [{ type, key, row }]
-  let closed = false, people = null;
+  let closed = false, people = null, forWhom = '';
 
   async function lookUp(type, values, store, make) {
     const want = [...new Set(values)].filter((v) => v && !store.has(type + '|' + v));
@@ -211,7 +211,8 @@ export function createWork(o) {
     if (before && before !== strip && strip.nextElementSibling !== before) before.before(strip);
   }
   /** Open a record in its row, on one of its reviews. */
-  function openOn(at, action) {
+  function openOn(at, action, person) {
+    forWhom = person || '';
     if (!open || open.type !== at.type || open.key !== at.key) { if (open) close(false); toggle(at.widget, at.type, at.key, at.row, action); }
     else { open.action = action; void show(open); }
   }
@@ -589,7 +590,10 @@ export function createWork(o) {
     const s = field('select');
     if (none) s.append(new Option(none, ''));
     list.forEach((p) => s.append(new Option(p.id === o.userId ? p.name + ' (you)' : p.name, p.id)));
-    s.value = current || (none ? '' : o.userId);
+    // "Give it to Sam": the one person here that names.
+    const said = forWhom ? list.filter((p) => plain(p.name) === forWhom || plain(p.name).split(' ')[0] === forWhom) : [];
+    forWhom = '';
+    s.value = said.length === 1 ? said[0].id : current || (none ? '' : o.userId);
     return s;
   }
   async function giveBill(ctx, bill) {
@@ -615,8 +619,107 @@ export function createWork(o) {
       } });
   }
 
+  /* --------------------------------------- a small ask changes the board */
+
+  const plain = (s) => text(s).toLowerCase().replace(/[_\s]+/g, ' ');
+  const says = (t, name) => name.length > 2 && new RegExp('(^|[^\\w])' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '($|[^\\w])', 'i').test(t);
+  /** The records on this board an ask names, by the longest name it says. */
+  function named(t, can) {
+    const hits = new Map(); let long = 0;
+    for (const [widget, list] of held) for (const h of list) {
+      const T = o.types()[h.type]; if (!can(T)) continue;
+      const names = [h.key, (cards.get(h.type + '|' + h.key) || {}).name, ...(T.alias_columns || []).map((c) => h.row[c]),
+        ...Object.values(o.types()).flatMap((x) => (x.key_columns || []).map((c) => h.row[c]))].map(text).filter((n) => says(t, n));
+      const n = Math.max(0, ...names.map((x) => x.length));
+      if (n && n >= long) { if (n > long) hits.clear(); long = n; if (!hits.has(h.type + '|' + h.key)) hits.set(h.type + '|' + h.key, { ...h, widget }); }
+    }
+    return [...hits.values()];
+  }
+  const MONTHS = 'jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec', DAYS = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'];
+  const COUNT = { a: 1, an: 1, one: 1, two: 2, three: 3, four: 4, six: 6 };
+  /** The day an ask means, or null. "2 weeks" counts from the record's date. */
+  function dayOf(t, base) {
+    const now = today || iso(Math.floor(Date.now() / 864e5)); let m;
+    const real = (y, mo, d) => { const s = y + '-' + String(mo).padStart(2, '0') + '-' + String(d).padStart(2, '0'); const x = new Date(s + 'T00:00:00Z'); return Number.isFinite(x.getTime()) && x.toISOString().slice(0, 10) === s ? s : null; };
+    const next = (mo, d) => { const y = Number(now.slice(0, 4)), s = real(y, mo, d); return s && s >= now ? s : real(y + 1, mo, d); };
+    if ((m = t.match(/\b(\d{4})-(\d\d)-(\d\d)\b/))) return real(m[1], m[2], m[3]);
+    if ((m = t.match(new RegExp('\\b(' + MONTHS + ')[a-z]*\\.? (\\d{1,2})(?:st|nd|rd|th)?(?:,? (\\d{4}))?\\b')))) { const mo = MONTHS.split('|').indexOf(m[1]) + 1; return m[3] ? real(m[3], mo, m[2]) : next(mo, m[2]); }
+    if ((m = t.match(/\b(\d{1,2})\/(\d{1,2})\b(?!\/)/))) return next(m[1], m[2]);
+    if (/\btomorrow\b/.test(t)) return iso(num(now) + 1);
+    if ((m = t.match(/\b(?:next )?((?:sun|mon|tues|wednes|thurs|fri|satur)day)\b/))) return iso(num(now) + ((DAYS.indexOf(m[1]) - new Date(now + 'T00:00:00Z').getUTCDay() + 7) % 7 || 7));
+    if ((m = t.match(/\b(\d{1,3}|an?|one|two|three|four|six) (day|week)s?\b/))) {
+      const from = /\bin (\d|a|one|two|three|four|six)/.test(t) || !base || base < now ? now : base;
+      return iso(num(from) + (COUNT[m[1]] || Number(m[1])) * (m[2] === 'week' ? 7 : 1) * (/earlier|sooner|forward|up by/.test(t) ? -1 : 1));
+    }
+    return null;
+  }
+  /** The one table column an ask names: { widget, col }. */
+  function columnOf(words) {
+    const want = plain(words).replace(/^(the|by) /, ''), hits = [];
+    for (const [id, [w, rows, body, meta]] of seen) {
+      if (!body.isConnected || !rows.length) continue;
+      const shown = new Set([...body.querySelectorAll('[data-sort-col]')].map((b) => b.dataset.sortCol));
+      for (const col of Object.keys(rows[0])) {
+        const label = plain((meta && meta[col] && meta[col].label) || col);
+        const rank = label === want || plain(col) === want ? 2 : want.length > 2 && label.split(' ').includes(want) ? 1 : 0;
+        if (rank) hits.push({ id, title: w.title || '', col, label, rank, shown });
+      }
+    }
+    const best = hits.filter((h) => h.rank === Math.max(...hits.map((x) => x.rank)));
+    return new Set(best.map((h) => h.id)).size === best.length ? best : [];
+  }
+  /** True when the ask was a change to this board, and it was made. */
+  function command(q) {
+    const t = text(q).toLowerCase().replace(/[.!]+$/, '').replace(/^(please|can you|could you) /, '');
+    if (!t || t.length > 120 || document.body.classList.contains('is-editing-dashboard')) return false;
+    let m;
+    if (tried.size && /^(drop (it|that|them)|never ?mind|put (it|them) back)$/.test(t)) { tried.clear(); retry(); return true; }
+    if (tried.size && /^(save (it|them|that|this|these)|make (it|them) real|do it)$/.test(t)) { void saveTried(); return true; }
+    if (/^undo( (it|that))?$/.test(t)) { const b = o.root.querySelector('.tc-review-outcome:not([hidden]) button'); if (!b || b.textContent !== 'Undo') return false; b.click(); return true; }
+    if ((m = t.match(/^sort (?:it |this |the table |them )?by (.+?)(?:,? (ascending|descending|asc|desc|(?:smallest|lowest|oldest|earliest)(?: first)?|(?:biggest|highest|largest|newest|latest)(?: first)?))?$/))) {
+      const cols = columnOf(m[1]).filter((c) => c.shown.has(c.col)); if (!cols.length) return false;
+      const up = m[2] ? /^(asc|small|low|old|earl)/.test(m[2]) : /date|name|vendor/.test(cols[0].label);
+      for (const c of cols) o.board().view(c.id, { sortCol: c.col, sortDir: up ? 'asc' : 'desc' });
+      o.say('Sorted by ' + cols[0].label + '.', 'pos', 4000); return true;
+    }
+    if ((m = t.match(/^(hide|remove|drop|add|show|bring in) (?:the |a )?(.+?) column$/)) || (m = t.match(/^(hide|remove|add) column (.+)$/))) {
+      const on = /add|show|bring/.test(m[1]), cols = columnOf(m[2]).filter((c) => c.shown.has(c.col) !== on); if (!cols.length) return false;
+      for (const c of cols) { const now = [...c.shown], next = on ? [...now, c.col] : now.filter((x) => x !== c.col); if (next.length) o.board().view(c.id, { columns: next }); }
+      o.say((on ? 'Added ' : 'Hid ') + cols[0].label + ' for now. Edit the board to keep it.', 'pos', 5000); return true;
+    }
+    if (/^(show|clear|reset)( everything| all( rows)?| the (search|filters?))$/.test(t)) {
+      for (const [id, [, , body]] of seen) if (body.querySelector('[data-role="table-search"]')?.value) o.board().view(id, { search: '' });
+      for (const f of o.board().filters()) if (f.default !== undefined) void o.board().filter(f.key, f.default);
+      return true;
+    }
+    if ((m = t.match(/^(?:show(?: me)? only|only show|only|filter (?:to|by|for)|just) (.+)$/))) {
+      for (const f of o.board().filters()) {
+        const pick = (f.options || []).map((x) => (x && typeof x === 'object' ? x.value : x)).find((x) => plain(x) === plain(m[1]));
+        if (pick !== undefined) { void o.board().filter(f.key, pick); return true; }
+      }
+      const ids = [...seen].filter(([, [, rows, body]]) => body.isConnected && rows.some((r) => Object.values(r).some((v) => text(v).toLowerCase().includes(m[1])))).map(([id]) => id);
+      if (!ids.length) return false;
+      ids.forEach((id) => o.board().view(id, { search: m[1] })); return true;
+    }
+    if (/^(show (?:me )?(?:a |the )?timeline|(?:show )?(?:it )?as a timeline)$/.test(t)) { const b = [...o.root.querySelectorAll('[data-timeline]')].filter((x) => x.textContent === 'Timeline'); b.forEach((x) => x.click()); return b.length > 0; }
+    if (/^(what if|try|push|move|slip|delay|reschedule)\b/.test(t)) {
+      const who = named(t, (T) => T.date_action && DATES[T.date_action]); if (who.length !== 1) return false;
+      const r = who[0], T = o.types()[r.type], col = (T.date_columns || []).find((c) => c in r.row); if (!col) return false;
+      const k = r.type + '|' + r.key, from = text((was.get(r.row) || r.row)[col]).slice(0, 10) || null, to = dayOf(t, tried.get(k)?.to || from); if (!to) return false;
+      stage(r.type, r.key, (cards.get(k) || {}).name || r.key, from, to); return true;
+    }
+    if ((m = t.match(/^(approve|open|give|assign|hand|set (?:the )?(?:due|arrival) date (?:for|on|of)|add a note (?:to|on|for))\b/))) {
+      const verb = m[1].split(' ')[0], wants = { approve: ['approve_payment_request'], give: ['assign_bill', 'create_silo_task'], assign: ['assign_bill', 'create_silo_task'], hand: ['assign_bill', 'create_silo_task'], set: ['set_bill_due_date', 'set_po_arrival'], add: ['note_payment_request'], open: [''] }[verb];
+      const who = named(t, (T) => wants.some((a) => !a || (T.row_actions || []).includes(a))); if (who.length !== 1) return false;
+      const action = wants.find((a) => !a || o.types()[who[0].type].row_actions.includes(a));
+      const to = /^(give|assign|hand)/.test(verb) && t.match(/ to ([\w' -]+)$/);
+      openOn(who[0], action, to ? to[1] : ''); return true;
+    }
+    return false;
+  }
+
   return {
-    table, close,
+    table, close, command,
     /** A step or email on the open record moved on its own card. */
     repaint() {
       const was = open && open.stepsNode;

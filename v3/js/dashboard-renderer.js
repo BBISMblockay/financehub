@@ -810,7 +810,8 @@
           if (meta[k].label) labels[k] = meta[k].label;
           if (meta[k].link_column) imageLinks[k] = meta[k].link_column;
         }
-        body.innerHTML = window.SiloChart.tableHtml(rows, cfg, semantics, {
+        // Columns the reader hid or brought in, like the sort: never saved.
+        body.innerHTML = window.SiloChart.tableHtml(rows, view.columns ? Object.assign({}, cfg, { columns: view.columns }) : cfg, semantics, {
           labels,
           imageLinks,
           search: view.search || '',
