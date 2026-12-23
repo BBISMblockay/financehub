@@ -1849,6 +1849,8 @@
       const qFrom = qp.get('arrivalFrom'), qTo = qp.get('arrivalTo');
       if (qFrom) el.arrivalFrom.value = qFrom;
       if (qTo) el.arrivalTo.value = qTo;
+      const qSearch = qp.get('q');
+      if (qSearch) el.searchInput.value = qSearch;
 
       /* Deep link: ?receipt=<draft id> is the link an AI connection hands the
          person, and the drafted deliveries are on /v2/shipments.html now.

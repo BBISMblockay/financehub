@@ -4606,6 +4606,16 @@ jobs:
             if grep -q 'could not find its target' <<<"$out"; then echo "mutation $m is stale"; exit 1; fi
           done
 
+      # 20261223090000: the rebuilt built-in boards. Every report query runs and
+      # every tile column exists. Mutation-tested: BOARDS_MUTATION.
+      - name: Execute rebuilt built-in dashboard regressions
+        run: |
+          node scripts/tests/built-in-dashboards-rebuilt-database.test.mjs
+          for m in received closed delivered lastyear ga4 cancelled nofactory oldtiles staletie definer; do
+            out="$(BOARDS_MUTATION=$m node scripts/tests/built-in-dashboards-rebuilt-database.test.mjs 2>&1)" && { echo "mutation $m passed"; exit 1; }
+            if grep -q 'could not find its target' <<<"$out"; then echo "mutation $m is stale"; exit 1; fi
+          done
+
       # Materializing inventory_workboard_v. The equivalence case is the point:
       # the change is speed-only, so the matview has to return the pre-migration
       # view byte for byte. The cross-tenant cases are why the join keys carry

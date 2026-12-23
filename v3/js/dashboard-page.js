@@ -242,6 +242,7 @@
      bar; a failure leaves the control offering "All locations", which is
      the report's default and always a correct answer, rather than blocking
      the page on a dropdown. */
+  const choicesRead = new Set();
   async function loadChoiceSources(bar) {
     if (!bar || !bar.setChoices) return;
     // One source per entry; each is read and reported on its own, so a view
@@ -250,11 +251,17 @@
     const SOURCES = [
       { key: 'location', view: 'silo_report_locations_v', value: 'location_tag' },
       { key: 'channel', view: 'silo_report_channels_v', value: 'channel' },
+      ...['platform', 'factory', 'product_type'].map((key) => ({ key, view: 'silo_report_options_v', value: 'value', source: key })),
     ];
+    const asked = new Set(runtime.parameterDeclarations().map((d) => d.options_source));
     for (const src of SOURCES) {
+      // The last three are read once a tile on the board asks for one.
+      if (choicesRead.has(src.key) || (src.source && !asked.has(src.source))) continue;
+      choicesRead.add(src.key);
       try {
-        const { data, error } = await sb.from(src.view)
-          .select(`${src.value}, label`).order('label');
+        let read = sb.from(src.view).select(`${src.value}, label`);
+        if (src.source) read = read.eq('source', src.source);
+        const { data, error } = await read.order('label');
         if (error) throw error;
         bar.setChoices(src.key, (data || []).map((r) => ({ value: r[src.value], label: r.label })));
       } catch (e) {
@@ -323,6 +330,7 @@
   }
 
   function renderSlicers() {
+    loadChoiceSources(filterBar);
     // Seed any declared-but-unset parameter with the report's own default
     // BEFORE painting, so a control can never render blank over results
     // that were filtered by that default.
@@ -967,6 +975,16 @@
     if (reading.click(e, id)) return;
     if (e.target.closest('[data-act="fullscreen"]')) { openFullscreen(id); return; }
     if (e.target.closest('[data-act="collapse"]')) { runtime.toggleSection(id); return; }
+    const record = e.target.closest('a[data-record]');
+    if (record) {
+      // Another board opens where this one is; a record opens its own page,
+      // which on the canvas must not replace the canvas.
+      if (record.dataset.record !== 'dashboard') { if (host) record.target = '_blank'; return; }
+      if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return;
+      e.preventDefault();
+      openBoard(record.dataset.recordKey, new URLSearchParams());
+      return;
+    }
     // A dimension cell is a click target for the same reasons a bar is.
     const cell = e.target.closest('td[data-value]');
     if (cell && !cell.closest('#inspStage')) {

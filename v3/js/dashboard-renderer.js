@@ -152,7 +152,7 @@
     const sub = [widget.report_title && widget.title && widget.title !== widget.report_title ? widget.report_title : '',
       basisText(widget)].filter(Boolean).join(' · ');
     return `
-      <div class="dw" data-widget-id="${esc(widget.id)}">
+      <div class="dw${(widget.visual_config || {}).plain ? ' dw--plain' : ''}" data-widget-id="${esc(widget.id)}">
         <header class="dw-head">
           <div class="dw-head-text">
             <span class="dw-title">${esc(title)}</span>
@@ -233,6 +233,11 @@
     let preCollapseLayout = null;
     /** widget id -> echarts instance */
     const charts = new Map();
+    /** Tiles of a `hide_empty` section that has nothing to show, and the
+        heading itself: loaded, but not on the board. */
+    const absent = new Set();
+    /** widget id -> did its last read bring anything to show? */
+    const hasContent = new Map();
     let resizeObserver = null;
     // The grounded layer of field semantics, fetched once per tab. Started
     // here rather than awaited at call time so it overlaps the widget
@@ -687,6 +692,12 @@
 
     // ── Rendering one tile ─────────────────────────────────────────────
     function renderBody(stored, state) {
+      if (!state.loading) {
+        const field = stored.visual_type === 'kpi' && (stored.visual_config || {}).y_field;
+        hasContent.set(stored.id, !state.rows || stored.visual_type === 'answer' || state.rows.some((r) => !field || (r[field] !== null && r[field] !== undefined)));
+        placeSections();
+      }
+      if (absent.has(stored.id)) return;
       const widget = viewOf(stored);
       const el = tileEl(widget.id);
       if (!el) return;
@@ -794,14 +805,19 @@
         const meta = metadataOf(widget);
         const labels = {};
         const imageLinks = {};
+        const records = {};
+        // A tile whose clicks filter the board keeps its cells for that.
+        const opens = !cfg.cross_filter && !cfg.drill_to;
         for (const k of Object.keys(meta)) {
           if (!meta[k] || typeof meta[k] !== 'object') continue;
           if (meta[k].label) labels[k] = meta[k].label;
           if (meta[k].link_column) imageLinks[k] = meta[k].link_column;
+          if (opens && meta[k].record) records[k] = { kind: meta[k].record, key: meta[k].record_key };
         }
         body.innerHTML = window.SiloChart.tableHtml(rows, cfg, semantics, {
           labels,
           imageLinks,
+          records,
           search: view.search || '',
           sortCol: view.sortCol || null,
           sortDir: view.sortDir || 'desc',
@@ -1212,6 +1228,67 @@
     const sizeFor = (type) => SIZE[type] || SIZE._default;
     const minWidthFor = (w) => sizeFor(w && w.visual_type).minW;
 
+    // ── Sections with nothing behind them ──────────────────────────────
+    /**
+     * A section marked `hide_empty` is on the board only while one of its
+     * tiles has something to show, so a source nobody connected takes no
+     * room. Judged on the rows and not on a connection list, which most
+     * people may not read. A tile that failed or is still being computed
+     * counts as something to show: hiding a fault would hide the fault.
+     */
+    function placeSections() {
+      if (!grid || editable) return;
+      const shown = [];
+      for (const s of widgets) {
+        if (s.visual_type !== 'section' || !(s.visual_config || {}).hide_empty || collapsed.has(s.id)) continue;
+        const members = sectionMembers(s.id);
+        const show = members.some((m) => hasContent.get(m.id));
+        if (show === !absent.has(s.id)) continue;
+        // Loading the next filter's rows: leave it as it is until they are in.
+        if (!show && !members.every((m) => hasContent.has(m.id))) continue;
+        for (const w of [s, ...members]) setPresent(w, show);
+        if (show) shown.push(...members);
+        settleLayout();
+      }
+      for (const w of shown) rerenderWidget(w.id);
+    }
+
+    function setPresent(w, on) {
+      const item = gridItem(w.id);
+      if (!item || on === !absent.has(w.id)) return;
+      if (on) {
+        absent.delete(w.id);
+        item.hidden = false;
+        grid.makeWidget(item);
+      } else {
+        absent.add(w.id);
+        disposeChart(w.id);
+        grid.removeWidget(item, false);
+        item.hidden = true;
+      }
+    }
+
+    /** Every tile on the board back at its own place, gaps closed. */
+    function settleLayout() {
+      const here = inReadingOrder().filter((w) => !absent.has(w.id));
+      if (grid.getColumn() !== 12) { stackForNarrowScreen(here); return; }
+      grid.batchUpdate();
+      for (const w of here) {
+        const item = gridItem(w.id);
+        const { x, y, w: wide, h } = w.layout || {};
+        if (item && item.gridstackNode) grid.update(item, { x, y, w: wide, h });
+      }
+      grid.commit();
+    }
+
+    function inReadingOrder() {
+      return widgets.slice().sort((a, b) => {
+        const la = a.layout || {}; const lb = b.layout || {};
+        return (la.y ?? 0) - (lb.y ?? 0) || (la.x ?? 0) - (lb.x ?? 0)
+          || (a.sort_order || 0) - (b.sort_order || 0);
+      });
+    }
+
     function setWidgets(next) {
       if (!grid) initGrid();
       for (const id of Array.from(charts.keys())) disposeChart(id);
@@ -1227,13 +1304,9 @@
          DOM), and tab order, which should walk a board the way a person
          reads it. sort_order only tracks the order tiles were ADDED and
          drifts from the arrangement the moment anything is dragged. */
-      const inReadingOrder = widgets.slice().sort((a, b) => {
-        const la = a.layout || {}; const lb = b.layout || {};
-        return (la.y ?? 0) - (lb.y ?? 0) || (la.x ?? 0) - (lb.x ?? 0)
-          || (a.sort_order || 0) - (b.sort_order || 0);
-      });
+      const ordered = inReadingOrder();
 
-      for (const w of inReadingOrder) {
+      for (const w of ordered) {
         const lay = w.layout || {};
         const el = document.createElement('div');
         el.className = 'grid-stack-item';
@@ -1251,7 +1324,19 @@
       }
       collapsed.clear();
       preCollapseLayout = null;
-      stackForNarrowScreen(inReadingOrder);
+      absent.clear();
+      hasContent.clear();
+      markFives();
+      stackForNarrowScreen(ordered);
+      if (!editable) {
+        // Off the board until something arrives, so a source nobody connected
+        // does not flash up and vanish.
+        for (const s of widgets) {
+          if (s.visual_type !== 'section' || !(s.visual_config || {}).hide_empty) continue;
+          for (const w of [s, ...sectionMembers(s.id)]) setPresent(w, false);
+        }
+        if (absent.size) settleLayout();
+      }
       return Promise.all(widgets.map(loadWidget));
     }
 
@@ -1383,6 +1468,7 @@
     async function refresh() {
       dataCache = new Map();
       inflight = new Map();
+      hasContent.clear();
       // A tile's query error is rendered in place, not thrown. Count those
       // outcomes too so a resolved refresh is not mistaken for a clean run.
       const results = await Promise.allSettled(widgets.map(loadWidget));
@@ -1460,6 +1546,29 @@
       }
       markArranged();
       onArrangementChange(kind || null);
+    }
+
+    /**
+     * Five headline numbers read as five equal ones, which twelve columns
+     * cannot say. The saved widths stay as they are; reading gives each a
+     * fifth of the row.
+     */
+    function markFives() {
+      const rows = new Map();
+      for (const w of widgets) {
+        if (w.visual_type !== 'kpi') continue;
+        const y = (w.layout || {}).y ?? 0;
+        rows.set(y, (rows.get(y) || []).concat(w));
+      }
+      for (const row of rows.values()) {
+        row.sort((a, b) => ((a.layout || {}).x ?? 0) - ((b.layout || {}).x ?? 0));
+        row.forEach((w, i) => {
+          const item = gridItem(w.id);
+          if (!item) return;
+          item.classList.toggle('dw-fifth', row.length === 5);
+          item.style.setProperty('--fifth', String(i));
+        });
+      }
     }
 
     function markArranged() {
@@ -1674,6 +1783,12 @@
       // would read geometry GridStack compacted rather than geometry a
       // person arranged, and Save would write it.
       if (next) expandAllSections();
+      if (next && absent.size) {
+        const back = widgets.filter((w) => absent.has(w.id));
+        for (const w of back) setPresent(w, true);
+        settleLayout();
+        for (const w of back) rerenderWidget(w.id);
+      }
       editable = !!next;
       if (grid) { grid.enableMove(editable); grid.enableResize(editable); }
       gridEl.classList.toggle('is-editing', editable);
