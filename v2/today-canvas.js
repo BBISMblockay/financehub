@@ -5533,7 +5533,7 @@
     root.appendChild(pal);
 
     var banners = el('div');
-    root.appendChild(banners);
+    bottom.appendChild(banners);
     if (RING()) {
       RING().mount(ring, {
         onArea: function (k) { if (mapDialog && mapDialog.open) mapDialog.close(); pressArea(k); },
