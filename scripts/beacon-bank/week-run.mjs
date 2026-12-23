@@ -170,6 +170,8 @@ export async function startClean(admin, company, users, reset) {
   if (!reset) throw new Error(`week: the test users still have ${names.join(', ')}; read them, then run with --reset to delete them`);
   const left = await clear(admin, company, users, kept);
   if (left.length) throw new Error(`week: could not delete ${left.join('; ')}`);
+  // A list is capped, so look again rather than trust that it held everything.
+  if (Object.keys(await owned(admin, company, users)).length) throw new Error('week: the test users still have records after the reset; run it again');
 }
 
 const addDays = (iso, n) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };

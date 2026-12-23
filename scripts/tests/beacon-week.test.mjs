@@ -21,6 +21,7 @@ const MUTATIONS = {
   clearall: [".delete().eq('company_entity_id', company).in('created_by', users).in('id', ids)", ".delete().eq('company_entity_id', company).in('id', ids)"],
   clearanywhere: [".delete().eq('company_entity_id', company)", '.delete()'],
   clearunlisted: [".in('id', ids);", ';'],
+  halfreset: ['  if (Object.keys(await owned(admin, company, users)).length) throw', '  if (false) throw'],
   resetalways: ['  if (!reset) throw', '  if (false) throw'],
   noguard: ['  await guard(admin, args.company);\n', ''],
 };
@@ -60,13 +61,16 @@ test('a card is carried out only when the step says so, and only that card', () 
 });
 
 /** `has` = { table: [ids] } the two users already own; records every delete. */
-function fakeAdmin(has = {}, refuse = null) {
+function fakeAdmin(has = {}, refuse = null, late = {}) {
   const deleted = [];
   return { deleted, from: (table) => {
     const q = { table, eq: {}, in: {} };
     const chain = (end) => { const c = { eq: (k, v) => { q.eq[k] = v; return c; }, in: (k, v) => { q.in[k] = v; return c; }, limit: () => c, then: (ok) => ok(end()) }; return c; };
     return { select: () => chain(() => ({ data: (has[table] || []).map((id) => ({ id })), error: null })),
-      delete: () => { deleted.push(q); return chain(() => ({ error: table === refuse ? { code: '23503' } : null })); } };
+      delete: () => { deleted.push(q); return chain(() => {
+        if (table === refuse) return { error: { code: '23503' } };
+        has[table] = (has[table] || []).filter((id) => !(q.in.id || []).includes(id)).concat(late[table] || []);
+        return { error: null }; }); } };
   } };
 }
 
@@ -85,6 +89,8 @@ test('records kept from an earlier run stop the next one; only --reset deletes t
   await W.startClean(kept, 'co', ['u1'], true);
   assert.deepEqual(kept.deleted.map((q) => q.in.id), [['b1']]);
   await W.startClean(fakeAdmin(), 'co', ['u1'], false);
+  // More rows than one list holds: the reset must not pass for complete.
+  await assert.rejects(W.startClean(fakeAdmin({ silo_builds: ['b1'] }, null, { silo_builds: ['b1001'] }), 'co', ['u1'], true), /still have records/);
 });
 
 test('the workspace is checked before anyone is signed in or anything is written', () => {
