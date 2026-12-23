@@ -283,11 +283,13 @@ await test('a build finishes a dashboard ask only when it holds what was asked f
   assert.equal(list({ type: 'grid', key: 'id' }).reason, 'rows_do_not_open');
   assert.equal(list({ type: 'grid', key: 'payment_request_id' }).result, 'finished');
   assert.equal(list({ type: 'table' }, 'select id as payment_request_id, vendor_name from payment_requests').result, 'finished');
-  const kept = (where) => C.scoreRun({ expect: { kind: 'tiles', caps: [], forbid: [], opensBy: ['payment_request_id'], keeps: ['in_review', 'approved'], drops: ['paid', 'rejected', 'cancelled'] },
+  const kept = (where) => C.scoreRun({ expect: S.expand().find((r) => r.key === 'B07.clear').expect,
     response: { answer: 'Here is your build.', outcome: 'answered', canvas_build: { title: 'Bills', spec: { sources: [{ id: 'R1', kind: 'sql', sql: `select id as payment_request_id, count(*) filter (where workflow_status in ('new')) from payment_requests_v where ${where}` }], blocks: [{ type: 'grid', key: 'payment_request_id', source: 'R1' }] } } } });
   assert.equal(kept("workflow_status in ('new','needs_info') order by due_date").reason, 'not_the_open_records');
   assert.equal(kept("coalesce(workflow_status, 'new') in ('new','needs_info')").reason, 'not_the_open_records');
   assert.equal(kept("workflow_status = 'new'").result, 'wrong');
+  assert.equal(kept("workflow_status in ('in_review','approved')").reason, 'not_the_open_records', 'new, needs_info and processing are owed too');
+  for (const gone of ['new', 'in_review', 'needs_info', 'approved', 'processing']) assert.equal(kept(`workflow_status in (${['new', 'in_review', 'needs_info', 'approved', 'processing'].filter((x) => x !== gone).map((x) => `'${x}'`)})`).result, 'wrong', gone);
   assert.equal(kept("workflow_status not in ('paid','rejected','cancelled','in_review')").result, 'wrong');
   assert.equal(kept("workflow_status <> 'approved'").result, 'wrong');
   assert.equal(kept("workflow_status ~ 'new'").result, 'wrong', 'a filter it cannot read is not complete');
