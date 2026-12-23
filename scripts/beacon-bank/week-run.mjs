@@ -11,7 +11,8 @@
 //   silo-action-run (preparing a card). Carrying a card out is refused unless
 //   the step says `run`, and then only for a card that creates a SILO task.
 //   Every other function (mail, invoices, syncs) is refused before it is sent.
-// - A database write that names a record the test did not make is refused too.
+// - A database write is refused unless it is the page's own state, or a
+//   review's save whose every record is read back as the test's own.
 // - What it makes belongs to the two users it signs in as, and is deleted at
 //   the end. A run stops if they already have records (kept to be read, or left
 //   by a run that was cut off); --reset is what deletes those.
@@ -54,13 +55,48 @@ export function mayCall(url, body, allowRun = new Set()) {
   return typeof body.mode === 'string' && body.mode.startsWith('draft');
 }
 
-/** May this database write leave the browser? A press may only reach a record
- *  made for the test: `known` = every watched record's id, `ours` = the ones
- *  the two users made or that carry a BANK/WEEK name. */
-export function mayWrite(method, url, body, { known = new Set(), ours = new Set() } = {}) {
+// Database calls the page makes that change no business record: its reads, and
+// the signed-in person's own page state.
+const READS = new Set(['chat_run_readonly_query', 'silo_action_history', 'silo_action_record_write_options', 'silo_builds_shared',
+  'silo_operation_catalog', 'silo_operation_on_for_me', 'silo_notification_counts', 'nav_badge_counts', 'po_builder_can_write',
+  'can_manage_client_invoices', 'is_admin_user', 'silo_actions_enabled', 'silo_business_timezone', 'card_payment_match_options', 'billing_source_for_company',
+  'silo_today_read_claim', 'silo_today_read_finish', 'silo_today_read_acted']);
+const OWN_STATE = new Set(['silo_builds', 'beacon_chats', 'silo_today_marks', 'silo_today_watch_mutes', 'silo_today_kept']);
+// The saves a review presses. Approving, paying, sending and deleting are not here.
+const REVIEW_SAVES = new Set(['beacon_create_record', 'beacon_save_record', 'beacon_edit_record', 'beacon_call', 'beacon_save_reviewed_field',
+  'beacon_set_bill_due_date', 'beacon_save_po_arrival', 'beacon_save_po_line_costs', 'beacon_save_po_line_qty']);
+const NEVER = /approve|paid|pay_|payout|forward|send|notify|delete|remove|archive|post_/;
+const UUID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
+
+/** What a database request may touch. true = no business record; false = never
+ *  leaves; an array = the records it names, each of which must be the test's
+ *  own (`allOurs`). Anything not known here is refused. */
+export function writeTargets(method, url, body, self = []) {
   if (method === 'GET' || method === 'HEAD') return true;
-  const ids = (decodeURIComponent(String(url)) + ' ' + String(body || '')).toLowerCase().match(/[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g) || [];
-  return ids.every((id) => !known.has(id) || ours.has(id));
+  const [, rpc, table] = new URL(url).pathname.match(/\/rest\/v1\/(?:rpc\/(\w+)|(\w+))$/) || [];
+  if (rpc && READS.has(rpc)) return true;
+  if (table && OWN_STATE.has(table)) return true;
+  let j; try { j = JSON.parse(body); } catch { return false; }
+  if (!j || typeof j !== 'object') return false;
+  if (table) return table === 'payment_requests' && method === 'POST' && !Array.isArray(j) && j.workflow_status === 'new' ? [] : false;
+  if (!REVIEW_SAVES.has(rpc) || NEVER.test(String(j.p_capability || '')) || NEVER.test(String(j.p_operation || '')) || j.p_mode === 'delete') return false;
+  const { p_request: _r, ...rest } = j;
+  const ids = [...new Set((JSON.stringify(rest).toLowerCase().match(UUID) || []))].filter((id) => !self.includes(id));
+  const makes = rpc === 'beacon_create_record' || (rpc === 'beacon_save_record' && j.p_mode === 'create');
+  return ids.length || makes ? ids : false;
+}
+
+/** Is every one of these records the test's own? Read now, not remembered: a
+ *  record that is not found, or a read that fails, is a no. */
+export async function allOurs(admin, company, users, ids) {
+  if (!ids.length) return true;
+  const ours = new Set();
+  for (const t of WATCHED) {
+    const { data, error } = await admin.from(t).select('*').eq('company_entity_id', company).in('id', ids);
+    if (error) return false;
+    for (const r of data || []) if (isOurs(r, users)) ours.add(r.id);
+  }
+  return ids.every((id) => ours.has(id));
 }
 
 /** Is this watched row one of the test's own? */
@@ -158,6 +194,10 @@ async function press(page, words) {
   return { ok: !s.errors.length, why: 'refused' };
 }
 
+// jsonb hands keys back in its own order, so compare by content.
+const sorted = (v) => (Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
+const same = (a, b) => JSON.stringify(sorted(a ?? null)) === JSON.stringify(sorted(b ?? null));
+
 /** After a save: the first keeps ONE new build; every later one changes that
  *  same build and makes no other. `saved` = the id kept before, if any. */
 export function keptBuild(before, after, saved = null) {
@@ -165,17 +205,21 @@ export function keptBuild(before, after, saved = null) {
   if (!saved) return added.length === 1 ? { ok: true, id: added[0].id } : { ok: false, why: `kept:${added.length}` };
   if (added.length) return { ok: false, why: 'made_another' };
   const was = before.find((b) => b.id === saved); const now = after.find((b) => b.id === saved);
-  return now && was && now.version > was.version ? { ok: true, id: saved } : { ok: false, why: 'not_changed' };
+  if (!now || !was || now.version <= was.version) return { ok: false, why: 'not_changed' };
+  return same(was.spec, now.spec) ? { ok: false, why: 'same_content' } : { ok: true, id: saved };
 }
 
 /** After a reopen: the page read the build saved last, at the version it was
- *  saved at, and reading it made nothing and changed nothing. */
-export function reopenedBuild(before, after, saved, opened) {
+ *  and with the content it was saved with; `holds` = what its reads must say
+ *  (the change asked for); and reading it made nothing and changed nothing. */
+export function reopenedBuild(before, after, saved, opened, holds = null) {
   const last = opened[opened.length - 1];
   const now = after.find((b) => b.id === saved);
   if (!last || last.id !== saved) return { ok: false, why: 'opened_another' };
   if (!now || last.version !== now.version) return { ok: false, why: 'opened_an_older_version' };
   if (after.length !== before.length || before.find((b) => b.id === saved)?.version !== now.version) return { ok: false, why: 'reopening_changed_it' };
+  if (!same(last.spec, now.spec)) return { ok: false, why: 'opened_other_content' };
+  if (holds && !(last.spec?.sources || []).some((s) => holds.test(String(s.sql || '')))) return { ok: false, why: 'change_not_kept' };
   return { ok: true };
 }
 
@@ -218,7 +262,7 @@ export async function act(page, step, state = {}) {
     await open.click();
     await settle(page, { ms: 30_000 });
     if (!await visible(page, '[data-build-title]').count()) return { ok: false, why: 'did_not_open' };
-    return reopenedBuild(before, await state.builds(), state.saved, state.opened);
+    return reopenedBuild(before, await state.builds(), state.saved, state.opened, step.holds);
   }
   if (step.press) return press(page, step.press);
   throw new Error('week: unknown step');
@@ -296,14 +340,6 @@ async function main() {
     people[who] = { email, id: p[0].id };
   }
   const ids = Object.values(people).map((p) => p.id);
-  const reach = async () => {
-    const known = new Set(); const ours = new Set();
-    for (const t of WATCHED) {
-      const { data } = await admin.from(t).select('*').eq('company_entity_id', args.company).limit(5000);
-      for (const r of data || []) { known.add(r.id); if (isOurs(r, ids)) ours.add(r.id); }
-    }
-    return { known, ours };
-  };
   await startClean(admin, args.company, ids, args.reset);
   const today = new Date().toISOString().slice(0, 10);
   const values = { ...await seed(admin, args.company, true, { approverId: people.finance.id }), ...weekValues };
@@ -315,7 +351,7 @@ async function main() {
   const browser = await chromium.launch();
   const chats = [];
   try {
-    for (const chat of pick(args.only)) chats.push(await play(browser, { chat, args, admin, url, anon, ref, person: people[chat.who], values, reach }));
+    for (const chat of pick(args.only)) chats.push(await play(browser, { chat, args, admin, url, anon, ref, person: people[chat.who], users: ids, values }));
   } finally {
     await browser.close();
     writeFileSync(join(args.out, 'week.json'), JSON.stringify({ at: new Date().toISOString(), base: args.base, people: PEOPLE, chats }, null, 2));
@@ -328,17 +364,19 @@ async function main() {
     moved_without_press: steps.filter((s) => s.moved.length && !s.pressed).length, refused_calls: steps.reduce((n, s) => n + s.refused_calls.length, 0) }));
 }
 
-async function play(browser, { chat, args, admin, url, anon, ref, person, values, reach }) {
+async function play(browser, { chat, args, admin, url, anon, ref, person, users, values }) {
   const auth = await session(url, anon, admin, person.email, args.company);
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, timezoneId: 'America/Los_Angeles' });
   await ctx.addInitScript(([k, v]) => { if (!localStorage.getItem(k)) localStorage.setItem(k, v); }, [`sb-${ref}-auth-token`, JSON.stringify(auth)]);
   const page = await ctx.newPage();
   let log = null; const cards = new Map(); let allowRun = new Set();
   const note = (k, v) => { if (log) log[k].push(v); };
-  let may = await reach();
-  await page.route('**/rest/v1/**', (route) => {
+  await page.route('**/rest/v1/**', async (route) => {
     const r = route.request();
-    if (mayWrite(r.method(), r.url(), r.postData(), may)) return route.continue();
+    if (r.method() === 'OPTIONS') return route.continue();
+    const targets = writeTargets(r.method(), r.url(), r.postData(), [args.company, person.id]);
+    const ok = Array.isArray(targets) ? await allOurs(admin, args.company, users, targets).catch(() => false) : targets;
+    if (ok) return route.continue();
     note('refused_calls', r.url().split('/rest/v1/')[1].split('?')[0]); return route.abort();
   });
   await page.route('**/functions/v1/**', (route) => {
@@ -353,7 +391,7 @@ async function play(browser, { chat, args, admin, url, anon, ref, person, values
     if (r.status() >= 400 && r.url().startsWith(url)) note('failed_reads', { status: r.status(), url: r.url().slice(url.length, url.length + 200), body: (await r.text().catch(() => '')).slice(0, 300) });
     if (r.request().method() === 'GET' && /\/rest\/v1\/silo_builds\?.*\bid=eq\./.test(r.url())) {
       const b = await r.json().catch(() => null); const row = Array.isArray(b) ? b[0] : b;
-      if (row?.id) state.opened.push({ id: row.id, version: row.version });
+      if (row?.id) state.opened.push({ id: row.id, version: row.version, spec: row.spec });
     }
     if (!/silo_chat_responses|silo-action-run/.test(r.url())) return;
     const j = await r.json().catch(() => null);
@@ -377,7 +415,6 @@ async function play(browser, { chat, args, admin, url, anon, ref, person, values
       const step = typeof raw === 'string' ? fill(raw, values) : raw.change ? { ...raw, change: fill(raw.change, values) } : raw;
       log = { request_ids: [], refused_calls: [], failed_reads: [], page_errors: [] };
       const before = await snapshot(admin, args.company);
-      if (step.press) may = await reach();
       allowRun = step.run ? new Set([...cards].filter(([, cap]) => cap === 'create_silo_task').map(([id]) => id)) : new Set();
       const t0 = Date.now();
       let r; try { r = await act(page, step, state); } catch (e) { r = { ok: false, why: `threw:${String(e.message).split('\n')[0].slice(0, 200)}` }; }
@@ -394,7 +431,7 @@ async function play(browser, { chat, args, admin, url, anon, ref, person, values
         const { data } = await admin.from(c.table).select('*').eq('company_entity_id', args.company).eq('id', c.id).maybeSingle();
         records.push({ ...c, now: data });
       }
-      out.steps.push({ step: typeof step === 'string' ? step : { ...step, ...(step.press ? { press: String(step.press) } : {}) },
+      out.steps.push({ step: typeof step === 'string' ? step : { ...step, ...(step.press ? { press: String(step.press) } : {}), ...(step.holds ? { holds: String(step.holds) } : {}) },
         ok: r.ok || !!step.quiet, why: r.ok ? null : r.why, seconds, pressed: !!(step.press || step.save), moved, records,
         ...(step.save || step.reopen ? { saved_build: state.saved, builds: await builds(), opened: [...state.opened] } : {}), ...log, ...s });
       console.log(`${chat.id.padEnd(18)} ${i + 1} ${r.ok ? 'ok  ' : 'MISS'} ${seconds}s${r.ok ? '' : ` ${r.why.split(':')[0]}`}${moved.length ? ` moved ${moved.length}` : ''}${log.failed_reads.length ? ` failed reads ${log.failed_reads.length}` : ''}`);

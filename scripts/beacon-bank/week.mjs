@@ -15,7 +15,8 @@
 //   { save: true }    Save on the build that is open
 //   { change: 'text' }  the build's own "Change this build" box
 //   { reopen: true }  leave, open Boards, open the build saved last: the same
-//                     id at its newest version, listed once
+//                     id at its newest version, listed once; `holds`
+//                     = what its reads must now say
 // `run: true` on a press lets SILO carry out its own task card. Nothing else
 // that leaves SILO can be reached: week-run.mjs refuses those requests.
 
@@ -65,7 +66,7 @@ export const WEEK = [
     { reopen: true },
     { change: 'actually make it 14 days' },
     { save: true },
-    { reopen: true },
+    { reopen: true, holds: /\b14\b/ },
   ] },
   { id: 'fin-thu-close', who: 'finance', day: 'Thu', steps: [
     'how close are we to closing last month',

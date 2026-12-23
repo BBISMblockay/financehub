@@ -29,7 +29,13 @@ const MUTATIONS = {
   pressdelete: ['|submit)', '|submit|delete)'],
   pressapproval: ["=== 'payment_approve'", "=== 'never'"],
   presstrusted: ['r.ok && !moved.length', 'false'],
-  anyrecord: ['!known.has(id) || ours.has(id)', 'true'],
+  anyrecord: ['ids.every((id) => ours.has(id))', 'true'],
+  unreadsafe: ['    if (error) return false;', ''],
+  anyrpc: ['if (!REVIEW_SAVES.has(rpc) || ', 'if ('],
+  anymoney: ["NEVER.test(String(j.p_capability || ''))", 'false'],
+  anytable: ["table === 'payment_requests' && method === 'POST'", 'true'],
+  samecontent: ['same(was.spec, now.spec)', 'false'],
+  anycontent: ['holds && !', 'false && !'],
   noguard: ['  await guard(admin, args.company);\n', ''],
 };
 assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
@@ -101,24 +107,30 @@ test('records kept from an earlier run stop the next one; only --reset deletes t
 });
 
 test('a save is judged by the builds kept: one build, changed in place', () => {
-  const b = (id, version) => ({ id, version });
+  const b = (id, version, days = version) => ({ id, version, spec: { sources: [{ sql: `d <= today + ${days}` }] } });
   assert.deepEqual(W.keptBuild([], [b('a', 1)]), { ok: true, id: 'a' });
   assert.equal(W.keptBuild([], [b('a', 1), b('b', 1)]).ok, false);
   assert.equal(W.keptBuild([], []).ok, false);
   assert.equal(W.keptBuild([b('a', 1), b('z', 3)], [b('a', 2), b('z', 3)], 'a').ok, true);
   assert.equal(W.keptBuild([b('a', 1)], [b('a', 2), b('b', 1)], 'a').why, 'made_another');
   assert.equal(W.keptBuild([b('a', 1)], [b('a', 1)], 'a').why, 'not_changed');
+  assert.equal(W.keptBuild([b('a', 1, 7)], [b('a', 2, 7)], 'a').why, 'same_content', 'a new version of the same thing kept nothing');
 });
 
-test('a reopen must read the saved build at its newest version, and change nothing', () => {
-  const now = [{ id: 'a', version: 3 }];
-  assert.equal(W.reopenedBuild(now, now, 'a', [{ id: 'a', version: 3 }]).ok, true);
-  assert.equal(W.reopenedBuild(now, now, 'a', [{ id: 'b', version: 3 }]).why, 'opened_another');
-  assert.equal(W.reopenedBuild(now, now, 'a', []).why, 'opened_another');
-  assert.equal(W.reopenedBuild(now, now, 'a', [{ id: 'a', version: 2 }]).why, 'opened_an_older_version');
-  assert.equal(W.reopenedBuild(now, [{ id: 'a', version: 4 }], 'a', [{ id: 'a', version: 4 }]).why, 'reopening_changed_it');
+test('a reopen must read the saved build, its newest version and the change asked for', () => {
+  const at = (version, days, id = 'a') => ({ id, version, spec: { sources: [{ sql: `d <= today + ${days}`, id: 'R1' }] } });
+  const now = [at(3, 14)];
+  const open = (o, holds = /\b14\b/) => W.reopenedBuild(now, now, 'a', o, holds);
+  assert.equal(open([at(3, 14)]).ok, true);
+  assert.equal(open([{ ...at(3, 14), spec: { sources: [{ id: 'R1', sql: 'd <= today + 14' }] } }]).ok, true, 'key order is not content');
+  assert.equal(open([at(3, 14, 'b')]).why, 'opened_another');
+  assert.equal(open([]).why, 'opened_another');
+  assert.equal(open([at(2, 14)]).why, 'opened_an_older_version');
+  assert.equal(open([at(3, 7)]).why, 'opened_other_content');
+  assert.equal(W.reopenedBuild([at(3, 7)], [at(3, 7)], 'a', [at(3, 7)], /\b14\b/).why, 'change_not_kept', 'the version moved, the window did not');
+  assert.equal(W.reopenedBuild(now, [at(4, 14)], 'a', [at(4, 14)]).why, 'reopening_changed_it');
   const bills = WEEK.find((c) => c.id === 'fin-wed-build').steps;
-  assert.ok(bills.at(-1).reopen && bills.at(-2).save, 'the last save is reopened');
+  assert.ok(bills.at(-1).reopen && bills.at(-1).holds.test('+ 14') && bills.at(-2).save, 'the last save is reopened and read');
 });
 
 test('a review is saved with its own save, never a lookup, a delete or an approval', () => {
@@ -129,18 +141,39 @@ test('a review is saved with its own save, never a lookup, a delete or an approv
   assert.match(runner, /step\.press && r\.ok && !moved\.length\) r = \{ ok: false/, 'a press that saved nothing is a miss');
 });
 
-test('a press reaches only records the test made', () => {
-  const real = '11111111-1111-4111-8111-111111111111'; const mine = '22222222-2222-4222-8222-222222222222';
-  const request = '33333333-3333-4333-8333-333333333333';
-  const may = { known: new Set([real, mine]), ours: new Set([mine]) };
-  const rpc = 'https://x.supabase.co/rest/v1/rpc/beacon_call';
-  assert.equal(W.mayWrite('POST', rpc, JSON.stringify({ p_args: { id: mine }, p_request: request }), may), true);
-  assert.equal(W.mayWrite('POST', rpc, JSON.stringify({ p_args: { id: real.toUpperCase() } }), may), false);
-  assert.equal(W.mayWrite('PATCH', `https://x.supabase.co/rest/v1/payment_requests?id=eq.${real}`, '{}', may), false);
-  assert.equal(W.mayWrite('GET', `https://x.supabase.co/rest/v1/payment_requests?id=eq.${real}`, null, may), true);
-  assert.equal(W.isOurs({ created_by: 'u1' }, ['u1']) && W.isOurs({ created_by: 'x', title: 'BANK Test Launch' }, ['u1']), true);
-  assert.equal(W.isOurs({ created_by: 'x', vendor_name: 'Bankers Co' }, ['u1']), false);
-  assert.match(runner, /if \(step\.press\) may = await reach\(\)/);
+test('a database write leaves only as page state, or as a review save naming records', () => {
+  const at = (p) => 'https://x.supabase.co/rest/v1/' + p;
+  const id = '11111111-1111-4111-8111-111111111111'; const me = '22222222-2222-4222-8222-222222222222'; const request = '33333333-3333-4333-8333-333333333333';
+  const call = (rpc, body) => W.writeTargets('POST', at('rpc/' + rpc), JSON.stringify(body), [me]);
+  assert.equal(W.writeTargets('GET', at('payment_requests?id=eq.' + id), null), true);
+  assert.equal(call('chat_run_readonly_query', { q: id }), true);
+  assert.equal(W.writeTargets('PATCH', at('silo_builds?id=eq.' + id), '{}'), true);
+  assert.deepEqual(call('beacon_call', { p_capability: 'edit_payment_request', p_args: { id: id.toUpperCase(), by: me }, p_request: request }), [id], 'what it names, less the request and the person');
+  assert.deepEqual(call('beacon_create_record', { p_capability: 'create_ad_idea', p_values: { title: 't' }, p_request: request }), []);
+  assert.deepEqual(W.writeTargets('POST', at('payment_requests'), JSON.stringify({ id: request, workflow_status: 'new' })), []);
+  const never = [
+    call('beacon_save_record', { p_mode: 'edit', p_values: {} }), // names no record
+    call('beacon_save_record', { p_mode: 'delete', p_id: id }),
+    call('beacon_call', { p_capability: 'approve_payment_request', p_args: { id } }),
+    call('beacon_call', { p_capability: 'mark_bill_paid', p_args: { id } }),
+    call('beacon_approve_payment_request', { p_id: id }), call('something_new', { p_id: id }), call('beacon_edge_request', { p_id: id }),
+    W.writeTargets('PATCH', at('payment_requests?id=eq.' + id), '{}'), W.writeTargets('PATCH', at('payment_requests'), '{"workflow_status":"new"}'),
+    W.writeTargets('POST', at('payment_requests'), JSON.stringify({ workflow_status: 'approved' })),
+    W.writeTargets('DELETE', at('launch_tasks?id=eq.' + id), null), W.writeTargets('POST', at('rpc/beacon_call'), 'not json'),
+  ];
+  never.forEach((v, i) => assert.equal(v, false, `case ${i}`));
+});
+
+test('every record a save names must be read back as the test\'s own', async () => {
+  const admin = (rows, broken) => ({ from: (t) => { const c = { select: () => c, eq: () => c, in: (_k, ids) => Promise.resolve(t === broken ? { data: null, error: { code: '57014' } } : { data: (rows[t] || []).filter((r) => ids.includes(r.id)), error: null }) }; return c; } });
+  const rows = { payment_requests: [{ id: 'real', created_by: 'x', vendor_name: 'Bankers Co' }, { id: 'mine', created_by: 'u1' }], launch_calendar: [{ id: 'seed', created_by: null, title: 'BANK Test Launch' }] };
+  const ask = (ids, broken) => W.allOurs(admin(rows, broken), 'co', ['u1'], ids);
+  assert.equal(await ask(['mine', 'seed']), true);
+  assert.equal(await ask(['mine', 'real']), false);
+  assert.equal(await ask(['nowhere']), false, 'not found is not ours');
+  assert.equal(await ask(['mine'], 'launch_calendar'), false, 'a failed read is a no');
+  assert.equal(await ask([]), true, 'a new record names none');
+  assert.match(runner, /writeTargets\(r\.method\(\)[\s\S]{0,200}allOurs\(admin[\s\S]{0,60}\.catch\(\(\) => false\)/);
 });
 
 test('the workspace is checked before anyone is signed in or anything is written', () => {
