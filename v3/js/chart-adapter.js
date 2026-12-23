@@ -98,6 +98,8 @@
   // in, so the orientation flips back and long names truncate again. 20 is
   // the point at which a 320px-tall tile still gives each bar ~14px.
   const HORIZONTAL_MAX_BARS = 20;
+  // The least height, in px, a row needs for its name to be printed.
+  const MIN_NAMED_ROW = 9;
 
   // Room kept at the right-hand edge for the direct end labels. A name plus
   // a compacted figure ('Wholesale  $1.2M') at 11px runs to about 100px; the
@@ -375,6 +377,14 @@
     return v[Math.floor(v.length / 2)];
   }
 
+  /** The measures a stacked bar piles up: every one not drawn as a line, and
+      only when all of them measure the same kind of thing. */
+  function stackedPieces(cfg, fields, semOf) {
+    if (!cfg.stacked || new Set(fields.map(semOf)).size > 1) return [];
+    const lines = Array.isArray(cfg.line_measures) ? cfg.line_measures : [];
+    return fields.filter((f) => !lines.includes(f));
+  }
+
   /**
    * Apply the widget's dimension/measures/aggregate/sort/limit to the raw
    * rows. Returns null when the config does not name usable fields --
@@ -488,9 +498,19 @@
     // Back-compat: every caller written before multi-measure reads .value.
     for (const p of points) p.value = p.values[yField];
 
+    // A stacked bar ranks by its TOTAL, the pieces added up. Ranked by the
+    // first piece alone, "top 15" drops the biggest category on the chart
+    // whenever most of it is in another piece. Signed, like a plain bar: sales
+    // of 100 with returns of -99 come to 1, and rank below a clean 20 even
+    // though their two halves are drawn longer. The tile says "by total".
+    const pieces = stackedPieces(cfg, fields, (f) => semanticOf(f, semantics, prof));
+    const size = pieces.length < 2 ? (p) => p.value : (p) => {
+      const held = pieces.map((f) => p.values[f]).filter((v) => v !== null && v !== undefined);
+      return held.length ? held.reduce((a, v) => a + v, 0) : null;
+    };
     const sort = cfg.sort || 'desc';
-    if (sort === 'desc') points.sort((a, b) => (b.value ?? -Infinity) - (a.value ?? -Infinity));
-    else if (sort === 'asc') points.sort((a, b) => (a.value ?? Infinity) - (b.value ?? Infinity));
+    if (sort === 'desc') points.sort((a, b) => (size(b) ?? -Infinity) - (size(a) ?? -Infinity));
+    else if (sort === 'asc') points.sort((a, b) => (size(a) ?? Infinity) - (size(b) ?? Infinity));
     else if (sort === 'x_asc') points.sort((a, b) => String(a.label).localeCompare(String(b.label)));
     else if (sort === 'x_desc') points.sort((a, b) => String(b.label).localeCompare(String(a.label)));
     // sort === 'none' keeps the query's own ORDER BY, which is often the
@@ -526,7 +546,9 @@
         const differentMeaning = sem !== primarySemantic;
         const differentScale = primaryMag > 0 && mag > 0
           && (primaryMag / mag > SECOND_AXIS_RATIO || mag / primaryMag > SECOND_AXIS_RATIO);
-        if (differentMeaning || differentScale) axis = 1;
+        // Pieces of one bar share its axis however small they are: moved to
+        // the right they are drawn as a line and leave the stack.
+        if (differentMeaning || (differentScale && !pieces.includes(f))) axis = 1;
       }
       return { field: f, semantic: sem, data, axis };
     });
@@ -540,6 +562,7 @@
       // right, and bottom-to-top is not a reading order anyone has.
       xIsDate: (prof.find((c) => c.name === xField) || {}).type === 'date',
       droppedCount: dropped.length, remainder,
+      rankedByTotal: pieces.length > 1 && (sort === 'desc' || sort === 'asc'),
       aggregate: agg,
       // Set only when a ratio measure had to be averaged rather than pooled.
       // The tile prints it; a mis-weighted number that does not say it is
@@ -708,7 +731,10 @@
     // `horizontal` asks for it outright, for a stacked bar over long names: the
     // rows keep the order they arrived in.
     const horizontal = (rankable && (labels.length <= HORIZONTAL_MAX_BARS || longLabels))
-      || (kind === 'bar' && cfg.horizontal === true && !dateCategory && !shaped.hasSecondAxis);
+      || (kind === 'bar' && !dateCategory && !shaped.hasSecondAxis && (cfg.horizontal === true
+        // A stacked ranking over long names, for the same reason as a plain one.
+        || (multi && !!cfg.stacked && sameSemantic && valueSorted && longLabels
+          && labels.length <= HORIZONTAL_MAX_BARS && !(cfg.line_measures || []).length)));
     // A ranking is MAGNITUDE, not eight identities: one hue stepped by value
     // reads as an order, where eight hues read as eight unrelated things.
     // Only when the bars are actually sorted -- an unsorted bar chart that
@@ -743,18 +769,28 @@
 
     const target = targetFor(kind, shaped, cfg);
 
+    // Every bar of a ranking is named while a row has room for a line of
+    // text. ECharts drops every other name well before that point.
+    const rowHeight = horizontal && cfg.hostHeight && labels.length
+      ? (cfg.hostHeight - (multi ? 34 : 16) - 24) / labels.length : 0;
+    const nameAll = rowHeight >= MIN_NAMED_ROW;
+    // On short rows the usual gap and ring would leave a hairline for a bar.
+    const tight = rowHeight > 0 && rowHeight < 16;
+    // Names beside the bars may use up to a quarter of the tile.
+    const nameMax = horizontal ? Math.min(40, Math.max(22, Math.floor((cfg.hostWidth || 0) / 4 / 6))) : 22;
+
     const catAxis = {
       type: 'category',
       data: horizontal ? labels.slice().reverse() : labels,
       axisLabel: {
         // A category is a WORD, so it is set in the UI sans. The value
         // axis below stays mono, where tabular figures line up.
-        color: t.ink3, fontSize: 11, fontFamily: SANS, margin: 10,
-        hideOverlap: true,
+        color: t.ink3, fontSize: nameAll ? Math.max(9, Math.min(11, Math.floor(rowHeight) - 1)) : 11, fontFamily: SANS, margin: 10,
+        ...(nameAll ? { interval: 0 } : { hideOverlap: true }),
         // Long product titles are the norm in this data set; truncate
         // rather than rotate, the tooltip carries the full name.
         formatter: (v) => (cfg.plain && shaped.xIsDate ? shortDay(v)
-          : String(v).length > 22 ? String(v).slice(0, 21) + '…' : v),
+          : String(v).length > nameMax ? String(v).slice(0, nameMax - 1) + '…' : v),
       },
       // No baseline and no ticks. The gridlines already state the scale,
       // and a drawn rule under every bar plus a tick per category is the
@@ -831,7 +867,7 @@
         xAxisIndex: horizontal ? sr.axis : undefined,
         data,
         barMaxWidth: MARKS.barMaxWidth,
-        barCategoryGap: MARKS.barCategoryGap,
+        barCategoryGap: tight ? '25%' : MARKS.barCategoryGap,
         // One hue per BAR rather than one per series, for a ranking. See the
         // option's `color` below, which supplies the ramp those bars index
         // into.
@@ -880,6 +916,7 @@
           borderRadius: !asLine ? (horizontal ? [0, MARKS.radius, MARKS.radius, 0] : [MARKS.radius, MARKS.radius, 0, 0]) : 0,
           borderColor: ringed ? t.surface : undefined,
           borderWidth: ringed ? MARKS.ring : 0,
+          ...(ringed && tight && !asLine ? { borderWidth: 1 } : null),
         },
         smooth: asLine ? 0.2 : false,
         symbol: 'circle',
@@ -1329,7 +1366,7 @@
    */
   function drawConfig(visualType, rows, config, semantics) {
     const cfg = Object.assign({}, config || {});
-    if (visualType !== 'bar') delete cfg.target_field;
+    if (visualType !== 'bar') { delete cfg.target_field; delete cfg.stacked; }
     // A bridge is its SEQUENCE: sorting a waterfall by size destroys the one
     // thing it is for, so the query's own order is forced here.
     if (visualType === 'waterfall') cfg.sort = 'none';
@@ -1762,6 +1799,7 @@
   function splitPanels(visualType, rows, config, semantics) {
     const cfg = drawConfig(visualType, rows, config, semantics);
     if (!['line', 'bar'].includes(visualType) || !cfg.split) return null;
+    delete cfg.stacked;   // each panel draws one measure, so nothing is piled up
     const base = shape(rows, cfg, semantics);
     if (!base) return null;
     const keyOf = (l) => (l === null || l === undefined ? '\u0000null' : String(l));

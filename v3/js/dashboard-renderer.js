@@ -942,11 +942,13 @@
             ? Object.assign({}, drawCfg, { readerSeriesLabels: metadataOf(widget) })
             : drawCfg;
           // Which names fit in a treemap, and how big a bubble may be, depend
-          // on the tile's own size, so those two are drawn again on a resize.
-          const sized = ['treemap', 'bubble'].includes(widget.visual_type);
+          // on the tile's own size, and so does how many bars beside their names
+          // can be named. Those are drawn again on a resize.
           const build = () => window.SiloChart.optionFor(widget.visual_type, shaped,
             Object.assign({}, chartCfg, { hostWidth: host.clientWidth, hostHeight: host.clientHeight }));
           const option = build();
+          const sized = ['treemap', 'bubble'].includes(widget.visual_type)
+            || (widget.visual_type === 'bar' && !!option.yAxis && option.yAxis.type === 'category');
           chart.setOption(option, true);
           // Click-to-filter and drill-through both start here: a click on a
           // point hands the page the dimension VALUE it was drawn from. The
@@ -963,7 +965,9 @@
             onPointClick(widget, { field: shaped.xField, value });
           });
           charts.set(widget.id, sized ? {
-            resize: () => { chart.resize(); chart.setOption(build(), true); },
+            // Drawn again at once: replaying the bars growing would put a
+            // half-grown chart on paper when printing resizes the page.
+            resize: () => { chart.resize(); chart.setOption({ ...build(), animation: false }, true); },
             dispose: () => chart.dispose(),
           } : chart);
         }
@@ -971,10 +975,10 @@
         // otherwise: "top 10 of 46" reads very differently once you know
         // those 46 were rolled up from 1,204 rows.
         const parts = [];
-        if (shaped.truncated) parts.push(`Top ${shaped.points.length} of ${shaped.totalRows}`);
+        if (shaped.truncated) parts.push(`Top ${shaped.points.length} of ${shaped.totalRows}${shaped.rankedByTotal ? ' by total' : ''}`);
         // A measure is worked out from totals, not summed from rows.
         if (shaped.aggregatedFrom && !window.SiloMetrics.isMeasure(rows, shaped.yField)) {
-          parts.push(`${shaped.aggregate} of ${shaped.yField} over ${shaped.aggregatedFrom.toLocaleString()} rows`);
+          parts.push(`${shaped.aggregate} of ${window.SiloChart.columnLabel(shaped.yField, metadataOf(widget))} over ${shaped.aggregatedFrom.toLocaleString()} rows`);
         }
         // A ratio that had to be averaged rather than pooled says so. A
         // mis-weighted number that does not admit it is mis-weighted is the
