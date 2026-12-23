@@ -316,6 +316,8 @@ const RPC = {
     const p = await open({ silo_findings: [], silo_today_checks: [], found_state: [{ on: true, live: true, covers: [], reading: 3, unread: ['Spend up, return down'], checked_at: null, expires_at: new Date(Date.now() + 9 * 864e5).toISOString() }] });
     R.ok('still checking is not "nothing needs you"', /checking your business/.test(await txt(p, '.sf')) && !/Nothing needs you/.test(await txt(p, '.sf')));
     R.ok('what could not be checked is named', /Could not be checked: Spend up, return down/.test(await txt(p, '.sf')));
+    await p.getByRole('button', { name: 'What SILO watches and does' }).click();
+    R.ok('and named beside the ring', /Could not be checked: Spend up, return down/.test(await txt(p, '#tc-control-business')));
     await p.close();
     const off = await open({ found_state: [{ on: true, live: false, covers: [], reading: 0, unread: [] }] });
     R.ok('a lapsed permission says so and shows nothing kept', /not checking while you are away/.test(await txt(off, '.sf')) && await off.locator('[data-finding]').count() === 0);

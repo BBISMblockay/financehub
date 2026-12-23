@@ -3052,7 +3052,8 @@
       map: S.mapUi, library: S.libraryUi, say: status, day: dayLabel,
       drawRing: function () { if (RING() && S.mapUi.dialog.open) RING().draw(ringModel()); },
       grant: function () { return S.grant; },
-      unread: function () { return S.checks.filter(function (c) { var e = S.entries[c.check_key]; return e && (e.failed || e.broken); }).map(function (c) { return c.title; }); },
+      unread: function () { return S.checks.filter(function (c) { var e = S.entries[c.check_key]; return e && (e.failed || e.broken); }).map(function (c) { return c.title; })
+        .concat((S.found && S.found.state && S.found.state.unread) || []).filter(function (t, i, all) { return all.indexOf(t) === i; }); },
       recurring: readRecurring,
       suggestions: suggestions,
       choices: function () {
