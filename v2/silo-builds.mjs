@@ -469,10 +469,11 @@ function drawWhatIf(host, b, bi, ctl) {
 /**
  * Draw a build and keep it: o = { db, companyId, userId, functionsUrl, anonKey,
  * readOnly(sql) -> rows, setStatus(msg, type), revise(text, context, mode),
- * openReview(skill, name), onSaved(build), ask(text) }.
+ * openReview(skill, name), onSaved(build), ask(text) }. `changed` says this is a
+ * saved build carrying a change that has not been saved, so Save is offered.
  */
 export function mount(host, build, o) {
-  const st = { build: clone(build), data: {}, dirty: !build.id, reading: false, readError: null, panel: null, versions: null, saving: false, editing: null };
+  const st = { build: clone(build), data: {}, dirty: !build.id || o.changed === true, reading: false, readError: null, panel: null, versions: null, saving: false, editing: null };
   const root = el('section', 'sb-build');
   root.setAttribute('data-silo-build', st.build.id || 'new');
   host.appendChild(root);
@@ -762,7 +763,7 @@ export function mount(host, build, o) {
       e.preventDefault();
       const t = inp.value.trim(); if (!t || !o.revise) return;
       const mode = mine() ? 'revise' : 'fork';
-      o.revise(t, contextOf(st.build, mode), mode, clone(st.build));
+      o.revise(t, contextOf(st.build, mode), mode, clone(st.build), st.dirty);
     });
     root.appendChild(form);
     if (next.length && o.ask) {

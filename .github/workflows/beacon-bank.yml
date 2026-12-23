@@ -48,6 +48,12 @@ on:
 permissions:
   contents: read
 
+# Shared with beacon-week.yml: both reset the same BANK- records, so two at
+# once would score each other's work.
+concurrency:
+  group: beacon-bank
+  cancel-in-progress: false
+
 jobs:
   bank:
     runs-on: ubuntu-latest
