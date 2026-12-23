@@ -14,6 +14,10 @@
  *   9. a build's table rows work the same
  *  10. SILO speaks first: what needs a person among the records on this board,
  *      each opening its own review in its own row; "Not now" is remembered
+ *  11. a date is tried before it is saved: dragged, by keyboard or from its
+ *      review; tiles over the same rows follow, one that did its own totals
+ *      says it does not; nothing is written until Save, which reads the record
+ *      again; Drop it puts everything back; a saved date can be undone
  *
  * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS. */
 'use strict';
@@ -35,11 +39,11 @@ const MUTATIONS = {
   // A refusal reads as saved.
   falsedone: [W, "if (r.error) throw Error(r.error.message || 'That was not saved.');", ''],
   // The board keeps showing the old figures.
-  norefresh: [W, '    o.refresh();\n', ''],
+  norefresh: [W, '    at.focus = true;\n    o.board().refresh();\n', ''],
   // The open row is lost when the tile is read again.
   losesrow: [W, '    if (open && open.widget === widget.id) place(body);\n    held', '    held'],
   // The due date is sent as it is typed over, not as it was reviewed.
-  noreview: [W, 'p_reviewed_due: bill.due_date', 'p_reviewed_due: input.value'],
+  noreview: [W, 'p_reviewed_due: r.due_date', 'p_reviewed_due: to'],
   // A row opens in the middle of an edit.
   opensediting: [W, "if (document.body.classList.contains('is-editing-dashboard')) return;", ''],
   // A press on a record's name also filters the board.
@@ -58,6 +62,18 @@ const MUTATIONS = {
   forgets: [W, 'const put = aside(),', 'const put = [],'],
   // Searching a table hides what needs a person.
   searchhides: [W, 'new Set([...rows.slice(0, MOST), ...named', 'new Set([...named'],
+  // A tile that totals in SQL looks as if it followed.
+  silenttotals: [W, 'if (out && !pill)', 'if (false)'],
+  // A window total is redrawn as if it had been worked out again.
+  windowtotals: [W, "if (!/\\bover\\s*\\(/i.test(widget.query_sql || '')) for", 'for'],
+  // Dropping a date saves it.
+  dropsaves: [W, 'if (day !== l.day) stage(mark.type,', 'if (day !== l.day) void DATES.set_bill_due_date.save({ id: dot.dataset.key, due_date: l.day }, day); if (day !== l.day) stage(mark.type,'],
+  // What is saved is compared with the tile, not with the record as it is.
+  staletry: [W, 'l.now = l.D && await l.D.read(l.t.key);', 'l.now = { ...(await l.D.read(l.t.key)), due_date: l.t.from };'],
+  // Drop it leaves the board drawn with the tried dates.
+  dropkeeps: [W, 'tried.clear(); retry(); }', 'tried.clear(); paintTried(); }'],
+  // Undo writes the same date again.
+  undosame: [W, 'await D.save({ ...record, [D.col]: input.value || null }, from); return say(from)', 'await D.save(record, input.value || null); return say(from)'],
   // A build's rows are words only.
   buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable }', 'setStatus: say }'],
   // A step carried out from a row leaves the board as it was.
@@ -91,7 +107,7 @@ const TABLES = (more) => ({
   silo_today_kept: [], silo_chat_saved_reports: [], silo_chat_responses: [], report_email_schedules: [], supported_business_timezones: [],
   silo_build_versions: [], dashboard_filter_views: [], launch_tasks: [], payment_request_activity: [],
   silo_record_types: [
-    type('bill', 'Bill', 'payment_requests', { key_columns: ['bill_id'], alias_columns: ['invoice_number'], alias_query: 'select ALIAS_bill {{company}} any({{keys}})', needs_query: 'select NEEDS_bill {{company}} any({{keys}})',
+    type('bill', 'Bill', 'payment_requests', { key_columns: ['bill_id'], alias_columns: ['invoice_number'], alias_query: 'select ALIAS_bill {{company}} any({{keys}})', needs_query: 'select NEEDS_bill {{company}} any({{keys}})', date_columns: ['due_date'], date_action: 'set_bill_due_date',
       row_actions: ['approve_payment_request', 'set_bill_due_date', 'note_payment_request', 'assign_bill', 'create_silo_task'] }),
     type('po', 'Purchase order', 'po_headers', { key_columns: ['po_name'], row_actions: ['set_po_arrival', 'send_po_email', 'create_silo_task'] }),
     type('vendor', 'Vendor', null, { key_columns: ['vendor_name'] })],
@@ -126,6 +142,9 @@ const RPC = {
     if (q.includes('CARD_po')) return asked([{ key: 'PO-7', name: 'PO-7', facts: [{ text: 'Harbor Mill' }] }]);
     if (q.includes('CARD_vendor')) return asked([{ key: 'Northline', name: 'Northline', facts: [] }]);
     // One bill holds INV-2; INV-9 is on two, so nothing answers for it.
+    if (q.includes('silo_business_today')) return [{ day: '2026-12-23' }];
+    if (q.includes('RUNNING')) return [{ bill_id: B + '1', due_date: '2026-12-20', running_total: 125 }];
+    if (q.includes('TOTALS')) return [{ due_total: 214 }];
     if (q.includes('ALIAS_bill')) return q.includes("'INV-2'") ? [{ label: 'INV-2', key: B + '2' }] : [];
     if (q.includes('BILLS')) { w.reads += 1; return [
       { bill_id: B + '1', vendor_name: 'Northline', amount_due: 125, due_date: '2026-12-20' },
@@ -214,7 +233,7 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     const before = await page.evaluate(() => window.__WORLD__.reads);
     await page.click('.tc-review .bcn-btn--primary');
     await until(page, (n) => window.__WORLD__.reads > n, before);
-    await until(page, () => { const r = document.querySelector('.tc-row-work'); return r && /Due Jan 20, 2027/.test(r.innerText) && r.previousElementSibling; });
+    await until(page, () => { const r = document.querySelector('.tc-row-work'); return r && /INV-1 is due Jan 20, 2027/.test(r.innerText) && r.previousElementSibling; });
     R.eq(JSON.stringify((await calls(page, 'rpc:beacon_set_bill_due_date'))[0]), JSON.stringify({ p_id: B1, p_reviewed_due: '2027-01-05', p_due: '2027-01-20' }));
     await until(page, () => document.querySelectorAll('[data-board-needs] li').length === 1);
     R.eq(JSON.stringify(await says()), JSON.stringify(['Beam has no due date.']), 'and what was dealt with is gone');
@@ -298,6 +317,71 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await filtered.waitForSelector('.tc-row-acts button');
     R.eq(await filtered.$eval('#status', (e) => (e.hidden ? '' : e.textContent)), '');
     await filtered.close();
+
+    R.test('11. a date is tried before it is saved', async () => {});
+    const X = TABLES();
+    X.dashboard_widgets_v = [X.dashboard_widgets_v[0],
+      { ...widget('C1', 'Due by day', 'select BILLS', 6, { x_field: 'due_date', y_field: 'amount_due' }), visual_type: 'bar' },
+      { ...widget('K1', 'Total due', 'select TOTALS', 12, { y_field: 'due_total' }), visual_type: 'kpi' },
+      widget('W1', 'Running', 'select sum(x) over (order by y) RUNNING', 18)];
+    const tryer = await suite.open(CANVAS + '&board=' + D1, X, opts());
+    tryer.on('pageerror', (e) => errors.push(String(e)));
+    await until(tryer, () => !!document.querySelector('.dw[data-widget-id="T1"] [data-timeline]') && !!document.querySelector('.dw[data-widget-id="C1"] canvas'));
+    const days = () => tryer.evaluate(() => { const o = window.echarts.getInstanceByDom(document.querySelector('.dw[data-widget-id="C1"] canvas').closest('[_echarts_instance_]')).getOption(); return JSON.stringify([o.xAxis, o.dataset, o.series.map((x) => x.data)]); });
+    R.has(await days(), '2026-12-20');
+    await tryer.click('.dw[data-widget-id="T1"] [data-timeline]');
+    await tryer.waitForSelector('.tc-dot');
+    R.eq(await tryer.$$eval('.tc-dot', (d) => d.map((x) => x.getAttribute('aria-valuetext')).join('|')), 'Dec 20, 2026|No date');
+    await shot(tryer, 'timeline');
+    const dot = await tryer.locator('.tc-dot').nth(1).boundingBox(), track = await tryer.locator('.tc-lined tbody .tc-track').nth(2).boundingBox();
+    await tryer.mouse.move(dot.x + 13, dot.y + 13); await tryer.mouse.down();
+    await tryer.mouse.move(track.x + track.width * 0.6, dot.y + 13, { steps: 5 });
+    await shot(tryer, 'timeline-drag');
+    await tryer.mouse.up();
+    await until(tryer, () => !!document.querySelector('[data-what-if]'));
+    const barText = await tryer.$eval('[data-what-if]', (e) => e.innerText);
+    R.ok('the bar says what is being tried', /Beam no date → Jan \d+, 2027/.test(barText), barText);
+    R.has(await days(), '2027-01', 'the chart over the same rows follows');
+    R.eq(JSON.stringify(await tryer.$$eval('.dw', (ts) => ts.filter((t) => t.querySelector('.tc-notin')).map((t) => t.dataset.widgetId))), '["K1","W1"]', 'and a tile that did its own totals says it does not');
+    await shot(tryer, 'what-if');
+    R.eq((await calls(tryer, 'rpc:beacon_set_bill_due_date')).length, 0, 'nothing is saved by a drag');
+    await tryer.focus('.tc-dot'); await tryer.keyboard.press('ArrowRight');
+    await until(tryer, () => /Save 2 dates/.test(document.querySelector('[data-what-if]').innerText));
+    R.eq(await tryer.evaluate(() => document.activeElement.className.includes('tc-dot')), true, 'the keyboard keeps its place');
+    await tryer.click('[data-what-if] button:has-text("Save 2 dates…")');
+    await until(tryer, () => /Northline: Jan 5, 2027 → Dec 23, 2026/.test(document.querySelector('[data-what-if]').innerText));
+    R.ok('Save shows each record as it is now, not as the tile had it', true);
+    await tryer.click('[data-what-if] button:has-text("Cancel")');
+    await tryer.click('[data-what-if] button:has-text("Drop it")');
+    R.eq(await tryer.locator('[data-what-if]').count(), 0);
+    R.eq(await tryer.locator('.tc-notin').count(), 0);
+    R.has(await days(), '2026-12-20', 'dropped: the board is as it was read');
+    R.ok('and nothing tried is left', !(await days()).includes('2027-01'));
+
+    await tryer.click('.dw[data-widget-id="T1"] .tc-row-open');
+    await act(tryer, 'Due date…');
+    await tryer.fill('.tc-review input[type=date]', '2027-01-20');
+    await tryer.click('.tc-review button:has-text("Try it first")');
+    await until(tryer, () => /INV-1/.test((document.querySelector('[data-what-if]') || {}).innerText || ''));
+    await tryer.click('[data-what-if] button:has-text("Save this date…")');
+    await until(tryer, () => /Jan 5, 2027 → Jan 20, 2027/.test(document.querySelector('[data-what-if]').innerText));
+    R.eq((await calls(tryer, 'rpc:beacon_set_bill_due_date')).length, 0);
+    await shot(tryer, 'what-if-save');
+    await tryer.click('[data-what-if] .bcn-btn--primary');
+    await until(tryer, () => /1 date saved/.test(document.querySelector('[data-what-if]').innerText));
+    R.eq(JSON.stringify(await calls(tryer, 'rpc:beacon_set_bill_due_date')), JSON.stringify([{ p_id: B1, p_reviewed_due: '2027-01-05', p_due: '2027-01-20' }]), 'against the record as it is now, not as the tile had it');
+    await tryer.click('[data-what-if] button:has-text("Close")');
+
+    await until(tryer, () => !!document.querySelector('.dw[data-widget-id="T1"] .tc-row-open'));
+    await tryer.click('.dw[data-widget-id="T1"] .tc-row-open');
+    await act(tryer, 'Due date…');
+    await tryer.fill('.tc-review input[type=date]', '2027-02-02');
+    await tryer.click('.tc-review .bcn-btn--primary');
+    await tryer.click('.tc-review-outcome button:has-text("Undo")');
+    await until(tryer, () => window.__QUERIES__.filter((q) => q.table === 'rpc:beacon_set_bill_due_date').length === 3);
+    R.eq(JSON.stringify((await calls(tryer, 'rpc:beacon_set_bill_due_date'))[2]), JSON.stringify({ p_id: B1, p_reviewed_due: '2027-02-02', p_due: '2027-01-05' }), 'Undo puts the old date back');
+    R.eq(errors.length, 0, 'no page errors: ' + errors.join(' | '));
+    await tryer.close();
 
     R.test('9. a build\'s rows open the same way', async () => {});
     const build = await suite.open(CANVAS, TABLES(), opts());

@@ -61,7 +61,7 @@ export function parts() {
 
 /**
  * Open a dashboard in `root`. o = { sb, params, open(id, params), reload(),
- * onLoad(dashboard), onTable, setStatus }. Returns { isDirty, context, refresh, destroy }; the
+ * onLoad(dashboard), onTable, setStatus }. Returns { isDirty, context, refresh, redraw, whatIf, destroy }; the
  * board may still be loading.
  */
 export function mount(root, o) {
@@ -84,6 +84,8 @@ export function mount(root, o) {
     isDirty: () => !!(page && page.isDirty()),
     context: () => page && page.context(),
     refresh: () => page && page.refresh(),
+    redraw: (id) => page && page.redraw(id),
+    whatIf: (fn) => page && page.whatIf(fn),
     destroy() {
       closed = true;
       if (page) page.destroy();
@@ -186,6 +188,8 @@ export function tiles(node, o) {
       await runtime.setWidgets(widgetsOf(build, data));
     },
     refresh: () => runtime && runtime.refresh(),
+    redraw: (id) => runtime && runtime.redraw(id),
+    whatIf: (fn) => runtime && runtime.setOverlay(fn),
     destroy() { closed = true; if (runtime) runtime.destroy(); },
   };
 }

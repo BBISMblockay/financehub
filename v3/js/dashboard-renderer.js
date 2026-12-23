@@ -196,10 +196,18 @@
     /** A tile's rows arrived and were drawn. */
     const onDrawn = options.onDrawn || function () {};
     /** A table was drawn, also after a sort or a search: (widget, its rows,
-        its body, column metadata). Its lines then carry their row number. */
+        its body, column metadata, semantics). Its lines then carry their row number. */
     const onTable = options.onTable || null;
     /** sql -> its first page, when whoever is drawing has just read it. */
     const held = options.held || function () { return null; };
+
+    /** (widget, rows, column metadata) -> the rows to draw instead, or the same
+        ones: a what-if over what was read. Never saved, never fetched. */
+    let overlay = null;
+    function setOverlay(fn) {
+      overlay = fn || null;
+      for (const w of widgets) if (pageState.has(w.id)) redraw(w.id);
+    }
 
     let grid = null;
     let widgets = [];
@@ -672,7 +680,7 @@
     /** A tile's rows with its added columns and calculated measures in place. */
     const measuredRows = new WeakMap();
     function measured(widget, plain) {
-      const rows = withAdded(widget, plain);
+      const rows = withAdded(widget, overlay ? overlay(widget, plain, metadataOf(widget)) : plain);
       const formulas = window.SiloMetrics.measuresFor(widget);
       if (!rows.length || !Object.keys(formulas).length) return rows;
       const P = window.SiloReportParams;
@@ -812,7 +820,7 @@
           hasMore: !!(page && page.hasMore),
           numbered: !!onTable,
         });
-        if (onTable) onTable(widget, rows, body, meta);
+        if (onTable) onTable(widget, rows, body, meta, semantics);
         const loaded = Added.ownRows(rows).length;
         // Pagination lives here, not in the cap-message block below: a table
         // is the one visual where "more" is just more rows in the same
@@ -1757,7 +1765,7 @@
       setWidgets, addWidget, removeWidget, rerenderWidget, refresh, refreshWidget, loadMoreWidget,
       arrangement, applyArrangement,
       layout, getWidgets, updateWidget, retheme, rowsFor, setEditable, semanticsFor,
-      redraw, mountTile, unmountTile, viewOf, metadataOf, fetchAll, fetchPages,
+      redraw, setOverlay, mountTile, unmountTile, viewOf, metadataOf, fetchAll, fetchPages,
       catalogIndex: () => catalogIndex,
       parameterDeclarations, getParamValues, setParamValues, resolveSql,
       ensureParamDefaults, participationFor, widgetParamKeys,

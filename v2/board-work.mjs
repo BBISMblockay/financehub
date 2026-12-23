@@ -56,7 +56,7 @@ const text = (v) => (v === null || v === undefined || typeof v === 'object' ? ''
 const dayWords = (d) => (d ? new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' }) : 'No date');
 const money = (n) => Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 
-/** o = { root, refresh(), types(), run(sql), fill(sql), keys(list, cap), db, companyId, userId, isCurrent(),
+/** o = { root, board() -> { refresh(), redraw(id), whatIf(fn) }, types(), run(sql), fill(sql), keys(list, cap), db, companyId, userId, isCurrent(),
  *        card(type, key, row), steps(rec, actions, done, fresh), stories(), native(host, skill) } */
 export function createWork(o) {
   const cards = new Map();     // 'type|key' -> card row, or null when nothing answers
@@ -84,8 +84,8 @@ export function createWork(o) {
   const readAliases = (type, labels) => lookUp(type, labels, aliases, (some) => o.fill(o.types()[type].alias_query).split('{{keys}}').join(o.keys(some, BATCH)));
 
   /** A table was drawn: make the cells that name a record openable. */
-  async function table(widget, rows, body, meta) {
-    seen.set(widget.id, [widget, rows, body, meta]);
+  async function table(widget, rows, body, meta, semantics) {
+    seen.set(widget.id, [widget, rows, body, meta, semantics]);
     const holds = [];
     const types = o.types();
     const trs = [...body.querySelectorAll('tbody tr[data-row]')].slice(0, MOST);
@@ -125,6 +125,7 @@ export function createWork(o) {
         td.append(b);
       }
     }
+    timeline(widget, body, marks.find((m) => (types[m.type].date_columns || []).some((c) => c in rows[0])), semantics || {}, (tr) => rows[Number(tr.dataset.row)]);
     if (open && open.widget === widget.id) place(body);
     held.set(widget.id, holds);
     soon();
@@ -159,7 +160,7 @@ export function createWork(o) {
   // Read again whenever a tile is, over the records the board holds: what each
   // type's needs_query answers, then what Today found about any of them.
   const strip = document.createElement('section');
-  strip.className = 'bcn-card tc-needs'; strip.setAttribute('data-board-needs', '');
+  strip.className = 'bcn-card tc-onyou'; strip.setAttribute('data-board-needs', '');
   const asideKey = 'silo.board.aside.' + o.companyId + '.' + o.userId;
   const aside = () => { try { return JSON.parse(localStorage.getItem(asideKey) || '[]'); } catch { return []; } };
   let timer = 0, turn = 0, all = false, needs = [];
@@ -185,17 +186,17 @@ export function createWork(o) {
       const at = s.records.map((r) => where.get(r.type + '|' + r.key)).find(Boolean);
       if (at && s.headline) found.push({ at, headline: s.headline, detail: s.detail, action: '' });
     }
-    needs = found; paint();
+    needs = found; paint(); markTiles();
   }
   function paint() {
     const put = aside(), list = needs.filter((n) => !put.includes(n.at.key + '|' + n.headline));
     if (!list.length) { strip.remove(); return; }
     const make = (tag, cls, words) => { const n = document.createElement(tag); if (cls) n.className = cls; if (words) n.textContent = words; return n; };
     const press = (label, primary, fn) => { const b = make('button', 'bcn-btn' + (primary ? ' bcn-btn--primary' : ' bcn-btn--ghost'), label); b.type = 'button'; b.addEventListener('click', fn); return b; };
-    const head = make('h2', 'tc-needs-title', 'Needs you'); head.append(make('span', 'bcn-num', String(list.length)));
-    const rows = make('ul', 'tc-needs-list');
+    const head = make('h2', 'tc-onyou-title', 'Needs you'); head.append(make('span', 'bcn-num', String(list.length)));
+    const rows = make('ul', 'tc-onyou-list');
     for (const n of all ? list : list.slice(0, 3)) {
-      const li = make('li'), words = make('div', 'tc-needs-words'), acts = make('div', 'tc-needs-acts');
+      const li = make('li'), words = make('div', 'tc-onyou-words'), acts = make('div', 'tc-onyou-acts');
       words.append(make('b', '', n.headline)); if (n.detail) words.append(make('span', '', n.detail));
       const does = o.types()[n.at.type].row_actions || [];
       const give = does.includes('assign_bill') ? 'assign_bill' : does.includes('create_silo_task') ? 'create_silo_task' : '';
@@ -205,7 +206,7 @@ export function createWork(o) {
       li.append(words, acts); rows.append(li);
     }
     strip.replaceChildren(head, rows);
-    if (list.length > 3) { const b = press(all ? 'Show fewer' : (list.length - 3) + ' more', false, () => { all = !all; paint(); }); b.classList.add('tc-needs-more'); strip.append(b); }
+    if (list.length > 3) { const b = press(all ? 'Show fewer' : (list.length - 3) + ' more', false, () => { all = !all; paint(); }); b.classList.add('tc-onyou-more'); strip.append(b); }
     const before = o.root.querySelector('#canvas') || o.root.firstElementChild;
     if (before && before !== strip && strip.nextElementSibling !== before) before.before(strip);
   }
@@ -251,12 +252,12 @@ export function createWork(o) {
     const po = type.target_table === 'po_headers' ? await one('po_headers', 'id,company_entity_id,po_name,expected_arrival_date', 'po_name', at.key) : null;
     if (closed || open !== at) return;
     // The tile can be hours old. What it says differently is said here.
-    const moved = receipt ? [] : changedSince(at.row, bill || po);
+    const moved = receipt ? [] : changedSince(was.get(at.row) || at.row, bill || po);
     if (moved.length) { const p = document.createElement('p'); p.className = 'tc-row-moved'; p.textContent = 'Changed since this board was read: ' + moved.join(' · '); acts.before(p); }
     const OFFER = {
       approve_payment_request: () => bill && approvable(bill) && ['Approve…', () => approve(ctx, bill)],
-      set_bill_due_date: () => bill && !bill.completed && ['Due date…', () => dueDate(ctx, bill)],
-      set_po_arrival: () => po && ['Arrival date…', () => arrival(ctx, po)],
+      set_bill_due_date: () => bill && !bill.completed && ['Due date…', () => changeDate(ctx, bill, 'set_bill_due_date')],
+      set_po_arrival: () => po && ['Arrival date…', () => changeDate(ctx, po, 'set_po_arrival')],
       note_payment_request: () => bill && ['Add a note…', () => note(ctx, bill)],
       assign_bill: () => bill && ['Give to…', () => giveBill(ctx, bill)],
       create_silo_task: () => ['Create a task…', () => task(ctx)],
@@ -287,11 +288,11 @@ export function createWork(o) {
     if (closed || open !== at) return;
     await show(at, receipt);
     at.focus = true;
-    o.refresh();
+    o.board().refresh();
   }
 
   /** One small review: fields, one press, the refusal in the database's words. */
-  function review(ctx, { title, facts, fields = [], effect, go, save, done }) {
+  function review(ctx, { title, facts, fields = [], effect, go, save, undo, extra }) {
     const card = reviewCard(document, { kind: o.types()[ctx.rec.type].label, title });
     if (facts) card.setChips(facts);
     if (effect) card.setEffect([effect]);
@@ -305,16 +306,28 @@ export function createWork(o) {
       busy = true; sync(); card.working(true); card.clearOutcome();
       try {
         const line = await save();
-        card.done(line || done);
+        card.done(line, undo ? [undoButton(ctx, undo)] : []);
         await ctx.done(card.el);
       } catch (e) { card.problem(String((e && e.message) || e)); }
       finally { busy = false; card.working(false); sync(); }
     });
+    if (extra) card.actions.append(extra);
     card.actions.append(b);
     ctx.work.replaceChildren(card.el);
     sync();
     card.el.scrollIntoView({ block: 'nearest' });
     (fields[0] ? fields[0].control : b).focus({ preventScroll: true });
+  }
+  /** Puts back what was there, as its own reviewed change. */
+  function undoButton(ctx, undo) {
+    const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn'; b.textContent = 'Undo';
+    b.addEventListener('click', async () => {
+      b.disabled = true;
+      const card = reviewCard(document, {});
+      try { card.done(await undo()); await ctx.done(card.el); }
+      catch (e) { card.problem(String((e && e.message) || e)); ctx.work.replaceChildren(card.el); }
+    });
+    return b;
   }
   const field = (tag, value, more = {}) => Object.assign(document.createElement(tag), more, value === undefined ? {} : { value });
   const rpc = async (name, args) => {
@@ -330,18 +343,213 @@ export function createWork(o) {
       go: 'Approve' + (bill.amount_due == null ? '' : ' ' + money(bill.amount_due)),
       save: async () => { await rpc('beacon_approve_payment_request', approveArgs(bill)); return (bill.vendor_name || 'The bill') + ' is approved for payment'; } });
   }
-  function dueDate(ctx, bill, next) {
-    const input = field('input', next || bill.due_date || '', { type: 'date' });
-    review(ctx, { title: 'Change the due date', go: 'Set due date',
-      fields: [{ label: 'Due', control: input, was: bill.due_date || '', ready: (v) => v !== (bill.due_date || '') }],
-      save: async () => { await rpc('beacon_set_bill_due_date', { p_id: bill.id, p_reviewed_due: bill.due_date, p_due: input.value || null }); return input.value ? 'Due ' + dayWords(input.value) : 'No due date now'; } });
+  // A record's one movable date: how it is read, and how it is saved.
+  const DATES = {
+    set_bill_due_date: { title: 'Change the due date', label: 'Due', go: 'Set due date', clear: true, col: 'due_date', word: 'due',
+      read: (key) => one('payment_requests', 'id,due_date', 'id', key),
+      save: (r, to) => rpc('beacon_set_bill_due_date', { p_id: r.id, p_reviewed_due: r.due_date, p_due: to }) },
+    set_po_arrival: { title: 'Change the arrival date', label: 'Arrives', go: 'Set arrival date', clear: false, col: 'expected_arrival_date', word: 'arrives',
+      read: (key) => one('po_headers', 'id,company_entity_id,po_name,expected_arrival_date', 'po_name', key),
+      save: (r, to) => saveReviewedArrival({ db: o.db, companyId: o.companyId, userId: o.userId, po: r, next: to, reviewed: true }) },
+  };
+  function changeDate(ctx, record, action) {
+    const D = DATES[action], from = record[D.col];
+    const input = field('input', from || '', { type: 'date' });
+    const say = (to) => ctx.rec.name + (to ? ' ' + (D.word === 'due' ? 'is due ' : 'arrives ') + dayWords(to) : ' has no ' + D.label.toLowerCase() + ' date');
+    const attempt = document.createElement('button'); attempt.type = 'button'; attempt.className = 'bcn-btn'; attempt.textContent = 'Try it first';
+    attempt.addEventListener('click', () => { if (!input.value || input.value === from) return; const at = ctx.at; close(false); stage(at.type, at.key, ctx.rec.name, from, input.value); });
+    review(ctx, { title: D.title, go: D.go, extra: attempt,
+      fields: [{ label: D.label, control: input, was: from || '', ready: (v) => v !== (from || '') && (D.clear || !!v) }],
+      save: async () => { await D.save(record, input.value || null); return say(input.value); },
+      undo: from || D.clear ? async () => { await D.save({ ...record, [D.col]: input.value || null }, from); return say(from); } : null });
   }
-  function arrival(ctx, po, next) {
-    const input = field('input', next || po.expected_arrival_date || '', { type: 'date' });
-    review(ctx, { title: 'Change the arrival date', go: 'Set arrival date',
-      fields: [{ label: 'Arrives', control: input, was: po.expected_arrival_date || '', ready: (v) => !!v && v !== po.expected_arrival_date }],
-      save: async () => { await saveReviewedArrival({ db: o.db, companyId: o.companyId, userId: o.userId, po, next: input.value, reviewed: true }); return po.po_name + ' now arrives ' + dayWords(input.value); } });
+
+  /* ------------------------------------------------ what if a date moved */
+
+  // Dates tried, not saved: 'type|key' -> { type, key, name, from, to }. Every
+  // tile whose rows ARE these records is drawn again with them; one whose SQL
+  // did its own totals cannot follow, and says so.
+  const tried = new Map(), follows = new Map(), was = new WeakMap();
+  let drawnFor = new WeakMap();
+  const bar = document.createElement('section'); bar.className = 'bcn-card tc-tried'; bar.setAttribute('data-what-if', ''); bar.setAttribute('aria-live', 'polite');
+  function overlay(widget, rows, meta) {
+    const kept = drawnFor.get(rows); if (kept) return kept;
+    const cols = Object.keys(rows[0] || {}), types = o.types();
+    let out = rows, mine = false;
+    if (!/\bover\s*\(/i.test(widget.query_sql || '')) for (const m of recordColumns(cols, meta, types)) {
+      const col = (types[m.type].date_columns || []).find((c) => cols.includes(c));
+      if (!col) continue;
+      mine = true;
+      out = out.map((r) => {
+        const key = m.alias ? aliases.get(m.type + '|' + text(r[m.col])) : text(r[m.col]);
+        const t = tried.get(m.type + '|' + key);
+        if (!t) return r;
+        const next = { ...r, [col]: t.to }; was.set(next, was.get(r) || r); return next;
+      });
+    }
+    follows.set(widget.id, mine);
+    drawnFor.set(rows, out); drawnFor.set(out, out);
+    return out;
   }
+  function stage(type, key, name, from, to) {
+    const k = type + '|' + key, first = tried.get(k);
+    const start = first ? first.from : (from || null);
+    if (to === start) tried.delete(k); else tried.set(k, { type, key, name, from: start, to });
+    retry();
+  }
+  function retry() {
+    drawnFor = new WeakMap(); follows.clear();
+    o.board().whatIf(tried.size ? overlay : null);
+    paintTried();
+  }
+  function markTiles() {
+    for (const tile of o.root.querySelectorAll('.dw')) {
+      const pill = tile.querySelector('.tc-notin'), out = tried.size > 0 && follows.get(tile.dataset.widgetId) === false;
+      if (pill && !out) pill.remove();
+      if (out && !pill) { const p = document.createElement('span'); p.className = 'bcn-pill tc-notin'; p.textContent = 'Not in this what-if'; (tile.querySelector('.dw-head-text') || tile).append(p); }
+    }
+  }
+  function paintTried(receipt) {
+    markTiles();
+    if (!tried.size && !receipt) { bar.remove(); return; }
+    bar.replaceChildren();
+    const button = (label, cls, fn) => { const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn ' + cls; b.textContent = label; b.addEventListener('click', fn); return b; };
+    if (receipt) bar.append(receipt);
+    if (tried.size) {
+      const words = document.createElement('div'); words.className = 'tc-tried-words';
+      const b = document.createElement('b'); b.textContent = 'What if'; words.append(b);
+      for (const t of tried.values()) { const s = document.createElement('span'); s.textContent = t.name + ' ' + (t.from ? dayWords(t.from) : 'no date') + ' → ' + dayWords(t.to); words.append(s); }
+      const acts = document.createElement('div'); acts.className = 'tc-onyou-acts';
+      acts.append(button(tried.size === 1 ? 'Save this date…' : 'Save ' + tried.size + ' dates…', 'bcn-btn--primary', () => void saveTried()),
+        button('Drop it', 'bcn-btn--ghost', () => { tried.clear(); retry(); }));
+      bar.append(words, acts);
+    } else bar.append(button('Close', 'bcn-btn--ghost', () => bar.remove()));
+    const before = strip.isConnected ? strip : o.root.querySelector('#canvas') || o.root.firstElementChild;
+    if (before && before !== bar && !bar.isConnected) before.before(bar);
+  }
+  // Each record read again first: what is saved is what is shown here.
+  async function saveTried() {
+    const card = reviewCard(document, { kind: 'What if', title: tried.size === 1 ? 'Save this date' : 'Save ' + tried.size + ' dates' });
+    const lines = [];
+    for (const t of tried.values()) lines.push({ t, D: DATES[o.types()[t.type].date_action], now: null });
+    await Promise.all(lines.map(async (l) => { l.now = l.D && await l.D.read(l.t.key); }));
+    if (closed) return;
+    for (const l of lines) {
+      const p = document.createElement('p'); p.className = 'tc-tried-line';
+      p.textContent = l.now ? l.t.name + ': ' + dayWords(l.now[l.D.col]) + ' → ' + dayWords(l.t.to) : l.t.name + ' could not be read, so it is left as it is.';
+      card.body.append(p);
+    }
+    const go = document.createElement('button'); go.type = 'button'; go.className = 'bcn-btn bcn-btn--primary';
+    const ready = lines.filter((l) => l.now);
+    go.textContent = ready.length === 1 ? 'Save 1 date' : 'Save ' + ready.length + ' dates'; go.disabled = !ready.length;
+    const back = document.createElement('button'); back.type = 'button'; back.className = 'bcn-btn bcn-btn--ghost'; back.textContent = 'Cancel';
+    back.addEventListener('click', () => paintTried());
+    go.addEventListener('click', async () => {
+      if (!o.isCurrent()) return;
+      go.disabled = back.disabled = true; card.working(true);
+      const bad = []; let saved = 0;
+      for (const l of ready) {
+        try { await l.D.save(l.now, l.t.to); saved += 1; tried.delete(l.t.type + '|' + l.t.key); }
+        catch (e) { bad.push(l.t.name + ': ' + String((e && e.message) || e)); }
+      }
+      card.working(false);
+      const words = saved === 1 ? '1 date saved' : saved + ' dates saved';
+      if (bad.length) card.problem((saved ? words + '. ' : '') + 'Not saved: ' + bad.join(' ')); else card.done(words);
+      retry(); paintTried(card.el);
+      if (saved) o.board().refresh();
+    });
+    card.actions.append(back, go);
+    bar.replaceChildren(card.el); go.focus();
+  }
+
+  /* --------------------------------------------------- dates on a timeline */
+
+  const lined = new Set();     // widgets shown as a timeline
+  let today = null, keptDot = '';
+  o.run('select public.silo_business_today()::text as day').then((r) => { if (r[0] && /^\d{4}-\d\d-\d\d$/.test(r[0].day)) today = r[0].day; }).catch(() => {});
+  const num = (d) => Math.round(Date.parse(d + 'T00:00:00Z') / 864e5), iso = (n) => new Date(n * 864e5).toISOString().slice(0, 10);
+  const short = (d) => new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
+  /** A table of dated records, drawn along the days: drag one to try a date. */
+  function timeline(widget, body, mark, semantics, rowOf) {
+    const tools = body.querySelector('.dw-table-tools'), tableEl = body.querySelector('table');
+    if (!mark || !tools || !tableEl || !DATES[o.types()[mark.type].date_action]) return;
+    const on = lined.has(widget.id);
+    const flip = document.createElement('button'); flip.type = 'button'; flip.className = 'bcn-btn bcn-btn--ghost dw-csv'; flip.setAttribute('data-timeline', '');
+    flip.textContent = on ? 'Table' : 'Timeline';
+    flip.addEventListener('click', (e) => { e.stopPropagation(); if (on) lined.delete(widget.id); else lined.add(widget.id); o.board().redraw(widget.id); });
+    tools.querySelector('[data-timeline]')?.remove(); tools.append(flip);
+    const first = body.querySelector('tbody tr[data-row]');
+    if (!on || !first) return;
+    const col = o.types()[mark.type].date_columns.find((c) => c in rowOf(first));
+    const start = num(today || iso(Math.floor((Date.now() - new Date().getTimezoneOffset() * 6e4) / 864e5)));
+    const lines = [...body.querySelectorAll('tbody tr[data-row]')].map((tr) => {
+      const b = [...tr.querySelectorAll('.tc-row-open')].find((x) => x.dataset.recordType === mark.type);
+      const row = rowOf(tr), day = text(row[col]).slice(0, 10) || null, orig = was.get(row);
+      return { tr, b, row, day, from: orig ? text(orig[col]).slice(0, 10) || null : day };
+    });
+    const last = Math.max(...lines.map((l) => (l.day ? num(l.day) : 0)), ...lines.map((l) => (l.from ? num(l.from) : 0)));
+    const span = Math.min(120, Math.max(28, last - start + 7));
+    // No date, then past, then the days from today.
+    const at = (d) => (!d ? 5 : num(d) < start ? 15 : 26 + 71 * Math.min(span, num(d) - start) / span);
+    const amount = Object.keys(lines[0].row).find((c) => semantics[c] === 'currency' && [...lines[0].tr.children].some((t) => t.dataset.col === c));
+    const cell = (tag, cls, node) => { const c = document.createElement(tag); c.className = cls; if (node) c.append(node); return c; };
+    const div = (cls, words, left) => { const n = document.createElement('div'); n.className = cls; if (words) n.textContent = words; if (left !== undefined) n.style.left = left + '%'; return n; };
+    const nameCol = lines.find((l) => l.b)?.b.closest('td').dataset.col || first.children[0].dataset.col;
+    const keep = [nameCol, amount];
+    const heads = [...tableEl.tHead.rows[0].cells];
+    heads.forEach((h) => { const c = h.querySelector('[data-sort-col]')?.dataset.sortCol; if (!keep.includes(c)) h.remove(); });
+    const ticks = div('tc-track tc-track--head');
+    ticks.append(div('tc-day', 'No date', 5), div('tc-day', 'Past', 15));
+    for (let i = 0; i <= 3; i += 1) ticks.append(div('tc-day', short(iso(start + Math.round(span * i / 4))), 26 + 71 * i / 4));
+    tableEl.tHead.rows[0].append(cell('th', 'tc-track-cell', ticks));
+    tableEl.tFoot?.remove(); tableEl.classList.add('tc-lined');
+    for (const l of lines) {
+      for (const td of [...l.tr.children]) if (!keep.includes(td.dataset.col)) td.remove();
+      const track = div('tc-track');
+      l.tr.append(cell('td', 'tc-track-cell', track));
+      if (!l.b) continue;
+      if (l.day !== l.from) track.append(div('tc-ghost', '', at(l.from)));
+      const dot = document.createElement('button'); dot.type = 'button'; dot.className = 'tc-dot' + (l.day !== l.from ? ' tc-dot--tried' : l.day && num(l.day) < start ? ' tc-dot--past' : '');
+      dot.dataset.key = l.b.dataset.recordKey; dot.style.left = at(l.day) + '%';
+      dot.setAttribute('role', 'slider'); dot.setAttribute('aria-valuemin', '0'); dot.setAttribute('aria-valuemax', String(span));
+      const label = div('tc-dot-day'); dot.append(label);
+      const name = l.b.textContent.trim();
+      let day = l.day;
+      const show = (d) => { day = d; dot.style.left = at(d) + '%'; label.textContent = d ? short(d) : 'No date'; dot.setAttribute('aria-valuenow', String(d ? Math.max(0, num(d) - start) : 0)); dot.setAttribute('aria-valuetext', d ? dayWords(d) : 'No date'); };
+      dot.setAttribute('aria-label', name + ' date'); show(l.day);
+      const settle = () => { if (day !== l.day) stage(mark.type, dot.dataset.key, name, l.from, day); };
+      dot.addEventListener('pointerdown', (e) => {
+        if (e.button) return;
+        e.preventDefault(); e.stopPropagation(); dot.focus(); dot.setPointerCapture(e.pointerId); dot.classList.add('is-held');
+        const box = track.getBoundingClientRect(), x0 = e.clientX;
+        const move = (m) => { if (Math.abs(m.clientX - x0) < 3) return; const p = (m.clientX - box.left) / box.width * 100; show(iso(start + Math.max(0, Math.min(span, Math.round((p - 26) / 71 * span))))); };
+        const up = (u) => { dot.removeEventListener('pointermove', move); dot.classList.remove('is-held'); if (u.type === 'pointerup') settle(); else show(l.day); };
+        dot.addEventListener('pointermove', move); dot.addEventListener('pointerup', up, { once: true }); dot.addEventListener('pointercancel', up, { once: true });
+      });
+      dot.addEventListener('keydown', (e) => {
+        const by = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1, PageUp: 7, PageDown: -7 }[e.key];
+        if (!by) return;
+        e.preventDefault(); show(iso(Math.max(start, (day && num(day) >= start ? num(day) : start - 1) + by))); keptDot = widget.id + '|' + dot.dataset.key; settle();
+      });
+      dot.addEventListener('click', (e) => e.stopPropagation());
+      track.append(dot);
+    }
+    if (amount) {
+      const total = (key) => { const by = new Map(); for (const l of lines) if (l[key]) { const x = at(l[key]); by.set(x, (by.get(x) || 0) + (Number(l.row[amount]) || 0)); } let v = 0; return [...by].sort((a, b) => a[0] - b[0]).map(([x, n]) => [x, v += n]); };
+      const now = total('day'), before = total('from'), top = Math.max(1, ...now.map((p) => p[1]), ...before.map((p) => p[1]));
+      const path = (pts) => 'M10 38' + pts.map(([x, v]) => 'H' + x + 'V' + (38 - 34 * v / top)).join('') + 'H97';
+      const line = (pts, cls) => `<path class="${cls}" d="${path(pts)}" fill="none" vector-effect="non-scaling-stroke"/>`;
+      const track = div('tc-track tc-track--sum');
+      track.innerHTML = `<svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">${lines.some((l) => l.day !== l.from) ? line(before, 'tc-sum-was') : ''}${line(now, 'tc-sum')}</svg>`;
+      const tr = document.createElement('tr'); tr.className = 'tc-sum-row';
+      const order = heads.filter((h) => h.isConnected).map((h) => h.querySelector('[data-sort-col]')?.dataset.sortCol);
+      for (const c of order) { const td = cell('td', c === amount ? 'dw-num' : ''); td.textContent = c === amount ? money(now.length ? now[now.length - 1][1] : 0) : 'Running total'; tr.append(td); }
+      tr.append(cell('td', 'tc-track-cell', track));
+      tableEl.tBodies[0].prepend(tr);
+    }
+    if (keptDot.startsWith(widget.id + '|')) { const d = [...body.querySelectorAll('.tc-dot')].find((x) => widget.id + '|' + x.dataset.key === keptDot); keptDot = ''; if (d) d.focus({ preventScroll: true }); }
+  }
+
   // The delivery's own review: its lines, and the units that arrived.
   function receive(ctx, po) {
     const root = o.native(ctx.work, { id: 'shipment_receive', values: { poName: po.po_name } });
@@ -388,7 +596,8 @@ export function createWork(o) {
     const s = await personPicker(ctx, bill.assigned_to, 'Nobody');
     if (!s) return;
     review(ctx, { title: 'Give this bill to someone', go: 'Give it to them', fields: [{ label: 'Who', control: s, ready: (v) => v !== (bill.assigned_to || '') }],
-      save: async () => { await rpc('beacon_assign_bill', { p_id: bill.id, p_reviewed_to: bill.assigned_to, p_to: s.value || null }); return s.value ? 'With ' + s.selectedOptions[0].text : 'With nobody now'; } });
+      save: async () => { await rpc('beacon_assign_bill', { p_id: bill.id, p_reviewed_to: bill.assigned_to, p_to: s.value || null }); return s.value ? 'With ' + s.selectedOptions[0].text : 'With nobody now'; },
+      undo: async () => { await rpc('beacon_assign_bill', { p_id: bill.id, p_reviewed_to: s.value || null, p_to: bill.assigned_to }); return 'Put back'; } });
   }
   async function task(ctx) {
     const s = await personPicker(ctx, o.userId);
@@ -420,7 +629,7 @@ export function createWork(o) {
     },
     /** What a record is was just read (again): look at the drawn tables. */
     again() { for (const a of [...seen.values()]) if (o.root.contains(a[2])) void table(...a); },
-    destroy() { closed = true; open = null; clearTimeout(timer); strip.remove(); },
+    destroy() { closed = true; open = null; clearTimeout(timer); strip.remove(); bar.remove(); },
   };
 }
 

@@ -632,7 +632,7 @@ export function mount(host, build, o) {
     if (!figures) {
       const node = el('div', 'sb-charts');
       node.setAttribute('data-build-figures', '');
-      const onTable = o.rowWork && o.rowWork(node, () => figures.tiles.refresh());
+      const onTable = o.rowWork && o.rowWork(node, () => figures.tiles);
       figures = { node, tiles: B.tiles(node, { db: o.db, setStatus: say, onTable }) };
     }
     figures.tiles.show(clone(st.build), st.data).catch((e) => { figures.node.replaceChildren(el('p', 'sb-error', String(e && e.message || e))); });

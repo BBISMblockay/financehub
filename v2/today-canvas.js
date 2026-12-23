@@ -244,7 +244,7 @@
       S.db.from('silo_today_watch_offers').select('*').eq('active', true),
       S.db.from('silo_today_watch_mutes').select('id, check_key, until'),
       // What a board's row is and can do. Its own read for the same reason.
-      S.db.from('silo_record_types').select('record_type, company_entity_id, key_columns, alias_columns, alias_query, row_actions, needs_query').eq('active', true)
+      S.db.from('silo_record_types').select('record_type, company_entity_id, key_columns, alias_columns, alias_query, row_actions, needs_query, date_columns, date_action').eq('active', true)
     ]);
     if (res[0].error) throw new Error(res[0].error.message || 'Checks could not be read');
     // A check this person paused (until a date) or stopped just for them is
@@ -271,7 +271,7 @@
     // A workspace's own type that says nothing about rows keeps the shipped answer.
     var says = function (w) { return (w.key_columns || []).length + (w.alias_columns || []).length + (w.row_actions || []).length > 0; };
     ((res[13] && !res[13].error && res[13].data) || []).slice().sort(function (a, b) { return !!a.company_entity_id - !!b.company_entity_id; })
-      .forEach(function (w) { if (S.types[w.record_type] && says(w)) Object.assign(S.types[w.record_type], { key_columns: w.key_columns, alias_columns: w.alias_columns, alias_query: w.alias_query, row_actions: w.row_actions, needs_query: w.needs_query }); });
+      .forEach(function (w) { if (S.types[w.record_type] && says(w)) Object.assign(S.types[w.record_type], { key_columns: w.key_columns, alias_columns: w.alias_columns, alias_query: w.alias_query, row_actions: w.row_actions, needs_query: w.needs_query, date_columns: w.date_columns, date_action: w.date_action }); });
     works().forEach(function (w) { w.again(); });
     S.caps = (res[2].data || []).filter(function (c) { return c && c.target_table; });
     S.marks = res[3].data || [];
@@ -3521,7 +3521,7 @@
       openReview: openBuildReview,
       openBuild: function (model) { openSiloBuild(model); },
       ask: function (t) { submitCanvasQuestion(t); },
-      rowWork: function (node, refresh) { state.work = rowWork(node, refresh); return state.work.table; },
+      rowWork: function (node, board) { state.work = rowWork(node, board); return state.work.table; },
       onSaved: function (b) { state.build = b; } };
   }
   function mountBuild(holder, state) {
@@ -3568,16 +3568,16 @@
     query.set('id', id);
     var board = S.board = { id: id, name: 'this board', params: params };
     var host = S.root.querySelector('[data-board-host]');
-    board.work = rowWork(host, function () { board.ctl.refresh(); });
+    board.work = rowWork(host, function () { return board.ctl; });
     board.ctl = window.SiloBoards.mount(host, { onTable: board.work.table, sb: S.db, params: query, setStatus: status,
       open: openBoard, reload: function () { mountBoard(id, params); }, onLoad: function (d) { board.name = d.name; } });
   }
   /** The rows of the boards and builds on screen, as records to work on. */
   function works() { return [S.board && S.board.work, S.siloBuild && S.siloBuild.work].filter(Boolean); }
-  function rowWork(root, refresh) {
+  function rowWork(root, board) {
     var companyId = S.company && S.company.id, userId = S.userId;
     var here = function () { return S.company?.id === companyId && S.userId === userId; };
-    return window.SiloBoardWork.createWork({ root: root, refresh: refresh, db: S.db, companyId: companyId, userId: userId, isCurrent: here,
+    return window.SiloBoardWork.createWork({ root: root, board: board, db: S.db, companyId: companyId, userId: userId, isCurrent: here,
       types: function () { return S.types; }, run: run, fill: fill, keys: keysLiteral,
       card: function (type, key, row) { S.cards[type + '|' + key] = row; return card({ type: type, key: key }); },
       steps: function (rec, actions, done, fresh) {

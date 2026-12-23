@@ -1089,6 +1089,8 @@
     isDirty: () => !!(builder && builder.isDirty()),
     /** Every tile read again, as Refresh does. */
     refresh: () => runtime && runtime.refresh(),
+    redraw: (id) => runtime && runtime.redraw(id),
+    whatIf: (fn) => runtime && runtime.setOverlay(fn),
     /** What is on this board right now, in words, for a question about it. */
     context() {
       if (!dashboard || !runtime) return null;

@@ -13,6 +13,8 @@
 --   needs_query    one self-scoping SELECT over the keys on a board answering
 --                  (key, headline, detail, action, rank) for the records that
 --                  need a person, most pressing first; action is a row_action
+--   date_columns   result columns that hold the record's one movable date, and
+--   date_action    the row_action that saves a new one
 --
 -- Two writes a board needs and nothing had: a bill's due date, and who is on
 -- it. Both run as the caller, under the same authority as editing a bill, and
@@ -23,7 +25,9 @@ alter table public.silo_record_types
   add column if not exists alias_columns text[] not null default '{}',
   add column if not exists alias_query text,
   add column if not exists row_actions text[] not null default '{}',
-  add column if not exists needs_query text;
+  add column if not exists needs_query text,
+  add column if not exists date_columns text[] not null default '{}',
+  add column if not exists date_action text;
 
 do $do$
 declare v_col text;
@@ -61,7 +65,7 @@ update public.silo_record_types t
   ) v(record_type, keys, aliases, alias_query, actions)
  where t.record_type = v.record_type and t.company_entity_id is null;
 
-update public.silo_record_types set needs_query = $q$with d as (select (select public.silo_business_today()) as today),
+update public.silo_record_types set date_columns = array['due_date'], date_action = 'set_bill_due_date', needs_query = $q$with d as (select (select public.silo_business_today()) as today),
 b as (
   select p.id::text as key, coalesce(nullif(btrim(p.vendor_name), ''), nullif(btrim(p.invoice_number), ''), 'This bill') as name,
          p.amount_due, p.due_date, coalesce(p.workflow_status, 'new') as status,
@@ -82,7 +86,7 @@ select b.key,
  order by rank, b.amount_due desc nulls last, b.key$q$
  where record_type = 'bill' and company_entity_id is null;
 
-update public.silo_record_types set needs_query = $q$with d as (select (select public.silo_business_today()) as today),
+update public.silo_record_types set date_columns = array['expected_arrival_date', 'arrival_date', 'eta'], date_action = 'set_po_arrival', needs_query = $q$with d as (select (select public.silo_business_today()) as today),
 h as (
   select distinct on (h.po_name) h.po_name as key, h.expected_arrival_date as eta, h.status, h.factory_id, h.id
     from public.po_headers h
