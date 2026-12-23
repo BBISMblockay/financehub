@@ -42,6 +42,8 @@ const MUTATIONS = {
   noversion: ['/silo-builds.mjs', "        if (Number.isInteger(st.build.version)) q = q.eq('version', st.build.version);", "        void 0;"],
   // A revision forgets which build it was, so Save makes a second one.
   reviselost: ['/silo-builds.mjs', "    for (const k of ['id', 'version', 'shared', 'created_by', 'forked_from']) if (base[k] !== undefined) out[k] = base[k];", "    void 0;"],
+  // A change SILO made to a saved build reads as saved, so it cannot be kept.
+  revisesaved: ['/today-canvas.js', "      changed: !!(state.buildRevision && (!state.buildMissed || state.buildRevision.changed)),", ""],
   // The chat history rides along with a change to the build.
   withhistory: ['/today-canvas.js', "      question: asked, history: revision || a.buildRevision ? [] : S.askLog.slice(-ASK_TURNS),", "      question: asked, history: revision ? [] : S.askLog.slice(-ASK_TURNS),"],
   // Someone else's shared build offers Save.
@@ -224,6 +226,11 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.eq(await page.locator('[data-ask="done"] [data-silo-build="fixture-inserted-id"]').count(), 1, 'still the saved build');
     R.eq(await page.$eval('[data-build-grid] tr[data-row="t1"] select[aria-label="Status"]', (e) => e.value), 'Done', 'its rows came with it');
     R.eq(await text(page, '[data-build-schedule-label]'), 'Every day 7:00 AM · adds new rows', 'and its schedule, which the change did not mention');
+    R.eq(await text(page, '[data-build-save]'), 'Save', 'the change waits for Save');
+    await page.click('[data-build-save]');
+    await until(page, () => /Saved/.test(document.querySelector('[data-build-save]').textContent));
+    const kept = (await writes(page, 'silo_builds', 'update')).at(-1);
+    R.ok('Save keeps the change on the same build', JSON.stringify(kept).includes('"Due"'), JSON.stringify(kept).slice(0, 300));
     await page.close();
 
     // ── 5b: New from this ───────────────────────────────────────────────

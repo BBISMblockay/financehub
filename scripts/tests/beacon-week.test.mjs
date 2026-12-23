@@ -1,0 +1,115 @@
+// The played working week (scripts/beacon-bank/week.mjs + week-run.mjs): what
+// its browser may reach, whose records it clears, and how it is started. No
+// database, no network, no model. The live run is beacon-week.yml, by hand.
+//
+//   node --test scripts/tests/beacon-week.test.mjs
+//   BEACON_WEEK_MUTATION=<name> node scripts/tests/beacon-week.test.mjs   (must fail)
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '../..');
+const BANK = join(ROOT, 'scripts/beacon-bank');
+const mutation = process.env.BEACON_WEEK_MUTATION || '';
+const MUTATIONS = {
+  anyfunction: ["  if (name !== 'silo-action-run' || !body || typeof body !== 'object') return false;", ''],
+  carryany: ['return !body.mode && allowRun.has(body.action_id);', 'return true;'],
+  anymode: ["typeof body.mode === 'string' && body.mode.startsWith('draft')", 'true'],
+  clearall: [".in('created_by', users)", ''],
+  clearanywhere: [".eq('company_entity_id', company).in(", '.in('],
+  noguard: ['  await guard(admin, args.company);\n', ''],
+};
+assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
+
+const dir = join(mkdtempSync(join(tmpdir(), 'beacon-week-')), 'scripts/beacon-bank');
+mkdirSync(dir, { recursive: true });
+for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs']) copyFileSync(join(BANK, f), join(dir, f));
+if (mutation) {
+  const [from, to] = MUTATIONS[mutation];
+  const p = join(dir, 'week-run.mjs'); const src = readFileSync(p, 'utf8');
+  assert.ok(src.includes(from), `mutation ${mutation} no longer matches`);
+  writeFileSync(p, src.replace(from, to));
+}
+const W = await import(pathToFileURL(join(dir, 'week-run.mjs')).href);
+const { WEEK, PEOPLE, pick, textOf } = await import(pathToFileURL(join(dir, 'week.mjs')).href);
+const { fill } = await import(pathToFileURL(join(dir, 'scenarios.mjs')).href);
+const runner = readFileSync(join(dir, 'week-run.mjs'), 'utf8');
+
+const fn = (name) => `https://x.supabase.co/functions/v1/${name}`;
+
+test('the browser can ask and prepare, and nothing else leaves it', () => {
+  assert.equal(W.mayCall(fn('silo-chat'), { question: 'hi' }), true);
+  assert.equal(W.mayCall(fn('silo-action-run'), { mode: 'draft' }), true);
+  assert.equal(W.mayCall('https://x.supabase.co/rest/v1/tasks', null), true, 'its own reads and saves are the database\'s to judge');
+  for (const name of ['stripe-invoice', 'send-email', 'shopify-sync', 'silo-chat-prompt-warm']) assert.equal(W.mayCall(fn(name), { mode: 'draft' }), false, name);
+  assert.equal(W.mayCall(fn('silo-action-run'), { mode: 'call' }), false, 'a connected app');
+  assert.equal(W.mayCall(fn('silo-action-run'), {}), false);
+  assert.equal(W.mayCall(fn('silo-action-run'), null), false);
+});
+
+test('a card is carried out only when the step says so, and only that card', () => {
+  assert.equal(W.mayCall(fn('silo-action-run'), { action_id: 'a' }), false);
+  assert.equal(W.mayCall(fn('silo-action-run'), { action_id: 'a' }, new Set(['b'])), false);
+  assert.equal(W.mayCall(fn('silo-action-run'), { action_id: 'a' }, new Set(['a'])), true);
+  assert.match(runner, /step\.run \? new Set\(\[\.\.\.cards\]\.filter\(\(\[, cap\]\) => cap === 'create_silo_task'\)/);
+});
+
+test('it clears only what its own users made, in this workspace', async () => {
+  const seen = [];
+  const admin = { from: (table) => ({ delete: () => {
+    const q = { table, eq: {}, in: {} }; seen.push(q);
+    const c = { eq: (k, v) => { q.eq[k] = v; return c; }, in: (k, v) => { q.in[k] = v; return c; }, then: (ok) => ok({ error: table === 'ad_ideas' ? { code: '23503' } : null }) };
+    return c;
+  } }) };
+  const left = await W.clear(admin, 'co', ['u1', 'u2']);
+  assert.ok(seen.length >= 4);
+  for (const q of seen) { assert.equal(q.eq.company_entity_id, 'co', q.table); assert.deepEqual(q.in.created_by, ['u1', 'u2'], q.table); }
+  assert.deepEqual(left, ['ad_ideas: 23503'], 'what could not be cleared is said');
+});
+
+test('the workspace is checked before anyone is signed in or anything is written', () => {
+  const main = runner.slice(runner.indexOf('async function main()'), runner.indexOf('async function play('));
+  const at = main.indexOf('await guard(admin, args.company);');
+  assert.ok(at > 0);
+  for (const later of ['roleUser(', 'clear(', 'seed(', 'chromium.launch']) assert.ok(main.indexOf(later) > at, later);
+  assert.doesNotMatch(runner, /549324ed|3bd934c9/, 'no workspace id in code');
+});
+
+test('both people have ordinary access, and every word is filled', () => {
+  for (const p of Object.values(PEOPLE)) assert.notEqual(p.membership, 'owner_admin');
+  assert.equal(new Set(WEEK.map((c) => c.id)).size, WEEK.length);
+  const values = { vendor: 'v', friday: 'f', late: 'l', newbill: 'n', launch: 'x', promo: 'p' };
+  for (const c of WEEK) {
+    assert.ok(PEOPLE[c.who], c.id);
+    for (const s of c.steps) {
+      const t = textOf(s);
+      if (t) assert.doesNotMatch(fill(t, values), /[{}]/, `${c.id}: ${t}`);
+      else assert.ok(s.press || s.save || s.reopen, c.id);
+    }
+  }
+  assert.ok(pick(['fin-']).every((c) => c.who === 'finance') && pick(['fin-']).length < WEEK.length);
+});
+
+test('arguments are checked', () => {
+  const co = '11111111-1111-4111-8111-111111111111';
+  assert.deepEqual(W.parseArgs(['--company', co, '--email-domain', 'example.com', '--only', 'fin-, mkt-mon']).only, ['fin-', 'mkt-mon']);
+  assert.throws(() => W.parseArgs(['--email-domain', 'example.com']), /--company/);
+  assert.throws(() => W.parseArgs(['--company', co]), /--email-domain/);
+  assert.throws(() => W.parseArgs(['--company', co, '--nope', '1']), /unknown/);
+});
+
+test('it runs by hand only, never beside the bank, and uploads only what is encrypted', () => {
+  const wf = readFileSync(join(ROOT, '.github/workflows/beacon-week.yml'), 'utf8');
+  const bank = readFileSync(join(ROOT, '.github/workflows/beacon-bank.yml'), 'utf8');
+  assert.match(wf, /workflow_dispatch:/);
+  assert.doesNotMatch(wf, /^\s*(schedule|push|pull_request):/m);
+  const group = /^concurrency:\n  group: (\S+)\n  cancel-in-progress: false$/m;
+  assert.equal(wf.match(group)?.[1], 'beacon-bank');
+  assert.equal(bank.match(group)?.[1], 'beacon-bank');
+  assert.deepEqual([...wf.matchAll(/^\s+path: (.+)$/gm)].map((m) => m[1]), ['week.enc']);
+  assert.match(wf, /openssl smime -encrypt/);
+  assert.ok(wf.indexOf('openssl x509') < wf.indexOf('week-run.mjs "'), 'an unreadable certificate stops it before anything is asked');
+});

@@ -3525,11 +3525,13 @@
   function buildOptions(state) {
     return { db: S.db, companyId: S.company && S.company.id, userId: S.userId, functionsUrl: S.functionsUrl, anonKey: S.anonKey,
       readOnly: runAny, setStatus: status,
-      revise: function (text, context, mode, base) { ask(text, { build: { context: context, mode: mode, base: base } }); },
+      revise: function (text, context, mode, base, changed) { ask(text, { build: { context: context, mode: mode, base: base, changed: changed } }); },
       openReview: openBuildReview,
       openBuild: function (model) { openSiloBuild(model); },
       ask: function (t) { submitCanvasQuestion(t); },
       rowWork: function (node, board) { state.work = rowWork(node, board); return state.work.table; },
+      // A change SILO made to a saved build is not saved until the person saves it.
+      changed: !!(state.buildRevision && (!state.buildMissed || state.buildRevision.changed)),
       onSaved: function (b) { state.build = b; } };
   }
   function mountBuild(holder, state) {

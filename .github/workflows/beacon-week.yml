@@ -1,0 +1,82 @@
+# Plays scripts/beacon-bank/week.mjs on the live canvas page, in a browser
+# signed in as the bank's finance and marketing users of ONE workspace.
+#
+# By hand only, and only in a workspace whose entities.meta.scenario_bank is
+# 'allowed'. The browser can ask SILO and prepare cards; the runner refuses
+# every other server call (mail, invoices, syncs) before it is sent.
+#
+# The repository is public, so what SILO answered never leaves in the open:
+# the transcript and screenshots are encrypted to the certificate given at
+# dispatch, and only the encrypted file is uploaded.
+name: Beacon working week
+
+on:
+  workflow_dispatch:
+    inputs:
+      company:
+        description: Workspace id (must allow the bank)
+        required: true
+      reader:
+        description: Certificate of whoever reads the results (PEM, base64 on one line)
+        required: true
+      only:
+        description: 'Starts of chat ids, comma separated (blank = the whole week)'
+        required: false
+        default: ''
+      email_domain:
+        description: Domain of the test users' addresses
+        required: false
+        default: 'example.com'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beacon-bank
+  cancel-in-progress: false
+
+jobs:
+  week:
+    runs-on: ubuntu-latest
+    environment: sync
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check the reader's certificate
+        env:
+          READER: ${{ inputs.reader }}
+        run: |
+          printf '%s' "$READER" | base64 -d > "$RUNNER_TEMP/reader.pem"
+          openssl x509 -in "$RUNNER_TEMP/reader.pem" -noout -checkend 0
+      - run: npm ci
+      - run: npm install --no-package-lock
+        working-directory: v2/tests
+      - run: npx playwright install --with-deps chromium
+        working-directory: v2/tests
+      - name: Play the week
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          COMPANY: ${{ inputs.company }}
+          ONLY: ${{ inputs.only }}
+          EMAIL_DOMAIN: ${{ inputs.email_domain }}
+        run: |
+          args=(--company "$COMPANY" --email-domain "$EMAIL_DOMAIN" --out "$RUNNER_TEMP/week")
+          [ -n "$ONLY" ] && args+=(--only "$ONLY")
+          node scripts/beacon-bank/week-run.mjs "${args[@]}"
+      - name: Encrypt what it saw
+        if: always()
+        run: |
+          [ -d "$RUNNER_TEMP/week" ] || exit 0
+          tar -C "$RUNNER_TEMP" -czf "$RUNNER_TEMP/week.tgz" week
+          openssl smime -encrypt -aes256 -binary -outform DER -in "$RUNNER_TEMP/week.tgz" -out week.enc "$RUNNER_TEMP/reader.pem"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: beacon-week
+          path: week.enc
+          if-no-files-found: ignore
+          retention-days: 7

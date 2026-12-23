@@ -201,6 +201,8 @@ on:
       - 'scripts/tests/beacon-bank.test.mjs'
       - 'scripts/beacon-bank/**'
       - '.github/workflows/beacon-bank.yml'
+      - 'scripts/tests/beacon-week.test.mjs'
+      - '.github/workflows/beacon-week.yml'
       - 'scripts/tests/beacon-reviewed-fields.test.mjs'
       - 'scripts/tests/silo-marketing-item-priority-action.test.mjs'
       - 'scripts/lib/beacon-parity-gate.mjs'
@@ -2077,6 +2079,12 @@ jobs:
           for m in nochanges noforbid noclaim anycard guessone viewercard gateloose fridaytoday reviewname anyevidence anychoice forgetchat anyask anybuild notesbuild; do
             if BEACON_BANK_MUTATION=$m node scripts/tests/beacon-bank.test.mjs >/dev/null 2>&1; then
               echo "::error::BEACON_BANK_MUTATION=$m did not fail the bank suite"; exit 1
+            fi
+          done
+          node --test scripts/tests/beacon-week.test.mjs
+          for m in anyfunction carryany anymode clearall clearanywhere noguard; do
+            if BEACON_WEEK_MUTATION=$m node scripts/tests/beacon-week.test.mjs >/dev/null 2>&1; then
+              echo "::error::BEACON_WEEK_MUTATION=$m did not fail the week suite"; exit 1
             fi
           done
 

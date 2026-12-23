@@ -97,13 +97,13 @@ export function nextFriday(now = new Date()) {
 }
 const addDays = (iso, n) => { const d = new Date(`${iso}T00:00:00Z`); d.setUTCDate(d.getUTCDate() + n); return d.toISOString().slice(0, 10); };
 
-async function must(p, what) {
+export async function must(p, what) {
   const { data, error } = await p;
   if (error) throw new Error(`bank: ${what}: ${error.message}`);
   return data;
 }
 
-async function guard(admin, company) {
+export async function guard(admin, company) {
   const e = await must(admin.from('entities').select('id, meta').eq('id', company).maybeSingle(), 'read workspace');
   if (!e) throw new Error('bank: no such workspace');
   if (e.meta?.scenario_bank !== 'allowed') {
@@ -174,7 +174,7 @@ export async function seed(admin, company, write, { approverId = null } = {}) {
   return values;
 }
 
-async function snapshot(admin, company) {
+export async function snapshot(admin, company) {
   const out = {};
   for (const t of WATCHED) {
     const { data, error } = await admin.from(t).select('*').eq('company_entity_id', company).limit(5000);
@@ -184,20 +184,31 @@ async function snapshot(admin, company) {
   return out;
 }
 
-async function roleUser(admin, company, role, { provision, emailDomain }) {
-  const def = ROLES[role];
+export async function roleUser(admin, company, role, { provision, emailDomain }, def = ROLES[role]) {
   const email = `bank-${role}@${emailDomain || 'invalid'}`;
   const prof = await must(admin.from('profiles').select('id').eq('email', email).limit(1), `find ${role} user`);
   if (prof.length) {
     const m = await must(admin.from('entity_memberships').select('role').eq('entity_id', company).eq('user_id', prof[0].id).limit(1), `find ${role} membership`);
-    if (m.length) return email;
+    if (m.length) {
+      if (def.department) await must(admin.from('profiles').update({ department: def.department }).eq('id', prof[0].id), `set ${role} department`);
+      return email;
+    }
     throw new Error(`bank: ${email} exists but is not a member of this workspace`);
   }
   if (!provision) throw new Error(`bank: no ${role} user in this workspace (run once with --provision)`);
   const made = await admin.auth.admin.createUser({ email, email_confirm: true });
   if (made.error) throw new Error(`bank: create ${role} user: ${made.error.message}`);
   await must(admin.from('entity_memberships').insert({ entity_id: company, user_id: made.data.user.id, role: def.membership }), `add ${role}`);
+  // A department opens finance work to a plain admin, so a person played as
+  // "finance" has to carry one. Only ever set on the bank's own users.
+  if (def.department) await must(admin.from('profiles').update({ department: def.department }).eq('id', made.data.user.id), `set ${role} department`);
   return email;
+}
+
+/** A real signed-in session for one bank user, in this workspace. */
+export async function session(url, anon, admin, email, company) {
+  if (!createClient) ({ createClient } = await import('@supabase/supabase-js'));
+  return (await signIn(url, anon, admin, email, company)).session;
 }
 
 async function signIn(url, anon, admin, email, company) {
@@ -207,7 +218,7 @@ async function signIn(url, anon, admin, email, company) {
   const v = await db.auth.verifyOtp({ token_hash: link.data.properties.hashed_token, type: 'magiclink' });
   if (v.error) throw new Error(`bank: verify ${email}: ${v.error.message}`);
   await must(db.rpc('set_active_company', { p_entity_id: company }), 'set active company');
-  return { db, token: v.data.session.access_token };
+  return { db, token: v.data.session.access_token, session: v.data.session };
 }
 
 async function ask(url, anon, who, company, text, history = [], model = null) {
