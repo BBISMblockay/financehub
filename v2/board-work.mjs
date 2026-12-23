@@ -305,16 +305,11 @@ export function createWork(o) {
     if (!row) { at.node.textContent = 'This record could not be read just now. Close it and try again.'; return; }
     at.node.append(o.card(at.type, at.key, row), acts, work);
     if (receipt) work.append(receipt);
-    const press = (label, primary, fn) => {
-      const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn' + (primary ? ' bcn-btn--primary' : '');
-      b.textContent = label;
-      b.addEventListener('click', () => { work.replaceChildren(); void fn(); });
-      acts.append(b);
-    };
     const ctx = { rec, at, work, done: (r) => finished(at, r) };
     const bill = at.type === 'bill' ? await one('payment_requests', 'id,invoice_number,vendor_name,amount_due,due_date,workflow_status,completed,assigned_to', 'id', at.key) : null;
     const po = type.target_table === 'po_headers' ? await one('po_headers', '*', 'po_name', at.key) : null;
     const on = (bill || po || {}).assigned_to, who = on && (await team().catch(() => [])).find((p) => p.id === on);
+    await catalog();
     if (closed || open !== at) return;
     // The tile can be hours old. What it says differently is said here.
     const moved = receipt ? [] : changedSince(was.get(at.row) || at.row, bill || po);
@@ -331,21 +326,42 @@ export function createWork(o) {
       create_silo_task: () => ['Create a task…', () => task(ctx, bill)],
       receive_shipment: () => po && ['Receive…', () => receive(ctx, po)],
     };
-    const offered = (type.row_actions || []).filter((a) => OFFER[a]).map((a) => OFFER[a]()).filter(Boolean);
-    offered.forEach(([label, fn], i) => press(label, i === 0, fn));
-    const want = at.action && OFFER[at.action] && (type.row_actions || []).includes(at.action) && OFFER[at.action]();
-    const step = want ? '' : at.action;
-    void more(ctx, type, bill || po, step, acts);
-    at.action = '';
-    if (want) { work.replaceChildren(); void want[1](); }
-    // A step or an email is prepared and approved on SILO's own card.
-    const steps = (type.row_actions || []).filter((a) => !OFFER[a]);
+    const mine = type.row_actions || [];
+    // A step or an email is prepared and approved on SILO's own card, which
+    // keeps its place here; its first press is in the list with the others.
+    const steps = mine.filter((a) => !OFFER[a]);
     if (steps.length) {
       at.steps = (fresh) => o.steps(rec, steps, () => finished(at), fresh);
-      at.stepsNode = at.steps(!receipt); acts.append(at.stepsNode);
-      // Asked for by name: SILO prepares it, and nothing goes until the press.
-      const b = step && at.stepsNode.querySelector('[data-step="' + CSS.escape(step) + '"]'); if (b) b.click();
+      at.stepsNode = at.steps(!receipt);
     }
+    const stepOf = (a) => at.stepsNode && at.stepsNode.querySelector('[data-step="' + CSS.escape(a) + '"]');
+    const can = mine.map((a) => {
+      const [label, run] = (OFFER[a] ? OFFER[a]() : stepOf(a) && [stepOf(a).textContent, () => { const b = stepOf(a); if (b) b.click(); }]) || [];
+      return label && { action: a, label, run };
+    }).filter(Boolean).concat(moreFor(at.type).sort((a, b) => a.label.localeCompare(b.label))
+      .map((c) => ({ action: c.capability, label: c.label, run: () => fromCatalog(ctx, type, bill || po, c) })));
+    // One button: what this record is waiting for, or the usual first thing.
+    // The rest is one press away.
+    const due = [...needs, ...waits.filter((w) => w.kind === 'paid')].find((n) => n.at.type === at.type && n.at.key === at.key && can.some((c) => c.action === n.action));
+    const main = (due && can.find((c) => c.action === due.action)) || can[0];
+    const press = (c, cls) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn ' + cls; b.textContent = c.label;
+      b.addEventListener('click', () => { menu(false); work.replaceChildren(); void c.run(); });
+      return b;
+    };
+    const rest = document.createElement('div'); rest.className = 'tc-row-rest';
+    rest.append(...can.filter((c) => c !== main).map((c) => press(c, 'bcn-btn--ghost')));
+    const flip = document.createElement('button'); flip.type = 'button'; flip.className = 'bcn-btn'; flip.textContent = 'More'; flip.dataset.more = '';
+    const menu = (on) => { rest.hidden = !on; flip.setAttribute('aria-expanded', String(on)); };
+    flip.addEventListener('click', () => { menu(rest.hidden); if (!rest.hidden) rest.firstElementChild.focus({ preventScroll: true }); });
+    menu(false);
+    if (main) acts.append(press(main, 'bcn-btn--primary'));
+    if (rest.childElementCount) { acts.append(flip); acts.after(rest); }
+    if (at.stepsNode) acts.append(at.stepsNode);
+    // Asked for by name: its review opens, and nothing goes until the press.
+    const want = at.action && can.find((c) => c.action === at.action);
+    at.action = '';
+    if (want) { work.replaceChildren(); void want.run(); }
   }
 
   /* Everything else this person can do to the record. Which actions exist, who
@@ -364,32 +380,13 @@ export function createWork(o) {
     return ops;
   }
   const moreFor = (type) => { const T = o.types()[type]; return known.filter((c) => !(T.row_actions || []).includes(c.capability) && takesRecord(c, T.target_table)); };
-  async function more(ctx, type, record, step, acts) {
-    await catalog();
-    if (closed || open !== ctx.at || !acts.isConnected) return;
-    const list = moreFor(ctx.rec.type).sort((a, b) => a.label.localeCompare(b.label));
-    const run = async (c) => {
-      const by = takesRecord(c, type.target_table).find_by;
-      const row = record || (UUID.test(ctx.rec.key) ? { id: ctx.rec.key } : by && await one(type.target_table, 'id', by, ctx.rec.key));
-      if (closed || open !== ctx.at) return;
-      // A name two records share is not one of them: the form asks which.
-      settle(ctx, o.native(ctx.work, { id: 'record_work', values: { capability: c.capability, ...(row ? {} : { name: ctx.rec.name.slice(0, 150) }) } },
-        row && { table: type.target_table, id: row.id, name: ctx.rec.name }));
-    };
-    const asked = step && list.find((c) => c.capability === step);
-    if (asked) { ctx.work.replaceChildren(); void run(asked); }
-    if (!list.length) return;
-    const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn'; b.textContent = 'More…'; b.dataset.moreOpen = '';
-    b.addEventListener('click', () => {
-      const box = document.createElement('div'); box.className = 'tc-row-acts'; box.dataset.more = '';
-      for (const c of list) {
-        const x = document.createElement('button'); x.type = 'button'; x.className = 'bcn-btn bcn-btn--ghost'; x.textContent = c.label;
-        x.addEventListener('click', () => { ctx.work.replaceChildren(); void run(c); });
-        box.append(x);
-      }
-      ctx.work.replaceChildren(box); box.firstElementChild.focus({ preventScroll: true });
-    });
-    acts.append(b);
+  async function fromCatalog(ctx, type, record, c) {
+    const by = takesRecord(c, type.target_table).find_by;
+    const row = record || (UUID.test(ctx.rec.key) ? { id: ctx.rec.key } : by && await one(type.target_table, 'id', by, ctx.rec.key));
+    if (closed || open !== ctx.at) return;
+    // A name two records share is not one of them: the form asks which.
+    settle(ctx, o.native(ctx.work, { id: 'record_work', values: { capability: c.capability, ...(row ? {} : { name: ctx.rec.name.slice(0, 150) }) } },
+      row && { table: type.target_table, id: row.id, name: ctx.rec.name }));
   }
   /** One of SILO's own reviews, opened in the row: once done, the row is read again. */
   function settle(ctx, root) {

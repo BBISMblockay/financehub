@@ -1263,7 +1263,12 @@ table.bcn-table.sb-list-table th { text-align: left; }
 .tc-row-review .tc-review { margin: 0; max-width: 640px; }
 .tc-row-review [data-review-state="done"] > :not(.tc-review-outcome) { display: none; }
 .tc-row-moved { margin: 0; color: var(--bcn-warn); font-weight: 600; }
-@media (max-width: 760px) { .tc-row-acts .bcn-btn { min-height: 40px; } }
+/* The first press of a step is in the list; its card, once prepared, stays here. */
+.tc-row-acts > .ts-acts > [data-step] { display: none; }
+.tc-row-rest { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 2px 8px; padding: 6px; border: 1px solid var(--bcn-border); border-radius: 6px; max-width: 640px; }
+.tc-row-rest[hidden] { display: none; }
+.tc-row-rest .bcn-btn { justify-content: flex-start; text-align: left; white-space: normal; border-color: transparent; }
+@media (max-width: 760px) { :is(.tc-row-acts, .tc-row-rest) .bcn-btn { min-height: 40px; } }
 .tc-row-review .tc-review-body:empty { display: none; }
 .tc-onyou { padding: 14px 16px 6px; margin: 12px 0 0; }
 .is-editing-dashboard .tc-onyou { display: none; }

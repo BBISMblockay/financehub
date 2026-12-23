@@ -117,6 +117,8 @@ const MUTATIONS = {
   // A labelled record is also a link, so one press does two things.
   linksinside: ['/dashboard-renderer.js', '(!options.onTable || ', '(true || '],
   // An action this person may not run is offered.
+  // Every button is on screen at once.
+  allout: [W, '    menu(false);\n', '    menu(true);\n'],
   offersall: [W, 'filter((r) => can.has(r.capability))', 'filter(() => true)'],
   // An action about some other kind of record is offered.
   offersany: [W, '&& takesRecord(c, T.target_table)', ''],
@@ -221,7 +223,15 @@ const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms
 const opens = (page, tile) => page.$$eval(`.dw[data-widget-id="${tile}"] .tc-row-open`, (es) => es.map((e) => e.innerText.trim() + '=' + e.dataset.recordType));
 const calls = (page, table) => page.evaluate((t) => window.__QUERIES__.filter((q) => q.table === t).map((q) => q.args || q.rows || q.patch), table);
 const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(500); await page.screenshot({ path: `${SHOTS}/${name}.png` }); } };
-const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`);
+const press = '.tc-row-acts > button:has-text("$"), .tc-row-rest button:has-text("$")';
+/** One button and "More": whatever is not the first thing is in the list. */
+const act = async (page, name) => {
+  const b = page.locator(press.split('$').join(name)).first();
+  await b.waitFor({ state: 'attached' });
+  if (!(await b.isVisible())) await page.click('.tc-row-acts [data-more]');
+  await b.click();
+};
+const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest button', (es) => es.map((e) => (e.closest('.tc-row-rest') ? '· ' : '') + e.textContent));
 
 (async () => {
   const suite = await startSuite({ viewport: { width: 1440, height: 900 }, transform, secureContext: true });
@@ -266,8 +276,8 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await until(page, () => !!document.querySelector('.tc-row-acts button'));
     R.eq(await page.$eval('.tc-row-work', (e) => e.previousElementSibling.innerText.includes('Northline') && e.closest('.dw').dataset.widgetId), 'T1', 'right under its line, on the board');
     R.has(await page.$eval('.tc-row-detail', (e) => e.innerText), 'due date is now Jan 5, 2027', 'the tile said Dec 20');
-    await page.waitForSelector('[data-more-open]');
-    R.eq(JSON.stringify(await page.$$eval('.tc-row-acts button', (es) => es.map((e) => e.textContent))), JSON.stringify(['Approve…', 'Due date…', 'Add a note…', 'Give to…', 'Create a task…', 'More…']));
+    R.eq(JSON.stringify(await offered(page)), JSON.stringify(['Approve…', 'More', '· Due date…', '· Add a note…', '· Give to…', '· Create a task…', '· Send it away']), 'the next step for it, then everything else this person may do to this kind of record');
+    R.eq(await page.$$eval('.tc-row-acts button, .tc-row-rest button', (es) => es.filter((e) => e.offsetParent).length), 2, 'two buttons are on screen');
     await shot(page, 'row-open');
 
     R.test('4. a refusal is shown', async () => {});
@@ -307,10 +317,11 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
 
     await until(page, () => /With Sam Reyes/.test((document.querySelector('.tc-row-detail') || {}).innerText || ''));
     R.test('15. everything else SILO can do to it comes from the catalog', async () => {});
-    await page.waitForSelector('[data-more-open]');
-    await act(page, 'More…');
-    R.eq(JSON.stringify(await page.$$eval('[data-more] button', (es) => es.map((e) => e.textContent))), '["Send it away"]', 'what this person may do to this kind of record, and nothing else');
-    await page.click('[data-more] button');
+    await page.waitForSelector('.tc-row-acts [data-more]');
+    await page.click('.tc-row-acts [data-more]');
+    await shot(page, 'row-menu');
+    await act(page, 'Send it away');
+    R.eq(await page.$eval('.tc-row-rest', (e) => e.hidden), true, 'the list closes behind it');
     await until(page, () => { const b = document.querySelector('.tc-row-review .tc-review .bcn-btn--primary'); return b && !b.disabled; });
     R.has(await page.$eval('.tc-row-review .tc-review', (e) => e.innerText), 'INV-1', 'about the open record');
     R.eq(await page.$$eval('.tc-row-review .tc-review select, .tc-row-review .tc-review input', (es) => es.filter((e) => e.offsetParent).length), 0, 'which is not asked for again');
@@ -336,7 +347,7 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
 
     R.test('a task for a teammate, and the off switch', async () => {});
     await page.click('.dw[data-widget-id="T3"] .tc-row-open');
-    await until(page, () => /Create a task/.test((document.querySelector('.tc-row-acts') || {}).innerText || ''));
+    await page.waitForSelector('.tc-row-acts [data-more]');
     await page.evaluate(() => { window.__OFF__ = ['create_silo_task']; });
     await act(page, 'Create a task…');
     await page.waitForSelector('.tc-review select');
@@ -361,7 +372,7 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
         return new Response(JSON.stringify(out), { status: 200, headers: { 'Content-Type': 'application/json' } });
       };
     });
-    await page.click('.tc-row-acts .ts-acts button');
+    await act(page, 'Send the PO email…');
     await until(page, () => /Email PO-7 to Harbor Mill/.test(document.querySelector('.tc-row-acts').innerText));
     R.eq(JSON.stringify(await page.evaluate(() => window.__RUNS__.map((r) => r.mode || 'run'))), '["draft"]', 'prepared, not sent');
     await shot(page, 'row-step');
@@ -535,7 +546,7 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await until(build, () => document.querySelectorAll('[data-build-figures] .tc-row-open').length === 2);
     R.eq(await build.$eval('[data-build-figures] thead', (e) => /bill/i.test(e.innerText)), false, 'an id column is not shown');
     await build.click('[data-build-figures] .tc-row-open');
-    await until(build, () => /Due date/.test((document.querySelector('[data-build-figures] .tc-row-acts') || {}).innerText || ''));
+    await build.waitForSelector('[data-build-figures] .tc-row-acts [data-more]');
     await shot(build, 'row-build');
     await act(build, 'Due date…');
     await build.fill('.tc-review input[type=date]', '2027-04-04');
@@ -608,7 +619,7 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await phone.waitForSelector('[data-board-needs] li'); await shot(phone, 'needs-phone');
     await phone.click('.dw[data-widget-id="T1"] .tc-row-open');
     await phone.waitForSelector('.tc-row-acts button');
-    await phone.click('.tc-row-acts button:has-text("Due date…")');
+    await act(phone, 'Due date…');
     R.eq(await phone.evaluate(() => document.documentElement.scrollWidth), 390);
     R.eq(await phone.evaluate(() => [...document.querySelectorAll('.tc-row-detail button, .tc-row-detail input')].every((b) => { const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= 390; })), true, 'every control is on the screen');
     await shot(phone, 'row-phone');
@@ -621,7 +632,7 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await phone.evaluate(() => localStorage.setItem('silo.theme', 'dark')); await phone.reload(); await ready(phone);
     await phone.click('.dw[data-widget-id="T1"] .tc-row-open');
     await phone.waitForSelector('.tc-row-acts button');
-    await phone.click('.tc-row-acts button:has-text("Approve…")');
+    await act(phone, 'Approve…');
     await shot(phone, 'row-dark');
     await phone.close();
   } catch (e) {

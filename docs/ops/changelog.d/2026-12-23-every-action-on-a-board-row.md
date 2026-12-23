@@ -1,6 +1,6 @@
 ## 2026-12-23: every SILO action on a board's row
 
-- A row opened on a board offers "More…": everything in SILO's action catalog that works on that record and that the
+- A row opened on a board shows one button, the next step for that record, and "More" for the rest: everything in SILO's action catalog that works on that record and that the
   person may do, opened as SILO's own review with the record already chosen. Nothing is wired per action, so a new catalog
   action shows up by itself.
 - "SILO is following up" offers to send an approved bill to the workspace's bill-pay inbox (the existing forward), and

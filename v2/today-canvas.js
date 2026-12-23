@@ -673,7 +673,7 @@
       var offer = S.loopActs[k];
       var d = offer && S.drafts[offer.key];
       if (!d) {
-        var b = el('button', 'bcn-btn' + (i === 0 && !row ? ' bcn-btn--primary' : ''), itemVerb(cap));
+        var b = el('button', 'bcn-btn' + (i === 0 && !row ? ' bcn-btn--primary' : ''), row && !cap.record_write ? verb(cap) + '…' : itemVerb(cap));
         b.type = 'button'; b.dataset.step = cap.capability;
         b.addEventListener('click', function () {
           var o = S.loopActs[k] = { cap: cap, rec: { type: item.type, key: item.key, label: item.title }, entry: row ? null : loopEntry(area, item),

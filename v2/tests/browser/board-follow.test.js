@@ -30,9 +30,11 @@ const SHOTS = process.env.V2_SHOT_DIR;
 const MUT = process.env.BOARD_FOLLOW_MUTATION || '';
 const W = '/board-work.mjs', V = '/board-replies.mjs';
 const MUTATIONS = {
+  // The button that leads is not what the record is waiting for.
+  anyfirst: ['/board-work.mjs', '(due && can.find((c) => c.action === due.action)) || can[0]', 'can[0]'],
   // A step only the catalog knows goes unnamed, or opens the row and nothing else.
   unnamed: ['/board-work.mjs', '.some((w) => w.action && !does(w.at.type, w.action))', '.some(() => false)'],
-  nameonly: ['/board-work.mjs', 'if (asked) {', 'if (false) {'],
+  nameonly: ['/board-work.mjs', 'if (want) {', 'if (false) {'],
   // Handed over, and still on the person's own list.
   keepsgiven: [W, 'for (const n of about) found.splice(found.indexOf(n), 1);', ''],
   // Following something that needs nobody any more.
@@ -188,6 +190,12 @@ const ADDRESS = '/v2/today.html?canvas=beacon&board=' + D1;
 const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms || 8000 });
 const group = (page, name) => page.$$eval(`[data-group="${name}"] li`, (es) => es.map((e) => e.querySelector('b').textContent + ' / ' + (e.querySelector('.tc-onyou-words span') || {}).textContent + ' [' + [...e.querySelectorAll('button')].map((b) => b.textContent) + ']'));
 const calls = (page, table) => page.evaluate((t) => window.__QUERIES__.filter((q) => q.table === t).map((q) => q.args || q.rows || q.patch), table);
+const act = async (page, name) => {
+  const b = page.locator(`.tc-row-acts > button:has-text("${name}"), .tc-row-rest button:has-text("${name}")`).first();
+  await b.waitFor({ state: 'attached' });
+  if (!(await b.isVisible())) await page.click('.tc-row-acts [data-more]');
+  await b.click();
+};
 const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(500); await page.screenshot({ path: `${SHOTS}/${name}.png` }); } };
 const searches = (page) => page.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-action-run' && c.body.mode === 'call').map((c) => c.body));
 
@@ -253,8 +261,8 @@ const searches = (page) => page.evaluate(() => window.__EDGE_CALLS__.filter((c) 
     R.eq(await page.$eval('.tc-review select', (e) => e.selectedOptions[0].text), 'Jenny Okafor (you)', 'taking it back');
     R.has(await page.$eval('.tc-row-with', (e) => e.innerText), 'With Sam Reyes');
     await page.click('.dw[data-widget-id="T2"] .tc-row-open[data-record-key="PO-7"]');
-    await until(page, () => /PO-7/.test((document.querySelector('.tc-row-detail .tc-rec') || {}).innerText || '') && /Give to/.test(document.querySelector('.tc-row-acts').innerText));
-    await page.click('.tc-row-acts button:has-text("Give to…")');
+    await until(page, () => /PO-7/.test((document.querySelector('.tc-row-detail .tc-rec') || {}).innerText || '') && !!document.querySelector('.tc-row-acts [data-more]'));
+    await act(page, 'Give to…');
     await page.waitForSelector('.tc-review select');
     R.eq(await page.$$eval('.tc-review option', (e) => e.map((x) => x.text).join('|')), 'Nobody|Bo Diaz|Jenny Okafor (you)', 'only people who can open the PO');
     await page.selectOption('.tc-review select', { label: 'Bo Diaz' });
@@ -350,8 +358,8 @@ const searches = (page) => page.evaluate(() => window.__EDGE_CALLS__.filter((c) 
     await ask.click('[data-what-if] button:has-text("Close")');
     await tell('push 70 to Feb 20');
     await ask.click('.dw[data-widget-id="T2"] .tc-row-open[data-record-key="PO-70"]');
-    await until(ask, () => /PO-70/.test((document.querySelector('.tc-row-detail .tc-rec') || {}).innerText || '') && /Arrival date/.test(document.querySelector('.tc-row-acts').innerText));
-    await ask.click('.tc-row-acts button:has-text("Arrival date…")');
+    await until(ask, () => /PO-70/.test((document.querySelector('.tc-row-detail .tc-rec') || {}).innerText || '') && !!document.querySelector('.tc-row-acts [data-more]'));
+    await act(ask, 'Arrival date…');
     R.eq(await ask.$eval('.tc-review input[type=date]', (e) => e.value), '2027-02-20', 'the form opens on the date that was pushed');
     await ask.click('.tc-row-review .bcn-btn--primary');
     await until(ask, () => /arrives Feb 20, 2027/.test((document.querySelector('.tc-row-detail') || {}).innerText || ''));
@@ -368,7 +376,7 @@ const searches = (page) => page.evaluate(() => window.__EDGE_CALLS__.filter((c) 
     await tasks.click('.dw[data-widget-id="T2"] .tc-row-open[data-record-key="PO-9"]');
     await tasks.waitForSelector('.tc-row-task');
     R.eq(JSON.stringify(await tasks.$$eval('.tc-row-task', (e) => e.map((x) => x.innerText.replace(/\s+/g, ' ').trim()))), JSON.stringify(['Open task: PO-9 has no arrival date · Sam Reyes Mark it done']));
-    await tasks.click('.tc-row-acts button:has-text("Create a task…")');
+    await act(tasks, 'Create a task…');
     await tasks.waitForSelector('.tc-review select');
     R.eq(await tasks.$eval('.tc-review input:not([type=date])', (e) => e.value), 'PO-9 has no arrival date', 'it says why');
     await shot(tasks, 'follow-task');
@@ -396,6 +404,7 @@ const searches = (page) => page.evaluate(() => window.__EDGE_CALLS__.filter((c) 
     await pay.click('[data-group="waits"] li button');
     await until(pay, () => { const b = document.querySelector('.tc-row-review .tc-review .bcn-btn--primary'); return b && !b.disabled && b.textContent === 'Send it away'; });
     R.has(await pay.$eval('.tc-row-review .tc-review', (e) => e.innerText), 'INV-1', 'nothing is sent, its review is open');
+    R.eq(await pay.$eval('.tc-row-acts > button', (e) => e.textContent), 'Send it away', 'what it is waiting for leads the row');
     await pay.close();
 
     R.test('8. a phone and dark', async () => {});
