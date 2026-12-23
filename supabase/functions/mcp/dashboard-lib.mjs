@@ -1000,6 +1000,11 @@ const window = {};
   const WIDE = new Set(['table', 'matrix', 'heatmap', 'waterfall', 'combo', 'answer']);
   // Tiles that list rows, so they need the taller row to show enough of them.
   const ROWS = new Set(['table', 'matrix']);
+  // A table with more columns than this hides most of them in part of a row.
+  const HALF_ROW_COLUMNS = 5;
+  // Left on "every column" with no rows to count, it may turn out wide.
+  const columnsOf = (w) => ((w.visual_config || {}).columns || []).length || w.column_count || Infinity;
+  const needsRow = (w) => w.visual_type === 'table' && columnsOf(w) > HALF_ROW_COLUMNS;
   const isWide = (w) => WIDE.has(w.visual_type) || !!(w.visual_config || {}).split;
 
   /** Split `n` tiles into rows of at most `max`, never leaving one alone when it can be avoided. */
@@ -1016,6 +1021,13 @@ const window = {};
 
   /** Rows of tile widths for one section's tiles, KPIs aside. */
   function rowsFor(kind, tiles, first) {
+    const at = tiles.findIndex(needsRow);
+    if (at < 0) return shareRows(kind, tiles, first);
+    return shareRows(kind, tiles.slice(0, at), first).concat([[12]], rowsFor(kind, tiles.slice(at + 1), false));
+  }
+
+  /** The same for a run of tiles that can sit beside each other. */
+  function shareRows(kind, tiles, first) {
     const n = tiles.length;
     if (!n) return [];
     if (kind === 'story') return tiles.map(() => [12]);
@@ -1030,7 +1042,8 @@ const window = {};
   }
 
   /**
-   * @param {Array} widgets   the board's tiles
+   * @param {Array} widgets   the board's tiles. A table that lists no columns of
+   *                          its own says how many it draws in column_count
    * @param {Map} geometry    id -> {x,y,w,h}, as the runtime reports it
    * @param {string} kind     'lead' | 'grid' | 'story'
    * @returns {Map} id -> {x,y,w,h}

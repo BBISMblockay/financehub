@@ -516,6 +516,7 @@ on:
       # checked by the page's own code, which mcp/ carries a copy of.
       - 'supabase/migrations/*save_dashboard_from_ai.sql'
       - 'supabase/migrations/*save_dashboard_catalog_alias.sql'
+      - 'supabase/migrations/*kept_query_blank_columns.sql'
       - 'scripts/tests/save-dashboard-mcp-database.test.mjs'
       - 'scripts/tests/mcp-save-dashboard.test.mjs'
       - 'scripts/build-mcp-dashboard-lib.mjs'
@@ -4038,7 +4039,7 @@ jobs:
       - name: The save_dashboard guards, removed, must break it
         run: |
           set -u
-          for m in no-scope kept-by-anyone any-person expired not-readonly paused shared edited-overwritten shared-overwritten charts-page unlabelled-check any-company partial keep-reports opens-on-defaults no-kind; do
+          for m in no-scope kept-by-anyone any-person expired not-readonly paused shared edited-overwritten shared-overwritten charts-page unlabelled-check any-company partial keep-reports opens-on-defaults no-kind blank-forgets blank-unsaid; do
             if SAVE_DASHBOARD_MUTATION="$m" node scripts/tests/save-dashboard-mcp-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

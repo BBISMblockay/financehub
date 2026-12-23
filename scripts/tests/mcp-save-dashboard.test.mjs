@@ -310,6 +310,30 @@ test('a save tries the other dates first, then sends one dashboard', async () =>
   assert.match(out.structuredContent.check[0], /"Sales by day" gives the same rows/);
 });
 
+test('a number blank on the other dates does not stop the save', async () => {
+  const blankOn = (type) => kept(1).columns.map((c) => (c.name === 'last_year' ? { ...c, type, blank: true } : c));
+  // Never seen with a value: its format says what it is.
+  assert.deepEqual(made([tile({ values: ['last_year'] })], { columns: { last_year: { format: 'currency' } } }, { columns: blankOn('string') }).problems, []);
+  assert.deepEqual(made([tile({ values: ['Growth'] })], { columns: { last_year: { format: 'currency' } }, measures: [{ name: 'Growth', formula: 'sales / last_year' }] }, { columns: blankOn('string') }).problems, []);
+  refused([tile({ values: ['last_year'] })], /last_year was blank in every row.*Give it a format/, {}, { columns: blankOn('string') });
+  refused([tile({ values: ['last_year'] })], /last_year was blank in every row/, { columns: { last_year: { format: 'category' } } }, { columns: blankOn('string') });
+  refused([tile({ values: ['channel'] })], /channel is not a number/, { columns: { channel: { format: 'currency' } } });
+});
+
+test('a wide table gets the whole row, and too many headlines are said', () => {
+  const detail = (n) => ({ type: 'table', title: 'Detail', query_id: Q(1), ...(n ? { columns: kept(1).columns.slice(0, n).map((c) => c.name) } : {}) });
+  const line = tile({ type: 'line', title: 'Trend', across: 'day' });
+  const w = (tiles, over = {}) => buildDashboard(args(tiles, undefined, over), [kept(1)]).dashboard.tiles.map((t) => t.layout.w);
+  assert.deepEqual(w([line, detail(4)]), [5, 7]);
+  assert.deepEqual(w([line, detail(6)]), [12, 12]);
+  assert.deepEqual(w([line, detail(0)]), [12, 12], 'every column of a seven-column query');
+  assert.deepEqual(w([line, detail(6), tile({}), tile({})], { layout: 'grid' }), [12, 12, 6, 6]);
+  const kpi = (n) => tile({ type: 'kpi', title: `K${n}`, across: undefined, compare_to: 'last_year' });
+  const said = (tiles) => made(tiles).suggestions.filter((s) => /headline numbers together/.test(s));
+  assert.match(said([1, 2, 3, 4, 5].map(kpi).concat(line))[0], /^5 headline/);
+  assert.deepEqual(said([1, 2, 3, 4].map(kpi).concat(line, { type: 'section', title: 'Ads' }, [5, 6].map(kpi))), []);
+});
+
 test('nothing is sent when a tile is wrong, or grows past a page on other dates', async () => {
   let s = server(() => [200, [kept(1)]]);
   let out = await s.call('save_dashboard', args([tile({ values: ['nope'] }), tile({ across: 'nope' })]));
