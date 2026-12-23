@@ -12,6 +12,8 @@
  *   7. sorting keeps the open row; Escape closes it and gives focus back
  *   8. a phone and dark; nothing opens while the board is being edited
  *   9. a build's table rows work the same
+ *  10. SILO speaks first: what needs a person among the records on this board,
+ *      each opening its own review in its own row; "Not now" is remembered
  *
  * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS. */
 'use strict';
@@ -35,7 +37,7 @@ const MUTATIONS = {
   // The board keeps showing the old figures.
   norefresh: [W, '    o.refresh();\n', ''],
   // The open row is lost when the tile is read again.
-  losesrow: [W, '    if (open && open.widget === widget.id) place(body);\n  }', '  }'],
+  losesrow: [W, '    if (open && open.widget === widget.id) place(body);\n    held', '    held'],
   // The due date is sent as it is typed over, not as it was reviewed.
   noreview: [W, 'p_reviewed_due: bill.due_date', 'p_reviewed_due: input.value'],
   // A row opens in the middle of an edit.
@@ -46,6 +48,16 @@ const MUTATIONS = {
   taskunswitched: [W, "await allowed('create_silo_task');", ''],
   // Sorting shuffles which record a line is.
   wrongrow: ['/chart-adapter.js', 'data-row="${at.get(r)}"', 'data-row="${shown.indexOf(r)}"'],
+  // SILO speaks about records that are not on this board.
+  needsall: [W, '            if (at) found.push(', '            found.push('],
+  // Its button opens the record and leaves the person to find the review.
+  needsopen: [W, 'if (want) {', 'if (false) {'],
+  // What Today found about a record here goes unsaid.
+  nostories: [W, 'for (const s of o.stories()) {', 'for (const s of []) {'],
+  // "Not now" is forgotten.
+  forgets: [W, 'const put = aside(),', 'const put = [],'],
+  // Searching a table hides what needs a person.
+  searchhides: [W, 'new Set([...rows.slice(0, MOST), ...named', 'new Set([...named'],
   // A build's rows are words only.
   buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable }', 'setStatus: say }'],
   // A step carried out from a row leaves the board as it was.
@@ -73,13 +85,13 @@ const TABLES = (more) => ({
   profiles: [{ id: USER, name: 'Jenny Okafor', email: 'test@example.com', role: 'admin', is_active: true, active_company_id: CO.id },
     { id: MATE, name: 'Sam Reyes', email: 'sam@example.com', role: 'member', is_active: true, active_company_id: CO.id }],
   entity_memberships: [{ user_id: USER, entity_id: CO.id, role: 'admin' }, { user_id: MATE, entity_id: CO.id, role: 'member' }],
-  silo_today_checks: [], silo_board_areas: [{ area_key: 'cash', label: 'Cash', slot: 10, open_href: '/v2/cash.html', active: true }],
+  silo_today_checks: [{ check_key: 'ap.vendor', area_key: 'cash', title: 'Vendor', slot: 1, active: true, query: 'select STORY {{company}}' }, { check_key: 'ap.other', area_key: 'cash', title: 'Other', slot: 2, active: true, query: 'select ELSEWHERE {{company}}' }], silo_board_areas: [{ area_key: 'cash', label: 'Cash', slot: 10, open_href: '/v2/cash.html', active: true }],
   silo_today_record_sources: [], silo_today_watch_offers: [], silo_today_watch_mutes: [],
   company_settings: [{ company_entity_id: CO.id, logo_url: null }],
   silo_today_kept: [], silo_chat_saved_reports: [], silo_chat_responses: [], report_email_schedules: [], supported_business_timezones: [],
   silo_build_versions: [], dashboard_filter_views: [], launch_tasks: [], payment_request_activity: [],
   silo_record_types: [
-    type('bill', 'Bill', 'payment_requests', { key_columns: ['bill_id'], alias_columns: ['invoice_number'], alias_query: 'select ALIAS_bill {{company}} any({{keys}})',
+    type('bill', 'Bill', 'payment_requests', { key_columns: ['bill_id'], alias_columns: ['invoice_number'], alias_query: 'select ALIAS_bill {{company}} any({{keys}})', needs_query: 'select NEEDS_bill {{company}} any({{keys}})',
       row_actions: ['approve_payment_request', 'set_bill_due_date', 'note_payment_request', 'assign_bill', 'create_silo_task'] }),
     type('po', 'Purchase order', 'po_headers', { key_columns: ['po_name'], row_actions: ['set_po_arrival', 'send_po_email', 'create_silo_task'] }),
     type('vendor', 'Vendor', null, { key_columns: ['vendor_name'] })],
@@ -100,9 +112,16 @@ const TABLES = (more) => ({
 const RPC = {
   chat_run_readonly_query: (args) => {
     const q = String((args && args.query) || '');
+    const story = (headline, key) => [{ headline, watch: '1', stake_usd: 10, stake_label: '$10', records: [{ type: 'vendor', key }], label: 'a', value: 1 }];
+    if (q.includes('STORY')) return story('Northline raised its prices.', 'Northline');
+    if (q.includes('ELSEWHERE')) return story('Zed is late.', 'Zed');
     const w = window.__WORLD__ ||= { due: '2027-01-05', reads: 0 };
     const B = 'bbbbbbbb-0000-4000-8000-00000000000';
     const asked = (all) => all.filter((r) => q.includes("'" + (r.key || r.label) + "'"));
+    if (q.includes('NEEDS_bill')) return [
+      { key: B + '2', headline: 'Beam has no due date.', detail: '$80.00', action: 'set_bill_due_date', rank: 2 },
+      ...(w.due < '2027-01-10' ? [{ key: B + '1', headline: 'Northline is not approved.', detail: '$125.00', action: 'approve_payment_request', rank: 1 }] : []),
+      { key: B + '7', headline: 'Someone else is past due.', detail: '', action: 'approve_payment_request', rank: 1 }];
     if (q.includes('CARD_bill')) return asked([{ key: B + '1', name: 'INV-1', facts: [{ text: 'Northline' }, { text: 'Due ' + w.due }] }, { key: B + '2', name: 'INV-2', facts: [{ text: 'Beam' }] }]);
     if (q.includes('CARD_po')) return asked([{ key: 'PO-7', name: 'PO-7', facts: [{ text: 'Harbor Mill' }] }]);
     if (q.includes('CARD_vendor')) return asked([{ key: 'Northline', name: 'Northline', facts: [] }]);
@@ -145,6 +164,29 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     R.eq(JSON.stringify(await opens(page, 'T2')), JSON.stringify(['INV-2=bill', 'Northline=vendor']), 'an invoice number on two bills stays text');
     R.eq(JSON.stringify(await opens(page, 'T3')), JSON.stringify(['PO-7=po']));
 
+    R.test('10. SILO speaks first', async () => {});
+    await until(page, () => document.querySelectorAll('[data-board-needs] li').length === 3);
+    const says = () => page.$$eval('[data-board-needs] li b', (es) => es.map((e) => e.textContent));
+    R.eq(JSON.stringify(await says()), JSON.stringify(['Northline is not approved.', 'Beam has no due date.', 'Northline raised its prices.']), 'the pressing one first, then what Today found; nothing about records elsewhere');
+    await shot(page, 'needs');
+    await page.fill('.dw[data-widget-id="T1"] [data-role="table-search"]', 'ghost');
+    await page.waitForTimeout(700);
+    R.eq((await says()).length, 3, 'a search hides rows, not what needs a person');
+    await page.fill('.dw[data-widget-id="T1"] [data-role="table-search"]', '');
+    await page.click('[data-board-needs] li:nth-child(2) button:has-text("Set due date…")');
+    await page.waitForSelector('.tc-review input[type=date]');
+    R.has(await page.$eval('.tc-row-work', (e) => e.previousElementSibling.innerText), 'Beam', 'its review, in its own row');
+    await page.click('[data-board-needs] li:nth-child(1) button:has-text("Give to…")');
+    await page.waitForSelector('.tc-review select');
+    R.eq(await page.locator('.tc-row-work').count(), 1, 'one row open at a time');
+    R.has(await page.$eval('.tc-row-work', (e) => e.previousElementSibling.innerText), 'Northline');
+    await page.focus('.tc-row-acts button'); await page.keyboard.press('Escape');
+    await page.click('[data-board-needs] li:nth-child(3) button:has-text("Not now")');
+    R.eq((await says()).length, 2);
+    await page.click('#btnRefresh');
+    await page.waitForTimeout(900);
+    R.eq((await says()).length, 2, 'and it stays away when the board is read again');
+
     R.test('2. the row opens under itself', async () => {});
     await page.click('.dw[data-widget-id="T1"] .tc-row-open');
     await until(page, () => !!document.querySelector('.tc-row-acts button'));
@@ -174,6 +216,8 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     await until(page, (n) => window.__WORLD__.reads > n, before);
     await until(page, () => { const r = document.querySelector('.tc-row-work'); return r && /Due Jan 20, 2027/.test(r.innerText) && r.previousElementSibling; });
     R.eq(JSON.stringify((await calls(page, 'rpc:beacon_set_bill_due_date'))[0]), JSON.stringify({ p_id: B1, p_reviewed_due: '2027-01-05', p_due: '2027-01-20' }));
+    await until(page, () => document.querySelectorAll('[data-board-needs] li').length === 1);
+    R.eq(JSON.stringify(await says()), JSON.stringify(['Beam has no due date.']), 'and what was dealt with is gone');
     R.has(await page.$eval('.tc-row-detail .tc-rec', (e) => e.innerText), 'Due 2027-01-20', 'the record shows its new date');
     R.has(await page.$eval('.tc-row-work', (e) => e.previousElementSibling.innerText), 'Northline', 'still under its own line');
     await shot(page, 'row-done');
@@ -271,6 +315,7 @@ const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`
     const phone = await suite.open(CANVAS + '&board=' + D1, TABLES(), opts({ viewport: { width: 390, height: 844 } }));
     await phone.setViewportSize({ width: 390, height: 844 });
     await ready(phone);
+    await phone.waitForSelector('[data-board-needs] li'); await shot(phone, 'needs-phone');
     await phone.click('.dw[data-widget-id="T1"] .tc-row-open');
     await phone.waitForSelector('.tc-row-acts button');
     await phone.click('.tc-row-acts button:has-text("Due date…")');

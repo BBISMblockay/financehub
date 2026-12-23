@@ -244,7 +244,7 @@
       S.db.from('silo_today_watch_offers').select('*').eq('active', true),
       S.db.from('silo_today_watch_mutes').select('id, check_key, until'),
       // What a board's row is and can do. Its own read for the same reason.
-      S.db.from('silo_record_types').select('record_type, company_entity_id, key_columns, alias_columns, alias_query, row_actions').eq('active', true)
+      S.db.from('silo_record_types').select('record_type, company_entity_id, key_columns, alias_columns, alias_query, row_actions, needs_query').eq('active', true)
     ]);
     if (res[0].error) throw new Error(res[0].error.message || 'Checks could not be read');
     // A check this person paused (until a date) or stopped just for them is
@@ -271,7 +271,7 @@
     // A workspace's own type that says nothing about rows keeps the shipped answer.
     var says = function (w) { return (w.key_columns || []).length + (w.alias_columns || []).length + (w.row_actions || []).length > 0; };
     ((res[13] && !res[13].error && res[13].data) || []).slice().sort(function (a, b) { return !!a.company_entity_id - !!b.company_entity_id; })
-      .forEach(function (w) { if (S.types[w.record_type] && says(w)) Object.assign(S.types[w.record_type], { key_columns: w.key_columns, alias_columns: w.alias_columns, alias_query: w.alias_query, row_actions: w.row_actions }); });
+      .forEach(function (w) { if (S.types[w.record_type] && says(w)) Object.assign(S.types[w.record_type], { key_columns: w.key_columns, alias_columns: w.alias_columns, alias_query: w.alias_query, row_actions: w.row_actions, needs_query: w.needs_query }); });
     works().forEach(function (w) { w.again(); });
     S.caps = (res[2].data || []).filter(function (c) { return c && c.target_table; });
     S.marks = res[3].data || [];
@@ -3588,6 +3588,8 @@
         });
         return itemActions('board', { type: rec.type, key: rec.key, title: rec.name }, { actions: actions, done: done });
       },
+      // What Today already found, for the ones about a record on this board.
+      stories: function () { return live().map(function (e) { return { headline: String(e.rows[0].headline || ''), detail: String(e.rows[0].stake_label || ''), records: recordsOf(e.rows[0]) }; }); },
       native: function (host, skill) {
         var nw = window.SiloBeaconNativeWork, draft = nw.fromServerSkill(skill);
         return nw.mount(host, draft, { db: S.db, companyId: companyId, userId: userId, isCurrent: here, onBack: function () { host.replaceChildren(); } });

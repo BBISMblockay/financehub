@@ -3,12 +3,12 @@
 // a board adds (a bill's due date, who is on it) run as the caller, refuse a
 // bill that changed since it was read, and leave an activity line.
 //
-// Mutations (BOARD_ROWS_MUTATION=<name>; CI requires each to FAIL): see MUTS.
+// Mutations (BOARD_ROWS_DB_MUTATION=<name>; CI requires each to FAIL): see MUTS.
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
 
-const MUT = process.env.BOARD_ROWS_MUTATION || '';
+const MUT = process.env.BOARD_ROWS_DB_MUTATION || '';
 const MUTS = {
   duenocompare: ['     and p.due_date is not distinct from p_reviewed_due\n', ''],
   duepaid: ["     and coalesce(p.workflow_status, 'new') not in ('paid', 'cancelled', 'rejected')\n", ''],
@@ -17,7 +17,10 @@ const MUTS = {
   assignnocompare: ['     and p.assigned_to is not distinct from p_reviewed_to\n', ''],
   assignstranger: ['  if p_to is not null and not exists (', '  if false and not exists ('],
   aliastwo: [' having count(*) = 1', ''],
-  aliasshape: ["    and position('{{company}}' in alias_query) > 0\n", ''],
+  aliasshape: ["        and position('{{company}}' in %1$s_query) > 0\n", ''],
+  needsclosed: ['so.is_open and lower', 'lower'],
+  needsapproved: [" and b.status in ('new', 'in_review', 'needs_info')", ''],
+  needsother: ['   where p.company_entity_id = {{company}} and p.id::text = any({{keys}})', '   where p.id::text = any({{keys}}) and {{company}} is not null'],
   anoncall: ['revoke all on function public.beacon_set_bill_due_date(uuid, date, date) from public, anon;\n', ''],
 };
 if (MUT && !MUTS[MUT]) throw new Error(`unknown mutation ${MUT}`);
@@ -56,10 +59,18 @@ create table public.silo_record_types (id uuid primary key default gen_random_uu
 insert into public.silo_record_types (record_type) values ('bill'), ('po'), ('product'), ('vendor'), ('launch');
 insert into public.silo_record_types (record_type, company_entity_id) values ('po', '${A}');
 create table public.payment_requests (id uuid primary key, company_entity_id uuid not null, invoice_number text, vendor_name text,
-  due_date date, assigned_to uuid, workflow_status text default 'new', completed boolean default false, updated_by uuid);
+  amount_due numeric, due_date date, assigned_to uuid, workflow_status text default 'new', completed boolean default false, updated_by uuid);
 insert into public.payment_requests (id, company_entity_id, invoice_number, vendor_name, due_date, workflow_status) values
   ('${P1}', '${A}', 'INV-1', 'Mill', null, 'new'), ('${P2}', '${A}', 'INV-2', 'Mill', '2026-12-01', 'paid'),
   ('${P3}', '${A}', 'INV-2', 'Dye', '2026-12-05', 'new'), ('${PB}', '${B}', 'INV-1', 'Other', null, 'new');
+create function public.silo_business_today() returns date language sql stable as $$ select '2026-12-23'::date $$;
+create function public.silo_day_count(n integer) returns text language sql immutable as $$ select n || case when n = 1 then ' day' else ' days' end $$;
+create table public.factories (id uuid primary key, factory_name text);
+create table public.po_status_options (company_entity_id uuid, name text, is_open boolean);
+insert into public.po_status_options values ('${A}', 'Confirmed', true), ('${A}', 'Received', false), ('${B}', 'Received', true);
+create table public.po_headers (id uuid primary key default gen_random_uuid(), company_entity_id uuid, po_name text, status text, expected_arrival_date date, factory_id uuid, updated_at timestamptz default now());
+insert into public.po_headers (company_entity_id, po_name, status, expected_arrival_date) values
+  ('${A}', 'PO-1', 'confirmed', null), ('${A}', 'PO-2', 'Confirmed', '2026-12-22'), ('${A}', 'PO-3', 'Confirmed', '2027-01-05'), ('${A}', 'PO-4', 'Received', null), ('${B}', 'PO-5', 'Confirmed', null);
 create table public.payment_request_activity (id uuid primary key default gen_random_uuid(), company_entity_id uuid, payment_request_id uuid,
   activity_type text, field_name text, old_value text, new_value text, message text, created_by uuid);
 grant select, insert, update on public.payment_requests, public.payment_request_activity to authenticated;
@@ -78,6 +89,16 @@ const alias = (await owner(types.bill.alias_query.replace('{{company}}', `'${A}'
 assert.deepEqual(alias, [{ label: 'INV-1', key: P1 }], 'two bills on one number answer neither, and another workspace is not read');
 assert.match(await fails("update public.silo_record_types set alias_query = 'select x as label, y as key from t where k = any({{keys}})' where record_type = 'po'") || '',
   /silo_record_types_alias_shape/, 'an alias query scopes itself');
+
+// What needs a person, over the records a board holds and nothing else.
+const needs = async (t, keys) => (await owner(types[t].needs_query.split('{{company}}').join(`'${A}'::uuid`).replace('{{keys}}', `array[${keys.map((k) => `'${k}'`)}]::text[]`))).map((r) => [r.key, r.headline, r.action]);
+await owner(`update public.payment_requests set amount_due = 80, workflow_status = 'approved' where id = '${P2}'`);
+assert.deepEqual(await needs('bill', [P1, P2, P3, PB]), [[P3, 'Dye is 18 days past due and not approved.', 'approve_payment_request'], [P1, 'Mill has no due date.', 'set_bill_due_date']],
+  'an approved bill waits on nobody here, and another workspace is not read');
+assert.deepEqual(await needs('bill', [P3]), [[P3, 'Dye is 18 days past due and not approved.', 'approve_payment_request']], 'only what is on the board');
+await owner(`update public.payment_requests set workflow_status = 'paid' where id = '${P2}'`);
+assert.deepEqual(await needs('po', ['PO-1', 'PO-2', 'PO-3', 'PO-4', 'PO-5']), [['PO-2', 'PO-2 is 1 day past its arrival date.', 'set_po_arrival'], ['PO-1', 'PO-1 has no arrival date.', 'set_po_arrival']]);
+for (const t of Object.values(types)) assert.ok(!t.needs_query || (await owner(t.needs_query.split('{{company}}').join(`'${A}'::uuid`).replace('{{keys}}', "'{}'::text[]"))).length === 0);
 
 const DUE = 'select public.beacon_set_bill_due_date($1, $2, $3) as r';
 await as(U);

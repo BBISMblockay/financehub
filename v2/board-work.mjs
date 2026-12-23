@@ -19,6 +19,7 @@ const BATCH = 100;     // keys one query is handed
 const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 const LABEL = { amount_due: 'amount', due_date: 'due date', workflow_status: 'status', expected_arrival_date: 'arrival date' };
+const NEED = { approve_payment_request: 'Approve…', set_bill_due_date: 'Set due date…', set_po_arrival: 'Set arrival date…' };
 /** Where a drawn row and the record as it is now disagree, in words. */
 export function changedSince(row, record) {
   const out = [];
@@ -56,12 +57,13 @@ const dayWords = (d) => (d ? new Date(d + 'T12:00:00').toLocaleDateString('en-US
 const money = (n) => Number(n).toLocaleString('en-US', { style: 'currency', currency: 'USD' });
 
 /** o = { root, refresh(), types(), run(sql), fill(sql), keys(list, cap), db, companyId, userId, isCurrent(),
- *        card(type, key, row), steps(rec, actions, done, fresh), native(host, skill) } */
+ *        card(type, key, row), steps(rec, actions, done, fresh), stories(), native(host, skill) } */
 export function createWork(o) {
   const cards = new Map();     // 'type|key' -> card row, or null when nothing answers
   const aliases = new Map();   // 'type|label' -> key, or null
   const seen = new Map();      // widget id -> the arguments its table was last drawn with
   let open = null;             // { widget, type, key, node, row }
+  const held = new Map();      // widget id -> the records its rows name: [{ type, key, row }]
   let closed = false, people = null;
 
   async function lookUp(type, values, store, make) {
@@ -84,22 +86,26 @@ export function createWork(o) {
   /** A table was drawn: make the cells that name a record openable. */
   async function table(widget, rows, body, meta) {
     seen.set(widget.id, [widget, rows, body, meta]);
+    const holds = [];
     const types = o.types();
     const trs = [...body.querySelectorAll('tbody tr[data-row]')].slice(0, MOST);
     if (open && open.widget === widget.id) place(body);
-    if (!trs.length) return;
+    if (!rows.length) return;
     const shows = (tr, col) => [...tr.children].find((c) => c.dataset.col === col);
+    const drawn = (col) => (trs[0] && shows(trs[0], col) ? 1 : 0);
     // A key the tile hides (a bill's id) says what the whole row is, so it
     // gets the row's first words before a column that names something else.
     const marks = recordColumns(Object.keys(rows[0] || {}), meta, types)
-      .sort((a, b) => !!shows(trs[0], a.col) - !!shows(trs[0], b.col));
+      .sort((a, b) => drawn(a.col) - drawn(b.col));
     const named = trs.map((tr) => ({ tr, row: rows[Number(tr.dataset.row)] })).filter((x) => x.row);
     for (const m of marks) {
-      const values = named.map((x) => text(x.row[m.col]));
+      const all = [...new Set([...rows.slice(0, MOST), ...named.map((x) => x.row)])];
+      const values = all.map((row) => text(row[m.col]));
       if (m.alias) await readAliases(m.type, values);
       const keyOf = (v) => (m.alias ? aliases.get(m.type + '|' + v) : v);
       await readCards(m.type, values.map(keyOf).filter(Boolean));
       if (closed) return;
+      for (const row of all) { const key = keyOf(text(row[m.col])); if (key && cards.get(m.type + '|' + key)) holds.push({ type: m.type, key, row }); }
       for (const { tr, row } of named) {
         const key = keyOf(text(row[m.col]));
         if (!key || !cards.get(m.type + '|' + key) || !body.contains(tr)) continue;
@@ -120,6 +126,8 @@ export function createWork(o) {
       }
     }
     if (open && open.widget === widget.id) place(body);
+    held.set(widget.id, holds);
+    soon();
   }
 
   /** Put the open record back under its row, or first when the row is gone. */
@@ -146,12 +154,73 @@ export function createWork(o) {
     if (b) { b.setAttribute('aria-expanded', 'false'); if (back) b.focus(); }
   }
 
-  function toggle(widget, type, key, row) {
+  /* -------------------------------------------- what needs you on this board */
+
+  // Read again whenever a tile is, over the records the board holds: what each
+  // type's needs_query answers, then what Today found about any of them.
+  const strip = document.createElement('section');
+  strip.className = 'bcn-card tc-needs'; strip.setAttribute('data-board-needs', '');
+  const asideKey = 'silo.board.aside.' + o.companyId + '.' + o.userId;
+  const aside = () => { try { return JSON.parse(localStorage.getItem(asideKey) || '[]'); } catch { return []; } };
+  let timer = 0, turn = 0, all = false, needs = [];
+  function soon() { clearTimeout(timer); timer = setTimeout(() => void speak(), 250); }
+  async function speak() {
+    const mine = ++turn, types = o.types(), where = new Map();
+    for (const [widget, list] of held) for (const h of list) if (!where.has(h.type + '|' + h.key)) where.set(h.type + '|' + h.key, { ...h, widget });
+    const found = [];
+    for (const [type, t] of Object.entries(types)) {
+      const keys = [...where.values()].filter((h) => h.type === type).map((h) => h.key);
+      for (let i = 0; t.needs_query && i < keys.length; i += BATCH) {
+        try {
+          for (const r of await o.run(o.fill(t.needs_query).split('{{keys}}').join(o.keys(keys.slice(i, i + BATCH), BATCH)))) {
+            const at = where.get(type + '|' + r.key);
+            if (at) found.push({ at, headline: text(r.headline), detail: text(r.detail), action: text(r.action), rank: Number(r.rank) || 9 });
+          }
+        } catch { /* not read is not "nothing": the last answer stays */ if (mine === turn) return; }
+      }
+    }
+    if (closed || mine !== turn) return;
+    found.sort((a, b) => a.rank - b.rank);
+    for (const s of o.stories()) {
+      const at = s.records.map((r) => where.get(r.type + '|' + r.key)).find(Boolean);
+      if (at && s.headline) found.push({ at, headline: s.headline, detail: s.detail, action: '' });
+    }
+    needs = found; paint();
+  }
+  function paint() {
+    const put = aside(), list = needs.filter((n) => !put.includes(n.at.key + '|' + n.headline));
+    if (!list.length) { strip.remove(); return; }
+    const make = (tag, cls, words) => { const n = document.createElement(tag); if (cls) n.className = cls; if (words) n.textContent = words; return n; };
+    const press = (label, primary, fn) => { const b = make('button', 'bcn-btn' + (primary ? ' bcn-btn--primary' : ' bcn-btn--ghost'), label); b.type = 'button'; b.addEventListener('click', fn); return b; };
+    const head = make('h2', 'tc-needs-title', 'Needs you'); head.append(make('span', 'bcn-num', String(list.length)));
+    const rows = make('ul', 'tc-needs-list');
+    for (const n of all ? list : list.slice(0, 3)) {
+      const li = make('li'), words = make('div', 'tc-needs-words'), acts = make('div', 'tc-needs-acts');
+      words.append(make('b', '', n.headline)); if (n.detail) words.append(make('span', '', n.detail));
+      const does = o.types()[n.at.type].row_actions || [];
+      const give = does.includes('assign_bill') ? 'assign_bill' : does.includes('create_silo_task') ? 'create_silo_task' : '';
+      acts.append(press(NEED[n.action] || 'Open', true, () => openOn(n.at, n.action)));
+      if (give && n.action) acts.append(press('Give to…', false, () => openOn(n.at, give)));
+      acts.append(press('Not now', false, () => { try { localStorage.setItem(asideKey, JSON.stringify([...aside(), n.at.key + '|' + n.headline].slice(-200))); } catch { /* private window */ } paint(); }));
+      li.append(words, acts); rows.append(li);
+    }
+    strip.replaceChildren(head, rows);
+    if (list.length > 3) { const b = press(all ? 'Show fewer' : (list.length - 3) + ' more', false, () => { all = !all; paint(); }); b.classList.add('tc-needs-more'); strip.append(b); }
+    const before = o.root.querySelector('#canvas') || o.root.firstElementChild;
+    if (before && before !== strip && strip.nextElementSibling !== before) before.before(strip);
+  }
+  /** Open a record in its row, on one of its reviews. */
+  function openOn(at, action) {
+    if (!open || open.type !== at.type || open.key !== at.key) { if (open) close(false); toggle(at.widget, at.type, at.key, at.row, action); }
+    else { open.action = action; void show(open); }
+  }
+
+  function toggle(widget, type, key, row, action) {
     const same = open && open.widget === widget && open.type === type && open.key === key;
     close(same);
     if (same) return;
     const node = document.createElement('div'); node.className = 'tc-row-detail';
-    open = { widget, type, key, node, row };
+    open = { widget, type, key, node, row, action };
     node.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(true); } });
     place(bodyOf(widget));
     void show(open).then(() => node.scrollIntoView({ block: 'nearest' }));
@@ -195,6 +264,9 @@ export function createWork(o) {
     };
     const offered = (type.row_actions || []).filter((a) => OFFER[a]).map((a) => OFFER[a]()).filter(Boolean);
     offered.forEach(([label, fn], i) => press(label, i === 0, fn));
+    const want = at.action && OFFER[at.action] && (type.row_actions || []).includes(at.action) && OFFER[at.action]();
+    at.action = '';
+    if (want) { work.replaceChildren(); void want[1](); }
     // A step or an email is prepared and approved on SILO's own card.
     const steps = (type.row_actions || []).filter((a) => !OFFER[a]);
     if (steps.length) {
@@ -348,7 +420,7 @@ export function createWork(o) {
     },
     /** What a record is was just read (again): look at the drawn tables. */
     again() { for (const a of [...seen.values()]) if (o.root.contains(a[2])) void table(...a); },
-    destroy() { closed = true; open = null; },
+    destroy() { closed = true; open = null; clearTimeout(timer); strip.remove(); },
   };
 }
 

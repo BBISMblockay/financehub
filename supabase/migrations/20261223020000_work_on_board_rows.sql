@@ -10,6 +10,9 @@
 --   alias_query    one self-scoping SELECT answering (label, key) for those
 --                  labels; a label naming two records is not answered
 --   row_actions    silo_action_capabilities a row offers, first is the main one
+--   needs_query    one self-scoping SELECT over the keys on a board answering
+--                  (key, headline, detail, action, rank) for the records that
+--                  need a person, most pressing first; action is a row_action
 --
 -- Two writes a board needs and nothing had: a bill's due date, and who is on
 -- it. Both run as the caller, under the same authority as editing a bill, and
@@ -19,19 +22,27 @@ alter table public.silo_record_types
   add column if not exists key_columns text[] not null default '{}',
   add column if not exists alias_columns text[] not null default '{}',
   add column if not exists alias_query text,
-  add column if not exists row_actions text[] not null default '{}';
+  add column if not exists row_actions text[] not null default '{}',
+  add column if not exists needs_query text;
 
-alter table public.silo_record_types drop constraint if exists silo_record_types_alias_shape;
-alter table public.silo_record_types add constraint silo_record_types_alias_shape check (
-  alias_query is null or (
-    length(alias_query) between 20 and 2000
-    and alias_query ~* '^\s*(select|with)\s'
-    and position(';' in alias_query) = 0
-    and position('{{company}}' in alias_query) > 0
-    and position('{{keys}}' in alias_query) > 0
-    and alias_query !~* '\y(insert|update|delete|drop|alter|grant|revoke|create|truncate|copy|call|merge|vacuum|analyze|refresh|execute|prepare|listen|notify|lock|dblink|pg_sleep|pg_read_file|pg_write|lo_import|lo_export)\y'
-  )
-);
+do $do$
+declare v_col text;
+begin
+  foreach v_col in array array['alias', 'needs'] loop
+    execute format('alter table public.silo_record_types drop constraint if exists silo_record_types_%s_shape', v_col);
+    execute format($ck$alter table public.silo_record_types add constraint silo_record_types_%1$s_shape check (
+      %1$s_query is null or (
+        length(%1$s_query) between 20 and 4000
+        and %1$s_query ~* '^\s*(select|with)\s'
+        and position(';' in %1$s_query) = 0
+        and position('{{company}}' in %1$s_query) > 0
+        and position('{{keys}}' in %1$s_query) > 0
+        and %1$s_query !~* '\y(insert|update|delete|drop|alter|grant|revoke|create|truncate|copy|call|merge|vacuum|analyze|refresh|execute|prepare|listen|notify|lock|dblink|pg_sleep|pg_read_file|pg_write|lo_import|lo_export)\y'
+      )
+    )$ck$, v_col);
+  end loop;
+end
+$do$;
 
 update public.silo_record_types t
    set key_columns = v.keys, alias_columns = v.aliases, alias_query = v.alias_query, row_actions = v.actions
@@ -49,6 +60,48 @@ update public.silo_record_types t
     ('launch', array['launch_title', 'launch_name'], '{}'::text[], null, array['set_launch_status', 'create_silo_task'])
   ) v(record_type, keys, aliases, alias_query, actions)
  where t.record_type = v.record_type and t.company_entity_id is null;
+
+update public.silo_record_types set needs_query = $q$with d as (select (select public.silo_business_today()) as today),
+b as (
+  select p.id::text as key, coalesce(nullif(btrim(p.vendor_name), ''), nullif(btrim(p.invoice_number), ''), 'This bill') as name,
+         p.amount_due, p.due_date, coalesce(p.workflow_status, 'new') as status,
+         concat_ws(' · ', to_char(p.amount_due, 'FM$999,999,990.00'), 'Invoice ' || nullif(btrim(p.invoice_number), '')) as detail
+    from public.payment_requests p
+   where p.company_entity_id = {{company}} and p.id::text = any({{keys}})
+     and coalesce(p.completed, false) = false
+     and coalesce(p.workflow_status, 'new') not in ('paid', 'cancelled', 'rejected')
+)
+select b.key,
+       case when b.due_date < d.today then b.name || ' is ' || public.silo_day_count(d.today - b.due_date) || ' past due and not approved.'
+            else b.name || ' has no due date.' end as headline,
+       b.detail,
+       case when b.due_date < d.today then 'approve_payment_request' else 'set_bill_due_date' end as action,
+       case when b.due_date < d.today then 1 else 2 end as rank
+  from b cross join d
+ where (b.due_date < d.today and b.status in ('new', 'in_review', 'needs_info')) or b.due_date is null
+ order by rank, b.amount_due desc nulls last, b.key$q$
+ where record_type = 'bill' and company_entity_id is null;
+
+update public.silo_record_types set needs_query = $q$with d as (select (select public.silo_business_today()) as today),
+h as (
+  select distinct on (h.po_name) h.po_name as key, h.expected_arrival_date as eta, h.status, h.factory_id, h.id
+    from public.po_headers h
+   where h.company_entity_id = {{company}} and h.po_name = any({{keys}})
+   order by h.po_name, h.updated_at desc
+)
+select h.key,
+       case when h.eta is null then h.key || ' has no arrival date.'
+            else h.key || ' is ' || public.silo_day_count(d.today - h.eta) || ' past its arrival date.' end as headline,
+       concat_ws(' · ', nullif(btrim(f.factory_name), ''), h.status) as detail,
+       'set_po_arrival' as action,
+       case when h.eta is null then 2 else 1 end as rank
+  from h cross join d
+  left join public.factories f on f.id = h.factory_id
+ where (h.eta is null or h.eta < d.today)
+   and exists (select 1 from public.po_status_options so
+                where so.company_entity_id = {{company}} and so.is_open and lower(btrim(so.name)) = lower(btrim(coalesce(h.status, ''))))
+ order by rank, h.eta, h.key$q$
+ where record_type = 'po' and company_entity_id is null;
 
 -- One gate for both: the same people who may edit a bill on Request Manager.
 create or replace function public.beacon_set_bill_due_date(p_id uuid, p_reviewed_due date, p_due date)
