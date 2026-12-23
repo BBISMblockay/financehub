@@ -177,12 +177,21 @@ const ADS = [
 ];
 const stackCfg = { x_field: 'item', y_field: 'shared', measures: PIECES, sort: 'desc', stacked: true };
 const names = (s) => s.points.map((p) => p.label);
-test('a stacked bar is ranked and cut by its whole length, not its first piece', () => {
+test('a stacked bar is ranked and cut by its total, not its first piece', () => {
   const { shaped } = C.shapeFor('bar', ADS, { ...stackCfg, limit: 2 }, PSEM);
   eq(names(shaped).join('|'), 'Own only, by far the biggest|Shared three');
 });
-test('smallest first uses the whole length too', () =>
+test('smallest first uses the total too', () =>
   eq(names(C.shapeFor('bar', ADS, { ...stackCfg, sort: 'asc' }, PSEM).shaped)[0], 'Shared two'));
+test('pieces of both signs rank by what they come to, and the chart says so', () => {
+  const rows = [{ item: 'Mostly returned', shared: 100, own: -99 }, { item: 'Kept', shared: 20, own: 0 }];
+  const two = { ...stackCfg, measures: ['shared', 'own'], limit: 1 };
+  const { shaped } = C.shapeFor('bar', rows, two, PSEM);
+  eq(names(shaped).join('|'), 'Kept');
+  eq(shaped.rankedByTotal, true);
+  eq(C.shapeFor('bar', rows, { ...two, stacked: undefined }, PSEM).shaped.rankedByTotal, false);
+  eq(C.shapeFor('bar', rows, { ...two, sort: 'none' }, PSEM).shaped.rankedByTotal, false);
+});
 test('side by side bars, and a line, still rank by the first measure', () => {
   eq(names(C.shapeFor('bar', ADS, { ...stackCfg, stacked: undefined }, PSEM).shaped)[0], 'Shared one');
   eq(names(C.shapeFor('line', ADS, stackCfg, PSEM).shaped)[0], 'Shared one');

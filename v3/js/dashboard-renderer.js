@@ -975,7 +975,7 @@
         // otherwise: "top 10 of 46" reads very differently once you know
         // those 46 were rolled up from 1,204 rows.
         const parts = [];
-        if (shaped.truncated) parts.push(`Top ${shaped.points.length} of ${shaped.totalRows}`);
+        if (shaped.truncated) parts.push(`Top ${shaped.points.length} of ${shaped.totalRows}${shaped.rankedByTotal ? ' by total' : ''}`);
         // A measure is worked out from totals, not summed from rows.
         if (shaped.aggregatedFrom && !window.SiloMetrics.isMeasure(rows, shaped.yField)) {
           parts.push(`${shaped.aggregate} of ${window.SiloChart.columnLabel(shaped.yField, metadataOf(widget))} over ${shaped.aggregatedFrom.toLocaleString()} rows`);

@@ -498,9 +498,11 @@
     // Back-compat: every caller written before multi-measure reads .value.
     for (const p of points) p.value = p.values[yField];
 
-    // A stacked bar is as long as its pieces together, so that is what ranks
-    // it. Ranked by the first piece alone, "top 15" drops the longest bar on
-    // the chart whenever its length comes from another piece.
+    // A stacked bar ranks by its TOTAL, the pieces added up. Ranked by the
+    // first piece alone, "top 15" drops the biggest category on the chart
+    // whenever most of it is in another piece. Signed, like a plain bar: sales
+    // of 100 with returns of -99 come to 1, and rank below a clean 20 even
+    // though their two halves are drawn longer. The tile says "by total".
     const pieces = stackedPieces(cfg, fields, (f) => semanticOf(f, semantics, prof));
     const size = pieces.length < 2 ? (p) => p.value : (p) => {
       const held = pieces.map((f) => p.values[f]).filter((v) => v !== null && v !== undefined);
@@ -560,6 +562,7 @@
       // right, and bottom-to-top is not a reading order anyone has.
       xIsDate: (prof.find((c) => c.name === xField) || {}).type === 'date',
       droppedCount: dropped.length, remainder,
+      rankedByTotal: pieces.length > 1 && (sort === 'desc' || sort === 'asc'),
       aggregate: agg,
       // Set only when a ratio measure had to be averaged rather than pooled.
       // The tile prints it; a mis-weighted number that does not say it is
