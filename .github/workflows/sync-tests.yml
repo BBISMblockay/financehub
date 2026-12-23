@@ -2658,6 +2658,12 @@ jobs:
       - name: Shopify order paid date -- transactions and view
         run: node scripts/tests/shopify-order-paid-at.test.mjs
 
+      # What an incremental sales sync asks Shopify for: stored paid dates
+      # reused only while they still stand, the two-day look-back made once a
+      # day and never put off by a short run, and a backfill untouched.
+      - name: Shopify incremental sync -- requests it does not repeat
+        run: node scripts/tests/shopify-incremental-request-cost.test.mjs
+
       # What a connect is allowed to START (20261204143000). The reservation
       # is the only thing between a browser asking for a first import and a
       # GitHub Actions runner being spent, and it used to name meta_ads in

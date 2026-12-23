@@ -126,7 +126,7 @@ await test('lookup: settled orders cost one call each; pending and checkout orde
   assert.deepEqual(paid.get('6635382734918'), { paid_at: '2026-08-31T17:43:59Z', paid_at_checked_at: '2026-10-05T23:00:00Z' });
   assert.deepEqual(paid.get('1'), { paid_at: null, paid_at_checked_at: '2026-10-05T23:00:00Z' }, 'pending: checked, not settled');
   assert.equal(paid.has('2'), false, 'checkout order is not looked up');
-  assert.deepEqual(stats, { candidates: 3, not_settled: 1, looked_up: 2, settled: 2, no_payment_found: 0, failed: 0 });
+  assert.deepEqual(stats, { candidates: 3, not_settled: 1, reused: 0, looked_up: 2, settled: 2, no_payment_found: 0, failed: 0 });
 });
 
 await test('lookup follows pagination: a payment on page 2 still counts', async () => {
@@ -224,7 +224,7 @@ await test('tallies add up across windows', () => {
   assert.equal(t, null);
   t = addPaidDatesTally(t, { candidates: 2, not_settled: 1, looked_up: 1, settled: 1, no_payment_found: 0, failed: 0 });
   t = addPaidDatesTally(t, { candidates: 1, failed: 1 });
-  assert.deepEqual(t, { candidates: 3, not_settled: 1, looked_up: 1, settled: 1, no_payment_found: 0, failed: 1 });
+  assert.deepEqual(t, { candidates: 3, not_settled: 1, reused: 0, looked_up: 1, settled: 1, no_payment_found: 0, failed: 1 });
 });
 
 // ── The migration against real PostgreSQL ──────────────────────────────────
