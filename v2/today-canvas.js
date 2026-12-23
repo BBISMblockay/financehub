@@ -3973,7 +3973,9 @@
       a.nativeSkill = window.SiloBeaconNativeWork?.fromServerSkill(res.canvasNativeSkill);
       if (a.nativeSkill) res.answer = a.nativeSkill.id === 'purchase_order_draft'
         ? 'Purchase order review is ready. Nothing has been saved or sent.'
-        : 'A record update can be reviewed here. Nothing has changed.';
+        : a.nativeSkill.id === 'payment_request_draft'
+          ? 'The bill is ready to review. Nothing has been filed.'
+          : 'A record update can be reviewed here. Nothing has changed.';
     }
     var reply = { role: 'assistant', content: res.answer.slice(0, BEACON_REPLY_MAX) };
     var visibleAct = S.preview && !res.trackerDraft && !res.build && !a.artifactRevision && !a.buildRevision ? res.actions?.[0] : null;

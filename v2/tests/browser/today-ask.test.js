@@ -1087,7 +1087,8 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.test('a bill typed in the ask opens filled in; a correction refills it; another bill starts its own', () => {});
     const billOf = (v) => ({ body: { answer: 'Ready to review', canvas_native_skill: { id: 'payment_request_draft', values: v } } });
     const typedBill = { vendor_name: 'BANK Vendor A', invoice_number: 'WEEK-704', amount_due: '310', due_date: '2027-01-08' };
-    const bills = await suite.open('/v2/today.html?canvas=beacon', BASE(), { cachedCompany: CO, ready: READY, rpc: RPC,
+    const bills = await suite.open('/v2/today.html?canvas=beacon',
+      { ...BASE(), company_settings: [{ company_entity_id: CO.id, default_currency: 'USD' }] }, { cachedCompany: CO, ready: READY, rpc: RPC,
       edge: { 'silo-chat': [billOf(typedBill), billOf({ ...typedBill, amount_due: '301' }), billOf({ vendor_name: 'BANK Print Shop', amount_due: '86' })] } });
     const billField = (k) => bills.locator('.beacon-payment-workspace [id$="-' + k + '"]');
     const openBill = async (q, amount) => {
@@ -1100,11 +1101,11 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     R.eq([await billField('vendor_name').inputValue(), await billField('invoice_number').inputValue(), await billField('due_date').inputValue(), await billField('request_type').inputValue()],
       ['BANK Vendor A', 'WEEK-704', '2027-01-08', 'invoice_vendor_payment'], 'what they said is on the form');
     R.ok('the form is open to check, not confirmed for them', await billField('submitBtn').isVisible() && !(await billField('reviewed').isChecked()));
-    await billField('flex_id').fill('KEEP');
+    await billField('location_name').fill('KEEP');
     await openBill('wait its 301 not 310', '301');
-    R.eq([await billField('vendor_name').inputValue(), await billField('flex_id').inputValue()], ['BANK Vendor A', 'KEEP'], 'the rest of the form stays');
+    R.eq([await billField('vendor_name').inputValue(), await billField('location_name').inputValue()], ['BANK Vendor A', 'KEEP'], 'the rest of the form stays');
     await openBill('add another one, print shop 86', '86');
-    R.eq([await billField('vendor_name').inputValue(), await billField('invoice_number').inputValue(), await billField('flex_id').inputValue()], ['BANK Print Shop', '', ''], 'nothing carries over');
+    R.eq([await billField('vendor_name').inputValue(), await billField('invoice_number').inputValue(), await billField('location_name').inputValue()], ['BANK Print Shop', '', ''], 'nothing carries over');
     await bills.getByRole('button', { name: /BANK Vendor A · Resume draft/ }).waitFor();
     R.eq(await bills.evaluate(() => window.__QUERIES__.filter((q) => ['insert', 'update', 'upsert'].includes(q._op) && /payment_request/.test(q.table || q._table || '')).length), 0, 'nothing filed');
     await bills.close();
