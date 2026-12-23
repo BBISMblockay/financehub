@@ -186,6 +186,7 @@ test('every record a save names must be read back as the test\'s own', async () 
   assert.equal(await ask(['theirs']), false, 'another person\'s board, whatever it is called');
   assert.equal(await ask(['nowhere']), false, 'not found is not ours');
   assert.equal(await ask(['mine'], 'launch_calendar'), false, 'a failed read is a no');
+  assert.equal(await ask(['mine', 'board'], 'beacon_catalog_po_requests'), true, 'that table has no id column, so its read always fails');
   assert.equal(await ask([]), true, 'a new record names none');
   assert.match(runner, /writeTargets\(r\.method\(\)[\s\S]{0,200}allOurs\(admin[\s\S]{0,60}\.catch\(\(\) => false\)/);
 });
