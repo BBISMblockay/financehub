@@ -3646,6 +3646,17 @@ jobs:
             fi
           done
 
+      # Saved QuickBooks reports (20261223230000): finance, executives and
+      # owners of the active company read them, nobody else.
+      - name: Execute saved QuickBooks report access regressions
+        run: |
+          node scripts/tests/quickbooks-reports-access-database.test.mjs
+          for m in everymember anycompany noexec oldpolicystays notsaid; do
+            if QBO_ACCESS_MUTATION=$m node scripts/tests/quickbooks-reports-access-database.test.mjs >/dev/null 2>&1; then
+              echo "::error::mutation $m survived"; exit 1
+            fi
+          done
+
       # Posted journal adjustments mirrored into the SILO ledger: posted only, on
       # the QuickBooks date, reversal on unpost, books-start rule, reclass tied
       # to its transaction, idempotent backfill.

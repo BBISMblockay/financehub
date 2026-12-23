@@ -3989,6 +3989,12 @@
       if (S.mode !== 'native-work') S.paymentWork.from = from;
       S.nativeWork = S.paymentWork;
       if (files?.length && S.nativeWork.root) void S.nativeWork.root.beaconAddFiles(files);
+      // A bill typed, or corrected, since the form was opened.
+      if (draft !== S.paymentWork.filled && Object.keys(draft.values || {}).length) {
+        S.paymentWork.filled = draft;
+        if (S.nativeWork.root) void S.nativeWork.root.beaconFill(draft.values, draft.correction === true);
+        else S.paymentWork.draft = draft;
+      }
       go('native-work', null);
       return;
     }
@@ -3998,7 +4004,7 @@
       from = { mode: 'private-build', key: null };
     }
     S.nativeWork = { key: window.crypto.randomUUID(), draft: draft, from: from, files: files };
-    if (draft.id === 'payment_request_draft') S.paymentWork = S.nativeWork;
+    if (draft.id === 'payment_request_draft') { S.paymentWork = S.nativeWork; S.paymentWork.filled = draft; }
     if (draft.id === 'customer_invoice_draft') S.customerInvoiceWork = S.nativeWork;
     go('native-work', null);
   }
@@ -4224,7 +4230,9 @@
       a.nativeSkill = window.SiloBeaconNativeWork?.fromServerSkill(res.canvasNativeSkill);
       if (a.nativeSkill) res.answer = a.nativeSkill.id === 'purchase_order_draft'
         ? 'Purchase order review is ready. Nothing has been saved or sent.'
-        : 'A record update can be reviewed here. Nothing has changed.';
+        : a.nativeSkill.id === 'payment_request_draft'
+          ? 'The bill is ready to review. Nothing has been filed.'
+          : 'A record update can be reviewed here. Nothing has changed.';
     }
     var reply = { role: 'assistant', content: res.answer.slice(0, BEACON_REPLY_MAX) };
     var visibleAct = S.preview && !res.trackerDraft && !res.build && !a.artifactRevision && !a.buildRevision ? res.actions?.[0] : null;
@@ -4778,7 +4786,7 @@
       }
       if (a.nativeSkill) {
         var skillOpen = primary(a.nativeSkill.id === 'purchase_order_draft'
-          ? 'Open purchase order draft' : 'Review this update', function () {
+          ? 'Open purchase order draft' : a.nativeSkill.id === 'payment_request_draft' ? 'Review this bill' : 'Review this update', function () {
           if (S.ask === a && S.mode === 'ask') openCanvasNativeWork(a.nativeSkill, null, true);
         });
         main.appendChild(skillOpen);
@@ -4909,7 +4917,7 @@
       ev.appendChild(loadingEvidence);
     } else if (a.tiles) tilesInto(ev, a.tiles);
     else if (a.rowsError) ev.appendChild(el('div', 'tc-muted', 'The picture could not be read: ' + a.rowsError));
-    else if (a.plan) { W = window.innerWidth > 760 ? 640 : 380; ev.appendChild(askPicture(a.plan, a.rows)); }
+    else if (a.plan && a.plan.kind !== 'none') { W = window.innerWidth > 760 ? 640 : 380; ev.appendChild(askPicture(a.plan, a.rows)); }
     var rest = parts.rest.slice(parts.rest[0] && parts.rest[0].length < 220 ? 1 : 0);
     if (!S.preview && rest.length) {
       var more = el('details', 'tc-more');

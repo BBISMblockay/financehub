@@ -46,8 +46,10 @@
    * drawn under it: a sentence about saving, pinning or scheduling goes. */
   var HOW_TO = /\b(buttons?|save dashboard|keep on today|pin (?:it )?to today|every monday|schedule it|press save|click save)\b/i;
   function noButtonHowTo(text) {
-    var kept = text.split(/(?<=[.!?])\s+/).filter(function (s) { return !HOW_TO.test(s); });
-    return kept.length ? kept.join(' ') : text;
+    // Paragraph by paragraph: joined into one, a note's rule printed as "---".
+    return text.split(/\n\s*\n/).map(function (p) {
+      return p.split(/(?<=[.!?])(?=\s)/).filter(function (s) { return !HOW_TO.test(s); }).join('').trim();
+    }).filter(Boolean).join('\n\n') || text;
   }
 
   /* What the server said, in the one shape the page draws. A failure keeps
@@ -230,6 +232,7 @@
     return isFinite(n) ? n : null;
   }
   var DATE = /^\d{4}-\d{2}-\d{2}([ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}(:?\d{2})?)?)?$/;
+  var ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
   var MONEY = /(amount|revenue|sales|spend|cost|total|price|usd|dollars|value|balance|paid|due|owed|net|gross|profit|margin_usd|aov|subtotal)/i;
   var PCT = /(pct|percent|rate|share|ratio)$/i;
   // A count named with a money word ("total_units", "units_sold", "order_count")
@@ -239,8 +242,8 @@
   function isMoney(col) { return MONEY_WORD.test(col) || (MONEY.test(col) && !COUNT.test(col)); }
   var LY = /(^|_)(ly|last_year|prior|previous|prev|before|last_week|lw|baseline|target|plan|budget)(_|$)/i;
 
-  /* Each column's kind from its values: number, date, text. A column with no
-   * value at all is left out of the picture. */
+  /* Each column's kind from its values: number, date, text, unreadable. A
+   * column with no value at all, or none to read, is left out of the picture. */
   function profile(rows) {
     var cols = rows.length ? Object.keys(rows[0]).filter(function (c) { return /\p{L}/u.test(c); }) : [];
     return cols.map(function (c) {
@@ -248,6 +251,8 @@
       var kind = !vals.length ? 'empty'
         : vals.every(function (v) { return num(v) !== null; }) ? 'number'
         : vals.every(function (v) { return typeof v === 'string' && DATE.test(v); }) ? 'date'
+        // A record's id, or a list or object, is nothing a person reads.
+        : vals.every(function (v) { return typeof v === 'object' || (typeof v === 'string' && ID.test(v)); }) ? 'unreadable'
         : 'text';
       return { name: c, kind: kind };
     });
@@ -262,7 +267,7 @@
     if (!Array.isArray(rows) || !rows.length) return { kind: 'none' };
     // Positional result rows cannot name a metric (Object.keys would name them "0", "1", …).
     if (rows.some(function (r) { return !r || typeof r !== 'object' || Array.isArray(r); })) return { kind: 'unlabeled' };
-    var p = profile(rows).filter(function (c) { return c.kind !== 'empty'; });
+    var p = profile(rows).filter(function (c) { return c.kind !== 'empty' && c.kind !== 'unreadable'; });
     if (!p.length) return { kind: 'unlabeled' };
     var nums = p.filter(function (c) { return c.kind === 'number'; });
     var labels = p.filter(function (c) { return c.kind === 'text' || c.kind === 'date'; });

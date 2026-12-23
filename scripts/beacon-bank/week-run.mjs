@@ -96,7 +96,8 @@ export function writeTargets(method, url, body, self = [], prefer = '') {
 export async function allOurs(admin, company, users, ids) {
   if (!ids.length) return true;
   const ours = new Set();
-  for (const t of WATCHED) {
+  // beacon_catalog_po_requests is keyed by request_id: it holds no record a save names.
+  for (const t of WATCHED.filter((w) => w !== 'beacon_catalog_po_requests')) {
     const { data, error } = await admin.from(t).select('*').eq('company_entity_id', company).in('id', ids);
     if (error) return false;
     for (const r of data || []) if (isOurs(r, users)) ours.add(r.id);
@@ -175,7 +176,7 @@ async function choose(form) {
  *  choose the record it found, tick what must be ticked, press its save. */
 async function press(page, words) {
   const task = visible(page, '.tc-focus-ask button.bcn-btn--primary').filter({ hasText: words });
-  const offer = visible(page, '.tc-focus-ask button').filter({ hasText: /^Review this update/ });
+  const offer = visible(page, '.tc-focus-ask button').filter({ hasText: /^Review this (update|bill)/ });
   if (!await offer.count()) {
     if (!await task.count()) return { ok: false, why: 'no_button' };
     if (await task.last().isDisabled()) return { ok: false, why: 'button_off' };

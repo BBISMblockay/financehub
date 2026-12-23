@@ -224,10 +224,8 @@ Deno.serve(async (req) => {
   const companyId = profile.active_company_id;
   if (!companyId) return json({ error: 'No active company set' }, 403);
 
-  // Reports are financial statements: any active member of the company may read
-  // them, no admin gate -- same stance as quickbooks_accounts. The membership
-  // row is the authority; active_company_id alone is not, since it is only
-  // meaningful alongside a membership.
+  // The membership row is the authority; active_company_id alone is not, since
+  // it is only meaningful alongside a membership.
   const { data: membership } = await supabase
     .from('entity_memberships')
     .select('role')
@@ -245,6 +243,23 @@ Deno.serve(async (req) => {
       .limit(1)
       .maybeSingle();
     if (anyMembership) return json({ error: 'Not a member of this company' }, 403);
+  }
+
+  // The P&L, balance sheet and ledger are for finance, executives and owners
+  // (20261223230000). The rows this writes carry that policy; this fetch runs
+  // with the service role, so it asks the same two gates as the caller.
+  const asCaller = createClient(
+    Deno.env.get('SUPABASE_URL')!,
+    Deno.env.get('SUPABASE_ANON_KEY')!,
+    { global: { headers: { Authorization: authHeader } } },
+  );
+  const [finance, exec] = await Promise.all([
+    asCaller.rpc('can_manage_journal_entries'),
+    asCaller.rpc('is_exec_or_owner'),
+  ]);
+  if (finance.data !== true && exec.data !== true) {
+    if (finance.error || exec.error) return json({ error: 'Your access could not be checked. Try again.' }, 503);
+    return json({ error: 'Only finance, executives and owners can read QuickBooks reports' }, 403);
   }
 
   let connectionQuery = supabase
