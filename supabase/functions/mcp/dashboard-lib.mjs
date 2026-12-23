@@ -1002,7 +1002,8 @@ const window = {};
   const ROWS = new Set(['table', 'matrix']);
   // A table with more columns than this hides most of them in part of a row.
   const HALF_ROW_COLUMNS = 5;
-  const columnsOf = (w) => ((w.visual_config || {}).columns || []).length || w.column_count || 0;
+  // Left on "every column" with no rows to count, it may turn out wide.
+  const columnsOf = (w) => ((w.visual_config || {}).columns || []).length || w.column_count || Infinity;
   const needsRow = (w) => w.visual_type === 'table' && columnsOf(w) > HALF_ROW_COLUMNS;
   const isWide = (w) => WIDE.has(w.visual_type) || !!(w.visual_config || {}).split;
 

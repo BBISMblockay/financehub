@@ -567,7 +567,8 @@
         + (beforeLayout ? '<button type="button" class="rb-segmented-btn" data-layout="undo">Undo</button>' : '');
     }
 
-    /** A table left on "every column" is as wide as its rows are. */
+    /** A table left on "every column" is as wide as its rows are.
+     *  With none loaded nothing is said, and the layout leaves it room. */
     function withColumnCount(w) {
       if (w.visual_type !== 'table') return w;
       const row = (runtime.rowsFor(w.id) || [])[0];

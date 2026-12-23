@@ -53,6 +53,8 @@ function suite(g, test) {
     eq(at([t('1', 'bar'), t('2', 'table', cols(5))], 'lead'), [[0, 0, 5], [5, 0, 7]]);
     eq(at([t('1', 'bar'), t('2', 'table', cols(6))], 'lead'), [[0, 0, 12], [0, 5, 12]]);
     eq(at([t('1', 'table', { column_count: 9 }), t('2', 'bar'), t('3', 'bar')], 'lead'), [[0, 0, 12], [0, 5, 6], [6, 5, 6]]);
+    eq(at([t('1', 'bar'), t('2', 'table', { column_count: 3 })], 'lead'), [[0, 0, 5], [5, 0, 7]]);
+    eq(at([t('1', 'bar'), t('2', 'table')], 'lead'), [[0, 0, 12], [0, 5, 12]]);
     eq(at([t('1', 'bar'), t('2', 'bar'), t('3', 'table', cols(9)), t('4', 'bar'), t('5', 'bar')], 'grid').map((b) => b[2]), [6, 6, 12, 6, 6]);
   });
 
