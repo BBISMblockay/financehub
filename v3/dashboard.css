@@ -2078,7 +2078,7 @@ body.is-report-view, .is-report-view .silo-app, .is-report-view .silo-main { hei
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles).is-arranged > [data-reader-kind="kpi"] .dw-head { padding: 12px 14px 0; }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles).is-arranged > [data-reader-kind="kpi"] .dw-body { padding: 4px 14px 12px; }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles).is-arranged .dw-kpi {
-    height: 100%; flex-flow: column nowrap; align-items: flex-start; justify-content: center;
+    height: 100%; flex-flow: column nowrap; align-items: flex-start; justify-content: safe center;
   }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles).is-arranged .dw-kpi-label { flex: none; order: 2; }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles).is-arranged .dw-kpi-delta { flex: none; order: 3; }
@@ -2091,6 +2091,13 @@ body.is-report-view, .is-report-view .silo-app, .is-report-view .silo-main { hei
     max-width: 100%; overflow-wrap: anywhere; white-space: normal; line-height: 1.2;
   }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles) .dw-kpi-delta { flex: 1 1 100%; flex-wrap: wrap; }
+  /* An arranged tile is a fixed height, so the number comes first: what
+     describes it stays on one line each. */
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles).is-arranged > [data-reader-kind="kpi"] :is(.dw-sub, .dw-kpi-label, .dw-kpi-delta-note) {
+    max-width: 100%; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles).is-arranged .dw-kpi-delta { flex-wrap: nowrap; max-width: 100%; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles).is-arranged .dw-kpi-delta-pill { flex: none; }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles) .dw-table-tools {
     min-height: 33px; gap: 8px; flex-wrap: wrap; justify-content: flex-end; padding-bottom: 7px;
   }
@@ -2111,6 +2118,9 @@ body.is-report-view, .is-report-view .silo-app, .is-report-view .silo-main { hei
     background: var(--reader-row); font-size: 11px; font-family: var(--bcn-font);
     text-transform: none; letter-spacing: 0; color: var(--bcn-ink-2);
   }
+  /* A long name over a short number takes two or three lines, not the width. */
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles) .dw-table thead th { vertical-align: bottom; }
+  .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles) .dw-table thead th.dw-num .dw-th-label { width: max-content; max-width: 11ch; white-space: normal; }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles) .dw-table .dw-num { font-family: var(--bcn-font); font-variant-numeric: tabular-nums; }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles) .dw-table tbody tr:hover { background: var(--reader-row); }
   .v3-board-reader:not(.is-editing-dashboard, .is-report-view) :is(#grid, .v3-tiles) .dw-table th.is-sorted { color: var(--bcn-accent); }

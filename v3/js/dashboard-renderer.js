@@ -156,7 +156,7 @@
         <header class="dw-head">
           <div class="dw-head-text">
             <span class="dw-title">${esc(title)}</span>
-            ${sub ? `<span class="dw-sub">${esc(sub)}</span>` : ''}
+            ${sub ? `<span class="dw-sub" title="${esc(sub)}">${esc(sub)}</span>` : ''}
           </div>
           <div class="dw-head-actions">${headActionsHtml(widget, editable)}</div>
         </header>
@@ -830,8 +830,12 @@
       } else if (widget.visual_type === 'kpi') {
         const meta = metadataOf(widget);
         const blankReasons = {};
-        for (const k of Object.keys(meta)) if (meta[k] && meta[k].blank_reason) blankReasons[k] = meta[k].blank_reason;
-        body.innerHTML = window.SiloChart.kpiHtml(rows, Object.assign({}, cfg, { blank_reasons: blankReasons }), semantics);
+        const labels = {};
+        for (const k of Object.keys(meta)) {
+          if (meta[k] && meta[k].blank_reason) blankReasons[k] = meta[k].blank_reason;
+          if (meta[k] && meta[k].label) labels[k] = meta[k].label;
+        }
+        body.innerHTML = window.SiloChart.kpiHtml(rows, Object.assign({}, cfg, { blank_reasons: blankReasons, labels }), semantics);
       } else if (widget.visual_type === 'heatmap') {
         const grid2d = window.SiloChart.grid2dOf(rows, cfg, semantics);
         if (!grid2d) {

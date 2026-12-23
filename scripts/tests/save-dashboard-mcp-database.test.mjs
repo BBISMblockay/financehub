@@ -183,7 +183,8 @@ insert into auth.oauth_clients values ('90000000-0000-4000-a000-000000000001', '
 create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('test.uid', true), '')::uuid $$;
 `);
 
-let sql = readFileSync(new URL('20261222210000_save_dashboard_from_ai.sql', DIR), 'utf8');
+let sql = ['20261222210000_save_dashboard_from_ai.sql', '20261223003000_kept_query_blank_columns.sql']
+  .map((f) => readFileSync(new URL(f, DIR), 'utf8')).join('\n');
 const swap = (from, to) => {
   assert.ok(sql.includes(from), `mutation ${MUT} matches nothing: ${from.slice(0, 60)}`);
   sql = sql.split(from).join(to);
@@ -204,6 +205,8 @@ if (MUT === 'partial') swap("raise exception 'invalid_tile: tile % has no visual
 if (MUT === 'keep-reports') swap("     where v_old.made_in -> 'report_ids' ? r.id::text\n       and", '     where false and');
 if (MUT === 'opens-on-defaults') swap('         filter_state = v_state,', "         filter_state = '{}'::jsonb,");
 if (MUT === 'no-kind') swap("'po_email_claim', 'dashboard'));", "'po_email_claim'));");
+if (MUT === 'blank-forgets') swap("when n.c ? 'blank' and w.c is not null", 'when false');
+if (MUT === 'blank-unsaid') swap("then '{\"blank\": true}'::jsonb", "then '{}'::jsonb");
 for (let i = 0; i < 2; i += 1) { await db.exec('set role app_owner'); await db.exec(sql); await db.exec('reset role'); }
 
 /** One request, as PostgREST makes it: its own transaction, as the role. */
@@ -303,7 +306,7 @@ await check('no client role reaches the kept SQL or the inner functions', async 
   const may = async (role, fn) => (await one('select has_function_privilege($1, $2, $3) as p', [role, fn, 'execute'])).p;
   for (const role of ['anon', 'authenticated', 'silo_integration', 'silo_revoked']) {
     for (const fn of ['silo_api_keep_query(text,jsonb,jsonb,json,integer,integer)', 'silo_api_my_kept_queries(uuid[])',
-      'silo_api_clean_parameters(jsonb)', 'silo_api_profile_rows(json)', 'silo_api_record_columns(uuid,jsonb,jsonb)']) {
+      'silo_api_clean_parameters(jsonb)', 'silo_api_profile_rows(json)', 'silo_api_merge_columns(jsonb,jsonb)', 'silo_api_record_columns(uuid,jsonb,jsonb)']) {
       assert.equal(await may(role, `public.${fn}`), false, `${role} ${fn}`);
     }
   }
@@ -324,6 +327,24 @@ await check('the columns are typed the way the dashboard types them', async () =
   const mine = (await one('select columns from silo_api_kept_queries where id = $1', [j.query_id])).columns;
   const theirs = globalThis.SiloChart.profileColumns(j.rows);
   assert.deepEqual(mine.map((c) => [c.name, c.type]), theirs.map((c) => [c.name, c.type]));
+});
+
+await check('a number that is blank on other dates is still a number', async () => {
+  // Recorded from one day on, like a cost somebody started tracking.
+  const q = "select day, sum(amount) as amount, case when day >= '2026-12-01' then sum(amount) end as late, null::numeric as never from orders where day between {{from}} and {{to}} group by day order by day";
+  const j = await query({ sql: q, filters: FILTERS, values: { from: '2026-12-01', to: '2026-12-10' } });
+  const columns = async () => (await call(G.save, 'select public.silo_api_kept_queries($1) as j', [[j.query_id]]))[0].columns;
+  const before = await columns();
+  assert.deepEqual(before.map((c) => [c.name, c.type, !!c.blank]), [['day', 'date', false], ['amount', 'number', false], ['late', 'number', false], ['never', 'string', true]]);
+  const older = await query({ id: j.query_id, values: { from: '2026-11-25', to: '2026-11-30' } });
+  assert.ok(older.rows.length && older.rows.every((r) => r.late === null), 'the older window has rows and none of this');
+  assert.deepEqual(await columns(), before);
+  // Blank first, then seen.
+  const k = await query({ sql: `${q} limit 99`, filters: FILTERS, values: { from: '2026-11-25', to: '2026-11-30' } });
+  await query({ id: k.query_id, values: { from: '2026-12-01', to: '2026-12-10' } });
+  const late = (await one('select columns from silo_api_kept_queries where id = $1', [k.query_id])).columns.find((c) => c.name === 'late');
+  assert.equal(late.type, 'number');
+  assert.ok(!('blank' in late));
 });
 
 // ── S ────────────────────────────────────────────────────────────────────

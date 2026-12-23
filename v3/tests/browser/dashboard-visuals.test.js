@@ -198,6 +198,27 @@ const BOARD = [
     const [bub, tree, tgt, tab] = await boxes(page, ['BUB', 'TREE', 'TGT', 'TAB']);
     ok('read at 7 and 5 after a reload', bub.w === 7 && tree.w === 5 && bub.top === tree.top, { bub, tree });
     ok('...and the rows below split evenly', tgt.w === 6 && tab.w === 6 && tgt.top === tab.top, { tgt, tab });
+    // A table on every column, laid out while its dates have no rows, is still
+    // wide enough once they do.
+    const chosen = await page.evaluate(async () => {
+      const rt = window.__siloDashboard.runtime; const real = rt.rowsFor;
+      const at = async (rows) => {
+        const tab = rt.getWidgets().find((w) => w.id === 'TAB'); const was = tab.visual_config;
+        tab.visual_config = { ...was, columns: undefined };
+        rt.rowsFor = (id) => (id === 'TAB' ? rows : real(id));
+        const saved = window.SiloDashboardLayouts.arrange; let got;
+        window.SiloDashboardLayouts.arrange = (...a) => { got = saved(...a); return got; };
+        document.querySelector('[data-layout="grid"]').click();
+        await new Promise((r) => setTimeout(r, 300));
+        window.SiloDashboardLayouts.arrange = saved; rt.rowsFor = real; tab.visual_config = was;
+        return got.get('TAB').w;
+      };
+      document.querySelector('#btnEdit').click();
+      return { empty: await at([]), few: await at([{ a: 1, b: 2 }]), many: await at([{ a: 1, b: 2, c: 3, d: 4, e: 5, f: 6 }]) };
+    });
+    ok('a Layout button gives a table on every column the room it needs', chosen.empty === 12 && chosen.many === 12 && chosen.few === 6, chosen);
+    await open(page);
+    await settled(page, 'SM');
     const edges = await page.evaluate(() => {
       const box = (q) => document.querySelector(q).getBoundingClientRect();
       const card = (id) => box(`[gs-id="${id}"] .grid-stack-item-content`);
@@ -211,8 +232,10 @@ const BOARD = [
     });
     ok('tiles start on the same edge as the filters', Math.abs(edges.page - edges.tile) <= 1.5, edges);
     ok('every heading sits close to its tiles', edges.gaps.length > 1 && edges.gaps.every((v) => v > 0 && v < 32), edges);
-    ok('charts fill their tiles', await page.locator('[gs-id="BUB"] .dw-chart').evaluate((e) => {
-      const b = e.closest('.dw-body'); return e.getBoundingClientRect().height > b.clientHeight * 0.85; }));
+    // The bubble chart can finish after the last tile, which is what settled() waited for.
+    ok('charts fill their tiles', await page.waitForFunction(() => {
+      const e = document.querySelector('[gs-id="BUB"] .dw-chart'); return !!e && e.getBoundingClientRect().height > e.closest('.dw-body').clientHeight * 0.85;
+    }, null, { timeout: 5000 }).then(() => true, () => false));
     ok('nothing scrolls sideways', await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await shot(page, 'reader-lead', true);
 
