@@ -31,10 +31,10 @@ const MUT = process.env.BOARD_FOLLOW_MUTATION || '';
 const W = '/board-work.mjs', V = '/board-replies.mjs';
 const MUTATIONS = {
   // The button that leads is not what the record is waiting for.
-  anyfirst: ['/board-work.mjs', '(due && can.find((c) => c.action === due.action)) || can[0]', 'can[0]'],
+  anyfirst: ['/board-work.mjs', 'main = next || can[0];', 'main = can[0];'],
   // A step only the catalog knows goes unnamed, or opens the row and nothing else.
   unnamed: ['/board-work.mjs', '.some((w) => w.action && !does(w.at.type, w.action))', '.some(() => false)'],
-  nameonly: ['/board-work.mjs', 'if (want) {', 'if (false) {'],
+  nameonly: ['/board-work.mjs', 'if (want) go(want);', ''],
   // Handed over, and still on the person's own list.
   keepsgiven: [W, 'for (const n of about) found.splice(found.indexOf(n), 1);', ''],
   // Following something that needs nobody any more.

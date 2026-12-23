@@ -63,7 +63,9 @@ const MUTATIONS = {
   // SILO speaks about records that are not on this board.
   needsall: [W, 'if (at) take(', 'take('],
   // Its button opens the record and leaves the person to find the review.
-  needsopen: [W, 'if (want) {', 'if (false) {'],
+  needsopen: [W, 'if (want) go(want);', ''],
+  // The record's own actions wait for the catalog to be read.
+  holdsback: [W, '    const mine = type.row_actions || [];', '    await catalog(); const mine = type.row_actions || [];'],
   // What Today found about a record here goes unsaid.
   nostories: [W, 'for (const s of o.stories()) {', 'for (const s of []) {'],
   // "Not now" is forgotten.
@@ -213,7 +215,7 @@ const RPC = {
   po_builder_can_write: () => true,
   beacon_set_bill_due_date: (args) => { window.__WORLD__.due = args.p_due; return { id: args.p_id, due_date: args.p_due, saved: true }; },
   beacon_assign_bill: () => ({ saved: true }),
-  silo_operation_catalog: () => ['send_away', 'other_kind'].map((capability) => ({ capability, runnable: true })).concat([{ capability: 'not_mine', runnable: false }]),
+  silo_operation_catalog: () => window.__LATE__ ? { __delay: 6e4, rows: [] } : ['send_away', 'other_kind'].map((capability) => ({ capability, runnable: true })).concat([{ capability: 'not_mine', runnable: false }]),
   beacon_edge_request: (args) => ({ function: 'send-away', body: { ...args.p_args, once: true } }),
   beacon_approve_payment_request: () => ({ __error: { message: 'Not approved: the bill changed since you reviewed it, or it is not yours to approve.' } }),
 };
@@ -276,6 +278,7 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     await until(page, () => !!document.querySelector('.tc-row-acts button'));
     R.eq(await page.$eval('.tc-row-work', (e) => e.previousElementSibling.innerText.includes('Northline') && e.closest('.dw').dataset.widgetId), 'T1', 'right under its line, on the board');
     R.has(await page.$eval('.tc-row-detail', (e) => e.innerText), 'due date is now Jan 5, 2027', 'the tile said Dec 20');
+    await page.waitForSelector('.tc-row-rest button:has-text("Send it away")', { state: 'attached' });
     R.eq(JSON.stringify(await offered(page)), JSON.stringify(['Approve…', 'More', '· Due date…', '· Add a note…', '· Give to…', '· Create a task…', '· Send it away']), 'the next step for it, then everything else this person may do to this kind of record');
     R.eq(await page.$$eval('.tc-row-acts button, .tc-row-rest button', (es) => es.filter((e) => e.offsetParent).length), 2, 'two buttons are on screen');
     await shot(page, 'row-open');
@@ -613,6 +616,16 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     R.eq(errors.length, 0, 'no page errors: ' + errors.join(' | '));
 
     R.test('8. a phone, and dark', async () => {});
+    R.test('17. a slow catalog never holds back the record\'s own actions', async () => {});
+    const late = await suite.open(CANVAS + '&board=' + D1, TABLES(), opts());
+    await late.addInitScript(() => { window.__LATE__ = true; }); await late.reload(); await ready(late);
+    await late.click('.dw[data-widget-id="T1"] .tc-row-open');
+    await late.waitForSelector('.tc-row-acts [data-more]');
+    R.eq(JSON.stringify(await offered(late)), JSON.stringify(['Approve…', 'More', '· Due date…', '· Add a note…', '· Give to…', '· Create a task…']));
+    await act(late, 'Due date…');
+    R.ok('and they work', await late.waitForSelector('.tc-row-review input[type="date"]').then(() => true, () => false));
+    await late.close();
+
     const phone = await suite.open(CANVAS + '&board=' + D1, TABLES(), opts({ viewport: { width: 390, height: 844 } }));
     await phone.setViewportSize({ width: 390, height: 844 });
     await ready(phone);

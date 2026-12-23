@@ -309,7 +309,6 @@ export function createWork(o) {
     const bill = at.type === 'bill' ? await one('payment_requests', 'id,invoice_number,vendor_name,amount_due,due_date,workflow_status,completed,assigned_to', 'id', at.key) : null;
     const po = type.target_table === 'po_headers' ? await one('po_headers', '*', 'po_name', at.key) : null;
     const on = (bill || po || {}).assigned_to, who = on && (await team().catch(() => [])).find((p) => p.id === on);
-    await catalog();
     if (closed || open !== at) return;
     // The tile can be hours old. What it says differently is said here.
     const moved = receipt ? [] : changedSince(was.get(at.row) || at.row, bill || po);
@@ -335,33 +334,48 @@ export function createWork(o) {
       at.stepsNode = at.steps(!receipt);
     }
     const stepOf = (a) => at.stepsNode && at.stepsNode.querySelector('[data-step="' + CSS.escape(a) + '"]');
-    const can = mine.map((a) => {
-      const [label, run] = (OFFER[a] ? OFFER[a]() : stepOf(a) && [stepOf(a).textContent, () => { const b = stepOf(a); if (b) b.click(); }]) || [];
-      return label && { action: a, label, run };
-    }).filter(Boolean).concat(moreFor(at.type).sort((a, b) => a.label.localeCompare(b.label))
-      .map((c) => ({ action: c.capability, label: c.label, run: () => fromCatalog(ctx, type, bill || po, c) })));
     // One button: what this record is waiting for, or the usual first thing.
     // The rest is one press away.
-    const due = [...needs, ...waits.filter((w) => w.kind === 'paid')].find((n) => n.at.type === at.type && n.at.key === at.key && can.some((c) => c.action === n.action));
-    const main = (due && can.find((c) => c.action === due.action)) || can[0];
-    const press = (c, cls) => {
-      const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn ' + cls; b.textContent = c.label;
-      b.addEventListener('click', () => { menu(false); work.replaceChildren(); void c.run(); });
-      return b;
-    };
+    const due = [...needs, ...waits.filter((w) => w.kind === 'paid')].filter((n) => n.at.type === at.type && n.at.key === at.key && n.action).map((n) => n.action);
+    const can = []; let main = null, pressed = false;
     const rest = document.createElement('div'); rest.className = 'tc-row-rest';
-    rest.append(...can.filter((c) => c !== main).map((c) => press(c, 'bcn-btn--ghost')));
     const flip = document.createElement('button'); flip.type = 'button'; flip.className = 'bcn-btn'; flip.textContent = 'More'; flip.dataset.more = '';
     const menu = (on) => { rest.hidden = !on; flip.setAttribute('aria-expanded', String(on)); };
     flip.addEventListener('click', () => { menu(rest.hidden); if (!rest.hidden) rest.firstElementChild.focus({ preventScroll: true }); });
     menu(false);
-    if (main) acts.append(press(main, 'bcn-btn--primary'));
-    if (rest.childElementCount) { acts.append(flip); acts.after(rest); }
+    acts.after(rest);
     if (at.stepsNode) acts.append(at.stepsNode);
-    // Asked for by name: its review opens, and nothing goes until the press.
-    const want = at.action && can.find((c) => c.action === at.action);
-    at.action = '';
-    if (want) { work.replaceChildren(); void want.run(); }
+    const go = (c) => { pressed = true; menu(false); work.replaceChildren(); void c.run(); };
+    const press = (c, cls) => {
+      const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn ' + cls; b.textContent = c.label;
+      b.addEventListener('click', () => go(c));
+      return b;
+    };
+    const put = (list, all) => {
+      for (const c of list) { c.node = press(c, 'bcn-btn--ghost'); can.push(c); rest.append(c.node); }
+      // What it waits for may be an action still being read: then nothing
+      // leads yet, so the button never changes under a hand.
+      const next = due.map((a) => can.find((c) => c.action === a)).find(Boolean);
+      if (!main && (next || all || !due.length)) {
+        main = next || can[0];
+        if (main) { main.node.remove(); acts.prepend(press(main, 'bcn-btn--primary')); }
+      }
+      if (!rest.childElementCount) flip.remove();
+      else if (!flip.isConnected) acts.insertBefore(flip, at.stepsNode || null);
+      // Asked for by name: its review opens, and nothing goes until the press.
+      const want = !pressed && at.action && can.find((c) => c.action === at.action);
+      if (want || all) at.action = '';
+      if (want) go(want);
+    };
+    put(mine.map((a) => {
+      const [label, run] = (OFFER[a] ? OFFER[a]() : stepOf(a) && [stepOf(a).textContent, () => { const b = stepOf(a); if (b) b.click(); }]) || [];
+      return label && { action: a, label, run };
+    }).filter(Boolean), false);
+    // The record's own actions never wait for the catalog.
+    await catalog();
+    if (closed || open !== at || !acts.isConnected) return;
+    put(moreFor(at.type).sort((a, b) => a.label.localeCompare(b.label))
+      .map((c) => ({ action: c.capability, label: c.label, run: () => fromCatalog(ctx, type, bill || po, c) })), true);
   }
 
   /* Everything else this person can do to the record. Which actions exist, who
