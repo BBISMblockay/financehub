@@ -88,13 +88,20 @@ const opening = (res, names) => {
 };
 export const buildOpens = (res, names) => opening(res, names).length > 0;
 
-/** Does one of those lists keep every one of these statuses? A list that names
- *  the statuses it wants (`workflow_status in ('new', ...)`) must name them all. */
+const STATUS = /workflow_status\b(?:\s*,\s*'[^']*'\s*\))?(?:::text)?\s*(?:(not\s+in|in)\s*\(([^()]*)\)|(=|<>|!=)\s*('[^']*')|is\s+(?:not\s+)?null\b)?/gi;
+
+/** Does one of those lists keep every one of these statuses? A filter on the
+ *  status must name them all, or leave none of them out. One this cannot read
+ *  is not taken as complete. */
 export function buildKeeps(res, names, statuses) {
   return opening(res, names).some(({ sql }) => {
-    const where = sql.replace(/\bfilter\s*\((?:[^()]|\([^()]*\))*\)/gi, '');
-    const wants = /\bwhere\b[\s\S]*?workflow_status(?:\s*,\s*'new'\s*\))?\s*(?:=\s*('[^']*')|in\s*\(([^)]*)\))/i.exec(where);
-    return !wants || statuses.every((s) => (wants[1] || wants[2]).includes(`'${s}'`));
+    const whole = sql.replace(/\bfilter\s*\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)/gi, '');
+    return whole.split(/\bwhere\b/i).slice(1).every((part) => [...part.split(/\b(?:group|order)\s+by\b/i)[0].matchAll(STATUS)].every(([said, many, list, one, value]) => {
+      if (/null$/i.test(said)) return true;
+      const has = (s) => (list ?? value ?? '').includes(`'${s}'`);
+      if (/^(not|<|!)/i.test(many || one || '')) return !statuses.some(has);
+      return !!(many || one) && statuses.every(has);
+    }));
   });
 }
 

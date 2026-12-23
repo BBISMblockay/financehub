@@ -11,6 +11,7 @@
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
+import { refusalReason } from '../lib/apply-migrations-core.mjs';
 import { splitSqlStatements } from '../lib/sql-statements.mjs';
 
 const db = new PGlite();
@@ -173,6 +174,7 @@ const seeded = (await readFile(new URL('supabase/migrations/20261103190000_chat_
 assert.match(seeded, /Open AP is workflow_status in \('new','needs_info'\)/, 'the wording being replaced');
 await q(`insert into public.silo_chat_schema_catalog (relname, relkind, description) values ('payment_requests_v', 'view', $1), ('payment_requests', 'table', 'x')`, [seeded]);
 const bills = await readFile(new URL('supabase/migrations/20261223220000_open_bills_include_approved.sql', root), 'utf8');
+assert.equal(refusalReason(bills), null, 'the merge can apply it by itself');
 await db.exec(bills); await db.exec(bills);
 const open = (await cat('payment_requests_v')).description;
 const constraint = ['new', 'in_review', 'needs_info', 'approved', 'processing', 'paid', 'rejected', 'cancelled'];

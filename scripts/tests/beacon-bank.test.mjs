@@ -288,6 +288,11 @@ await test('a build finishes a dashboard ask only when it holds what was asked f
   assert.equal(kept("workflow_status in ('new','needs_info') order by due_date").reason, 'leaves_out_open_records');
   assert.equal(kept("coalesce(workflow_status, 'new') in ('new','needs_info')").reason, 'leaves_out_open_records');
   assert.equal(kept("workflow_status = 'new'").result, 'wrong');
+  assert.equal(kept("workflow_status not in ('paid','rejected','cancelled','in_review')").result, 'wrong');
+  assert.equal(kept("workflow_status <> 'approved'").result, 'wrong');
+  assert.equal(kept("workflow_status ~ 'new'").result, 'wrong', 'a filter it cannot read is not complete');
+  assert.equal(kept("workflow_status <> 'paid' group by 1").result, 'finished');
+  assert.equal(kept("completed = false").result, 'finished');
   assert.equal(kept("workflow_status in ('new','in_review','needs_info','approved','processing')").result, 'finished');
   assert.equal(kept("coalesce(completed, false) = false and coalesce(workflow_status, 'new') not in ('paid','rejected','cancelled')").result, 'finished');
   assert.equal(score(whatIf, 'notes').result, 'dead_end');
