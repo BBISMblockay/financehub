@@ -563,6 +563,7 @@
       onArrangementChange: (kind) => { if (builder) builder.arrangementChanged(kind); },
       onPointClick,
       onDrawn: (id) => { if (builder) builder.tileDrawn(id); },
+      onTable: host && host.onTable,
     });
 
     filterBar = window.SiloFilterBar.create({
@@ -1086,6 +1087,8 @@
 
   return {
     isDirty: () => !!(builder && builder.isDirty()),
+    /** Every tile read again, as Refresh does. */
+    refresh: () => runtime && runtime.refresh(),
     /** What is on this board right now, in words, for a question about it. */
     context() {
       if (!dashboard || !runtime) return null;

@@ -61,7 +61,7 @@ export function parts() {
 
 /**
  * Open a dashboard in `root`. o = { sb, params, open(id, params), reload(),
- * onLoad(dashboard), setStatus }. Returns { isDirty, context, destroy }; the
+ * onLoad(dashboard), onTable, setStatus }. Returns { isDirty, context, refresh, destroy }; the
  * board may still be loading.
  */
 export function mount(root, o) {
@@ -83,6 +83,7 @@ export function mount(root, o) {
   return {
     isDirty: () => !!(page && page.isDirty()),
     context: () => page && page.context(),
+    refresh: () => page && page.refresh(),
     destroy() {
       closed = true;
       if (page) page.destroy();
@@ -113,6 +114,7 @@ export function describe(c) {
 
 /* ------------------------------------------------------ a build's figures */
 
+const UUID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const SEMANTIC = { money: 'currency', number: 'number', ratio: 'number' };
 
 /** A build's figure blocks as dashboard tiles. `data` is what was just read
@@ -133,6 +135,12 @@ export function widgetsOf(build, data) {
       const top = Math.max(...rows.map((r) => Math.abs(Number(r[config.y_field])) || 0), 0);
       const semantic = b.format === 'percent' ? (top <= 1.5 ? 'fraction' : 'percent') : SEMANTIC[b.format];
       if (semantic) config.field_semantics = Object.fromEntries([...measures, config.compare_field].filter(Boolean).map((m) => [m, semantic]));
+    }
+    // A record's id opens its row; nobody reads one.
+    if (b.type === 'table' && rows.length) {
+      const cols = config.columns || Object.keys(rows[0]);
+      const read = cols.filter((c) => !rows.every((r) => UUID.test(r[c])));
+      if (read.length && read.length < cols.length) config.columns = read;
     }
     if (config.compare_field) config.compare_label = T.against(config.compare_field, config.y_field);
     return widget('b' + i, b.title, b, T.visualType(b.type), config);
@@ -174,9 +182,10 @@ export function tiles(node, o) {
       const grid = document.createElement('div');
       grid.className = 'grid-stack v3-tiles';
       node.replaceChildren(grid);
-      runtime = window.SiloDashboardRenderer.createRuntime({ sb: o.db, gridEl: grid, readerPresentation: true, held });
+      runtime = window.SiloDashboardRenderer.createRuntime({ sb: o.db, gridEl: grid, readerPresentation: true, held, onTable: o.onTable });
       await runtime.setWidgets(widgetsOf(build, data));
     },
+    refresh: () => runtime && runtime.refresh(),
     destroy() { closed = true; if (runtime) runtime.destroy(); },
   };
 }

@@ -147,8 +147,8 @@
   /* The keys a card query reads, as one text[] literal. Every quote doubled,
    * no backslash escapes (standard_conforming_strings), capped in count and
    * length: the value is a record's NAME, which a person typed somewhere. */
-  function keysLiteral(keys) {
-    var list = keys.slice(0, KEY_CAP).map(function (k) {
+  function keysLiteral(keys, cap) {
+    var list = keys.slice(0, cap || KEY_CAP).map(function (k) {
       return "'" + String(k).slice(0, 200).split("'").join("''") + "'";
     });
     return 'array[' + list.join(', ') + ']::text[]';
@@ -242,7 +242,9 @@
       // '*': what an offer needs (ready_query, connect_*) arrived later, and
       // naming a column that is not there yet would lose every offer.
       S.db.from('silo_today_watch_offers').select('*').eq('active', true),
-      S.db.from('silo_today_watch_mutes').select('id, check_key, until')
+      S.db.from('silo_today_watch_mutes').select('id, check_key, until'),
+      // What a board's row is and can do. Its own read for the same reason.
+      S.db.from('silo_record_types').select('record_type, company_entity_id, key_columns, alias_columns, alias_query, row_actions').eq('active', true)
     ]);
     if (res[0].error) throw new Error(res[0].error.message || 'Checks could not be read');
     // A check this person paused (until a date) or stopped just for them is
@@ -266,6 +268,11 @@
       var cur = S.types[t.record_type];
       if (!cur || (t.company_entity_id && !cur.company_entity_id)) S.types[t.record_type] = t;
     });
+    // A workspace's own type that says nothing about rows keeps the shipped answer.
+    var says = function (w) { return (w.key_columns || []).length + (w.alias_columns || []).length + (w.row_actions || []).length > 0; };
+    ((res[13] && !res[13].error && res[13].data) || []).slice().sort(function (a, b) { return !!a.company_entity_id - !!b.company_entity_id; })
+      .forEach(function (w) { if (S.types[w.record_type] && says(w)) Object.assign(S.types[w.record_type], { key_columns: w.key_columns, alias_columns: w.alias_columns, alias_query: w.alias_query, row_actions: w.row_actions }); });
+    works().forEach(function (w) { w.again(); });
     S.caps = (res[2].data || []).filter(function (c) { return c && c.target_table; });
     S.marks = res[3].data || [];
     // The areas only name and place the loop; without them every story is
@@ -651,18 +658,20 @@
   /* What can be done to one stuck record, right where it is listed: whatever
    * silo_action_capabilities can do to its record type's table. The draft and
    * the approval are the same card path as In motion. */
-  function itemActions(area, item) {
+  function itemActions(area, item, row) {
     var box = el('div', 'ts-acts');
     if (!item.type || item.key === null) return box;
-    capsFor({ type: item.type, key: item.key }).slice(0, 3).forEach(function (cap, i) {
+    // An open board row names its own actions; a loop item offers up to three.
+    var caps = capsFor({ type: item.type, key: item.key });
+    (row ? caps.filter(function (c) { return row.actions.indexOf(c.capability) >= 0; }) : caps.slice(0, 3)).forEach(function (cap, i) {
       var k = cap.capability + '|' + item.key;
       var offer = S.loopActs[k];
       var d = offer && S.drafts[offer.key];
       if (!d) {
-        var b = el('button', 'bcn-btn' + (i === 0 ? ' bcn-btn--primary' : ''), itemVerb(cap));
+        var b = el('button', 'bcn-btn' + (i === 0 && !row ? ' bcn-btn--primary' : ''), itemVerb(cap));
         b.type = 'button';
         b.addEventListener('click', function () {
-          var o = S.loopActs[k] = { cap: cap, rec: { type: item.type, key: item.key, label: item.title }, entry: loopEntry(area, item),
+          var o = S.loopActs[k] = { cap: cap, rec: { type: item.type, key: item.key, label: item.title }, entry: row ? null : loopEntry(area, item),
             key: 'loop|' + k, area: area, state: 'open' };
           prepare(o).then(function () { render(); });
         });
@@ -695,7 +704,8 @@
           var scope = S.preview ? captureBeaconApprovalScope() : null;
           approve(offer).then(async function () {
             if (scope && !await verifiedBeaconApprovalScope(scope)) return;
-            offer.state = d.state === 'done' ? 'done' : 'open'; runLoop(area);
+            offer.state = d.state === 'done' ? 'done' : 'open';
+            if (row) { if (d.state === 'done') row.done(); } else runLoop(area);
           });
         });
         line.appendChild(ab);
@@ -3056,6 +3066,7 @@
       S.drill = null;
     }
     // A board is drawn by its own page's code beside this one's.
+    works().forEach(function (w) { w.repaint(); });
     if (boardOn) {
       S.root.classList.remove('tc-beacon-at-home');
       var bar = S.root.querySelector('.tc-bottom');
@@ -3510,6 +3521,7 @@
       openReview: openBuildReview,
       openBuild: function (model) { openSiloBuild(model); },
       ask: function (t) { submitCanvasQuestion(t); },
+      rowWork: function (node, refresh) { state.work = rowWork(node, refresh); return state.work.table; },
       onSaved: function (b) { state.build = b; } };
   }
   function mountBuild(holder, state) {
@@ -3540,7 +3552,7 @@
     window.history.replaceState(null, '', url);
   }
   function openBoard(id, params) {
-    if (!window.SiloBoards) { status('The board could not load. Refresh to try again.', 'warn'); render(); return; }
+    if (!window.SiloBoards || !window.SiloBoardWork) { status('The board could not load. Refresh to try again.', 'warn'); render(); return; }
     if (S.board && S.board.ctl.isDirty()) {
       go('board', null);
       status('Save or discard your changes to ' + S.board.name + ' first.', 'warn', 6000);
@@ -3551,12 +3563,35 @@
     go('board', null);
   }
   function mountBoard(id, params) {
-    if (S.board) S.board.ctl.destroy();
+    if (S.board) { S.board.work.destroy(); S.board.ctl.destroy(); }
     var query = new URLSearchParams(params || '');
     query.set('id', id);
     var board = S.board = { id: id, name: 'this board', params: params };
-    board.ctl = window.SiloBoards.mount(S.root.querySelector('[data-board-host]'), { sb: S.db, params: query, setStatus: status,
+    var host = S.root.querySelector('[data-board-host]');
+    board.work = rowWork(host, function () { board.ctl.refresh(); });
+    board.ctl = window.SiloBoards.mount(host, { onTable: board.work.table, sb: S.db, params: query, setStatus: status,
       open: openBoard, reload: function () { mountBoard(id, params); }, onLoad: function (d) { board.name = d.name; } });
+  }
+  /** The rows of the boards and builds on screen, as records to work on. */
+  function works() { return [S.board && S.board.work, S.siloBuild && S.siloBuild.work].filter(Boolean); }
+  function rowWork(root, refresh) {
+    var companyId = S.company && S.company.id, userId = S.userId;
+    var here = function () { return S.company?.id === companyId && S.userId === userId; };
+    return window.SiloBoardWork.createWork({ root: root, refresh: refresh, db: S.db, companyId: companyId, userId: userId, isCurrent: here,
+      types: function () { return S.types; }, run: run, fill: fill, keys: keysLiteral,
+      card: function (type, key, row) { S.cards[type + '|' + key] = row; return card({ type: type, key: key }); },
+      steps: function (rec, actions, done, fresh) {
+        // A step already carried out, or refused, can be asked for again.
+        if (fresh) actions.forEach(function (a) {
+          var k = a + '|' + rec.key, d = S.drafts['loop|' + k];
+          if (d && (d.state === 'done' || d.state === 'failed')) { delete S.drafts['loop|' + k]; delete S.loopActs[k]; }
+        });
+        return itemActions('board', { type: rec.type, key: rec.key, title: rec.name }, { actions: actions, done: done });
+      },
+      native: function (host, skill) {
+        var nw = window.SiloBeaconNativeWork, draft = nw.fromServerSkill(skill);
+        return nw.mount(host, draft, { db: S.db, companyId: companyId, userId: userId, isCurrent: here, onBack: function () { host.replaceChildren(); } });
+      } });
   }
   function blankBuild() {
     return window.SiloBuilds.normalise({ title: 'New build', spec: { kind: 'tracker', sources: [], blocks: [{ type: 'grid', title: 'New build',

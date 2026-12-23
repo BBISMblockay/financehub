@@ -1,0 +1,294 @@
+/* A board's rows, opened and worked on in place (v2/board-work.mjs).
+ *
+ *   1. a value is a record only when the type's card answers for it as this
+ *      person: an id the tile hides, a PO number, a vendor; a name nobody
+ *      holds stays plain text, and so does an invoice number two bills share
+ *   2. the row opens under itself, on the board, with the record as it is NOW,
+ *      and says what the tile has wrong
+ *   3. nothing is written until the press; each press sends what was reviewed
+ *   4. a refusal is shown and nothing reads as done
+ *   5. after a press the board is read again and the row is still open
+ *   6. a PO's step goes through SILO's own approval card
+ *   7. sorting keeps the open row; Escape closes it and gives focus back
+ *   8. a phone and dark; nothing opens while the board is being edited
+ *   9. a build's table rows work the same
+ *
+ * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS. */
+'use strict';
+
+const { startSuite } = require('../lib/harness');
+const { createReporter } = require('../lib/assert');
+
+const R = createReporter('board-rows');
+const SHOTS = process.env.V2_SHOT_DIR;
+const MUT = process.env.BOARD_ROWS_MUTATION || '';
+const W = '/board-work.mjs';
+const MUTATIONS = {
+  // Any value in a named column is offered as a record.
+  unproven: [W, "if (!key || !cards.get(m.type + '|' + key) || !body.contains(tr)) continue;", 'if (!key || !body.contains(tr)) continue;'],
+  // The record is drawn as the tile had it.
+  stalecard: [W, "    cards.delete(at.type + '|' + at.key);\n", ''],
+  // The tile being out of date goes unsaid.
+  quietchange: [W, 'if (moved.length) {', 'if (false) {'],
+  // A refusal reads as saved.
+  falsedone: [W, "if (r.error) throw Error(r.error.message || 'That was not saved.');", ''],
+  // The board keeps showing the old figures.
+  norefresh: [W, '    o.refresh();\n', ''],
+  // The open row is lost when the tile is read again.
+  losesrow: [W, '    if (open && open.widget === widget.id) place(body);\n  }', '  }'],
+  // The due date is sent as it is typed over, not as it was reviewed.
+  noreview: [W, 'p_reviewed_due: bill.due_date', 'p_reviewed_due: input.value'],
+  // A row opens in the middle of an edit.
+  opensediting: [W, "if (document.body.classList.contains('is-editing-dashboard')) return;", ''],
+  // A press on a record's name also filters the board.
+  bubbles: [W, 'e.stopPropagation(); toggle(', 'toggle('],
+  // The task ignores the workspace's off switch.
+  taskunswitched: [W, "await allowed('create_silo_task');", ''],
+  // Sorting shuffles which record a line is.
+  wrongrow: ['/chart-adapter.js', 'data-row="${at.get(r)}"', 'data-row="${shown.indexOf(r)}"'],
+  // A build's rows are words only.
+  buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable }', 'setStatus: say }'],
+  // A step carried out from a row leaves the board as it was.
+  stepquiet: ['/today-canvas.js', "if (d.state === 'done') row.done();", ''],
+};
+if (MUT && !MUTATIONS[MUT]) { console.error(`Unknown mutation ${MUT}`); process.exit(3); }
+const transform = (rel, source) => {
+  for (const [name, [file, from, to]] of Object.entries(MUTATIONS)) {
+    if (!rel.endsWith(file)) continue;
+    if (!source.includes(from)) { console.error(`mutation ${name}: pattern missing in ${rel}`); process.exit(3); }
+    if (name === MUT) return source.split(from).join(to);
+  }
+  return source;
+};
+
+const USER = 'test-user', MATE = 'aaaaaaaa-0000-4000-8000-000000000002';
+const CO = { id: '11111111-1111-1111-1111-111111111111', title: 'Acme', entity_key: 'acme' };
+const D1 = '22222222-2222-4222-8222-222222222221';
+const B1 = 'bbbbbbbb-0000-4000-8000-000000000001', B2 = 'bbbbbbbb-0000-4000-8000-000000000002', B3 = 'bbbbbbbb-0000-4000-8000-000000000003';
+const widget = (id, title, sql, y, config) => ({ id, dashboard_id: D1, title, visual_type: 'table', visual_config: config || {}, layout: { x: 0, y, w: 12, h: 6 }, sort_order: y,
+  report_id: 'R' + id, report_title: title, query_sql: sql, query_index: 0, report_query_count: 1, report_source: 'user', report_visibility: 'company', report_columns_metadata: null, report_parameters: null });
+const type = (record_type, label, target_table, more) => ({ record_type, company_entity_id: null, label, target_table, active: true, key_columns: [], alias_columns: [], alias_query: null, row_actions: ['create_silo_task'],
+  card_query: `select CARD_${record_type} {{company}} any({{keys}})`, ...more });
+const TABLES = (more) => ({
+  profiles: [{ id: USER, name: 'Jenny Okafor', email: 'test@example.com', role: 'admin', is_active: true, active_company_id: CO.id },
+    { id: MATE, name: 'Sam Reyes', email: 'sam@example.com', role: 'member', is_active: true, active_company_id: CO.id }],
+  entity_memberships: [{ user_id: USER, entity_id: CO.id, role: 'admin' }, { user_id: MATE, entity_id: CO.id, role: 'member' }],
+  silo_today_checks: [], silo_board_areas: [{ area_key: 'cash', label: 'Cash', slot: 10, open_href: '/v2/cash.html', active: true }],
+  silo_today_record_sources: [], silo_today_watch_offers: [], silo_today_watch_mutes: [],
+  company_settings: [{ company_entity_id: CO.id, logo_url: null }],
+  silo_today_kept: [], silo_chat_saved_reports: [], silo_chat_responses: [], report_email_schedules: [], supported_business_timezones: [],
+  silo_build_versions: [], dashboard_filter_views: [], launch_tasks: [], payment_request_activity: [],
+  silo_record_types: [
+    type('bill', 'Bill', 'payment_requests', { key_columns: ['bill_id'], alias_columns: ['invoice_number'], alias_query: 'select ALIAS_bill {{company}} any({{keys}})',
+      row_actions: ['approve_payment_request', 'set_bill_due_date', 'note_payment_request', 'assign_bill', 'create_silo_task'] }),
+    type('po', 'Purchase order', 'po_headers', { key_columns: ['po_name'], row_actions: ['set_po_arrival', 'send_po_email', 'create_silo_task'] }),
+    type('vendor', 'Vendor', null, { key_columns: ['vendor_name'] })],
+  silo_action_capabilities: [{ capability: 'send_po_email', noun: 'PO email', target_table: 'po_headers', record_write: null, active: true }],
+  payment_requests: [
+    { id: B1, company_entity_id: CO.id, invoice_number: 'INV-1', vendor_name: 'Northline', amount_due: 125, due_date: '2027-01-05', workflow_status: 'new', completed: false, assigned_to: null },
+    { id: B2, company_entity_id: CO.id, invoice_number: 'INV-2', vendor_name: 'Beam', amount_due: 80, due_date: null, workflow_status: 'approved', completed: false, assigned_to: null }],
+  po_headers: [{ id: 'cccccccc-0000-4000-8000-000000000001', company_entity_id: CO.id, po_name: 'PO-7', expected_arrival_date: '2027-02-01' }],
+  silo_builds: [{ id: 'b-1', title: 'Bills build', company_entity_id: CO.id, created_by: USER, version: 1, shared: false, updated_at: '2026-12-20T10:00:00Z',
+    spec: { sources: [{ id: 'S1', kind: 'sql', sql: 'select BILLS' }], blocks: [{ type: 'table', title: 'Open bills', source: 'S1' }] }, rows: [], schedule: null }],
+  dashboards_v: [{ id: D1, name: 'Cash this week', description: null, visibility: 'company', source: 'user', created_by: USER, created_by_name: 'Jenny', company_entity_id: CO.id, updated_at: '2026-12-21T10:00:00Z', filter_state: {}, widget_count: 3 }],
+  dashboard_widgets_v: [
+    widget('T1', 'Open bills', 'select BILLS', 0, { columns: ['vendor_name', 'amount_due', 'due_date'] }),
+    widget('T2', 'Invoices', 'select INVOICES', 6),
+    widget('T3', 'On order', 'select POS', 12)],
+  ...more,
+});
+const RPC = {
+  chat_run_readonly_query: (args) => {
+    const q = String((args && args.query) || '');
+    const w = window.__WORLD__ ||= { due: '2027-01-05', reads: 0 };
+    const B = 'bbbbbbbb-0000-4000-8000-00000000000';
+    const asked = (all) => all.filter((r) => q.includes("'" + (r.key || r.label) + "'"));
+    if (q.includes('CARD_bill')) return asked([{ key: B + '1', name: 'INV-1', facts: [{ text: 'Northline' }, { text: 'Due ' + w.due }] }, { key: B + '2', name: 'INV-2', facts: [{ text: 'Beam' }] }]);
+    if (q.includes('CARD_po')) return asked([{ key: 'PO-7', name: 'PO-7', facts: [{ text: 'Harbor Mill' }] }]);
+    if (q.includes('CARD_vendor')) return asked([{ key: 'Northline', name: 'Northline', facts: [] }]);
+    // One bill holds INV-2; INV-9 is on two, so nothing answers for it.
+    if (q.includes('ALIAS_bill')) return q.includes("'INV-2'") ? [{ label: 'INV-2', key: B + '2' }] : [];
+    if (q.includes('BILLS')) { w.reads += 1; return [
+      { bill_id: B + '1', vendor_name: 'Northline', amount_due: 125, due_date: '2026-12-20' },
+      { bill_id: B + '3', vendor_name: 'Ghost Co', amount_due: 9, due_date: null },
+      { bill_id: B + '2', vendor_name: 'Beam', amount_due: 80, due_date: null }]; }
+    if (q.includes('INVOICES')) return [{ invoice_number: 'INV-2', vendor_name: 'Northline', total: 80 }, { invoice_number: 'INV-9', vendor_name: 'Nobody', total: 5 }];
+    if (q.includes('POS')) return [{ po_name: 'PO-7', units: 400 }, { po_name: 'Misc', units: 3 }];
+    return [];
+  },
+  silo_business_timezone: () => 'America/Los_Angeles',
+  silo_operation_on_for_me: (args) => !(window.__OFF__ || []).includes(args.p_capability),
+  po_builder_can_write: () => true,
+  beacon_set_bill_due_date: (args) => { window.__WORLD__.due = args.p_due; return { id: args.p_id, due_date: args.p_due, saved: true }; },
+  beacon_assign_bill: () => ({ saved: true }),
+  beacon_approve_payment_request: () => ({ __error: { message: 'Not approved: the bill changed since you reviewed it, or it is not yours to approve.' } }),
+};
+const EDGE = { 'silo-chat': { body: { answer: 'ok', queries_run: [] } } };
+const CANVAS = '/v2/today.html?canvas=beacon';
+const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms || 8000 });
+const opens = (page, tile) => page.$$eval(`.dw[data-widget-id="${tile}"] .tc-row-open`, (es) => es.map((e) => e.innerText.trim() + '=' + e.dataset.recordType));
+const calls = (page, table) => page.evaluate((t) => window.__QUERIES__.filter((q) => q.table === t).map((q) => q.args || q.rows || q.patch), table);
+const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(500); await page.screenshot({ path: `${SHOTS}/${name}.png` }); } };
+const act = (page, name) => page.click(`.tc-row-acts button:has-text("${name}")`);
+
+(async () => {
+  const suite = await startSuite({ viewport: { width: 1440, height: 900 }, transform, secureContext: true });
+  const opts = (more) => ({ cachedCompany: CO, ready: () => !!document.querySelector('.tc-cmd input'), rpc: RPC, edge: EDGE, ...more });
+  const ready = (page) => until(page, () => ['T1', 'T2', 'T3'].every((t) => document.querySelector(`.dw[data-widget-id="${t}"] .tc-row-open`)));
+  try {
+    const page = await suite.open(CANVAS + '&board=' + D1, TABLES(), opts());
+    const errors = []; page.on('pageerror', (e) => errors.push(String(e)));
+    await ready(page);
+
+    R.test('1. only what answers is a record', async () => {});
+    R.eq(JSON.stringify(await opens(page, 'T1')), JSON.stringify(['Northline=bill', 'Beam=bill']), 'a hidden bill id opens from the row\'s first words; an id nobody holds does not');
+    R.eq(JSON.stringify(await opens(page, 'T2')), JSON.stringify(['INV-2=bill', 'Northline=vendor']), 'an invoice number on two bills stays text');
+    R.eq(JSON.stringify(await opens(page, 'T3')), JSON.stringify(['PO-7=po']));
+
+    R.test('2. the row opens under itself', async () => {});
+    await page.click('.dw[data-widget-id="T1"] .tc-row-open');
+    await until(page, () => !!document.querySelector('.tc-row-acts button'));
+    R.eq(await page.$eval('.tc-row-work', (e) => e.previousElementSibling.innerText.includes('Northline') && e.closest('.dw').dataset.widgetId), 'T1', 'right under its line, on the board');
+    R.has(await page.$eval('.tc-row-detail', (e) => e.innerText), 'due date is now Jan 5, 2027', 'the tile said Dec 20');
+    R.eq(JSON.stringify(await page.$$eval('.tc-row-acts button', (es) => es.map((e) => e.textContent))), JSON.stringify(['Approve…', 'Due date…', 'Add a note…', 'Give to…', 'Create a task…']));
+    await shot(page, 'row-open');
+
+    R.test('4. a refusal is shown', async () => {});
+    await act(page, 'Approve…');
+    R.has(await page.$eval('.tc-review', (e) => e.innerText), '$125.00');
+    R.eq((await calls(page, 'rpc:beacon_approve_payment_request')).length, 0, 'nothing runs before the press');
+    await shot(page, 'row-approve');
+    await page.click('.tc-review .bcn-btn--primary');
+    await until(page, () => !!document.querySelector('.tc-review-outcome:not([hidden])'));
+    R.eq(await page.$eval('.tc-review', (e) => e.dataset.reviewState), 'problem', 'refused is not done');
+    R.has(await page.$eval('.tc-review-outcome', (e) => e.innerText), 'changed since you reviewed it');
+    R.eq(JSON.stringify((await calls(page, 'rpc:beacon_approve_payment_request'))[0]), JSON.stringify({ p_id: B1, p_vendor: 'Northline', p_amount: 125, p_due: '2027-01-05', p_status: 'new' }), 'it sent the record as reviewed');
+
+    R.test('3 and 5. the due date is set, and the board read again', async () => {});
+    await act(page, 'Due date…');
+    R.eq(await page.$eval('.tc-review .bcn-btn--primary', (b) => b.disabled), true, 'an unchanged date is nothing to save');
+    await page.fill('.tc-review input[type=date]', '2027-01-20');
+    await shot(page, 'row-due');
+    const before = await page.evaluate(() => window.__WORLD__.reads);
+    await page.click('.tc-review .bcn-btn--primary');
+    await until(page, (n) => window.__WORLD__.reads > n, before);
+    await until(page, () => { const r = document.querySelector('.tc-row-work'); return r && /Due Jan 20, 2027/.test(r.innerText) && r.previousElementSibling; });
+    R.eq(JSON.stringify((await calls(page, 'rpc:beacon_set_bill_due_date'))[0]), JSON.stringify({ p_id: B1, p_reviewed_due: '2027-01-05', p_due: '2027-01-20' }));
+    R.has(await page.$eval('.tc-row-detail .tc-rec', (e) => e.innerText), 'Due 2027-01-20', 'the record shows its new date');
+    R.has(await page.$eval('.tc-row-work', (e) => e.previousElementSibling.innerText), 'Northline', 'still under its own line');
+    await shot(page, 'row-done');
+
+    R.test('3. a teammate gets it', async () => {});
+    await act(page, 'Give to…');
+    await page.waitForSelector('.tc-review select');
+    await page.selectOption('.tc-review select', { label: 'Sam Reyes' });
+    await page.click('.tc-review .bcn-btn--primary');
+    await until(page, () => window.__QUERIES__.some((q) => q.table === 'rpc:beacon_assign_bill'));
+    R.eq(JSON.stringify((await calls(page, 'rpc:beacon_assign_bill'))[0]), JSON.stringify({ p_id: B1, p_reviewed_to: null, p_to: MATE }));
+
+    R.test('7. sorting keeps it open; Escape closes it', async () => {});
+    await until(page, () => /With Sam Reyes/.test((document.querySelector('.tc-row-detail') || {}).innerText || ''));
+    await until(page, () => !!document.querySelector('.dw[data-widget-id="T1"] [data-sort-col="amount_due"]'));
+    await page.click('.dw[data-widget-id="T1"] [data-sort-col="amount_due"]');
+    await page.click('.dw[data-widget-id="T1"] [data-sort-col="amount_due"]');
+    await until(page, () => { const t = document.querySelector('.dw[data-widget-id="T1"] tbody tr'); return /Ghost/.test(t.innerText) && t.parentNode.querySelectorAll('.tc-row-open').length === 2; });
+    R.has(await page.$eval('.tc-row-work', (e) => e.previousElementSibling.innerText), 'Northline', 'it moved with its line');
+    await page.focus('.tc-row-acts button'); await page.keyboard.press('Escape');
+    R.eq(await page.locator('.tc-row-work').count(), 0);
+    R.eq(await page.evaluate(() => document.activeElement.innerText), 'Northline', 'focus is back on the line');
+    R.eq(await page.locator('.tc-board-on').count(), 1, 'and the board is still open');
+
+    R.test('a task for a teammate, and the off switch', async () => {});
+    await page.click('.dw[data-widget-id="T3"] .tc-row-open');
+    await until(page, () => /Create a task/.test((document.querySelector('.tc-row-acts') || {}).innerText || ''));
+    await page.evaluate(() => { window.__OFF__ = ['create_silo_task']; });
+    await act(page, 'Create a task…');
+    await page.waitForSelector('.tc-review select');
+    await page.selectOption('.tc-review select', { label: 'Sam Reyes' });
+    await page.click('.tc-review .bcn-btn--primary');
+    await until(page, () => /turned off/.test(document.querySelector('.tc-review').innerText));
+    R.eq((await page.evaluate(() => window.__QUERIES__.filter((q) => q.table === 'launch_tasks' && q._op === 'insert').length)), 0, 'nothing written while it is off');
+    await page.evaluate(() => { window.__OFF__ = []; });
+    await page.click('.tc-review .bcn-btn--primary');
+    await until(page, () => window.__QUERIES__.some((q) => q.table === 'launch_tasks' && q._op === 'insert'));
+    const task = await page.evaluate(() => JSON.stringify(window.__QUERIES__.find((q) => q.table === 'launch_tasks' && q._op === 'insert')));
+    R.ok('it names the PO and the person', /Look into PO-7/.test(task) && task.includes(MATE), task);
+
+    R.test('6. a PO email goes through SILO\'s card', async () => {});
+    await until(page, () => /Task created/.test((document.querySelector('.tc-row-detail') || {}).innerText || ''));
+    await page.evaluate(() => {
+      const real = window.fetch;
+      window.fetch = async (u, i) => {
+        if (!/silo-action-run/.test(String(u))) return real(u, i);
+        const b = JSON.parse(i.body); (window.__RUNS__ ||= []).push(b);
+        const out = b.action_id ? { ok: true, action_id: b.action_id, status: 'done', outcome: 'ok', message: 'Sent' } : { ok: true, action: { id: 'dddddddd-0000-4000-8000-000000000001', title: 'Email PO-7 to Harbor Mill' } };
+        return new Response(JSON.stringify(out), { status: 200, headers: { 'Content-Type': 'application/json' } });
+      };
+    });
+    await page.click('.tc-row-acts .ts-acts button');
+    await until(page, () => /Email PO-7 to Harbor Mill/.test(document.querySelector('.tc-row-acts').innerText));
+    R.eq(JSON.stringify(await page.evaluate(() => window.__RUNS__.map((r) => r.mode || 'run'))), '["draft"]', 'prepared, not sent');
+    await shot(page, 'row-step');
+    const polls = await page.evaluate(() => window.__WORLD__.reads);
+    await page.click('.tc-row-acts .ts-acts button:has-text("Approve")');
+    await until(page, () => window.__RUNS__.length === 2);
+    await until(page, (n) => window.__WORLD__.reads > n, polls);
+    R.ok('approved, then the board is read again', true);
+
+    R.test('8. not while editing', async () => {});
+    await until(page, () => !!document.querySelector('.dw[data-widget-id="T1"] .tc-row-open'));
+    if (await page.locator('.tc-row-work').count()) { await page.focus('.tc-row-acts button'); await page.keyboard.press('Escape'); }
+    await page.click('#btnEdit');
+    await page.click('.dw[data-widget-id="T1"] .tc-row-open');
+    await page.waitForTimeout(200);
+    R.eq(await page.locator('.tc-row-work').count(), 0);
+    R.eq(errors.length, 0, 'no page errors: ' + errors.join(' | '));
+    await page.close();
+
+    R.test('a name press never filters the board', async () => {});
+    const T = TABLES();
+    T.dashboard_widgets_v[0].visual_config = { columns: ['vendor_name', 'amount_due', 'due_date'], cross_filter: 'vendor' };
+    const filtered = await suite.open(CANVAS + '&board=' + D1, T, opts());
+    await ready(filtered);
+    await filtered.click('.dw[data-widget-id="T1"] .tc-row-open');
+    await filtered.waitForSelector('.tc-row-acts button');
+    R.eq(await filtered.$eval('#status', (e) => (e.hidden ? '' : e.textContent)), '');
+    await filtered.close();
+
+    R.test('9. a build\'s rows open the same way', async () => {});
+    const build = await suite.open(CANVAS, TABLES(), opts());
+    await build.getByRole('button', { name: 'Workflows', exact: true }).click();
+    await build.getByRole('button', { name: 'Boards', exact: true }).click();
+    await build.getByRole('button', { name: 'Bills build', exact: true }).click();
+    await until(build, () => document.querySelectorAll('[data-build-figures] .tc-row-open').length === 2);
+    R.eq(await build.$eval('[data-build-figures] thead', (e) => /bill/i.test(e.innerText)), false, 'an id column is not shown');
+    await build.click('[data-build-figures] .tc-row-open');
+    await until(build, () => /Due date/.test((document.querySelector('[data-build-figures] .tc-row-acts') || {}).innerText || ''));
+    await shot(build, 'row-build');
+    await build.close();
+
+    R.test('8. a phone, and dark', async () => {});
+    const phone = await suite.open(CANVAS + '&board=' + D1, TABLES(), opts({ viewport: { width: 390, height: 844 } }));
+    await phone.setViewportSize({ width: 390, height: 844 });
+    await ready(phone);
+    await phone.click('.dw[data-widget-id="T1"] .tc-row-open');
+    await phone.waitForSelector('.tc-row-acts button');
+    await phone.click('.tc-row-acts button:has-text("Due date…")');
+    R.eq(await phone.evaluate(() => document.documentElement.scrollWidth), 390);
+    R.eq(await phone.evaluate(() => [...document.querySelectorAll('.tc-row-detail button, .tc-row-detail input')].every((b) => { const r = b.getBoundingClientRect(); return r.left >= 0 && r.right <= 390; })), true, 'every control is on the screen');
+    await shot(phone, 'row-phone');
+    await phone.setViewportSize({ width: 1440, height: 900 });
+    await phone.evaluate(() => localStorage.setItem('silo.theme', 'dark')); await phone.reload(); await ready(phone);
+    await phone.click('.dw[data-widget-id="T1"] .tc-row-open');
+    await phone.waitForSelector('.tc-row-acts button');
+    await phone.click('.tc-row-acts button:has-text("Approve…")');
+    await shot(phone, 'row-dark');
+    await phone.close();
+  } catch (e) {
+    R.ok('suite ran without throwing', false, String(e && e.stack || e));
+  } finally {
+    await suite.close();
+  }
+  const { fail } = R.summary();
+  process.exit(fail ? 1 : 0);
+})();

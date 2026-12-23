@@ -195,6 +195,9 @@
     const onPointClick = options.onPointClick || function () {};
     /** A tile's rows arrived and were drawn. */
     const onDrawn = options.onDrawn || function () {};
+    /** A table was drawn, also after a sort or a search: (widget, its rows,
+        its body, column metadata). Its lines then carry their row number. */
+    const onTable = options.onTable || null;
     /** sql -> its first page, when whoever is drawing has just read it. */
     const held = options.held || function () { return null; };
 
@@ -807,7 +810,9 @@
           sortDir: view.sortDir || 'desc',
           totalRows: widget.report_row_estimate || null,
           hasMore: !!(page && page.hasMore),
+          numbered: !!onTable,
         });
+        if (onTable) onTable(widget, rows, body, meta);
         const loaded = Added.ownRows(rows).length;
         // Pagination lives here, not in the cap-message block below: a table
         // is the one visual where "more" is just more rows in the same
