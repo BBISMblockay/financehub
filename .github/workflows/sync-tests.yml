@@ -4595,6 +4595,17 @@ jobs:
       - name: Execute SILO dashboards regressions
         run: node scripts/tests/silo-dashboards-database.test.mjs
 
+      # 20261223060000: the built-in boards' wrong and blank numbers. Applied
+      # over the report text earlier migrations wrote. Mutation-tested:
+      # BUILTIN_MUTATION.
+      - name: Execute built-in dashboard number regressions
+        run: |
+          node scripts/tests/built-in-dashboard-numbers-database.test.mjs
+          for m in utc appids earlysend over100 staletie tilecolumn cover eta; do
+            out="$(BUILTIN_MUTATION=$m node scripts/tests/built-in-dashboard-numbers-database.test.mjs 2>&1)" && { echo "mutation $m passed"; exit 1; }
+            if grep -q 'could not find its target' <<<"$out"; then echo "mutation $m is stale"; exit 1; fi
+          done
+
       # Materializing inventory_workboard_v. The equivalence case is the point:
       # the change is speed-only, so the matview has to return the pre-migration
       # view byte for byte. The cross-tenant cases are why the join keys carry
