@@ -1,0 +1,293 @@
+/* The SILO canvas (/v2/today.html?canvas=beacon): its finish, in one place.
+ * Presentation only, Beacon tokens only, and every rule is scoped to the
+ * canvas root, so the older Today page and the dashboard page are untouched.
+ * Linked last so it settles what the feature stylesheets each decided alone:
+ *   one primary      the accent, and nothing else, is the thing to press
+ *   one card         a hairline, one radius, no shadow unless it floats
+ *   one table        quiet header, no column rules, tabular figures
+ *   colour is news   blue is normal; red and amber only for the exception */
+
+/* ------------------------------------------------------------- the presses */
+#silo-app .tc-preview-beacon .bcn-btn:not(.tc-workflow-nav .bcn-btn, .tc-workflow-list > *) { border-radius: var(--bcn-radius); }
+#silo-app .tc-preview-beacon .tc-focus .bcn-btn:not(:disabled):hover { background: var(--bcn-sunken); }
+#silo-app .tc-preview-beacon :is(.bcn-btn--primary, .tc-pri:not([data-pin], [data-keep]), .tc-canvas-submit):not(:disabled) {
+  color: var(--bcn-surface); background: var(--bcn-accent); border-color: var(--bcn-accent); font-weight: 600;
+}
+#silo-app .tc-preview-beacon :is(.bcn-btn--primary, .tc-pri:not([data-pin], [data-keep]), .tc-canvas-submit):not(:disabled):hover {
+  color: var(--bcn-surface); background: color-mix(in oklab, var(--bcn-accent) 88%, var(--bcn-ink)); border-color: transparent; filter: none;
+}
+/* A press already made ("Saved") is a state, not a faded call to action. */
+#silo-app .tc-preview-beacon .bcn-btn--primary:disabled {
+  color: var(--bcn-ink-2); background: var(--bcn-sunken); border-color: var(--bcn-border); opacity: 1;
+}
+#silo-app .tc-preview-beacon .bcn-btn--danger:not(:disabled) { color: var(--bcn-neg); }
+#silo-app .tc-preview-beacon .tc-onyou-acts .bcn-btn--ghost,
+#silo-app .tc-preview-beacon .tc-nav .bcn-btn { color: var(--bcn-ink-2); background: transparent; border-color: transparent; }
+#silo-app .tc-preview-beacon :is(.tc-onyou-acts .bcn-btn--ghost, .tc-nav .bcn-btn):hover { color: var(--bcn-ink); background: var(--bcn-sunken); }
+#silo-app .tc-preview-beacon .tc-row .bcn-btn { min-height: 34px; }
+/* The way back is a word at the start of the line, wherever it is drawn. */
+#silo-app .tc-preview-beacon :is(.tc-back, .tc-beacon-story-back) {
+  align-self: flex-start; justify-self: start; width: auto; min-height: 28px; margin: 0 0 6px; padding: 4px 0;
+  color: var(--bcn-ink-2); background: transparent; border: 0; font: 600 12.5px var(--bcn-font);
+}
+#silo-app .tc-preview-beacon :is(.tc-back, .tc-beacon-story-back):hover { color: var(--bcn-accent); background: transparent; }
+
+/* Small accent words sit on a tint or the page, not on white: a step toward ink keeps them readable. */
+#silo-app .tc-preview-beacon :is(.tc-beacon-intro-label, .tc-beacon-queue-more > summary, .tc-rec-glyph, .tc-review-mark, .tc-pal-k:not(.tc-pal-k--break),
+  .tc-row-open[aria-expanded="true"], .v3-scope-pill.bcn-pill--accent) { color: color-mix(in oklab, var(--bcn-accent) 84%, var(--bcn-ink)); }
+#silo-app .tc-preview-beacon .dw-kpi-delta--up .dw-kpi-delta-pill { color: color-mix(in oklab, var(--bcn-pos) 70%, var(--bcn-ink)); }
+#silo-app .tc-preview-beacon .dw-kpi-delta--down .dw-kpi-delta-pill { color: color-mix(in oklab, var(--bcn-neg) 78%, var(--bcn-ink)); }
+
+/* -------------------------------------------------------------- SILO's mark */
+/* The four-colour ring stays in the page's header, on the business map; where SILO speaks, it is the blue square. */
+#silo-app .tc-preview-beacon .tc-mini-ring:not(.tc-map-open > *) {
+  width: 22px; height: 22px; border-radius: var(--bcn-radius); background: var(--bcn-accent);
+  color: var(--bcn-surface); font: 600 12px/1 var(--bcn-mono);
+}
+#silo-app .tc-preview-beacon .tc-mini-ring:not(.tc-map-open > *)::before { background: none; }
+#silo-app .tc-preview-beacon .tc-mini-ring:not(.tc-map-open > *)::after { display: none; }
+#silo-app .tc-preview-beacon .tc-mini-ring:not(.tc-map-open > *):has(img) { background: transparent; }
+#silo-app .tc-preview-beacon .tc-mini-ring:not(.tc-map-open > *) img { width: 22px; height: 22px; }
+/* Working: the square becomes one turning blue ring. */
+#silo-app .tc-preview-beacon .tc-mini-ring--busy:not(.tc-map-open > *) { border-radius: 50%; background: transparent; color: var(--bcn-ink); font-size: 10px; }
+#silo-app .tc-preview-beacon .tc-mini-ring--busy:not(.tc-map-open > *)::before {
+  box-sizing: border-box; border: 2px solid color-mix(in srgb, var(--bcn-accent) 28%, transparent); border-top-color: var(--bcn-accent);
+}
+
+/* ----------------------------------------------------------------- the head */
+#silo-app .tc-preview-beacon .tc-bar-top { border-bottom-color: var(--bcn-border); }
+#silo-app .tc-preview-beacon .tc-header-title { font-size: 17px; letter-spacing: -.01em; }
+#silo-app .tc-preview-beacon .tc-bar-r { gap: 4px; }
+#silo-app .tc-preview-beacon .tc-bar-r > button { color: var(--bcn-ink-2); font-size: 12.5px; }
+#silo-app .tc-preview-beacon .tc-bar-r > button:is(:hover, .tc-chats-toggle--open) { color: var(--bcn-accent); }
+#silo-app .tc-preview-beacon .tc-bar-r > .tc-breaks { color: var(--bcn-neg); }
+#silo-app .tc-preview-beacon .tc-bar-r > .tc-breaks--weak { color: var(--bcn-ink); }
+#silo-app .tc-preview-beacon .tc-bar-r > .tc-map-open { min-width: 36px; padding: 0; }
+
+/* ----------------------------------------------------------- the command bar */
+#silo-app .tc-preview-beacon .tc-cmd {
+  gap: 8px; padding: 5px 6px 5px 12px;
+  border-color: var(--bcn-border-strong); border-radius: calc(var(--bcn-radius) * 2); box-shadow: none;
+}
+#silo-app .tc-preview-beacon .tc-cmd:hover { border-color: var(--bcn-ink-4); }
+#silo-app .tc-preview-beacon .tc-cmd:focus-within {
+  border-color: var(--bcn-accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--bcn-accent) 16%, transparent);
+}
+#silo-app .tc-preview-beacon .tc-cmd input { min-height: 36px; padding-inline: 4px; font-size: 14.5px; }
+#silo-app .tc-preview-beacon .tc-cmd input::placeholder { color: var(--bcn-ink-3); opacity: 1; }
+#silo-app .tc-preview-beacon .tc-cmd .tc-canvas-submit { min-height: 34px; padding-inline: 14px; }
+#silo-app .tc-preview-beacon .tc-cmd-k {
+  min-height: 34px; padding: 0 8px; color: var(--bcn-ink-3); background: transparent; border-color: transparent;
+  font: 500 11.5px var(--bcn-mono);
+}
+#silo-app .tc-preview-beacon .tc-cmd-k:hover { color: var(--bcn-ink); background: var(--bcn-sunken); }
+#silo-app .tc-preview-beacon .tc-now { font-size: 12px; }
+
+/* --------------------------------------------------------------------- home */
+#silo-app .tc-preview-beacon .tc-beacon-intro-label { font-size: 10.5px; }
+#silo-app .tc-preview-beacon .tc-beacon-intro .tc-canvas-greeting { font-size: clamp(21px, 2.2vw, 26px); letter-spacing: -.02em; }
+#silo-app .tc-preview-beacon.tc-beacon-at-home .tc-bottom { padding-top: 12px; }
+#silo-app .tc-preview-beacon .tc-beacon-landing h2 { margin-bottom: 8px; font-size: 14px; letter-spacing: -.005em; }
+#silo-app .tc-preview-beacon .tc-beacon-queue {
+  overflow: hidden; background: var(--bcn-surface);
+  border: 1px solid var(--bcn-border); border-radius: calc(var(--bcn-radius) * 2);
+}
+#silo-app .tc-preview-beacon .tc-beacon-queue > li:last-child { border-bottom: 0; }
+#silo-app .tc-preview-beacon .tc-beacon-queue-row { min-height: 44px; padding: 8px 14px; font-size: 13.5px; }
+#silo-app .tc-preview-beacon .tc-beacon-queue-row:hover { background: color-mix(in srgb, var(--bcn-accent) 5%, var(--bcn-surface)); }
+#silo-app .tc-preview-beacon .tc-beacon-queue-area { font-size: 10.5px; font-weight: 600; letter-spacing: .05em; }
+#silo-app .tc-preview-beacon .tc-beacon-queue-more .tc-beacon-queue { margin-top: 2px; }
+#silo-app .tc-preview-beacon .tc-beacon-queue-more > summary { padding: 10px 2px; font-size: 12.5px; }
+#silo-app .tc-preview-beacon .tc-beacon-landing > .tc-muted {
+  padding: 14px; color: var(--bcn-ink-2); font-size: 13.5px; background: var(--bcn-surface);
+  border: 1px solid var(--bcn-border); border-radius: calc(var(--bcn-radius) * 2);
+}
+
+/* ------------------------------------------------------------ the one card */
+#silo-app .tc-preview-beacon :is(.tc-onyou, .tc-tried, .sb-grid, .sb-check-card, .sb-notes, .sb-whatif, .sb-panel, .tc-native-work,
+  .tc-email-draft, .tc-sheet--story, .tc-sheet--list, .tc-ask-board .tc-tile, .ts-list) {
+  border-color: var(--bcn-border); border-radius: calc(var(--bcn-radius) * 2); box-shadow: none;
+}
+#silo-app .tc-preview-beacon .tc-tried { border-color: var(--bcn-warn); }
+#silo-app .tc-preview-beacon .tc-onyou { padding: 12px 14px 4px; }
+#silo-app .tc-preview-beacon .tc-onyou-title { font-size: 13px; }
+#silo-app .tc-preview-beacon .tc-onyou-title .bcn-num { color: var(--bcn-accent); font-weight: 600; }
+#silo-app .tc-preview-beacon .tc-onyou-list li { padding: 8px 0; }
+#silo-app .tc-preview-beacon .tc-onyou-words b { font-size: 13.5px; font-weight: 600; }
+#silo-app .tc-preview-beacon .tc-onyou-words span { color: var(--bcn-ink-2); }
+
+/* The record a story or a row is about: a name and its facts, not a grey slab. */
+#silo-app .tc-preview-beacon .tc-rec { align-items: center; padding: 8px 10px; background: var(--bcn-surface); }
+#silo-app .tc-preview-beacon .tc-rec-glyph {
+  width: 34px; height: 34px; font-size: 11px;
+  background: color-mix(in srgb, var(--bcn-accent) 8%, var(--bcn-surface));
+}
+#silo-app .tc-preview-beacon .tc-rec-type { margin: 0; color: var(--bcn-ink-2); }
+#silo-app .tc-preview-beacon .tc-facts { gap: 2px 12px; }
+#silo-app .tc-preview-beacon .tc-fact { padding: 0; color: var(--bcn-ink-2); background: transparent; border: 0; font: 500 12px var(--bcn-font); font-variant-numeric: tabular-nums; }
+#silo-app .tc-preview-beacon .tc-fact--neg { color: var(--bcn-neg); }
+#silo-app .tc-preview-beacon .tc-fact--pos { color: var(--bcn-pos); }
+#silo-app .tc-preview-beacon .tc-fact--claim { color: var(--bcn-ink-2); border-bottom: 1px dashed var(--bcn-ink-3); }
+
+/* ---------------------------------------------------------------- a review */
+#silo-app .tc-preview-beacon .tc-review-head { gap: 12px; padding: 14px 16px 12px; }
+#silo-app .tc-preview-beacon .tc-review-mark {
+  width: 34px; height: 34px; border-radius: var(--bcn-radius); font-size: 12px;
+  background: color-mix(in srgb, var(--bcn-accent) 8%, var(--bcn-surface));
+}
+#silo-app .tc-preview-beacon .tc-review-kind { font-size: 10.5px; color: var(--bcn-ink-2); }
+#silo-app .tc-preview-beacon .tc-review-title { font-size: 16px; letter-spacing: -.01em; }
+#silo-app .tc-preview-beacon .tc-review-chips { gap: 2px 14px; margin-top: 2px; }
+#silo-app .tc-preview-beacon .tc-review-chip:not(.tc-review-chip--status) {
+  padding: 0; font-size: 12.5px; color: var(--bcn-ink-2); background: transparent; border: 0; font-variant-numeric: tabular-nums;
+}
+#silo-app .tc-preview-beacon .tc-review-chip--status { padding: 1px 6px; border-radius: var(--bcn-radius-sm); }
+#silo-app .tc-preview-beacon .tc-review-body { padding-inline: 16px; }
+#silo-app .tc-preview-beacon .tc-review-label { color: var(--bcn-ink-2); }
+#silo-app .tc-preview-beacon .tc-review-row :is(input, select, textarea) { border-radius: var(--bcn-radius); }
+#silo-app .tc-preview-beacon .tc-review-row :is(input, select, textarea):focus-visible { box-shadow: 0 0 0 3px color-mix(in srgb, var(--bcn-accent) 16%, transparent); }
+#silo-app .tc-preview-beacon .tc-review-row.is-changed :is(input, select, textarea) { background: color-mix(in srgb, var(--bcn-accent) 6%, var(--bcn-surface)); }
+#silo-app .tc-preview-beacon .tc-review-effect { padding: 10px 16px; background: transparent; color: var(--bcn-ink); font-family: var(--bcn-font); font-size: 13px; }
+#silo-app .tc-preview-beacon .tc-review-note { padding: 8px 16px; color: var(--bcn-ink-2); }
+#silo-app .tc-preview-beacon .tc-review-foot { padding: 10px 16px; }
+#silo-app .tc-preview-beacon .tc-review-who { color: var(--bcn-ink-2); }
+#silo-app .tc-preview-beacon .tc-review-outcome { padding: 12px 16px; }
+#silo-app .tc-preview-beacon .tc-review-check { width: 24px; height: 24px; font-size: 12px; color: var(--bcn-surface); }
+
+/* --------------------------------------------------------------- the tables
+ * Board tiles, a build's own grid, the list of boards and an answer's table. */
+#silo-app .tc-preview-beacon :is(table.sb-table, table.sb-list-table, table.tc-table, table.tc-tile-table) th,
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-table th {
+  padding: 7px 10px; font: 600 11.5px/1.4 var(--bcn-font); letter-spacing: 0; text-transform: none; color: var(--bcn-ink-2);
+  background: var(--bcn-sunken); border-right: 0; border-bottom: 1px solid var(--bcn-border-strong);
+}
+#silo-app .tc-preview-beacon :is(table.sb-table, table.sb-list-table, table.tc-table, table.tc-tile-table) td,
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-table td {
+  border-right: 0; border-bottom-color: var(--bcn-border);
+}
+#silo-app .tc-preview-beacon :is(table.sb-list-table, table.tc-table, table.tc-tile-table) tbody td:not(.tc-row-cell) { padding: 8px 10px; }
+#silo-app .tc-preview-beacon table.sb-table td:not(.tc-row-cell) { height: 32px; padding: 2px 10px; font-family: var(--bcn-font); }
+#silo-app .tc-preview-beacon table.sb-table td :is(.bcn-mono, .bcn-num) { font-family: var(--bcn-font); font-size: 12.5px; font-variant-numeric: tabular-nums; }
+#silo-app .tc-preview-beacon table.sb-table .sb-cell { margin-inline: -7px; width: calc(100% + 14px); padding-inline: 6px; font-size: 12.5px; }
+#silo-app .tc-preview-beacon table.sb-table .sb-col-name { padding: 0; font-size: 11.5px; }
+#silo-app .tc-preview-beacon table.sb-list-table td { font-family: var(--bcn-font); }
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-table .dw-num { color: var(--bcn-ink); }
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-table th.is-sorted { color: var(--bcn-accent); }
+#silo-app .tc-preview-beacon :is(table.sb-table, table.sb-list-table) tbody tr:not(.tc-row-work):is(:hover, :has(.tc-row-open[aria-expanded="true"])) > td,
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-table tbody tr:not(.tc-row-work):is(:hover, :has(.tc-row-open[aria-expanded="true"])) > td {
+  background: color-mix(in srgb, var(--bcn-accent) 5%, var(--bcn-surface));
+}
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-table th { padding-inline: 11px; }
+/* A name that opens in place reads as a press, without underlining the page. */
+#silo-app .tc-preview-beacon .tc-row-open { font-weight: 600; text-decoration-color: var(--bcn-border-strong); }
+#silo-app .tc-preview-beacon .tc-row-open:is(:hover, [aria-expanded="true"]) { text-decoration-color: currentColor; }
+#silo-app .tc-preview-beacon .sb-grid > :is(.bcn-card-header, .bcn-card-foot) { padding: 8px 12px; background: var(--bcn-surface); }
+#silo-app .tc-preview-beacon :is(.sb-grid, .bcn-card) .bcn-card-header h3 { font-size: 13.5px; }
+#silo-app .tc-preview-beacon .sb-grid :is(.sb-grid-head, .bcn-card-foot) .bcn-btn--ghost { min-height: 28px; padding: 3px 9px; }
+
+/* --------------------------------------------------------------- the boards */
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) > .grid-stack-item:not([data-reader-kind="section"]) > .grid-stack-item-content {
+  background: var(--bcn-surface); border: 1px solid var(--bcn-border); border-radius: calc(var(--bcn-radius) * 2);
+}
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-title { font-size: 13px; font-weight: 600; }
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles):not(.is-arranged) > [data-reader-kind="kpi"] .dw-head { padding: 10px 12px 0; }
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles):not(.is-arranged) > [data-reader-kind="kpi"] .dw-body { padding: 4px 12px 10px; }
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles):not(.is-arranged) .dw-kpi { flex-flow: column nowrap; align-items: flex-start; gap: 2px; }
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles):not(.is-arranged) .dw-kpi-label { flex: none; order: 2; }
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles):not(.is-arranged) .dw-kpi-delta { flex: none; order: 3; }
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-kpi-value {
+  font-family: var(--bcn-mono); font-weight: 600; font-size: clamp(19px, 1.7vw, 24px); letter-spacing: -.03em;
+}
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) :is(.dw-kpi-label, .dw-sub) { color: var(--bcn-ink-2); }
+body:not(.is-editing-dashboard, .is-report-view) body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-table-wrap {
+  border-color: var(--bcn-border); border-radius: var(--bcn-radius);
+}
+body:not(.is-editing-dashboard, .is-report-view) body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-table-search { border-radius: var(--bcn-radius); }
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon .v3-header .bcn-btn:not([hidden]) { border-color: var(--bcn-border-strong); border-radius: var(--bcn-radius); color: var(--bcn-ink); }
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon .v3-header :is(#btnEdit, .bcn-btn[aria-pressed="true"]):not([hidden]) {
+  color: var(--bcn-accent); background: var(--bcn-surface); border-color: var(--bcn-accent);
+}
+#silo-app .tc-preview-beacon .v3-header .bcn-pill--accent { background: transparent; }
+#silo-app .tc-preview-beacon .tc-board-host > .bcn-header h1 { font-size: 20px; letter-spacing: -.02em; }
+#silo-app .tc-preview-beacon .sb-title { letter-spacing: -.02em; }
+#silo-app .tc-preview-beacon .sb-pills .bcn-pill { background: transparent; }
+
+/* --------------------------------------------------------------- the charts */
+#silo-app .tc-preview-beacon .tc-viz .tc-bar:not(.tc-neg, .tc-warn, .tc-shadow, .tc-bar--b) { fill: var(--bcn-accent); }
+/* Amber means "low" only where a line says what low is; a calendar has none. */
+#silo-app .tc-preview-beacon .tc-viz:not(:has(.tc-tick)) .tc-bar.tc-warn { fill: var(--bcn-accent); }
+#silo-app .tc-preview-beacon .tc-viz .tc-bar.tc-bar--b { opacity: .4; }
+#silo-app .tc-preview-beacon .tc-viz .tc-ax { fill: var(--bcn-ink-2); }
+#silo-app .tc-preview-beacon .tc-tile-bar:not(.tc-tile-bar--down) { fill: var(--bcn-accent); }
+#silo-app .tc-preview-beacon .tc-tile-key:not(.tc-tile-key--c) { background: var(--bcn-accent); }
+#silo-app .tc-preview-beacon .tc-legend { font: 500 12px var(--bcn-font); color: var(--bcn-ink-2); }
+#silo-app .tc-preview-beacon .tc-legend span:not(.tc-legend-shadow, .tc-legend-ly, .tc-legend-fired)::before { background: var(--bcn-accent); }
+#silo-app .tc-preview-beacon .tc-legend .tc-legend-b::before { opacity: .4; }
+
+/* ------------------------------------------------ answers, waiting and errors */
+#silo-app .tc-preview-beacon .tc-headline { letter-spacing: -.015em; margin-bottom: 14px; }
+#silo-app .tc-preview-beacon [data-ask="failed"] .tc-headline {
+  padding: 12px 14px; font-size: 15px; line-height: 1.4; background: var(--bcn-surface);
+  border: 1px solid var(--bcn-border); border-left: 3px solid var(--bcn-neg); border-radius: var(--bcn-radius);
+}
+#silo-app .tc-preview-beacon .tc-focus-ask .tc-row { margin-top: 12px; }
+#silo-app .tc-preview-beacon .tc-nav { margin-top: 14px; color: var(--bcn-ink-2); font-size: 12px; }
+
+/* ----------------------------------------------------- notices and what floats */
+#silo-app .tc-preview-beacon .tc-banner {
+  padding: 8px 10px 9px 12px; border-color: var(--bcn-border); border-left: 3px solid var(--bcn-accent); border-radius: var(--bcn-radius);
+  box-shadow: 0 4px 16px color-mix(in srgb, var(--bcn-band) 10%, transparent);
+}
+#silo-app .tc-preview-beacon .tc-banner--moved { border-left-color: var(--bcn-warn); }
+#silo-app .tc-preview-beacon .tc-banner--gone { border-left-color: var(--bcn-pos); }
+#silo-app .tc-preview-beacon .tc-banner-tag { font: 600 10px var(--bcn-font); letter-spacing: .05em; color: var(--bcn-ink-2); }
+#silo-app .tc-preview-beacon .tc-banner-t { color: var(--bcn-ink); }
+#silo-app .tc-preview-beacon .tc-banner-h { font-size: 12.5px; color: var(--bcn-ink-2); }
+#silo-app .tc-preview-beacon .tc-chats { border-radius: 0; border-width: 0 1px 0 0; box-shadow: 8px 0 24px color-mix(in srgb, var(--bcn-band) 8%, transparent); }
+#silo-app .tc-preview-beacon .tc-chat { border-radius: var(--bcn-radius); }
+#silo-app .tc-preview-beacon .tc-chat[aria-current="true"] { color: var(--bcn-accent); background: color-mix(in srgb, var(--bcn-accent) 8%, var(--bcn-surface)); }
+#silo-app .tc-preview-beacon :is(.tc-map-dialog, .tc-pal-box) { border-color: var(--bcn-border); border-radius: calc(var(--bcn-radius) * 2); }
+#silo-app .tc-preview-beacon .tc-pal-k { padding: 0; font: 600 11px var(--bcn-font); background: transparent; border: 0; }
+#silo-app .tc-preview-beacon .tc-pal-k--break { color: var(--bcn-neg); }
+
+/* With no live figures to show, their row on a narrow header is not kept open. */
+#silo-app .tc-preview-beacon .tc-bar-pulse:has(> .tc-pulses[hidden]:only-child) { display: none; }
+
+@media (max-width: 760px) {
+  /* Thumbs keep their 44px; the words in the bar get the room back. */
+  #silo-app .tc-preview-beacon :is(.tc-focus, .tc-board, .tc-row) .bcn-btn { min-height: 44px; }
+  #silo-app .tc-preview-beacon :is(.tc-back, .tc-beacon-story-back) { min-height: 44px; margin: 0; }
+  #silo-app .tc-preview-beacon .tc-focus-ask > .bcn-btn { align-self: flex-start; }
+  #silo-app .tc-preview-beacon .tc-bar-r > :is(button, .tc-map-open) { min-width: 44px; min-height: 44px; }
+  #silo-app .tc-preview-beacon :is(.tc-mode-chip, .tc-map-dialog .bcn-btn) { min-height: 44px; }
+  /* A name in a table is one line tall; the press reaches the whole row's height. */
+  #silo-app .tc-preview-beacon .tc-row-open { position: relative; }
+  #silo-app .tc-preview-beacon .tc-row-open::after { content: ''; position: absolute; inset: -9px -8px; }
+  #silo-app .tc-preview-beacon .tc-cmd { gap: 4px; padding: 4px 4px 4px 12px; }
+  #silo-app .tc-preview-beacon .tc-cmd input { min-height: 44px; font-size: 16px; }
+  #silo-app .tc-preview-beacon .tc-cmd :is(.tc-canvas-submit, .tc-cmd-k) { flex: none; width: 44px; min-width: 44px; min-height: 44px; padding: 0; font-size: 0; }
+  #silo-app .tc-preview-beacon .tc-cmd :is(.tc-canvas-submit, .tc-cmd-k)::before { font: 600 20px/1 var(--bcn-font); }
+  #silo-app .tc-preview-beacon .tc-cmd .tc-canvas-submit::before { content: '↑' / ''; }
+  #silo-app .tc-preview-beacon .tc-cmd .tc-cmd-k { width: 40px; min-width: 40px; color: var(--bcn-ink-2); }
+  #silo-app .tc-preview-beacon .tc-cmd .tc-cmd-k::before { content: '⋯' / ''; }
+  #silo-app .tc-preview-beacon .tc-beacon-queue-row { padding: 10px 12px; }
+  #silo-app .tc-preview-beacon .tc-focus > * > .tc-sheet { box-sizing: border-box; width: 100%; }
+  body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-table-search { flex: 1 1 100%; height: 40px; }
+  body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-table-tools { gap: 0 8px; padding-bottom: 0; }
+  #silo-app .tc-preview-beacon .sb-grid-head .sb-row { align-items: center; }
+  /* A wide grid scrolls in its own card instead of folding every word. */
+  #silo-app .tc-preview-beacon .sb-grid :is(.sb-grid-head, .bcn-card-foot) .bcn-btn--ghost { min-height: 44px; }
+  #silo-app .tc-preview-beacon table.sb-table { min-width: 720px; }
+  #silo-app .tc-preview-beacon table.sb-table td:not(.tc-row-cell) { height: 40px; }
+  /* The list of boards reads as a list: the name, then what is known of it. */
+  #silo-app .tc-preview-beacon table.sb-list-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  #silo-app .tc-preview-beacon table.sb-list-table :is(tbody, tbody tr:not([hidden])) { display: block; }
+  #silo-app .tc-preview-beacon table.sb-list-table tbody tr { padding: 6px 0 10px; border-bottom: 1px solid var(--bcn-border); }
+  #silo-app .tc-preview-beacon table.sb-list-table tbody td:not(.tc-row-cell) { display: inline-block; width: auto; padding: 0 12px 0 0; border: 0; color: var(--bcn-ink-2); font-size: 12px; background: transparent; }
+  #silo-app .tc-preview-beacon table.sb-list-table tbody td:first-child:not(.tc-row-cell) { display: block; padding: 0; }
+  #silo-app .tc-preview-beacon table.sb-list-table tbody tr:not(.tc-row-work):hover > td { background: transparent; }
+  #silo-app .tc-preview-beacon table.sb-list-table .sb-open { min-height: 40px; font-size: 14px; }
+  #silo-app .tc-preview-beacon table.sb-list-table td:nth-child(3)::before { content: 'Runs '; }
+  #silo-app .tc-preview-beacon table.sb-list-table td:nth-child(4)::before { content: 'Last run '; }
+  #silo-app .tc-preview-beacon table.sb-list-table td:nth-child(5)::before { content: 'Updated '; }
+}
