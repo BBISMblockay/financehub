@@ -155,8 +155,12 @@ const harnessPath = join(tmpdir(), `silo-chat-harness-${process.pid}.ts`);
     foundtwice: ["{ onConflict: 'user_id,conversation_id,ids_digest', ignoreDuplicates: true }", "{ onConflict: 'user_id,conversation_id,ids_digest' }"],
     //   HANDLER_MUTATION=chipsalways   next-step buttons are returned where they are off
     //   HANDLER_MUTATION=chipsintext   the block is left in the answer the person reads
+    //   HANDLER_MUTATION=lapsedlost    a sign-in met while answering is not sent
+    //   HANDLER_MUTATION=lapsedheld    ...or is sent again after "answer without it"
     //   HANDLER_MUTATION=nofit         a card goes out carrying a name the app will refuse
     nofit: ['const fitted = fitToAllowed(askedArgs, proposeSchema as never);', 'const fitted = { arguments: askedArgs, taken: [] as Array<{ argument: string; to: string; only: boolean }>, choice: null as null | { argument: string; given: string | null; options: string[] } };'],
+    lapsedlost: ['signIn = appError ? null : matchLapsedInAnswer(text, lapsedApp, appRows ?? []);', 'signIn = null;'],
+    lapsedheld: ["if (!trackerRequest && !activeWorkflow && body?.skip_sign_in !== true && !proposedActions.length", 'if (!trackerRequest && !activeWorkflow && !proposedActions.length'],
     chipsalways: ['takeNextSteps(rawText, { allow: nextStepsOn })', 'takeNextSteps(rawText, { allow: true })'],
     chipsintext: ['const { text, steps: nextSteps } = takeNextSteps(rawText, { allow: nextStepsOn });', 'const text = rawText; const nextSteps = takeNextSteps(rawText, { allow: nextStepsOn }).steps;'],
   };
@@ -4023,6 +4027,14 @@ await test('"answer without it" is honoured, and a working app is never held bac
   eq(calls.model, 0, 'anything but true skipped the sign-in');
 });
 
+await test('asking on Today for the sign-in itself gets it, whatever is on the screen', async () => {
+  const calls = installActionRoute({ ok: true });
+  const screen = `\n\nWhat the person sees on SILO's Today page (visible monitoring results only):\n${'Money owed: 12. '.repeat(60)}`;
+  const { json } = await askNext(`Pull up Mailbox connector to reconnect${screen}`, { connections: NEEDS_SIGN_IN }, { surface: 'beacon' });
+  eq(calls.model, 0, 'model');
+  eq(json.sign_in, { connection_id: NEEDS_SIGN_IN[0].id, label: 'Mailbox', only: true }, 'the sign-in, with nothing to ask again');
+});
+
 await test('every logged answer records which state it ended in', async () => {
   installModel([
     { content: [{ type: 'tool_use', id: 'tu_1', name: 'run_sql', input: { query: 'select 1 as n' } }], stop_reason: 'tool_use' },
@@ -4129,6 +4141,26 @@ const SEARCH_RESULT = {
     ],
   },
 };
+
+await test('a sign-in that lapses while an answer is being read comes back with the answer', async () => {
+  const lapsed = [{ ...READING_CONNECTION[0], needs_reauth: true }];
+  const refused = { ok: false, error: 'Mailbox needs signing in again.' };
+  const asked = { ...BASIC, history: [{ role: 'user', content: 'find the fedex invoices in my email' }] };
+  installReading(refused, { status: 409 });
+  let out = await ask(asked, { connections: lapsed, siloActionsEnabled: true });
+  eq(out.json.sign_in, { connection_id: lapsed[0].id, label: 'Mailbox', answered: true }, 'the app that turned the read away');
+  assert(out.json.answer, 'the answer still comes back');
+  installReading({ ok: false, error: 'The server refused the call.' }, { status: 502 });
+  out = await ask(asked, { connections: lapsed, siloActionsEnabled: true });
+  eq(out.json.sign_in, undefined, 'another failure is not a sign-in');
+  installReading(refused, { status: 409 });
+  out = await ask(asked, { connections: READING_CONNECTION, siloActionsEnabled: true });
+  eq(out.json.sign_in, undefined, 'an app that works again is not offered');
+  installReading(refused, { status: 409 });
+  out = await ask({ ...asked, skip_sign_in: true }, { connections: lapsed, siloActionsEnabled: true });
+  eq(out.json.sign_in, undefined, 'the person said answer without it');
+});
+
 const foundUpserts = (client) => client.__state.upserts.filter((u) => u.table === 'silo_chat_found_items');
 
 await test('what was found earlier reaches the model, with its id, in the request block', async () => {

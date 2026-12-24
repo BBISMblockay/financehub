@@ -66,6 +66,12 @@
     });
   }
 
+  /* The app this answer needs signed in to, for the button beside it. */
+  function signInOf(raw) {
+    if (!raw || typeof raw.connection_id !== 'string' || !raw.connection_id || typeof raw.label !== 'string' || !raw.label.trim()) return null;
+    return { connection_id: raw.connection_id, label: raw.label.trim().slice(0, 80), only: raw.only === true, answered: raw.answered === true };
+  }
+
   /* What the server said, in the one shape the page draws. A failure keeps
    * the server's own words: they say whether asking again can work. */
   function normalise(status, data) {
@@ -91,6 +97,7 @@
         typeof data.canvas_native_skill === 'object' ? data.canvas_native_skill : null,
       trackerDraft: ok && typeof data.canvas_tracker_draft?.title === 'string' ? data.canvas_tracker_draft : null,
       choice: ok ? choiceOf(data.choice) : null,
+      signIn: ok ? signInOf(data.sign_in) : null,
       reports: ok && Array.isArray(data.silo_reports_used) ? data.silo_reports_used.slice(0, 16) : [],
       // null: an answer from before the server kept the list.
       checked: ok && Array.isArray(data.sources_checked) ? sourcesOf(data.sources_checked) : null,
@@ -201,7 +208,7 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json', apikey: o.anonKey || '', Authorization: 'Bearer ' + token },
         body: JSON.stringify({ history: history, request_id: requestId, async: true, company_entity_id: o.companyId,
-          time_zone: tz, conversation_id: o.conversationId || null, ...(o.beacon ? { surface: 'beacon', ...(o.artifactContext ? { canvas_artifact_context: o.artifactContext } : {}), ...(o.buildContext ? { canvas_build_context: o.buildContext } : {}) } : {}) })
+          time_zone: tz, conversation_id: o.conversationId || null, ...(o.beacon ? { surface: 'beacon', ...(o.skipSignIn ? { skip_sign_in: true } : {}), ...(o.artifactContext ? { canvas_artifact_context: o.artifactContext } : {}), ...(o.buildContext ? { canvas_build_context: o.buildContext } : {}) } : {}) })
       });
       data = await res.json().catch(function () { return {}; });
     } catch (e) {

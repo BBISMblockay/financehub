@@ -10,7 +10,8 @@ import test from 'node:test';
 import { readFileSync } from 'node:fs';
 import {
   DEAD_END_REASONS, OUTCOME_STATES, STATUS_ASK_PATTERNS, canRetryAction, cardFromRow, classifyOutcome,
-  describeAction, lookFirstNudge, matchSignInNeed, matchStatusAsk, plainReason,
+  describeAction, lookFirstNudge, matchLapsedInAnswer, matchSignInNeed, matchStatusAsk, plainReason,
+  speaksOfSignIn,
 } from './next-step-lib.mjs';
 import { matchActionIntent, matchCardVerdict } from './action-intent-lib.mjs';
 
@@ -192,6 +193,43 @@ test('a label is matched as written, whatever characters it holds', () => {
   const odd = [{ id: 'q', label: 'C++ (beta)', needs_reauth: true }];
   assert.deepEqual(matchSignInNeed('post it to c++ (beta) please', odd), { connection_id: 'q', label: 'C++ (beta)' });
   assert.equal(matchSignInNeed('post it to c please', odd), null);
+});
+
+test('asking for the sign-in itself is marked, so nothing is asked again after it', () => {
+  for (const said of ['Pull up Mailbox connector to reconnect', 'reconnect Mailbox', 'sign in to mailbox again please',
+    'can you help me re-authenticate Mailbox?', "Mailbox isn't connected".replace("isn't connected", 'login'), 'connect my Mailbox account']) {
+    assert.deepEqual(matchSignInNeed(said, APPS), { connection_id: 'k1', label: 'Mailbox', only: true }, said);
+  }
+  // Something to do once it is back.
+  for (const said of ['reconnect Mailbox and find the carrier invoices', 'check Mailbox', 'open Mailbox', 'sign in to Mailbox then forward the PO']) {
+    assert.deepEqual(matchSignInNeed(said, APPS), { connection_id: 'k1', label: 'Mailbox' }, said);
+  }
+  // An app SILO has its own data for is held back only for its sign-in.
+  assert.deepEqual(matchSignInNeed('reconnect Storefront', [{ id: 's', label: 'Storefront', needs_reauth: true, is_actions_only: true }]),
+    { connection_id: 's', label: 'Storefront', only: true });
+  assert.equal(matchSignInNeed('reconnect Tracker', APPS), null, 'a working app');
+});
+
+test('what Today adds under the question neither hides an app nor names one', () => {
+  const screen = `\n\nWhat the person sees on SILO's Today page (visible monitoring results only):\n${'Money owed: 12. '.repeat(60)}`;
+  assert.deepEqual(matchSignInNeed(`Pull up Mailbox connector to reconnect${screen}`, APPS), { connection_id: 'k1', label: 'Mailbox', only: true });
+  assert.equal(matchSignInNeed(`what is late?${screen} Mailbox`, APPS), null);
+  // As silo-boards.mjs describe() writes it.
+  const board = (row) => `\n\nThe person has the dashboard "Work" open.\nIts tiles, with the first rows each one shows this person:\n- Tasks (table): ${row}`;
+  assert.deepEqual(matchSignInNeed(`Reconnect Mailbox${board('x'.repeat(900))}`, APPS), { connection_id: 'k1', label: 'Mailbox', only: true });
+  assert.equal(matchSignInNeed(`what is late?${board('Mailbox cleanup')}`, APPS), null);
+  assert.equal(matchSignInNeed('what is late?\n\nAbout: tasks (2: Mailbox cleanup; Other)', APPS), null);
+});
+
+test('an answer that ran into a lapsed sign-in finds the one app it was', () => {
+  assert.ok(speaksOfSignIn('', 'Mailbox needs signing in again.'));
+  assert.ok(!speaksOfSignIn('Net sales were 12.', undefined));
+  assert.deepEqual(matchLapsedInAnswer('I could not read your email.', 'mailbox', APPS), { connection_id: 'k1', label: 'Mailbox' });
+  assert.deepEqual(matchLapsedInAnswer('Mailbox needs to be reconnected.', '', APPS), { connection_id: 'k1', label: 'Mailbox' });
+  assert.equal(matchLapsedInAnswer('Tracker needs to be reconnected.', 'Tracker', APPS), null, 'a working app is never offered');
+  assert.equal(matchLapsedInAnswer('Mailbox and board.app need to be reconnected.', '', APPS), null, 'two is not one press');
+  assert.equal(matchLapsedInAnswer('It needs to be reconnected.', '', APPS), null);
+  assert.equal(matchLapsedInAnswer('Mailbox needs to be reconnected.', '', null), null);
 });
 
 // ---- what state an answer ended in -----------------------------------------

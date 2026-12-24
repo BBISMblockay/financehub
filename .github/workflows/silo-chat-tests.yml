@@ -641,7 +641,7 @@ jobs:
       - name: The handler's found-items guards, removed, must break it
         run: |
           set -u
-          for m in foundanyone foundshared foundnoconv foundtwice chipsalways chipsintext nofit; do
+          for m in foundanyone foundshared foundnoconv foundtwice chipsalways chipsintext nofit lapsedlost lapsedheld; do
             if HANDLER_MUTATION="$m" node supabase/functions/silo-chat/handler.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1

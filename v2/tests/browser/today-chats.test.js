@@ -25,7 +25,7 @@ const R = createReporter('today-chats');
 const MUT = process.env.TODAY_CHATS_MUTATION || '';
 const MUTATIONS = {
   // The answer is shown but the chat is never saved.
-  norecord: ['/today-canvas.js', "    if (S.preview && !a.fromChat && res.requestId) void recordChatTurn(a.q, res.requestId)", "    if (false) void recordChatTurn(a.q, res.requestId)"],
+  norecord: ['/today-canvas.js', "    if (S.preview && !a.fromChat && res.requestId) void recordChatTurn(a.q, res.requestId,", "    if (false) void recordChatTurn(a.q, res.requestId,"],
   // A past chat comes back as its text only (the old reload).
   textonly: ['/today-canvas.js', "    await answered(a, res, last.q);", "    a.phase = 'done'; a.res = res; render();"],
   // An approval stored with an old answer is offered again.
