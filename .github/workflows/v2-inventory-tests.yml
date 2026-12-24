@@ -580,9 +580,10 @@ jobs:
     # errors runs these rather than skipping them.
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.board == 'true') }}
     runs-on: ubuntu-latest
-    # The canvas guards alone run ~17 minutes (one full page suite per
-    # mutation); with the stage-loop and live-figure guards the job passed 20
-    # and was cancelled on main and on every branch from 2026-12-14 08:10.
+    # The canvas guards alone ran 31 minutes one at a time (one full page suite
+    # per mutation) and the job hit 60, so they run three at a time. Before
+    # that, with the stage-loop and live-figure guards, the job passed 20 and
+    # was cancelled on main and on every branch from 2026-12-14 08:10.
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
@@ -816,15 +817,17 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/today-canvas.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the canvas suite"; exit 1; fi
-          for m in $names; do
-            out="$(TODAY_CANVAS_MUTATION="$m" node v2/tests/browser/today-canvas.test.js 2>&1)" && rc=0 || rc=$?
+          one() {
+            out="$(TODAY_CANVAS_MUTATION="$1" node v2/tests/browser/today-canvas.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the canvas suite -- the guard it removes is untested"; exit 1
+              echo "::error::mutation $1 did not fail the canvas suite -- the guard it removes is untested"; return 1
             fi
             if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; return 1
             fi
-          done
+          }
+          export -f one
+          printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
       - name: Those guards, removed, must break it
         run: |
           set -u
@@ -834,15 +837,17 @@ jobs:
           names="$(node -e "const s=require('fs').readFileSync('v2/tests/browser/today-board.test.js','utf8');const b=s.split('const MUTATIONS = {')[1].split('\n};')[0];console.log([...b.matchAll(/^  ([a-z]+):/gm)].map(m=>m[1]).join(' '))")"
           echo "mutations: $names"
           if [ -z "$names" ]; then echo "::error::no mutations found in the suite"; exit 1; fi
-          for m in $names; do
-            out="$(TODAY_BOARD_MUTATION="$m" node v2/tests/browser/today-board.test.js 2>&1)" && rc=0 || rc=$?
+          one() {
+            out="$(TODAY_BOARD_MUTATION="$1" node v2/tests/browser/today-board.test.js 2>&1)" && rc=0 || rc=$?
             if [ "$rc" = 0 ]; then
-              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+              echo "::error::mutation $1 did not fail the suite -- the guard it removes is untested"; return 1
             fi
             if printf '%s' "$out" | grep -q 'pattern missing'; then
-              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
+              echo "::error::mutation $1 no longer matches the source -- update its pattern, do not leave it dead"; return 1
             fi
-          done
+          }
+          export -f one
+          printf '%s\n' $names | xargs -P3 -I{} bash -c 'one {}'
 
   guards-board-rows:
     name: Board row guards
