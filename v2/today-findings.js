@@ -140,6 +140,7 @@
 
   /** What happened to it, in the fewest words. */
   function movedWord(f) {
+    if (f.changing) return ['Changed, SILO is reading it again', ''];
     var since = f.moved_from ? ' since ' + moment(f.moved_from) : '';
     switch (f.moved) {
       case 'worse': return ['Worse' + since, 'neg'];
@@ -498,7 +499,10 @@
     function presses(f) {
       var src = f.source || {}, step = stepOf(f), acts = el('div', 'sf-acts');
       var rec = !step && list(f.records).filter(function (r) { return o.reviewable(r); })[0];
-      if (step) {
+      if (f.changing) {
+        // Its step is about what it said before.
+        var held = button('Reading again…', '', function () {}); held.disabled = true; acts.append(held);
+      } else if (step) {
         var go = button(PRESS[step.capability] || 'Review', 'bcn-btn--primary', function () { void openReview(f, step); });
         go.dataset.review = step.capability;
         acts.append(go);

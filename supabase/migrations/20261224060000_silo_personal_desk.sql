@@ -805,32 +805,45 @@ grant execute on function public.silo_findings_list(uuid[]) to authenticated;
 
 -- ── 9. Read again just before it shows ──────────────────────────────────
 -- As the person, through the same reader every report uses: is it still so?
-create or replace function public.silo_finding_query(p_id uuid)
-returns text
+-- An item may stand on several checks, so each one it stands on is read.
+create or replace function public.silo_finding_queries(p_id uuid)
+returns table (check_key text, query text, said jsonb)
 language sql stable security definer set search_path = ''
 as $$
-  select replace(c.query, '{{company}}', quote_literal(f.company_entity_id::text) || '::uuid')
+  select c.check_key, replace(c.query, '{{company}}', quote_literal(f.company_entity_id::text) || '::uuid'), f.sources -> c.check_key
     from public.silo_findings f
-    join lateral public.silo_background_checks(f.company_entity_id) c on c.check_key = f.lead_check
+    join lateral public.silo_background_checks(f.company_entity_id) c on f.sources ? c.check_key
    where f.id = p_id and f.user_id = auth.uid() and f.company_entity_id = public.active_company_id() and public.silo_findings_shown(f.access_mark)
 $$;
-revoke all on function public.silo_finding_query(uuid) from public, anon;
-grant execute on function public.silo_finding_query(uuid) to authenticated;
+revoke all on function public.silo_finding_queries(uuid) from public, anon;
+grant execute on function public.silo_finding_queries(uuid) to authenticated;
 
+-- still: at least one of its checks reports it. same: every one of them says
+-- what the item says. The new words are not handed back: a headline without
+-- its own facts and steps would be about something else.
 create or replace function public.silo_findings_still(p_ids uuid[])
 returns jsonb
 language plpgsql security invoker set search_path = public, pg_temp
 as $$
-declare f record; v_rows jsonb; v_row jsonb; v_out jsonb := '[]'::jsonb;
+declare f record; q record; v_rows jsonb; v_row jsonb; v_out jsonb := '[]'::jsonb; v_read integer; v_still boolean; v_same boolean;
 begin
-  for f in select x.id, x.issue_key, x.lead_check from public.silo_findings x where x.id = any (p_ids[1:3]) and x.status = 'open' loop
+  for f in select x.id, x.issue_key from public.silo_findings x where x.id = any (p_ids[1:3]) and x.status = 'open' loop
     begin
-      v_rows := public.chat_run_readonly_query(public.silo_finding_query(f.id), 0)::jsonb;
-      -- A page of a longer answer cannot say what is missing from it.
-      if v_rows is null or jsonb_array_length(v_rows) >= 1000 then continue; end if;
-      select r.r into v_row from jsonb_array_elements(v_rows) with ordinality r(r, o)
-       where coalesce(nullif(btrim(r.r ->> 'issue'), ''), f.lead_check) = f.issue_key order by r.o limit 1;
-      v_out := v_out || jsonb_build_object('id', f.id, 'still', found, 'headline', left(btrim(v_row ->> 'headline'), 300));
+      v_read := 0; v_still := false; v_same := true;
+      for q in select * from public.silo_finding_queries(f.id) loop
+        v_rows := public.chat_run_readonly_query(q.query, 0)::jsonb;
+        -- A page of a longer answer cannot say what is missing from it.
+        if v_rows is null or jsonb_array_length(v_rows) >= 1000 then raise exception 'Not read'; end if;
+        select r.r into v_row from jsonb_array_elements(v_rows) with ordinality r(r, o)
+         where left(coalesce(nullif(btrim(r.r ->> 'issue'), ''), q.check_key), 200) = f.issue_key order by r.o limit 1;
+        v_read := v_read + 1;
+        if v_row is null then v_same := false; continue; end if;
+        v_still := true;
+        v_same := v_same and left(btrim(v_row ->> 'headline'), 300) is not distinct from q.said ->> 'headline'
+          and left(v_row ->> 'watch', 500) is not distinct from q.said ->> 'watch'
+          and jsonb_strip_nulls(case when jsonb_typeof(v_row -> 'records') = 'array' then v_row -> 'records' else '[]'::jsonb end) is not distinct from q.said -> 'records';
+      end loop;
+      if v_read > 0 then v_out := v_out || jsonb_build_object('id', f.id, 'still', v_still, 'same', v_same); end if;
     exception when others then
       -- Not read is not settled: the item stands with the time it was read.
       null;

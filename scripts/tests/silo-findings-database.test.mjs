@@ -84,7 +84,10 @@ const MUTS = {
   onceisenough: ['having count(distinct x.day) >= 3', 'having count(distinct x.day) >= 1'],
   halfstake: ['coalesce(o.extra, 0) > 0 and', 'false and'],
   settledstays: ['       and not (f.status = \'open\' and f.id = any (p_settled))\n', ''],
-  settledshows: ["'still', found", "'still', true"],
+  settledshows: ["'still', v_still", "'still', true"],
+  leadonly: ['on f.sources ? c.check_key\n   where f.id = p_id', 'on f.lead_check = c.check_key\n   where f.id = p_id'],
+  mixedfacts: ["'same', v_same", "'same', true"],
+  halfgone: ['if v_row is null then v_same := false; continue; end if;', 'if v_row is null then continue; end if;'],
   anyquery: ['f.id = p_id and f.user_id = auth.uid() and', 'f.id = p_id and'],
   anyusage: ['  if not public.is_admin_user() or not exists', '  if not exists'],
 };
@@ -259,7 +262,7 @@ test('A  tables are closed: RLS on, nobody writes, the runner\'s calls are the r
   }
   const fns = await all("select p.oid::regprocedure::text f, has_function_privilege('authenticated', p.oid, 'execute') a, has_function_privilege('anon', p.oid, 'execute') n from pg_proc p where p.pronamespace = 'public'::regnamespace and (proname like 'silo_finding%' or proname like 'silo_check_%' or proname in ('silo_access_mark', 'silo_background_checks'))");
   const open = fns.filter((x) => x.a).map((x) => x.f.replace(/\(.*/, '')).sort();
-  assert.deepEqual(open, ['silo_checks_paused', 'silo_finding_acted', 'silo_finding_bring_back', 'silo_finding_clears', 'silo_finding_opened', 'silo_finding_query', 'silo_finding_ready', 'silo_finding_set_aside', 'silo_findings_list', 'silo_findings_reread', 'silo_findings_shown', 'silo_findings_state', 'silo_findings_still']);
+  assert.deepEqual(open, ['silo_checks_paused', 'silo_finding_acted', 'silo_finding_bring_back', 'silo_finding_clears', 'silo_finding_opened', 'silo_finding_queries', 'silo_finding_ready', 'silo_finding_set_aside', 'silo_findings_list', 'silo_findings_reread', 'silo_findings_shown', 'silo_findings_state', 'silo_findings_still']);
   assert.equal(fns.filter((x) => x.n).length, 0);
   assert.equal((await one("select count(*)::int n from public.silo_today_checks where background and active and check_key like 'purchasing%'")).n, 0, 'no open page runs the new checks');
 });
@@ -564,6 +567,8 @@ test('R  the day\'s allowance covers looks at findings', async () => {
   await own("update public.entities set meta = meta - 'today_background_per_day' where id = $1", [A]);
 });
 
+const still = async (id, uid = U1) => { await as(uid); await db.exec('begin'); const r = (await one('select public.silo_findings_still($1) r', [[id]])).r; await db.exec('commit'); return r; };
+
 test('S  close: approved but unposted, and a monthly entry nobody drafted, filled in from last month', async () => {
   const j = (n, memo, date, status, ref) => own("insert into public.journal_adjustments (id, company_entity_id, entry_date, memo, status, posting_id, approved_at, accounting_source, accounting_source_ref) values ($1, $2, $3, $4, $5, $6, $7, 'prepaid_amortization', $8)",
     [jid(n), A, date, memo, status, status === 'posted' ? jid(n) : null, date, ref]).then(() => own("insert into public.journal_adjustment_lines (company_entity_id, adjustment_id, line_no, qbo_account_id, qbo_account_name, posting_type, amount) values ($1, $2, 1, '61', 'Insurance', 'Debit', 5000), ($1, $2, 2, '14', 'Prepaid', 'Credit', 5000)", [A, jid(n)]));
@@ -588,6 +593,16 @@ test('S  close: approved but unposted, and a monthly entry nobody drafted, fille
   assert.equal(s.capability, 'draft_journal'); assert.equal(s.fields.memo, 'Prepaid amortization — 2026-11'); assert.equal(s.fields.entry_date, '2026-11-30');
   assert.equal(s.fields.source_ref, '2026-11'); assert.deepEqual(s.fields.lines.map((l) => [l.accountId, l.postingType, Number(l.amount)]), [['61', 'Debit', 5000], ['14', 'Credit', 5000]]);
   assert.ok(ms.source.facts.some((x) => x.kind === 'missing'));
+  // The fact that speaks for it settles first: the page keeps the item, does not
+  // offer its old step, and the background rebuilds it around what is left.
+  assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: true }]);
+  await own("update public.journal_adjustments set status = 'posted', posting_id = id where id = $1", [jid(3)]);
+  assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: false }], 'November is still missing');
+  await due(); await tick();
+  assert.deepEqual([(await item(np.issue_key)).status, (await item(np.issue_key)).headline], ['open', 'November has no Prepaid amortization entry in SILO']);
+  await own("update public.journal_adjustments set status = 'approved', posting_id = null where id = $1", [jid(3)]);
+  await due(); await tick();
+  assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: true }]);
   // A new month does not make the old one's gap go away.
   await own("update public.clock set d = '2027-01-08'"); await due(); await tick();
   assert.equal((await item(ms.issue_key)).status, 'open');
@@ -894,10 +909,15 @@ test('Y7 read again as it shows: still so, or settled, or not read, each said as
   await own('delete from public.silo_findings'); await own("update public.entity_memberships set role = 'admin'"); await due(); await tick();
   const f = await item('purchasing.late_orders');
   await as(U1);
-  const still = async (id, uid = U1) => { await as(uid); await db.exec('begin'); const r = (await one('select public.silo_findings_still($1) r', [[id]])).r; await db.exec('commit'); return r; };
-  assert.deepEqual(await still(f.id), [{ id: f.id, still: true, headline: f.headline }]);
+  assert.deepEqual(await still(f.id), [{ id: f.id, still: true, same: true }]);
   assert.deepEqual(await still(f.id, U2), [], 'only their own');
-  await as(U2); assert.equal((await one('select public.silo_finding_query($1) r', [f.id])).r, null);
+  await as(U2); assert.equal((await all('select * from public.silo_finding_queries($1)', [f.id])).length, 0);
+  // The latest order gets a new date, others are still late: another record speaks for it.
+  const first = f.steps[0].record.key;
+  const [was] = await own('select expected_arrival_date::text d from public.po_headers where po_name = $1', [first]);
+  await own('update public.po_headers set expected_arrival_date = $1 where po_name = $2', ['2027-02-01', first]);
+  assert.deepEqual(await still(f.id), [{ id: f.id, still: true, same: false }]);
+  await own('update public.po_headers set expected_arrival_date = $1 where po_name = $2', [was.d, first]);
   await own('update public.po_headers set expected_arrival_date = $1 where expected_arrival_date < $2', ['2027-02-01', TODAY]);
   assert.deepEqual((await still(f.id)).map((x) => x.still), [false]);
   await own("update public.silo_check_runs set started_at = now() - interval '1 hour', next_at = now() + interval '1 hour'");

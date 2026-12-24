@@ -7,7 +7,7 @@
   `silo_board_areas.gate`; `silo_board_areas.departments` is the starting order for a department.
 - `silo_findings_list()` is the one ranking: at most three in place, two of one area, only what clears the company
   minimum (`entities.meta.silo_minimum_usd`, default 250) and carries a named record, a stake and one step. The rest
-  is counted. `silo_findings_still()` reads the shown items again as the person before they are shown.
+  is counted. `silo_findings_still()` reads every check the shown items stand on again, as the person; one that says something else waits for the background to rebuild it.
 - `silo_finding_claim()` hands out looks: the company's limit (`entities.meta.today_background_per_day`), the person's
   (`entities.meta.today_background_per_person_day`, unset means none), four a day for one item. `silo_checks_paused()`
   keeps a paused watch from running in the background too.

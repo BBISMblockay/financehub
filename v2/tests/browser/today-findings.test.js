@@ -66,7 +66,9 @@ const MUTATIONS = {
   // One settled since it was read still leads.
   settledleads: [T, 'if (!failed) l = await stillSo(l);', ''],
   // One whose facts moved shows the old ones.
-  oldfacts: [T, "if (typeof asked[f.id] === 'string') f.headline = asked[f.id];", ''],
+  oldfacts: [T, 'f.changing = changed.indexOf(f.id) >= 0;', ''],
+  // Its old step can still be pressed.
+  oldstep: [F, 'if (f.changing) {\n        // Its step', 'if (false) {\n        // Its step'],
   // The ring tells someone what is wrong in an area that is closed to them.
   // A read that failed in a closed area is named beside the ring.
   closedtrouble: [T, ' && !areaClosed(c.area_key)', ''],
@@ -169,7 +171,7 @@ const RPC = {
     D.areas.forEach((y) => { if (y.stance === 'first') y.tier += 1; });
     Object.assign(x, { stance: a.p_stance, origin: a.p_stance ? a.p_origin : null, since: a.p_stance ? new Date().toISOString() : null, tier: a.p_stance === 'first' ? 1 : a.p_stance === 'fewer' ? 900 : x.department ? 100 : 200 });
     if (a.p_origin === 'accepted') D.suggest = []; return null; },
-  silo_findings_still: (a) => window.__STILL__ ? window.__STILL__.filter((x) => a.p_ids.includes(x.id)) : a.p_ids.map((id) => ({ id, still: true, headline: null })),
+  silo_findings_still: (a) => window.__STILL__ ? window.__STILL__.filter((x) => a.p_ids.includes(x.id)) : a.p_ids.map((id) => ({ id, still: true, same: true })),
   silo_findings_reread: () => null,
   silo_finding_opened: () => null,
   silo_delegate_grant_start: () => { if (window.__REFUSE__) return { __error: { message: 'No active workspace' } }; window.__FIXTURE_TABLES__.found_state[0].live = true; return { id: 'g2' }; },
@@ -273,11 +275,20 @@ const RPC = {
 
   await part('read again as it opens', async () => {
     const old = (f) => ({ ...f, read_at: ago(1) });
-    const p = await open({ silo_findings: FOUND.map(old) }, null, null, { silo_findings_still: (a) => a.p_ids.map((id) => ({ id, still: id !== 'f-tote', headline: id === 'f-books' ? 'December has no Prepaid insurance entry, and it closes Friday' : null })) });
+    const p = await open({ silo_findings: FOUND.map(old) }, null, null, { silo_findings_still: (a) => window.__REBUILT__ ? a.p_ids.map((id) => ({ id, still: true, same: true })) : a.p_ids.map((id) => ({ id, still: id !== 'f-tote', same: id !== 'f-books' })) });
     await p.locator(item('f-books')).waitFor();
     eq(await order(p), ['books', 'ads'], 'one that is over is not shown, and the next leads');
-    R.ok('one whose facts moved shows them as they are', /it closes Friday/.test(await txt(p, '.sf-lead')));
-    eq((await rpcs(p, 'silo_findings_reread')).slice(0, 1), [{ p_ids: ['f-tote', 'f-books'] }], 'and the background reads both again now');
+    const lead = p.locator('.sf-lead');
+    R.ok('one that says something else now keeps its own words, and says so', (await lead.innerText()).includes(BOOKS.headline) && /Changed, SILO is reading it again/.test(await lead.innerText()), await lead.innerText());
+    eq([await lead.locator('[data-review]').count(), await lead.getByRole('button', { name: 'Reading again…' }).isDisabled()], [0, true], 'and its old step cannot be pressed');
+    eq((await rpcs(p, 'silo_findings_reread')).slice(0, 1), [{ p_ids: ['f-books', 'f-tote'] }], 'and the background reads both again now');
+    // Rebuilt around another record under the same issue: words and step move together.
+    await p.evaluate(() => { window.__REBUILT__ = true; const f = window.__FIXTURE_TABLES__.silo_findings.find((x) => x.id === 'f-books'); const s = f.steps[0];
+      Object.assign(f, { headline: 'November has no Rent accrual entry', version: f.version + 1, read_at: new Date().toISOString(), steps: [{ ...s, label: 'Draft the November Rent accrual entry', record: { ...s.record, key: 'Rent accrual', label: 'Rent accrual' } }] }); });
+    await more(p, 'f-ads'); await p.getByRole('button', { name: 'Put marketing first' }).click();
+    await p.waitForFunction(() => /Rent accrual/.test(document.querySelector('[data-finding="f-books"]').textContent), null, { timeout: 4000 }).catch(() => {});
+    const books = p.locator(item('f-books')); if (!await books.locator('[data-review]').count()) await books.locator('[data-open]').click();
+    R.ok('then its words and its step name the same record', /November has no Rent accrual entry/.test(await books.innerText()) && /Draft the November Rent accrual entry/.test(await books.innerText()) && await books.locator('[data-review]').isEnabled(), await books.innerText());
     await p.close();
   });
 

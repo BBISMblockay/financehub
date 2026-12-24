@@ -3041,16 +3041,18 @@
     await loadScheduled().catch(function () { S.scheduledBad = true; });
     // Something was just done: its answer comes from the background read, so look again shortly.
     clearTimeout(S.foundSoon);
-    if (S.found.list.some(function (f) { return f.status === 'waiting' && !f.read_back && Date.now() - new Date(f.acted_at) < 10 * 60 * 1000; })) {
+    if (S.found.list.some(function (f) { return f.changing || f.status === 'waiting' && !f.read_back && Date.now() - new Date(f.acted_at) < 10 * 60 * 1000; })) {
       S.foundSoon = setTimeout(function () { if (!document.hidden && !S.reading) reloadFindings(); }, 45 * 1000);
     }
   }
   /* What is about to lead the page is read once more, as this person, when the
    * background read it a while ago. One that is over gives its place to the
-   * next; one that could not be read stands, with the time it was read. */
+   * next. One that says something else now keeps its place and its old words,
+   * but cannot be acted on until the background has rebuilt it whole. One that
+   * could not be read stands, with the time it was read. */
   var FRESH = 5 * 60 * 1000;
   async function stillSo(l) {
-    var asked = {}, over = [], stale = [], until = Date.now() + 4000;
+    var asked = {}, over = [], changed = [], until = Date.now() + 4000;
     var late = function (p) { return Promise.race([p, new Promise(function (ok) { setTimeout(function () { ok({ error: true }); }, Math.max(0, until - Date.now())); })]); };
     for (var turn = 0; turn < 3; turn++) {
       var ids = l.data.filter(function (f) { return f.place && !asked[f.id] && !(Date.now() - new Date(f.read_at) < FRESH); }).map(function (f) { return f.id; });
@@ -3060,18 +3062,16 @@
       if (r.error || !Array.isArray(r.data)) break;
       var gone = false;
       r.data.forEach(function (x) {
-        if (!x.still) { over.push(x.id); stale.push(x.id); gone = true; return; }
-        var f = l.data.filter(function (y) { return y.id === x.id; })[0];
-        asked[x.id] = x.headline || true;
-        if (f && x.headline && x.headline !== f.headline) stale.push(x.id);
+        if (!x.still) { over.push(x.id); gone = true; } else if (!x.same) changed.push(x.id);
       });
       if (!gone) break;
       var next = await S.db.rpc('silo_findings_list', { p_settled: over });
       if (next.error || !Array.isArray(next.data)) { l.data = l.data.filter(function (f) { return over.indexOf(f.id) < 0; }); break; }
       l = next;
     }
-    l.data.forEach(function (f) { if (typeof asked[f.id] === 'string') f.headline = asked[f.id]; });
-    if (stale.length) S.db.rpc('silo_findings_reread', { p_ids: stale.slice(0, 3) }).then(function () {}, function () {});
+    l.data.forEach(function (f) { f.changing = changed.indexOf(f.id) >= 0; });
+    var again = changed.concat(over);
+    if (again.length) S.db.rpc('silo_findings_reread', { p_ids: again.slice(0, 3) }).then(function () {}, function () {});
     return l;
   }
   function deskAreas() { return (S.found && S.found.desk && S.found.desk.areas) || []; }
