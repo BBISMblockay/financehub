@@ -35,6 +35,7 @@
  */
 import { createClient } from '@supabase/supabase-js';
 import { appendFileSync } from 'node:fs';
+import { readDemoCompanies } from './lib/demo-companies.mjs';
 import { SYNC_STAMP, feedExcuse, feedBlockers, feedFullyBlocked, expectedCompanies } from './lib/freshness-quiet.mjs';
 
 const SUPABASE_URL = process.env.SUPABASE_URL;
@@ -149,13 +150,9 @@ async function companiesFor(connTable) {
  * unneeded re-sync.
  */
 async function loadDemoCompanies() {
-  const { data, error } = await db.from('company_settings')
-    .select('company_entity_id').eq('is_demo', true);
-  if (error) {
-    console.log(`::warning title=Demo workspaces could not be read::judging every company (${error.message})`);
-    return new Set();
-  }
-  return new Set((data || []).map((row) => row.company_entity_id).filter(Boolean));
+  const { companies, error } = await readDemoCompanies(db);
+  if (error) console.log(`::warning title=Demo workspaces could not be read::judging every company (${error})`);
+  return companies;
 }
 
 async function main() {

@@ -5267,5 +5267,10 @@ jobs:
       - name: Freshness alarm skips demo workspaces
         run: node --test scripts/tests/freshness-demo-companies.test.mjs
 
+      # The scheduled Shopify sync end to end: a demo workspace's store that
+      # cannot sign in warns, a real store's failure still turns the run red.
+      - name: Shopify sync -- a demo store's failure only warns
+        run: node --test scripts/tests/shopify-sync-demo-stores.test.mjs
+
       - name: What a closed pull request's branch may have cancelled
         run: node --test scripts/tests/cancel-branch-ci.test.mjs

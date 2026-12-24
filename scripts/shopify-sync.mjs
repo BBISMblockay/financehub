@@ -11,6 +11,7 @@ import {
 } from './lib/sync-plan.mjs';
 import { runCustomersSync } from './lib/shopify-customers-core.mjs';
 import { runCommissions, CHAINED_LOOKBACK_DAYS } from './lib/affiliate-commissions-core.mjs';
+import { readDemoCompanies } from './lib/demo-companies.mjs';
 import { orderFactsHeldElsewhere } from './lib/shopify-tenant-guard.mjs';
 import { ensureOrderWebhooks } from './lib/shopify-webhooks-lib.mjs';
 import { landingPagesProgress, landingPagesCoverage } from './lib/sync-reporting.mjs';
@@ -97,6 +98,9 @@ const OUTCOMES = [];
 // not leave a green nightly over stale payout rows, and no freshness check
 // covers payouts.
 let STEP_ERROR = false;
+// Companies whose failure warns instead of failing the run: demo workspaces,
+// and only on an unattended run of every store (see main()).
+let DEMO_COMPANIES = new Set();
 const record = (connection, jobType, state, detail = null) => {
   OUTCOMES.push({
     shopDomain: connection?.shop_domain ?? null,
@@ -474,8 +478,7 @@ async function syncConnection(connection) {
       // run still ends non-zero (STEP_ERROR), so the failure is not hidden.
       await finishJob(jobId, 'error', { error: err.message || String(err) });
       record(connection, 'payouts_sync', 'error', err.message || String(err));
-      STEP_ERROR = true;
-      console.error(`[error] ${connection.shop_domain} payouts_sync: ${err.message || err}`);
+      if (storeFailureFailsRun(connection, `${connection.shop_domain} payouts_sync: ${err.message || err}`)) STEP_ERROR = true;
     }
   }
 
@@ -762,6 +765,21 @@ async function syncConnection(connection) {
   return results;
 }
 
+/** Report one store's failure, and answer whether it fails the run.
+ *
+ * A demo workspace's does not. The app-review store's sign-in cannot renew
+ * where this runs, and it turned EVERY sync red while all 24 real stores
+ * synced, so a real store's failure would have looked like any other day.
+ */
+function storeFailureFailsRun(connection, message) {
+  if (DEMO_COMPANIES.has(connection.company_entity_id)) {
+    console.log(`::warning title=Demo workspace store failed::${message}`);
+    return false;
+  }
+  console.error(`[error] ${message}`);
+  return true;
+}
+
 async function purgeBetterReportsOverlap(companyEntityId) {
   const { data, error } = await supabase.rpc('purge_better_reports_overlap', {
     p_company_entity_id: companyEntityId,
@@ -828,6 +846,19 @@ async function main() {
   let hadError = false;
   const allResults = [];
 
+  // A hand dispatch or a run aimed at one company or store was asked for that
+  // store, so its failure is the answer. Everywhere else, demo workspaces only
+  // warn. If the flag cannot be read, every store counts as real AND the run
+  // ends red: the sync still happens, and nobody is excused by a guess.
+  if (!PLAN.manual && !ONLY_COMPANY_ID && !ONLY_CONNECTION_ID) {
+    const demo = await readDemoCompanies(supabase);
+    DEMO_COMPANIES = demo.companies;
+    if (demo.error) {
+      hadError = true;
+      console.error(`[error] demo workspaces could not be read, judging every store: ${demo.error}`);
+    }
+  }
+
   for (const connection of connections) {
     console.log(`[shopify-sync] → ${connection.shop_domain}`);
     // Never sync a store whose order facts another company already holds:
@@ -853,14 +884,10 @@ async function main() {
     }
     try {
       const result = await syncConnection(connection);
-      if (result.error) {
-        hadError = true;
-        console.error(`[error] ${connection.shop_domain}: ${result.error}`);
-      }
+      if (result.error && storeFailureFailsRun(connection, `${connection.shop_domain}: ${result.error}`)) hadError = true;
       allResults.push(result);
     } catch (err) {
-      hadError = true;
-      console.error(`[error] ${connection.shop_domain}: ${err.message || err}`);
+      if (storeFailureFailsRun(connection, `${connection.shop_domain}: ${err.message || err}`)) hadError = true;
       allResults.push({ shop_domain: connection.shop_domain, error: String(err) });
     }
   }
