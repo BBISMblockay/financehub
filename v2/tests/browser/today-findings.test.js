@@ -68,6 +68,8 @@ const MUTATIONS = {
   // One whose facts moved shows the old ones.
   oldfacts: [T, "if (typeof asked[f.id] === 'string') f.headline = asked[f.id];", ''],
   // The ring tells someone what is wrong in an area that is closed to them.
+  // A read that failed in a closed area is named beside the ring.
+  closedtrouble: [T, ' && !areaClosed(c.area_key)', ''],
   closedtells: [T, "if (areaClosed(a.key)) { out.closed = true; out.lines = ['Outside your access']; return out; }", ''],
   // A check of the page's own does, on the home.
   closedstory: [T, ' && !areaClosed(areaOf(e))', ''],
@@ -181,6 +183,7 @@ const RPC = {
   silo_today_watch_start: () => null,
   chat_run_readonly_query: (args) => {
     const s = String(args && args.query);
+    if (s.includes('BROKENSTORY')) return { __error: { message: 'canceling statement' } };
     if (s.includes('BILLSTORY')) return [{ headline: '$1,250 of bills fall due in the next two weeks.', watch: '1', stake_usd: null, stake_label: '$1,250 in 14 days', records: window.__BILLS__ || [], open_href: '/v2/request_manager.html', as_of: new Date().toISOString(), day: '2026-12-26', amount: 1250 }];
     if (s.includes('STOCKSTORY')) return [{ headline: 'THE SAME STOCK STORY', watch: '1', stake_usd: 9, records: [], label: 'a', value: 1 }];
     if (s.includes('BILLCARD')) return s.includes('bbbbbbbb-0000') ? [{ key: 'bbbbbbbb-0000-4000-8000-000000000001', name: 'Beam Packaging', facts: [{ text: '$1,250' }] }] : [];
@@ -322,12 +325,14 @@ const RPC = {
   await part('someone else, and a closed area', async () => {
     // Marketing, without the books.
     const d = DESK(['marketing', 'launches', 'sales']); d.areas.forEach((a) => { if (['close', 'cost', 'cash', 'ap'].includes(a.area)) a.open = false; if (a.area === 'close') Object.assign(a, { stance: 'first', origin: 'said', since: ago(200), tier: 1 }); });
-    const p = await open({ desk: [d], silo_findings: [TOTE, ADS] });
+    const broke = (k, t) => ({ check_key: k + '.broke', area_key: k, title: t, slot: 9, active: true, query: 'select BROKENSTORY {{company}}' });
+    const p = await open({ desk: [d], silo_findings: [TOTE, ADS], silo_today_checks: [...TABLES().silo_today_checks, broke('cash', 'Cash under the line'), broke('sales', 'Sales by hour')] });
     await p.locator(item('f-ads')).waitFor();
     eq(await order(p), ['ads', 'tote'], 'the same facts, in another order');
     R.ok('a story about a closed area is nowhere on the page', !(await p.locator('.sf').evaluate((n) => n.textContent)).includes('bills fall due'));
     await p.getByRole('button', { name: 'What SILO watches and does' }).click();
     const dlg = p.locator('#tc-beacon-map'), mid = dlg.locator('.tr-mid');
+    eq(await dlg.locator('.tc-control-trouble').innerText(), 'Could not be checked: Sales by hour', 'a read that failed is named only where they may look');
     eq(await dlg.locator('.tr-nd').count(), 14, 'every area is on the ring');
     R.ok('it opens on what leads', /^Marketing\s+Meta Trail Cap spent 22% more/.test(await mid.innerText()), await mid.innerText());
     await dlg.locator('[data-area="ap"]').click();

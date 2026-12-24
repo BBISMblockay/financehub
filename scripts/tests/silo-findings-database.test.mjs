@@ -73,6 +73,7 @@ const MUTS = {
   fewerleads: [" when 'fewer' then 900", " when 'fewer' then 200"],
   worsestays: ["case when d.stance = 'fewer' and f.moved = 'worse' then 200 else", 'case when false then 200 else'],
   pausedruns: ['       and not public.silo_check_paused(x.company_entity_id, x.user_id, x.check_key)\n', ''],
+  pausedunread: ['   where x.token is null and public.silo_check_paused(', '   where false and public.silo_check_paused('],
   pausedshows: ['       and exists (select 1 from jsonb_object_keys(f.sources) s(s) where not s.s = any (k.paused))\n', ''],
   pausedlooks: ['       and exists (select 1 from jsonb_object_keys(x.sources) k(k) where not public.silo_check_paused(x.company_entity_id, x.user_id, k.k))\n', ''],
   noperson: ['public.silo_bg_person_cap(p_company) - public.silo_bg_person_used(p_company, p_user)', '1000'],
@@ -853,6 +854,14 @@ test('Y5 a paused watch is paused in the background', async () => {
   const claimed = await all('select user_id, check_key from public.silo_check_claim(40)');
   assert.equal(claimed.some((c) => c.user_id === U1 && c.check_key === 'purchasing.runs_out'), false);
   assert.ok(claimed.some((c) => c.user_id === U2 && c.check_key === 'purchasing.runs_out'), 'someone else\'s runs');
+  // Paused before it was ever read, or after a read that failed: neither pending nor unread.
+  for (const was of ["outcome = null, ok_at = null, error = null", "outcome = 'error', error = 'x'", "access_mark = 'old'"]) {
+    await own("update public.silo_check_runs set token = null, outcome = 'ok', ok_at = now(), access_mark = public.silo_access_mark(company_entity_id, user_id) where user_id = $1", [U1]);
+    await own(`update public.silo_check_runs set ${was} where user_id = $1 and check_key = 'purchasing.runs_out'`, [U1]);
+    await asRunner(); await all('select * from public.silo_check_claim(40)'); await as(U1);
+    const st = (await one('select public.silo_findings_state() r')).r;
+    assert.deepEqual([st.reading, st.unread], [0, []], was);
+  }
   await own("update public.silo_findings set looked_version = 0, look_tries = 0, look_token = null, looks_today = 0 where user_id = $1 and issue_key like 'stock|%'", [U1]);
   await own("update public.silo_findings set looked_version = version where issue_key not like 'stock|%' or user_id = $1 and false or user_id = $2", [U1, U2]);
   await asRunner(); assert.equal((await one('select public.silo_finding_claim() r')).r, null, 'and no look is spent on it');

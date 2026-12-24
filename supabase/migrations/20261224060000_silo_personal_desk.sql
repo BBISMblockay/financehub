@@ -182,6 +182,12 @@ begin
     cross join lateral public.silo_background_checks(g.company_entity_id) c
    where public.silo_findings_grant(g.company_entity_id, g.user_id) is not null
   on conflict do nothing;
+  -- A paused check is neither unread nor about to be read.
+  update public.silo_check_runs x
+     set outcome = 'stopped', error = null, access_mark = public.silo_access_mark(x.company_entity_id, x.user_id)
+   where x.token is null and public.silo_check_paused(x.company_entity_id, x.user_id, x.check_key)
+     and (x.outcome = 'error' or (x.outcome is null and x.ok_at is null)
+          or x.access_mark is distinct from public.silo_access_mark(x.company_entity_id, x.user_id));
 
   for r in
     select x.id, x.company_entity_id, x.user_id, x.check_key

@@ -3099,7 +3099,7 @@
       checking: function () { return !(S.found && S.found.state && S.found.state.live === false); },
       turnOn: function () { return setBg(true).then(reloadFindings); },
       refused: function () { return S.bgErr; },
-      unread: function () { return S.checks.filter(function (c) { var e = S.entries[c.check_key]; return e && (e.failed || e.broken); }).map(function (c) { return c.title; })
+      unread: function () { return S.checks.filter(function (c) { var e = S.entries[c.check_key]; return e && (e.failed || e.broken) && !areaClosed(c.area_key); }).map(function (c) { return c.title; })
         .concat((S.found && S.found.state && S.found.state.unread) || []).filter(function (t, i, all) { return all.indexOf(t) === i; }); },
       recurring: readRecurring,
       suggestions: suggestions,
