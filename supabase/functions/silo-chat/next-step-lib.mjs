@@ -189,9 +189,9 @@ const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Managing the connection itself is not a request to use it.
 const ABOUT_THE_CONNECTION = /\b(remove|delete|disconnect|unlink|revoke|uninstall)\b/i;
 
-// What Today adds under the person's own words (what is on the screen, or the
-// open list). It can name anything and run past the length limit.
-const SCREEN_CONTEXT = /\n\n(?:What the person sees on SILO's Today page|About:)/;
+// What Today adds under the person's own words (what is on the screen, the open
+// board, or the open list). It can name anything and run past the length limit.
+const SCREEN_CONTEXT = /\n\n(?:What the person sees on SILO's Today page|The person has the dashboard "|About:)/;
 
 // Asking for the sign-in itself ("pull up the Gmail connector to reconnect"),
 // with nothing else to do once it is back: one of these words, and nothing

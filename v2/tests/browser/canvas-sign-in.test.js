@@ -18,10 +18,15 @@ const MUTATIONS = {
   skipunsaid: ['/today-ask.js', "...(o.skipSignIn ? { skip_sign_in: true } : {}), ", ''],
   noresume: ['/today-canvas.js', '&& !resumeAfterSignIn(toolsReturn)', ''],
   askedtwice: ['/today-canvas.js', '    app.pressed = 0;\n', ''],
-  failedresumes: ['/today-canvas.js', "!fresh || back.has('mcp_error') || !back.has('mcp_connected')", '!fresh'],
-  onlyreruns: ['/today-canvas.js', 'if (!app.only && !app.stay)', 'if (true)'],
+  failedresumes: ['/today-canvas.js', "back.has('mcp_error') || back.get('mcp_connected') !== app.connection_id", 'false'],
+  anyapp: ['/today-canvas.js', "back.get('mcp_connected') !== app.connection_id", "!back.has('mcp_connected')"],
+  chatreruns: ['/today-canvas.js', ' || (a.fromChat && !a.alone)', ''],
+  chatnever: ['/today-canvas.js', 'turn.alone = true;', ''],
+  keyunheard: ['/mcp-connect.js', 'if (existing) onKeySaved(existing.id);', ''],
+  anykey: ['/today-canvas.js', '!app || app.connection_id !== id || S.ask !== a', '!app || S.ask !== a'],
+  onlyreruns: ['/today-canvas.js', "if (app.only || app.stay) signedIn(asked", "if (false) signedIn(asked"],
   twoanswers: ['/today-canvas.js', 'if (!app.only && !app.answered)', 'if (!app.only)'],
-  lostcontext: ['/today-canvas.js', 'if (!app.only && !app.stay)', 'if (!app.only)'],
+  lostcontext: ['/today-canvas.js', "if (app.only || app.stay) signedIn(asked", "if (app.only) signedIn(asked"],
   forgotten: ['/today-canvas.js', 'signIn: last[1].sign_in || null }', 'signIn: null }'],
   silentfail: ['/today-canvas.js', "        line.textContent = message || '';\n        line.hidden = !message;\n", ''],
 };
@@ -87,7 +92,8 @@ const READY = () => { const c = document.querySelector('[data-clock]'); return !
 
 (async () => {
   const suite = await startSuite({ viewport: { width: 1280, height: 900 }, secureContext: true, transform });
-  let reply = ANSWERED, back = 'mcp_connected=c1', refuse = null;
+  let needsKey = false;
+  let reply = ANSWERED, back = 'mcp_connected=' + APP.connection_id, refuse = null;
   const asked = [], signIns = [];
   await suite.context.route('**/functions/v1/silo-chat', async (route) => {
     asked.push(JSON.parse(route.request().postData() || '{}'));
@@ -95,6 +101,7 @@ const READY = () => { const c = document.querySelector('[data-clock]'); return !
   });
   await suite.context.route('**/functions/v1/mcp-oauth-start', async (route) => {
     signIns.push(JSON.parse(route.request().postData() || '{}'));
+    if (needsKey) return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ code: 'needs_key', error: 'Paste a new key.' }) });
     if (refuse) return route.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: refuse }) });
     const origin = new URL(route.request().headers().referer).origin;
     return route.fulfill({ status: 200, contentType: 'application/json',
@@ -102,7 +109,7 @@ const READY = () => { const c = document.querySelector('[data-clock]'); return !
   });
   const open = (more) => suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_mcp_connections_v: [CONNECTION], silo_mcp_catalog_v: [], ...more }, {
     cachedCompany: CO, ready: READY,
-    rpc: { silo_actions_enabled: true, silo_operation_on_for_me: true, chat_run_readonly_query: () => [] },
+    rpc: { silo_actions_enabled: true, silo_operation_on_for_me: true, chat_run_readonly_query: () => [], silo_mcp_connection_save: () => 'c' },
   });
   const ask = async (page, q, r) => {
     reply = r;
@@ -176,11 +183,11 @@ const READY = () => { const c = document.querySelector('[data-clock]'); return !
     await tools.getByRole('button', { name: 'Close', exact: true }).click();
     R.ok('the button is still there', await page.getByRole('button', { name: 'Sign in to Mailbox' }).isVisible());
     // Coming back connected later, from a sign-in started elsewhere, runs nothing.
-    await page.goto(page.url().split('?')[0] + '?canvas=beacon&mcp_connected=c1');
+    await page.goto(page.url().split('?')[0] + '?canvas=beacon&mcp_connected=' + APP.connection_id);
     await page.waitForFunction(READY);
     await page.waitForTimeout(500);
     R.eq(asked.length, f, 'a press already spent is not used again');
-    back = 'mcp_connected=c1';
+    back = 'mcp_connected=' + APP.connection_id;
     await page.keyboard.press('Escape');
 
     // 4. Answer without it, said once.
@@ -220,6 +227,80 @@ const READY = () => { const c = document.querySelector('[data-clock]'); return !
     await page.waitForTimeout(600);
     R.eq(asked.length, d, 'the revision is not sent without its draft');
     R.eq(await current(page), 'Mailbox is connected.');
+    await page.close();
+
+    // 7. Another app's sign-in is not this one's.
+    page = await open();
+    await ask(page, 'find the carrier invoices in Mailbox', needs());
+    for (const other of ['mcp_connected=99999999-9999-4999-8999-999999999999', 'mcp_connected=']) {
+      back = other;
+      const o = asked.length;
+      await signIn(page);
+      await page.waitForTimeout(500);
+      R.eq(asked.length, o, 'nothing is asked after ' + other);
+      R.eq(await current(page), 'Mailbox needs you to sign in again.', 'and Mailbox is not said to be connected');
+      await page.getByRole('dialog', { name: 'Tools SILO can use' }).getByRole('button', { name: 'Close', exact: true }).click();
+    }
+    back = 'mcp_connected=' + APP.connection_id;
+    await page.close();
+
+    // 8. A saved chat opened again: the question is asked only where it was
+    //    kept as one that stands on its own.
+    const REQ = '77777777-7777-4777-8777-777777777777', CHAT = '66666666-6666-4666-8666-666666666666';
+    for (const alone of [false, true]) {
+      page = await open({
+        beacon_chats: [{ id: CHAT, company_entity_id: CO.id, user_id: USER, title: 'Which of these came by email', archived_at: null, updated_at: '2026-12-20T10:00:00Z',
+          turns: [{ q: 'which of these are in Mailbox?', request_id: REQ, at: '2026-12-20T10:00:00Z', ...(alone ? { alone: true } : {}) }] }],
+        silo_chat_responses: [{ request_id: REQ, http_status: 200, response: needs() }],
+      });
+      await page.getByRole('button', { name: 'Chats', exact: true }).click();
+      await page.locator(`[data-chat="${CHAT}"]`).click();
+      await page.getByRole('button', { name: 'Sign in to Mailbox' }).waitFor();
+      reply = ANSWERED;
+      const c = asked.length;
+      await signIn(page);
+      await page.waitForTimeout(700);
+      R.eq(asked.length, c + (alone ? 1 : 0), alone ? 'a question kept as its own is asked' : 'one that was about something is not');
+      await page.close();
+    }
+    page = await open({ beacon_chats: [] });
+    await ask(page, 'find the carrier invoices in Mailbox', { ...needs(), request_id: REQ });
+    await page.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'beacon_chats' && q._op === 'insert'));
+    const kept = await page.evaluate(() => [].concat(window.__QUERIES__.find((q) => q.table === 'beacon_chats' && q._op === 'insert').rows)[0].turns[0]);
+    R.eq(kept.alone, true, 'and that is written down when it is');
+    await page.close();
+
+    // 9. A connection that takes a key: the new key is the way back.
+    needsKey = true;
+    const OTHER = { ...CONNECTION, id: '44444444-4444-4444-8444-444444444444', label: 'Ledger', server_url: 'https://ledger.example/mcp' };
+    page = await open({ silo_mcp_connections_v: [CONNECTION, OTHER] });
+    await ask(page, 'find the carrier invoices in Mailbox', needs());
+    const paste = async (row) => {
+      if (row) await page.click(`[data-mcp-row="${row}"] [data-mcp-signin]`);
+      await page.locator('[data-mcp-paste-token]').waitFor();
+      await page.waitForTimeout(300);
+      await page.fill('[data-mcp-paste-token]', 'a-new-key');
+      await page.click('[data-mcp-paste-go]');
+      await page.waitForTimeout(700);
+    };
+    reply = ANSWERED;
+    const k = asked.length;
+    await page.getByRole('button', { name: 'Sign in to Mailbox' }).click();
+    await page.locator('[data-mcp-paste-token]').waitFor();
+    await page.click('[data-mcp-view="paste"] [data-mcp-close]').catch(() => {});
+    await paste(OTHER.id);
+    R.eq(asked.length, k, "another app's key asks nothing");
+    await paste(CONNECTION.id);
+    R.eq(asked.length, k + 1, 'the new key asks the question again');
+    R.eq(await page.locator('dialog[open]').count(), 0, 'and the answer is in view');
+    await page.locator('[data-current-beacon-answer]').filter({ hasText: 'Three carrier' }).waitFor();
+    await ask(page, 'reconnect Mailbox', needs({ only: true }));
+    reply = ANSWERED;
+    await page.getByRole('button', { name: 'Sign in to Mailbox' }).click();
+    await paste();
+    R.eq(asked.length, k + 2, 'an ask for the sign-in alone asks nothing more');
+    R.eq(await current(page), 'Mailbox has a new key.');
+    needsKey = false;
     await page.close();
   } catch (e) {
     R.ok('suite ran without throwing', false, String((e && e.stack) || e));

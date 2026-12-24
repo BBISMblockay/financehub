@@ -214,6 +214,10 @@ test('what Today adds under the question neither hides an app nor names one', ()
   const screen = `\n\nWhat the person sees on SILO's Today page (visible monitoring results only):\n${'Money owed: 12. '.repeat(60)}`;
   assert.deepEqual(matchSignInNeed(`Pull up Mailbox connector to reconnect${screen}`, APPS), { connection_id: 'k1', label: 'Mailbox', only: true });
   assert.equal(matchSignInNeed(`what is late?${screen} Mailbox`, APPS), null);
+  // As silo-boards.mjs describe() writes it.
+  const board = (row) => `\n\nThe person has the dashboard "Work" open.\nIts tiles, with the first rows each one shows this person:\n- Tasks (table): ${row}`;
+  assert.deepEqual(matchSignInNeed(`Reconnect Mailbox${board('x'.repeat(900))}`, APPS), { connection_id: 'k1', label: 'Mailbox', only: true });
+  assert.equal(matchSignInNeed(`what is late?${board('Mailbox cleanup')}`, APPS), null);
   assert.equal(matchSignInNeed('what is late?\n\nAbout: tasks (2: Mailbox cleanup; Other)', APPS), null);
 });
 

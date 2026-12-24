@@ -3722,10 +3722,12 @@
     S.chats = r.data || [];
     renderChats();
   }
-  async function recordChatTurn(q, requestId) {
+  async function recordChatTurn(q, requestId, alone) {
     if (!S.preview || !S.db || !S.userId || !S.company || !S.company.id || !S.askConversationId || !requestId) return;
     var id = S.askConversationId, co = S.company.id;
     var turn = { q: String(q || '').slice(0, 600), request_id: String(requestId), at: new Date().toISOString() };
+    // A question held for a sign-in that means the same asked on its own.
+    if (alone && String(q || '').length <= 600) turn.alone = true;
     var have = chatOf(id), r;
     if (!have) {
       r = await S.db.from('beacon_chats').insert({ id: id, company_entity_id: co, title: chatTitle(q), turns: [turn] }).select(CHAT_COLS).single();
@@ -3797,7 +3799,7 @@
     S.askConversationId = id;
     S.askLog = log;
     var a = { q: last.q, phase: 'reading', res: null, rows: null, rowsError: null, plan: null, lit: [], at: Date.now(),
-      saved: {}, drill: null, acts: {}, previous: log.slice(), fromChat: true };
+      saved: {}, drill: null, acts: {}, previous: log.slice(), fromChat: true, alone: last.alone === true };
     S.ask = a;
     go('ask', null);
     await answered(a, res, last.q);
@@ -4395,14 +4397,14 @@
     // stand on its own once the page has been left for the sign-in.
     if (S.preview && res.signIn) {
       reply.sign_in = { connection_id: res.signIn.connection_id, label: res.signIn.label,
-        only: res.signIn.only, answered: res.signIn.answered, stay: !!(a.drill || a.board || a.artifactRevision || a.buildRevision) };
+        only: res.signIn.only, answered: res.signIn.answered, stay: !!(a.drill || a.board || a.artifactRevision || a.buildRevision || (a.fromChat && !a.alone)) };
       res.signIn = reply.sign_in;
     }
     a.replyTurn = reply;
     S.askLog.push({ role: 'user', content: S.preview ? a.q : asked }, reply);
     S.askLog = S.askLog.slice(S.preview ? -BEACON_HISTORY_MESSAGES : -ASK_TURNS);
     saveBeaconThread();
-    if (S.preview && !a.fromChat && res.requestId) void recordChatTurn(a.q, res.requestId).catch(function () { /* the answer stands */ });
+    if (S.preview && !a.fromChat && res.requestId) void recordChatTurn(a.q, res.requestId, !!res.signIn && !res.signIn.stay).catch(function () { /* the answer stands */ });
     a.lit = areasRead(S.preview ? (res.good || []).map(function (i) { return res.queries[i]; }) : res.queries);
     a.phase = 'done';
     // A verified blank PO proposal opens only the unsaved native editor.
@@ -4886,13 +4888,15 @@
     var go = primary('Sign in to ' + app.label, function () { void startAppSignIn(a); });
     go.setAttribute('aria-haspopup', 'dialog');
     row.appendChild(go);
-    if (!app.only && !app.answered) row.appendChild(ghost('Answer without it', function () {
-      if (S.ask !== a) return;
-      forgetSignInTurn();
-      ask(a.q, a.buildRevision ? { build: a.buildRevision } : a.artifactRevision, true);
-      if (S.ask && S.ask !== a) S.ask.prior = a.prior || null;
-    }));
+    if (!app.only && !app.answered) row.appendChild(ghost('Answer without it', function () { askAgain(a, true); }));
     return row;
+  }
+  // Still on this page, the question keeps the draft, board or list it is about.
+  function askAgain(a, skip) {
+    if (S.ask !== a) return;
+    forgetSignInTurn();
+    ask(a.q, a.buildRevision ? { build: a.buildRevision } : a.artifactRevision, skip);
+    if (S.ask && S.ask !== a) S.ask.prior = a.prior || null;
   }
   function forgetSignInTurn() {
     var last = S.askLog[S.askLog.length - 1];
@@ -4907,7 +4911,35 @@
     // connects with a key instead.
     await openBeaconTools(false);
     var tools = beaconTools;
-    if (tools && tools.dialog.open && await tools.ready) await tools.mcp.signIn(app.connection_id, app.label);
+    if (!tools || !tools.dialog.open) { app.pressed = 0; saveBeaconThread(); return; }
+    tools.waiting = a;
+    // Closed without signing in: a later sign-in is not this one's.
+    tools.dialog.addEventListener('close', function () {
+      app.pressed = 0;
+      if (tools.waiting === a) tools.waiting = null;
+      saveBeaconThread();
+    }, { once: true });
+    if (await tools.ready) await tools.mcp.signIn(app.connection_id, app.label);
+  }
+  /* A connection that takes a key was given a new one: there is no trip to the
+   * vendor to come back from, so the answer waiting on it goes on from here. */
+  function keySaved(id) {
+    var a = beaconTools && beaconTools.waiting;
+    var app = a && a.res.signIn;
+    if (!app || app.connection_id !== id || S.ask !== a) return;
+    beaconTools.dialog.close();
+    // An answer restored from a saved chat no longer has what it was about.
+    if (app.only || (app.stay && (a.fromChat || a.restored))) signedIn(a.q, app.label + ' has a new key.');
+    else askAgain(a);
+  }
+  function signedIn(q, words) {
+    forgetSignInTurn();
+    var done = { role: 'assistant', content: words };
+    S.ask = { q: q, phase: 'done', connected: true, res: { ok: true, answer: words, queries: [], good: [], actions: [] },
+      previous: S.askLog.slice(), at: Date.now(), lit: [], saved: {}, acts: {}, replyTurn: done };
+    S.askLog.push({ role: 'user', content: q }, done);
+    go('ask', null);
+    saveBeaconThread();
   }
   /* Back from a sign-in this page started: the question runs, once. False
    * leaves the return to the tools dialog, which says what went wrong. */
@@ -4918,19 +4950,13 @@
     var fresh = Date.now() - app.pressed < SIGN_IN_BACK_MS;
     app.pressed = 0;
     saveBeaconThread();
-    if (!fresh || back.has('mcp_error') || !back.has('mcp_connected')) return false;
+    if (!fresh || back.has('mcp_error') || back.get('mcp_connected') !== app.connection_id) return false;
     var url = new URL(window.location.href);
     url.searchParams.delete('mcp_connected');
     window.history.replaceState(window.history.state, '', url.toString());
-    forgetSignInTurn();
     S.ask = null;
-    if (!app.only && !app.stay) { ask(asked.content); return true; }
-    var done = { role: 'assistant', content: app.label + ' is connected.' };
-    S.ask = { q: asked.content, phase: 'done', connected: true, res: { ok: true, answer: done.content, queries: [], good: [], actions: [] },
-      previous: S.askLog.slice(), at: Date.now(), lit: [], saved: {}, acts: {}, replyTurn: done };
-    S.askLog.push(asked, done);
-    go('ask', null);
-    saveBeaconThread();
+    if (app.only || app.stay) signedIn(asked.content, app.label + ' is connected.');
+    else { forgetSignInTurn(); ask(asked.content); }
     return true;
   }
   var beaconTools;
@@ -4952,7 +4978,7 @@
       document.body.appendChild(dialog);
       var tool = window.SiloMcpConnect;
       if (tool) tool.fillPanel(host);
-      var mcp = tool ? tool({ db: S.db, host: host, from: 'beacon', setStatus: function (message, kind) {
+      var mcp = tool ? tool({ db: S.db, host: host, from: 'beacon', onKeySaved: keySaved, setStatus: function (message, kind) {
         // This page has no status bar: how a sign-in ended is said in here.
         var line = host.querySelector('[data-mcp-say]');
         if (!line) return;
