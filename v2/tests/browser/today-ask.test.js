@@ -43,7 +43,7 @@ const MUTATIONS = {
   billkept: ['/today-canvas.js', 'if (S.nativeWork.root) void S.nativeWork.root.beaconFill(draft.values, draft.correction === true);', 'if (false) {}'],
   billmixed: ['/payment-request2.js', 'if (!correction && !takesNewBill(draft.fields))', 'if (false)'],
   billsplit: ['/payment-request2.js', 'if (!correction && !takesNewBill(draft.fields))', 'if (!takesNewBill(draft.fields))'],
-  mapescape: ['/today-canvas.js', "      if ((mapDialog && mapDialog.open) || (beaconTools && beaconTools.dialog.open) || document.querySelector('#tc-workflows-dialog[open], .tc-tracker-dialog[open]')) return;", "      if ((beaconTools && beaconTools.dialog.open) || document.querySelector('#tc-workflows-dialog[open], .tc-tracker-dialog[open]')) return;"],
+  mapescape: ['/today-canvas.js', "      if ((mapDialog && mapDialog.open) || (beaconTools && beaconTools.dialog.open) || document.querySelector('#tc-workflows-dialog[open], .tc-tracker-dialog[open], .tc-phone-sheet[open]')) return;", "      if ((beaconTools && beaconTools.dialog.open) || document.querySelector('#tc-workflows-dialog[open], .tc-tracker-dialog[open], .tc-phone-sheet[open]')) return;"],
   // The open story put after the hand-offs, where the cap can cut it.
   openlast: ['/today-canvas.js', "    if (!out.length) return '';", "    out.push(out.shift());\n    if (!out.length) return '';"],
   // The question sent bare, without what Today shows.

@@ -8,7 +8,10 @@
  *   data = { state, list, rest: [{ key, area, headline, open }], resume, ran, suggest, prefs, pending }
  *          a finding's place (1 to 3) and clears are the database's: what leads, and what may
  *   o    = { db, say, short(key), prefer(area, stance), draw(rows), record(rec), card(rec), openRecord(host, rec), control(), decline(key),
- *            review(host, rec, action, opts), mail: { prepare, send, draft }, journal(), work(), keepGoing(), reload() }
+ *            review(host, rec, action, opts), mail: { prepare, send, draft }, journal(), work(), keepGoing(), reload(), host() }
+ *
+ * On a phone the same findings are up to three one-line rows, one open at a
+ * time, and everything else is one press away in a sheet.
  */
 (function () {
   'use strict';
@@ -152,14 +155,42 @@
     }
   }
 
+  /* A sheet from the bottom of a phone. The browser's own dialog: it holds
+   * focus, Escape shuts it, and focus goes back to what opened it. */
+  function sheet(title) {
+    var d = el('dialog', 'tc-phone-sheet'), h = el('header'), body = el('div', 'tc-phone-sheet-body'), from = null;
+    d.setAttribute('aria-label', title);
+    var x = button('', 'bcn-btn--ghost', function () { d.close(); });
+    x.setAttribute('aria-label', 'Close');
+    x.append(svg('svg', { viewBox: '0 0 24 24', 'aria-hidden': 'true' })); x.firstChild.append(svg('path', { d: 'M6 6l12 12M18 6 6 18' }));
+    h.append(el('h2', null, title), x);
+    d.append(h, body);
+    d.addEventListener('click', function (ev) { if (ev.target === d) d.close(); });
+    // A press works on the page, where its answer is said: the sheet is out of the way first.
+    body.addEventListener('click', function (ev) { if (ev.target.closest('button, a')) { from = null; d.close(); } }, true);
+    d.addEventListener('close', function () { var b = from && from(); from = null; if (b) b.focus({ preventScroll: true }); });
+    return { el: d, body: body, open: function (host, opener) { if (d.open) return; from = opener; if (d.parentNode !== host) host.append(d); d.showModal(); body.scrollTop = 0; }, close: function () { from = null; if (d.open) d.close(); } };
+  }
+  /** One line in a sheet that goes somewhere. */
+  function sheetRow(title, note, fn) {
+    var b = el('button', 'sf-row'), head = el('span', 'sf-head', title), chev = el('span', 'sf-chev', '›');
+    b.type = 'button'; chev.setAttribute('aria-hidden', 'true');
+    if (note) head.append(el('small', null, note));
+    b.append(head, chev);
+    b.addEventListener('click', fn);
+    return b;
+  }
+  var PHONE = window.matchMedia ? window.matchMedia('(max-width: 760px)') : { matches: false };
+
   function create(o) {
     var root = el('div', 'sf');
+    var details = null, others = null;      // on a phone: whose numbers show, and the sheet of everything else
     var data = { state: {}, list: [], rest: [], pending: 0 };
     var openId = null;            // whose details are showing
     var picked = {};              // finding id -> step index
     var menu = null;              // the finding whose "More" is open
     var review = null;            // { id, version, kind, sent }
-    var waiting = false;          // something arrived while a review was open
+    var waiting = false, next = null;      // what arrived while a review was open: drawn when it shuts
     var done = {};               // done here, though the server was not told: id -> what it was at
     var opened = {}, all = false, shown = {};      // shown: which quiet rows are unfolded
 
@@ -226,6 +257,7 @@
     function closeReview() {
       if (!review) return;
       review = null;
+      if (next) { data = next; next = null; settle(); }
       o.work().close(false);
     }
     function leave(id) {
@@ -413,16 +445,19 @@
       if (again) again.focus({ preventScroll: true });
     }
     function under(f) { return review && review.id === f.id ? [review.host] : [presses(f), menu === f.id ? moreMenu(f) : null]; }
+    function meta(f) {
+      var p = el('p', 'sf-meta'), word = movedWord(f); p.append(el('b', null, o.short(f.area_key)));
+      if (word) p.append(el('em', word[1] ? 'sf-' + word[1] : null, word[0]));
+      return p;
+    }
     /** The one that matters most: what to do, what is so, one press. */
     function leadCard(f) {
-      var item = el('article', 'sf-card sf-item sf-lead'), w = wordsOf(f), s = stakeOf(f), word = movedWord(f);
+      var item = el('article', 'sf-card sf-item sf-lead'), w = wordsOf(f), s = stakeOf(f);
       item.dataset.finding = f.id;
-      var meta = el('p', 'sf-meta'); meta.append(el('b', null, o.short(f.area_key)));
-      if (word) meta.append(el('em', word[1] ? 'sf-' + word[1] : null, word[0]));
       var fact = el('p', 'sf-impact', w.fact ? w.fact.replace(/[.\s]+$/, '') + '. ' : '');
       if (s.stake) fact.append(el('b', 'bcn-num', s.stake), ' ');
       if (s.label) fact.append(s.label + '.');
-      item.append(meta, el('h3', null, w.title), fact);
+      item.append(meta(f), el('h3', null, w.title), fact);
       if (openId === f.id) item.append(body(f));
       item.append.apply(item, under(f).filter(Boolean));
       return item;
@@ -438,6 +473,26 @@
       item.classList.add('sf-open');
       var box = el('div', 'sf-in');
       box.append(body(f)); box.append.apply(box, under(f).filter(Boolean));
+      item.append(box);
+      return item;
+    }
+
+    /** On a phone: what to do and what is at stake. The rest is inside it. */
+    function phoneRow(f) {
+      var item = el('article', 'sf-item'), w = wordsOf(f), s = stakeOf(f), on = openId === f.id || (review && review.id === f.id);
+      item.dataset.finding = f.id;
+      var top = row(w.title, [], s.stake);
+      top.setAttribute('aria-expanded', String(!!on));
+      top.addEventListener('click', function () { details = null; toggle(f); });
+      item.append(top);
+      if (!on) return item;
+      item.classList.add('sf-open');
+      var box = el('div', 'sf-in'), fact = el('p', 'sf-impact', w.fact ? w.fact.replace(/[.\s]+$/, '') + '. ' : '');
+      if (s.stake && s.label) fact.append(el('b', 'bcn-num', s.stake), ' ');
+      if (s.label) fact.append(s.label + '.');
+      box.append(meta(f), fact);
+      if (details === f.id) box.append(body(f));
+      box.append.apply(box, under(f).filter(Boolean));
       item.append(box);
       return item;
     }
@@ -511,7 +566,14 @@
         see.dataset.review = 'record';
         acts.append(see);
       } else if (src.open_href && o.hrefOk(src.open_href)) acts.append(pageLink(src, 'bcn-btn bcn-btn--primary'));
-      if (f.place === 1) {
+      if (PHONE.matches) {
+        var num = button(details === f.id ? 'Hide details' : 'Details', '', function () {
+          details = details === f.id ? null : f.id; paint();
+          var same = root.querySelector('[data-finding="' + f.id + '"] [data-details]'); if (same) same.focus({ preventScroll: true });
+        });
+        num.dataset.details = ''; num.setAttribute('aria-expanded', String(details === f.id));
+        acts.append(num);
+      } else if (f.place === 1) {
         var det = button(openId === f.id ? 'Hide details' : 'Details', '', function () { toggle(f); });
         det.dataset.open = ''; det.setAttribute('aria-expanded', String(openId === f.id));
         acts.append(det);
@@ -573,6 +635,7 @@
     /** Quiet work: one line and how many, unfolded where it stands. */
     function fold(key, title, rows) {
       if (!rows.length) return null;
+      if (PHONE.matches) return { title: title, rows: rows };
       var d = el('details'); d.dataset.section = key; d.open = !!shown[key];
       var h = el('summary', null, title + ' '); h.append(el('i', 'bcn-num', rows.length));
       d.addEventListener('toggle', function () { shown[key] = d.open; });
@@ -590,6 +653,72 @@
       var again = Array.prototype.filter.call(root.querySelectorAll(sel + tag), function (n) { return n.textContent === word; })[0]
         || (sel && root.querySelector(sel + '[data-open]')) || root.querySelector('h2');
       if (again) again.focus({ preventScroll: true });
+    }
+    /** Everything that is not asking for a decision now. */
+    function quietWork(noticed) {
+      return [
+        fold('resume', 'Pick up where you left off', list(data.resume).map(function (x) { return quiet('dot', x.title, x.note, button('Open', 'bcn-btn--ghost', x.open)); })),
+        fold('follow', 'SILO is following up', data.list.filter(function (f) { return f.status === 'waiting'; }).map(function (f) {
+          var a = f.acted || {}, c = list(f.read_back && f.read_back.changed);
+          return quiet('dot', f.headline, [text(a.receipt), f.waiting_on && f.waiting_on !== 'you' ? 'Waiting on ' + f.waiting_on : '',
+            c.length ? 'Now ' + c.map(changeWords).join(', ') : f.read_back ? 'Checked again ' + moment(f.read_back.at) + ', no change yet' : 'SILO is reading it again',
+            f.check_at ? 'Back here ' + ahead(f.check_at) + ' if it is not settled' : ''].filter(Boolean).join(' · '), back(f, 'Bring back'));
+        })),
+        fold('aside', 'Not now', data.list.filter(function (f) { return f.status === 'snoozed'; }).map(function (f) {
+          return quiet('off', f.headline, f.snooze_until ? 'Back ' + ahead(f.snooze_until) + ' ' + clock(when(f.snooze_until)) + ', sooner if it gets worse' : 'Back only if it gets worse', back(f, 'Bring back'));
+        })),
+        fold('also', 'Also noticed', noticed),
+        fold('done', 'Done since yesterday', data.list.filter(function (f) { return f.status === 'resolved'; }).map(function (f) {
+          var a = f.acted || {};
+          return quiet('tick', f.done_headline || f.headline, (f.resolved_how !== 'acted' ? 'Settled without you, ' : a.receipt ? a.receipt + ' · settled ' : 'Settled ') + moment(f.resolved_at));
+        }).concat(list(data.ran).map(function (x) { return quiet('tick', x.title, 'Ran by itself, ' + moment(x.at), button('Open', 'bcn-btn--ghost', x.open)); }))),
+        fold('suggest', 'Suggested', list(data.suggest).map(function (x) {
+          var acts = el('div', 'sf-acts');
+          acts.append(button('Review', '', function () { o.control(); }), button('Not for me', 'bcn-btn--ghost', function (ev) {
+            ev.currentTarget.disabled = true;
+            o.decline(x.key).catch(function (e) { o.say(e.message, 'neg', 6000); });
+          }));
+          return quiet('off', x.title, x.why, acts);
+        })),
+      ].filter(Boolean);
+    }
+    /* The phone's home: three lines at most, and one way to all the rest. */
+    function drawPhone(st, top, after, small, own, also) {
+      var n = el('section', 'sf-sec'), h = el('h2', null, 'Needs you'), out = [n], unread = list(st.unread);
+      n.dataset.section = 'need'; h.id = 'tc-beacon-attention'; h.tabIndex = -1;
+      var rows = top.map(phoneRow).concat(own.map(plainRow)), over = rows.splice(3), on = openId || (review && review.id);
+      // One opened from the sheet or the ring stands with the three until it is shut.
+      var extra = after.concat(small).filter(function (f) { return f.id === on; })[0];
+      if (extra) rows.push(phoneRow(extra));
+      var ends = when(st.expires_at), soon = st.live && ends && ends - Date.now() < 2 * DAY;
+      var head = el('small', unread.length || data.failed ? 'sf-neg' : null, !st.live ? 'Not checking' : data.failed ? 'Could not be read just now' : unread.length ? unread.length + ' could not be checked'
+        : soon ? 'Stops checking ' + ahead(ends) : Number(st.reading) > 0 ? 'Still checking' : st.checked_at ? 'Checked ' + moment(st.checked_at) : '');
+      h.append(head);
+      var top3 = el('div', 'sf-top'); top3.append(h);
+      if (!st.live || soon) top3.append(button(st.live ? 'Keep going' : 'Turn on', 'sf-turn', function (ev) { ev.currentTarget.disabled = true; o.keepGoing(); }));
+      n.append(top3);
+      if (!rows.length) n.append(el('p', 'sf-clear', Number(st.reading) > 0 || data.pending ? 'SILO is checking your business…' : unread.length || data.failed || after.length ? 'Nothing else needs you.' : 'Nothing needs you.'));
+      rows.forEach(function (r) { n.append(r); });
+      var open = function (f) { return sheetRow(wordsOf(f).title, [o.short(f.area_key), stakeOf(f).stake].filter(Boolean).join(' · '), function () { api.show(f.id); }); };
+      var groups = [{ title: 'Also needs you', rows: after.filter(function (f) { return f !== extra; }).map(open).concat(over) }]
+        .concat(list(data.ready).length ? [{ title: 'Prepared for you', rows: data.ready.map(function (x) { return sheetRow(x.title, x.note, x.open); }) }] : [])
+        .concat(quietWork(small.filter(function (f) { return f !== extra; }).map(open).concat(also.map(plainRow))))
+        .concat([{ title: 'Could not be checked', rows: unread.map(function (x) { return el('p', 'sf-problem', x); }) }]).filter(function (g) { return g.rows.length; });
+      var count = groups.reduce(function (t, g) { return t + g.rows.length; }, 0), notes = list(data.notes);
+      if (count || notes.length) {
+        var b = el('button', 'sf-else', 'Everything else'); b.type = 'button'; b.setAttribute('aria-haspopup', 'dialog');
+        if (count) b.append(el('i', 'bcn-num', count));
+        var chev = el('span', 'sf-chev', '›'); chev.setAttribute('aria-hidden', 'true'); b.append(chev);
+        b.addEventListener('click', function () { others.open(o.host(), function () { return root.querySelector('.sf-else'); }); });
+        n.append(b);
+      }
+      others = others || sheet('Everything else');
+      var inside = others.body.contains(document.activeElement);
+      others.body.replaceChildren.apply(others.body, groups.map(function (g) {
+        var s = el('section'); s.append(el('h3', null, g.title)); g.rows.forEach(function (r) { s.append(r); }); return s;
+      }).concat(notes.map(function (x) { return el('p', 'sf-quiet', x); })));
+      if (inside) others.el.querySelector('header button').focus();
+      root.replaceChildren.apply(root, out);
     }
     /** A check the page runs itself, or a run that did not finish. */
     function plainRow(r) {
@@ -609,6 +738,8 @@
       // While the background is off the page's own checks are all there is.
       var own = data.rest.filter(function (r) { return r.first || !st.live; }), also = data.rest.filter(function (r) { return !r.first && st.live; });
       if (openId && !need.some(function (f) { return f.id === openId; }) && !review) openId = null;
+      if (PHONE.matches) return drawPhone(st, top, after, small, own, also);
+      if (others) others.close();
       var out = [], n = el('section', 'sf-sec'), h = el('h2', null, 'Needs you');
       n.dataset.section = 'need'; h.id = 'tc-beacon-attention'; h.tabIndex = -1;
       if (st.live && st.checked_at) h.append(el('small', null, 'Checked ' + moment(st.checked_at)));
@@ -641,56 +772,41 @@
         k.dataset.section = 'grant'; k.append(c);
         out.push(k);
       }
-      var folds = [
-        fold('resume', 'Pick up where you left off', list(data.resume).map(function (x) { return quiet('dot', x.title, x.note, button('Open', 'bcn-btn--ghost', x.open)); })),
-        fold('follow', 'SILO is following up', data.list.filter(function (f) { return f.status === 'waiting'; }).map(function (f) {
-          var a = f.acted || {}, c = list(f.read_back && f.read_back.changed);
-          return quiet('dot', f.headline, [text(a.receipt), f.waiting_on && f.waiting_on !== 'you' ? 'Waiting on ' + f.waiting_on : '',
-            c.length ? 'Now ' + c.map(changeWords).join(', ') : f.read_back ? 'Checked again ' + moment(f.read_back.at) + ', no change yet' : 'SILO is reading it again',
-            f.check_at ? 'Back here ' + ahead(f.check_at) + ' if it is not settled' : ''].filter(Boolean).join(' · '), back(f, 'Bring back'));
-        })),
-        fold('aside', 'Not now', data.list.filter(function (f) { return f.status === 'snoozed'; }).map(function (f) {
-          return quiet('off', f.headline, f.snooze_until ? 'Back ' + ahead(f.snooze_until) + ' ' + clock(when(f.snooze_until)) + ', sooner if it gets worse' : 'Back only if it gets worse', back(f, 'Bring back'));
-        })),
-        fold('also', 'Also noticed', small.map(finding).concat(also.map(plainRow))),
-        fold('done', 'Done since yesterday', data.list.filter(function (f) { return f.status === 'resolved'; }).map(function (f) {
-          var a = f.acted || {};
-          return quiet('tick', f.done_headline || f.headline, (f.resolved_how !== 'acted' ? 'Settled without you, ' : a.receipt ? a.receipt + ' · settled ' : 'Settled ') + moment(f.resolved_at));
-        }).concat(list(data.ran).map(function (x) { return quiet('tick', x.title, 'Ran by itself, ' + moment(x.at), button('Open', 'bcn-btn--ghost', x.open)); }))),
-        fold('suggest', 'Suggested', list(data.suggest).map(function (x) {
-          var acts = el('div', 'sf-acts');
-          acts.append(button('Review', '', function () { o.control(); }), button('Not for me', 'bcn-btn--ghost', function (ev) {
-            ev.currentTarget.disabled = true;
-            o.decline(x.key).catch(function (e) { o.say(e.message, 'neg', 6000); });
-          }));
-          return quiet('off', x.title, x.why, acts);
-        })),
-      ].filter(Boolean);
+      var folds = quietWork(small.map(finding).concat(also.map(plainRow)));
       if (folds.length) { var q = el('div', 'sf-card sf-folds'); q.append.apply(q, folds); out.push(q); }
       root.replaceChildren.apply(root, out);
     }
 
-    return {
+    // Turned, or the window narrowed: the same item stays open on the other
+    // layout, and a review in progress moves there with what was typed in it.
+    if (PHONE.addEventListener) PHONE.addEventListener('change', function () {
+      var f = byId(review ? review.id : openId), held = document.activeElement;
+      if (f && !f.place) { if (f.clears === false) shown.also = true; else all = true; }
+      if (f && !review) { if (PHONE.matches) details = f.id; else if (details !== f.id && f.place === 1) openId = null; }
+      paint();
+      if (held && held !== document.activeElement && root.contains(held)) held.focus({ preventScroll: true });
+    });
+    var api = {
       el: root,
       /** New facts. An open review is never redrawn under someone's hands. */
       update: function (d) {
-        var was = review;
+        if (review) { next = d; waiting = true; return; }
         data = d;
         settle();
-        if (was) { waiting = true; return; }
         paint();
       },
       busy: function () { return !!review; },
       /** From the ring: this one, open, wherever it was folded. */
       show: function (id) {
         var f = byId(id); if (!f || review) return;
-        if (!f.place) { if (f.clears === false) shown.also = true; else all = true; }
-        openId = id; seen(f); paint();
+        if (!f.place && !PHONE.matches) { if (f.clears === false) shown.also = true; else all = true; }
+        openId = details = id; seen(f); paint();
         var it = root.querySelector('[data-finding="' + id + '"]');
         if (it) { it.scrollIntoView({ block: 'nearest' }); it.querySelector('[data-open]').focus({ preventScroll: true }); }
       },
     };
+    return api;
   }
 
-  window.SiloFindings = Object.freeze({ create: create, _factLine: factLine, _picture: DRAW });
+  window.SiloFindings = Object.freeze({ create: create, sheet: sheet, sheetRow: sheetRow, _factLine: factLine, _picture: DRAW });
 })();

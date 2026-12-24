@@ -107,6 +107,26 @@
     }
     var trouble = el('p', 'tc-control-trouble'); trouble.setAttribute('role', 'status');
     business.prepend(trouble);
+    /* On a phone the header is the ring alone, so what stood beside it is
+     * here: the breaks, each opening where it is worked, and what was done. */
+    var beside = el('div', 'tc-control-beside'), doneOpen = false;
+    business.insertBefore(beside, map.modes);
+    function drawBeside() {
+      beside.replaceChildren();
+      if (!h.phone()) return;
+      var breaks = h.breaks(), broken = breaks.filter(function (b) { return b.broken; }).length, weak = breaks.length - broken;
+      if (breaks.length) {
+        var s = el('section'), words = [broken ? broken + (broken === 1 ? ' break' : ' breaks') : '', weak ? weak + (weak === 1 ? ' weak hand-off' : ' weak hand-offs') : ''].filter(Boolean).join(', ');
+        s.append(el('h3', null, words));
+        breaks.forEach(function (b) { s.append(h.sheetRow(b.title, b.note, function () { map.dialog.close(); b.open(); })); });
+        beside.append(s);
+      }
+      var d = el('details'), sum = el('summary', null, 'Done this week '), list = el('div'), n = h.done(list);
+      sum.append(el('i', 'bcn-num', n)); d.open = doneOpen; d.append(sum, list);
+      list.addEventListener('click', function (e) { if (e.target.closest('button')) map.dialog.close(); });
+      d.addEventListener('toggle', function () { doneOpen = d.open; });
+      beside.append(d);
+    }
     head.insertBefore(tabs, shut);
     map.dialog.append(business, mine);
 
@@ -216,7 +236,14 @@
         var bad = h.unread();
         trouble.textContent = bad.length ? 'Could not be checked: ' + bad.slice(0, 5).join(', ') + (bad.length > 5 ? ' and ' + (bad.length - 5) + ' more' : '') : '';
         trouble.hidden = !bad.length;
+        if (!map.dialog.open || !beside.contains(document.activeElement)) drawBeside();
         if (map.dialog.open && !mine.hidden) void drawMine(); else drawRing();
+      },
+      /** How many breaks there are, on the ring itself. */
+      count: function (n) {
+        var mark = map.button.querySelector('.tc-ring-n'), say = 'What SILO watches and does';
+        mark.textContent = n > 9 ? '9+' : String(n); mark.hidden = !n;
+        map.button.setAttribute('aria-label', n && h.phone() ? say + ', ' + n + (n === 1 ? ' break' : ' breaks') : say);
       },
       open: function (key) { map.button.click(); choose(key); },
     };
