@@ -1170,11 +1170,13 @@
     wrap.className = 'ac-action';
     wrap.dataset.signInCard = signIn.connection_id;
     wrap.dataset.label = signIn.label || '';
+    // An ask that was only the sign-in has nothing to run afterwards.
+    if (signIn.only === true) question = '';
     wrap.dataset.question = question || '';
     wrap.innerHTML = `<div class="ac-action-title">${esc(signIn.label || 'This app')} needs signing in</div>
       <div class="ac-action-acts">
         <button type="button" class="ac-save-btn" data-sign-in="1">Sign in</button>
-        <button type="button" class="ac-save-btn" data-sign-in-skip="1">Answer without it</button>
+        ${question && signIn.answered !== true ? '<button type="button" class="ac-save-btn" data-sign-in-skip="1">Answer without it</button>' : ''}
       </div>`;
     el('log').appendChild(wrap);
     el('log').scrollTop = el('log').scrollHeight;

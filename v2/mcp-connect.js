@@ -104,6 +104,8 @@
   function SiloMcpConnect(options) {
     const db = options.db;
     const setStatus = options.setStatus || function () {};
+    // Told which connection was given a new key: no redirect says so.
+    const onKeySaved = options.onKeySaved || function () {};
     // Which page this module is mounted on, so the vendor's redirect brings
     // the person back here and not to the other one. Sent as a key; the
     // callback maps it to a path.
@@ -715,6 +717,7 @@
         ? `${label} has a new key.`
         : `${label} added. Press Tools to choose what SILO may use.`, 'pos', 4000);
       await refresh();
+      if (existing) onKeySaved(existing.id);
     }
 
     // ---- wiring -----------------------------------------------------------
