@@ -857,7 +857,8 @@ export async function list(host, o) {
       shared: x.visibility !== 'private', updated_at: x.updated_at }))]
     .sort((x, y) => String(y.updated_at).localeCompare(String(x.updated_at)));
   const has = new Set(rows.map((x) => (x.dashboard ? 'd:' : 'b:') + x.id));
-  const failed = r.error ? 'Builds' : sh.error ? 'Shared boards' : d.error ? 'Dashboards' : [...fits].some((k) => !has.has(k)) ? 'A board of that name' : '';
+  const bad = [r.error && 'builds', sh.error && 'shared boards', d.error && 'dashboards'].filter(Boolean).join(', ');
+  const failed = bad ? bad[0].toUpperCase() + bad.slice(1) : [...fits].some((k) => !has.has(k)) ? 'A board of that name' : '';
   if (failed) {
     const line = el('p', 'sb-error', failed + ' could not be read. ');
     const again = el('button', 'bcn-btn bcn-btn--ghost', 'Try again'); again.type = 'button';
