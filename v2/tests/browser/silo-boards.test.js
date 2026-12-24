@@ -43,6 +43,10 @@ const MUTATIONS = {
   overtaken: ['/today-canvas.js', '        if (!latest()) return;\n', ''],
   // So does a slow build.
   slowbuild: ['/today-canvas.js', 'if (!latest()) return; if (m)', 'if (m)'],
+  // A late answer takes the page from the board opened since.
+  latetakes: ['/today-canvas.js', 'if (!S.preview || stillViewing()) return go(', 'if (true) return go('],
+  // A shared match that could not be read again is left out without a word.
+  quietloss: ['/silo-builds.mjs', "sh.error ? 'Shared boards' : ", ''],
   // An answer landing meanwhile loses the board that was asked for.
   answerdrops: ['/today-canvas.js', 'if (!arrived) S.moves += 1;', 'S.moves += 1;'],
   // "Show me stock to buy" is taken for a board.
@@ -287,6 +291,39 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(700)
     await letGo();
     R.eq(await race.locator('[data-silo-build="b-1"]').count(), 1, 'an answer landing meanwhile does not lose the board');
     await race.close();
+
+    R.test('an answer that comes late leaves the board that was opened', async () => {});
+    const late = await suite.open(CANVAS, TABLES(), opts());
+    await late.evaluate(() => {
+      const real = window.fetch;
+      window.fetch = async (...a) => { const r = await real(...a); if (String(a[0] && a[0].url || a[0]).includes('silo-chat')) await new Promise((done) => { window.__ANSWER__ = done; }); return r; };
+    });
+    await late.fill('.tc-cmd input', 'how did hoodies do'); await late.press('.tc-cmd input', 'Enter');
+    await until(late, () => !!window.__ANSWER__);
+    await late.fill('.tc-cmd input', 'open vendor tracker'); await late.press('.tc-cmd input', 'Enter');
+    await until(late, () => !!document.querySelector('[data-silo-build="b-1"]'));
+    await late.evaluate(() => window.__ANSWER__());
+    await until(late, () => /SILO answered/.test(document.getElementById('status').textContent));
+    await late.waitForTimeout(400);
+    R.eq(await late.locator('[data-silo-build="b-1"]').filter({ visible: true }).count(), 1, 'the board is still there');
+    R.eq(await late.locator('[data-ask]').filter({ visible: true }).count(), 0, 'and the answer is not over it');
+    await late.close();
+
+    R.test('a match that cannot be read again is said', async () => {});
+    const lost = await suite.open(CANVAS, TABLES({ silo_builds: [{ ...base2.silo_builds[0], id: 'b-9' }] }), opts({ rpc: { ...RPC,
+      silo_builds_shared: () => [{ id: 's-1', title: 'Vendor Tracker', created_by: 'other', shared: true, updated_at: '2026-12-01T10:00:00Z', spec: { sources: [], blocks: [] } }] } }));
+    await lost.evaluate(() => {
+      const real = window.SiloBuilds;
+      window.SiloBuilds = { ...real, list: (host, o) => real.list(host, { ...o, db: { from: (t) => o.db.from(t),
+        rpc: (n, a) => (window.__SECOND__ = (window.__SECOND__ || 0) + 1) === 1 ? Promise.resolve({ data: null, error: { message: 'down' } }) : o.db.rpc(n, a) } }) };
+    });
+    await lost.fill('.tc-cmd input', 'open vendor tracker'); await lost.press('.tc-cmd input', 'Enter');
+    await until(lost, () => !!document.querySelector('[data-build-list] tbody tr'));
+    R.ok('the shared boards that could not be read are named', /Shared boards could not be read/.test(await lost.locator('[data-build-list]').innerText()));
+    await lost.locator('[data-build-list] button', { hasText: 'Try again' }).click();
+    await until(lost, () => document.querySelectorAll('[data-build-list] tbody tr:not([hidden])').length === 2);
+    R.eq(await lost.locator('[data-build-list] .sb-error').count(), 0, 'and trying again brings both');
+    await lost.close();
 
     R.test('the words that ask for a board', async () => {});
     const words = await page.evaluate(() => {

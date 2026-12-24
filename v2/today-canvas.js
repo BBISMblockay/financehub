@@ -3338,7 +3338,7 @@
     var ui = findingsView(), covers = S.found.state.covers || [];
     // Work this person left open, and what ran for them on its own clock.
     var day = Date.now() - 864e5, mineNow = [], ran = [], failed = [];
-    if (S.ask && S.ask.phase === 'reading') mineNow.push({ key: 'ask', title: clip(S.ask.q, 90), note: 'SILO is working on this', open: function () { go('ask'); } });
+    if (S.ask && (S.ask.phase === 'reading' || S.ask.unseen)) mineNow.push({ key: 'ask', title: clip(S.ask.q, 90), note: S.ask.unseen ? 'Answered' : 'SILO is working on this', open: function () { go('ask'); } });
     unsavedBuilds().forEach(function (s) { mineNow.push({ key: 'build:' + s.key, title: s.buildCtl.build.title || 'A new board', note: 'Not saved', open: function () { resumeBuild(s); } }); });
     (S.scheduled || []).forEach(function (b) {
       var open = function () { openSavedBuild(b.id); };
@@ -3618,6 +3618,7 @@
     if (S.drill && !(mode === 'story' && key === S.drill.check)) S.drill = null;
     var wasAsk = S.mode === 'ask';
     S.mode = mode;
+    if (mode === 'ask' && S.ask) S.ask.unseen = false;
     if (S.preview && ((wasAsk && mode !== 'ask') || (!wasAsk && mode === 'ask' && S.ask && S.ask.phase === 'done'))) saveBeaconThread();
     if (S.storyWork && !(mode === 'story' && key === S.storyWork.check)) closeStoryRecord();
     if (mode === 'story') S.cur = key || null;
@@ -4419,6 +4420,17 @@
     }, 450);
   }
   async function answered(a, res, asked) {
+    function stillViewing() {
+      return S.ask === a && (a.drill ? !!(S.drill && S.drill.ask === a) : S.mode === 'ask');
+    }
+    // An answer is shown where it was asked. Once the person has opened
+    // something else it waits, and says so, rather than taking the page.
+    function arrive() {
+      if (!S.preview || stillViewing()) return go('ask', null, true);
+      a.unseen = true;
+      status('SILO answered “' + clip(a.q, 60) + '”', 'success');
+      render();
+    }
     a.res = res;
     if (!res.ok) { a.phase = 'failed'; render(); return; }
     if (S.preview && !a.drill && !a.artifactRevision && !a.buildRevision && !res.build && !res.trackerDraft && !res.actions?.length) {
@@ -4464,7 +4476,7 @@
       a.buildMissed = !made;
       if (a.build) {
         a.lit.forEach(function (k) { if (RING()) RING().ping(k); });
-        if (S.ask === a) go('ask', null, true);
+        if (S.ask === a) arrive();
         return;
       }
     }
@@ -4478,9 +4490,6 @@
     // The completed answer is ready now. A separate, permission-checked read
     // for its chart should never keep Beacon on the loading screen.
     var progressive = !!(S.preview && (sql || a.tiles));
-    function stillViewing() {
-      return S.ask === a && (a.drill ? !!(S.drill && S.drill.ask === a) : S.mode === 'ask');
-    }
     if (progressive && stillViewing()) {
       a.picturePending = true;
       render();
@@ -4491,10 +4500,11 @@
     }
     if (a.tiles) await readTiles(a.tiles);
     a.picturePending = false;
-    if (S.ask !== a || (progressive && !stillViewing())) return;
+    if (S.ask !== a) return;
+    if (S.preview && !stillViewing()) { arrive(); return; }
     if (a.drill && S.drill && a.drill === S.drill.check + '|' + S.drill.key) S.drill.narrow = narrowOf(S.drill, a.rows);
     a.lit.forEach(function (k) { if (RING()) RING().ping(k); });
-    if (progressive || (S.drill && S.drill.ask === a)) render(); else go('ask', null, true);
+    if (progressive || (S.drill && S.drill.ask === a)) render(); else arrive();
   }
   /* An answer about an open drill narrows THAT list when its rows name some
    * of the drill's own records -- by a column whose values are all record

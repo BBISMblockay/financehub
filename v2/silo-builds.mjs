@@ -852,17 +852,24 @@ export async function list(host, o) {
     const more = await mine().in('id', older);
     if (more.error) r.error = more.error; else r.data = [...r.data, ...(more.data || [])];
   }
-  if (r.error || d.error) box.appendChild(el('p', 'sb-error', (r.error ? 'Builds' : 'Dashboards') + ' could not be read.'));
   const rows = [...(r.data || []), ...(sh && !sh.error && Array.isArray(sh.data) ? sh.data : []),
     ...(d.data || []).map((x) => ({ id: x.id, title: x.name, dashboard: true, created_by: x.created_by, silo: x.source === 'system',
       shared: x.visibility !== 'private', updated_at: x.updated_at }))]
     .sort((x, y) => String(y.updated_at).localeCompare(String(x.updated_at)));
+  const has = new Set(rows.map((x) => (x.dashboard ? 'd:' : 'b:') + x.id));
+  const failed = r.error ? 'Builds' : sh.error ? 'Shared boards' : d.error ? 'Dashboards' : [...fits].some((k) => !has.has(k)) ? 'A board of that name' : '';
+  if (failed) {
+    const line = el('p', 'sb-error', failed + ' could not be read. ');
+    const again = el('button', 'bcn-btn bcn-btn--ghost', 'Try again'); again.type = 'button';
+    again.addEventListener('click', () => { box.remove(); void list(host, o); });
+    line.appendChild(again); box.appendChild(line);
+  }
   // Edits still on this page lead, and open as they were left.
   for (const u of o.unsaved || []) {
     const at = rows.findIndex((x) => x.id === u.build.id && !x.dashboard);
     rows.unshift({ ...(at < 0 ? {} : rows.splice(at, 1)[0]), ...u.build, resume: u.open });
   }
-  if (!rows.length) { box.appendChild(el('p', 'sb-muted', 'No boards yet')); return; }
+  if (!rows.length) { if (!failed) box.appendChild(el('p', 'sb-muted', 'No boards yet')); return; }
   const find = el('input', 'bcn-field sb-find');
   find.type = 'search'; find.placeholder = 'Find a board'; find.setAttribute('aria-label', 'Find a board');
   find.addEventListener('input', () => {
