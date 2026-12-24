@@ -2786,6 +2786,7 @@
   async function setBg(on) {
     var r = on ? await S.db.rpc('silo_delegate_grant_start', { p_days: 14 }) : await S.db.rpc('silo_delegate_grant_stop');
     S.bgErr = r && r.error ? 'Could not ' + (on ? 'turn it on' : 'turn it off') + ': ' + r.error.message : null;
+    if (S.bgErr && findingsOn()) status(S.bgErr, 'neg', 6000);
     try { await loadPrep(); } catch (e) { /* drawn as it was */ }
     if (S.mode === 'prep' && !prepById(S.prepSel)) S.mode = 'story';
     render();
@@ -3055,6 +3056,7 @@
       // A grant from before the checks covers what it named and not them.
       checking: function () { return !(S.found && S.found.state && S.found.state.live === false); },
       turnOn: function () { return setBg(true).then(reloadFindings); },
+      refused: function () { return S.bgErr; },
       unread: function () { return S.checks.filter(function (c) { var e = S.entries[c.check_key]; return e && (e.failed || e.broken); }).map(function (c) { return c.title; })
         .concat((S.found && S.found.state && S.found.state.unread) || []).filter(function (t, i, all) { return all.indexOf(t) === i; }); },
       recurring: readRecurring,

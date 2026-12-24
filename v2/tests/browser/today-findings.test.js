@@ -14,6 +14,8 @@ const eq = (got, want, name) => R.ok(name, JSON.stringify(got) === JSON.stringif
 const MUT = process.env.TODAY_FINDINGS_MUTATION || '';
 const F = '/today-findings.js', T = '/today-canvas.js', C = '/today-control.js', B = '/board-work.mjs';
 const MUTATIONS = {
+  // A refused permission is not said anywhere.
+  quietrefusal: [C, 'error: h.refused(),', 'error: null,'],
   // An older permission reads as SILO checking the business.
   oldgrant: [C, 'var part = g && !h.checking();', 'var part = false;'],
   // An estimate, a missing number and an old one all read as fact.
@@ -127,6 +129,7 @@ const RPC = {
   silo_findings_state: () => window.__FIXTURE_TABLES__.found_state[0],
   silo_findings_list: () => JSON.parse(JSON.stringify(window.__FIXTURE_TABLES__.silo_findings)),
   silo_finding_opened: () => null,
+  silo_delegate_grant_start: () => { if (window.__REFUSE__) return { __error: { message: 'No active workspace' } }; window.__FIXTURE_TABLES__.found_state[0].live = true; return { id: 'g2' }; },
   silo_finding_ready: (a) => window.__FIXTURE_TABLES__.silo_findings.some((f) => f.id === a.p_id && f.version === a.p_version && f.status === 'open'),
   silo_finding_set_aside: (a) => { const f = window.__FIXTURE_TABLES__.silo_findings.find((x) => x.id === a.p_id); f.status = 'snoozed'; f.snooze_until = a.p_until; return a.p_until; },
   silo_finding_bring_back: (a) => { window.__FIXTURE_TABLES__.silo_findings.find((x) => x.id === a.p_id).status = 'open'; return null; },
@@ -350,11 +353,17 @@ const RPC = {
     await away.waitFor();
     R.ok('an older permission says what it covers, and offers the rest beside stopping', /not checking the business/.test(await away.innerText()) && /Orders and tasks only/.test(await away.innerText())
       && await away.getByRole('button', { name: /^Stop/ }).count() === 1, await away.innerText());
-    await off.evaluate(() => { Object.assign(window.__FIXTURE_TABLES__.found_state[0], { live: true }); });
-    await away.getByRole('button', { name: 'Turn on', exact: true }).click({ timeout: 3000 }).catch(() => {});
+    const turnOn = away.getByRole('button', { name: 'Turn on', exact: true });
+    await off.evaluate(() => { window.__REFUSE__ = true; });
+    await turnOn.click({ timeout: 3000 }).catch(() => {});
     await off.waitForTimeout(400);
-    eq((await rpcs(off, 'silo_delegate_grant_start')).length, 1, 'one press asks for the new permission');
-    R.ok('and the row then says it is working', /SILO is working/.test(await away.innerText()), await away.innerText());
+    R.ok('a refused press says so in the row, and can be pressed again', /Could not turn it on: No active workspace/.test(await away.innerText()) && /not checking the business/.test(await away.innerText())
+      && await turnOn.isEnabled().catch(() => false), await away.innerText());
+    await off.evaluate(() => { window.__REFUSE__ = false; });
+    await turnOn.click({ timeout: 3000 }).catch(() => {});
+    await off.waitForTimeout(400);
+    eq((await rpcs(off, 'silo_delegate_grant_start')).length, 2, 'each press asks once for the new permission');
+    R.ok('and the row then says it is working, the refusal gone', /SILO is working/.test(await away.innerText()) && !/Could not/.test(await away.innerText()), await away.innerText());
     await off.close();
     const none = await open({ found_state: [{ on: false }] });
     R.ok('where it is off, the home is the list it was', await none.locator('.sf').count() === 0 && await none.locator('.tc-beacon-queue-row').count() === 2);
