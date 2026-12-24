@@ -222,21 +222,31 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
   // catalog row's own read-only query, as this person. A newer pick wins.
   const FACTS = recordField && row.inputs && typeof row.inputs['x-facts'] === 'string' ? row.inputs['x-facts'] : '';
   const factList = node('dl', '', 'tc-review-facts'); factList.hidden = true;
-  let factSeq = 0, factWait = false;
+  let factSeq = 0, unread = !!FACTS, expected = {};
   async function showFacts(id) {
     if (!FACTS) return;
     const mine = ++factSeq;
-    factList.replaceChildren(); factList.hidden = true;
-    factWait = ID.test(id || '');
-    refresh();
-    if (!factWait) return;
+    factList.replaceChildren(); factList.hidden = true; expected = {};
+    unread = true; refresh();
+    if (!ID.test(id || '')) return;
     const query = FACTS.split('{{company}}').join("'" + ctx.companyId + "'::uuid").split('{{record}}').join("'" + id + "'::uuid");
     const got = await ctx.db.rpc('chat_run_readonly_query', { query, p_offset: 0 }).then((r) => r, () => null);
     if (mine !== factSeq) return;
-    const list = got && !got.error && Array.isArray(got.data) ? got.data : null;
-    for (const f of list || [{ label: 'Details', value: 'Could not be read' }]) factList.append(node('dt', String(f.label ?? '')), node('dd', String(f.value ?? '')));
-    factList.hidden = !factList.children.length;
-    factWait = false; refresh();
+    const list = got && !got.error && Array.isArray(got.data) && got.data.length ? got.data : null;
+    factList.hidden = false;
+    if (!list) {
+      // Not read is not reviewed: the press stays closed until it is.
+      const again = node('button', 'Try again', 'bcn-btn bcn-btn--ghost'); again.type = 'button';
+      again.addEventListener('click', () => { void showFacts(id); });
+      const dd = node('dd', 'Could not be read '); dd.append(again);
+      factList.append(node('dt', 'Details'), dd);
+      return;
+    }
+    for (const f of list) {
+      factList.append(node('dt', String(f.label ?? '')), node('dd', String(f.value ?? '')));
+      Object.assign(expected, f.expected);
+    }
+    unread = false; refresh();
   }
   const loaders = [];
   const pickers = [];
@@ -415,7 +425,7 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
     const nothing = (mode === 'edit' && chosen && !changed().length)
       || (current && !form.fields.some((f) => Object.hasOwn(current, f.key) && String(values[f.key] ?? '').trim() !== current[f.key]));
     needs.textContent = missing.length ? 'Needs: ' + missing.join(', ') : nothing ? 'No changes yet' : '';
-    press.disabled = busy || done || factWait || missing.length > 0 || nothing;
+    press.disabled = busy || done || unread || missing.length > 0 || nothing;
     // A function over one record shows its fields once the record is picked.
     if (form.kind === 'call' && recordField) for (const f of form.fields) {
       if (f.hidden || f.kind === 'record') continue;
@@ -467,9 +477,13 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
       } else {
         const ask = await ctx.db.rpc('beacon_edge_request', { p_capability: capability, p_args: workPayload(form, values), p_request: request });
         if (ask.error || !ask.data?.function) throw Error(ask.error?.message || 'Not available here. Nothing was changed.');
-        const sent = await ctx.db.functions.invoke(ask.data.function, { body: ask.data.body });
+        const sent = await ctx.db.functions.invoke(ask.data.function, { body: FACTS ? { ...ask.data.body, expected } : ask.data.body });
         if (root.isConnected === false) return;
-        if (sent.error || sent.data?.error) throw Error(await edgeRefusal(sent));
+        if (sent.error || sent.data?.error) {
+          // Refused, perhaps because it moved: what it would send is read again.
+          if (FACTS) void showFacts(inputs[recordField.key].input.value);
+          throw Error(await edgeRefusal(sent));
+        }
         line = ['Done', resultLine(sent.data)].filter(Boolean).join(' · ');
       }
       done = true;

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { stripTypeScriptTypes } from 'node:module';
-import { resolveBillPayDestination } from '../../supabase/functions/payment-request-forward-melio/destination.mjs';
+import { resolveBillPayDestination, sameAsReviewed } from '../../supabase/functions/payment-request-forward-melio/destination.mjs';
 
 test('each tenant sends to its own configured provider and inbox', () => {
   assert.deepEqual(resolveBillPayDestination({ bill_pay_provider: 'bill', bill_pay_forward_email: 'ap@bill.com' }),
@@ -97,8 +97,8 @@ async function forward(over = {}) {
   let handler;
   const deno = { env: { get: (k) => (k === 'SILO_MAIL_FROM' ? undefined : 'x') }, serve: (h) => { handler = h; } };
   const send = async (_url, init) => { w.mail.push(JSON.parse(init.body)); return { ok: w.mailOk, status: w.mailOk ? 200 : 422, text: async () => 'refused' }; };
-  new Function('createClient', 'resolveBillPayDestination', 'Deno', 'fetch', 'console', js)(client, resolveBillPayDestination, deno, send, { error() {} });
-  const res = await handler(new Request('http://x', { method: 'POST', headers: { Authorization: 'Bearer t' }, body: JSON.stringify({ payment_request_id: BILL, once: w.once }) }));
+  new Function('createClient', 'resolveBillPayDestination', 'sameAsReviewed', 'Deno', 'fetch', 'console', js)(client, resolveBillPayDestination, sameAsReviewed, deno, send, { error() {} });
+  const res = await handler(new Request('http://x', { method: 'POST', headers: { Authorization: 'Bearer t' }, body: JSON.stringify({ payment_request_id: BILL, once: w.once, expected: w.expected }) }));
   return { ...w, status: res.status, body: await res.json() };
 }
 
@@ -137,4 +137,22 @@ test('no inbox, no document, no permission: nothing is sent and the person is to
   }
   const refused = await forward({ mailOk: false });
   assert.deepEqual([refused.status, refused.claims, refused.activity.length], [502, {}, 0], 'refused by the mail provider: it can be sent again');
+});
+
+test('a reviewed forward sends what was reviewed, or nothing', async () => {
+  const saw = { to: 'intake@bill-pay.invalid', files: [INVOICE] };
+  assert.equal((await forward({ expected: saw })).status, 200);
+  const late = { files: [{ payment_request_id: BILL, file_name: 'invoice.pdf', file_path: `${BILL}/2-invoice.pdf` }], store: { [`${BILL}/2-invoice.pdf`]: Buffer.from('replaced') } };
+  for (const over of [
+    { expected: saw, settings: { bill_pay_provider: 'bill', bill_pay_forward_email: 'someone-else@bill-pay.invalid' } },
+    { expected: saw, ...late },                       // the same name, another document
+    { expected: { ...saw, files: [] } }, { expected: { to: saw.to } }, { expected: {} }, { expected: null },
+  ]) {
+    const r = await forward(over);
+    assert.deepEqual([r.status, r.mail.length, r.claims], [409, 0, {}], JSON.stringify(over.expected));
+    assert.match(r.body.error, /changed since you opened this/);
+  }
+  const two = [{ payment_request_id: BILL, file_name: 'b.pdf', file_path: `${BILL}/b.pdf` }, { payment_request_id: BILL, file_name: 'a.pdf', file_path: `${BILL}/a.pdf` }];
+  const both = Object.fromEntries(two.map((f) => [f.file_path, Buffer.from(f.file_name)]));
+  assert.equal((await forward({ files: two, store: both, expected: { to: saw.to, files: [`${BILL}/a.pdf`, `${BILL}/b.pdf`] } })).status, 200, 'their order is not a change');
 });

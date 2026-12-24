@@ -62,7 +62,11 @@ const MUTATIONS = {
   // Sorting shuffles which record a line is.
   wrongrow: ['/chart-adapter.js', 'data-row="${at.get(r)}"', 'data-row="${shown.indexOf(r)}"'],
   // A press before what it will send is on screen.
-  pressblind: ['/beacon-work-review.mjs', 'busy || done || factWait ||', 'busy || done ||'],
+  pressblind: ['/beacon-work-review.mjs', 'busy || done || unread ||', 'busy || done ||'],
+  // What could not be read counts as read.
+  unreadsends: ['/beacon-work-review.mjs', '    if (!list) {', '    if (!list) { unread = false; refresh();'],
+  // The function is not told what was on screen.
+  unbound: ['/beacon-work-review.mjs', 'body: FACTS ? { ...ask.data.body, expected } : ask.data.body', 'body: ask.data.body'],
   // What it will send is never shown.
   nofacts: ['/beacon-work-review.mjs', '    await showFacts(on.id);\n', ''],
   // SILO speaks about records that are not on this board.
@@ -192,7 +196,7 @@ const RPC = {
   chat_run_readonly_query: (args) => {
     const q = String((args && args.query) || '');
     const story = (headline, key) => [{ headline, watch: '1', stake_usd: 10, stake_label: '$10', records: [{ type: 'vendor', key }], label: 'a', value: 1 }];
-    if (q.includes('SENDS')) return { __delay: 700, rows: [{ label: 'To', value: 'intake@pay.example' }, { label: 'File', value: q.includes("'bbbbbbbb-0000-4000-8000-000000000001'::uuid") && q.includes("'11111111-1111-1111-1111-111111111111'::uuid") ? 'one.pdf' : 'wrong bill' }] };
+    if (q.includes('SENDS')) return (window.__SENDS__ = (window.__SENDS__ || 0) + 1) === 1 ? { __error: { message: 'canceling statement due to statement timeout' } } : { __delay: 700, rows: [{ label: 'To', value: 'intake@pay.example', expected: { to: 'intake@pay.example' } }, { label: 'File', expected: { files: ['f1'] }, value: q.includes("'bbbbbbbb-0000-4000-8000-000000000001'::uuid") && q.includes("'11111111-1111-1111-1111-111111111111'::uuid") ? 'one.pdf' : 'wrong bill' }] };
     if (q.includes('STORY')) return story('Northline raised its prices.', 'Northline');
     if (q.includes('ELSEWHERE')) return story('Zed is late.', 'Zed');
     const w = window.__WORLD__ ||= { due: '2027-01-05', reads: 0 };
@@ -334,8 +338,12 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     await shot(page, 'row-menu');
     await act(page, 'Send it away');
     await page.waitForSelector('.tc-row-review .tc-review .bcn-btn--primary');
+    const shut = () => page.$eval('.tc-row-review .tc-review .bcn-btn--primary', (b) => b.disabled);
+    await until(page, () => /Could not be read/.test((document.querySelector('.tc-review-facts') || {}).innerText || ''));
+    R.eq(await shut(), true, 'not when what it sends could not be read');
+    await page.click('.tc-review-facts button');
     await page.waitForTimeout(150);
-    R.eq(await page.$eval('.tc-row-review .tc-review .bcn-btn--primary', (b) => b.disabled), true, 'not before what it sends is read');
+    R.eq(await shut(), true, 'nor while it is being read');
     R.eq(await page.$eval('.tc-row-rest', (e) => e.hidden), true, 'the list closes behind it');
     await until(page, () => { const b = document.querySelector('.tc-row-review .tc-review .bcn-btn--primary'); return b && !b.disabled; });
     R.has(await page.$eval('.tc-row-review .tc-review', (e) => e.innerText), 'INV-1', 'about the open record');
@@ -347,7 +355,7 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     await page.click('.tc-row-review .tc-review .bcn-btn--primary');
     await until(page, (n) => window.__WORLD__.reads > n, readsThen);
     R.eq(JSON.stringify((await calls(page, 'rpc:beacon_edge_request'))[0].p_args), JSON.stringify({ the_record: B1 }));
-    R.eq(JSON.stringify(await page.evaluate(() => window.__INVOKES__.filter((i) => i.name === 'send-away').map((i) => i.body))), JSON.stringify([{ the_record: B1, once: true }]), 'sent once');
+    R.eq(JSON.stringify(await page.evaluate(() => window.__INVOKES__.filter((i) => i.name === 'send-away').map((i) => i.body))), JSON.stringify([{ the_record: B1, once: true, expected: { to: 'intake@pay.example', files: ['f1'] } }]), 'sent once, with what was on screen');
     await until(page, () => /Done/.test((document.querySelector('.tc-row-review') || {}).innerText || ''));
 
     R.test('7. sorting keeps it open; Escape closes it', async () => {});
