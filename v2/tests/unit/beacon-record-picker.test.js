@@ -163,8 +163,9 @@ test('a function edit looks up the record that was named, and leaves the pick to
     if (find) {
       const box = byLabel(root, 'Find bill'); box.value = find; box.fire('input'); findNear(root, box).fire('click'); await tick();
       const { q, res } = lookups.shift(); res({ data: [], error: null }); await tick();
+      const more = lookups.splice(0).length;
       assert.ok(q.filters.some(([k]) => k === 'company_entity_id'), 'still inside the company');
-      return q.term || q.filters.find(([k]) => k === 'id')?.[1] || 'all';
+      return [q.term || q.filters.find(([k]) => k === 'id')?.[1] || 'all', more];
     }
     const pick = byLabel(root, 'Bill');
     assert.equal(pick.value, '', 'listed, not picked');
@@ -176,9 +177,12 @@ test('a function edit looks up the record that was named, and leaves the pick to
   assert.deepEqual(await open({ name: 'Vendor', fields: { p_bill_id: A } }, [[], [A]]), { asked: ['%Vendor%', A], listed: [A], search: 'Vendor' });
   assert.deepEqual(await open({ name: 'Vendor' }, [[], [A, B]]), { asked: ['%Vendor%', 'all'], listed: [A, B], search: '' }, 'a name that finds nothing never hides the list');
   assert.deepEqual(await open({ name: A }, [[A]]), { asked: [A], listed: [A], search: '' }, 'an id said as the name is an id');
-  assert.equal(await open({}, [[A, B]], B), B, 'an id typed into Find is an id');
+  assert.deepEqual(await open({}, [[A, B]], B), [B, 1], 'an id typed into Find is an id, then a name');
+  assert.deepEqual(await open({ name: A }, [[], [B]]), { asked: [A, '%' + A + '%'], listed: [B], search: '' }, 'an invoice number shaped like an id is still found by name');
+  assert.deepEqual(await open({ name: A }, [[], [], [A, B]]), { asked: [A, '%' + A + '%', 'all'], listed: [A, B], search: '' });
   row.inputs.properties.p_bill_id['x-record'].find_by = 'id';
   assert.deepEqual((await open({ name: A }, [[A]])).asked, [A], 'records found only by id');
+  assert.deepEqual(await open({}, [[A, B]], B), [B, 0], 'where the id is the name, a miss is a miss, never the whole list');
   row.inputs.properties.p_bill_id['x-record'].find_by = 'invoice_number';
   assert.deepEqual(await open({}, [[A, B]]), { asked: ['all'], listed: [A, B], search: '' });
 });

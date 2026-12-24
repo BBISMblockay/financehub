@@ -109,11 +109,15 @@ export function workPayload(form, values, only, current = null) {
 
 const likeEscape = (s) => s.replace(/[\\%_]/g, (c) => '\\' + c);
 async function findRecords(ctx, record, term, id = '') {
+  // An id-shaped search is that record, or else a name that looks like an id.
+  const typed = String(term || '').trim();
+  if (!id && ID.test(typed)) {
+    const rows = await findRecords(ctx, record, '', typed);
+    if (rows.length || record.find_by === 'id') return rows;
+  }
   let q = ctx.db.from(record.table).select('id,' + record.find_by).eq('company_entity_id', ctx.companyId);
-  const t = String(term || '').trim().slice(0, 160);
-  // An id typed or pasted into Find is that record.
-  const one = id || (ID.test(t) ? t : '');
-  if (one) q = q.eq('id', one);
+  const t = typed.slice(0, 160);
+  if (id) q = q.eq('id', id);
   else if (t && record.find_by !== 'id') q = q.ilike(record.find_by, '%' + likeEscape(t) + '%');
   const { data, error } = await q.order(record.find_by, { ascending: true }).limit(25);
   if (error || !Array.isArray(data)) throw Error('Could not look that up.');
@@ -225,9 +229,8 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
       input = node('select'); input.setAttribute('aria-label', f.title);
       const search = node('input'); search.type = 'search'; search.maxLength = 160;
       // The record that was named is looked up by that name, or by its id.
-      const nameSaid = f === recordField && form.kind !== 'record' ? String(name || '').trim().slice(0, 160) : '';
-      const named = ID.test(nameSaid) ? '' : nameSaid;
-      const givenId = ID.test(given) ? given : !given && ID.test(nameSaid) ? nameSaid : '';
+      const named = f === recordField && form.kind !== 'record' ? String(name || '').trim().slice(0, 160) : '';
+      const givenId = ID.test(given) ? given : '';
       search.value = givenId ? named : given || named;
       search.setAttribute('aria-label', 'Find ' + f.title.toLowerCase());
       const find = node('button', 'Find', 'bcn-btn bcn-btn--ghost'); find.type = 'button';
@@ -251,6 +254,7 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
         }
         catch (e) { if (mine === seq) { clear(e.message); refresh(); } return; }
         if (mine !== seq) return;
+        if (first && ID.test(search.value)) search.value = '';
         clear(rows.length ? 'Choose ' + f.title.toLowerCase() : 'No match');
         for (const r of rows) input.append(Object.assign(node('option', r.name), { value: r.id }));
         refresh();
