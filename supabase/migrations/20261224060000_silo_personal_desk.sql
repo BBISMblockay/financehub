@@ -758,8 +758,10 @@ grant execute on function public.silo_today_desk() to authenticated;
 
 -- ── 8. The list, in the reader's own order ──────────────────────────────
 -- place: 1 to 3 leads the page, no more than two of them from one area. The
--- rest is still here, and the page counts it.
-create or replace function public.silo_findings_list()
+-- rest is still here, and the page counts it. p_settled: what the page has just
+-- read again and found over, so the next one takes its place.
+drop function if exists public.silo_findings_list();
+create or replace function public.silo_findings_list(p_settled uuid[] default '{}')
 returns jsonb
 language sql stable security invoker set search_path = ''
 as $$
@@ -782,6 +784,7 @@ as $$
      where (f.status in ('open', 'snoozed', 'waiting')
         or (f.status = 'resolved' and f.resolved_at >= ((public.silo_business_today() - 1)::timestamp at time zone public.silo_business_timezone())))
        and d.open is not false
+       and not (f.status = 'open' and f.id = any (p_settled))
        and exists (select 1 from jsonb_object_keys(f.sources) s(s) where not s.s = any (k.paused))
   ),
   y as (select x.*, x.status = 'open' and x.clears and x.tier < 900 as may,
@@ -791,6 +794,8 @@ as $$
            || jsonb_build_object('place', case when v.may and v.in_area <= 2 and v.o <= 3 then v.o end)
            order by v.tier, v.score desc, v.moved_at desc, v.id), '[]'::jsonb) from v
 $$;
+revoke all on function public.silo_findings_list(uuid[]) from public, anon;
+grant execute on function public.silo_findings_list(uuid[]) to authenticated;
 
 -- ── 9. Read again just before it shows ──────────────────────────────────
 -- As the person, through the same reader every report uses: is it still so?

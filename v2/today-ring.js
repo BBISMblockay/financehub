@@ -448,6 +448,56 @@
     }
   }
 
+  /* The same ring, small, for the control center: icons in order, the picked
+   * area in words in the middle. It never turns, so a press finds its icon.
+   * o = { areas: [{ key, label, state: 'bad'|'mid'|'off'|'', lines, stake, stakeLabel, open }],
+   *       hands: { 'a>b': { state: 'bad'|'mid', label } }, focus, pick(key) } */
+  function compact(host, o) {
+    var A = o.areas, n = A.length, W = host.clientWidth, H = host.clientHeight;
+    var held = host.contains(document.activeElement) && document.activeElement.getAttribute('data-area');
+    host.textContent = '';
+    if (!W || !H || n < 2) return;
+    var phone = W < 560, cx = W / 2, cy = H / 2, rx = phone ? W / 2 - 26 : Math.min(W / 2 - 112, 262), ry = H / 2 - (phone ? 26 : 42), step = 2 * Math.PI / n;
+    var xy = function (t) { return [cx + rx * Math.cos(t), cy + ry * Math.sin(t)]; };
+    var svgEl = sv('svg', { 'aria-hidden': 'true' });
+    host.appendChild(svgEl);
+    A.forEach(function (a, i) {
+      var h = o.hands[a.key + '>' + A[(i + 1) % n].key], t = -Math.PI / 2 + i * step, bad = h && h.state === 'bad';
+      (bad ? [[0, 0.36], [0.64, 1]] : [[0, 1]]).forEach(function (f) {
+        var p = xy(t + step * f[0]), q = xy(t + step * f[1]);
+        svgEl.appendChild(sv('path', { d: 'M' + p + 'A' + rx + ' ' + ry + ' 0 0 1 ' + q, 'class': 'tr-c' + (h ? ' tr-c--' + h.state : '') }));
+      });
+      if (bad) { var m = xy(t + step / 2); svgEl.appendChild(sv('path', { d: 'M' + (m[0] - 4) + ' ' + (m[1] - 4) + 'l8 8m0-8l-8 8', 'class': 'tr-c tr-c--bad' })); }
+    });
+    A.forEach(function (a, i) {
+      var t = -Math.PI / 2 + i * step, p = xy(t), c = Math.cos(t);
+      var b = el('button', 'tr-nd' + (a.state ? ' tr-nd--' + a.state : ''));
+      b.type = 'button'; b.style.left = p[0] + 'px'; b.style.top = p[1] + 'px';
+      b.setAttribute('data-area', a.key); b.setAttribute('aria-pressed', String(a.key === o.focus));
+      b.setAttribute('aria-label', a.label + (a.state === 'bad' || a.state === 'mid' ? ', needs attention' : ''));
+      var ic = el('i'), s = sv('svg', { width: 16, height: 16, viewBox: '0 0 24 24', 'aria-hidden': 'true' });
+      s.appendChild(sv('path', { d: iconFor(a.key) })); ic.appendChild(s); b.appendChild(ic);
+      var name = el('span', null, shortLabel(a.label));
+      if (Math.abs(c) < 0.5) { name.style.left = '50%'; name.style.transform = 'translateX(-50%)'; name.style[Math.sin(t) < 0 ? 'bottom' : 'top'] = '40px'; }
+      else { name.style[c > 0 ? 'left' : 'right'] = '44px'; name.style.top = '12px'; }
+      b.appendChild(name);
+      b.addEventListener('click', function () { o.pick(a.key); });
+      host.appendChild(b);
+      if (held === a.key) b.focus({ preventScroll: true });
+    });
+    var at = A.filter(function (a) { return a.key === o.focus; })[0] || A[0], i = A.indexOf(at);
+    var mid = el('div', 'tr-mid'); mid.setAttribute('aria-live', 'polite');
+    mid.appendChild(el('h3', null, shortLabel(at.label)));
+    (at.lines || []).forEach(function (l) { mid.appendChild(el('p', null, l)); });
+    if (at.stake) { var sp = el('p'); sp.appendChild(el('b', null, at.stake)); if (at.stakeLabel) sp.appendChild(document.createTextNode(' ' + at.stakeLabel)); mid.appendChild(sp); }
+    [[A[(i + n - 1) % n], at], [at, A[(i + 1) % n]]].forEach(function (x) {
+      var h = o.hands[x[0].key + '>' + x[1].key];
+      if (h && h.label) mid.appendChild(el('p', 'tr-hands' + (h.state === 'bad' ? ' tr-hands--bad' : ''), shortLabel(x[0].label) + ' → ' + shortLabel(x[1].label) + ': ' + h.label));
+    });
+    if (at.open) { var go = el('button', 'bcn-btn', 'Open'); go.type = 'button'; go.addEventListener('click', at.open); mid.appendChild(go); }
+    host.appendChild(mid);
+  }
+
   /* A live write in an area: its node pulses where it stands. */
   function ping(key) {
     if (!key) return;
@@ -456,6 +506,6 @@
     setTimeout(paint, 2450);
   }
 
-  window.SiloTodayRing = { mount: mount, draw: draw, ping: ping, shortLabel: shortLabel, iconFor: iconFor,
+  window.SiloTodayRing = { mount: mount, draw: draw, compact: compact, ping: ping, shortLabel: shortLabel, iconFor: iconFor,
     _state: function () { return { rot: R.rot, target: R.target }; } };
 })();

@@ -82,6 +82,7 @@ const MUTS = {
   asksagain: ["  if p_origin = 'accepted' then", '  if false then'],
   onceisenough: ['having count(distinct x.day) >= 3', 'having count(distinct x.day) >= 1'],
   halfstake: ['coalesce(o.extra, 0) > 0 and', 'false and'],
+  settledstays: ['       and not (f.status = \'open\' and f.id = any (p_settled))\n', ''],
   settledshows: ["'still', found", "'still', true"],
   anyquery: ['f.id = p_id and f.user_id = auth.uid() and', 'f.id = p_id and'],
   anyusage: ['  if not public.is_admin_user() or not exists', '  if not exists'],
@@ -798,6 +799,10 @@ test('Y3 three lead, no more than two from one area, and the rest is all still t
   assert.deepEqual(l.filter((x) => x.place).map((x) => [x.issue_key, x.place]), [['it-a', 1], ['it-b', 2], ['it-d', 3]]);
   assert.equal(l.length, 9, 'nothing is dropped');
   assert.deepEqual(l.filter((x) => !x.clears).map((x) => x.issue_key).sort(), ['loose', 'small', 'vague']);
+  // One found to be over as the page opened: the next takes its place.
+  const gone = l.find((x) => x.place === 1).id;
+  await as(U1);
+  assert.deepEqual((await one('select public.silo_findings_list($1) r', [[gone]])).r.filter((x) => x.place).map((x) => x.issue_key), ['it-b', 'it-c', 'it-d']);
   await RULES({ silo_minimum_usd: 700 });
   assert.deepEqual((await open()).filter((x) => x.place).map((x) => x.issue_key), ['it-a', 'it-b', 'nomoney'], 'an item with no amount stands on its record and step');
   await RULES({});
