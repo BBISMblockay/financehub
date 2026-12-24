@@ -22,6 +22,8 @@ const MUTATIONS = {
   anyapp: ['/today-canvas.js', "back.get('mcp_connected') !== app.connection_id", "!back.has('mcp_connected')"],
   chatreruns: ['/today-canvas.js', ' || (a.fromChat && !a.alone)', ''],
   chatnever: ['/today-canvas.js', 'turn.alone = true;', ''],
+  boardlost: ['/today-canvas.js', 'a.artifactRevision, skip, a.sent);', 'a.artifactRevision, skip);'],
+  staleoffer: ['/today-canvas.js', '    if (res.signIn) await stillNeeded(res);\n', ''],
   keyunheard: ['/mcp-connect.js', 'if (existing) onKeySaved(existing.id);', ''],
   anykey: ['/today-canvas.js', '!app || app.connection_id !== id || S.ask !== a', '!app || S.ask !== a'],
   onlyreruns: ['/today-canvas.js', "if (app.only || app.stay) signedIn(asked", "if (false) signedIn(asked"],
@@ -107,7 +109,7 @@ const READY = () => { const c = document.querySelector('[data-clock]'); return !
     return route.fulfill({ status: 200, contentType: 'application/json',
       body: JSON.stringify({ url: `${origin}/v2/today.html?${back}&canvas=beacon` }) });
   });
-  const open = (more) => suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_mcp_connections_v: [CONNECTION], silo_mcp_catalog_v: [], ...more }, {
+  const open = (more, at) => suite.open('/v2/today.html?canvas=beacon' + (at || ''), { ...BASE(), silo_mcp_connections_v: [CONNECTION], silo_mcp_catalog_v: [], ...more }, {
     cachedCompany: CO, ready: READY,
     rpc: { silo_actions_enabled: true, silo_operation_on_for_me: true, chat_run_readonly_query: () => [], silo_mcp_connection_save: () => 'c' },
   });
@@ -300,8 +302,43 @@ const READY = () => { const c = document.querySelector('[data-clock]'); return !
     await paste();
     R.eq(asked.length, k + 2, 'an ask for the sign-in alone asks nothing more');
     R.eq(await current(page), 'Mailbox has a new key.');
-    needsKey = false;
     await page.close();
+
+    // Asked over a board, it goes again with the same board in it, by a new
+    // key or without the app.
+    const BOARD = '22222222-2222-4222-8222-222222222221';
+    for (const how of ['a new key', 'Answer without it']) {
+      page = await open({ dashboard_filter_views: [], dashboard_widgets_v: [], dashboards_v: [{ id: BOARD, name: 'Carrier invoices', description: null, visibility: 'company', source: 'user',
+        created_by: USER, created_by_name: 'Jenny', company_entity_id: CO.id, updated_at: '2026-12-21T10:00:00Z', filter_state: {}, widget_count: 0 }] }, '&board=' + BOARD);
+      await page.waitForFunction(() => (document.getElementById('headerName') || {}).textContent === 'Carrier invoices');
+      await ask(page, 'which of these came through Mailbox?', needs());
+      const sent = () => String(asked[asked.length - 1].history.slice(-1)[0].content);
+      const first = sent(), b = asked.length;
+      R.ok('the board is in the question', first.includes('"Carrier invoices" open'));
+      reply = ANSWERED;
+      if (how === 'a new key') { await page.getByRole('button', { name: 'Sign in to Mailbox' }).click(); await paste(); }
+      else { await page.getByRole('button', { name: how }).click(); await page.waitForTimeout(500); }
+      R.eq(asked.length, b + 1, 'asked again by ' + how);
+      R.eq(sent(), first, 'with the same board in it');
+      await page.close();
+    }
+    needsKey = false;
+
+    // 10. A saved chat asks for a sign-in only while the app needs one.
+    for (const done of [true, false]) {
+      page = await open({
+        silo_mcp_connections_v: [{ ...CONNECTION, needs_reauth: !done }],
+        beacon_chats: [{ id: CHAT, company_entity_id: CO.id, user_id: USER, title: 'Reconnect Mailbox', archived_at: null, updated_at: '2026-12-20T10:00:00Z',
+          turns: [{ q: 'reconnect Mailbox', request_id: REQ, at: '2026-12-20T10:00:00Z', alone: true }] }],
+        silo_chat_responses: [{ request_id: REQ, http_status: 200, response: needs({ only: true }) }],
+      });
+      await page.getByRole('button', { name: 'Chats', exact: true }).click();
+      await page.locator(`[data-chat="${CHAT}"]`).click();
+      await page.locator('[data-current-beacon-answer]').waitFor();
+      R.eq(await current(page), done ? 'Mailbox no longer needs you to sign in.' : 'Mailbox needs you to sign in again.');
+      R.eq(await page.getByRole('button', { name: 'Sign in to Mailbox' }).count(), done ? 0 : 1);
+      await page.close();
+    }
   } catch (e) {
     R.ok('suite ran without throwing', false, String((e && e.stack) || e));
   } finally {

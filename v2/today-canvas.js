@@ -3780,7 +3780,6 @@
     var r = await S.db.from('silo_chat_responses').select('request_id,http_status,response')
       .in('request_id', turns.map(function (t) { return t.request_id; }));
     if (S.chatOpening !== id) return;
-    S.chatOpening = null;
     var by = {};
     (r.data || []).forEach(function (x) { by[x.request_id] = x; });
     var gone = 'This answer is no longer stored. Ask again to read it fresh.';
@@ -3796,6 +3795,9 @@
     res.actions = [];
     res.canvasNativeSkill = null;
     res.trackerDraft = null;
+    if (res.signIn) await stillNeeded(res);
+    if (S.chatOpening !== id) return;
+    S.chatOpening = null;
     S.askConversationId = id;
     S.askLog = log;
     var a = { q: last.q, phase: 'reading', res: null, rows: null, rowsError: null, plan: null, lit: [], at: Date.now(),
@@ -3804,6 +3806,14 @@
     go('ask', null);
     await answered(a, res, last.q);
     renderChats();
+  }
+  /* A kept answer asks for a sign-in only while the app still needs one. */
+  async function stillNeeded(res) {
+    var app = res.signIn;
+    var r = await S.db.from('silo_mcp_connections_v').select('id, needs_reauth, has_token').eq('id', app.connection_id).maybeSingle();
+    if (r.error || !r.data || r.data.needs_reauth !== false || r.data.has_token === false) return;
+    res.signIn = null;
+    if (!app.answered) res.answer = app.label + ' no longer needs you to sign in.';
   }
   function renderChats() {
     var host = S.root && S.root.querySelector('[data-chats]');
@@ -4297,7 +4307,7 @@
     ask(q);
   }
 
-  function ask(q, revision, skipSignIn) {
+  function ask(q, revision, skipSignIn, sent) {
     S.actionChoices = null;
     q = String(q || '').trim().slice(0, 900);
     if (!q || !ASK()) return;
@@ -4308,10 +4318,12 @@
     // the loop" means THESE breaks. Without this SILO had to ask what loop.
     if (!d && !revision) { var sc = onScreen(); if (sc) asked = q + '\n\n' + sc; }
     if (buildAsk) asked = q;
+    if (!d && sent) asked = sent;
     if (d) asked = q.slice(0, 300) + '\n\nAbout: ' + d.title + ' (' + d.rows.length + ': '
       + d.rows.slice(0, 12).map(function (r) { return [r.record_id ? 'id ' + r.record_id : '', r.label, r.detail].filter(Boolean).join(' '); }).join('; ') + ')';
     var a = { q: q, phase: 'reading', res: null, rows: null, rowsError: null, plan: null, lit: [], at: Date.now(),
       saved: {}, drill: d ? d.check + '|' + d.key : null, acts: {} };
+    a.sent = asked;
     a.board = S.mode === 'board' && S.board ? S.board.id : S.mode === 'ask' && S.ask ? S.ask.board : null;
     a.buildRevision = revision && revision.build ? revision.build : null;
     if (a.buildRevision) revision = null;
@@ -4895,7 +4907,7 @@
   function askAgain(a, skip) {
     if (S.ask !== a) return;
     forgetSignInTurn();
-    ask(a.q, a.buildRevision ? { build: a.buildRevision } : a.artifactRevision, skip);
+    ask(a.q, a.buildRevision ? { build: a.buildRevision } : a.artifactRevision, skip, a.sent);
     if (S.ask && S.ask !== a) S.ask.prior = a.prior || null;
   }
   function forgetSignInTurn() {

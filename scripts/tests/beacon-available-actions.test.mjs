@@ -70,7 +70,7 @@ test('composer opens review, checks scope, and dispatches only the existing draf
   };
   const catalogReads=[];
   const from=canvasSource.indexOf('  function choicesScope(');
-  const until=canvasSource.indexOf('  function ask(q, revision, skipSignIn)',from);
+  const until=canvasSource.indexOf('  function ask(q, revision',from);
   assert.ok(from>0&&until>from,'composer uses the production discovery hooks');
   const node = fakeNode('div',doc);
   const bind=new Function('S','window','current','offersFor','verb','render','ask','canvasArtifactIntent','prepare',
@@ -110,7 +110,7 @@ test('composer on blank offers only a new build and overlay Enter cannot approve
   const stage={querySelector:sel=>sel==='.tc-cmd input'?composer:sel.includes('data-primary')?primary:null};
   blank.root=stage;
   const from=canvasSource.indexOf('  function choicesScope(');
-  const until=canvasSource.indexOf('  function ask(q, revision, skipSignIn)',from);
+  const until=canvasSource.indexOf('  function ask(q, revision',from);
   const bind=new Function('S','window','current','offersFor','verb','render','ask','prepare','openSiloBuild','blankBuild',
     canvasSource.slice(from,until)+'\nreturn { openActionChoices, addActionChoices, handleActionChoiceKey };'
   )(blank,window,()=>null,()=>[],()=>'',()=>{},()=>{throw Error('should not ask');},()=>{throw Error('should not prepare');},draft=>{
@@ -163,7 +163,7 @@ test('"what can you do" answers from the catalog: runnable rows ask here, the re
   const blank={preview:true,mode:'story',company:{id:'a'},userId:'u',root:{querySelector:sel=>sel==='.tc-cmd input'?composer:null},
     db:{rpc:(name)=>name==='silo_operation_catalog'?Promise.resolve({data:CATALOG}):Promise.reject(Error('unexpected '+name))}};
   const from=canvasSource.indexOf('  function choicesScope(');
-  const until=canvasSource.indexOf('  function ask(q, revision, skipSignIn)',from);
+  const until=canvasSource.indexOf('  function ask(q, revision',from);
   const bind=new Function('S','window','current','offersFor','verb','render','ask','prepare','openPrivateBuild','canvasArtifactIntent',
     canvasSource.slice(from,until)+'\nreturn { submitCanvasQuestion, openActionChoices, addActionChoices };'
   )(blank,window,()=>null,()=>[],()=>'',()=>{},q=>asked.push(q),()=>{},()=>{},()=>null);
