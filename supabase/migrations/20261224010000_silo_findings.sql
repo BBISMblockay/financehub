@@ -396,6 +396,8 @@ declare
   v_worse boolean;
   v_changed boolean;
   v_open boolean;
+  v_eyes boolean;
+  v_fresh boolean;
   v_seen text[] := '{}';
   v_opened int := 0; v_moved int := 0; v_same int := 0; v_closed int := 0;
   v_rank int := 0;
@@ -447,43 +449,50 @@ begin
     -- A read that began before the person acted says nothing about after.
     if f.acted_at is not null and v_run.started_at <= f.acted_at then v_same := v_same + 1; continue; end if;
 
-    v_sources := case when f.status in ('resolved', 'withdrawn') then '{}'::jsonb else f.sources end || jsonb_build_object(v_chk.check_key, p);
+    -- Their access is not what it was when this was written: nothing read
+    -- under it stays. The item is built again from this read alone.
+    v_eyes := f.access_mark is distinct from v_mark;
+    v_sources := case when v_eyes or f.status in ('resolved', 'withdrawn') then '{}'::jsonb else f.sources end || jsonb_build_object(v_chk.check_key, p);
     -- The check with the most at stake speaks for the issue.
     select k, v into v_lead, v_l from jsonb_each(v_sources) e(k, v)
      order by (v ->> 'stake')::numeric desc nulls last, k limit 1;
     v_stake := (v_l ->> 'stake')::numeric;
     v_level := (select max((v ->> 'level')::int) from jsonb_each(v_sources) e(k, v));
     -- The first read after they acted is the new starting point, not news.
-    v_worse := not f.rebase and public.silo_finding_worse(f.base_stake, v_stake, f.base_level, v_level, v_chk.keep_rule);
-    v_changed := coalesce(v_chk.keep_rule ->> 'refresh', 'watch') = 'watch'
+    v_worse := not f.rebase and not v_eyes and public.silo_finding_worse(f.base_stake, v_stake, f.base_level, v_level, v_chk.keep_rule);
+    v_changed := not v_eyes and coalesce(v_chk.keep_rule ->> 'refresh', 'watch') = 'watch'
                  and (f.sources -> v_chk.check_key ->> 'watch') is distinct from (p ->> 'watch');
     v_open := f.status in ('resolved', 'withdrawn') or v_worse
               or (f.status = 'waiting' and v_changed and not f.rebase);
+    v_fresh := v_open or v_changed or v_worse or v_eyes;
 
     update public.silo_findings x set
       sources = v_sources, lead_check = v_lead, area_key = v_chk.area_key,
       headline = v_l ->> 'headline',
       stake_usd = v_stake, level = v_level, watch = v_l ->> 'watch', records = v_l -> 'records', done_headline = v_l ->> 'done_headline',
       allowed = coalesce(p_allowed, '{}'), access_mark = v_mark, read_at = now(),
-      version = x.version + case when v_open or v_changed or v_worse then 1 else 0 end,
+      version = x.version + case when v_fresh then 1 else 0 end,
       -- What the look said stands while the facts it was about stand.
-      why = case when v_open or v_changed or v_worse or x.looked_version < x.version then v_l ->> 'why' else x.why end,
-      steps = case when v_open or v_changed or v_worse or x.looked_version < x.version then public.silo_finding_steps(v_sources, v_lead) else x.steps end,
-      look_tries = case when v_open or v_changed or v_worse then 0 else x.look_tries end,
+      why = case when v_fresh or x.looked_version < x.version then v_l ->> 'why' else x.why end,
+      steps = case when v_fresh or x.looked_version < x.version then public.silo_finding_steps(v_sources, v_lead) else x.steps end,
+      look_tries = case when v_fresh then 0 else x.look_tries end,
+      evidence = case when v_eyes then '[]'::jsonb else x.evidence end,
+      look_token = case when v_eyes then null else x.look_token end,
       status = case when v_open then 'open' else x.status end,
       moved = case when x.status = 'resolved' then 'back' when x.status = 'withdrawn' then 'new'
                    when v_worse then 'worse' when v_open then 'changed' else x.moved end,
       moved_from = case when x.status = 'resolved' then x.resolved_at when v_open then coalesce(x.acted_at, x.moved_at) else x.moved_from end,
       moved_at = case when v_open then now() else x.moved_at end,
-      base_stake = case when v_open or x.rebase or v_stake <= x.base_stake * 0.8 then v_stake else x.base_stake end,
-      base_level = case when v_open or x.rebase then v_level else least(x.base_level, v_level) end,
+      base_stake = case when v_open or v_eyes or x.rebase or v_stake <= x.base_stake * 0.8 then v_stake else x.base_stake end,
+      base_level = case when v_open or v_eyes or x.rebase then v_level else least(x.base_level, v_level) end,
       -- The first read after their action: what it changed, in the record's own words.
-      read_back = case when x.rebase then jsonb_build_object('at', now(), 'changed', coalesce((
+      -- With other eyes there is no before to compare with, so the next read answers.
+      read_back = case when v_eyes then null when x.rebase then jsonb_build_object('at', now(), 'changed', coalesce((
           select jsonb_agg(jsonb_build_object('label', n.v ->> 'label', 'was', o.v ->> 'value', 'now', n.v ->> 'value'))
             from jsonb_array_elements(coalesce(p -> 'facts', '[]'::jsonb)) n(v)
             join jsonb_array_elements(coalesce(f.sources -> v_chk.check_key -> 'facts', '[]'::jsonb)) o(v) on o.v ->> 'label' = n.v ->> 'label'
            where o.v ->> 'value' is distinct from n.v ->> 'value'), '[]'::jsonb)) else x.read_back end,
-      rebase = false,
+      rebase = v_eyes and x.rebase,
       reopened = x.reopened + case when x.status = 'resolved' then 1 else 0 end,
       snooze_until = case when v_open then null else x.snooze_until end,
       check_at = case when v_open then null else x.check_at end,

@@ -20,6 +20,10 @@
 //   falldown        an item passed by bigger ones is closed
 //   lostreread      acting while a check is reading loses the re-read
 //   anyone          one person can act on another's item
+//   oldeyes         what another role's read said stays on the item
+//   oldwords        so do the reason and the steps written from it
+//   oldevidence     and what the look opened
+//   oldvalue        and a value only that role could see, as the "was"
 //   shippedback     a vendor email is offered on an order past the send step
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -45,6 +49,10 @@ const MUTS = {
   falldown: ["and not (x.issue_key = any (v_seen))", 'and not (x.issue_key = any (v_seen[1:v_top]))'],
   lostreread: ['case when next_at <= now() then next_at\n                        else', 'case when false then next_at\n                        else'],
   anyone: ['x.id = p_id and x.user_id = auth.uid() and', 'x.id = p_id and'],
+  oldeyes: ['case when v_eyes or f.status in', 'case when f.status in'],
+  oldwords: [' or v_worse or v_eyes;', ' or v_worse;'],
+  oldevidence: ["evidence = case when v_eyes then '[]'::jsonb else x.evidence end", 'evidence = x.evidence'],
+  oldvalue: ['read_back = case when v_eyes then null when', 'read_back = case when'],
   shippedback: ["is not distinct from lower(btrim(k.sent_step)) as mailable", "is not null as mailable"],
 };
 if (process.argv.includes('--list')) { console.log(Object.keys(MUTS).join('\n')); process.exit(0); }
@@ -386,6 +394,33 @@ test('L  a changed role hides it at once, is read again at once, and is never ca
   await role('admin'); await tick();
   assert.equal((await item('purchasing.late_orders')).status, 'open');
   await own('delete from public.po_headers where id = $1', [po(9)]);
+});
+
+test('L2 an item that outlives a narrower role is built again from what that role can read', async () => {
+  // Orders a member may see: only the one with this name.
+  await own("create policy narrow on public.po_headers for select to authenticated using (company_entity_id = public.active_company_id() and po_name = 'PO-SMALL')");
+  await own("insert into public.po_headers (id, po_name, factory_id, expected_arrival_date, status, company_entity_id) values ($1, 'PO-SMALL', $3, '2026-12-01', 'Sent to Factory', $4), ($2, 'PO-SECRET', $3, '2026-12-01', 'Sent to Factory', $4)", [po(71), po(72), F1, A]);
+  await due(); await tick();
+  const was = await item('purchasing.late_orders');
+  assert.match(JSON.stringify(was), /PO-SECRET/);
+  // What a look, another check and a read-back under the wider role left on it.
+  await own(`update public.silo_findings set why = 'PO-SECRET is why', steps = '[{"capability":"create_silo_task","label":"Chase PO-SECRET"}]', evidence = '[{"label":"PO-SECRET"}]',
+    looked_version = version, sources = sources || '{"other.check":{"headline":"PO-SECRET too","steps":[],"facts":[{"label":"Order","value":"PO-SECRET"}]}}',
+    status = 'waiting', acted_at = now() - interval '1 minute', rebase = true, read_back = '{"changed":[{"was":"PO-SECRET"}]}' where id = $1`, [was.id]);
+  await own("update public.entity_memberships set role = 'member' where user_id = $1 and entity_id = $2", [U1, A]);
+  await tick();
+  const [row] = await own('select * from public.silo_findings where id = $1', [was.id]);
+  assert.equal(row.status, 'waiting', 'a role is not news about the order');
+  assert.doesNotMatch(JSON.stringify(row), /SECRET|2 open orders/, 'nothing from the wider role is left in the row');
+  assert.equal(row.version, was.version + 1, 'so an older draft cannot be approved'); assert.ok(row.looked_version < row.version);
+  assert.match((await item('purchasing.late_orders')).headline, /^1 open order is/);
+  assert.equal(row.read_back, null, 'and no "was" from before the role changed');
+  assert.equal(row.rebase, true, 'the next read says what their action changed');
+  await due(); await tick();
+  const [next] = await own('select read_back, rebase from public.silo_findings where id = $1', [was.id]);
+  assert.equal(next.rebase, false); assert.doesNotMatch(JSON.stringify(next.read_back), /SECRET/); assert.ok(next.read_back.at);
+  await own('drop policy narrow on public.po_headers'); await own('delete from public.po_headers where id = any ($1)', [[po(71), po(72)]]);
+  await own("update public.entity_memberships set role = 'admin' where user_id = $1 and entity_id = $2", [U1, A]);
 });
 
 test('M  a role change in the middle of a read stores nothing from it', async () => {
