@@ -4926,6 +4926,30 @@ await test('a named clear of a shipping date or term opens its review and writes
     eq(r.client.__state.updates.length, 0, id + ': nothing written');
   }
 });
+await test('a clear under the wrong name goes back to the model once, then opens or asks', async () => {
+  const run = async (id, ...inputs) => {
+    const model = installModel(inputs.map((i) => nativeSkillRound({ skill: id, ...i })));
+    const r = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'remove the ETA from BK-1' }] },
+      { operationRows: [skillRow('field_' + id)] });
+    eq(r.client.__state.updates.length, 0, id + ': nothing written');
+    return { sent: model.sent, json: r.json };
+  };
+  const wrong = { name: 'BK-1', clear: ['eta'] };
+  for (const id of ['factory_shipping_terms', 'incoming_shipment_eta', 'booking_eta']) {
+    const fixed = await run(id, wrong, { name: 'BK-1', clear: ['value'] });
+    eq(fixed.sent.length, 2, id + ': one correction round');
+    assert(JSON.stringify(fixed.sent[1].messages.at(-1)).includes('clear with [\\"value\\"]'), id + ': told the exact token');
+    eq(fixed.json.canvas_native_skill, { id: 'reviewed_native_field', intent: { id, name: 'BK-1', clear: true } }, id);
+    const still = await run(id, wrong, wrong);
+    eq(still.sent.length, 2, id + ': only one round');
+    assert(/^What should the new /.test(still.json.answer) && !still.json.canvas_native_skill, id + ': then asks');
+    const unnamed = await run(id, { clear: ['eta'] });
+    eq(unnamed.sent.length, 1, id + ': no record named asks at once');
+    assert(/^Which /.test(unnamed.json.answer), id + ': which record');
+    const plain = await run(id, { name: 'BK-1' });
+    eq(plain.sent.length, 1, id + ': no clear and no value still asks at once');
+  }
+});
 await test('Beacon opens a review after SILO looks the record up, never after an outside read', async () => {
   const LOOKUP = "select id, title, due_date from launch_tasks where title ilike '%supply review%'";
   const looked = installModel([

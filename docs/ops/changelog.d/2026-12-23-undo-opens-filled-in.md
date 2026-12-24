@@ -10,3 +10,4 @@
   before its calculator script has parsed.
 - Follow-up: only `clear: ["value"]` empties a single-value review, and a named
   clear of shipping terms or an arrival date opens instead of asking for a value.
+  A clear sent under the wrong name goes back to the model once first.
