@@ -1065,7 +1065,7 @@
     table: function (rows) {
       // An answer of no known shape is still an answer: its first columns,
       // as text, rather than nothing.
-      var skip = { headline: 1, stake_usd: 1, stake_label: 1, forecast: 1, as_of: 1, records: 1, watch: 1, open_href: 1 };
+      var skip = { headline: 1, stake_usd: 1, stake_label: 1, forecast: 1, as_of: 1, records: 1, watch: 1, open_href: 1, basis: 1, done_headline: 1 };
       var cols = Object.keys(rows[0]).filter(function (c) { return !skip[c]; }).slice(0, 4);
       if (!cols.length) return null;
       var t = el('table', 'bcn-table tc-table');
@@ -2786,6 +2786,7 @@
   async function setBg(on) {
     var r = on ? await S.db.rpc('silo_delegate_grant_start', { p_days: 14 }) : await S.db.rpc('silo_delegate_grant_stop');
     S.bgErr = r && r.error ? 'Could not ' + (on ? 'turn it on' : 'turn it off') + ': ' + r.error.message : null;
+    if (S.bgErr && findingsOn()) status(S.bgErr, 'neg', 6000);
     try { await loadPrep(); } catch (e) { /* drawn as it was */ }
     if (S.mode === 'prep' && !prepById(S.prepSel)) S.mode = 'story';
     render();
@@ -3052,6 +3053,10 @@
       map: S.mapUi, library: S.libraryUi, say: status, day: dayLabel,
       drawRing: function () { if (RING() && S.mapUi.dialog.open) RING().draw(ringModel()); },
       grant: function () { return S.grant; },
+      // A grant from before the checks covers what it named and not them.
+      checking: function () { return !(S.found && S.found.state && S.found.state.live === false); },
+      turnOn: function () { return setBg(true).then(reloadFindings); },
+      refused: function () { return S.bgErr; },
       unread: function () { return S.checks.filter(function (c) { var e = S.entries[c.check_key]; return e && (e.failed || e.broken); }).map(function (c) { return c.title; })
         .concat((S.found && S.found.state && S.found.state.unread) || []).filter(function (t, i, all) { return all.indexOf(t) === i; }); },
       recurring: readRecurring,

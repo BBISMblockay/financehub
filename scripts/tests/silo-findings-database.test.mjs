@@ -26,6 +26,9 @@
 //   oldvalue        and a value only that role could see, as the "was"
 //   oldreceipt      and the words of a receipt from the wider role
 //   oldparty        and who it said it was waiting on
+//   oldstatus       a sentence keeps quoting what a record used to say
+//   latelook        a look that began before the change still writes its sentence
+//   twobills        one bill makes two items
 //   shippedback     a vendor email is offered on an order past the send step
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -57,15 +60,23 @@ const MUTS = {
   oldvalue: ['read_back = case when v_eyes then null when', 'read_back = case when'],
   oldreceipt: ["acted = case when v_eyes then x.acted - 'receipt' else x.acted end", 'acted = x.acted'],
   oldparty: ['waiting_on = case when v_eyes then null else x.waiting_on end', 'waiting_on = x.waiting_on'],
+  oldstatus: ["(f.sources -> v_chk.check_key ->> 'basis') is distinct from (p ->> 'basis')", 'false'],
+  latelook: ['look_token = case when v_eyes or v_stale then null', 'look_token = case when v_eyes then null'],
+  twobills: ["select 'money.bills_due' as issue,", 'select'],
   shippedback: ["is not distinct from lower(btrim(k.sent_step)) as mailable", "is not null as mailable"],
 };
 if (process.argv.includes('--list')) { console.log(Object.keys(MUTS).join('\n')); process.exit(0); }
 if (MUT && !MUTS[MUT]) throw new Error(`unknown mutation ${MUT}`);
 let raw = await sqlFile('migrations/20261224010000_silo_findings.sql');
+let current = await sqlFile('migrations/20261224020000_silo_findings_stay_current.sql');
 if (MUT) {
-  if (!raw.includes(MUTS[MUT][0])) throw new Error(`mutation ${MUT} could not find its target`);
+  // Some functions are written again by the later file: the guard goes from both.
+  if (!(raw + current).includes(MUTS[MUT][0])) throw new Error(`mutation ${MUT} could not find its target`);
   raw = raw.split(MUTS[MUT][0]).join(MUTS[MUT][1]);
+  current = current.split(MUTS[MUT][0]).join(MUTS[MUT][1]);
 }
+const BILLS = (await sqlFile('migrations/20261213090000_silo_today_canvas.sql')).match(/\('money\.bills_due'[^$]*\$q\$([\s\S]*?)\$q\$/)[1];
+const NAMED = await sqlFile('migrations/20261224010100_bills_due_names_bills.sql');
 
 const db = new PGlite();
 const A = '11111111-1111-1111-1111-111111111111';
@@ -169,7 +180,10 @@ const apply = async (sql) => { await asOwner(); for (const s of splitSqlStatemen
 await apply(await sqlFile('migrations/20261217040000_silo_today_background.sql'));
 await as(U2);
 const OLD = (await one('select public.silo_delegate_grant_start(14) r')).r;   // before findings existed
+await own("insert into public.silo_today_checks (check_key, area_key, title, query) values ('money.bills_due', 'ap', 'Bills falling due', $1)", [BILLS]);
 await apply(raw); await apply(raw);
+await asOwner(); await db.exec(NAMED);
+await apply(current); await apply(current);
 await db.exec('grant all on all tables in schema public to service_role;');
 
 /** One tick of the clock, as the function does it. */
@@ -534,6 +548,21 @@ test('S  close: approved but unposted, and a monthly entry nobody drafted, fille
   assert.equal((await item(ms.issue_key)).resolved_how, 'itself');
 });
 
+test('S2 a monthly entry is named without the month it was copied from', async () => {
+  for (const [n, memo, base, mon] of [[70, 'Store insurance August 2026', 'store insurance', '08-31'], [71, 'Store insurance September 2026', '', '09-30'], [72, 'Store insurance October 2026', '', '10-31'],
+    [80, 'Aug rent accrual', 'rent accrual', '08-31'], [81, 'Sep rent accrual', '', '09-30'], [82, 'Oct rent accrual', '', '10-31']]) {
+    await own("insert into public.journal_adjustments (id, company_entity_id, entry_date, memo, status) values ($1, $2, $3, $4, 'draft')", [jid(n), A, '2026-' + mon, memo]);
+    await own("insert into public.journal_adjustment_lines (company_entity_id, adjustment_id, line_no, qbo_account_id, posting_type, amount) values ($1, $2, 1, '61', 'Debit', 700), ($1, $2, 2, '14', 'Credit', 700)", [A, jid(n)]);
+  }
+  await due(); await tick();
+  const list = await items();
+  assert.equal(list.find((x) => x.issue_key === 'close.missing|store insurance|2026-11').headline, 'November has no Store insurance entry in SILO');
+  assert.equal(list.find((x) => x.issue_key === 'close.missing|rent accrual|2026-11').headline, 'November has no rent accrual entry in SILO');
+  await own('delete from public.journal_adjustment_lines where adjustment_id = any ($1)', [[70, 71, 72, 80, 81, 82].map(jid)]);
+  await own('delete from public.journal_adjustments where id = any ($1)', [[70, 71, 72, 80, 81, 82].map(jid)]);
+  await due(); await tick();
+});
+
 test('T  marketing: spend up and return down is an estimate, and profit is said to be missing', async () => {
   const w = (from, to, spend, sales) => own("insert into public.marketing_kpis_daily (platform, campaign_id, campaign_name, day_date, spend, conversion_value, company_entity_id) select 'meta_ads', 'c1', 'Holiday', d::date, $3, $4, $5 from generate_series($1::date, $2::date, interval '1 day') d", [from, to, spend, sales, A]);
   await w('2026-12-07', '2026-12-13', 100, 400); await w('2026-12-14', '2026-12-20', 150, 300); await w('2026-12-21', '2026-12-22', 150, 0);
@@ -555,8 +584,60 @@ test('U  many late orders are one item, and bills without an invoice are one ite
   const list = await items();
   assert.equal(list.filter((x) => /past the arrival date/.test(x.headline)).length, 1);
   assert.match(list.find((x) => /past the arrival date/.test(x.headline)).headline, /^40 open orders/);
-  assert.equal(list.find((x) => x.issue_key === 'ap.bill_no_file').headline, '2 open bills have no invoice attached');
+  assert.equal(list.find((x) => x.issue_key === 'money.bills_due').headline, '2 bills due soon or with no due date have no invoice attached');
   assert.equal(list[0].issue_key === 'purchasing.late_orders', false, 'a pattern with no dollars at stake does not lead');
+});
+
+test('U2 one bill is one item, and its sentence follows the bill', async () => {
+  await own('delete from public.payment_requests');
+  await due(); await tick();
+  await own("insert into public.payment_requests (id, company_entity_id, vendor_name, invoice_number, amount_due, due_date, completed, workflow_status) values ($1, $2, 'Acme', 'A-1', 125, '2027-01-01', false, 'in_review')", [po(905), A]);
+  await due(); await tick();
+  const bills = (await items()).filter((x) => x.area_key === 'ap' && x.status === 'open');
+  assert.equal(bills.length, 1);
+  assert.equal(bills[0].headline, '1 bill due soon has no invoice attached');
+  assert.match(bills[0].also[0].headline, /^\$125 of bills fall due/);
+  // The look wrote a sentence that quotes the bill, and they opened it.
+  await own("update public.silo_findings set why = 'It is still in review.', looked_version = version, opened_version = version where id = $1", [bills[0].id]);
+  await due(); await tick();
+  assert.equal((await item('money.bills_due')).why, 'It is still in review.', 'nothing moved: it stands');
+  await own("update public.payment_requests set workflow_status = 'approved' where id = $1", [po(905)]);
+  await due(); await tick();
+  const now = await item('money.bills_due');
+  assert.doesNotMatch(now.why, /in review/, 'the bill was approved: the old sentence goes at once');
+  assert.equal(now.looked, false, 'and it is looked at again');
+  assert.equal(now.moved_at, bills[0].moved_at, 'not news');
+  assert.equal(now.version, bills[0].version, 'and a review they have open still stands');
+  // A look that began before a change does not write its sentence after it.
+  await own('update public.silo_findings set looked_version = version where id <> $1', [now.id]);
+  await asRunner();
+  const look = (await one('select public.silo_finding_claim() r')).r;
+  assert.equal(look.id, now.id);
+  await own("update public.payment_requests set amount_due = 126 where id = $1", [po(905)]);
+  await due(); await tick();
+  await asRunner();
+  assert.equal((await one('select public.silo_finding_looked($1, $2, $3, $4, $5, $6) r', [look.id, look.token, look.version, 'It is $125.', '[]', '[]'])).r, 'stale');
+  await own("update public.payment_requests set amount_due = 125 where id = $1", [po(905)]);
+  await due(); await tick();
+  // The invoice arrives: the rest of the item stands.
+  await own("insert into public.payment_request_files values (gen_random_uuid(), $1, $2)", [po(905), A]);
+  await due(); await tick();
+  const left = await item('money.bills_due');
+  assert.equal(left.status, 'open'); assert.match(left.headline, /^\$125 of bills fall due/); assert.deepEqual(left.also, []);
+  await own("update public.payment_requests set workflow_status = 'paid' where id = $1", [po(905)]);
+  await due(); await tick();
+  assert.equal((await item('money.bills_due')).done_headline, 'No bills fall due in the next two weeks');
+});
+
+test('U3 a bill waiting on someone is not brought back by its own status', async () => {
+  await own("insert into public.payment_requests (id, company_entity_id, vendor_name, amount_due, due_date, completed, workflow_status) values ($1, $2, 'Zed', 80, '2026-12-30', false, 'new')", [po(906), A]);
+  await due(); await tick();
+  const f = await item('money.bills_due');
+  await as(U1); await all("select public.silo_finding_acted($1, 'create_silo_task', 'Task created')", [f.id]);
+  await due(); await tick(); await due(); await tick();
+  await own("update public.payment_requests set workflow_status = 'approved' where id = $1", [po(906)]);
+  await due(); await tick();
+  assert.equal((await item('money.bills_due')).status, 'waiting');
 });
 
 test('V  passed by bigger ones is not over', async () => {
@@ -568,16 +649,16 @@ test('V  passed by bigger ones is not over', async () => {
 });
 
 test('X  the bills story names the bills themselves, ones awaiting a decision first, and its sums do not move', async () => {
-  const shipped = (await sqlFile('migrations/20261213090000_silo_today_canvas.sql')).match(/\('money\.bills_due'[^$]*\$q\$([\s\S]*?)\$q\$/)[1];
+  await own("create table public.kept_check as select * from public.silo_today_checks where check_key = 'money.bills_due'");
   await own("delete from public.payment_requests");
   await own("delete from public.silo_today_checks where check_key = 'money.bills_due'");
-  await own("insert into public.silo_today_checks (check_key, area_key, title, query) values ('money.bills_due', 'ap', 'Bills falling due', $1)", [shipped]);
+  await own("insert into public.silo_today_checks (check_key, area_key, title, query) values ('money.bills_due', 'ap', 'Bills falling due', $1)", [BILLS]);
   await own(`insert into public.payment_requests (id, company_entity_id, vendor_name, amount_due, due_date, completed, workflow_status) values
     ($1, $5, 'Settled soonest', 5000, '2026-12-24', false, 'approved'), ($2, $5, 'Later', 100, '2026-12-30', false, 'new'), ($3, $5, 'Sooner', 50, '2026-12-28', false, 'needs_info'), ($4, $6, 'Theirs', 9, '2026-12-24', false, 'new')`,
   [po(911), po(912), po(913), po(914), A, B]);
   const read = async () => { await asOwner(); return all((await one("select query from public.silo_today_checks where check_key = 'money.bills_due'")).query.replaceAll('{{company}}', `'${A}'::uuid`)); };
   const before = await read();
-  const step = await sqlFile('migrations/20261224010100_bills_due_names_bills.sql');
+  const step = NAMED;
   await db.exec(step); await db.exec(step);
   const after = await read();
   const strip = (rows) => rows.map(({ records, as_of, ...r }) => r);
@@ -585,10 +666,15 @@ test('X  the bills story names the bills themselves, ones awaiting a decision fi
   assert.deepEqual(after[0].records.map((r) => [r.type, r.key]), [['bill', po(913)], ['bill', po(912)], ['vendor', 'Settled soonest'], ['vendor', 'Later']]);
   await own("update public.silo_today_checks set query = replace(query, 'named as (', 'other as (') where check_key = 'money.bills_due'");
   assert.match(await refused(step), /unexpected shape/, 'a query someone changed is not half rewritten');
+  await own("delete from public.silo_today_checks where check_key = 'money.bills_due'");
+  await own("insert into public.silo_today_checks select * from public.kept_check");
+  await own("drop table public.kept_check");
 });
 
 test('W  verify fragment reads OK', async () => {
   await asOwner();
-  const v = (await sqlFile('verify_v2_schema.d/silo_findings.sql')).replace(/^\s*--.*$/gm, '').trim().replace(/;$/, '');
+  for (const file of ['silo_findings.sql', 'silo_findings_stay_current.sql']) {
+  const v = (await sqlFile('verify_v2_schema.d/' + file)).replace(/^\s*--.*$/gm, '').trim().replace(/;$/, '');
   for (const r of await all(v)) assert.match(JSON.stringify(r), /OK/, JSON.stringify(r));
+  }
 });

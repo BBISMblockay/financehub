@@ -105,6 +105,7 @@
     function line(o) {
       var li = el('div', 'tc-control-row'), words = el('div', null, o.title);
       if (o.note) words.append(el('small', o.bad ? 'tc-control-bad' : null, o.note));
+      if (o.error) { var e = el('small', 'tc-control-bad', o.error); e.setAttribute('role', 'alert'); words.append(e); }
       var acts = el('div', 'tc-control-acts');
       (o.acts || []).forEach(function (a) { acts.append(a); });
       li.append(words, acts);
@@ -135,7 +136,10 @@
       map.bg.className = 'bcn-btn';
       var held = mine.contains(document.activeElement) && document.activeElement.textContent;
       var bg = map.bg;
-      var out = [group('While you are away', [line({ title: g ? 'SILO is working' : 'SILO is not working', note: g ? 'Until ' + h.day(g.expires_at) + ' · sees only what you can see' : 'Off', acts: [bg] })])];
+      var part = g && !h.checking();
+      var out = [group('While you are away', [line({ title: part ? 'SILO is not checking the business' : g ? 'SILO is working' : 'SILO is not working',
+        note: g ? (part ? 'Orders and tasks only, until ' : 'Until ') + h.day(g.expires_at) + ' · sees only what you can see' : 'Off', error: h.refused(),
+        acts: part ? [button('Turn on', '', press(h.turnOn)), bg] : [bg] })])];
       bg.textContent = g ? 'Stop' : 'Turn on';
       bg.setAttribute('aria-label', g ? 'Stop working while you are away' : 'Work while you are away');
       out.push(group('Recurring', got.rows.map(function (r) {

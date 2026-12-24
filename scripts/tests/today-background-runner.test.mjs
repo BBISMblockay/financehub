@@ -29,7 +29,8 @@ const MUTATIONS = {
   keepsonstop: ["if (/stopped/i.test(r.error.message || '')) { outcome = 'stopped'; throw Object.assign(new Error('stopped'), { stopped: true }); }", ''],
   nokeycheck: ["if (!sameSecret(req.headers.get('x-silo-cron-key'), secret)) return json({ error_code: 'scheduler_key_rejected' }, 401);", ''],
   leaked: ["if (!t || /<", "if (!t || /(?!)<", 'findings.mjs'],
-  madeup: ['p_why: why && numbersHold(why, seen) ? why : null', 'p_why: why', 'findings.mjs'],
+  madeup: ['p_why: why && lasts(why) && numbersHold(why, seen) ? why : null', 'p_why: why', 'findings.mjs'],
+  goesstale: ['why && lasts(why) && ', 'why && ', 'findings.mjs'],
   anyoption: ['if (!o || picked', 'if (!o) { picked.push(s); continue; } if (picked', 'findings.mjs'],
   lostread: ["await db.rpc('silo_check_release', { p_run: row.run_id, p_token: row.token, p_error: stopped", "void ({ p_run: row.run_id, p_token: row.token, p_error: stopped", 'findings.mjs'],
   unboundreads: ['const force = reads >= MAX_READS || turn === MAX_TURNS - 1;', 'const force = turn === MAX_TURNS - 1;'],
@@ -237,8 +238,8 @@ test('a look: reads the item\'s own records, recommends one offered step, keeps 
   assert.ok(!/select\s/i.test(JSON.stringify(m.sent[0])));
 });
 
-test('a made-up number or leaked tool text never reaches the item', async () => {
-  for (const why of ['About $9,999 of sales is at risk.', 'It matters.</why><parameter name="steps">']) {
+test('a made-up number, leaked tool text or a word that will be wrong tomorrow never reaches the item', async () => {
+  for (const why of ['About $9,999 of sales is at risk.', 'It matters.</why><parameter name="steps">', 'It is due today and nobody has approved it.']) {
     const db = fakeDb({ queue: [], findings: [FINDING] });
     await run(db, model([prep({ why, steps: [{ key: 's1' }] })]));
     assert.equal(looked(db).p_why, null, 'the check\'s own sentence stands');
