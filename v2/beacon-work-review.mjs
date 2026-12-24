@@ -108,10 +108,17 @@ export function workPayload(form, values, only, current = null) {
 }
 
 const likeEscape = (s) => s.replace(/[\\%_]/g, (c) => '\\' + c);
-async function findRecords(ctx, record, term) {
+async function findRecords(ctx, record, term, id = '') {
+  // An id-shaped search is that record, or else a name that looks like an id.
+  const typed = String(term || '').trim();
+  if (!id && ID.test(typed)) {
+    const rows = await findRecords(ctx, record, '', typed);
+    if (rows.length || record.find_by === 'id') return rows;
+  }
   let q = ctx.db.from(record.table).select('id,' + record.find_by).eq('company_entity_id', ctx.companyId);
-  const t = String(term || '').trim().slice(0, 160);
-  if (t && record.find_by !== 'id') q = q.ilike(record.find_by, '%' + likeEscape(t) + '%');
+  const t = typed.slice(0, 160);
+  if (id) q = q.eq('id', id);
+  else if (t && record.find_by !== 'id') q = q.ilike(record.find_by, '%' + likeEscape(t) + '%');
   const { data, error } = await q.order(record.find_by, { ascending: true }).limit(25);
   if (error || !Array.isArray(data)) throw Error('Could not look that up.');
   return data.filter((r) => ID.test(r?.id || '')).map((r) => ({ id: r.id, name: String(r[record.find_by] ?? r.id) }));
@@ -220,7 +227,11 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
       input.value = f.options.some((o) => o.value === given) ? given : '';
     } else if (f.kind === 'record') {
       input = node('select'); input.setAttribute('aria-label', f.title);
-      const search = node('input'); search.type = 'search'; search.maxLength = 160; search.value = ID.test(given) ? '' : given;
+      const search = node('input'); search.type = 'search'; search.maxLength = 160;
+      // The record that was named is looked up by that name, or by its id.
+      const named = f === recordField && form.kind !== 'record' ? String(name || '').trim().slice(0, 160) : '';
+      const givenId = ID.test(given) ? given : '';
+      search.value = givenId ? named : given || named;
       search.setAttribute('aria-label', 'Find ' + f.title.toLowerCase());
       const find = node('button', 'Find', 'bcn-btn bcn-btn--ghost'); find.type = 'button';
       // The person always picks the record themselves: nothing is chosen for
@@ -231,19 +242,25 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
         input.replaceChildren(Object.assign(node('option', text), { value: '' }));
         input.value = ''; values[f.key] = '';
       };
-      const load = async () => {
+      const load = async (first = false) => {
         const mine = ++seq;
         clear('Looking up…'); refresh();
         let rows;
-        try { rows = await findRecords(ctx, f.record, search.value); }
+        try {
+          rows = await findRecords(ctx, f.record, search.value, first && !search.value ? givenId : '');
+          // What was said fits no name: the record itself, then the whole list.
+          if (first && !rows.length && givenId && search.value) rows = await findRecords(ctx, f.record, '', givenId);
+          if (first && !rows.length && (givenId || named) && mine === seq) { search.value = ''; rows = await findRecords(ctx, f.record, ''); }
+        }
         catch (e) { if (mine === seq) { clear(e.message); refresh(); } return; }
         if (mine !== seq) return;
+        if (first && ID.test(search.value)) search.value = '';
         clear(rows.length ? 'Choose ' + f.title.toLowerCase() : 'No match');
         for (const r of rows) input.append(Object.assign(node('option', r.name), { value: r.id }));
         refresh();
       };
       search.addEventListener('input', () => { seq += 1; clear('Find ' + f.title.toLowerCase()); refresh(); });
-      find.addEventListener('click', load);
+      find.addEventListener('click', () => load());
       const pickBox = node('span', '', 'tc-review-pick'); pickBox.append(search, find);
       pickers.push([f.key, pickBox]);
       if (on && f.key === taken.field) {
@@ -446,7 +463,7 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
       refresh();
     }
   });
-  for (const load of loaders) void load();
+  for (const load of loaders) void load(true);
   ready = true;
   await layout();
   if (on && taken.field) {

@@ -58,6 +58,10 @@ export const WEEK = [
     'the amount i think',
     'ok leave it',
   ] },
+  { id: 'fin-tue-which', who: 'finance', day: 'Tue', steps: [
+    'what do we owe BANK Freight Co',
+    'its 600 now, fix that one',
+  ] },
   { id: 'fin-wed-build', who: 'finance', day: 'Wed', steps: [
     'build me something i can check every morning with cash, card spend this month and whats due in the next 7 days',
     { save: true },
