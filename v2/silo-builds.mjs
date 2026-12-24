@@ -788,6 +788,41 @@ export function mount(host, build, o) {
 
 /* ------------------------------------------------------------ the list */
 
+/* The saved board a message asks to have opened, by the name it was saved
+ * under; '' when it asks for anything else. "Show me", "view" and "get" are
+ * also how a question starts, so they need the word board (or its like). */
+const KIND = '(?:board|dashboard|build|tracker)';
+const plainName = (v) => String(v || '').toLowerCase().replace(/['’]/g, '').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+const bareName = (v) => v.replace(new RegExp(`(?:^| )${KIND}$`), '').trim();
+export function namedIn(message) {
+  const said = String(message || '').trim();
+  if (!said || said.length > 200 || /\n/.test(said)) return '';
+  const m = said.match(/^(?:(?:hey|ok|okay|silo|please|can you|could you|would you)[, ]+)*(open|re-?open|pull up|bring up|go to|take me to|show|view|see|get|load)(?: me)?(?: up)? (.+?)(?:,? (?:please|for me|again|now))*[.!?]*$/i);
+  if (!m) return '';
+  const name = plainName(m[2]).replace(/^(?:(?:the|my|our|that|this|saved) )+/, '');
+  if (/^(?:show|view|see|get|load)$/i.test(m[1]) && !new RegExp(`\\b${KIND}$`).test(name)) return '';
+  return bareName(name) ? name : '';
+}
+/** The boards a name fits: its whole name first, then either one without the word board. */
+export function pickNamed(name, rows) {
+  const bare = bareName(name);
+  for (const fits of [(t) => t === name, (t) => t === bare, (t) => bareName(t) === name, (t) => bareName(t) === bare]) {
+    const found = rows.filter((x) => { const t = plainName(x.title); return t && fits(t); });
+    if (found.length) return found;
+  }
+  return [];
+}
+export async function findNamed(o, name) {
+  const [r, sh, d] = await Promise.all([
+    o.db.from('silo_builds').select('id, title').eq('company_entity_id', o.companyId).order('updated_at', { ascending: false }).limit(500),
+    o.db.rpc('silo_builds_shared', {}),
+    o.db.from('dashboards_v').select('id, name').order('updated_at', { ascending: false }).limit(500),
+  ]);
+  const rows = [...(r.data || []), ...(sh && !sh.error && Array.isArray(sh.data) ? sh.data : [])].map((x) => ({ id: x.id, title: x.title }))
+    .concat((d.data || []).map((x) => ({ id: x.id, title: x.name, dashboard: true })));
+  return pickNamed(name, rows);
+}
+
 /* Every board the person can open: dashboards, their builds, and the builds
  * shared with them, last changed first. */
 export async function list(host, o) {
@@ -821,6 +856,7 @@ export async function list(host, o) {
     const q = find.value.trim().toLowerCase();
     box.querySelectorAll('tbody tr').forEach((tr) => { tr.hidden = !tr.querySelector('.sb-open').textContent.toLowerCase().includes(q); });
   });
+  if (o.find) find.value = o.find;
   box.appendChild(find);
   const t = el('table', 'bcn-table sb-list-table');
   const th = el('thead'); const hr = el('tr');
@@ -849,6 +885,7 @@ export async function list(host, o) {
     tb.appendChild(tr);
   });
   t.appendChild(tb); box.appendChild(t);
+  if (o.find) find.dispatchEvent(new Event('input'));
 }
 
 export async function load(o, id) {
@@ -861,5 +898,5 @@ export async function load(o, id) {
 }
 
 if (typeof window !== 'undefined') {
-  window.SiloBuilds = Object.freeze({ missedRun, normalise, fromTiles, fromAnswer, liveDates, applyRevision, contextOf, rowOf, refresh, readApp, mount, list, load, core: C });
+  window.SiloBuilds = Object.freeze({ missedRun, normalise, fromTiles, fromAnswer, liveDates, applyRevision, contextOf, rowOf, refresh, readApp, mount, list, load, namedIn, pickNamed, findNamed, core: C });
 }

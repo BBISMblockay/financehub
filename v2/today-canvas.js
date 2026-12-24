@@ -4276,6 +4276,24 @@
       go('private-build', null);
       return;
     }
+    // A board asked for by its saved name opens. Nothing saved under that
+    // name, and it is a question like any other.
+    var wanted = S.preview && window.SiloBuilds && window.SiloBuilds.namedIn(q);
+    if (wanted) {
+      var from = S.ask, mode = S.mode, scope = choicesScope();
+      window.SiloBuilds.findNamed({ db: S.db, companyId: S.company.id }, wanted).catch(function () { return []; }).then(function (found) {
+        if (S.ask !== from || S.mode !== mode || choicesScope() !== scope) return;
+        if (!found.length) askOrPrepare(q);
+        else if (found.length > 1) S.libraryUi.findBoards(found[0].title);
+        else if (found[0].dashboard) openBoard(found[0].id);
+        else openSavedBuild(found[0].id);
+      });
+      return;
+    }
+    askOrPrepare(q);
+  }
+
+  function askOrPrepare(q) {
     if (S.preview && window.SiloBeaconNativeWork) {
       var draft = window.SiloBeaconNativeWork.match(q, nativeWorkContext());
       // Switched off for this person here: SILO answers instead of opening it.
@@ -5777,6 +5795,7 @@
       var trackers;
       var recurring;
       var trackerRead = false;
+      var boardFind = '';
       var reviewRead = false;
       function chooseWorkflowView(key) {
         currentView = key;
@@ -5793,13 +5812,14 @@
         }
         if (key === 'builds' && !trackerRead && window.SiloBuilds) {
           trackerRead = true;
-          var bo = { db: S.db, companyId: S.company.id, userId: S.userId,
+          var bo = { db: S.db, companyId: S.company.id, userId: S.userId, find: boardFind,
             unsaved: unsavedBuilds().map(function (s) { return { build: s.buildCtl.build, open: function () { wd.close(); resumeBuild(s); } }; }),
             openBoard: function (id) { wd.close(); openBoard(id); }, open: function (id) {
             wd.close();
             window.SiloBuilds.load(bo, id).then(function (m) { if (m) openSiloBuild(m); else status('That build could not be opened.', 'error'); });
           } };
           trackers.replaceChildren();
+          boardFind = '';
           void window.SiloBuilds.list(trackers, bo);
         }
       }
@@ -5829,7 +5849,8 @@
         chooseWorkflowView(currentView);
       });
       wd.addEventListener('close', function () { (onPhone() ? root.querySelector('[data-pal-open]') : workflows).focus({ preventScroll: true }); });
-      S.libraryUi = { dialog: wd, title: wt, intro: wd.querySelector('.tc-workflow-intro'), nav: nav, views: views, button: workflows };
+      S.libraryUi = { dialog: wd, title: wt, intro: wd.querySelector('.tc-workflow-intro'), nav: nav, views: views, button: workflows,
+        findBoards: function (name) { currentView = 'builds'; boardFind = name; workflows.click(); } };
       root.appendChild(wd);
     }
     if (S.preview) {
