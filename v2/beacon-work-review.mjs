@@ -143,6 +143,8 @@ export function resultLine(value) {
   if (value == null) return '';
   if (Array.isArray(value)) return value.length + (value.length === 1 ? ' row' : ' rows');
   if (typeof value !== 'object') return String(value).slice(0, 160);
+  // What happened, in the function's own words, before its raw fields.
+  if (typeof value.message === 'string' && value.message.trim()) return value.message.trim().slice(0, 200);
   return Object.entries(value).filter(([, v]) => v == null || typeof v !== 'object').slice(0, 4)
     .map(([k, v]) => k.replace(/_/g, ' ') + ' ' + v).join(' · ').slice(0, 200);
 }

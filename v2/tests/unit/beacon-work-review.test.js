@@ -64,3 +64,10 @@ test('which actions take a record that is already open, and how', async () => {
   assert.deepEqual(takesRecord(act({ ...record(['create', 'edit', 'delete']), service_ref: 'bills' }), 'bills'), { modes: ['edit', 'delete'], field: null, find_by: 'body' });
   assert.equal(takesRecord(act(record(['create'])), null), null);
 });
+
+test('a function that says what it did is quoted; one that does not shows its fields', async () => {
+  const { resultLine } = await import('../../beacon-work-review.mjs');
+  assert.equal(resultLine({ ok: true, sent_at: '2026-12-24T07:10:54Z', message: ' Sent to BILL with invoice.pdf ' }), 'Sent to BILL with invoice.pdf');
+  assert.equal(resultLine({ ok: true, message: ' ' }), 'ok true · message  ');
+  assert.equal(resultLine({ ok: true, count: 2 }), 'ok true · count 2');
+});
