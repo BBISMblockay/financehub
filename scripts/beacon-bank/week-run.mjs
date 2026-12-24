@@ -297,7 +297,7 @@ export async function act(page, step, state = {}) {
 /* ----------------------------------------------------------- the records */
 
 /** What the week's own two users have in this workspace, by table. */
-const OWNED = ['silo_builds', 'payment_requests', 'launch_tasks', 'ad_ideas'];
+const OWNED = ['silo_builds', 'payment_requests', 'launch_tasks', 'ad_ideas', 'shipment_bookings'];
 export async function owned(admin, company, users) {
   const out = {};
   for (const t of OWNED) {
@@ -345,7 +345,9 @@ export function weekBills(today, friday) {
     b(706, 'BANK Vendor A', 900, addDays(today, -20), 'paid', { completed: true, date_completed: addDays(today, -12) }),
   ];
 }
-export const weekValues = { late: 'WEEK-701', newbill: 'WEEK-704' };
+export const weekValues = { late: 'WEEK-701', newbill: 'WEEK-704', booking: 'WEEK-BOOK-801' };
+/** A freight booking with an arrival date to take off. */
+export const weekBooking = (friday) => ({ booking_ref: weekValues.booking, forwarder: 'BANK Freight Co', mode: 'Ocean', status: 'Booked', eta: addDays(friday, 10) });
 
 /* ------------------------------------------------------------------- run */
 
@@ -371,6 +373,7 @@ async function main() {
   const values = { ...await seed(admin, args.company, true, { approverId: people.finance.id }), ...weekValues };
   await must(admin.from('payment_requests').insert(weekBills(today, nextFriday()).map((r) => ({ ...r, company_entity_id: args.company,
     created_by: people.finance.id, assigned_to: people.finance.id }))), 'seed bills');
+  await must(admin.from('shipment_bookings').insert({ ...weekBooking(nextFriday()), company_entity_id: args.company, created_by: people.finance.id }), 'seed booking');
 
   mkdirSync(args.out, { recursive: true });
   const ref = new URL(url).hostname.split('.')[0];

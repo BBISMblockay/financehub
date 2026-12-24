@@ -100,6 +100,14 @@ export const WEEK = [
     'put the {late} amount back to what it was',
     { press: PRESS },
   ] },
+  { id: 'fin-fri-clears', who: 'finance', day: 'Fri', steps: [
+    'carrier pulled the date. take the eta off shipment {shipmentTracking}',
+    { press: PRESS },
+    'booking {booking} too, no eta on that one yet',
+    { press: PRESS },
+    'and clear the shipping terms on {vendor}, we never agreed them',
+    { press: PRESS },
+  ] },
 
   // ── marketing ───────────────────────────────────────────────────────────
   { id: 'mkt-mon-week', who: 'brand', day: 'Mon', steps: [
