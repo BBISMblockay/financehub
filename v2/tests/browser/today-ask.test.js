@@ -1187,8 +1187,12 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     },mobile);
     R.ok('desktop aligns the composer and queue and gives a long headline two lines or less',await fitsAttention(false));
     await context.setViewportSize({width:390,height:844});
+    // The text box's own width comes from the machine's font, and a narrow one
+    // hid an overflow: made wide, the composer must still shrink to the phone.
+    await context.evaluate(() => { document.querySelector('.tc-cmd input').size = 60; });
     R.ok('phone stacks metadata with no attention or composer overflow',await fitsAttention(true));
-    // 390px is within a couple of pixels of what the bar needs unbounded, so the fonts installed decided it.
+    await context.evaluate(() => { document.querySelector('.tc-cmd input').removeAttribute('size'); });
+    // And on the narrowest phones in use, as a person sees it.
     await context.setViewportSize({width:360,height:800});
     R.ok('a narrower phone has no attention or composer overflow either',await fitsAttention(true));
     await context.setViewportSize({width:1440,height:900});

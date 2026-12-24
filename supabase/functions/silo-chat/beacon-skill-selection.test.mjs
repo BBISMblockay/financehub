@@ -239,3 +239,21 @@ test('an edit with no change in it is sent back, unless the person only asked to
   assert.equal(back(input),null,JSON.stringify(input));
  assert.equal(back({skill:'edit_ad_idea',mode:'edit',name:'Bundle'},'open the edit for Bundle'),null);
 });
+test('only ["value"] empties a single-value review; any other clear is dropped and named',()=>{
+ const o=beaconSkillOffer([row({capability:'field_marketing_item_notes'})]);
+ for(const clear of [['unrelated'],['notes'],['value','unrelated'],['VALUE'],[7],'value',true]){
+  const got=readBeaconSkillChoice(o,use({skill:'marketing_item_notes',name:'Promo',clear}),'q');
+  assert.deepEqual(got.intent,{id:'marketing_item_notes',name:'Promo'},JSON.stringify(clear));
+  assert.deepEqual(got.dropped,['clear'],JSON.stringify(clear));
+ }
+ assert.equal(readBeaconSkillChoice(o,use({skill:'marketing_item_notes',name:'Promo',clear:[]}),'q').dropped,undefined);
+});
+test('an asked-for clear is not asked for a new value, but still needs its record',()=>{
+ for(const id of ['factory_shipping_terms','incoming_shipment_eta','booking_eta']){
+  const o=beaconSkillOffer([row({capability:'field_'+id})]);
+  const pick=(input)=>readBeaconSkillChoice(o,use({skill:id,...input}),'take that off');
+  assert.equal(beaconFieldClarification(pick({name:'BK-1',clear:['value']}),'take that off'),null,id);
+  assert.match(beaconFieldClarification(pick({clear:['value']}),'take that off'),/^Which /,id+': no record named');
+  assert.match(beaconFieldClarification(pick({name:'BK-1',clear:['unrelated']}),'take that off'),/^What should the new /,id+': not a clear');
+ }
+});
