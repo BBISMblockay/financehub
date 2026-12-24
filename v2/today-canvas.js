@@ -59,7 +59,7 @@
     { name: 'cover', cols: ['label', 'days_left'] }
   ];
 
-  var S = { reads: {}, autoRead: false, follow: null,
+  var S = { moves: 0, reads: {}, autoRead: false, follow: null,
     prep: [], steps: [], prepSel: null, grant: null, prepOff: true, bgSources: {},
     db: null, company: null, root: null, functionsUrl: '',
     checks: [], checksAll: [], offers: [], mutes: [], watch: {}, menu: null, entries: {}, types: {}, caps: [], marks: [], cards: {},
@@ -3265,7 +3265,8 @@
   function openSavedBuild(id) {
     var here = unsavedBuilds().filter(function (s) { return s.buildCtl.build.id === id; })[0];
     if (here) return resumeBuild(here);
-    void window.SiloBuilds.load({ db: S.db, companyId: S.company.id, userId: S.userId }, id).then(function (m) { if (m) openSiloBuild(m); else status('That build could not be opened.', 'error'); });
+    var latest = isLatest();
+    void window.SiloBuilds.load({ db: S.db, companyId: S.company.id, userId: S.userId }, id).then(function (m) { if (!latest()) return; if (m) openSiloBuild(m); else status('That build could not be opened.', 'error'); });
   }
   async function loadScheduled() {
     var r = await S.db.from('silo_builds').select('id, title, schedule, next_run_at, last_run_at, last_run_outcome, last_run_added').eq('company_entity_id', S.company.id).eq('created_by', S.userId).not('schedule', 'is', null).limit(100);
@@ -3608,8 +3609,11 @@
     return row.children.length ? row : null;
   }
 
-  /* Every press lands here: the centre changes and the ring turns to it. */
-  function go(mode, key) {
+  /* Every press lands here: the centre changes and the ring turns to it. A
+   * press is a move, and a board still being found gives way to it; an answer
+   * that simply arrives is not one. */
+  function go(mode, key, arrived) {
+    if (!arrived) S.moves += 1;
     S.actionChoices = null;
     if (S.drill && !(mode === 'story' && key === S.drill.check)) S.drill = null;
     var wasAsk = S.mode === 'ask';
@@ -4170,6 +4174,11 @@
   function choicesScope() {
     return [S.company?.id || '', S.userId || ''].join('|');
   }
+  /* Whether this is still the last thing asked for when its read comes back. */
+  function isLatest() {
+    var move = S.moves += 1, scope = choicesScope();
+    return function () { return S.moves === move && choicesScope() === scope; };
+  }
 
   function actionChoicesEntry() {
     return S.mode === 'story' && !S.drill ? current() : null;
@@ -4274,6 +4283,7 @@
   }
 
   function submitCanvasQuestion(q) {
+    var latest = isLatest();
     // A small ask over the board (sort it, move a date, open a record) changes
     // the board. Anything it does not know exactly goes to SILO as before.
     var over = S.mode === 'board' && S.board ? S.board.work : S.mode === 'silo-build' && S.siloBuild ? S.siloBuild.work : null;
@@ -4297,11 +4307,10 @@
     // name, and it is a question like any other.
     var wanted = S.preview && window.SiloBuilds && window.SiloBuilds.namedIn(q);
     if (wanted) {
-      var from = S.ask, mode = S.mode, scope = choicesScope();
       window.SiloBuilds.findNamed({ db: S.db, companyId: S.company.id }, wanted).catch(function () { return []; }).then(function (found) {
-        if (S.ask !== from || S.mode !== mode || choicesScope() !== scope) return;
+        if (!latest()) return;
         if (!found.length) askOrPrepare(q);
-        else if (found.length > 1) S.libraryUi.findBoards(found[0].title);
+        else if (found.length > 1) S.libraryUi.findBoards({ name: wanted, rows: found });
         else if (found[0].dashboard) openBoard(found[0].id);
         else openSavedBuild(found[0].id);
       });
@@ -4455,7 +4464,7 @@
       a.buildMissed = !made;
       if (a.build) {
         a.lit.forEach(function (k) { if (RING()) RING().ping(k); });
-        if (S.ask === a) go('ask', null);
+        if (S.ask === a) go('ask', null, true);
         return;
       }
     }
@@ -4485,7 +4494,7 @@
     if (S.ask !== a || (progressive && !stillViewing())) return;
     if (a.drill && S.drill && a.drill === S.drill.check + '|' + S.drill.key) S.drill.narrow = narrowOf(S.drill, a.rows);
     a.lit.forEach(function (k) { if (RING()) RING().ping(k); });
-    if (progressive || (S.drill && S.drill.ask === a)) render(); else go('ask', null);
+    if (progressive || (S.drill && S.drill.ask === a)) render(); else go('ask', null, true);
   }
   /* An answer about an open drill narrows THAT list when its rows name some
    * of the drill's own records -- by a column whose values are all record
@@ -5911,7 +5920,7 @@
       var trackers;
       var recurring;
       var trackerRead = false;
-      var boardFind = '';
+      var boardFind = null;
       var reviewRead = false;
       function chooseWorkflowView(key) {
         currentView = key;
@@ -5930,12 +5939,9 @@
           trackerRead = true;
           var bo = { db: S.db, companyId: S.company.id, userId: S.userId, find: boardFind,
             unsaved: unsavedBuilds().map(function (s) { return { build: s.buildCtl.build, open: function () { wd.close(); resumeBuild(s); } }; }),
-            openBoard: function (id) { wd.close(); openBoard(id); }, open: function (id) {
-            wd.close();
-            window.SiloBuilds.load(bo, id).then(function (m) { if (m) openSiloBuild(m); else status('That build could not be opened.', 'error'); });
-          } };
+            openBoard: function (id) { wd.close(); openBoard(id); }, open: function (id) { wd.close(); openSavedBuild(id); } };
           trackers.replaceChildren();
-          boardFind = '';
+          boardFind = null;
           void window.SiloBuilds.list(trackers, bo);
         }
       }
@@ -5958,6 +5964,7 @@
       chooseWorkflowView(currentView);
       workflows.addEventListener('click', function () {
         if (wd.open) return;
+        S.moves += 1;
         trackerRead = false;
         reviewRead = false;
         renderWorkflows();
@@ -5966,7 +5973,7 @@
       });
       wd.addEventListener('close', function () { (onPhone() ? root.querySelector('[data-pal-open]') : workflows).focus({ preventScroll: true }); });
       S.libraryUi = { dialog: wd, title: wt, intro: wd.querySelector('.tc-workflow-intro'), nav: nav, views: views, button: workflows,
-        findBoards: function (name) { currentView = 'builds'; boardFind = name; workflows.click(); } };
+        findBoards: function (found) { currentView = 'builds'; boardFind = found; workflows.click(); } };
       root.appendChild(wd);
     }
     if (S.preview) {

@@ -818,13 +818,17 @@ export async function findNamed(o, name) {
     o.db.rpc('silo_builds_shared', {}),
     o.db.from('dashboards_v').select('id, name').order('updated_at', { ascending: false }).limit(500),
   ]);
-  const rows = [...(r.data || []), ...(sh && !sh.error && Array.isArray(sh.data) ? sh.data : [])].map((x) => ({ id: x.id, title: x.title }))
+  // One list missing, and what is left may be the wrong board of that name.
+  const bad = [r, sh, d].find((x) => x.error);
+  if (bad) throw bad.error;
+  const rows = [...(r.data || []), ...(sh.data || [])].map((x) => ({ id: x.id, title: x.title }))
     .concat((d.data || []).map((x) => ({ id: x.id, title: x.name, dashboard: true })));
   return pickNamed(name, rows);
 }
 
 /* Every board the person can open: dashboards, their builds, and the builds
- * shared with them, last changed first. */
+ * shared with them, last changed first. `o.find` ({ name, rows }) opens on the
+ * boards a name fits; typing in the box searches the whole list. */
 export async function list(host, o) {
   const box = el('section', 'sb-list');
   box.setAttribute('data-build-list', '');
@@ -832,13 +836,22 @@ export async function list(host, o) {
   // Yours from the table; the workspace's shared ones as their design only
   // (silo_builds_shared never returns the rows its owner's reads produced).
   // A dashboard is read through its view, so RLS decides which are offered.
+  const mine = () => o.db.from('silo_builds')
+    .select('id, title, spec, schedule, shared, created_by, updated_at, next_run_at, last_run_at, last_run_outcome')
+    .eq('company_entity_id', o.companyId);
   const [r, sh, d] = await Promise.all([
-    o.db.from('silo_builds')
-      .select('id, title, spec, schedule, shared, created_by, updated_at, next_run_at, last_run_at, last_run_outcome')
-      .eq('company_entity_id', o.companyId).order('updated_at', { ascending: false }).limit(100),
+    mine().order('updated_at', { ascending: false }).limit(100),
     o.db.rpc('silo_builds_shared', {}),
     o.db.from('dashboards_v').select('id, name, source, visibility, created_by, updated_at').order('updated_at', { ascending: false }).limit(500),
   ]);
+  const fits = new Set(((o.find && o.find.rows) || []).map((x) => (x.dashboard ? 'd:' : 'b:') + x.id));
+  // A build it names may be older than the ones listed.
+  const listed = new Set([...(r.data || []), ...((sh && sh.data) || [])].map((x) => x.id));
+  const older = ((o.find && o.find.rows) || []).filter((x) => !x.dashboard && !listed.has(x.id)).map((x) => x.id);
+  if (older.length && !r.error) {
+    const more = await mine().in('id', older);
+    if (more.error) r.error = more.error; else r.data = [...r.data, ...(more.data || [])];
+  }
   if (r.error || d.error) box.appendChild(el('p', 'sb-error', (r.error ? 'Builds' : 'Dashboards') + ' could not be read.'));
   const rows = [...(r.data || []), ...(sh && !sh.error && Array.isArray(sh.data) ? sh.data : []),
     ...(d.data || []).map((x) => ({ id: x.id, title: x.name, dashboard: true, created_by: x.created_by, silo: x.source === 'system',
@@ -856,7 +869,7 @@ export async function list(host, o) {
     const q = find.value.trim().toLowerCase();
     box.querySelectorAll('tbody tr').forEach((tr) => { tr.hidden = !tr.querySelector('.sb-open').textContent.toLowerCase().includes(q); });
   });
-  if (o.find) find.value = o.find;
+  if (o.find) find.value = o.find.name;
   box.appendChild(find);
   const t = el('table', 'bcn-table sb-list-table');
   const th = el('thead'); const hr = el('tr');
@@ -866,6 +879,7 @@ export async function list(host, o) {
   rows.forEach((b) => {
     const tr = el('tr');
     tr.setAttribute(b.dashboard ? 'data-board-row' : 'data-build-row', b.id || 'new');
+    tr.hidden = fits.size > 0 && !fits.has((b.dashboard ? 'd:' : 'b:') + b.id);
     const name = el('td');
     const open = el('button', 'sb-open', b.title); open.type = 'button';
     open.addEventListener('click', () => { if (b.resume) b.resume(); else if (b.dashboard) o.openBoard(b.id); else if (o.open) o.open(b.id); });
@@ -885,7 +899,6 @@ export async function list(host, o) {
     tb.appendChild(tr);
   });
   t.appendChild(tb); box.appendChild(t);
-  if (o.find) find.dispatchEvent(new Event('input'));
 }
 
 export async function load(o, id) {

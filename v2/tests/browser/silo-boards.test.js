@@ -32,7 +32,19 @@ const MUTATIONS = {
   // A board asked for by name is a question again.
   notopened: ['/today-canvas.js', 'if (wanted) {', 'if (false) {'],
   // Two boards of one name: the first is taken for the person.
-  picksone: ['/today-canvas.js', 'else if (found.length > 1) S.libraryUi.findBoards(found[0].title);', ''],
+  picksone: ['/today-canvas.js', 'else if (found.length > 1) S.libraryUi.findBoards({ name: wanted, rows: found });', ''],
+  // The boards a name fits are searched for again by their literal title.
+  literalfind: ['/silo-builds.mjs', "tr.hidden = fits.size > 0 && !fits.has((b.dashboard ? 'd:' : 'b:') + b.id);", "tr.hidden = !!o.find && !b.title.toLowerCase().includes(o.find.rows[0].title.toLowerCase());"],
+  // One that fits, older than the hundred listed, is left out.
+  onlyrecent: ['/silo-builds.mjs', 'if (older.length && !r.error) {', 'if (false) {'],
+  // A list that could not be read counts as empty.
+  halfread: ['/silo-builds.mjs', 'if (bad) throw bad.error;', ''],
+  // A slow lookup opens over the board asked for after it.
+  overtaken: ['/today-canvas.js', '        if (!latest()) return;\n', ''],
+  // So does a slow build.
+  slowbuild: ['/today-canvas.js', 'if (!latest()) return; if (m)', 'if (m)'],
+  // An answer landing meanwhile loses the board that was asked for.
+  answerdrops: ['/today-canvas.js', 'if (!arrived) S.moves += 1;', 'S.moves += 1;'],
   // "Show me stock to buy" is taken for a board.
   toohungry: ['/silo-builds.mjs', "&& !new RegExp(`\\\\b${KIND}$`).test(name)) return '';", "&& false) return '';"],
   // Opening another board drops the edits on this one.
@@ -201,6 +213,80 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(700)
     R.eq(await twice.locator('[data-silo-build]').count(), 0, 'and neither is taken');
     await shot(twice, 'two-of-one-name');
     await twice.close();
+
+    R.test('the boards offered are the ones the name fits', async () => {});
+    const many = Array.from({ length: 101 }, (_, i) => ({ ...base2.silo_builds[1], id: 'n-' + i, title: 'Note ' + i, updated_at: '2026-12-21T10:00:00Z' }));
+    const aging = (id, title, at) => ({ ...base2.silo_builds[1], id, title, updated_at: at });
+    const fits = await suite.open(CANVAS, TABLES({
+      silo_builds: [aging('a-new', 'AP – Aging', '2026-12-22T10:00:00Z'), aging('a-long', 'AP – Aging by vendor', '2026-12-22T09:00:00Z'), ...many, aging('a-old', 'AP Aging', '2026-01-02T10:00:00Z')],
+      dashboards_v: [...base2.dashboards_v, { ...base2.dashboards_v[0], id: 'd-ap', name: 'AP aging board' }],
+    }), opts());
+    const offered = () => fits.evaluate(() => [...document.querySelectorAll('[data-build-list] tbody tr:not([hidden]) .sb-open')].map((b) => b.textContent));
+    await fits.fill('.tc-cmd input', 'open AP aging'); await fits.press('.tc-cmd input', 'Enter');
+    await until(fits, () => !!document.querySelector('[data-build-list] tbody tr'));
+    R.eq(JSON.stringify((await offered()).sort()), JSON.stringify(['AP Aging', 'AP – Aging']), 'however each is punctuated, however old, and no longer name');
+    await fits.fill('.sb-find', 'by vendor');
+    R.eq(JSON.stringify(await offered()), JSON.stringify(['AP – Aging by vendor']), 'the box still searches the whole list');
+    await fits.close();
+
+    R.test('a list that cannot be read is not an empty one', async () => {});
+    for (const table of ['silo_builds', 'dashboards_v']) {
+      const half = await suite.open(CANVAS, TABLES({
+        silo_builds: [{ ...base2.silo_builds[0], title: 'Stock to buy' }],
+      }), opts());
+      await half.evaluate((t) => { window.__FIXTURE_FAIL_ONCE__ = { [t]: true }; }, table);
+      await half.fill('.tc-cmd input', 'open stock to buy'); await half.press('.tc-cmd input', 'Enter');
+      await until(half, () => window.__EDGE_CALLS__.some((c) => c.name === 'silo-chat'));
+      R.eq(await half.evaluate(() => document.querySelectorAll('[data-silo-build], #grid .dw').length), 0, table + ' failing sends it to SILO');
+      await half.close();
+    }
+
+    R.test('the last thing asked for wins', async () => {});
+    const race = await suite.open(CANVAS, TABLES(), opts());
+    const tell = async (q) => { await race.fill('.tc-cmd input', q); await race.press('.tc-cmd input', 'Enter'); };
+    const title = () => race.evaluate(() => (document.getElementById('headerName') || {}).textContent);
+    // Holds the first read of a table (its columns matching) until let go.
+    const hold = (table, cols) => race.evaluate(([t, c]) => {
+      window.__HELD__ = null;
+      window.__HOLD_READ__ = (q) => (!window.__HELD__ && q.table === t && q.columns === c ? new Promise((done) => { window.__HELD__ = done; }) : null);
+    }, [table, cols]);
+    const letGo = async () => { await race.evaluate(() => { window.__HOLD_READ__ = null; window.__HELD__(); }); await race.waitForTimeout(400); };
+    await tell('open sales week');
+    await until(race, () => (document.getElementById('headerName') || {}).textContent === 'Sales week');
+    await hold('silo_builds', 'id, title');
+    await tell('open vendor tracker');
+    await until(race, () => !!window.__HELD__);
+    await tell('open stock to buy');
+    await until(race, () => (document.getElementById('headerName') || {}).textContent === 'Stock to buy');
+    await letGo();
+    R.eq(await race.locator('[data-silo-build]').count(), 0, 'a slow lookup does not open over a newer one');
+    await race.evaluate(() => {
+      const real = window.SiloBuilds;
+      window.__HELD__ = null;
+      window.SiloBuilds = { ...real, load: async (...a) => { const m = await real.load(...a); window.SiloBuilds = real; await new Promise((done) => { window.__HELD__ = done; }); return m; } };
+    });
+    await tell('open vendor tracker');
+    await until(race, () => !!window.__HELD__);
+    await tell('open sales week');
+    await until(race, () => (document.getElementById('headerName') || {}).textContent === 'Sales week');
+    await letGo();
+    R.eq(await race.locator('[data-silo-build]').count(), 0, 'nor does a slow build');
+    R.eq(await title(), 'Sales week');
+    // An answer that arrives while a board is being found does not lose it.
+    await race.evaluate(() => {
+      const real = window.fetch;
+      window.fetch = async (...a) => { const r = await real(...a); if (String(a[0] && a[0].url || a[0]).includes('silo-chat')) await new Promise((done) => { window.__ANSWER__ = done; }); return r; };
+    });
+    await tell('how did hoodies do');
+    await until(race, () => !!window.__ANSWER__);
+    await hold('silo_builds', 'id, title');
+    await tell('open vendor tracker');
+    await until(race, () => !!window.__HELD__);
+    await race.evaluate(() => window.__ANSWER__());
+    await until(race, () => !!document.querySelector('[data-ask="done"]'));
+    await letGo();
+    R.eq(await race.locator('[data-silo-build="b-1"]').count(), 1, 'an answer landing meanwhile does not lose the board');
+    await race.close();
 
     R.test('the words that ask for a board', async () => {});
     const words = await page.evaluate(() => {
