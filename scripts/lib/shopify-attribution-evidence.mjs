@@ -348,7 +348,7 @@ export async function planReuse(ids, { storedEvidence, orderChanges, extracted, 
   }
 }
 
-export async function collectDay(connection, day, { ql, gql, rest, restBatch=null, publish, stage=null, finalize=null, decorate=null, commit=false, now=()=>new Date().toISOString(), chunk=500, threshold=5000, journeyBatch=1, landingBatch=1, journeyMoments=10, maxRows=DEFAULT_MAX_DAY_ROWS, onSplit=null, storedEvidence=null, orderChanges=null, reuseMaxAgeDays=0, onReuse=null }) {
+export async function collectDay(connection, day, { ql, gql, rest, restBatch=null, publish, stage=null, finalize=null, decorate=null, commit=false, now=()=>new Date().toISOString(), chunk=500, threshold=5000, journeyBatch=1, landingBatch=1, journeyMoments=10, maxRows=DEFAULT_MAX_DAY_ROWS, onSplit=null, storedEvidence=null, orderChanges=null, reuseMaxAgeDays=0, onReuse=null, afterPublish=null }) {
   // Stamp before reads: a slower old extraction cannot overwrite a newer one.
   const extracted = now();
   const shop = (await gql(connection, 'query AttributionShop { shop { currencyCode ianaTimezone primaryDomain { host } } }')).shop;
@@ -416,7 +416,9 @@ export async function collectDay(connection, day, { ql, gql, rest, restBatch=nul
       p_ledger:ledger,p_net:net,p_total:total,p_extracted:extracted});
   } else if (commit) await publish({p_connection:connection.id,p_day:day,p_currency:shop.currencyCode,p_timezone:shop.ianaTimezone,
     p_ledger:ledger,p_orders:orders,p_net:net,p_total:total,p_extracted:extracted});
-  return {day,orders:orders.length,pending,reused:reuse.size,net_cents:net,total_cents:total,committed:commit,staged};
+  // Comparison-only extras, once the day is safely in. Their outcome is reported, never thrown.
+  const components = commit && afterPublish ? await afterPublish(ledger).catch(()=>({status:'not_saved'})) : undefined;
+  return {...(components && {components}),day,orders:orders.length,pending,reused:reuse.size,net_cents:net,total_cents:total,committed:commit,staged};
 }
 export function dayRange(start,end) {
   const valid = v => /^\d{4}-\d{2}-\d{2}$/.test(v || '') && new Date(v+'T00:00:00Z').toISOString().slice(0,10) === v;
