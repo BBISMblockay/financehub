@@ -1,6 +1,6 @@
 import { TILES_TOOL, cleanTiles, tilesResultText } from './canvas-tiles-lib.mjs';
 import { BUILD_TOOL, BUILD_RULE, cleanBuild, cleanBuildContext, buildContextMessage, buildResultText, buildToolResult, scheduledBuildIntent } from './build-lib.mjs';
-import { BEACON_SKILL_TOOL, beaconSkillOffer, beaconSkillInputHelp, beaconFieldClarification, readBeaconSkillChoice, scrubInternalNames } from './beacon-skill-selection.mjs';
+import { BEACON_SKILL_TOOL, beaconSkillOffer, beaconSkillInputHelp, beaconFieldClarification, beaconSkillUnfilled, readBeaconSkillChoice, scrubInternalNames } from './beacon-skill-selection.mjs';
 import { visibleGmailQuestion, gmailActionItemIntent, selectGmailSearch, createGmailReadPlan, authorizeGmailRunnerCall, gmailCheckedAnswer } from './beacon-gmail-read-lib.mjs';
 import { TRACKER_TOOL, ARTIFACT_KINDS, canvasArtifactIntent, cleanTrackerDraft, artifactContextMessage, artifactResultText, requestedWhatIfConnections, whatIfVisibleTeamCount } from './canvas-tracker-lib.mjs';
 import { invoiceLookupIntent, lookupInvoice } from './invoice-lookup.mjs';
@@ -3056,6 +3056,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // turned the review away and the answer said the card didn't open.
       const onlySkill = toolUses.length === 1 && toolUses[0].name === BEACON_SKILL_TOOL
         && !blocks.some((b: {type: string}) => b.type.startsWith('server_tool_'));
+      let unfilled: string | null = null;
       const containsSkill = toolUses.some((u: {name: string}) => u.name === BEACON_SKILL_TOOL);
       if (nativeSkillOffer && onlySkill && nativeSkillEligibleForTurn) {
         const selected = readBeaconSkillChoice(nativeSkillOffer, toolUses[0], visibleGmailQuestion(question));
@@ -3063,13 +3064,17 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         const sentObj = sent && typeof sent === 'object' && !Array.isArray(sent) ? sent as Record<string, unknown> : {};
         // A review with no target asks which record instead of opening.
         const clarification = selected ? beaconFieldClarification(selected, visibleGmailQuestion(question)) : null;
+        // Once, and before any other retry: the same call again then opens.
+        unfilled = selected && !clarification && nativeSkillTries === 0
+          ? beaconSkillUnfilled(nativeSkillOffer, selected, visibleGmailQuestion(question)) : null;
         const sentFields = sentObj.fields && typeof sentObj.fields === 'object' && !Array.isArray(sentObj.fields) ? Object.keys(sentObj.fields as object).map((k) => 'fields.' + k) : [];
         nativeSkillLog.push({
           skill: String(sentObj.skill ?? '').slice(0, 80),
           keys: [...Object.keys(sentObj).filter((k) => k !== 'fields'), ...sentFields].map((k) => k.slice(0, 60)).slice(0, 30),
-          opened: Boolean(selected) && !clarification,
+          opened: Boolean(selected) && !clarification && !unfilled,
           ...((selected as { dropped?: string[] } | null)?.dropped ? { dropped: (selected as { dropped?: string[] }).dropped } : {}),
           ...(clarification ? { why: 'asked_for_detail' }
+            : unfilled ? { why: 'no_value' }
             : selected ? {} : { why: nativeSkillOffer.eligible.has(String(sentObj.skill ?? '')) ? 'input' : 'not_offered' }),
         });
         if (selected && (selected as { id?: string }).id === 'task_create') {
@@ -3093,7 +3098,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           }
           return await finishWithAnswer('The task card could not be made just now. Nothing was created.', { toolRounds: round + 1 });
         }
-        if (selected) {
+        if (selected && !unfilled) {
           if (clarification) return await finishWithAnswer(clarification, { toolRounds: round + 1 });
           return await finishWithAnswer('Review this change before saving. Nothing has changed yet.',
             { toolRounds: round + 1, nativeSkill: selected });
@@ -3110,7 +3115,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       if (nativeSkillOffer && containsSkill && nativeSkillEligibleForTurn && nativeSkillTries < 2) {
         nativeSkillTries += 1;
         skillRetry = onlySkill
-          ? beaconSkillInputHelp(nativeSkillOffer, toolUses[0])
+          ? unfilled ?? beaconSkillInputHelp(nativeSkillOffer, toolUses[0])
           : 'The review opens only when it is the ONLY call in a response. Use these look-up results, then call ' + BEACON_SKILL_TOOL + ' alone in your next response.';
       }
       // What spends the review for the rest of the turn: an outside read, a

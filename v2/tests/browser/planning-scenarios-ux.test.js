@@ -57,6 +57,23 @@ const r = createReporter('planning-scenarios-ux');
     });
     await page.waitForTimeout(700);
 
+    console.log('\n── a session read faster than the page still loads it ──');
+    await suite.context.route('**/planning-scenarios.html?slow', async (route) => {
+      const html = require('node:fs').readFileSync(require('node:path').join(__dirname, '../../planning-scenarios.html'), 'utf8');
+      const parts = html.split('</script>\n\n<script>');
+      await route.fulfill({ contentType: 'text/html', body: parts.join('</script>\n<script src="/slow-parse.js"></script>\n<script>') });
+    });
+    await suite.context.route('**/slow-parse.js', async (route) => {
+      await new Promise((done) => setTimeout(done, 1500));
+      await route.fulfill({ contentType: 'text/javascript', body: 'window.__SLOW__ = 1;' });
+    });
+    const early = await suite.open('/v2/planning-scenarios.html?slow', { sales_monthly_product_type_rollup_v: SALES, inventory_workboard_v: INVENTORY,
+      v_po_open_planning_lines: [], revenue_projections: [], locations: [] }, { ready: () => window.__SLOW__ === 1 && document.readyState === 'complete' });
+    await early.waitForTimeout(700);
+    r.ok('the page loads its data', /^Loaded/.test(await early.evaluate(() => document.getElementById('statusLine').textContent)),
+      await early.evaluate(() => document.getElementById('statusLine').textContent));
+    await early.close();
+
     console.log('\n── the workflow is ordered and numbered ──');
     const steps = await page.evaluate(() =>
       [...document.querySelectorAll('#filtersCard .ps-step-t')].map((n) => n.textContent.trim()));

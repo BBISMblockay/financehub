@@ -321,7 +321,8 @@
     const raw = skill.intent;
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
         typeof raw.id !== 'string' || global.SiloBeaconReviewedFields?.has?.(raw.id) !== true ||
-        !Object.keys(raw).every(key => ['id','name','value'].includes(key))) return null;
+        !Object.keys(raw).every(key => ['id','name','value','clear'].includes(key)) ||
+        ('clear' in raw && (raw.clear !== true || raw.value))) return null;
     for (const [key, limit] of [['name',150],['value',4000]]) {
       if (!(key in raw)) continue;
       if (typeof raw[key] !== 'string' || raw[key].length > limit ||
@@ -329,6 +330,7 @@
     }
     const intent = { id: raw.id };
     for (const key of ['name','value']) if (Object.prototype.hasOwnProperty.call(raw,key)) intent[key]=raw[key];
+    if (raw.clear) intent.clear=true;
     return {id:'reviewed_native_field',intent};
   }
 

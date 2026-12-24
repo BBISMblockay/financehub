@@ -919,7 +919,10 @@
   }
   window.__SILO_PLANNING_SUPABASE__ = db;
   window.__SILO_PLANNING_SESSION__ = sess.session;
-  if (window.__siloPlanningBoot) window.__siloPlanningBoot();
+  // The calculator is the next script on the page: a quick session read can
+  // land before it is parsed, and the page then said "Loading…" for good.
+  if (document.readyState === 'loading') await new Promise((done) => document.addEventListener('DOMContentLoaded', done, { once: true }));
+  window.__siloPlanningBoot();
 })();
 </script>
 

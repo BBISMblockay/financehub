@@ -73,9 +73,8 @@ const { startSuite } = require('../lib/harness');
     console.log('PASS new-draft correction remains editable and requires human review; modal fits mobile');
     const beacon = await suite.open('/v2/today.html?canvas=beacon', tables, {
       cachedCompany: { id: 'test-company', name: 'Test Company' },
+      rpc: { silo_operation_on_for_me: (args) => args.p_capability === 'file_invoice_as_payment_request' },
       ready: () => !!document.querySelector('.tc-cmd input'),
-      // Filing a bill follows its own on/off switch, asked before the form opens.
-      rpc: { silo_operation_on_for_me: () => true },
     });
     const beaconUrl = beacon.url();
     const composer = beacon.locator('.tc-cmd input');
