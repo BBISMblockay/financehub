@@ -21,3 +21,19 @@ export function resolveBillPayDestination(settings) {
   if ((provider === 'melio' || provider === 'bill') && email) return { provider, email };
   return null;
 }
+
+/**
+ * Whether what is about to be sent is what the person reviewed: the same inbox
+ * and exactly the same stored documents, in any order. An answer that is not
+ * whole counts as different.
+ *
+ * @param {unknown} expected
+ * @param {string} email
+ * @param {string[]} documents
+ */
+export function sameAsReviewed(expected, email, documents) {
+  if (!expected || typeof expected !== 'object') return false;
+  const { to, files } = /** @type {{ to?: unknown, files?: unknown }} */ (expected);
+  return to === email && Array.isArray(files)
+    && JSON.stringify([...files].sort()) === JSON.stringify([...documents].sort());
+}

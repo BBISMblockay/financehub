@@ -5,7 +5,7 @@
 // payment-request-notify). Idempotent to call repeatedly — each call
 // re-sends and logs a fresh forwarded_to_bill_pay activity row.
 import { createClient } from 'npm:@supabase/supabase-js@2';
-import { resolveBillPayDestination } from './destination.mjs';
+import { resolveBillPayDestination, sameAsReviewed } from './destination.mjs';
 
 const SUPABASE_URL = Deno.env.get('SUPABASE_URL')!;
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY')!;
@@ -115,7 +115,7 @@ async function sendEmail(sender: Sender, to: string, subject: string, html: stri
 // filesForRequest() in v2/request_manager.html). External links
 // (Jotform-era imports) can't be downloaded server-side, so those are
 // surfaced as a link in the email body instead of an attachment.
-async function fetchSubmittedAttachments(paymentRequestId: string, pr: Record<string, unknown>): Promise<{ attachments: EmailAttachment[]; externalLinks: string[]; unattached: string[] }> {
+async function fetchSubmittedAttachments(paymentRequestId: string, pr: Record<string, unknown>): Promise<{ attachments: EmailAttachment[]; externalLinks: string[]; unattached: string[]; documents: string[] }> {
   const { data: files } = await db
     .from('payment_request_files')
     .select('file_name, file_path, file_url')
@@ -167,7 +167,9 @@ async function fetchSubmittedAttachments(paymentRequestId: string, pr: Record<st
     attachments.push({ filename: file.file_name || 'invoice-document', content: btoa(binary) });
   }
 
-  return { attachments, externalLinks, unattached };
+  return { attachments, externalLinks, unattached, 
+    // Both places a document can be: an imported one is sent as its link, not its path.
+    documents: candidates.map((f) => `${f.file_path || ''} | ${f.file_url || ''}`) };
 }
 
 // Stored, person-typed values (vendor, invoice #, PO #, links) go into the email HTML, so
@@ -242,7 +244,9 @@ Deno.serve(async (req: Request) => {
     // or being forwarded, and CLAIM it before sending so two people pressing
     // the same bill cannot email the inbox twice. Without it the function
     // behaves as before (Request Manager's deliberate re-send).
-    const { payment_request_id, once } = await req.json();
+    // `expected` (a review that showed the inbox and files first): what the person
+    // saw. Anything else now is refused, never sent.
+    const { payment_request_id, once, expected } = await req.json();
     if (!payment_request_id) {
       return new Response(JSON.stringify({ error: 'payment_request_id required' }), { status: 400, headers: CORS });
     }
@@ -284,7 +288,10 @@ Deno.serve(async (req: Request) => {
     const providerName = destination.provider === 'bill' ? 'BILL' : 'Melio';
 
     const vendorName = pr.vendor_name_manual || pr.vendor_name || 'Vendor';
-    const { attachments, externalLinks, unattached } = await fetchSubmittedAttachments(payment_request_id, pr);
+    const { attachments, externalLinks, unattached, documents } = await fetchSubmittedAttachments(payment_request_id, pr);
+    if (expected !== undefined && !sameAsReviewed(expected, destination.email, documents)) {
+      return new Response(JSON.stringify({ error: 'Not forwarded: the inbox or the files changed since you opened this. Check them, then press again.' }), { status: 409, headers: CORS });
+    }
 
     if (unattached.length) {
       return new Response(JSON.stringify({ error: `Not forwarded: ${unattached.join(', ')}. Replace the file on this request, then forward it.` }), { status: 400, headers: CORS });

@@ -205,6 +205,10 @@
 .tc-review-row :is(input,select,textarea):focus-visible { outline:none; border-color:var(--bcn-accent); box-shadow:0 0 0 3px var(--bcn-accent-soft); }
 .tc-review-row.is-changed :is(input,select,textarea) { border-color:var(--bcn-accent); background:var(--bcn-accent-soft); font-weight:600; }
 .tc-review-row .bcn-field--mono { font-family:var(--bcn-mono); }
+.tc-review-facts { display:grid; grid-template-columns:minmax(7rem,9rem) minmax(0,1fr); gap:.6rem .75rem; margin:0; padding:.6rem 0; font-size:.82rem; }
+.tc-review-facts[hidden] { display:none; }
+.tc-review-facts dt { color:var(--bcn-ink-3); font-weight:600; }
+.tc-review-facts dd { margin:0; font-weight:600; overflow-wrap:anywhere; }
 .tc-review-pick { display:flex; gap:.5rem; }
 .tc-review-pick > input { flex:1; }
 .tc-review-pick > select { flex:1.3; }
