@@ -13,7 +13,7 @@
 import { reviewCard, changeRow } from './beacon-review-card.mjs';
 import { approvable, approveArgs } from './beacon-payment-approve.mjs';
 import { saveReviewedArrival } from './beacon-po-arrival.js';
-import { takesRecord } from './beacon-work-review.mjs?v=on-record';
+import { takesRecord } from './beacon-work-review.mjs?v=named-record';
 import { findReplies } from './board-replies.mjs';
 
 const MOST = 200;      // rows of one tile looked up

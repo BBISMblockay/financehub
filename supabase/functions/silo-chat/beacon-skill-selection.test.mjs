@@ -257,3 +257,14 @@ test('an asked-for clear is not asked for a new value, but still needs its recor
   assert.match(beaconFieldClarification(pick({name:'BK-1',clear:['unrelated']}),'take that off'),/^What should the new /,id+': not a clear');
  }
 });
+test('an action on one record with none named is sent back to name it or ask which',()=>{
+ const call=(required)=>beaconSkillOffer([row({capability:'edit_payment_request',service_kind:'rpc',catalog_state:'canvas',label:'Edit a payment request',money:true,
+  inputs:{'x-silo-call':true,required,properties:{p_payment_request_id:{type:'string','x-record':{table:'payment_requests',find_by:'invoice_number'}},p_amount_due:{type:'number'}}}})]);
+ const o=call(['p_payment_request_id']);
+ const back=(input,offer=o,q='its 480 now, fix that one')=>beaconSkillUnfilled(offer,readBeaconSkillChoice(offer,use({skill:'edit_payment_request',...input}),q),q);
+ assert.match(back({fields:{p_amount_due:'480'}}),/which record.*more than one fits, call offer_choice/s);
+ assert.equal(back({name:'WEEK-701',fields:{p_amount_due:'480'}}),null);
+ assert.equal(back({fields:{p_payment_request_id:'11111111-1111-4111-8111-111111111111',p_amount_due:'480'}}),null);
+ assert.equal(back({fields:{p_amount_due:'480'}},call([])),null,'an optional record is not asked for');
+ assert.equal(back({},o,'open the bill edit'),null,'asked to open it, it opens');
+});

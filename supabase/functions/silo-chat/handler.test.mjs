@@ -4926,6 +4926,24 @@ await test('a named clear of a shipping date or term opens its review and writes
     eq(r.client.__state.updates.length, 0, id + ': nothing written');
   }
 });
+await test('"fix that one" with two bills just named asks which, and opens nothing', async () => {
+  const bill = skillRow('edit_payment_request', { service_kind: 'rpc', catalog_state: 'canvas', money: true, inputs: { 'x-silo-call': true, required: ['p_payment_request_id'],
+    properties: { p_payment_request_id: { type: 'string', 'x-record': { table: 'payment_requests', find_by: 'invoice_number' } }, p_amount_due: { type: 'number' } } } });
+  const history = [{ role: 'user', content: 'which are late' }, { role: 'assistant', content: 'INV-1 and INV-2 are late.' }, { role: 'user', content: 'its 480 now, fix that one' }];
+  const run = async (second) => {
+    const model = installModel([nativeSkillRound({ skill: 'edit_payment_request', fields: { p_amount_due: '480' } }), second, say('Pick one above.')]);
+    const r = await ask({ ...BASIC, surface: 'beacon', history }, { siloActionsEnabled: true, operationRows: [bill] });
+    eq(r.client.__state.updates.length, 0, 'nothing written');
+    return { sent: model.sent, json: r.json };
+  };
+  const asked = await run({ stop_reason: 'tool_use', content: [{ type: 'tool_use', id: 'tu-c', name: 'offer_choice', input: { question: 'Which bill?',
+    options: [{ label: 'INV-1', ask: 'Change INV-1 to 480' }, { label: 'INV-2', ask: 'Change INV-2 to 480' }] } }] });
+  assert(/more than one fits, call offer_choice/.test(JSON.stringify(asked.sent[1].messages.at(-1))), 'told to ask');
+  assert(!asked.json.canvas_native_skill, 'no review opened');
+  eq(asked.json.choice?.options?.map((x) => x.label), ['INV-1', 'INV-2'], 'both are offered');
+  const named = await run(nativeSkillRound({ skill: 'edit_payment_request', name: 'INV-1', fields: { p_amount_due: '480' } }));
+  eq(named.json.canvas_native_skill.values, { capability: 'edit_payment_request', fields: { p_amount_due: '480' }, name: 'INV-1' }, 'named, it opens');
+});
 await test('a clear under the wrong name goes back to the model once, then opens or asks', async () => {
   const run = async (id, ...inputs) => {
     const model = installModel(inputs.map((i) => nativeSkillRound({ skill: id, ...i })));

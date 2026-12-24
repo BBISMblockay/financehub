@@ -141,3 +141,33 @@ test('edit and delete: the record is searched in the database by name, never cho
   assert.equal(pick.value, '');
   assert.equal(title.disabled, true, 'a changed search drops the pick');
 });
+
+// "fix that one" on a bill just named listed every bill (practice week, 2026-12-23).
+test('a function edit looks up the record that was named, and leaves the pick to the person', async () => {
+  const row = { capability: 'edit_payment_request', label: 'Edit', service_kind: 'rpc', service_ref: 'fn', inputs: {
+    type: 'object', 'x-silo-call': true, required: ['p_bill_id'], properties: {
+      p_bill_id: { type: 'string', title: 'Bill', 'x-record': { table: 'payment_requests', find_by: 'invoice_number' } }, p_amount_due: { type: 'number', title: 'Amount' } } } };
+  globalThis.crypto ||= require('node:crypto').webcrypto;
+  const { mountWorkReview } = await import('../../beacon-work-review.mjs');
+  // `answers` = what each lookup finds, in order; returns what was looked up.
+  const open = async (said, answers) => {
+    const lookups = []; const asked = [];
+    const doc = fakeDocument(); const root = doc.createElement('div');
+    await mountWorkReview(root, { db: fakeDb(row, lookups), companyId: 'co' }, { capability: row.capability, ...said });
+    for (const rows of answers) {
+      for (let i = 0; i < 5 && !lookups.length; i++) await tick();
+      const l = lookups.shift(); asked.push(l.q.term || l.q.filters.find(([k]) => k === 'id')?.[1] || 'all');
+      l.res({ data: rows.map((id) => ({ id, invoice_number: 'INV ' + id[0] })), error: null }); await tick(); await tick();
+    }
+    assert.equal(lookups.length, 0, 'no further lookup');
+    const pick = byLabel(root, 'Bill');
+    assert.equal(pick.value, '', 'listed, not picked');
+    return { asked, listed: pick.options.map((o) => o._value).filter(Boolean), search: byLabel(root, 'Find bill').value };
+  };
+  assert.deepEqual(await open({ name: 'INV 1' }, [[A]]), { asked: ['%INV 1%'], listed: [A], search: 'INV 1' });
+  assert.deepEqual(await open({ name: 'INV', fields: { p_bill_id: A } }, [[A, B]]), { asked: ['%INV%'], listed: [A, B], search: 'INV' }, 'two that fit are both listed');
+  assert.deepEqual(await open({ fields: { p_bill_id: A } }, [[A]]), { asked: [A], listed: [A], search: '' }, 'by its id when no name was said');
+  assert.deepEqual(await open({ name: 'Vendor', fields: { p_bill_id: A } }, [[], [A]]), { asked: ['%Vendor%', A], listed: [A], search: 'Vendor' });
+  assert.deepEqual(await open({ name: 'Vendor' }, [[], [A, B]]), { asked: ['%Vendor%', 'all'], listed: [A, B], search: '' }, 'a name that finds nothing never hides the list');
+  assert.deepEqual(await open({}, [[A, B]]), { asked: ['all'], listed: [A, B], search: '' });
+});
