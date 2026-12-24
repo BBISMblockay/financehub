@@ -4383,6 +4383,22 @@ jobs:
             echo "$m failed the suite, as it must"
           done
 
+  suite-today-watch-database:
+    name: Today watch regressions
+    # Its own job, split out of Board regressions (2026-12-24): with the
+    # findings sweep added, that job ran past its 25-minute cap on main and
+    # its last two suites never ran.
+    needs: scope
+    if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.finance_db == 'true') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install isolated PostgreSQL test dependency
+        run: npm ci --prefix scripts/tests/finance-db --ignore-scripts
       # Today, watch or not: only an admin starts or stops a workspace watch,
       # only a watch started on Today can be stopped, and a pause is the
       # person's own row in the active company.
