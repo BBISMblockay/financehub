@@ -14,6 +14,8 @@ const eq = (got, want, name) => R.ok(name, JSON.stringify(got) === JSON.stringif
 const MUT = process.env.TODAY_FINDINGS_MUTATION || '';
 const F = '/today-findings.js', T = '/today-canvas.js', C = '/today-control.js', B = '/board-work.mjs';
 const MUTATIONS = {
+  // An older permission reads as SILO checking the business.
+  oldgrant: [C, 'var part = g && !h.checking();', 'var part = false;'],
   // An estimate, a missing number and an old one all read as fact.
   allfact: [F, "var tag = f.kind === 'missing' ? 'Missing'", "var tag = true ? '' : f.kind === 'missing' ? 'Missing'"],
   // The press does not ask whether the finding is still the one they read.
@@ -340,6 +342,19 @@ const RPC = {
     await p.close();
     const off = await open({ found_state: [{ on: true, live: false, covers: [], reading: 0, unread: [] }] });
     R.ok('a lapsed permission says so and shows nothing kept', /not checking while you are away/.test(await txt(off, '.sf')) && await off.locator('[data-finding]').count() === 0);
+    // The older permission is still live: the ring must not say the business is being checked.
+    await off.getByRole('button', { name: 'What SILO watches and does' }).click();
+    const old = off.locator('#tc-beacon-map');
+    await old.getByRole('tab', { name: 'My responsibilities' }).click();
+    const away = old.locator('[data-group="While you are away"]');
+    await away.waitFor();
+    R.ok('an older permission says what it covers, and offers the rest beside stopping', /not checking the business/.test(await away.innerText()) && /Orders and tasks only/.test(await away.innerText())
+      && await away.getByRole('button', { name: /^Stop/ }).count() === 1, await away.innerText());
+    await off.evaluate(() => { Object.assign(window.__FIXTURE_TABLES__.found_state[0], { live: true }); });
+    await away.getByRole('button', { name: 'Turn on', exact: true }).click({ timeout: 3000 }).catch(() => {});
+    await off.waitForTimeout(400);
+    eq((await rpcs(off, 'silo_delegate_grant_start')).length, 1, 'one press asks for the new permission');
+    R.ok('and the row then says it is working', /SILO is working/.test(await away.innerText()), await away.innerText());
     await off.close();
     const none = await open({ found_state: [{ on: false }] });
     R.ok('where it is off, the home is the list it was', await none.locator('.sf').count() === 0 && await none.locator('.tc-beacon-queue-row').count() === 2);
