@@ -1065,7 +1065,7 @@
     table: function (rows) {
       // An answer of no known shape is still an answer: its first columns,
       // as text, rather than nothing.
-      var skip = { headline: 1, stake_usd: 1, stake_label: 1, forecast: 1, as_of: 1, records: 1, watch: 1, open_href: 1 };
+      var skip = { headline: 1, stake_usd: 1, stake_label: 1, forecast: 1, as_of: 1, records: 1, watch: 1, open_href: 1, basis: 1, done_headline: 1 };
       var cols = Object.keys(rows[0]).filter(function (c) { return !skip[c]; }).slice(0, 4);
       if (!cols.length) return null;
       var t = el('table', 'bcn-table tc-table');
