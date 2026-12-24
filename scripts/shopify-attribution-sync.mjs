@@ -1,5 +1,6 @@
 // Manual bounded backfill, or opt-in scheduled trailing-seven-day refresh.
 import { createClient } from '@supabase/supabase-js';
+import { logJson } from './lib/public-log.mjs';
 import { ensureShopifyAccessToken } from './lib/shopify-auth-lib.mjs';
 import { shopifyGraphql,shopifyql,fetchWithRetry } from './lib/shopify-sync-core.mjs';
 import { normalizeShopDomain } from './lib/shopify-auth-lib.mjs';
@@ -189,5 +190,5 @@ async function publishDay(connection,day,commit,catalog,beforePublish=async()=>{
     stage:async args=>{await beforePublish();const {error}=await db.rpc('stage_shopify_attribution_orders',args);if(error)throw Error('Evidence staging failed: '+error.message);},
     finalize:async args=>{await beforePublish();const {data,error}=await db.rpc('finalize_shopify_attribution_day',args);if(error)throw Error('Snapshot publication failed: '+error.message);if(!data)throw Error('Snapshot superseded by a newer extraction');},
   });
-  console.log(JSON.stringify({...result,status:'success'}));
+  console.log(logJson({...result,status:'success'}));
 }

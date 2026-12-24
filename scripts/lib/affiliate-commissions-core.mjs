@@ -8,6 +8,8 @@
 //
 // Writes nothing itself except one sync_jobs row per program.
 
+import { logJson } from './public-log.mjs';
+
 export const LOOKBACK_DAYS = 45;
 
 // YYYY-MM-DD, `days` before `at` (UTC). The window is deliberately wider than
@@ -243,7 +245,7 @@ export async function runCommissions({ supabase, now = () => new Date(), deliver
       }
       summary.entries_accrued += Number(result.entries_accrued) || 0;
       summary.entries_reduced += Number(result.entries_reduced) || 0;
-      log(`[affiliate-commissions] ${p.id}: ${JSON.stringify(result)}`);
+      log(`[affiliate-commissions] ${p.id}: ${logJson(result)}`);
     } catch (err) {
       status = 'error';
       summary.failed += 1;

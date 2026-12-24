@@ -2014,6 +2014,8 @@ jobs:
           node scripts/tests/affiliate-people-line.test.mjs
           node scripts/tests/affiliate-payouts.test.mjs
           node scripts/tests/affiliate-commissions.test.mjs
+          node scripts/tests/public-log.test.mjs
+          if PUBLIC_LOG_MUTATION=helper node scripts/tests/public-log.test.mjs >/dev/null 2>&1; then echo '::error::log amounts mutation survived'; exit 1; fi
           node scripts/tests/affiliate-rep-import.test.mjs
       - name: The Affiliate Studio guards, removed, must break it
         run: |
