@@ -84,8 +84,11 @@ test('submitted-notify only mails a person in the request\'s company', () => {
 for (const fn of ['payment-request-notify', 'payment-request-submitted-notify', 'payment-request-forward-melio']) {
   test(`${fn}: attachments only from {requestId}/ and the email body is escaped`, () => {
     const s = read(`supabase/functions/${fn}/index.ts`);
-    assert.match(s, /if \(!file\.file_path\.startsWith\(`\$\{[^}]+\}\/`\) \|\| file\.file_path\.includes\('\.\.'\)\) continue;/);
-    before(s, "file.file_path.includes('..')) continue;", '.download(file.file_path)', 'the path guard must precede the download');
+    // Skipped outright, or (forward-melio) named as held first: either way the
+    // guard's own branch ends in `continue`, before anything is downloaded.
+    const guard = s.match(/if \(!file\.file_path\.startsWith\(`\$\{[^}]+\}\/`\) \|\| file\.file_path\.includes\('\.\.'\)\) (?:continue;|\{\s*unattached\.push\(`\$\{name\} could not be read`\);\s*continue;\s*\})/);
+    assert.ok(guard, 'the path guard');
+    before(s, guard[0], '.download(file.file_path)', 'the path guard must precede the download');
     assert.match(s, /const vendorName = esc\(opts\.vendorName\);/);
     assert.match(s, /const invoiceNumber = esc\(opts\.invoiceNumber\);/);
   });
