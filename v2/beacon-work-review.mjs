@@ -218,6 +218,26 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
   const grid = node('div', '', 'tc-review-rows');
   const values = {};
   const inputs = {};
+  // What a function will do with the record picked, read before the press: the
+  // catalog row's own read-only query, as this person. A newer pick wins.
+  const FACTS = recordField && row.inputs && typeof row.inputs['x-facts'] === 'string' ? row.inputs['x-facts'] : '';
+  const factList = node('dl', '', 'tc-review-facts'); factList.hidden = true;
+  let factSeq = 0, factWait = false;
+  async function showFacts(id) {
+    if (!FACTS) return;
+    const mine = ++factSeq;
+    factList.replaceChildren(); factList.hidden = true;
+    factWait = ID.test(id || '');
+    refresh();
+    if (!factWait) return;
+    const query = FACTS.split('{{company}}').join("'" + ctx.companyId + "'::uuid").split('{{record}}').join("'" + id + "'::uuid");
+    const got = await ctx.db.rpc('chat_run_readonly_query', { query, p_offset: 0 }).then((r) => r, () => null);
+    if (mine !== factSeq) return;
+    const list = got && !got.error && Array.isArray(got.data) ? got.data : null;
+    for (const f of list || [{ label: 'Details', value: 'Could not be read' }]) factList.append(node('dt', String(f.label ?? '')), node('dd', String(f.value ?? '')));
+    factList.hidden = !factList.children.length;
+    factWait = false; refresh();
+  }
   const loaders = [];
   const pickers = [];
   for (const f of form.fields) {
@@ -243,6 +263,7 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
       const clear = (text) => {
         input.replaceChildren(Object.assign(node('option', text), { value: '' }));
         input.value = ''; values[f.key] = '';
+        if (f === recordField) void showFacts('');
       };
       const load = async (first = false) => {
         const mine = ++seq;
@@ -289,6 +310,7 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
     const label = line.el;
     grid.append(label); inputs[f.key] = { input, label, line };
     if (f.hidden || (on && f.key === taken.field)) { label.hidden = true; if (label.style) label.style.display = 'none'; }
+    if (f === recordField && FACTS) input.addEventListener('change', () => { void showFacts(input.value); });
     if (f.kind === 'record' && form.kind === 'call') input.addEventListener('change', () => { void picked(f, input.value); });
   }
   // What is missing shows in the card's note line.
@@ -300,7 +322,7 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
   const result = node('p', '', 'tc-review-status'); result.setAttribute('role', 'status'); result.hidden = true;
   const head = node('p', '', 'tc-review-record'); head.hidden = true; head.setAttribute('data-record-head', '');
   if (tabs.children.length) card.body.append(tabs);
-  card.body.append(target.el, grid);
+  card.body.append(target.el, grid, factList);
   card.head.querySelector?.('.tc-review-words')?.append(head);
   if (!card.head.querySelector) card.head.append(head);
   panel.append(result);
@@ -393,7 +415,7 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
     const nothing = (mode === 'edit' && chosen && !changed().length)
       || (current && !form.fields.some((f) => Object.hasOwn(current, f.key) && String(values[f.key] ?? '').trim() !== current[f.key]));
     needs.textContent = missing.length ? 'Needs: ' + missing.join(', ') : nothing ? 'No changes yet' : '';
-    press.disabled = busy || done || missing.length > 0 || nothing;
+    press.disabled = busy || done || factWait || missing.length > 0 || nothing;
     // A function over one record shows its fields once the record is picked.
     if (form.kind === 'call' && recordField) for (const f of form.fields) {
       if (f.hidden || f.kind === 'record') continue;
@@ -471,5 +493,6 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
   if (on && taken.field) {
     if (form.kind === 'call') await picked(form.fields.find((f) => f.key === taken.field), on.id);
     else { recordName = String(ctx.record.name || ''); card.setRecord(recordName || row.label, facts(on)); }
+    await showFacts(on.id);
   }
 }

@@ -24,7 +24,8 @@
  *  13. a tile whose last row went: nothing on it "needs you", the receipt stays
  *  14. the CSV has the columns on screen, and a build's refresh keeps the what-if
  *  15. "More" is the catalog: what this person may do to this kind of record,
- *      on the open record, and the row is read again after it
+ *      on the open record, and the row is read again after it; where it goes
+ *      and with what is on screen before it can be pressed
  *  16. the rows of a list SILO made for someone open the same way
  *
  * Mutations (CI runs each and requires the suite to FAIL): see MUTATIONS. */
@@ -60,6 +61,10 @@ const MUTATIONS = {
   taskunswitched: [W, "await allowed('create_silo_task');", ''],
   // Sorting shuffles which record a line is.
   wrongrow: ['/chart-adapter.js', 'data-row="${at.get(r)}"', 'data-row="${shown.indexOf(r)}"'],
+  // A press before what it will send is on screen.
+  pressblind: ['/beacon-work-review.mjs', 'busy || done || factWait ||', 'busy || done ||'],
+  // What it will send is never shown.
+  nofacts: ['/beacon-work-review.mjs', '    await showFacts(on.id);\n', ''],
   // SILO speaks about records that are not on this board.
   needsall: [W, 'if (at) take(', 'take('],
   // Its button opens the record and leaves the person to find the review.
@@ -169,7 +174,7 @@ const TABLES = (more) => ({
   silo_action_capabilities: [{ capability: 'send_po_email', noun: 'PO email', target_table: 'po_headers', record_write: null, active: true },
     ...[['send_away', 'Send it away', 'payment_requests'], ['not_mine', 'Not for me', 'payment_requests'], ['other_kind', 'Something on a launch', 'launch_calendar']].map(([capability, label, table]) => ({
       capability, label, catalog_state: 'canvas', active: false, service_kind: 'edge', service_ref: 'send-away', page_href: '/v2/request_manager.html',
-      inputs: { type: 'object', 'x-silo-edge': true, required: ['the_record'], properties: { the_record: { type: 'string', title: 'Payment request', 'x-record': { table, column: 'the_record', find_by: 'invoice_number' } } } } }))],
+      inputs: { type: 'object', 'x-silo-edge': true, 'x-facts': 'select SENDS {{company}} {{record}}', required: ['the_record'], properties: { the_record: { type: 'string', title: 'Payment request', 'x-record': { table, column: 'the_record', find_by: 'invoice_number' } } } } }))],
   payment_requests: [
     { id: B1, company_entity_id: CO.id, invoice_number: 'INV-1', vendor_name: 'Northline', amount_due: 125, due_date: '2027-01-05', workflow_status: 'new', completed: false, assigned_to: null },
     { id: B2, company_entity_id: CO.id, invoice_number: 'INV-2', vendor_name: 'Beam', amount_due: 80, due_date: null, workflow_status: 'approved', completed: false, assigned_to: null }],
@@ -187,6 +192,7 @@ const RPC = {
   chat_run_readonly_query: (args) => {
     const q = String((args && args.query) || '');
     const story = (headline, key) => [{ headline, watch: '1', stake_usd: 10, stake_label: '$10', records: [{ type: 'vendor', key }], label: 'a', value: 1 }];
+    if (q.includes('SENDS')) return { __delay: 700, rows: [{ label: 'To', value: 'intake@pay.example' }, { label: 'File', value: q.includes("'bbbbbbbb-0000-4000-8000-000000000001'::uuid") && q.includes("'11111111-1111-1111-1111-111111111111'::uuid") ? 'one.pdf' : 'wrong bill' }] };
     if (q.includes('STORY')) return story('Northline raised its prices.', 'Northline');
     if (q.includes('ELSEWHERE')) return story('Zed is late.', 'Zed');
     const w = window.__WORLD__ ||= { due: '2027-01-05', reads: 0 };
@@ -327,10 +333,14 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     await page.click('.tc-row-acts [data-more]');
     await shot(page, 'row-menu');
     await act(page, 'Send it away');
+    await page.waitForSelector('.tc-row-review .tc-review .bcn-btn--primary');
+    await page.waitForTimeout(150);
+    R.eq(await page.$eval('.tc-row-review .tc-review .bcn-btn--primary', (b) => b.disabled), true, 'not before what it sends is read');
     R.eq(await page.$eval('.tc-row-rest', (e) => e.hidden), true, 'the list closes behind it');
     await until(page, () => { const b = document.querySelector('.tc-row-review .tc-review .bcn-btn--primary'); return b && !b.disabled; });
     R.has(await page.$eval('.tc-row-review .tc-review', (e) => e.innerText), 'INV-1', 'about the open record');
     R.eq(await page.$$eval('.tc-row-review .tc-review select, .tc-row-review .tc-review input', (es) => es.filter((e) => e.offsetParent).length), 0, 'which is not asked for again');
+    R.eq(await page.$$eval('.tc-row-review .tc-review-facts:not([hidden]) > *', (es) => es.map((e) => e.textContent).join(' | ')), 'To | intake@pay.example | File | one.pdf', 'where it goes and with what');
     R.eq((await calls(page, 'rpc:beacon_edge_request')).length, 0, 'nothing runs before the press');
     await shot(page, 'row-more');
     const readsThen = await page.evaluate(() => window.__WORLD__.reads);
