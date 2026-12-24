@@ -190,7 +190,7 @@
     var picked = {};              // finding id -> step index
     var menu = null;              // the finding whose "More" is open
     var review = null;            // { id, version, kind, sent }
-    var waiting = false;          // something arrived while a review was open
+    var waiting = false, next = null;      // what arrived while a review was open: drawn when it shuts
     var done = {};               // done here, though the server was not told: id -> what it was at
     var opened = {}, all = false, shown = {};      // shown: which quiet rows are unfolded
 
@@ -257,6 +257,7 @@
     function closeReview() {
       if (!review) return;
       review = null;
+      if (next) { data = next; next = null; settle(); }
       o.work().close(false);
     }
     function leave(id) {
@@ -776,15 +777,22 @@
       root.replaceChildren.apply(root, out);
     }
 
-    if (PHONE.addEventListener) PHONE.addEventListener('change', paint);
+    // Turned, or the window narrowed: the same item stays open on the other
+    // layout, and a review in progress moves there with what was typed in it.
+    if (PHONE.addEventListener) PHONE.addEventListener('change', function () {
+      var f = byId(review ? review.id : openId), held = document.activeElement;
+      if (f && !f.place) { if (f.clears === false) shown.also = true; else all = true; }
+      if (f && !review) { if (PHONE.matches) details = f.id; else if (details !== f.id && f.place === 1) openId = null; }
+      paint();
+      if (held && held !== document.activeElement && root.contains(held)) held.focus({ preventScroll: true });
+    });
     var api = {
       el: root,
       /** New facts. An open review is never redrawn under someone's hands. */
       update: function (d) {
-        var was = review;
+        if (review) { next = d; waiting = true; return; }
         data = d;
         settle();
-        if (was) { waiting = true; return; }
         paint();
       },
       busy: function () { return !!review; },

@@ -35,7 +35,7 @@ const MUTATIONS = {
   // A send that may have gone out can be pressed again.
   sendtwice: [F, 'if (d.blocks) return void await acted(f, step, d.message);', ''],
   // New facts redraw the page under an open review.
-  losework: [F, 'if (was) { waiting = true; return; }', ''],
+  losework: [F, 'if (review) { next = d; waiting = true; return; }', ''],
   // Still reading says "nothing needs you".
   falseclear: [F, "reading ? 'SILO is checking your business…'", "false ? ''"],
   // A check that could not be read is not mentioned.
@@ -92,6 +92,9 @@ const MUTATIONS = {
   // A break is on no control a phone shows.
   breakgone: [C, 'breaks.forEach(function (b) { s.append(', 'breaks.slice(1).forEach(function (b) { s.append('],
   ringcount: [C, 'mark.hidden = !n;', 'mark.hidden = true;'],
+  // Turning the phone drops the review they were writing in, or draws what arrived over it.
+  turnlost: [F, 'if (f.clears === false) shown.also = true; else all = true; }\n      if (f && !review)', '}\n      if (f && !review)'],
+  turnnew: [F, 'next = d; waiting = true; return;', 'data = d; waiting = true; return;'],
   // The phone's "…" is only the list of actions: no chats, no Library.
   nochats: [T, 'if (onPhone()) moreSheet(); else palOpen(true);', 'palOpen(true);'],
   // The phone's header is given to people who do not have findings.
@@ -738,6 +741,34 @@ const RPC = {
     eq([await p.locator('.sf-lead').count(), await p.locator('.sf-else').count(), await p.locator('.tc-chats-toggle:visible').count(), await p.locator('.tc-ring-n:visible, .tc-menu-account:visible, .tc-chats-shut:visible').evaluateAll((n) => n.map((x) => x.className).join())], [1, 0, 1, ''], 'a wide screen keeps its cards and its header');
     R.ok('and its greeting over the bar', await p.locator('.tc-beacon-intro [data-canvas-greeting]').count() === 1);
     await p.close();
+
+    // Turned in the middle of an email on an item that is not one of the three.
+    const turn = await open({ silo_findings: [BOOKS, ADS, finding({ ...BOOKS, id: 'f-ap', area_key: 'ap' }), finding({ ...TOTE, id: 'f-4', area_key: 'launches', stake_usd: 300 })].map((f) => ({ ...f })), desk: [DESK(['close'])] }, PHONE);
+    await mailServer(turn);
+    await turn.locator('.sf-else').click();
+    await turn.locator('.tc-phone-sheet[open]').getByRole('button', { name: /Ask Harbor Mill/ }).click();
+    await turn.locator(item('f-4') + ' [data-review]').click();
+    await turn.waitForFunction(() => { const n = document.querySelector('.sf-review textarea'); return n && !n.disabled; });
+    await turn.locator('.sf-review textarea').fill('Half of it now, please.');
+    const same = async (where) => {
+      eq(await turn.locator(item('f-4') + ' .sf-review textarea').evaluateAll((n) => n.map((x) => [x.value, x === document.activeElement])), [['Half of it now, please.', true]], where + ': the same email, still being written');
+      R.ok(where + ': and Back beside it', await turn.locator(item('f-4')).getByRole('button', { name: 'Back', exact: true }).isVisible());
+    };
+    await turn.setViewportSize({ width: 844, height: 390 }); await turn.waitForTimeout(400);
+    await same('turned');
+    eq(await turn.locator('.sf-lead').count(), 1, 'on the wide layout');
+    await turn.evaluate(async () => {
+      const reads = () => window.__QUERIES__.filter((q) => q.table === 'rpc:silo_findings_list').length, before = reads();
+      window.__FIXTURE_TABLES__.silo_findings[3].status = 'resolved';
+      while (reads() === before) { await window.SiloToday.refresh(); await new Promise((r) => setTimeout(r, 30)); }
+      await new Promise((r) => setTimeout(r, 300));
+    });
+    await turn.setViewportSize(PHONE); await turn.waitForTimeout(400);
+    await same('settled elsewhere and turned back');
+    await turn.locator(item('f-4')).getByRole('button', { name: 'Back', exact: true }).click();
+    await turn.locator(item('f-4')).waitFor({ state: 'detached' });
+    R.ok('Back shows it as it is now', true);
+    await turn.close();
 
     const off = await open({ found_state: [{ on: true, live: false, covers: [], checked_at: null, reading: 0, unread: [] }], silo_findings: [], silo_delegate_grants: [] }, PHONE);
     await off.locator('.sf-turn').waitFor();
