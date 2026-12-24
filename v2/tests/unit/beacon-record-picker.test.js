@@ -150,7 +150,7 @@ test('a function edit looks up the record that was named, and leaves the pick to
   globalThis.crypto ||= require('node:crypto').webcrypto;
   const { mountWorkReview } = await import('../../beacon-work-review.mjs');
   // `answers` = what each lookup finds, in order; returns what was looked up.
-  const open = async (said, answers) => {
+  const open = async (said, answers, find = null) => {
     const lookups = []; const asked = [];
     const doc = fakeDocument(); const root = doc.createElement('div');
     await mountWorkReview(root, { db: fakeDb(row, lookups), companyId: 'co' }, { capability: row.capability, ...said });
@@ -160,6 +160,12 @@ test('a function edit looks up the record that was named, and leaves the pick to
       l.res({ data: rows.map((id) => ({ id, invoice_number: 'INV ' + id[0] })), error: null }); await tick(); await tick();
     }
     assert.equal(lookups.length, 0, 'no further lookup');
+    if (find) {
+      const box = byLabel(root, 'Find bill'); box.value = find; box.fire('input'); findNear(root, box).fire('click'); await tick();
+      const { q, res } = lookups.shift(); res({ data: [], error: null }); await tick();
+      assert.ok(q.filters.some(([k]) => k === 'company_entity_id'), 'still inside the company');
+      return q.term || q.filters.find(([k]) => k === 'id')?.[1] || 'all';
+    }
     const pick = byLabel(root, 'Bill');
     assert.equal(pick.value, '', 'listed, not picked');
     return { asked, listed: pick.options.map((o) => o._value).filter(Boolean), search: byLabel(root, 'Find bill').value };
@@ -169,5 +175,10 @@ test('a function edit looks up the record that was named, and leaves the pick to
   assert.deepEqual(await open({ fields: { p_bill_id: A } }, [[A]]), { asked: [A], listed: [A], search: '' }, 'by its id when no name was said');
   assert.deepEqual(await open({ name: 'Vendor', fields: { p_bill_id: A } }, [[], [A]]), { asked: ['%Vendor%', A], listed: [A], search: 'Vendor' });
   assert.deepEqual(await open({ name: 'Vendor' }, [[], [A, B]]), { asked: ['%Vendor%', 'all'], listed: [A, B], search: '' }, 'a name that finds nothing never hides the list');
+  assert.deepEqual(await open({ name: A }, [[A]]), { asked: [A], listed: [A], search: '' }, 'an id said as the name is an id');
+  assert.equal(await open({}, [[A, B]], B), B, 'an id typed into Find is an id');
+  row.inputs.properties.p_bill_id['x-record'].find_by = 'id';
+  assert.deepEqual((await open({ name: A }, [[A]])).asked, [A], 'records found only by id');
+  row.inputs.properties.p_bill_id['x-record'].find_by = 'invoice_number';
   assert.deepEqual(await open({}, [[A, B]]), { asked: ['all'], listed: [A, B], search: '' });
 });

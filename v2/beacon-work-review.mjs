@@ -110,9 +110,11 @@ export function workPayload(form, values, only, current = null) {
 const likeEscape = (s) => s.replace(/[\\%_]/g, (c) => '\\' + c);
 async function findRecords(ctx, record, term, id = '') {
   let q = ctx.db.from(record.table).select('id,' + record.find_by).eq('company_entity_id', ctx.companyId);
-  if (id) q = q.eq('id', id);
   const t = String(term || '').trim().slice(0, 160);
-  if (t && record.find_by !== 'id') q = q.ilike(record.find_by, '%' + likeEscape(t) + '%');
+  // An id typed or pasted into Find is that record.
+  const one = id || (ID.test(t) ? t : '');
+  if (one) q = q.eq('id', one);
+  else if (t && record.find_by !== 'id') q = q.ilike(record.find_by, '%' + likeEscape(t) + '%');
   const { data, error } = await q.order(record.find_by, { ascending: true }).limit(25);
   if (error || !Array.isArray(data)) throw Error('Could not look that up.');
   return data.filter((r) => ID.test(r?.id || '')).map((r) => ({ id: r.id, name: String(r[record.find_by] ?? r.id) }));
@@ -223,8 +225,9 @@ export async function mountWorkReview(root, ctx, { capability, mode: askedMode, 
       input = node('select'); input.setAttribute('aria-label', f.title);
       const search = node('input'); search.type = 'search'; search.maxLength = 160;
       // The record that was named is looked up by that name, or by its id.
-      const named = f === recordField && form.kind !== 'record' ? String(name || '').trim().slice(0, 160) : '';
-      const givenId = ID.test(given) ? given : '';
+      const nameSaid = f === recordField && form.kind !== 'record' ? String(name || '').trim().slice(0, 160) : '';
+      const named = ID.test(nameSaid) ? '' : nameSaid;
+      const givenId = ID.test(given) ? given : !given && ID.test(nameSaid) ? nameSaid : '';
       search.value = givenId ? named : given || named;
       search.setAttribute('aria-label', 'Find ' + f.title.toLowerCase());
       const find = node('button', 'Find', 'bcn-btn bcn-btn--ghost'); find.type = 'button';
