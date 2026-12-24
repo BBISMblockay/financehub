@@ -6,3 +6,5 @@
 - Emptying a field is a named request (`clear`), so "take that note off" opens
   with the clear proposed. A blank value is still not a clear, and nothing is
   saved before the press.
+- Planning Scenarios no longer sticks on "Loading…" when the session is read
+  before its calculator script has parsed.
