@@ -29,12 +29,12 @@ const MUTATIONS = {
   // The page sends a query with the press, so the database could be told what to run.
   sendquery: ['/today-canvas.js', "S.db.rpc('silo_today_watch_start', { p_offer: o.offer_key })", "S.db.rpc('silo_today_watch_start', { p_offer: o.offer_key, p_query: o.backtest_query })"],
   // A pause that ran out still mutes.
-  noexpiry: ['/today-canvas.js', "return m && m.check_key && muteEnd(m) > Date.now(); });", "return m && m.check_key; });"],
+  noexpiry: ['/today-canvas.js', " && muteEnd(m) > Date.now(); });\n    var muted", "; });\n    var muted"],
   noinfinity: ['/today-canvas.js', "if (typeof u === 'string' && /^\\+?infinity$/i.test(u.trim())) return Infinity;", ""],
   // A paused area offers no way back.
   noresume: ['/today-canvas.js', "      row.appendChild(primary('Watch ' + name + ' again', function () { unmute(paused); }));\n", ''],
   // The switch changes its label but not the ring.
-  ringignores: ['/today-canvas.js', '    if (!showBlind() && kept.length >= 2) areas = kept;', ''],
+  ringignores: ['/today-canvas.js', '    if (!whole && !showBlind() && kept.length >= 2) areas = kept;', ''],
   // Stop for the workspace offered on a shipped check, which it can never stop.
   stopshipped: ['/today-canvas.js', "    var started = mineOn.filter(function (c) { return c.origin === 'person'; });", '    var started = mineOn;'],
   // Watch offered without the test on history.

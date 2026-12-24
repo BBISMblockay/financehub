@@ -39,7 +39,7 @@ import { splitSqlStatements } from '../lib/sql-statements.mjs';
 const sqlFile = (n) => readFile(new URL(`../../supabase/${n}`, import.meta.url), 'utf8');
 const MUT = process.env.SILO_FINDINGS_MUTATION || '';
 const MUTS = {
-  readasrunner: ["  perform set_config('role', 'authenticated', true);\n  v_rows :=", '  v_rows :='],
+  readasrunner: ["  perform set_config('role', 'authenticated', true);\n", ''],
   oldgrant: [" and 'today_checks' = any (g.tools)", ''],
   nomark: ['     and p_mark is not distinct from public.silo_access_mark(public.active_company_id(), auth.uid())\n', ''],
   nomarkkeep: [' is null or v_mark is distinct from v_run.access_mark then', ' is null then'],
@@ -55,7 +55,7 @@ const MUTS = {
   lostreread: ['case when next_at <= now() then next_at\n                        else', 'case when false then next_at\n                        else'],
   anyone: ['x.id = p_id and x.user_id = auth.uid() and', 'x.id = p_id and'],
   oldeyes: ['case when v_eyes or f.status in', 'case when f.status in'],
-  oldwords: [' or v_worse or v_eyes;', ' or v_worse;'],
+  oldwords: [' or v_worse or v_eyes or v_redo;', ' or v_worse or v_redo;'],
   oldevidence: ["evidence = case when v_eyes then '[]'::jsonb else x.evidence end", 'evidence = x.evidence'],
   oldvalue: ['read_back = case when v_eyes then null when', 'read_back = case when'],
   oldreceipt: ["acted = case when v_eyes then x.acted - 'receipt' else x.acted end", 'acted = x.acted'],
@@ -64,16 +64,48 @@ const MUTS = {
   latelook: ['look_token = case when v_eyes or v_stale then null', 'look_token = case when v_eyes then null'],
   twobills: ["select 'money.bills_due' as issue,", 'select'],
   shippedback: ["is not distinct from lower(btrim(k.sent_step)) as mailable", "is not null as mailable"],
+  // Each person's own desk (20261224060000)
+  gateshown: ['       and d.open is not false\n', ''],
+  gateread: ['if not public.silo_area_open(v_area) then', 'if false then'],
+  threeofone: ['in_area <= 2', 'in_area <= 9'],
+  nodepartment: ['case when d.mine then 100 else 200 end', '200'],
+  nobar: ["x.status = 'open' and x.clears and", "x.status = 'open' and"],
+  fewerleads: [" when 'fewer' then 900", " when 'fewer' then 200"],
+  worsestays: ["case when d.stance = 'fewer' and f.moved = 'worse' then 200 else", 'case when false then 200 else'],
+  pausedruns: ['       and not public.silo_check_paused(x.company_entity_id, x.user_id, x.check_key)\n', ''],
+  pausedunread: ['   where x.token is null and public.silo_check_paused(', '   where false and public.silo_check_paused('],
+  pausedshows: ['       and exists (select 1 from jsonb_object_keys(f.sources) s(s) where not s.s = any (k.paused))\n', ''],
+  pausedlooks: ['       and exists (select 1 from jsonb_object_keys(x.sources) k(k) where not public.silo_check_paused(x.company_entity_id, x.user_id, k.k))\n', ''],
+  noperson: ['public.silo_bg_person_cap(p_company) - public.silo_bg_person_used(p_company, p_user)', '1000'],
+  endlesslooks: ['x.looks_today < 4 or', 'true or'],
+  loudestfirst: ['order by coalesce(t.tier, 200), x.stake_usd', 'order by x.stake_usd'],
+  smalllooks: ['       and public.silo_finding_clears(x.steps, x.stake_usd, public.silo_minimum_usd(x.company_entity_id))\n', ''],
+  asksagain: ["  if p_origin = 'accepted' then", '  if false then'],
+  onceisenough: ['having count(distinct x.day) >= 3', 'having count(distinct x.day) >= 1'],
+  halfstake: ['coalesce(o.extra, 0) > 0 and', 'false and'],
+  settledstays: ['       and not (f.status = \'open\' and f.id = any (p_settled))\n', ''],
+  settledshows: ["'still', v_still", "'still', true"],
+  leadonly: ['on f.sources ? c.check_key\n   where f.id = p_id', 'on f.lead_check = c.check_key\n   where f.id = p_id'],
+  sameacts: ['          and public.silo_finding_acts((select jsonb_agg(s.s order by s.o)', '          or public.silo_finding_acts((select jsonb_agg(s.s order by s.o)'],
+  keptsteps: ['or v_eyes or v_redo;', 'or v_eyes;'],
+  everynight: ["- array['due_date', 'title', 'subject', 'body']", "- array['title', 'subject', 'body']"],
+  rewords: ["- array['due_date', 'title', 'subject', 'body']", "- array['due_date']"],
+  mixedfacts: ["'same', v_same", "'same', true"],
+  halfgone: ['if v_row is null then v_same := false; continue; end if;', 'if v_row is null then continue; end if;'],
+  anyquery: ['f.id = p_id and f.user_id = auth.uid() and', 'f.id = p_id and'],
+  anyusage: ['  if not public.is_admin_user() or not exists', '  if not exists'],
 };
 if (process.argv.includes('--list')) { console.log(Object.keys(MUTS).join('\n')); process.exit(0); }
 if (MUT && !MUTS[MUT]) throw new Error(`unknown mutation ${MUT}`);
 let raw = await sqlFile('migrations/20261224010000_silo_findings.sql');
 let current = await sqlFile('migrations/20261224020000_silo_findings_stay_current.sql');
+let desk = await sqlFile('migrations/20261224060000_silo_personal_desk.sql');
 if (MUT) {
-  // Some functions are written again by the later file: the guard goes from both.
-  if (!(raw + current).includes(MUTS[MUT][0])) throw new Error(`mutation ${MUT} could not find its target`);
+  // Some functions are written again by a later file: the guard goes from all of them.
+  if (!(raw + current + desk).includes(MUTS[MUT][0])) throw new Error(`mutation ${MUT} could not find its target`);
   raw = raw.split(MUTS[MUT][0]).join(MUTS[MUT][1]);
   current = current.split(MUTS[MUT][0]).join(MUTS[MUT][1]);
+  desk = desk.split(MUTS[MUT][0]).join(MUTS[MUT][1]);
 }
 const BILLS = (await sqlFile('migrations/20261213090000_silo_today_canvas.sql')).match(/\('money\.bills_due'[^$]*\$q\$([\s\S]*?)\$q\$/)[1];
 const NAMED = await sqlFile('migrations/20261224010100_bills_due_names_bills.sql');
@@ -116,12 +148,29 @@ create table public.silo_cron_jobs (job_key text, timeout_ms int, updated_at tim
 create function public.silo_cron_define(k text, p text, s text, c text, m int) returns void language sql as $$ select $$;
 create table public.entities (id uuid primary key, meta jsonb not null default '{}'::jsonb);
 insert into public.entities values ('${A}', '{}'), ('${B}', '{}');
-create table public.profiles (id uuid primary key, active_company_id uuid, is_active boolean default true, role text default 'member', department text);
+create table public.profiles (id uuid primary key, active_company_id uuid, is_active boolean default true, role text default 'member', department text, name text, email text);
 insert into public.profiles (id, active_company_id) values ('${U1}', '${B}'), ('${U2}', '${A}');
 create function public.active_company_id() returns uuid language sql stable security definer set search_path = '' as $$ select p.active_company_id from public.profiles p where p.id = auth.uid() $$;
 create table public.entity_memberships (entity_id uuid, user_id uuid, role text);
 insert into public.entity_memberships values ('${A}', '${U1}', 'admin'), ('${B}', '${U1}', 'admin'), ('${A}', '${U2}', 'admin');
 create function public.is_admin_here() returns boolean language sql stable security definer set search_path = '' as $$ select exists (select 1 from public.entity_memberships m where m.user_id = auth.uid() and m.entity_id = public.active_company_id() and m.role = 'admin') $$;
+create function public.is_admin_user() returns boolean language sql stable as $$ select public.is_admin_here() $$;
+create function public.is_platform_admin() returns boolean language sql stable as $$ select false $$;
+create function public.can_manage_affiliate_programs() returns boolean language sql stable as $$ select public.is_admin_here() $$;
+create table public.no_books (user_id uuid); grant select on public.no_books to public;
+create function public.can_manage_journal_entries() returns boolean language sql stable security definer as $$ select not exists (select 1 from public.no_books n where n.user_id = auth.uid()) $$;
+create function public.current_user_can_manage_payment_requests() returns boolean language sql stable as $$ select true $$;
+create table public.silo_board_areas (area_key text primary key, company_entity_id uuid, label text, slot int, active boolean default true);
+insert into public.silo_board_areas (area_key, label, slot) select k, k, o * 10 from unnest(array['launches','purchasing','stock','seo','marketing','affiliates','sales','customers','returns','cash','ap','cost','close','team']) with ordinality x(k, o);
+alter table public.silo_board_areas enable row level security; create policy r on public.silo_board_areas for select to authenticated using (true); grant select on public.silo_board_areas to authenticated;
+create table public.silo_today_watch_mutes (id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, created_by uuid not null default auth.uid(), check_key text not null check (check_key ~ '^[a-z][a-z0-9_.]{2,60}$'),
+  until timestamptz not null, created_at timestamptz not null default clock_timestamp(), unique (company_entity_id, created_by, check_key));
+alter table public.silo_today_watch_mutes enable row level security;
+create policy s on public.silo_today_watch_mutes for select to authenticated using (created_by = auth.uid() and company_entity_id = public.active_company_id());
+create policy i on public.silo_today_watch_mutes for insert to authenticated with check (created_by = auth.uid() and company_entity_id = public.active_company_id());
+create policy d on public.silo_today_watch_mutes for delete to authenticated using (created_by = auth.uid() and company_entity_id = public.active_company_id());
+grant select, insert, delete on public.silo_today_watch_mutes to authenticated; grant update (until) on public.silo_today_watch_mutes to authenticated;
+create table public.ai_credit_reservations (user_id uuid, company_entity_id uuid, source_ref text, provider_cost_micros bigint, computed_charge_micros bigint, created_at timestamptz default now());
 create table public.factories (id uuid primary key, factory_name text, company_entity_id uuid);
 create table public.po_headers (id uuid primary key, po_name text, factory_id uuid, order_date date, req_ship_date date, expected_arrival_date date, status text, notes text, company_entity_id uuid, updated_at timestamptz default now());
 create table public.po_lines (id uuid primary key default gen_random_uuid(), po_header_id uuid, title_snapshot text, qty int, unit_cost numeric, company_entity_id uuid);
@@ -184,6 +233,7 @@ await own("insert into public.silo_today_checks (check_key, area_key, title, que
 await apply(raw); await apply(raw);
 await asOwner(); await db.exec(NAMED);
 await apply(current); await apply(current);
+await apply(desk); await apply(desk);
 await db.exec('grant all on all tables in schema public to service_role;');
 
 /** One tick of the clock, as the function does it. */
@@ -216,7 +266,7 @@ test('A  tables are closed: RLS on, nobody writes, the runner\'s calls are the r
   }
   const fns = await all("select p.oid::regprocedure::text f, has_function_privilege('authenticated', p.oid, 'execute') a, has_function_privilege('anon', p.oid, 'execute') n from pg_proc p where p.pronamespace = 'public'::regnamespace and (proname like 'silo_finding%' or proname like 'silo_check_%' or proname in ('silo_access_mark', 'silo_background_checks'))");
   const open = fns.filter((x) => x.a).map((x) => x.f.replace(/\(.*/, '')).sort();
-  assert.deepEqual(open, ['silo_finding_acted', 'silo_finding_bring_back', 'silo_finding_opened', 'silo_finding_ready', 'silo_finding_set_aside', 'silo_findings_list', 'silo_findings_shown', 'silo_findings_state']);
+  assert.deepEqual(open, ['silo_checks_paused', 'silo_finding_acted', 'silo_finding_acts', 'silo_finding_bring_back', 'silo_finding_clears', 'silo_finding_opened', 'silo_finding_queries', 'silo_finding_ready', 'silo_finding_set_aside', 'silo_findings_list', 'silo_findings_reread', 'silo_findings_shown', 'silo_findings_state', 'silo_findings_still']);
   assert.equal(fns.filter((x) => x.n).length, 0);
   assert.equal((await one("select count(*)::int n from public.silo_today_checks where background and active and check_key like 'purchasing%'")).n, 0, 'no open page runs the new checks');
 });
@@ -429,15 +479,20 @@ test('L2 an item that outlives a narrower role is built again from what that rol
   await tick();
   const [row] = await own('select * from public.silo_findings where id = $1', [was.id]);
   assert.equal(row.status, 'waiting', 'a role is not news about the order');
-  assert.doesNotMatch(JSON.stringify(row), /SECRET|2 open orders/, 'nothing from the wider role is left in the row');
+  assert.doesNotMatch(JSON.stringify(row), /SECRET|1 more order/, 'nothing from the wider role is left in the row');
   assert.deepEqual(row.acted, { capability: 'send_po_email' }, 'that they acted is kept, so it is not offered as new');
   assert.equal(row.version, was.version + 1, 'so an older draft cannot be approved'); assert.ok(row.looked_version < row.version);
-  assert.match((await item('purchasing.late_orders')).headline, /^1 open order is/);
+  assert.match((await item('purchasing.late_orders')).headline, /^PO-SMALL is 22 days late with no new date$/);
   assert.equal(row.read_back, null, 'and no "was" from before the role changed');
   assert.equal(row.rebase, true, 'the next read says what their action changed');
   await due(); await tick();
   const [next] = await own('select read_back, rebase from public.silo_findings where id = $1', [was.id]);
   assert.equal(next.rebase, false); assert.doesNotMatch(JSON.stringify(next.read_back), /SECRET/); assert.ok(next.read_back.at);
+  // Other access and the very same step: still a new version, whatever a press would do.
+  const same = async () => (await own('select version, public.silo_finding_acts(steps) acts from public.silo_findings where id = $1', [was.id]))[0];
+  const kept = await same();
+  await own("update public.silo_findings set access_mark = 'another' where id = $1", [was.id]); await due(); await tick();
+  assert.deepEqual(await same(), { version: kept.version + 1, acts: kept.acts });
   await own('drop policy narrow on public.po_headers'); await own('delete from public.po_headers where id = any ($1)', [[po(71), po(72)]]);
   await own("update public.entity_memberships set role = 'admin' where user_id = $1 and entity_id = $2", [U1, A]);
 });
@@ -521,6 +576,8 @@ test('R  the day\'s allowance covers looks at findings', async () => {
   await own("update public.entities set meta = meta - 'today_background_per_day' where id = $1", [A]);
 });
 
+const still = async (id, uid = U1) => { await as(uid); await db.exec('begin'); const r = (await one('select public.silo_findings_still($1) r', [[id]])).r; await db.exec('commit'); return r; };
+
 test('S  close: approved but unposted, and a monthly entry nobody drafted, filled in from last month', async () => {
   const j = (n, memo, date, status, ref) => own("insert into public.journal_adjustments (id, company_entity_id, entry_date, memo, status, posting_id, approved_at, accounting_source, accounting_source_ref) values ($1, $2, $3, $4, $5, $6, $7, 'prepaid_amortization', $8)",
     [jid(n), A, date, memo, status, status === 'posted' ? jid(n) : null, date, ref]).then(() => own("insert into public.journal_adjustment_lines (company_entity_id, adjustment_id, line_no, qbo_account_id, qbo_account_name, posting_type, amount) values ($1, $2, 1, '61', 'Insurance', 'Debit', 5000), ($1, $2, 2, '14', 'Prepaid', 'Credit', 5000)", [A, jid(n)]));
@@ -529,22 +586,64 @@ test('S  close: approved but unposted, and a monthly entry nobody drafted, fille
   await j(3, 'Prepaid amortization — 2026-10', '2026-10-31', 'approved', '2026-10');
   await due(); await tick();
   const list = await items();
-  const np = list.find((x) => x.issue_key === 'close.not_posted|' + jid(3));
+  // One entry, one item: what was never posted and the month that has none.
+  const entries = list.filter((x) => x.area_key === 'close' && x.status === 'open');
+  assert.equal(entries.length, 1);
+  const np = entries[0];
+  assert.equal(np.issue_key, 'close.entry|prepaid amortization'); assert.equal(Number(np.stake_usd), 10000, 'both months are missing from the books');
+  assert.equal(np.why, 'SILO has no posting for it, so October may be off by $5,000. November has none yet.');
   assert.match(np.headline, /^Prepaid amortization — 2026-10 was approved Oct 31 but never posted$/);
-  assert.deepEqual(np.steps.map((s) => s.capability), ['create_silo_task'], 'posting is not theirs, so it is not offered');
-  const ms = list.find((x) => x.issue_key === 'close.missing|prepaid amortization|2026-11');
-  assert.equal(ms.headline, 'November has no Prepaid amortization entry in SILO');
-  const s = ms.steps[0];
+  assert.deepEqual(np.steps.map((s) => s.capability), ['create_silo_task', 'draft_journal', 'create_silo_task'], 'posting is not theirs, so it is not offered');
+  assert.equal(np.steps[0].do, 'Get Prepaid amortization — 2026-10 posted');
+  const ms = { issue_key: np.issue_key, source: { facts: np.also[0].facts } };
+  assert.equal(np.also[0].headline, 'November has no Prepaid amortization entry in SILO');
+  const s = np.steps[1];
+  assert.equal(s.label, 'Draft the November Prepaid amortization entry');
   assert.equal(s.capability, 'draft_journal'); assert.equal(s.fields.memo, 'Prepaid amortization — 2026-11'); assert.equal(s.fields.entry_date, '2026-11-30');
   assert.equal(s.fields.source_ref, '2026-11'); assert.deepEqual(s.fields.lines.map((l) => [l.accountId, l.postingType, Number(l.amount)]), [['61', 'Debit', 5000], ['14', 'Credit', 5000]]);
   assert.ok(ms.source.facts.some((x) => x.kind === 'missing'));
+  // The fact that speaks for it settles first: the page keeps the item, does not
+  // offer its old step, and the background rebuilds it around what is left.
+  assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: true }]);
+  await own("update public.journal_adjustments set status = 'posted', posting_id = id where id = $1", [jid(3)]);
+  assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: false }], 'November is still missing');
+  // One of its two checks reads again first: the item is newly read, and still not what it says.
+  await own("update public.silo_check_runs set next_at = now() + interval '1 hour'");
+  await own("update public.silo_check_runs set next_at = now() - interval '1 minute' where check_key = 'close.missing_recurring'"); await tick();
+  assert.equal((await item(np.issue_key)).steps[0].do, 'Get Prepaid amortization — 2026-10 posted');
+  assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: false }]);
+  await due(); await tick();
+  assert.deepEqual([(await item(np.issue_key)).status, (await item(np.issue_key)).headline], ['open', 'November has no Prepaid amortization entry in SILO']);
+  await own("update public.journal_adjustments set status = 'approved', posting_id = null where id = $1", [jid(3)]);
+  await due(); await tick();
+  assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: true }]);
+  // Last month's entry moves to another account, same words and same total: the draft it would fill is not the same.
+  const account = (id) => own("update public.journal_adjustment_lines set qbo_account_id = $1 where adjustment_id = $2 and line_no = 1", [id, jid(3)]);
+  const before = (await item(np.issue_key)).version;
+  await account('62');
+  assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: false }]);
+  await due(); await tick();
+  assert.deepEqual([(await item(np.issue_key)).version, (await item(np.issue_key)).steps.find((x) => x.capability === 'draft_journal').fields.lines[0].accountId], [before + 1, '62'], 'rebuilt, and a review open on the old one is refused');
+  assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: true }]);
+  await account('61'); await due(); await tick();
+  // The day a task falls due moves every night; that alone is not a change.
+  const night = (await item(np.issue_key)).version;
+  await own("update public.clock set d = d + 1");
+  assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: true }]);
+  await due(); await tick(); assert.equal((await item(np.issue_key)).version, night);
+  await own(`update public.clock set d = '${TODAY}'`); await due(); await tick();
   // A new month does not make the old one's gap go away.
   await own("update public.clock set d = '2027-01-08'"); await due(); await tick();
   assert.equal((await item(ms.issue_key)).status, 'open');
   await own(`update public.clock set d = '${TODAY}'`);
   await j(4, 'Prepaid amortization true-up — 2026-11', '2026-11-30', 'draft', 'x');
   await due(); await tick();
-  assert.equal((await item(ms.issue_key)).status, 'resolved', 'drafted elsewhere: closed with no press');
+  assert.equal((await item(ms.issue_key)).status, 'open', 'October is still not posted');
+  assert.deepEqual((await item(ms.issue_key)).also, []);
+  assert.equal((await item(ms.issue_key)).why, 'SILO has no posting for it, so October may be off by $5,000.', 'and November is no longer said to be missing');
+  await own("update public.journal_adjustments set status = 'posted', posting_id = id where id = $1", [jid(3)]);
+  await due(); await tick();
+  assert.equal((await item(ms.issue_key)).status, 'resolved', 'settled elsewhere: closed with no press');
   assert.equal((await item(ms.issue_key)).resolved_how, 'itself');
 });
 
@@ -556,8 +655,8 @@ test('S2 a monthly entry is named without the month it was copied from', async (
   }
   await due(); await tick();
   const list = await items();
-  assert.equal(list.find((x) => x.issue_key === 'close.missing|store insurance|2026-11').headline, 'November has no Store insurance entry in SILO');
-  assert.equal(list.find((x) => x.issue_key === 'close.missing|rent accrual|2026-11').headline, 'November has no rent accrual entry in SILO');
+  assert.equal(list.find((x) => x.issue_key === 'close.entry|store insurance').headline, 'November has no Store insurance entry in SILO');
+  assert.equal(list.find((x) => x.issue_key === 'close.entry|rent accrual').headline, 'November has no rent accrual entry in SILO');
   await own('delete from public.journal_adjustment_lines where adjustment_id = any ($1)', [[70, 71, 72, 80, 81, 82].map(jid)]);
   await own('delete from public.journal_adjustments where id = any ($1)', [[70, 71, 72, 80, 81, 82].map(jid)]);
   await due(); await tick();
@@ -582,9 +681,10 @@ test('U  many late orders are one item, and bills without an invoice are one ite
   await own("insert into public.payment_requests (id, company_entity_id, vendor_name, amount_due, due_date, completed, workflow_status) values ($1, $3, 'Acme', 900, '2026-12-20', false, 'new'), ($2, $3, 'Zed', null, null, null, null)", [po(901), po(902), A]);
   await due(); await tick();
   const list = await items();
-  assert.equal(list.filter((x) => /past the arrival date/.test(x.headline)).length, 1);
-  assert.match(list.find((x) => /past the arrival date/.test(x.headline)).headline, /^40 open orders/);
-  assert.equal(list.find((x) => x.issue_key === 'money.bills_due').headline, '2 bills due soon or with no due date have no invoice attached');
+  const late = list.filter((x) => /late with no new date/.test(x.headline));
+  assert.equal(late.length, 1); assert.equal(late[0].headline, 'L-20 is 52 days late with no new date, and 39 more orders are late too');
+  assert.equal(late[0].steps[0].do, 'Get a new date for L-20');
+  assert.equal(list.find((x) => x.issue_key === 'money.bills_due').headline, "Acme's $900 bill due Dec 20 has no invoice, and 1 more bill has none");
   assert.equal(list[0].issue_key === 'purchasing.late_orders', false, 'a pattern with no dollars at stake does not lead');
 });
 
@@ -595,7 +695,7 @@ test('U2 one bill is one item, and its sentence follows the bill', async () => {
   await due(); await tick();
   const bills = (await items()).filter((x) => x.area_key === 'ap' && x.status === 'open');
   assert.equal(bills.length, 1);
-  assert.equal(bills[0].headline, '1 bill due soon has no invoice attached');
+  assert.equal(bills[0].headline, "Acme's $125 bill due Jan 1 has no invoice");
   assert.match(bills[0].also[0].headline, /^\$125 of bills fall due/);
   // The look wrote a sentence that quotes the bill, and they opened it.
   await own("update public.silo_findings set why = 'It is still in review.', looked_version = version, opened_version = version where id = $1", [bills[0].id]);
@@ -610,6 +710,9 @@ test('U2 one bill is one item, and its sentence follows the bill', async () => {
   assert.equal(now.version, bills[0].version, 'and a review they have open still stands');
   // A look that began before a change does not write its sentence after it.
   await own('update public.silo_findings set looked_version = version where id <> $1', [now.id]);
+  await asRunner();
+  assert.equal((await one('select public.silo_finding_claim() r')).r, null, 'under the smallest amount this company wants raised: not looked at');
+  await own(`update public.entities set meta = meta || '{"silo_minimum_usd": 50}' where id = $1`, [A]);
   await asRunner();
   const look = (await one('select public.silo_finding_claim() r')).r;
   assert.equal(look.id, now.id);
@@ -671,9 +774,211 @@ test('X  the bills story names the bills themselves, ones awaiting a decision fi
   await own("drop table public.kept_check");
 });
 
+// ── Each person's own desk (20261224060000) ─────────────────────────────
+const RULES = async (meta) => own("update public.entities set meta = (meta - 'silo_minimum_usd' - 'area_departments' - 'today_background_per_day' - 'today_background_per_person_day') || $2::jsonb where id = $1", [A, JSON.stringify(meta)]);
+const open = async (uid) => (await items(uid)).filter((x) => x.status === 'open');
+const myDesk = async (uid = U1) => { await as(uid); return (await one('select public.silo_today_desk() r')).r; };
+const say = async (uid, area, stance, origin = 'said') => { await as(uid); await one('select public.silo_today_prefer($1, $2, $3)', [area, stance, origin]); };
+/** One open item, as a check would have left it. */
+const put = (uid, key, area, stake, more = {}) => own(`insert into public.silo_findings (company_entity_id, user_id, issue_key, area_key, headline, stake_usd, lead_check, sources, steps, access_mark, base_stake)
+  values ($1, $2, $3, $4, $3, $5, $6, jsonb_build_object($6::text, jsonb_build_object('headline', $3::text, 'steps', '[]'::jsonb)), $7, public.silo_access_mark($1, $2), $5) returning id`,
+  [A, uid, key, area, stake, more.check || 'purchasing.late_orders', JSON.stringify(more.steps || [{ capability: 'create_silo_task', label: 'Do ' + key, record: { type: 'po', key: key } }])]).then((r) => r[0].id);
+
+test('Y1 two people with one role: each has their own order, and neither can read or change the other\'s', async () => {
+  await RULES({}); await own('delete from public.silo_findings');
+  await own("update public.profiles set active_company_id = $1, department = 'Finance' where id = any ($2)", [A, [U1, U2]]);
+  await as(U2); await one('select public.silo_delegate_grant_start(14)');
+  for (const u of [U1, U2]) { await put(u, 'late', 'purchasing', 5000); await put(u, 'gap', 'close', 1000); await put(u, 'spend', 'marketing', 9000); }
+  assert.deepEqual((await open(U1)).map((x) => x.issue_key), ['gap', 'spend', 'late'], 'finance starts with the books, whatever is bigger elsewhere');
+  await say(U1, 'marketing', 'first'); await say(U2, 'purchasing', 'first');
+  assert.deepEqual((await open(U1)).map((x) => x.issue_key), ['spend', 'gap', 'late']);
+  assert.deepEqual((await open(U2)).map((x) => x.issue_key), ['late', 'gap', 'spend']);
+  await as(U1);
+  assert.deepEqual((await all('select check_key from public.silo_today_watch_mutes')).map((r) => r.check_key), ['area.marketing']);
+  await all("delete from public.silo_today_watch_mutes where check_key = 'area.purchasing'");
+  assert.ok(await refused("insert into public.silo_today_watch_mutes (company_entity_id, created_by, check_key, until, stance) values ($1, $2, 'area.close', 'infinity', 'fewer')", [A, U2]));
+  assert.equal((await myDesk(U2)).areas.find((x) => x.area === 'purchasing').stance, 'first', 'still theirs');
+  // The latest one said comes first.
+  await say(U1, 'purchasing', 'first');
+  assert.deepEqual((await open(U1)).map((x) => x.issue_key), ['late', 'spend', 'gap']);
+  // Their other company has its own list.
+  await own('update public.profiles set active_company_id = $1 where id = $2', [B, U1]);
+  assert.equal((await myDesk(U1)).areas.filter((x) => x.stance).length, 0);
+  await say(U1, 'team', 'first');
+  await own('update public.profiles set active_company_id = $1 where id = $2', [A, U1]);
+  assert.deepEqual((await myDesk(U1)).areas.filter((x) => x.stance).map((x) => x.area).sort(), ['marketing', 'purchasing']);
+});
+
+test('Y2 a department starts the order, a company may say otherwise, and neither opens anything', async () => {
+  await own('delete from public.silo_today_watch_mutes');
+  await own("update public.profiles set department = 'marketing' where id = $1", [U2]);
+  await own('update public.silo_findings set access_mark = public.silo_access_mark(company_entity_id, user_id)');
+  assert.deepEqual((await open(U1)).map((x) => x.issue_key), ['gap', 'spend', 'late']);
+  assert.deepEqual((await open(U2)).map((x) => x.issue_key), ['spend', 'late', 'gap']);
+  await RULES({ area_departments: { purchasing: ['Finance'], close: [] } });
+  assert.deepEqual((await open(U1)).map((x) => x.issue_key), ['late', 'spend', 'gap']);
+  await RULES({});
+  // Outside the books: putting it first shows nothing, says so on the ring, and does not read it.
+  await own('insert into public.no_books values ($1)', [U2]);
+  await say(U2, 'close', 'first');
+  const d = (await myDesk(U2)).areas.find((x) => x.area === 'close');
+  assert.equal(d.open, false); assert.equal(d.stance, 'first', 'the choice stays');
+  assert.deepEqual((await open(U2)).map((x) => x.issue_key), ['spend', 'late']);
+  await due();
+  const ran = await tick();
+  assert.equal((await own("select outcome from public.silo_check_runs where user_id = $1 and check_key = 'close.not_posted'", [U2])).length, 1);
+  assert.match((await own("select error from public.silo_check_runs where user_id = $1 and check_key = 'close.not_posted'", [U2]))[0].error, /stopped/);
+  assert.match((await own("select outcome from public.silo_check_runs where user_id = $1 and check_key = 'close.not_posted'", [U1]))[0].outcome, /ok/);
+  assert.ok(ran);
+  await own('delete from public.no_books');
+  assert.equal((await myDesk(U2)).areas.find((x) => x.area === 'close').open, true);
+  await own('delete from public.silo_today_watch_mutes');
+});
+
+test('Y3 three lead, no more than two from one area, and the rest is all still there', async () => {
+  await own('delete from public.silo_findings');
+  for (const [k, a, n] of [['it-a', 'close', 9000], ['it-b', 'close', 8000], ['it-c', 'close', 7000], ['it-d', 'sales', 600], ['it-e', 'sales', 500]]) await put(U1, k, a, n);
+  await put(U1, 'small', 'close', 40); await put(U1, 'loose', 'close', 90000, { steps: [] });
+  await put(U1, 'vague', 'close', 90000, { steps: [{ capability: 'create_silo_task', label: 'Look into it' }] }); await put(U1, 'nomoney', 'sales', null);
+  let l = await open();
+  assert.deepEqual(l.filter((x) => x.place).map((x) => [x.issue_key, x.place]), [['it-a', 1], ['it-b', 2], ['it-d', 3]]);
+  assert.equal(l.length, 9, 'nothing is dropped');
+  assert.deepEqual(l.filter((x) => !x.clears).map((x) => x.issue_key).sort(), ['loose', 'small', 'vague']);
+  // One found to be over as the page opened: the next takes its place.
+  const gone = l.find((x) => x.place === 1).id;
+  await as(U1);
+  assert.deepEqual((await one('select public.silo_findings_list($1) r', [[gone]])).r.filter((x) => x.place).map((x) => x.issue_key), ['it-b', 'it-c', 'it-d']);
+  await RULES({ silo_minimum_usd: 700 });
+  assert.deepEqual((await open()).filter((x) => x.place).map((x) => x.issue_key), ['it-a', 'it-b', 'nomoney'], 'an item with no amount stands on its record and step');
+  await RULES({});
+  // Fewer: out of the lead, still counted, and back when it gets much worse.
+  await say(U1, 'close', 'fewer');
+  l = await open();
+  assert.deepEqual(l.filter((x) => x.place).map((x) => x.issue_key), ['it-d', 'it-e']); assert.equal(l.length, 9);
+  await own("update public.silo_findings set moved = 'worse' where issue_key = 'it-c'");
+  assert.deepEqual((await open()).filter((x) => x.place).map((x) => x.issue_key), ['it-c', 'it-d', 'it-e']);
+  await say(U1, 'close', null);
+});
+
+test('Y4 the same choice on three days earns one suggestion, which changes nothing by itself', async () => {
+  const days = (col, n) => own(`update public.silo_findings set ${col} = (select coalesce(array_agg((now() at time zone 'UTC')::date - g), '{}') from generate_series(0, $1::int - 1) g) where issue_key = 'it-a'`, [n]);
+  await days('acted_days', 2); assert.deepEqual((await myDesk()).suggest, []);
+  await days('acted_days', 3);
+  assert.deepEqual((await myDesk()).suggest, [{ area: 'close', stance: 'first', days: 3 }]);
+  assert.equal((await myDesk()).areas.find((x) => x.area === 'close').stance, null, 'only suggested');
+  await as(U1); await one("insert into public.silo_today_watch_mutes (company_entity_id, created_by, check_key, until) values ($1, $2, 'suggest.first.close', 'infinity')", [A, U1]);
+  assert.deepEqual((await myDesk()).suggest, [], 'not for me: it does not return');
+  await own('delete from public.silo_today_watch_mutes');
+  await say(U1, 'close', 'first', 'accepted');
+  const c = (await myDesk()).areas.find((x) => x.area === 'close');
+  assert.equal(c.origin, 'accepted'); assert.ok(c.since);
+  await say(U1, 'close', null);
+  assert.deepEqual((await myDesk()).suggest, [], 'taken back is not asked again'); assert.equal((await myDesk()).areas.find((x) => x.area === 'close').stance, null);
+  await own('delete from public.silo_today_watch_mutes'); await days('aside_days', 3);
+  assert.deepEqual((await myDesk()).suggest, [], 'both at once says nothing');
+  await days('acted_days', 0);
+  assert.deepEqual((await myDesk()).suggest, [{ area: 'close', stance: 'fewer', days: 3 }]);
+  // The days come from what they press.
+  const f = (await open()).find((x) => x.issue_key === 'it-d');
+  await as(U1); await one('select public.silo_finding_set_aside($1, $2, null)', [f.id, f.version]); await one('select public.silo_finding_bring_back($1)', [f.id]);
+  await one('select public.silo_finding_set_aside($1, $2, null)', [f.id, f.version]); await one('select public.silo_finding_bring_back($1)', [f.id]);
+  await one("select public.silo_finding_acted($1, 'create_silo_task', 'Done')", [f.id]);
+  const [row] = await own('select cardinality(aside_days) a, cardinality(acted_days) b from public.silo_findings where id = $1', [f.id]);
+  assert.deepEqual(row, { a: 1, b: 1 }, 'twice in a day is one day');
+  await own('delete from public.silo_today_watch_mutes');
+});
+
+test('Y5 a paused watch is paused in the background', async () => {
+  await own('delete from public.silo_findings'); await due(); await tick();
+  assert.ok((await open()).some((x) => /^stock\|/.test(x.issue_key)), 'there to begin with');
+  // What they paused is the page's own check; the background one answers for it.
+  await as(U1); await one("insert into public.silo_today_watch_mutes (company_entity_id, created_by, check_key, until) values ($1, $2, 'stock.runway', 'infinity')", [A, U1]);
+  assert.equal((await open()).some((x) => /^stock\|/.test(x.issue_key)), false, 'gone at once');
+  await due(); await asRunner();
+  const claimed = await all('select user_id, check_key from public.silo_check_claim(40)');
+  assert.equal(claimed.some((c) => c.user_id === U1 && c.check_key === 'purchasing.runs_out'), false);
+  assert.ok(claimed.some((c) => c.user_id === U2 && c.check_key === 'purchasing.runs_out'), 'someone else\'s runs');
+  // Paused before it was ever read, or after a read that failed: neither pending nor unread.
+  for (const was of ["outcome = null, ok_at = null, error = null", "outcome = 'error', error = 'x'", "access_mark = 'old'"]) {
+    await own("update public.silo_check_runs set token = null, outcome = 'ok', ok_at = now(), access_mark = public.silo_access_mark(company_entity_id, user_id) where user_id = $1", [U1]);
+    await own(`update public.silo_check_runs set ${was} where user_id = $1 and check_key = 'purchasing.runs_out'`, [U1]);
+    await asRunner(); await all('select * from public.silo_check_claim(40)'); await as(U1);
+    const st = (await one('select public.silo_findings_state() r')).r;
+    assert.deepEqual([st.reading, st.unread], [0, []], was);
+  }
+  await own("update public.silo_findings set looked_version = 0, look_tries = 0, look_token = null, looks_today = 0 where user_id = $1 and issue_key like 'stock|%'", [U1]);
+  await own("update public.silo_findings set looked_version = version where issue_key not like 'stock|%' or user_id = $1 and false or user_id = $2", [U1, U2]);
+  await asRunner(); assert.equal((await one('select public.silo_finding_claim() r')).r, null, 'and no look is spent on it');
+  await own('delete from public.silo_today_watch_mutes');
+  assert.ok((await open()).some((x) => /^stock\|/.test(x.issue_key)), 'watching again: back');
+});
+
+test('Y6 one person\'s looks do not come out of another\'s, one item takes four at most, and theirs come first', async () => {
+  await RULES({ today_background_per_person_day: 3, today_background_per_day: 5 }); await own("update public.profiles set department = 'logistics' where id = $1", [U2]); await own('delete from public.silo_findings');
+  for (let n = 0; n < 6; n += 1) { await put(U1, 'u1-' + n, 'sales', 90000 - n); await put(U2, 'u2-' + n, 'sales', 1000 - n); }
+  await put(U1, 'mine', 'close', 300);
+  const claim = async () => { await asRunner(); return (await one('select public.silo_finding_claim() r')).r; };
+  const got = [];
+  for (let c = await claim(); c; c = await claim()) got.push([c.user_id === U1 ? 1 : 2, (await own('select issue_key k from public.silo_findings where id = $1', [c.id]))[0].k]);
+  assert.deepEqual(got, [[1, 'mine'], [1, 'u1-0'], [1, 'u1-1'], [2, 'u2-0'], [2, 'u2-1']], 'theirs first, three each, five in all');
+  assert.equal((await myDesk(U1)).used, 3); assert.equal((await myDesk(U1)).per_day, 3); assert.equal((await myDesk(U2)).used, 2);
+  // An item whose records keep moving.
+  await RULES({ today_background_per_person_day: 100, today_background_per_day: 200 });
+  await own("delete from public.silo_findings where issue_key <> 'mine'");
+  await own('update public.silo_findings set looks_today = 0');
+  let looks = 0;
+  for (let n = 0; n < 6; n += 1) { await own('update public.silo_findings set version = version + 1, look_token = null, look_tries = 0'); if (await claim()) looks += 1; }
+  assert.equal(looks, 4);
+  await own("update public.silo_findings set look_at = look_at - interval '1 day', look_token = null, look_tries = 0"); assert.ok(await claim(), 'tomorrow is a new day');
+  await RULES({});
+});
+
+test('Y7 read again as it shows: still so, or settled, or not read, each said as it is', async () => {
+  await own("update public.profiles set department = 'Finance'");
+  await own('delete from public.silo_findings'); await own("update public.entity_memberships set role = 'admin'"); await due(); await tick();
+  const f = await item('purchasing.late_orders');
+  await as(U1);
+  assert.deepEqual(await still(f.id), [{ id: f.id, still: true, same: true }]);
+  assert.deepEqual(await still(f.id, U2), [], 'only their own');
+  await as(U2); assert.equal((await all('select * from public.silo_finding_queries($1)', [f.id])).length, 0);
+  // The latest order gets a new date, others are still late: another record speaks for it.
+  const first = f.steps[0].record.key;
+  const [was] = await own('select expected_arrival_date::text d from public.po_headers where po_name = $1', [first]);
+  await own('update public.po_headers set expected_arrival_date = $1 where po_name = $2', ['2027-02-01', first]);
+  assert.deepEqual(await still(f.id), [{ id: f.id, still: true, same: false }]);
+  await own('update public.po_headers set expected_arrival_date = $1 where po_name = $2', [was.d, first]);
+  await own('update public.po_headers set expected_arrival_date = $1 where expected_arrival_date < $2', ['2027-02-01', TODAY]);
+  assert.deepEqual((await still(f.id)).map((x) => x.still), [false]);
+  await own("update public.silo_check_runs set started_at = now() - interval '1 hour', next_at = now() + interval '1 hour'");
+  await as(U2); await one('select public.silo_findings_reread($1)', [[f.id]]);
+  const next = () => own("select count(*)::int n from public.silo_check_runs where next_at <= now()");
+  assert.equal((await next())[0].n, 0, 'not someone else\'s');
+  await as(U1); await one('select public.silo_findings_reread($1)', [[f.id]]);
+  assert.equal((await next())[0].n, 1);
+  await tick(); assert.equal((await item('purchasing.late_orders')).status, 'resolved', 'the background says so too');
+});
+
+test('Y8 the Billing tab: looks and cost by person and day, for this company\'s admins', async () => {
+  await RULES({ today_background_per_person_day: 15, today_background_per_day: 150 });
+  await own("update public.profiles set name = 'Ana' where id = $1", [U1]);
+  const id = await put(U1, 'cost', 'sales', 500);
+  await own("insert into public.ai_credit_reservations values ($1, $2, $3, 9000, 4000), ($1, $2, $3, 9000, 5000), ($1, $4, $3, 1, 1), ($1, $2, 'a chat', 7, 7)", [U1, A, id, B]);
+  await as(U1);
+  const u = (await one('select public.silo_background_usage() r')).r;
+  assert.equal(u.on, true); assert.equal(u.per_person, 15); assert.equal(u.per_company, 150); assert.equal(u.minimum, 250);
+  assert.deepEqual(u.rows.map((r) => [r.who, r.looks, r.charge_micros, r.cost_micros]), [['Ana', 2, 9000, null]]);
+  await one('select public.silo_today_minimum_set(400)');
+  assert.equal((await one('select public.silo_background_usage() r')).r.minimum, 400);
+  assert.ok(await refused('select public.silo_today_minimum_set(-1)'));
+  await own("update public.entity_memberships set role = 'member' where user_id = $1 and entity_id = $2", [U2, A]);
+  await as(U2);
+  assert.match(await refused('select public.silo_background_usage()'), /admin/); assert.match(await refused('select public.silo_today_minimum_set(1)'), /admin/);
+  await RULES({});
+});
+
 test('W  verify fragment reads OK', async () => {
   await asOwner();
-  for (const file of ['silo_findings.sql', 'silo_findings_stay_current.sql']) {
+  for (const file of ['silo_findings.sql', 'silo_findings_stay_current.sql', 'silo_personal_desk.sql']) {
   const v = (await sqlFile('verify_v2_schema.d/' + file)).replace(/^\s*--.*$/gm, '').trim().replace(/;$/, '');
   for (const r of await all(v)) assert.match(JSON.stringify(r), /OK/, JSON.stringify(r));
   }

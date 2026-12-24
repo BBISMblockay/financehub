@@ -5,8 +5,9 @@
  * receipt. It knows no topic: what a finding is about is in its data.
  *
  *   SiloFindings.create(o) -> { el, update(data), busy() }
- *   data = { state, list, rest: [{ key, area, headline, open }], resume, ran, suggest, pending }
- *   o    = { db, say, area(key), draw(rows), record(rec), card(rec), openRecord(host, rec), control(), decline(key),
+ *   data = { state, list, rest: [{ key, area, headline, open }], resume, ran, suggest, prefs, pending }
+ *          a finding's place (1 to 3) and clears are the database's: what leads, and what may
+ *   o    = { db, say, short(key), prefer(area, stance), draw(rows), record(rec), card(rec), openRecord(host, rec), control(), decline(key),
  *            review(host, rec, action, opts), mail: { prepare, send, draft }, journal(), work(), keepGoing(), reload() }
  */
 (function () {
@@ -54,8 +55,8 @@
   /* What kind of step it is, in the words of its press. One table for every
    * finding; a step not named here is reviewed on its record. */
   var PRESS = {
-    send_po_email: 'Review email…', create_silo_task: 'Review task…', set_po_arrival: 'Review new date…', set_bill_due_date: 'Review new date…',
-    post_journal: 'Review entry…', draft_journal: 'Review entry…', approve_payment_request: 'Review bill…', note_payment_request: 'Add a note…',
+    send_po_email: 'Review email', create_silo_task: 'Review task', set_po_arrival: 'Review new date', set_bill_due_date: 'Review new date',
+    post_journal: 'Review entry', draft_journal: 'Review entry', approve_payment_request: 'Review bill', note_payment_request: 'Add a note',
   };
 
   /* --------------------------------------------------------------- pictures */
@@ -139,6 +140,7 @@
 
   /** What happened to it, in the fewest words. */
   function movedWord(f) {
+    if (f.changing) return ['Changed, SILO is reading it again', ''];
     var since = f.moved_from ? ' since ' + moment(f.moved_from) : '';
     switch (f.moved) {
       case 'worse': return ['Worse' + since, 'neg'];
@@ -153,20 +155,29 @@
   function create(o) {
     var root = el('div', 'sf');
     var data = { state: {}, list: [], rest: [], pending: 0 };
-    var openId = undefined;       // undefined: the first one opens itself
+    var openId = null;            // whose details are showing
     var picked = {};              // finding id -> step index
-    var menu = null;              // the finding whose "Not now" is open
+    var menu = null;              // the finding whose "More" is open
     var review = null;            // { id, version, kind, sent }
     var waiting = false;          // something arrived while a review was open
     var done = {};               // done here, though the server was not told: id -> what it was at
-    var opened = {}, all = {};
+    var opened = {}, all = false, shown = {};      // shown: which quiet rows are unfolded
 
     function byId(id) { return data.list.filter(function (f) { return f.id === id; })[0] || null; }
     function stepsOf(f) { return list(f.steps).filter(function (s) { return s && s.capability; }); }
-    function stepOf(f) {
-      var s = stepsOf(f);
-      if (picked[f.id] !== undefined && s[picked[f.id]]) return s[picked[f.id]];
-      return s.filter(function (x) { return x.recommended; })[0] || s[0] || null;
+    function bestOf(f) { var s = stepsOf(f); return s.filter(function (x) { return x.recommended; })[0] || s[0] || null; }
+    function stepOf(f) { return stepsOf(f)[picked[f.id]] || bestOf(f); }
+    /** What to do, then what is so. With no step there is only what is so. */
+    function wordsOf(f) {
+      var s = bestOf(f), fields = (s && s.fields) || {};
+      var act = s ? text(s.do) || (s.capability === 'create_silo_task' && text(fields.title)) || text(s.label) : '';
+      return act && act !== f.headline ? { title: act, fact: f.headline } : { title: f.headline, fact: text(f.why) };
+    }
+    /** They have seen this version: it is not new to them any more. */
+    function seen(f) {
+      if (opened[f.id + '|' + f.version]) return;
+      opened[f.id + '|' + f.version] = true;
+      rpc('silo_finding_opened', { p_id: f.id }).catch(function () { /* it stays marked new */ });
     }
 
     async function rpc(name, args) {
@@ -187,7 +198,7 @@
     /** It went through: SILO follows it from here and reads the record again. */
     async function acted(f, step, receipt, who) {
       closeReview();
-      openId = undefined;
+      openId = null;
       try {
         await rpc('silo_finding_acted', { p_id: f.id, p_capability: step.capability, p_receipt: receipt, p_waiting_on: who || step.waiting_on || null, p_check_at: checkAt(step) });
         o.say(receipt + '. SILO is following it up.', 'pos', 5000);
@@ -220,7 +231,7 @@
     function leave(id) {
       closeReview();
       paint();
-      var b = root.querySelector('[data-finding="' + id + '"] [data-review]') || root.querySelector('[data-finding="' + id + '"] .sf-row');
+      var b = root.querySelector('[data-finding="' + id + '"] [data-review]') || root.querySelector('[data-finding="' + id + '"] [data-open]');
       if (b) b.focus({ preventScroll: true });
       if (waiting) { waiting = false; o.reload(); }
     }
@@ -229,6 +240,7 @@
     async function openReview(f, step) {
       var host = el('div', 'sf-review');
       review = { id: f.id, version: f.version, host: host };
+      menu = null; seen(f);
       paint();
       host.append(el('p', 'sf-quiet', 'Opening…'));
       var mine = review;
@@ -364,25 +376,23 @@
 
     /* ------------------------------------------------------------- the rows */
 
-    function row(o1) {
+    function row(title, note, stake) {
       var b = el('button', 'sf-row');
-      b.type = 'button';
-      b.append(el('span', 'sf-area', o1.area));
-      var head = el('span', 'sf-head', o1.headline);
-      if (o1.word || o1.why) {
-        var small = el('small');
-        if (o1.word) small.append(el('em', o1.word[1] ? 'sf-' + o1.word[1] : null, o1.word[0]));
-        if (o1.why) small.append((o1.word ? ' · ' : '') + o1.why);
-        head.append(small);
-      }
-      b.append(head);
-      var stake = el('span', 'sf-stake');
-      if (o1.stake) stake.append(el('b', 'bcn-num', o1.stake));
-      if (o1.label) stake.append(el('small', null, o1.label));
-      b.append(stake);
+      b.type = 'button'; b.dataset.open = '';
+      var head = el('span', 'sf-head', title), small = el('small');
+      small.append.apply(small, note);
+      head.append(small);
+      b.append(head, el('span', 'sf-stake bcn-num', stake || ''));
       var chev = el('span', 'sf-chev', '›'); chev.setAttribute('aria-hidden', 'true');
       b.append(chev);
       return b;
+    }
+    /** "Purchasing · Worse since Mon · …" */
+    function noteOf(f, fact) {
+      var word = movedWord(f), out = [o.short(f.area_key)];
+      if (word) out.push(' · ', el('em', word[1] ? 'sf-' + word[1] : null, word[0]));
+      if (fact) out.push(' · ' + fact);
+      return out;
     }
     function stakeOf(f) {
       var src = f.source || {}, usd = f.stake_usd === null || f.stake_usd === undefined ? null : Number(f.stake_usd);
@@ -394,33 +404,48 @@
       return { stake: '', label: label };
     }
 
-    function finding(f) {
-      var item = el('article', 'sf-item');
-      item.dataset.finding = f.id;
+    function toggle(f) {
       var on = openId === f.id;
-      var s = stakeOf(f);
-      var top = row({ area: o.area(f.area_key), headline: f.headline, why: f.why, word: movedWord(f), stake: s.stake, label: s.label });
-      top.setAttribute('aria-expanded', String(on));
-      top.addEventListener('click', function () {
-        openId = on ? null : f.id; menu = null; closeReview();
-        paint();
-        var again = root.querySelector('[data-finding="' + f.id + '"] .sf-row');
-        if (again) again.focus({ preventScroll: true });
-      });
+      openId = on ? null : f.id; menu = null; closeReview();
+      if (!on) seen(f);
+      paint();
+      var again = root.querySelector('[data-finding="' + f.id + '"] [data-open]');
+      if (again) again.focus({ preventScroll: true });
+    }
+    function under(f) { return review && review.id === f.id ? [review.host] : [presses(f), menu === f.id ? moreMenu(f) : null]; }
+    /** The one that matters most: what to do, what is so, one press. */
+    function leadCard(f) {
+      var item = el('article', 'sf-card sf-item sf-lead'), w = wordsOf(f), s = stakeOf(f), word = movedWord(f);
+      item.dataset.finding = f.id;
+      var meta = el('p', 'sf-meta'); meta.append(el('b', null, o.short(f.area_key)));
+      if (word) meta.append(el('em', word[1] ? 'sf-' + word[1] : null, word[0]));
+      var fact = el('p', 'sf-impact', w.fact ? w.fact.replace(/[.\s]+$/, '') + '. ' : '');
+      if (s.stake) fact.append(el('b', 'bcn-num', s.stake), ' ');
+      if (s.label) fact.append(s.label + '.');
+      item.append(meta, el('h3', null, w.title), fact);
+      if (openId === f.id) item.append(body(f));
+      item.append.apply(item, under(f).filter(Boolean));
+      return item;
+    }
+    function finding(f) {
+      var item = el('article', 'sf-item'), on = openId === f.id || (review && review.id === f.id), w = wordsOf(f), s = stakeOf(f);
+      item.dataset.finding = f.id;
+      var top = row(w.title, noteOf(f, w.fact), s.stake);
+      top.setAttribute('aria-expanded', String(!!on));
+      top.addEventListener('click', function () { toggle(f); });
       item.append(top);
       if (!on) return item;
       item.classList.add('sf-open');
-      item.append(body(f));
-      if (!opened[f.id + '|' + f.version]) {
-        opened[f.id + '|' + f.version] = true;
-        rpc('silo_finding_opened', { p_id: f.id }).catch(function () { /* it stays marked new */ });
-      }
+      var box = el('div', 'sf-in');
+      box.append(body(f)); box.append.apply(box, under(f).filter(Boolean));
+      item.append(box);
       return item;
     }
 
     function body(f) {
       var src = f.source || {};
       var box = el('div', 'sf-body');
+      if (f.why && wordsOf(f).fact !== f.why) box.append(el('p', 'sf-wide sf-why', f.why));
       var left = el('div'), right = el('div');
       var pic = src.picture && DRAW[src.picture.kind] ? DRAW[src.picture.kind](src.picture) : list(src.rows).length ? o.draw(src.rows) : null;
       var photo = list(f.records).map(o.record).filter(function (c) { return c && c.image; })[0];
@@ -446,8 +471,7 @@
       right.append(el('p', 'sf-quiet', (read.length ? 'Checked ' + read.slice(0, 5).map(function (e) { return e.label; }).join(', ') + ' · ' : '') + 'Read ' + (asOf ? moment(asOf) : 'not known')));
       if (right.childElementCount) box.append(right);
 
-      if (review && review.id === f.id) { review.host.classList.add('sf-wide'); box.append(review.host); return box; }
-
+      if (review && review.id === f.id) return box;
       var steps = stepsOf(f), step = stepOf(f);
       if (steps.length) {
         var opts = el('div', 'sf-wide sf-opts');
@@ -470,51 +494,62 @@
         });
         box.append(opts);
       }
-      var acts = el('div', 'sf-wide sf-acts');
+      return box;
+    }
+    function presses(f) {
+      var src = f.source || {}, step = stepOf(f), acts = el('div', 'sf-acts');
       var rec = !step && list(f.records).filter(function (r) { return o.reviewable(r); })[0];
-      if (step) {
-        var go = button(PRESS[step.capability] || 'Review…', 'bcn-btn--primary', function () { void openReview(f, step); });
+      if (f.changing) {
+        // Its step is about what it said before.
+        var held = button('Reading again…', '', function () {}); held.disabled = true; acts.append(held);
+      } else if (step) {
+        var go = button(PRESS[step.capability] || 'Review', 'bcn-btn--primary', function () { void openReview(f, step); });
         go.dataset.review = step.capability;
         acts.append(go);
       } else if (rec) {
         var see = button(o.reviewWords(rec), 'bcn-btn--primary', function () { f.reviewRecord = rec; void openReview(f, null); });
         see.dataset.review = 'record';
         acts.append(see);
-      } else if (src.open_href && o.hrefOk(src.open_href)) {
-        var a = el('a', 'bcn-btn bcn-btn--primary', 'Open ' + o.pageName(src.open_href));
-        a.href = src.open_href; a.target = '_blank'; a.rel = 'noopener';
-        acts.append(a);
+      } else if (src.open_href && o.hrefOk(src.open_href)) acts.append(pageLink(src, 'bcn-btn bcn-btn--primary'));
+      if (f.place === 1) {
+        var det = button(openId === f.id ? 'Hide details' : 'Details', '', function () { toggle(f); });
+        det.dataset.open = ''; det.setAttribute('aria-expanded', String(openId === f.id));
+        acts.append(det);
       }
-      var give = steps.filter(function (s) { return s.capability === 'create_silo_task'; })[0];
-      if (give && give !== step) acts.append(button('Give to…', 'bcn-btn--ghost', function () { picked[f.id] = steps.indexOf(give); void openReview(f, give); }));
-      var not = button('Not now', 'bcn-btn--ghost', function () {
+      var more = button('More', 'bcn-btn--ghost sf-more-press', function () {
         menu = menu === f.id ? null : f.id; paint();
-        var again = root.querySelector('[data-finding="' + f.id + '"] [data-not-now]'); if (again) again.focus({ preventScroll: true });
+        var again = root.querySelector('[data-finding="' + f.id + '"] [data-more]'); if (again) again.focus({ preventScroll: true });
       });
-      not.dataset.notNow = ''; not.setAttribute('aria-expanded', String(menu === f.id));
-      acts.append(not);
-      if ((step || rec) && src.open_href && o.hrefOk(src.open_href)) {
-        var open = el('a', 'bcn-btn bcn-btn--ghost', 'Open ' + o.pageName(src.open_href));
-        open.href = src.open_href; open.target = '_blank'; open.rel = 'noopener';
-        acts.append(open);
+      more.dataset.more = ''; more.setAttribute('aria-expanded', String(menu === f.id));
+      acts.append(more);
+      return acts;
+    }
+    function pageLink(src, cls) {
+      var a = el('a', cls, 'Open ' + o.pageName(src.open_href));
+      a.href = src.open_href; a.target = '_blank'; a.rel = 'noopener';
+      return a;
+    }
+    /* What to see first is theirs to say, here, about the thing in front of
+     * them. Nothing is learned from a press they did not make. */
+    function moreMenu(f) {
+      var m = el('div', 'sf-menu'), src = f.source || {}, p = data.prefs, name = o.short(f.area_key).toLowerCase();
+      var say = function (label, fn) { var b = el('button', null, label); b.type = 'button'; b.addEventListener('click', function () { b.disabled = true; void fn(); }); m.append(b); };
+      if (p) {
+        var mine = list(p.areas).filter(function (a) { return a.area === f.area_key; })[0] || {};
+        var choose = function (stance) { return async function () { menu = null; try { await o.prefer(f.area_key, stance); } catch (e) { o.say(e.message, 'neg', 6000); paint(); } }; };
+        if (mine.tier !== 1) say('Put ' + name + ' first', choose('first'));
+        if (mine.stance !== 'fewer') say('Show fewer ' + name + ' items', choose('fewer'));
       }
-      box.append(acts);
-      if (menu === f.id) {
-        var m = el('div', 'sf-wide sf-menu');
-        var toMonday = (8 - new Date().getDay()) % 7 || 7;
-        [['Tomorrow', morning(1)], toMonday > 1 ? ['Monday', morning(toMonday)] : null, ['Only if it gets worse', null]].filter(Boolean).forEach(function (c) {
-          var b = button(c[0], '', async function () {
-            b.disabled = true;
-            try { await rpc('silo_finding_set_aside', { p_id: f.id, p_version: f.version, p_until: c[1] ? c[1].toISOString() : null }); }
-            catch (e) { o.say(e.message, 'neg', 6000); o.reload(); return; }
-            f.status = 'snoozed'; f.snooze_until = c[1] ? c[1].toISOString() : null; openId = undefined; menu = null;
-            paint(); o.reload();
-          });
-          m.append(b);
+      [['Not now, back tomorrow', morning(1)], ['Not now, only if it gets worse', null]].forEach(function (c) {
+        say(c[0], async function () {
+          try { await rpc('silo_finding_set_aside', { p_id: f.id, p_version: f.version, p_until: c[1] ? c[1].toISOString() : null }); }
+          catch (e) { menu = null; o.say(e.message, 'neg', 6000); o.reload(); return; }
+          f.status = 'snoozed'; f.snooze_until = c[1] ? c[1].toISOString() : null; openId = menu = null;
+          paint(); o.reload();
         });
-        box.append(m);
-      }
-      return box;
+      });
+      if (stepOf(f) && src.open_href && o.hrefOk(src.open_href)) m.append(pageLink(src, ''));
+      return m;
     }
 
     function changeWords(c) { return text(c.label) + ' ' + text(c.now) + (text(c.was) ? ', was ' + text(c.was) : ''); }
@@ -530,20 +565,19 @@
     function back(f, label) {
       return button(label, 'bcn-btn--ghost', async function (ev) {
         ev.currentTarget.disabled = true;
-        try { await rpc('silo_finding_bring_back', { p_id: f.id }); delete done[f.id]; f.status = 'open'; openId = f.id; paint(); }
+        try { await rpc('silo_finding_bring_back', { p_id: f.id }); delete done[f.id]; f.status = 'open'; all = true; openId = f.id; paint(); }
         catch (e) { o.say(e.message, 'neg', 6000); }
         o.reload();
       });
     }
-    function section(key, title, rows) {
+    /** Quiet work: one line and how many, unfolded where it stands. */
+    function fold(key, title, rows) {
       if (!rows.length) return null;
-      var s = el('section', 'sf-sec'); s.dataset.section = key;
-      var h = el('h2', null, title); h.append(el('i', 'bcn-num', rows.length));
-      var card = el('div', 'sf-card'), most = key === 'need' ? 7 : 4;
-      s.append(h, card);
-      rows.slice(0, all[key] ? rows.length : most).forEach(function (r) { card.append(r); });
-      if (rows.length > most && !all[key]) card.append(button((rows.length - most) + ' more', 'sf-all', function () { all[key] = true; paint(); }));
-      return s;
+      var d = el('details'); d.dataset.section = key; d.open = !!shown[key];
+      var h = el('summary', null, title + ' '); h.append(el('i', 'bcn-num', rows.length));
+      d.addEventListener('toggle', function () { shown[key] = d.open; });
+      d.append(h); rows.forEach(function (r) { d.append(r); });
+      return d;
     }
 
     function paint() {
@@ -554,64 +588,86 @@
       draw();
       if (!held || root.contains(document.activeElement)) return;
       var again = Array.prototype.filter.call(root.querySelectorAll(sel + tag), function (n) { return n.textContent === word; })[0]
-        || (sel && root.querySelector(sel + '.sf-row')) || root.querySelector('h2');
+        || (sel && root.querySelector(sel + '[data-open]')) || root.querySelector('h2');
       if (again) again.focus({ preventScroll: true });
+    }
+    /** A check the page runs itself, or a run that did not finish. */
+    function plainRow(r) {
+      var b = row(r.headline, [r.area + (r.label ? ' · ' + r.label : '')], '');
+      b.dataset.beaconQueueCheck = r.key;
+      b.addEventListener('click', r.open);
+      var item = el('article', 'sf-item'); item.append(b);
+      return item;
     }
     function draw() {
       var st = data.state || {};
       var need = data.list.filter(function (f) { return f.status === 'open'; });
-      if (openId === undefined || (openId && !need.some(function (f) { return f.id === openId; }) && !review)) openId = need[0] ? need[0].id : undefined;
-      var rows = need.map(finding).concat(data.rest.map(function (r) {
-        var b = row({ area: r.area, headline: r.headline, label: r.label });
-        b.dataset.beaconQueueCheck = r.key;
-        b.addEventListener('click', r.open);
-        var item = el('article', 'sf-item'); item.append(b);
-        return item;
-      }));
-      var out = [];
-      var n = section('need', 'Needs you', rows);
-      if (!n) {
-        n = el('section', 'sf-sec'); n.dataset.section = 'need';
+      var top = need.filter(function (f) { return f.place; }).sort(function (a, b) { return a.place - b.place; });
+      var after = need.filter(function (f) { return !f.place && f.clears !== false; });
+      // What has no step, or is too small to raise, is said once and counted.
+      var small = need.filter(function (f) { return f.clears === false; });
+      // While the background is off the page's own checks are all there is.
+      var own = data.rest.filter(function (r) { return r.first || !st.live; }), also = data.rest.filter(function (r) { return !r.first && st.live; });
+      if (openId && !need.some(function (f) { return f.id === openId; }) && !review) openId = null;
+      var out = [], n = el('section', 'sf-sec'), h = el('h2', null, 'Needs you');
+      n.dataset.section = 'need'; h.id = 'tc-beacon-attention'; h.tabIndex = -1;
+      if (st.live && st.checked_at) h.append(el('small', null, 'Checked ' + moment(st.checked_at)));
+      n.append(h);
+      var rows = top.slice(1).map(finding).concat(own.map(plainRow));
+      if (top.length) n.append(leadCard(top[0]));
+      else if (!rows.length) {
         var reading = Number(st.reading) > 0 || data.pending;
-        n.append(el('h2', null, 'Needs you'));
-        var none = el('div', 'sf-card sf-none', reading ? 'SILO is checking your business…' : list(st.unread).length ? 'Nothing else needs you.' : 'Nothing needs you.');
-        n.append(none);
-      } else if (Number(st.reading) > 0) n.append(el('p', 'sf-quiet', 'SILO is still checking the rest.'));
-      n.querySelector('h2').id = 'tc-beacon-attention'; n.querySelector('h2').tabIndex = -1;
+        n.append(el('div', 'sf-card sf-none', reading ? 'SILO is checking your business…' : list(st.unread).length || after.length ? 'Nothing else needs you.' : 'Nothing needs you.'));
+      }
+      if (rows.length || after.length) {
+        var card = el('div', 'sf-card sf-rest');
+        rows.concat(all ? after.map(finding) : []).forEach(function (r) { card.append(r); });
+        if (after.length) {
+          var b = el('button', 'sf-all', all ? 'Show the top three' : after.length + ' more'); b.type = 'button';
+          b.setAttribute('aria-expanded', String(all));
+          b.addEventListener('click', function () { all = !all; if (!all && after.some(function (f) { return f.id === openId; })) openId = null; paint(); var a = root.querySelector('.sf-all'); if (a) a.focus({ preventScroll: true }); });
+          card.append(b);
+        }
+        n.append(card);
+      }
+      if (Number(st.reading) > 0 && (top.length || rows.length)) n.append(el('p', 'sf-quiet', 'SILO is still checking the rest.'));
       if (list(st.unread).length) n.append(el('p', 'sf-problem', 'Could not be checked: ' + list(st.unread).slice(0, 4).join(', ') + (st.unread.length > 4 ? ' and ' + (st.unread.length - 4) + ' more' : '')));
       if (data.failed) n.append(el('p', 'sf-problem', 'What SILO found could not be read just now.'));
-      if (st.live && st.checked_at) n.querySelector('h2').append(el('small', null, 'Checked ' + moment(st.checked_at)));
       out.push(n);
-      out.push(section('resume', 'Pick up where you left off', list(data.resume).map(function (x) { return quiet('dot', x.title, x.note, button('Open', 'bcn-btn--ghost', x.open)); })));
-      out.push(section('follow', 'SILO is following up', data.list.filter(function (f) { return f.status === 'waiting'; }).map(function (f) {
-        var a = f.acted || {}, c = list(f.read_back && f.read_back.changed);
-        return quiet('dot', f.headline, [text(a.receipt), f.waiting_on && f.waiting_on !== 'you' ? 'Waiting on ' + f.waiting_on : '',
-          c.length ? 'Now ' + c.map(changeWords).join(', ') : f.read_back ? 'Checked again ' + moment(f.read_back.at) + ', no change yet' : 'SILO is reading it again',
-          f.check_at ? 'Back here ' + ahead(f.check_at) + ' if it is not settled' : ''].filter(Boolean).join(' · '), back(f, 'Bring back'));
-      })));
-      out.push(section('aside', 'Not now', data.list.filter(function (f) { return f.status === 'snoozed'; }).map(function (f) {
-        return quiet('off', f.headline, f.snooze_until ? 'Back ' + ahead(f.snooze_until) + ' ' + clock(when(f.snooze_until)) + ', sooner if it gets worse' : 'Back only if it gets worse', back(f, 'Bring back'));
-      })));
-      out.push(section('done', 'Done since yesterday', data.list.filter(function (f) { return f.status === 'resolved'; }).map(function (f) {
-        var a = f.acted || {};
-        return quiet('tick', f.done_headline || f.headline, (f.resolved_how !== 'acted' ? 'Settled without you, ' : a.receipt ? a.receipt + ' · settled ' : 'Settled ') + moment(f.resolved_at));
-      }).concat(list(data.ran).map(function (x) { return quiet('tick', x.title, 'Ran by itself, ' + moment(x.at), button('Open', 'bcn-btn--ghost', x.open)); }))));
-      out.push(section('suggest', 'Suggested', list(data.suggest).map(function (x) {
-        var acts = el('div', 'sf-acts');
-        acts.append(button('Review', '', function () { o.control(); }), button('Not for me', 'bcn-btn--ghost', function (ev) {
-          ev.currentTarget.disabled = true;
-          o.decline(x.key).catch(function (e) { o.say(e.message, 'neg', 6000); });
-        }));
-        return quiet('off', x.title, x.why, acts);
-      })));
       var ends = when(st.expires_at);
       if (!st.live || (ends && ends - Date.now() < 2 * DAY)) {
         var k = el('section', 'sf-sec'), c = el('div', 'sf-card');
         c.append(quiet('off', st.live ? 'SILO stops checking ' + ahead(ends) : 'SILO is not checking while you are away', '', button(st.live ? 'Keep going' : 'Turn on', '', function (ev) { ev.currentTarget.disabled = true; o.keepGoing(); })));
         k.dataset.section = 'grant'; k.append(c);
-        if (st.live) out.push(k); else out.splice(1, 0, k);
+        out.push(k);
       }
-      root.replaceChildren.apply(root, out.filter(Boolean));
+      var folds = [
+        fold('resume', 'Pick up where you left off', list(data.resume).map(function (x) { return quiet('dot', x.title, x.note, button('Open', 'bcn-btn--ghost', x.open)); })),
+        fold('follow', 'SILO is following up', data.list.filter(function (f) { return f.status === 'waiting'; }).map(function (f) {
+          var a = f.acted || {}, c = list(f.read_back && f.read_back.changed);
+          return quiet('dot', f.headline, [text(a.receipt), f.waiting_on && f.waiting_on !== 'you' ? 'Waiting on ' + f.waiting_on : '',
+            c.length ? 'Now ' + c.map(changeWords).join(', ') : f.read_back ? 'Checked again ' + moment(f.read_back.at) + ', no change yet' : 'SILO is reading it again',
+            f.check_at ? 'Back here ' + ahead(f.check_at) + ' if it is not settled' : ''].filter(Boolean).join(' · '), back(f, 'Bring back'));
+        })),
+        fold('aside', 'Not now', data.list.filter(function (f) { return f.status === 'snoozed'; }).map(function (f) {
+          return quiet('off', f.headline, f.snooze_until ? 'Back ' + ahead(f.snooze_until) + ' ' + clock(when(f.snooze_until)) + ', sooner if it gets worse' : 'Back only if it gets worse', back(f, 'Bring back'));
+        })),
+        fold('also', 'Also noticed', small.map(finding).concat(also.map(plainRow))),
+        fold('done', 'Done since yesterday', data.list.filter(function (f) { return f.status === 'resolved'; }).map(function (f) {
+          var a = f.acted || {};
+          return quiet('tick', f.done_headline || f.headline, (f.resolved_how !== 'acted' ? 'Settled without you, ' : a.receipt ? a.receipt + ' · settled ' : 'Settled ') + moment(f.resolved_at));
+        }).concat(list(data.ran).map(function (x) { return quiet('tick', x.title, 'Ran by itself, ' + moment(x.at), button('Open', 'bcn-btn--ghost', x.open)); }))),
+        fold('suggest', 'Suggested', list(data.suggest).map(function (x) {
+          var acts = el('div', 'sf-acts');
+          acts.append(button('Review', '', function () { o.control(); }), button('Not for me', 'bcn-btn--ghost', function (ev) {
+            ev.currentTarget.disabled = true;
+            o.decline(x.key).catch(function (e) { o.say(e.message, 'neg', 6000); });
+          }));
+          return quiet('off', x.title, x.why, acts);
+        })),
+      ].filter(Boolean);
+      if (folds.length) { var q = el('div', 'sf-card sf-folds'); q.append.apply(q, folds); out.push(q); }
+      root.replaceChildren.apply(root, out);
     }
 
     return {
@@ -625,6 +681,14 @@
         paint();
       },
       busy: function () { return !!review; },
+      /** From the ring: this one, open, wherever it was folded. */
+      show: function (id) {
+        var f = byId(id); if (!f || review) return;
+        if (!f.place) { if (f.clears === false) shown.also = true; else all = true; }
+        openId = id; seen(f); paint();
+        var it = root.querySelector('[data-finding="' + id + '"]');
+        if (it) { it.scrollIntoView({ block: 'nearest' }); it.querySelector('[data-open]').focus({ preventScroll: true }); }
+      },
     };
   }
 

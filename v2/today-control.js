@@ -1,11 +1,11 @@
 /* The ring as SILO's control center on the canvas
  * (/v2/today.html?canvas=beacon). Two parts of one dialog:
  *   Business              the ring itself: what is watched, what broke
- *   My responsibilities   this person's own: working while away, what recurs,
- *                         what SILO suggests, what they told it not to bring
+ *   My responsibilities   this person's own: what comes first and who said so,
+ *                         what SILO suggests, what recurs, working while away
  * It stores nothing of its own. Every line is a row some part of SILO already
- * keeps and enforces (grants, build and review schedules, report emails,
- * routines, watch mutes) and every press goes through that row's own path.
+ * keeps and enforces (choices about areas, grants, build and review schedules,
+ * report emails, routines, watch mutes) and every press goes through that row's own path.
  * Nothing starts without a press on the exact thing that will run.
  */
 (function () {
@@ -65,9 +65,17 @@
     map.button.title = 'What SILO watches and does';
     map.dialog.classList.add('tc-control');
     if (map.help) map.help.remove();
+    var head = map.dialog.querySelector('.tc-map-head'), shut = head.querySelector('[data-canvas-map-close]');
+    shut.className = 'tc-control-close'; shut.setAttribute('aria-label', 'Close');
+    shut.innerHTML = '<svg width="20" height="20" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6 6 18"/></svg>';
     var tabs = el('div', 'bcn-tabs tc-control-tabs'); tabs.setAttribute('role', 'tablist');
     var business = el('section'), mine = el('section', 'tc-control-mine');
-    business.append(map.modes, map.ring);
+    // The home's own ring turns and names every reading; here it is small and still.
+    map.modes.hidden = true; map.ring.remove();
+    var ring = el('div', 'tr-compact'), focus = null;
+    ring.setAttribute('role', 'group'); ring.setAttribute('aria-label', 'The business, in order');
+    business.append(map.modes, ring);
+    if (window.ResizeObserver) new ResizeObserver(drawRing).observe(ring);
     var parts = [['business', 'Business', business], ['mine', 'My responsibilities', mine]].map(function (p) {
       p[2].id = 'tc-control-' + p[0]; p[2].setAttribute('role', 'tabpanel');
       var b = el('button', 'bcn-tab', p[1]); b.type = 'button'; b.id = p[2].id + '-tab';
@@ -89,11 +97,18 @@
         p.tab.classList.toggle('bcn-tab--active', on);
         p.panel.hidden = !on;
       });
-      if (key === 'mine') void drawMine(); else h.drawRing();
+      if (key === 'mine') void drawMine(); else drawRing();
+    }
+    function drawRing() {
+      if (business.hidden || !map.dialog.open) return;
+      var b = h.business();
+      if (!b.areas.some(function (a) { return a.key === focus; })) focus = null;
+      window.SiloTodayRing.compact(ring, { areas: b.areas, hands: b.hands, focus: focus || b.first, pick: function (k) { focus = k; drawRing(); } });
     }
     var trouble = el('p', 'tc-control-trouble'); trouble.setAttribute('role', 'status');
     business.prepend(trouble);
-    map.dialog.append(tabs, business, mine);
+    head.insertBefore(tabs, shut);
+    map.dialog.append(business, mine);
 
     // Saved work is a library of its own: reports and boards, nothing running.
     lib.title.textContent = 'Library';
@@ -135,13 +150,16 @@
       var g = h.grant();
       map.bg.className = 'bcn-btn';
       var held = mine.contains(document.activeElement) && document.activeElement.textContent;
-      var bg = map.bg;
+      var bg = map.bg, desk = h.desk();
       var part = g && !h.checking();
-      var out = [group('While you are away', [line({ title: part ? 'SILO is not checking the business' : g ? 'SILO is working' : 'SILO is not working',
-        note: g ? (part ? 'Orders and tasks only, until ' : 'Until ') + h.day(g.expires_at) + ' · sees only what you can see' : 'Off', error: h.refused(),
+      var away = [group('While you are away', [line({ title: part ? 'SILO is not checking the business' : g ? 'SILO is working' : 'SILO is not working',
+        note: g ? (part ? 'Orders and tasks only, until ' : 'Until ') + h.day(g.expires_at) + (desk && desk.per_day ? ' · ' + Math.min(desk.used, desk.per_day) + ' of ' + desk.per_day + ' investigations used today' : ' · sees only what you can see') : 'Off', error: h.refused(),
         acts: part ? [button('Turn on', '', press(h.turnOn)), bg] : [bg] })])];
       bg.textContent = g ? 'Stop' : 'Turn on';
       bg.setAttribute('aria-label', g ? 'Stop working while you are away' : 'Work while you are away');
+      var out = desk ? order(desk) : [];
+      var offers = h.suggestions();
+      if (offers.length) out.push(group('Suggested', offers.map(suggestion)));
       out.push(group('Recurring', got.rows.map(function (r) {
         var acts = [];
         if (r.pause) acts.push(button(r.paused ? 'Resume' : 'Pause', 'bcn-btn--ghost', press(r.pause)));
@@ -150,16 +168,42 @@
         return line({ title: r.title, note: r.note, bad: r.bad, acts: acts });
       }), got.failed.length ? '' : 'Nothing runs on a schedule for you yet.'));
       if (got.failed.length) out[out.length - 1].append(el('p', 'tc-control-bad', 'Could not be read: ' + got.failed.join(', ')));
-      var offers = h.suggestions();
-      if (offers.length) out.push(group('Suggested', offers.map(suggestion)));
-      out.push(group('What you told SILO', h.choices().map(function (c) { return line({ title: c.title, note: c.note, acts: [button('Undo', 'bcn-btn--ghost', press(c.undo))] }); }),
-        'You have not paused or turned down anything.'));
+      out = out.concat(away);
+      var told = h.choices();
+      if (told.length) out.push(group('What you told SILO', told.map(function (c) { return line({ title: c.title, note: c.note, acts: [button('Undo', 'bcn-btn--ghost', press(c.undo))] }); })));
       mine.replaceChildren.apply(mine, out);
       if (held) { var again = Array.prototype.filter.call(mine.querySelectorAll('button'), function (b) { return b.textContent === held; })[0] || parts[1].tab; again.focus(); }
     }
+    /* What they see first, line by line, with where each came from. An area
+     * outside their access keeps its line and says nothing else. */
+    function order(desk) {
+      var said = function (a) {
+        var d = new Date(a.since), today = !isNaN(d) && d.toDateString() === new Date().toDateString();
+        return (a.open ? '' : 'Outside your access · ') + (a.origin === 'accepted' ? 'You accepted this ' : 'You chose this ') + (today ? 'today' : h.day(a.since));
+      };
+      var put = function (a, stance) { return press(function () { return h.prefer(a.area, stance); }); };
+      var first = desk.areas.filter(function (a) { return a.stance === 'first'; }), fewer = desk.areas.filter(function (a) { return a.stance === 'fewer'; });
+      var from = desk.areas.filter(function (a) { return !a.stance && a.department && a.open; });
+      var remove = function (a) { return line({ title: h.short(a.area), note: said(a), acts: [button('Remove', 'bcn-btn--ghost', put(a, null))] }); };
+      var rows = first.map(remove).concat(from.map(function (a) {
+        return line({ title: h.short(a.area), note: 'From your department', acts: [button('Put first', 'bcn-btn--ghost', put(a, 'first')), button('Show fewer', 'bcn-btn--ghost', put(a, 'fewer'))] });
+      }));
+      var rest = desk.areas.filter(function (a) { return a.stance !== 'first' && !from.includes(a) && a.open; });
+      if (rest.length) {
+        var add = el('label', 'tc-control-add', 'Add'), pick = el('select', 'bcn-field');
+        pick.append(new Option('Choose an area', ''));
+        rest.forEach(function (a) { pick.append(new Option(h.short(a.area), a.area)); });
+        pick.addEventListener('change', press(function () { return h.prefer(pick.value, 'first'); }));
+        add.append(pick); rows.push(add);
+      }
+      var out = [group('What comes first', rows, 'Nothing chosen yet.')];
+      if (fewer.length) out.push(group('Show fewer', fewer.map(remove)));
+      return out;
+    }
     function suggestion(s) {
       return line({ title: s.title, note: s.why + (s.kind === 'watch' ? ' · ' + s.offer.cadence + ', for the whole workspace' : ''), acts: [
-        s.kind === 'watch' ? button('Start watching', '', press(function () { return h.startWatch(s.offer); }))
+        s.kind === 'prefer' ? button(s.stance === 'first' ? 'Put first' : 'Show fewer', '', press(function () { return h.prefer(s.area, s.stance, 'accepted'); }))
+          : s.kind === 'watch' ? button('Start watching', '', press(function () { return h.startWatch(s.offer); }))
           : button('Ask and schedule', '', function () { map.dialog.close(); h.ask(s.question); }),
         button('Not for me', 'bcn-btn--ghost', press(function () { return h.decline(s.key); }))] });
     }
@@ -172,7 +216,7 @@
         var bad = h.unread();
         trouble.textContent = bad.length ? 'Could not be checked: ' + bad.slice(0, 5).join(', ') + (bad.length > 5 ? ' and ' + (bad.length - 5) + ' more' : '') : '';
         trouble.hidden = !bad.length;
-        if (map.dialog.open && !mine.hidden) void drawMine();
+        if (map.dialog.open && !mine.hidden) void drawMine(); else drawRing();
       },
       open: function (key) { map.button.click(); choose(key); },
     };

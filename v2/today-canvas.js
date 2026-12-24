@@ -243,7 +243,7 @@
       // '*': what an offer needs (ready_query, connect_*) arrived later, and
       // naming a column that is not there yet would lose every offer.
       S.db.from('silo_today_watch_offers').select('*').eq('active', true),
-      S.db.from('silo_today_watch_mutes').select('id, check_key, until'),
+      S.db.from('silo_today_watch_mutes').select('*'),
       // What a board's row is and can do. Its own read for the same reason.
       S.db.from('silo_record_types').select('*').eq('active', true),
       // Who may start a watch; the database decides again when they press.
@@ -255,7 +255,7 @@
     if (res[0].error) throw new Error(res[0].error.message || 'Checks could not be read');
     // A check this person paused (until a date) or stopped just for them is
     // not run for them: its area reads as unwatched, with a way back.
-    S.mutes = ((res[12] && !res[12].error && res[12].data) || []).filter(function (m) { return m && m.check_key && muteEnd(m) > Date.now(); });
+    S.mutes = ((res[12] && !res[12].error && res[12].data) || []).filter(function (m) { return m && m.check_key && m.check_key.indexOf('area.') !== 0 && muteEnd(m) > Date.now(); });
     var muted = {};
     S.mutes.forEach(function (m) { muted[m.check_key] = m; });
     S.checksAll = res[0].data || [];
@@ -1415,7 +1415,7 @@
   /* ------------------------------------------------------------- the ring */
 
   var SMALL = 2500;
-  function ringModel() {
+  function ringModel(whole) {
     var w = watchByArea();
     var list = live();
     var by = {};
@@ -1437,6 +1437,7 @@
         out.kind = small ? 'small' : 'story';
         out.tone = k === lead ? 'neg' : 'warn';
         out.value = a.top.rows[0].stake_label ? String(a.top.rows[0].stake_label) : a.stake ? money(a.stake) : null;
+        out.top = { key: a.top.check.check_key, headline: beaconStoryHeadline(a.top) || a.top.check.title };
         out.r = small ? 5 : max > 0 && a.stake > 0 ? 6 + 9 * Math.sqrt(a.stake / max) : 7;
       } else {
         out.kind = !ww.checks ? (ww.figure ? 'live' : 'blind') : ww.pending ? 'reading' : ww.failed ? 'unread' : ww.left ? 'left' : 'clear';
@@ -1466,7 +1467,7 @@
     // A ring needs two areas to be a ring: with fewer left, nothing is hidden.
     var fk = S.mode === 'area' ? S.focus : null;
     var kept = areas.filter(function (a) { return a.kind !== 'blind' || a.key === fk; });
-    if (!showBlind() && kept.length >= 2) areas = kept;
+    if (!whole && !showBlind() && kept.length >= 2) areas = kept;
     var segs = {};
     areas.forEach(function (a, i) {
       var k = a.key + '>' + areas[(i + 1) % areas.length].key;
@@ -3032,16 +3033,57 @@
       if (st.error && S.found) S.found.failed = true; else S.found = null;
       return;
     }
-    var l = st.data.live ? await S.db.rpc('silo_findings_list') : { data: [] };
-    var failed = !!l.error || !Array.isArray(l.data);
-    S.found = { state: st.data, list: failed ? (S.found && S.found.list) || [] : l.data, failed: failed };
+    var got = await Promise.all([st.data.live ? S.db.rpc('silo_findings_list') : { data: [] }, S.db.rpc('silo_today_desk')]);
+    var l = got[0], failed = !!l.error || !Array.isArray(l.data);
+    if (!failed) l = await stillSo(l);
+    S.found = { state: st.data, list: failed ? (S.found && S.found.list) || [] : l.data, failed: failed, desk: got[1].error ? null : got[1].data || null };
     if (!S.asked) { S.asked = []; await loadAsked().catch(function () {}); }
     await loadScheduled().catch(function () { S.scheduledBad = true; });
     // Something was just done: its answer comes from the background read, so look again shortly.
     clearTimeout(S.foundSoon);
-    if (S.found.list.some(function (f) { return f.status === 'waiting' && !f.read_back && Date.now() - new Date(f.acted_at) < 10 * 60 * 1000; })) {
+    if (S.found.list.some(function (f) { return f.changing || f.status === 'waiting' && !f.read_back && Date.now() - new Date(f.acted_at) < 10 * 60 * 1000; })) {
       S.foundSoon = setTimeout(function () { if (!document.hidden && !S.reading) reloadFindings(); }, 45 * 1000);
     }
+  }
+  /* What is about to lead the page is read once more, as this person. One that
+   * is over gives its place to the next. One that says something else now keeps
+   * its place and its old words, but cannot be acted on until every check it
+   * stands on agrees with it again: a newer time on it, or a read that failed,
+   * does not say so. One never found changed that could not be read stands. */
+  async function stillSo(l) {
+    var asked = {}, over = [], until = Date.now() + 4000, changing = S.changing = S.changing || {};
+    var late = function (p) { return Promise.race([p, new Promise(function (ok) { setTimeout(function () { ok({ error: true }); }, Math.max(0, until - Date.now())); })]); };
+    for (var turn = 0; turn < 4; turn++) {
+      var ids = l.data.filter(function (f) { return f.status === 'open' && (f.place || changing[f.id]) && !asked[f.id]; }).map(function (f) { return f.id; }).slice(0, 3);
+      if (!ids.length) break;
+      ids.forEach(function (id) { asked[id] = true; });
+      var r = await late(S.db.rpc('silo_findings_still', { p_ids: ids }));
+      if (r.error || !Array.isArray(r.data)) break;
+      var had = over.length;
+      r.data.forEach(function (x) {
+        if (!x.still) over.push(x.id);
+        if (!x.still || x.same) delete changing[x.id]; else changing[x.id] = true;
+      });
+      if (over.length === had) continue;
+      var next = await S.db.rpc('silo_findings_list', { p_settled: over });
+      if (next.error || !Array.isArray(next.data)) { l.data = l.data.filter(function (f) { return over.indexOf(f.id) < 0; }); break; }
+      l = next;
+    }
+    l.data.forEach(function (f) { f.changing = !!changing[f.id]; });
+    var again = l.data.filter(function (f) { return f.changing; }).map(function (f) { return f.id; }).concat(over);
+    if (again.length) S.db.rpc('silo_findings_reread', { p_ids: again.slice(0, 3) }).then(function () {}, function () {});
+    return l;
+  }
+  function deskAreas() { return (S.found && S.found.desk && S.found.desk.areas) || []; }
+  function areaClosed(k) { return deskAreas().some(function (a) { return a.area === k && a.open === false; }); }
+  function shortArea(k) { var a = areaLabel(k); return RING() ? RING().shortLabel(a) : a; }
+  async function prefer(area, stance, origin) {
+    var r = await S.db.rpc('silo_today_prefer', { p_area: area, p_stance: stance, p_origin: origin || 'said' });
+    if (r.error) throw new Error('That was not saved. ' + r.error.message);
+    var name = shortArea(area);
+    status(stance === 'first' ? name + ' comes first' : stance ? 'Fewer ' + name.toLowerCase() + ' items' : name + ' removed', 'pos');
+    await reloadFindings();
+    render();
   }
   function reloadFindings() { return loadFindings().catch(function () { if (S.found) S.found.failed = true; }).then(loadCards); }
   /* ------------------------------------------------- the control center
@@ -3051,22 +3093,23 @@
     if (S.control || !findingsOn() || !S.mapUi || !S.libraryUi || !window.SiloControl) return S.control || null;
     S.control = window.SiloControl.mount({
       map: S.mapUi, library: S.libraryUi, say: status, day: dayLabel,
-      drawRing: function () { if (RING() && S.mapUi.dialog.open) RING().draw(ringModel()); },
+      business: businessModel, desk: function () { return S.found && S.found.desk; }, prefer: prefer, short: shortArea,
       grant: function () { return S.grant; },
       // A grant from before the checks covers what it named and not them.
       checking: function () { return !(S.found && S.found.state && S.found.state.live === false); },
       turnOn: function () { return setBg(true).then(reloadFindings); },
       refused: function () { return S.bgErr; },
-      unread: function () { return S.checks.filter(function (c) { var e = S.entries[c.check_key]; return e && (e.failed || e.broken); }).map(function (c) { return c.title; })
+      unread: function () { return S.checks.filter(function (c) { var e = S.entries[c.check_key]; return e && (e.failed || e.broken) && !areaClosed(c.area_key); }).map(function (c) { return c.title; })
         .concat((S.found && S.found.state && S.found.state.unread) || []).filter(function (t, i, all) { return all.indexOf(t) === i; }); },
       recurring: readRecurring,
       suggestions: suggestions,
       choices: function () {
-        return S.mutes.map(function (m) {
+        return S.mutes.filter(function (m) { return m.origin !== 'accepted'; }).map(function (m) {
           var no = m.check_key.indexOf(window.SiloControl.SAID_NO) === 0;
+          var p = no && /^suggest\.(first|fewer)\.(.+)$/.exec(m.check_key);
           var c = S.checksAll.filter(function (x) { return x.check_key === m.check_key; })[0];
           var h = no && window.SiloControl.habits(S.asked, Date.now()).filter(function (x) { return x.key === m.check_key; })[0];
-          return { title: no ? h ? h.words : 'An earlier suggestion' : c ? c.title : 'A watch that is no longer here', note: no ? 'You said not for me' : untilWords(m),
+          return { title: p ? preferWords(p[1], p[2]) : no ? h ? h.words : 'An earlier suggestion' : c ? c.title : 'A watch that is no longer here', note: no ? 'You said not for me' : untilWords(m),
             undo: async function () {
               var r = await S.db.from('silo_today_watch_mutes').delete().eq('id', m.id).select('id');
               if (r.error || !r.data || !r.data.length) throw new Error('That was not changed.');
@@ -3088,9 +3131,45 @@
   function suggestions() {
     if (!findingsOn() || !window.SiloControl) return [];
     var types = {};
+    var order = ((S.found.desk && S.found.desk.suggest) || []).map(function (x) {
+      return { key: window.SiloControl.SAID_NO + x.stance + '.' + x.area, kind: 'prefer', area: x.area, stance: x.stance, title: preferWords(x.stance, x.area) + '?',
+        why: 'You ' + (x.stance === 'first' ? 'handled ' + shortArea(x.area).toLowerCase() : 'set ' + shortArea(x.area).toLowerCase() + ' aside') + ' on ' + x.days + ' days' };
+    }).filter(function (x) { return !muteOf(x.key); });
     S.found.list.forEach(function (f) { if (f.acted) recordsOf(f).forEach(function (r) { types[r.type] = true; }); });
-    return window.SiloControl.suggest({ mutes: S.mutes, asked: S.asked,
-      offers: Object.keys(types).map(function (t) { var o = nextOffer(t); return o && { type: t, offer: o }; }).filter(Boolean) });
+    return order.concat(window.SiloControl.suggest({ mutes: S.mutes, asked: S.asked,
+      offers: Object.keys(types).map(function (t) { var o = nextOffer(t); return o && { type: t, offer: o }; }).filter(Boolean) }));
+  }
+  function preferWords(stance, area) { var a = shortArea(area).toLowerCase(); return stance === 'first' ? 'Put ' + a + ' first' : 'Show fewer ' + a + ' items'; }
+  /* The ring for the control center: every area in order, each with what needs
+   * this person there. An area outside their access says only that. */
+  function businessModel() {
+    var full = ringModel(true), open = S.found.list.filter(function (f) { return f.status === 'open' && f.clears !== false; }), lead = open.filter(function (f) { return f.place === 1; })[0];
+    var to = function (fn) { return function () { S.mapUi.dialog.close(); fn(); }; };
+    var areas = full.areas.map(function (a) {
+      var out = { key: a.key, label: a.label, state: '', lines: ['Nothing needs you here'] };
+      if (areaClosed(a.key)) { out.closed = true; out.lines = ['Outside your access']; return out; }
+      var mine = open.filter(function (f) { return f.area_key === a.key; }), f = mine[0];
+      if (f) {
+        var src = f.source || {}, usd = Number(f.stake_usd), label = src.stake_label ? String(src.stake_label) : '';
+        out.state = f === lead || f.moved === 'worse' ? 'bad' : 'mid';
+        out.lines = [f.headline + (mine.length > 1 ? ', and ' + (mine.length - 1) + ' more' : '')];
+        if (f.stake_usd !== null && usd > 0) { out.stake = '$' + Math.round(usd).toLocaleString('en-US'); out.stakeLabel = /\$/.test(label) ? '' : label; }
+        out.open = to(function () { go2home(); findingsView().show(f.id); });
+        return out;
+      }
+      if (a.kind === 'blind') { out.state = 'off'; out.lines = ['Not watched yet']; }
+      else if (a.kind === 'reading') out.lines = ['SILO is reading this'];
+      else if (a.kind === 'unread') out.lines = ['Could not be read'];
+      else if (a.kind === 'loop' && a.value) out.lines = [a.value];
+      else if (a.top) { out.lines = [a.top.headline]; out.open = to(function () { go('story', a.top.key); }); }
+      return out;
+    });
+    var hands = {};
+    areas.forEach(function (a, i) {
+      var b = areas[(i + 1) % areas.length], k = a.key + '>' + b.key, h = full.segs[k];
+      if (!a.closed && !b.closed && h && (h.state === 'break' || h.state === 'weak')) hands[k] = { state: h.state === 'break' ? 'bad' : 'mid', label: h.label };
+    });
+    return { areas: areas, hands: hands, first: lead ? lead.area_key : areas[0] && areas[0].key };
   }
   async function decline(key) {
     var r = await S.db.from('silo_today_watch_mutes').insert({ company_entity_id: S.company.id, check_key: key, until: 'infinity' }).select('id, check_key, until');
@@ -3157,7 +3236,7 @@
     var work = recordWork(), je = null;
     var ui = window.SiloFindings.create({
       db: S.db, companyId: S.company.id, say: status, hrefOk: hrefOk, pageName: pageName,
-      area: function (k) { return isArea(k) ? areaLabel(k) : k.replace(/_/g, ' '); },
+      short: function (k) { return isArea(k) ? shortArea(k) : k.replace(/_/g, ' '); }, prefer: prefer,
       draw: function (rows) { W = vizWidth(true); return (DRAW[shapeOf(rows[0])] || DRAW.table)(rows); },
       record: function (r) {
         var c = S.cards[r.type + '|' + r.key];
@@ -3210,12 +3289,12 @@
     unsavedBuilds().forEach(function (s) { mineNow.push({ key: 'build:' + s.key, title: s.buildCtl.build.title || 'A new board', note: 'Not saved', open: function () { resumeBuild(s); } }); });
     (S.scheduled || []).forEach(function (b) {
       var open = function () { openSavedBuild(b.id); };
-      if (b.last_run_outcome === 'failed' || window.SiloBuilds.missedRun(b)) failed.push({ key: 'run:' + b.id, area: 'Scheduled', headline: b.title + ' did not run', label: '', open: open });
+      if (b.last_run_outcome === 'failed' || window.SiloBuilds.missedRun(b)) failed.push({ key: 'run:' + b.id, area: 'Scheduled', headline: b.title + ' did not run', label: '', first: true, open: open });
       else if (b.last_run_outcome === 'ok' && Number(b.last_run_added) > 0 && new Date(b.last_run_at) > day) ran.push({ key: b.id, title: b.title + ': ' + b.last_run_added + ' new', at: b.last_run_at, open: open });
     });
-    var next = { state: S.found.state, resume: mineNow, ran: ran, suggest: suggestions().slice(0, 1), list: S.found.list, failed: S.found.failed, pending: pending > 0,
+    var next = { state: S.found.state, prefs: S.found.desk, resume: mineNow, ran: ran, suggest: suggestions().slice(0, 3), list: S.found.list, failed: S.found.failed, pending: pending > 0,
       cards: S.found.list.map(function (f) { return recordsOf(f).map(function (r) { return !!S.cards[r.type + '|' + r.key]; }); }),
-      rest: list.filter(function (e) { return covers.indexOf(e.check.check_key) < 0; }).map(function (e) {
+      rest: list.filter(function (e) { return covers.indexOf(e.check.check_key) < 0 && !areaClosed(areaOf(e)); }).map(function (e) {
         var area = areaOf(e);
         return { key: e.check.check_key, area: area === '_other' ? e.check.title : areaLabel(area), headline: beaconStoryHeadline(e) || e.check.title, label: e.rows[0].stake_label || '', open: function () { go('story', e.check.check_key); } };
       }).concat(failed) };

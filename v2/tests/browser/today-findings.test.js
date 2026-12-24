@@ -41,7 +41,7 @@ const MUTATIONS = {
   // A check that could not be read is not mentioned.
   hideunread: [F, "if (list(st.unread).length) n.append(el('p', 'sf-problem'", "if (false) n.append(el('p', 'sf-problem'"],
   // What was put off is gone from the page.
-  asidegone: [F, "return f.status === 'snoozed'; })", "return false; })"],
+  asidegone: [F, "data.list.filter(function (f) { return f.status === 'snoozed'; })", '[]'],
   // The same thing twice: the found item and the page's own check for it.
   twice: [T, "covers.indexOf(e.check.check_key) < 0", 'true'],
   // The home shows it where it is not switched on.
@@ -55,6 +55,32 @@ const MUTATIONS = {
   // Twice is a habit.
   eager: [C, 'return x.days >= 3 &&', 'return x.days >= 1 &&'],
   // A schedule list that could not be read says there is nothing.
+  // Items past the first three are not counted: they are simply gone.
+  silentrest: [F, "after.length + ' more'", "'Show all'"],
+  // What is small or has no step leads the page.
+  smallleads: [F, "return !f.place && f.clears !== false; })", 'return !f.place; })'],
+  // The headline is a fact again, and not what to do.
+  factfirst: [F, "return act && act !== f.headline ?", 'return false ?'],
+  // A step picked in the details renames the item.
+  renames: [F, 'var s = bestOf(f), fields', 'var s = stepOf(f), fields'],
+  // One settled since it was read still leads.
+  settledleads: [T, 'if (!failed) l = await stillSo(l);', ''],
+  // One whose facts moved shows the old ones.
+  oldfacts: [T, 'f.changing = !!changing[f.id];', ''],
+  // A later read that failed, or skipped it, gives the old step back.
+  forgets: [T, 'changing = S.changing = S.changing || {};', 'changing = {};'],
+  // Its old step can still be pressed.
+  oldstep: [F, 'if (f.changing) {\n        // Its step', 'if (false) {\n        // Its step'],
+  // The ring tells someone what is wrong in an area that is closed to them.
+  // A read that failed in a closed area is named beside the ring.
+  closedtrouble: [T, ' && !areaClosed(c.area_key)', ''],
+  closedtells: [T, "if (areaClosed(a.key)) { out.closed = true; out.lines = ['Outside your access']; return out; }", ''],
+  // A check of the page's own does, on the home.
+  closedstory: [T, ' && !areaClosed(areaOf(e))', ''],
+  // Accepting a suggestion is kept as something they said.
+  whosaid: [C, "h.prefer(s.area, s.stance, 'accepted')", 'h.prefer(s.area, s.stance)'],
+  // A choice about an area turns up as a paused watch.
+  prefasmute: [T, "m.check_key.indexOf('area.') !== 0 && ", ''],
   emptylie: [C, "got.failed.length ? '' : 'Nothing runs", "false ? '' : 'Nothing runs"],
 };
 if (MUT && !MUTATIONS[MUT]) { console.error('Unknown mutation ' + MUT); process.exit(3); }
@@ -98,13 +124,19 @@ const ADS = finding({ id: 'f-ads', issue_key: 'ads|meta|1', area_key: 'marketing
   steps: [{ capability: 'create_silo_task', record: { type: 'campaign', key: '1', label: 'Meta Trail Cap' }, label: 'Ask for the budget to come back down', recommended: true, fields: { title: 'Bring Meta Trail Cap back to about $570 a day', due_date: day(0) } }] });
 const FOUND = [TOTE, BOOKS, ADS];
 
+const AREAS = [['launches', 'Launches'], ['purchasing', 'Purchasing and orders'], ['stock', 'Stock and inventory'], ['seo', 'Search and SEO'], ['marketing', 'Marketing and ads'], ['affiliates', 'Affiliates'], ['sales', 'Sales and orders'],
+  ['customers', 'Customers'], ['returns', 'Returns'], ['cash', 'Cash and banking'], ['ap', 'Bills'], ['cost', 'Product cost and margin'], ['close', 'Accounting close'], ['team', 'Team and tasks']];
+/* What the database answers for one person: their own order, never the rest. */
+const DESK = (dept = ['purchasing', 'stock', 'launches'], more = {}) => ({ used: 6, per_day: 15, minimum: 250, suggest: [],
+  areas: AREAS.map(([k]) => ({ area: k, tier: dept.includes(k) ? 100 : 200, stance: null, origin: null, since: null, department: dept.includes(k), open: true })), ...more });
+
 const TABLES = (over = {}) => ({
   profiles: [{ id: USER, name: 'Jenny Okafor', email: 'test@example.com', role: 'admin', is_active: true, active_company_id: CO.id }, { id: MARCUS, name: 'Marcus Lee', email: 'm@example.com', role: 'admin', is_active: true }],
   entity_memberships: [{ user_id: USER, entity_id: CO.id, role: 'admin' }, { user_id: MARCUS, entity_id: CO.id, role: 'member' }],
   silo_today_checks: [
     { check_key: 'money.bills_due', area_key: 'ap', title: 'Bills falling due', slot: 1, active: true, query: 'select BILLSTORY {{company}}' },
     { check_key: 'stock.runway', area_key: 'purchasing', title: 'Stock', slot: 2, active: true, query: 'select STOCKSTORY {{company}}' }],
-  silo_board_areas: [['purchasing', 'Purchasing', 10], ['ap', 'Bills', 20], ['close', 'Close', 30], ['marketing', 'Marketing', 40]].map(([k, l, s]) => ({ area_key: k, label: l, slot: s, open_href: '/v2/tasks.html', active: true })),
+  silo_board_areas: AREAS.map(([k, l], i) => ({ area_key: k, label: l, slot: i * 10, open_href: '/v2/tasks.html', active: true })),
   silo_record_types: [
     { record_type: 'bill', label: 'Bill', card_query: 'select BILLCARD {{keys}} {{company}}', target_table: 'payment_requests', active: true, row_actions: ['approve_payment_request', 'set_bill_due_date', 'note_payment_request', 'create_silo_task'], next_offer: 'ap.past_due_unapproved' },
     { record_type: 'po', label: 'PO', card_query: 'select POCARD {{keys}} {{company}}', target_table: 'po_headers', active: true, row_actions: ['set_po_arrival', 'create_silo_task'], next_offer: 'purchasing.no_arrival' },
@@ -118,7 +150,7 @@ const TABLES = (over = {}) => ({
   quickbooks_accounts: [{ qbo_account_id: '60', name: 'Insurance expense', account_type: 'Expense', connection_id: 'q', is_active: true }, { qbo_account_id: '14', name: 'Prepaid insurance', account_type: 'Other Current Asset', connection_id: 'q', is_active: true }],
   quickbooks_locations: [], quickbooks_customers: [], quickbooks_vendors: [], journal_adjustments: [], journal_adjustment_lines: [],
   silo_delegate_grants: [{ id: 'g1', expires_at: new Date(Date.now() + 9 * 864e5).toISOString(), revoked_at: null, created_at: ago(1) }], silo_bg_sources: [], silo_bg_work: [],
-  silo_findings: FOUND.map((f) => ({ ...f })),
+  silo_findings: FOUND.map((f) => ({ ...f })), desk: [DESK()],
   found_state: [{ on: true, live: true, expires_at: new Date(Date.now() + 9 * 864e5).toISOString(), covers: ['stock.runway'], checked_at: ago(0.2), reading: 0, unread: [] }],
   ...over,
 });
@@ -127,7 +159,22 @@ const TABLES = (over = {}) => ({
 // tables, so a press changes what the next read answers.
 const RPC = {
   silo_findings_state: () => window.__FIXTURE_TABLES__.found_state[0],
-  silo_findings_list: () => JSON.parse(JSON.stringify(window.__FIXTURE_TABLES__.silo_findings)),
+  // The order and the three places are the database's (its own suite holds the rule); this answers in the same shape.
+  silo_findings_list: (a) => {
+    const T = window.__FIXTURE_TABLES__, tier = (f) => { const x = T.desk[0].areas.find((y) => y.area === f.area_key); return x ? x.tier : 200; }, n = {};
+    const list = JSON.parse(JSON.stringify(T.silo_findings)).filter((f) => !((a && a.p_settled) || []).includes(f.id)).sort((x, y) => tier(x) - tier(y));
+    let place = 0;
+    list.forEach((f) => { f.clears = f.clears !== false; f.place = null; if (f.status === 'open' && f.clears && tier(f) < 900 && place < 3 && (n[f.area_key] || 0) < 2) { n[f.area_key] = (n[f.area_key] || 0) + 1; f.place = ++place; } });
+    return list;
+  },
+  silo_today_desk: () => { const d = JSON.parse(JSON.stringify(window.__FIXTURE_TABLES__.desk[0])); d.areas.sort((x, y) => x.tier - y.tier); return d; },
+  silo_today_prefer: (a) => { if (window.__REFUSE__) return { __error: { message: 'No active workspace' } };
+    const D = window.__FIXTURE_TABLES__.desk[0], x = D.areas.find((y) => y.area === a.p_area);
+    D.areas.forEach((y) => { if (y.stance === 'first') y.tier += 1; });
+    Object.assign(x, { stance: a.p_stance, origin: a.p_stance ? a.p_origin : null, since: a.p_stance ? new Date().toISOString() : null, tier: a.p_stance === 'first' ? 1 : a.p_stance === 'fewer' ? 900 : x.department ? 100 : 200 });
+    if (a.p_origin === 'accepted') D.suggest = []; return null; },
+  silo_findings_still: (a) => window.__STILL__ ? window.__STILL__.filter((x) => a.p_ids.includes(x.id)) : a.p_ids.map((id) => ({ id, still: true, same: true })),
+  silo_findings_reread: () => null,
   silo_finding_opened: () => null,
   silo_delegate_grant_start: () => { if (window.__REFUSE__) return { __error: { message: 'No active workspace' } }; window.__FIXTURE_TABLES__.found_state[0].live = true; return { id: 'g2' }; },
   silo_finding_ready: (a) => window.__FIXTURE_TABLES__.silo_findings.some((f) => f.id === a.p_id && f.version === a.p_version && f.status === 'open'),
@@ -140,6 +187,7 @@ const RPC = {
   silo_today_watch_start: () => null,
   chat_run_readonly_query: (args) => {
     const s = String(args && args.query);
+    if (s.includes('BROKENSTORY')) return { __error: { message: 'canceling statement' } };
     if (s.includes('BILLSTORY')) return [{ headline: '$1,250 of bills fall due in the next two weeks.', watch: '1', stake_usd: null, stake_label: '$1,250 in 14 days', records: window.__BILLS__ || [], open_href: '/v2/request_manager.html', as_of: new Date().toISOString(), day: '2026-12-26', amount: 1250 }];
     if (s.includes('STOCKSTORY')) return [{ headline: 'THE SAME STOCK STORY', watch: '1', stake_usd: 9, records: [], label: 'a', value: 1 }];
     if (s.includes('BILLCARD')) return s.includes('bbbbbbbb-0000') ? [{ key: 'bbbbbbbb-0000-4000-8000-000000000001', name: 'Beam Packaging', facts: [{ text: '$1,250' }] }] : [];
@@ -152,7 +200,7 @@ const RPC = {
 (async () => {
   const suite = await startSuite({ viewport: { width: 1600, height: 1000 }, transform, secureContext: true });
   await suite.context.route('https://cdn.example.com/**', (r) => r.fulfill({ status: 200, contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="96" height="96"><rect width="96" height="96" fill="#8aa"/></svg>' }));
-  const open = (over, size, bills) => suite.open('/v2/today.html?canvas=beacon', TABLES(over), { cachedCompany: CO, rpc: { ...RPC, ...(bills ? { chat_run_readonly_query: String(RPC.chat_run_readonly_query).replace('window.__BILLS__ || []', JSON.stringify(bills)) } : {}) },
+  const open = (over, size, bills, answers) => suite.open('/v2/today.html?canvas=beacon', TABLES(over), { cachedCompany: CO, rpc: { ...RPC, ...answers, ...(bills ? { chat_run_readonly_query: String(RPC.chat_run_readonly_query).replace('window.__BILLS__ || []', JSON.stringify(bills)) } : {}) },
     ready: () => !!document.querySelector('.tc-cmd input') }).then(async (p) => {
     p.setDefaultTimeout(6000);
     if (size) await p.setViewportSize(size);
@@ -172,46 +220,189 @@ const RPC = {
       return new Response(JSON.stringify(out), { status: 200, headers: { 'Content-Type': 'application/json' } });
     };
   }, end || 'sent');
-  const txt = (p, sel) => p.locator(sel).first().innerText();
+  // A folded row keeps its words: they are read whether or not it is unfolded.
+  const txt = (p, sel) => p.locator(sel).first().evaluate((n) => n.tagName === 'DETAILS' ? n.textContent : n.innerText);
   const rpcs = (p, name) => p.evaluate((n) => window.__QUERIES__.filter((q) => q.table === 'rpc:' + n).map((q) => q.args), name);
   const fits = (p) => p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1 && [...document.querySelectorAll('.sf *')].every((n) => n.getBoundingClientRect().right <= innerWidth + 1));
   const item = (id) => `[data-finding="${id}"]`;
 
   const part = async (name, fn) => { try { await fn(); } catch (e) { R.ok(name + ': nothing stopped it', false, String((e && e.message) || e).slice(0, 400)); } };
 
+  const more = async (p, id) => { const m = p.locator(item(id) + ' [data-more]'); if (!await m.count()) await p.locator(item(id) + ' [data-open]').click(); await m.click(); };
+  const unfold = (p, key) => p.locator(`details[data-section="${key}"]`).evaluate((d) => { d.open = true; }).catch(() => {});
+  const order = (p) => p.locator('[data-section="need"] [data-finding]').evaluateAll((n) => n.map((x) => x.dataset.finding.slice(2)));
+
   await part('the home', async () => {
     const p = await open();
     await p.locator(item('f-tote')).waitFor();
-    eq(await p.locator('.sf-sec h2').evaluateAll((n) => n.map((x) => x.firstChild.textContent)), ['Needs you'], 'one section when nothing else is happening');
-    eq(await p.locator('.sf-item').count(), 4, 'three findings and the one check nothing covers');
-    R.ok('a check the background covers is not listed a second time', !(await txt(p, '.sf')).includes('THE SAME STOCK STORY'));
-    const row = await txt(p, item('f-tote') + ' .sf-row');
-    R.ok('a closed row says what, why and how much', /sells out Jan 6/.test(row) && /About \$12,672 of sales/.test(row) && /\$12,672/.test(row) && /estimate/.test(row), row);
-    R.ok('a worse one says since when', /Worse since/.test(await txt(p, item('f-ads') + ' .sf-row')));
-    eq(await p.locator('.sf-open').count(), 1, 'the first one is open, the rest wait');
+    eq(await order(p), ['tote', 'books', 'ads'], 'their department first, then what is biggest');
+    const lead = await txt(p, '.sf-lead');
+    R.ok('the first one leads with what to do, then the fact and what is at stake', /^Purchasing\s+New\s+Ask Harbor Mill to ship part of PO-1042 early\s+Canvas Tote sells out Jan 6, 12 days before PO-1042 lands\. \$12,672 in sales at risk, estimate\./.test(lead), lead);
+    eq(await p.locator('.sf-lead .sf-acts > *').allInnerTexts(), ['Review email', 'Details', 'More'], 'one press, its details, and more');
     eq(await p.locator('.sf .bcn-btn--primary').count(), 1, 'one primary press on the page');
+    const row = await txt(p, item('f-ads') + ' .sf-row');
+    R.ok('the others are one line each: what to do, whose, what moved, how much', /^Bring Meta Trail Cap back[^\n]*\n+Marketing · Worse since .* · Meta Trail Cap spent 22% more[\s\S]*\$880/.test(row), row);
+    R.ok('a check the background covers is not listed a second time', !(await p.locator('.sf').evaluate((n) => n.textContent)).includes('THE SAME STOCK STORY'));
+    R.ok('a total with nothing to press is counted under Also noticed, not raised', /^Also noticed\s+1/.test(await txt(p, '[data-section="also"]')) && !/bills fall due/.test(await txt(p, '[data-section="need"]')));
+    eq(await p.locator('.sf-body').count(), 0, 'nothing is unfolded until they ask');
+    eq((await rpcs(p, 'silo_finding_opened')).length, 0, 'and nothing is marked read by looking');
+    await p.getByRole('button', { name: 'Details' }).click();
     eq(await p.locator(item('f-tote') + ' [data-fact]').evaluateAll((n) => n.map((x) => x.dataset.fact + ':' + (x.querySelector('.sf-tag')?.textContent.replace(/ .*/, '') || ''))),
       ['verified:', 'estimate:Estimate', 'stale:From', 'missing:Missing'], 'fact, estimate, old and missing are told apart');
     R.ok('the recommended step says so and the others give their tradeoff', /Recommended/.test(await txt(p, '.sf-opt >> nth=0')) && await p.locator('.sf-rec').count() === 1);
+    await p.locator(item('f-tote') + ' .sf-opt input').nth(1).check();
+    eq([await txt(p, '.sf-lead h3'), await txt(p, '.sf-lead [data-review]')], ['Ask Harbor Mill to ship part of PO-1042 early', 'Review new date'], 'another step changes the press, not what SILO recommends');
     eq(await p.locator(item('f-tote') + ' .sf-photo').getAttribute('src'), PNG, 'the product photo SILO has');
     R.ok('the ring stays top right', await p.evaluate(() => { const r = document.querySelector('[data-canvas-map] .tc-mini-ring').getBoundingClientRect(); return r.width > 0 && r.left > innerWidth / 2 && r.top < 90; }));
     eq((await rpcs(p, 'silo_finding_opened')).length, 1, 'only the opened one is marked read');
+    await more(p, 'f-tote');
     for (const size of [{ width: 390, height: 844 }, { width: 1600, height: 1000 }]) { await p.setViewportSize(size); R.ok('nothing runs off the side at ' + size.width, await fits(p)); }
     await p.setViewportSize({ width: 390, height: 844 });
-    R.ok('a thumb can hit every press', await p.locator('.sf button, .sf a.bcn-btn').evaluateAll((n) => n.every((b) => b.getBoundingClientRect().height >= 43.5)));
+    R.ok('a thumb can hit every press', await p.locator('.sf button:visible, .sf a.bcn-btn:visible, .sf summary:visible').evaluateAll((n) => n.every((b) => b.getBoundingClientRect().height >= 43.5)));
+    await p.close();
+  });
+
+  await part('three, and the rest counted', async () => {
+    const extra = [4, 5].map((n) => finding({ ...BOOKS, id: 'f-x' + n, issue_key: 'x' + n, headline: 'Entry ' + n, steps: [{ ...BOOKS.steps[0], label: 'Draft entry ' + n }] }));
+    const small = finding({ id: 'f-small', issue_key: 's', area_key: 'sales', headline: 'Sales were a little lower', clears: false });
+    const p = await open({ silo_findings: [TOTE, BOOKS, ...extra, ADS, small] });
+    await p.locator(item('f-tote')).waitFor();
+    eq(await order(p), ['tote', 'books', 'x4'], 'three, and no more than two from one area');
+    eq(await txt(p, '.sf-all'), '2 more', 'the rest is counted');
+    await p.locator('.sf-all').click();
+    eq((await order(p)).sort(), ['ads', 'books', 'tote', 'x4', 'x5'], 'and all of it is there');
+    R.ok('what is small is still counted', /^Also noticed\s+2/.test(await txt(p, '[data-section="also"]')));
+    await p.close();
+  });
+
+  await part('read again as it opens', async () => {
+    const old = (f) => ({ ...f, read_at: ago(1) });
+    const p = await open({ silo_findings: FOUND.map(old) }, null, null, { silo_findings_still: (a) => window.__FAILED__ ? { __error: { message: 'timeout' } } : window.__REBUILT__ ? a.p_ids.map((id) => ({ id, still: true, same: true })) : a.p_ids.map((id) => ({ id, still: id !== 'f-tote', same: id !== 'f-books' })) });
+    await p.locator(item('f-books')).waitFor();
+    eq(await order(p), ['books', 'ads'], 'one that is over is not shown, and the next leads');
+    const lead = p.locator('.sf-lead');
+    R.ok('one that says something else now keeps its own words, and says so', (await lead.innerText()).includes(BOOKS.headline) && /Changed, SILO is reading it again/.test(await lead.innerText()), await lead.innerText());
+    eq([await lead.locator('[data-review]').count(), await lead.getByRole('button', { name: 'Reading again…' }).isDisabled()], [0, true], 'and its old step cannot be pressed');
+    eq((await rpcs(p, 'silo_findings_reread')).slice(0, 1), [{ p_ids: ['f-books', 'f-tote'] }], 'and the background reads both again now');
+    // One of its checks was read again first: it looks newly read, and the next read back fails.
+    const load = async (name) => { const n = (await rpcs(p, 'silo_findings_still')).length; await more(p, 'f-ads'); await p.getByRole('button', { name }).click(); await p.waitForFunction((k) => window.__QUERIES__.filter((q) => q.table === 'rpc:silo_findings_still').length > k, n); await p.waitForTimeout(250); };
+    await p.evaluate(() => { window.__FIXTURE_TABLES__.silo_findings.forEach((f) => { f.read_at = new Date().toISOString(); }); });
+    await load('Put marketing first');
+    const held = p.locator(item('f-books')), shut = async () => { if (!await held.locator('.sf-acts').count()) await held.locator('[data-open]').click(); return [await held.locator('[data-review]').count(), await held.getByRole('button', { name: 'Reading again…' }).count()]; };
+    eq(await shut(), [0, 1], 'a newer time on it does not give its old step back');
+    await p.evaluate(() => { window.__FAILED__ = true; });
+    await load('Show fewer marketing items');
+    eq(await shut(), [0, 1], 'nor does a read that failed');
+    await p.evaluate(() => { window.__FAILED__ = false; });
+    // Rebuilt around another record under the same issue: words and step move together.
+    await p.evaluate(() => { window.__REBUILT__ = true; const f = window.__FIXTURE_TABLES__.silo_findings.find((x) => x.id === 'f-books'); const s = f.steps[0];
+      Object.assign(f, { headline: 'November has no Rent accrual entry', version: f.version + 1, read_at: new Date().toISOString(), steps: [{ ...s, label: 'Draft the November Rent accrual entry', record: { ...s.record, key: 'Rent accrual', label: 'Rent accrual' } }] }); });
+    if (!await p.locator(item('f-ads')).count()) await p.locator('.sf-all').click();
+    await load('Put marketing first');
+    await p.waitForFunction(() => /Rent accrual/.test(document.querySelector('[data-finding="f-books"]').textContent), null, { timeout: 4000 }).catch(() => {});
+    const books = p.locator(item('f-books')); if (!await books.locator('[data-review]').count()) await books.locator('[data-open]').click();
+    R.ok('then its words and its step name the same record', /November has no Rent accrual entry/.test(await books.innerText()) && /Draft the November Rent accrual entry/.test(await books.innerText()) && await books.locator('[data-review]').isEnabled(), await books.innerText());
+    await p.close();
+  });
+
+  await part('what comes first', async () => {
+    const p = await open({ desk: [DESK(undefined, { suggest: [{ area: 'launches', stance: 'first', days: 3 }] })] });
+    await p.locator(item('f-tote')).waitFor();
+    await more(p, 'f-ads');
+    eq(await p.locator('.sf-menu > *').allInnerTexts(), ['Put marketing first', 'Show fewer marketing items', 'Not now, back tomorrow', 'Not now, only if it gets worse'], 'said in place, about this');
+    await p.getByRole('button', { name: 'Put marketing first' }).click();
+    await p.waitForFunction(() => document.querySelector('.sf-lead')?.dataset.finding === 'f-ads', null, { timeout: 4000 }).catch(() => {});
+    eq(await order(p), ['ads', 'tote', 'books'], 'and it is so at once');
+    eq(await rpcs(p, 'silo_today_prefer'), [{ p_area: 'marketing', p_stance: 'first', p_origin: 'said' }], 'kept as something they said');
+    await more(p, 'f-ads');
+    eq((await p.locator('.sf-menu > *').allInnerTexts())[0], 'Show fewer marketing items', 'already first is not offered again');
+    await more(p, 'f-tote'); await p.getByRole('button', { name: 'Show fewer purchasing items' }).click();
+    await p.waitForFunction(() => document.querySelector('.sf-all'), null, { timeout: 4000 }).catch(() => {});
+    eq([await order(p), await txt(p, '.sf-all').catch(() => '')], [['ads', 'books'], '1 more'], 'fewer leaves the three, and stays in the count');
+    await p.getByRole('button', { name: 'What SILO watches and does' }).click();
+    const dlg = p.locator('#tc-beacon-map');
+    await dlg.getByRole('tab', { name: 'My responsibilities' }).click();
+    const first = dlg.locator('[data-group="What comes first"]'); await first.waitFor();
+    eq(await first.locator('.tc-control-row > div:first-child').allInnerTexts(), ['Marketing\nYou chose this today', 'Launches\nFrom your department', 'Stock\nFrom your department'], 'each says where it came from');
+    R.ok('fewer has its own list', /Purchasing\s+You chose this today/.test(await dlg.locator('[data-group="Show fewer"]').innerText()));
+    R.ok('the looks used today are said', /6 of 15 investigations used today/.test(await dlg.locator('[data-group="While you are away"]').innerText()));
+    eq((await rpcs(p, 'silo_today_prefer')).length, 2, 'the suggestion changed nothing by being there');
+    const sug = dlg.locator('[data-group="Suggested"] .tc-control-row', { hasText: 'Put launches first?' });
+    R.ok('it says why', /You handled launches on 3 days/.test(await sug.innerText()));
+    await sug.getByRole('button', { name: 'Put first' }).click();
+    await p.waitForFunction(() => /You accepted this today/.test(document.querySelector('[data-group="What comes first"]').textContent), null, { timeout: 4000 }).catch(() => {});
+    eq((await rpcs(p, 'silo_today_prefer'))[2], { p_area: 'launches', p_stance: 'first', p_origin: 'accepted' }, 'accepted is kept as accepted');
+    R.ok('and gone from the suggestions', !/Put launches first/.test(await dlg.locator('.tc-control-mine').innerText()));
+    await dlg.locator('[data-group="Show fewer"]').getByRole('button', { name: 'Remove' }).click();
+    await p.waitForFunction(() => !document.querySelector('[data-group="Show fewer"]'), null, { timeout: 4000 }).catch(() => {});
+    R.ok('removed, it is back to the department\'s', /Purchasing\s+From your department/.test(await first.innerText()));
+    await first.locator('select').selectOption('returns');
+    await p.waitForFunction(() => /Returns/.test(document.querySelector('[data-group="What comes first"] .tc-control-row').textContent), null, { timeout: 4000 }).catch(() => {});
+    R.ok('any area can be added', /^Returns\s+You chose this today/.test(await first.locator('.tc-control-row').first().innerText()));
+    await p.evaluate(() => { window.__REFUSE__ = true; });
+    await first.getByRole('button', { name: 'Remove' }).first().click();
+    await p.waitForFunction(() => /not saved/.test(document.getElementById('status').textContent), null, { timeout: 3000 }).catch(() => {});
+    R.ok('a choice that was not saved says so, and stays as it was', /That was not saved/.test(await p.locator('#status').innerText()) && /Returns/.test(await first.innerText()));
+    await p.close();
+  });
+
+  await part('someone else, and a closed area', async () => {
+    // Marketing, without the books.
+    const d = DESK(['marketing', 'launches', 'sales']); d.areas.forEach((a) => { if (['close', 'cost', 'cash', 'ap'].includes(a.area)) a.open = false; if (a.area === 'close') Object.assign(a, { stance: 'first', origin: 'said', since: ago(200), tier: 1 }); });
+    const broke = (k, t) => ({ check_key: k + '.broke', area_key: k, title: t, slot: 9, active: true, query: 'select BROKENSTORY {{company}}' });
+    const p = await open({ desk: [d], silo_findings: [TOTE, ADS], silo_today_checks: [...TABLES().silo_today_checks, broke('cash', 'Cash under the line'), broke('sales', 'Sales by hour')] });
+    await p.locator(item('f-ads')).waitFor();
+    eq(await order(p), ['ads', 'tote'], 'the same facts, in another order');
+    R.ok('a story about a closed area is nowhere on the page', !(await p.locator('.sf').evaluate((n) => n.textContent)).includes('bills fall due'));
+    await p.getByRole('button', { name: 'What SILO watches and does' }).click();
+    const dlg = p.locator('#tc-beacon-map'), mid = dlg.locator('.tr-mid');
+    eq(await dlg.locator('.tc-control-trouble').innerText(), 'Could not be checked: Sales by hour', 'a read that failed is named only where they may look');
+    eq(await dlg.locator('.tr-nd').count(), 14, 'every area is on the ring');
+    R.ok('it opens on what leads', /^Marketing\s+Meta Trail Cap spent 22% more/.test(await mid.innerText()), await mid.innerText());
+    await dlg.locator('[data-area="ap"]').click();
+    eq(await mid.innerText(), 'Bills\n\nOutside your access', 'a closed area says that and nothing else');
+    R.ok('and its icon gives nothing away', !/tr-nd--/.test(await dlg.locator('[data-area="ap"]').getAttribute('class')) && await dlg.locator('[data-area="ap"]').getAttribute('aria-label') === 'Bills');
+    await dlg.getByRole('tab', { name: 'My responsibilities' }).click();
+    const first = dlg.locator('[data-group="What comes first"]'); await first.waitFor();
+    R.ok('a choice about it stays, saying only that', /Accounting close\s+Outside your access · You chose this/.test(await first.innerText()), await first.innerText());
+    R.ok('and it is not offered', !(await first.locator('option').allInnerTexts()).includes('Bills'));
+    await p.close();
+  });
+
+  await part('the ring', async () => {
+    const p = await open();
+    await p.locator(item('f-tote')).waitFor();
+    await p.getByRole('button', { name: 'What SILO watches and does' }).click();
+    const dlg = p.locator('#tc-beacon-map');
+    const box = await dlg.evaluate((d) => [d.offsetWidth, d.offsetHeight, d.scrollHeight <= d.clientHeight + 1]);
+    R.ok('it is a small window, all of it in view', box[0] === 780 && box[1] <= 440 && box[2], JSON.stringify(box));
+    eq(await dlg.locator('[role="tab"]').allInnerTexts(), ['Business', 'My responsibilities'], 'two parts');
+    const apart = () => dlg.evaluate((d) => { const b = [...d.querySelectorAll('.tr-nd span')].filter((n) => n.offsetWidth).concat(d.querySelector('.tr-mid')).map((n) => n.getBoundingClientRect());
+      const w = d.getBoundingClientRect(); return b.every((x) => x.left >= w.left && x.right <= w.right) && b.every((x, i) => b.every((y, j) => i === j || x.right <= y.left || y.right <= x.left || x.bottom <= y.top || y.bottom <= x.top)); });
+    R.ok('no two names print over each other', await apart());
+    await dlg.locator('[data-area="stock"]').click();
+    R.ok('an area with nothing says so', /Not watched yet|Nothing needs you here/.test(await txt(p, '.tr-mid')));
+    eq(await p.evaluate(() => document.activeElement.dataset.area), 'stock', 'the keyboard stays where it was');
+    await p.setViewportSize({ width: 390, height: 844 }); await p.waitForTimeout(150);
+    R.ok('on a phone it is the same ring', await dlg.locator('.tr-nd').count() === 14 && await apart() && await dlg.evaluate((d) => d.scrollWidth <= d.clientWidth + 1));
+    await dlg.locator('[data-area="close"]').click();
+    await dlg.locator('.tr-mid').getByRole('button', { name: 'Open' }).click();
+    await p.locator(item('f-books') + '.sf-open').waitFor({ timeout: 4000 }).catch(() => {});
+    R.ok('Open goes to the item, its evidence showing', !(await dlg.evaluate((d) => d.open)) && await p.locator(item('f-books') + ' .sf-body').count() === 1);
     await p.close();
   });
 
   await part('put off and back', async () => {
     const p = await open();
-    await p.locator(item('f-tote') + ' [data-not-now]').click();
-    await p.getByRole('button', { name: 'Only if it gets worse' }).click();
+    await more(p, 'f-tote');
+    await p.getByRole('button', { name: 'Not now, only if it gets worse' }).click();
     await p.locator('[data-section="aside"]').waitFor({ timeout: 4000 }).catch(() => {});
     eq(await p.locator('[data-section="aside"] .sf-quietrow').count(), 1, 'it moves to Not now');
     eq((await rpcs(p, 'silo_finding_set_aside'))[0], { p_id: 'f-tote', p_version: 1, p_until: null }, 'kept in the database, with no day');
     if (await p.locator('[data-section="aside"]').count()) {
+      await unfold(p, 'aside');
       await p.locator('[data-section="aside"]').getByRole('button', { name: 'Bring back' }).click();
-      await p.locator(item('f-tote') + '.sf-open').waitFor();
+      await p.locator(item('f-tote') + ' .sf-body').waitFor();
     }
     eq(await p.locator('[data-section="aside"]').count(), 0, 'and back again');
     await p.close();
@@ -271,8 +462,9 @@ const RPC = {
   });
   await part('old date', async () => {
     const p = await open();
+    await p.getByRole('button', { name: 'Details' }).click();
     await p.locator(item('f-tote') + ' .sf-opt input').nth(1).check();
-    await p.getByRole('button', { name: 'Review new date…' }).click();
+    await p.getByRole('button', { name: 'Review new date' }).click();
     const date = p.locator('.sf-review input[type="date"]'); await date.waitFor();
     await date.fill(day(11));
     await p.evaluate(() => { window.__FIXTURE_TABLES__.silo_findings[0].version = 2; });
@@ -285,6 +477,7 @@ const RPC = {
     await p.locator('[data-section="follow"]').waitFor({ timeout: 4000 }).catch(() => {});
     eq((await rpcs(p, 'beacon_save_po_arrival')).slice(-1)[0]?.p_to, day(11), 'today\'s is, through the order\'s own save');
     R.ok('suggested from what they just did, and only once they press', /Tell me when an open PO/.test(await txt(p, '[data-section="suggest"]').catch(() => '')) && (await rpcs(p, 'silo_today_watch_start')).length === 0);
+    await unfold(p, 'suggest');
     await p.locator('[data-section="suggest"]').getByRole('button', { name: 'Not for me' }).click();
     await p.waitForFunction(() => !document.querySelector('[data-section="suggest"]'), null, { timeout: 3000 }).catch(() => {});
     eq(await p.locator('[data-section="suggest"]').count(), 0, 'turned down, it does not come back');
@@ -394,17 +587,19 @@ const RPC = {
       .concat([1, 30].map((h) => ({ question: 'Which orders are late today?', created_at: ago(h), company_entity_id: CO.id, created_by: USER })));
     const p = await open({ silo_chat_audit_log: asked,
       silo_builds: [{ id: 'b1', company_entity_id: CO.id, created_by: USER, title: 'Vendor emails', spec: {}, schedule: { cadence: 'weekdays', at: '07:00', mode: 'append' }, next_run_at: new Date(Date.now() + 36e5).toISOString(), last_run_at: ago(2), last_run_outcome: 'ok', last_run_added: 3, updated_at: ago(2) }],
-      silo_today_watch_mutes: [{ id: 'm1', company_entity_id: CO.id, created_by: USER, check_key: 'money.bills_due', until: 'infinity' }] });
+      silo_today_watch_mutes: [{ id: 'm1', company_entity_id: CO.id, created_by: USER, check_key: 'money.bills_due', until: 'infinity' },
+        { id: 'm2', company_entity_id: CO.id, created_by: USER, check_key: 'area.stock', until: 'infinity', stance: 'first', origin: 'said' }] });
     await p.locator(item('f-tote')).waitFor();
     R.ok('what ran on their schedule comes back to the home', /Vendor emails: 3 new/.test(await txt(p, '[data-section="done"]').catch(() => '')));
     R.ok('a question asked on three days is suggested, one asked on two is not', /How much cash/.test(await txt(p, '[data-section="suggest"]').catch(() => '')));
     await p.getByRole('button', { name: 'What SILO watches and does' }).click();
     const dlg = p.locator('#tc-beacon-map');
-    R.ok('Business opens on the ring', await dlg.locator('svg.tr-ring').isVisible());
+    R.ok('Business opens on the ring', await dlg.locator('.tr-nd').count() === 14 && await dlg.locator('svg.tr-ring').count() === 0);
     await dlg.getByRole('tab', { name: 'My responsibilities' }).click();
     await dlg.locator('[data-group="Recurring"] .tc-control-row').first().waitFor();
     const mine = await dlg.locator('.tc-control-mine').innerText();
     R.ok('it holds what is theirs: the clock, the schedule, the suggestion, the choice', /SILO is working/.test(mine) && /Vendor emails/.test(mine) && /How much cash/.test(mine) && !/Which orders are late/.test(mine) && /Bills falling due/.test(mine), mine);
+    eq(await dlg.locator('[data-group="What you told SILO"] .tc-control-row').count(), 1, 'a choice about an area is not also listed as a paused watch');
     eq((await rpcs(p, 'silo_today_watch_start')).length, 0, 'nothing started by looking');
     await dlg.locator('[data-group="What you told SILO"]').getByRole('button', { name: 'Undo' }).click();
     await p.waitForTimeout(300);

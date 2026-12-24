@@ -326,6 +326,28 @@ const rpcFor = (summary, exec = true) => ({ ai_credit_summary: summary === 'erro
       await p2.close();
     });
 
+    const away = { on: true, per_company: 150, per_person: 15, left: 141, minimum: 250, today: '2026-12-24', rows: [
+      { day: '2026-12-24', who: '<b>Ana</b>', looks: 6, charge_micros: 60000, cost_micros: null }, { day: '2026-12-24', who: 'Ben', looks: 3, charge_micros: 30000, cost_micros: null }, { day: '2026-12-23', who: 'Ben', looks: 11, charge_micros: 120000, cost_micros: null }] };
+    const openAway = (sum) => suite.open('/v2/billing.html', withCredit(active), { rpc: { ...rpcFor(active), silo_background_usage: Function('return () => (window.__awayMin ? { ...' + JSON.stringify(sum) + ', minimum: window.__awayMin } : ' + JSON.stringify(sum) + ')')(),
+      silo_today_minimum_set: (a) => { if (a.p_usd > 1000) return { __error: { message: 'Only a workspace admin can change this.' } }; window.__awayMin = a.p_usd; return null; } }, ready: () => !document.querySelector('#credit .bil-empty') });
+    page = await openAway(away);
+    await check('work done while people are away: who, which day, how many and what it cost', async () => {
+      const t = (await page.locator('#awayCard').innerText()).replace(/\s+/g, ' ');
+      assert.match(t, /141 of 150 investigations/i); assert.match(t, /15 a day at most/i); assert.match(t, /\$0\.21 20 investigations/i);
+      assert.deepEqual(await page.locator('#away tbody tr').allInnerTexts(), ['Dec 24\t<b>Ana</b>\t6\t$0.06', 'Dec 24\tBen\t3\t$0.03', 'Dec 23\tBen\t11\t$0.12']);
+      assert.doesNotMatch(t, /our cost/i, 'nothing about what SILO pays');
+      assert.equal(await page.locator('#away .pay-scroll').evaluate((n) => n.scrollWidth <= n.clientWidth), true, 'the cost is on screen, not off to the side');
+      await page.locator('#awMin').fill('400'); await page.locator('#awSave').click();
+      await page.waitForFunction(() => window.__awayMin === 400 && document.getElementById('awMin').value === '400' && !document.getElementById('awSave').disabled);
+      await page.locator('#awMin').fill('5000'); await page.locator('#awSave').click();
+      await page.waitForFunction(() => /Only a workspace admin/.test(document.getElementById('status').textContent));
+    });
+    await page.locator('#awayCard').screenshot({ path: path.join(dir, 'billing-away.png') });
+    for (const sum of [{ ...away, on: false }, { __error: { message: 'Only a workspace admin can see this.' } }]) {
+      page = await openAway(sum);
+      await check('where it is off, or not theirs to see, the card is not there', async () => { assert.equal(await page.locator('#awayCard').isHidden(), true); });
+    }
+
     page = await open(active, [{ ...packs[0], title: '<img src=x onerror="window.__XSS__=true">' }]);
     await check('untrusted pack titles render as text', async () => {
       assert.equal(await page.evaluate(() => !!window.__XSS__), false);
