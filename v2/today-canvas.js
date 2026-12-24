@@ -571,6 +571,8 @@
     // silently never appears reads as a feature that is not there.
     var areas = pulseOrder().filter(function (a) { var d = S.pulseData[a]; return d && (d.rows.length || d.failed); });
     host.hidden = !areas.length;
+    // Nothing sold and nothing read is a row of dashes: a phone leaves it out.
+    host.classList.toggle('tc-pulses--none', !areas.some(function (a) { var d = S.pulseData[a]; return d.failed || d.rows.some(function (r) { return !!fig(r.value); }); }));
     areas.forEach(function (area) {
       var d = S.pulseData[area];
       var shopifyStrip = S.preview && area === 'sales';
@@ -2747,10 +2749,15 @@
       suggested.appendChild(next);
     }
   }
-  function prepChips() {
+  function readyWork() {
     var about = {};
     (findingsOn() ? S.found.list : []).forEach(function (f) { recordsOf(f).concat((f.records || [])).forEach(function (r) { if (r && r.id) about[r.id] = true; }); });
-    var prep = S.prep.filter(function (w) { return !about[w.record_id]; });
+    return S.prep.filter(function (w) { return !about[w.record_id]; });
+  }
+  function leftWords(n) { return n + (n === 1 ? ' story is' : ' stories are') + ' left until it moves.'; }
+  function brokeWords(n) { return n + (n === 1 ? ' check' : ' checks') + ' could not be read and ' + (n === 1 ? 'is' : 'are') + ' not on this page.'; }
+  function prepChips() {
+    var prep = readyWork();
     if (!prep.length) return null;
     var row = el('div', 'tc-since tc-chips');
     row.setAttribute('data-prep-chips', '');
@@ -2875,6 +2882,13 @@
       btn.appendChild(document.createTextNode(' done this week'));
     }
     pop.textContent = '';
+    fillDone(pop);
+  }
+  /** What was done, watched and left: in its popover, and in the ring on a phone. */
+  function fillDone(pop) {
+    var done = S.history.filter(function (h) { return h.status === 'done'; });
+    var watches = S.marks.filter(function (m) { return m.kind === 'watch' && !m.cleared_at; });
+    var decisions = S.marks.filter(function (m) { return m.kind === 'decision' && !m.cleared_at; });
     function item(title, small, extra) {
       var d = el('div', 'tc-pop-i');
       d.appendChild(el('div', null, title));
@@ -2900,6 +2914,7 @@
     });
     if (!pop.children.length) pop.appendChild(el('div', 'tc-pop-i tc-muted', 'Nothing carried out this week yet.'));
     pop.appendChild(el('div', 'tc-pop-foot bcn-mono', 'Drafts only. Nothing is sent, spent or changed until someone presses.'));
+    return done.length;
   }
 
   /* ----------------------------------------------------------------- page */
@@ -3006,7 +3021,36 @@
     b.textContent = breaks ? breaks + (breaks === 1 ? ' break' : ' breaks') + (S.preview ? '' : ' in the loop')
       : t.length + (t.length === 1 ? ' weak hand-off' : ' weak hand-offs');
     b.classList.toggle('tc-breaks--weak', !breaks);
+    if (S.control) S.control.count(breaks);
   }
+  /* Where findings are on, a phone's home keeps one status control: the ring.
+   * What the header held besides it moves to the ring, the bar's own "…" and
+   * the menu; every one of them still answers from there. */
+  function onPhone() { return findingsOn() && !!window.matchMedia && window.matchMedia('(max-width: 760px)').matches; }
+  function phoneHome() {
+    var on = findingsOn();
+    S.root.classList.toggle('tc-calm', on);
+    S.root.querySelector('[data-pal-open]').setAttribute('aria-label', onPhone() ? 'Chats, Library and more' : 'Do anything here');
+    var side = document.querySelector('.silo-sidebar'), box = side && side.querySelector('[data-canvas-account]');
+    if (on && side && !box) {
+      box = el('div', 'tc-menu-account');
+      box.setAttribute('data-canvas-account', '');
+      [['theme', 'Dark or light'], ['signout', 'Sign out']].forEach(function (x) {
+        box.appendChild(ghost(x[1], function () { var b = document.querySelector('.silo-utility [data-silo-action="' + x[0] + '"]'); if (b) b.click(); }));
+      });
+      side.appendChild(box);
+    } else if (!on && box) box.remove();
+  }
+  function moreSheet() {
+    if (!S.moreUi) {
+      S.moreUi = window.SiloFindings.sheet('Ask SILO');
+      var press = function (q) { return function () { S.root.querySelector(q).click(); }; };
+      S.moreUi.body.append(window.SiloFindings.sheetRow('Chats', '', press('[data-chats-toggle]')), window.SiloFindings.sheetRow('Library', '', press('.tc-workflows-open')),
+        window.SiloFindings.sheetRow('All actions', '', function () { palOpen(true); }));
+    }
+    S.moreUi.open(S.root, function () { return S.root.querySelector('[data-pal-open]'); });
+  }
+
 
   function beaconLanding() {
     return S.preview && S.mode === 'story' && !S.cur && !S.drill;
@@ -3099,6 +3143,13 @@
       checking: function () { return !(S.found && S.found.state && S.found.state.live === false); },
       turnOn: function () { return setBg(true).then(reloadFindings); },
       refused: function () { return S.bgErr; },
+      phone: onPhone, sheetRow: window.SiloFindings.sheetRow, done: fillDone,
+      breaks: function () {
+        return trouble().map(function (t) {
+          var d = S.handoffs[t.key], row = (S.hand[t.key] || {}).row;
+          return { broken: t.s.state === 'break', title: nameOf(d.from_area) + ' to ' + nameOf(d.to_area), note: (row && row.headline) || '', open: function () { go('gap', t.key); } };
+        });
+      },
       unread: function () { return S.checks.filter(function (c) { var e = S.entries[c.check_key]; return e && (e.failed || e.broken) && !areaClosed(c.area_key); }).map(function (c) { return c.title; })
         .concat((S.found && S.found.state && S.found.state.unread) || []).filter(function (t, i, all) { return all.indexOf(t) === i; }); },
       recurring: readRecurring,
@@ -3276,7 +3327,7 @@
         return je;
       },
       keepGoing: function () { setBg(true).then(reloadFindings); },
-      reload: function () { void reloadFindings(); },
+      reload: function () { void reloadFindings(); }, host: function () { return S.root; },
     });
     S.findingsUi = { scope: choicesScope(), ui: ui };
     return ui;
@@ -3292,7 +3343,9 @@
       if (b.last_run_outcome === 'failed' || window.SiloBuilds.missedRun(b)) failed.push({ key: 'run:' + b.id, area: 'Scheduled', headline: b.title + ' did not run', label: '', first: true, open: open });
       else if (b.last_run_outcome === 'ok' && Number(b.last_run_added) > 0 && new Date(b.last_run_at) > day) ran.push({ key: b.id, title: b.title + ': ' + b.last_run_added + ' new', at: b.last_run_at, open: open });
     });
-    var next = { state: S.found.state, prefs: S.found.desk, resume: mineNow, ran: ran, suggest: suggestions().slice(0, 3), list: S.found.list, failed: S.found.failed, pending: pending > 0,
+    var left = ranked().length - live().length, broke = S.checks.filter(function (c) { var e = S.entries[c.check_key]; return e && (e.failed || e.broken); }).length;
+    var next = { ready: readyWork().map(function (w) { return { key: w.id, title: w.headline, note: (S.bgSources[w.source_key] || {}).label || 'Change', open: function () { go('prep', w.id); } }; }),
+      notes: [left ? leftWords(left) : '', broke ? brokeWords(broke) : ''].filter(Boolean), state: S.found.state, prefs: S.found.desk, resume: mineNow, ran: ran, suggest: suggestions().slice(0, 3), list: S.found.list, failed: S.found.failed, pending: pending > 0,
       cards: S.found.list.map(function (f) { return recordsOf(f).map(function (r) { return !!S.cards[r.type + '|' + r.key]; }); }),
       rest: list.filter(function (e) { return covers.indexOf(e.check.check_key) < 0 && !areaClosed(areaOf(e)); }).map(function (e) {
         var area = areaOf(e);
@@ -3359,6 +3412,7 @@
     var pending = all.filter(function (e) { return e.pending; }).length;
     var broke = all.filter(function (e) { return e.failed || e.broken; }).length;
     renderClock();
+    if (S.preview) phoneHome();
     renderBreaks();
     renderBlindToggle();
     renderBgToggle();
@@ -3426,7 +3480,7 @@
       var bottom = S.root.querySelector('.tc-bottom');
       S.root.classList.toggle('tc-beacon-at-home', landing);
       var greeting = S.root.querySelector('[data-canvas-greeting]');
-      var greetingSlot = landing
+      var greetingSlot = landing && !onPhone()
         ? S.root.querySelector('.tc-beacon-intro') : S.root.querySelector('.tc-header-identity');
       if (greeting && greetingSlot && greeting.parentNode !== greetingSlot) greetingSlot.appendChild(greeting);
       if (landing && bottom && bottom.nextElementSibling !== stage) S.root.insertBefore(bottom, stage);
@@ -3524,8 +3578,8 @@
     var pc = /^(beacon-home|story:|area:)/.test(id) && prepChips();
     if (pc) foot.appendChild(pc);
     var left = ranked().length - list.length;
-    if (left) foot.appendChild(el('div', 'tc-quiet bcn-mono', left + (left === 1 ? ' story is' : ' stories are') + ' left until it moves.'));
-    if (broke && broke < all.length) foot.appendChild(el('div', 'tc-quiet bcn-mono', broke + (broke === 1 ? ' check' : ' checks') + ' could not be read and ' + (broke === 1 ? 'is' : 'are') + ' not on this page.'));
+    if (left) foot.appendChild(el('div', 'tc-quiet bcn-mono', leftWords(left)));
+    if (broke && broke < all.length) foot.appendChild(el('div', 'tc-quiet bcn-mono', brokeWords(broke)));
   }
 
   /* Since you were here: what fired, moved or went quiet before this visit,
@@ -5668,6 +5722,9 @@
       mapOpen.setAttribute('aria-expanded', 'false');
       mapOpen.title = 'Business map';
       mapOpen.appendChild(miniRing(false));
+      var ringCount = el('span', 'tc-ring-n');
+      ringCount.hidden = true;
+      mapOpen.appendChild(ringCount);
       right.insertBefore(mapOpen, br);
     }
     var chatsTog = null;
@@ -5771,7 +5828,7 @@
         wd.showModal();
         chooseWorkflowView(currentView);
       });
-      wd.addEventListener('close', function () { workflows.focus({ preventScroll: true }); });
+      wd.addEventListener('close', function () { (onPhone() ? root.querySelector('[data-pal-open]') : workflows).focus({ preventScroll: true }); });
       S.libraryUi = { dialog: wd, title: wt, intro: wd.querySelector('.tc-workflow-intro'), nav: nav, views: views, button: workflows };
       root.appendChild(wd);
     }
@@ -5793,6 +5850,11 @@
       fresh.setAttribute('data-new-chat', '');
       fresh.addEventListener('click', newChat);
       chats.appendChild(fresh);
+      // On a phone its own control sits in the "…" sheet, so it is shut from here.
+      var chatsShut = el('button', 'bcn-btn bcn-btn--ghost tc-chats-shut', 'Close');
+      chatsShut.type = 'button';
+      chatsShut.addEventListener('click', function () { S.chatsOpen = false; renderChats(); root.querySelector('[data-pal-open]').focus({ preventScroll: true }); });
+      chats.appendChild(chatsShut);
       var chatList = el('nav', 'tc-chats-list');
       chatList.setAttribute('data-chat-list', '');
       chats.appendChild(chatList);
@@ -5906,7 +5968,7 @@
     kb.type = 'button';
     kb.setAttribute('data-pal-open', '');
     kb.setAttribute('aria-label', 'Do anything here');
-    kb.addEventListener('click', function () { palOpen(true); });
+    kb.addEventListener('click', function () { if (onPhone()) moreSheet(); else palOpen(true); });
     form.appendChild(kb);
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
@@ -5976,7 +6038,7 @@
     document.addEventListener('keydown', function (ev) {
       // The native dialog handles Escape and traps focus. Do not run
       // Today's shortcuts behind it (Escape otherwise resets the drill).
-      if ((mapDialog && mapDialog.open) || (beaconTools && beaconTools.dialog.open) || document.querySelector('#tc-workflows-dialog[open], .tc-tracker-dialog[open]')) return;
+      if ((mapDialog && mapDialog.open) || (beaconTools && beaconTools.dialog.open) || document.querySelector('#tc-workflows-dialog[open], .tc-tracker-dialog[open], .tc-phone-sheet[open]')) return;
       if ((ev.metaKey || ev.ctrlKey) && String(ev.key).toLowerCase() === 'k') { ev.preventDefault(); palOpen(true); return; }
       var palEl = S.root.querySelector('[data-pal]');
       if (palEl && !palEl.hidden) { if (ev.key === 'Escape') { ev.preventDefault(); palOpen(false); } return; }
@@ -6042,7 +6104,7 @@
     S.board = null;
     S.keptBoard = null;
     S.nativeWork = null;
-    S.found = S.control = S.asked = S.mapUi = S.libraryUi = null;
+    S.found = S.control = S.moreUi = S.asked = S.mapUi = S.libraryUi = null;
     S.findingsUi = null;
     closeStoryRecord();
     void S.paymentWork?.root?.beaconDispose?.();
