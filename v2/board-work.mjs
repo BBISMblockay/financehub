@@ -166,7 +166,7 @@ export function createWork(o) {
     if (b && open.focus) { open.focus = false; b.focus({ preventScroll: true }); }
   }
   // The tile's own body: full screen lifts the tile out of the board.
-  const bodyOf = (id) => seen.get(id)[2];
+  const bodyOf = (id) => seen.get(id)?.[2];
 
   function close(back) {
     if (!open) return;
@@ -302,6 +302,45 @@ export function createWork(o) {
     void show(open).then(() => node.scrollIntoView({ block: 'nearest' }));
   }
 
+  /** One record outside a table: a story or a finding that names it. With an
+   *  action, only that action's review is drawn, filled from `hint`; `guard`
+   *  is asked again at the press, and `done(words, who, record)` hears what was
+   *  saved. False when the record could not be read or cannot take the action. */
+  async function openIn(host, rec, action, { hint, guard, done } = {}) {
+    if (open) close(false);
+    const node = document.createElement('div'); node.className = 'tc-row-detail';
+    const at = open = { widget: null, type: rec.type, key: rec.key, node, row: null, hint, guard, told: done };
+    host.replaceChildren(node);
+    if (!action) { await show(at); return open === at && cards.get(at.type + '|' + at.key) != null; }
+    at.solo = true;
+    const work = document.createElement('div'); work.className = 'tc-row-review'; node.append(work);
+    const T = o.types()[at.type];
+    if (T) { cards.delete(at.type + '|' + at.key); await readCards(at.type, [at.key]); }
+    const { bill, po } = await target(at);
+    if (closed || open !== at) return true;
+    const name = (cards.get(at.type + '|' + at.key) || {}).name || rec.label || rec.key;
+    const offer = own({ rec: { type: at.type, key: at.key, name }, at, work }, bill, po)[action];
+    const run = offer && offer();
+    if (!run) { close(false); return false; }
+    await run[1]();
+    return true;
+  }
+  const target = async (at) => {
+    const T = o.types()[at.type] || {};
+    return { bill: at.type === 'bill' ? await one('payment_requests', 'id,invoice_number,vendor_name,amount_due,due_date,workflow_status,completed,assigned_to', 'id', at.key) : null,
+      po: T.target_table === 'po_headers' ? await one('po_headers', '*', 'po_name', at.key) : null };
+  };
+  const own = (ctx, bill, po) => ({
+    approve_payment_request: () => bill && approvable(bill) && ['Approve…', () => approve(ctx, bill)],
+    set_bill_due_date: () => bill && !bill.completed && ['Due date…', () => changeDate(ctx, bill, 'set_bill_due_date')],
+    set_po_arrival: () => po && ['Arrival date…', () => changeDate(ctx, po, 'set_po_arrival')],
+    note_payment_request: () => bill && ['Add a note…', () => note(ctx, bill)],
+    assign_bill: () => bill && ['Give to…', () => give(ctx, bill, 'beacon_assign_bill')],
+    assign_po: () => po && ['Give to…', () => give(ctx, po, 'beacon_assign_po')],
+    create_silo_task: () => ['Create a task…', () => task(ctx, bill)],
+    receive_shipment: () => po && ['Receive…', () => receive(ctx, po)],
+  });
+
   /** The record read again now, and what can be done to it. */
   async function show(at, receipt) {
     cards.delete(at.type + '|' + at.key);
@@ -317,8 +356,7 @@ export function createWork(o) {
     at.node.append(o.card(at.type, at.key, row), acts, work);
     if (receipt) work.append(receipt);
     const ctx = { rec, at, work, done: (r) => finished(at, r) };
-    const bill = at.type === 'bill' ? await one('payment_requests', 'id,invoice_number,vendor_name,amount_due,due_date,workflow_status,completed,assigned_to', 'id', at.key) : null;
-    const po = type.target_table === 'po_headers' ? await one('po_headers', '*', 'po_name', at.key) : null;
+    const { bill, po } = await target(at);
     const on = (bill || po || {}).assigned_to, who = on && (await team().catch(() => [])).find((p) => p.id === on);
     if (closed || open !== at) return;
     // The tile can be hours old. What it says differently is said here.
@@ -326,16 +364,7 @@ export function createWork(o) {
     if (moved.length) { const p = document.createElement('p'); p.className = 'tc-row-moved'; p.textContent = 'Changed since this board was read: ' + moved.join(' · '); acts.before(p); }
     if (who) { const p = document.createElement('p'); p.className = 'tc-row-with'; p.textContent = 'With ' + (who.id === o.userId ? 'you' : who.name); acts.before(p); }
     void openTasks(at, bill, acts);
-    const OFFER = {
-      approve_payment_request: () => bill && approvable(bill) && ['Approve…', () => approve(ctx, bill)],
-      set_bill_due_date: () => bill && !bill.completed && ['Due date…', () => changeDate(ctx, bill, 'set_bill_due_date')],
-      set_po_arrival: () => po && ['Arrival date…', () => changeDate(ctx, po, 'set_po_arrival')],
-      note_payment_request: () => bill && ['Add a note…', () => note(ctx, bill)],
-      assign_bill: () => bill && ['Give to…', () => give(ctx, bill, 'beacon_assign_bill')],
-      assign_po: () => po && ['Give to…', () => give(ctx, po, 'beacon_assign_po')],
-      create_silo_task: () => ['Create a task…', () => task(ctx, bill)],
-      receive_shipment: () => po && ['Receive…', () => receive(ctx, po)],
-    };
+    const OFFER = own(ctx, bill, po);
     const mine = type.row_actions || [];
     // A step or an email is prepared and approved on SILO's own card, which
     // keeps its place here; its first press is in the list with the others.
@@ -433,7 +462,7 @@ export function createWork(o) {
 
   // Saved: the record and its tile are read again, and the receipt stays.
   async function finished(at, receipt) {
-    if (closed || open !== at) return;
+    if (closed || open !== at || at.solo) return;
     await show(at, receipt);
     at.focus = true;
     o.board().refresh();
@@ -443,10 +472,10 @@ export function createWork(o) {
   const workOf = (ctx) => ctx.at.node.querySelector('.tc-row-review') || ctx.work;
   /** One small review: fields, one press, the refusal in the database's words. */
   function review(ctx, { title, facts, fields = [], effect, go, save, undo, extra, next, quote }) {
-    const card = reviewCard(document, { kind: o.types()[ctx.rec.type].label, title });
+    const card = reviewCard(document, { kind: labelOf(ctx.rec.type), title });
     if (facts) card.setChips(facts);
     if (effect) card.setEffect([effect]);
-    if (quote) {
+    if (quote && quote.words) {
       card.setNote('“' + quote.words + '”');
       if (quote.url) card.note.append(' ', Object.assign(document.createElement('a'), { href: quote.url, target: '_blank', rel: 'noopener', textContent: 'Open the email' }));
     }
@@ -459,13 +488,16 @@ export function createWork(o) {
       if (busy || !o.isCurrent()) return;
       busy = true; sync(); card.working(true); card.clearOutcome();
       try {
+        // The finding this came from may have moved while the form was open.
+        if (ctx.at.guard) await ctx.at.guard();
         const line = await save();
+        if (ctx.at.solo) { await ctx.at.told(line, ctx.at.who || ''); return; }
         card.done(line, [undo && undoButton(ctx, undo), next && nextButton(ctx)]);
         await ctx.done(card.el);
       } catch (e) { card.problem(String((e && e.message) || e)); }
       finally { busy = false; card.working(false); sync(); }
     });
-    if (extra) card.actions.append(extra);
+    if (extra && !ctx.at.solo) card.actions.append(extra);
     card.actions.append(b);
     workOf(ctx).replaceChildren(card.el);
     sync();
@@ -780,7 +812,8 @@ export function createWork(o) {
       undo: async () => { await rpc(fn, { p_id: record.id, p_reviewed_to: s.value || null, p_to: on }); return 'Put back'; } });
   }
   // What a task made here says it is about; two vendors can use one invoice number.
-  const about = (type, name, bill) => o.types()[type].label + ': ' + (bill ? [bill.vendor_name, bill.invoice_number].filter(Boolean).join(' ') || name : name);
+  const labelOf = (type) => (o.types()[type] || {}).label || type.charAt(0).toUpperCase() + type.slice(1).replace(/_/g, ' ');
+  const about = (type, name, bill) => labelOf(type) + ': ' + (bill ? [bill.vendor_name, bill.invoice_number].filter(Boolean).join(' ') || name : name);
   /** Tasks made about this record and still open, each with a way to finish it:
    *  what they were for may be what was just done. */
   async function openTasks(at, bill, before) {
@@ -813,8 +846,9 @@ export function createWork(o) {
     if (!s) return;
     // Why it is handed over, when the board says why.
     const why = needs.find((n) => n.at.type === ctx.rec.type && n.at.key === ctx.rec.key && n.action);
-    const title = field('input', why ? why.headline.replace(/\.$/, '') : 'Look into ' + ctx.rec.name, { maxLength: 200 });
-    const due = field('input', '', { type: 'date' });
+    const hint = ctx.at.hint || {}; ctx.at.hint = null;
+    const title = field('input', hint.title || (why ? why.headline.replace(/\.$/, '') : 'Look into ' + ctx.rec.name), { maxLength: 200 });
+    const due = field('input', hint.due || '', { type: 'date' });
     review(ctx, { title: 'Create a task', go: 'Create task',
       fields: [{ label: 'Task', control: title, wide: true, ready: (v) => !!v.trim() }, { label: 'For', control: s }, { label: 'Due', control: due }],
       save: async () => {
@@ -822,6 +856,7 @@ export function createWork(o) {
         const r = await o.db.from('launch_tasks').insert({ company_entity_id: o.companyId, task_title: title.value.trim(), status: 'open', assigned_to_user_id: s.value,
           due_date: due.value || null, notes: about(ctx.rec.type, ctx.rec.name, bill), created_by: o.userId });
         if (r.error) throw Error('The task was not created. ' + r.error.message);
+        ctx.at.who = s.value === o.userId ? 'you' : s.selectedOptions[0].text;
         return 'Task created for ' + s.selectedOptions[0].text;
       } });
   }
@@ -940,7 +975,7 @@ export function createWork(o) {
   }
 
   return {
-    table, close, command,
+    table, close, command, openIn,
     /** A step or email on the open record moved on its own card. */
     repaint() {
       const was = open && open.stepsNode;
@@ -957,4 +992,4 @@ export function createWork(o) {
   };
 }
 
-if (typeof window !== 'undefined') window.SiloBoardWork = Object.freeze({ createWork, recordColumns });
+if (typeof window !== 'undefined') window.SiloBoardWork = Object.freeze({ createWork, recordColumns, reviewCard, changeRow });

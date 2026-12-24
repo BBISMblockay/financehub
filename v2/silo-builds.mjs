@@ -861,5 +861,5 @@ export async function load(o, id) {
 }
 
 if (typeof window !== 'undefined') {
-  window.SiloBuilds = Object.freeze({ normalise, fromTiles, fromAnswer, liveDates, applyRevision, contextOf, rowOf, refresh, readApp, mount, list, load, core: C });
+  window.SiloBuilds = Object.freeze({ missedRun, normalise, fromTiles, fromAnswer, liveDates, applyRevision, contextOf, rowOf, refresh, readApp, mount, list, load, core: C });
 }

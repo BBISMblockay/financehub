@@ -418,6 +418,14 @@ const segs = (page) => page.$$eval('.tr-ring .tr-seg', (ns) => ns.map((n) => (n.
     for (const h of [900, 640]) {
       await page.setViewportSize({ width: 1440, height: h });
       await page.waitForTimeout(200);
+      // The ring redraws for its new band and turns to the focus: measure it once it has stopped.
+      await page.evaluate(() => { window.__ring = { at: '', since: 0 }; });
+      await page.waitForFunction(() => {
+        const v = document.querySelector('.tr-ring').viewBox.baseVal, b = document.querySelector('.tc-ringhost'), k = window.__ring;
+        const at = [...document.querySelectorAll('.tr-ring .tr-label')].map((t) => { const q = t.getBoundingClientRect(); return q.left + ',' + q.top; }).join(' ');
+        if (at !== k.at) { k.at = at; k.since = performance.now(); }
+        return Math.abs(v.height - b.clientHeight) <= 1 && Math.abs(v.width - b.clientWidth) <= 1 && performance.now() - k.since > 300;
+      });
       const m = await page.evaluate(() => {
         const r = (s) => document.querySelector(s).getBoundingClientRect();
         return { scroll: document.scrollingElement.scrollHeight - window.innerHeight, field: r('.tc-field').height,

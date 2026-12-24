@@ -15,8 +15,11 @@
 
 import { createCreditMeter, estimateInputTokens, usageFromResponse, addUsage } from '../silo-chat/ai-credit-lib.mjs';
 import { retryDecision } from '../silo-chat/provider-lib.mjs';
+import { DEFAULT_CHAT_MODEL, modelRequestControls, steerForcedTool } from '../silo-chat/model-request-lib.mjs';
+import { runChecks, lookAtFinding, plainWords } from './findings.mjs';
 
-export const MODEL_DEFAULT = 'claude-sonnet-5';
+// The model Ask SILO answers on. The TODAY_BACKGROUND_MODEL secret overrides it.
+export const MODEL_DEFAULT = DEFAULT_CHAT_MODEL;
 export const MAX_READS = 4;
 export const MAX_TURNS = 6;
 export const MAX_OUTPUT = 1200;
@@ -121,7 +124,7 @@ function scopedMove(move, caps) {
 }
 
 /** One look at one changed fact for one person. Returns an outcome word. */
-export async function investigate({ db, row, apiKey, model, fetchImpl, deadline, now, requestId }) {
+export async function investigate({ db, row, apiKey, model, effort, fetchImpl, deadline, now, requestId }) {
   const check = (r) => { if (r.error) throw new Error(r.error.message || 'db_error'); return r.data; };
   const tools = (check(await db.rpc('silo_delegate_tools_for', { p_company: row.company_entity_id })) || [])
     .filter((t) => t.record_kind === row.record_kind && (row.tools || []).includes(t.tool_key));
@@ -146,18 +149,24 @@ export async function investigate({ db, row, apiKey, model, fetchImpl, deadline,
     for (let turn = 0; turn < MAX_TURNS; turn += 1) {
       const force = reads >= MAX_READS || turn === MAX_TURNS - 1;
       const body = await callModel({ fetchImpl, apiKey, model, deadline, now, body: {
-        max_tokens: MAX_OUTPUT, system, messages, tools: defs,
-        tool_choice: force ? { type: 'tool', name: 'prepare' } : { type: 'any' },
+        max_tokens: MAX_OUTPUT, system,
+        messages: steerForcedTool(messages, { model, forceTool: force ? 'prepare' : undefined }),
+        tools: force ? defs.filter((t) => t.name === 'prepare') : defs,
+        ...modelRequestControls({ model, effort, forceTool: force ? 'prepare' : undefined }),
       } });
       usage.push(usageFromResponse(body.usage));
       const uses = (body.content || []).filter((c) => c.type === 'tool_use');
-      messages.push({ role: 'assistant', content: body.content || [] });
+      messages.push({ role: 'assistant', content: body.content?.length ? body.content : [{ type: 'text', text: '(nothing)' }] });
       const fin = uses.find((u) => u.name === 'prepare');
       if (fin) {
-        const p = fin.input || {};
+        const p = { ...fin.input };
+        // Leaked tool markup is not a finding: nothing is stored from it.
+        p.headline = plainWords(p.headline, 300);
+        if (!p.headline) throw new Error('unusable answer');
+        p.answer = plainWords(p.answer, 2000);
         const res = check(await db.rpc('silo_bg_prepare', {
           p_grant: row.grant_id, p_event: row.event_id,
-          p_headline: String(p.headline || '').slice(0, 300), p_answer: p.answer ? String(p.answer).slice(0, 2000) : null,
+          p_headline: p.headline, p_answer: p.answer,
           p_evidence: evidence, p_action: p.quiet ? null : scopedMove(p.move, caps), p_quiet: !!p.quiet,
         }));
         outcome = res;
@@ -186,7 +195,7 @@ export async function investigate({ db, row, apiKey, model, fetchImpl, deadline,
         evidence.push({ tool: t.tool_key, label: t.label, ...kept });
         results.push({ type: 'tool_result', tool_use_id: u.id, content: JSON.stringify(kept) });
       }
-      messages.push({ role: 'user', content: results });
+      messages.push({ role: 'user', content: results.length ? results : [{ type: 'text', text: 'Call prepare now.' }] });
       const more = await credit.step({ usage: addUsage(usage), estInput: estimateInputTokens({ system, messages, tools: defs }), maxOutput: MAX_OUTPUT });
       if (!more.ok) reads = MAX_READS;
     }
@@ -206,22 +215,33 @@ export function createBackgroundHandler({ env, createDb, fetchImpl = fetch, now 
     if (!sameSecret(req.headers.get('x-silo-cron-key'), secret)) return json({ error_code: 'scheduler_key_rejected' }, 401);
     const apiKey = env('ANTHROPIC_API_KEY');
     const model = env('TODAY_BACKGROUND_MODEL') || MODEL_DEFAULT;
+    const effort = env('CHAT_EFFORT');
     const db = createDb();
     const deadline = now() + RUN_BUDGET_MS;
     const outcomes = [];
+    let checks = [];
+    const findings = [];
     try {
+      // The declared checks first: they cost no model call, and an item stands
+      // on its own before anything looks into it.
+      checks = await runChecks({ db, deadline, now, room: LOOK_ROOM_MS });
+      while (apiKey && deadline - now() > LOOK_ROOM_MS && findings.length < 3) {
+        const { data: f, error } = await db.rpc('silo_finding_claim', {});
+        if (error || !f) break;
+        findings.push(await lookAtFinding({ db, f, apiKey, model, effort, callModel, fetchImpl, deadline, now, requestId: newId() }));
+      }
       while (deadline - now() > LOOK_ROOM_MS && outcomes.length < 6) {
         const { data, error } = await db.rpc('silo_bg_claim', { p_limit: 1 });
-        if (error) return json({ error_code: 'claim_failed', outcomes }, 503);
+        if (error) return json({ error_code: 'claim_failed', outcomes, checks, findings }, 503);
         if (!data || !data.length) break;
         for (const row of data) {
           if (!apiKey) { await db.rpc('silo_bg_release', { p_event: row.event_id, p_error: 'no_key' }); outcomes.push('no_key'); continue; }
-          outcomes.push(await investigate({ db, row, apiKey, model, fetchImpl, deadline, now, requestId: newId() }));
+          outcomes.push(await investigate({ db, row, apiKey, model, effort, fetchImpl, deadline, now, requestId: newId() }));
         }
       }
     } catch {
-      return json({ error_code: 'run_failed', outcomes }, 503);
+      return json({ error_code: 'run_failed', outcomes, checks, findings }, 503);
     }
-    return json({ ok: true, looked: outcomes.length, outcomes });
+    return json({ ok: true, looked: outcomes.length, outcomes, checks, findings });
   };
 }

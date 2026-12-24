@@ -68,6 +68,7 @@
     handoffs: {}, hand: {}, pick: {},
     loops: {}, loopData: {}, loopSel: {}, loopActs: {}, loopMoved: {},
     pulses: {}, pulseData: {},
+    found: null, storyWork: null,
     ask: null, askLog: [], kept: [], keptData: {}, palItems: []
   };
   var LOOP = function () { return window.SiloTodayLoop || null; };
@@ -815,6 +816,9 @@
         if (!S.types[r.type]) return;
         (want[r.type] = want[r.type] || {})[r.key] = true;
       });
+    });
+    (findingsOn() ? S.found.list : []).forEach(function (f) {
+      recordsOf(f).forEach(function (r) { if (S.types[r.type]) (want[r.type] = want[r.type] || {})[r.key] = true; });
     });
     await Promise.all(Object.keys(want).map(async function (type) {
       var keys = Object.keys(want[type]).filter(function (k) { return !S.cards[type + '|' + k]; });
@@ -1899,6 +1903,34 @@
     refresh();
   }
 
+  /* A record a story or a finding names, opened where it is named: the same
+   * card, review and receipt a board's row has (board-work.mjs). Only a record
+   * this person's own read answered for, of a type that says what can be done
+   * to it. */
+  function canReview(rec) {
+    var t = S.types[rec.type];
+    return !!(S.preview && window.SiloBoardWork && t && (t.row_actions || []).length && S.cards[rec.type + '|' + rec.key]);
+  }
+  function reviewWords(rec) {
+    var name = String(S.cards[rec.type + '|' + rec.key].name || rec.key), kind = String(S.types[rec.type].label || '').toLowerCase();
+    return 'Review ' + clip(name, 40) + (name.toLowerCase().indexOf(kind) < 0 ? ' ' + kind : '');
+  }
+  function recordWork() {
+    return rowWork(S.root, function () { return { refresh: function () { void refresh(); } }; });
+  }
+  function openStoryRecord(entry, rec) {
+    closeStoryRecord();
+    var host = el('div', 'tc-story-record');
+    host.setAttribute('data-story-record', rec.type);
+    var w = S.storyWork = { check: entry.check.check_key, host: host, work: recordWork() };
+    render();
+    w.work.openIn(host, rec).then(function () { if (S.storyWork === w) host.scrollIntoView({ block: 'nearest' }); });
+  }
+  function closeStoryRecord() {
+    if (S.storyWork) S.storyWork.work.destroy();
+    S.storyWork = null;
+  }
+
   function focusStory(entry, list) {
     if (S.drill && S.drill.check === entry.check.check_key) return drillView(entry);
     var row = entry.rows[0];
@@ -2009,13 +2041,22 @@
           var label = verb(o.cap) + ' · ' + (o.rec.label || o.rec.key);
           actions.appendChild(i === 0 ? primary(label, function () { pick(o); }) : ghost(label, function () { pick(o); }));
         });
+      } else if (S.storyWork && S.storyWork.check === entry.check.check_key) {
+        box.appendChild(S.storyWork.host);
+        actions.appendChild(ghost('Close', function () { closeStoryRecord(); render(); }));
+      } else if (recs.some(canReview)) {
+        // The record itself, here: what it says now and what this person may
+        // do to it. Opening it changes nothing. The page is beside it.
+        recs.filter(canReview).slice(0, 2).forEach(function (r, i) {
+          actions.appendChild((i ? ghost : primary)(reviewWords(r), function () { openStoryRecord(entry, r); }));
+        });
       } else if (hrefOk(row.open_href)) {
         actions.appendChild(primary('Open in ' + pageName(row.open_href) + ' →', null, row.open_href));
       }
     }
     var leave = ghost('Leave it', function () { decide(entry, leave); });
     actions.appendChild(leave);
-    if ((offer || dr) && hrefOk(row.open_href)) actions.appendChild(ghost('Open in ' + pageName(row.open_href) + ' →', null, row.open_href));
+    if ((offer || dr || (recordsOf(row).some(canReview))) && hrefOk(row.open_href)) actions.appendChild(ghost('Open in ' + pageName(row.open_href) + ' →', null, row.open_href));
     if (row.stake_label) actions.appendChild(el('span', 'tc-gain bcn-mono', String(row.stake_label)));
     box.appendChild(actions);
 
@@ -2706,10 +2747,13 @@
     }
   }
   function prepChips() {
-    if (!S.prep.length) return null;
+    var about = {};
+    (findingsOn() ? S.found.list : []).forEach(function (f) { recordsOf(f).concat((f.records || [])).forEach(function (r) { if (r && r.id) about[r.id] = true; }); });
+    var prep = S.prep.filter(function (w) { return !about[w.record_id]; });
+    if (!prep.length) return null;
     var row = el('div', 'tc-since tc-chips');
     row.setAttribute('data-prep-chips', '');
-    S.prep.slice(0, 3).forEach(function (w) {
+    prep.slice(0, 3).forEach(function (w) {
       var src = S.bgSources[w.source_key] || {};
       var b = el('button', 'tc-chip bcn-mono', '◆ ' + (src.label || 'Change') + ': ' + clip(w.headline, 44));
       b.type = 'button';
@@ -2725,6 +2769,7 @@
       t.hidden = S.prepOff;
       var on = !!S.grant;
       t.setAttribute('aria-pressed', on ? 'true' : 'false');
+      if (S.control) return;      // drawn with the rest of what is this person's
       t.textContent = '';
       if (S.preview) {
         t.className = 'tc-mode-chip' + (on ? ' tc-mode-chip--on' : '');
@@ -2973,7 +3018,214 @@
     return copy;
   }
 
+  /* -------------------------------------------- what SILO found by itself
+   * silo_findings (20261224010000): the checks run on the background clock and
+   * kept as one item each. Where it is off, or the database does not know it
+   * yet, the home is the list it always was. */
+  function findingsOn() { return !!(S.preview && S.found && S.found.state && window.SiloFindings && window.SiloBoardWork); }
+  async function loadFindings() {
+    if (!S.preview) return;
+    var st = await S.db.rpc('silo_findings_state');
+    if (st.error || !st.data || st.data.on !== true) {
+      // Not there, or not on. A read that failed after it was on keeps what it had, and says so.
+      if (st.error && S.found) S.found.failed = true; else S.found = null;
+      return;
+    }
+    var l = st.data.live ? await S.db.rpc('silo_findings_list') : { data: [] };
+    var failed = !!l.error || !Array.isArray(l.data);
+    S.found = { state: st.data, list: failed ? (S.found && S.found.list) || [] : l.data, failed: failed };
+    if (!S.asked) { S.asked = []; await loadAsked().catch(function () {}); }
+    await loadScheduled().catch(function () { S.scheduledBad = true; });
+    // Something was just done: its answer comes from the background read, so look again shortly.
+    clearTimeout(S.foundSoon);
+    if (S.found.list.some(function (f) { return f.status === 'waiting' && !f.read_back && Date.now() - new Date(f.acted_at) < 10 * 60 * 1000; })) {
+      S.foundSoon = setTimeout(function () { if (!document.hidden && !S.reading) reloadFindings(); }, 45 * 1000);
+    }
+  }
+  function reloadFindings() { return loadFindings().catch(function () { if (S.found) S.found.failed = true; }).then(loadCards); }
+  /* ------------------------------------------------- the control center
+   * Where SILO keeps findings, the ring's dialog also holds what is this
+   * person's own (today-control.js); saved work keeps its own dialog. */
+  function controlCenter() {
+    if (S.control || !findingsOn() || !S.mapUi || !S.libraryUi || !window.SiloControl) return S.control || null;
+    S.control = window.SiloControl.mount({
+      map: S.mapUi, library: S.libraryUi, say: status, day: dayLabel,
+      drawRing: function () { if (RING() && S.mapUi.dialog.open) RING().draw(ringModel()); },
+      grant: function () { return S.grant; },
+      unread: function () { return S.checks.filter(function (c) { var e = S.entries[c.check_key]; return e && (e.failed || e.broken); }).map(function (c) { return c.title; })
+        .concat((S.found && S.found.state && S.found.state.unread) || []).filter(function (t, i, all) { return all.indexOf(t) === i; }); },
+      recurring: readRecurring,
+      suggestions: suggestions,
+      choices: function () {
+        return S.mutes.map(function (m) {
+          var no = m.check_key.indexOf(window.SiloControl.SAID_NO) === 0;
+          var c = S.checksAll.filter(function (x) { return x.check_key === m.check_key; })[0];
+          var h = no && window.SiloControl.habits(S.asked, Date.now()).filter(function (x) { return x.key === m.check_key; })[0];
+          return { title: no ? h ? h.words : 'An earlier suggestion' : c ? c.title : 'A watch that is no longer here', note: no ? 'You said not for me' : untilWords(m),
+            undo: async function () {
+              var r = await S.db.from('silo_today_watch_mutes').delete().eq('id', m.id).select('id');
+              if (r.error || !r.data || !r.data.length) throw new Error('That was not changed.');
+              await reload();
+            } };
+        });
+      },
+      startWatch: async function (o) {
+        S.watch[o.offer_key] = S.watch[o.offer_key] || { phase: 'ready' };
+        await startWatch(o);
+        var st = S.watch[o.offer_key];
+        if (st && st.error) throw new Error(st.error);
+      },
+      ask: function (q) { submitCanvasQuestion(q); },
+      decline: decline,
+    });
+    return S.control;
+  }
+  function suggestions() {
+    if (!findingsOn() || !window.SiloControl) return [];
+    var types = {};
+    S.found.list.forEach(function (f) { if (f.acted) recordsOf(f).forEach(function (r) { types[r.type] = true; }); });
+    return window.SiloControl.suggest({ mutes: S.mutes, asked: S.asked,
+      offers: Object.keys(types).map(function (t) { var o = nextOffer(t); return o && { type: t, offer: o }; }).filter(Boolean) });
+  }
+  async function decline(key) {
+    var r = await S.db.from('silo_today_watch_mutes').insert({ company_entity_id: S.company.id, check_key: key, until: 'infinity' }).select('id, check_key, until');
+    if (r.error) throw new Error('That was not saved. ' + r.error.message);
+    S.mutes.push((r.data && r.data[0]) || { check_key: key, until: 'infinity' });
+    render();
+  }
+  /* Everything that runs on a clock because this person set it up, from the
+   * tables that run it. A list that could not be read is named, never empty. */
+  async function readRecurring() {
+    var E = window.SiloReportEmailSchedule, core = window.SiloBuilds && window.SiloBuilds.core;
+    var failed = [], rows = [];
+    var at = function (v) { return v ? ' · next ' + new Date(v).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : ''; };
+    var read = async function (name, q) {
+      try { var r = await q; if (r.error) throw r.error; return r.data || []; } catch (e) { failed.push(name); return []; }
+    };
+    var got = await Promise.all([
+      loadScheduled().then(function () { if (S.scheduledBad) failed.push('boards'); return S.scheduled; }),
+      read('reviews', S.db.from('beacon_review_schedules').select('id, source_id, cadence, is_active, next_due_at').eq('company_entity_id', S.company.id).eq('created_by', S.userId)),
+      // Admins only, by their own policy: for anyone else there are none to show.
+      S.isAdmin ? read('report emails', S.db.from('report_email_schedules_v').select('id, name, cadence_preset, is_active, is_paused, next_run_at, last_error').eq('company_entity_id', S.company.id).eq('created_by', S.userId)) : [],
+      read('routines', S.db.from('silo_routines').select('id, name, is_paused, paused_reason, next_run_at').eq('company_entity_id', S.company.id).eq('created_by', S.userId)),
+    ]);
+    got[0].forEach(function (b) {
+      var bad = b.last_run_outcome === 'failed' || !!window.SiloBuilds.missedRun(b);
+      rows.push({ title: b.title, note: core.scheduleLabel(core.cleanSchedule(b.schedule)) + (bad ? ' · last run did not finish' : at(b.next_run_at)), bad: bad, open: function () { openSavedBuild(b.id); } });
+    });
+    var names = {};
+    if (got[1].length) (await read('review names', S.db.from('beacon_private_trackers').select('id, title').in('id', got[1].map(function (x) { return x.source_id; })))).forEach(function (x) { names[x.id] = x; });
+    got[1].forEach(function (x) {
+      if (names[x.source_id]) rows.push({ title: names[x.source_id].title, note: x.is_active ? (x.cadence === 'daily' ? 'Review every day' : 'Review every week') + at(x.next_due_at) : 'Review paused', open: function () { openReview(names[x.source_id]); } });
+    });
+    got[2].forEach(function (x) {
+      if (!x.is_active) return;
+      rows.push({ title: x.name, note: 'Emailed · ' + (E ? E.cadenceLabel(x.cadence_preset) : 'on a schedule') + (x.is_paused ? ' · paused' + (x.last_error ? ' after an error' : '') : at(x.next_run_at)), bad: x.is_paused && !!x.last_error,
+        paused: x.is_paused, pause: E && function () { return E.setSchedulePaused(S.db, x.id, !x.is_paused); } });
+    });
+    got[3].forEach(function (x) { rows.push({ title: x.name, note: x.is_paused ? 'Paused' : 'Routine' + at(x.next_run_at), href: '/v2/routines.html' }); });
+    return { rows: rows, failed: failed };
+  }
+  function openSavedBuild(id) {
+    var here = unsavedBuilds().filter(function (s) { return s.buildCtl.build.id === id; })[0];
+    if (here) return resumeBuild(here);
+    void window.SiloBuilds.load({ db: S.db, companyId: S.company.id, userId: S.userId }, id).then(function (m) { if (m) openSiloBuild(m); else status('That build could not be opened.', 'error'); });
+  }
+  async function loadScheduled() {
+    var r = await S.db.from('silo_builds').select('id, title, schedule, next_run_at, last_run_at, last_run_outcome, last_run_added').eq('company_entity_id', S.company.id).eq('created_by', S.userId).not('schedule', 'is', null).limit(100);
+    S.scheduledBad = !!r.error;
+    if (!r.error) S.scheduled = (r.data || []).filter(function (b) { return b.schedule; });
+  }
+  async function loadAsked() {
+    var r = await S.db.from('silo_chat_audit_log').select('question, created_at').eq('company_entity_id', S.company.id).eq('created_by', S.userId)
+      .gte('created_at', new Date(Date.now() - 30 * 864e5).toISOString()).order('created_at', { ascending: false }).limit(300);
+    S.asked = r.error ? [] : r.data || [];
+  }
+
+  function mailOffer(f, step) {
+    var rec = step.record || {};
+    return { key: 'finding|' + f.id + '|' + f.version + '|' + step.capability, cap: { capability: step.capability, noun: 'PO email' },
+      rec: { type: rec.type, key: rec.id || rec.key, label: rec.label || rec.key }, entry: null };
+  }
+  function findingsView() {
+    if (S.findingsUi && S.findingsUi.scope === choicesScope()) return S.findingsUi.ui;
+    var work = recordWork(), je = null;
+    var ui = window.SiloFindings.create({
+      db: S.db, companyId: S.company.id, say: status, hrefOk: hrefOk, pageName: pageName,
+      area: function (k) { return isArea(k) ? areaLabel(k) : k.replace(/_/g, ' '); },
+      draw: function (rows) { W = vizWidth(true); return (DRAW[shapeOf(rows[0])] || DRAW.table)(rows); },
+      record: function (r) {
+        var c = S.cards[r.type + '|' + r.key];
+        return c && { name: c.name, image: typeof c.image_url === 'string' && IMG_OK.test(c.image_url) ? c.image_url : null };
+      },
+      reviewable: canReview, reviewWords: reviewWords,
+      work: function () { return work; },
+      openRecord: function (host, rec) { return work.openIn(host, rec); },
+      review: function (host, rec, action, opts) { return work.openIn(host, rec, action, opts); },
+      control: function () { var c = controlCenter(); if (c) c.open('mine'); },
+      decline: decline,
+      sheet: function (x) { return window.SiloBoardWork.reviewCard(document, x); },
+      field: function (x) { return window.SiloBoardWork.changeRow(document, x); },
+      mail: {
+        queued: async function (rec) {
+          var r = await S.db.from('po_vendor_emails').select('id').eq('company_entity_id', S.company.id).eq('po_header_id', rec.id).eq('status', 'queued').limit(1);
+          if (r.error) throw new Error('The emails on this order could not be read, so none was written.');
+          return !!(r.data && r.data.length);
+        },
+        prepare: async function (f, step, inputs) { var o = mailOffer(f, step); await prepare(o, inputs); return S.drafts[o.key]; },
+        send: async function (f, step) {
+          var o = mailOffer(f, step);
+          await approve(o);
+          var d = S.drafts[o.key];
+          return Object.assign({}, d, { blocks: beaconReceiptBlocksRepeat(d.state) });
+        },
+      },
+      journal: function () {
+        if (window.SiloJE) return Promise.resolve(window.SiloJE);
+        je = je || new Promise(function (ok, no) {
+          var tag = document.createElement('script');
+          tag.src = 'je-composer.js?v=inline';
+          tag.onload = function () { ok(window.SiloJE); };
+          tag.onerror = function () { je = null; no(new Error('The entry could not be opened. Try again.')); };
+          document.head.appendChild(tag);
+        });
+        return je;
+      },
+      keepGoing: function () { setBg(true).then(reloadFindings); },
+      reload: function () { void reloadFindings(); },
+    });
+    S.findingsUi = { scope: choicesScope(), ui: ui };
+    return ui;
+  }
+  function findingsPane(list, pending) {
+    var ui = findingsView(), covers = S.found.state.covers || [];
+    // Work this person left open, and what ran for them on its own clock.
+    var day = Date.now() - 864e5, mineNow = [], ran = [], failed = [];
+    if (S.ask && S.ask.phase === 'reading') mineNow.push({ key: 'ask', title: clip(S.ask.q, 90), note: 'SILO is working on this', open: function () { go('ask'); } });
+    unsavedBuilds().forEach(function (s) { mineNow.push({ key: 'build:' + s.key, title: s.buildCtl.build.title || 'A new board', note: 'Not saved', open: function () { resumeBuild(s); } }); });
+    (S.scheduled || []).forEach(function (b) {
+      var open = function () { openSavedBuild(b.id); };
+      if (b.last_run_outcome === 'failed' || window.SiloBuilds.missedRun(b)) failed.push({ key: 'run:' + b.id, area: 'Scheduled', headline: b.title + ' did not run', label: '', open: open });
+      else if (b.last_run_outcome === 'ok' && Number(b.last_run_added) > 0 && new Date(b.last_run_at) > day) ran.push({ key: b.id, title: b.title + ': ' + b.last_run_added + ' new', at: b.last_run_at, open: open });
+    });
+    var next = { state: S.found.state, resume: mineNow, ran: ran, suggest: suggestions().slice(0, 1), list: S.found.list, failed: S.found.failed, pending: pending > 0,
+      cards: S.found.list.map(function (f) { return recordsOf(f).map(function (r) { return !!S.cards[r.type + '|' + r.key]; }); }),
+      rest: list.filter(function (e) { return covers.indexOf(e.check.check_key) < 0; }).map(function (e) {
+        var area = areaOf(e);
+        return { key: e.check.check_key, area: area === '_other' ? e.check.title : areaLabel(area), headline: beaconStoryHeadline(e) || e.check.title, label: e.rows[0].stake_label || '', open: function () { go('story', e.check.check_key); } };
+      }).concat(failed) };
+    var is = JSON.stringify(next);
+    if (S.findingsUi.drawn !== is) { S.findingsUi.drawn = is; ui.update(next); }
+    if (!S.findingsUi.pane) {
+      var pane = S.findingsUi.pane = el('section', 'tc-beacon-landing sf-home');
+      pane.setAttribute('aria-labelledby', 'tc-beacon-attention');
+      pane.appendChild(ui.el);
+    }
+    return S.findingsUi.pane;
+  }
+
   function focusBeaconLanding(list, pending, broke, total) {
+    if (findingsOn()) { controlCenter(); return findingsPane(list, pending); }
     var pane = el('section', 'tc-beacon-landing');
     pane.setAttribute('aria-labelledby', 'tc-beacon-attention');
     var title = el('h2', null, 'Needs your attention');
@@ -3027,6 +3279,7 @@
     renderBlindToggle();
     renderBgToggle();
     renderWorkingBadge();
+    if (S.control) S.control.refresh();
     renderMapWatchNote();
     renderDone();
     var boardOn = S.mode === 'board' && !!S.board;
@@ -3062,12 +3315,13 @@
     // longer leaves it -- a check keeps its last answer while pending -- so
     // there is nothing to hold back and the page redraws normally.
     // Never move an active editor out of the DOM during background reads.
-    var edited = head.querySelector('[data-canvas-build]:focus-within, [data-report-rename]:focus-within, [data-canvas-review]:focus-within, [data-native-work]:focus-within');
+    var edited = head.querySelector('[data-canvas-build]:focus-within, [data-report-rename]:focus-within, [data-canvas-review]:focus-within, [data-native-work]:focus-within, [data-story-record]:focus-within');
     if (edited && ((S.mode === 'ask' && S.ask?.editorRoot && edited.contains(S.ask.editorRoot))
         || (S.mode === 'private-build' && S.privateBuild?.editorRoot && edited.contains(S.privateBuild.editorRoot))
         || (S.mode === 'silo-build' && S.siloBuild?.editorRoot && edited.contains(S.siloBuild.editorRoot))
         || (S.mode === 'kept' && edited.dataset.reportRename === S.keptSel)
         || (S.mode === 'review' && S.review?.root && edited.contains(S.review.root))
+        || (S.mode === 'story' && edited === S.storyWork?.host)
         || (S.mode === 'native-work' && edited.contains(S.nativeWork?.root)))) return;
 
     if (S.preview && S.mode === 'story' && S.cur && !pending &&
@@ -3143,11 +3397,14 @@
     var askKey = S.preview && S.mode === 'ask' && S.ask ? 'ask:' + S.ask.at + ':' : '';
     var sameAsk = askKey && priorId.indexOf(askKey) === 0;
     var keepScroll = head.firstChild && (priorId === id || sameAsk) ? head.scrollTop : 0;
-    head.textContent = '';
     if (S.lastId !== id) node.classList.add('tc-swap');
     S.lastId = id;
     head.setAttribute('data-id', id);
-    head.appendChild(node);
+    // A home that is already here stays where it is, with whatever is open in it.
+    if (head.firstChild !== node || head.childNodes.length !== 1) {
+      head.textContent = '';
+      head.appendChild(node);
+    }
     fitRows(head);
     fitViz(head);
     if (keepScroll) head.scrollTop = keepScroll;
@@ -3176,7 +3433,7 @@
     }
     var foot = stage.querySelector('[data-rest]');
     foot.textContent = '';
-    var since = sinceChips();
+    var since = !(landing && findingsOn()) && sinceChips();
     if (since) foot.appendChild(since);
     // Prepared work belongs to Today's own stories, never under an answer,
     // a build or a review, where it reads as part of what was asked.
@@ -3219,6 +3476,7 @@
     var wasAsk = S.mode === 'ask';
     S.mode = mode;
     if (S.preview && ((wasAsk && mode !== 'ask') || (!wasAsk && mode === 'ask' && S.ask && S.ask.phase === 'done'))) saveBeaconThread();
+    if (S.storyWork && !(mode === 'story' && key === S.storyWork.check)) closeStoryRecord();
     if (mode === 'story') S.cur = key || null;
     if (mode === 'area') S.focus = key;
     if (mode === 'gap') S.gap = key;
@@ -5430,6 +5688,7 @@
         chooseWorkflowView(currentView);
       });
       wd.addEventListener('close', function () { workflows.focus({ preventScroll: true }); });
+      S.libraryUi = { dialog: wd, title: wt, intro: wd.querySelector('.tc-workflow-intro'), nav: nav, views: views, button: workflows };
       root.appendChild(wd);
     }
     if (S.preview) {
@@ -5508,6 +5767,7 @@
         // without rebuilding the canvas or running an Ask.
         RING().draw(ringModel());
       });
+      S.mapUi = { dialog: mapDialog, title: mapTitle, help: mapHelp, modes: mapModeHome, bg: bg, ring: ring, button: mapOpen };
       mapDialog.addEventListener('close', function () {
         if (mapDialog.open) return;
         mapOpen.setAttribute('aria-expanded', 'false');
@@ -5681,7 +5941,7 @@
     if (S.reading) return;
     S.reading = true;
     try {
-      await Promise.all([runChecks(), runPulses(), runHandoffs(), runKeptAll(), loadPrep().catch(function () { S.prep = []; }), loadSteps().catch(function () { S.steps = []; })].concat(Object.keys(S.loops || {}).map(runLoop)));
+      await Promise.all([runChecks(), runPulses(), runHandoffs(), runKeptAll(), loadPrep().catch(function () { S.prep = []; }), loadFindings().catch(function () { if (S.found) S.found.failed = true; }), loadSteps().catch(function () { S.steps = []; })].concat(Object.keys(S.loops || {}).map(runLoop)));
       announce();
       render();
       await loadCards();
@@ -5698,6 +5958,9 @@
     S.board = null;
     S.keptBoard = null;
     S.nativeWork = null;
+    S.found = S.control = S.asked = S.mapUi = S.libraryUi = null;
+    S.findingsUi = null;
+    closeStoryRecord();
     void S.paymentWork?.root?.beaconDispose?.();
     S.paymentWork = null;
     S.customerInvoiceWork = null;

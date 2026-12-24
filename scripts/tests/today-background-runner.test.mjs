@@ -9,6 +9,10 @@
 //   keepsonstop   a stopped grant mid-look still stores what was found
 //   nokeycheck    the scheduler key is not checked
 //   unboundreads  the model may keep reading past the limit
+//   leaked        tool-call markup in an answer is stored
+//   madeup        a number nobody read is stored in the reason
+//   anyoption     a step that was not offered is stored
+//   lostread      a check that failed is never released
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -24,6 +28,10 @@ const MUTATIONS = {
     "const r = await db.from(row.table_name).select('*').eq('id', row.record_id);"],
   keepsonstop: ["if (/stopped/i.test(r.error.message || '')) { outcome = 'stopped'; throw Object.assign(new Error('stopped'), { stopped: true }); }", ''],
   nokeycheck: ["if (!sameSecret(req.headers.get('x-silo-cron-key'), secret)) return json({ error_code: 'scheduler_key_rejected' }, 401);", ''],
+  leaked: ["if (!t || /<", "if (!t || /(?!)<", 'findings.mjs'],
+  madeup: ['p_why: why && numbersHold(why, seen) ? why : null', 'p_why: why', 'findings.mjs'],
+  anyoption: ['if (!o || picked', 'if (!o) { picked.push(s); continue; } if (picked', 'findings.mjs'],
+  lostread: ["await db.rpc('silo_check_release', { p_run: row.run_id, p_token: row.token, p_error: stopped", "void ({ p_run: row.run_id, p_token: row.token, p_error: stopped", 'findings.mjs'],
   unboundreads: ['const force = reads >= MAX_READS || turn === MAX_TURNS - 1;', 'const force = turn === MAX_TURNS - 1;'],
 };
 if (MUT && !MUTATIONS[MUT]) throw new Error(`unknown mutation ${MUT}`);
@@ -32,10 +40,13 @@ if (MUT && !MUTATIONS[MUT]) throw new Error(`unknown mutation ${MUT}`);
 const dir = join(tmpdir(), `bgrun-${process.pid}`);
 await mkdir(join(dir, 'silo-today-background'), { recursive: true });
 await mkdir(join(dir, 'silo-chat'), { recursive: true });
-for (const f of ['ai-credit-lib.mjs', 'provider-lib.mjs']) await copyFile(new URL(`../../supabase/functions/silo-chat/${f}`, import.meta.url), join(dir, 'silo-chat', f));
-let src = await readFile(SRC, 'utf8');
-if (MUT) { const [a, b] = MUTATIONS[MUT]; if (!src.includes(a)) throw new Error(`mutation ${MUT} could not find its target`); src = src.split(a).join(b); }
-await writeFile(join(dir, 'silo-today-background', 'handler.mjs'), src);
+for (const f of ['ai-credit-lib.mjs', 'provider-lib.mjs', 'model-request-lib.mjs']) await copyFile(new URL(`../../supabase/functions/silo-chat/${f}`, import.meta.url), join(dir, 'silo-chat', f));
+for (const file of ['handler.mjs', 'findings.mjs']) {
+  let src = await readFile(new URL(file, SRC), 'utf8');
+  const [a, b, where = 'handler.mjs'] = MUTATIONS[MUT] || [];
+  if (a && where === file) { if (!src.includes(a)) throw new Error(`mutation ${MUT} could not find its target`); src = src.split(a).join(b); }
+  await writeFile(join(dir, 'silo-today-background', file), src);
+}
 const H = await import(pathToFileURL(join(dir, 'silo-today-background', 'handler.mjs')).href);
 
 const KEY = 'cron-secret';
@@ -52,11 +63,19 @@ const ROWS = {
   task_launch_pos: [{ po_name: 'K-2', arrives_after_launch: true }],
 };
 
-function fakeDb({ queue, stopAfterReads = Infinity }) {
+function fakeDb({ queue, stopAfterReads = Infinity, checks = [], findings = [], fail = {} }) {
   const calls = [];
   let reads = 0;
   const rpc = async (name, args) => {
     calls.push({ name, args });
+    if (fail[name]) return { data: null, error: { message: fail[name] } };
+    if (name === 'silo_check_claim') return { data: checks.length ? [checks.shift()] : [], error: null };
+    if (name === 'silo_check_read') return { data: { rows: [{ headline: 'h' }], allowed: ['create_silo_task'] }, error: null };
+    if (name === 'silo_check_keep') return { data: { outcome: 'ok' }, error: null };
+    if (name === 'silo_finding_claim') return { data: findings.shift() || null, error: null };
+    if (name === 'silo_finding_read') return { data: [{ key: 'PO-8', units: 500 }], error: null };
+    if (name === 'silo_finding_looked') return { data: 'prepared', error: null };
+    if (name === 'silo_check_release' || name === 'silo_finding_unlook') return { data: null, error: null };
     if (name === 'silo_bg_claim') return { data: queue.length ? [queue.shift()] : [], error: null };
     if (name === 'silo_delegate_tools_for') return { data: TOOLS, error: null };
     if (name === 'silo_delegate_read') {
@@ -131,7 +150,11 @@ test('reads are capped; then the model must prepare', async () => {
   const m = model([read('a', 'po_detail'), read('b', 'po_detail'), read('c', 'po_detail'), read('d', 'po_detail'), read('e', 'po_detail'), prep({ headline: 'x', quiet: true })]);
   await run(db, m);
   assert.equal(db.calls.filter((c) => c.name === 'silo_delegate_read').length, H.MAX_READS);
-  assert.deepEqual(m.sent[H.MAX_READS].tool_choice, { type: 'tool', name: 'prepare' });
+  const last = m.sent[H.MAX_READS];
+  assert.equal(last.model, 'claude-sonnet-5-6', 'the model Ask SILO answers on');
+  assert.equal(last.tool_choice, undefined, 'which refuses a forced tool');
+  assert.deepEqual(last.tools.map((t) => t.name), ['prepare'], 'so prepare is the only one left');
+  assert.match(JSON.stringify(last.messages.at(-1)), /call to the prepare tool/);
 });
 
 test('nothing claimed (a replay, or no one has it on): no model call', async () => {
@@ -169,5 +192,70 @@ test('scheduler cannot turn model-supplied scopes or a draft into a write', asyn
   assert.ok(drafts.every((c) => c.args.p_grant === PO.grant_id));
   assert.equal(drafts[0].args.p_action, null);
   assert.deepEqual(drafts[1].args.p_action, { capability: 'set_po_status', title: 'Mark in production', value: 'In Production' });
-  assert.ok(db.calls.every((c) => /^(?:silo_bg_(?:claim|prepare)|silo_delegate_(?:read|tools_for)|from:silo_action_capabilities|ai_credit_\w+)$/.test(c.name)));
+  assert.ok(db.calls.every((c) => /^(?:silo_bg_(?:claim|prepare)|silo_check_claim|silo_finding_claim|silo_delegate_(?:read|tools_for)|from:silo_action_capabilities|ai_credit_\w+)$/.test(c.name)));
+});
+
+const CHECK = { run_id: 'c1', token: 't1', check_key: 'purchasing.runs_out', company_entity_id: 'co', user_id: 'u1' };
+const FINDING = {
+  id: 'f1', token: 'ft', version: 3, grant_id: 'g1', company_entity_id: 'co', user_id: 'u1', tools: TOOLS,
+  source: { headline: 'Fan Cap sells out Dec 29, 14 days before PO-8 lands', why: 'About $2,800 of sales.', stake: 2800, facts: [{ label: 'On hand', value: '60 units', kind: 'verified' }] },
+  also: {}, records: [{ type: 'product', key: 'Fan Cap' }, { type: 'po', key: 'PO-8', id: 'r8' }],
+  options: [{ key: 's1', capability: 'send_po_email', label: 'Ask Cincor to ship part early', fields: { subject: 'x' }, tradeoff: 'More freight' }, { key: 's2', capability: 'create_silo_task', label: 'Assign someone' }],
+};
+const looked = (db) => db.calls.find((c) => c.name === 'silo_finding_looked')?.args;
+
+test('checks: read as the person, then kept; a failed read is released and the run goes on', async () => {
+  const db = fakeDb({ queue: [PO], checks: [CHECK, { ...CHECK, run_id: 'c2' }] });
+  const res = await (await run(db, model([prep({ headline: 'x', quiet: true })]))).json();
+  assert.deepEqual(res.checks, ['ok', 'ok']);
+  const kept = db.calls.filter((c) => c.name === 'silo_check_keep').map((c) => c.args);
+  assert.deepEqual(kept[0], { p_run: 'c1', p_token: 't1', p_rows: [{ headline: 'h' }], p_allowed: ['create_silo_task'] });
+  const bad = fakeDb({ queue: [PO], checks: [CHECK], fail: { silo_check_read: 'canceling statement due to statement timeout' } });
+  const r2 = await (await run(bad, model([prep({ headline: 'x', quiet: true })]))).json();
+  assert.deepEqual([r2.checks, r2.outcomes], [['error'], ['prepared']]);
+  assert.equal(bad.calls.filter((c) => c.name === 'silo_check_keep').length, 0, 'a read that broke never says "nothing found"');
+  assert.match(bad.calls.find((c) => c.name === 'silo_check_release').args.p_error, /timeout/);
+});
+
+test('before the migration is there, row changes are still looked at', async () => {
+  const db = fakeDb({ queue: [PO], fail: { silo_check_claim: 'Could not find the function', silo_finding_claim: 'Could not find the function' } });
+  assert.deepEqual((await (await run(db, model([prep({ headline: 'x', quiet: true })]))).json()).outcomes, ['prepared']);
+});
+
+test('a look: reads the item\'s own records, recommends one offered step, keeps its filled-in fields', async () => {
+  const db = fakeDb({ queue: [], findings: [FINDING] });
+  const m = model([[{ type: 'tool_use', id: 'a', name: 'read', input: { key: 'po_detail_1' } }],
+    prep({ why: 'About $2,800 of sales has no stock behind it, and 500 units are on PO-8.', steps: [{ key: 's2' }, { key: 'nope' }, { key: 's1', tradeoff: 'Costs 900 more' }] })]);
+  assert.deepEqual((await (await run(db, m)).json()).findings, ['prepared']);
+  assert.deepEqual(db.calls.find((c) => c.name === 'silo_finding_read').args, { p_finding: 'f1', p_token: 'ft', p_tool: 'po_detail', p_record: 1 });
+  const a = looked(db);
+  assert.equal(a.p_version, 3);
+  assert.match(a.p_why, /500 units/);
+  assert.deepEqual(a.p_steps.map((s) => [s.key, s.recommended, s.tradeoff]), [['s2', true, undefined], ['s1', false, 'More freight']]);
+  assert.deepEqual(a.p_steps[1].fields, { subject: 'x' }, 'the step is the declared one, never the model\'s');
+  assert.deepEqual(a.p_evidence, [{ label: 'The purchase order: PO-8', count: 1 }]);
+  assert.ok(!/select\s/i.test(JSON.stringify(m.sent[0])));
+});
+
+test('a made-up number or leaked tool text never reaches the item', async () => {
+  for (const why of ['About $9,999 of sales is at risk.', 'It matters.</why><parameter name="steps">']) {
+    const db = fakeDb({ queue: [], findings: [FINDING] });
+    await run(db, model([prep({ why, steps: [{ key: 's1' }] })]));
+    assert.equal(looked(db).p_why, null, 'the check\'s own sentence stands');
+  }
+  const db = fakeDb({ queue: [PO] });
+  assert.deepEqual((await (await run(db, model([prep({ headline: 'K-1 is late <invoke name="x">', quiet: false })]))).json()).outcomes, ['failed']);
+  assert.equal(db.calls.filter((c) => c.name === 'silo_bg_prepare').length, 0);
+});
+
+test('access stopped mid-look, or no answer: released, nothing kept', async () => {
+  const db = fakeDb({ queue: [], findings: [FINDING], fail: { silo_finding_read: 'Access was stopped' } });
+  assert.deepEqual((await (await run(db, model([[{ type: 'tool_use', id: 'a', name: 'read', input: { key: 'card_0' } }]]))).json()).findings, ['stopped']);
+  assert.equal(looked(db), undefined);
+  const mute = fakeDb({ queue: [], findings: [FINDING] });
+  const m = model([[{ type: 'text', text: 'Hm.' }]]);
+  assert.deepEqual((await (await run(mute, m)).json()).findings, ['failed']);
+  assert.equal(looked(mute), undefined);
+  assert.ok(m.sent.length <= 5);
+  assert.ok(mute.calls.some((c) => c.name === 'silo_finding_unlook'));
 });

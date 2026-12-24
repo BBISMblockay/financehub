@@ -1192,6 +1192,9 @@ const shot = async (page, name) => { if (process.env.TODAY_ASK_SHOTS) {
     await context.evaluate(() => { document.querySelector('.tc-cmd input').size = 60; });
     R.ok('phone stacks metadata with no attention or composer overflow',await fitsAttention(true));
     await context.evaluate(() => { document.querySelector('.tc-cmd input').removeAttribute('size'); });
+    // And on the narrowest phones in use, as a person sees it.
+    await context.setViewportSize({width:360,height:800});
+    R.ok('a narrower phone has no attention or composer overflow either',await fitsAttention(true));
     await context.setViewportSize({width:1440,height:900});
     await attention.getByRole('button',{name:/Artwork needs a review/}).click();
     await context.getByText('Update artwork',{exact:true}).waitFor();
