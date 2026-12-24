@@ -81,6 +81,22 @@ const MUTATIONS = {
   whosaid: [C, "h.prefer(s.area, s.stance, 'accepted')", 'h.prefer(s.area, s.stance)'],
   // A choice about an area turns up as a paused watch.
   prefasmute: [T, "m.check_key.indexOf('area.') !== 0 && ", ''],
+  // The phone's home: a fourth line, a second one open, or a card with its presses showing.
+  fourlines: [F, 'over = rows.splice(3)', 'over = rows.splice(4)'],
+  // What the sheet holds is not all of the rest.
+  lostrest: [F, ".concat(quietWork(small.filter(function (f) { return f !== extra; }).map(open).concat(also.map(plainRow))))", ''],
+  // One picked in the sheet opens nowhere.
+  pickedlost: [F, 'if (extra) rows.push(phoneRow(extra));', ''],
+  // The sheet stays over the page its press works on.
+  sheetstays: [F, "if (ev.target.closest('button, a')) { from = null; d.close(); }", ''],
+  // A break is on no control a phone shows.
+  breakgone: [C, 'breaks.forEach(function (b) { s.append(', 'breaks.slice(1).forEach(function (b) { s.append('],
+  ringcount: [C, 'mark.hidden = !n;', 'mark.hidden = true;'],
+  // The phone's "…" is only the list of actions: no chats, no Library.
+  nochats: [T, 'if (onPhone()) moreSheet(); else palOpen(true);', 'palOpen(true);'],
+  // The phone's header is given to people who do not have findings.
+  calmall: [T, "S.root.classList.toggle('tc-calm', on);", "S.root.classList.toggle('tc-calm', true);"],
+  emptystrip: [T, "host.classList.toggle('tc-pulses--none', !areas", "host.classList.toggle('tc-pulses--none', false && !areas"],
   emptylie: [C, "got.failed.length ? '' : 'Nothing runs", "false ? '' : 'Nothing runs"],
 };
 if (MUT && !MUTATIONS[MUT]) { console.error('Unknown mutation ' + MUT); process.exit(3); }
@@ -607,6 +623,7 @@ const RPC = {
     await p.setViewportSize({ width: 390, height: 844 });
     R.ok('it fits a phone', await dlg.evaluate((d) => d.scrollWidth <= d.clientWidth + 1));
     await p.keyboard.press('Escape');
+    await p.setViewportSize({ width: 1280, height: 900 });
     await p.getByRole('button', { name: 'Library', exact: true }).click();
     eq(await p.locator('#tc-workflows-dialog .tc-workflow-nav button').allInnerTexts(), ['Saved reports', 'Boards'], 'saved work is its own place');
     await p.close();
@@ -617,6 +634,122 @@ const RPC = {
     const r = await txt(bad, '[data-group="Recurring"]');
     R.ok('a list that could not be read is named, not called empty', /Could not be read: routines/.test(r) && !/Nothing runs/.test(r), r);
     await bad.close();
+  });
+
+  await part('the phone', async () => {
+    const PHONE = { width: 390, height: 844 };
+    const LATE = finding({ ...TOTE, id: 'f-late', area_key: 'launches', headline: 'Spring drop has no ship date', stake_usd: 300, steps: [] });
+    const p = await open({ silo_findings: [TOTE, BOOKS, ADS, LATE, finding({ ...TOTE, id: 'f-w', headline: 'PO-1050 was asked for a new date', status: 'waiting', acted: { receipt: 'Email sent 8:10 AM' }, waiting_on: 'Harbor Mill' })].map((f) => ({ ...f })),
+      desk: [DESK(['purchasing'], { suggest: [{ area: 'launches', stance: 'first', days: 3 }] })],
+      found_state: [{ on: true, live: true, expires_at: new Date(Date.now() + 9 * 864e5).toISOString(), covers: ['stock.runway'], checked_at: ago(0.2), reading: 0, unread: ['Unposted entries'] }],
+      silo_builds: [{ id: 'b1', company_entity_id: CO.id, created_by: USER, title: 'Vendor emails', spec: {}, schedule: { cadence: 'weekdays', at: '07:00', mode: 'append' }, next_run_at: new Date(Date.now() + 36e5).toISOString(), last_run_at: ago(2), last_run_outcome: 'failed', updated_at: ago(2) }],
+      silo_today_pulses: [{ area_key: 'sales', slot: 1, active: true, company_entity_id: null, query: 'select STOREFIGURES {{company}}' }],
+      silo_area_handoffs: [{ from_area: 'purchasing', to_area: 'stock', company_entity_id: null, active: true, query: 'select HANDBREAK {{company}}' }] }, PHONE, null,
+      { chat_run_readonly_query: String(RPC.chat_run_readonly_query).replace("if (s.includes('POCARD'))", `if (s.includes('HANDBREAK')) return [{ state: 'break', headline: 'Three orders landed and are not in stock' }];
+        if (s.includes('STOREFIGURES')) return [{ label: 'Net sales today', value: window.__SOLD__ || null, format: 'usd' }, { label: 'Orders', value: 0 }];
+        if (s.includes('POCARD'))`) });
+    await p.locator(item('f-tote')).waitFor();
+    await p.locator('.tc-ring-n:not([hidden])').waitFor();
+    await p.locator('.tc-header-identity [data-canvas-greeting]').waitFor();
+    // What is on the screen: three lines and one way to the rest.
+    eq(await p.locator('.sf-item > .sf-row:visible').count(), 3, 'three lines, the older story and the fourth item are not among them');
+    eq([await p.locator('.sf-lead').count(), await p.locator('.sf .bcn-btn').count(), await p.locator('.sf details').count()], [0, 0, 0], 'no card, no press and no fold until something is opened');
+    R.ok('a line says what is needed and the amount, nothing else', /^Ask Harbor Mill to ship part of PO-1042 early\s*\$12,672\s*›$/.test((await txt(p, item('f-tote'))).trim()), await txt(p, item('f-tote')));
+    R.ok('what could not be checked is said beside the title', /1 could not be checked/.test(await txt(p, '.sf-top')));
+    const box = (sel) => p.locator(sel).first().boundingBox();
+    const ring = await box('[data-canvas-map]'), bell = await box('[data-silo-action="bell"]'), hello = await box('[data-canvas-greeting]');
+    R.ok('the ring is the last thing in the header, top right', ring.x + ring.width > 372 && ring.y < 20 && bell.x + bell.width <= ring.x + 1 && Math.abs(bell.y + bell.height / 2 - ring.y - ring.height / 2) < 6, JSON.stringify([ring, bell]));
+    R.ok('one header line, not two', hello.y < 40 && (await box('.tc-cmd')).y < 90);
+    eq(await p.locator('.tc-breaks:visible, .tc-donebtn:visible, .tc-chats-toggle:visible, .tc-workflows-open:visible, .silo-nav-toggle:visible, .silo-crumbs:visible').count(), 0, 'nothing else stands in it');
+    eq([await txt(p, '.tc-ring-n'), await p.locator('[data-canvas-map]').getAttribute('aria-label')], ['1', 'What SILO watches and does, 1 break'], 'the ring carries the breaks');
+    eq(await p.locator('.tc-pulses:visible').count(), 0, 'a store strip with nothing in it is left out');
+    eq(await p.locator('.tc-pulses .tc-fig').count(), 2, 'though it was read');
+
+    // One open at a time, then its numbers, then its own review in place.
+    await p.locator(item('f-books') + ' > .sf-row').click();
+    await p.locator(item('f-tote') + ' > .sf-row').click();
+    eq(await p.locator('.sf-open').evaluateAll((n) => n.map((x) => x.dataset.finding)), ['f-tote'], 'one open at a time');
+    R.ok('opened: why, how much, and that it is an estimate', /Canvas Tote sells out Jan 6.*\$12,672 in sales at risk, estimate/s.test(await txt(p, item('f-tote'))) && /Purchasing/.test(await txt(p, item('f-tote') + ' .sf-meta')));
+    eq(await p.locator(item('f-tote') + ' [data-fact]').count(), 0, 'the numbers wait for Details');
+    await p.locator(item('f-tote') + ' [data-details]').click();
+    eq(await p.locator(item('f-tote') + ' [data-fact]').count(), 4, 'Details shows what SILO found');
+    eq(await p.evaluate(() => document.activeElement.textContent), 'Hide details', 'the press that opened it keeps the keyboard');
+    R.ok('a thumb can hit every press', await p.locator('.sf button:visible, .tc-bar-r > button:visible, .silo-bell > button').evaluateAll((n) => n.every((b) => b.getBoundingClientRect().height >= 43.5)));
+    R.ok('nothing runs off the side', await fits(p));
+    await p.locator(item('f-tote') + ' [data-review]').click();
+    await p.locator(item('f-tote') + ' .sf-review').waitFor();
+    eq((await rpcs(p, 'silo_finding_acted')).length, 0, 'opening it does nothing');
+    await p.locator(item('f-tote')).getByRole('button', { name: 'Back', exact: true }).click();
+    await p.locator(item('f-tote') + ' > .sf-row').click();
+    eq(await p.locator('.sf-open').count(), 0, 'and it shuts');
+
+    // Everything else.
+    const rest = p.locator('.tc-phone-sheet[open]');
+    await p.locator('.sf-else').click();
+    eq(await rest.locator('h3').allInnerTexts(), ['Also needs you', 'SILO is following up', 'Also noticed', 'Suggested', 'Could not be checked'], 'all the rest, named');
+    eq(await p.locator('.sf-else i').innerText(), String(await rest.locator('section > :not(h3)').count()), 'its count is what it holds');
+    R.ok('a run that did not finish is with what also needs them', /Vendor emails did not run/.test(await rest.locator('section').first().innerText()));
+    R.ok('it names what could not be checked', /Unposted entries/.test(await rest.innerText()));
+    await p.keyboard.press('Escape');
+    R.ok('Escape shuts it and goes back', await p.locator('.tc-phone-sheet[open]').count() === 0 && await p.evaluate(() => document.activeElement.classList.contains('sf-else')));
+    await p.locator('.sf-else').click();
+    await rest.getByRole('button', { name: /Spring drop/ }).click();
+    R.ok('one chosen there opens on the home, with the three', await p.locator('.tc-phone-sheet[open]').count() === 0 && await p.locator(item('f-late') + '.sf-open').count() === 1 && await p.locator('.sf-item > .sf-row:visible').count() === 4);
+    await p.locator(item('f-late') + ' > .sf-row').click();
+    eq(await p.locator('.sf-item > .sf-row:visible').count(), 3, 'and goes back there');
+    await p.locator('.sf-else').click();
+    await rest.getByRole('button', { name: 'Bring back' }).click();
+    R.ok('a press in it works on the page', (await rpcs(p, 'silo_finding_bring_back')).length === 1 && await p.locator(item('f-w') + '.sf-open').count() === 1);
+
+    // Nothing the header held is out of reach.
+    await p.locator('[data-canvas-map]').click();
+    const dlg = p.locator('#tc-beacon-map');
+    R.ok('the ring names the break and what was done', /1 break/.test(await dlg.innerText()) && /Three orders landed and are not in stock/.test(await dlg.innerText()) && await dlg.locator('summary', { hasText: 'Done this week' }).count() === 1);
+    eq(await dlg.locator('.tr-nd').count(), 14, 'and is still the whole business');
+    await dlg.locator('.tc-control-beside .sf-row').first().click();
+    await p.waitForTimeout(200);
+    R.ok('a break opens where it is worked', !await dlg.evaluate((d) => d.open) && /not in stock/.test(await txt(p, '[data-head]')));
+    eq(await p.locator('.tc-header-title').innerText(), 'Today', 'away from the home the header says where Back goes');
+    await p.keyboard.press('Escape'); await p.locator('.sf-else').waitFor();
+    const more = async (name) => { await p.locator('[data-pal-open]').click(); await rest.getByRole('button', { name }).click(); };
+    await more('Chats');
+    R.ok('chats open from the bar', await p.locator('.tc-chats-new').isVisible());
+    await p.locator('.tc-chats-shut').click(); await p.waitForTimeout(300);
+    R.ok('and shut', !await p.locator('.tc-chats-new').isVisible());
+    await more('Library');
+    eq(await p.locator('#tc-workflows-dialog .tc-workflow-nav button').allInnerTexts(), ['Saved reports', 'Boards'], 'so does the Library');
+    await p.keyboard.press('Escape');
+    await p.waitForTimeout(100);
+    R.ok('and gives the keyboard back to the bar', await p.evaluate(() => document.activeElement.hasAttribute('data-pal-open')));
+    await more('All actions');
+    R.ok('and every action', await p.locator('[data-pal] input').isVisible());
+    await p.keyboard.press('Escape');
+    await p.locator('[data-silo-action="bell"]').click();
+    R.ok('notifications open inside the screen', await p.locator('.silo-bell-panel').evaluate((n) => { const r = n.getBoundingClientRect(); return r.width > 200 && r.left >= 0 && r.right <= innerWidth; }));
+    await p.keyboard.press('Escape');
+    await p.locator('[data-silo-action="nav-menu"]').click(); await p.waitForTimeout(300);
+    const was = await p.evaluate(() => document.documentElement.dataset.theme);
+    await p.getByRole('button', { name: 'Dark or light' }).click();
+    R.ok('the menu holds the theme and signing out', await p.evaluate(() => document.documentElement.dataset.theme) !== was && await p.getByRole('button', { name: 'Sign out' }).last().isVisible());
+    await p.locator('.silo-nav-backdrop, [data-silo-backdrop]').first().evaluate((n) => n.click()).catch(() => {});
+
+    // A turned phone, or a desktop: the home as it was.
+    await p.setViewportSize({ width: 1280, height: 900 }); await p.waitForTimeout(400);
+    eq([await p.locator('.sf-lead').count(), await p.locator('.sf-else').count(), await p.locator('.tc-chats-toggle:visible').count(), await p.locator('.tc-ring-n:visible, .tc-menu-account:visible, .tc-chats-shut:visible').evaluateAll((n) => n.map((x) => x.className).join())], [1, 0, 1, ''], 'a wide screen keeps its cards and its header');
+    R.ok('and its greeting over the bar', await p.locator('.tc-beacon-intro [data-canvas-greeting]').count() === 1);
+    await p.close();
+
+    const off = await open({ found_state: [{ on: true, live: false, covers: [], checked_at: null, reading: 0, unread: [] }], silo_findings: [], silo_delegate_grants: [] }, PHONE);
+    await off.locator('.sf-turn').waitFor();
+    R.ok('not checking says so, with its press', /Not checking/.test(await txt(off, '.sf-top')));
+    await off.getByRole('button', { name: 'Turn on' }).click();
+    await off.waitForFunction(() => window.__QUERIES__.some((q) => q.table === 'rpc:silo_delegate_grant_start'));
+    R.ok('and it turns on', true);
+    await off.close();
+
+    const none = await open({ found_state: [{ on: false }] }, PHONE);
+    eq([await none.locator('.tc-calm').count(), await none.locator('.sf-else').count(), await none.locator('.tc-chats-toggle:visible').count(), await none.locator('.silo-nav-toggle:visible').count(), await none.locator('.tc-menu-account').count()], [0, 0, 1, 1, 0], 'where findings are off the phone is as it was');
+    await none.close();
   });
 
   await suite.close();
