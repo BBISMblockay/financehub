@@ -69,7 +69,7 @@
   /* The app this answer needs signed in to, for the button beside it. */
   function signInOf(raw) {
     if (!raw || typeof raw.connection_id !== 'string' || !raw.connection_id || typeof raw.label !== 'string' || !raw.label.trim()) return null;
-    return { connection_id: raw.connection_id, label: raw.label.trim().slice(0, 80), only: raw.only === true };
+    return { connection_id: raw.connection_id, label: raw.label.trim().slice(0, 80), only: raw.only === true, answered: raw.answered === true };
   }
 
   /* What the server said, in the one shape the page draws. A failure keeps

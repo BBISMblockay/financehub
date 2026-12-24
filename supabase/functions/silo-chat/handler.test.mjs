@@ -4148,7 +4148,7 @@ await test('a sign-in that lapses while an answer is being read comes back with 
   const asked = { ...BASIC, history: [{ role: 'user', content: 'find the fedex invoices in my email' }] };
   installReading(refused, { status: 409 });
   let out = await ask(asked, { connections: lapsed, siloActionsEnabled: true });
-  eq(out.json.sign_in, { connection_id: lapsed[0].id, label: 'Mailbox' }, 'the app that turned the read away');
+  eq(out.json.sign_in, { connection_id: lapsed[0].id, label: 'Mailbox', answered: true }, 'the app that turned the read away');
   assert(out.json.answer, 'the answer still comes back');
   installReading({ ok: false, error: 'The server refused the call.' }, { status: 502 });
   out = await ask(asked, { connections: lapsed, siloActionsEnabled: true });

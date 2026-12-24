@@ -2695,7 +2695,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         // what state it ended in.
         request_id: requestId,
         outcome: outcome.state,
-        ...(signIn ? { sign_in: signIn } : {}),
+        // `answered`: this IS the answer without it.
+        ...(signIn ? { sign_in: { ...signIn, answered: true } } : {}),
         ...(reported ? { reported: true } : {}),
         // Up to two things the person can press to send as their next message.
         ...(nextSteps.length ? { next_steps: nextSteps } : {}),

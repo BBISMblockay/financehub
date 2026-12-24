@@ -1176,7 +1176,7 @@
     wrap.innerHTML = `<div class="ac-action-title">${esc(signIn.label || 'This app')} needs signing in</div>
       <div class="ac-action-acts">
         <button type="button" class="ac-save-btn" data-sign-in="1">Sign in</button>
-        ${question ? '<button type="button" class="ac-save-btn" data-sign-in-skip="1">Answer without it</button>' : ''}
+        ${question && signIn.answered !== true ? '<button type="button" class="ac-save-btn" data-sign-in-skip="1">Answer without it</button>' : ''}
       </div>`;
     el('log').appendChild(wrap);
     el('log').scrollTop = el('log').scrollHeight;

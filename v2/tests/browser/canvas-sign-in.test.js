@@ -20,6 +20,7 @@ const MUTATIONS = {
   askedtwice: ['/today-canvas.js', '    app.pressed = 0;\n', ''],
   failedresumes: ['/today-canvas.js', "!fresh || back.has('mcp_error') || !back.has('mcp_connected')", '!fresh'],
   onlyreruns: ['/today-canvas.js', 'if (!app.only && !app.stay)', 'if (true)'],
+  twoanswers: ['/today-canvas.js', 'if (!app.only && !app.answered)', 'if (!app.only)'],
   lostcontext: ['/today-canvas.js', 'if (!app.only && !app.stay)', 'if (!app.only)'],
   forgotten: ['/today-canvas.js', 'signIn: last[1].sign_in || null }', 'signIn: null }'],
   silentfail: ['/today-canvas.js', "        line.textContent = message || '';\n        line.hidden = !message;\n", ''],
@@ -189,6 +190,10 @@ const READY = () => { const c = document.querySelector('[data-clock]'); return !
     R.eq(asked[asked.length - 1].skip_sign_in, true, "the person's say-so");
     await ask(page, 'and last week?', { ...ANSWERED, answer: 'Two came in.' });
     R.eq(asked[asked.length - 1].skip_sign_in, undefined, 'not carried to the next question');
+    // The app lapsed while SILO was answering: the answer, and the sign-in.
+    await ask(page, 'who emailed about the caps?', { answer: 'I could not read Mailbox: it needs to be reconnected.', queries_run: [], sign_in: { ...APP, answered: true } });
+    R.ok('the answer brings the sign-in', await page.getByRole('button', { name: 'Sign in to Mailbox' }).isVisible());
+    R.eq(await page.getByRole('button', { name: 'Answer without it' }).count(), 0, 'this was the answer without it');
     await page.close();
 
     // 5. The app could not start a sign-in: the reason is on screen.

@@ -3672,7 +3672,7 @@
       }
       var app = m.role === 'assistant' ? m.sign_in : null;
       if (app && typeof app.connection_id === 'string' && typeof app.label === 'string') {
-        clean.sign_in = { connection_id: app.connection_id, label: app.label, only: app.only === true, stay: app.stay === true, pressed: Number(app.pressed) || 0 };
+        clean.sign_in = { connection_id: app.connection_id, label: app.label, only: app.only === true, answered: app.answered === true, stay: app.stay === true, pressed: Number(app.pressed) || 0 };
       }
       return clean;
     });
@@ -4395,7 +4395,7 @@
     // stand on its own once the page has been left for the sign-in.
     if (S.preview && res.signIn) {
       reply.sign_in = { connection_id: res.signIn.connection_id, label: res.signIn.label,
-        only: res.signIn.only, stay: !!(a.drill || a.board || a.artifactRevision || a.buildRevision) };
+        only: res.signIn.only, answered: res.signIn.answered, stay: !!(a.drill || a.board || a.artifactRevision || a.buildRevision) };
       res.signIn = reply.sign_in;
     }
     a.replyTurn = reply;
@@ -4886,7 +4886,7 @@
     var go = primary('Sign in to ' + app.label, function () { void startAppSignIn(a); });
     go.setAttribute('aria-haspopup', 'dialog');
     row.appendChild(go);
-    if (!app.only) row.appendChild(ghost('Answer without it', function () {
+    if (!app.only && !app.answered) row.appendChild(ghost('Answer without it', function () {
       if (S.ask !== a) return;
       forgetSignInTurn();
       ask(a.q, a.buildRevision ? { build: a.buildRevision } : a.artifactRevision, true);
