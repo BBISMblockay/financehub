@@ -44,6 +44,7 @@ const MUTS = {
   factsinbox: [" and s.bill_pay_provider in ('melio', 'bill')", ''],
   factsreceipt: ["f.file_path not like '%/confirmation/%'", 'true'],
   factstenant: [' and p.company_entity_id = {{company}}', ''],
+  factslink: [" || ' | ' || coalesce(b.file_url, '')", ''],
   factsnames: ['jsonb_agg(d.document)', 'jsonb_agg(d.file_name)'],
   watchtwice: ['o.offer_key = v.offer_key and o.company_entity_id is null', 'false'],
 };
@@ -197,7 +198,7 @@ create table public.payment_request_files (id uuid primary key default gen_rando
 insert into public.payment_request_files (payment_request_id, file_name, file_path, created_at) values
   ('${B1}', 'invoice.pdf', '${B1}/1.pdf', '2026-12-20'), ('${B1}', 'page 2.pdf', '${B1}/2.pdf', '2026-12-21'), ('${B1}', 'receipt.pdf', '${B1}/confirmation/r.pdf', '2026-12-22'),
   ('${BB}', 'theirs.pdf', '${BB}/1.pdf', '2026-12-20');
-update public.payment_requests set file_name = 'old.pdf', file_path = 'x/old.pdf' where id = '${B2}';
+update public.payment_requests set file_name = 'old.pdf', file_path = 'x/old.pdf', file_url = 'https://old.example/1' where id = '${B2}';
 grant select on public.payment_request_files to authenticated;`);
 await db.exec(factsSql); await db.exec(factsSql);
 const carried = await owner(`select capability, inputs ->> 'x-facts' as q from public.silo_action_capabilities order by 1`);
@@ -208,7 +209,7 @@ assert.deepEqual(await shows(B2), ['To pay@a.example', 'File old.pdf'], 'an olde
 assert.deepEqual(await shows(B3), ['To pay@a.example', 'File None']);
 assert.deepEqual(await shows(BB), [], "another workspace's bill shows nothing");
 const sends = async (bill) => { await as(U); return Object.assign({}, ...(await db.query(carried[0].q.split('{{company}}').join(`'${A}'::uuid`).split('{{record}}').join(`'${bill}'::uuid`))).rows.map((r) => r.expected)); };
-assert.deepEqual([await sends(B1), await sends(B2), await sends(B3)], [{ to: 'pay@a.example', files: [`${B1}/1.pdf`, `${B1}/2.pdf`] }, { to: 'pay@a.example', files: ['x/old.pdf'] }, { to: 'pay@a.example', files: [] }], 'the documents themselves, not their names');
+assert.deepEqual([await sends(B1), await sends(B2), await sends(B3)], [{ to: 'pay@a.example', files: [`${B1}/1.pdf | `, `${B1}/2.pdf | `] }, { to: 'pay@a.example', files: ['x/old.pdf | https://old.example/1'] }, { to: 'pay@a.example', files: [] }], 'the documents themselves, not their names');
 await owner(`update public.company_settings set bill_pay_provider = null where company_entity_id = '${A}'`);
 assert.equal((await shows(B1))[0], 'To Not set', 'an address with no provider is not an inbox');
 

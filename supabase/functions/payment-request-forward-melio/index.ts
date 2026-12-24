@@ -167,7 +167,9 @@ async function fetchSubmittedAttachments(paymentRequestId: string, pr: Record<st
     attachments.push({ filename: file.file_name || 'invoice-document', content: btoa(binary) });
   }
 
-  return { attachments, externalLinks, unattached, documents: candidates.map((f) => f.file_path || f.file_url || '') };
+  return { attachments, externalLinks, unattached, 
+    // Both places a document can be: an imported one is sent as its link, not its path.
+    documents: candidates.map((f) => `${f.file_path || ''} | ${f.file_url || ''}`) };
 }
 
 // Stored, person-typed values (vendor, invoice #, PO #, links) go into the email HTML, so

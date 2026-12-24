@@ -140,7 +140,7 @@ test('no inbox, no document, no permission: nothing is sent and the person is to
 });
 
 test('a reviewed forward sends what was reviewed, or nothing', async () => {
-  const saw = { to: 'intake@bill-pay.invalid', files: [INVOICE] };
+  const saw = { to: 'intake@bill-pay.invalid', files: [`${INVOICE} | `] };
   assert.equal((await forward({ expected: saw })).status, 200);
   const late = { files: [{ payment_request_id: BILL, file_name: 'invoice.pdf', file_path: `${BILL}/2-invoice.pdf` }], store: { [`${BILL}/2-invoice.pdf`]: Buffer.from('replaced') } };
   for (const over of [
@@ -152,7 +152,10 @@ test('a reviewed forward sends what was reviewed, or nothing', async () => {
     assert.deepEqual([r.status, r.mail.length, r.claims], [409, 0, {}], JSON.stringify(over.expected));
     assert.match(r.body.error, /changed since you opened this/);
   }
+  const linked = (url) => ({ files: [{ payment_request_id: BILL, file_name: 'old.pdf', file_path: 'https://old.invalid/1', file_url: url }], expected: { to: saw.to, files: ['https://old.invalid/1 | https://old.invalid/1'] } });
+  assert.equal((await forward(linked('https://old.invalid/1'))).status, 200);
+  assert.deepEqual([(await forward(linked('https://old.invalid/2'))).status, (await forward(linked('https://old.invalid/2'))).mail.length], [409, 0], 'only the link of an imported one moved');
   const two = [{ payment_request_id: BILL, file_name: 'b.pdf', file_path: `${BILL}/b.pdf` }, { payment_request_id: BILL, file_name: 'a.pdf', file_path: `${BILL}/a.pdf` }];
   const both = Object.fromEntries(two.map((f) => [f.file_path, Buffer.from(f.file_name)]));
-  assert.equal((await forward({ files: two, store: both, expected: { to: saw.to, files: [`${BILL}/a.pdf`, `${BILL}/b.pdf`] } })).status, 200, 'their order is not a change');
+  assert.equal((await forward({ files: two, store: both, expected: { to: saw.to, files: [`${BILL}/a.pdf | `, `${BILL}/b.pdf | `] } })).status, 200, 'their order is not a change');
 });

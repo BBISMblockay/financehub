@@ -10,13 +10,13 @@ update public.silo_action_capabilities
 ), bill as (
   select p.* from public.payment_requests p where p.id = {{record}} and p.company_entity_id = {{company}}
 ), sent as (
-  select f.file_name, coalesce(nullif(f.file_path, ''), f.file_url, '') as document, f.created_at, f.id
+  select f.file_name, coalesce(f.file_path, '') || ' | ' || coalesce(f.file_url, '') as document, f.created_at, f.id
     from public.payment_request_files f join bill on bill.id = f.payment_request_id
    where f.file_path not like '%/confirmation/%'
 ), docs as (
   select * from sent
   union all
-  select b.file_name, coalesce(nullif(b.file_path, ''), b.file_url), null, null from bill b
+  select b.file_name, coalesce(b.file_path, '') || ' | ' || coalesce(b.file_url, ''), null, null from bill b
    where not exists (select 1 from sent) and coalesce(nullif(b.file_path, ''), nullif(b.file_url, '')) is not null
 )
 select 'To' as label, coalesce(i.email, 'Not set') as value, jsonb_build_object('to', i.email) as expected, 1 as place from inbox i, bill
