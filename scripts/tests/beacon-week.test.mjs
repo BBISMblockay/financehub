@@ -99,6 +99,14 @@ test('it deletes only the listed rows, its own users\', in this workspace', asyn
   assert.deepEqual(left, ['ad_ideas: 23503'], 'what could not be cleared is said');
 });
 
+test('the booking it adds is the finance user\'s, and is cleared with the rest', async () => {
+  const b = W.weekBooking('2026-12-25');
+  assert.equal(b.booking_ref, W.weekValues.booking); assert.equal(b.eta, '2027-01-04');
+  assert.match(runner, /weekBooking\(nextFriday\(\)\), company_entity_id: args\.company, created_by: people\.finance\.id/);
+  const admin = fakeAdmin({ shipment_bookings: ['k1'] });
+  assert.deepEqual(await W.owned(admin, 'co', ['u1']), { shipment_bookings: ['k1'] });
+});
+
 test('records kept from an earlier run stop the next one; only --reset deletes them', async () => {
   const kept = fakeAdmin({ silo_builds: ['b1'] });
   await assert.rejects(W.startClean(kept, 'co', ['u1'], false), /still have 1 silo_builds/);
@@ -202,7 +210,7 @@ test('the workspace is checked before anyone is signed in or anything is written
 test('both people have ordinary access, and every word is filled', () => {
   for (const p of Object.values(PEOPLE)) assert.notEqual(p.membership, 'owner_admin');
   assert.equal(new Set(WEEK.map((c) => c.id)).size, WEEK.length);
-  const values = { vendor: 'v', friday: 'f', late: 'l', newbill: 'n', launch: 'x', promo: 'p' };
+  const values = { vendor: 'v', friday: 'f', launch: 'x', promo: 'p', shipmentTracking: 's', ...W.weekValues };
   for (const c of WEEK) {
     assert.ok(PEOPLE[c.who], c.id);
     for (const s of c.steps) {
