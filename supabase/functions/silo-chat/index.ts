@@ -228,7 +228,7 @@ import {
 } from './connections-lib.mjs';
 import { ACTION_INTENT_EXAMPLES, matchActionIntent, matchNativeTask, matchCardVerdict } from './action-intent-lib.mjs';
 import {
-  STATUS_WINDOW_MS, canRetryAction, cardFromRow, classifyOutcome, describeAction, lookFirstNudge, matchSignInNeed, matchStatusAsk,
+  STATUS_WINDOW_MS, canRetryAction, cardFromRow, classifyOutcome, describeAction, lookFirstNudge, matchLapsedInAnswer, matchSignInNeed, speaksOfSignIn, matchStatusAsk,
 } from './next-step-lib.mjs';
 import { buildActionsSection, buildOperationsSection, RECENT_ACTION_HOURS, RECENT_ACTION_LIMIT } from './actions-prompt-lib.mjs';
 import { buildNativeCapabilitySection } from '../_shared/native-capability-catalog.mjs';
@@ -1595,7 +1595,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
           const need = appError ? null : matchSignInNeed(question, appRows ?? []);
           if (need) {
             return reply({
-              answer: `${need.label} needs you to sign in again. Your request runs as soon as you're back.`,
+              answer: `${need.label} needs you to sign in again.`,
               sign_in: need,
               queries_run: [],
               route: 'fix',
@@ -2481,6 +2481,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // answer with nothing behind it from one a failed tool left empty-handed.
     const connectedReads = { ok: 0, failed: 0 };
     let lastToolFailure: { tool: string; error: string } | null = null;
+    // The app that turned a read away because its sign-in lapsed.
+    let lapsedApp = '';
     // A PICK FOR THE PERSON (choice-lib.mjs): buttons under the answer in
     // place of a question in prose. One per answer; the last one raised wins.
     let pendingChoice: { question: string; options: Array<{ label: string; ask: string }> } | null = null;
@@ -2623,7 +2625,23 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       // the log row so "it keeps blocking me" is a number per workspace. An
       // answer whose FIRST sentence refuses is a dead end even with figures
       // behind it (refused_with_evidence); otherwise evidence makes it answered.
-      const outcome = classifyOutcome({
+      // An answer that ran into a lapsed sign-in carries the sign-in with it.
+      let signIn: { connection_id: string; label: string } | null = null;
+      if (!trackerRequest && !activeWorkflow && body?.skip_sign_in !== true && !proposedActions.length
+        && (lapsedApp || speaksOfSignIn(text))) {
+        try {
+          if (await actionsOnOnce()) {
+            const { data: appRows, error: appError } = await callerClient!
+              .from('silo_mcp_connections_v')
+              .select('id,label,enabled,needs_reauth,has_token,is_actions_only')
+              .eq('enabled', true)
+              .order('label')
+              .order('id');
+            signIn = appError ? null : matchLapsedInAnswer(text, lapsedApp, appRows ?? []);
+          }
+        } catch { /* the answer stands without the button */ }
+      }
+      const classified = classifyOutcome({
         answer: text,
         proposedActions: proposedActions.length,
         choice: Boolean(pendingChoice),
@@ -2632,6 +2650,8 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         connectedReads,
         lastToolFailure,
       });
+      // The button is the way through, so this is no longer a dead end.
+      const outcome = signIn && classified.state === 'dead_end' ? { state: 'fix', reason: 'one_press' } : classified;
       const audited = await logAudit(callerClient!, {
         requestId,
         question,
@@ -2675,6 +2695,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         // what state it ended in.
         request_id: requestId,
         outcome: outcome.state,
+        ...(signIn ? { sign_in: signIn } : {}),
         ...(reported ? { reported: true } : {}),
         // Up to two things the person can press to send as their next message.
         ...(nextSteps.length ? { next_steps: nextSteps } : {}),
@@ -3439,6 +3460,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
               resultContent = `Error: ${read?.error || `the connected system could not be read (HTTP ${callRes.status})`}`;
               connectedReads.failed += 1;
               lastToolFailure = { tool: toolName, error: String(read?.error || `HTTP ${callRes.status}`) };
+              if (speaksOfSignIn(read?.error)) lapsedApp = gmailReadIntent ? 'Gmail' : whatIfSource?.label ?? connectedName ?? '';
             } else if (whatIfSource) {
               connectedReads.ok += 1;
               const count = whatIfVisibleTeamCount(read.structured ?? parseResultText(read.text));

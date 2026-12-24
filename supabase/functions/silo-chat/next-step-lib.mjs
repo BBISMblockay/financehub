@@ -189,6 +189,21 @@ const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 // Managing the connection itself is not a request to use it.
 const ABOUT_THE_CONNECTION = /\b(remove|delete|disconnect|unlink|revoke|uninstall)\b/i;
 
+// What Today adds under the person's own words (what is on the screen, or the
+// open list). It can name anything and run past the length limit.
+const SCREEN_CONTEXT = /\n\n(?:What the person sees on SILO's Today page|About:)/;
+
+// Asking for the sign-in itself ("pull up the Gmail connector to reconnect"),
+// with nothing else to do once it is back: one of these words, and nothing
+// left when the app's name and the words around such an ask are taken away.
+const SIGN_IN_ASK = /\b(?:re-?connect(?:ing|ed)?|connect(?:ing|ed|ion|ions|or|ors)?|sign(?:ing)?[ -]?in|log(?:ging)?[ -]?in|login|re-?auth\w*|authenticat\w*|authori[sz]e|re-?link)\b/gi;
+const SIGN_IN_FILLER = /\b(?:please|pls|can|could|would|will|you|u|i|we|me|us|my|our|the|a|an|to|for|of|with|and|it|this|that|its|is|are|let|lets|want|need|needs|have|help|how|do|does|pull|bring|show|open|give|get|up|back|again|on|in|into|account|app|tool|integration|option|button|link|page|screen|so|now|just|go|ahead|silo|fix|refresh|renew|expired)\b/gi;
+function onlyTheSignIn(text, label) {
+  const rest = text.toLowerCase().replace(new RegExp(escapeRegExp(label.toLowerCase()), 'g'), ' ').replace(/['’]/g, '');
+  const without = rest.replace(SIGN_IN_ASK, ' ');
+  return without !== rest && !/[a-z0-9]/.test(without.replace(SIGN_IN_FILLER, ' '));
+}
+
 /**
  * The ONE connection this message names that SILO already knows cannot be
  * used until its owner signs in again. Null when the message names none, or
@@ -200,17 +215,22 @@ const ABOUT_THE_CONNECTION = /\b(remove|delete|disconnect|unlink|revoke|uninstal
  * A connection made on top of a native integration (`is_actions_only`) is
  * skipped: SILO's own synced data answers questions that name that app, and
  * holding "what were sales on <app> last week" behind a sign-in would be this
- * route blocking the very thing it exists to unblock.
+ * route blocking the very thing it exists to unblock. Asking for its sign-in
+ * is the exception: that is what this route gives.
+ *
+ * `only` marks an ask that is the sign-in and nothing more, so the page has
+ * nothing to ask again afterwards.
  */
 export function matchSignInNeed(message, connections) {
-  const text = String(message || '');
+  const text = String(message || '').split(SCREEN_CONTEXT, 1)[0];
   if (!text.trim() || text.length > 600) return null;
   if (ABOUT_THE_CONNECTION.test(text)) return null;
   const named = [];
   for (const row of Array.isArray(connections) ? connections : []) {
     const label = String(row?.label || '').trim();
     // A one- or two-letter label would match half the dictionary.
-    if (label.length < 3 || row?.enabled === false || row?.is_actions_only === true) continue;
+    if (label.length < 3 || row?.enabled === false) continue;
+    if (row?.is_actions_only === true && !onlyTheSignIn(text, label)) continue;
     // The label as a whole word: not followed or preceded by a letter or digit.
     const pattern = new RegExp(`(^|[^a-z0-9])${escapeRegExp(label.toLowerCase())}($|[^a-z0-9])`, 'i');
     if (pattern.test(text.toLowerCase())) named.push(row);
@@ -220,7 +240,31 @@ export function matchSignInNeed(message, connections) {
   if (named.length !== 1) return null;
   const row = named[0];
   if (!(row.needs_reauth === true || row.has_token === false)) return null;
-  return { connection_id: row.id, label: String(row.label).trim() };
+  const label = String(row.label).trim();
+  return { connection_id: row.id, label, ...(onlyTheSignIn(text, label) ? { only: true } : {}) };
+}
+
+/** Whether an answer, or the connected app it could not read, says an app has
+ *  to be signed in to again. */
+export function speaksOfSignIn(...texts) {
+  return texts.some((text) => SIGN_IN.test(String(text || '')));
+}
+
+/**
+ * The sign-in an ANSWER ran into: a connection can lapse while it is being
+ * read, or the answer can say so itself. The app whose read failed comes
+ * first; otherwise the one lapsed app the answer names. `connections` are read
+ * AFTER the answer, so a row that still works is never offered.
+ */
+export function matchLapsedInAnswer(answer, failedLabel, connections) {
+  const rows = (Array.isArray(connections) ? connections : []).filter((row) =>
+    row?.enabled !== false && String(row?.label || '').trim().length >= 3 && (row.needs_reauth === true || row.has_token === false));
+  const same = (a, b) => String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+  let found = failedLabel ? rows.filter((row) => same(row.label, failedLabel)) : [];
+  if (!found.length) {
+    found = rows.filter((row) => new RegExp(`(^|[^a-z0-9])${escapeRegExp(String(row.label).trim())}($|[^a-z0-9])`, 'i').test(String(answer || '')));
+  }
+  return found.length === 1 ? { connection_id: found[0].id, label: String(found[0].label).trim() } : null;
 }
 
 // ---- 3. what state an answer ended in --------------------------------------

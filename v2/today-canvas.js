@@ -1813,6 +1813,7 @@
       ? 'Could not be answered: ' + ((a.res && a.res.error) || 'unknown error')
       : (ASK() ? ASK().split(a.res.answer).lead : '') || 'SILO answered.';
     line.appendChild(el('span', 'tc-asked-a' + (a.phase === 'reading' ? ' tc-shimmer' : ''), lead));
+    if (S.preview && a.phase === 'done' && a.res.signIn) line.appendChild(ghost('Sign in to ' + a.res.signIn.label, function () { void startAppSignIn(a); }));
     if (d.narrow) line.appendChild(el('span', 'tc-asked-n bcn-mono', 'showing the ' + Object.keys(d.narrow).length + ' it names'));
     var x = el('button', 'tc-asked-x', '×');
     x.type = 'button';
@@ -3669,6 +3670,10 @@
         clean.action_id = m.action_id;
         if (typeof m.proposal === 'string') clean.proposal = m.proposal.slice(0, BEACON_REPLY_MAX);
       }
+      var app = m.role === 'assistant' ? m.sign_in : null;
+      if (app && typeof app.connection_id === 'string' && typeof app.label === 'string') {
+        clean.sign_in = { connection_id: app.connection_id, label: app.label, only: app.only === true, stay: app.stay === true, pressed: Number(app.pressed) || 0 };
+      }
       return clean;
     });
   }
@@ -3692,7 +3697,7 @@
         // cards, reads their raw evidence again, or replays an earlier tool.
         var last = S.askLog.slice(-2);
         if (saved.showAnswer === true && last.length === 2 && last[0].role === 'user' && last[1].role === 'assistant') {
-          S.ask = { q: last[0].content, phase: 'done', res: { answer: last[1].content, queries: [] },
+          S.ask = { q: last[0].content, phase: 'done', res: { answer: last[1].content, queries: [], signIn: last[1].sign_in || null },
             previous: S.askLog.slice(0, -2), at: Date.now(), lit: [], saved: {}, acts: {}, restored: true, replyTurn: last[1] };
           S.mode = 'ask';
         }
@@ -4290,7 +4295,7 @@
     ask(q);
   }
 
-  function ask(q, revision) {
+  function ask(q, revision, skipSignIn) {
     S.actionChoices = null;
     q = String(q || '').trim().slice(0, 900);
     if (!q || !ASK()) return;
@@ -4324,6 +4329,7 @@
     ASK().send({ db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
       question: asked, history: revision || a.buildRevision ? [] : S.askLog.slice(-ASK_TURNS), beacon: S.preview, artifactContext: revision && revision.context,
       buildContext: a.buildRevision && a.buildRevision.context, conversationId: S.askConversationId, cancelled: function () { return S.ask !== a; },
+      skipSignIn: skipSignIn === true,
       onProgress: S.preview ? function (list) {
         a.live = list;
         var host = S.ask === a && a.phase === 'reading' && S.root.querySelector('[data-live-sources]');
@@ -4385,6 +4391,13 @@
     var reply = { role: 'assistant', content: res.answer.slice(0, BEACON_REPLY_MAX) };
     var visibleAct = S.preview && !res.trackerDraft && !res.build && !a.artifactRevision && !a.buildRevision ? res.actions?.[0] : null;
     if (BEACON_ACTION_ID.test(visibleAct?.id || '')) reply.action_id = visibleAct.id;
+    // Asked about an open list, a build or a draft, the question does not
+    // stand on its own once the page has been left for the sign-in.
+    if (S.preview && res.signIn) {
+      reply.sign_in = { connection_id: res.signIn.connection_id, label: res.signIn.label,
+        only: res.signIn.only, stay: !!(a.drill || a.board || a.artifactRevision || a.buildRevision) };
+      res.signIn = reply.sign_in;
+    }
     a.replyTurn = reply;
     S.askLog.push({ role: 'user', content: S.preview ? a.q : asked }, reply);
     S.askLog = S.askLog.slice(S.preview ? -BEACON_HISTORY_MESSAGES : -ASK_TURNS);
@@ -4860,8 +4873,65 @@
     return thread;
   }
   function wantsMcpSetup(question) {
-    return /\bmcp\b/i.test(question) ||
+    return /\b(?:mcp|connectors?)\b/i.test(question) ||
       /\b(?:connect|set up|add|install|reconnect)\b.{0,60}\b(?:connector|integration|tool|app|server|slack|linear|jira|asana|notion|gmail)\b/i.test(question);
+  }
+  var SIGN_IN_BACK_MS = 15 * 60 * 1000;
+  /* The app an answer needs, signed in to from the answer. The page leaves for
+   * the vendor and comes back to it; what was asked is kept with the answer. */
+  function signInRow(a) {
+    var app = a.res.signIn;
+    var row = el('div', 'tc-row tc-sign-in');
+    row.setAttribute('data-sign-in', app.connection_id);
+    var go = primary('Sign in to ' + app.label, function () { void startAppSignIn(a); });
+    go.setAttribute('aria-haspopup', 'dialog');
+    row.appendChild(go);
+    if (!app.only) row.appendChild(ghost('Answer without it', function () {
+      if (S.ask !== a) return;
+      forgetSignInTurn();
+      ask(a.q, a.buildRevision ? { build: a.buildRevision } : a.artifactRevision, true);
+      if (S.ask && S.ask !== a) S.ask.prior = a.prior || null;
+    }));
+    return row;
+  }
+  function forgetSignInTurn() {
+    var last = S.askLog[S.askLog.length - 1];
+    if (last && last.sign_in) S.askLog = S.askLog.slice(0, -2);
+  }
+  async function startAppSignIn(a) {
+    var app = a.res.signIn;
+    app.pressed = Date.now();
+    if (a.replyTurn) a.replyTurn.sign_in = app;
+    saveBeaconThread();
+    // The dialog says what is happening, and holds the form for an app that
+    // connects with a key instead.
+    await openBeaconTools(false);
+    var tools = beaconTools;
+    if (tools && tools.dialog.open && await tools.ready) await tools.mcp.signIn(app.connection_id, app.label);
+  }
+  /* Back from a sign-in this page started: the question runs, once. False
+   * leaves the return to the tools dialog, which says what went wrong. */
+  function resumeAfterSignIn(back) {
+    var last = S.askLog[S.askLog.length - 1], asked = S.askLog[S.askLog.length - 2];
+    var app = last && last.sign_in;
+    if (!app || !app.pressed || !asked) return false;
+    var fresh = Date.now() - app.pressed < SIGN_IN_BACK_MS;
+    app.pressed = 0;
+    saveBeaconThread();
+    if (!fresh || back.has('mcp_error') || !back.has('mcp_connected')) return false;
+    var url = new URL(window.location.href);
+    url.searchParams.delete('mcp_connected');
+    window.history.replaceState(window.history.state, '', url.toString());
+    forgetSignInTurn();
+    S.ask = null;
+    if (!app.only && !app.stay) { ask(asked.content); return true; }
+    var done = { role: 'assistant', content: app.label + ' is connected.' };
+    S.ask = { q: asked.content, phase: 'done', connected: true, res: { ok: true, answer: done.content, queries: [], good: [], actions: [] },
+      previous: S.askLog.slice(), at: Date.now(), lit: [], saved: {}, acts: {}, replyTurn: done };
+    S.askLog.push(asked, done);
+    go('ask', null);
+    saveBeaconThread();
+    return true;
   }
   var beaconTools;
   async function openBeaconTools(directory) {
@@ -4882,7 +4952,14 @@
       document.body.appendChild(dialog);
       var tool = window.SiloMcpConnect;
       if (tool) tool.fillPanel(host);
-      var mcp = tool ? tool({ db: S.db, host: host, from: 'beacon' }) : null;
+      var mcp = tool ? tool({ db: S.db, host: host, from: 'beacon', setStatus: function (message, kind) {
+        // This page has no status bar: how a sign-in ended is said in here.
+        var line = host.querySelector('[data-mcp-say]');
+        if (!line) return;
+        line.textContent = message || '';
+        line.hidden = !message;
+        line.className = 'mcp-say' + (kind ? ' mcp-say--' + kind : '');
+      } }) : null;
       var ready = mcp ? mcp.mount().then(function (on) {
         status.textContent = on ? '' : 'Outside tools aren’t enabled in this workspace.';
         status.hidden = !!on;
@@ -5014,7 +5091,8 @@
         main.appendChild(skillOpen);
         return box;
       }
-      if (wantsMcpSetup(a.q) && !artifact) {
+      if (a.res.signIn) main.appendChild(signInRow(a));
+      else if (wantsMcpSetup(a.q) && !artifact && !a.connected) {
         var help = el('div', 'tc-ask-tool-setup');
         help.appendChild(el('p', null, 'Want to use an outside tool? Choose an app or add your own server. Only connect if you need it.'));
         var setup = ghost('Connect a tool', function () { openBeaconTools(true); });
@@ -5112,7 +5190,7 @@
       all.setAttribute('data-all-actions', '');
       row.appendChild(all);
     }
-    if (!mailPreview && !isArtifactAnswer && !picking) {
+    if (!mailPreview && !isArtifactAnswer && !picking && !a.res.signIn && !a.connected) {
       var toSomeone = function () {
         var inp = S.root.querySelector('.tc-cmd input');
         if (inp) { inp.value = 'Email this answer to '; inp.focus(); }
@@ -6128,7 +6206,7 @@
     loadBeaconThread();
     shell(S.root);
     var toolsReturn = new URLSearchParams(window.location.search);
-    if (S.preview && (toolsReturn.has('mcp_connected') || toolsReturn.has('mcp_error'))) openBeaconTools(false);
+    if (S.preview && (toolsReturn.has('mcp_connected') || toolsReturn.has('mcp_error')) && !resumeAfterSignIn(toolsReturn)) openBeaconTools(false);
     fit();
     if (S.preview && window.SiloAnswerFormat) window.SiloAnswerFormat.prepare().then(function () {
       if (S.ask && S.ask.phase === 'done') render();
