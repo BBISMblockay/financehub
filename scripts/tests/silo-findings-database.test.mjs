@@ -24,6 +24,8 @@
 //   oldwords        so do the reason and the steps written from it
 //   oldevidence     and what the look opened
 //   oldvalue        and a value only that role could see, as the "was"
+//   oldreceipt      and the words of a receipt from the wider role
+//   oldparty        and who it said it was waiting on
 //   shippedback     a vendor email is offered on an order past the send step
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -53,6 +55,8 @@ const MUTS = {
   oldwords: [' or v_worse or v_eyes;', ' or v_worse;'],
   oldevidence: ["evidence = case when v_eyes then '[]'::jsonb else x.evidence end", 'evidence = x.evidence'],
   oldvalue: ['read_back = case when v_eyes then null when', 'read_back = case when'],
+  oldreceipt: ["acted = case when v_eyes then x.acted - 'receipt' else x.acted end", 'acted = x.acted'],
+  oldparty: ['waiting_on = case when v_eyes then null else x.waiting_on end', 'waiting_on = x.waiting_on'],
   shippedback: ["is not distinct from lower(btrim(k.sent_step)) as mailable", "is not null as mailable"],
 };
 if (process.argv.includes('--list')) { console.log(Object.keys(MUTS).join('\n')); process.exit(0); }
@@ -406,12 +410,13 @@ test('L2 an item that outlives a narrower role is built again from what that rol
   // What a look, another check and a read-back under the wider role left on it.
   await own(`update public.silo_findings set why = 'PO-SECRET is why', steps = '[{"capability":"create_silo_task","label":"Chase PO-SECRET"}]', evidence = '[{"label":"PO-SECRET"}]',
     looked_version = version, sources = sources || '{"other.check":{"headline":"PO-SECRET too","steps":[],"facts":[{"label":"Order","value":"PO-SECRET"}]}}',
-    status = 'waiting', acted_at = now() - interval '1 minute', rebase = true, read_back = '{"changed":[{"was":"PO-SECRET"}]}' where id = $1`, [was.id]);
+    status = 'waiting', acted_at = now() - interval '1 minute', acted = '{"capability":"send_po_email","receipt":"Email about PO-SECRET sent"}', waiting_on = 'SECRET Mill', rebase = true, read_back = '{"changed":[{"was":"PO-SECRET"}]}' where id = $1`, [was.id]);
   await own("update public.entity_memberships set role = 'member' where user_id = $1 and entity_id = $2", [U1, A]);
   await tick();
   const [row] = await own('select * from public.silo_findings where id = $1', [was.id]);
   assert.equal(row.status, 'waiting', 'a role is not news about the order');
   assert.doesNotMatch(JSON.stringify(row), /SECRET|2 open orders/, 'nothing from the wider role is left in the row');
+  assert.deepEqual(row.acted, { capability: 'send_po_email' }, 'that they acted is kept, so it is not offered as new');
   assert.equal(row.version, was.version + 1, 'so an older draft cannot be approved'); assert.ok(row.looked_version < row.version);
   assert.match((await item('purchasing.late_orders')).headline, /^1 open order is/);
   assert.equal(row.read_back, null, 'and no "was" from before the role changed');

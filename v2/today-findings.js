@@ -594,7 +594,7 @@
       })));
       out.push(section('done', 'Done since yesterday', data.list.filter(function (f) { return f.status === 'resolved'; }).map(function (f) {
         var a = f.acted || {};
-        return quiet('tick', f.done_headline || f.headline, (f.resolved_how === 'acted' && a.receipt ? a.receipt + ' · settled ' : 'Settled without you, ') + moment(f.resolved_at));
+        return quiet('tick', f.done_headline || f.headline, (f.resolved_how !== 'acted' ? 'Settled without you, ' : a.receipt ? a.receipt + ' · settled ' : 'Settled ') + moment(f.resolved_at));
       }).concat(list(data.ran).map(function (x) { return quiet('tick', x.title, 'Ran by itself, ' + moment(x.at), button('Open', 'bcn-btn--ghost', x.open)); }))));
       out.push(section('suggest', 'Suggested', list(data.suggest).map(function (x) {
         var acts = el('div', 'sf-acts');

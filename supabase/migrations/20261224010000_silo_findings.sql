@@ -478,6 +478,9 @@ begin
       look_tries = case when v_fresh then 0 else x.look_tries end,
       evidence = case when v_eyes then '[]'::jsonb else x.evidence end,
       look_token = case when v_eyes then null else x.look_token end,
+      -- That they acted, and how, stays; the words about it named what they could see.
+      acted = case when v_eyes then x.acted - 'receipt' else x.acted end,
+      waiting_on = case when v_eyes then null else x.waiting_on end,
       status = case when v_open then 'open' else x.status end,
       moved = case when x.status = 'resolved' then 'back' when x.status = 'withdrawn' then 'new'
                    when v_worse then 'worse' when v_open then 'changed' else x.moved end,
