@@ -294,7 +294,7 @@ export function mountReviewedField(root, intent, ctx) {
   card.append(title);
   if (intent.id==='marketing_item_owner') card.append(make('p','This edits the calendar label only. It can change whose Open work list shows this initiative. It does not change access or notify anyone.'));
   card.append(form,status);root.replaceChildren(card);
-  let rows=[], reviewed=null, busy=false, generation=0, valueSpecified=!!str(next.value);
+  let rows=[], reviewed=null, busy=false, generation=0, valueSpecified=!!str(next.value)||(intent.clear===true&&!cap.noClear);
   function updateReview() {
     reviewed=rows.find(r=>r.id===choose.value)||null;
     const proposed=str(next.value);

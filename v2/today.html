@@ -50,7 +50,7 @@
 <script src="../pages/report-date-freeze.js?v=beacon-auto-dates"></script>
 <script src="beacon-trackers.js?v=silo-builds"></script>
 <script src="beacon-reviews.js?v=1"></script>
-<script src="beacon-native-work.js?v=typed-bill"></script>
+<script src="beacon-native-work.js?v=undo-fills"></script>
 <script src="beacon-available-actions.js?v=catalog-areas-2"></script>
 <script src="today-tiles.js?v=boards"></script>
 <script type="module" src="silo-builds.mjs?v=6"></script>
@@ -96,7 +96,7 @@
   let profileName = '';
   const beaconPreview = new URLSearchParams(location.search).get('canvas') === 'beacon';
   const nativeAdapters = beaconPreview ? Promise.allSettled([
-    import('./beacon-reviewed-fields.mjs?v=beacon-native-skill'),
+    import('./beacon-reviewed-fields.mjs?v=undo-fills'),
     import('./beacon-product-evidence.mjs?v=native-canvas-batch'),
   ]) : null;
   try {

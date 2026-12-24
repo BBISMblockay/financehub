@@ -236,3 +236,13 @@ test('it runs by hand only, never beside the bank, and uploads only what is encr
   assert.match(wf, /openssl smime -encrypt/);
   assert.ok(wf.indexOf('openssl x509') < wf.indexOf('week-run.mjs "'), 'an unreadable certificate stops it before anything is asked');
 });
+
+test('the task card a quick answer carries is known, as a slow one is, so its own save is let through', () => {
+  const card = { id: 'a1', capability: 'create_silo_task' };
+  for (const body of [{ answer: 'x', proposed_actions: [card] }, [{ response: { proposed_actions: [card] } }], { ok: true, action: card }])
+    assert.deepEqual(W.cardsIn(body), [['a1', 'create_silo_task']], JSON.stringify(body));
+  assert.deepEqual([W.cardsIn(null), W.cardsIn([]), W.cardsIn({ answer: 'x' })], [[], [], []]);
+  const src = readFileSync(new URL('../beacon-bank/week-run.mjs', import.meta.url), 'utf8');
+  const listens = new RegExp(src.match(/if \(\/(silo_chat_responses\|.*?)\/\.test/)[1]);
+  for (const u of ['/rest/v1/silo_chat_responses', '/functions/v1/silo-chat', '/functions/v1/silo-action-run']) assert.ok(listens.test(u), u);
+});

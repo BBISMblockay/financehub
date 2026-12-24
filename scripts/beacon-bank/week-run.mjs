@@ -55,6 +55,13 @@ export function mayCall(url, body, allowRun = new Set()) {
   return typeof body.mode === 'string' && body.mode.startsWith('draft');
 }
 
+/** The cards an answer carries, as [id, capability]. A quick answer comes back
+ *  from silo-chat itself; a slow one is read later from its saved response. */
+export function cardsIn(body) {
+  const got = Array.isArray(body) ? body[0]?.response : body?.response ?? body;
+  return [...(got?.proposed_actions || []), got?.action].filter((a) => a?.id).map((a) => [a.id, a.capability]);
+}
+
 // Database calls the page makes that change no business record: its reads, and
 // the signed-in person's own page state.
 const READS = new Set(['chat_run_readonly_query', 'silo_action_history', 'silo_action_record_write_options', 'silo_builds_shared',
@@ -412,10 +419,7 @@ async function play(browser, { chat, args, admin, url, anon, ref, person, users,
       const b = await r.json().catch(() => null); const row = Array.isArray(b) ? b[0] : b;
       if (row?.id) state.opened.push({ id: row.id, version: row.version, spec: row.spec });
     }
-    if (!/silo_chat_responses|silo-action-run/.test(r.url())) return;
-    const j = await r.json().catch(() => null);
-    const got = Array.isArray(j) ? j[0]?.response : j?.response ?? j;
-    for (const a of [...(got?.proposed_actions || []), got?.action]) if (a?.id) cards.set(a.id, a.capability);
+    if (/silo_chat_responses|functions\/v1\/silo-(?:chat|action-run)$/.test(r.url().split('?')[0])) for (const [id, cap] of cardsIn(await r.json().catch(() => null))) cards.set(id, cap);
   });
   page.on('pageerror', (e) => note('page_errors', String(e.message).slice(0, 300)));
   const visit = async () => {

@@ -126,6 +126,22 @@ test('an omitted proposal cannot default to clearing an existing value',async()=
   assert.deepEqual(f.writes,[['launch_tasks',{due_date:null}]]);
 });
 
+test('an asked-for clear opens proposed, saves only on the press, and never where a value is required',async()=>{
+  const f=fixture({rows:[{id:'task-1',company_entity_id:'co',task_title:'Review samples',due_date:'2027-01-10',priority:'high'}]});
+  const doc={createElement:t=>domNode(t,doc)},root=domNode('div',doc);
+  mountReviewedField(root,{id:'task_due_date',name:'Review samples',clear:true},f.ctx);
+  await new Promise(resolve=>setImmediate(resolve));
+  const save=root.find(x=>x.textContent==='Approve and save');
+  assert.equal(save.disabled,false);
+  assert.equal(f.writes.length,0);
+  await save.fire('click');
+  assert.deepEqual(f.writes,[['launch_tasks',{due_date:null}]]);
+  const g=fixture({rows:[{id:'task-1',company_entity_id:'co',task_title:'Review samples',priority:'high'}]}),other=domNode('div',doc);
+  mountReviewedField(other,{id:'task_priority',name:'Review samples',clear:true},g.ctx);
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(other.find(x=>x.textContent==='Approve and save').disabled,true);
+});
+
 test('a dismissed view cannot report a successful write after the request was dispatched',async()=>{
   const f=fixture();let current=true;
   const ctx={...f.ctx,isCurrent:()=>current};
