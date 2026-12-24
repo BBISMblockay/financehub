@@ -320,6 +320,20 @@ $$;
 revoke all on function public.silo_finding_voice(jsonb) from public, anon, authenticated;
 grant execute on function public.silo_finding_voice(jsonb) to service_role;
 
+-- What pressing each step would do: to which record, and with what filled in.
+-- Wording is not part of it: an email or a task is read, and can be rewritten,
+-- before it goes, and the day a task falls due moves every night.
+create or replace function public.silo_finding_acts(p_steps jsonb)
+returns jsonb
+language sql immutable set search_path = ''
+as $$
+  select coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('c', s.s -> 'capability', 'r', s.s -> 'record',
+           'f', case when jsonb_typeof(s.s -> 'fields') = 'object' then (s.s -> 'fields') - array['due_date', 'title', 'subject', 'body'] end)) order by s.o), '[]'::jsonb)
+    from jsonb_array_elements(case when jsonb_typeof(p_steps) = 'array' then p_steps else '[]'::jsonb end) with ordinality s(s, o)
+$$;
+revoke all on function public.silo_finding_acts(jsonb) from public, anon;
+grant execute on function public.silo_finding_acts(jsonb) to authenticated, service_role;
+
 -- Same body as 20261224020000; one voice per item, and nothing from a paused check.
 create or replace function public.silo_check_keep(p_run uuid, p_token uuid, p_rows jsonb, p_allowed text[])
 returns jsonb
@@ -347,6 +361,7 @@ declare
   v_eyes boolean;
   v_stale boolean;
   v_fresh boolean;
+  v_redo boolean;
   v_seen text[] := '{}';
   v_opened int := 0; v_moved int := 0; v_same int := 0; v_closed int := 0;
   v_rank int := 0;
@@ -417,7 +432,10 @@ begin
     -- Something the kept sentence may have quoted moved. Not news, and a review
     -- the person has open still stands: only the words are written again.
     v_stale := (f.sources -> v_chk.check_key ->> 'basis') is distinct from (p ->> 'basis');
-    v_fresh := v_open or v_changed or v_worse or v_eyes;
+    -- What a press would do is not what it was: a review open on it is out of date.
+    v_redo := (f.sources ? v_chk.check_key)
+              and public.silo_finding_acts(f.sources -> v_chk.check_key -> 'steps') is distinct from public.silo_finding_acts(p -> 'steps');
+    v_fresh := v_open or v_changed or v_worse or v_eyes or v_redo;
 
     update public.silo_findings x set
       sources = v_sources, lead_check = v_lead, area_key = v_chk.area_key,
@@ -807,10 +825,10 @@ grant execute on function public.silo_findings_list(uuid[]) to authenticated;
 -- As the person, through the same reader every report uses: is it still so?
 -- An item may stand on several checks, so each one it stands on is read.
 create or replace function public.silo_finding_queries(p_id uuid)
-returns table (check_key text, query text, said jsonb)
+returns table (check_key text, query text, said jsonb, allowed text[])
 language sql stable security definer set search_path = ''
 as $$
-  select c.check_key, replace(c.query, '{{company}}', quote_literal(f.company_entity_id::text) || '::uuid'), f.sources -> c.check_key
+  select c.check_key, replace(c.query, '{{company}}', quote_literal(f.company_entity_id::text) || '::uuid'), f.sources -> c.check_key, f.allowed
     from public.silo_findings f
     join lateral public.silo_background_checks(f.company_entity_id) c on f.sources ? c.check_key
    where f.id = p_id and f.user_id = auth.uid() and f.company_entity_id = public.active_company_id() and public.silo_findings_shown(f.access_mark)
@@ -819,7 +837,7 @@ revoke all on function public.silo_finding_queries(uuid) from public, anon;
 grant execute on function public.silo_finding_queries(uuid) to authenticated;
 
 -- still: at least one of its checks reports it. same: every one of them says
--- what the item says. The new words are not handed back: a headline without
+-- what the item says, and a press would do the same. The new words are not handed back: a headline without
 -- its own facts and steps would be about something else.
 create or replace function public.silo_findings_still(p_ids uuid[])
 returns jsonb
@@ -841,7 +859,9 @@ begin
         v_still := true;
         v_same := v_same and left(btrim(v_row ->> 'headline'), 300) is not distinct from q.said ->> 'headline'
           and left(v_row ->> 'watch', 500) is not distinct from q.said ->> 'watch'
-          and jsonb_strip_nulls(case when jsonb_typeof(v_row -> 'records') = 'array' then v_row -> 'records' else '[]'::jsonb end) is not distinct from q.said -> 'records';
+          and jsonb_strip_nulls(case when jsonb_typeof(v_row -> 'records') = 'array' then v_row -> 'records' else '[]'::jsonb end) is not distinct from q.said -> 'records'
+          and public.silo_finding_acts((select jsonb_agg(s.s order by s.o) from jsonb_array_elements(case when jsonb_typeof(v_row -> 'steps') = 'array' then v_row -> 'steps' else '[]'::jsonb end) with ordinality s(s, o)
+                where s.s ->> 'capability' = any (q.allowed) and s.o <= 4)) = public.silo_finding_acts(q.said -> 'steps');
       end loop;
       if v_read > 0 then v_out := v_out || jsonb_build_object('id', f.id, 'still', v_still, 'same', v_same); end if;
     exception when others then

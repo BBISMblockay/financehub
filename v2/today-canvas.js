@@ -3045,32 +3045,32 @@
       S.foundSoon = setTimeout(function () { if (!document.hidden && !S.reading) reloadFindings(); }, 45 * 1000);
     }
   }
-  /* What is about to lead the page is read once more, as this person, when the
-   * background read it a while ago. One that is over gives its place to the
-   * next. One that says something else now keeps its place and its old words,
-   * but cannot be acted on until the background has rebuilt it whole. One that
-   * could not be read stands, with the time it was read. */
-  var FRESH = 5 * 60 * 1000;
+  /* What is about to lead the page is read once more, as this person. One that
+   * is over gives its place to the next. One that says something else now keeps
+   * its place and its old words, but cannot be acted on until every check it
+   * stands on agrees with it again: a newer time on it, or a read that failed,
+   * does not say so. One never found changed that could not be read stands. */
   async function stillSo(l) {
-    var asked = {}, over = [], changed = [], until = Date.now() + 4000;
+    var asked = {}, over = [], until = Date.now() + 4000, changing = S.changing = S.changing || {};
     var late = function (p) { return Promise.race([p, new Promise(function (ok) { setTimeout(function () { ok({ error: true }); }, Math.max(0, until - Date.now())); })]); };
-    for (var turn = 0; turn < 3; turn++) {
-      var ids = l.data.filter(function (f) { return f.place && !asked[f.id] && !(Date.now() - new Date(f.read_at) < FRESH); }).map(function (f) { return f.id; });
+    for (var turn = 0; turn < 4; turn++) {
+      var ids = l.data.filter(function (f) { return f.status === 'open' && (f.place || changing[f.id]) && !asked[f.id]; }).map(function (f) { return f.id; }).slice(0, 3);
       if (!ids.length) break;
       ids.forEach(function (id) { asked[id] = true; });
       var r = await late(S.db.rpc('silo_findings_still', { p_ids: ids }));
       if (r.error || !Array.isArray(r.data)) break;
-      var gone = false;
+      var had = over.length;
       r.data.forEach(function (x) {
-        if (!x.still) { over.push(x.id); gone = true; } else if (!x.same) changed.push(x.id);
+        if (!x.still) over.push(x.id);
+        if (!x.still || x.same) delete changing[x.id]; else changing[x.id] = true;
       });
-      if (!gone) break;
+      if (over.length === had) continue;
       var next = await S.db.rpc('silo_findings_list', { p_settled: over });
       if (next.error || !Array.isArray(next.data)) { l.data = l.data.filter(function (f) { return over.indexOf(f.id) < 0; }); break; }
       l = next;
     }
-    l.data.forEach(function (f) { f.changing = changed.indexOf(f.id) >= 0; });
-    var again = changed.concat(over);
+    l.data.forEach(function (f) { f.changing = !!changing[f.id]; });
+    var again = l.data.filter(function (f) { return f.changing; }).map(function (f) { return f.id; }).concat(over);
     if (again.length) S.db.rpc('silo_findings_reread', { p_ids: again.slice(0, 3) }).then(function () {}, function () {});
     return l;
   }

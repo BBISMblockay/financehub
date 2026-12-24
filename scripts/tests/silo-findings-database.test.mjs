@@ -86,6 +86,10 @@ const MUTS = {
   settledstays: ['       and not (f.status = \'open\' and f.id = any (p_settled))\n', ''],
   settledshows: ["'still', v_still", "'still', true"],
   leadonly: ['on f.sources ? c.check_key\n   where f.id = p_id', 'on f.lead_check = c.check_key\n   where f.id = p_id'],
+  sameacts: ['          and public.silo_finding_acts((select jsonb_agg(s.s order by s.o)', '          or public.silo_finding_acts((select jsonb_agg(s.s order by s.o)'],
+  keptsteps: ['or v_eyes or v_redo;', 'or v_eyes;'],
+  everynight: ["- array['due_date', 'title', 'subject', 'body']", "- array['title', 'subject', 'body']"],
+  rewords: ["- array['due_date', 'title', 'subject', 'body']", "- array['due_date']"],
   mixedfacts: ["'same', v_same", "'same', true"],
   halfgone: ['if v_row is null then v_same := false; continue; end if;', 'if v_row is null then continue; end if;'],
   anyquery: ['f.id = p_id and f.user_id = auth.uid() and', 'f.id = p_id and'],
@@ -262,7 +266,7 @@ test('A  tables are closed: RLS on, nobody writes, the runner\'s calls are the r
   }
   const fns = await all("select p.oid::regprocedure::text f, has_function_privilege('authenticated', p.oid, 'execute') a, has_function_privilege('anon', p.oid, 'execute') n from pg_proc p where p.pronamespace = 'public'::regnamespace and (proname like 'silo_finding%' or proname like 'silo_check_%' or proname in ('silo_access_mark', 'silo_background_checks'))");
   const open = fns.filter((x) => x.a).map((x) => x.f.replace(/\(.*/, '')).sort();
-  assert.deepEqual(open, ['silo_checks_paused', 'silo_finding_acted', 'silo_finding_bring_back', 'silo_finding_clears', 'silo_finding_opened', 'silo_finding_queries', 'silo_finding_ready', 'silo_finding_set_aside', 'silo_findings_list', 'silo_findings_reread', 'silo_findings_shown', 'silo_findings_state', 'silo_findings_still']);
+  assert.deepEqual(open, ['silo_checks_paused', 'silo_finding_acted', 'silo_finding_acts', 'silo_finding_bring_back', 'silo_finding_clears', 'silo_finding_opened', 'silo_finding_queries', 'silo_finding_ready', 'silo_finding_set_aside', 'silo_findings_list', 'silo_findings_reread', 'silo_findings_shown', 'silo_findings_state', 'silo_findings_still']);
   assert.equal(fns.filter((x) => x.n).length, 0);
   assert.equal((await one("select count(*)::int n from public.silo_today_checks where background and active and check_key like 'purchasing%'")).n, 0, 'no open page runs the new checks');
 });
@@ -598,11 +602,31 @@ test('S  close: approved but unposted, and a monthly entry nobody drafted, fille
   assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: true }]);
   await own("update public.journal_adjustments set status = 'posted', posting_id = id where id = $1", [jid(3)]);
   assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: false }], 'November is still missing');
+  // One of its two checks reads again first: the item is newly read, and still not what it says.
+  await own("update public.silo_check_runs set next_at = now() + interval '1 hour'");
+  await own("update public.silo_check_runs set next_at = now() - interval '1 minute' where check_key = 'close.missing_recurring'"); await tick();
+  assert.equal((await item(np.issue_key)).steps[0].do, 'Get Prepaid amortization — 2026-10 posted');
+  assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: false }]);
   await due(); await tick();
   assert.deepEqual([(await item(np.issue_key)).status, (await item(np.issue_key)).headline], ['open', 'November has no Prepaid amortization entry in SILO']);
   await own("update public.journal_adjustments set status = 'approved', posting_id = null where id = $1", [jid(3)]);
   await due(); await tick();
   assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: true }]);
+  // Last month's entry moves to another account, same words and same total: the draft it would fill is not the same.
+  const account = (id) => own("update public.journal_adjustment_lines set qbo_account_id = $1 where adjustment_id = $2 and line_no = 1", [id, jid(3)]);
+  const before = (await item(np.issue_key)).version;
+  await account('62');
+  assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: false }]);
+  await due(); await tick();
+  assert.deepEqual([(await item(np.issue_key)).version, (await item(np.issue_key)).steps.find((x) => x.capability === 'draft_journal').fields.lines[0].accountId], [before + 1, '62'], 'rebuilt, and a review open on the old one is refused');
+  assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: true }]);
+  await account('61'); await due(); await tick();
+  // The day a task falls due moves every night; that alone is not a change.
+  const night = (await item(np.issue_key)).version;
+  await own("update public.clock set d = d + 1");
+  assert.deepEqual(await still(np.id), [{ id: np.id, still: true, same: true }]);
+  await due(); await tick(); assert.equal((await item(np.issue_key)).version, night);
+  await own(`update public.clock set d = '${TODAY}'`); await due(); await tick();
   // A new month does not make the old one's gap go away.
   await own("update public.clock set d = '2027-01-08'"); await due(); await tick();
   assert.equal((await item(ms.issue_key)).status, 'open');

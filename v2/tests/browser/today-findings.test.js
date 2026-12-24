@@ -66,7 +66,9 @@ const MUTATIONS = {
   // One settled since it was read still leads.
   settledleads: [T, 'if (!failed) l = await stillSo(l);', ''],
   // One whose facts moved shows the old ones.
-  oldfacts: [T, 'f.changing = changed.indexOf(f.id) >= 0;', ''],
+  oldfacts: [T, 'f.changing = !!changing[f.id];', ''],
+  // A later read that failed, or skipped it, gives the old step back.
+  forgets: [T, 'changing = S.changing = S.changing || {};', 'changing = {};'],
   // Its old step can still be pressed.
   oldstep: [F, 'if (f.changing) {\n        // Its step', 'if (false) {\n        // Its step'],
   // The ring tells someone what is wrong in an area that is closed to them.
@@ -275,17 +277,28 @@ const RPC = {
 
   await part('read again as it opens', async () => {
     const old = (f) => ({ ...f, read_at: ago(1) });
-    const p = await open({ silo_findings: FOUND.map(old) }, null, null, { silo_findings_still: (a) => window.__REBUILT__ ? a.p_ids.map((id) => ({ id, still: true, same: true })) : a.p_ids.map((id) => ({ id, still: id !== 'f-tote', same: id !== 'f-books' })) });
+    const p = await open({ silo_findings: FOUND.map(old) }, null, null, { silo_findings_still: (a) => window.__FAILED__ ? { __error: { message: 'timeout' } } : window.__REBUILT__ ? a.p_ids.map((id) => ({ id, still: true, same: true })) : a.p_ids.map((id) => ({ id, still: id !== 'f-tote', same: id !== 'f-books' })) });
     await p.locator(item('f-books')).waitFor();
     eq(await order(p), ['books', 'ads'], 'one that is over is not shown, and the next leads');
     const lead = p.locator('.sf-lead');
     R.ok('one that says something else now keeps its own words, and says so', (await lead.innerText()).includes(BOOKS.headline) && /Changed, SILO is reading it again/.test(await lead.innerText()), await lead.innerText());
     eq([await lead.locator('[data-review]').count(), await lead.getByRole('button', { name: 'Reading again…' }).isDisabled()], [0, true], 'and its old step cannot be pressed');
     eq((await rpcs(p, 'silo_findings_reread')).slice(0, 1), [{ p_ids: ['f-books', 'f-tote'] }], 'and the background reads both again now');
+    // One of its checks was read again first: it looks newly read, and the next read back fails.
+    const load = async (name) => { const n = (await rpcs(p, 'silo_findings_still')).length; await more(p, 'f-ads'); await p.getByRole('button', { name }).click(); await p.waitForFunction((k) => window.__QUERIES__.filter((q) => q.table === 'rpc:silo_findings_still').length > k, n); await p.waitForTimeout(250); };
+    await p.evaluate(() => { window.__FIXTURE_TABLES__.silo_findings.forEach((f) => { f.read_at = new Date().toISOString(); }); });
+    await load('Put marketing first');
+    const held = p.locator(item('f-books')), shut = async () => { if (!await held.locator('.sf-acts').count()) await held.locator('[data-open]').click(); return [await held.locator('[data-review]').count(), await held.getByRole('button', { name: 'Reading again…' }).count()]; };
+    eq(await shut(), [0, 1], 'a newer time on it does not give its old step back');
+    await p.evaluate(() => { window.__FAILED__ = true; });
+    await load('Show fewer marketing items');
+    eq(await shut(), [0, 1], 'nor does a read that failed');
+    await p.evaluate(() => { window.__FAILED__ = false; });
     // Rebuilt around another record under the same issue: words and step move together.
     await p.evaluate(() => { window.__REBUILT__ = true; const f = window.__FIXTURE_TABLES__.silo_findings.find((x) => x.id === 'f-books'); const s = f.steps[0];
       Object.assign(f, { headline: 'November has no Rent accrual entry', version: f.version + 1, read_at: new Date().toISOString(), steps: [{ ...s, label: 'Draft the November Rent accrual entry', record: { ...s.record, key: 'Rent accrual', label: 'Rent accrual' } }] }); });
-    await more(p, 'f-ads'); await p.getByRole('button', { name: 'Put marketing first' }).click();
+    if (!await p.locator(item('f-ads')).count()) await p.locator('.sf-all').click();
+    await load('Put marketing first');
     await p.waitForFunction(() => /Rent accrual/.test(document.querySelector('[data-finding="f-books"]').textContent), null, { timeout: 4000 }).catch(() => {});
     const books = p.locator(item('f-books')); if (!await books.locator('[data-review]').count()) await books.locator('[data-open]').click();
     R.ok('then its words and its step name the same record', /November has no Rent accrual entry/.test(await books.innerText()) && /Draft the November Rent accrual entry/.test(await books.innerText()) && await books.locator('[data-review]').isEnabled(), await books.innerText());
