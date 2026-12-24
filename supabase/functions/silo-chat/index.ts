@@ -3062,11 +3062,15 @@ Deno.serve(withKeepAlive(async (req: Request) => {
         const selected = readBeaconSkillChoice(nativeSkillOffer, toolUses[0], visibleGmailQuestion(question));
         const sent = (toolUses[0] as { input?: unknown }).input;
         const sentObj = sent && typeof sent === 'object' && !Array.isArray(sent) ? sent as Record<string, unknown> : {};
-        // A review with no target asks which record instead of opening.
-        const clarification = selected ? beaconFieldClarification(selected, visibleGmailQuestion(question)) : null;
         // Once, and before any other retry: the same call again then opens.
-        unfilled = selected && !clarification && nativeSkillTries === 0
+        unfilled = selected && nativeSkillTries === 0
           ? beaconSkillUnfilled(nativeSkillOffer, selected, visibleGmailQuestion(question)) : null;
+        // A clear sent under the wrong name is the model's to correct first,
+        // not a new value to ask the person for.
+        const misnamedClear = Boolean(unfilled) && Boolean((selected as { dropped?: string[] } | null)?.dropped?.includes('clear'));
+        // A review with no target asks which record instead of opening.
+        const clarification = selected && !misnamedClear ? beaconFieldClarification(selected, visibleGmailQuestion(question)) : null;
+        if (clarification) unfilled = null;
         const sentFields = sentObj.fields && typeof sentObj.fields === 'object' && !Array.isArray(sentObj.fields) ? Object.keys(sentObj.fields as object).map((k) => 'fields.' + k) : [];
         nativeSkillLog.push({
           skill: String(sentObj.skill ?? '').slice(0, 80),
