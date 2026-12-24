@@ -55,7 +55,7 @@ const MUTS = {
   lostreread: ['case when next_at <= now() then next_at\n                        else', 'case when false then next_at\n                        else'],
   anyone: ['x.id = p_id and x.user_id = auth.uid() and', 'x.id = p_id and'],
   oldeyes: ['case when v_eyes or f.status in', 'case when f.status in'],
-  oldwords: [' or v_worse or v_eyes;', ' or v_worse;'],
+  oldwords: [' or v_worse or v_eyes or v_redo;', ' or v_worse or v_redo;'],
   oldevidence: ["evidence = case when v_eyes then '[]'::jsonb else x.evidence end", 'evidence = x.evidence'],
   oldvalue: ['read_back = case when v_eyes then null when', 'read_back = case when'],
   oldreceipt: ["acted = case when v_eyes then x.acted - 'receipt' else x.acted end", 'acted = x.acted'],
@@ -488,6 +488,11 @@ test('L2 an item that outlives a narrower role is built again from what that rol
   await due(); await tick();
   const [next] = await own('select read_back, rebase from public.silo_findings where id = $1', [was.id]);
   assert.equal(next.rebase, false); assert.doesNotMatch(JSON.stringify(next.read_back), /SECRET/); assert.ok(next.read_back.at);
+  // Other access and the very same step: still a new version, whatever a press would do.
+  const same = async () => (await own('select version, public.silo_finding_acts(steps) acts from public.silo_findings where id = $1', [was.id]))[0];
+  const kept = await same();
+  await own("update public.silo_findings set access_mark = 'another' where id = $1", [was.id]); await due(); await tick();
+  assert.deepEqual(await same(), { version: kept.version + 1, acts: kept.acts });
   await own('drop policy narrow on public.po_headers'); await own('delete from public.po_headers where id = any ($1)', [[po(71), po(72)]]);
   await own("update public.entity_memberships set role = 'admin' where user_id = $1 and entity_id = $2", [U1, A]);
 });
