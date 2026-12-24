@@ -40,13 +40,23 @@ const MUTS = {
   // A bill already sent is offered again; one with nowhere to go is offered.
   sentagain: ['case when f.at is null and exists', 'case when exists'],
   noinbox: ["and nullif(btrim(s.bill_pay_forward_email), '') is not null)", ')'],
+  // The review shows an inbox that is not set up, a receipt as the bill's file, or another workspace's bill.
+  factsinbox: [" and s.bill_pay_provider in ('melio', 'bill')", ''],
+  factsreceipt: ["f.file_path not like '%/confirmation/%'", 'true'],
+  factstenant: [' and p.company_entity_id = {{company}}', ''],
+  factslink: [" || ' | ' || coalesce(b.file_url, '')", ''],
+  factsnames: ['jsonb_agg(d.document)', 'jsonb_agg(d.file_name)'],
   watchtwice: ['o.offer_key = v.offer_key and o.company_entity_id is null', 'false'],
 };
 if (MUT && !MUTS[MUT]) throw new Error(`unknown mutation ${MUT}`);
 let sql = await readFile(new URL('../../supabase/migrations/20261223080000_follow_through_on_boards.sql', import.meta.url), 'utf8');
 const cols = await readFile(new URL('../../supabase/migrations/20261223180000_follow_up_reads_vendor_emails.sql', import.meta.url), 'utf8');
 let pay = await readFile(new URL('../../supabase/migrations/20261223200000_send_a_bill_to_pay_from_a_board.sql', import.meta.url), 'utf8');
-if (['sentagain', 'noinbox'].includes(MUT)) {
+let factsSql = await readFile(new URL('../../supabase/migrations/20261224070000_a_bill_forward_shows_where_it_goes.sql', import.meta.url), 'utf8');
+if (/^facts/.test(MUT)) {
+  if (!factsSql.includes(MUTS[MUT][0])) throw new Error(`mutation ${MUT} could not find its target`);
+  factsSql = factsSql.split(MUTS[MUT][0]).join(MUTS[MUT][1]);
+} else if (['sentagain', 'noinbox'].includes(MUT)) {
   if (!pay.includes(MUTS[MUT][0])) throw new Error(`mutation ${MUT} could not find its target`);
   pay = pay.split(MUTS[MUT][0]).join(MUTS[MUT][1]);
 } else if (MUT === 'allcolumns') { /* the later file is not run, below */ } else if (MUT) {
@@ -179,6 +189,29 @@ await owner(`update public.company_settings set bill_pay_forward_email = 'pay@a.
 assert.deepEqual([(await paid()).action, (await paid()).detail], ['forward_bills', 'You approved it Dec 22']);
 await owner(`insert into public.payment_request_activity (company_entity_id, payment_request_id, activity_type, created_by, created_at) values ('${A}', '${B1}', 'forwarded_to_bill_pay', '${U}', '2026-12-23 18:00+00')`);
 assert.deepEqual([(await paid()).action, (await paid()).detail], ['create_silo_task', 'You approved it Dec 22, sent to bill pay Dec 23']);
+
+// Before the press, the review shows the inbox and the files that will go.
+await owner('create table public.silo_action_capabilities (capability text, inputs jsonb)');
+await owner(`insert into public.silo_action_capabilities values ('forward_bills', '{"x-silo-edge": true}'), ('send_review', '{"x-silo-edge": true}')`);
+await db.exec(`alter table public.payment_requests add column file_name text, add column file_path text, add column file_url text;
+create table public.payment_request_files (id uuid primary key default gen_random_uuid(), payment_request_id uuid, file_name text, file_path text, file_url text, created_at timestamptz);
+insert into public.payment_request_files (payment_request_id, file_name, file_path, created_at) values
+  ('${B1}', 'invoice.pdf', '${B1}/1.pdf', '2026-12-20'), ('${B1}', 'page 2.pdf', '${B1}/2.pdf', '2026-12-21'), ('${B1}', 'receipt.pdf', '${B1}/confirmation/r.pdf', '2026-12-22'),
+  ('${BB}', 'theirs.pdf', '${BB}/1.pdf', '2026-12-20');
+update public.payment_requests set file_name = 'old.pdf', file_path = 'x/old.pdf', file_url = 'https://old.example/1' where id = '${B2}';
+grant select on public.payment_request_files to authenticated;`);
+await db.exec(factsSql); await db.exec(factsSql);
+const carried = await owner(`select capability, inputs ->> 'x-facts' as q from public.silo_action_capabilities order by 1`);
+assert.equal(carried[1].q, null, 'only the bill forward carries it');
+const shows = async (bill) => { await as(U); return (await db.query(carried[0].q.split('{{company}}').join(`'${A}'::uuid`).split('{{record}}').join(`'${bill}'::uuid`))).rows.map((r) => r.label + ' ' + r.value); };
+assert.deepEqual(await shows(B1), ['To pay@a.example', 'File invoice.pdf, page 2.pdf'], 'a payment confirmation is not the bill');
+assert.deepEqual(await shows(B2), ['To pay@a.example', 'File old.pdf'], 'an older bill keeps its file on itself');
+assert.deepEqual(await shows(B3), ['To pay@a.example', 'File None']);
+assert.deepEqual(await shows(BB), [], "another workspace's bill shows nothing");
+const sends = async (bill) => { await as(U); return Object.assign({}, ...(await db.query(carried[0].q.split('{{company}}').join(`'${A}'::uuid`).split('{{record}}').join(`'${bill}'::uuid`))).rows.map((r) => r.expected)); };
+assert.deepEqual([await sends(B1), await sends(B2), await sends(B3)], [{ to: 'pay@a.example', files: [`${B1}/1.pdf | `, `${B1}/2.pdf | `] }, { to: 'pay@a.example', files: ['x/old.pdf | https://old.example/1'] }, { to: 'pay@a.example', files: [] }], 'the documents themselves, not their names');
+await owner(`update public.company_settings set bill_pay_provider = null where company_entity_id = '${A}'`);
+assert.equal((await shows(B1))[0], 'To Not set', 'an address with no provider is not an inbox');
 
 // POs: emailed, and nothing has moved since.
 const G = 'select public.beacon_assign_po($1, $2, $3) as r';
