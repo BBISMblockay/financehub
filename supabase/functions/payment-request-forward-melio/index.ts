@@ -115,7 +115,7 @@ async function sendEmail(sender: Sender, to: string, subject: string, html: stri
 // filesForRequest() in v2/request_manager.html). External links
 // (Jotform-era imports) can't be downloaded server-side, so those are
 // surfaced as a link in the email body instead of an attachment.
-async function fetchSubmittedAttachments(paymentRequestId: string, pr: Record<string, unknown>): Promise<{ attachments: EmailAttachment[]; externalLinks: string[] }> {
+async function fetchSubmittedAttachments(paymentRequestId: string, pr: Record<string, unknown>): Promise<{ attachments: EmailAttachment[]; externalLinks: string[]; unattached: string[] }> {
   const { data: files } = await db
     .from('payment_request_files')
     .select('file_name, file_path, file_url')
@@ -127,6 +127,9 @@ async function fetchSubmittedAttachments(paymentRequestId: string, pr: Record<st
 
   const attachments: EmailAttachment[] = [];
   const externalLinks: string[] = [];
+  // A submitted file that cannot go with the bill, and why. The caller refuses
+  // the whole forward: a bill must never leave with part of its paperwork.
+  const unattached: string[] = [];
 
   for (const file of candidates) {
     const externalUrl = normalizeExternalUrl(file.file_url) && isExternalFileLocation(file.file_url)
@@ -138,19 +141,25 @@ async function fetchSubmittedAttachments(paymentRequestId: string, pr: Record<st
       continue;
     }
     if (!file.file_path) continue;
+    const name = file.file_name || 'The document';
     // Only this request's own objects. The bucket is shared by every tenant and
     // the service role ignores storage RLS, so a stored path outside
     // {requestId}/ must never be downloaded and mailed out.
-    if (!file.file_path.startsWith(`${String(pr.id)}/`) || file.file_path.includes('..')) continue;
+    if (!file.file_path.startsWith(`${String(pr.id)}/`) || file.file_path.includes('..')) {
+      unattached.push(`${name} could not be read`);
+      continue;
+    }
 
     const { data: blob, error: dlErr } = await db.storage.from(BUCKET).download(file.file_path);
     if (dlErr || !blob) {
       console.error('[payment-request-forward-melio] failed to download submitted file', file.file_path, dlErr);
+      unattached.push(`${name} could not be read`);
       continue;
     }
     const bytes = new Uint8Array(await blob.arrayBuffer());
     if (bytes.byteLength > MAX_ATTACHMENT_BYTES) {
       console.error('[payment-request-forward-melio] submitted file too large to attach', file.file_path, bytes.byteLength);
+      unattached.push(`${name} is over 8 MB`);
       continue;
     }
     let binary = '';
@@ -158,7 +167,7 @@ async function fetchSubmittedAttachments(paymentRequestId: string, pr: Record<st
     attachments.push({ filename: file.file_name || 'invoice-document', content: btoa(binary) });
   }
 
-  return { attachments, externalLinks };
+  return { attachments, externalLinks, unattached };
 }
 
 // Stored, person-typed values (vendor, invoice #, PO #, links) go into the email HTML, so
@@ -275,8 +284,11 @@ Deno.serve(async (req: Request) => {
     const providerName = destination.provider === 'bill' ? 'BILL' : 'Melio';
 
     const vendorName = pr.vendor_name_manual || pr.vendor_name || 'Vendor';
-    const { attachments, externalLinks } = await fetchSubmittedAttachments(payment_request_id, pr);
+    const { attachments, externalLinks, unattached } = await fetchSubmittedAttachments(payment_request_id, pr);
 
+    if (unattached.length) {
+      return new Response(JSON.stringify({ error: `Not forwarded: ${unattached.join(', ')}. Replace the file on this request, then forward it.` }), { status: 400, headers: CORS });
+    }
     if (!attachments.length && !externalLinks.length) {
       return new Response(JSON.stringify({ error: 'No submitted document on this request to forward' }), { status: 400, headers: CORS });
     }
@@ -359,7 +371,8 @@ Deno.serve(async (req: Request) => {
     });
     if (activityErr) throw activityErr;
 
-    return new Response(JSON.stringify({ ok: true, email_sent: true, sent_at: now, provider: providerName, attachment_count: attachments.length }), { headers: CORS });
+    return new Response(JSON.stringify({ ok: true, email_sent: true, sent_at: now, provider: providerName, attachment_count: attachments.length,
+      message: `Sent to ${providerName} (${destination.email})${attachments.length ? ` with ${attachments.map((a) => a.filename).join(', ')}` : ''}` }), { headers: CORS });
   } catch (err) {
     console.error('[payment-request-forward-melio]', err);
     return new Response(JSON.stringify({ error: String((err as Error)?.message || err) }), { status: 500, headers: CORS });
