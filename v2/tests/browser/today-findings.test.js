@@ -563,7 +563,8 @@ const RPC = {
       .concat([1, 30].map((h) => ({ question: 'Which orders are late today?', created_at: ago(h), company_entity_id: CO.id, created_by: USER })));
     const p = await open({ silo_chat_audit_log: asked,
       silo_builds: [{ id: 'b1', company_entity_id: CO.id, created_by: USER, title: 'Vendor emails', spec: {}, schedule: { cadence: 'weekdays', at: '07:00', mode: 'append' }, next_run_at: new Date(Date.now() + 36e5).toISOString(), last_run_at: ago(2), last_run_outcome: 'ok', last_run_added: 3, updated_at: ago(2) }],
-      silo_today_watch_mutes: [{ id: 'm1', company_entity_id: CO.id, created_by: USER, check_key: 'money.bills_due', until: 'infinity' }] });
+      silo_today_watch_mutes: [{ id: 'm1', company_entity_id: CO.id, created_by: USER, check_key: 'money.bills_due', until: 'infinity' },
+        { id: 'm2', company_entity_id: CO.id, created_by: USER, check_key: 'area.stock', until: 'infinity', stance: 'first', origin: 'said' }] });
     await p.locator(item('f-tote')).waitFor();
     R.ok('what ran on their schedule comes back to the home', /Vendor emails: 3 new/.test(await txt(p, '[data-section="done"]').catch(() => '')));
     R.ok('a question asked on three days is suggested, one asked on two is not', /How much cash/.test(await txt(p, '[data-section="suggest"]').catch(() => '')));
@@ -574,6 +575,7 @@ const RPC = {
     await dlg.locator('[data-group="Recurring"] .tc-control-row').first().waitFor();
     const mine = await dlg.locator('.tc-control-mine').innerText();
     R.ok('it holds what is theirs: the clock, the schedule, the suggestion, the choice', /SILO is working/.test(mine) && /Vendor emails/.test(mine) && /How much cash/.test(mine) && !/Which orders are late/.test(mine) && /Bills falling due/.test(mine), mine);
+    eq(await dlg.locator('[data-group="What you told SILO"] .tc-control-row').count(), 1, 'a choice about an area is not also listed as a paused watch');
     eq((await rpcs(p, 'silo_today_watch_start')).length, 0, 'nothing started by looking');
     await dlg.locator('[data-group="What you told SILO"]').getByRole('button', { name: 'Undo' }).click();
     await p.waitForTimeout(300);
