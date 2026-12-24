@@ -11,9 +11,11 @@ const orchestrator = new Function('d', `
   const { ensureShopifyAccessToken, reportSkippedStages, ensureOrderWebhooks,
     stageEnabled, startJob, runIncrementalSales, finishJob, record,
     runInventorySnapshot, console, supabase, loadConnections,
-    orderFactsHeldElsewhere, runCommissions, runOutcomeReport, process } = d;
+    orderFactsHeldElsewhere, runCommissions, runOutcomeReport, process,
+    runPayoutsSync, readDemoCompanies = async () => ({ companies: new Set(), error: null }) } = d;
   const BATCH_ID = 'test', DAYS_BACK = 1, SYNC_MODE = 'test', PLAN = {stages: []},
-    OUTCOMES = [], STEP_ERROR = false, SKIP_SUMMARY_REFRESH = true, CHAINED_LOOKBACK_DAYS = 7;
+    OUTCOMES = [], SKIP_SUMMARY_REFRESH = true, CHAINED_LOOKBACK_DAYS = 7, ONLY_COMPANY_ID = '', ONLY_CONNECTION_ID = '';
+  let STEP_ERROR = false, DEMO_COMPANIES = new Set();
   ${source}
   return main;
 `);
@@ -57,4 +59,46 @@ for (const [name, salesFail, inventory, invFail] of [
     ['a', 'incremental_sales', salesFail ? 'error' : 'success'],
     ...(inventory ? [['a', 'inventory_snapshot', invFail ? 'error' : 'success']] : []),
   ]);
+});
+
+// A step that fails without abandoning its store (payouts) has its own path to
+// the exit code, and so does a stage error returned rather than thrown.
+for (const [name, stage, demo, red] of [
+  ["a demo store's payouts failure warns", 'payouts_sync', 'a', false],
+  ["a real store's payouts failure fails the run", 'payouts_sync', 'b', true],
+  ["a demo store's sales failure warns", 'incremental_sales', 'a', false],
+  ["a real store's sales failure fails the run", 'incremental_sales', 'b', true],
+]) test(name, async () => {
+  const exits = [], out = [];
+  const failing = async (_, c) => {
+    if (c.id === 'a') throw new Error('refused');
+    return { payouts_upserted: 0 };
+  };
+  await orchestrator({
+    ensureShopifyAccessToken: async () => {}, reportSkippedStages: async () => {}, ensureOrderWebhooks: async () => ({}),
+    stageEnabled: (k) => k === stage,
+    startJob: async () => 1, finishJob: async () => {}, record() {},
+    runPayoutsSync: failing, runIncrementalSales: failing,
+    console: { log: (m) => out.push(m), error: (m) => out.push(m), warn() {} }, supabase: {},
+    loadConnections: async () => ['a', 'b'].map((id) => ({ id, company_entity_id: id, shop_domain: `${id}.test` })),
+    orderFactsHeldElsewhere: async () => ({}), runCommissions: async () => ({}), runOutcomeReport: () => ({ exitCode: 0 }),
+    readDemoCompanies: async () => ({ companies: new Set([demo]), error: null }),
+    process: { env: {}, exit: (code) => exits.push(code) },
+  })();
+  assert.deepEqual(exits, red ? [1] : []);
+  assert.ok(out.some((m) => (red ? /^\[error\] a\.test.*refused/ : /^::warning title=Demo workspace store failed::a\.test.*refused/).test(m)), out.join('\n'));
+});
+
+test('an unreadable demo flag fails the run even when every store synced', async () => {
+  const exits = [];
+  await orchestrator({
+    ensureShopifyAccessToken: async () => {}, reportSkippedStages: async () => {}, ensureOrderWebhooks: async () => ({}),
+    stageEnabled: () => false, startJob: async () => 1, finishJob: async () => {}, record() {},
+    console: { log() {}, warn() {}, error() {} }, supabase: {},
+    loadConnections: async () => [{ id: 'a', company_entity_id: 'a', shop_domain: 'a.test' }],
+    orderFactsHeldElsewhere: async () => ({}), runCommissions: async () => ({}), runOutcomeReport: () => ({ exitCode: 0 }),
+    readDemoCompanies: async () => ({ companies: new Set(), error: 'permission denied' }),
+    process: { env: {}, exit: (code) => exits.push(code) },
+  })();
+  assert.deepEqual(exits, [1]);
 });
