@@ -140,13 +140,13 @@ const VALUELESS = new Set(['task_complete', 'task_reopen']);
 // from a bare status update. Preserve the opener for explicit blank-review asks.
 export function beaconFieldClarification(selection, question) {
   if (selection?.id !== 'reviewed_native_field') return null;
-  const { id, name, value } = selection.intent;
+  const { id, name, value, clear } = selection.intent;
   const subject = id === 'factory_shipping_terms' ? ['vendor record', 'shipping terms']
     : id === 'incoming_shipment_eta' ? ['shipment', 'ETA']
     : id === 'booking_eta' ? ['booking', 'ETA'] : null;
   if (!subject) return null;
   if (!name) return `Which ${subject[0]} should I update?`;
-  if (!value && !/\b(?:open|show)\b[^.?!]*\b(?:review|edit|form)\b/i.test(question))
+  if (!value && !clear && !/\b(?:open|show)\b[^.?!]*\b(?:review|edit|form)\b/i.test(question))
     return `What should the new ${subject[1]} be?`;
   return null;
 }
@@ -324,7 +324,11 @@ export function readBeaconSkillChoice(offer, use, latestUserText) {
     if (!Object.hasOwn(x, key) || (key === 'value' && typeof x[key] === 'string' && !x[key].trim())) continue;
     const v = text(x[key], max); if (v == null) dropped.push(key); else intent[key] = v;
   }
-  if (Array.isArray(x.clear) && x.clear.length && !intent.value) intent.clear = true;
+  // Only ["value"] empties it: any other name is not this review's field.
+  if (Object.hasOwn(x, 'clear') && !(Array.isArray(x.clear) && !x.clear.length)) {
+    if (Array.isArray(x.clear) && x.clear.length === 1 && x.clear[0] === 'value') { if (!intent.value) intent.clear = true; }
+    else dropped.push('clear');
+  }
   return withDropped({ id: 'reviewed_native_field', intent });
 }
 

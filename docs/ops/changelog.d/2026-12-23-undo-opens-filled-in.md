@@ -8,3 +8,5 @@
   saved before the press.
 - Planning Scenarios no longer sticks on "Loading…" when the session is read
   before its calculator script has parsed.
+- Follow-up: only `clear: ["value"]` empties a single-value review, and a named
+  clear of shipping terms or an arrival date opens instead of asking for a value.

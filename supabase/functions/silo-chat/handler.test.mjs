@@ -4916,6 +4916,16 @@ await test('a review with no change in it goes back to the model once, then open
   eq(same.sent.length, 2, 'only once');
   eq(same.json.canvas_native_skill, { id: 'reviewed_native_field', intent: { id: 'task_due_date', name: 'Supply Review' } }, 'opens for the person to fill');
 });
+await test('a named clear of a shipping date or term opens its review and writes nothing', async () => {
+  for (const id of ['factory_shipping_terms', 'incoming_shipment_eta', 'booking_eta']) {
+    const model = installModel([nativeSkillRound({ skill: id, name: 'BK-1', clear: ['value'] })]);
+    const r = await ask({ ...BASIC, surface: 'beacon', history: [{ role: 'user', content: 'take that off BK-1' }] },
+      { operationRows: [skillRow('field_' + id)] });
+    eq(model.sent.length, 1, id + ': opens on the first call');
+    eq(r.json.canvas_native_skill, { id: 'reviewed_native_field', intent: { id, name: 'BK-1', clear: true } }, id);
+    eq(r.client.__state.updates.length, 0, id + ': nothing written');
+  }
+});
 await test('Beacon opens a review after SILO looks the record up, never after an outside read', async () => {
   const LOOKUP = "select id, title, due_date from launch_tasks where title ilike '%supply review%'";
   const looked = installModel([
