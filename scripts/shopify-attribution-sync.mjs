@@ -191,10 +191,11 @@ async function publishDay(connection,day,commit,catalog,beforePublish=async()=>{
     finalize:async args=>{await beforePublish();const {data,error}=await db.rpc('finalize_shopify_attribution_day',args);if(error)throw Error('Snapshot publication failed: '+error.message);if(!data)throw Error('Snapshot superseded by a newer extraction');},
     // Shopify's gross, discounts and returns for the same orders, for comparison only. The
     // status is logged; amounts never are, because these logs are public.
-    afterPublish:ledger=>recordComponents({connection,day,ledger,ql:shopifyql,maxRows:maxDayRows,save:async row=>{
+    afterPublish:(ledger,extracted)=>recordComponents({connection,day,ledger,extracted,ql:shopifyql,maxRows:maxDayRows,save:async args=>{
       await beforePublish();
-      const {error}=await db.from('shopify_attribution_components').upsert(row,{onConflict:'connection_id,day'});
+      const {data,error}=await db.rpc('save_shopify_attribution_components',args);
       if(error)throw Error('Component save failed');
+      return data;
     }}),
   });
   console.log(JSON.stringify({...result,status:'success'}));

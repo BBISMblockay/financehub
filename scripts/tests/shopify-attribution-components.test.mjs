@@ -7,11 +7,13 @@ import { collectDay } from '../lib/shopify-attribution-evidence.mjs';
 const source = new URL('../lib/shopify-attribution-components.mjs', import.meta.url);
 const MUTATIONS = {
   zeroforabsent: ["has[m] ? cents(r[m]) : null", "has[m] ? cents(r[m]) : 0"],
-  assumedsign: ["sign = fits(1) ? -1 : fits(-1) ? 1 : 0;", "sign = -1;"],
+  assumedsign: ["positive && !negative ? 1 : 0", "0"],
+  ambiguoussign: ["(!positive || nothing)", "true"],
+  zerounproved: ["(!positive || nothing)", "!positive"],
   nototals: ["orders.reduce((s, r) => s + r[m], 0) !== total[m]", "false"],
   noledger: ["published.get(r.order_id) !== r.net_sales", "false"],
   throws: ["} catch (error) {\n    status", "} catch (error) { throw error;\n    status"],
-  leaksreason: ["'read_failed' }", "error.message }"],
+  leaksreason: ["'shopify_busy' : 'read_failed'", "'shopify_busy' : error.message"],
 };
 const mutation = process.env.ATTRIBUTION_COMPONENTS_MUTATION;
 let mod;
@@ -49,6 +51,13 @@ for (const gone of ['discounts', 'returns']) {
 }
 const noGross = alignComponents(day, rows.map(r => ({ ...r, gross_sales: null })), control, ledger);
 assert.equal(noGross.gross_cents, null); assert.equal(noGross.orders[0].gross_cents, null);
+// Discounts and returns that cancel fit both signs, so they prove neither; all zero needs none.
+const one = (g, d, r, n) => alignComponents(day, [row('1', g, d, r, n)], [{ gross_sales: g, discounts: d, returns: r, net_sales: n }], [{ order_id: '1', net_cents: Math.round(n * 100) }]);
+const both = one('0', '5.00', '-5.00', '0');
+assert.equal(both.reason, 'sign_not_proved'); assert.equal(both.discounts_cents, null); assert.equal(both.returns_cents, null);
+assert.equal(both.gross_cents, 0); assert.equal(both.net_cents, 0);
+const plain = one('10.00', '0', '0', '10.00');
+assert.equal(plain.reason, null); assert.equal(plain.discounts_cents, 0); assert.equal(plain.returns_cents, 0);
 // Parts that do not make net prove no sign.
 const odd = alignComponents(day, rows.map((r, i) => i ? r : { ...r, discounts: '-10.00' }), [{ ...control[0], discounts: '-310.00' }], ledger);
 assert.equal(odd.reason, 'parts_do_not_make_net'); assert.equal(odd.discounts_cents, null); assert.equal(odd.gross_cents, 50000);
@@ -62,11 +71,12 @@ assert.throws(() => alignComponents(day, [...rows, rows[0]], control, ledger), /
 const connection = { id: 'c', company_entity_id: 'co' };
 const ql = async (c, q) => { assert.match(q, /SHOW gross_sales, discounts, returns, net_sales/); return q.includes('GROUP BY') ? rows : control; };
 const saved = [];
-const run = (o = {}) => recordComponents({ connection, day, ledger, ql, save: async r => { saved.push(r); }, now: () => 'T', ...o });
+const run = (o = {}) => recordComponents({ connection, day, ledger, extracted: 'T', ql, save: async r => { saved.push(r); return true; }, ...o });
 assert.deepEqual(await run(), { status: 'collected', reason: null });
-assert.equal(saved[0].collected_at, 'T'); assert.equal(saved[0].company_entity_id, 'co'); assert.ok(!('reason' in saved[0]));
+assert.equal(saved[0].p_extracted, 'T', 'tied to the publish it was read with'); assert.equal(saved[0].p_parts.gross_cents, 50000); assert.ok(!('reason' in saved[0].p_parts));
 assert.deepEqual(await run({ ql: async () => { throw Error('order 123 of $45 refused'); } }), { status: 'unavailable', reason: 'read_failed' });
-assert.deepEqual(saved[1], { company_entity_id: 'co', connection_id: 'c', day, attempted_at: 'T', unavailable_reason: 'read_failed' }, 'a failed attempt overwrites no collected figure');
+assert.deepEqual(saved[1], { p_connection: 'c', p_day: day, p_extracted: 'T', p_parts: null, p_reason: 'read_failed' });
+assert.equal((await run({ save: async () => false })).status, 'superseded');
 assert.equal((await run({ ql: async () => { throw Object.assign(Error('x'), { scope_missing: true }); } })).reason, 'permission_missing');
 assert.equal((await run({ save: async () => { throw Error('db'); } })).status, 'not_saved');
 // Pages past the first.
@@ -75,7 +85,7 @@ assert.equal((await run({ ledger: many.map(r => ({ order_id: r.order_id, net_cen
   if (!q.includes('GROUP BY')) return [{ gross_sales: '501.00', discounts: '0', returns: '0', net_sales: '501.00' }];
   const offset = Number(q.match(/OFFSET (\d+)/)[1]); return many.slice(offset, offset + 500);
 } })).status, 'collected');
-assert.equal(saved.at(-1).orders.length, 501);
+assert.equal(saved.at(-1).p_parts.orders.length, 501);
 
 // Through the real nightly path: the published day is the same with and without the extra
 // read, the extra read comes after it, and its failure costs nothing.
@@ -85,7 +95,7 @@ const publishWith = async afterPublish => {
     ql: async (c, q) => { calls.push(q); return q.includes('GROUP BY') ? rows.map(r => ({ order_id: r.order_id, day, net_sales: r.net_sales, total_sales: r.net_sales })) : [{ net_sales: '104.45', total_sales: '104.45' }]; },
     gql: async (c, q) => q.includes('AttributionShop') ? { shop: { currencyCode: 'USD', ianaTimezone: 'UTC' } } : { order: null },
     rest: async () => null, now: () => 'T', commit: true, publish: async p => { calls.push(p); },
-    ...(afterPublish && { afterPublish: async l => { calls.push('after'); return afterPublish(l); } }),
+    ...(afterPublish && { afterPublish: async (l, extracted) => { calls.push('after'); assert.equal(extracted, 'T'); return afterPublish(l); } }),
   });
   return { calls, result };
 };

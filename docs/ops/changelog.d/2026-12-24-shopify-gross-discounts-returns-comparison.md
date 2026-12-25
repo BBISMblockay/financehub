@@ -15,4 +15,6 @@ no amounts.
 Files: `scripts/lib/shopify-attribution-components.mjs`, `scripts/lib/shopify-attribution-evidence.mjs` (one optional
 callback after publish), `scripts/shopify-attribution-sync.mjs`,
 `supabase/migrations/20261224234500_shopify_attribution_components.sql`, its verify, rebuild and README fragments, and
-two suites in `attribution-tests.yml` with fifteen mutations. The migration applies on merge.
+two suites in `attribution-tests.yml` with mutations. Review cycle 1: figures are tied to the exact publish, an order's
+returns use the same refund rows as the daily sales, an unprovable sign is unavailable, and an order only SILO has is
+shown. The migration applies on merge.

@@ -11,6 +11,8 @@ create table if not exists public.shopify_attribution_components (
   returns_cents      bigint,
   net_cents          bigint,
   orders             jsonb check (orders is null or jsonb_typeof(orders) = 'array'),
+  -- The published day these figures describe: shopify_attribution_days.extracted_at.
+  ledger_extracted_at timestamptz,
   collected_at       timestamptz,
   attempted_at       timestamptz not null,
   unavailable_reason text,
@@ -34,6 +36,37 @@ drop policy if exists shopify_attribution_components_read on public.shopify_attr
 create policy shopify_attribution_components_read on public.shopify_attribution_components
   for select to authenticated using (company_entity_id = (select public.active_company_id()));
 
+-- Saves one attempt. A failed attempt (p_parts null) records only itself, so figures
+-- collected earlier stay, still tied to the day they described. Nothing is saved for a day
+-- that has since been published again: that publish brings its own attempt.
+create or replace function public.save_shopify_attribution_components(
+  p_connection uuid, p_day date, p_extracted timestamptz, p_parts jsonb, p_reason text
+) returns boolean language plpgsql security invoker set search_path = public, pg_temp as $$
+declare co uuid;
+begin
+  select l.company_entity_id into co from public.shopify_attribution_days l
+   where l.connection_id = p_connection and l.day = p_day and l.extracted_at = p_extracted for share;
+  if co is null then return false; end if;
+  insert into public.shopify_attribution_components as k
+    (company_entity_id, connection_id, day, gross_cents, discounts_cents, returns_cents, net_cents, orders,
+     ledger_extracted_at, collected_at, attempted_at, unavailable_reason)
+  values (co, p_connection, p_day, (p_parts->>'gross_cents')::bigint, (p_parts->>'discounts_cents')::bigint,
+     (p_parts->>'returns_cents')::bigint, (p_parts->>'net_cents')::bigint, p_parts->'orders',
+     case when p_parts is not null then p_extracted end, case when p_parts is not null then now() end, now(), p_reason)
+  on conflict (connection_id, day) do update set
+    company_entity_id = excluded.company_entity_id, attempted_at = excluded.attempted_at, unavailable_reason = excluded.unavailable_reason,
+    gross_cents = case when p_parts is null then k.gross_cents else excluded.gross_cents end,
+    discounts_cents = case when p_parts is null then k.discounts_cents else excluded.discounts_cents end,
+    returns_cents = case when p_parts is null then k.returns_cents else excluded.returns_cents end,
+    net_cents = case when p_parts is null then k.net_cents else excluded.net_cents end,
+    orders = case when p_parts is null then k.orders else excluded.orders end,
+    ledger_extracted_at = case when p_parts is null then k.ledger_extracted_at else excluded.ledger_extracted_at end,
+    collected_at = case when p_parts is null then k.collected_at else excluded.collected_at end;
+  return true;
+end $$;
+revoke all on function public.save_shopify_attribution_components(uuid, date, timestamptz, jsonb, text) from public, anon, authenticated;
+grant execute on function public.save_shopify_attribution_components(uuid, date, timestamptz, jsonb, text) to service_role;
+
 -- One row per metric, so a matching net can never hide a gross and a discount that
 -- differ by the same amount.
 --
@@ -43,6 +76,11 @@ create policy shopify_attribution_components_read on public.shopify_attribution_
 -- whole order instead: Shopify summed over the days asked for against SILO's order. That
 -- is only fair when those days hold the order's whole life, so an order that began
 -- before them, or changed after them, is unavailable rather than different.
+--
+-- An order's returns are the refund rows sales_by_day itself carries for it, so the order
+-- and the day use one definition: refund adjustments count, gift cards do not. Those rows
+-- name no order, but each row_hash is made from its order id (buildRefundRow in
+-- scripts/lib/shopify-sync-core.mjs), so the owner is the order whose id gives that hash.
 create or replace function public.shopify_attribution_component_check(
   p_connection uuid, p_start date, p_end date
 ) returns table (
@@ -58,18 +96,20 @@ begin
     select c.id, c.company_entity_id as co, c.shop_domain as shop
       from public.shopify_connections c where c.id = p_connection
   ), ledger as materialized (
-    select l.day, l.net_cents, l.shop_timezone, l.ledger
+    select l.day, l.net_cents, l.extracted_at, l.shop_timezone, l.ledger
       from public.shopify_attribution_days l join conn on conn.id = l.connection_id
      where l.day between p_start and p_end
   ), parts as materialized (
-    -- Parts count only while they still describe the published day.
+    -- Parts count only for the very publish they were read with: an unchanged total can
+    -- still hide orders that moved.
     select k.day, k.gross_cents, k.discounts_cents, k.returns_cents, k.net_cents, k.orders
-      from public.shopify_attribution_components k join ledger l on l.day = k.day and l.net_cents = k.net_cents
-     where k.connection_id = p_connection and k.collected_at is not null
+      from public.shopify_attribution_components k join ledger l on l.day = k.day and l.extracted_at = k.ledger_extracted_at
+     where k.connection_id = p_connection
   ), why as (
     select g.d::date as day,
            case when l.day is null then 'shopify_day_not_collected'
-                when k.collected_at is not null and k.net_cents is distinct from l.net_cents then 'day_changed_since_collected'
+                when k.collected_at is not null and k.ledger_extracted_at is distinct from l.extracted_at
+                  then case when k.attempted_at > l.extracted_at and k.unavailable_reason is not null then k.unavailable_reason else 'day_changed_since_collected' end
                 else coalesce(k.unavailable_reason, 'parts_not_collected') end as reason
       from generate_series(p_start::timestamp, p_end::timestamp, interval '1 day') g(d)
       left join ledger l on l.day = g.d::date
@@ -93,10 +133,11 @@ begin
       cross join lateral (values
         ('gross', p.gross_cents, s.gross), ('discounts', p.discounts_cents, s.discounts),
         ('returns', p.returns_cents, s.returns), ('net', l.net_cents, s.net)) m(metric, shopify, silo)
-  ), shop_net as materialized (
-    select x.order_id, sum(x.net_cents)::bigint as net
+  ), shop_rows as materialized (
+    select l.day, x.order_id, x.net_cents
       from ledger l cross join lateral jsonb_to_recordset(l.ledger) x(order_id text, net_cents bigint)
-     group by x.order_id
+  ), shop_net as materialized (
+    select x.order_id, sum(x.net_cents)::bigint as net from shop_rows x group by x.order_id
   ), shop_parts as materialized (
     -- A sum over days is a figure only when every one of those days gave it.
     select x.order_id,
@@ -107,17 +148,47 @@ begin
         x(order_id text, gross_cents bigint, discounts_cents bigint, returns_cents bigint)
      group by x.order_id
   ), zone as (select max(l.shop_timezone) as tz from ledger l),
-  orders as materialized (
-    select n.order_id, o.order_number, n.net as shop_net, sp.gross, sp.discounts, sp.returns, o.refunded_subtotal,
-           conn.co, conn.shop, o.order_id is not null as in_silo,
+  ids as materialized (
+    select n.order_id from shop_net n
+    union
+    select o.order_id from public.shopify_orders o join conn on o.company_entity_id = conn.co and o.shop_domain = conn.shop cross join zone
+     where o.shopify_created_at >= p_start::timestamp at time zone zone.tz and o.shopify_created_at < (p_end + 1)::timestamp at time zone zone.tz
+  ), orders as materialized (
+    select i.order_id, o.order_number, n.order_id is not null as in_shopify, n.net as shop_net, sp.gross, sp.discounts, sp.returns,
+           o.refunded_subtotal, conn.co, conn.shop, o.order_id is not null as in_silo,
+           o.financial_status is distinct from 'paid' or o.refunded_subtotal is distinct from 0 as likely_refunded,
            least((o.shopify_created_at at time zone zone.tz)::date, (o.shopify_processed_at at time zone zone.tz)::date) as first_day,
            (greatest(o.shopify_updated_at, o.shopify_created_at) at time zone zone.tz)::date as last_day
-      from shop_net n cross join conn cross join zone
-      left join shop_parts sp on sp.order_id = n.order_id
+      from ids i cross join conn cross join zone
+      left join shop_net n on n.order_id = i.order_id
+      left join shop_parts sp on sp.order_id = i.order_id
       left join public.shopify_orders o
-        on o.company_entity_id = conn.co and o.shop_domain = conn.shop and o.order_id = n.order_id
+        on o.company_entity_id = conn.co and o.shop_domain = conn.shop and o.order_id = i.order_id
+  ), refund_rows as materialized (
+    select s.day_date as day, s.row_hash, s.total_refunds,
+           s.company_entity_id::text || '|' || coalesce(s.location_tag, '') || '|' || to_char(s.day_date, 'YYYY-MM-DD') || '|' || coalesce(s.sku, '')
+             || '|' || coalesce(s.product_name, '') || '|' || coalesce(s.shop_domain, '') || '|' as head
+      from public.sales_by_day s join conn on s.company_entity_id = conn.co and s.shop_domain = conn.shop
+     where s.source = 'shopify_api' and s.day_date between p_start and p_end and s.total_orders = 0 and s.total_refunds <> 0
+  ), refunded as materialized (
+    select x.day, x.order_id from shop_rows x join orders o on o.order_id = x.order_id where o.likely_refunded
+  ), refund_owner as materialized (
+    -- First the refunded orders Shopify lists that day, which is nearly every row.
+    select r.row_hash, r.total_refunds, o.order_id
+      from refund_rows r join refunded o on o.day = r.day
+     where encode(sha256(convert_to(r.head || o.order_id || '|refund|shopify_api', 'UTF8')), 'hex') = r.row_hash
+  ), refund_left as materialized (
+    select r.* from refund_rows r where not exists (select 1 from refund_owner w where w.row_hash = r.row_hash)
+  ), refund_rest as materialized (
+    -- Then any other order that existed that day, for the few rows left.
+    select r.row_hash, r.total_refunds, o.order_id
+      from refund_left r join orders o on r.day between o.first_day and o.last_day
+     where encode(sha256(convert_to(r.head || o.order_id || '|refund|shopify_api', 'UTF8')), 'hex') = r.row_hash
+  ), refunds as materialized (
+    select w.order_id, round(sum(w.total_refunds) * 100)::bigint as returns
+      from (select * from refund_owner union all select * from refund_rest) w group by w.order_id
   ), lines as materialized (
-    select o.order_id, bool_or(coalesce(li.gift_card, false)) as gift,
+    select o.order_id,
            round(sum(case when coalesce(li.gift_card, false) then 0 else li.price * li.quantity end) * 100)::bigint as gross,
            round(sum(case when coalesce(li.gift_card, false) then 0 else li.discount_allocated end) * 100)::bigint as discounts
       from orders o join public.shopify_order_lines li
@@ -126,10 +197,10 @@ begin
   ), judged as (
     select o.order_id, o.order_number, o.first_day, o.shop_net, o.gross as s_gross, o.discounts as s_discounts, o.returns as s_returns,
            li.gross, li.discounts,
-           -- SILO's per-order refund includes gift cards, which sales leave out.
-           case when not (coalesce(li.gift, false) and coalesce(o.refunded_subtotal, 0) <> 0)
-                then round(o.refunded_subtotal * 100)::bigint end as returns,
+           -- No refund row is a measured zero only when Shopify's refunds were read at all.
+           case when o.refunded_subtotal is not null then coalesce(rf.returns, 0) end as returns,
            case when not o.in_silo then 'order_not_in_silo'
+                when not o.in_shopify then 'order_not_in_shopify_report'
                 when o.first_day < p_start then 'order_began_before_range'
                 when o.last_day > p_end then 'order_changed_after_range'
                 when exists (select 1 from why w where w.day between o.first_day and p_end
@@ -137,7 +208,7 @@ begin
            end as unfair,
            exists (select 1 from why w where w.day between o.first_day and p_end
                     and not exists (select 1 from parts p where p.day = w.day)) as parts_short
-      from orders o left join lines li on li.order_id = o.order_id
+      from orders o left join lines li on li.order_id = o.order_id left join refunds rf on rf.order_id = o.order_id
   ), order_rows as (
     select 'order'::text as level, j.first_day as day, j.order_id, j.order_number, m.metric, m.shopify, m.silo,
            case when j.unfair is not null then j.unfair

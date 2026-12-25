@@ -6,6 +6,11 @@ select
       then 'MISSING: shopify_attribution_components (20261224234500 not applied)'
     when to_regprocedure('public.shopify_attribution_component_check(uuid, date, date)') is null
       then 'MISSING: shopify_attribution_component_check'
+    when to_regprocedure('public.save_shopify_attribution_components(uuid, date, timestamptz, jsonb, text)') is null
+      then 'MISSING: save_shopify_attribution_components'
+    when has_function_privilege('authenticated', to_regprocedure('public.save_shopify_attribution_components(uuid, date, timestamptz, jsonb, text)'), 'execute')
+      or has_function_privilege('anon', to_regprocedure('public.save_shopify_attribution_components(uuid, date, timestamptz, jsonb, text)'), 'execute')
+      then 'CRITICAL: users can run save_shopify_attribution_components'
     when not (select relrowsecurity from pg_class where oid = to_regclass('public.shopify_attribution_components'))
       then 'CRITICAL: shopify_attribution_components has row level security off'
     when has_table_privilege('anon', to_regclass('public.shopify_attribution_components'), 'select')

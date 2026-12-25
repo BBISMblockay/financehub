@@ -45,8 +45,12 @@ export function alignComponents(day, rows, control, ledger) {
   let sign = 0, reason = 'metric_missing';
   if (has.gross_sales && has.discounts && has.returns) {
     const fits = s => [...orders, total].every(r => r.gross_sales + s * (r.discounts + r.returns) === r.net_sales);
-    sign = fits(1) ? -1 : fits(-1) ? 1 : 0;
-    reason = sign ? null : 'parts_do_not_make_net';
+    const [negative, positive] = [fits(1), fits(-1)];
+    // Both fit when discounts and returns cancel on every row. That proves nothing unless
+    // they are all zero, where the sign does not matter.
+    const nothing = [...orders, total].every(r => r.discounts === 0 && r.returns === 0);
+    sign = negative && (!positive || nothing) ? -1 : positive && !negative ? 1 : 0;
+    reason = sign ? null : negative ? 'sign_not_proved' : 'parts_do_not_make_net';
   }
   const align = r => ({
     gross_cents: r.gross_sales,
@@ -73,23 +77,23 @@ export async function fetchComponents(connection, day, ql, ledger, { maxRows = D
 }
 
 /**
- * Collects and saves one day. Never throws: the outcome is in the saved row and in the
- * returned status. A failed attempt saves only itself, so parts collected earlier stay,
- * and the comparison refuses them if the day's net has moved since.
+ * Collects and saves one day, tied to the publish it was read with (`extracted`). Never
+ * throws: the outcome is in the saved row and in the returned status. A failed attempt is
+ * saved with no parts, which leaves the earlier ones alone.
  */
-export async function recordComponents({ connection, day, ledger, ql, save, maxRows, now = () => new Date().toISOString() }) {
-  const key = { company_entity_id: connection.company_entity_id, connection_id: connection.id, day };
-  const attempted_at = now();
-  let row, status;
+export async function recordComponents({ connection, day, ledger, extracted, ql, save, maxRows }) {
+  let parts = null, reason, status;
   try {
-    const { reason, ...parts } = await fetchComponents(connection, day, ql, ledger, { maxRows });
+    ({ reason, ...parts } = await fetchComponents(connection, day, ql, ledger, { maxRows }));
     status = reason ? 'partial' : 'collected';
-    row = { ...key, ...parts, collected_at: attempted_at, attempted_at, unavailable_reason: reason };
   } catch (error) {
     status = 'unavailable';
-    row = { ...key, attempted_at, unavailable_reason: error instanceof ComponentsUnavailable ? error.reason
-      : error?.scope_missing ? 'permission_missing' : error?.throttled ? 'shopify_busy' : 'read_failed' };
+    reason = error instanceof ComponentsUnavailable ? error.reason
+      : error?.scope_missing ? 'permission_missing' : error?.throttled ? 'shopify_busy' : 'read_failed';
   }
-  try { await save(row); } catch { return { status: 'not_saved', reason: row.unavailable_reason }; }
-  return { status, reason: row.unavailable_reason };
+  try {
+    const saved = await save({ p_connection: connection.id, p_day: day, p_extracted: extracted, p_parts: parts, p_reason: reason });
+    if (saved === false) return { status: 'superseded', reason };
+  } catch { return { status: 'not_saved', reason }; }
+  return { status, reason };
 }

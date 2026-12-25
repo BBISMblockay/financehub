@@ -417,7 +417,7 @@ export async function collectDay(connection, day, { ql, gql, rest, restBatch=nul
   } else if (commit) await publish({p_connection:connection.id,p_day:day,p_currency:shop.currencyCode,p_timezone:shop.ianaTimezone,
     p_ledger:ledger,p_orders:orders,p_net:net,p_total:total,p_extracted:extracted});
   // Comparison-only extras, once the day is safely in. Their outcome is reported, never thrown.
-  const components = commit && afterPublish ? await afterPublish(ledger).catch(()=>({status:'not_saved'})) : undefined;
+  const components = commit && afterPublish ? await afterPublish(ledger,extracted).catch(()=>({status:'not_saved'})) : undefined;
   return {...(components && {components}),day,orders:orders.length,pending,reused:reuse.size,net_cents:net,total_cents:total,committed:commit,staged};
 }
 export function dayRange(start,end) {
