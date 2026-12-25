@@ -17,6 +17,7 @@ const MUTATIONS = {
   silo_only: [`    union
     select o.order_id from public.shopify_orders o join conn on`, `    union
     select o.order_id from public.shopify_orders o join conn on false and`],
+  olderowner: ['from refund_unowned r join older o on', 'from refund_unowned r join older o on false and'],
   secondpass: ['union all select * from refund_rest', ''],
   absentzero: ['case when count(x.returns_cents) = count(*) then sum(x.returns_cents) end', 'coalesce(sum(x.returns_cents), 0)'],
   hiddenbynet: ["when r.silo = r.shopify then 'match'", "when r.silo = r.shopify or r.metric <> 'net' then 'match'"],
@@ -71,6 +72,7 @@ await order('8', D2, D3, 0, [[30, 1, 0]], { status: 'partially_refunded' });    
 await order('9', D2, D2, 0, [[12, 1, 0]]);                                           // SILO has it, Shopify's report does not
 await order('10', D2, D2, null, [[9, 1, 0]]);                                        // refunds never read
 await order('11', D2, D3, 0, [[8, 1, 0]]);                                           // adjusted on a day Shopify lists nothing for it
+await order('12', '2026-02-27T20:00:00Z', D3, 7, [[70, 1, 0]]);                      // older, refunded in range, never in Shopify's report
 const sale = (day, g, d) => db.query("insert into sales_by_day values ($1,'s.test','shopify_api',$2,'online','SKU','Item',1,'h',$3,$4,0,$5)", [CO, day, g, d, g - d]);
 await sale('2026-03-02', 606, 381.55);
 // Refund rows come from the sync's own builder, so a change to how it hashes them fails here.
@@ -79,6 +81,7 @@ const refund = async (day, orderId, amount, sku = 'SKU', productName = 'Item') =
   await db.query("insert into sales_by_day values ($1,$2,$3,$4,$5,$6,$7,$8,$9,0,0,$10,$11)", [CO, r.shop_domain, r.source, r.day_date, r.location_tag, r.sku, r.product_name, r.total_orders, r.row_hash, r.total_refunds, r.total_net_sales]);
 };
 await refund('2026-03-03', 3, 15.5, 'Cap|M', null); await refund('2026-03-03', 4, 10);
+await refund('2026-03-03', 12, 7);
 await refund('2026-03-03', 8, 5, '[Refund discrepancy]', '[Refund discrepancy]');
 await refund('2026-03-03', 11, 1, '[Refund discrepancy]', '[Refund discrepancy]');
 await db.query("insert into sales_by_day values ($1,'s.test','csv','2026-03-02','online','x','x',1,'c',9,9,9,9)", [CO]);
@@ -136,19 +139,21 @@ assert.deepEqual(at('order', '8').returns, ['match', 500, 500, 0, null], 'a refu
 assert.deepEqual(at('order', '8').net, ['match', 2500, 2500, 0, null]);
 assert.deepEqual(at('order', '11').returns, ['differs', 0, 100, 100, null], 'a refund row finds its order even when Shopify lists nothing that day');
 assert.deepEqual(at('order', '10').returns, ['unavailable', 0, null, null, 'silo_figure_missing'], 'refunds never read are not a zero');
+assert.deepEqual(at('order', '12'), { gross: ['unavailable', null, null, null, 'order_not_in_shopify_report'], discounts: ['unavailable', null, null, null, 'order_not_in_shopify_report'],
+  returns: ['unavailable', null, 700, null, 'order_not_in_shopify_report'], net: ['unavailable', null, null, null, 'order_not_in_shopify_report'] }, 'a refund of an older order Shopify leaves out is still placed on its order');
 assert.deepEqual(at('order', '9').gross, ['unavailable', null, 1200, null, 'order_not_in_shopify_report'], 'an order only SILO has is shown, and Shopify is not zero');
 assert.equal(at('order', '6').gross[0], 'match', 'gift cards are not sales');
 assert.deepEqual(at('order', '7').gross, ['match', 0, 0, 0, null], 'a gift-card-only order is a measured zero');
 assert.deepEqual(at('day', '2026-03-02').gross, ['differs', 33400, 60600, 27200, null]);
 assert.deepEqual(at('day', '2026-03-02').net, ['differs', 21245, 22445, 1200, null]);
-assert.deepEqual(at('day', '2026-03-03').returns, ['differs', 3050, 3150, 100, null], 'a return is on the day it happened on both sides');
+assert.deepEqual(at('day', '2026-03-03').returns, ['differs', 3050, 3850, 800, null], 'a return is on the day it happened on both sides');
 assert.deepEqual((await check('2026-03-02', '2026-03-04'))('day', '2026-03-04').gross, ['unavailable', null, null, null, 'shopify_day_not_collected']);
 
 // Shopify gave no returns that day: unavailable, for the day and for its orders.
 await as(null);
 await db.query("update shopify_attribution_components set discounts_cents = null, returns_cents = null, unavailable_reason = 'metric_missing', orders = (select jsonb_agg(o || '{\"discounts_cents\":null,\"returns_cents\":null}') from jsonb_array_elements(orders) o) where day = '2026-03-03'");
 at = await check();
-assert.deepEqual(at('day', '2026-03-03').returns, ['unavailable', null, 3150, null, 'metric_missing']);
+assert.deepEqual(at('day', '2026-03-03').returns, ['unavailable', null, 3850, null, 'metric_missing']);
 assert.deepEqual(at('order', '3').returns, ['unavailable', null, 1550, null, 'metric_missing']);
 assert.equal(at('order', '3').gross[0], 'match', 'gross is judged on its own');
 

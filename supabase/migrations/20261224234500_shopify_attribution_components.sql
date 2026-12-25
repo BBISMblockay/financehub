@@ -184,6 +184,23 @@ begin
     select r.row_hash, r.total_refunds, o.order_id
       from refund_left r join orders o on r.day between o.first_day and o.last_day
      where encode(sha256(convert_to(r.head || o.order_id || '|refund|shopify_api', 'UTF8')), 'hex') = r.row_hash
+  ), refund_unowned as materialized (
+    select r.* from refund_left r where not exists (select 1 from refund_rest w where w.row_hash = r.row_hash)
+  ), older as materialized (
+    -- Refunded orders from before the range that Shopify lists nowhere in it. Read only
+    -- when a refund is still without an owner.
+    select o.order_id, o.order_number, (o.shopify_created_at at time zone zone.tz)::date as first_day,
+           (greatest(o.shopify_updated_at, o.shopify_created_at) at time zone zone.tz)::date as last_day
+      from public.shopify_orders o join conn on o.company_entity_id = conn.co and o.shop_domain = conn.shop cross join zone
+     where exists (select 1 from refund_unowned)
+       and o.shopify_created_at < p_start::timestamp at time zone zone.tz
+       and o.shopify_updated_at >= p_start::timestamp at time zone zone.tz
+       and not exists (select 1 from ids i where i.order_id = o.order_id)
+  ), refund_older as (
+    select o.order_id, o.order_number, o.first_day, round(sum(r.total_refunds) * 100)::bigint as returns
+      from refund_unowned r join older o on r.day between o.first_day and o.last_day
+     where encode(sha256(convert_to(r.head || o.order_id || '|refund|shopify_api', 'UTF8')), 'hex') = r.row_hash
+     group by o.order_id, o.order_number, o.first_day
   ), refunds as materialized (
     select w.order_id, round(sum(w.total_refunds) * 100)::bigint as returns
       from (select * from refund_owner union all select * from refund_rest) w group by w.order_id
@@ -219,6 +236,10 @@ begin
       cross join lateral (values
         ('gross', j.s_gross, j.gross), ('discounts', j.s_discounts, j.discounts), ('returns', j.s_returns, j.returns),
         ('net', j.shop_net, j.gross - j.discounts - j.returns)) m(metric, shopify, silo)
+    union all
+    select 'order', w.first_day, w.order_id, w.order_number, m.metric, null::bigint, m.silo, 'order_not_in_shopify_report'
+      from refund_older w
+      cross join lateral (values ('gross', null::bigint), ('discounts', null), ('returns', w.returns), ('net', null)) m(metric, silo)
   )
   select r.level, r.day, r.order_id, r.order_number, r.metric, r.shopify, r.silo,
          case when r.reason is null then r.silo - r.shopify end,

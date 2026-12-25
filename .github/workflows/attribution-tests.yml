@@ -44,7 +44,7 @@ jobs:
             if ATTRIBUTION_COMPONENTS_MUTATION=$m node scripts/tests/shopify-attribution-components.test.mjs >"/tmp/$m.log" 2>&1; then echo "::error::$m survived"; fail=1
             elif ! grep -qE 'AssertionError|read_failed' "/tmp/$m.log" || grep -q 'matched nothing' "/tmp/$m.log"; then cat "/tmp/$m.log"; fail=1; fi
           done
-          for m in rls stale oldsave failurewipes silo_only secondpass absentzero hiddenbynet began changed giftassale unmeasured shortparts; do
+          for m in rls stale oldsave failurewipes silo_only olderowner secondpass absentzero hiddenbynet began changed giftassale unmeasured shortparts; do
             if ATTRIBUTION_COMPONENTS_DB_MUTATION=$m node scripts/tests/shopify-attribution-components-database.test.mjs >"/tmp/$m.log" 2>&1; then echo "::error::$m survived"; fail=1
             elif ! grep -q 'AssertionError' "/tmp/$m.log" || grep -q 'matched nothing' "/tmp/$m.log"; then cat "/tmp/$m.log"; fail=1; fi
           done
