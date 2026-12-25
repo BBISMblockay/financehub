@@ -3338,7 +3338,7 @@
     var ui = findingsView(), covers = S.found.state.covers || [];
     // Work this person left open, and what ran for them on its own clock.
     var day = Date.now() - 864e5, mineNow = [], ran = [], failed = [];
-    if (S.ask && (S.ask.phase === 'reading' || S.ask.picturePending || S.ask.unseen)) mineNow.push({ key: 'ask', title: clip(S.ask.q, 90), note: !S.ask.unseen ? 'SILO is working on this' : S.ask.phase === 'failed' ? 'Could not be answered' : 'Answered', open: function () { go('ask'); } });
+    if (S.ask && (S.ask.phase === 'reading' || (S.ask.picturePending && !S.ask.shown) || S.ask.unseen)) mineNow.push({ key: 'ask', title: clip(S.ask.q, 90), note: !S.ask.unseen ? 'SILO is working on this' : S.ask.phase === 'failed' ? 'Could not be answered' : 'Answered', open: function () { go('ask'); } });
     unsavedBuilds().forEach(function (s) { mineNow.push({ key: 'build:' + s.key, title: s.buildCtl.build.title || 'A new board', note: 'Not saved', open: function () { resumeBuild(s); } }); });
     (S.scheduled || []).forEach(function (b) {
       var open = function () { openSavedBuild(b.id); };
@@ -3781,8 +3781,13 @@
     if (!turns.length) return;
     S.chatOpening = id;
     S.chatsOpen = false;
-    var latest = isLatest();
-    var given = function () { if (S.chatOpening === id && latest()) return false; if (S.chatOpening === id) { S.chatOpening = null; renderChats(); } return true; };
+    var latest = isLatest(), press = S.chatPress = {};
+    // Pressed twice, only the later press may say it is no longer opening.
+    var given = function () {
+      if (S.chatOpening === id && latest()) return false;
+      if (S.chatPress === press) { S.chatOpening = null; renderChats(); }
+      return true;
+    };
     renderChats();
     var r = await S.db.from('silo_chat_responses').select('request_id,http_status,response')
       .in('request_id', turns.map(function (t) { return t.request_id; }));
@@ -4436,7 +4441,7 @@
   /* What came of a question is shown where it was asked. Once the person has
    * opened something else it waits, and says so, rather than taking the page. */
   function landed(a) {
-    if (S.preview && !stillViewing(a)) {
+    if (S.preview && !stillViewing(a) && !a.shown) {
       a.unseen = true;
       if (a.phase === 'failed') status('SILO could not answer “' + clip(a.q, 60) + '”', 'warn', 6000);
       else status('SILO answered “' + clip(a.q, 60) + '”', 'success');
@@ -5075,6 +5080,7 @@
     var A = ASK();
     var box = el('div', 'tc-focus-ask');
     box.setAttribute('data-ask', a.phase);
+    if (a.phase === 'done') a.shown = true;
     // A follow-up keeps the answer it came from one press away, drawn as it
     // was (its board, its rows), never asked again.
     if (S.preview && a.prior && a.prior.phase === 'done') {
@@ -6297,6 +6303,7 @@
       if (S.preview && !S.firstName) S.firstName = String(m.given_name || m.full_name || m.name || '').trim().split(/\s+/)[0].slice(0, 32);
     } catch (e) { S.userId = null; }
     loadBeaconThread();
+    var bootMove = S.moves;
     shell(S.root);
     var toolsReturn = new URLSearchParams(window.location.search);
     if (S.preview && (toolsReturn.has('mcp_connected') || toolsReturn.has('mcp_error')) && !resumeAfterSignIn(toolsReturn)) openBeaconTools(false);
@@ -6321,8 +6328,9 @@
       if (S.preview) {
         try {
           await loadChats();
-          // A reload comes back to the chat it was on, whole.
-          if (!boardAsked && S.ask && S.ask.restored && chatOf(S.askConversationId)) await openChat(S.askConversationId);
+          // A reload comes back to the chat it was on, whole, unless the
+          // person has already asked for something else.
+          if (!boardAsked && S.moves === bootMove && S.ask && S.ask.restored && chatOf(S.askConversationId)) await openChat(S.askConversationId);
         } catch (e) { S.chats = S.chats || []; }
       }
       // Kept answers are personal and optional: before 20261215100000 is

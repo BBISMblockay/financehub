@@ -42,6 +42,12 @@ const MUTATIONS = {
   nopicture: ['/today-canvas.js', '      a.picturePending = true;\n', '      a.picturePending = stillViewing(a);\n'],
   // A list's question, read where it was reopened, is still called unread.
   drillunread: ['/today-canvas.js', "(S.mode === 'ask' || !!(a.drill && S.drill && S.drill.ask === a))", '(a.drill ? !!(S.drill && S.drill.ask === a) : S.mode === \'ask\')'],
+  // Pressed twice, a past chat never opens.
+  pressedtwice: ['/today-canvas.js', 'if (S.chatPress === press) {', 'if (S.chatOpening === id) {'],
+  // The chat a reload comes back to opens over what was asked for meanwhile.
+  boottakes: ['/today-canvas.js', '!boardAsked && S.moves === bootMove && ', '!boardAsked && '],
+  // An answer already read is announced again when its picture lands.
+  saidtwice: ['/today-canvas.js', ' && !stillViewing(a) && !a.shown) {', ' && !stillViewing(a)) {'],
   // Only the first list that could not be read is named.
   onebad: ['/silo-builds.mjs', ".filter(Boolean).join(', ');", ".filter(Boolean).slice(0, 1).join(', ');"],
   // A shared match that could not be read again is left out without a word.
@@ -265,6 +271,41 @@ const status = (page) => page.$eval('#status', (e) => (e.hidden ? '' : e.textCon
       await s.page.close();
     }
 
+    const twice = await slow(EDGE['silo-chat'], CHAT);
+    await until(twice.page, () => !!document.querySelector('[data-chat]'));
+    await twice.page.evaluate(() => {
+      const waits = []; window.__ALL__ = () => waits.forEach((go) => go()); window.__WAITS__ = waits;
+      window.__HOLD_READ__ = (q) => (q.table === 'silo_chat_responses' ? new Promise((done) => waits.push(done)) : null);
+      document.querySelector('[data-chat]').click();
+    });
+    await until(twice.page, () => window.__WAITS__.length === 1);
+    await twice.page.evaluate(() => document.querySelector('[data-chat]').click());
+    await until(twice.page, () => window.__WAITS__.length === 2);
+    await twice.page.evaluate(() => window.__ALL__());
+    await until(twice.page, () => /Old answer/.test(document.querySelector('[data-head]').textContent));
+    R.ok('a slow past chat pressed twice still opens', true);
+    await twice.page.close();
+
+    // A reload, with the person typing before the chats are read.
+    const again = async (hold) => {
+      const s = await slow(EDGE['silo-chat'], CHAT);
+      await s.page.addInitScript(([u, c, tables]) => {
+        sessionStorage.setItem('silo_beacon_thread_v1:' + u + ':' + c, JSON.stringify({ user: u, company: c, id: 'c-1', showAnswer: true, history: [{ role: 'user', content: 'old q' }, { role: 'assistant', content: 'Old answer' }] }));
+        window.__HELD__ = {};
+        window.__HOLD_READ__ = (q) => (tables.includes(q.table) && !window.__HELD__[q.table] && (q.table !== 'silo_builds' || q.columns === 'id, title') ? new Promise((done) => { window.__HELD__[q.table] = done; }) : null);
+      }, [USER, CO.id, hold]);
+      await s.page.reload(); await s.held('beacon_chats');
+      return s;
+    };
+    const back = await again(['beacon_chats', 'silo_chat_responses']);
+    await back.free('beacon_chats'); await back.held('silo_chat_responses'); await back.free('silo_chat_responses');
+    R.ok('a reload comes back to its chat', /Old answer/.test(await back.head()), await back.head());
+    await back.page.close();
+    const typed = await again(['beacon_chats', 'silo_builds']);
+    await typed.say('open vendor tracker'); await typed.held('silo_builds'); await typed.free('beacon_chats'); await typed.free('silo_builds');
+    R.eq(await typed.onBoard(), 1, 'but not over a board asked for meanwhile');
+    await typed.page.close();
+
     const left = await slow(EDGE['silo-chat']);
     await left.page.evaluate(() => window.__HOLD__('silo_builds')); await left.say('show me the returns dashboard'); await left.held('silo_builds');
     await left.page.evaluate(() => document.querySelector('.tc-workflows-open').click()); await left.free('silo_builds');
@@ -283,6 +324,13 @@ const status = (page) => page.$eval('#status', (e) => (e.hidden ? '' : e.textCon
     await pic.page.evaluate(() => window.__DRAW__());
     await until(pic.page, () => /530k/.test(document.querySelector('[data-head]').innerText));
     await pic.page.close();
+
+    const read = await slow({ body: { answer: 'Hoodies first.', queries_run: ['select product_type, net_sales from TYPES_t'], successful_query_indices: [0] } });
+    await read.page.evaluate(() => { window.__PICTURE__ = new Promise((done) => { window.__DRAW__ = done; }); });
+    await read.asked('how did hoodies do'); await read.answer(); await until(read.page, () => !!document.querySelector('[data-ask="done"]'));
+    await read.home(); await read.page.evaluate(() => window.__DRAW__()); await read.page.waitForTimeout(400);
+    R.ok('an answer already read is not announced when its picture lands', !/SILO answered/.test(await status(read.page)) && !/how did hoodies do/.test(await read.head()), await status(read.page) + ' | ' + await read.head());
+    await read.page.close();
 
     const BILLS = [{ check_key: 'money.bills_due', area_key: 'sales', title: 'Bills falling due', slot: 50, origin: 'shipped', active: true,
       query: "select 'BILLDAYS' as m from t where company_entity_id = {{company}}", drill_by: 'day', drill_query: "select 'DRILL' as m, {{key}} as k from t where company_entity_id = {{company}}" }];
