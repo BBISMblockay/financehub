@@ -65,7 +65,7 @@ test('composer opens review, checks scope, and dispatches only the existing draf
   const record=offer('set_task_stage');
   const entry={check:{check_key:'launch-warning'}};
   const calls=[];
-  const S={preview:true,mode:'story',company:{id:'a'},userId:'u',pick:{},cards:{'task|task-1':{key:'task-1',name:'Update artwork'}},
+  const S={moves:0,preview:true,mode:'story',company:{id:'a'},userId:'u',pick:{},cards:{'task|task-1':{key:'task-1',name:'Update artwork'}},
     db:{rpc:(name,args)=>{if(name==='silo_operation_catalog'){catalogReads.push(args);return Promise.resolve({data:[]});}calls.push([name,args]);return Promise.resolve({data:[{value:'ready'}]});}}
   };
   const catalogReads=[];
@@ -104,7 +104,7 @@ test('composer on blank offers only a new build and overlay Enter cannot approve
   const events=[];
   let starts=0;
   window.SiloBuilds={normalise:x=>x};
-  const blank={preview:true,mode:'story',company:{id:'a'},userId:'u',db:{rpc(){throw Error('blank should not query');}}};
+  const blank={moves:0,preview:true,mode:'story',company:{id:'a'},userId:'u',db:{rpc(){throw Error('blank should not query');}}};
   const primary={protected:false,calls:0,hasAttribute(){return this.protected;},click(){this.calls++;}};
   const composer={focus(){events.push('focus returned');},closest(){return null;},matches(){return true;}};
   const stage={querySelector:sel=>sel==='.tc-cmd input'?composer:sel.includes('data-primary')?primary:null};
@@ -160,7 +160,7 @@ test('"what can you do" answers from the catalog: runnable rows ask here, the re
     {capability:'evil',suite:'X',label:'Evil',phrases:[],allowed:true,runnable:false,catalog_state:'page',page_href:'https://evil.example/x.html'},
   ];
   const composer={value:'',focus(){}};
-  const blank={preview:true,mode:'story',company:{id:'a'},userId:'u',root:{querySelector:sel=>sel==='.tc-cmd input'?composer:null},
+  const blank={moves:0,preview:true,mode:'story',company:{id:'a'},userId:'u',root:{querySelector:sel=>sel==='.tc-cmd input'?composer:null},
     db:{rpc:(name)=>name==='silo_operation_catalog'?Promise.resolve({data:CATALOG}):Promise.reject(Error('unexpected '+name))}};
   const from=canvasSource.indexOf('  function choicesScope(');
   const until=canvasSource.indexOf('  function ask(q, revision',from);

@@ -59,7 +59,7 @@
     { name: 'cover', cols: ['label', 'days_left'] }
   ];
 
-  var S = { reads: {}, autoRead: false, follow: null,
+  var S = { moves: 0, reads: {}, autoRead: false, follow: null,
     prep: [], steps: [], prepSel: null, grant: null, prepOff: true, bgSources: {},
     db: null, company: null, root: null, functionsUrl: '',
     checks: [], checksAll: [], offers: [], mutes: [], watch: {}, menu: null, entries: {}, types: {}, caps: [], marks: [], cards: {},
@@ -3265,7 +3265,8 @@
   function openSavedBuild(id) {
     var here = unsavedBuilds().filter(function (s) { return s.buildCtl.build.id === id; })[0];
     if (here) return resumeBuild(here);
-    void window.SiloBuilds.load({ db: S.db, companyId: S.company.id, userId: S.userId }, id).then(function (m) { if (m) openSiloBuild(m); else status('That build could not be opened.', 'error'); });
+    var latest = isLatest();
+    void window.SiloBuilds.load({ db: S.db, companyId: S.company.id, userId: S.userId }, id).then(function (m) { if (!latest()) return; if (m) openSiloBuild(m); else status('That build could not be opened.', 'error'); });
   }
   async function loadScheduled() {
     var r = await S.db.from('silo_builds').select('id, title, schedule, next_run_at, last_run_at, last_run_outcome, last_run_added').eq('company_entity_id', S.company.id).eq('created_by', S.userId).not('schedule', 'is', null).limit(100);
@@ -3337,7 +3338,7 @@
     var ui = findingsView(), covers = S.found.state.covers || [];
     // Work this person left open, and what ran for them on its own clock.
     var day = Date.now() - 864e5, mineNow = [], ran = [], failed = [];
-    if (S.ask && S.ask.phase === 'reading') mineNow.push({ key: 'ask', title: clip(S.ask.q, 90), note: 'SILO is working on this', open: function () { go('ask'); } });
+    if (S.ask && (S.ask.phase === 'reading' || (S.ask.picturePending && !S.ask.shown) || S.ask.unseen)) mineNow.push({ key: 'ask', title: clip(S.ask.q, 90), note: !S.ask.unseen ? 'SILO is working on this' : S.ask.phase === 'failed' ? 'Could not be answered' : 'Answered', open: function () { go('ask'); } });
     unsavedBuilds().forEach(function (s) { mineNow.push({ key: 'build:' + s.key, title: s.buildCtl.build.title || 'A new board', note: 'Not saved', open: function () { resumeBuild(s); } }); });
     (S.scheduled || []).forEach(function (b) {
       var open = function () { openSavedBuild(b.id); };
@@ -3608,12 +3609,16 @@
     return row.children.length ? row : null;
   }
 
-  /* Every press lands here: the centre changes and the ring turns to it. */
-  function go(mode, key) {
+  /* Every press lands here: the centre changes and the ring turns to it. A
+   * press is a move, and a board still being found gives way to it; an answer
+   * that simply arrives is not one. */
+  function go(mode, key, arrived) {
+    if (!arrived) S.moves += 1;
     S.actionChoices = null;
     if (S.drill && !(mode === 'story' && key === S.drill.check)) S.drill = null;
     var wasAsk = S.mode === 'ask';
     S.mode = mode;
+    if (mode === 'ask' && S.ask) S.ask.unseen = false;
     if (S.preview && ((wasAsk && mode !== 'ask') || (!wasAsk && mode === 'ask' && S.ask && S.ask.phase === 'done'))) saveBeaconThread();
     if (S.storyWork && !(mode === 'story' && key === S.storyWork.check)) closeStoryRecord();
     if (mode === 'story') S.cur = key || null;
@@ -3776,10 +3781,17 @@
     if (!turns.length) return;
     S.chatOpening = id;
     S.chatsOpen = false;
+    var latest = isLatest(), press = S.chatPress = {};
+    // Pressed twice, only the later press may say it is no longer opening.
+    var given = function () {
+      if (S.chatOpening === id && latest()) return false;
+      if (S.chatPress === press) { S.chatOpening = null; renderChats(); }
+      return true;
+    };
     renderChats();
     var r = await S.db.from('silo_chat_responses').select('request_id,http_status,response')
       .in('request_id', turns.map(function (t) { return t.request_id; }));
-    if (S.chatOpening !== id) return;
+    if (given()) return;
     var by = {};
     (r.data || []).forEach(function (x) { by[x.request_id] = x; });
     var gone = 'This answer is no longer stored. Ask again to read it fresh.';
@@ -3796,7 +3808,7 @@
     res.canvasNativeSkill = null;
     res.trackerDraft = null;
     if (res.signIn) await stillNeeded(res);
-    if (S.chatOpening !== id) return;
+    if (given()) return;
     S.chatOpening = null;
     S.askConversationId = id;
     S.askLog = log;
@@ -4170,6 +4182,11 @@
   function choicesScope() {
     return [S.company?.id || '', S.userId || ''].join('|');
   }
+  /* Whether this is still the last thing asked for when its read comes back. */
+  function isLatest() {
+    var move = S.moves += 1, scope = choicesScope();
+    return function () { return S.moves === move && choicesScope() === scope; };
+  }
 
   function actionChoicesEntry() {
     return S.mode === 'story' && !S.drill ? current() : null;
@@ -4274,6 +4291,7 @@
   }
 
   function submitCanvasQuestion(q) {
+    var latest = isLatest();
     // A small ask over the board (sort it, move a date, open a record) changes
     // the board. Anything it does not know exactly goes to SILO as before.
     var over = S.mode === 'board' && S.board ? S.board.work : S.mode === 'silo-build' && S.siloBuild ? S.siloBuild.work : null;
@@ -4293,13 +4311,38 @@
       go('private-build', null);
       return;
     }
+    // A board asked for by its saved name opens. Nothing saved under that
+    // name, and it is a question like any other.
+    var wanted = S.preview && window.SiloBuilds && window.SiloBuilds.namedIn(q);
+    if (wanted) {
+      window.SiloBuilds.findNamed({ db: S.db, companyId: S.company.id }, wanted).catch(function () { return []; }).then(function (found) {
+        if (!found.length) askOrPrepare(q, latest);
+        else if (!latest()) return;
+        else if (found.length > 1) S.libraryUi.findBoards({ name: wanted, rows: found });
+        else if (found[0].dashboard) openBoard(found[0].id);
+        else openSavedBuild(found[0].id);
+      });
+      return;
+    }
+    askOrPrepare(q, latest);
+  }
+
+  /* A question the person moved on from before it was sent is not sent over
+   * what they opened, nor dropped: it goes back in the box. */
+  function unsent(q) {
+    var input = S.root.querySelector('.tc-cmd input');
+    if (input && !input.value) input.value = q;
+    status('Not asked: “' + clip(q, 60) + '”', 'warn', 6000);
+  }
+  function askOrPrepare(q, latest) {
+    if (!latest()) return unsent(q);
     if (S.preview && window.SiloBeaconNativeWork) {
       var draft = window.SiloBeaconNativeWork.match(q, nativeWorkContext());
       // Switched off for this person here: SILO answers instead of opening it.
       if (draft) {
         var nw = window.SiloBeaconNativeWork;
         Promise.resolve(nw.switchedOn ? nw.switchedOn(S.db, draft) : true).then(function (on) {
-          if (on) openCanvasNativeWork(draft); else ask(q);
+          if (!latest()) unsent(q); else if (on) openCanvasNativeWork(draft); else ask(q);
         });
         return;
       }
@@ -4338,6 +4381,7 @@
     S.ask = a;
     if (d) { d.ask = a; d.narrow = null; render(); }
     else go('ask', null);
+    a.move = S.moves;
     // The preview gets an activity indicator, not a pretend per-area read.
     if (!S.preview) sweep(a);
     ASK().send({ db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
@@ -4352,7 +4396,7 @@
         host.previousElementSibling.hidden = true;
       } : null })
       .then(function (res) { if (res && S.ask === a) return answered(a, res, asked); })
-      .catch(function (e) { if (S.ask !== a) return; a.phase = 'failed'; a.res = { error: String((e && e.message) || e), retryable: true }; render(); });
+      .catch(function (e) { if (S.ask !== a) return; a.phase = 'failed'; a.res = { error: String((e && e.message) || e), retryable: true }; landed(a); });
   }
   /* What the person is looking at, in words, for the question to be about:
    * the loop's breaks and weak hand-offs (with what each one's check said),
@@ -4391,9 +4435,25 @@
       RING().ping(keys[i++ % keys.length]);
     }, 450);
   }
+  function stillViewing(a) {
+    return S.ask === a && (S.mode === 'ask' || !!(a.drill && S.drill && S.drill.ask === a));
+  }
+  /* What came of a question is shown where it was asked. Once the person has
+   * opened something else it waits, and says so, rather than taking the page. */
+  function landed(a) {
+    if (S.preview && !stillViewing(a) && !a.shown) {
+      a.unseen = true;
+      if (a.phase === 'failed') status('SILO could not answer “' + clip(a.q, 60) + '”', 'warn', 6000);
+      else status('SILO answered “' + clip(a.q, 60) + '”', 'success');
+    }
+    render();
+  }
+  function arrive(a) {
+    if (!S.preview || stillViewing(a)) go('ask', null, true); else landed(a);
+  }
   async function answered(a, res, asked) {
     a.res = res;
-    if (!res.ok) { a.phase = 'failed'; render(); return; }
+    if (!res.ok) { a.phase = 'failed'; landed(a); return; }
     if (S.preview && !a.drill && !a.artifactRevision && !a.buildRevision && !res.build && !res.trackerDraft && !res.actions?.length) {
       a.nativeSkill = window.SiloBeaconNativeWork?.fromServerSkill(res.canvasNativeSkill);
       if (a.nativeSkill) res.answer = a.nativeSkill.id === 'purchase_order_draft'
@@ -4420,12 +4480,13 @@
     a.lit = areasRead(S.preview ? (res.good || []).map(function (i) { return res.queries[i]; }) : res.queries);
     a.phase = 'done';
     // A verified blank PO proposal opens only the unsaved native editor.
-    // Do not navigate if the person moved away while the server was reading.
-    if (a.nativeSkill?.id === 'purchase_order_draft' && S.ask === a && S.mode === 'ask') {
+    // Do not navigate if the person moved away, or asked for something else,
+    // while the server was reading.
+    if (a.nativeSkill?.id === 'purchase_order_draft' && S.ask === a && S.mode === 'ask' && S.moves === a.move) {
       openCanvasNativeWork(a.nativeSkill, null, true);
       return;
     }
-    if (a.nativeSkill) { render(); return; }
+    if (a.nativeSkill) { landed(a); return; }
     // A build: what the answer made (or, from an earlier chat, its tiles),
     // laid over the build it changed. Its figures are read as it is drawn.
     var B = S.preview && window.SiloBuilds;
@@ -4437,7 +4498,7 @@
       a.buildMissed = !made;
       if (a.build) {
         a.lit.forEach(function (k) { if (RING()) RING().ping(k); });
-        if (S.ask === a) go('ask', null);
+        if (S.ask === a) arrive(a);
         return;
       }
     }
@@ -4451,12 +4512,9 @@
     // The completed answer is ready now. A separate, permission-checked read
     // for its chart should never keep Beacon on the loading screen.
     var progressive = !!(S.preview && (sql || a.tiles));
-    function stillViewing() {
-      return S.ask === a && (a.drill ? !!(S.drill && S.drill.ask === a) : S.mode === 'ask');
-    }
-    if (progressive && stillViewing()) {
+    if (progressive) {
       a.picturePending = true;
-      render();
+      if (stillViewing(a)) render();
     }
     if (sql) {
       try { a.rows = await runAny(sql); a.plan = ASK().plan(a.rows, S.preview); }
@@ -4464,10 +4522,11 @@
     }
     if (a.tiles) await readTiles(a.tiles);
     a.picturePending = false;
-    if (S.ask !== a || (progressive && !stillViewing())) return;
+    if (S.ask !== a) return;
+    if (S.preview && !stillViewing(a)) { landed(a); return; }
     if (a.drill && S.drill && a.drill === S.drill.check + '|' + S.drill.key) S.drill.narrow = narrowOf(S.drill, a.rows);
     a.lit.forEach(function (k) { if (RING()) RING().ping(k); });
-    if (progressive || (S.drill && S.drill.ask === a)) render(); else go('ask', null);
+    if (progressive || (S.drill && S.drill.ask === a)) render(); else arrive(a);
   }
   /* An answer about an open drill narrows THAT list when its rows name some
    * of the drill's own records -- by a column whose values are all record
@@ -5021,6 +5080,7 @@
     var A = ASK();
     var box = el('div', 'tc-focus-ask');
     box.setAttribute('data-ask', a.phase);
+    if (a.phase === 'done') a.shown = true;
     // A follow-up keeps the answer it came from one press away, drawn as it
     // was (its board, its rows), never asked again.
     if (S.preview && a.prior && a.prior.phase === 'done') {
@@ -5893,6 +5953,7 @@
       var trackers;
       var recurring;
       var trackerRead = false;
+      var boardFind = null;
       var reviewRead = false;
       function chooseWorkflowView(key) {
         currentView = key;
@@ -5909,13 +5970,11 @@
         }
         if (key === 'builds' && !trackerRead && window.SiloBuilds) {
           trackerRead = true;
-          var bo = { db: S.db, companyId: S.company.id, userId: S.userId,
+          var bo = { db: S.db, companyId: S.company.id, userId: S.userId, find: boardFind,
             unsaved: unsavedBuilds().map(function (s) { return { build: s.buildCtl.build, open: function () { wd.close(); resumeBuild(s); } }; }),
-            openBoard: function (id) { wd.close(); openBoard(id); }, open: function (id) {
-            wd.close();
-            window.SiloBuilds.load(bo, id).then(function (m) { if (m) openSiloBuild(m); else status('That build could not be opened.', 'error'); });
-          } };
+            openBoard: function (id) { wd.close(); openBoard(id); }, open: function (id) { wd.close(); openSavedBuild(id); } };
           trackers.replaceChildren();
+          boardFind = null;
           void window.SiloBuilds.list(trackers, bo);
         }
       }
@@ -5938,6 +5997,7 @@
       chooseWorkflowView(currentView);
       workflows.addEventListener('click', function () {
         if (wd.open) return;
+        S.moves += 1;
         trackerRead = false;
         reviewRead = false;
         renderWorkflows();
@@ -5945,7 +6005,8 @@
         chooseWorkflowView(currentView);
       });
       wd.addEventListener('close', function () { (onPhone() ? root.querySelector('[data-pal-open]') : workflows).focus({ preventScroll: true }); });
-      S.libraryUi = { dialog: wd, title: wt, intro: wd.querySelector('.tc-workflow-intro'), nav: nav, views: views, button: workflows };
+      S.libraryUi = { dialog: wd, title: wt, intro: wd.querySelector('.tc-workflow-intro'), nav: nav, views: views, button: workflows,
+        findBoards: function (found) { currentView = 'builds'; boardFind = found; workflows.click(); } };
       root.appendChild(wd);
     }
     if (S.preview) {
@@ -6242,6 +6303,7 @@
       if (S.preview && !S.firstName) S.firstName = String(m.given_name || m.full_name || m.name || '').trim().split(/\s+/)[0].slice(0, 32);
     } catch (e) { S.userId = null; }
     loadBeaconThread();
+    var bootMove = S.moves;
     shell(S.root);
     var toolsReturn = new URLSearchParams(window.location.search);
     if (S.preview && (toolsReturn.has('mcp_connected') || toolsReturn.has('mcp_error')) && !resumeAfterSignIn(toolsReturn)) openBeaconTools(false);
@@ -6266,8 +6328,9 @@
       if (S.preview) {
         try {
           await loadChats();
-          // A reload comes back to the chat it was on, whole.
-          if (!boardAsked && S.ask && S.ask.restored && chatOf(S.askConversationId)) await openChat(S.askConversationId);
+          // A reload comes back to the chat it was on, whole, unless the
+          // person has already asked for something else.
+          if (!boardAsked && S.moves === bootMove && S.ask && S.ask.restored && chatOf(S.askConversationId)) await openChat(S.askConversationId);
         } catch (e) { S.chats = S.chats || []; }
       }
       // Kept answers are personal and optional: before 20261215100000 is
