@@ -21,6 +21,12 @@
 //   ONBOARDING_CHAT_MUTATION=stamp-ignores-default     (the defaults row not consulted)
 //   ONBOARDING_CHAT_MUTATION=stamp-invoker             (the function made SECURITY INVOKER)
 //   ONBOARDING_CHAT_MUTATION=stamp-callable            (20261204220000's revoke not applied)
+//   ONBOARDING_CHAT_MUTATION=canvas-overrides-explicit (canvas_home's own `?` guard removed)
+//   ONBOARDING_CHAT_MUTATION=canvas-ignores-default    (canvas_for_new_companies not consulted)
+//   ONBOARDING_CHAT_MUTATION=canvas-without-setup      (given to a company with no guided setup)
+//
+// 20261228233000 rewrites the stamp to add meta.canvas_home, so every case here
+// runs against the function as BOTH migrations leave it.
 process.on('uncaughtException', (e) => { console.error('\nFAILED:', e.message); process.exit(1); });
 process.on('unhandledRejection', (e) => { console.error('\nFAILED:', e && e.message || e); process.exit(1); });
 import assert from 'node:assert/strict';
@@ -31,7 +37,7 @@ import { pgcrypto } from './finance-db/node_modules/@electric-sql/pglite/dist/co
 
 const mutation = process.env.ONBOARDING_CHAT_MUTATION || '';
 assert.ok(['', 'stamp-overrides-explicit', 'stamp-every-entity', 'stamp-ignores-default',
-  'stamp-invoker', 'stamp-callable'].includes(mutation), `Unknown mutation: ${mutation}`);
+  'stamp-invoker', 'stamp-callable', 'canvas-overrides-explicit', 'canvas-ignores-default', 'canvas-without-setup'].includes(mutation), `Unknown mutation: ${mutation}`);
 
 const db = new PGlite({ extensions: { pgcrypto } });
 const root = new URL('../../', import.meta.url);
@@ -49,28 +55,32 @@ const incumbent = randomUUID();
 await q(`insert into public.entities(id,module,entity_type,entity_key,source,title)
          values ($1,'finance_hub','company','incumbent','seed','Incumbent')`, [incumbent]);
 
-let sql = await readFile(
-  new URL('supabase/migrations/20261204013000_onboarding_chat_for_new_companies.sql', root), 'utf8');
-
-if (mutation === 'stamp-overrides-explicit') {
-  sql = sql.replace("if coalesce(new.meta, '{}'::jsonb) ? 'onboarding_chat' then\n    return new;\n  end if;", '');
-}
-if (mutation === 'stamp-every-entity') {
-  sql = sql.replace("if new.entity_type is distinct from 'company' then\n    return new;\n  end if;", '');
-}
-if (mutation === 'stamp-ignores-default') {
-  sql = sql.replace(`if exists (select 1 from public.onboarding_chat_defaults
-              where id and enable_for_new_companies) then`, 'if true then');
-}
-if (mutation === 'stamp-invoker') {
-  sql = sql.replace('security definer\nset search_path', 'security invoker\nset search_path');
-}
+const migration = (name) => readFile(new URL('supabase/migrations/' + name, root), 'utf8');
+const first = await migration('20261204013000_onboarding_chat_for_new_companies.sql');
+const revoke = await migration('20261204220000_onboarding_chat_stamp_not_callable.sql');
+let sql = await migration('20261228233000_new_companies_start_on_the_canvas.sql');
+const written = sql;
+const mutate = (name, from, to) => {
+  assert.ok(written.includes(from), `mutation ${name} is stale`);
+  if (mutation === name) sql = sql.split(from).join(to);
+};
+mutate('stamp-overrides-explicit', "if not new.meta ? 'onboarding_chat' and ", 'if ');
+mutate('stamp-every-entity', "if new.entity_type is distinct from 'company' then\n    return new;\n  end if;", '');
+mutate('stamp-ignores-default', ' and v_defaults.enable_for_new_companies then', ' then');
+mutate('stamp-invoker', 'security definer\nset search_path', 'security invoker\nset search_path');
+mutate('stamp-callable', 'revoke all on function public.onboarding_chat_for_new_company() from public, anon, authenticated;',
+  'grant execute on function public.onboarding_chat_for_new_company() to anon, authenticated;');
+mutate('canvas-overrides-explicit', "if not new.meta ? 'canvas_home' and ", 'if ');
+mutate('canvas-ignores-default', ' and v_defaults.canvas_for_new_companies\n', '\n');
+mutate('canvas-without-setup', "\n     and new.meta -> 'onboarding_chat' = 'true'::jsonb then", ' then');
+await db.exec(first); await db.exec(revoke);
+// A company made while only the first migration was applied.
+const pilot = randomUUID();
+await q(`insert into public.entities(id,module,entity_type,entity_key,source,title)
+         values ($1,'finance_hub','company','pilot','seed','Pilot')`, [pilot]);
+// All of it twice, in order, the way the full rebuild re-runs it.
 await db.exec(sql);
-// 20261204220000: the stamp is not callable by a browser role. Twice, the way
-// apply_all_post_merge.sql re-runs it.
-const revoke = await readFile(
-  new URL('supabase/migrations/20261204220000_onboarding_chat_stamp_not_callable.sql', root), 'utf8');
-if (mutation !== 'stamp-callable') { await db.exec(revoke); await db.exec(revoke); }
+await db.exec(first); await db.exec(revoke); await db.exec(sql);
 
 const metaOf = async (id) => (await one(`select meta from public.entities where id=$1`, [id])).meta;
 const newCompany = async (key, meta = null, type = 'company') => {
@@ -116,6 +126,27 @@ await test('switching the default off stops new workspaces getting it', async ()
   assert.equal(meta.onboarding_chat, undefined,
     'the default is DATA: turning it off must need no deploy');
   await q(`update public.onboarding_chat_defaults set enable_for_new_companies = true where id`);
+});
+
+await test('a new company starts on the canvas, unless it was made another way', async () => {
+  assert.equal((await metaOf(await newCompany('canvas-new'))).canvas_home, 'on');
+  assert.equal((await metaOf(await newCompany('canvas-no', { canvas_home: 'off' }))).canvas_home, 'off');
+  assert.equal((await metaOf(await newCompany('canvas-no-setup', { onboarding_chat: false }))).canvas_home, undefined,
+    'the canvas arrives with the guided setup, never without it');
+  assert.equal((await metaOf(await newCompany('canvas-product', null, 'product'))).canvas_home, undefined);
+});
+
+await test('and that is one row to switch off', async () => {
+  await q(`update public.onboarding_chat_defaults set canvas_for_new_companies = false where id`);
+  const meta = await metaOf(await newCompany('canvas-switched-off'));
+  assert.equal(meta.canvas_home, undefined);
+  assert.equal(meta.onboarding_chat, true, 'the guided setup itself stays on');
+  await q(`update public.onboarding_chat_defaults set canvas_for_new_companies = true where id`);
+});
+
+await test('a company already on SILO is not moved to the canvas', async () => {
+  assert.equal((await metaOf(pilot)).onboarding_chat, true);
+  for (const id of [incumbent, pilot]) assert.equal((await metaOf(id)).canvas_home, undefined);
 });
 
 await test('a company that already existed is untouched', async () => {
