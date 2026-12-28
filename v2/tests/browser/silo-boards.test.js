@@ -14,6 +14,7 @@
  *   6. a question asked over a board carries what is on it
  *   7. Escape in the editor closes the editor, not the board
  *   8. it fits a phone, and Today itself loads none of it
+ *  10. a board asked for by its saved name opens, with no question sent
  *   9. "Work on it" shows only where the company has it on
  *
  * V2_SHOT_DIR writes the screenshots used to compare it with its mockup.
@@ -28,6 +29,12 @@ const SHOTS = process.env.V2_SHOT_DIR;
 
 const MUT = process.env.SILO_BOARDS_MUTATION || '';
 const MUTATIONS = {
+  // A board asked for by name is a question again.
+  notopened: ['/today-canvas.js', 'if (wanted) {', 'if (false) {'],
+  // Two boards of one name: the first is taken for the person.
+  picksone: ['/today-canvas.js', 'else if (found.length > 1) S.libraryUi.findBoards({ name: wanted, rows: found });', ''],
+  // "Show me stock to buy" is taken for a board.
+  toohungry: ['/silo-builds.mjs', "&& !new RegExp(`\\\\b${KIND}$`).test(name)) return '';", "&& false) return '';"],
   // Opening another board drops the edits on this one.
   dropsedits: ['/today-canvas.js', 'if (S.board && S.board.ctl.isDirty()) {', 'if (false) {'],
   // Another board opened over one leaves the first one's listeners and tiles alive.
@@ -168,6 +175,43 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(700)
     await until(page, () => window.__EDGE_CALLS__.some((c) => c.name === 'silo-chat'));
     const asked = await page.evaluate(() => JSON.stringify(window.__EDGE_CALLS__.find((c) => c.name === 'silo-chat').body));
     R.ok('its name, its filter and its rows', /Stock to buy/.test(asked) && /Region = All/.test(asked) && /Hoodies/.test(asked), asked.slice(0, 1500));
+
+    R.test('10. a board asked for by its saved name opens', async () => {});
+    const named = await suite.open(CANVAS, TABLES(), opts());
+    const say = async (q) => { await named.fill('.tc-cmd input', q); await named.press('.tc-cmd input', 'Enter'); };
+    const sent = () => named.evaluate(() => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-chat').length);
+    await say('Pull up vendor tracker board');
+    await until(named, () => !!document.querySelector('[data-silo-build="b-1"]'));
+    await say('open my Stock to Buy dashboard please');
+    await until(named, () => (document.getElementById('headerName') || {}).textContent === 'Stock to buy');
+    R.eq(await sent(), 0, 'nothing is asked of the model');
+    await say('show me stock to buy');
+    await until(named, () => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-chat').length === 1);
+    R.ok('a question stays a question', true);
+    await until(named, () => !!document.querySelector('[data-ask="done"]'));
+    await say('pull up the returns board');
+    await until(named, () => window.__EDGE_CALLS__.filter((c) => c.name === 'silo-chat').length === 2);
+    R.ok('a name nothing is saved under goes to SILO', true);
+    await named.close();
+    const base2 = TABLES();
+    const twice = await suite.open(CANVAS, TABLES({ silo_builds: [...base2.silo_builds, { ...base2.silo_builds[1], id: 'b-3', title: 'Vendor Tracker' }] }), opts());
+    await twice.fill('.tc-cmd input', 'open vendor tracker'); await twice.press('.tc-cmd input', 'Enter');
+    await until(twice, () => document.querySelectorAll('[data-build-list] tbody tr:not([hidden])').length === 2);
+    R.eq(await twice.locator('[data-build-list] .sb-open').filter({ visible: true }).count(), 2, 'two of one name are both offered');
+    R.eq(await twice.locator('[data-silo-build]').count(), 0, 'and neither is taken');
+    await shot(twice, 'two-of-one-name');
+    await twice.close();
+
+    R.test('the words that ask for a board', async () => {});
+    const words = await page.evaluate(() => {
+      const B = window.SiloBuilds;
+      const rows = ['Payables board', 'Sales', 'Open payment requests', 'Brett Emails — Action Item Tracker'].map((title) => ({ title }));
+      const hit = (q) => { const n = B.namedIn(q); return n ? B.pickNamed(n, rows).map((x) => x.title).join('|') : null; };
+      return [hit('Pull up payables board'), hit('can you open the payables?'), hit('show me the sales dashboard'), hit('open open payment requests'),
+        hit("pull up Brett's emails action item tracker"), hit('open brett emails action item tracker'),
+        hit('show me sales'), hit('open a new bill'), hit('pull up my board'), hit('show me what is on the payables board today'), hit('get me sales by store')];
+    });
+    R.eq(JSON.stringify(words), JSON.stringify(['Payables board', 'Payables board', 'Sales', 'Open payment requests', '', 'Brett Emails — Action Item Tracker', null, '', null, null, null]));
 
     R.test('4. the address keeps the board', async () => {});
     await until(page, () => !!document.querySelector('[data-ask="done"]'));
