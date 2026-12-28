@@ -10,7 +10,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import {
-  classify, pickRunners, impersonatedRunSql, runNightly, summaryMarkdown,
+  classify, pickRunners, impersonatedRunSql, runNightly, summaryMarkdown, companyAlias, publicCompany,
   CATALOG_SQL, RUNNERS_SQL, FAILING,
 } from '../lib/report-tieouts-nightly.mjs';
 
@@ -130,8 +130,24 @@ await test('the whole run: stale and mismatch fail, NO DATA does not, nobody-to-
   assert.equal(nobody.status, 'not checked');
   assert.equal(calls.filter((s) => s.startsWith('begin;')).length, 1, 'only companies with a runner are impersonated');
   const md = summaryMarkdown(out);
-  assert.match(md, /\| Acme \| STALE \| Inventory Summary \| On-hand \| blank \| 517495 \|/);
-  assert.match(md, /\| Nobody \| not checked/);
+  assert.match(md, new RegExp(`\\| Company ${companyAlias(A)} \\| STALE \\| Inventory Summary \\| On-hand \\|\\n`));
+  assert.match(md, new RegExp(`\\| Company ${companyAlias(B)} \\| not checked`));
+  assert.doesNotMatch(md, /517495|Acme/);
+  assert.equal(acme.results[0].right_value, '517495', 'the result still holds the value');
+});
+
+await test('a printed company keeps its name when others are added, renamed or reordered', async () => {
+  const catalog = [{ report_title: 'Daily Sales', check_name: 'Canonical', tolerance: '0', pins: 1, stale: false }];
+  const beta = { company_id: B, title: 'Beta', user_id: U2, membership_role: 'admin' };
+  const runs = { [U2]: { rows: [{ company_id: B, report_title: 'Daily Sales', check_name: 'Canonical', left_value: '1', right_value: '2', verdict: 'MISMATCH' }] } };
+  const labelOf = async (runners) => {
+    const out = await runNightly({ query: fakeQuery({ catalog, runners, runs }).query });
+    return publicCompany(out.companies.find((c) => c.company_id === B)).label;
+  };
+  const before = await labelOf([beta]);
+  assert.equal(before, 'Company b454f82c');
+  assert.equal(await labelOf([{ company_id: A, title: 'Aardvark', user_id: null, membership_role: null }, { ...beta, title: 'Zeta' }]), before);
+  assert.notEqual(companyAlias(A), companyAlias(B));
 });
 
 await test('a run that lands on a different company is refused and fails', async () => {
@@ -173,7 +189,7 @@ await test('coverage: a run that returns NO rows fails, every check MISSING', as
   assert.equal(out.failures, 2);
   assert.equal(out.companies[0].status, 'failing');
   assert.deepEqual(out.companies[0].counts, { MISSING: 2 });
-  assert.match(summaryMarkdown(out), /\| Acme \| MISSING \| Open POs \| Count \|/);
+  assert.match(summaryMarkdown(out), new RegExp(`\\| Company ${companyAlias(A)} \\| MISSING \\| Open POs \\| Count \\|`));
 });
 
 await test('coverage: a partial result set fails on the check it left out', async () => {
