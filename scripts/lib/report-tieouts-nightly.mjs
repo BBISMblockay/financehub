@@ -49,20 +49,20 @@ export const FAILING = new Set(['MISMATCH', 'STALE', 'ERROR', 'MISSING', 'UNEXPE
  * matches the report it pins. A pinned report that no longer exists is
  * stale too (md5 of a missing row is NULL, which is distinct). */
 export const CATALOG_SQL = `with pins as (
-  select s.title, o.name, o.tolerance, o.tolerance_rate, m[1] as pinned_hash, m[2]::uuid as pinned_report
+  select s.title, o.name, o.tolerance, m[1] as pinned_hash, m[2]::uuid as pinned_report
     from public.silo_report_tieouts o
     join public.silo_chat_saved_reports s on s.id = o.report_id
     left join lateral regexp_matches(o.check_sql,
       'md5\\(queries_run::text \\|\\| parameters::text\\)\\s*=\\s*''([0-9a-f]{32})''\\s*from\\s+(?:public\\.)?silo_chat_saved_reports\\s+where\\s+id\\s*=\\s*''([0-9a-f-]{36})''', 'g') m on true
    where o.enabled
 )
-select p.title as report_title, p.name as check_name, p.tolerance, p.tolerance_rate,
+select p.title as report_title, p.name as check_name, p.tolerance,
        count(p.pinned_hash)::int as pins,
        coalesce(bool_or(p.pinned_hash is not null
          and p.pinned_hash is distinct from md5(r.queries_run::text || r.parameters::text)), false) as stale
   from pins p
   left join public.silo_chat_saved_reports r on r.id = p.pinned_report
- group by 1, 2, 3, 4
+ group by 1, 2, 3
  order by 1, 2`;
 
 /** Every company, with the active admins whose active company it is. A
@@ -122,9 +122,11 @@ export function classify(row, meta) {
   const l = num(row.left_value);
   const r = num(row.right_value);
   if (l === null && r === null) return 'NO DATA';
-  // The same allowance as run_report_tieouts(): change both together.
-  const tol = Math.max(num(meta?.tolerance) ?? 0,
-    (num(meta?.tolerance_rate) ?? 0) * Math.max(Math.abs(l ?? 0), Math.abs(r ?? 0)));
+  // Two real sides: the database's verdict stands. It holds the allowance and
+  // compares exact numerics; the same subtraction in floating point can land
+  // just past a boundary the database accepts.
+  if (l !== null && r !== null) return raw === 'OK' ? 'OK' : 'MISMATCH';
+  const tol = num(meta?.tolerance) ?? 0;
   // One side blank and the other holding a real number is the report (or
   // the source) returning nothing where the other route found something.
   return Math.abs((l ?? 0) - (r ?? 0)) <= tol ? 'OK' : 'MISMATCH';

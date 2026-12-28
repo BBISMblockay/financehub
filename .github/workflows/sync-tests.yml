@@ -3751,7 +3751,7 @@ jobs:
         run: node scripts/tests/marketing-inventory-reports-database.test.mjs
 
       # 20261229001000: a tie-out may allow a share of the total. The database
-      # and the nightly's classify() must give one verdict, and a real gap,
+      # and the nightly must give one verdict to the cent, and a real gap,
       # or an ad-level table with no rows, must still fail.
       - name: Execute tie-out tolerance regressions
         run: |

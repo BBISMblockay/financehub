@@ -78,6 +78,12 @@ await test('a gap past 0.01% still fails, whichever side is short', async () => 
   assert.deepEqual(await verdicts('spend', SPEND, 1000000, 999899), both('MISMATCH'));
 });
 
+await test('exactly 0.01% in cents passes in both, and one cent more fails in both', async () => {
+  assert.ok(10200 - 10198.98 > 1.02, 'floating point alone would call the boundary a gap');
+  assert.deepEqual(await verdicts('spend', SPEND, 10198.98, 10200), both('OK'));
+  assert.deepEqual(await verdicts('spend', SPEND, 10198.97, 10200), both('MISMATCH'));
+});
+
 await test('a small total keeps the flat $1 and no more', async () => {
   assert.deepEqual(await verdicts('spend', SPEND, 99.2, 100), both('OK'));
   assert.deepEqual(await verdicts('spend', SPEND, 98.9, 100), both('MISMATCH'));
@@ -90,7 +96,7 @@ await test('no ad-level rows at all still fails the night', async () => {
 
 await test('every other check keeps its exact allowance', async () => {
   assert.deepEqual(await verdicts('net', 'Net sales', 999999.98, 1000000), both('MISMATCH'));
-  assert.deepEqual(await verdicts('net', 'Net sales', 999999.995, 1000000), both('OK'));
+  assert.deepEqual(await verdicts('net', 'Net sales', 999999.99, 1000000), both('OK'));
   const rates = await q('select name, tolerance_rate::float8 rate from silo_report_tieouts where tolerance_rate <> 0');
   assert.deepEqual(rates, [{ name: SPEND, rate: 0.0001 }]);
 });

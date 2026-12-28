@@ -8,7 +8,7 @@
 --
 -- A check now passes within the LARGER of `tolerance` and `tolerance_rate`
 -- times the larger side. 0, the default, leaves every other check as it was.
--- scripts/lib/report-tieouts-nightly.mjs (classify) judges by the same rule.
+-- The nightly (scripts/lib/report-tieouts-nightly.mjs) takes this verdict as is.
 alter table public.silo_report_tieouts
   add column if not exists tolerance_rate numeric not null default 0;
 
