@@ -55,9 +55,8 @@ test('provider schema, UTF8 budget and output limits fail closed', () => {
 });
 test('a long explanation is shortened; publishable copy and items are never cut', () => {
  const long = 'evidence '.repeat(300), fit = d => validateDraft(fitDraft({ ...draft, ...d }), 'launch');
- const out = fit({ summary: long, reason: long, missing: [long], optional_context: [long] });
+ const out = fit({ summary: long, reason: long });
  assert.ok(out.summary.length <= 500 && out.summary.length > 450 && out.summary.endsWith('evidence…')); assert.ok(out.reason.length <= 2000 && out.reason.length > 1900);
- assert.ok(out.missing[0].length <= 500 && out.optional_context[0].length <= 500);
  for (let pad = 0; pad < 3; pad++) assert.ok(fit({ summary: 'x'.repeat(pad) + '⚾💣'.repeat(400) }).summary.isWellFormed());
  assert.deepEqual(fit({}), draft);
  for (const change of [{ subject: long }, { body: long.repeat(3) }, { missing: Array(11).fill('x') }, { tasks: [{ title: 'Copy', detail: long }] }, { tasks: Array.from({ length: 6 }, (_, i) => ({ title: `t${i}`, detail: '' })) }]) assert.throws(() => fit(change));
@@ -79,6 +78,9 @@ await providerTest('successful paid preparation stores known usage and validated
 await providerTest('malformed model output still charges known usage', async () => ({ ok: true, json: async () => ({ usage: { input_tokens: 1000, output_tokens: 300 }, stop_reason: 'end_turn', content: [{ type: 'text', text: 'not JSON' }] }) }), { p_input: 1000, p_output: 300, p_error: 'invalid_draft:not_json', p_content: null });
 const reply = value => async () => ({ ok: true, json: async () => ({ usage: { input_tokens: 1000, output_tokens: 300 }, stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(value) }] }) });
 await providerTest('a summary over the limit is stored shortened, not failed', reply({ ...draft, summary: 'x'.repeat(620) }), { p_error: null, p_content: { ...draft, summary: 'x'.repeat(499) + '…' } });
+const blocker = 'Confirm the material claims. '.repeat(20) + 'Also confirm the supplier is authorized.';
+await providerTest('a required question over the limit is refused by name, never stored without its ending', reply({ ...draft, missing: [blocker] }), { p_error: 'invalid_draft:invalid_missing', p_content: null });
+await providerTest('an optional question over the limit is refused by name too', reply({ ...draft, optional_context: [blocker] }), { p_error: 'invalid_draft:invalid_optional_context', p_content: null });
 await providerTest('a rejected draft records which check failed', reply({ ...draft, tasks: [draft.tasks[0], draft.tasks[0]] }), { p_error: 'invalid_draft:duplicate_task_titles', p_content: null });
 await providerTest('an unexpected shape error records a fixed word, never its text', reply(null), { p_error: 'invalid_draft:invalid_draft', p_content: null });
 await providerTest('network loss keeps unknown usage instead of free failure', () => { throw new Error('timeout'); }, { p_input: null, p_output: null, p_error: 'provider_outcome_unknown' });

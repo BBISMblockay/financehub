@@ -23,14 +23,13 @@ function clip(value, max) {
   // The surrogate strip keeps half an emoji out of the JSON Postgres stores.
   return (space > max / 2 ? cut.slice(0, space) : cut).replace(/[\uD800-\uDBFF]$/, '').trimEnd() + '…';
 }
-// A long explanation is shortened rather than costing the whole draft. Copy
-// someone would publish (subject, body, SEO fields, tasks) is never cut, and
-// no item is ever dropped: those still fail validation.
+// A long explanation is shortened rather than costing the whole draft. Only
+// these two are display text. `missing` and `optional_context` become the
+// questions a reviewer must answer, so a cut could hide a condition from the
+// person approving; they, publishable copy and tasks still fail validation.
 export function fitDraft(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return value;
-  const out = { ...value, summary: clip(value.summary, 500), reason: clip(value.reason, 2000) };
-  for (const field of ['missing', 'optional_context']) if (Array.isArray(value[field])) out[field] = value[field].map(s => clip(s, 500));
-  return out;
+  return { ...value, summary: clip(value.summary, 500), reason: clip(value.reason, 2000) };
 }
 export function validateDraft(value, kind) {
   if (!value || typeof value !== 'object' || Array.isArray(value) || typeof value.recommend !== 'boolean') throw new Error('invalid_draft');

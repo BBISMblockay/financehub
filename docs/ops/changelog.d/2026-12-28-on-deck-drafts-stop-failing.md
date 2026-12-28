@@ -5,7 +5,8 @@ JSON in the prompt only, a summary a few characters over 500 failed the whole dr
 refused it.
 
 - The draft is requested with a JSON schema, so the reply parses.
-- A summary, reason or context note over its limit is shortened. Copy, titles and tasks are never cut and still fail.
+- A summary or reason over its limit is shortened. Copy, titles, tasks and the questions a reviewer answers are never cut
+  and still fail.
 - A refused draft stores the check that refused it (`invalid_draft:duplicate_task_titles`), visible in On Deck's history.
 
 `supabase/functions/on-deck-prepare/{draft,provider}.mjs`. Deploys on merge; no migration.
