@@ -3246,7 +3246,7 @@
       read('routines', S.db.from('silo_routines').select('id, name, is_paused, paused_reason, next_run_at').eq('company_entity_id', S.company.id).eq('created_by', S.userId)),
     ]);
     got[0].forEach(function (b) {
-      var bad = b.last_run_outcome === 'failed' || !!window.SiloBuilds.missedRun(b);
+      var bad = !!window.SiloBuilds.runTrouble(b);
       rows.push({ title: b.title, note: core.scheduleLabel(core.cleanSchedule(b.schedule)) + (bad ? ' · last run did not finish' : at(b.next_run_at)), bad: bad, open: function () { openSavedBuild(b.id); } });
     });
     var names = {};
@@ -3269,7 +3269,7 @@
     void window.SiloBuilds.load({ db: S.db, companyId: S.company.id, userId: S.userId }, id).then(function (m) { if (!latest()) return; if (m) openSiloBuild(m); else status('That build could not be opened.', 'error'); });
   }
   async function loadScheduled() {
-    var r = await S.db.from('silo_builds').select('id, title, schedule, next_run_at, last_run_at, last_run_outcome, last_run_added').eq('company_entity_id', S.company.id).eq('created_by', S.userId).not('schedule', 'is', null).limit(100);
+    var r = await S.db.from('silo_builds').select('id, title, spec, schedule, next_run_at, last_run_at, last_run_outcome, last_run_added').eq('company_entity_id', S.company.id).eq('created_by', S.userId).not('schedule', 'is', null).limit(100);
     S.scheduledBad = !!r.error;
     if (!r.error) S.scheduled = (r.data || []).filter(function (b) { return b.schedule; });
   }
@@ -3289,7 +3289,7 @@
     var work = recordWork(), je = null;
     var ui = window.SiloFindings.create({
       db: S.db, companyId: S.company.id, say: status, hrefOk: hrefOk, pageName: pageName,
-      short: function (k) { return isArea(k) ? shortArea(k) : k.replace(/_/g, ' '); }, prefer: prefer,
+      short: function (k) { return isArea(k) ? shortArea(k) : k.replace(/_/g, ' '); }, prefer: prefer, icon: function (k) { return RING() && RING().hasIcon(k) ? RING().iconFor(k) : ''; },
       draw: function (rows) { W = vizWidth(true); return (DRAW[shapeOf(rows[0])] || DRAW.table)(rows); },
       record: function (r) {
         var c = S.cards[r.type + '|' + r.key];
@@ -3342,7 +3342,7 @@
     unsavedBuilds().forEach(function (s) { mineNow.push({ key: 'build:' + s.key, title: s.buildCtl.build.title || 'A new board', note: 'Not saved', open: function () { resumeBuild(s); } }); });
     (S.scheduled || []).forEach(function (b) {
       var open = function () { openSavedBuild(b.id); };
-      if (b.last_run_outcome === 'failed' || window.SiloBuilds.missedRun(b)) failed.push({ key: 'run:' + b.id, area: 'Scheduled', headline: b.title + ' did not run', label: '', first: true, open: open });
+      if (window.SiloBuilds.runTrouble(b)) failed.push({ key: 'run:' + b.id, icon: '_run', area: 'Scheduled', headline: b.title + ' did not run', label: '', first: true, open: open });
       else if (b.last_run_outcome === 'ok' && Number(b.last_run_added) > 0 && new Date(b.last_run_at) > day) ran.push({ key: b.id, title: b.title + ': ' + b.last_run_added + ' new', at: b.last_run_at, open: open });
     });
     var left = ranked().length - live().length, broke = S.checks.filter(function (c) { var e = S.entries[c.check_key]; return e && (e.failed || e.broken); }).length;
@@ -3351,7 +3351,7 @@
       cards: S.found.list.map(function (f) { return recordsOf(f).map(function (r) { return !!S.cards[r.type + '|' + r.key]; }); }),
       rest: list.filter(function (e) { return covers.indexOf(e.check.check_key) < 0 && !areaClosed(areaOf(e)); }).map(function (e) {
         var area = areaOf(e);
-        return { key: e.check.check_key, area: area === '_other' ? e.check.title : areaLabel(area), headline: beaconStoryHeadline(e) || e.check.title, label: e.rows[0].stake_label || '', open: function () { go('story', e.check.check_key); } };
+        return { key: e.check.check_key, icon: area, area: area === '_other' ? e.check.title : areaLabel(area), headline: beaconStoryHeadline(e) || e.check.title, label: e.rows[0].stake_label || '', open: function () { go('story', e.check.check_key); } };
       }).concat(failed) };
     var is = JSON.stringify(next);
     if (S.findingsUi.drawn !== is) { S.findingsUi.drawn = is; ui.update(next); }

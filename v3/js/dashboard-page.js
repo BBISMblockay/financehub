@@ -49,11 +49,20 @@
         out.hasMore ? 'info' : 'pos', out.hasMore ? 9000 : 4000);
     }
 
+    /** One tile read again, and said: the same number twice looks like nothing happened. */
+    async function again(runtime, id) {
+      let came = 'failed';
+      try { came = await runtime.refreshWidget(id); } catch (_) { /* said below */ }
+      if (came === 'failed') setStatus('That could not be read. Try again.', 'neg', 4000);
+      else if (came === 'warming') setStatus('Still being computed.', 'info', 4000);
+      else if (came === 'loaded') setStatus(`Read again at ${new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`, 'pos', 4000);
+    }
+
     /** True when the click was one of these. */
     function click(e, id) {
       const runtime = getRuntime();
       const act = e.target.closest('[data-act]')?.dataset.act;
-      if (act === 'reload' || act === 'retry') { runtime.refreshWidget(id); return true; }
+      if (act === 'reload' || act === 'retry') { void again(runtime, id); return true; }
       if (act === 'loadmore') { runtime.loadMoreWidget(id); return true; }
       if (act === 'export-csv') { exportCsv(id); return true; }
       const th = e.target.closest('[data-sort-col]');

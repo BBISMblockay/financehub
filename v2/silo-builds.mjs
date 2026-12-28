@@ -31,6 +31,43 @@ export function missedRun(b, now = Date.now()) {
   const at = new Date(b.next_run_at);
   return Number.isFinite(at.getTime()) && now - at.getTime() > MISSED_AFTER_MS ? at : null;
 }
+// A read this person pressed for, kept on this device: a schedule that failed
+// before it is not how things stand now. The next slot speaks for itself.
+// It is the owner's own read of the build as SAVED: what a schedule runs. A
+// version being tried, or someone else reading a shared one, proves neither.
+const sorted = (v) => Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v;
+function whatItReads(b) {
+  const n = b && b.spec ? normalise({ ...b, rows: [] }) : null;
+  if (!n) return null;
+  const g = n.spec.blocks.find((x) => x.type === 'grid') || {};
+  return JSON.stringify(sorted({ sources: n.spec.sources, source: g.source || null, key: g.key || null, path: g.rows_path || null, fields: (g.columns || []).filter((c) => c.field).map((c) => [c.field, c.type || null]), mode: (b.schedule && b.schedule.mode) || 'refresh' }));
+}
+const checkedKey = (id) => 'silo-build-checked:' + id;
+function checkedAt(b) {
+  try {
+    const kept = JSON.parse(global().localStorage.getItem(checkedKey(b.id)) || 'null'), t = new Date((kept && kept.at) || '');
+    return kept && kept.reads && kept.reads === whatItReads(b) && Number.isFinite(t.getTime()) ? t : null;
+  } catch { return null; }
+}
+/** What still stands against its schedule: { failed, missed }, or null. */
+export function runTrouble(b) {
+  const missed = missedRun(b), failed = !!b && b.last_run_outcome === 'failed';
+  if (!missed && !failed) return null;
+  const at = b.id && checkedAt(b);
+  return at && at > new Date(b.last_run_at || 0) && (!missed || at > missed) ? null : { failed, missed };
+}
+/** What a press on Refresh came to, in a few words. */
+export function readWords(before, out, build) {
+  const errors = Object.values(out.data).filter((d) => d.error).length + (out.gridError && !Object.values(out.data).some((d) => d.error) ? 1 : 0);
+  if (errors) return { ok: false, words: errors < build.spec.sources.length ? 'Some of it could not be read' : 'Could not be read' };
+  const g = build.spec.blocks.find((b) => b.type === 'grid');
+  if (!g || !g.source) return { ok: true, words: '' };
+  const was = new Map(before.map((r) => [String(r._key), JSON.stringify(r)])), now = new Map((build.rows || []).map((r) => [String(r._key), JSON.stringify(r)]));
+  const fresh = [...now.keys()].filter((k) => !was.has(k)).length, gone = [...was.keys()].filter((k) => !now.has(k)).length;
+  const changed = [...now].filter(([k, r]) => was.has(k) && was.get(k) !== r).length;
+  const said = [fresh && fresh + (fresh === 1 ? ' new row' : ' new rows'), changed && changed + ' changed', gone && gone + ' gone'].filter(Boolean);
+  return { ok: true, words: said.join(', ') || 'nothing new' };
+}
 const CADENCE_LABEL = { weekdays: 'Weekdays', daily: 'Every day', monday: 'Mondays', month_first: '1st of month' };
 const KIND_LABEL = { tracker: 'Tracker', tech_pack: 'Tech pack', brief: 'Brief', plan: 'Plan', comparison: 'Comparison',
   workspace: 'Workspace', what_if: 'What-if' };
@@ -270,7 +307,24 @@ export function pastDue(name, raw, now = new Date()) {
   return due < today;
 }
 
-function cellInput(col, value, onChange, readOnly) {
+const STATUS_NAME = /\b(status|stage)\b/i, PAID_NAME = /^(date paid|paid|paid (on|at|date)|payment date)$/i;
+const SETTLED = /^(paid|paid in full|cancell?ed|void|voided|rejected|closed|done|completed?)$/i;
+const plain = (v) => String(v ?? '').trim().replace(/_/g, ' ');
+/** The row itself says it is over, so its due date no longer runs. A status
+ *  decides, and where there are several they must all say so; only without
+ *  one does a payment date speak for it. */
+export function settled(row, cols) {
+  const said = cols.filter((c) => STATUS_NAME.test(plain(c.name)) && plain(row[c.name]));
+  if (said.length) return said.every((c) => SETTLED.test(plain(row[c.name])));
+  return cols.some((c) => PAID_NAME.test(plain(c.name)) && (row[c.name] === true || /^(true|yes|\d{4}-\d{2}-\d{2}.*)$/i.test(plain(row[c.name]))));
+}
+/** A status as a person reads it: "in_review" is "In review". */
+export function statusWords(name, value) {
+  const v = String(value ?? '').trim();
+  return STATUS_NAME.test(plain(name)) && /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(v) ? v.charAt(0).toUpperCase() + v.slice(1).replace(/_/g, ' ') : v;
+}
+
+function cellInput(col, value, onChange, readOnly, over) {
   if (readOnly) {
     // A source's address and time are drawn for a person, whatever type the
     // column was given: a web address is a link named by its site, an ISO
@@ -286,14 +340,14 @@ function cellInput(col, value, onChange, readOnly) {
     const when = readableTime(raw);
     if (when) {
       const t = el('span', 'bcn-mono', when); t.title = raw;
-      if (!pastDue(col.name, raw)) return t;
+      if (over || !pastDue(col.name, raw)) return t;
       const w = el('span'); w.appendChild(t); w.appendChild(document.createTextNode(' '));
       const pill = el('span', 'bcn-pill bcn-pill--neg', 'Past due'); pill.setAttribute('data-past-due', '');
       w.appendChild(pill);
       return w;
     }
     if (NUMERIC.has(col.type)) return el('span', 'bcn-num', readableNumber(col.type, value));
-    return el('span', null, value === '' || value == null ? '—' : value);
+    return el('span', null, value === '' || value == null ? '—' : statusWords(col.name, value));
   }
   let n;
   if (col.type === 'choice') {
@@ -380,6 +434,7 @@ function drawGrid(host, build, ctl, canEdit, readError, editing) {
   thead.appendChild(hr); table.appendChild(thead);
   const tb = el('tbody');
   rows.slice(0, 500).forEach((r, ri) => {
+    const over = settled(r, grid.columns);
     const tr = el('tr');
     tr.setAttribute('data-row', String(r._key));
     tr.dataset.at = String(ri);
@@ -389,7 +444,7 @@ function drawGrid(host, build, ctl, canEdit, readError, editing) {
       if (c.field) { td.dataset.col = c.field; td.dataset.value = String(r[c.name] ?? ''); }
       // Numbers line up under their right-aligned header.
       if (NUMERIC.has(c.type)) td.style.textAlign = 'right';
-      td.appendChild(cellInput(c, r[c.name], (v) => ctl.setCell(ri, c.name, v), !canEdit || !!c.field));
+      td.appendChild(cellInput(c, r[c.name], (v) => ctl.setCell(ri, c.name, v), !canEdit || !!c.field, over));
       tr.appendChild(td);
     });
     if (actCol) {
@@ -561,15 +616,24 @@ export function mount(host, build, o) {
     draw();
   }
 
-  async function run() {
+  async function run(pressed) {
     st.reading = true; paintHead();
-    const before = JSON.stringify(st.build.rows || []);
-    const out = await refresh(st.build, o, { withApps: true });
+    const read = st.build, reads = whatItReads(read), rows = clone(read.rows || []), before = JSON.stringify(rows);
+    const out = await refresh(read, o, { withApps: true });
+    // A newer saved one took its place meanwhile: what was read is not it.
+    if (st.build !== read) return run(pressed);
     st.data = out.data; st.readError = out.gridError; st.reading = false;
     showFigures();
     if (st.build.id && JSON.stringify(st.build.rows || []) !== before) st.dirty = true;
+    const got = readWords(rows, out, st.build);
+    st.checked = { at: new Date(), ...got };
+    if (got.ok && st.build.id && st.build.created_by === o.userId && reads && reads === whatItReads(st.build)) { try { global().localStorage.setItem(checkedKey(st.build.id), JSON.stringify({ at: st.checked.at.toISOString(), reads })); } catch { /* this device keeps nothing */ } }
     draw();
+    if (pressed) say(checkedWords(st.checked), got.ok ? 'pos' : 'neg');
   }
+
+  const checkedWords = (c) => c.ok ? 'Checked ' + c.at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) + (c.words ? ', ' + c.words : '')
+    : c.words + ' at ' + c.at.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
 
   async function readFigures() {
     st.reading = true; paintHead();
@@ -619,6 +683,7 @@ export function mount(host, build, o) {
         if (!old) { say('That version could not be read.', 'error'); return; }
         // The version's own rows, as saved: figures re-read, the grid untouched.
         Object.assign(st.build, { title: old.title, spec: old.spec, rows: old.rows }); st.panel = null; touch(); void readFigures();
+        say('Version ' + v.version + ' is back. Save to keep it.', 'pos');
       });
       back.setAttribute('data-version-restore', String(v.version));
       td.appendChild(back); tr.appendChild(td); tb.appendChild(tr);
@@ -688,13 +753,15 @@ export function mount(host, build, o) {
     // A schedule runs only on a saved build: until then the pill says so.
     if (b.schedule) { const p = el('span', 'bcn-pill bcn-mono sb-sched', C.scheduleLabel(b.schedule) + (b.id ? '' : ' · starts when saved')); p.setAttribute('data-build-schedule-label', ''); if (!b.id) p.setAttribute('data-build-schedule-pending', ''); pills.appendChild(p); }
     if (b.shared) pills.appendChild(el('span', 'bcn-pill', 'Shared'));
-    const missed = missedRun(b);
+    const trouble = runTrouble(b), missed = trouble && trouble.missed, over = !trouble && (b.last_run_outcome === 'failed' || !!missedRun(b));
     if (missed) { const p = el('span', 'bcn-pill bcn-mono sb-bad', 'Missed ' + missed.toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })); p.setAttribute('data-build-missed', ''); pills.appendChild(p); }
-    if (b.last_run_at) { const p = el('span', 'bcn-pill bcn-mono' + (b.last_run_outcome === 'failed' ? ' sb-bad' : ''),
+    if (b.last_run_at && !over) { const p = el('span', 'bcn-pill bcn-mono' + (b.last_run_outcome === 'failed' ? ' sb-bad' : ''),
       'Ran ' + new Date(b.last_run_at).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) +
       (b.last_run_outcome && b.last_run_outcome !== 'ok' ? ' · ' + b.last_run_outcome : ''));
       if (b.last_run_note) p.title = b.last_run_note;
       pills.appendChild(p); }
+    const last = st.checked || (over ? { ok: true, at: checkedAt(b), words: '' } : null);
+    if (last) { const p = el('span', 'bcn-pill bcn-mono' + (last.ok ? '' : ' sb-bad'), checkedWords(last)); p.setAttribute('data-build-checked', ''); p.title = last.at.toLocaleString(); pills.appendChild(p); }
     top.appendChild(pills);
     headEl.appendChild(top);
     const acts = el('div', 'sb-actions');
@@ -721,7 +788,7 @@ export function mount(host, build, o) {
       fk.setAttribute('data-build-copy', ''); acts.appendChild(fk);
     }
     if (b.spec.sources.length) {
-      const rn = btn(st.reading ? 'Reading…' : 'Refresh', 'bcn-btn--ghost', run);
+      const rn = btn(st.reading ? 'Reading…' : 'Refresh', 'bcn-btn--ghost', () => run(true));
       rn.setAttribute('data-build-run', ''); rn.disabled = st.reading; acts.appendChild(rn);
     }
     headEl.appendChild(acts);
@@ -754,14 +821,15 @@ export function mount(host, build, o) {
     const inp = el('input', 'bcn-field'); inp.placeholder = mine() ? 'Change this build' : 'Make your own from this';
     inp.setAttribute('aria-label', mine() ? 'Change this build' : 'Make your own from this');
     const go = btn(mine() ? 'Update' : 'Make mine', 'bcn-btn--dark'); go.type = 'submit';
+    const ask = () => { inp.focus(); say('Say what to change first', 'info'); };
     form.append(inp, go);
     if (mine()) {
-      const gen = btn('New from this', 'bcn-btn--ghost', () => { const t = inp.value.trim(); if (t && o.revise) o.revise(t, contextOf(st.build, 'fork'), 'fork', clone(st.build)); });
+      const gen = btn('New from this', 'bcn-btn--ghost', () => { const t = inp.value.trim(); if (!t) return ask(); if (o.revise) o.revise(t, contextOf(st.build, 'fork'), 'fork', clone(st.build)); });
       gen.setAttribute('data-build-fork', ''); form.appendChild(gen);
     }
     form.addEventListener('submit', (e) => {
       e.preventDefault();
-      const t = inp.value.trim(); if (!t || !o.revise) return;
+      const t = inp.value.trim(); if (!t) return ask(); if (!o.revise) return;
       const mode = mine() ? 'revise' : 'fork';
       o.revise(t, contextOf(st.build, mode), mode, clone(st.build), st.dirty);
     });
@@ -900,8 +968,8 @@ export async function list(host, o) {
     const kinds = b.dashboard ? ['SILO'] : [...new Set(((b.spec && b.spec.sources) || []).map((s) => s.kind === 'sql' ? 'SILO' : s.connection))];
     tr.appendChild(el('td', null, kinds.join(', ') || '—'));
     tr.appendChild(el('td', 'bcn-mono', b.schedule ? C.scheduleLabel(C.cleanSchedule(b.schedule)) : '—'));
-    const missedAt = missedRun(b);
-    tr.appendChild(el('td', 'bcn-mono' + (missedAt || b.last_run_outcome === 'failed' ? ' sb-bad' : ''), missedAt ? 'Missed ' + missedAt.toLocaleDateString()
+    const trouble = runTrouble(b), missedAt = trouble && trouble.missed, since = !trouble && (b.last_run_outcome === 'failed' || missedRun(b)) && checkedAt(b);
+    tr.appendChild(el('td', 'bcn-mono' + (trouble ? ' sb-bad' : ''), missedAt ? 'Missed ' + missedAt.toLocaleDateString() : since ? since.toLocaleDateString()
       : b.last_run_at ? new Date(b.last_run_at).toLocaleDateString() + (b.last_run_outcome && b.last_run_outcome !== 'ok' ? ' · ' + b.last_run_outcome : '') : '—'));
     tr.appendChild(el('td', 'bcn-mono', b.updated_at ? new Date(b.updated_at).toLocaleDateString() : '—'));
     tb.appendChild(tr);
@@ -919,5 +987,5 @@ export async function load(o, id) {
 }
 
 if (typeof window !== 'undefined') {
-  window.SiloBuilds = Object.freeze({ missedRun, normalise, fromTiles, fromAnswer, liveDates, applyRevision, contextOf, rowOf, refresh, readApp, mount, list, load, namedIn, pickNamed, findNamed, core: C });
+  window.SiloBuilds = Object.freeze({ missedRun, runTrouble, normalise, fromTiles, fromAnswer, liveDates, applyRevision, contextOf, rowOf, refresh, readApp, mount, list, load, namedIn, pickNamed, findNamed, core: C });
 }

@@ -63,7 +63,7 @@
     var a = have ? Math.max(1, Math.round(have / per)) : 0, b = none ? Math.max(1, Math.round(none / per)) : 0;
     var cells = a + b + (lands ? 1 : 0);
     var root = el('div', 'cp-days' + (o.mini ? ' cp-days--mini' : '')), strip = el('div', 'cp-days-strip');
-    strip.style.gridTemplateColumns = 'repeat(' + cells + ', minmax(0, 1fr))'; strip.style.maxWidth = cells * 40 + 'px';
+    strip.style.gridTemplateColumns = 'repeat(' + cells + ', minmax(0, 1fr))'; strip.style.maxWidth = cells * 48 + 'px'; root.style.maxWidth = Math.max(420, cells * 48) + 'px';
     for (var i = 0; i < cells; i++) {
       var c = el('i', i < a ? 'cp-day' : i < a + b ? 'cp-day cp-day--none' : 'cp-day cp-day--lands');
       if (i < a && o.image) {
@@ -199,7 +199,8 @@
       var over = rows.map(function (r) { return { label: r.label, days: daysLate(r.value) }; });
       if (over.length && over.every(function (r) { return r.days > 0; })) return late(over);
       var paid = rows.map(function (r) { return { label: r.label, value: amount(r.value), text: r.value, tone: r.tone }; });
-      return paid.every(function (r) { return r.value !== null; }) ? columns(paid) : null;
+      // Two amounts with no names under them say less than the line beside them.
+      return paid.length > 2 && paid.every(function (r) { return r.value !== null; }) ? columns(paid) : null;
     }
     var dated = list(src && src.rows);
     if (!p && dated.length && dated.every(function (r) { return dayOf(r.day); })) return leaves(dated, o);
