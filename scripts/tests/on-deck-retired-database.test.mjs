@@ -6,7 +6,8 @@
 // does; every On Deck function goes except the one the saved drafts' policies
 // call; the drafts, attempts, events and settings all stay, readable to a
 // reviewer and to nobody else; launch_tasks.updated_at still moves; only On
-// Deck's bells are cleared; and the verify check passes after, and names each
+// Deck's bells are cleared; a draft in flight is closed at its full hold, and no
+// new one can be reserved; and the verify check passes after, and names each
 // way of coming back.
 process.on('unhandledRejection', (e) => { console.error('\nFAILED:', e?.message || e); process.exit(1); });
 import assert from 'node:assert/strict';
@@ -19,6 +20,8 @@ const MUTATIONS = {
   'function-stays': ['drop function if exists public.on_deck_reserve(uuid, integer, uuid);', ''],
   'task-clock-lost': ['create trigger trg_launch_tasks_updated_at before update on public.launch_tasks\n      for each row execute function public.set_updated_at();', 'null;'],
   'all-bells-cleared': ["where kind like 'on\\_deck.%' and resolved_at is null", 'where resolved_at is null'],
+  'open-attempt-left': ["    perform public.on_deck_finish(a.id, null, null, null, 'interrupted_outcome_unknown')\n       from public.on_deck_attempts a where a.state = 'reserved';", '    null;'],
+  'late-reservation': ["alter table public.on_deck_attempts add constraint on_deck_attempts_none_open check (state <> 'reserved');", ''],
   'history-deleted': ['drop trigger if exists zz_notify_on_deck on public.on_deck_proposals;', 'drop trigger if exists zz_notify_on_deck on public.on_deck_proposals; delete from public.on_deck_attempts;'],
 };
 const mutation = process.env.ON_DECK_RETIRED_MUTATION || '';
@@ -39,12 +42,18 @@ const test = async (name, fn) => { await fn(); passed += 1; console.log(`ok ${pa
 const FUNCTIONS = ['ad_facts(uuid, integer)', 'coding_access()', 'coding_items()', 'configure(boolean, numeric, numeric, text[])',
   'context(uuid, integer, text, uuid, uuid, text)', 'context_evidence(uuid, text, jsonb)', 'context_findings(text, jsonb)',
   'creation_body(jsonb)', 'decide(uuid, integer, text, text, jsonb, integer)', 'draft_blockers(jsonb, text)',
-  'finish(uuid, jsonb, integer, integer, text)', 'input_plan(jsonb)', 'launch_facts(uuid, integer)',
+  'input_plan(jsonb)', 'launch_facts(uuid, integer)',
   'preparation_state(on_deck_proposals)', 'product_facts(uuid, integer)', 'ready_count()', 'request_preparation()',
   'reserve(uuid, integer, uuid)', 'review_content(jsonb, jsonb)', 'review_state()', 'seo_facts(uuid, integer)',
   'source_version(uuid, text)', 'stage(uuid, jsonb, text)', 'stats()', 'valid_content(jsonb, text)'];
+// The closing function is the real one: the migration calls it.
+const reviewAction = readFileSync('supabase/migrations/20261014120000_on_deck_review_action.sql', 'utf8');
+const finishAt = reviewAction.indexOf('create or replace function public.on_deck_finish(');
+const FINISH = reviewAction.slice(finishAt, reviewAction.indexOf('end $$;', finishAt) + 7);
+assert.ok(finishAt > 0 && /state<>'reserved'/.test(FINISH));
 const TABLES = ['on_deck_settings', 'on_deck_proposals', 'on_deck_attempts', 'on_deck_events'];
 const createFunctions = async () => {
+  await db.exec(FINISH);
   for (const f of FUNCTIONS) await db.exec(`create or replace function public.on_deck_${f} returns integer language sql as $$ select 1 $$;`);
   await db.exec(`
     create or replace function public.on_deck_touch_launch_task() returns trigger language plpgsql as $$ begin new.updated_at := now(); return new; end $$;
@@ -80,9 +89,21 @@ insert into silo_report_tieouts(report_id, name) values
   ('c7000000-0000-4000-a000-000000000001', 'On Deck drafts tie to on_deck_proposals'),
   ('c7000000-0000-4000-a000-000000000002', 'a'), ('c7000000-0000-4000-a000-000000000002', 'b'),
   ('c7000000-0000-4000-a000-000000000003', 'c'), ('c7000000-0000-4000-a000-000000000003', 'd');`);
+// Two rows each. The second attempt is a draft in flight when the migration runs.
+const P1 = '00000000-0000-4000-a000-000000000001', P2 = '00000000-0000-4000-a000-000000000002';
+await db.exec(`
+create table on_deck_settings(id int);
+insert into on_deck_settings values (1), (2);
+create table on_deck_proposals(id uuid primary key, company_entity_id uuid, kind text, status text, version integer default 1,
+  content jsonb, preparation_state jsonb, revision_request text, revisit_at timestamptz, valid_until timestamptz, updated_at timestamptz);
+insert into on_deck_proposals(id, kind, status, content) values ('${P1}', 'seo', 'ready', '{"title":"Kept"}'), ('${P2}', 'ads', 'preparing', null);
+create table on_deck_attempts(id uuid primary key, proposal_id uuid, proposal_version integer default 1, state text default 'reserved',
+  reserved_usd numeric default 0.25, cost_usd numeric, input_tokens integer, output_tokens integer, error_code text, finished_at timestamptz);
+insert into on_deck_attempts(id, proposal_id, state, cost_usd, finished_at) values ('${P1}', '${P1}', 'succeeded', 0.01, now()), ('${P2}', '${P2}', 'reserved', null, null);
+create table on_deck_events(company_entity_id uuid, proposal_id uuid, event_type text, detail jsonb);
+insert into on_deck_events(proposal_id, event_type) values ('${P1}', 'prepared');`);
 for (const t of TABLES) {
-  await db.exec(`create table ${t}(id int, status text); insert into ${t} values (1, 'ready'), (2, 'dismissed');
-    alter table ${t} enable row level security; create policy on_deck_read on ${t} for select using (on_deck_can_review()); grant select on ${t} to reader;`);
+  await db.exec(`alter table ${t} enable row level security; create policy on_deck_read on ${t} for select using (on_deck_can_review()); grant select on ${t} to reader;`);
 }
 await createFunctions();
 const verdict = async () => (await q(VERIFY))[0].status;
@@ -106,6 +127,15 @@ await test('every saved row stays, readable to a reviewer and to nobody else', a
     await db.exec("set test.reviewer = 'false'");
     for (const t of TABLES) assert.equal((await q(`select * from ${t}`)).length, 0, t);
   } finally { await db.exec("reset role; reset test.reviewer"); }
+});
+await test('a draft in flight is closed at its full hold, and the finished one is untouched', async () => {
+  const rows = await q('select state, cost_usd::float as cost, error_code, finished_at is not null as closed from on_deck_attempts order by id');
+  assert.deepEqual(rows, [{ state: 'succeeded', cost: 0.01, error_code: null, closed: true },
+    { state: 'unknown', cost: 0.25, error_code: 'interrupted_outcome_unknown', closed: true }]);
+  assert.deepEqual((await q('select status from on_deck_proposals order by id')).map((r) => r.status), ['ready', 'failed']);
+});
+await test('nothing can be reserved afterwards, so no call is paid for that nobody can close', async () => {
+  await assert.rejects(q(`insert into on_deck_attempts(id, proposal_id) values (gen_random_uuid(), '${P1}')`), /on_deck_attempts_none_open/);
 });
 await test('editing a task still moves updated_at on a database that only had On Deck\'s trigger', async () => {
   const [r] = await q("update launch_tasks set title = 'Renamed' returning updated_at > '2021-01-01' as moved");

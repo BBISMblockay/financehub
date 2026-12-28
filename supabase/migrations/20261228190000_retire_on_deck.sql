@@ -29,10 +29,29 @@ begin
 end $$;
 delete from public.silo_cron_jobs where job_key = 'silo_on_deck_prepare';
 
--- 2. Triggers. Production also keeps launch_tasks.updated_at with
+-- 2. A draft still being written when this runs. Unscheduling does not stop a
+-- request already in flight, and the function that closes one is dropped below.
+-- So close each open attempt here the way the hourly job closed an abandoned
+-- one: outcome unknown, the full hold counted as its cost. The table is
+-- locked first so nothing can be reserved or finished in between, and the constraint
+-- refuses a reservation that was waiting on that lock, before it pays for a
+-- call. It also stops this migration if any attempt is still open.
+-- One block, so the lock holds even where a replay runs without a transaction.
+drop trigger if exists zz_notify_on_deck on public.on_deck_proposals;
+do $$
+begin
+  lock table public.on_deck_attempts in access exclusive mode;
+  if to_regprocedure('public.on_deck_finish(uuid,jsonb,integer,integer,text)') is not null then
+    perform public.on_deck_finish(a.id, null, null, null, 'interrupted_outcome_unknown')
+       from public.on_deck_attempts a where a.state = 'reserved';
+  end if;
+  alter table public.on_deck_attempts drop constraint if exists on_deck_attempts_none_open;
+  alter table public.on_deck_attempts add constraint on_deck_attempts_none_open check (state <> 'reserved');
+end $$;
+
+-- 3. Task trigger. Production also keeps launch_tasks.updated_at with
 -- trg_launch_tasks_updated_at, which no migration creates: a rebuilt database
 -- has only On Deck's, so make sure the general one is there before dropping it.
-drop trigger if exists zz_notify_on_deck on public.on_deck_proposals;
 do $$
 begin
   if not exists (select 1 from pg_trigger
@@ -44,13 +63,13 @@ begin
 end $$;
 drop trigger if exists on_deck_touch_launch_task on public.launch_tasks;
 
--- 3. Bells that point at the page. Resolved, not deleted: the bell stops
+-- 4. Bells that point at the page. Resolved, not deleted: the bell stops
 -- listing them and the record of what was sent remains.
 update public.silo_notifications set resolved_at = now()
  where kind like 'on\_deck.%' and resolved_at is null;
 delete from public.silo_notification_routes where kind_prefix = 'on_deck';
 
--- 4. Functions. No CASCADE: anything still depending on one of these must stop
+-- 5. Functions. No CASCADE: anything still depending on one of these must stop
 -- the migration rather than disappear with it.
 drop function if exists public.on_deck_ad_facts(uuid, integer);
 drop function if exists public.on_deck_coding_access();
@@ -80,7 +99,7 @@ drop function if exists public.on_deck_touch_launch_task();
 drop function if exists public.on_deck_valid_content(jsonb, text);
 drop function if exists public.tg_notify_on_deck();
 
--- 5. Open work without the On Deck rows. The rest of the query is unchanged
+-- 6. Open work without the On Deck rows. The rest of the query is unchanged
 -- from 20261030080000; its three remaining tie-outs are rewritten because each
 -- one is pinned to the md5 of the report it checks.
 update public.silo_chat_saved_reports

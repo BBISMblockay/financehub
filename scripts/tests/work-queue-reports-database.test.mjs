@@ -144,7 +144,7 @@ const MIGRATIONS = ['20261030060000_work_queue_reports.sql', '20261030080000_ope
 // fixture does not have (on-deck-retired-database.test.mjs runs the whole
 // file); its last section is the report's current SQL and tie-outs.
 const retirement = readFileSync('supabase/migrations/20261228190000_retire_on_deck.sql', 'utf8');
-const openWorkAt = retirement.indexOf('-- 5. Open work without the On Deck rows.');
+const openWorkAt = retirement.indexOf('-- 6. Open work without the On Deck rows.');
 assert.ok(openWorkAt > 0, 'the retirement migration still rewrites Open work');
 const migrate = async () => {
   for (const m of MIGRATIONS) await db.exec(readFileSync(`supabase/migrations/${m}`, 'utf8'));

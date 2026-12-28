@@ -4709,7 +4709,7 @@ jobs:
       - name: Execute On Deck retirement regressions
         run: |
           node scripts/tests/on-deck-retired-database.test.mjs
-          for mutation in clock-stays manifest-stays function-stays task-clock-lost all-bells-cleared history-deleted; do
+          for mutation in clock-stays manifest-stays function-stays task-clock-lost all-bells-cleared history-deleted open-attempt-left late-reservation; do
             if ON_DECK_RETIRED_MUTATION="$mutation" node scripts/tests/on-deck-retired-database.test.mjs > /tmp/on-deck-retired-mutation.log 2>&1; then
               cat /tmp/on-deck-retired-mutation.log; echo "Survived On Deck retirement mutation: $mutation"; exit 1
             fi
