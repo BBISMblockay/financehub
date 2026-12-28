@@ -1,10 +1,12 @@
-// On Deck coding review, executed against the real finance migrations plus
-// 20261004120000_on_deck_coding_review.sql, as authenticated users.
+// Approving a month of card or bank activity against the entry a person
+// reviewed: card_import_batch_preview() and approve_reviewed_card_import_batch(),
+// executed against the real finance migrations as authenticated users. They
+// arrived with On Deck (20261004120000, retired 2026-12-28) and are what
+// /v2/quickbooks-sync.html runs.
 //
 // What is proven:
-//   1. Only the finance population sees the coding queue or a preview, even
-//      though card_import_batches is readable by every company member; another
-//      company's batch is invisible; anon cannot execute any of it.
+//   1. Only the finance population can preview or approve; another company's
+//      batch is invisible; anon cannot execute either function.
 //   2. The preview IS approval: its hash equals the hash approve_card_import_batch
 //      freezes, and it leaves no trace (status, snapshot, audit, source binding).
 //   3. Approval is bound to the reviewed version: a change after the preview,
@@ -13,17 +15,8 @@
 //      hash, never a second approval.
 //   5. Missing inputs surface as a specific blocker, never a fabricated entry.
 //
-// on_deck_proposals is a minimal stub here (owner/admin RLS as in production);
-// its real policies are covered by on-deck-database.test.mjs.
-//
 // Mutation hooks -- each must make this suite FAIL:
-//   ON_DECK_CODING_MUTATION=no-hash-check
-//   ON_DECK_CODING_MUTATION=preview-commits
-//   ON_DECK_CODING_MUTATION=items-ungated
-//   ON_DECK_CODING_MUTATION=preview-ungated
-//   ON_DECK_CODING_MUTATION=claim-unguarded
-//   ON_DECK_CODING_MUTATION=receipts-crowd-work
-//   ON_DECK_CODING_MUTATION=unknown-send-hidden
+//   CARD_REVIEWED_APPROVAL_MUTATION=no-hash-check|preview-commits|preview-ungated|claim-unguarded
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
@@ -33,16 +26,11 @@ import { pgcrypto } from './finance-db/node_modules/@electric-sql/pglite/dist/co
 const MUTATIONS = {
   'no-hash-check': ["if v_result->>'approval_hash' is distinct from p_expected_hash then", 'if false then'],
   'preview-commits': ["raise exception using errcode = 'P0D01', message = 'on_deck_preview_rollback';", 'null;'],
-  'items-ungated': ['where gate.ok and b.company_entity_id = gate.co', 'where b.company_entity_id = gate.co'],
   'preview-ungated': ["     or not coalesce(public.can_manage_journal_entries() or public.is_exec_or_owner(), false) then\n    raise exception 'Finance access required' using errcode = '42501';", " then\n    raise exception 'Finance access required' using errcode = '42501';"],
 };
 MUTATIONS['claim-unguarded'] = ["  if new.source <> 'card_import' or new.status <> 'submitting' then return new; end if;", '  return new;'];
-// Put the receipts and the pending work back under one shared limit.
-MUTATIONS['receipts-crowd-work'] = ['     limit 500)', '     limit 0)'];
-// Read the send state from the batch's posting_id again (set only on success).
-MUTATIONS['unknown-send-hidden'] = ["              and p.source_ref = b.id::text and p.status in ('submitting', 'unknown')", "              and p.id = b.posting_id and p.status in ('submitting', 'unknown')"];
-const mutation = process.env.ON_DECK_CODING_MUTATION || '';
-assert.ok(!mutation || MUTATIONS[mutation], 'Unknown On Deck coding mutation');
+const mutation = process.env.CARD_REVIEWED_APPROVAL_MUTATION || '';
+assert.ok(!mutation || MUTATIONS[mutation], 'Unknown card approval mutation');
 
 const db = new PGlite({ extensions: { pgcrypto } });
 const root = new URL('../../', import.meta.url);
@@ -89,14 +77,13 @@ async function newTxn(batchId, amount, { company = co, coded = false, account = 
      coded ? (account === 'supplies' ? 'Office supplies' : 'Meals') : null, coded ? 'manual' : null]);
   return id;
 }
-const items = (user) => as(user, () => q('select * from on_deck_coding_items()'));
 const preview = (user, batch) => as(user, () => rpc('card_import_batch_preview', [batch]));
 const approveReviewed = (user, batch, hash) => as(user, () => rpc('approve_reviewed_card_import_batch', [batch, hash]));
 
 try {
   await db.exec(await readFile(new URL('./finance-db/bootstrap.sql', import.meta.url), 'utf8'));
   for (const name of dependencies) await db.exec(await readFile(new URL('supabase/migrations/' + name, root), 'utf8'));
-  // Minimal stand-in for the On Deck preview table (owner/admin read, as in prod).
+  // The migration also reads this table; a stand-in is enough here.
   await db.exec(`
     create table public.on_deck_proposals(id uuid primary key default gen_random_uuid(), company_entity_id uuid not null, status text not null);
     alter table public.on_deck_proposals enable row level security;
@@ -157,37 +144,10 @@ try {
   const otherBatch = await newBatch(otherSource, { company: other, connection: otherConn });
   await newTxn(otherBatch, 77, { company: other, coded: true });
 
-  await test('finance sees its company queue with derived stages and the real account mix', async () => {
-    const rows = await items(finance);
-    const byId = Object.fromEntries(rows.map((r) => [r.batch_id, r]));
-    assert.equal(byId[codeBatch].stage, 'code');
-    assert.equal(byId[codeBatch].open_suggestions, 1);
-    assert.equal(Number(byId[codeBatch].suggested_amount), 42.10);
-    assert.deepEqual(byId[codeBatch].account_mix.map((m) => [m.account, m.count]), [['Office supplies', 1]]);
-    assert.equal(byId[codedBatch].stage, 'approve');
-    assert.equal(byId[stuckBatch].stage, 'needs_input');
-    assert.equal(byId[stuckBatch].stage_reason, 'uncoded_without_suggestion');
-    assert.equal(byId[offBatch].stage, 'needs_input');
-    assert.equal(byId[offBatch].stage_reason, 'posting_disabled');
-    assert.equal(byId[otherBatch], undefined, 'another company is never listed');
-  });
-
-  await test('a non-finance member who can read batches sees no coding queue and no count', async () => {
-    assert.ok((await as(member, () => q('select id from card_import_batches'))).length > 0, 'fixture: batches are company-readable');
-    assert.equal((await items(member)).length, 0);
-    const access = await as(member, () => rpc('on_deck_coding_access'));
-    assert.deepEqual(access, { review: false, post: false });
-    assert.equal((await as(member, () => rpc('on_deck_ready_count'))).coding, 0);
-  });
   await refused(() => preview(member, codedBatch), /Finance access required/, 'non-finance preview');
   await refused(() => approveReviewed(member, codedBatch, 'a'.repeat(64)), /Finance access required/, 'non-finance approval');
   await refused(() => preview(otherFinance, codedBatch), /Batch not found/, 'another company finance user cannot preview');
   await refused(() => as(null, () => rpc('card_import_batch_preview', [codedBatch]), 'anon'), /permission denied/, 'anon preview');
-
-  await test('an executive outside finance may review and approve but not post', async () => {
-    assert.deepEqual(await as(exec, () => rpc('on_deck_coding_access')), { review: true, post: false });
-    assert.deepEqual(await as(finance, () => rpc('on_deck_coding_access')), { review: true, post: true });
-  });
 
   let reviewed;
   await test('the preview is the entry approval would freeze, and leaves no trace', async () => {
@@ -248,9 +208,6 @@ try {
   await test('an approved batch is done in SILO and previews its stored approval', async () => {
     const stored = await preview(finance, codedBatch);
     assert.equal(stored.hash, reviewed.hash); assert.equal(stored.status, 'approved'); assert.equal(stored.can_post, true);
-    const row = (await items(finance)).find((r) => r.batch_id === codedBatch);
-    assert.equal(row.stage, 'approved', 'approved in SILO is done; QuickBooks is optional'); assert.equal(row.approval_hash, reviewed.hash);
-    assert.equal((await as(finance, () => rpc('on_deck_ready_count'))).coding, 1, 'only the code batch waits; an approved entry is never pending');
     assert.equal((await preview(exec, codedBatch)).can_post, false, 'an exec outside finance cannot post');
   });
 
@@ -280,85 +237,25 @@ try {
     await assert.rejects(() => as(finance, () => rpc('reopen_card_import_batch', [codedBatch, 'too late'])), /Resolve the active QuickBooks posting/,
       'once claimed, the approval cannot be reopened underneath the send');
     await q("delete from quickbooks_journal_postings where source_ref=$1", [codedBatch]);
-    await as(finance, () => rpc('reopen_card_import_batch', [codedBatch, 'Back to draft for the count test']));
+    await as(finance, () => rpc('reopen_card_import_batch', [codedBatch, 'Back to draft']));
   });
 
-  await test('Home count reflects only real reviewable coding work and ready proposals', async () => {
-    await q("insert into on_deck_proposals(company_entity_id,status) values($1,'ready'),($1,'completed'),($2,'ready')", [co, other]);
-    const fin = await as(finance, () => rpc('on_deck_ready_count'));
-    assert.equal(fin.coding, 2, JSON.stringify(fin)); // code + approve (reopened); stuck/off are needs_input
-    assert.equal(fin.needs_input, 2);
-    assert.equal(fin.proposals, 0, 'a finance member who is not an admin sees no proposals');
-    const adm = await as(admin, () => rpc('on_deck_ready_count'));
-    assert.deepEqual([adm.coding, adm.proposals], [0, 1]);
-  });
-
-  await test('recent receipts never crowd older pending work out of the queue or the count', async () => {
-    const before = await as(finance, () => rpc('on_deck_ready_count'));
-    await q("update card_import_batches set updated_at = now() - interval '10 days' where id=$1", [codeBatch]);
-    for (let n = 0; n < 45; n++) {
-      const b = await newBatch(source); await newTxn(b, 1, { coded: true });
-      await q("update card_import_batches set status='approved', approval_hash=repeat('b',64), updated_at=now() where id=$1", [b]);
-    }
-    const rows = await items(finance);
-    assert.ok(rows.some((r) => r.batch_id === codeBatch && r.stage === 'code'), 'the older batch waiting on coding is still listed');
-    assert.ok(rows.filter((r) => r.stage === 'approved').length <= 12, 'receipts are a bounded history');
-    assert.equal((await as(finance, () => rpc('on_deck_ready_count'))).coding, before.coding, 'the count is unchanged by receipts');
-  });
-
-  await test('a QuickBooks send with an unknown outcome stays in the queue as needs input', async () => {
-    const b = await newBatch(source);
-    await newTxn(b, 20, { coded: true });
-    const h = (await preview(finance, b)).hash;
-    await approveReviewed(finance, b, h);
-    // What a network timeout leaves behind: an unknown claim, and the batch's
-    // posting_id still null because finalize never ran.
-    await as(null, () => q(`insert into quickbooks_journal_postings(company_entity_id,connection_id,source,source_ref,payload,status,payload_hash,attempt_count)
-      values($1,$2,'card_import',$3,'{}'::jsonb,'submitting',$4,1)`, [co, conn, b, h]), 'service_role');
-    await q("update quickbooks_journal_postings set status='unknown' where source_ref=$1", [b]);
-    assert.equal((await one('select posting_id from card_import_batches where id=$1', [b])).posting_id, null);
-    const row = (await items(finance)).find((r) => r.batch_id === b);
-    assert.ok(row, 'still listed');
-    assert.equal(row.stage, 'needs_input'); assert.equal(row.stage_reason, 'posting_unresolved'); assert.equal(row.posting_status, 'unknown');
-    await q("update card_import_batches set updated_at = now() - interval '30 days' where id=$1", [b]);
-    assert.ok((await items(finance)).some((r) => r.batch_id === b && r.stage === 'needs_input'), 'never ages out like a receipt');
-  });
-
-  await test('no function in this migration is executable by anon', async () => {
+  await test('neither function is executable by anon', async () => {
     const rows = await q(`select p.proname, has_function_privilege('anon', p.oid, 'execute') anon
       from pg_proc p where p.pronamespace='public'::regnamespace and p.proname in
-      ('on_deck_coding_access','on_deck_coding_items','card_import_batch_preview','approve_reviewed_card_import_batch','on_deck_ready_count')`);
-    assert.equal(rows.length, 5); assert.ok(rows.every((r) => !r.anon), JSON.stringify(rows));
+      ('card_import_batch_preview','approve_reviewed_card_import_batch')`);
+    assert.equal(rows.length, 2); assert.ok(rows.every((r) => !r.anon), JSON.stringify(rows));
   });
 
   await test('the schema verifier checks for this migration pass against it', async () => {
     const full = await readFile(new URL('supabase/verify_v2_schema.sql', root), 'utf8');
-    const block = full.slice(full.indexOf('-- On Deck coding review (20261004120000)'), full.indexOf('-- End On Deck coding review checks.'));
+    const block = full.slice(full.indexOf('-- Reviewed card approval (20261004120000)'), full.indexOf('-- End reviewed card approval checks.'));
     const parts = block.split(/;\s*\n/).filter((x) => x.replace(/--.*$/gm, '').trim());
     assert.equal(parts.length, 2, 'two checks');
     for (const part of parts) for (const row of await q(part)) assert.equal(row.status, 'ok', `${row.check_name}: ${row.status}`);
   });
 
-  await test('with the daily SILO ledger installed, Home counts only transactions waiting to be categorized', async () => {
-    await db.exec(`create or replace function public.attach_stamp_company_entity_id_triggers() returns void language sql as $$ select $$;
-                   create or replace function public.silo_business_today() returns date language sql stable as $$ select date '2026-10-04' $$;`);
-    await db.exec(await readFile(new URL('supabase/migrations/20261005120000_silo_daily_ledger.sql', root), 'utf8'));
-    const rows = await items(finance);
-    const codeStage = rows.filter((r) => r.stage === 'code').length;
-    // This fixture has no accepted opening balances, so the ledger refuses every
-    // coded row ("starts once opening balances are accepted"): those imports are
-    // needs input too, never a receipt.
-    const blocked = new Set((await as(finance, () => q('select batch_id, reason from silo_ledger_batch_status()'))).map((r) => r.batch_id));
-    assert.ok(blocked.size > 0, 'fixture: coded rows the ledger cannot record yet');
-    const realNeeds = rows.filter((r) => (r.stage === 'needs_input' && r.stage_reason !== 'posting_disabled')
-      || (!['code', 'posted'].includes(r.stage) && blocked.has(r.batch_id))).length;
-    const count = await as(finance, () => rpc('on_deck_ready_count'));
-    assert.ok(rows.some((r) => r.stage === 'approve'), 'fixture: a batch waiting on the optional QuickBooks entry');
-    assert.equal(Number(count.coding), codeStage, 'a batch waiting only on the QuickBooks entry is not pending');
-    assert.equal(Number(count.needs_input), realNeeds, 'a card that does not send to QuickBooks is not "needs input"');
-  });
-
-  console.log(`PASS on-deck coding: ${passed} checks -- finance-only queue, preview equals approval with no trace, approval bound to the reviewed hash, idempotent retries, specific blockers, company isolation`);
+  console.log(`PASS reviewed card approval: ${passed} checks -- finance only, preview equals approval with no trace, approval bound to the reviewed hash, idempotent retries, specific blockers, company isolation`);
 } catch (error) {
   console.error(error);
   process.exitCode = 1;

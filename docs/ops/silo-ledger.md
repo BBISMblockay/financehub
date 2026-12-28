@@ -33,8 +33,8 @@ Migration: `20261005120000_silo_daily_ledger.sql`.
     payment belongs on the card or payable account), and no open feed exception.
 
   A coded row that fails is **held**: nothing new is written for it, and an entry already recorded
-  for it stays (a temporary problem never reverses a correct entry). On Deck shows its import as
-  "needs input" with the reason (`silo_ledger_batch_status()`).
+  for it stays (a temporary problem never reverses a correct entry). `silo_ledger_batch_status()`
+  reports its import as needing input, with the reason.
 - **Held rows catch up on their own** when the problem clears (`silo_ledger_resync_held()`):
   switching a source back on or changing its QuickBooks connection, resolving or removing a bank-feed
   exception, or a chart account, location, customer or vendor becoming active (statement-level
@@ -50,8 +50,6 @@ Migration: `20261005120000_silo_daily_ledger.sql`.
   company lock exclusive before it looks, so a categorization saved at the same moment is either seen
   by it or waits and is then recorded by its own save. `silo_ledger_batch_status()` also reports a
   valid categorized row that is somehow not recorded, so nothing can sit unrecorded silently.
-- **Before the migration** (the page deployed first), On Deck shows categorized imports as "Not
-  recorded in SILO yet" and keeps the monthly approval as pending work; nothing is called recorded.
 
 ## Corrections
 
@@ -105,14 +103,11 @@ owner's included.
   so each transaction counts once. `silo_ledger_lines_v.batch_id` is what pairs them.
 - Without the migration, the tab behaves exactly as before.
 
-## On Deck
+## Monthly QuickBooks entry
 
-- A saved categorization is the finish line. Home and the Ready section count only transactions
-  waiting to be categorized.
-- A batch whose transactions are all categorized is a receipt ("Recorded in SILO").
-- Preparing the monthly QuickBooks entry ("Approve QuickBooks entry") and sending it are optional and
-  never pending.
-- A card that does not send to QuickBooks is no longer "needs input".
+- A saved categorization is the finish line: the transaction is already in SILO's ledger.
+- Preparing the monthly QuickBooks entry and sending it are optional, and are done in Transactions or
+  QuickBooks sync.
 
 ## Unchanged
 
@@ -165,7 +160,7 @@ so the ledger stays complete.
 
 Of the categorized rows the backfill would consider, the new validator would hold back 9 in
 Operating's draft month, because their bank-feed treatment is unknown or the data is not USD. They
-show as "needs input" in On Deck. Posted batches (Columbia CC, Divvy, Flex, Shopify Payable CC) are
+are reported as needing input. Posted batches (Columbia CC, Divvy, Flex, Shopify Payable CC) are
 not re-validated.
 
 ## Activation
@@ -195,4 +190,4 @@ No edge function changes; no secrets.
     it (`period-unlocked` with `LEDGER_RACE_ONLY=2`, `books-unlocked` with `LEDGER_RACE_ONLY=3` and
     `4`). Runs in the CI PostgreSQL job.
 - `node --test scripts/tests/accounting-ledger.test.mjs`: Ledger tab, 12 tests.
-- `node scripts/tests/on-deck-coding-database.test.mjs` (23) and the On Deck browser suites.
+- `node scripts/tests/card-reviewed-approval-database.test.mjs`: the monthly approval.

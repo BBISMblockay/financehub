@@ -135,8 +135,6 @@ export const GLOSSARY = {
     + 'Arrival uses a logged shipment ETA where there is one and the PO\'s planned date otherwise.',
   launch: 'A dated product release on the Launch Calendar, with its own tasks and marketing initiatives.',
   initiative: 'A piece of marketing work attached to a launch.',
-  'On Deck': 'SILO\'s drafting surface for proposed purchase orders. A draft is not a PO until a person '
-    + 'accepts it.',
   Redo: 'The company\'s email, SMS and returns platform. Redo\'s own attribution is what "credited by Redo" '
     + 'means.',
   'journal entry': 'An accounting entry in SILO. It is drafted, approved, then posted to QuickBooks; those '
@@ -212,7 +210,7 @@ export const HOW_TO_CHOOSE = [
   { ask: 'What is late from the factories', use: 'Overdue Purchase Orders' },
   { ask: 'Which factory are we waiting on', use: 'PO Units by Factory' },
   { ask: 'What is on my plate? What is overdue?', use: 'Open work',
-    why: 'Tasks, initiatives, payment requests and On Deck drafts in one list, with is_mine.' },
+    why: 'Tasks, initiatives and payment requests in one list, with is_mine.' },
   { ask: 'What is launching soon', use: 'Launches next 30 days' },
   { ask: 'Are the books current? What is holding the close?', use: 'Accounting close status' },
   { ask: 'Reconcile the books. What is behind this journal entry? Does it tie?',
@@ -370,7 +368,7 @@ export const REPORT_NOTES = {
   'c7000000-0000-4000-a000-000000000001': {
     title: 'Open work',
     when_to_use:
-      'Everything open across tasks, launch initiatives, payment requests and On Deck drafts, with is_mine for '
+      'Everything open across tasks, launch initiatives and payment requests, with is_mine for '
       + 'the connected person. This is the report behind "what is on my plate". It shows only what that person '
       + 'is allowed to see, so it is not a company-wide count.',
   },
@@ -436,7 +434,6 @@ export const WHERE_IN_SILO = {
 
     { section: 'Ask SILO', page: 'Ask SILO', path: '/v2/silo-chat.html', what: 'Ask a question in plain language; SILO writes and runs a read-only query and can save the answer as a report.' },
 
-    { section: 'Insights', page: 'On Deck', path: '/v2/on-deck.html', what: 'Purchase orders SILO has drafted, waiting for a person to review, accept or dismiss.' },
     { section: 'Reports', page: 'Reports', path: '/v3/dashboards.html', what: 'The report library and dashboards -- SILO\'s own reports and the ones people here have saved.' },
     { section: 'Reports', page: 'Report builder', path: '/v3/report-builder.html', what: 'Build and save a report, and set its parameters.' },
 

@@ -6992,7 +6992,7 @@ select 'Declared and booked currency cannot diverge' as check_name,
    then 'CRITICAL: a company reports in one currency and books in another'
  else 'ok' end as status;
 
--- On Deck direct-link preview: no client DML or paid preparation RPCs.
+-- On Deck direct-link preview, retired 2026-12-28: its history stays, read-only.
 select 'On Deck tables and RLS' as check_name,
  case when count(*)=4 and bool_and(c.relrowsecurity) then 'ok' else 'FAIL' end status
  from pg_class c join pg_namespace n on n.oid=c.relnamespace
@@ -7001,16 +7001,7 @@ select 'On Deck client writes revoked' as check_name,
  case when not exists(select 1 from unnest(array['on_deck_settings','on_deck_proposals','on_deck_attempts','on_deck_events']) t
  cross join unnest(array['anon','authenticated']) r
  where has_table_privilege(r,'public.'||t,'INSERT,UPDATE,DELETE')) then 'ok' else 'FAIL' end status;
-select 'On Deck paid preparation is service-only' as check_name,
- case when count(*)=8 and bool_and(not has_function_privilege('anon',p.oid,'EXECUTE')
- and not has_function_privilege('authenticated',p.oid,'EXECUTE') and has_function_privilege('service_role',p.oid,'EXECUTE')) then 'ok' else 'FAIL' end status
- from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public'
- and p.proname in ('on_deck_stage','on_deck_source_version','on_deck_reserve','on_deck_finish','on_deck_product_facts','on_deck_seo_facts','on_deck_ad_facts','on_deck_launch_facts');
-select 'On Deck decisions require authentication' as check_name,
- case when count(*)=5 and bool_and(not has_function_privilege('anon',p.oid,'EXECUTE') and has_function_privilege('authenticated',p.oid,'EXECUTE')) then 'ok' else 'FAIL' end status
- from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public'
- and p.proname in ('on_deck_can_review','on_deck_stats','on_deck_configure','on_deck_request_preparation','on_deck_decide');
-select 'On Deck inventory lookup index' as check_name,
+select 'Inventory company and SKU lookup index' as check_name,
  case when exists (
   select 1 from pg_index i join pg_class c on c.oid=i.indexrelid
   join pg_namespace n on n.oid=c.relnamespace
@@ -7023,21 +7014,21 @@ select 'On Deck inventory lookup index' as check_name,
  ) then 'ok' else 'MISSING' end as status;
 -- End On Deck preview checks.
 
--- On Deck coding review (20261004120000): finance-only, authenticated, no anon.
-select 'On Deck coding review functions' as check_name,
- case when count(*)=5 and bool_and(not has_function_privilege('anon',p.oid,'EXECUTE') and has_function_privilege('authenticated',p.oid,'EXECUTE'))
-   then 'ok' when count(*)<5 then 'MISSING' else 'CRITICAL: an On Deck coding function is executable by anon' end status
+-- Reviewed card approval (20261004120000): finance-only, authenticated, no anon.
+select 'Reviewed card approval functions' as check_name,
+ case when count(*)=2 and bool_and(not has_function_privilege('anon',p.oid,'EXECUTE') and has_function_privilege('authenticated',p.oid,'EXECUTE'))
+   then 'ok' when count(*)<2 then 'MISSING' else 'CRITICAL: a card approval function is executable by anon' end status
  from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public'
- and p.proname in ('on_deck_coding_access','on_deck_coding_items','card_import_batch_preview','approve_reviewed_card_import_batch','on_deck_ready_count');
+ and p.proname in ('card_import_batch_preview','approve_reviewed_card_import_batch');
 -- The preview must run the real approval and roll it back -- one definition of
 -- the entry. A preview that rebuilt the lines itself would drift from approval.
-select 'On Deck preview runs approve_card_import_batch and rolls back' as check_name,
+select 'Card entry preview runs approve_card_import_batch and rolls back' as check_name,
  case when not exists(select 1 from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname='card_import_batch_preview') then 'MISSING'
   when (select bool_and(pg_get_functiondef(p.oid) like '%perform public.approve_card_import_batch(p_batch_id)%'
                     and pg_get_functiondef(p.oid) like '%on_deck_preview_rollback%')
         from pg_proc p join pg_namespace n on n.oid=p.pronamespace where n.nspname='public' and p.proname='card_import_batch_preview') then 'ok'
   else 'CRITICAL: card_import_batch_preview no longer previews through the real approval' end status;
--- End On Deck coding review checks.
+-- End reviewed card approval checks.
 
 -- SILO daily ledger (20261005120000): append-only, balanced, finance-read only.
 select 'SILO ledger tables, RLS and no client writes' as check_name,
@@ -7063,77 +7054,6 @@ select 'SILO ledger entries balance' as check_name,
   then 'CRITICAL: a SILO ledger entry does not balance'
   else 'ok' end as status;
 -- End SILO ledger checks.
-
--- On Deck resolves the company-local date ONCE, in the declare, and folds it into
--- the fingerprint -- it is never recomputed per source read. This check used to
--- also require the literal `day_date>=company_today-90`, the 90-day cutoff on the
--- sales_by_day scan; 20261016170000_on_deck_source_version_cheap.sql removed that
--- scan on purpose, so that half had been asserting the absence of the very fix
--- below it ('On Deck freshness cost'), and it is what the check was reporting
--- MISSING from 2026-10-16 onward. The remaining two halves are the whole of what
--- "cached outside the scan" means now.
-select 'On Deck source date cache' as check_name, case when
- position('company_today date:=' in pg_get_functiondef('public.on_deck_source_version(uuid,text)'::regprocedure))>0
- and position('company_today::text' in pg_get_functiondef('public.on_deck_source_version(uuid,text)'::regprocedure))>0
- then 'ok' else 'MISSING' end as status;
-
--- On Deck review helpers are internal, not client mutation paths.
-select 'On Deck review to action' as check_name, case when
- to_regprocedure('public.on_deck_review_content(jsonb,jsonb)') is null
- or not exists(select 1 from information_schema.columns where table_schema='public' and table_name='on_deck_proposals' and column_name='preparation_state')
- then 'MISSING — run 20261014120000_on_deck_review_action.sql'
- when has_function_privilege('anon','public.on_deck_decide(uuid,integer,text,text,jsonb,integer)','execute')
- or has_function_privilege('anon','public.on_deck_context(uuid,integer,text,uuid,uuid,text)','execute')
- or has_function_privilege('authenticated','public.on_deck_review_content(jsonb,jsonb)','execute')
- or has_function_privilege('authenticated','public.on_deck_preparation_state(public.on_deck_proposals)','execute')
- then 'CRITICAL: On Deck review grants widened'
- when position('on_deck_draft_blockers' in pg_get_functiondef('public.on_deck_decide(uuid,integer,text,text,jsonb,integer)'::regprocedure))=0
- or position('on_deck_draft_blockers' in pg_get_functiondef('public.on_deck_finish(uuid,jsonb,integer,integer,text)'::regprocedure))=0
- then 'BROKEN: completeness is not enforced'
- else 'ok' end as status;
-
--- On Deck evidence drift (20261015013000): a routine sync warns, it does not disable a draft.
--- The three review gates must block on an absent evidence basis and on expiry, NOT on a
--- fingerprint mismatch, and approval must record whether the evidence had drifted.
-select 'On Deck evidence drift' as check_name, case when
- (select count(*) from regexp_matches(pg_get_functiondef('public.on_deck_decide(uuid,integer,text,text,jsonb,integer)'::regprocedure),E'coalesce\\(r\\.source_version,''''\\)=''''','g'))<2
- or position('coalesce(r.source_version,'''')=''''' in pg_get_functiondef('public.on_deck_context(uuid,integer,text,uuid,uuid,text)'::regprocedure))=0
- then 'MISSING — run 20261015013000_on_deck_evidence_drift_warns.sql'
- when position('evidence_drifted' in pg_get_functiondef('public.on_deck_decide(uuid,integer,text,text,jsonb,integer)'::regprocedure))=0
- then 'BROKEN: approval no longer records evidence drift'
- when (select count(*) from regexp_matches(pg_get_functiondef('public.on_deck_decide(uuid,integer,text,text,jsonb,integer)'::regprocedure),E'valid_until<=now\\(\\)','g'))<2
- or position('valid_until<=now()' in pg_get_functiondef('public.on_deck_context(uuid,integer,text,uuid,uuid,text)'::regprocedure))=0
- then 'CRITICAL: the 48-hour expiry gate is gone'
- when has_function_privilege('anon','public.on_deck_decide(uuid,integer,text,text,jsonb,integer)','execute')
- or has_function_privilege('anon','public.on_deck_context(uuid,integer,text,uuid,uuid,text)','execute')
- then 'CRITICAL: On Deck review grants widened'
- else 'ok' end as status;
-
--- On Deck freshness cost (20261016170000): the fingerprint must not scan the two
--- multi-million-row fact tables, and the review payload must resolve it once per
--- workflow. on_deck_review_state measured 4.4-8.6s against the 8s authenticated
--- timeout before this; a regression here takes On Deck down again.
-select 'On Deck freshness cost' as check_name, case when
- position('search_console_daily' in pg_get_functiondef('public.on_deck_source_version(uuid,text)'::regprocedure))=0
- then 'MISSING - run 20261016170000_on_deck_source_version_cheap.sql'
- when position('search_console_page_daily' in pg_get_functiondef('public.on_deck_source_version(uuid,text)'::regprocedure))>0
- or position('sales_by_day' in pg_get_functiondef('public.on_deck_source_version(uuid,text)'::regprocedure))>0
- then 'BROKEN: the fingerprint is scanning a multi-million-row fact table again'
- when position('vers->>p.kind' in pg_get_functiondef('public.on_deck_review_state()'::regprocedure))=0
- then 'BROKEN: the fingerprint is resolved once per draft again'
- when not exists(select 1 from pg_indexes where schemaname='public' and tablename='sync_jobs' and indexname='sync_jobs_company_type_status_finished')
- then 'BROKEN: the sync_jobs lookup index is gone'
- when has_function_privilege('authenticated','public.on_deck_source_version(uuid,text)','execute')
- or has_function_privilege('anon','public.on_deck_source_version(uuid,text)','execute')
- then 'CRITICAL: on_deck_source_version is callable from the browser'
- else 'ok' end as status;
-
--- On Deck action loop (read-only).
-select 'On Deck action loop' as check_name, case when
- exists(select 1 from information_schema.columns where table_schema='public' and table_name='on_deck_proposals' and column_name='context_work')
- and to_regprocedure('public.on_deck_context(uuid,integer,text,uuid,uuid,text)') is not null
- and to_regprocedure('public.on_deck_review_state()') is not null
- then 'ok' else 'MISSING' end as status;
 
 -- Posted-period reclass (20261013180000, 20261014020000): the record is client-read-only, the
 -- staging RPC is not anon-callable, and the adjustment/reopen guards are attached.
@@ -8388,10 +8308,6 @@ select 'Bookkeeping mode' as check_name,
    then 'BROKEN — nobody can save the bookkeeping mode'
   when has_function_privilege('anon', 'public.set_bookkeeping_mode(text,date,uuid)', 'execute')
    then 'BROKEN — set_bookkeeping_mode is callable without signing in'
-  -- An item nobody can act on does not belong in the queue: approving an
-  -- unapproved period is refused in reporting-only, so On Deck must not ask.
-  when pg_get_functiondef(to_regprocedure('public.on_deck_coding_items()')) not like '%bookkeeping_mode%'
-   then 'BROKEN — On Deck still asks a reporting-only company to approve coding'
   -- Both sides of the handover race must take the same company lock, or an
   -- approval in flight commits after the count found none.
   when to_regprocedure('public.bookkeeping_mode_lock(uuid)') is null
@@ -8401,7 +8317,7 @@ select 'Bookkeeping mode' as check_name,
   else 'ok' end as status;
 
 -- When SILO starts posting an account (20261015020000): the cut-over column,
--- the approval guard, the ledger gate, the On Deck filter, and a paged resync
+-- the approval guard, the ledger gate, and a paged resync
 -- that only finance can call.
 select 'Card posting cut-over' as check_name,
  case when not exists (select 1 from information_schema.columns where table_schema = 'public'
@@ -8424,8 +8340,6 @@ select 'Card posting cut-over' as check_name,
   when to_regprocedure('public.silo_posting_start_for_source(public.card_sources)') is not null
    and pg_get_functiondef(to_regprocedure('public.silo_ledger_start(public.card_sources)')) not like '%silo_posting_start_for_source%'
    then 'BROKEN — silo_ledger_start no longer asks silo_posting_start_for_source, so the ledger and the approval guard can disagree'
-  when pg_get_functiondef(to_regprocedure('public.on_deck_coding_items()')) not like '%source_posting_start_on%'
-   then 'BROKEN — On Deck still lists periods SILO is not to post'
   when not exists (select 1 from information_schema.columns where table_schema = 'public'
                      and table_name = 'card_import_batches_v' and column_name = 'source_posting_start_on')
    then 'MISSING — card_import_batches_v.source_posting_start_on, which Transactions reads to say a period was handled outside SILO'
@@ -8443,7 +8357,7 @@ select 'Card posting cut-over' as check_name,
   -- A month SILO is not to post must not be sendable even when it is already
   -- approved: the posting claim is the one step every send passes.
   when pg_get_functiondef(to_regprocedure('public.card_import_batch_preview(uuid)')) not like '%card_posting_start_refusal%'
-   then 'BROKEN — On Deck still offers to send a month SILO is not to post'
+   then 'BROKEN — the entry preview still offers to send a month SILO is not to post'
   when has_function_privilege('anon', 'public.card_posting_start_refusal(uuid,uuid,date,date,date)', 'execute')
     or has_function_privilege('authenticated', 'public.card_posting_start_refusal(uuid,uuid,date,date,date)', 'execute')
    then 'CRITICAL: a client can call the cut-over judgement directly'
@@ -9072,10 +8986,6 @@ select 'Work-queue reports' as check_name,
                         'c7000000-0000-4000-a000-000000000003')
              and source = 'system' and company_entity_id is null and archived_at is null) <> 3
       then 'MISSING — a work-queue report is absent or archived. Run 20261030060000_work_queue_reports.sql'
-    when not exists (select 1 from public.silo_chat_saved_reports
-                      where id = 'c7000000-0000-4000-a000-000000000001'
-                        and queries_run[1] like '%public.on_deck_proposals%')
-      then 'MISSING — Open work does not list On Deck drafts. Run 20261030080000_open_work_on_deck.sql'
     -- Never point a global report at a matview: no RLS there.
     when exists (select 1 from public.silo_chat_saved_reports r, unnest(r.queries_run) q
                   where r.id in ('c7000000-0000-4000-a000-000000000001',
@@ -12178,7 +12088,7 @@ select 'Notification bell' as check_name,
    then 'STALE — re-run 20261201230000_notification_bell.sql: the product default routes are gone, so no department sees anything'
   when position('''America/Los_Angeles''' in coalesce(pg_get_viewdef('public.silo_notifications_v'::regclass), '')) > 0
    then 'CRITICAL: the notification feed hardcodes a timezone'
-  -- The four writers are SECURITY DEFINER trigger functions, and Supabase's
+  -- The three writers are SECURITY DEFINER trigger functions, and Supabase's
   -- default privileges grant EXECUTE on a new public function to anon and
   -- authenticated unless it is revoked. 20261201230000 shipped without the
   -- revoke and turned the definer-reachability check red the same evening;
@@ -12188,7 +12098,7 @@ select 'Notification bell' as check_name,
           from pg_proc p join pg_namespace n on n.oid = p.pronamespace
          where n.nspname = 'public'
            and p.proname in ('tg_notify_payment_request','tg_notify_launch_task',
-                             'tg_notify_comp_request','tg_notify_on_deck'))
+                             'tg_notify_comp_request'))
    then 'STALE — run 20261202003000_notification_bell_trigger_grants.sql: a bell trigger function is still EXECUTE-able by a browser role'
   else 'ok' end as status;
 -- End notification bell checks.

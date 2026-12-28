@@ -14,7 +14,7 @@
        if the entry is not the one just previewed;
      - it is sent by quickbooks-post-journal with expected_approval_hash, which
        claims before it calls Intuit and so cannot post twice.
-   Those are the calls On Deck and Transactions already make, one entry at a
+   Those are the calls Transactions already makes, one entry at a
    time. This runs them in a row and reports each outcome.
 
    Three rules that are easy to get wrong, each from docs/ops:
@@ -222,7 +222,7 @@
       percent: total ? Math.floor((synced / total) * 100) : null, allGreen: total > 0 && synced === total };
   }
 
-  /* What a posting response means. Mirrors SiloOnDeckCoding.postOutcome. */
+  /* What a posting response means. */
   function postOutcome(status, body) {
     const b = body || {};
     if (status >= 200 && status < 300 && (b.ok || b.recovered)) return { kind: 'posted' };

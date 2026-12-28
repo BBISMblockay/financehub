@@ -28,7 +28,6 @@ export const JOBS = Object.freeze({
   report_email_sync: 'report-email-sync.yml',
   affiliate_code_schedules: 'affiliate-code-schedules.yml',
   affiliate_commissions: 'affiliate-commissions.yml',
-  on_deck_prepare: 'on-deck-prepare.yml',
   card_coding_prepare: 'card-coding-prepare.yml',
   quickbooks_ledger_mirror: 'quickbooks-ledger-mirror.yml',
   billing_usage_post: 'billing-usage-post.yml',

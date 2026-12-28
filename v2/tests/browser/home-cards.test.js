@@ -90,8 +90,8 @@ async function readHome(page) {
       !home.home.includes('/v2/silo-attribution.html'), JSON.stringify(home.home));
     r.ok('Home does not link to itself', !home.home.includes('/v2/finance.html'));
     const insights = home.cards.find((c) => c.title === 'Insights');
-    r.ok('On Deck leads Insights for a finance/exec founder',
-      !!insights && insights.links[0] === '/v2/on-deck.html', JSON.stringify(insights));
+    r.ok('the retired On Deck page is offered nowhere on Home',
+      !!insights && !home.home.includes('/v2/on-deck.html'), JSON.stringify(insights));
     // 2026-11-13: Product & inventory collapsed to one row, with the
     // workbench, Products and Product Studio as tabs of it -- so Home, which
     // mirrors the sidebar exactly, carries the row and not the tabs. Since
@@ -116,8 +116,6 @@ async function readHome(page) {
       !home.home.includes('/v2/settings-company.html'), JSON.stringify(home.home));
     r.ok('nor finance-only Request Manager',
       !home.home.includes('/v2/request_manager.html'), JSON.stringify(home.home));
-    r.ok('nor On Deck, which follows the finance gate',
-      !home.home.includes('/v2/on-deck.html'), JSON.stringify(home.home));
     // Product Studio is a tab of the Inventory suite now, and a member still
     // reaches it: the row is offered, and the tab strip on that page carries
     // the tab (writes are refused server-side either way).
@@ -140,8 +138,8 @@ async function readHome(page) {
       !home.home.includes('/v2/baseballismwholesale.html'), JSON.stringify(home.home));
     r.ok('the sales reports card is still there',
       home.home.includes('/v2/bi-sales-overview.html'), JSON.stringify(home.home));
-    r.ok('Baseballism\'s sidebar has no On Deck or Product Studio for now',
-      !home.sidebar.includes('/v2/on-deck.html') && !home.sidebar.includes('/v3/product-workflow.html'),
+    r.ok('Baseballism\'s sidebar has no Product Studio for now',
+      !home.sidebar.includes('/v3/product-workflow.html'),
       JSON.stringify(home.sidebar));
     r.ok('and the cards are the static ones, not the sidebar mirror',
       !(await page.evaluate(() => !!document.querySelector('[data-home-section]'))));

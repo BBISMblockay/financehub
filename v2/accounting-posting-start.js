@@ -57,7 +57,7 @@
         + (current ? ` It is currently ${longDate(current)}.` : '');
     }
     return `SILO will post ${name} from ${longDate(next)} onward.\n\n`
-      + 'Periods ending before that date can no longer be approved or posted, and they leave On Deck. '
+      + 'Periods ending before that date can no longer be approved or posted. '
       + 'Whatever SILO’s ledger already recorded for them is reversed, so the roll-forward stops counting it as SILO’s. '
       + 'Nothing is sent to or changed in QuickBooks, and nothing is deleted — each ledger entry is reversed, not removed.';
   }

@@ -248,13 +248,19 @@ test('one clock: every job maps to a real workflow, defined in the migration, wi
   // promise, 20261205130000 the nine nightly ones. Every job in the allowlist
   // must be scheduled by one of them, and nothing either one schedules may be
   // outside the allowlist.
-  const migration = (await Promise.all([
+  const scheduled = (await Promise.all([
     readFile('supabase/migrations/20261205021000_silo_cron_jobs.sql', 'utf8'),
     readFile('supabase/migrations/20261205130000_silo_cron_ten_daily.sql', 'utf8'),
   ])).join('\n');
+  // On Deck's job was scheduled there and taken off the clock by 20261228190000.
+  const retirement = await readFile('supabase/migrations/20261228190000_retire_on_deck.sql', 'utf8');
+  assert.match(retirement, /delete from public\.silo_cron_jobs where job_key = 'silo_on_deck_prepare'/);
+  const migration = scheduled.replaceAll(`'{"job":"on_deck_prepare"}'::jsonb`, '');
+  assert.notEqual(migration, scheduled);
   const present = new Set(await readdir('.github/workflows'));
   const keys = Object.keys(JOBS);
-  assert.ok(keys.length >= 18, 'nine jobs in phase 1 and nine in phase 2');
+  assert.ok(keys.length >= 17, 'nine jobs in phase 1 and nine in phase 2, less On Deck');
+  assert.ok(!keys.includes('on_deck_prepare'), 'the retired job cannot be started');
   // The three left on GitHub's clock on purpose. shopify-sync and
   // ad-platforms-sync: their runs are long, they were measured arriving on
   // time, and a dropped run of either loses data nothing can recover.

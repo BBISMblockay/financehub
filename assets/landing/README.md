@@ -29,7 +29,7 @@ evidence cards), not a screenshot — the product chat is too dense at poster si
 
 Marketing and returns captures sit in a **slideshow** on the board (arrows, dots,
 optional auto-advance). A **More Silo workflows** strip tags Marketing, Finance,
-and Purchasing (accounting + AI, On Deck, PO / Product Studio).
+and Purchasing (accounting + AI, card coding, PO / Product Studio).
 
 Shipped from dark-mode Silo captures. Gradient frames mark live product UI.
 

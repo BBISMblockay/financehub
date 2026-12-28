@@ -1,15 +1,15 @@
 // When SILO starts posting an account (20261015020000_card_posting_start.sql),
-// executed against the real finance, ledger and On Deck migrations.
+// executed against the real finance, ledger and card approval migrations.
 //
 // The case: Baseballism's card accounts came under SILO in August 2026, but the
 // Plaid bank feed only in September, and its July and August periods were coded
 // inside QuickBooks directly off a three-month backload. Nothing in SILO could
-// say so, so On Deck listed both as work, Approve would have accepted them --
+// say so, so Approve would have accepted them --
 // leaving each one click from duplicating the manual entries -- and SILO's own
 // ledger had already recorded August.
 //
 // What is proven:
-//   1. NULL posting_start_on changes nothing: approval, the ledger and On Deck
+//   1. NULL posting_start_on changes nothing: approval, and the ledger
 //      behave exactly as before for every account without a date.
 //   2. A period ending before the date cannot be approved, whoever approves it
 //      and by whatever path, and the refusal names the account and the date.
@@ -21,12 +21,10 @@
 //      earlier is REVERSED, never deleted, in pages, with the remaining count
 //      returned so a browser can finish inside its 8s statement timeout.
 //   5. The resync is finance-only and company-isolated, and is idempotent.
-//   6. On Deck drops those periods from the queue but leaves approved and
-//      posted history alone.
 //
 // Mutation hooks -- each must make this suite FAIL:
 //   CARD_POSTING_START_MUTATION=no-approve-guard|guard-refuses-undated|no-ledger-gate
-//     |guard-ignores-contents|no-on-deck-filter|resync-deletes|resync-reverses-only
+//     |guard-ignores-contents|resync-deletes|resync-reverses-only
 //     |resync-ungated|resync-crosses-companies|no-view-column
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
@@ -45,8 +43,6 @@ const MUTATIONS = {
   // The ledger ignores the date: August stays recorded and new rows keep landing.
   'no-ledger-gate': ['  select greatest(st.accounting_start_date,\n                  coalesce(p_source.authoritative_from, st.accounting_start_date),\n                  coalesce(p_source.posting_start_on, st.accounting_start_date))',
     '  select greatest(st.accounting_start_date,\n                  coalesce(p_source.authoritative_from, st.accounting_start_date))'],
-  // On Deck keeps asking for the months that were handled elsewhere.
-  'no-on-deck-filter': ["      and (b.source_posting_start_on is null\n           or b.status in ('approved', 'posted')\n           or coalesce(b.period_end, b.entry_date, b.period_start) is null\n           or coalesce(b.period_end, b.entry_date, b.period_start) >= b.source_posting_start_on)", ''],
   // Delete the entries instead of reversing them: the ledger stops being append-only.
   'resync-deletes': ['    perform public.silo_ledger_sync_card_transaction(v_id);',
     "    delete from public.ledger_lines where entry_id in (select id from public.ledger_entries where source='card_transaction' and source_id=v_id);\n    delete from public.ledger_entries where source='card_transaction' and source_id=v_id;"],
@@ -65,7 +61,7 @@ const MUTATIONS = {
   'resync-counts-held': ['    and public.silo_ledger_blocker(t.id) is null\n', ''],
   // A pre-cut-over month that is already approved can be sent: the claim is not judged.
   'no-claim-guard': ["  if new.source <> 'card_import' or new.status <> 'submitting' then return new; end if;\n  select * into v_batch from public.card_import_batches where id = new.source_ref::uuid;", "  return new;\n  select * into v_batch from public.card_import_batches where id = new.source_ref::uuid;"],
-  // On Deck keeps offering to send it.
+  // The entry preview keeps offering to send it.
   'preview-still-posts': ["coalesce(v_source.posting_enabled, false) and v_cutover is null);", "coalesce(v_source.posting_enabled, false));"],
   // Ignore the window: every row is judged again.
   'window-ignored': ['    and (p_before is null or t.txn_date < p_before)\n', ''],
@@ -87,10 +83,10 @@ const dependencies = [
   '20260923120000_card_coding_suggestions.sql', '20260923130000_card_coding_background_preparation.sql',
   '20260923140000_card_coding_evidence_and_rules.sql',
 ];
-// The On Deck queue, the ledger and the approval gate, in the order production
+// The reviewed approval, the ledger and the approval gate, in the order production
 // applied them. The queue's own migration needs the preview table, which lives
 // in a feature this suite does not otherwise touch, so it gets the same minimal
-// stand-in on-deck-coding-database.test.mjs uses.
+// stand-in card-reviewed-approval-database.test.mjs uses.
 const afterwards = [
   '20261004120000_on_deck_coding_review.sql',
   '20261005120000_silo_daily_ledger.sql', '20261007180000_card_import_entity_kind_on_approve.sql',
@@ -132,7 +128,6 @@ const live = (txn) => q(`select e.* from ledger_entries e where e.source='card_t
                          and not exists (select 1 from ledger_entries r where r.reverses_entry_id = e.id)`, [txn]);
 const allEntries = (txn) => q("select kind from ledger_entries where source='card_transaction' and source_id=$1 order by recorded_at, kind", [txn]);
 const approve = (batch, user = finance) => as(user, () => q('select approve_card_import_batch($1)', [batch]));
-const onDeck = (user = finance) => as(user, () => q('select batch_id, stage from on_deck_coding_items()'));
 
 try {
   await db.exec(await readFile(new URL('./finance-db/bootstrap.sql', import.meta.url), 'utf8'));
@@ -202,8 +197,6 @@ try {
     assert.deepEqual((await q('select posting_start_on from card_sources order by display_name')).map((r) => r.posting_start_on), [null, null, null]);
     assert.equal((await live(augustTxn)).length, 1, 'August was recorded before the cut-over existed, and still is');
     assert.equal((await live(julyTxn)).length, 0, 'July is before the company books start: never recorded');
-    const stages = await onDeck();
-    assert.ok(stages.some((r) => r.batch_id === august), 'On Deck still lists August');
   });
 
   await test('with no date, an old period still approves exactly as before', async () => {
@@ -380,24 +373,6 @@ try {
       /denied|Finance access/i, 'anon');
   });
 
-  await test('On Deck stops asking for those periods, and keeps the history it should', async () => {
-    const rows = await onDeck();
-    const ids = rows.map((r) => r.batch_id);
-    assert.ok(!ids.includes(august), 'August was handled outside SILO: it is not work');
-    assert.ok(!ids.includes(july), 'nor is July');
-    assert.ok(ids.includes(september), 'September is SILO\'s, and it is approved');
-    assert.equal(rows.find((r) => r.batch_id === september).stage, 'approved');
-  });
-
-  await test('an approved or posted period before the date is still shown: history is not rewritten', async () => {
-    const old = await newBatch(bank, { start: '2026-06-01', end: '2026-06-30', status: 'draft' });
-    await newTxn(old, 10, { date: '2026-06-10' });
-    await q("update card_sources set posting_start_on=null where id=$1", [bank]);
-    await approve(old);
-    await q("update card_sources set posting_start_on='2026-09-01' where id=$1", [bank]);
-    assert.ok((await onDeck()).some((r) => r.batch_id === old), 'an approved period stays readable as a receipt');
-  });
-
   await test('the batch view carries the date, so the browser reads it per period', async () => {
     const row = await one('select source_posting_start_on from card_import_batches_v where id=$1', [august]);
     assert.equal(row.source_posting_start_on.toISOString().slice(0, 10), '2026-09-01');
@@ -510,7 +485,7 @@ try {
     await refused(() => claim(jun, hash), /before SILO started posting/i, 'the void reopens the way out, not the way to send it again');
   });
 
-  await test('On Deck offers no send for such a month: blocker set, not ready, cannot post', async () => {
+  await test('the entry preview offers no send for such a month: blocker set, not ready, cannot post', async () => {
     const pre = (await as(finance, () => q('select card_import_batch_preview($1) p', [approvedEarly])))[0].p;
     assert.equal(pre.can_post, false, 'the Send button must not appear');
     assert.equal(pre.ready, false);
@@ -550,7 +525,7 @@ try {
     assert.equal(row.status, 'ok', `verify says: ${row.status}`);
   });
 
-  console.log(`PASS card posting start: ${passed} checks -- approval refused before the cut-over by any path, the ledger reversed in pages rather than deleted, On Deck quiet, history intact`);
+  console.log(`PASS card posting start: ${passed} checks -- approval refused before the cut-over by any path, the ledger reversed in pages rather than deleted, history intact`);
 } finally {
   await db.close();
 }

@@ -49,12 +49,12 @@ const feed = [
     url: '/v2/comp-requests.html?request=c1', severity: 'info', created_at: ago(120), is_read: false, is_mine: true },
   { id: 'n2', kind: 'payment_request.assigned', title: 'Air Tiger Express · $10,309.80 was assigned to you',
     url: '/v2/request_manager.html?request=p1', severity: 'info', created_at: ago(240), is_read: false, is_mine: true },
-  { id: 'n3', kind: 'on_deck.ready', title: 'On Deck draft ready to review: Restock',
-    url: '/v2/on-deck.html?proposal=o1', severity: 'info', created_at: ago(1500), is_read: false, is_mine: true },
+  { id: 'n3', kind: 'report_tieout.failed', title: 'A report no longer ties out: Sales',
+    url: '/v2/reports.html?report=o1', severity: 'info', created_at: ago(1500), is_read: false, is_mine: true },
   { id: 'n4', kind: 'payment_request.new', title: 'MTAR LLC · $1,879.43 needs review',
     url: '/v2/request_manager.html?request=p2', severity: 'info', created_at: ago(90), is_read: false, is_mine: false },
-  { id: 'n5', kind: 'on_deck.failed', title: 'On Deck draft could not be prepared: Ads',
-    url: '/v2/on-deck.html?proposal=o2', severity: 'warn', created_at: ago(300), is_read: true, is_mine: false },
+  { id: 'n5', kind: 'report_tieout.failed', title: 'A report no longer ties out: Ads',
+    url: '/v2/reports.html?report=o2', severity: 'warn', created_at: ago(300), is_read: true, is_mine: false },
 ];
 
 // Fixtures reach the page as SOURCE TEXT, so these must be closure-free.

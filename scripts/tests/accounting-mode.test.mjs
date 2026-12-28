@@ -79,7 +79,6 @@ test('choosing SILO says what the date does, and what it does not override', () 
   const dated = M.confirmText('silo', '2026-09-01');
   assert.match(dated, /from September 1, 2026/);
   assert.match(dated, /cannot be approved or posted/);
-  assert.match(dated, /leave On Deck/);
   assert.match(dated, /own date still wins/, 'an account that came onboard later keeps its own date');
   assert.match(M.confirmText('silo', ''), /every period/);
   assert.match(M.confirmText('silo', ''), /Nothing is sent by saving this/,

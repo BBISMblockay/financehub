@@ -80,7 +80,7 @@
     }
     return (takeover
       ? `SILO will keep the books from ${longDate(takeover)} onward.\n\n`
-        + 'Periods ending before that date cannot be approved or posted, and they leave On Deck. '
+        + 'Periods ending before that date cannot be approved or posted. '
         + 'An account’s own date still wins, earlier or later.\n\n'
       : 'SILO will keep the books for every period it has.\n\n')
       + 'SILO codes your bank and card activity and posts it to QuickBooks. Nothing is sent by saving this.';

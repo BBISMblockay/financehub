@@ -14,7 +14,7 @@ Per-table rules for what the syncs write: `docs/agents/database.md`.
   group can silently drop a scheduled run -- which is why `shopify-sync.yml`, `meta-creative-backfill.yml`
   and `search-console-backfill.yml` refuse one: there a dropped run loses data nothing can recover.
   Take a group only where a dropped run costs nothing AND concurrent runs cost something, and say which
-  in the workflow header: `plaid-sync.yml`, `on-deck-prepare.yml` and `seo-serp-sync.yml` (whose extra
+  in the workflow header: `plaid-sync.yml` and `seo-serp-sync.yml` (whose extra
   slots are redundant catch-ups by construction, while two overlapping runs would pay DataForSEO twice).
 - **Never schedule the Shopify sync before 08:00 UTC** (still the previous Pacific day).
 - **A Shopify token refresh is signed by the app that ISSUED it.** `connection.oauth_app` picks the pair
