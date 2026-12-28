@@ -363,7 +363,7 @@ jobs:
         if: matrix.shard == 0
         run: |
           set -u
-          for m in noembed nobutton reload loadingtext opencut noresolve unsized anyid storyok; do
+          for m in noembed nobutton reload loadingtext opencut noresolve openlate waitall unsized anyid storyok; do
             POST_EMBED_MUTATION="$m" timeout -k 10 150 node v2/tests/browser/affiliate-post-embeds.test.js >"/tmp/embed-$m.log" 2>&1 && code=0 || code=$?
             # 1 is the suite failing on its assertion. 0 is an untested guard,
             # 3 a stale pattern, and anything else a run that never finished.

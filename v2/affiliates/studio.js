@@ -4924,15 +4924,30 @@ async function ensurePostEmbeds() {
   const want = [...new Set((S.d?.content || []).filter((x) => x.kind === 'link' && postEmbed(x.link_url)?.resolve).map((x) => x.link_url))].filter((l) => !S.embedIds.has(l));
   if (!want.length) return;
   want.forEach((l) => S.embedIds.set(l, null));
-  let found = 0;
+  // Each post is drawn as its own answer lands: one that stalls holds up no
+  // other. Answers that land together share a redraw.
+  let due = 0;
+  const show = () => {
+    due = 0;
+    if (S.tab === 'share' && S.shareTab === 'content') render();
+    showOpenEmbed();
+  };
   await Promise.all(want.map(async (l) => {
     try {
-      const r = await fetch(`https://www.tiktok.com/oembed?url=${encodeURIComponent(l)}`, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+      const r = await fetch(`https://www.tiktok.com/oembed?url=${encodeURIComponent(l)}`, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(10000) });
       const id = r.ok ? (await r.json())?.embed_product_id : null;
-      if (tiktokEmbed(id)) { S.embedIds.set(l, String(id)); found += 1; }
+      if (tiktokEmbed(id)) { S.embedIds.set(l, String(id)); due ||= setTimeout(show, 50); }
     } catch { /* no picture: the row still shows */ }
   }));
-  if (found && S.tab === 'share' && S.shareTab === 'content') render();
+}
+const openEmbed = (x, em) => `<div class="af-copen-media af-copen-media--${em.platform.toLowerCase()}">${embedFrame(x, em.open, `${em.platform} post`, 'allow="fullscreen; encrypted-media" allowfullscreen')}</div>`;
+// A post opened before its id was known gets its player added above what is
+// already there: redrawing the dialog would lose a price being typed.
+function showOpenEmbed() {
+  const body = $('afDialogBody');
+  const x = S.contentOpen && S.dlgKey?.startsWith(`post:${S.contentOpen}:`) ? (S.d?.content || []).find((y) => y.id === S.contentOpen) : null;
+  const em = x?.kind === 'link' && !x.thumbnail_url ? linkEmbed(x) : null;
+  if (em?.open && !body.querySelector('.af-copen-media')) body.insertAdjacentHTML('afterbegin', openEmbed(x, em));
 }
 // What one post is, for the tile: the file, the platform's own thumbnail for
 // a YouTube link, the platform's embed, else the platform's name.
@@ -5086,7 +5101,7 @@ function contentOpenBody(x) {
   const em = x.kind === 'link' ? linkEmbed(x) : null;
   const big = x.kind === 'link'
     ? `${x.thumbnail_url ? `<div class="af-copen-media">${postMedia(x, true)}</div>`
-      : em?.open ? `<div class="af-copen-media af-copen-media--${em.platform.toLowerCase()}">${embedFrame(x, em.open, `${em.platform} post`, 'allow="fullscreen; encrypted-media" allowfullscreen')}</div>`
+      : em?.open ? openEmbed(x, em)
         : em?.story ? '<p class="af-muted">Instagram removes a story after a day, so there may be nothing left to see. Ask them to upload the photo or video.</p>' : ''}<p>${ext(x.link_url, x.link_url)}</p>`
     : u
       ? `<div class="af-copen-media">${video

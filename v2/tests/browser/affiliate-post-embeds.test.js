@@ -20,6 +20,8 @@ const MUTATIONS = {
   loadingtext: ['/affiliates/studio.js', "  if (!S.share || S.share.programId !== p.id) {\n    $('shareBody')", "  $('shareBody').innerHTML = '';\n  if (!S.share || S.share.programId !== p.id) {\n    $('shareBody')"],
   opencut: ['/affiliates/index.html', '.af-copen-media:has(> iframe) { flex: none; }', ''],
   noresolve: ['/affiliates/studio.js', 'ensureContentStats(); ensurePostEmbeds();', 'ensureContentStats();'],
+  openlate: ['/affiliates/studio.js', '    showOpenEmbed();\n', ''],
+  waitall: ['/affiliates/studio.js', 'due ||= setTimeout(show, 50); }\n    } catch { /* no picture: the row still shows */ }\n  }));', 'due = 1; }\n    } catch { /* no picture: the row still shows */ }\n  }));\n  show();'],
   unsized: ['/affiliates/index.html', 'transform: scale(tan(atan2(100cqw, 320px))) translateY(var(--embed-top));', ''],
   anyid: ['/affiliates/studio-core.js', 'const TT_ID = /^\\d{5,25}$/;', 'const TT_ID = /./;'],
   storyok: ['/affiliates/portal.html', "if (/^https:\\/\\/(www\\.|m\\.)?instagram\\.com\\/stories\\/(?!highlights\\/)/i.test(link))", 'if (false)'],
@@ -132,6 +134,33 @@ const ready = () => { const el = document.getElementById('homeBody'); return !!e
     if (LIVE) { await p.waitForTimeout(6000); await p.screenshot({ path: `${LIVE}/list.png` }); }
     R.eq(errors, [], 'no page error');
     await p.close();
+
+    // Lookups that take their time: one held, one answering after its post was
+    // opened and a price was being typed.
+    if (!LIVE) {
+      const gate = {};
+      await suite.context.route('https://www.tiktok.com/oembed**', async (r) => {
+        const k = /SLOWSLOW/.test(r.request().url()) ? 'slow' : 'held';
+        await new Promise((ok) => { gate[k] = ok; });
+        return r.fulfill({ contentType: 'application/json', headers: { 'access-control-allow-origin': '*' }, body: JSON.stringify({ embed_product_id: '7596064668641266957' }) }).catch(() => {});
+      });
+      const q = await suite.open('/v2/affiliates/index.html', { ...tables, affiliate_content_submissions: [
+        link('slow', 'https://www.tiktok.com/t/SLOWSLOW1/', '27'), link('held', 'https://www.tiktok.com/t/HELDHELD1/', '26')] }, { ready, rpc });
+      await q.evaluate(() => document.getElementById('afDialog')?.close());
+      await q.click('#tabs [data-tab="share"]');
+      await q.click('#shareBody [data-act="share-tab"][data-k="content"]');
+      await q.click('#shareBody [data-act="content-open"][data-id="slow"]');
+      await q.fill('#afDialogBody #offerAmt', '275');
+      for (let i = 0; i < 40 && !(gate.slow && gate.held); i += 1) await q.waitForTimeout(50);
+      R.ok('nothing is drawn before TikTok answers', !!gate.slow && !!gate.held && !(await q.$('iframe[data-embed]')));
+      gate.slow();
+      const got = await q.waitForSelector('#shareBody iframe[data-embed="slow"]', { state: 'attached', timeout: 3000 }).catch(() => null);
+      R.ok('a post is drawn while another lookup is still out', !!got && !(await q.$('iframe[data-embed="held"]')));
+      R.eq(await q.$$eval('#afDialogBody iframe', (n) => n.length), 1, 'a post opened before the answer gets its player');
+      R.eq(await q.$eval('#afDialogBody #offerAmt', (n) => n.value), '275', 'and the price being typed is kept');
+      gate.held();
+      await q.close();
+    }
 
     // The affiliate's side: a story link is turned back with what to do.
     const asked = [];
