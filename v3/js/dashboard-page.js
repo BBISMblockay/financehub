@@ -574,6 +574,7 @@
       onPointClick,
       onDrawn: (id) => { if (builder) builder.tileDrawn(id); },
       onTable: host && host.onTable,
+      look: host && host.look,
     });
 
     filterBar = window.SiloFilterBar.create({

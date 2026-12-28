@@ -15,6 +15,7 @@ import { approvable, approveArgs } from './beacon-payment-approve.mjs';
 import { saveReviewedArrival } from './beacon-po-arrival.js';
 import { takesRecord } from './beacon-work-review.mjs?v=facts';
 import { findReplies } from './board-replies.mjs';
+import { billFile, billFacts } from './bill-paper.mjs';
 
 const MOST = 200;      // rows of one tile looked up
 const BATCH = 100;     // keys one query is handed
@@ -170,8 +171,8 @@ export function createWork(o) {
 
   function close(back) {
     if (!open) return;
-    const { widget, type, key, tr, node } = open;
-    open = null;
+    const { widget, type, key, tr, node, paper } = open;
+    open = null; here(); if (paper) paper.dispose();
     if (tr) tr.remove();
     node.remove();
     const b = [...(bodyOf(widget)?.querySelectorAll('.tc-row-open') || [])].find((x) => x.dataset.recordType === type && x.dataset.recordKey === key);
@@ -262,7 +263,14 @@ export function createWork(o) {
     const press = (label, primary, fn) => { const b = make('button', 'bcn-btn' + (primary ? ' bcn-btn--primary' : ' bcn-btn--ghost'), label); b.type = 'button'; b.addEventListener('click', fn); return b; };
     const keep = (list) => { try { localStorage.setItem(asideKey, JSON.stringify(list.slice(-200))); } catch { /* private window */ } paint(); };
     const line = (n, ...acts) => { const li = make('li'), words = make('div', 'tc-onyou-words'), box = make('div', 'tc-onyou-acts');
-      words.append(make('b', '', n.headline)); if (n.detail) words.append(make('span', '', n.detail)); box.append(...acts); li.append(words); if (acts.length) li.append(box); return li; };
+      // The amount its own words carry, set where amounts line up.
+      const parts = text(n.detail).split(' · '), at = parts.findIndex((p) => /^-?\$[\d,]+(\.\d\d)?$/.test(p)), sum = at >= 0 ? parts.splice(at, 1)[0] : '';
+      words.append(make('b', '', n.headline)); if (parts.join('')) words.append(make('span', '', parts.join(' · '))); box.append(...acts);
+      const col = ((o.types()[n.at.type] || {}).date_columns || []).find((c) => n.at.row && c in n.at.row);
+      const day = col && window.SiloCanvasPictures && window.SiloCanvasPictures.square(text(n.at.row[col]).slice(0, 10), today);
+      if (day) li.append(day);
+      li.append(words); if (sum) li.append(make('span', 'tc-onyou-sum', sum)); if (acts.length) li.append(box);
+      li.dataset.key = n.at.type + '|' + n.at.key; return li; };
     const group = (title, name, lines, count) => { const ul = make('ul', 'tc-onyou-list'); ul.dataset.group = name; ul.append(...lines);
       const h = make('h2', 'tc-onyou-title', title); if (name !== 'done') h.append(make('span', 'bcn-num', String(count))); return [h, ul]; };
     strip.replaceChildren();
@@ -283,6 +291,15 @@ export function createWork(o) {
     if (hid) { const b = press('Show ' + hid + ' set aside', false, () => { const gone = needs.map((n) => n.at.key + '|' + n.headline); keep(aside().filter((k) => !gone.includes(k))); }); b.classList.add('tc-onyou-more'); strip.append(b); }
     const before = o.root.querySelector('#canvas') || o.root.firstElementChild;
     if (before && before !== strip && strip.nextElementSibling !== before) before.before(strip);
+    here();
+  }
+  /** The line whose record is open below says so. */
+  function here() {
+    let said = false;
+    for (const li of strip.querySelectorAll('[data-group="needs"] > li')) {
+      const b = li.querySelector('.bcn-btn--primary'), on = !said && !!open && open.widget !== null && li.dataset.key === open.type + '|' + open.key;
+      b.dataset.says ||= b.textContent; b.textContent = on ? 'Reviewing below' : b.dataset.says; said ||= on;
+    }
   }
   /** Open a record in its row, on one of its reviews. */
   function openOn(at, action, person, hint) {
@@ -296,7 +313,7 @@ export function createWork(o) {
     close(same);
     if (same) return;
     const node = document.createElement('div'); node.className = 'tc-row-detail';
-    open = { widget, type, key, node, row, action, hint };
+    open = { widget, type, key, node, row, action, hint }; here();
     node.addEventListener('keydown', (e) => { if (e.key === 'Escape') { e.stopPropagation(); close(true); } });
     place(bodyOf(widget));
     void show(open).then(() => node.scrollIntoView({ block: 'nearest' }));
@@ -327,7 +344,7 @@ export function createWork(o) {
   }
   const target = async (at) => {
     const T = o.types()[at.type] || {};
-    return { bill: at.type === 'bill' ? await one('payment_requests', 'id,invoice_number,vendor_name,amount_due,due_date,workflow_status,completed,assigned_to', 'id', at.key) : null,
+    return { bill: at.type === 'bill' ? await one('payment_requests', 'id,invoice_number,vendor_name,amount_due,due_date,workflow_status,completed,assigned_to,internal_po_number,file_name,file_path,file_url', 'id', at.key) : null,
       po: T.target_table === 'po_headers' ? await one('po_headers', '*', 'po_name', at.key) : null };
   };
   const own = (ctx, bill, po) => ({
@@ -364,6 +381,7 @@ export function createWork(o) {
     if (moved.length) { const p = document.createElement('p'); p.className = 'tc-row-moved'; p.textContent = 'Changed since this board was read: ' + moved.join(' · '); acts.before(p); }
     if (who) { const p = document.createElement('p'); p.className = 'tc-row-with'; p.textContent = 'With ' + (who.id === o.userId ? 'you' : who.name); acts.before(p); }
     void openTasks(at, bill, acts);
+    if (bill) lay(at, bill, acts, work);
     const OFFER = own(ctx, bill, po);
     const mine = type.row_actions || [];
     // A step or an email is prepared and approved on SILO's own card, which
@@ -385,7 +403,7 @@ export function createWork(o) {
     menu(false);
     acts.after(rest);
     if (at.stepsNode) acts.append(at.stepsNode);
-    const go = (c) => { pressed = true; menu(false); work.replaceChildren(); void c.run(); };
+    const go = (c) => { pressed = true; menu(false); if (work.contains(flip)) acts.append(flip); work.replaceChildren(); void c.run(); };
     const press = (c, cls) => {
       const b = document.createElement('button'); b.type = 'button'; b.className = 'bcn-btn ' + cls; b.textContent = c.label;
       b.addEventListener('click', () => go(c));
@@ -416,6 +434,21 @@ export function createWork(o) {
     if (closed || open !== at || !acts.isConnected) return;
     put(moreFor(at.type).sort((a, b) => a.label.localeCompare(b.label))
       .map((c) => ({ action: c.capability, label: c.label, run: () => fromCatalog(ctx, type, bill || po, c) })), true);
+  }
+
+  /** A bill is its invoice, what it is for, and what is asked, side by side. */
+  function lay(at, bill, acts, work) {
+    at.paper ||= billFile(o, bill);
+    const box = document.createElement('div'); box.className = 'tc-bill'; box.classList.toggle('tc-bill--open', approvable(bill));
+    const ask = document.createElement('div'); ask.className = 'tc-bill-ask';
+    const label = document.createElement('p'), sum = document.createElement('strong');
+    label.textContent = approvable(bill) ? 'You approve' : bill.completed ? 'Paid' : text(bill.workflow_status).replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase());
+    sum.textContent = bill.amount_due == null ? 'No amount' : money(bill.amount_due); sum.classList.toggle('is-long', sum.textContent.length > 10);
+    ask.append(label, sum);
+    const facts = billFacts(o, bill, today);
+    for (const n of at.node.querySelectorAll(':scope > .tc-row-moved, :scope > .tc-row-with')) facts.append(n);
+    at.node.querySelector(':scope > .tc-rec')?.remove();
+    ask.append(work, acts); box.append(at.paper.el, facts, ask); at.node.append(box);
   }
 
   /* Everything else this person can do to the record. Which actions exist, who
@@ -471,8 +504,9 @@ export function createWork(o) {
   // A saved record is drawn again: what follows from its receipt goes there.
   const workOf = (ctx) => ctx.at.node.querySelector('.tc-row-review') || ctx.work;
   /** One small review: fields, one press, the refusal in the database's words. */
-  function review(ctx, { title, facts, fields = [], effect, go, save, undo, extra, next, quote }) {
+  function review(ctx, { title, facts, fields = [], effect, go, save, undo, extra, next, quote, big }) {
     const card = reviewCard(document, { kind: labelOf(ctx.rec.type), title });
+    if (big) card.el.classList.add('tc-review--approve');
     if (facts) card.setChips(facts);
     if (effect) card.setEffect([effect]);
     if (quote && quote.words) {
@@ -499,6 +533,8 @@ export function createWork(o) {
     });
     if (extra && !ctx.at.solo) card.actions.append(extra);
     card.actions.append(b);
+    // Beside the press, not above it: everything else that can be done.
+    const more = big && ctx.at.node.querySelector('.tc-bill-ask [data-more]'); if (more) card.actions.append(more);
     workOf(ctx).replaceChildren(card.el);
     sync();
     card.el.scrollIntoView({ block: 'nearest' });
@@ -534,7 +570,7 @@ export function createWork(o) {
     review(ctx, { title: 'Approve ' + (bill.vendor_name || 'this bill'),
       facts: [bill.amount_due == null ? 'No amount' : money(bill.amount_due), bill.invoice_number || 'No invoice number', bill.due_date ? 'Due ' + dayWords(bill.due_date) : 'No due date'],
       effect: 'Nothing is paid yet. An approval cannot be undone here.',
-      next: true, go: 'Approve' + (bill.amount_due == null ? '' : ' ' + money(bill.amount_due)),
+      next: true, big: true, go: 'Approve' + (bill.amount_due == null ? '' : ' ' + money(bill.amount_due)),
       save: async () => { await rpc('beacon_approve_payment_request', approveArgs(bill)); return (bill.vendor_name || 'The bill') + ' is approved for payment'; } });
   }
   // A record's one movable date: how it is read, and how it is saved.
@@ -988,7 +1024,7 @@ export function createWork(o) {
     },
     /** What a record is was just read (again): look at the drawn tables. */
     again() { for (const a of [...seen.values()]) if (a[2].isConnected || o.root.contains(a[2])) void table(...a); },
-    destroy() { closed = true; open = null; clearTimeout(timer); strip.remove(); bar.remove(); },
+    destroy() { closed = true; if (open && open.paper) open.paper.dispose(); open = null; clearTimeout(timer); strip.remove(); bar.remove(); },
   };
 }
 

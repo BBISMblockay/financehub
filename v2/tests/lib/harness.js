@@ -578,6 +578,9 @@ window.__QUERIES__ = [];
               },
               download: function (p) {
                 (window.__DOWNLOADS__ = window.__DOWNLOADS__ || []).push({ bucket: bucket, path: p });
+                // A suite that needs real bytes sets window.__FILES__ = { path: base64 }.
+                var kept = (window.__FILES__ || {})[p];
+                if (kept) return Promise.resolve({ data: new Blob([Uint8Array.from(atob(kept), function (c) { return c.charCodeAt(0); })]), error: null });
                 return Promise.resolve({ data: new Blob(['fixture'], { type: 'image/jpeg' }), error: null });
               },
               remove: function () { return Promise.resolve({ data: null, error: null }); },

@@ -53,6 +53,7 @@
     return moment(v);
   }
   function morning(days) { var d = new Date(); d.setDate(d.getDate() + days); d.setHours(8, 0, 0, 0); return d; }
+  function P() { return window.SiloCanvasPictures; }
   function dollars(n) { return '$' + Math.round(n).toLocaleString('en-US'); }
 
   /* What kind of step it is, in the words of its press. One table for every
@@ -72,30 +73,8 @@
     return n;
   }
   var DRAW = {
-    /** Stock running to zero, the days with none, and the day the next lands. */
-    runway: function (p) {
-      var start = dayOf(p.today), out = dayOf(p.out_on), lands = dayOf(p.lands_on);
-      if (!start || !out) return null;
-      var days = function (d) { return Math.round((d - start) / DAY); };
-      var span = Math.max(7, days(out), lands ? days(lands) : 0);
-      var x = function (n) { return 10 + Math.max(0, Math.min(1, n / span)) * 290; };
-      var o = x(days(out)), end = lands ? x(days(lands)) : 310;
-      var gap = end > o;
-      var s = svg('svg', { viewBox: '0 0 320 132', role: 'img', class: 'sf-runway' });
-      s.setAttribute('aria-label', (days(out) <= 0 ? 'Out of stock now' : 'Stock runs out ' + shortDay(out)) + (lands ? '; the next order lands ' + shortDay(lands) : '; no arrival date'));
-      s.append(svg('line', { x1: 10, x2: 310, y1: 100, y2: 100, class: 'sf-base' }));
-      if (o > 10) s.append(svg('path', { d: 'M10 26L' + o + ' 100L10 100z', class: 'sf-fill' }), svg('path', { d: 'M10 26L' + o + ' 100', class: 'sf-line' }));
-      if (gap) s.append(svg('rect', { x: o, y: 93, width: end - o, height: 7, class: 'sf-gap' }));
-      s.append(svg('text', { x: 14, y: 16 }, Number(p.on_hand || 0).toLocaleString('en-US') + ' left'));
-      var close = lands && end - o < 90;
-      var flip = o < 60;
-      s.append(svg('text', { x: flip ? 10 : close ? o - 2 : o, y: 120, 'text-anchor': flip ? 'start' : close ? 'end' : 'middle', class: 'sf-out' }, days(out) <= 0 ? 'Out now' : 'Out ' + shortDay(out)));
-      if (lands) {
-        s.append(svg('line', { x1: end, x2: end, y1: 40, y2: 100, class: 'sf-lands' }));
-        s.append(svg('text', { x: Math.min(end, 310), y: flip && end < 110 ? 34 : 120, 'text-anchor': end > 270 ? 'end' : close ? 'start' : 'middle' }, 'Lands ' + shortDay(lands)));
-      }
-      return s;
-    },
+    /** One square a day, the days with none, and the day the next lands. */
+    runway: function (p, image) { return P().days(p, { image: image, short: PHONE.matches }); },
     bars: function (p) {
       var rows = list(p.rows).filter(function (r) { return r && isFinite(Number(r.value)); }).slice(0, 8);
       if (!rows.length) return null;
@@ -408,13 +387,15 @@
 
     /* ------------------------------------------------------------- the rows */
 
-    function row(title, note, stake) {
+    function row(title, note, stake, mark, label) {
       var b = el('button', 'sf-row');
       b.type = 'button'; b.dataset.open = '';
-      var head = el('span', 'sf-head', title), small = el('small');
+      var head = el('span', 'sf-head', title), small = el('small'), worth = el('span', 'sf-stake bcn-num', stake || '');
       small.append.apply(small, note);
-      head.append(small);
-      b.append(head, el('span', 'sf-stake bcn-num', stake || ''));
+      if (note.length) head.append(small);
+      if (stake && label) worth.append(' ', el('small', null, label));
+      if (mark) b.append(mark);
+      b.append(head, worth);
       var chev = el('span', 'sf-chev', '›'); chev.setAttribute('aria-hidden', 'true');
       b.append(chev);
       return b;
@@ -450,22 +431,64 @@
       if (word) p.append(el('em', word[1] ? 'sf-' + word[1] : null, word[0]));
       return p;
     }
-    /** The one that matters most: what to do, what is so, one press. */
+    /** The product it is about, when SILO holds its photo. */
+    function photoOf(f) { return list(f.records).map(o.record).filter(function (c) { return c && c.image; })[0] || null; }
+    function photo(c, cls) {
+      var im = el('img', cls); im.src = c.image; im.alt = c.name || ''; im.referrerPolicy = 'no-referrer';
+      im.addEventListener('error', function () { var hold = im.closest('.sf-photo-side'); (hold || im).remove(); });
+      return im;
+    }
+    function photoSide(f) {
+      var c = photoOf(f);
+      if (!c) return null;
+      var side = el('div', 'sf-photo-side'); side.append(photo(c, 'sf-photo'));
+      return side;
+    }
+    /** The days its stock lasts, when that is what it is about. */
+    function daysOf(f) {
+      var p = (f.source || {}).picture, c = photoOf(f);
+      return p && p.kind === 'runway' ? P().days(p, { image: c && c.image, short: PHONE.matches }) : null;
+    }
+    function bigStake(s) {
+      var n = el('p', 'sf-big');
+      n.append(el('b', 'bcn-num', s.stake));
+      if (s.label) n.append(' ', el('span', null, s.label.replace(/^in /, '')));
+      return n;
+    }
+    function factOf(w, s) {
+      var fact = el('p', 'sf-impact', w.fact ? w.fact.replace(/[.\s]+$/, '') + '.' : '');
+      if (!s.stake && s.label) fact.append((w.fact ? ' ' : '') + s.label + '.');
+      return fact.textContent ? fact : null;
+    }
+    /** The one that matters most: what to do, what is at stake, one press. */
     function leadCard(f) {
       var item = el('article', 'sf-card sf-item sf-lead'), w = wordsOf(f), s = stakeOf(f);
       item.dataset.finding = f.id;
-      var fact = el('p', 'sf-impact', w.fact ? w.fact.replace(/[.\s]+$/, '') + '. ' : '');
-      if (s.stake) fact.append(el('b', 'bcn-num', s.stake), ' ');
-      if (s.label) fact.append(s.label + '.');
-      item.append(meta(f), el('h3', null, w.title), fact);
-      if (openId === f.id) item.append(body(f));
-      item.append.apply(item, under(f).filter(Boolean));
+      var side = photoSide(f), main = el('div', 'sf-lead-main'), top = el('div', 'sf-lead-top'), words = el('div'), pic = daysOf(f);
+      words.append(meta(f), el('h3', null, w.title));
+      top.append(words); if (s.stake) top.append(bigStake(s));
+      main.append(top);
+      // The squares say what the sentence says; without them it is said in words.
+      var fact = factOf(w, s);
+      if (fact) { if (pic) fact.classList.add('sf-said'); main.append(fact); }
+      if (pic) main.append(pic);
+      if (openId === f.id) main.append(body(f, true));
+      main.append.apply(main, under(f).filter(Boolean));
+      if (side) item.append(side);
+      item.append(main);
       return item;
     }
+    /** What stands at the start of a line: its picture, or the photo, or its area. */
+    function markOf(f) {
+      var hold = el('span', 'sf-pic'), c = photoOf(f), pic = P().of(f.source, { short: PHONE.matches });
+      hold.append(pic || (c ? photo(c, 'sf-thumb') : glyph(o.short(f.area_key))));
+      return hold;
+    }
+    function glyph(words) { var g = el('span', 'sf-glyph', String(words || '').slice(0, 1).toUpperCase()); g.setAttribute('aria-hidden', 'true'); return g; }
     function finding(f) {
       var item = el('article', 'sf-item'), on = openId === f.id || (review && review.id === f.id), w = wordsOf(f), s = stakeOf(f);
       item.dataset.finding = f.id;
-      var top = row(w.title, noteOf(f, w.fact), s.stake);
+      var top = row(w.title, noteOf(f, w.fact), s.stake, markOf(f), s.label);
       top.setAttribute('aria-expanded', String(!!on));
       top.addEventListener('click', function () { toggle(f); });
       item.append(top);
@@ -477,38 +500,41 @@
       return item;
     }
 
-    /** On a phone: what to do and what is at stake. The rest is inside it. */
-    function phoneRow(f) {
+    /** On a phone: what to do and what is at stake. The rest is inside it. The
+     *  first one also shows its days and its press. */
+    function phoneRow(f, place) {
+      var lead = place === 0;
       var item = el('article', 'sf-item'), w = wordsOf(f), s = stakeOf(f), on = openId === f.id || (review && review.id === f.id);
       item.dataset.finding = f.id;
-      var top = row(w.title, [], s.stake);
+      var shot = lead && photoOf(f), hold = el('span', 'sf-pic sf-pic--photo');
+      if (shot) hold.append(photo(shot, 'sf-thumb'));
+      var top = row(w.title, [], s.stake, shot ? hold : markOf(f), lead ? s.label.replace(/^in |, estimate$/g, '') : '');
       top.setAttribute('aria-expanded', String(!!on));
       top.addEventListener('click', function () { details = null; toggle(f); });
       item.append(top);
-      if (!on) return item;
-      item.classList.add('sf-open');
+      if (lead) item.classList.add('sf-first');
+      if (!on && !lead) return item;
+      if (on) item.classList.add('sf-open');
       var box = el('div', 'sf-in'), fact = el('p', 'sf-impact', w.fact ? w.fact.replace(/[.\s]+$/, '') + '. ' : '');
       if (s.stake && s.label) fact.append(el('b', 'bcn-num', s.stake), ' ');
       if (s.label) fact.append(s.label + '.');
-      box.append(meta(f), fact);
-      if (details === f.id) box.append(body(f));
+      if (on) box.append(meta(f), fact);
+      var pic = daysOf(f); if (pic) box.append(pic);
+      if (details === f.id) box.append(body(f, !!pic));
       box.append.apply(box, under(f).filter(Boolean));
       item.append(box);
       return item;
     }
 
-    function body(f) {
+    /** `drawn`: its days and photo already stand above. */
+    function body(f, drawn) {
       var src = f.source || {};
       var box = el('div', 'sf-body');
       if (f.why && wordsOf(f).fact !== f.why) box.append(el('p', 'sf-wide sf-why', f.why));
       var left = el('div'), right = el('div');
-      var pic = src.picture && DRAW[src.picture.kind] ? DRAW[src.picture.kind](src.picture) : list(src.rows).length ? o.draw(src.rows) : null;
-      var photo = list(f.records).map(o.record).filter(function (c) { return c && c.image; })[0];
-      if (photo) {
-        var im = el('img', 'sf-photo'); im.src = photo.image; im.alt = photo.name || ''; im.loading = 'lazy'; im.referrerPolicy = 'no-referrer';
-        im.addEventListener('error', function () { im.remove(); });
-        left.append(im);
-      }
+      var c = photoOf(f);
+      var pic = drawn ? null : src.picture && DRAW[src.picture.kind] ? DRAW[src.picture.kind](src.picture, c && c.image) : list(src.rows).length ? o.draw(src.rows) : null;
+      if (c && !drawn) left.append(photo(c, 'sf-photo'));
       if (pic) { if (src.picture && src.picture.title) left.append(el('span', 'sf-lab', src.picture.title)); left.append(pic); }
       if (left.childElementCount) box.append(left); else right.classList.add('sf-wide');
       var changed = list(f.read_back && f.read_back.changed);
@@ -568,7 +594,9 @@
       } else if (src.open_href && o.hrefOk(src.open_href)) acts.append(pageLink(src, 'bcn-btn bcn-btn--primary'));
       if (PHONE.matches) {
         var num = button(details === f.id ? 'Hide details' : 'Details', '', function () {
-          details = details === f.id ? null : f.id; paint();
+          details = details === f.id ? null : f.id;
+          if (details) { if (openId !== f.id) closeReview(); openId = f.id; seen(f); }
+          paint();
           var same = root.querySelector('[data-finding="' + f.id + '"] [data-details]'); if (same) same.focus({ preventScroll: true });
         });
         num.dataset.details = ''; num.setAttribute('aria-expanded', String(details === f.id));
@@ -582,6 +610,7 @@
         menu = menu === f.id ? null : f.id; paint();
         var again = root.querySelector('[data-finding="' + f.id + '"] [data-more]'); if (again) again.focus({ preventScroll: true });
       });
+      if (PHONE.matches && openId !== f.id) return acts;
       more.dataset.more = ''; more.setAttribute('aria-expanded', String(menu === f.id));
       acts.append(more);
       return acts;
@@ -686,7 +715,7 @@
     function drawPhone(st, top, after, small, own, also) {
       var n = el('section', 'sf-sec'), h = el('h2', null, 'Needs you'), out = [n], unread = list(st.unread);
       n.dataset.section = 'need'; h.id = 'tc-beacon-attention'; h.tabIndex = -1;
-      var rows = top.map(phoneRow).concat(own.map(plainRow)), over = rows.splice(3), on = openId || (review && review.id);
+      var rows = top.map(function (f, i) { return phoneRow(f, i); }).concat(own.map(plainRow)), over = rows.splice(3), on = openId || (review && review.id);
       // One opened from the sheet or the ring stands with the three until it is shut.
       var extra = after.concat(small).filter(function (f) { return f.id === on; })[0];
       if (extra) rows.push(phoneRow(extra));
@@ -722,7 +751,8 @@
     }
     /** A check the page runs itself, or a run that did not finish. */
     function plainRow(r) {
-      var b = row(r.headline, [r.area + (r.label ? ' · ' + r.label : '')], '');
+      var mark = el('span', 'sf-pic'); mark.append(glyph(r.area));
+      var b = row(r.headline, [r.area + (r.label ? ' · ' + r.label : '')], '', mark);
       b.dataset.beaconQueueCheck = r.key;
       b.addEventListener('click', r.open);
       var item = el('article', 'sf-item'); item.append(b);

@@ -188,7 +188,7 @@ const THREADS = [
 const EDGE = (threads) => ({ 'silo-chat': { body: { answer: 'ok', queries_run: [] } }, 'silo-action-run': threads === null ? { status: 500, body: { ok: false, error: 'down' } } : { body: { ok: true, structured: { threads }, action: { id: 'dddddddd-0000-4000-8000-000000000001', title: 'Email PO-8 to Harbor Mill' } } } });
 const ADDRESS = '/v2/today.html?canvas=beacon&board=' + D1;
 const until = (page, fn, arg, ms) => page.waitForFunction(fn, arg, { timeout: ms || 8000 });
-const group = (page, name) => page.$$eval(`[data-group="${name}"] li`, (es) => es.map((e) => e.querySelector('b').textContent + ' / ' + (e.querySelector('.tc-onyou-words span') || {}).textContent + ' [' + [...e.querySelectorAll('button')].map((b) => b.textContent) + ']'));
+const group = (page, name) => page.$$eval(`[data-group="${name}"] li`, (es) => es.map((e) => e.querySelector('b').textContent + ' / ' + ['.tc-onyou-sum', '.tc-onyou-words span'].map((s) => e.querySelector(s)?.textContent).filter(Boolean).join(' · ') + ' [' + [...e.querySelectorAll('button')].map((b) => b.textContent) + ']'));
 const calls = (page, table) => page.evaluate((t) => window.__QUERIES__.filter((q) => q.table === t).map((q) => q.args || q.rows || q.patch), table);
 const act = async (page, name) => {
   const b = page.locator(`.tc-row-acts > button:has-text("${name}"), .tc-row-rest button:has-text("${name}")`).first();

@@ -3951,7 +3951,7 @@
   // build's mounted root so a redraw never loses an edit in progress.
   function buildOptions(state) {
     return { db: S.db, companyId: S.company && S.company.id, userId: S.userId, functionsUrl: S.functionsUrl, anonKey: S.anonKey,
-      readOnly: runAny, setStatus: status,
+      readOnly: runAny, setStatus: status, look: canvasLook(),
       revise: function (text, context, mode, base, changed) { ask(text, { build: { context: context, mode: mode, base: base, changed: changed } }); },
       openReview: openBuildReview,
       openBuild: function (model) { openSiloBuild(model); },
@@ -4006,8 +4006,18 @@
     var board = S.board = { id: id, name: 'this board', params: params };
     var host = S.root.querySelector('[data-board-host]');
     board.work = rowWork(host, function () { return board.ctl; });
-    board.ctl = window.SiloBoards.mount(host, { onTable: board.work.table, sb: S.db, params: query, setStatus: status,
+    board.ctl = window.SiloBoards.mount(host, { onTable: board.work.table, look: window.SiloCanvasLook && window.SiloCanvasLook.create(canvasLook()), sb: S.db, params: query, setStatus: status,
       open: openBoard, reload: function () { mountBoard(id, params); }, onLoad: function (d) { board.name = d.name; } });
+  }
+  /** Pictures of products, by title or by type, as the person reading. */
+  function canvasLook() {
+    return { pictures: async function (kind, names) {
+      var col = kind === 'type' ? 'product_type' : 'product_title', out = {};
+      var rows = await run(fill('select distinct on (' + col + ') ' + col + ' as name, image_url from products_master where company_entity_id = {{company}} and ' + col
+        + " = any({{names}}) and image_url like 'https://%' order by " + col + ', product_title, image_url').split('{{names}}').join(keysLiteral(names, 40)));
+      rows.forEach(function (r) { out[r.name] = r.image_url; });
+      return out;
+    } };
   }
   /** The rows of the boards and builds on screen, as records to work on. */
   function works() { return [S.board && S.board.work, S.siloBuild && S.siloBuild.work].filter(Boolean); }
@@ -4705,7 +4715,7 @@
       });
       var node = el('div', 'sb-charts');
       node.setAttribute('data-canvas-tiles', '');
-      S.keptBoard = { model: model, node: node, tiles: window.SiloBoards.tiles(node, { db: S.db, setStatus: status }) };
+      S.keptBoard = { model: model, node: node, tiles: window.SiloBoards.tiles(node, { db: S.db, setStatus: status, look: canvasLook() }) };
       S.keptBoard.tiles.show(build, data).catch(function (e) { node.textContent = String((e && e.message) || e); });
     }
     host.appendChild(S.keptBoard.node);
@@ -5076,6 +5086,20 @@
     if (!current.dialog.open) current.dialog.showModal();
     if (await current.ready && directory && current.dialog.open) current.mcp.openDirectory();
   }
+  /** The answer in one sentence, when it opens with one, set as its headline. */
+  function leadSentence(answer) {
+    var p = answer.firstElementChild, n = p && p.tagName === 'P' ? p.firstChild : null, said = null;
+    if (!n) return;
+    if (n.nodeType === 1 && n.tagName === 'STRONG' && /[.!?]$/.test(n.textContent.trim())) said = n;
+    if (n.nodeType === 3) {
+      // Ends at a full stop followed by a new sentence, not at "3.4" or "vs."
+      var m = /^.*?[a-z0-9%)][.!?](?=\s+[A-Z0-9$]|\s*$)/.exec(n.textContent);
+      if (m && !/\b(?:vs|inc|co|corp|ltd|no|st|mr|ms|dr|approx|est|avg|min|max|jan|feb|mar|apr|jun|jul|aug|sept?|oct|nov|dec|e\.g|i\.e)\.$/i.test(m[0])) { n.splitText(m[0].length); said = el('strong'); n.replaceWith(said); said.append(n); }
+    }
+    if (!said || said.textContent.length < 12 || said.textContent.length > 110) return;
+    said.classList.add('tc-said');
+    if (said.textContent.length > 58) said.classList.add('tc-said--long');
+  }
   function focusAsk(a) {
     var A = ASK();
     var box = el('div', 'tc-focus-ask');
@@ -5100,6 +5124,7 @@
     var c = ctx('ask', 'You asked “' + (a.q.length > 90 ? a.q.slice(0, 89) + '…' : a.q) + '”');
     if (S.preview && a.previous && a.previous.length) c.setAttribute('data-current-question', '');
     box.appendChild(c);
+    if (box.children.length === 2) c.classList.add('tc-ctx--beside');
     var row = el('div', 'tc-row');
     if (a.phase === 'reading') {
       box.appendChild(el('h2', 'tc-headline tc-shimmer', a.revisingEditor ? 'Updating your draft…' : 'SILO is reading the business…'));
@@ -5157,11 +5182,12 @@
       box.appendChild(main);
     }
     if (S.preview) {
-      if (!a.build) main.appendChild(el('h2', 'tc-headline tc-ask-heading', a.tiles ? a.tiles.title : 'SILO’s answer'));
+      if (!a.build) main.appendChild(el('h2', 'tc-headline tc-ask-heading' + (a.tiles ? '' : ' tc-ask-heading--own'), a.tiles ? a.tiles.title : 'SILO’s answer'));
       var answer = el('article', 'tc-beacon-answer');
       answer.setAttribute('data-current-beacon-answer', '');
       if (window.SiloAnswerFormat) window.SiloAnswerFormat.fill(answer, a.res.answer);
       else answer.textContent = a.res.answer;
+      leadSentence(answer);
       main.appendChild(answer);
       appendOriginalProposal(main, a.replyTurn);
       if (a.build && window.SiloBuilds) {

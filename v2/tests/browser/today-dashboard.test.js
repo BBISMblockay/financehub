@@ -33,6 +33,12 @@ const R = createReporter('today-dashboard');
 
 const MUT = process.env.TODAY_DASHBOARD_MUTATION || '';
 const MUTATIONS = {
+  // A day that fell short reads as one that added.
+  hidesshort: ['/canvas-look.js', 'value: Math.max(0, -gap(i))', 'value: 0'],
+  // The ratio loses its coins.
+  nocoins: ['/canvas-look.js', 'P().coins(', 'P().coins(0 * '],
+  // An answer that opens with one sentence reads as a paragraph.
+  noheadline: ['/today-canvas.js', '      leadSentence(answer);\n', ''],
   // The receipt prints the outside address again beside its link.
   twiceurl: ['/today-canvas.js', "    if (outcome.externalUrl && said.indexOf(outcome.externalUrl) !== -1) {", "    if (false) {"],
   // The rows under an answer stay as read before the press.
@@ -192,6 +198,7 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
     }));
     await page.setViewportSize({ width: 1440, height: 900 });
 
+    R.eq(await page.$$eval('.tc-said', (es) => es.map((e) => e.textContent).join('|')), 'Sales are up 17% on last year this week.', 'the answer leads with its first sentence');
     R.test('only the tiles\' own statements are re-read; probes, failures and forged SQL never', async () => {});
     const got = await reads(page);
     ['KPISALES', 'KPIMER', 'KPILATE', 'DAILYSALES', 'LATEPOS'].forEach((k) => R.ok(k + ' re-read', got.some((q) => q.includes(k))));
@@ -202,14 +209,16 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
 
     R.test('figures are true: deltas against the comparison, bars from zero', async () => {});
     const kpiText = await page.$$eval('[data-reader-kind="kpi"]', (es) => es.map((e) => e.innerText.replace(/\s+/g, ' ')));
-    R.has(kpiText[0], '$343,000', 'net sales'); R.has(kpiText[0], '17.1% up vs last year ($293,000)', 'its change against last year');
-    R.has(kpiText[1], '3.4', 'MER as a ratio, not money'); R.not(kpiText[1], '$', 'MER is not money'); R.has(kpiText[1], 'down vs prior period (3.7)', 'its change in the ratio');
+    R.has(kpiText[0], '$343,000', 'net sales'); R.has(kpiText[0], '▲ 17.1% $293,000 last year', 'its change against last year');
+    R.has(kpiText[1], '3.4', 'MER as a ratio, not money'); R.eq(await page.$$eval('[data-reader-kind="kpi"] .dw-kpi-value', (es) => es[1].textContent), '3.4', 'MER is not money'); R.has(kpiText[1], '▼ 8.1%', 'its change in the ratio');
+    R.has(kpiText[1], '$3.70 was $3.40 now', 'what a dollar brought back, before and now');
     R.has(kpiText[2], '3', 'late POs');
     const chart = await page.evaluate(() => {
       const o = window.echarts.getInstanceByDom(document.querySelector('[data-build-figures] [_echarts_instance_]')).getOption();
       return { series: o.series.map((x) => [x.name, x.type, x.data.map((d) => (d && typeof d === 'object' ? d.value : d))]), min: o.yAxis[0].min || 0, scale: !!o.yAxis[0].scale };
     });
-    R.eq(JSON.stringify(chart.series.map((x) => x[2])), JSON.stringify([[10000, 40000, 20000, 30000], [20000, 30000, 25000, 30000]]), 'each day beside last year, in day order');
+    const [same, added, short] = chart.series.map((x) => x[2]), stack = (a, b) => a.map((v, i) => v + b[i]);
+    R.eq(JSON.stringify([stack(same, added), stack(same, short)]), JSON.stringify([[10000, 40000, 20000, 30000], [20000, 30000, 25000, 30000]]), 'each day on top of last year, in day order: what was added, what fell short');
     R.ok('bars stand on zero', chart.min === 0 && !chart.scale, JSON.stringify(chart));
     R.eq(await page.locator('[data-reader-kind="table"] tbody tr').count(), 2, 'the table rows');
 

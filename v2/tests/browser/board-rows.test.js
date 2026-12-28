@@ -38,7 +38,22 @@ const R = createReporter('board-rows');
 const SHOTS = process.env.V2_SHOT_DIR;
 const MUT = process.env.BOARD_ROWS_MUTATION || '';
 const W = '/board-work.mjs';
+const PAPER = '/bill-paper.mjs';
 const MUTATIONS = {
+  // The proof of payment is shown as the invoice.
+  proofshown: [PAPER, " && !text(f.file_path).includes('/confirmation/')", ''],
+  // A file is taken for what it is called.
+  trustsname: [PAPER, "  return null;\n}\n\nconst dayAt", "  return 'image/png';\n}\n\nconst dayAt"],
+  // An order still on the water reads as here.
+  seemshere: [PAPER, 'waiting: !!step && step.is_open === true && step.needs_receipt !== true', 'waiting: false'],
+  // The blue ground stays under a form that approves nothing.
+  alwaysblue: ['/canvas-design.css', '.tc-bill--open > .tc-bill-ask:not(:has(.tc-review:not(.tc-review--approve))),', '.tc-bill--open > .tc-bill-ask,'],
+  // An approved bill still says "You approve".
+  asksagainst: [W, "box.classList.toggle('tc-bill--open', approvable(bill));", "box.classList.add('tc-bill--open');"],
+  // "More" goes with the review it sat in.
+  losesmore: [W, 'if (work.contains(flip)) acts.append(flip); ', ''],
+  // The line keeps saying it is open below.
+  staleline: [W, 'open = null; here(); if (paper) paper.dispose();', 'open = null; if (paper) paper.dispose();'],
   // Any value in a named column is offered as a record.
   unproven: [W, "if (!key || !cards.get(m.type + '|' + key) || !body.contains(tr)) continue;", 'if (!key || !body.contains(tr)) continue;'],
   // The record is drawn as the tile had it.
@@ -108,7 +123,7 @@ const MUTATIONS = {
   // Full screen, the tile is never read again.
   fsstale: ['/dashboard-renderer.js', ' || lifted.get(el);', ';'],
   // A build's rows are words only.
-  buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable: o.rowWork && onRows }', 'setStatus: say }'],
+  buildplain: ['/silo-builds.mjs', 'setStatus: say, onTable: o.rowWork && onRows, look: o.look }', 'setStatus: say, look: o.look }'],
   // The rows of a list SILO made are words only.
   listplain: ['/silo-builds.mjs', 'if (table) void onRows(', 'if (false) void onRows('],
   // The list is not read again after a change.
@@ -226,7 +241,7 @@ const RPC = {
   silo_business_timezone: () => 'America/Los_Angeles',
   silo_operation_on_for_me: (args) => !(window.__OFF__ || []).includes(args.p_capability),
   po_builder_can_write: () => true,
-  beacon_set_bill_due_date: (args) => { window.__WORLD__.due = args.p_due; return { id: args.p_id, due_date: args.p_due, saved: true }; },
+  beacon_set_bill_due_date: (args) => { window.__WORLD__.due = args.p_due; if (window.__KEEPS__) window.__FIXTURE_TABLES__.payment_requests.find((r) => r.id === args.p_id).due_date = args.p_due; return { id: args.p_id, due_date: args.p_due, saved: true }; },
   beacon_assign_bill: () => ({ saved: true }),
   silo_operation_catalog: () => window.__LATE__ ? { __delay: 6e4, rows: [] } : ['send_away', 'other_kind'].map((capability) => ({ capability, runnable: true })).concat([{ capability: 'not_mine', runnable: false }]),
   beacon_edge_request: (args) => ({ function: 'send-away', body: { ...args.p_args, once: true } }),
@@ -243,7 +258,7 @@ const press = '.tc-row-acts > button:has-text("$"), .tc-row-rest button:has-text
 const act = async (page, name) => {
   const b = page.locator(press.split('$').join(name)).first();
   await b.waitFor({ state: 'attached' });
-  if (!(await b.isVisible())) await page.click('.tc-row-acts [data-more]');
+  if (!(await b.isVisible())) await page.click('.tc-row-detail [data-more]');
   await b.click();
 };
 const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest button', (es) => es.map((e) => (e.closest('.tc-row-rest') ? '· ' : '') + e.textContent));
@@ -310,7 +325,7 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     R.test('3 and 5. the due date is set, and the board read again', async () => {});
     await act(page, 'Due date…');
     R.eq(await page.$eval('.tc-review .bcn-btn--primary', (b) => b.disabled), true, 'an unchanged date is nothing to save');
-    await page.fill('.tc-review input[type=date]', '2027-01-20');
+    await page.fill('.tc-review input[type=date]', '2027-01-20'); await page.evaluate(() => { window.__KEEPS__ = true; });
     await shot(page, 'row-due');
     const before = await page.evaluate(() => window.__WORLD__.reads);
     await page.click('.tc-review .bcn-btn--primary');
@@ -319,7 +334,8 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     R.eq(JSON.stringify((await calls(page, 'rpc:beacon_set_bill_due_date'))[0]), JSON.stringify({ p_id: B1, p_reviewed_due: '2027-01-05', p_due: '2027-01-20' }));
     await until(page, () => document.querySelectorAll('[data-board-needs] li').length === 1);
     R.eq(JSON.stringify(await says()), JSON.stringify(['Beam has no due date.']), 'and what was dealt with is gone');
-    R.has(await page.$eval('.tc-row-detail .tc-rec', (e) => e.innerText), 'Due 2027-01-20', 'the record shows its new date');
+    R.has(await page.$eval('.tc-row-detail .tc-bill-facts', (e) => e.innerText), 'Jan 20, 2027', 'the record shows its new date');
+    await page.evaluate(() => { window.__KEEPS__ = false; window.__FIXTURE_TABLES__.payment_requests[0].due_date = '2027-01-05'; });
     R.has(await page.$eval('.tc-row-work', (e) => e.previousElementSibling.innerText), 'Northline', 'still under its own line');
     await shot(page, 'row-done');
 
@@ -333,8 +349,8 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
 
     await until(page, () => /With Sam Reyes/.test((document.querySelector('.tc-row-detail') || {}).innerText || ''));
     R.test('15. everything else SILO can do to it comes from the catalog', async () => {});
-    await page.waitForSelector('.tc-row-acts [data-more]');
-    await page.click('.tc-row-acts [data-more]');
+    await page.waitForSelector('.tc-row-detail [data-more]');
+    await page.click('.tc-row-detail [data-more]');
     await shot(page, 'row-menu');
     await act(page, 'Send it away');
     await page.waitForSelector('.tc-row-review .tc-review .bcn-btn--primary');
@@ -371,7 +387,7 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
 
     R.test('a task for a teammate, and the off switch', async () => {});
     await page.click('.dw[data-widget-id="T3"] .tc-row-open');
-    await page.waitForSelector('.tc-row-acts [data-more]');
+    await page.waitForSelector('.tc-row-detail [data-more]');
     await page.evaluate(() => { window.__OFF__ = ['create_silo_task']; });
     await act(page, 'Create a task…');
     await page.waitForSelector('.tc-review select');
@@ -612,6 +628,47 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     R.eq(await listed.locator('[data-board-needs]').count(), 1);
     await listed.close();
 
+    R.test('17. a bill is its invoice, what it is for, and one blue press', async () => {});
+    const PO1 = 'cccccccc-0000-4000-8000-000000000001', held = (n, bill, file_path, more) => ({ id: 'F' + n, company_entity_id: CO.id, payment_request_id: bill, file_name: 'f' + n + '.png', file_path, file_size: 70, sort_order: n, created_at: '2026-12-01', ...more });
+    const paper = TABLES({ payment_request_files: [held(1, B1, B1 + '/confirmation/paid.png'), held(2, B1, B1 + '/inv.png'), held(3, B2, B2 + '/page.png')],
+      po_headers: [{ id: PO1, company_entity_id: CO.id, po_name: 'PO-7', status: 'ordered', expected_arrival_date: '2027-02-01' }],
+      po_status_options: [{ company_entity_id: CO.id, name: 'Ordered', is_open: true, needs_receipt: false }, { company_entity_id: CO.id, name: 'Received', is_open: true, needs_receipt: true }],
+      po_lines: [['Tote', 1200], ['Tote', 640], ['Cap', 10]].map(([title_snapshot, qty]) => ({ company_entity_id: CO.id, po_header_id: PO1, title_snapshot, qty, product_master_id: 'pm-' + title_snapshot })),
+      products_master: [{ id: 'pm-Tote', company_entity_id: CO.id, image_url: 'https://img.test/tote.png' }] });
+    paper.payment_requests = paper.payment_requests.map((r) => (r.id === B1 ? { ...r, internal_po_number: 'PO-7' } : r));
+    const billed = await suite.open(CANVAS + '&board=' + D1, paper, opts()); await ready(billed);
+    billed.on('pageerror', (e) => errors.push(String(e)));
+    await billed.route('https://img.test/**', (r) => r.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>' }));
+    // A real picture, and a web page that says it is one.
+    await billed.evaluate(([a, b]) => { window.__FILES__ = { [a]: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', [b]: btoa('<html><script>alert(1)</script></html>') }; }, [B1 + '/inv.png', B2 + '/page.png']);
+    await billed.waitForSelector('[data-board-needs] li');
+    R.eq(await billed.$$eval('[data-board-needs] li', (es) => es.map((e) => e.querySelector('.cp-square').textContent + ' ' + (e.querySelector('.tc-onyou-sum') || {}).textContent).join('|')), '20 $125.00|? $80.00', 'its day and its amount, on its line');
+    await billed.click('[data-board-needs] li:nth-child(1) .bcn-btn--primary');
+    await billed.waitForSelector('.tc-bill-page img');
+    R.eq(JSON.stringify(await billed.evaluate(() => window.__DOWNLOADS__)), JSON.stringify([{ bucket: 'payment-request-files', path: B1 + '/inv.png' }]), 'the invoice, not the proof of payment');
+    await until(billed, () => !!document.querySelector('.tc-bill-order'));
+    R.eq((await billed.$eval('.tc-bill-order', (e) => e.innerText)).replace(/\s+/g, ' '), 'Tote and 1 more, 1,850 units PO-7 lands Feb 1, not received yet');
+    R.eq(await billed.$eval('.tc-bill-order img', (e) => e.src), 'https://img.test/tote.png');
+    R.eq((await billed.$eval('.tc-bill-dl', (e) => e.innerText)).replace(/\s+/g, ' '), 'Invoice INV-1 Due Jan 5, 2027, in 13 days');
+    const look = () => billed.evaluate(() => { const a = document.querySelector('.tc-bill-ask'), p = document.createElement('i'); p.style.color = 'var(--bcn-accent)'; a.append(p);
+      const out = { blue: getComputedStyle(a).backgroundColor === getComputedStyle(p).color, says: a.innerText.replace(/\s+/g, ' ').trim() }; p.remove(); return out; });
+    await billed.waitForSelector('.tc-review-actions [data-more]');
+    R.eq(JSON.stringify(await look()), JSON.stringify({ blue: true, says: 'You approve $125.00 Approve Northline $125.00 INV-1 Due Jan 5, 2027 Nothing is paid yet. An approval cannot be undone here. Approve $125.00 More' }));
+    R.ok('what the panel already says is there for a screen reader only', await billed.$eval('.tc-bill-ask .tc-review-head', (e) => e.getBoundingClientRect().height <= 1));
+    R.eq(JSON.stringify(await billed.$$eval('[data-board-needs] li .bcn-btn--primary', (es) => es.map((e) => e.textContent))), '["Reviewing below","Set due date…"]');
+    R.eq((await calls(billed, 'rpc:beacon_approve_payment_request')).length, 0, 'opening it approves nothing');
+    await act(billed, 'Due date…');
+    R.eq((await look()).blue, false, 'any other form on it is plain');
+    R.eq(await billed.locator('.tc-row-detail [data-more]').isVisible(), true, 'and the rest is still one press away');
+    await billed.focus('.tc-review input'); await billed.keyboard.press('Escape');
+    R.eq(JSON.stringify(await billed.$$eval('[data-board-needs] li .bcn-btn--primary', (es) => es.map((e) => e.textContent))), '["Approve…","Set due date…"]');
+    await billed.click('.dw[data-widget-id="T1"] .tc-row-open[data-record-key="' + B2 + '"]');
+    await until(billed, () => /cannot be shown/.test((document.querySelector('.tc-bill-paper') || {}).innerText || ''));
+    R.eq(await billed.locator('.tc-bill-page').count(), 0, 'a file is what its bytes say, not what it is called');
+    R.eq(JSON.stringify(await look()), JSON.stringify({ blue: false, says: (await look()).says }), 'an approved bill asks for nothing');
+    R.has((await look()).says, 'Approved $80.00');
+    await billed.close();
+
     R.test('13. the last row went', async () => {});
     const Z = TABLES(); Z.dashboard_widgets_v = [Z.dashboard_widgets_v[0]];
     const last = await suite.open(CANVAS + '&board=' + D1, Z, opts());
@@ -643,7 +700,7 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     const late = await suite.open(CANVAS + '&board=' + D1, TABLES(), opts());
     await late.addInitScript(() => { window.__LATE__ = true; }); await late.reload(); await ready(late);
     await late.click('.dw[data-widget-id="T1"] .tc-row-open');
-    await late.waitForSelector('.tc-row-acts [data-more]');
+    await late.waitForSelector('.tc-row-detail [data-more]');
     R.eq(JSON.stringify(await offered(late)), JSON.stringify(['Approve…', 'More', '· Due date…', '· Add a note…', '· Give to…', '· Create a task…']));
     await act(late, 'Due date…');
     R.ok('and they work', await late.waitForSelector('.tc-row-review input[type="date"]').then(() => true, () => false));

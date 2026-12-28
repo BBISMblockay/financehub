@@ -198,6 +198,11 @@
     /** A table was drawn, also after a sort or a search: (widget, its rows,
         its body, column metadata, semantics). Its lines then carry their row number. */
     const onTable = options.onTable || null;
+    // How the SILO canvas dresses a tile it reads (v2/canvas-look.js). The
+    // dashboard page gives none, and editing or full size is never dressed.
+    const look = options.look || null;
+    const dressed = (id) => !!look && !editable && !hosts.has(id);
+    if (look) look.start({ gridEl, redraw, order: inReadingOrder });
     /** sql -> its first page, when whoever is drawing has just read it. */
     const held = options.held || function () { return null; };
 
@@ -278,6 +283,7 @@
     /** Let go of everything outside this grid. A page never calls it (leaving
         the page does the same); the canvas opens one board after another. */
     function destroy() {
+      if (look) look.destroy();
       document.removeEventListener('error', onBrokenImage, true);
       for (const id of Array.from(warmTimers.keys())) clearWarmPoll(id);
       for (const id of Array.from(charts.keys())) disposeChart(id);
@@ -726,6 +732,7 @@
       const body = el.querySelector('[data-role="body"]') || lifted.get(el);
       if (!body) return;
       lifted.set(el, body);
+      if (look) look.clear(el, body);
       const foot = el.querySelector('[data-role="foot"]');
       disposeChart(widget.id);
       foot.textContent = '';
@@ -930,6 +937,8 @@
         const split = window.SiloChart.splitPanels(widget.visual_type, rows, drawCfg, semantics);
         if (split) {
           renderSplit(widget, body, split);
+        } else if (dressed(widget.id) && look.draw({ widget, rows, shaped, el, body, semantics })) {
+          // The canvas drew it.
         } else {
           body.innerHTML = window.SiloChart.keyHtml(widget.visual_type, shaped, drawCfg)
             + '<div class="dw-chart" data-role="chart"></div>';
@@ -944,10 +953,19 @@
           // Which names fit in a treemap, and how big a bubble may be, depend
           // on the tile's own size, and so does how many bars beside their names
           // can be named. Those are drawn again on a resize.
-          const build = () => window.SiloChart.optionFor(widget.visual_type, shaped,
-            Object.assign({}, chartCfg, { hostWidth: host.clientWidth, hostHeight: host.clientHeight }));
-          const option = build();
-          const sized = ['treemap', 'bubble'].includes(widget.visual_type)
+          const build = () => {
+            const made = window.SiloChart.optionFor(widget.visual_type, shaped,
+              Object.assign({}, chartCfg, { hostWidth: host.clientWidth, hostHeight: host.clientHeight }));
+            return dressed(widget.id) ? look.option(widget, shaped, made, { w: host.clientWidth, h: host.clientHeight }) : made;
+          };
+          let option = build();
+          if (dressed(widget.id)) {
+            // What stands over the chart takes room from it.
+            look.head({ widget, rows, shaped, option, el, body, semantics });
+            chart.resize();
+            option = build();
+          }
+          const sized = !!option.siloSized || ['treemap', 'bubble'].includes(widget.visual_type)
             || (widget.visual_type === 'bar' && !!option.yAxis && option.yAxis.type === 'category');
           chart.setOption(option, true);
           // Click-to-filter and drill-through both start here: a click on a
@@ -1013,6 +1031,10 @@
           if (foot.firstElementChild) foot.insertAdjacentHTML('beforeend', `<div>${esc(note)}</div>`);
           else foot.textContent = note + (foot.textContent ? ` \u00b7 ${foot.textContent}` : '');
         }
+      }
+      if (dressed(widget.id)) {
+        const page = pageState.get(widget.id);
+        look.drawn({ widget, rows, el, body, semantics, hasMore: !!(page && page.hasMore) });
       }
       if (resizeObserver) resizeObserver.observe(body);
     }
