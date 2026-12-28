@@ -184,12 +184,15 @@ export function tiles(node, o) {
       const fresh = new Map(build.spec.sources.filter((s) => data[s.id] && data[s.id].rows).map((s) => [s.sql, data[s.id].rows]));
       const held = (sql) => { const rows = fresh.get(sql); fresh.delete(sql); return rows || null; };
       if (runtime) runtime.destroy();
+      const L = window.SiloCanvasLook, look = o.look && L ? L.create({ ...o.look, answer: true }) : null;
       const grid = document.createElement('div');
       grid.className = 'grid-stack v3-tiles';
       node.replaceChildren(grid);
-      runtime = window.SiloDashboardRenderer.createRuntime({ sb: o.db, gridEl: grid, readerPresentation: true, held, onTable: o.onTable });
+      runtime = window.SiloDashboardRenderer.createRuntime({ sb: o.db, gridEl: grid, readerPresentation: true, held, onTable: o.onTable, look });
       if (trying) runtime.setOverlay(trying);   // dates being tried outlive a refresh
-      await runtime.setWidgets(widgetsOf(build, data));
+      const drawn = widgetsOf(build, data);
+      const rowsOf = (w) => { const s = build.spec.sources.find((x) => x.sql === w.query_sql); return (s && data[s.id] && data[s.id].rows) || []; };
+      await runtime.setWidgets(look ? L.compose(drawn, rowsOf) : drawn);
     },
     refresh: () => runtime && runtime.refresh(),
     redraw: (id) => runtime && runtime.redraw(id),

@@ -29,6 +29,10 @@ const SHOTS = process.env.V2_SHOT_DIR;
 
 const MUT = process.env.SILO_BOARDS_MUTATION || '';
 const MUTATIONS = {
+  // The canvas draws a board as the plain dashboard page does.
+  lookless: ['/dashboard-page.js', 'look: host && host.look', 'look: null'],
+  // A row's share is of the biggest row, not of the total.
+  shareofmax: ['/canvas-look.js', 'Math.round(v / all * 100)', 'Math.round(v / max * 100)'],
   // A board asked for by name is a question again.
   notopened: ['/today-canvas.js', 'if (wanted) {', 'if (false) {'],
   // Two boards of one name: the first is taken for the person.
@@ -141,6 +145,8 @@ const drawn = (page, n) => until(page, (want) => {
 }, n);
 /** What a reader sees on each tile, charts by the options they were drawn with. */
 const seen = (page) => page.evaluate(() => [...document.querySelectorAll('#grid .dw')].map((t) => {
+  // The canvas adds one column of its own: each row's share of the total.
+  for (const x of t.querySelectorAll('.cl-share')) x.hidden = true;
   const c = t.querySelector('canvas'); const at = c && c.closest('[_echarts_instance_]');
   const o = at && window.echarts.getInstanceByDom(at).getOption();
   return [t.dataset.widgetId, t.innerText.replace(/\s+/g, ' ').trim(), o ? JSON.stringify([o.series.map((s) => [s.type, s.data]), o.dataset]) : ''];
@@ -160,6 +166,11 @@ const shot = async (page, name) => { if (SHOTS) { await page.waitForTimeout(700)
 
     R.test('1. the board is the dashboard', async () => {});
     R.eq(JSON.stringify(await seen(page)), JSON.stringify(await seen(own)), 'every tile shows what its own page shows');
+    R.eq(await own.locator('[class*="cl-"], [class*="cp-"]').count(), 0, "the dashboard page keeps its own look");
+    R.eq(JSON.stringify(await page.$$eval('#grid .cl-lead .dw-title', (es) => es.map((e) => e.textContent))), '["Net sales"]', 'one number leads');
+    R.eq(JSON.stringify(await page.$$eval('#grid td.cl-share b', (es) => es.map((e) => e.textContent))), '["38%","37%","14%","11%"]', 'each line is its share of the total');
+    await page.click('#grid [data-sort-col="on_hand"]');
+    R.eq(JSON.stringify((await page.$$eval('#grid tr[data-row]', (es) => es.map((e) => [e.querySelector('[data-col="product_type"]').textContent, (e.querySelector('.cl-share b') || {}).textContent].join(' '))))), JSON.stringify(await page.evaluate(() => { const of = { Shorts: '38%', Tees: '37%', Hoodies: '14%', Caps: '11%' }; return [...document.querySelectorAll('#grid tr[data-row] [data-col="product_type"]')].map((e) => e.textContent + ' ' + of[e.textContent]); })), 'and keeps it when the table is sorted');
     R.eq(await page.$eval('#headerName', (e) => e.textContent), 'Stock to buy');
     R.eq(await own.locator('#btnWorkOn').isVisible(), false, '9. no "Work on it" where the company does not have it on');
     R.eq(await page.locator('#btnWorkOn, #btnReportView').filter({ visible: true }).count(), 0, 'and never on the canvas');

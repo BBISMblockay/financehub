@@ -240,7 +240,17 @@ const RPC = {
     };
   }, end || 'sent');
   // A folded row keeps its words: they are read whether or not it is unfolded.
-  const txt = (p, sel) => p.locator(sel).first().evaluate((n) => n.tagName === 'DETAILS' ? n.textContent : n.innerText);
+  // Presses under a thumb's height, once the page has settled at its new width.
+const small = async (p, sel) => {
+  let left;
+  for (let i = 0; i < 20; i++) {
+    left = await p.locator(sel).evaluateAll((n) => n.map((b) => [b.className, b.textContent.trim().slice(0, 40), b.isConnected, b.getBoundingClientRect().height]).filter((b) => b[3] < 43.5));
+    if (!left.length) break;
+    await p.waitForTimeout(100);
+  }
+  return left;
+};
+const txt = (p, sel) => p.locator(sel).first().evaluate((n) => n.tagName === 'DETAILS' ? n.textContent : n.innerText);
   const rpcs = (p, name) => p.evaluate((n) => window.__QUERIES__.filter((q) => q.table === 'rpc:' + n).map((q) => q.args), name);
   const fits = (p) => p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1 && [...document.querySelectorAll('.sf *')].every((n) => n.getBoundingClientRect().right <= innerWidth + 1));
   const item = (id) => `[data-finding="${id}"]`;
@@ -256,11 +266,11 @@ const RPC = {
     await p.locator(item('f-tote')).waitFor();
     eq(await order(p), ['tote', 'books', 'ads'], 'their department first, then what is biggest');
     const lead = await txt(p, '.sf-lead');
-    R.ok('the first one leads with what to do, then the fact and what is at stake', /^Purchasing\s+New\s+Ask Harbor Mill to ship part of PO-1042 early\s+Canvas Tote sells out Jan 6, 12 days before PO-1042 lands\. \$12,672 in sales at risk, estimate\./.test(lead), lead);
+    R.ok('the first one leads with what to do, what is at stake, then the fact and its days', /^Purchasing\s+New\s+Ask Harbor Mill to ship part of PO-1042 early\s+\$12,672\s+sales at risk, estimate\s+Canvas Tote sells out Jan 6, 12 days before PO-1042 lands\.\s+198 left, 9 days\s+12 days with none to sell\s+Today\s+Jan 6\s+PO-1042, Jan 18/.test(lead), lead);
     eq(await p.locator('.sf-lead .sf-acts > *').allInnerTexts(), ['Review email', 'Details', 'More'], 'one press, its details, and more');
     eq(await p.locator('.sf .bcn-btn--primary').count(), 1, 'one primary press on the page');
     const row = await txt(p, item('f-ads') + ' .sf-row');
-    R.ok('the others are one line each: what to do, whose, what moved, how much', /^Bring Meta Trail Cap back[^\n]*\n+Marketing · Worse since .* · Meta Trail Cap spent 22% more[\s\S]*\$880/.test(row), row);
+    R.ok('the others are one line each: what to do, whose, what moved, how much', /Bring Meta Trail Cap back[^\n]*\n+Marketing · Worse since .* · Meta Trail Cap spent 22% more[\s\S]*\$880/.test(row), row);
     R.ok('a check the background covers is not listed a second time', !(await p.locator('.sf').evaluate((n) => n.textContent)).includes('THE SAME STOCK STORY'));
     R.ok('a total with nothing to press is counted under Also noticed, not raised', /^Also noticed\s+1/.test(await txt(p, '[data-section="also"]')) && !/bills fall due/.test(await txt(p, '[data-section="need"]')));
     eq(await p.locator('.sf-body').count(), 0, 'nothing is unfolded until they ask');
@@ -277,7 +287,7 @@ const RPC = {
     await more(p, 'f-tote');
     for (const size of [{ width: 390, height: 844 }, { width: 1600, height: 1000 }]) { await p.setViewportSize(size); R.ok('nothing runs off the side at ' + size.width, await fits(p)); }
     await p.setViewportSize({ width: 390, height: 844 });
-    R.ok('a thumb can hit every press', await p.locator('.sf button:visible, .sf a.bcn-btn:visible, .sf summary:visible').evaluateAll((n) => n.every((b) => b.getBoundingClientRect().height >= 43.5)));
+    eq(await small(p, '.sf button:visible, .sf a.bcn-btn:visible, .sf summary:visible'), [], 'a thumb can hit every press');
     await p.close();
   });
 
@@ -656,8 +666,10 @@ const RPC = {
     await p.locator('.tc-header-identity [data-canvas-greeting]').waitFor();
     // What is on the screen: three lines and one way to the rest.
     eq(await p.locator('.sf-item > .sf-row:visible').count(), 3, 'three lines, the older story and the fourth item are not among them');
-    eq([await p.locator('.sf-lead').count(), await p.locator('.sf .bcn-btn').count(), await p.locator('.sf details').count()], [0, 0, 0], 'no card, no press and no fold until something is opened');
-    R.ok('a line says what is needed and the amount, nothing else', /^Ask Harbor Mill to ship part of PO-1042 early\s*\$12,672\s*›$/.test((await txt(p, item('f-tote'))).trim()), await txt(p, item('f-tote')));
+    eq([await p.locator('.sf-lead').count(), await p.locator('.sf .bcn-btn').count(), await p.locator('.sf details').count()], [0, 2, 0], 'no fold until something is opened');
+    eq(await p.locator(item('f-tote') + '.sf-first .sf-acts > *').allInnerTexts(), ['Review email', 'Details'], 'the first line carries its press and its details, the others carry none');
+    eq(await p.locator('.sf-item > .sf-in').count(), 1, 'and only the first shows more than its line');
+    R.ok('a line says what is needed and the amount', /^Ask Harbor Mill to ship part of PO-1042 early\s*\$12,672 sales at risk\s*›$/.test((await txt(p, item('f-tote') + ' > .sf-row')).trim()), await txt(p, item('f-tote')));
     R.ok('what could not be checked is said beside the title', /1 could not be checked/.test(await txt(p, '.sf-top')));
     const box = (sel) => p.locator(sel).first().boundingBox();
     const ring = await box('[data-canvas-map]'), bell = await box('[data-silo-action="bell"]'), hello = await box('[data-canvas-greeting]');
@@ -677,7 +689,7 @@ const RPC = {
     await p.locator(item('f-tote') + ' [data-details]').click();
     eq(await p.locator(item('f-tote') + ' [data-fact]').count(), 4, 'Details shows what SILO found');
     eq(await p.evaluate(() => document.activeElement.textContent), 'Hide details', 'the press that opened it keeps the keyboard');
-    R.ok('a thumb can hit every press', await p.locator('.sf button:visible, .tc-bar-r > button:visible, .silo-bell > button').evaluateAll((n) => n.every((b) => b.getBoundingClientRect().height >= 43.5)));
+    eq(await small(p, '.sf button:visible, .tc-bar-r > button:visible, .silo-bell > button'), [], 'a thumb can hit every press');
     R.ok('nothing runs off the side', await fits(p));
     await p.locator(item('f-tote') + ' [data-review]').click();
     await p.locator(item('f-tote') + ' .sf-review').waitFor();
