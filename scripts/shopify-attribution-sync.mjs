@@ -1,5 +1,6 @@
 // Manual bounded backfill, or opt-in scheduled trailing-seven-day refresh.
 import { createClient } from '@supabase/supabase-js';
+import { logJson } from './lib/public-log.mjs';
 import { ensureShopifyAccessToken } from './lib/shopify-auth-lib.mjs';
 import { shopifyGraphql,shopifyql,fetchWithRetry } from './lib/shopify-sync-core.mjs';
 import { normalizeShopDomain } from './lib/shopify-auth-lib.mjs';
@@ -198,5 +199,5 @@ async function publishDay(connection,day,commit,catalog,beforePublish=async()=>{
       return data;
     }}),
   });
-  console.log(JSON.stringify({...result,status:'success'}));
+  console.log(logJson({...result,status:'success'}));
 }
