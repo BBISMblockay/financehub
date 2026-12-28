@@ -114,7 +114,12 @@
       if (_why) { o.status(refused(), _why === 'unread' ? 'neg' : 'warn', 8000); return false; }
       o.open(arrived);
       if (!arrived) host.focus({ preventScroll: true });
-      if (_talk) { void _talk.refresh(); return true; }
+      if (_talk) {
+        // Back from a question or from Today: what they had typed and not
+        // saved is still in the fields, and stays there.
+        void _talk.refresh({ keep: true, reopened: true });
+        return true;
+      }
       if (!_opening) _opening = begin(returned).finally(() => { _opening = null; });
       return _opening;
     }

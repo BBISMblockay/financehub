@@ -1488,7 +1488,7 @@
       }
       renderSummary();
       stickToBottom();
-      if (!o.quiet && !o.keep) toCurrentAsk();
+      if (!o.quiet && (!o.keep || o.reopened)) toCurrentAsk();
       schedulePoll();
       return true;
     } catch (e) {

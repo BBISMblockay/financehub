@@ -44,6 +44,10 @@ const MUTATIONS = {
   silentcheck: [OC, "setStatus('Checked ' + at", "void ('Checked ' + at"],
   // A background read empties the field being typed in.
   wipestyping: [OC, 'if (!((o.quiet || o.keep) && editing())) {', 'if (true) {'],
+  // Coming back from a question empties what was typed and not saved.
+  losesdraft: [CS, '_talk.refresh({ keep: true, reopened: true })', '_talk.refresh()'],
+  // On a phone, coming back from a question shows the top again.
+  reopentop: [OC, '(!o.keep || o.reopened)', '!o.keep'],
   // Ownership taken away does not stop it.
   keepsgoing: [OC, "if (_state.membershipRead && _state.membership !== 'owner_admin') { stop('not_owner'); return false; }", ''],
   // On a phone, coming back shows the top of a long conversation.
@@ -264,6 +268,14 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
       await settled(page);
       same(await page.$eval('#panel input', (n) => n.value), 'Northfield Outdoor');
     });
+    await check('typed and not saved, it is still there after a question', async () => {
+      await type(page, 'What does the time zone change?');
+      await until(page, () => document.querySelector('[data-head]').textContent.includes('You sold $1,234 yesterday.'));
+      await page.$eval('[data-head] .tc-back', (n) => n.click());
+      await until(page, () => !!document.querySelector('[data-head] #thread'));
+      await settled(page);
+      same(await page.$eval('#panel input', (n) => n.value), 'Northfield Outdoor');
+    });
     await check('a workspace switched in another tab is never written to', async () => {
       await page.evaluate(() => { window.__SILO_CONFIG__.ensureActiveCompany = async () => ({ id: 'other', title: 'Other Co' }); });
       const saves = async () => (await sessionOps(page)).filter((o) => o === 'update').length;
@@ -446,6 +458,16 @@ const same = (a, b) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new 
         await until(phone, () => {
           const all = document.querySelectorAll('#thread .ac-msg--assistant'), top = all[all.length - 1].getBoundingClientRect().top;
           return top >= 0 && top < 600;
+        });
+      });
+      await check('and again after a question', async () => {
+        await type(phone, 'Who should I invite?');
+        await until(phone, () => document.querySelector('[data-head]').textContent.includes('You sold $1,234 yesterday.'));
+        await phone.evaluate(() => window.scrollTo(0, 0));
+        await phone.$eval('[data-head] .tc-back', (n) => n.click());
+        await until(phone, () => {
+          const all = document.querySelectorAll('[data-head] #thread .ac-msg--assistant'), last = all[all.length - 1];
+          return !!last && last.getBoundingClientRect().top >= 0 && last.getBoundingClientRect().top < 600;
         });
       });
       await phone.close();
