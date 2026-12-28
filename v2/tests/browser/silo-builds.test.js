@@ -67,7 +67,21 @@ const MUTATIONS = {
   roundrate: ['/silo-builds.mjs', "  return n.toLocaleString('en-US', { maximumFractionDigits: 20 });", "  return n.toLocaleString('en-US', { maximumFractionDigits: 2 });"],
   leftmoney: ['/silo-builds.mjs', "      if (NUMERIC.has(c.type)) td.style.textAlign = 'right';", "      void 0;"],
   // A due date already behind today reads like any other.
-  nopastdue: ['/silo-builds.mjs', "      if (!pastDue(col.name, raw)) return t;", "      return t;"],
+  nopastdue: ['/silo-builds.mjs', "      if (over || !pastDue(col.name, raw)) return t;", "      return t;"],
+  // A saved build stays in a narrower column than the screen has.
+  narrowbuild: ['/canvas-design.css', ', :has([data-silo-build]))', ')'],
+  // Refresh ends without a word.
+  silentrefresh: ['/silo-builds.mjs', "    st.checked = { at: new Date(), ...got };", "    st.checked = null;"],
+  // The failed schedule still stands after a good read.
+  stillfailed: ['/silo-builds.mjs', "return at && at > new Date(b.last_run_at || 0) && (!missed || at > missed) ? null : { failed, missed };", "return { failed, missed };"],
+  // A read that failed clears the failed schedule.
+  clearsanyway: ['/silo-builds.mjs', "    if (got.ok && st.build.id)", "    if (st.build.id)"],
+  // A bill already paid still reads as late.
+  paidlate: ['/silo-builds.mjs', "      if (over || !pastDue(", "      if (!pastDue("],
+  // A payment date alone settles a bill whose status says it is open.
+  dateoverstatus: ['/silo-builds.mjs', "  if (said.length) return said.some(", "  if (said.some((c) => SETTLED.test(plain(row[c.name])))) return said.some("],
+  // A status is drawn as the database spells it.
+  rawstatus: ['/silo-builds.mjs', "'—' : statusWords(col.name, value));", "'—' : value);"],
   // A board answer drawn as a build drops the approval it proposed.
   tilesnoact: ['/today-canvas.js', "(a.build && (a.res.build || a.buildRevision))", "a.build"],
   // An unsaved build's schedule reads as if it already runs.
@@ -349,6 +363,54 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     R.ok('it is drawn as a date and time', cells.some((c) => /Dec 22/.test(c)), JSON.stringify(cells));
     R.eq(await td.locator('[data-build-grid] tr[data-row="t9"] a.sb-link').innerText(), 'mail.google.com', 'a web address is a link named by its site');
     await td.close();
+
+    // ── A press on Refresh is answered, and settles the schedule that failed ──
+    R.test('Refresh says what it found', async () => {});
+    const sick = { ...mail, id: 'b-9', title: 'Tracker', schedule: { cadence: 'weekdays', at: '07:00', mode: 'append' }, next_run_at: new Date(Date.now() + 36e5).toISOString(),
+      last_run_at: new Date(Date.now() - 72e5).toISOString(), last_run_outcome: 'failed', last_run_note: 'Gmail needs a new sign-in' };
+    const say = async (threads, ok) => {
+      const pg = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [sick] }, { cachedCompany: CO, ready: READY, rpc: RPC,
+        edge: { 'silo-action-run': { body: ok === false ? { ok: false, error: 'Gmail needs a new sign-in' } : { ok: true, structured: { threads } } } } });
+      const list = async () => { await pg.getByRole('button', { name: 'Workflows', exact: true }).click(); await pg.getByRole('button', { name: 'Boards', exact: true }).click(); await until(pg, () => !!document.querySelector('[data-build-row="b-9"]')); return pg.locator('[data-build-row="b-9"] td').nth(3).innerText(); };
+      await pg.evaluate(() => localStorage.removeItem('silo-build-checked:b-9'));
+      const first = await list();
+      await pg.getByRole('button', { name: 'Tracker', exact: true }).click();
+      await until(pg, () => !!document.querySelector('[data-silo-build="b-9"] [data-build-run]:not(:disabled)'));
+      const pills = () => text(pg, '[data-silo-build="b-9"] .sb-pills'), before = await pills();
+      await pg.click('[data-build-run]');
+      await until(pg, () => !!document.querySelector('[data-build-checked]'));
+      const out = { first, before, after: await pills(), said: await text(pg, '#status'), trouble: await pg.evaluate((b) => !!window.SiloBuilds.runTrouble(b), sick),
+        later: await pg.evaluate((b) => !!window.SiloBuilds.runTrouble({ ...b, last_run_at: new Date(Date.now() + 6e4).toISOString() }), sick) };
+      await pg.close();
+      return out;
+    };
+    const none = await say([{ id: 't1', subject: 'Invoice 44' }]);
+    R.ok('it opens on the run that failed', /failed/.test(none.first) && /failed/.test(none.before), JSON.stringify(none));
+    R.ok('the same rows: it says when, and that nothing is new', /Checked \d+:\d\d [AP]M, nothing new/.test(none.after) && /nothing new/.test(none.said), JSON.stringify(none));
+    R.ok('and the failed run no longer stands, until a later one fails', !/failed/.test(none.after) && !none.trouble && none.later, JSON.stringify(none));
+    const two = await say([{ id: 't1', subject: 'Invoice 44' }, { id: 't2', subject: 'Tags' }, { id: 't3', subject: 'Boxes' }]);
+    R.ok('new rows are counted', /, 2 new rows/.test(two.after) && /2 new rows/.test(two.said), JSON.stringify(two));
+    const bad = await say([], false);
+    R.ok('a read that failed says so, and settles nothing', /Could not be read at/.test(bad.said) && /failed/.test(bad.after) && bad.trouble, JSON.stringify(bad));
+
+    // ── A row that is over does not run late; a status is words ──
+    const over = { ...mail, id: 'b-8', title: 'All bills',
+      spec: { sources: [GMAIL], blocks: [{ type: 'grid', title: 'Every bill', source: 'C1', key: 'id', columns: [
+        { name: 'Due', type: 'date', field: 'due' }, { name: 'Status', type: 'text', field: 'status' }, { name: 'Paid on', type: 'date', field: 'paid' }, { name: 'Terms', type: 'text', field: 'terms' }] }] },
+      rows: [['a', 'paid', '2020-06-20'], ['b', 'in_review', ''], ['c', 'approved', '2020-06-20'], ['d', '', '2020-06-20'], ['e', 'Partially paid', '2020-06-20'], ['f', 'Cancelled', '']]
+        .map(([k, Status, paid]) => ({ _key: k, _source: 'C1', Due: '2020-06-16', Status, 'Paid on': paid, Terms: 'net_30' })) };
+    const ov = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [over] }, { cachedCompany: CO, ready: READY, rpc: RPC });
+    await ov.getByRole('button', { name: 'Workflows', exact: true }).click();
+    await ov.getByRole('button', { name: 'Boards', exact: true }).click();
+    await ov.getByRole('button', { name: 'All bills', exact: true }).click();
+    await until(ov, () => !!document.querySelector('[data-build-grid] tr[data-row="f"]'));
+    R.eq((await ov.$$eval('[data-build-grid] tr:has([data-past-due])', (es) => es.map((e) => e.dataset.row))).join(), 'b,c,e', 'only what is still open runs late');
+    R.eq((await ov.$$eval('[data-build-grid] tbody tr', (es) => es.map((e) => e.children[1].innerText))).join('|'), 'Paid|In review|Approved|—|Partially paid|Cancelled', 'a status reads as words');
+    R.eq(await ov.$eval('[data-build-grid] tr[data-row="b"]', (e) => e.children[1].dataset.value + ' ' + e.children[3].innerText), 'in_review net_30', 'its value, and other columns, are as they came');
+    await ov.setViewportSize({ width: 2350, height: 1000 });
+    const room = await ov.evaluate(() => [document.querySelector('[data-silo-build]'), document.querySelector('.tc-focus')].map((e) => Math.round(e.getBoundingClientRect().width)));
+    R.ok('a saved build takes the width there is', room[0] > 1900 && room[1] - room[0] < 4, room.join(' of '));
+    await ov.close();
 
     // ── Bills: amounts read as money under their header; a due date behind today is flagged ──
     const bills = { ...mail, id: 'b-7', title: 'Bills board',
