@@ -220,8 +220,13 @@ revoke all on function public.silo_connection_expiry_watch() from public, anon, 
 -- Resolved, not deleted: silo_notifications_v hides a resolved row. Only bells
 -- about a connection that renews itself and is not overdue under the rule above,
 -- so a re-run can never clear a genuine one.
+--
+-- The event key is released with it. silo_notifications_event_uq counts resolved
+-- rows, and the genuine warning for the same token has the same key as an
+-- "expired" bell the old rule sent: left in place it would swallow that warning.
 update public.silo_notifications n
-   set resolved_at = now()
+   set resolved_at = now(),
+       event_key = n.event_key || ':resolved:' || n.id::text
   from public.shopify_connections c
  where n.kind = 'connection_expiring'
    and n.source_id = c.id

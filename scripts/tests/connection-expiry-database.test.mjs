@@ -26,7 +26,7 @@
 // Mutations: CONN_EXPIRY_MUTATION=access-token-flags | no-company-filter
 //   | platform-open | no-threshold-key | member-bells | negative-days
 //   | no-grant-generation | renewing-flagged | no-stuck-warning | sync-off-flagged
-//   | no-credentials-check | resolves-all
+//   | no-credentials-check | resolves-all | key-kept
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
@@ -91,6 +91,9 @@ if (MUT === 'no-credentials-check') {
 if (MUT === 'resolves-all') {
   sql = sql.replace("   and c.auth_method = 'client_credentials'\n", '')
     .replace(/   and exists \(select 1 from public\.shopify_client_credentials k where k\.connection_id = c\.id\)\n   and not \(.*\);/, ';');
+}
+if (MUT === 'key-kept') {
+  sql = sql.replace("resolved_at = now(),\n       event_key = n.event_key || ':resolved:' || n.id::text", 'resolved_at = now()');
 }
 assert.ok(!MUT || sql !== original, `mutation ${MUT} changed nothing`);
 const [firstSql, renewSql] = sql.split(SPLIT);
@@ -208,12 +211,15 @@ await db.exec(firstSql);   // idempotent: applying twice must be a no-op
 
 // The four live stores' shape, belled by the first rule as production was.
 const RENEWS = '20000000-0000-0000-0000-000000000001';
+const LAPSED = '20000000-0000-0000-0000-000000000003';
 const DYING = '20000000-0000-0000-0000-000000000002';
 await db.exec(`
   insert into public.shopify_connections (id, company_entity_id, shop_domain, sync_enabled, auth_method, access_token, token_expires_at)
   values ('${RENEWS}', '${CO_B}', 'renews.myshopify.com', true, 'client_credentials', 'SECRETCC', now() + interval '9 hours'),
+         ('${LAPSED}', '${CO_B}', 'lapsed.myshopify.com', true, 'client_credentials', 'SECRETCC', now() - interval '1 day'),
          ('${DYING}', '${CO_B}', 'dying.myshopify.com', true, 'oauth', 'SECRETOLD', now() + interval '9 hours');
-  insert into public.shopify_client_credentials values ('${RENEWS}', '${CO_B}', 'cid', 'SECRETCS');
+  insert into public.shopify_client_credentials values ('${RENEWS}', '${CO_B}', 'cid', 'SECRETCS'),
+    ('${LAPSED}', '${CO_B}', 'cid', 'SECRETCS');
   select public.silo_connection_expiry_watch();`);
 const open = async (id) => (await q(`select count(*)::int n from public.silo_notifications
   where source_id = '${id}' and resolved_at is null`))[0].n;
@@ -234,6 +240,25 @@ await test('it applies twice, and verify then reads ok', async () => {
 await test('the false bell is resolved and the genuine one is not', async () => {
   assert.equal(await open(RENEWS), 0);
   assert.equal(await open(DYING), 1);
+});
+
+await test('a lapse already belled as expired is warned about again once it is really stuck', async () => {
+  // Same token, same end date, same threshold: the same event key. Time passing
+  // is modelled by moving the date AND the date inside the stored key together,
+  // so the resolved row is the one the old rule really left behind.
+  const day = async () => (await q(`select (token_expires_at at time zone 'UTC')::date::text d
+    from public.shopify_connections where id = '${LAPSED}'`))[0].d;
+  assert.equal(await open(LAPSED), 0, 'resolved inside the grace period');
+  const was = await day();
+  await db.exec(`update public.shopify_connections set token_expires_at = token_expires_at - interval '3 days' where id = '${LAPSED}'`);
+  const now = await day();
+  await db.exec(`update public.silo_notifications set event_key = replace(event_key, '${was}', '${now}') where source_id = '${LAPSED}'`);
+  await q('select public.silo_connection_expiry_watch()');
+  assert.equal(await open(LAPSED), 1, 'one new bell, not swallowed by the resolved one');
+  await q('select public.silo_connection_expiry_watch()');
+  assert.equal(await open(LAPSED), 1, 'and only one');
+  assert.equal((await q(`select count(*)::int n from public.silo_notifications where source_id = '${LAPSED}'`))[0].n, 2,
+    'the resolved row is kept');
 });
 
 // What each of the three readers says about one store: they must agree.
