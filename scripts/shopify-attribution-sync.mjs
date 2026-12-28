@@ -5,6 +5,7 @@ import { shopifyGraphql,shopifyql,fetchWithRetry } from './lib/shopify-sync-core
 import { normalizeShopDomain } from './lib/shopify-auth-lib.mjs';
 import { collectDay,dayRange } from './lib/shopify-attribution-evidence.mjs';
 
+import { recordComponents } from './lib/shopify-attribution-components.mjs';
 import {allocationWindows} from '../v2/silo-attribution-model.js';
 import {loadCatalog} from './lib/silo-attribution-catalog.mjs';
 import {coverageConfig,runCoverage,canPublish,storeToday} from './lib/shopify-attribution-coverage.mjs';
@@ -188,6 +189,14 @@ async function publishDay(connection,day,commit,catalog,beforePublish=async()=>{
     // one extra connection read per chunk, twenty for the largest day we have.
     stage:async args=>{await beforePublish();const {error}=await db.rpc('stage_shopify_attribution_orders',args);if(error)throw Error('Evidence staging failed: '+error.message);},
     finalize:async args=>{await beforePublish();const {data,error}=await db.rpc('finalize_shopify_attribution_day',args);if(error)throw Error('Snapshot publication failed: '+error.message);if(!data)throw Error('Snapshot superseded by a newer extraction');},
+    // Shopify's gross, discounts and returns for the same orders, for comparison only. The
+    // status is logged; amounts never are, because these logs are public.
+    afterPublish:(ledger,extracted)=>recordComponents({connection,day,ledger,extracted,ql:shopifyql,maxRows:maxDayRows,save:async args=>{
+      await beforePublish();
+      const {data,error}=await db.rpc('save_shopify_attribution_components',args);
+      if(error)throw Error('Component save failed');
+      return data;
+    }}),
   });
   console.log(JSON.stringify({...result,status:'success'}));
 }

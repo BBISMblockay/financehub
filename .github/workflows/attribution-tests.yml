@@ -11,6 +11,7 @@ on:
       - 'supabase/migrations/*order_lines_product_type_index*'
       - 'supabase/migrations/*order_lines_title_in_index*'
       - 'supabase/verify_v2_schema.d/order_lines_product_type_index.sql'
+      - 'supabase/verify_v2_schema.d/shopify_attribution_components.sql'
       - 'v2/tests/unit/marketing-suite-ux.test.js'
       # The channel logos: the mark lives in v2/*attribution* above, the artwork does not.
       - 'assets/landing/integration-icons.svg'
@@ -32,6 +33,22 @@ jobs:
       - run: node scripts/tests/shopify-attribution-plan-probe.test.mjs
       - run: node --test scripts/tests/shopify-attribution-coverage.test.mjs
       - run: node scripts/tests/shopify-attribution-database.test.mjs
+      # Shopify's gross, discounts and returns beside the net ledger, and its comparison with
+      # SILO. Each mutation breaks one rule and the suite must notice.
+      - run: node scripts/tests/shopify-attribution-components.test.mjs
+      - run: node scripts/tests/shopify-attribution-components-database.test.mjs
+      - name: Component comparison mutations
+        run: |
+          fail=0
+          for m in zeroforabsent assumedsign ambiguoussign zerounproved nototals noledger throws leaksreason; do
+            if ATTRIBUTION_COMPONENTS_MUTATION=$m node scripts/tests/shopify-attribution-components.test.mjs >"/tmp/$m.log" 2>&1; then echo "::error::$m survived"; fail=1
+            elif ! grep -qE 'AssertionError|read_failed' "/tmp/$m.log" || grep -q 'matched nothing' "/tmp/$m.log"; then cat "/tmp/$m.log"; fail=1; fi
+          done
+          for m in rls stale oldsave failurewipes silo_only olderowner secondpass absentzero hiddenbynet began changed giftassale unmeasured shortparts; do
+            if ATTRIBUTION_COMPONENTS_DB_MUTATION=$m node scripts/tests/shopify-attribution-components-database.test.mjs >"/tmp/$m.log" 2>&1; then echo "::error::$m survived"; fail=1
+            elif ! grep -q 'AssertionError' "/tmp/$m.log" || grep -q 'matched nothing' "/tmp/$m.log"; then cat "/tmp/$m.log"; fail=1; fi
+          done
+          exit $fail
       - run: node scripts/tests/shopify-attribution-append.test.mjs
       - run: node scripts/tests/shopify-attribution-append-database.test.mjs
       - run: python3 scripts/tests/shopify-attribution-append-concurrency.py
