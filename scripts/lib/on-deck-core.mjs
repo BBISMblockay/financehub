@@ -6,7 +6,7 @@ import vm from 'node:vm';
 const sandbox = { module: { exports: {} } };
 vm.runInNewContext(readFileSync(new URL('../../v2/ad-studio.js', import.meta.url), 'utf8'), sandbox);
 const Ads = sandbox.module.exports;
-export { MODEL, MAX_PROMPT_BYTES, MAX_OUTPUT_TOKENS, RESERVATION_USD, promptFor, validateDraft } from '../../supabase/functions/on-deck-prepare/draft.mjs';
+export { MODEL, MAX_PROMPT_BYTES, MAX_OUTPUT_TOKENS, RESERVATION_USD, DRAFT_SCHEMA, promptFor, fitDraft, validateDraft } from '../../supabase/functions/on-deck-prepare/draft.mjs';
 const n = x => Number(x) || 0;
 const text = x => String(x ?? '').trim();
 const sum = (xs, f) => xs.reduce((a, x) => a + n(f(x)), 0);
