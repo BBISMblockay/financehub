@@ -1,4 +1,4 @@
-import { promptFor, validateDraft, MODEL, MAX_OUTPUT_TOKENS } from './draft.mjs';
+import { promptFor, fitDraft, validateDraft, DRAFT_SCHEMA, MODEL, MAX_OUTPUT_TOKENS } from './draft.mjs';
 import { createCreditMeter, estimateInputTokens, usageFromResponse } from './ai-credit-lib.mjs';
 const check = r => { if (r.error) throw new Error(r.error.message); return r.data; };
 const rpc = async (db, name, args) => check(await db.rpc(name, args));
@@ -15,7 +15,7 @@ export async function prepareOne({ db, proposal, apiKey, fetcher = fetch, reques
   // On Deck attempt (which would hold $0.25 of the cap for nothing). `db` is
   // already the service-role client this function runs with.
   const credit = createCreditMeter({ db, requestId, companyId: proposal.company_entity_id, feature: 'on_deck', model: MODEL, sourceRef: proposal.id });
-  const opened = await credit.open({ estInput: estimateInputTokens(prompt), maxOutput: MAX_OUTPUT_TOKENS });
+  const opened = await credit.open({ estInput: estimateInputTokens([prompt, DRAFT_SCHEMA]), maxOutput: MAX_OUTPUT_TOKENS });
   if (!opened.ok) return opened.reason === 'insufficient_credit' ? 'credit_exhausted' : opened.reason === 'duplicate' ? 'already_claimed' : 'credit_unavailable';
   let claim;
   try { claim = await rpc(db, 'on_deck_reserve', { p_id: proposal.id, p_version: proposal.version, p_request: requestId }); }
@@ -26,7 +26,7 @@ export async function prepareOne({ db, proposal, apiKey, fetcher = fetch, reques
     const response = await fetcher('https://api.anthropic.com/v1/messages', {
       method: 'POST', signal: AbortSignal.timeout(90000),
       headers: { 'content-type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: MODEL, max_tokens: MAX_OUTPUT_TOKENS, thinking: { type: 'disabled' }, messages: [{ role: 'user', content: prompt }] }),
+      body: JSON.stringify({ model: MODEL, max_tokens: MAX_OUTPUT_TOKENS, thinking: { type: 'disabled' }, output_config: { format: { type: 'json_schema', schema: DRAFT_SCHEMA } }, messages: [{ role: 'user', content: prompt }] }),
     });
     const body = await response.json();
     usage = usageFromResponse(body.usage);
@@ -36,11 +36,16 @@ export async function prepareOne({ db, proposal, apiKey, fetcher = fetch, reques
     if (!response.ok) throw new Error(`provider_http_${response.status}`);
     if (body.stop_reason !== 'end_turn') throw new Error('incomplete_draft');
     const raw = body.content?.filter(c => c.type === 'text').map(c => c.text).join('') || '';
-    try { content = validateDraft(JSON.parse(raw), proposal.kind); } catch { throw new Error('invalid_draft'); }
+    let parsed;
+    try { parsed = JSON.parse(raw); } catch { throw new Error('invalid_draft:not_json'); }
+    // The failed check's name (fixed strings, never the copy) is what makes a
+    // failure diagnosable: 197 of them were stored as a bare 'invalid_draft'.
+    try { content = validateDraft(fitDraft(parsed), proposal.kind); }
+    catch (e) { throw new Error(`invalid_draft:${/^[a-z_]+$/.test(e.message) ? e.message : 'shape'}`); }
   } catch (e) {
     // Never log provider bodies, prompts, customer copy or API credentials.
     timedOut = e?.name === 'TimeoutError' || e?.name === 'AbortError';
-    error = /^provider_http_\d+$|^incomplete_draft$|^invalid_draft$/.test(e.message) ? e.message : 'provider_outcome_unknown';
+    error = /^provider_http_\d+$|^incomplete_draft$|^invalid_draft:[a-z_]+$/.test(e.message) ? e.message : 'provider_outcome_unknown';
   }
   // If this write fails the hold remains. A later job closes it conservatively;
   // it does not retry the paid call or silently record $0.
