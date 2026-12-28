@@ -20,7 +20,6 @@
 --
 -- The unread 'on_deck' cap block leaves ai_credit_summary(). On Deck's charges
 -- are ledger rows and stay in usage_by_feature.
-begin;
 
 alter table public.ai_credit_reservations drop constraint if exists ai_credit_reservations_feature_check;
 alter table public.ai_credit_reservations add constraint ai_credit_reservations_feature_check
@@ -189,5 +188,3 @@ end $$;
 
 revoke all on function public.silo_background_usage() from public, anon;
 grant execute on function public.silo_background_usage() to authenticated;
-
-commit;
