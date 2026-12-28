@@ -75,11 +75,17 @@ const MUTATIONS = {
   // The failed schedule still stands after a good read.
   stillfailed: ['/silo-builds.mjs', "return at && at > new Date(b.last_run_at || 0) && (!missed || at > missed) ? null : { failed, missed };", "return { failed, missed };"],
   // A read that failed clears the failed schedule.
-  clearsanyway: ['/silo-builds.mjs', "    if (got.ok && st.build.id)", "    if (st.build.id)"],
+  clearsanyway: ['/silo-builds.mjs', "    if (got.ok && st.build.id && st.build.created_by", "    if (st.build.id && st.build.created_by"],
   // A bill already paid still reads as late.
   paidlate: ['/silo-builds.mjs', "      if (over || !pastDue(", "      if (!pastDue("],
   // A payment date alone settles a bill whose status says it is open.
-  dateoverstatus: ['/silo-builds.mjs', "  if (said.length) return said.some(", "  if (said.some((c) => SETTLED.test(plain(row[c.name])))) return said.some("],
+  dateoverstatus: ['/silo-builds.mjs', "  if (said.length) return said.every(", "  if (said.some((c) => SETTLED.test(plain(row[c.name])))) return said.every("],
+  // Any status that is over settles the row, whatever the others say.
+  anystatus: ['/silo-builds.mjs', 'return said.every(', 'return said.some('],
+  // Someone else's read of a shared build settles its owner's schedule.
+  anyreader: ['/silo-builds.mjs', 'st.build.id && st.build.created_by === o.userId && reads', 'st.build.id && reads'],
+  // A read of the build as it was settles the build as it is.
+  oldconfig: ['/silo-builds.mjs', 'kept.reads === whatItReads(b) && ', ''],
   // A status is drawn as the database spells it.
   rawstatus: ['/silo-builds.mjs', "'—' : statusWords(col.name, value));", "'—' : value);"],
   // A board answer drawn as a build drops the approval it proposed.
@@ -393,12 +399,35 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     const bad = await say([], false);
     R.ok('a read that failed says so, and settles nothing', /Could not be read at/.test(bad.said) && /failed/.test(bad.after) && bad.trouble, JSON.stringify(bad));
 
+    // ── Only the owner's read of the saved build settles its schedule ──
+    const SQL = { id: 'R1', kind: 'sql', sql: 'select HARVEST' };
+    const tried = { ...sick, spec: { sources: [SQL], blocks: [{ ...sick.spec.blocks[0], source: 'R1' }] } };
+    const trial = async (user, seed, restore) => {
+      const pg = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [seed], silo_build_versions: [{ id: 'v-1', build_id: 'b-9', company_entity_id: CO.id, version: 1, title: 'Tracker', spec: tried.spec, rows: [], created_at: '2026-12-20T10:00:00Z' }] },
+        { cachedCompany: CO, ready: READY, rpc: { ...RPC, chat_run_readonly_query: () => [{ id: 't1', subject: 'Invoice 44' }], silo_builds_shared: () => window.__FIXTURE_TABLES__.silo_builds.filter((b) => b.created_by !== 'test-user') },
+          edge: { 'silo-action-run': { body: { ok: true, structured: { threads: [{ id: 't1', subject: 'Invoice 44' }] } } } } });
+      await pg.evaluate(() => localStorage.removeItem('silo-build-checked:b-9'));
+      await pg.evaluate(async ([b, u]) => { const host = document.createElement('div'); host.id = 'trial'; document.body.append(host);
+        window.__ctl = window.SiloBuilds.mount(host, window.SiloBuilds.normalise(b), { db: window.__SB__ || window.supabase.createClient('https://x.test', 'k'), companyId: b.company_entity_id, userId: u, functionsUrl: 'https://x.test/functions/v1', readOnly: async () => [{ id: 't1', subject: 'Invoice 44' }], setStatus() {} }); }, [seed, user]);
+      const at = pg.locator('#trial');
+      if (restore) { await at.locator('[data-build-versions]').click(); await at.locator('[data-version-restore]').first().click(); }
+      await until(pg, () => !!document.querySelector('#trial [data-build-run]:not(:disabled)'));
+      await at.locator('[data-build-run]').click();
+      await until(pg, () => /Checked/.test((document.querySelector('#trial [data-build-checked]') || {}).textContent || ''));
+      const out = await pg.evaluate(([b, changed]) => ({ trouble: !!window.SiloBuilds.runTrouble(b), changed: !!window.SiloBuilds.runTrouble(changed) }), [seed, tried]);
+      await pg.close();
+      return out;
+    };
+    R.eq(await trial(USER, sick), { trouble: false, changed: true }, 'the owner read what is saved: it settles that, and not another configuration');
+    R.eq((await trial(USER, sick, true)).trouble, true, 'an older version tried and not saved settles nothing');
+    R.eq((await trial(USER, { ...sick, created_by: 'someone-else', shared: true })).trouble, true, 'another person reading a shared build settles nothing');
+
     // ── A row that is over does not run late; a status is words ──
     const over = { ...mail, id: 'b-8', title: 'All bills',
       spec: { sources: [GMAIL], blocks: [{ type: 'grid', title: 'Every bill', source: 'C1', key: 'id', columns: [
-        { name: 'Due', type: 'date', field: 'due' }, { name: 'Status', type: 'text', field: 'status' }, { name: 'Paid on', type: 'date', field: 'paid' }, { name: 'Terms', type: 'text', field: 'terms' }] }] },
+        { name: 'Due', type: 'date', field: 'due' }, { name: 'Status', type: 'text', field: 'status' }, { name: 'Paid on', type: 'date', field: 'paid' }, { name: 'Terms', type: 'text', field: 'terms' }, { name: 'PO status', type: 'text', field: 'po' }] }] },
       rows: [['a', 'paid', '2020-06-20'], ['b', 'in_review', ''], ['c', 'approved', '2020-06-20'], ['d', '', '2020-06-20'], ['e', 'Partially paid', '2020-06-20'], ['f', 'Cancelled', '']]
-        .map(([k, Status, paid]) => ({ _key: k, _source: 'C1', Due: '2020-06-16', Status, 'Paid on': paid, Terms: 'net_30' })) };
+        .map(([k, Status, paid]) => ({ _key: k, _source: 'C1', Due: '2020-06-16', Status, 'Paid on': paid, Terms: 'net_30', 'PO status': k === 'b' ? 'closed' : '' })) };
     const ov = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [over] }, { cachedCompany: CO, ready: READY, rpc: RPC });
     await ov.getByRole('button', { name: 'Workflows', exact: true }).click();
     await ov.getByRole('button', { name: 'Boards', exact: true }).click();

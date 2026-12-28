@@ -3269,7 +3269,7 @@
     void window.SiloBuilds.load({ db: S.db, companyId: S.company.id, userId: S.userId }, id).then(function (m) { if (!latest()) return; if (m) openSiloBuild(m); else status('That build could not be opened.', 'error'); });
   }
   async function loadScheduled() {
-    var r = await S.db.from('silo_builds').select('id, title, schedule, next_run_at, last_run_at, last_run_outcome, last_run_added').eq('company_entity_id', S.company.id).eq('created_by', S.userId).not('schedule', 'is', null).limit(100);
+    var r = await S.db.from('silo_builds').select('id, title, spec, schedule, next_run_at, last_run_at, last_run_outcome, last_run_added').eq('company_entity_id', S.company.id).eq('created_by', S.userId).not('schedule', 'is', null).limit(100);
     S.scheduledBad = !!r.error;
     if (!r.error) S.scheduled = (r.data || []).filter(function (b) { return b.schedule; });
   }

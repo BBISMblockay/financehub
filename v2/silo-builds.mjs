@@ -33,9 +33,21 @@ export function missedRun(b, now = Date.now()) {
 }
 // A read this person pressed for, kept on this device: a schedule that failed
 // before it is not how things stand now. The next slot speaks for itself.
+// It is the owner's own read of the build as SAVED: what a schedule runs. A
+// version being tried, or someone else reading a shared one, proves neither.
+const sorted = (v) => Array.isArray(v) ? v.map(sorted) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v;
+function whatItReads(b) {
+  const n = b && b.spec ? normalise({ ...b, rows: [] }) : null;
+  if (!n) return null;
+  const g = n.spec.blocks.find((x) => x.type === 'grid') || {};
+  return JSON.stringify(sorted({ sources: n.spec.sources, source: g.source || null, key: g.key || null, path: g.rows_path || null, mode: (b.schedule && b.schedule.mode) || 'refresh' }));
+}
 const checkedKey = (id) => 'silo-build-checked:' + id;
 function checkedAt(b) {
-  try { const t = new Date(global().localStorage.getItem(checkedKey(b.id)) || ''); return Number.isFinite(t.getTime()) ? t : null; } catch { return null; }
+  try {
+    const kept = JSON.parse(global().localStorage.getItem(checkedKey(b.id)) || 'null'), t = new Date((kept && kept.at) || '');
+    return kept && kept.reads && kept.reads === whatItReads(b) && Number.isFinite(t.getTime()) ? t : null;
+  } catch { return null; }
 }
 /** What still stands against its schedule: { failed, missed }, or null. */
 export function runTrouble(b) {
@@ -299,10 +311,11 @@ const STATUS_NAME = /\b(status|stage)\b/i, PAID_NAME = /^(date paid|paid|paid (o
 const SETTLED = /^(paid|paid in full|cancell?ed|void|voided|rejected|closed|done|completed?)$/i;
 const plain = (v) => String(v ?? '').trim().replace(/_/g, ' ');
 /** The row itself says it is over, so its due date no longer runs. A status
- *  decides; only without one does a payment date speak for it. */
+ *  decides, and where there are several they must all say so; only without
+ *  one does a payment date speak for it. */
 export function settled(row, cols) {
   const said = cols.filter((c) => STATUS_NAME.test(plain(c.name)) && plain(row[c.name]));
-  if (said.length) return said.some((c) => SETTLED.test(plain(row[c.name])));
+  if (said.length) return said.every((c) => SETTLED.test(plain(row[c.name])));
   return cols.some((c) => PAID_NAME.test(plain(c.name)) && (row[c.name] === true || /^(true|yes|\d{4}-\d{2}-\d{2}.*)$/i.test(plain(row[c.name]))));
 }
 /** A status as a person reads it: "in_review" is "In review". */
@@ -612,7 +625,8 @@ export function mount(host, build, o) {
     if (st.build.id && JSON.stringify(st.build.rows || []) !== before) st.dirty = true;
     const got = readWords(rows, out, st.build);
     st.checked = { at: new Date(), ...got };
-    if (got.ok && st.build.id) { try { global().localStorage.setItem(checkedKey(st.build.id), st.checked.at.toISOString()); } catch { /* this device keeps nothing */ } }
+    const reads = whatItReads(st.build);
+    if (got.ok && st.build.id && st.build.created_by === o.userId && reads) { try { global().localStorage.setItem(checkedKey(st.build.id), JSON.stringify({ at: st.checked.at.toISOString(), reads })); } catch { /* this device keeps nothing */ } }
     draw();
     if (pressed) say(checkedWords(st.checked), got.ok ? 'pos' : 'neg');
   }
