@@ -404,7 +404,7 @@ test('a refused post says QuickBooks refused it, not that a human forgot to appr
   assert.match(h.api.quickbooksStepDetail([b]), /refused/i);
 });
 
-test('the claim read asks for the correlation on_deck_coding_items uses, and keeps a failure apart', async () => {
+test('the claim read asks for the correlation posting claims are stored with, and keeps a failure apart', async () => {
   const seen = [];
   const h = harness({ batch: batch(TIMED_OUT), sources: [SOURCE], spy: seen });
   await h.api.loadPostingClaims();

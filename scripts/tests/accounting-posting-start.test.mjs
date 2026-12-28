@@ -52,7 +52,6 @@ test('the confirmation names both halves of what saving does, and that QuickBook
   assert.match(text, /no longer be approved or posted/);
   assert.match(text, /already recorded for them is reversed/);
   assert.match(text, /roll-forward/, 'what the reversal is FOR is the half that answers "why does my ledger change"');
-  assert.match(text, /On Deck/);
   assert.match(text, /[Nn]othing is sent to or changed in QuickBooks/);
   assert.match(text, /nothing is deleted/i, 'ledger_entries is append-only; say so');
   const cleared = P.confirmText(SOURCE, '', '2026-09-01');

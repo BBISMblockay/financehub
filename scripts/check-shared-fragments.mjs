@@ -70,7 +70,7 @@ export const MUTATIONS = [
 export const FROZEN_DIGESTS = {
   changelog: 'e1bbd223081bb6725c523e1818fe45d7',
   applyAll: '18aadeda3148acd8a2afb9eec0d468ec',
-  verify: '9ff4de474338dac0a8cee3c51b269909',
+  verify: '5d4f4d6260c31fe471e4ca02683c5522',
   supabaseReadme: '0e8176c63f72daa8a440edb3acfd3d76',
 };
 

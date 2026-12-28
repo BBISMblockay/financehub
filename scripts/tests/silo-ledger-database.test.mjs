@@ -320,7 +320,7 @@ try {
     assert.ok(posted.length > 0 && posted.every((r) => r.in_quickbooks === true));
   });
 
-  await test('invalid coding is never recorded: a card payment coded to an expense, or an inactive account, waits in On Deck', async () => {
+  await test('invalid coding is never recorded: a card payment coded to an expense, or an inactive account, is held', async () => {
     const plaidAcct = (await one('select id from plaid_accounts where source_id=$1', [bank])).id;
     const b = await newBatch(bank);
     const pay = await newTxn(b, -200, { date: '2026-09-10' });
@@ -359,7 +359,7 @@ try {
     await code(t, 'meals');
     assert.deepEqual((await entries(t)).map((e) => e.kind), ['original'], 'a change while held waits');
     let status = await as(finance, () => q('select * from silo_ledger_batch_status() where batch_id=$1', [b]));
-    assert.match(status[0]?.reason || '', /switched off/, 'and On Deck says why');
+    assert.match(status[0]?.reason || '', /switched off/, 'and the batch status says why');
     await q('update card_sources set is_active=true where id=$1', [card]);
     const es = await entries(t);
     assert.deepEqual(es.map((e) => e.kind), ['original', 'reversal', 'original'], 'switching it back on records the change');

@@ -195,7 +195,6 @@ const rpc = {
       period: { start: '2026-11-10T12:00:00Z', end: '2026-12-10T12:00:00Z', source: 'subscription' },
       used_this_period_micros: 15200000,
       usage_by_feature: [{ feature: 'ask_silo', charged_micros: 15200000, succeeded: 84, free_failures: 0, pending: 0 }],
-      on_deck: { enabled: true, cap_state: 'within', attempts_this_month: 12 },
     };
     const USAGE = {
       ok: true, enabled: true, can_edit: true,

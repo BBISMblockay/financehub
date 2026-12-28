@@ -21,7 +21,6 @@ const active = {
   ],
   included_expires_at: '2026-10-19T12:00:00Z',
   purchases: [{ at: '2026-09-25T12:00:00Z', credit_micros: 50000000, pack: '$50 credit' }],
-  on_deck: { enabled: true, cap_state: 'within', attempts_this_month: 12 },
 };
 const packs = [{ pack_key: 'p50', title: '$50 credit', unit_amount_cents: 5000, credit_micros: 50000000, is_active: true, sort_order: 1 }];
 // Connected AI app calls (silo_api_call_log): three tool calls in the period,
@@ -80,12 +79,6 @@ const rpcFor = (summary, exec = true) => ({ ai_credit_summary: summary === 'erro
       assert.doesNotMatch(row, /your connections only/, 'an owner sees the whole company');
       assert.match(await page.locator('#usage').textContent(), /Total AI credit used\s*\$15\.20/, 'and the total is unchanged');
     });
-    await check('On Deck cap shows its state, never a dollar amount beside credit', async () => {
-      const cap = await page.locator('#cap').textContent();
-      assert.match(cap, /Within cap/);
-      assert.match(cap, /Adding credit does not raise this limit/);
-      assert.doesNotMatch(cap, /\$/);
-    });
     const dir = path.resolve(__dirname, '../../../.screenshots'); fs.mkdirSync(dir, { recursive: true });
     await page.screenshot({ path: path.join(dir, 'billing-ai-credit-desktop.png'), fullPage: true });
     await check('top-up sends only the pack key; the server picks price and credit', async () => {
@@ -132,6 +125,9 @@ const rpcFor = (summary, exec = true) => ({ ai_credit_summary: summary === 'erro
     await page.close();
 
     page = await open({ ...active, available_micros: null, included_micros: null, purchased_micros: null, account_exists: false, used_this_period_micros: 0, usage_by_feature: [], purchases: [] });
+    await check('the retired On Deck line shows only for a period that has its charges', async () => {
+      assert.doesNotMatch(await page.locator('#usage').textContent(), /On Deck/);
+    });
     await check('never granted is not $0.00', async () => {
       const text = await page.locator('#credit').textContent();
       assert.match(text, /No credit yet/);
@@ -152,12 +148,11 @@ const rpcFor = (summary, exec = true) => ({ ai_credit_summary: summary === 'erro
     });
     await page.close();
 
-    page = await open({ ...active, can_top_up: false, is_admin: false, usage_by_feature: undefined, on_deck: undefined, period: undefined, purchases: undefined });
+    page = await open({ ...active, can_top_up: false, is_admin: false, usage_by_feature: undefined, period: undefined, purchases: undefined });
     await check('a member sees the balance, not usage detail, and cannot buy', async () => {
       assert.equal(await page.locator('[data-pack]').count(), 0);
       assert.match(await page.locator('#credit').textContent(), /A workspace owner can add credit/);
       assert.equal(await page.locator('#usageCard').isVisible(), false);
-      assert.equal(await page.locator('#capCard').isVisible(), false);
     });
     await page.close();
 

@@ -3,7 +3,7 @@
 Connects measured AI usage to what a tenant pays: a subscription with a
 monthly allowance of customer-priced AI credit, plus one-off top-ups.
 Migration `20261001120000_ai_credit_billing.sql`; functions `silo-chat`,
-`on-deck-prepare`, `card-categorize`, `payment-request-extract`,
+`card-categorize`, `payment-request-extract`,
 `stripe-billing`, `stripe-webhook`; pages `/v2/billing.html`
 and `/v2/silo-chat.html`.
 
@@ -102,16 +102,11 @@ already made and leaves the new allowance intact.
 | AI entry point | Metered | Notes |
 |---|---|---|
 | Ask SILO (`silo-chat`) | **Yes** | Every model call, including the forced final answer and its continuation |
-| On Deck (`on-deck-prepare`) | **Yes** | Checked BEFORE On Deck's own cap, so an empty balance pauses preparation without consuming cap. Charged only when the draft was **stored**, proven by the `prepared`/`revised` event `on_deck_finish` writes in the same transaction. A proposal edited or dismissed during generation (`on_deck_finish` then leaves it alone), provider failures, invalid drafts and failed writes are free |
+| On Deck | Retired 2026-12-28 | No longer runs or charges. Billing still lists it for a period that has its charges |
 | Card coding suggestions (`card-categorize`, `card-coding-prepare-scheduled`) | **Yes** | Decided 2026-10-01. One hold per model call (up to 4 run at once). Charged only once at least one suggestion for a line that was asked about is **stored**. A failed, empty or unparseable call, answers that match no requested line, and a failed write are free. A free call still records its measured token usage, so SILO's provider cost for failures is not undercounted. With no credit the model is not called and **nothing is recorded**, so the five-attempt retry limit is not consumed and a top-up resumes preparation on the next pass. Scheduled preparation spends credit too |
 | Invoice reading (`payment-request-extract`) | **Yes** | Decided 2026-10-01. One hold per document, charged only when the read accepted at least one fact (a field or a PO reference). Provider errors, truncation, timeouts, "more than one invoice" refusals and a read with every field empty or rejected are free. With no credit the page says so and keeps the locally read fields; manual entry is unaffected |
 | Affiliate Studio (`affiliate-research`, feature `affiliate_research`: creator research, Find creators among customers, and since 20261125040000 every Google search they make, as model `dataforseo-serp`) | **Yes** | ONE Billing line for all of it (Blake 2026-11-25: "one 'studio' bill"); searches are held per batch of up to 100 and settled with the number the provider accepted, priced by the `dataforseo-serp` row in `ai_provider_rates` (`web_search_micros_per_request`, set at rollout; none = unpriced, free). The company's own limits (monthly cap, nightly switch and per-night limits) are in `affiliate_studio_spend_settings`, set in Billing. Decided 2026-11-10. One hold per research run, opened before the first model call and grown before each later one (web search and page reads included). Charged only when at least one creator survived the checks against the pages the AI read and was stored. A run that keeps nobody, a provider error or a timeout is free. List import calls no model and is free |
 | Ask SILO evals (`silo-chat/evals`) | No | Internal tooling |
-
-On Deck's **operational cap** (`on_deck_settings.monthly_cap_usd`) is
-unchanged and separate. Billing shows only its state (within / near / paused)
-and the attempt count, never an amount. Showing its provider-dollar amount
-beside customer-priced credit would reveal the multiplier.
 
 ## What people see (Ask SILO)
 
@@ -134,7 +129,7 @@ A preview deducts nothing and has no level. An unreadable summary hides the pill
 
 1. **Apply** `20261001120000_ai_credit_billing.sql`, then run
    `verify_v2_schema.sql`. With no settings row the feature is **off**.
-2. **Deploy** `stripe-webhook`, `stripe-billing`, `silo-chat`, `on-deck-prepare`,
+2. **Deploy** `stripe-webhook`, `stripe-billing`, `silo-chat`,
    `payment-request-extract`, `card-categorize` and `card-coding-prepare-scheduled` (which bundles
    card-categorize's `prepare.ts`). **Stripe is live**, so the two Stripe
    functions change live webhook handling the moment they deploy; in off mode
@@ -143,8 +138,8 @@ A preview deducts nothing and has no level. An unreadable summary hides the pill
    different location rule than `main` (`scripts/check-function-drift.mjs`).
    Deploying it from `main` ships `main`'s rule. Decide that first, or port
    the credit change onto the deployed version.
-   Off mode = no behaviour change (one extra RPC per Ask SILO request /
-   On Deck attempt). Order between 1 and 2 does not matter. The functions read
+   Off mode = no behaviour change (one extra RPC per Ask SILO
+   request). Order between 1 and 2 does not matter. The functions read
    a missing RPC as "off", and the webhook reads a missing grant function as
    "nothing to grant".
 3. **Stripe (test mode first).** Create one Price per top-up pack (one-off,
@@ -159,7 +154,7 @@ A preview deducts nothing and has no level. An unreadable summary hides the pill
      cache_write_5m_micros_per_token, cache_write_1h_micros_per_token,
      web_search_micros_per_request)
    values ('<CHAT_MODEL>', now(), <in>, <out>, <cache read>, <5m write>, <1h write>, <per search>);
-   -- one row per model in use: silo-chat's CHAT_MODEL and On Deck's model
+   -- one row per model in use: silo-chat's CHAT_MODEL and the card coding model
    update billing_plans set included_ai_credit_micros = 30000000 where plan_key = '<plan>';
    insert into ai_credit_packs (pack_key, title, stripe_price_id, unit_amount_cents, credit_micros)
    values ('<key>', '<title>', '<price_...>', <cents>, <micros>);
@@ -228,12 +223,6 @@ Recorded (Blake, 2026-10-01):
 - **The 2026-09-24 plan is dropped**: the 3-question trial, the 22% markup and
   the company-set spend limit in `docs/ops/ask-silo-paid-pilot-audit.md` are
   superseded by this model and will not be built.
-
-Still open:
-
-1. **On Deck settings page** (`settings-company.html`) shows On Deck's spend
-   in provider dollars to company admins. Beside Billing's customer-priced
-   usage, that reveals the ratio. Pre-existing; not changed here.
 
 ## Verification record (2026-10-01, local)
 

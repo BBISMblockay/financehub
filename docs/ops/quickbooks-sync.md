@@ -26,7 +26,7 @@ Each row is in one state:
 For a month: `card_import_batch_preview` (runs the real approval and rolls it back, so a refusal is known
 before anything is frozen), then `approve_reviewed_card_import_batch(batch, hash)`, then
 `quickbooks-post-journal` with `expected_approval_hash`. For a journal entry already approved:
-`quickbooks-post-journal` with its hash. These are the calls On Deck and Transactions already make one at
+`quickbooks-post-journal` with its hash. These are the calls Transactions already makes one at
 a time. The page writes no table.
 
 ## Rules

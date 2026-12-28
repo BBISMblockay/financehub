@@ -9,7 +9,7 @@
 <script src="v2-shell.js" defer></script><script src="nav-config.js"></script><script src="avatar.js"></script>
 <script src="accounting-suite.js?v=4a96822ecbfd"></script><script src="silo-chrome.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script><script src="/pages/config.js"></script>
-<script src="finance-dialog.js"></script><script src="je-composer.js?v=aefe21cd2e65"></script><script src="qbo-history.js?v=c2c2ac767e22"></script><script src="migration-status.js?v=d64ae64d4a3f"></script><script src="accounting-ledger.js?v=0b042cf9ed60"></script><script src="accounting-posting-start.js?v=da8c029da5ed"></script><script src="accounting-mode.js?v=8612f628287b"></script><script src="accounting-books.js?v=632c53619970" defer></script>
+<script src="finance-dialog.js"></script><script src="je-composer.js?v=aefe21cd2e65"></script><script src="qbo-history.js?v=c2c2ac767e22"></script><script src="migration-status.js?v=d64ae64d4a3f"></script><script src="accounting-ledger.js?v=0b042cf9ed60"></script><script src="accounting-posting-start.js?v=cfe9b1623659"></script><script src="accounting-mode.js?v=99432e13d394"></script><script src="accounting-books.js?v=632c53619970" defer></script>
 </head>
 <body><div class="silo-app" id="silo-app"><main class="silo-main accounting-workspace">
 <div class="books-page">
@@ -71,7 +71,7 @@
      the card used to open with a five-sentence explanation and a row per
      account, which is the setup page reading like an accounting manual. -->
 <article class="books-card" id="postingStart"><details><summary>Does one account start later than the rest?</summary>
-<p>An account can be brought into Silo after its first months were already categorized in QuickBooks — a provider backload does not mean Silo owns those months. Set the first day Silo may post an account and its earlier periods can no longer be approved or posted, they leave On Deck, and whatever Silo’s ledger recorded for them is reversed. Leave it empty and every period is Silo’s, which is how every account starts. Nothing here is sent to QuickBooks.</p>
+<p>An account can be brought into Silo after its first months were already categorized in QuickBooks — a provider backload does not mean Silo owns those months. Set the first day Silo may post an account and its earlier periods can no longer be approved or posted, and whatever Silo’s ledger recorded for them is reversed. Leave it empty and every period is Silo’s, which is how every account starts. Nothing here is sent to QuickBooks.</p>
 <div data-posting-table>Loading accounts…</div></details>
 <div class="books-caption" data-posting-status role="status" aria-live="polite"></div></article>
 <article class="books-card"><details><summary>Ledger ownership &amp; migration scope</summary><p>QuickBooks remains the official ledger during this phase. Silo retains your opening history and its own account identities. Transactions keep their existing human approval and QBO recovery controls.</p><p>Opening balances are not historical transaction detail. Open invoices, bills, reconciliation, period locks, reversals and independent Silo ledger roll-forward require the next accounting phase before switching book ownership.</p><a href="transactions.html">Review bank-feed mappings and source cutovers →</a></details></article>

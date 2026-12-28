@@ -1,5 +1,5 @@
 // Who keeps the books (20261015190000_bookkeeping_mode.sql), executed against
-// the real finance, ledger, On Deck and posting-cut-over migrations.
+// the real finance, ledger, card approval and posting-cut-over migrations.
 //
 // The case: before this, a company's position was spread across four
 // per-account fields and had to be inferred. A company that does its
@@ -26,7 +26,7 @@
 //
 // Mutation hooks -- each must make this suite FAIL:
 //   BOOKKEEPING_MODE_MUTATION=mode-ignores-ledger|no-mode-claim-guard
-//     |claim-guard-card-only|override-ignored|on-deck-still-asks
+//     |claim-guard-card-only|override-ignored
 //     |handover-ignores-approvals|handover-unserialized|rpc-ignores-company
 //     |rpc-ungated|rpc-keeps-stale-date
 import assert from 'node:assert/strict';
@@ -44,9 +44,6 @@ const MUTATIONS = {
   'claim-guard-card-only': ["  if new.status <> 'submitting' then return new; end if;\n  select bookkeeping_mode into v_mode", "  if new.status <> 'submitting' or new.source <> 'card_import' then return new; end if;\n  select bookkeeping_mode into v_mode"],
   // The company date wins over the account's own: a later-onboarded account is dragged back.
   'override-ignored': ['coalesce(p_source.posting_start_on, st.silo_takeover_on, st.accounting_start_date)', 'coalesce(st.silo_takeover_on, p_source.posting_start_on, st.accounting_start_date)'],
-  // Keep listing coding work in reporting-only: On Deck then asks for a click
-  // the approval guard refuses.
-  'on-deck-still-asks': ["      and (b.status in ('approved', 'posted')\n           or coalesce((select st.bookkeeping_mode from public.accounting_settings st\n                        where st.company_entity_id = b.company_entity_id), 'silo') <> 'qbo')", ''],
   // Hand the books back with an approved import still outstanding: SILO is
   // left holding an entry it can no longer send, and the save claims a
   // reversal that did not happen.
@@ -119,7 +116,7 @@ async function newTxn(batch, amount, { date, company = co, account = 'supplies',
 const live = (txn) => q(`select e.* from ledger_entries e where e.source='card_transaction' and e.source_id=$1 and e.kind='original'
                          and not exists (select 1 from ledger_entries r where r.reverses_entry_id = e.id)`, [txn]);
 const allEntries = (txn) => q("select kind from ledger_entries where source='card_transaction' and source_id=$1", [txn]);
-const onDeck = (user = finance) => as(user, () => q('select batch_id, stage from on_deck_coding_items()'));
+
 const setMode = (mode, takeover = null, user = finance, company = null) =>
   as(user, () => q('select bookkeeping_mode, silo_takeover_on from set_bookkeeping_mode($1,$2,$3)', [mode, takeover, company]));
 // The loop the Books & setup card runs: pages until nothing is out of line.
@@ -230,10 +227,6 @@ try {
     const late = await newTxn(september, 60, { date: '2026-09-20' });
     await q("update card_transactions set status='coded', qbo_account_id='supplies', qbo_account_name='supplies' where id=$1", [late]);
     assert.equal((await live(late)).length, 0);
-  });
-
-  await test('reporting-only drops unapproved coding work from On Deck, keeping history', async () => {
-    assert.deepEqual(await onDeck(), [], 'nothing is waiting to be done when SILO sends nothing');
   });
 
   await test('reporting-only refuses the posting claim from every surface, not just bank coding', async () => {

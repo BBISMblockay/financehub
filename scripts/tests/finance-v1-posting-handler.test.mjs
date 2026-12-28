@@ -263,7 +263,7 @@ for (const postFailure of ['network', 503, 400, 'missing-id']) {
   assert.equal(f.posts(), 0, 'recovering the existing QBO journal does not post again');
   scenarios++;
 }
-// On Deck binds the post to the approval the person reviewed.
+// QuickBooks sync binds the post to the approval the person reviewed.
 {
   const f = fixture({ kind: 'card' });
   const out = await f.request({ expected_approval_hash: 'f'.repeat(64) });

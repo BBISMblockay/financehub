@@ -1148,7 +1148,7 @@
      So a post that timed out leaves exactly the shape of a period nobody has
      sent yet, and reading the batch alone would tell someone "approved but not
      sent" about an entry QuickBooks may well hold. The claim has to be read on
-     its own, correlated the way on_deck_coding_items() does it: company,
+     its own, correlated by company,
      source 'card_import', source_ref = the batch id. (Cycle-1 review, #995.)
 
      A failed READ is kept apart from "no claim": not knowing is not the same as

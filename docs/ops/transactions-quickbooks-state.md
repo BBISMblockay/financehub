@@ -59,7 +59,7 @@ shape of a period nobody has sent. Production bears this out: of 25
 failed ones are not.
 
 That is why the page reads the claim separately (`loadPostingClaims`),
-correlated the way `on_deck_coding_items()` does it — company, `source =
+correlated the way claims are stored — company, `source =
 'card_import'`, `source_ref` = the batch id — and why a journal entry id alone
 is never read as proof the entry posted. Reading the batch alone would tell
 someone "approved but not sent yet" about an entry QuickBooks may well hold.
@@ -103,10 +103,8 @@ closed up to 17 hours early, while the people closing it are still in it.
 
 ## What this deliberately does not do
 
-- **No alarm, and no nudge.** On Deck already lists a fully coded, unposted
-  period through `on_deck_coding_items()` (stage `approve`, "QuickBooks entry not
-  prepared (optional)"). Since a hold can be deliberate, nothing here escalates
-  it; the gap was in Transactions, where the coding happens.
+- **No alarm, and no nudge.** Since a hold can be deliberate, nothing here escalates a fully coded,
+  unposted period; the gap was in Transactions, where the coding happens.
 - **Nothing is sent, approved or written.** The only addition to what the page
   already read is the one SELECT over `quickbooks_journal_postings` described
   above; everything else comes from fields the batch list already loads

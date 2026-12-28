@@ -288,8 +288,8 @@ above; they held. Three NEW ways to misread the PR's state, all hit on this PR:
    `list_workflow_runs` on the workflow file settles it: the run was there,
    `in_progress`, with the right head sha. Check that before concluding a
    suite did not fire.
-3. **The check named `verify` is On Deck's, not `verify_v2_schema.sql`.** It
-   comes from `on-deck-tests.yml`. The production run of the schema verifier is
+3. **The check named `verify` is PO booking's, not `verify_v2_schema.sql`.** It
+   comes from `po-booking-tests.yml`. The production run of the schema verifier is
    `deployment-drift-check.yml`, which runs daily and on push to `main` under
    `supabase/**` — so a PR carrying an unapplied migration shows **green** CI,
    and the expected red appears only after merge. Do not tell Blake a PR check

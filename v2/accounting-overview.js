@@ -44,8 +44,7 @@
     const countStatus = value => rows.filter(r => r.status === value).length;
     return { state:'known', rows, count:rows.length, draft:countStatus('draft'), needsReview:countStatus('draft') + countStatus('categorized'), categorized:countStatus('categorized'), approved:countStatus('approved'), posted:countStatus('posted') };
   }
-  // Mirrors on_deck_coding_items() eligibility, without its 500-work-item /
-  // 12-receipt caps. Raw period rows remain available as recorded history.
+  // Which periods still need a person. Raw period rows remain available as recorded history.
   // Approved attempts awaiting recovery outrank mode/cutover, as Transactions
   // does: turning posting off cannot settle an already-submitted request.
   function reviewCount(rows, settings, claims) {

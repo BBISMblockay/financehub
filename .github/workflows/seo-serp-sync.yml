@@ -46,8 +46,8 @@ name: SEO SERP Sync
 # scheduled run is unrecoverable (Shopify exposes only current inventory).
 # Here the opposite holds: a cancelled slot is by construction a redundant
 # catch-up -- something can only be queued while a run of this same workflow
-# is already working the day -- and five more slots follow. plaid-sync.yml and
-# on-deck-prepare.yml take the same group for the same reason. At 3h spacing
+# is already working the day -- and five more slots follow. plaid-sync.yml
+# takes the same group for the same reason. At 3h spacing
 # against a 45-minute ceiling, two slots pending at once is unreachable
 # anyway; the group exists for the late delivery and the manual dispatch.
 #

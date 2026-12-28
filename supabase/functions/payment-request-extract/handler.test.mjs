@@ -124,6 +124,6 @@ await test('credit: the three copies of the credit library are identical', async
   const { readFile } = await import('node:fs/promises');
   const read = d => readFile(new URL(`../${d}/ai-credit-lib.mjs`, import.meta.url), 'utf8');
   const mine = await read('payment-request-extract');
-  assert.equal(mine, await read('silo-chat')); assert.equal(mine, await read('on-deck-prepare'));
+  assert.equal(mine, await read('silo-chat')); assert.equal(mine, await read('affiliate-research'));
 });
 console.log(`${passed} extraction handler checks passed.`);
