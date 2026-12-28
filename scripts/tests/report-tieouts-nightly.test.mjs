@@ -130,8 +130,10 @@ await test('the whole run: stale and mismatch fail, NO DATA does not, nobody-to-
   assert.equal(nobody.status, 'not checked');
   assert.equal(calls.filter((s) => s.startsWith('begin;')).length, 1, 'only companies with a runner are impersonated');
   const md = summaryMarkdown(out);
-  assert.match(md, /\| Acme \| STALE \| Inventory Summary \| On-hand \| blank \| 517495 \|/);
-  assert.match(md, /\| Nobody \| not checked/);
+  assert.match(md, /\| Company 1 \| STALE \| Inventory Summary \| On-hand \|\n/);
+  assert.match(md, /\| Company 2 \| not checked/);
+  assert.doesNotMatch(md, /517495|Acme/);
+  assert.equal(acme.results[0].right_value, '517495', 'the result still holds the value');
 });
 
 await test('a run that lands on a different company is refused and fails', async () => {
@@ -173,7 +175,7 @@ await test('coverage: a run that returns NO rows fails, every check MISSING', as
   assert.equal(out.failures, 2);
   assert.equal(out.companies[0].status, 'failing');
   assert.deepEqual(out.companies[0].counts, { MISSING: 2 });
-  assert.match(summaryMarkdown(out), /\| Acme \| MISSING \| Open POs \| Count \|/);
+  assert.match(summaryMarkdown(out), /\| Company 1 \| MISSING \| Open POs \| Count \|/);
 });
 
 await test('coverage: a partial result set fails on the check it left out', async () => {

@@ -25,6 +25,12 @@
  * mismatch is STALE, and a blank side against real data on the other is a
  * MISMATCH, never NO DATA.
  *
+ * WHAT IS PUBLIC. The run's log, step summary and annotations can be read by
+ * anyone who can see the repository, and a check's two sides are money. So
+ * everything printed is built from publicCompany(), an allowlist: a position,
+ * a status, fixed reasons, counts and catalogued check names. The values, the
+ * database's own error text and company names stay in the returned result.
+ *
  * Pure apart from `query`, which is injected (the Management API in
  * production, a fake in the tests).
  */
@@ -121,6 +127,53 @@ export function classify(row, meta) {
   return Math.abs((l ?? 0) - (r ?? 0)) <= tol ? 'OK' : 'MISMATCH';
 }
 
+const VERDICTS = ['OK', 'NO DATA', 'MISMATCH', 'STALE', 'ERROR', 'MISSING', 'UNEXPECTED'];
+const oneLine = (v) => String(v).replace(/[\s|]+/g, ' ').trim();
+
+/** Which kind of failure a query error was, never what it said. */
+const errorKind = (error) => (/^HTTP \d{3}(?=:|$)/.exec(String(error)) || ['no usable answer'])[0];
+
+/** A failure that stops the run. `publicReason` is the only part to print. */
+function stop(publicReason, detail) {
+  return Object.assign(new Error(detail ? `${publicReason}: ${detail}` : publicReason), { publicReason });
+}
+
+/** The printable form of whatever stopped the run. */
+export const publicFailure = (error) => (error && error.publicReason) || 'the run stopped on an unexpected failure';
+
+/** One company as it may be printed. `index` is its place in RUNNERS_SQL's
+ * order (title, then id), which is how to look up who it is. */
+export function publicCompany(c, index) {
+  const failing = (c.results || []).filter((x) => FAILING.has(x.final));
+  return {
+    label: `Company ${index + 1}`,
+    status: c.status,
+    reason: c.public_reason || '',
+    counts: Object.fromEntries(VERDICTS.map((v) => [v, (c.counts && c.counts[v]) || 0])),
+    failing: failing.map((x) => ({
+      verdict: x.final,
+      // A row the catalog does not know has a name nobody vetted.
+      report: x.uncatalogued ? 'not in the catalog' : oneLine(x.report_title),
+      check: x.uncatalogued ? 'not in the catalog' : oneLine(x.check_name),
+    })),
+  };
+}
+
+function logCompany(log, c, index) {
+  const p = publicCompany(c, index);
+  const counts = VERDICTS.filter((v) => p.counts[v]).map((v) => `${p.counts[v]} ${v}`).join(', ');
+  log(`- ${p.label}: ${p.status}${p.reason ? ` (${p.reason})` : ''}${counts ? `: ${counts}` : ''}`);
+  for (const x of p.failing) log(`    ${x.verdict}  ${x.report} :: ${x.check}`);
+}
+
+/** GitHub annotations, one per failure. */
+export function annotations({ companies }) {
+  return companies.map(publicCompany).flatMap((p) => [
+    ...p.failing.map((x) => `::error::${p.label}: ${x.verdict} — ${x.report} :: ${x.check}`),
+    ...(p.status === 'error' ? [`::error::${p.label}: ${p.reason}`] : []),
+  ]);
+}
+
 const key = (title, name) => `${title}\u0000${name}`;
 
 /**
@@ -129,41 +182,40 @@ const key = (title, name) => `${title}\u0000${name}`;
  */
 export async function runNightly({ query, log = () => {} }) {
   const cat = await query(CATALOG_SQL);
-  if (cat.error) throw new Error(`could not read the tie-out catalog: ${cat.error}`);
+  if (cat.error) throw stop(`could not read the tie-out catalog (${errorKind(cat.error)})`, cat.error);
   // An empty catalog is not "nothing to fail": every SILO report must have a
   // tie-out, so no enabled checks means the run would certify nothing.
-  if (!Array.isArray(cat.rows) || !cat.rows.length) throw new Error('the tie-out catalog is empty: no enabled checks to run');
+  if (!Array.isArray(cat.rows) || !cat.rows.length) throw stop('the tie-out catalog is empty: no enabled checks to run');
   const meta = new Map(cat.rows.map((m) => [key(m.report_title, m.check_name), m]));
 
   const run = await query(RUNNERS_SQL);
-  if (run.error) throw new Error(`could not list companies: ${run.error}`);
+  if (run.error) throw stop(`could not list companies (${errorKind(run.error)})`, run.error);
   const runners = pickRunners(run.rows);
 
   const companies = [];
   let failures = 0;
+  const done = (c) => { companies.push(c); logCompany(log, c, companies.length - 1); };
   for (const c of runners) {
     if (!c.user_id) {
-      companies.push({ ...c, status: 'not checked', reason: 'no active member has this as their active company', results: [] });
-      log(`- ${c.title}: not checked (no active member has it as their active company)`);
+      const reason = 'no active member has this as their active company';
+      done({ ...c, status: 'not checked', reason, public_reason: reason, results: [] });
       continue;
     }
     const res = await query(impersonatedRunSql(c.user_id));
     if (res.error) {
       failures++;
-      companies.push({ ...c, status: 'error', reason: res.error, results: [] });
-      log(`- ${c.title}: could not run: ${res.error}`);
+      done({ ...c, status: 'error', reason: res.error, public_reason: `could not run, ${errorKind(res.error)}`, results: [] });
       continue;
     }
     const rows = Array.isArray(res.rows) ? res.rows : [];
-    if (!Array.isArray(res.rows)) log(`- ${c.title}: run returned no row set`);
+    if (!Array.isArray(res.rows)) log('  (the next company returned no row set)');
     // The impersonation must actually have landed on THIS company; anything
     // else (a profile that moved between listing and running) would grade
     // one company's numbers under another's name.
     const landed = rows.length ? rows[0].company_id : null;
     if (rows.length && landed !== c.company_id) {
       failures++;
-      companies.push({ ...c, status: 'error', reason: `ran as company ${landed}, expected ${c.company_id}`, results: [] });
-      log(`- ${c.title}: ran under the wrong company (${landed}); not graded`);
+      done({ ...c, status: 'error', reason: `ran as company ${landed}, expected ${c.company_id}`, public_reason: 'ran under the wrong company, not graded', results: [] });
       continue;
     }
     // Coverage: the company's run must return every catalogued check exactly
@@ -174,7 +226,7 @@ export async function runNightly({ query, log = () => {} }) {
       const k = key(row.report_title, row.check_name);
       seen.set(k, (seen.get(k) || 0) + 1);
       const m = meta.get(k);
-      return { ...row, final: m ? classify(row, m) : 'UNEXPECTED' };
+      return m ? { ...row, final: classify(row, m) } : { ...row, final: 'UNEXPECTED', uncatalogued: true };
     });
     for (const [k, m] of meta) {
       const n = seen.get(k) || 0;
@@ -185,30 +237,24 @@ export async function runNightly({ query, log = () => {} }) {
     failures += bad.length;
     const counts = {};
     for (const x of results) counts[x.final] = (counts[x.final] || 0) + 1;
-    companies.push({ ...c, status: bad.length ? 'failing' : 'ok', counts, results });
-    log(`- ${c.title}: ${Object.entries(counts).map(([k, v]) => `${v} ${k}`).join(', ') || 'no checks'}`);
-    for (const x of bad) {
-      log(`    ${x.final}  ${x.report_title} :: ${x.check_name}  (left ${x.left_value ?? 'blank'}, right ${x.right_value ?? 'blank'})`);
-    }
+    done({ ...c, status: bad.length ? 'failing' : 'ok', counts, results });
   }
   const catalogStale = (cat.rows || []).filter((m) => m.stale).length;
   return { companies, failures, catalogStale };
 }
 
-/** A GitHub step-summary table. */
+/** A GitHub step-summary table, from the public form only. */
 export function summaryMarkdown({ companies, failures, catalogStale }) {
   const lines = ['## SILO report tie-outs', ''];
   lines.push(failures ? `**${failures} failing check result(s).**` : '**All checked companies pass.**');
   if (catalogStale) lines.push('', `${catalogStale} check(s) pin a report that has changed since the check was written (STALE): the check needs regenerating against the report's current SQL.`);
   lines.push('', '| Company | Status | OK | NO DATA | MISMATCH | STALE | ERROR | MISSING | UNEXPECTED |', '|---|---|---|---|---|---|---|---|---|');
-  for (const c of companies) {
-    const n = (k) => (c.counts && c.counts[k]) || 0;
-    lines.push(`| ${c.title} | ${c.status}${c.reason ? ` (${c.reason})` : ''} | ${n('OK')} | ${n('NO DATA')} | ${n('MISMATCH')} | ${n('STALE')} | ${n('ERROR')} | ${n('MISSING')} | ${n('UNEXPECTED')} |`);
-  }
-  const bad = companies.flatMap((c) => (c.results || []).filter((x) => FAILING.has(x.final)).map((x) => ({ c, x })));
+  const shown = companies.map(publicCompany);
+  for (const p of shown) lines.push(`| ${p.label} | ${p.status}${p.reason ? ` (${p.reason})` : ''} | ${VERDICTS.map((v) => p.counts[v]).join(' | ')} |`);
+  const bad = shown.flatMap((p) => p.failing.map((x) => ({ p, x })));
   if (bad.length) {
-    lines.push('', '| Company | Verdict | Report | Check | Left | Right |', '|---|---|---|---|---|---|');
-    for (const { c, x } of bad) lines.push(`| ${c.title} | ${x.final} | ${x.report_title} | ${x.check_name} | ${x.left_value ?? 'blank'} | ${x.right_value ?? 'blank'} |`);
+    lines.push('', '| Company | Verdict | Report | Check |', '|---|---|---|---|');
+    for (const { p, x } of bad) lines.push(`| ${p.label} | ${x.verdict} | ${x.report} | ${x.check} |`);
   }
   return lines.join('\n') + '\n';
 }

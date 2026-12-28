@@ -1982,6 +1982,16 @@ jobs:
       - name: Nightly report tie-outs classify and impersonate safely
         run: node scripts/tests/report-tieouts-nightly.test.mjs
 
+      # Its log, step summary and annotations are public: names, statuses and
+      # counts, never a value. Each mutation reopens one sink and must fail.
+      - name: Nightly report tie-outs print no amounts
+        run: |
+          node scripts/tests/report-tieouts-public-log.test.mjs
+          for m in log summary companyerror uncatalogued annotation fatal uncaught exit; do
+            code=0; TIEOUT_LOG_MUTATION="$m" node scripts/tests/report-tieouts-public-log.test.mjs >/dev/null 2>&1 || code=$?
+            if [ "$code" != 1 ]; then echo "::error::tie-out log mutation $m was not caught (exit $code)"; exit 1; fi
+          done
+
       # Scheduled CSV email: cadence math, CSV pagination and export helpers
       # (report-email-deliver-core.mjs), no network.
       - name: Report email deliver core

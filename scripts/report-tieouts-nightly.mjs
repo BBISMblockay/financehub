@@ -5,6 +5,9 @@
  * ERROR. Read-only: each company's run is impersonated inside a transaction
  * that is rolled back. See scripts/lib/report-tieouts-nightly.mjs for why.
  *
+ * This log is public: names, statuses and counts only. For the two sides of a
+ * failing check, run run_report_tieouts() in the database as that company.
+ *
  * Env:
  *   SUPABASE_ACCESS_TOKEN   required (the Management API token the drift
  *                           check and Deploy Edge Function already hold)
@@ -13,7 +16,7 @@
  */
 import { appendFileSync } from 'node:fs';
 import { queryWithRetry, makePacer, DEFAULT_MIN_GAP_MS } from './lib/management-api.mjs';
-import { runNightly, summaryMarkdown, FAILING } from './lib/report-tieouts-nightly.mjs';
+import { runNightly, summaryMarkdown, annotations, publicFailure } from './lib/report-tieouts-nightly.mjs';
 
 const TOKEN = process.env.SUPABASE_ACCESS_TOKEN;
 const REF = process.env.SUPABASE_PROJECT_REF || 'mkquclffrvlzyecnabyf';
@@ -29,17 +32,14 @@ async function query(sql) {
   return queryWithRetry({ fetch, sleep, token: TOKEN, ref: REF, query: sql, log: (m) => console.log(m) });
 }
 
-const result = await runNightly({ query, log: (m) => console.log(m) });
+// An uncaught error would print the database's own text, which can carry a value.
+const result = await runNightly({ query, log: (m) => console.log(m) }).catch((error) => {
+  console.error(`::error::${publicFailure(error)}`);
+  process.exit(1);
+});
 if (process.env.GITHUB_STEP_SUMMARY) appendFileSync(process.env.GITHUB_STEP_SUMMARY, summaryMarkdown(result));
 
-for (const c of result.companies) {
-  for (const x of c.results || []) {
-    if (FAILING.has(x.final)) {
-      console.log(`::error::${c.title}: ${x.final} — ${x.report_title} :: ${x.check_name}`);
-    }
-  }
-  if (c.status === 'error') console.log(`::error::${c.title}: ${c.reason}`);
-}
+for (const line of annotations(result)) console.log(line);
 
 if (result.failures) {
   console.log(`\n${result.failures} failing result(s). STALE means the report changed after its check was written: regenerate the check against the report's current SQL. MISMATCH means the report and its independent route disagree.`);
