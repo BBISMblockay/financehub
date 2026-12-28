@@ -14,9 +14,17 @@
 -- (enforce mode) and every prospect write from that function are refused.
 begin;
 
-alter table public.ai_credit_reservations drop constraint if exists ai_credit_reservations_feature_check;
-alter table public.ai_credit_reservations add constraint ai_credit_reservations_feature_check
-  check (feature = any (array['ask_silo', 'on_deck', 'card_coding', 'payment_request_extract', 'affiliate_research']::text[]));
+-- Skipped where the value is already allowed: a later migration may have added
+-- more (20261228230000), and a replay must not refuse rows that use them.
+do $$ begin
+  if not exists (select 1 from pg_constraint where conrelid = 'public.ai_credit_reservations'::regclass
+                  and conname = 'ai_credit_reservations_feature_check'
+                  and pg_get_constraintdef(oid) like '%affiliate_research%') then
+    alter table public.ai_credit_reservations drop constraint if exists ai_credit_reservations_feature_check;
+    alter table public.ai_credit_reservations add constraint ai_credit_reservations_feature_check
+      check (feature = any (array['ask_silo', 'on_deck', 'card_coding', 'payment_request_extract', 'affiliate_research']::text[]));
+  end if;
+end $$;
 
 alter table public.affiliate_prospects drop constraint if exists affiliate_prospects_source_check;
 alter table public.affiliate_prospects add constraint affiliate_prospects_source_check

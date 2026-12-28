@@ -1268,6 +1268,9 @@ Deno.serve(withKeepAlive(async (req: Request) => {
     // approval of a pending action. The client supplies the active draft only
     // for an explicit revision. No persisted row identifier goes to the model.
     const isBeaconSurface = body?.surface === 'beacon';
+    // Which line this question is counted on in Billing. A label only: the page
+    // says where it was asked, the price and the balance are the same either way.
+    const askedOnCanvas = isBeaconSurface || body?.asked_from === 'canvas';
     const isBeaconCanvas = isBeaconSurface && !activeWorkflow && history[history.length - 1]?.role === 'user';
     const artifactContext = isBeaconCanvas ? cleanTrackerDraft(body?.canvas_artifact_context, null) : null;
     if (isBeaconCanvas && body?.canvas_artifact_context != null && !artifactContext) {
@@ -2930,7 +2933,7 @@ Deno.serve(withKeepAlive(async (req: Request) => {
       userId: userData.user.id,
       // Asked from Affiliate Studio's own box: billed on the Affiliate Studio
       // line and counted in its monthly spend (20261125230000).
-      feature: activeWorkflow === 'affiliate_studio' ? 'affiliate_research' : 'ask_silo',
+      feature: activeWorkflow === 'affiliate_studio' ? 'affiliate_research' : askedOnCanvas ? 'silo_canvas' : 'ask_silo',
       // The model this request will actually use. ai_credit_open resolves ONE
       // rate_id from it and ai_credit_settle prices every round against that,
       // so this must be the model, not the default -- an unpriced model is

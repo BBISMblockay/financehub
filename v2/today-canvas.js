@@ -2203,7 +2203,7 @@
     var res;
     try {
       res = await ASK().send({ db: S.db, functionsUrl: S.functionsUrl, anonKey: S.anonKey, companyId: S.company && S.company.id,
-        question: q, history: [], cancelled: function () { return false; } });
+        question: q, history: [], canvas: S.preview, cancelled: function () { return false; } });
     } catch (e) { res = null; }
     var fin = await S.db.rpc('silo_today_read_finish', { p_id: c.id, p_request: res && res.requestId ? res.requestId : '00000000-0000-0000-0000-000000000000' });
     if (fin.error) { st.state = 'failed'; st.error = (res && res.error) || fin.error.message; render(); return; }

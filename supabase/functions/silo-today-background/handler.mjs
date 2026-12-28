@@ -135,7 +135,7 @@ export async function investigate({ db, row, apiKey, model, effort, fetchImpl, d
   const system = promptFor(row, caps);
   const messages = [{ role: 'user', content: 'Look into it.' }];
   const credit = createCreditMeter({ db, requestId, companyId: row.company_entity_id, userId: row.user_id,
-    feature: 'ask_silo', model, sourceRef: row.event_id });
+    feature: 'silo_proactive', model, sourceRef: row.event_id });
   const opened = await credit.open({ estInput: estimateInputTokens({ system, messages, tools: defs }), maxOutput: MAX_OUTPUT, calls: MAX_TURNS });
   if (!opened.ok) {
     check(await db.rpc('silo_bg_release', { p_event: row.event_id, p_error: 'credit' }));

@@ -162,6 +162,12 @@ on:
       # runner reads only through the person's grant and its declared tools.
       - 'supabase/functions/silo-today-background/**'
       - 'scripts/tests/today-background-runner.test.mjs'
+      # What Billing counts for the canvas and for SILO's own investigations.
+      - 'scripts/tests/canvas-ai-usage-database.test.mjs'
+      - 'supabase/migrations/*canvas_ai_usage.sql'
+      - 'supabase/migrations/*ai_credit_billing.sql'
+      - 'supabase/migrations/*affiliate_ai_research.sql'
+      - 'supabase/verify_v2_schema.d/canvas_ai_usage.sql'
       - '.github/workflows/silo-chat-tests.yml'
   pull_request:
     paths: *prompt_paths
@@ -698,6 +704,24 @@ jobs:
             if PROMPT_WARM_MUTATION="$m" node --test scripts/tests/ask-silo-prompt-warm-database.test.mjs >/dev/null 2>&1; then
               echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"
               exit 1
+            fi
+            echo "$m failed the suite, as it must"
+          done
+      # Canvas questions and investigations on the credit ledger: one row and one
+      # charge each, failures free, On Deck's past charges kept, one company only.
+      - name: Execute canvas and proactive usage regressions
+        run: |
+          set -u
+          [ -d scripts/tests/finance-db/node_modules ] || (cd scripts/tests/finance-db && npm install --no-audit --no-fund)
+          node scripts/tests/canvas-ai-usage-database.test.mjs
+          for m in history-under-ask on-deck-refused failures-cost every-company summary-any-company \
+                   asks-as-looks replay-refuses runner-as-ask client-label; do
+            out="$(CANVAS_AI_USAGE_MUTATION="$m" node scripts/tests/canvas-ai-usage-database.test.mjs 2>&1)" && rc=0 || rc=$?
+            if [ "$rc" = 0 ]; then
+              echo "::error::mutation $m did not fail the suite -- the guard it removes is untested"; exit 1
+            fi
+            if printf '%s' "$out" | grep -q 'is stale'; then
+              echo "::error::mutation $m no longer matches the source -- update its pattern, do not leave it dead"; exit 1
             fi
             echo "$m failed the suite, as it must"
           done
