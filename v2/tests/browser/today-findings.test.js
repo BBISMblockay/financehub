@@ -240,7 +240,17 @@ const RPC = {
     };
   }, end || 'sent');
   // A folded row keeps its words: they are read whether or not it is unfolded.
-  const txt = (p, sel) => p.locator(sel).first().evaluate((n) => n.tagName === 'DETAILS' ? n.textContent : n.innerText);
+  // Presses under a thumb's height, once the page has settled at its new width.
+const small = async (p, sel) => {
+  let left;
+  for (let i = 0; i < 20; i++) {
+    left = await p.locator(sel).evaluateAll((n) => n.map((b) => [b.className, b.textContent.trim().slice(0, 40), b.isConnected, b.getBoundingClientRect().height]).filter((b) => b[3] < 43.5));
+    if (!left.length) break;
+    await p.waitForTimeout(100);
+  }
+  return left;
+};
+const txt = (p, sel) => p.locator(sel).first().evaluate((n) => n.tagName === 'DETAILS' ? n.textContent : n.innerText);
   const rpcs = (p, name) => p.evaluate((n) => window.__QUERIES__.filter((q) => q.table === 'rpc:' + n).map((q) => q.args), name);
   const fits = (p) => p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1 && [...document.querySelectorAll('.sf *')].every((n) => n.getBoundingClientRect().right <= innerWidth + 1));
   const item = (id) => `[data-finding="${id}"]`;
@@ -277,7 +287,7 @@ const RPC = {
     await more(p, 'f-tote');
     for (const size of [{ width: 390, height: 844 }, { width: 1600, height: 1000 }]) { await p.setViewportSize(size); R.ok('nothing runs off the side at ' + size.width, await fits(p)); }
     await p.setViewportSize({ width: 390, height: 844 });
-    R.ok('a thumb can hit every press', await p.locator('.sf button:visible, .sf a.bcn-btn:visible, .sf summary:visible').evaluateAll((n) => n.every((b) => b.getBoundingClientRect().height >= 43.5)));
+    eq(await small(p, '.sf button:visible, .sf a.bcn-btn:visible, .sf summary:visible'), [], 'a thumb can hit every press');
     await p.close();
   });
 
@@ -679,7 +689,7 @@ const RPC = {
     await p.locator(item('f-tote') + ' [data-details]').click();
     eq(await p.locator(item('f-tote') + ' [data-fact]').count(), 4, 'Details shows what SILO found');
     eq(await p.evaluate(() => document.activeElement.textContent), 'Hide details', 'the press that opened it keeps the keyboard');
-    R.ok('a thumb can hit every press', await p.locator('.sf button:visible, .tc-bar-r > button:visible, .silo-bell > button').evaluateAll((n) => n.every((b) => b.getBoundingClientRect().height >= 43.5)));
+    eq(await small(p, '.sf button:visible, .tc-bar-r > button:visible, .silo-bell > button'), [], 'a thumb can hit every press');
     R.ok('nothing runs off the side', await fits(p));
     await p.locator(item('f-tote') + ' [data-review]').click();
     await p.locator(item('f-tote') + ' .sf-review').waitFor();

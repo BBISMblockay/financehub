@@ -254,6 +254,7 @@ body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :i
 /* What a chart adds up to stands on it. */
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-body.cl-headed { display: flex; flex-direction: column; }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-body.cl-headed > .dw-chart { flex: 1; height: auto; min-height: 180px; }
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-body.cl-headed > .cl-stand { flex: 1; height: auto; min-height: 180px; }
 .cl-total { position: relative; display: flex; flex: none; align-items: flex-start; justify-content: space-between; gap: 10px 16px; min-height: 18px; }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .cl-total > .dw-kpi { flex: 1; flex-flow: row wrap; align-items: baseline; justify-content: flex-start; gap: 2px 12px; height: auto; min-width: 0; }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .cl-total .dw-kpi-value { font-size: clamp(30px, 3vw, 44px); line-height: 1.15; letter-spacing: -.045em; }

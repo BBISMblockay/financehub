@@ -11,3 +11,5 @@ query, action, permission and saved layout is as it was.
 - A bill opened in its row: the invoice file, what it is for and whether that has arrived, and one blue panel to approve it
   (`v2/bill-paper.mjs`). The file is read as the person, typed by its bytes, and never leaves the browser. What Approve sends
   and checks is unchanged.
+- A number is set on a chart, or a count on a list, only where both statements read the same records and work the figure out the
+  same way (read from their SQL); equal values alone never join them. The invoice is read again every time its bill is.

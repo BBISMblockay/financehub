@@ -33,6 +33,14 @@ const R = createReporter('today-dashboard');
 
 const MUT = process.env.TODAY_DASHBOARD_MUTATION || '';
 const MUTATIONS = {
+  // Two numbers that happen to be equal are taken for one measure.
+  equalisenough: ['/canvas-look.js', 'totals(k, main, c.y_field, measures[0]) && ', ''],
+  // The same, for a count and a list of that many rows.
+  countisenough: ['/canvas-look.js', 'counts(k, w, c.y_field) && ', ''],
+  // The total goes when the products are drawn.
+  losestotal: ['/canvas-look.js', '      if (cfg.look && cfg.look.total) crown(x, cfg.look.total);\n', ''],
+  // No date breaks the list it is in.
+  undatedthrows: ['/canvas-look.js', '        if (n === null) return;\n', ''],
   // A day that fell short reads as one that added.
   hidesshort: ['/canvas-look.js', 'value: Math.max(0, -gap(i))', 'value: 0'],
   // The ratio loses its coins.
@@ -328,6 +336,69 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
       const r = i && i.getBoundingClientRect();
       return !!r && r.width >= 16 && r.height >= 16;
     }));
+
+    R.test('a number goes on a chart only when both read the same thing', async () => {});
+    const put = await page.evaluate(() => {
+      const chartRows = [{ product_title: 'Cap', net_sales: 40, units: 40 }, { product_title: 'Tote', net_sales: 60, units: 60 }];
+      const on = (kpi, chart, more) => {
+        const m = { kpiCol: 'net_sales', by: 'net_sales', rows: chartRows, first: [{ net_sales: 100, revenue: 100 }], ...more };
+        const k = { id: 'k', title: 'Revenue', visual_type: 'kpi', query_sql: kpi, visual_config: { y_field: m.kpiCol, aggregate: 'first' }, layout: {} };
+        const c = { id: 'c', title: 'By product', visual_type: 'bar', query_sql: chart, visual_config: { x_field: 'product_title', y_field: m.by }, layout: {} };
+        return window.SiloCanvasLook.compose([k, c], (w) => (w === k ? m.first : m.rows)).length === 1;
+      };
+      const K = 'select sum(total) as net_sales from sales where day >= current_date - 7';
+      const listed = (kpi, list) => {
+        const rows = [{ po_name: 'A', days_late: 3 }, { po_name: 'B', days_late: 1 }];
+        const k = { id: 'k', title: 'Late POs', visual_type: 'kpi', query_sql: kpi, visual_config: { y_field: 'late_pos' }, layout: {} }, t = { id: 't', title: 'Late POs', visual_type: 'table', query_sql: list, visual_config: {}, layout: {} };
+        const c = { id: 'c', title: 'x', visual_type: 'bar', query_sql: 'select 1', visual_config: { y_field: 'z' }, layout: {} };
+        return window.SiloCanvasLook.compose([k, c, t], (w) => (w === k ? [{ late_pos: 2 }] : w === t ? rows : [])).length === 2;
+      };
+      return {
+        same: on(K, 'SELECT product_title, SUM(total) AS net_sales\nFROM sales WHERE day >= current_date - 7 GROUP BY 1 ORDER BY 2 DESC'),
+        rounded: on(K, 'select product_title, round(sum(total)::numeric, 2) as net_sales from sales where day >= current_date - 7 group by 1'),
+        rows: on(K, 'select product_title, total as net_sales from sales where day >= current_date - 7 limit 50'),
+        measure: on(K, 'select product_title, sum(qty) as units from sales where day >= current_date - 7 group by 1', { by: 'units' }),
+        aliased: on(K, 'select product_title, sum(qty) as net_sales from sales where day >= current_date - 7 group by 1'),
+        days: on(K, 'select product_title, sum(total) as net_sales from sales where day >= current_date - 30 group by 1'),
+        source: on(K, 'select product_title, sum(total) as net_sales from returns where day >= current_date - 7 group by 1'),
+        averaged: on(K, 'select product_title, avg(total) as net_sales from sales where day >= current_date - 7 group by 1'),
+        ratio: on('select sum(total) / sum(n) as net_sales from sales', 'select product_title, total) / sum(n as net_sales from sales'),
+        cut: on(K, 'select product_title, sum(total) as net_sales from sales where day >= current_date - 7 group by 1 limit 2'),
+        having: on(K, 'select product_title, sum(total) as net_sales from sales where day >= current_date - 7 group by 1 having sum(total) > 5'),
+        remark: on(K + ' -- a', 'select product_title, sum(total) as net_sales from sales where day >= current_date - 7 group by 1'),
+        quoted: on("select sum(total) as net_sales from sales where c = 'A'", "select product_title, sum(total) as net_sales from sales where c = 'a' group by 1"),
+        counted: listed('select count(*) as late_pos from pos where days_late > 0', 'select po_name, days_late from pos where days_late > 0 order by 2 desc limit 20'),
+        otherlist: listed('select count(*) as late_pos from bills where days_late > 0', 'select po_name, days_late from pos where days_late > 0'),
+      };
+    });
+    R.eq(put, { same: true, rounded: true, rows: true, measure: false, aliased: false, days: false, source: false, averaged: false, ratio: false, cut: false, having: false, remark: false, quoted: false, counted: true, otherlist: false });
+
+    R.test('a total stays over its products once their pictures arrive, and no date is not a number', async () => {});
+    const TOP = ['select sum(net_sales) as net_sales from top_products_v', 'select product_title, net_sales from top_products_v order by 2 desc', 'select po_name, days_late from open_work_v'];
+    const topTile = (i, kind, title, extra) => ({ query_index: i, sql: TOP[i], kind, title, ...extra });
+    const top = await suite.open('/v2/today.html?canvas=beacon', BASE(), { cachedCompany: CO, ready: READY,
+      rpc: { ...RPC, chat_run_readonly_query: (args) => {
+        const s = String((args && args.query) || '');
+        if (s.includes('products_master')) return { __delay: 2500, rows: [{ name: 'Tote', image_url: 'https://img.test/a.svg' }, { name: 'Cap', image_url: 'https://img.test/b.svg' }] };
+        if (s.includes('sum(net_sales)')) return [{ net_sales: 1000 }];
+        if (s.includes('top_products_v')) return [{ product_title: 'Tote', net_sales: 600 }, { product_title: 'Cap', net_sales: 400 }];
+        if (s.includes('open_work_v')) return [{ po_name: 'PO-1', days_late: 3 }, { po_name: 'PO-2', days_late: null }];
+        return [];
+      } },
+      edge: { 'silo-chat': { body: { answer: 'Tote leads.', queries_run: TOP, successful_query_indices: [0, 1, 2], canvas_tiles: { title: 'Top products', tiles: [
+        topTile(0, 'kpi', 'Net sales', { value: 'net_sales', format: 'money' }), topTile(1, 'bars', 'By product', { label: 'product_title', value: 'net_sales', format: 'money' }), topTile(2, 'table', 'Open work')] } } } } });
+    const thrown = []; top.on('pageerror', (e) => thrown.push(String(e)));
+    await top.route('https://img.test/**', (r) => r.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>' }));
+    await askIt(top, 'top products');
+    await until(top, () => !!document.querySelector('[data-build-figures] canvas') && !!document.querySelector('[data-build-figures] tbody tr'));
+    const over = () => top.$$eval('[data-build-figures] .cl-total .dw-kpi-value', (es) => es.map((e) => e.textContent).join('|'));
+    R.eq(await over(), '$1,000', 'over the chart');
+    await until(top, () => document.querySelectorAll('.cl-stand img').length === 2);
+    R.eq(await over(), '$1,000', 'and over the products');
+    R.ok('all of it inside its tile', await top.evaluate(() => { const b = document.querySelector('.cl-stand').closest('.dw').getBoundingClientRect(); return document.querySelector('.cl-stand').getBoundingClientRect().bottom <= b.bottom + 1; }));
+    R.eq(await top.$$eval('[data-build-figures] tbody tr', (es) => es.map((e) => !!e.querySelector('.cl-late') + ' ' + e.innerText.replace(/\s+/g, ' ').trim())), ['true PO-1 3 days', 'false PO-2'], 'the undated one stays undated');
+    R.eq(thrown, [], 'nothing broke');
+    await top.close();
 
     R.test('a follow-up from the board keeps the board one press away', async () => {});
     const boardAsk = await page.evaluate(() => document.querySelector('[data-ask="done"]').textContent.slice(0, 400));

@@ -438,7 +438,9 @@ export function createWork(o) {
 
   /** A bill is its invoice, what it is for, and what is asked, side by side. */
   function lay(at, bill, acts, work) {
-    at.paper ||= billFile(o, bill);
+    // Read with the bill, every time: the file may have been replaced since.
+    if (at.paper) at.paper.dispose();
+    at.paper = billFile(o, bill);
     const box = document.createElement('div'); box.className = 'tc-bill'; box.classList.toggle('tc-bill--open', approvable(bill));
     const ask = document.createElement('div'); ask.className = 'tc-bill-ask';
     const label = document.createElement('p'), sum = document.createElement('strong');

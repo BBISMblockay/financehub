@@ -42,6 +42,8 @@ const PAPER = '/bill-paper.mjs';
 const MUTATIONS = {
   // The proof of payment is shown as the invoice.
   proofshown: [PAPER, " && !text(f.file_path).includes('/confirmation/')", ''],
+  // The invoice stays as first read when the bill is read again.
+  oldpaper: [W, '    if (at.paper) at.paper.dispose();\n    at.paper = billFile(o, bill);', '    at.paper ||= billFile(o, bill);'],
   // A file is taken for what it is called.
   trustsname: [PAPER, "  return null;\n}\n\nconst dayAt", "  return 'image/png';\n}\n\nconst dayAt"],
   // An order still on the water reads as here.
@@ -223,7 +225,7 @@ const RPC = {
       { key: B + '7', headline: 'Someone else is past due.', detail: '', action: 'approve_payment_request', rank: 1 }];
     if (q.includes('TWINS')) return ['4', '5'].map((n) => ({ bill_id: B + n, who: 'Twin', total: 5 }));
     if (q.includes('CARD_bill')) return asked([...['4', '5'].map((n) => ({ key: B + n, name: 'Twin', facts: [] })), { key: B + '1', name: 'INV-1', facts: [{ text: 'Northline' }, { text: 'Due ' + w.due }] }, { key: B + '2', name: 'INV-2', facts: [{ text: 'Beam' }] }]);
-    if (q.includes('CARD_po')) return asked([{ key: 'PO-7', name: 'PO-7', facts: [{ text: 'Harbor Mill' }] }]);
+    if (q.includes('CARD_po')) return asked([{ key: 'PO-7', name: 'PO-7', facts: [{ text: 'Harbor Mill' }, { text: window.__LANDS__ || 'Lands Feb 1' }] }]);
     if (q.includes('CARD_vendor')) return asked([{ key: 'Northline', name: 'Northline', facts: [] }]);
     // One bill holds INV-2; INV-9 is on two, so nothing answers for it.
     if (q.includes('silo_business_today')) return [{ day: '2026-12-23' }];
@@ -401,8 +403,15 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     const task = await page.evaluate(() => JSON.stringify(window.__QUERIES__.find((q) => q.table === 'launch_tasks' && q._op === 'insert')));
     R.ok('it names the PO and the person', /Look into PO-7/.test(task) && /Purchase order: PO-7/.test(task) && task.includes(MATE), task);
 
-    R.test('6. a PO email goes through SILO\'s card', async () => {});
+    // Read again after a save, not drawn from what the board had.
     await until(page, () => /Task created/.test((document.querySelector('.tc-row-detail') || {}).innerText || ''));
+    await page.evaluate(() => { window.__LANDS__ = 'Lands Feb 9'; });
+    await page.click('.dw[data-widget-id="T3"] .tc-row-open'); await until(page, () => !document.querySelector('.tc-row-detail'));
+    await page.click('.dw[data-widget-id="T3"] .tc-row-open'); await page.waitForSelector('.tc-row-detail .tc-rec');
+    R.has(await page.$eval('.tc-row-detail .tc-rec', (e) => e.innerText), 'Lands Feb 9', 'the record is as it is now');
+    await page.evaluate(() => { window.__LANDS__ = ''; });
+
+    R.test('6. a PO email goes through SILO\'s card', async () => {});
     await page.evaluate(() => {
       const real = window.fetch;
       window.fetch = async (u, i) => {
@@ -662,6 +671,19 @@ const offered = (page) => page.$$eval('.tc-row-acts > button, .tc-row-rest butto
     R.eq(await billed.locator('.tc-row-detail [data-more]').isVisible(), true, 'and the rest is still one press away');
     await billed.focus('.tc-review input'); await billed.keyboard.press('Escape');
     R.eq(JSON.stringify(await billed.$$eval('[data-board-needs] li .bcn-btn--primary', (es) => es.map((e) => e.textContent))), '["Approve…","Set due date…"]');
+    // The vendor's invoice is replaced, then removed, while the bill is open here.
+    const files = (list) => billed.evaluate((l) => { window.__FIXTURE_TABLES__.payment_request_files = l; }, list);
+    const save = async (day) => { await act(billed, 'Due date…'); await billed.fill('.tc-review input[type=date]', day); await billed.click('.tc-review .bcn-btn--primary'); };
+    await billed.evaluate((p) => { window.__KEEPS__ = true; window.__FILES__[p + '/inv-2.png'] = window.__FILES__[p + '/inv.png']; }, B1);
+    await billed.click('[data-board-needs] li:nth-child(1) .bcn-btn--primary'); await billed.waitForSelector('.tc-bill-page img');
+    const first = await billed.$eval('.tc-bill-page img', (e) => e.src);
+    await files([held(4, B1, B1 + '/inv-2.png')]); await save('2027-01-20');
+    await until(billed, (was) => { const i = document.querySelector('.tc-bill-page img'); return !!i && i.src !== was; }, first);
+    R.eq((await billed.evaluate(() => window.__DOWNLOADS__)).pop().path, B1 + '/inv-2.png', 'the bill read again reads its invoice again');
+    await files([]); await save('2027-01-21');
+    await until(billed, () => /No invoice attached/.test((document.querySelector('.tc-bill-paper') || {}).innerText || ''));
+    R.eq(await billed.locator('.tc-bill-page').count(), 0, 'and one that was removed is gone');
+    await files([held(3, B2, B2 + '/page.png')]);
     await billed.click('.dw[data-widget-id="T1"] .tc-row-open[data-record-key="' + B2 + '"]');
     await until(billed, () => /cannot be shown/.test((document.querySelector('.tc-bill-paper') || {}).innerText || ''));
     R.eq(await billed.locator('.tc-bill-page').count(), 0, 'a file is what its bytes say, not what it is called');
