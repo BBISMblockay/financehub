@@ -66,10 +66,12 @@
     cost: 'M3 12V4h8l9 9-8 8zM7.5 7.5h.01',
     close: 'M4 5a2 2 0 0 1 2-2h12v18H6a2 2 0 0 1-2-2zM8 3v18',
     team: 'M12 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1',
+    _run: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2',
     _ask: 'M21 12a8 8 0 0 1-12 7l-5 1 1-4a8 8 0 1 1 16-4z'
   };
   var DOT = 'M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z';
-  function iconFor(k) { return Object.prototype.hasOwnProperty.call(ICONS, k) ? ICONS[k] : DOT; }
+  function hasIcon(k) { return Object.prototype.hasOwnProperty.call(ICONS, k); }
+  function iconFor(k) { return hasIcon(k) ? ICONS[k] : DOT; }
   function clip(t, n) { t = String(t); return t.length > n ? t.slice(0, n - 1) + '…' : t; }
 
   function mount(host, opts) {
@@ -506,6 +508,6 @@
     setTimeout(paint, 2450);
   }
 
-  window.SiloTodayRing = { mount: mount, draw: draw, compact: compact, ping: ping, shortLabel: shortLabel, iconFor: iconFor,
+  window.SiloTodayRing = { mount: mount, draw: draw, compact: compact, ping: ping, shortLabel: shortLabel, iconFor: iconFor, hasIcon: hasIcon,
     _state: function () { return { rot: R.rot, target: R.target }; } };
 })();

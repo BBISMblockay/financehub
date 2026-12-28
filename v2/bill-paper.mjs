@@ -28,14 +28,15 @@ export function fileType(buffer) {
 }
 
 const dayAt = (d) => new Date(d + 'T12:00:00');
-/** "Dec 29, tomorrow", and whether that is past. */
-export function dueWords(due, today) {
+const SETTLED = new Set(['paid', 'cancelled', 'canceled', 'rejected', 'void', 'voided']);
+/** "Dec 29, tomorrow", and whether that is past. One that is settled is only its day. */
+export function dueWords(due, today, settled) {
   const day = text(due).slice(0, 10);
   if (!day) return { words: 'No due date', past: false };
   const away = today ? Math.round((dayAt(day) - dayAt(today)) / 864e5) : null;
   const short = dayAt(day).toLocaleDateString('en-US', { month: 'short', day: 'numeric', ...(today && today.slice(0, 4) === day.slice(0, 4) ? {} : { year: 'numeric' }) });
-  const near = away === null || away > 14 ? '' : away === 0 ? ', today' : away === 1 ? ', tomorrow' : away > 1 ? ', in ' + away + ' days' : away === -1 ? ', 1 day past' : ', ' + -away + ' days past';
-  return { words: short + near, past: away !== null && away < 0 };
+  const near = settled || away === null || away > 14 ? '' : away === 0 ? ', today' : away === 1 ? ', tomorrow' : away > 1 ? ', in ' + away + ' days' : away === -1 ? ', 1 day past' : ', ' + -away + ' days past';
+  return { words: short + near, past: !settled && away !== null && away < 0 };
 }
 
 const node = (tag, cls, words) => { const n = document.createElement(tag); if (cls) n.className = cls; if (words) n.textContent = words; return n; };
@@ -108,9 +109,10 @@ export function billFacts(o, bill, today) {
   const el = node('div', 'tc-bill-facts');
   const facts = node('dl', 'tc-bill-dl');
   const put = (label, words, cls) => { const d = node('div'); d.append(node('dt', '', label), node('dd', cls || '', words)); facts.append(d); };
-  const due = dueWords(bill.due_date, today);
+  const settled = bill.completed === true || SETTLED.has(lower(bill.workflow_status));
+  const due = dueWords(bill.due_date, today, settled);
   put('Invoice', text(bill.invoice_number) || 'No number');
-  put('Due', due.words, due.past || !bill.due_date ? 'is-neg' : '');
+  put('Due', due.words, due.past || (!bill.due_date && !settled) ? 'is-neg' : '');
   el.append(node('h3', '', text(bill.vendor_name) || 'No vendor'), facts);
   const name = text(bill.internal_po_number);
   if (name) void orderOf(o, name).then((po) => {
@@ -121,7 +123,8 @@ export function billFacts(o, bill, today) {
     words.append(node('b', '', po.titles.length ? po.titles[0] + (po.titles.length > 1 ? ' and ' + (po.titles.length - 1) + ' more' : '') + ', ' + n : n));
     const line = node('span', '', po.name + ' ');
     const at = po.eta && dayAt(po.eta).toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    if (po.waiting) line.append(node('em', '', (at ? (today && po.eta < today ? 'was due ' : 'lands ') + at + ', ' : '') + 'not received yet'));
+    const late = !!(at && today && po.eta < today);
+    if (po.waiting) line.append(node('em', late ? 'is-neg' : '', (at ? (late ? 'was due ' : 'lands ') + at + ', ' : '') + 'not received yet'));
     else if (po.status) line.append(po.status);
     words.append(line); box.append(words); el.append(box);
   }).catch(() => put('PO', name));

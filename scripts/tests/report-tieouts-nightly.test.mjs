@@ -41,11 +41,19 @@ await test('both sides blank is NO DATA; a blank against zero is OK', () => {
   assert.equal(classify({ verdict: 'NO DATA', left_value: null, right_value: '0' }, { stale: false, tolerance: '0' }), 'OK');
 });
 
-await test('tolerance is honoured, and an ERROR stays an error', () => {
-  assert.equal(classify({ verdict: 'MISMATCH', left_value: '100.004', right_value: '100' }, { tolerance: '0.01' }), 'OK');
-  assert.equal(classify({ verdict: 'OK', left_value: '100.02', right_value: '100' }, { tolerance: '0.01' }), 'MISMATCH');
+await test('a blank side against a real number honours tolerance, and an ERROR stays an error', () => {
+  assert.equal(classify({ verdict: 'NO DATA', left_value: null, right_value: '0.004' }, { tolerance: '0.01' }), 'OK');
+  assert.equal(classify({ verdict: 'NO DATA', left_value: null, right_value: '0.02' }, { tolerance: '0.01' }), 'MISMATCH');
   assert.equal(classify({ verdict: 'ERROR: relation does not exist' }, { tolerance: '0' }), 'ERROR');
   assert.ok(FAILING.has('STALE') && FAILING.has('MISMATCH') && FAILING.has('ERROR') && !FAILING.has('NO DATA'));
+});
+
+await test('two real sides take the database verdict; anything but OK fails', () => {
+  const at = (verdict) => classify({ verdict, left_value: '10198.98', right_value: '10200.00' }, { tolerance: '1.00' });
+  assert.equal(at('OK'), 'OK');
+  assert.equal(at('MISMATCH'), 'MISMATCH');
+  assert.equal(at('NO DATA'), 'MISMATCH');
+  assert.equal(at(''), 'MISMATCH');
 });
 
 await test('one runner per company: owner-admin first, then lowest id; nobody = null', () => {

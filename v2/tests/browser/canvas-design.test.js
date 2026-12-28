@@ -17,6 +17,8 @@ const R = createReporter('canvas-design');
 const MUT = process.env.CANVAS_DESIGN_MUTATION || '';
 const CSS = '/canvas-design.css';
 const MUTATIONS = {
+  // The home stays a narrow column on a wide screen.
+  narrow: [CSS, '--tc-home-width: 88rem; }', '--tc-home-width: 60rem; }'],
   // The main press is one more white button.
   noprimary: [CSS, 'color: var(--bcn-surface); background: var(--bcn-accent); border-color: var(--bcn-accent); font-weight: 600;', ''],
   // The bar's presses shrink under a thumb.
@@ -95,6 +97,15 @@ const RPC = {
     R.eq(await ph.getByRole('button', { name: 'Do anything here', exact: true }).count(), 1, 'the dots are still named');
     R.ok('nothing overflows', await ph.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
     await ph.close();
+
+    R.test('5. a wide screen, and a laptop', async () => {});
+    const wd = await open('?canvas=beacon');
+    for (const [w, least] of [[2350, 1400], [1280, 0]]) {
+      await wd.setViewportSize({ width: w, height: 900 });
+      const m = await wd.evaluate(() => { const a = document.querySelector('.tc-beacon-landing').getBoundingClientRect(), b = document.querySelector('.tc-cmd').getBoundingClientRect(), f = document.querySelector('.tc-focus').getBoundingClientRect(); return { w: a.width, room: f.width, level: Math.abs(a.left - b.left) < 2 && Math.abs(a.right - b.right) < 2, over: document.documentElement.scrollWidth > innerWidth + 1 }; });
+      R.ok(w + ': the home uses the room, level with the bar', m.w >= Math.min(least || m.room, m.room) - 1 && m.level && !m.over, JSON.stringify(m));
+    }
+    await wd.close();
 
     R.test('4. the older Today page', async () => {});
     const old = await open('');

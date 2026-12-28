@@ -84,7 +84,7 @@
 #silo-app .tc-preview-beacon .tc-now { font-size: 12px; }
 
 /* --------------------------------------------------------------------- home */
-#silo-app .tc-preview-beacon.tc-beacon-at-home { --tc-home-width: 60rem; }
+#silo-app .tc-preview-beacon.tc-beacon-at-home { --tc-home-width: 88rem; }
 #silo-app .tc-preview-beacon .tc-beacon-intro-label { display: none; }
 #silo-app .tc-preview-beacon .tc-beacon-intro .tc-canvas-greeting { font-size: clamp(26px, 2.8vw, 38px); font-weight: 800; line-height: 1.1; letter-spacing: -.03em; }
 #silo-app .tc-preview-beacon.tc-beacon-at-home .tc-bottom { padding-top: 12px; }
@@ -198,7 +198,7 @@ body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :i
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles):not(.is-arranged) .dw-kpi-label { flex: none; order: 2; }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles):not(.is-arranged) .dw-kpi-delta { flex: none; order: 3; }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-kpi-value {
-  font-family: var(--bcn-mono); font-weight: 600; font-size: clamp(19px, 1.7vw, 24px); letter-spacing: -.03em;
+  font-family: var(--bcn-mono); font-weight: 500; font-size: clamp(19px, 1.6vw, 22px); letter-spacing: -.03em;
 }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) :is(.dw-kpi-label, .dw-sub) { color: var(--bcn-ink-2); }
 body:not(.is-editing-dashboard, .is-report-view) body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-table-wrap {
@@ -230,7 +230,7 @@ body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :i
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw:is(:hover, :focus-within) .dw-head-actions { opacity: 1; }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) > :not([data-reader-kind="kpi"], [data-reader-kind="section"]) .dw-title { font-size: 15px; font-weight: 700; }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) > [data-reader-kind="kpi"] .dw-title { color: var(--bcn-ink-2); font-size: 13px; }
-body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) > [data-reader-kind="kpi"] .dw-kpi-value { font-size: clamp(24px, 2.35vw, 34px); line-height: 1.2; letter-spacing: -.045em; }
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) > [data-reader-kind="kpi"] .dw-kpi-value { font-size: clamp(20px, 1.7vw, 24px); line-height: 1.25; }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) :is(.dw-kpi, .cl-total) .dw-kpi-delta-pill { padding: 0; font: 700 14px var(--bcn-font); background: none; }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) :is(.dw-kpi, .cl-total) .dw-kpi-delta-note { color: var(--bcn-ink-2); font-size: 13px; }
 /* A board nobody arranged keeps two tiles saved side by side, side by side. */
@@ -257,9 +257,9 @@ body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :i
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .dw-body.cl-headed > .cl-stand { flex: 1; height: auto; min-height: 180px; }
 .cl-total { position: relative; display: flex; flex: none; align-items: flex-start; justify-content: space-between; gap: 10px 16px; min-height: 18px; }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .cl-total > .dw-kpi { flex: 1; flex-flow: row wrap; align-items: baseline; justify-content: flex-start; gap: 2px 12px; height: auto; min-width: 0; }
-body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .cl-total .dw-kpi-value { font-size: clamp(30px, 3vw, 44px); line-height: 1.15; letter-spacing: -.045em; }
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .cl-total .dw-kpi-value { font-size: clamp(22px, 1.95vw, 28px); line-height: 1.2; }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .cl-total .dw-kpi-delta { flex: 0 1 auto; max-width: none; }
-body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .cl-total--count .dw-kpi-value { font-size: 34px; }
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .cl-total--count .dw-kpi-value { font-size: 24px; }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .cl-total--count { margin-bottom: 8px; }
 .cl-of { color: var(--bcn-ink-2); font-size: 13.5px; }
 .cl-key { display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 2px 6px 0 auto; color: var(--bcn-ink-2); font-size: 12.5px; }
@@ -298,7 +298,7 @@ body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :i
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .cl-counted .cl-lates--few :is(tbody, tr[data-row]) { display: block; }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .cl-counted .cl-lates--few tr[data-row] { display: grid; grid-template-columns: 86px minmax(0, 1fr); align-items: center; padding: 1px 0 3px; }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .cl-counted .cl-lates--few tr[data-row] > td:first-child { grid-column: 1; grid-row: 1; font-weight: 600; font-size: 13.5px; }
-body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .cl-counted .cl-lates--few tr[data-row] > .cl-late-cell { grid-column: 2; grid-row: 1; }
+body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .cl-counted .cl-lates--few tr[data-row] > .cl-late-cell { grid-column: 2; grid-row: 1; max-width: none; }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .cl-counted .cl-lates--few tr[data-row] > td:not(:first-child, .cl-late-cell) { grid-column: 2; grid-row: 2; padding-left: 12px; color: var(--bcn-ink-3); font-size: 12px; line-height: 1.2; }
 body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :is(#grid, .v3-tiles) .cl-counted .cl-lates--few tr[data-row] > .dw-num:not(.cl-late-cell) { justify-self: end; }
 
@@ -316,7 +316,10 @@ body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :i
 
 /* ------------------------------------------------ answers, waiting and errors */
 #silo-app .tc-preview-beacon .tc-headline { letter-spacing: -.015em; margin-bottom: 14px; }
-#silo-app .tc-preview-beacon .tc-focus > .tc-focus-ask { width: min(100%, 1040px); }
+#silo-app .tc-preview-beacon .tc-focus > .tc-focus-ask { width: min(100%, 88rem); }
+/* What was built takes the room there is; words keep a line that can be read. */
+#silo-app .tc-preview-beacon .tc-focus > .tc-focus-ask:is(.tc-ask-board, .tc-build-answer, :has([data-silo-build])) { width: 100%; }
+#silo-app .tc-preview-beacon .tc-focus-ask .tc-beacon-answer:has(.tc-said) :is(p, ul, ol) { max-width: 46rem; }
 #silo-app .tc-preview-beacon .tc-ask-heading { margin: 0; color: var(--bcn-ink-2); font-size: 14px; }
 #silo-app .tc-preview-beacon .tc-focus-ask .tc-beacon-answer:has(.tc-said) { max-width: none; font-size: 16px; }
 /* The headline is the answer; its label is for a screen reader. */
@@ -412,29 +415,33 @@ body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :i
 #silo-app .tc-preview-beacon .sf-lead h3 { margin-top: 3px; font-size: 27px; font-weight: 800; line-height: 1.14; letter-spacing: -.025em; }
 #silo-app .tc-preview-beacon .sf-lead .sf-meta { font-size: 13px; }
 #silo-app .tc-preview-beacon .sf-big { flex: none; max-width: 40%; margin-top: 18px; text-align: right; }
-#silo-app .tc-preview-beacon .sf-big b { display: block; font: 600 36px/1.05 var(--bcn-mono); letter-spacing: -.04em; }
+#silo-app .tc-preview-beacon .sf-big b { display: block; font: 500 26px/1.15 var(--bcn-mono); letter-spacing: -.03em; }
 .sf-big span { color: var(--bcn-ink-2); font-size: 12.5px; }
 .sf-lead-main > .cp-days { margin-block: auto; padding-block: 18px; }
 #silo-app .tc-preview-beacon .sf-lead-main > .sf-acts { margin-top: auto; padding-top: 14px; }
 .sf-lead-main > .cp-days ~ .sf-acts { padding-top: 0; }
 #silo-app .tc-preview-beacon .sf-lead .bcn-btn { min-height: 40px; padding-inline: 16px; }
-.tc-focus .sf-row { grid-template-columns: 196px minmax(0, 1fr) auto 12px; gap: 24px; min-height: 86px; padding: 12px 20px; }
+/* The first column is as wide as the widest picture in its own card, no wider. */
+.tc-focus .sf-rest { display: grid; grid-template-columns: fit-content(216px) minmax(0, 1fr) auto 32px; column-gap: 24px; }
+.tc-focus .sf-rest > *, .tc-focus .sf-rest > .sf-item > * { grid-column: 1 / -1; min-width: 0; }
+.tc-focus .sf-rest > .sf-item { display: grid; grid-template-columns: subgrid; }
+.tc-focus .sf-row { grid-template-columns: subgrid; gap: 24px; min-height: 86px; padding: 12px 20px; }
+.sf-pic > :is(.cp-days, .cp-late) { width: 196px; }
 .tc-focus .sf-head { font-size: 17px; font-weight: 700; letter-spacing: -.005em; line-height: 1.35; }
 .tc-focus .sf-head small { margin-top: 2px; font-size: 13.5px; font-weight: 400; letter-spacing: 0; }
-.tc-focus .sf-stake { max-width: 190px; font-size: 24px; line-height: 1.2; letter-spacing: -.03em; }
+.tc-focus .sf-stake { max-width: 190px; font-size: 19px; font-weight: 500; line-height: 1.2; letter-spacing: -.03em; }
 .tc-focus .sf-stake small { display: block; color: var(--bcn-ink-2); font: 400 12.5px/1.45 var(--bcn-font); letter-spacing: 0; }
 .sf-pic { display: flex; align-items: center; min-width: 0; }
 .sf-pic > * { flex: 0 1 auto; }
 .sf-thumb { width: 60px; height: 60px; object-fit: cover; background: color-mix(in oklab, var(--bcn-accent) 10%, var(--bcn-sunken)); border-radius: var(--bcn-radius); }
 .sf-glyph { display: grid; place-items: center; width: 44px; height: 44px; color: color-mix(in oklab, var(--bcn-accent) 84%, var(--bcn-ink)); font: 700 17px var(--bcn-font); background: color-mix(in oklab, var(--bcn-accent) 12%, var(--bcn-surface)); border-radius: var(--bcn-radius); }
+.sf-glyph svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 :is(.tc-phone-sheet, .tc-control-beside) .sf-pic { display: none; }
 #silo-app .tc-preview-beacon .sf-folds { background: none; border: 0; border-radius: 0; }
 #silo-app .tc-preview-beacon .sf-folds > details { border: 0; }
 .sf-folds summary { gap: 6px; min-height: 40px; padding: 0 2px; color: color-mix(in oklab, var(--bcn-accent) 84%, var(--bcn-ink)); }
 .sf-folds summary i { color: inherit; font: inherit; }
 .sf-folds summary::after { margin-left: 2px; color: inherit; }
-.sf-folds details[open] > :not(summary) { background: var(--bcn-surface); border: 1px solid var(--bcn-border); border-bottom-width: 0; }
-.sf-folds details[open] > :last-child { border-bottom-width: 1px; }
 
 /* ------------------------------------------------ pictures of what a number is */
 .cp-days { display: grid; gap: 5px; min-width: 0; width: 100%; }
@@ -490,9 +497,11 @@ body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :i
   #silo-app .tc-preview-beacon.tc-calm.tc-beacon-at-home .tc-header-identity .tc-canvas-greeting { font-size: 22px; font-weight: 800; }
   .sf-top h2 { font-size: 16px; }
   .tc-focus .sf-row { grid-template-columns: 112px minmax(0, 1fr) 12px; gap: 4px 14px; min-height: 80px; padding: 12px 0; }
+  .tc-focus .sf-sec:not(:has(.sf-pic > :is(.cp-days, .cp-late, .cp-leaves, .cp-coins-box, .cp-cols))) .sf-row { grid-template-columns: 48px minmax(0, 1fr) 12px; }
+  .sf-pic > :is(.cp-days, .cp-late) { width: 100%; }
   .tc-focus .sf-row > .sf-pic { grid-row: 1 / 3; }
   .tc-focus .sf-row > .sf-head { align-self: end; font-size: 16px; line-height: 1.2; }
-  .tc-focus .sf-row > .sf-stake { grid-column: 2; grid-row: 2; align-self: start; max-width: none; text-align: left; font-size: 19px; }
+  .tc-focus .sf-row > .sf-stake { grid-column: 2; grid-row: 2; align-self: start; max-width: none; text-align: left; font-size: 17px; }
   .tc-focus .sf-row > .sf-stake:empty { display: none; }
   .tc-focus .sf-row > .sf-chev { grid-column: 3; grid-row: 1 / 3; }
   .tc-focus .sf-stake small { display: inline; font-size: 13px; }
@@ -507,7 +516,7 @@ body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :i
   .sf-pic--photo { align-self: stretch; background: color-mix(in oklab, var(--bcn-accent) 10%, var(--bcn-sunken)); }
   .sf-pic--photo > .sf-thumb { width: 122px; height: 122px; object-fit: cover; background: none; border-radius: 0; }
   .tc-focus .sf-first .sf-head { font-size: 18px; font-weight: 800; letter-spacing: -.02em; line-height: 1.18; }
-  .tc-focus .sf-first .sf-stake { font-size: 22px; }
+  .tc-focus .sf-first .sf-stake { font-size: 19px; }
   #silo-app .tc-preview-beacon .sf-first > .sf-in { padding: 12px 14px 14px; }
   #silo-app .tc-preview-beacon .tc-focus > .sf-home { padding-top: 6px; }
   .sf-first > .sf-in > :first-child { margin-top: 0; }
@@ -523,7 +532,7 @@ body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :i
  * plain. Full screen lifts the tile out of the board, so these are not scoped
  * to it. */
 #silo-app .tc-preview-beacon .tc-onyou { margin-bottom: 8px; }
-.tc-onyou-sum { color: var(--bcn-ink); font: 600 19px/1 var(--bcn-mono); letter-spacing: -.04em; white-space: nowrap; }
+.tc-onyou-sum { color: var(--bcn-ink); font: 500 16px/1 var(--bcn-mono); letter-spacing: -.03em; white-space: nowrap; }
 #silo-app .tc-preview-beacon .tc-onyou-list[data-group="needs"] > li { flex-wrap: nowrap; gap: 14px; padding: 9px 0; }
 #silo-app .tc-preview-beacon .tc-onyou-list[data-group="needs"] .tc-onyou-words { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; }
 #silo-app .tc-preview-beacon .tc-onyou-list[data-group="needs"] .tc-onyou-words b { font-size: 15.5px; letter-spacing: -.01em; }
@@ -551,6 +560,9 @@ body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :i
 .tc-bill-paper { display: grid; align-content: center; justify-items: center; gap: 10px; padding: 24px; color: var(--bcn-ink-2); text-align: center; background: color-mix(in oklab, var(--bcn-accent) 12%, var(--bcn-surface)); }
 .tc-bill-paper p { margin: 0; overflow-wrap: anywhere; }
 .tc-bill-paper[data-state="drawn"] { align-content: stretch; padding: 28px 28px 0; }
+/* No page to show is a line, not a panel. */
+.tc-bill:has(> .tc-bill-paper:not([data-state="drawn"], [data-state="reading"])) > * { min-height: 0; }
+.tc-bill > .tc-bill-paper:not([data-state="drawn"], [data-state="reading"]) { flex-basis: 168px; padding: 16px; font-size: 13.5px; }
 .tc-bill-page { display: block; width: 100%; max-width: 214px; min-height: 244px; position: relative; overflow: hidden; background: #fff; box-shadow: 0 2px 12px color-mix(in oklab, #000 18%, transparent); }
 .tc-bill-page:focus-visible { outline: 2px solid var(--bcn-accent); outline-offset: 3px; }
 .tc-bill-page > * { position: absolute; inset: 0 0 auto; display: block; width: 100%; height: auto; }
@@ -559,16 +571,21 @@ body:not(.is-editing-dashboard, .is-report-view) #silo-app .tc-preview-beacon :i
 .tc-bill-dl { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 12px 20px; margin: 0; }
 .tc-bill-dl dt { color: var(--bcn-ink-2); font-size: 13px; }
 .tc-bill-dl dd { margin: 2px 0 0; color: var(--bcn-ink); font-size: 15.5px; font-weight: 700; overflow-wrap: anywhere; }
-.tc-bill-dl dd.is-neg, .tc-bill-order em { color: var(--bcn-neg); font-style: normal; font-weight: 600; }
+.tc-bill-order em { font-style: normal; }
+.tc-bill-dl dd.is-neg, .tc-bill-order em.is-neg { color: var(--bcn-neg); font-style: normal; font-weight: 600; }
 .tc-bill-order { display: flex; align-items: center; gap: 14px; margin-top: auto; padding-top: 14px; border-top: 1px solid var(--bcn-border); }
 .tc-bill-order img { flex: none; width: 62px; height: 62px; object-fit: cover; border-radius: var(--bcn-radius); background: var(--bcn-sunken); }
 .tc-bill-order b { display: block; margin-bottom: 3px; color: var(--bcn-ink); font-size: 15.5px; font-weight: 700; }
 .tc-bill-order span { color: var(--bcn-ink-2); font-size: 13.5px; }
 .tc-bill-ask { display: flex; flex-direction: column; gap: 12px; padding: 24px; border-left: 1px solid var(--bcn-border); }
 .tc-bill-ask > p { margin: 0 0 -8px; font-size: 14.5px; font-weight: 600; }
-.tc-bill-ask > strong { font: 700 clamp(30px, 12cqi, 40px)/1.1 var(--bcn-mono); letter-spacing: -.06em; }
-.tc-bill-ask > strong.is-long { font-size: 30px; }
+.tc-bill-ask > strong { font: 500 26px/1.2 var(--bcn-mono); letter-spacing: -.03em; }
+.tc-bill-ask > strong.is-long { font-size: 22px; }
 .tc-bill-ask > .tc-row-acts { margin-top: auto; }
+/* The receipt: its words on one line, what comes next under them. */
+#silo-app .tc-preview-beacon .tc-bill-ask .tc-review-outcome, .v3-fs .tc-bill-ask .tc-review-outcome { flex-wrap: wrap; align-items: flex-start; gap: 10px; padding: 12px; color: var(--bcn-ink); border-radius: var(--bcn-radius); }
+.tc-bill-ask .tc-review-outcome-words { flex: 1 1 0; min-width: 0; overflow-wrap: anywhere; }
+body :is(#silo-app, .v3-fs) .tc-bill-ask .tc-review-outcome > .bcn-btn { flex: 1 0 100%; box-sizing: border-box; min-width: 0; height: auto; white-space: normal; }
 #silo-app .tc-preview-beacon .tc-bill-ask .tc-review, .v3-fs .tc-bill-ask .tc-review { max-width: none; background: transparent; border: 0; border-radius: 0; box-shadow: none; }
 .tc-bill-ask:has(.tc-review--approve:not([data-review-state="done"])) > .tc-row-review { flex: 1; display: grid; }
 .tc-bill-ask:has(.tc-review--approve:not([data-review-state="done"])) > .tc-row-acts > .bcn-btn--primary { display: none; }
@@ -602,7 +619,7 @@ body :is(#silo-app, .v3-fs) .tc-row-detail > .tc-row-review > .tc-review--approv
 body :is(#silo-app, .v3-fs) .tc-row-detail > .tc-row-review > .tc-review--approve .tc-review-head { padding: 0 0 10px; }
 body :is(#silo-app, .v3-fs) .tc-row-detail > .tc-row-review > .tc-review--approve :is(.tc-review-title, .tc-review-chip) { color: inherit; }
 body :is(#silo-app, .v3-fs) .tc-bill-ask .tc-review--approve .tc-review-head * { color: inherit; }
-body :is(#silo-app, .v3-fs) .tc-row-detail > .tc-row-review > .tc-review--approve .tc-review-chip:first-child { flex: 1 0 100%; font: 700 34px/1.2 var(--bcn-mono); letter-spacing: -.06em; }
+body :is(#silo-app, .v3-fs) .tc-row-detail > .tc-row-review > .tc-review--approve .tc-review-chip:first-child { flex: 1 0 100%; font: 500 26px/1.2 var(--bcn-mono); letter-spacing: -.03em; }
 @container (max-width: 860px) {
   .tc-bill > .tc-bill-paper { flex-basis: 200px; }
 }
@@ -617,12 +634,10 @@ body :is(#silo-app, .v3-fs) .tc-row-detail > .tc-row-review > .tc-review--approv
   .tc-bill-order { margin-top: 2px; }
   .tc-bill-order img { width: 52px; height: 52px; }
   .tc-bill-ask { padding: 18px 16px; border-left: 0; border-top: 1px solid var(--bcn-border); }
-  .tc-bill-ask > strong { font-size: 40px; }
   body :is(#silo-app, .v3-fs) .tc-row-detail .tc-bill-ask .bcn-btn { min-height: 48px; }
   #silo-app .tc-preview-beacon .tc-onyou-list[data-group="needs"] > li { flex-wrap: wrap; gap: 10px 12px; }
   #silo-app .tc-preview-beacon .tc-onyou-list[data-group="needs"] .tc-onyou-words { flex: 1 1 120px; }
   #silo-app .tc-preview-beacon .tc-onyou-list[data-group="needs"] .tc-onyou-acts { flex: 1 0 100%; }
-  .tc-onyou-sum { font-size: 16px; }
 }
 @media (max-width: 760px) {
   .tc-preview-beacon .dw-head:has(> .cl-key) { flex-wrap: wrap; }

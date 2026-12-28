@@ -279,6 +279,7 @@
 
     function table(x) {
       var cfg = x.widget.visual_config || {}, grid = x.body.querySelector('table.dw-table');
+      if (grid) statuses(grid);
       if (!grid || !x.rows.length || cfg.table_layout) return;
       var trs = Array.prototype.slice.call(grid.querySelectorAll('tbody tr')), heads = grid.querySelectorAll('thead th');
       var cell = function (tr, col) { return Array.prototype.filter.call(tr.children, function (c) { return c.dataset.col === col; })[0]; };
@@ -294,6 +295,14 @@
         share(x, trs, heads, cols, cell);
       }
       late(x, grid, trs, cols, cell, crown(x));
+    }
+
+    /** "in_review" is "In review" to read; the value under it stays the record's. */
+    function statuses(grid) {
+      grid.querySelectorAll('tbody td[data-col$="status" i], tbody td[data-col$="stage" i]').forEach(function (td) {
+        var v = td.textContent.trim();
+        if (!td.firstElementChild && /^[a-z][a-z0-9]*(_[a-z0-9]+)*$/.test(v)) td.textContent = v.charAt(0).toUpperCase() + v.slice(1).replace(/_/g, ' ');
+      });
     }
 
     /** How much of the whole each line is, by the first money column. */

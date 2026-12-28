@@ -122,6 +122,10 @@ export function classify(row, meta) {
   const l = num(row.left_value);
   const r = num(row.right_value);
   if (l === null && r === null) return 'NO DATA';
+  // Two real sides: the database's verdict stands. It holds the allowance and
+  // compares exact numerics; the same subtraction in floating point can land
+  // just past a boundary the database accepts.
+  if (l !== null && r !== null) return raw === 'OK' ? 'OK' : 'MISMATCH';
   const tol = num(meta?.tolerance) ?? 0;
   // One side blank and the other holding a real number is the report (or
   // the source) returning nothing where the other route found something.

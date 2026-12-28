@@ -3753,6 +3753,17 @@ jobs:
       - name: Execute marketing and inventory report regressions
         run: node scripts/tests/marketing-inventory-reports-database.test.mjs
 
+      # 20261229001000: a tie-out may allow a share of the total. The database
+      # and the nightly must give one verdict to the cent, and a real gap,
+      # or an ad-level table with no rows, must still fail.
+      - name: Execute tie-out tolerance regressions
+        run: |
+          node scripts/tests/report-tieouts-tolerance-database.test.mjs
+          for m in norate loose flatlost; do
+            code=0; TIEOUT_TOLERANCE_MUTATION="$m" node scripts/tests/report-tieouts-tolerance-database.test.mjs >/dev/null 2>&1 || code=$?
+            if [ "$code" != 1 ]; then echo "::error::tie-out tolerance mutation $m was not caught (exit $code)"; exit 1; fi
+          done
+
       # 20261113200000: journal -> source drill-down. Runs the deployed SQL
       # over fixtures with known answers: every line of both kinds of entry
       # (adjustment lines, a batch's frozen approval snapshot, and an older
