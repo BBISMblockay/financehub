@@ -358,6 +358,20 @@ jobs:
             fi
           done
 
+      # A post sent as a link is drawn by its own platform: its own small suite.
+      - name: Affiliate post embeds guards (mutations)
+        if: matrix.shard == 0
+        run: |
+          set -u
+          for m in noembed nobutton reload loadingtext opencut noresolve unsized anyid storyok; do
+            POST_EMBED_MUTATION="$m" timeout -k 10 150 node v2/tests/browser/affiliate-post-embeds.test.js >"/tmp/embed-$m.log" 2>&1 && code=0 || code=$?
+            # 1 is the suite failing on its assertion. 0 is an untested guard,
+            # 3 a stale pattern, and anything else a run that never finished.
+            if [ "$code" != "1" ]; then
+              echo "::error::mutation $m ended with $code, not a failed assertion"; tail -20 "/tmp/embed-$m.log"; exit 1
+            fi
+          done
+
   browser:
     name: Browser (${{ matrix.shard }}/5)
     # No `needs: scope`. These shards are not gated -- they are the broad

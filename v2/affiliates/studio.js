@@ -16,7 +16,7 @@ import {
   customerOutreachTemplate, customerSuppressed, customerProspectRow, customerContactPath, customerNoPathReason, customerDisplayName, customerOrdersLine, customerTemplateRow,
   customerSocialView, customerScanLine, huntLine, huntProgress, LIKELY_SCORE, liveScan, scanTermsFromRead, huntCounts,
   researchPhase, discoveryRunLine, fmtElapsed, RESEARCH_STALE_MS, prospectIsNew, newFoundCount,
-  postPlatform, postStats, compactCount, clockDuration, POST_SORTS, sortPosts, offerOpen, postNeedsStats, parseSiloPeople, askSources,
+  postPlatform, postEmbed, tiktokEmbed, postStats, compactCount, clockDuration, POST_SORTS, sortPosts, offerOpen, postNeedsStats, parseSiloPeople, askSources,
   attributionVerdict, BLOCK_KINDS, BLOCK_KIND_LABEL, BLOCK_MATCH_MODES, blockWhere,
   suggestionWhy, suggestionRule,
   PEOPLE_STAGES, PEOPLE_STAGE_LABEL, peopleLine, stageCounts, nextStep,
@@ -4889,8 +4889,53 @@ const CONTENT_PILL = { submitted: ['New', 'accent'], approved: ['Kept', 'accent'
 const CONTENT_FILTERS = [['new', 'New', ['submitted']], ['kept', 'Kept', ['approved']], ['paid', 'Purchased', ['used']], ['no', 'Not used', ['declined']], ['all', 'All', null]];
 const CONTENT_VIEW_KEY = 'silo_af_content_view';
 function readContentView() { try { return localStorage.getItem(CONTENT_VIEW_KEY) === 'list' ? 'list' : 'tiles'; } catch { return 'tiles'; } }
+// An Instagram or TikTok link is drawn with the platform's own public embed
+// (2026-12-28): neither gives out a picture to store. A TikTok short link
+// carries no post id, so it waits in S.embedIds until TikTok has named it.
+function linkEmbed(x) {
+  const e = postEmbed(x.link_url);
+  return e?.resolve ? tiktokEmbed(S.embedIds?.get(x.link_url)) : e;
+}
+// Sandboxed so an embed can never take this page somewhere else.
+const embedFrame = (x, src, title, extra) => `<iframe data-embed="${esc(x.id)}" src="${esc(src)}" title="${esc(title)}" loading="lazy" sandbox="allow-scripts allow-same-origin allow-popups allow-popups-to-escape-sandbox" ${extra}></iframe>`;
+// Drawing a list again would load every embed again: one tick would blank the
+// wall. The frames already on screen are carried over where the browser can
+// move a live frame (moveBefore); elsewhere they simply load again.
+function keepEmbeds(host, draw) {
+  const old = [...host.querySelectorAll('iframe[data-embed]')];
+  if (!old.length || typeof host.moveBefore !== 'function') { draw(); return; }
+  const park = document.createElement('div');
+  park.hidden = true;
+  document.body.appendChild(park);
+  const have = new Map();
+  for (const f of old) { park.moveBefore(f, null); have.set(`${f.dataset.embed} ${f.getAttribute('src')}`, f); }
+  try {
+    draw();
+    for (const f of host.querySelectorAll('iframe[data-embed]')) {
+      const was = have.get(`${f.dataset.embed} ${f.getAttribute('src')}`);
+      if (was) { f.parentNode.moveBefore(was, f); f.remove(); }
+    }
+  } finally { park.remove(); }
+}
+// TikTok's own public lookup, once per link per page load. Fail-soft: the
+// tile keeps saying TikTok and the link still opens.
+async function ensurePostEmbeds() {
+  S.embedIds ||= new Map();
+  const want = [...new Set((S.d?.content || []).filter((x) => x.kind === 'link' && postEmbed(x.link_url)?.resolve).map((x) => x.link_url))].filter((l) => !S.embedIds.has(l));
+  if (!want.length) return;
+  want.forEach((l) => S.embedIds.set(l, null));
+  let found = 0;
+  await Promise.all(want.map(async (l) => {
+    try {
+      const r = await fetch(`https://www.tiktok.com/oembed?url=${encodeURIComponent(l)}`, { credentials: 'omit', referrerPolicy: 'no-referrer' });
+      const id = r.ok ? (await r.json())?.embed_product_id : null;
+      if (tiktokEmbed(id)) { S.embedIds.set(l, String(id)); found += 1; }
+    } catch { /* no picture: the row still shows */ }
+  }));
+  if (found && S.tab === 'share' && S.shareTab === 'content') render();
+}
 // What one post is, for the tile: the file, the platform's own thumbnail for
-// a YouTube link, else the platform's name.
+// a YouTube link, the platform's embed, else the platform's name.
 function postMedia(x, big = false) {
   const d = S.d;
   const open = big ? '' : `data-act="content-open" data-id="${esc(x.id)}"`;
@@ -4901,7 +4946,10 @@ function postMedia(x, big = false) {
   if (x.kind === 'link') {
     const plat = postPlatform(x.link_url) || 'Link';
     if (x.thumbnail_url) return `<${tag} class="af-ctile-media" ${attrs} aria-label="Open this post"><img class="af-content-media" src="${esc(x.thumbnail_url)}" alt="" loading="lazy" referrerpolicy="no-referrer" /><span class="af-ctile-play" aria-hidden="true">▶</span>${dur}</${tag}>`;
-    return `<${tag} class="af-ctile-media af-ctile-media--none" ${attrs} aria-label="Open this post">${esc(plat)}</${tag}>`;
+    const em = linkEmbed(x);
+    // The frame is only a picture here: the button over it takes the press.
+    if (em?.tile && !big) return `<div class="af-ctile-media af-ctile-media--embed af-ctile-media--${em.platform.toLowerCase()}">${embedFrame(x, em.tile, `${plat} post`, 'tabindex="-1" aria-hidden="true"')}<button type="button" class="af-ctile-open" ${open} aria-label="Open this post"></button></div>`;
+    return `<${tag} class="af-ctile-media af-ctile-media--none" ${attrs} aria-label="Open this post">${esc(em?.story ? `${plat} story` : plat)}</${tag}>`;
   }
   const u = d.contentUrl?.[x.storage_path];
   const video = /^video\//.test(x.file_type || '');
@@ -5019,7 +5067,7 @@ function contentCard() {
     ? queueTable('content', shareCap(list), cols, acts, emptyText)
     : queue('content', shareCap(list), row, acts, emptyText, { grid: true });
   const meta = bonus ? `A post you buy earns ${money(bonus)}` : 'No set price for posts';
-  queueMicrotask(() => { ensureContentStats(); });
+  queueMicrotask(() => { ensureContentStats(); ensurePostEmbeds(); });
   return surface('Posts from affiliates', [
     `<div class="af-filter-bar">${chips}<span class="af-filter-gap"></span>${sortSel}${viewTog}${info('Affiliates share posts from their own portal. Buy one at the program price, or offer a price for one post: they accept in their portal and it pays with their next payout. Views come from YouTube for YouTube links; other posts have no numbers SILO can read, so they stay blank.')}</div>`,
     body,
@@ -5035,8 +5083,11 @@ function contentOpenBody(x) {
   const m = postMoney(x);
   const u = x.kind === 'link' ? null : d.contentUrl?.[x.storage_path];
   const video = /^video\//.test(x.file_type || '');
+  const em = x.kind === 'link' ? linkEmbed(x) : null;
   const big = x.kind === 'link'
-    ? `${x.thumbnail_url ? `<div class="af-copen-media">${postMedia(x, true)}</div>` : ''}<p>${ext(x.link_url, x.link_url)}</p>`
+    ? `${x.thumbnail_url ? `<div class="af-copen-media">${postMedia(x, true)}</div>`
+      : em?.open ? `<div class="af-copen-media af-copen-media--${em.platform.toLowerCase()}">${embedFrame(x, em.open, `${em.platform} post`, 'allow="fullscreen; encrypted-media" allowfullscreen')}</div>`
+        : em?.story ? '<p class="af-muted">Instagram removes a story after a day, so there may be nothing left to see. Ask them to upload the photo or video.</p>' : ''}<p>${ext(x.link_url, x.link_url)}</p>`
     : u
       ? `<div class="af-copen-media">${video
           ? `<video src="${esc(u)}" controls playsinline preload="metadata"></video>`
@@ -5805,8 +5856,12 @@ async function shareLaunchProducts(launchId) {
 
 async function renderShare() {
   const p = prog();
-  $('shareBody').innerHTML = card('Share with affiliates', '<p class="af-muted">Loading…</p>');
-  if (!S.share || S.share.programId !== p.id) { await loadShareSources(); S.share.programId = p.id; }
+  // "Loading" only when something is being read: writing it on every draw
+  // would throw away the posts keepEmbeds carries over.
+  if (!S.share || S.share.programId !== p.id) {
+    $('shareBody').innerHTML = card('Share with affiliates', '<p class="af-muted">Loading…</p>');
+    await loadShareSources(); S.share.programId = p.id;
+  }
   const sh = S.share; const d = S.d;
   const launches = sh.launches.map((x) => shareItem('launch', x.id, x.title || 'Launch', fmtDate(x.launch_date), cardImage(x.launch_image_url),
     { title: x.title || 'Launch', event_on: x.launch_date, image_url: cardImage(x.launch_image_url), product_path: x.landing_page_url ? pathOf(x.landing_page_url) : null }));
@@ -5869,12 +5924,14 @@ async function renderShare() {
       products.length ? capped(products, '') : (sh.q ? empty(sh.otherStore ? `Nothing by that name in ${esc(shopLabel())}.` : 'No products match.') : '<p class="af-muted">Search to pick products.</p>')}${
       sh.otherStore ? `<p class="af-muted">${num(sh.otherStore)} match in your other stores. This program\u2019s codes are made in ${esc(shopLabel())}, so only what that store sells can be shared here \u2014 and one product can be named differently from store to store.</p>` : ''}`, '', '', shopifyMark('af-head-mark')),
   };
-  $('shareBody').innerHTML = [
+  const html = [
     storeLine,
     chips,
     views[S.shareTab](),
     sh.failed.length ? `<p class="af-muted">Could not load: ${esc(sh.failed.join(', '))}.</p>` : '',
   ].join('');
+  const host = $('shareBody');
+  keepEmbeds(host, () => { host.innerHTML = html; });
 }
 
 // ── Commissions ──────────────────────────────────────────────────────────

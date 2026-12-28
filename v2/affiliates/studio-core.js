@@ -1534,6 +1534,31 @@ export function postPlatform(link) {
   if (h === 'x.com' || h === 'twitter.com') return 'X';
   return null;
 }
+/** What a post link can be shown as inside SILO, using the platform's own
+ *  public embed (Instagram's post card, TikTok's player). Pure.
+ *    { platform, id, tile, open }  -- iframe addresses for the tile and the opened post
+ *    { platform, resolve: true }   -- a TikTok short link: its id has to be asked for
+ *    { platform, story: true }     -- an Instagram story: gone in a day, never embeddable
+ *    null                          -- nothing to embed */
+const TT_ID = /^\d{5,25}$/;
+export const tiktokEmbed = (id) => (TT_ID.test(String(id || '')) ? { platform: 'TikTok', id: String(id),
+  tile: `https://www.tiktok.com/player/v1/${id}?autoplay=0&controls=0&rel=0`, open: `https://www.tiktok.com/player/v1/${id}?autoplay=0&rel=0` } : null);
+export function postEmbed(link) {
+  const platform = postPlatform(link);
+  if (platform !== 'Instagram' && platform !== 'TikTok') return null;
+  const path = new URL(String(link)).pathname;
+  if (platform === 'TikTok') {
+    const m = /^\/@[^/]+\/(?:video|photo)\/(\d+)\/?$/.exec(path);
+    if (m) return tiktokEmbed(m[1]);
+    // vm.tiktok.com/<code>, tiktok.com/t/<code>: what the app's Share button copies.
+    return /^\/(?:t\/)?[A-Za-z0-9]{6,20}\/?$/.test(path) ? { platform, resolve: true } : null;
+  }
+  if (/^\/stories\/(?!highlights\/)/.test(path)) return { platform, story: true };
+  const m = /^\/(?:[A-Za-z0-9_.]+\/)?(p|reels?|tv)\/([A-Za-z0-9_-]{8,60})\/?$/.exec(path);
+  if (!m) return null;
+  const src = `https://www.instagram.com/${m[1] === 'reels' ? 'reel' : m[1]}/${m[2]}/embed/`;
+  return { platform, id: m[2], tile: src, open: src };
+}
 const nn = (v) => (v === null || v === undefined || v === '' || !Number.isFinite(Number(v)) ? null : Number(v));
 /** { views, eng, seconds } for one post. eng is pooled from its parts and
  *  null unless views, likes and comments are all measured. */
