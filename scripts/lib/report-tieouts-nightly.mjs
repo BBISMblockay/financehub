@@ -27,13 +27,14 @@
  *
  * WHAT IS PUBLIC. The run's log, step summary and annotations can be read by
  * anyone who can see the repository, and a check's two sides are money. So
- * everything printed is built from publicCompany(), an allowlist: a position,
- * a status, fixed reasons, counts and catalogued check names. The values, the
+ * everything printed is built from publicCompany(), an allowlist: an opaque
+ * alias, a status, fixed reasons, counts and catalogued check names. The values, the
  * database's own error text and company names stay in the returned result.
  *
  * Pure apart from `query`, which is injected (the Management API in
  * production, a fake in the tests).
  */
+import { createHash } from 'node:crypto';
 
 export const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
@@ -141,12 +142,17 @@ function stop(publicReason, detail) {
 /** The printable form of whatever stopped the run. */
 export const publicFailure = (error) => (error && error.publicReason) || 'the run stopped on an unexpected failure';
 
-/** One company as it may be printed. `index` is its place in RUNNERS_SQL's
- * order (title, then id), which is how to look up who it is. */
-export function publicCompany(c, index) {
+/** A company's printed name: stable however the list around it changes, and
+ * nothing to anyone without the id. To see who it is, in the database:
+ *   select id, title from public.entities where entity_type = 'company'
+ *     and left(encode(sha256(id::text::bytea), 'hex'), 8) = '<alias>'; */
+export const companyAlias = (id) => createHash('sha256').update(String(id)).digest('hex').slice(0, 8);
+
+/** One company as it may be printed. */
+export function publicCompany(c) {
   const failing = (c.results || []).filter((x) => FAILING.has(x.final));
   return {
-    label: `Company ${index + 1}`,
+    label: `Company ${companyAlias(c.company_id)}`,
     status: c.status,
     reason: c.public_reason || '',
     counts: Object.fromEntries(VERDICTS.map((v) => [v, (c.counts && c.counts[v]) || 0])),
@@ -159,8 +165,8 @@ export function publicCompany(c, index) {
   };
 }
 
-function logCompany(log, c, index) {
-  const p = publicCompany(c, index);
+function logCompany(log, c) {
+  const p = publicCompany(c);
   const counts = VERDICTS.filter((v) => p.counts[v]).map((v) => `${p.counts[v]} ${v}`).join(', ');
   log(`- ${p.label}: ${p.status}${p.reason ? ` (${p.reason})` : ''}${counts ? `: ${counts}` : ''}`);
   for (const x of p.failing) log(`    ${x.verdict}  ${x.report} :: ${x.check}`);
@@ -168,7 +174,7 @@ function logCompany(log, c, index) {
 
 /** GitHub annotations, one per failure. */
 export function annotations({ companies }) {
-  return companies.map(publicCompany).flatMap((p) => [
+  return companies.map((c) => publicCompany(c)).flatMap((p) => [
     ...p.failing.map((x) => `::error::${p.label}: ${x.verdict} — ${x.report} :: ${x.check}`),
     ...(p.status === 'error' ? [`::error::${p.label}: ${p.reason}`] : []),
   ]);
@@ -194,7 +200,7 @@ export async function runNightly({ query, log = () => {} }) {
 
   const companies = [];
   let failures = 0;
-  const done = (c) => { companies.push(c); logCompany(log, c, companies.length - 1); };
+  const done = (c) => { companies.push(c); logCompany(log, c); };
   for (const c of runners) {
     if (!c.user_id) {
       const reason = 'no active member has this as their active company';
@@ -249,7 +255,7 @@ export function summaryMarkdown({ companies, failures, catalogStale }) {
   lines.push(failures ? `**${failures} failing check result(s).**` : '**All checked companies pass.**');
   if (catalogStale) lines.push('', `${catalogStale} check(s) pin a report that has changed since the check was written (STALE): the check needs regenerating against the report's current SQL.`);
   lines.push('', '| Company | Status | OK | NO DATA | MISMATCH | STALE | ERROR | MISSING | UNEXPECTED |', '|---|---|---|---|---|---|---|---|---|');
-  const shown = companies.map(publicCompany);
+  const shown = companies.map((c) => publicCompany(c));
   for (const p of shown) lines.push(`| ${p.label} | ${p.status}${p.reason ? ` (${p.reason})` : ''} | ${VERDICTS.map((v) => p.counts[v]).join(' | ')} |`);
   const bad = shown.flatMap((p) => p.failing.map((x) => ({ p, x })));
   if (bad.length) {

@@ -6,6 +6,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -38,6 +39,7 @@ if (mutation) {
 }
 
 const C = (n) => `${String(n).repeat(8)}-1111-4111-8111-111111111111`;
+const L = (n) => `Company ${createHash('sha256').update(C(n)).digest('hex').slice(0, 8)}`;
 const U = (n) => `aaaaaaaa-0000-4000-8000-00000000000${n}`;
 const SECRETS = ['8675309.42', '8675111.42', '7654321.09', '6543210.98', '5432109.87', '4321098.76', 'Zebra Tenant', 'Yak Tenant', C(1), C(2), C(3), U(1)];
 
@@ -56,6 +58,8 @@ globalThis.fetch = async (_url, { body }) => {
   const r = spawnSync(process.execPath, ['--import', stub, join(dir, 'report-tieouts-nightly.mjs')], { encoding: 'utf8', timeout: 60000,
     env: { PATH: process.env.PATH, SUPABASE_ACCESS_TOKEN: 'fake', GITHUB_STEP_SUMMARY: summary } });
   const out = { code: r.status, log: r.stdout + r.stderr, summary: readFileSync(summary, 'utf8') };
+  // The printed alias, read back as the company it stands for.
+  for (const sink of ['log', 'summary']) for (const n of [1, 2, 3, 4]) out[sink] = out[sink].replaceAll(L(n), `Company ${n}`);
   for (const sink of ['log', 'summary']) for (const v of SECRETS) assert.ok(!out[sink].includes(v), `the ${sink} carries ${v}`);
   return out;
 }
