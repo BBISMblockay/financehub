@@ -48,6 +48,18 @@ await test('tolerance is honoured, and an ERROR stays an error', () => {
   assert.ok(FAILING.has('STALE') && FAILING.has('MISMATCH') && FAILING.has('ERROR') && !FAILING.has('NO DATA'));
 });
 
+await test('a rate allows the larger of the two allowances, and a blank side never fits in it', () => {
+  const m = { tolerance: '1.00', tolerance_rate: '0.0001' };
+  const at = (left_value, right_value) => classify({ verdict: 'x', left_value, right_value }, m);
+  assert.equal(at('999950', '1000000'), 'OK');
+  assert.equal(at('999899', '1000000'), 'MISMATCH');
+  assert.equal(at('99.5', '100'), 'OK', 'the flat amount still covers a small total');
+  assert.equal(at('98', '100'), 'MISMATCH');
+  assert.equal(at(null, '1000000'), 'MISMATCH');
+  assert.equal(classify({ verdict: 'x', left_value: '999999.5', right_value: '1000000' }, { tolerance: '0' }), 'MISMATCH', 'no rate, no slack');
+  assert.match(CATALOG_SQL, /p\.tolerance_rate/);
+});
+
 await test('one runner per company: owner-admin first, then lowest id; nobody = null', () => {
   const runners = pickRunners([
     { company_id: A, title: 'Acme', user_id: U2, membership_role: 'admin' },
