@@ -38,7 +38,15 @@ const MUTATIONS = {
   // The same, for a count and a list of that many rows.
   countisenough: ['/canvas-look.js', 'counts(k, w, c.y_field) && ', ''],
   // The total goes when the products are drawn.
-  losestotal: ['/canvas-look.js', '      if (cfg.look && cfg.look.total) crown(x, cfg.look.total);\n', ''],
+  losestotal: ['/canvas-look.js', '      x.body.replaceChildren(list);\n      crown(x);', '      x.body.replaceChildren(list);\n      x.body.append(el("span", "cl-total"));'],
+  // Two names that differ only in a space after a comma are one name.
+  loosequotes: ['/canvas-look.js', 'if (i % 2) { out += parts[i]; continue; }', "if (i % 2) { out += parts[i].replace(/ ?, ?/g, ','); continue; }"],
+  // A sum cut to whole numbers is the same sum.
+  castisfine: ['/canvas-look.js', "bare(e || ''))", "bare(String(e || '').replace(/::integer$/, '')))"],
+  // A tile read again keeps the number it had.
+  oldnumber: ['/dashboard-renderer.js', 'if (o && o.sql) forget(o.sql);', ''],
+  // The number goes with the tile it stands on when that cannot be read.
+  gonewithtile: ['/dashboard-renderer.js', 'if (body) look.keepOver(', 'if (false) look.keepOver('],
   // No date breaks the list it is in.
   undatedthrows: ['/canvas-look.js', '        if (n === null) return;\n', ''],
   // A day that fell short reads as one that added.
@@ -355,6 +363,10 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
       };
       return {
         same: on(K, 'SELECT product_title, SUM(total) AS net_sales\nFROM sales WHERE day >= current_date - 7 GROUP BY 1 ORDER BY 2 DESC'),
+        castgroup: on(K, 'select product_title, sum(total)::integer as net_sales from sales where day >= current_date - 7 group by 1'),
+        bothrounded: on(K.replace('sum(total)', 'round(sum(total)::numeric, 2)'), 'select product_title, round(sum(total)::numeric, 2) as net_sales from sales where day >= current_date - 7 group by 1'),
+        comma: on("select sum(total) as net_sales from sales where p = 'Cap, Blue'", "select product_title, sum(total) as net_sales from sales where p = 'Cap,Blue' group by 1"),
+        bracket: on("select sum(total) as net_sales from sales where p in ('a', '( b')", "select product_title, sum(total) as net_sales from sales where p in ('a','( b') group by 1"),
         rounded: on(K, 'select product_title, round(sum(total)::numeric, 2) as net_sales from sales where day >= current_date - 7 group by 1'),
         rows: on(K, 'select product_title, total as net_sales from sales where day >= current_date - 7 limit 50'),
         measure: on(K, 'select product_title, sum(qty) as units from sales where day >= current_date - 7 group by 1', { by: 'units' }),
@@ -371,32 +383,47 @@ const askIt = async (page, q) => { await page.focus('.tc-cmd input'); await page
         otherlist: listed('select count(*) as late_pos from bills where days_late > 0', 'select po_name, days_late from pos where days_late > 0'),
       };
     });
-    R.eq(put, { same: true, rounded: true, rows: true, measure: false, aliased: false, days: false, source: false, averaged: false, ratio: false, cut: false, having: false, remark: false, quoted: false, counted: true, otherlist: false });
+    R.eq(put, { same: true, castgroup: false, bothrounded: true, comma: false, bracket: true, rounded: false, rows: true, measure: false, aliased: false, days: false, source: false, averaged: false, ratio: false, cut: true, having: false, remark: false, quoted: false, counted: true, otherlist: false });
 
     R.test('a total stays over its products once their pictures arrive, and no date is not a number', async () => {});
-    const TOP = ['select sum(net_sales) as net_sales from top_products_v', 'select product_title, net_sales from top_products_v order by 2 desc', 'select po_name, days_late from open_work_v'];
+    const TOP = ['select sum(net_sales) as net_sales from top_products_v', 'select product_title, net_sales from top_products_v order by 2 desc', 'select po_name, days_late from open_work_v',
+      'select count(*) as late_pos from late_v', 'select po_name, days_late from late_v limit 3'];
     const topTile = (i, kind, title, extra) => ({ query_index: i, sql: TOP[i], kind, title, ...extra });
     const top = await suite.open('/v2/today.html?canvas=beacon', BASE(), { cachedCompany: CO, ready: READY,
       rpc: { ...RPC, chat_run_readonly_query: (args) => {
         const s = String((args && args.query) || '');
         if (s.includes('products_master')) return { __delay: 2500, rows: [{ name: 'Tote', image_url: 'https://img.test/a.svg' }, { name: 'Cap', image_url: 'https://img.test/b.svg' }] };
-        if (s.includes('sum(net_sales)')) return [{ net_sales: 1000 }];
+        const later = window.__LATER__ || 0;
+        if (s.includes('sum(net_sales)')) return [{ net_sales: [1000, 5000, 6000][later] }];
+        if (s.includes('count(*)')) return [{ late_pos: later ? 7 : 2 }];
+        if (s.includes('late_v')) return [['L-1', 4], ['L-2', 2], ['L-3', 1]].slice(0, later ? 3 : 2).map(([po_name, days_late]) => ({ po_name, days_late }));
+        if (s.includes('top_products_v') && later === 1) return Array.from({ length: 1000 }, (_, i) => ({ product_title: 'P' + i, net_sales: 1 }));
+        if (s.includes('top_products_v') && later === 2) return { __error: { message: 'column gone', code: '42703' } };
         if (s.includes('top_products_v')) return [{ product_title: 'Tote', net_sales: 600 }, { product_title: 'Cap', net_sales: 400 }];
         if (s.includes('open_work_v')) return [{ po_name: 'PO-1', days_late: 3 }, { po_name: 'PO-2', days_late: null }];
         return [];
       } },
-      edge: { 'silo-chat': { body: { answer: 'Tote leads.', queries_run: TOP, successful_query_indices: [0, 1, 2], canvas_tiles: { title: 'Top products', tiles: [
-        topTile(0, 'kpi', 'Net sales', { value: 'net_sales', format: 'money' }), topTile(1, 'bars', 'By product', { label: 'product_title', value: 'net_sales', format: 'money' }), topTile(2, 'table', 'Open work')] } } } } });
+      edge: { 'silo-chat': { body: { answer: 'Tote leads.', queries_run: TOP, successful_query_indices: [0, 1, 2, 3, 4], canvas_tiles: { title: 'Top products', tiles: [
+        topTile(0, 'kpi', 'Net sales', { value: 'net_sales', format: 'money' }), topTile(1, 'bars', 'By product', { label: 'product_title', value: 'net_sales', format: 'money' }), topTile(2, 'table', 'Open work'), topTile(3, 'kpi', 'Late orders', { value: 'late_pos', format: 'number' }), topTile(4, 'table', 'Late orders')] } } } } });
     const thrown = []; top.on('pageerror', (e) => thrown.push(String(e)));
     await top.route('https://img.test/**', (r) => r.fulfill({ contentType: 'image/svg+xml', body: '<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>' }));
     await askIt(top, 'top products');
     await until(top, () => !!document.querySelector('[data-build-figures] canvas') && !!document.querySelector('[data-build-figures] tbody tr'));
     const over = () => top.$$eval('[data-build-figures] .cl-total .dw-kpi-value', (es) => es.map((e) => e.textContent).join('|'));
-    R.eq(await over(), '$1,000', 'over the chart');
+    R.eq(await over(), '$1,000|2', 'over the chart, and the count over its list');
     await until(top, () => document.querySelectorAll('.cl-stand img').length === 2);
-    R.eq(await over(), '$1,000', 'and over the products');
+    R.eq(await over(), '$1,000|2', 'and over the products');
     R.ok('all of it inside its tile', await top.evaluate(() => { const b = document.querySelector('.cl-stand').closest('.dw').getBoundingClientRect(); return document.querySelector('.cl-stand').getBoundingClientRect().bottom <= b.bottom + 1; }));
-    R.eq(await top.$$eval('[data-build-figures] tbody tr', (es) => es.map((e) => !!e.querySelector('.cl-late') + ' ' + e.innerText.replace(/\s+/g, ' ').trim())), ['true PO-1 3 days', 'false PO-2'], 'the undated one stays undated');
+    R.eq(await top.$$eval('[data-build-figures] tbody tr', (es) => es.filter((e) => /PO-/.test(e.innerText)).map((e) => !!e.querySelector('.cl-late') + ' ' + e.innerText.replace(/\s+/g, ' ').trim())), ['true PO-1 3 days', 'false PO-2'], 'the undated one stays undated');
+    // Read again, a tile can hold only part of what its number counts, or fail.
+    const reload = async (n) => { await top.evaluate((v) => { window.__LATER__ = v; document.querySelectorAll('[data-build-figures] .cl-total').forEach((e) => { const b = e.closest('.dw').querySelector('[data-act="reload"]'); setTimeout(() => b.click()); }); }, n); };
+    await reload(1);
+    await until(top, () => /5,000/.test((document.querySelector('.cl-total .dw-kpi-value') || {}).textContent || ''));
+    await until(top, () => document.querySelectorAll('.cl-total').length === 2);
+    R.eq(await over(), '$5,000|7', 'each number is its own query, not the rows that came back');
+    await reload(2);
+    await until(top, () => /column gone/.test(document.querySelector('[data-build-figures]').innerText));
+    R.eq(await over(), '$6,000|7', 'and stands when its chart cannot be read');
     R.eq(thrown, [], 'nothing broke');
     await top.close();
 

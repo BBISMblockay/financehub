@@ -12,4 +12,5 @@ query, action, permission and saved layout is as it was.
   (`v2/bill-paper.mjs`). The file is read as the person, typed by its bytes, and never leaves the browser. What Approve sends
   and checks is unchanged.
 - A number is set on a chart, or a count on a list, only where both statements read the same records and work the figure out the
-  same way (read from their SQL); equal values alone never join them. The invoice is read again every time its bill is.
+  same way (read from their SQL); equal values alone never join them. That number stays its own query, read and
+  refreshed with the tile (`over` in `v3/js/dashboard-renderer.js`), and stands when the chart is cut short or fails. The invoice is read again every time its bill is.

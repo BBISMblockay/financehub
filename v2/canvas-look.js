@@ -197,29 +197,31 @@
         list.append(li);
       });
       x.body.replaceChildren(list);
-      if (cfg.look && cfg.look.total) crown(x, cfg.look.total);
+      crown(x);
       return true;
     }
 
     /** What goes over a chart: its total, when the answer gave one that is the chart's own. */
     function head(x) {
-      var look = (x.widget.visual_config || {}).look, pair = pairOf(x.shaped);
+      var pair = pairOf(x.shaped);
       if (x.widget.visual_type === 'bar' && x.option.siloSized && pair) x.el.querySelector('.dw-head-text').after(gainKey(pair));
-      if (look && look.total) crown(x, look.total);
+      crown(x);
     }
-    function crown(x, t) {
-      if (cut(x, t)) return;
-      x.body.prepend(total(x, t));
-      x.body.classList.add('cl-headed');
-    }
-    function cut(x, t) { return !!x.hasMore || !!t.within && x.rows.length >= t.within; }
-    function total(x, t) {
-      var box = el('div', 'cl-total'), cfg = { y_field: t.field, aggregate: 'sum', compare_field: t.compare, compare_label: t.compare && prior(t.compare, t.field) };
-      var n = el('div'); n.innerHTML = global.SiloChart.kpiHtml(x.rows, cfg, x.semantics);
-      while (n.firstChild) box.append(n.firstChild);
-      words(box);
+    /** The number that goes over a tile, as its own query answered. */
+    function crown(x) {
+      if (!x.over) return null;
+      var box = el('div', 'cl-total' + (x.widget.visual_type === 'table' ? ' cl-total--count' : '')), c = x.over.widget.visual_config || {};
+      if (x.over.rows && x.over.rows.length) {
+        var n = el('div');
+        n.innerHTML = global.SiloChart.kpiHtml(x.over.rows, c, x.over.semantics);
+        while (n.firstChild) box.append(n.firstChild);
+        words(box);
+      } else box.append(el('p', 'cl-of', x.over.rows ? 'No number' : 'The number could not be read just now'));
+      x.body.prepend(box);
+      if (x.widget.visual_type !== 'table') x.body.classList.add('cl-headed');
       return box;
     }
+    function keepOver(x) { if (!x.body.querySelector('.cl-total')) crown(x); }
 
     /** "up vs last year ($293,000)" says it in three words. */
     function words(root) {
@@ -291,7 +293,7 @@
         }
         share(x, trs, heads, cols, cell);
       }
-      late(x, grid, trs, cols, cell);
+      late(x, grid, trs, cols, cell, crown(x));
     }
 
     /** How much of the whole each line is, by the first money column. */
@@ -313,7 +315,7 @@
     }
 
     /** Days past a date, as the box that is that far past the line. */
-    function late(x, grid, trs, cols, cell) {
+    function late(x, grid, trs, cols, cell, box) {
       var col = cols.filter(function (c) { return LATE.test(c || ''); })[0], rows = trs.map(function (tr) { return x.rows[Number(tr.dataset.row)]; });
       if (!col || !trs.length || trs.length > 12 || rows.some(function (r) { return !r || num(r[col]) < 0; })) return;
       var max = Math.max.apply(null, rows.map(function (r) { return num(r[col]); }));
@@ -327,14 +329,12 @@
         td.classList.add('cl-late-cell'); td.replaceChildren(hold);
       });
       grid.classList.add('cl-lates');
-      var look = (x.widget.visual_config || {}).look;
-      if (!look || !look.count || cut(x, look)) return;
+      if (!box) return;
       // One tile where there were two: how many, then each of them.
       var extra = cols.filter(function (c) { return c !== col && c !== cols[0]; }), units = extra.filter(function (c) { return !A_NAME.test(c) && !NOT_PARTS.test(c) && semanticIs(x.semantics[c] || 'number', ADDS_UP) && rows.every(function (r) { return typeof r[c] === 'number' || num(r[c]) !== null; }); })[0];
-      var box = el('div', 'cl-total cl-total--count'), v = el('div', 'dw-kpi');
-      v.append(el('div', 'dw-kpi-value', trs.length.toLocaleString('en-US')));
-      if (units) v.append(el('div', 'cl-of', global.SiloChart.formatValue(sum(rows, units), x.semantics[units]) + ' ' + global.SiloChart.columnLabel(units, x.semantics).toLowerCase()));
-      box.append(v); x.body.prepend(box);
+      // The units are this list's, so only where the list is all that was counted.
+      var kpi = box.querySelector('.dw-kpi'), c = x.over.widget.visual_config || {}, all = !x.hasMore && !!kpi && num(x.over.rows[0][c.y_field]) === x.rows.length && trs.length === x.rows.length;
+      if (units && all) kpi.append(el('div', 'cl-of', global.SiloChart.formatValue(sum(rows, units), x.semantics[units]) + ' ' + global.SiloChart.columnLabel(units, x.semantics).toLowerCase()));
       if (extra.length <= 2) {
         grid.classList.add('cl-lates--few');
         // With no heading over them, the units say what they are.
@@ -349,6 +349,9 @@
       /** A tile is about to be drawn again. */
       clear: function (tile, body) { if (tile) { tile.classList.remove('cl-counted'); var k = tile.querySelector('.cl-key'); if (k) k.remove(); } body.classList.remove('cl-headed'); },
       option: option, draw: draw, head: head, drawn: drawn,
+      /** The number tile compose() set over this one, still to be read by its own query. */
+      over: function (widget) { return ((widget.visual_config || {}).look || {}).over || null; },
+      keepOver: keepOver,
       destroy: function () { gone = true; tiles = {}; },
     };
   }
@@ -365,13 +368,14 @@
 
   /** The statement outside quotes in lower case, spaces as one; null if it holds a comment. */
   function flat(sql) {
-    var parts = String(sql || '').split(/('(?:[^']|'')*'|"(?:[^"]|"")*")/), out = '';
+    var parts = String(sql || '').trim().replace(/[\s;]+$/, '').split(/('(?:[^']|'')*'|"(?:[^"]|"")*")/), out = '';
     for (var i = 0; i < parts.length; i++) {
+      // What is quoted is a value or a name, kept to the letter.
       if (i % 2) { out += parts[i]; continue; }
-      if (/--|\/\*|\$\$|['"]/.test(parts[i])) return null;
-      out += parts[i].toLowerCase().replace(/\s+/g, ' ');
+      if (/--|\/\*|\$|['"]|(^|\W)(e|u&)$/i.test(parts[i])) return null;
+      out += parts[i].toLowerCase().replace(/\s+/g, ' ').replace(/ ?, ?/g, ',').replace(/\( /g, '(').replace(/ \)/g, ')');
     }
-    return out.replace(/ ?, ?/g, ',').replace(/\( /g, '(').replace(/ \)/g, ')').replace(/[\s;]+$/, '').trim();
+    return out;
   }
   /** Each character's depth in brackets, or null inside quotes. */
   function depths(s) {
@@ -406,13 +410,12 @@
     }
     return { list: list, from: s.slice(f.index, end).trim(), grouped: !!g, limit: cap ? Number(cap[1]) : 0 };
   }
-  /** What is added up, less the rounding and the cast around it. */
+  /** The same value written plainly: brackets around it, and "nothing is 0". */
   function bare(e) {
     for (var was = null; e && e !== was;) {
       was = e;
-      var m = /^(?:coalesce\((.*),0(?:\.0+)?\)|round\((.*),\d+\)|\((.*)\))$/.exec(e), inner = m && (m[1] || m[2] || m[3]);
+      var m = /^(?:coalesce\((.*),0\)|\((.*)\))$/.exec(e), inner = m && (m[1] || m[2]);
       if (inner && whole(inner)) e = inner;
-      e = e.replace(/::(numeric|int|integer|bigint|float|float8|double precision)$/, '');
     }
     return e;
   }
@@ -427,14 +430,18 @@
     }
     return !!e && n === 0;
   }
-  function added(e) { var m = /^sum\((.*)\)$/.exec(bare(e || '')); return m && whole(m[1]) ? bare(m[1]) : null; }
+  /** What a plain sum adds up, or null. A rounded or cast sum is not a plain one. */
+  function added(e) { var m = /^sum\((.*)\)$/.exec(bare(e || '')); return m && whole(m[1]) && !/^distinct /.test(m[1]) ? bare(m[1]) : null; }
 
   /** The number is this chart's own total: same records, same measure, added up. */
   function totals(kpi, chart, of, by) {
     var a = readSelect(kpi.query_sql), b = readSelect(chart.query_sql);
     if (flat(kpi.query_sql) && flat(kpi.query_sql) === flat(chart.query_sql)) return of === by && (kpi.visual_config || {}).aggregate === 'sum';
     if (!a || !b || a.grouped || a.limit > 1 || a.from !== b.from) return false;
-    var all = added(a.list[of]), part = b.grouped ? added(b.list[by]) : bare(b.list[by] || '');
+    var x = a.list[of], y = b.list[by];
+    // Rounded the same way on both: the number shown is still the one its own query rounds.
+    if (b.grouped && x && x === y && /^round\(sum\([^()]*\)(::numeric)?,\d\)$/.test(x)) return true;
+    var all = added(x), part = b.grouped ? added(y) : bare(y || '');
     return !!all && all === part;
   }
   /** The number counts exactly the records this list shows. */
@@ -442,13 +449,12 @@
     var a = readSelect(kpi.query_sql), b = readSelect(list.query_sql);
     return !!a && !!b && !a.grouped && !(a.limit > 1) && !b.grouped && a.from === b.from && /^count\((\*|1)\)$/.test(bare(a.list[of] || ''));
   }
-  /** A list cut at its limit is not all of what was counted: { within } to check on every read. */
-  function within(w, rows) { var q = readSelect(w.query_sql), n = q ? q.limit : 0; return n && rows.length >= n ? null : { within: n }; }
 
   /**
    * An answer's widgets put together the way a person would read them out: the
    * total stands on the chart that adds up to it, a count on the list it
-   * counts, and what is left sits beside. A set it does not recognise comes
+   * counts, and what is left sits beside. That number keeps its own query and
+   * is read with the tile it stands on. A set it does not recognise comes
    * back exactly as it was.
    *
    * rowsOf(widget) -> the rows it will draw.
@@ -457,27 +463,27 @@
     var main = widgets.filter(function (w) { return w.visual_type === 'line' || w.visual_type === 'bar'; })[0];
     if (!main || widgets.length > 7) return widgets;
     var kpis = widgets.filter(function (w) { return w.visual_type === 'kpi'; }), rest = widgets.filter(function (w) { return w !== main && w.visual_type !== 'kpi'; });
-    var taken = [], mc = main.visual_config || {}, rows = rowsOf(main), room = within(main, rows);
+    var taken = [], mc = main.visual_config || {}, rows = rowsOf(main);
     var measures = mc.measures || [mc.y_field];
     kpis.forEach(function (k) {
       var c = k.visual_config || {}, from = rowsOf(k), v = from.length ? (from.length === 1 || c.aggregate === 'first' ? num(from[0][c.y_field]) : sum(from, c.y_field)) : null;
       if (v === null) return;
       var pastOne = c.compare_field && from.length === 1 ? num(from[0][c.compare_field]) : null;
-      if (!(mc.look || {}).total && room && rows.length > 1 && measures[0] && v !== 0 && totals(k, main, c.y_field, measures[0]) && same(v, sum(rows, measures[0]))
+      if (!(mc.look || {}).over && rows.length > 1 && measures[0] && v !== 0 && totals(k, main, c.y_field, measures[0]) && same(v, sum(rows, measures[0]))
         && (!c.compare_field || (measures[1] && prior(measures[1], measures[0]) && totals(k, main, c.compare_field, measures[1]) && same(pastOne, sum(rows, measures[1]))))) {
-        mc.look = { total: { field: measures[0], compare: c.compare_field ? measures[1] : null, within: room.within } };
+        mc.look = { over: k };
         main.chart_title = main.title; main.title = k.title;
         taken.push(k); return;
       }
       if (c.compare_field) return;
-      var list = rest.filter(function (w) { return w.visual_type === 'table' && !(w.visual_config.look || {}).count && rowsOf(w).length === v && v <= 12 && counts(k, w, c.y_field) && within(w, rowsOf(w)) && Object.keys(rowsOf(w)[0] || {}).some(function (n) { return LATE.test(n); }); })[0];
-      if (list && key(list.title).split(' ').some(function (t) { return t.length > 3 && key(k.title).split(' ').indexOf(t) >= 0; })) { list.visual_config.look = { count: true, within: within(list, rowsOf(list)).within }; list.title = k.title; taken.push(k); }
+      var list = rest.filter(function (w) { return w.visual_type === 'table' && !(w.visual_config.look || {}).over && rowsOf(w).length === v && v <= 12 && counts(k, w, c.y_field) && Object.keys(rowsOf(w)[0] || {}).some(function (n) { return LATE.test(n); }); })[0];
+      if (list && key(list.title).split(' ').some(function (t) { return t.length > 3 && key(k.title).split(' ').indexOf(t) >= 0; })) { list.visual_config.look = { over: k }; list.title = k.title; taken.push(k); }
     });
     if (!taken.length) return widgets;
     var numbers = kpis.filter(function (k) { return taken.indexOf(k) < 0; });
     if (numbers.length > 3) return arranged(widgets, taken);
     var beside = numbers.slice(), below = [];
-    rest.forEach(function (w) { if (beside.length === numbers.length && (w.visual_type !== 'table' || (w.visual_config.look || {}).count)) beside.push(w); else below.push(w); });
+    rest.forEach(function (w) { if (beside.length === numbers.length && (w.visual_type !== 'table' || (w.visual_config.look || {}).over)) beside.push(w); else below.push(w); });
     var tall = 6, y = 0;
     if (beside.length) {
       var room = tall, own = beside.map(function (w) { return w.visual_type === 'kpi' ? 2 : 0; }), left = own.filter(function (h) { return !h; }).length;

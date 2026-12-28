@@ -678,6 +678,23 @@
       return got.all ? { rows: got.rows } : { why: got.why };
     }
 
+    /* A number the look sets over a tile. It stays that number's own query,
+       read and refreshed with the tile, and is never worked out from the
+       tile's rows: those can be cut, filtered or failed when it is not. */
+    const overRows = new Map();
+    const overOf = (widget) => (look && look.over(widget)) || null;
+    async function loadOver(over) {
+      const r = resolveSql(over);
+      const entry = r.error ? { error: r.error } : await fetchQuery(r.sql, 0);
+      return { widget: over, entry };
+    }
+    function overFor(id) {
+      const got = overRows.get(id);
+      if (!got) return null;
+      const rows = got.entry.rows ? measured(got.widget, got.entry.rows) : null;
+      return { widget: got.widget, rows, semantics: rows ? semanticsFor(got.widget, rows) : {} };
+    }
+
     function withAdded(widget, rows) {
       const sets = addedRows.get(widget.id);
       if (!sets || !rows.length || !Added.setsOf(widget).length) return rows;
@@ -937,7 +954,7 @@
         const split = window.SiloChart.splitPanels(widget.visual_type, rows, drawCfg, semantics);
         if (split) {
           renderSplit(widget, body, split);
-        } else if (dressed(widget.id) && look.draw({ widget, rows, shaped, el, body, semantics })) {
+        } else if (dressed(widget.id) && look.draw({ widget, rows, shaped, el, body, semantics, over: overFor(widget.id) })) {
           // The canvas drew it.
         } else {
           body.innerHTML = window.SiloChart.keyHtml(widget.visual_type, shaped, drawCfg)
@@ -961,7 +978,7 @@
           let option = build();
           if (dressed(widget.id)) {
             // What stands over the chart takes room from it.
-            look.head({ widget, rows, shaped, option, el, body, semantics });
+            look.head({ widget, rows, shaped, option, el, body, semantics, over: overFor(widget.id) });
             chart.resize();
             option = build();
           }
@@ -1034,7 +1051,7 @@
       }
       if (dressed(widget.id)) {
         const page = pageState.get(widget.id);
-        look.drawn({ widget, rows, el, body, semantics, hasMore: !!(page && page.hasMore) });
+        look.drawn({ widget, rows, el, body, semantics, hasMore: !!(page && page.hasMore), over: overFor(widget.id) });
       }
       if (resizeObserver) resizeObserver.observe(body);
     }
@@ -1103,14 +1120,17 @@
       // catalogue, or the first paint uses name heuristics for semantics and
       // currency columns flip to formatted a moment later.
       let settled = false;
+      const over = overOf(widget);
       const interim = (state) => {
         // A tile with added columns waits for them: drawn early it would show
         // the chart without the thing it was built to compare.
         if (Added.setsOf(widget).length && !addedRows.has(widget.id)) return;
+        if (over && !overRows.has(widget.id)) return;
         catalogIndexPromise.then(() => { if (!settled) renderBody(widget, state); }, () => {});
       };
-      const [entry, , added] = await Promise.all([fetchQuery(resolved.sql, 0, interim), catalogIndexPromise, loadAdded(widget)]);
+      const [entry, , added, number] = await Promise.all([fetchQuery(resolved.sql, 0, interim), catalogIndexPromise, loadAdded(widget), over ? loadOver(over) : null]);
       settled = true;
+      if (number) overRows.set(widget.id, number); else overRows.delete(widget.id);
       if (added.length) addedRows.set(widget.id, added); else addedRows.delete(widget.id);
       // Every fresh load starts pagination over at page 1 -- a stale
       // "load more" from a previous slicer value or refresh would otherwise
@@ -1127,6 +1147,11 @@
         });
       }
       renderBody(widget, entry);
+      // The tile's own rows failed or are empty: its number still stands.
+      if (number && dressed(widget.id)) {
+        const el = tileEl(widget.id), body = el && lifted.get(el);
+        if (body) look.keepOver({ widget, el, body, over: overFor(widget.id) });
+      }
       onDrawn(widget.id);
       // Nothing to show yet: the refresh job computes it within the minute,
       // so the tile waits for it rather than making the reader press Retry
@@ -1521,6 +1546,8 @@
         const r = resolveSql(w);
         const forget = (sql) => { for (const m of [dataCache, inflight]) for (const k of Array.from(m.keys())) if (k === sql || k.startsWith(`${sql}\u0000`)) m.delete(k); };
         if (r.sql) forget(r.sql);
+        const over = overOf(w), o = over && resolveSql(over);
+        if (o && o.sql) forget(o.sql);
         for (const read of Added.reads([w]).slice(1)) { const a = resolveSql(read); if (a.sql) forget(a.sql); }
       }
       clearWarmPoll(id);
