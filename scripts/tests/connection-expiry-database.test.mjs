@@ -15,13 +15,18 @@
 //     on the same connection row -- the key carries the end date
 //   - the verify fragment reads MISSING / ok / CRITICAL correctly
 //
+//   - 20261228073000: a Shopify login that renews itself is not flagged by either
+//     view or the watch, one that has stopped renewing is, and the false bells
+//     already sent are resolved without touching a genuine one
+//
 // Stand-ins: auth.uid(), active_company_id(), is_platform_admin(), silo_notify
 // with its real dedup index, and silo_cron_define. The real connection tables
 // are stood in with the columns these views read.
 //
 // Mutations: CONN_EXPIRY_MUTATION=access-token-flags | no-company-filter
 //   | platform-open | no-threshold-key | member-bells | negative-days
-//   | no-grant-generation
+//   | no-grant-generation | renewing-flagged | no-stuck-warning | sync-off-flagged
+//   | no-credentials-check | resolves-all | key-kept
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { PGlite } from './finance-db/node_modules/@electric-sql/pglite/dist/index.js';
@@ -36,7 +41,13 @@ async function test(name, fn) {
   catch (e) { console.error(`FAILED: ${name}\n`, e); process.exit(1); }
 }
 
-let sql = await readFile(new URL('../../supabase/migrations/20261214220000_connection_expiry_flags.sql', import.meta.url), 'utf8');
+const migration = (name) => readFile(new URL(`../../supabase/migrations/${name}`, import.meta.url), 'utf8');
+// The later file replaces both views and the watch, so each mutation is made to
+// BOTH: cut from the first alone, the second would put the guard straight back.
+const SPLIT = '\n-- ==== 20261228073000 ====\n';
+let sql = await migration('20261214220000_connection_expiry_flags.sql') + SPLIT
+  + await migration('20261228073000_self_renewing_shopify_not_a_reconnect.sql');
+const original = sql;
 
 // Each mutation removes exactly one guard the suite must then fail on.
 if (MUT === 'access-token-flags') {
@@ -44,27 +55,52 @@ if (MUT === 'access-token-flags') {
   sql = sql.replace(/and c\.refresh_token is null and c\.token_expires_at is not null/g, 'and c.token_expires_at is not null');
 }
 if (MUT === 'no-company-filter') {
-  sql = sql.replace(' where r.company_entity_id = public.active_company_id();', ';');
+  sql = sql.replace(' where r.company_entity_id = public.active_company_id();', ';')
+    .replace('where r.company_entity_id = public.active_company_id()\n   and', 'where');
 }
 if (MUT === 'platform-open') {
-  sql = sql.replace(' where public.is_platform_admin();', ';');
+  sql = sql.replace(' where public.is_platform_admin();', ';')
+    .replace('where public.is_platform_admin()\n   and', 'where');
 }
 if (MUT === 'no-threshold-key') {
-  sql = sql.replace("             || ':' || v_mark::text", '');
+  sql = sql.replaceAll("             || ':' || v_mark::text", '');
 }
 if (MUT === 'no-grant-generation') {
-  sql = sql.replace("             || ':' || (r_con.reconnect_at at time zone 'UTC')::date::text\n", '');
+  sql = sql.replaceAll("             || ':' || (r_con.reconnect_at at time zone 'UTC')::date::text\n", '');
 }
 if (MUT === 'member-bells') {
-  sql = sql.replace("         and em.role in ('owner_admin', 'admin')\n", '');
+  sql = sql.replaceAll("         and em.role in ('owner_admin', 'admin')\n", '');
 }
 if (MUT === 'negative-days') {
   sql = sql.replace(/greatest\(0, ceil\(extract\(epoch from \(r\.reconnect_at - now\(\)\)\) \/ 86400\.0\)\)::integer/g,
     'ceil(extract(epoch from (r.reconnect_at - now())) / 86400.0)::integer');
 }
 
+if (MUT === 'renewing-flagged') {
+  sql = sql.replaceAll("when c.auth_method = 'client_credentials'", 'when false');
+}
+if (MUT === 'no-stuck-warning') {
+  sql = sql.replaceAll("then case when c.sync_enabled and", 'then case when false and');
+}
+if (MUT === 'sync-off-flagged') {
+  sql = sql.replaceAll('then case when c.sync_enabled and', 'then case when');
+}
+if (MUT === 'no-credentials-check') {
+  sql = sql.replace(/\n\s+and exists \(select 1 from public\.shopify_client_credentials k where k\.connection_id = c\.id\)(?=\n\s+then)/g, '');
+}
+if (MUT === 'resolves-all') {
+  sql = sql.replace("   and c.auth_method = 'client_credentials'\n", '')
+    .replace(/   and exists \(select 1 from public\.shopify_client_credentials k where k\.connection_id = c\.id\)\n   and not \(.*\);/, ';');
+}
+if (MUT === 'key-kept') {
+  sql = sql.replace("resolved_at = now(),\n       event_key = n.event_key || ':resolved:' || n.id::text", 'resolved_at = now()');
+}
+assert.ok(!MUT || sql !== original, `mutation ${MUT} changed nothing`);
+const [firstSql, renewSql] = sql.split(SPLIT);
+
 const verifyFragment = await readFile(new URL('../../supabase/verify_v2_schema.d/connection_expiry_flags.sql', import.meta.url), 'utf8');
 const verify = async () => (await q(verifyFragment))[0].result;
+const renewVerify = await readFile(new URL('../../supabase/verify_v2_schema.d/self_renewing_shopify_not_a_reconnect.sql', import.meta.url), 'utf8');
 
 const CO_A = '10000000-0000-0000-0000-00000000000a';
 const CO_B = '10000000-0000-0000-0000-00000000000b';
@@ -105,7 +141,7 @@ await db.exec(`
     id uuid primary key default gen_random_uuid(),
     company_entity_id uuid not null, kind text not null, source_table text, source_id uuid,
     title text not null, url text, severity text not null default 'info',
-    target_user_id uuid, department text, actor_user_id uuid, event_key text,
+    target_user_id uuid, department text, actor_user_id uuid, event_key text, resolved_at timestamptz,
     created_at timestamptz not null default now());
   create unique index silo_notifications_event_uq on public.silo_notifications
     (company_entity_id, kind, coalesce(source_id, '00000000-0000-0000-0000-000000000000'::uuid),
@@ -144,8 +180,11 @@ await db.exec(`
     refresh_token_expires_at timestamptz);
   create table public.shopify_connections (id uuid primary key default gen_random_uuid(),
     company_entity_id uuid not null, shop_domain text, is_active boolean default true,
+    sync_enabled boolean not null default false, auth_method text,
     access_token text, refresh_token text, token_expires_at timestamptz,
     refresh_token_expires_at timestamptz);
+  create table public.shopify_client_credentials (connection_id uuid primary key,
+    company_entity_id uuid not null, client_id text not null, client_secret text not null);
   create table public.ad_platform_connections (id uuid primary key default gen_random_uuid(),
     company_entity_id uuid not null, platform text not null, is_active boolean default true,
     access_token text, refresh_token text, token_expires_at timestamptz);
@@ -167,12 +206,98 @@ await test('the verify fragment reads MISSING before the migration', async () =>
   assert.match(await verify(), /not applied/);
 });
 
-await db.exec(sql);
-await db.exec(sql);   // idempotent: applying twice must be a no-op
+await db.exec(firstSql);
+await db.exec(firstSql);   // idempotent: applying twice must be a no-op
+
+// The four live stores' shape, belled by the first rule as production was.
+const RENEWS = '20000000-0000-0000-0000-000000000001';
+const LAPSED = '20000000-0000-0000-0000-000000000003';
+const DYING = '20000000-0000-0000-0000-000000000002';
+await db.exec(`
+  insert into public.shopify_connections (id, company_entity_id, shop_domain, sync_enabled, auth_method, access_token, token_expires_at)
+  values ('${RENEWS}', '${CO_B}', 'renews.myshopify.com', true, 'client_credentials', 'SECRETCC', now() + interval '9 hours'),
+         ('${LAPSED}', '${CO_B}', 'lapsed.myshopify.com', true, 'client_credentials', 'SECRETCC', now() - interval '1 day'),
+         ('${DYING}', '${CO_B}', 'dying.myshopify.com', true, 'oauth', 'SECRETOLD', now() + interval '9 hours');
+  insert into public.shopify_client_credentials values ('${RENEWS}', '${CO_B}', 'cid', 'SECRETCS'),
+    ('${LAPSED}', '${CO_B}', 'cid', 'SECRETCS');
+  select public.silo_connection_expiry_watch();`);
+const open = async (id) => (await q(`select count(*)::int n from public.silo_notifications
+  where source_id = '${id}' and resolved_at is null`))[0].n;
+
+await test('before 20261228073000 the renewing store is belled, and verify says it is owed', async () => {
+  assert.equal(await open(RENEWS), 1);
+  assert.match((await q(renewVerify))[0].result, /MISSING/);
+});
+
+await db.exec(renewSql);
+await db.exec(renewSql);
 
 await test('it applies twice, and verify then reads ok', async () => {
   assert.equal(await verify(), 'ok applied');
+  assert.equal((await q(renewVerify))[0].result, 'ok applied');
 });
+
+await test('the false bell is resolved and the genuine one is not', async () => {
+  assert.equal(await open(RENEWS), 0);
+  assert.equal(await open(DYING), 1);
+});
+
+await test('a lapse already belled as expired is warned about again once it is really stuck', async () => {
+  // Same token, same end date, same threshold: the same event key. Time passing
+  // is modelled by moving the date AND the date inside the stored key together,
+  // so the resolved row is the one the old rule really left behind.
+  const day = async () => (await q(`select (token_expires_at at time zone 'UTC')::date::text d
+    from public.shopify_connections where id = '${LAPSED}'`))[0].d;
+  assert.equal(await open(LAPSED), 0, 'resolved inside the grace period');
+  const was = await day();
+  await db.exec(`update public.shopify_connections set token_expires_at = token_expires_at - interval '3 days' where id = '${LAPSED}'`);
+  const now = await day();
+  await db.exec(`update public.silo_notifications set event_key = replace(event_key, '${was}', '${now}') where source_id = '${LAPSED}'`);
+  await q('select public.silo_connection_expiry_watch()');
+  assert.equal(await open(LAPSED), 1, 'one new bell, not swallowed by the resolved one');
+  await q('select public.silo_connection_expiry_watch()');
+  assert.equal(await open(LAPSED), 1, 'and only one');
+  assert.equal((await q(`select count(*)::int n from public.silo_notifications where source_id = '${LAPSED}'`))[0].n, 2,
+    'the resolved row is kept');
+});
+
+// What each of the three readers says about one store: they must agree.
+const flagged = async (id) => {
+  await db.exec(`delete from public.silo_notifications where source_id = '${id}';
+                 select public.silo_connection_expiry_watch();`);
+  const mine = await rowsAs(ADMIN_B, `select state from public.silo_connection_expiry_v where connection_id = '${id}'`);
+  const all = await rowsAs(SUPER, `select state from public.silo_connection_expiry_all_v where connection_id = '${id}'`);
+  return [mine[0]?.state ?? null, all[0]?.state ?? null, await open(id)];
+};
+const setToken = (id, when, extra = '') => db.exec(
+  `update public.shopify_connections set token_expires_at = now() + interval '${when}' ${extra} where id = '${id}'`);
+
+await test('a store that renews itself is never flagged, nor by a lapse of a day or two', async () => {
+  for (const when of ['9 hours', '-1 hour', '-2 days']) {
+    await setToken(RENEWS, when);
+    assert.deepEqual(await flagged(RENEWS), [null, null, 0], when);
+  }
+});
+
+await test('one that has stopped renewing is flagged everywhere', async () => {
+  await setToken(RENEWS, '-4 days');
+  assert.deepEqual(await flagged(RENEWS), ['expired', 'expired', 1]);
+  await db.exec(renewSql);
+  assert.equal(await open(RENEWS), 1, 'and re-running the migration does not clear that bell');
+});
+
+await test('but not when its sync is switched off, because then nobody renews it', async () => {
+  await setToken(RENEWS, '-4 days', ', sync_enabled = false');
+  assert.deepEqual(await flagged(RENEWS), [null, null, 0]);
+});
+
+await test('without stored credentials it cannot renew, so its own date counts', async () => {
+  await setToken(RENEWS, '9 hours', ', sync_enabled = true');
+  await db.exec(`delete from public.shopify_client_credentials;`);
+  assert.deepEqual(await flagged(RENEWS), ['due', 'due', 1]);
+});
+
+await db.exec(`delete from public.shopify_connections; delete from public.silo_notifications;`);
 
 // ---------------------------------------------------------------------------
 // The fixtures. Every date is relative to now so the suite never goes stale.
