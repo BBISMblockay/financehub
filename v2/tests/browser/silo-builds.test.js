@@ -84,6 +84,10 @@ const MUTATIONS = {
   anystatus: ['/silo-builds.mjs', 'return said.every(', 'return said.some('],
   // Someone else's read of a shared build settles its owner's schedule.
   anyreader: ['/silo-builds.mjs', 'st.build.id && st.build.created_by === o.userId && reads', 'st.build.id && reads'],
+  // Two builds that ask the same source for other fields count as one.
+  samefields: ['/silo-builds.mjs', "fields: (g.columns || []).filter((c) => c.field).map((c) => [c.field, c.type || null]), ", ""],
+  // A read begun on one build is told as the one that took its place.
+  tookplace: ['/silo-builds.mjs', "    if (st.build !== read) return run(pressed);\n", ""],
   // A read of the build as it was settles the build as it is.
   oldconfig: ['/silo-builds.mjs', 'kept.reads === whatItReads(b) && ', ''],
   // A status is drawn as the database spells it.
@@ -402,8 +406,8 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     // ── Only the owner's read of the saved build settles its schedule ──
     const SQL = { id: 'R1', kind: 'sql', sql: 'select HARVEST' };
     const tried = { ...sick, spec: { sources: [SQL], blocks: [{ ...sick.spec.blocks[0], source: 'R1' }] } };
-    const trial = async (user, seed, restore) => {
-      const pg = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [seed], silo_build_versions: [{ id: 'v-1', build_id: 'b-9', company_entity_id: CO.id, version: 1, title: 'Tracker', spec: tried.spec, rows: [], created_at: '2026-12-20T10:00:00Z' }] },
+    const trial = async (user, seed, restore, old) => {
+      const pg = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [seed], silo_build_versions: [{ id: 'v-1', build_id: 'b-9', company_entity_id: CO.id, version: 1, title: 'Tracker', spec: old || tried.spec, rows: [], created_at: '2026-12-20T10:00:00Z' }] },
         { cachedCompany: CO, ready: READY, rpc: { ...RPC, chat_run_readonly_query: () => [{ id: 't1', subject: 'Invoice 44' }], silo_builds_shared: () => window.__FIXTURE_TABLES__.silo_builds.filter((b) => b.created_by !== 'test-user') },
           edge: { 'silo-action-run': { body: { ok: true, structured: { threads: [{ id: 't1', subject: 'Invoice 44' }] } } } } });
       await pg.evaluate(() => localStorage.removeItem('silo-build-checked:b-9'));
@@ -420,6 +424,25 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     };
     R.eq(await trial(USER, sick), { trouble: false, changed: true }, 'the owner read what is saved: it settles that, and not another configuration');
     R.eq((await trial(USER, sick, true)).trouble, true, 'an older version tried and not saved settles nothing');
+    const wants = { ...sick, spec: { ...sick.spec, blocks: [{ ...sick.spec.blocks[0], columns: [...sick.spec.blocks[0].columns, { name: 'Owner', type: 'text', field: 'owner' }] }] } };
+    R.eq((await trial(USER, wants, true, sick.spec)).trouble, true, 'nor does one that asks the same source for fewer fields');
+    // Another tab saves a different build while this one is being read.
+    const swap = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [{ ...wants, version: 2 }] }, { cachedCompany: CO, ready: READY, rpc: RPC });
+    const swapped = await swap.evaluate(async ([mine, theirs]) => {
+      localStorage.removeItem('silo-build-checked:b-9');
+      const host = document.createElement('div'); document.body.append(host); const waits = []; let bad = false;
+      const real = window.fetch; window.fetch = (u, i) => /silo-action-run/.test(String(u)) ? new Promise((ok) => { const no = bad; waits.push(() => ok(new Response(JSON.stringify(no ? { ok: false, error: 'No owner' } : { ok: true, structured: { threads: [{ id: 't1', subject: 'Invoice 44' }] } }), { status: 200 }))); }) : real(u, i);
+      const c = window.SiloBuilds.mount(host, window.SiloBuilds.normalise(mine), { db: window.supabase.createClient('https://x.test', 'k'), companyId: mine.company_entity_id, userId: 'test-user', functionsUrl: 'https://x.test/functions/v1', readOnly: async () => [], setStatus() {} });
+      const until = async (f) => { for (let i = 0; i < 100 && !f(); i++) await new Promise((r) => setTimeout(r, 30)); };
+      await until(() => host.querySelector('[data-build-run]:not(:disabled)'));
+      host.querySelector('[data-build-run]').click(); await until(() => waits.length === 1);
+      window.__FIXTURE_UPDATE_ONE__ = () => null; await c.save(); bad = true; waits[0]();
+      await until(() => waits.length === 2); const reads = waits.length; if (waits[1]) waits[1]();
+      await until(() => host.querySelector('[data-build-checked]'));
+      return { version: c.build.version, reads, says: host.querySelector('[data-build-checked]').textContent, trouble: !!window.SiloBuilds.runTrouble(theirs), kept: localStorage.getItem('silo-build-checked:b-9') };
+    }, [{ ...sick, version: 1 }, { ...wants, version: 2 }]);
+    await swap.close();
+    R.ok('a build that took its place is read itself, and the old read settles nothing', swapped.version === 2 && swapped.reads === 2 && /^Could not be read/.test(swapped.says) && swapped.trouble && !swapped.kept, JSON.stringify(swapped));
     R.eq((await trial(USER, { ...sick, created_by: 'someone-else', shared: true })).trouble, true, 'another person reading a shared build settles nothing');
 
     // ── A row that is over does not run late; a status is words ──

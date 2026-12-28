@@ -40,7 +40,7 @@ function whatItReads(b) {
   const n = b && b.spec ? normalise({ ...b, rows: [] }) : null;
   if (!n) return null;
   const g = n.spec.blocks.find((x) => x.type === 'grid') || {};
-  return JSON.stringify(sorted({ sources: n.spec.sources, source: g.source || null, key: g.key || null, path: g.rows_path || null, mode: (b.schedule && b.schedule.mode) || 'refresh' }));
+  return JSON.stringify(sorted({ sources: n.spec.sources, source: g.source || null, key: g.key || null, path: g.rows_path || null, fields: (g.columns || []).filter((c) => c.field).map((c) => [c.field, c.type || null]), mode: (b.schedule && b.schedule.mode) || 'refresh' }));
 }
 const checkedKey = (id) => 'silo-build-checked:' + id;
 function checkedAt(b) {
@@ -618,15 +618,16 @@ export function mount(host, build, o) {
 
   async function run(pressed) {
     st.reading = true; paintHead();
-    const rows = clone(st.build.rows || []), before = JSON.stringify(rows);
-    const out = await refresh(st.build, o, { withApps: true });
+    const read = st.build, reads = whatItReads(read), rows = clone(read.rows || []), before = JSON.stringify(rows);
+    const out = await refresh(read, o, { withApps: true });
+    // A newer saved one took its place meanwhile: what was read is not it.
+    if (st.build !== read) return run(pressed);
     st.data = out.data; st.readError = out.gridError; st.reading = false;
     showFigures();
     if (st.build.id && JSON.stringify(st.build.rows || []) !== before) st.dirty = true;
     const got = readWords(rows, out, st.build);
     st.checked = { at: new Date(), ...got };
-    const reads = whatItReads(st.build);
-    if (got.ok && st.build.id && st.build.created_by === o.userId && reads) { try { global().localStorage.setItem(checkedKey(st.build.id), JSON.stringify({ at: st.checked.at.toISOString(), reads })); } catch { /* this device keeps nothing */ } }
+    if (got.ok && st.build.id && st.build.created_by === o.userId && reads && reads === whatItReads(st.build)) { try { global().localStorage.setItem(checkedKey(st.build.id), JSON.stringify({ at: st.checked.at.toISOString(), reads })); } catch { /* this device keeps nothing */ } }
     draw();
     if (pressed) say(checkedWords(st.checked), got.ok ? 'pos' : 'neg');
   }
