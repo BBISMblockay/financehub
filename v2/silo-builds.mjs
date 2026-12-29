@@ -1383,7 +1383,7 @@ export function mount(host, build, o) {
     if (!figures) {
       const node = el('div', 'sb-charts');
       node.setAttribute('data-build-figures', '');
-      figures = { node, tiles: B.tiles(node, { db: o.db, setStatus: say, onTable: o.rowWork && onRows, look: o.look }) };
+      figures = { node, tiles: B.tiles(node, { db: o.db, setStatus: say, onTable: o.rowWork && onRows, onPoint: o.onPoint, look: o.look }) };
     }
     figures.tiles.show(clone(st.build), st.data).catch((e) => { figures.node.replaceChildren(el('p', 'sb-error', String(e && e.message || e))); });
   }
@@ -1550,6 +1550,7 @@ export function mount(host, build, o) {
       else if (b.type === 'what_if') drawWhatIf(body, b, bi, ctl);
     });
     const g = grid(), table = g && g.source && body.querySelector('[data-build-grid]');
+    if (o.onGrid && g) o.onGrid({ id: 'grid', title: g.title || st.build.title, byPlace: pairedByPlace(st.build) }, st.build.rows || [], g.columns, body.querySelector('[data-build-grid]'));
     if (table) void onRows({ id: 'grid', title: g.title || '' }, gridRows(g), table, null);
     const next = st.build.spec.next || [];
     const form = el('form', 'sb-revise');
@@ -1592,6 +1593,38 @@ export function mount(host, build, o) {
     get unsaved() { return mine() && loose() && (!!st.build.id || st.touched); },
     /** Typed and on its way to being saved by itself; `settle` does it now. */
     get saving() { return st.dirty && !loose(); }, settle: keep, asked, save, refresh: run,
+    /** One figure as drawn, for a question about something on it. */
+    tile: (id) => (figures ? figures.tiles.tile(id) : null),
+    /** An email not opened yet, read in full. */
+    async full(key) {
+      const row = (st.build.rows || []).find((r) => String(r._key) === String(key));
+      if (row && !row._full && grid() && grid().detail && !row._manual) await ctl.readRow(key);
+    },
+    /** This build as it stands now, read again as this person: { build, data },
+     *  or null where it is no longer there for them. What nobody has saved yet
+     *  is only here, so it is taken from here. */
+    async again() {
+      let now = clone(st.build);
+      if (now.id) {
+        const saved = await stored(o, now.id);
+        if (!saved) return null;
+        if (mine() && !st.dirty && !st.wait) {
+          const full = new Map((now.rows || []).filter((r) => r._full).map((r) => [String(r._key), r._full])), was = now.version;
+          now = saved;
+          (now.rows || []).forEach((r) => { if (!r._full && full.has(String(r._key))) r._full = full.get(String(r._key)); });
+          // Saved again since it was opened, with nothing typed here: the page
+          // shows what the question is about, not what it was.
+          if (now.version !== was && !st.saving && !st.reading && !root.contains(document.activeElement)) {
+            letGo(); st.build = clone(now); st.did = st.base = st.offer = null; kept(); draw();
+          }
+        }
+      }
+      const saved = now.rows || [], out = await refresh(now, o, { draft: st.draft });
+      if (pairedByPlace(now)) now.rows = saved;
+      return { build: now, asSaved: pairedByPlace(now) || fromApp(now), data: out.data, gridError: out.gridError };
+    },
+    /** The figures as just read for a question, where one of them moved. */
+    showNow(data) { st.data = data; showFigures(); },
     schedule() { st.panel = 'schedule'; draw(); } };
 }
 
@@ -1720,6 +1753,26 @@ export async function list(host, o) {
     tb.appendChild(tr);
   });
   t.appendChild(tb); box.appendChild(t);
+}
+
+const gridOf = (b) => b.spec.blocks.find((x) => x.type === 'grid');
+const sourceOf = (b) => { const g = gridOf(b); return g && b.spec.sources.find((s) => s.id === g.source); };
+const fromApp = (b) => (sourceOf(b) || {}).kind === 'app';
+/** A report's rows with no id, and columns typed beside them: read again, a
+ *  typed value goes with the place in the list, not with the row. So these
+ *  cannot be asked about one at a time, and are taken as they were saved. */
+export const pairedByPlace = (b) => (sourceOf(b) || {}).kind === 'sql' && gridOf(b).columns.some((c) => !c.field) && (b.rows || []).some((r) => !r._manual && /^#\d+$/.test(String(r._key)));
+
+/** The saved build as it is now: null where it is gone or not this person's to
+ *  read. A read that failed says so, so it is never taken for "gone". */
+async function stored(o, id) {
+  await keeping.get(id);
+  const r = await o.db.from('silo_builds').select('*').eq('id', id).maybeSingle();
+  if (r.error) throw new Error(r.error.message || 'It could not be read just now.');
+  if (r.data) return normalise(r.data);
+  const sh = await o.db.rpc('silo_builds_shared', { p_id: id });
+  if (sh.error) throw new Error(sh.error.message || 'It could not be read just now.');
+  return Array.isArray(sh.data) && sh.data[0] ? normalise({ ...sh.data[0], rows: [] }) : null;
 }
 
 export async function load(o, id) {

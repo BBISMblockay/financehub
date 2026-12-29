@@ -446,5 +446,5 @@
     return {};
   }
 
-  global.SiloTodayTiles = { display: display, heading: heading, sideways: sideways, topN: topN, derivedKpis: derivedKpis, totals: totals, against: against, period: period, draw: draw, kpi: kpi, series: series, axis: axis, show: show, widgetLayout: widgetLayout, widgetConfig: widgetConfig, visualType: function (k) { return VISUAL[k] || 'table'; } };
+  global.SiloTodayTiles = { display: display, heading: heading, sideways: sideways, topN: topN, derivedKpis: derivedKpis, totals: totals, additive: additive, against: against, period: period, draw: draw, kpi: kpi, series: series, axis: axis, show: show, widgetLayout: widgetLayout, widgetConfig: widgetConfig, visualType: function (k) { return VISUAL[k] || 'table'; } };
 })(typeof window !== 'undefined' ? window : globalThis);

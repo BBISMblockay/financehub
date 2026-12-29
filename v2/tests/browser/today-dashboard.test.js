@@ -61,7 +61,7 @@ const MUTATIONS = {
   stalerows: ['/today-canvas.js', "          try { a.rows = await runAny(a.pictureSql);", "          try { void 0;"],
   keeprows: ['/today-canvas.js', "catch (e) { a.rows = null; a.plan = null; a.rowsError", "catch (e) { void 0; if (0) a.rowsError"],
   // A follow-up replaces the board with no way back.
-  noprior: ['/today-canvas.js', "    if (S.preview && a.prior && a.prior.phase === 'done') {", "    if (false) {"],
+  noprior: ['/today-canvas.js', "    } else if (S.preview && a.prior && a.prior.phase === 'done') {", "    } else if (false) {"],
   // The Workflows icon has no size again.
   blankflows: ['/today-canvas.css', ".tc-preview-beacon .tc-workflows-ico { width: 20px; height: 20px; }", ".tc-preview-beacon .tc-workflows-ico { width: 0; height: 0; }"],
   // The tiles lose their heights when the build redraws around them.

@@ -61,6 +61,9 @@ export function withKeepAlive(handler, {
   headers = {},
   waitUntil = null,
   storeResponse = null,
+  // (req, status) => true where a fast answer is stored too, because nothing
+  // else keeps it.
+  alsoStore = null,
 } = {}) {
   return async (req) => {
     const deferId = typeof storeResponse === 'function' ? await deferralRequested(req) : null;
@@ -74,14 +77,14 @@ export function withKeepAlive(handler, {
     // When deferring, the STORE is the work that must outlive the request:
     // registering only the handler would let the worker retire between the
     // answer and its delivery. A fast answer was returned directly and is not
-    // stored a second time.
+    // stored, unless `alsoStore` says so.
     const delivered = deferId
       ? inner
         .then(async (res) => finalParts(await res.clone().text(), res.status), (err) => ({
           body: failureBody(err), status: 500,
         }))
         .then(async ({ body, status }) => {
-          if (await wasDeferred) await storeResponse(req, deferId, status, body);
+          if (await wasDeferred || (alsoStore && alsoStore(req, status))) await storeResponse(req, deferId, status, body);
         })
         .catch((err) => { console.error('[keepalive] could not store the finished response', err); })
       : null;

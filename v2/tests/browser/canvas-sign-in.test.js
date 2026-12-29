@@ -22,7 +22,7 @@ const MUTATIONS = {
   anyapp: ['/today-canvas.js', "back.get('mcp_connected') !== app.connection_id", "!back.has('mcp_connected')"],
   chatreruns: ['/today-canvas.js', ' || (a.fromChat && !a.alone)', ''],
   chatnever: ['/today-canvas.js', 'turn.alone = true;', ''],
-  boardlost: ['/today-canvas.js', 'a.artifactRevision, skip, a.sent);', 'a.artifactRevision, skip);'],
+  boardlost: ['/today-canvas.js', 'a.artifactRevision, skip, a.sent, a.about);', 'a.artifactRevision, skip);'],
   staleoffer: ['/today-canvas.js', '    if (res.signIn) await stillNeeded(res);\n', ''],
   keyunheard: ['/mcp-connect.js', 'if (existing) onKeySaved(existing.id);', ''],
   anykey: ['/today-canvas.js', '!app || app.connection_id !== id || S.ask !== a', '!app || S.ask !== a'],
