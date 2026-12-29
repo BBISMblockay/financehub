@@ -16,7 +16,7 @@
  * the schedule runs (a verbatim copy, pinned by a test).
  */
 import * as C from './silo-build-core.mjs?v=8';
-import * as V from './silo-build-views.mjs?v=1';
+import * as V from './silo-build-views.mjs?v=2';
 import * as R from './silo-reply-match.mjs?v=4';
 
 const CHART = { kpi: 1, line: 1, bars: 1, table: 1 };
@@ -137,6 +137,7 @@ export function normalise(raw) {
     if (b.type === 'what_if') return !!(b.calculation && global().SiloBeaconTrackers?.cleanCalculation?.(b.calculation));
     return false;
   }).slice(0, 12).filter((b, i, all) => !b.view || newer(b) || all.some((x) => x.type === 'grid')));
+  for (const b of blocks) if ('at' in b) { const at = V.cleanAt(b.at); if (at) b.at = at; else delete b.at; }
   if (!blocks.some((b) => !newer(b))) return null;
   const out = {
     title: raw.title.trim().slice(0, 100),
@@ -327,6 +328,13 @@ export function applyRevision(base, result, mode) {
   // SILO did not see what this page cannot draw, so it was not asked to go.
   for (const b of base.spec.blocks) if (newer(b) && !out.spec.blocks.some((x) => x.id === b.id && x.type === b.type)) out.spec.blocks.push(clone(b));
   out.spec.blocks = V.withIds(out.spec.blocks);
+  // A change by SILO leaves every block where the person put it.
+  for (const b of out.spec.blocks) {
+    delete b.at;
+    const old = base.spec.blocks.find((x) => x.id === b.id && x.type === b.type);
+    if (old && old.at) b.at = { ...old.at };
+    if (old && old.sum && old.value === b.value && b.source) b.sum = true;
+  }
   if (mode === 'fork') {
     for (const k of ['id', 'version', 'shared', 'created_by', 'last_run_at', 'last_run_outcome', 'last_run_note', 'last_run_added', 'updated_at', 'next_run_at']) delete out[k];
     if (base.id) out.forked_from = base.id;
@@ -952,7 +960,7 @@ export function figure(build, b) {
   const cols = (build.spec.blocks.find((x) => x.type === 'grid') || {}).columns || [];
   return { ...V.figureOf(b, build.rows || [], cols, { over: (r) => settled(r, cols) }), format: V.formatOf(b, cols) };
 }
-const CARDS_SHOWN = 24;
+const CARDS_SHOWN = 24, BLOCKS_MOST = 10, KPIS_MOST = 4;   // as many as SILO itself puts in one (silo-chat/build-lib.mjs)
 /** A cell as its words alone, the way the table draws it. */
 const cellWords = (c, v) => { const n = cellInput(c, v, null, true, true); return n.textContent; };
 function drawCards(host, build, b, ctl, only, open) {
@@ -1043,7 +1051,7 @@ function drawWhatIf(host, b, bi, ctl) {
 export function mount(host, build, o) {
   const st = { build: clone(build), data: {}, dirty: !build.id || o.changed === true, reading: false, readError: null, panel: null, versions: null, saving: false, editing: null, touched: false, problem: '', question: null, draft: o.changed === true,
     // `wait`: something here is only kept by Save. Without it, what is typed saves itself.
-    wait: !build.id || o.changed === true, saved: null, seq: 0, timer: 0, open: null, reads: {}, filling: 0, filled: null, turn: null, pick: null, lines: { ...(o.lines || {}) }, more: false, did: build.did || null, base: o.base && build.did ? clone(o.base) : null };
+    wait: !build.id || o.changed === true, saved: null, seq: 0, timer: 0, open: null, reads: {}, filling: 0, filled: null, turn: null, pick: null, lines: { ...(o.lines || {}) }, more: false, arranging: false, phone: false, moved: false, auto: false, before: null, away: [], toBlock: null, did: build.did || null, base: o.base && build.did ? clone(o.base) : null };
   delete st.build.did; delete st.build.edited; delete st.build.undone;
   // A change made from the instructions is shown where it was written, and
   // words whose change did not come back are still there to try again.
@@ -1527,7 +1535,7 @@ export function mount(host, build, o) {
   const gridRows = (g) => (st.build.rows || []).map((r) => ({
     ...Object.fromEntries(g.columns.filter((c) => c.field).map((c) => [c.field, r[c.name]])), ...(g.key && !r._manual ? { [g.key]: r._key } : {}) }));
   // Rows are worked on in one place for the whole build, tiles and grid alike.
-  const body = el('div', 'sb-body');
+  const body = el('div', 'sb-body'), page = body;
   let figures = null, work = null;
   const still = { refresh() {}, redraw() {}, whatIf() {}, view() {}, filters: () => [], filter() {} };
   const hasGrid = () => { const g = grid(); return !!(g && g.source); };
@@ -1541,17 +1549,122 @@ export function mount(host, build, o) {
    *  read as this person. */
   function showFigures() {
     const B = global().SiloBoards;
-    if (!B || !st.build.spec.blocks.some((b) => CHART[b.type])) { if (figures) { figures.tiles.destroy(); figures.node.remove(); figures = null; } return; }
+    if (!B || !arranged() && !st.build.spec.blocks.some((b) => CHART[b.type])) { if (figures) { figures.tiles.destroy(); figures.node.remove(); figures = null; } return; }
     if (!figures) {
       const node = el('div', 'sb-charts');
       node.setAttribute('data-build-figures', '');
       figures = { node, tiles: B.tiles(node, { db: o.db, setStatus: say, onTable: o.rowWork && onRows, onPoint: o.onPoint, look: o.look,
+        own: (id) => slots.get(id), fixed: (id) => (st.build.spec.blocks.find((b) => b.id === id) || {}).type === 'grid',
         figure: (b, block) => (rowsHere() ? figure(b, block) : null), onPick: (id, value) => ctl.pick(id, value) }) };
     }
-    figures.tiles.show(clone(st.build), st.data).catch((e) => { figures.node.replaceChildren(el('p', 'sb-error', String(e && e.message || e))); });
+    figures.node.classList.toggle('sb-phone', !!st.phone);
+    figures.tiles.arrange(st.arranging && !st.phone ? placing : null);
+    figures.tiles.show(clone(st.build), st.data).then(() => { if (st.toBlock) { const b = root.querySelector('.dw[data-widget-id="' + st.toBlock + '"]'); st.toBlock = null; if (b) { b.scrollIntoView({ block: 'nearest' }); const m = b.querySelector('[data-tile-do="move"]'); if (m) m.focus({ preventScroll: true }); } } }).catch((e) => { figures.node.replaceChildren(el('p', 'sb-error', String(e && e.message || e))); });
   }
 
-  let headEl = null;
+  /* ---------------------------------------------- its blocks, placed by hand */
+  const arranged = () => V.isArranged(st.build);
+  /** What this page draws itself, a holder for each block: in its tile once the
+   *  tiles are drawn, and under them until then. */
+  const slots = new Map();
+  const blocksNow = () => st.build.spec.blocks;
+  /** Where SILO puts everything when nobody has placed it. */
+  function automatic() {
+    const bare = blocksNow().map(({ at: _at, ...b }) => b), B = global().SiloBoards;
+    const drawn = B.widgetsOf({ ...st.build, spec: { ...st.build.spec, blocks: bare } }, st.data, (b) => (rowsHere() ? figure(st.build, b) : null));
+    // A total drawn over a chart is a block like any other from here on.
+    let n = Math.max(0, ...bare.map((b) => Number(b.id.slice(1)) || 0));
+    for (const w of drawn) {
+      const own = bare.find((b) => b.id === w.id);
+      if (own) { own.at = w.layout; continue; }
+      const src = st.build.spec.sources.find((s) => s.sql === w.query_sql);
+      if (src && bare.length < BLOCKS_MOST) bare.push({ type: 'kpi', id: 'b' + (n += 1), title: w.title, source: src.id, value: w.visual_config.y_field, sum: true, at: w.layout });
+    }
+    const order = { cards: 0, grid: 1 }, at = V.placed([...bare].sort((a, b) => (order[a.type] ?? 0.5) - (order[b.type] ?? 0.5)));
+    return bare.map((b) => ({ ...b, at: at.get(b.id) }));
+  }
+  const placing = {
+    moved(at) {
+      for (const b of blocksNow()) { const now = at.get(b.id); if (now && JSON.stringify(now) !== JSON.stringify(b.at)) { b.at = V.cleanAt(now) || b.at; st.moved = true; st.auto = false; } }
+    },
+    said(id, at) { const b = blocksNow().find((x) => x.id === id); if (b && voice) voice.textContent = (b.title || b.type) + ': column ' + (at.x + 1) + ', row ' + (at.y + 1) + ', ' + at.w + ' wide, ' + at.h + ' high'; },
+    act(what, id) {
+      const b = blocksNow().find((x) => x.id === id); if (!b) return;
+      if (what === 'remove') {
+        if (blocksNow().length < 2) { say('A build keeps at least one block.', 'error'); return; }
+        st.build.spec.blocks = blocksNow().filter((x) => x !== b); st.away.push(b);
+        if (st.pick && st.pick.id === id) st.pick = null;
+        say((b.title || 'Block') + ' removed', 'info');
+        redrawPlaces();
+      } else addBlock({ ...clone(b), title: ((b.title || b.type.replace(/_/g, ' ')) + ' copy').slice(0, 80) });
+    },
+  };
+  function redrawPlaces(to) { st.moved = true; st.auto = false; st.toBlock = to || null; draw(); showFigures(); }
+  function addBlock(b) {
+    const all = blocksNow();
+    if (all.length >= BLOCKS_MOST) { say('A build holds ' + BLOCKS_MOST + ' blocks. Remove one first.', 'error'); return; }
+    if (b.type === 'kpi' && all.filter((x) => x.type === 'kpi').length >= KPIS_MOST) { say('A build holds ' + KPIS_MOST + ' figures. Remove one first.', 'error'); return; }
+    const back = st.away.indexOf(b); if (back >= 0) st.away.splice(back, 1);
+    const { at: was, ...made } = clone(b), most = Math.max(0, ...[...all, ...st.away].map((x) => Number(String(x.id).slice(1)) || 0));
+    if (back < 0) made.id = 'b' + (most + 1);
+    const at = V.placed([...all, made]).get(made.id);
+    made.at = was ? { ...at, w: was.w, h: was.h, x: Math.min(at.x, 12 - was.w) } : at;
+    st.build.spec.blocks = [...all, made];
+    say((made.title || 'Block') + (back < 0 ? ' added' : ' is back'), 'info');
+    redrawPlaces(made.id);
+  }
+  /** What can be added without asking SILO: [label, block]. */
+  function addable() {
+    const g = grid(), has = (b) => blocksNow().some((x) => x.type === b.type && JSON.stringify(x.view || null) === JSON.stringify(b.view || null));
+    const cols = g ? g.columns : [], title = (n, x) => (x + ' ' + n.toLowerCase()).slice(0, 80);
+    const views = !g ? [] : [['Open rows', { type: 'kpi', title: 'Open', view: { of: 'count', open: true } }],
+      ...cols.filter((c) => c.type === 'money').map((c) => ['Total ' + c.name, { type: 'kpi', title: title(c.name, 'Open'), view: { of: 'sum', column: c.name, open: true } }]),
+      ...cols.filter((c) => ['choice', 'person'].includes(c.type)).map((c) => ['By ' + c.name, { type: 'bars', title: title(c.name, 'By'), view: { of: 'count', by: c.name } }]),
+      ['Cards', { type: 'cards', title: 'Open', view: { open: true }, show: cols.slice(1, 4).map((c) => c.name) }]];
+    const made = views.flatMap(([l, b]) => { const v = V.cleanView(b, cols, b.type); return v.view && !has({ ...b, view: v.view }) ? [[l, { ...b, view: v.view, ...(v.show ? { show: v.show } : {}) }]] : []; });
+    return [...st.away.map((b) => ['Put back ' + (b.title || b.type), b]), ...made, ['Notes', { type: 'notes', title: 'Notes', text: '' }], ['Checklist', { type: 'checklist', title: 'Checklist', items: [] }]];
+  }
+  async function arrange() {
+    // What was just typed is saved first, on its own.
+    if (itself() && st.dirty) { await keep(); if (st.problem) return; }
+    if (st.arranging || !global().SiloBoards) return;
+    await global().SiloBoards.parts();
+    st.before = clone(blocksNow()); st.away = []; st.moved = st.phone = false; st.panel = null; st.question = null; st.open = null;
+    if (!arranged()) st.build.spec.blocks = automatic();
+    st.arranging = true; draw(); showFigures();
+    const d = root.querySelector('[data-arrange-done]'); if (d) d.focus();
+  }
+  /** Kept as placed, or put back as it was. */
+  async function placedNow(keepIt) {
+    if (!st.arranging) return;
+    const moved = keepIt && st.moved;
+    st.arranging = st.phone = false; if (!moved) st.build.spec.blocks = st.before;
+    // Reset and left at that: SILO places it again, and what comes later too.
+    else if (st.auto) st.build.spec.blocks = blocksNow().map(({ at: _at, ...b }) => b);
+    st.before = null; st.away = []; st.auto = false;
+    if (moved) { st.dirty = st.touched = true; st.seq++; }
+    st.moved = false; draw(); showFigures();
+    const a = root.querySelector('[data-build-arrange]'); if (a) a.focus();
+    if (!moved) return;
+    if (!itself()) { say('Save to keep it', 'info'); return; }
+    await keep();
+    if (!st.problem) say('Arrangement saved', 'pos');
+  }
+  function placingBar(acts) {
+    const done = btn('Done', 'bcn-btn--primary', () => { void placedNow(true); }); done.setAttribute('data-arrange-done', '');
+    const add = el('select', 'bcn-field'); add.setAttribute('aria-label', 'Add a block'); add.setAttribute('data-arrange-add', '');
+    const list = addable(); add.append(el('option', null, '+ Add block'), ...list.map(([l], i) => { const op = el('option', null, l); op.value = String(i); return op; }));
+    add.firstChild.value = '';
+    add.addEventListener('change', () => { const b = list[Number(add.value)]; add.value = ''; if (b) addBlock(b[1]); });
+    const reset = btn('Reset', 'bcn-btn--ghost', () => { st.build.spec.blocks = automatic(); redrawPlaces(); st.auto = true; }); reset.setAttribute('data-arrange-reset', '');
+    const ph = btn('Phone', 'bcn-btn--ghost', () => { st.phone = !st.phone; draw(); showFigures(); }); ph.setAttribute('data-arrange-phone', ''); ph.setAttribute('aria-pressed', String(!!st.phone));
+    const back = btn('Cancel', 'bcn-btn--ghost', () => { void placedNow(false); }); back.setAttribute('data-arrange-cancel', '');
+    add.disabled = reset.disabled = !!st.phone;
+    voice = el('span', 'sb-voice'); voice.setAttribute('role', 'status');
+    acts.append(done, add, reset, ph, back, voice);
+  }
+
+  let headEl = null, voice = null;
   // An edit marks the build unsaved IN PLACE: a cell's change fires on blur,
   // which is the mousedown of whatever is pressed next, so rebuilding the
   // header there swallowed that press (edit a cell, then Refresh: nothing).
@@ -1618,6 +1731,7 @@ export function mount(host, build, o) {
     top.appendChild(pills);
     headEl.appendChild(top);
     const acts = el('div', 'sb-actions');
+    if (st.arranging) { placingBar(acts); headEl.appendChild(acts); return; }
     if (mine()) {
       if (!st.did) {
         const sv = btn(saveWords(), 'bcn-btn--primary', () => { void save(); });
@@ -1645,6 +1759,7 @@ export function mount(host, build, o) {
     if (mine()) {
       const sc = btn(b.schedule ? 'Schedule ✓' : 'Schedule', 'bcn-btn--ghost', () => { st.panel = st.panel === 'schedule' ? null : 'schedule'; draw(); });
       sc.setAttribute('data-build-schedule', ''); acts.appendChild(sc);
+      if (o.arrange && o.arrange() && global().SiloBoards) { const ar = btn('Arrange', 'bcn-btn--ghost sb-arrange', () => { void arrange(); }); ar.setAttribute('data-build-arrange', ''); acts.appendChild(ar); }
     }
     // What is pressed now and then, behind one button.
     let less = acts;
@@ -1677,6 +1792,7 @@ export function mount(host, build, o) {
   }
 
   async function change(t, edited) {
+    if (st.arranging) await placedNow(true);
     // What was just typed is saved first, so the change starts from it.
     if (itself() && st.dirty) await keep();
     const mode = mine() ? 'revise' : 'fork';
@@ -1694,6 +1810,11 @@ export function mount(host, build, o) {
     return true;
   }
 
+  /** Where a list was scrolled to, put back once it is drawn again. */
+  function scrolled(node) {
+    const at = ['.sb-grid-scroll', '.sv-list', '.sb-side'].map((q) => { const n = node.querySelector(q); return n && (n.scrollTop || n.scrollLeft) ? [q, n.scrollTop, n.scrollLeft] : null; }).filter(Boolean);
+    return () => at.forEach(([q, top, left]) => { const n = node.querySelector(q); if (n) { n.scrollTop = top; n.scrollLeft = left; } });
+  }
   /** The rows and cards alone, for a changed filter: what is being typed
    *  anywhere else in the build is not touched. */
   function drawRows() {
@@ -1743,7 +1864,17 @@ export function mount(host, build, o) {
     const canEdit = mine(), filter = filterNow();
     if (figures) { figures.tiles.pick(st.pick); figures.tiles.rows(st.build); }
     if (st.build.spec.blocks.some((b) => b.view && !newer(b)) && !st.reading && !rowsHere()) { const p = el('p', 'sb-muted', 'Its figures need rows only its owner can see'); p.setAttribute('data-build-unshown', ''); body.appendChild(p); }
+    const inPlaces = arranged();
+    body.classList.toggle('sb-arranged', inPlaces); root.classList.toggle('is-arranging', !!st.arranging);
+    for (const id of [...slots.keys()]) if (!inPlaces || !st.build.spec.blocks.some((b) => b.id === id && !CHART[b.type])) { slots.get(id).remove(); slots.delete(id); }
     st.build.spec.blocks.forEach((b, bi) => {
+      let body = page;
+      if (inPlaces && !CHART[b.type]) {
+        const was = slots.get(b.id), slot = was || el('div', 'sb-slot'), at = scrolled(slot);
+        body = slot; slot.textContent = ''; slot.inert = !!st.arranging; slots.set(b.id, slot);
+        if (!figures || !figures.node.contains(slot)) page.appendChild(slot);
+        queueMicrotask(at);
+      }
       if (b.type === 'grid') drawGrid(body, st.build, ctl, canEdit, st.readError, st.editing, st.open, filter);
       else if (b.type === 'cards') { if (rowsHere()) drawCards(body, st.build, b, ctl, filter && filter.keys, st.open); }
       else if (newer(b)) drawNewer(body, b);
@@ -1752,6 +1883,7 @@ export function mount(host, build, o) {
       else if (b.type === 'what_if') drawWhatIf(body, b, bi, ctl);
     });
     wireGrid();
+    if (st.arranging) return;
     const next = st.build.spec.next || [];
     const form = el('form', 'sb-revise');
     form.setAttribute('data-build-revise', '');
@@ -1790,7 +1922,7 @@ export function mount(host, build, o) {
   }
   return { root, get build() { return clone(st.build); }, get dirty() { return st.dirty; },
     /** Edited here, or a change to a saved build: not to be lost by leaving. */
-    get unsaved() { return mine() && loose() && (!!st.build.id || st.touched); },
+    get unsaved() { return mine() && (loose() && (!!st.build.id || st.touched) || !!st.arranging && !!st.moved); },
     /** Typed and on its way to being saved by itself; `settle` does it now. */
     get saving() { return st.dirty && !loose(); }, settle: keep, asked, save, refresh: run,
     /** One figure as drawn, for a question about something on it. */
@@ -1819,7 +1951,7 @@ export function mount(host, build, o) {
           (now.rows || []).forEach((r) => { if (!r._full && full.has(String(r._key))) r._full = full.get(String(r._key)); });
           // Saved again since it was opened, with nothing typed here: the page
           // shows what the question is about, not what it was.
-          if (now.version !== was && still() && !st.saving && !st.reading && !root.contains(document.activeElement)) {
+          if (now.version !== was && still() && !st.arranging && !st.saving && !st.reading && !root.contains(document.activeElement)) {
             letGo(); st.build = clone(now); st.did = st.base = st.offer = null; kept();
             const typed = root.querySelector('.sb-revise input').value; draw(); root.querySelector('.sb-revise input').value = typed;
             seq = st.seq; at = st.build; version = at.version; shown = st.data;
@@ -1851,8 +1983,10 @@ export function mount(host, build, o) {
       return { build: now, asSaved: byPlace || fromApp(now), data: out.data, gridError: out.gridError };
     },
     /** Drawn again where nobody is typing. */
-    redraw() { if (!root.contains(document.activeElement)) draw(); },
-    schedule() { st.panel = 'schedule'; draw(); } };
+    redraw() { if (!st.arranging && !root.contains(document.activeElement)) draw(); },
+    schedule() { st.panel = 'schedule'; draw(); },
+    /** The header again, once a switch it depends on is known. */
+    head() { if (!st.arranging) paintHead(); } };
 }
 
 /* ------------------------------------------------------------ the list */

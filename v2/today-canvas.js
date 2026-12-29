@@ -4146,7 +4146,7 @@
     return { db: S.db, companyId: S.company && S.company.id, userId: S.userId, functionsUrl: S.functionsUrl, anonKey: S.anonKey,
       readOnly: runAny, setStatus: status, look: canvasLook(),
       revise: function (text, context, mode, base, changed) { ask(text, { build: { context: context, mode: mode, base: base, changed: changed, from: state } }); },
-      openReview: openBuildReview,
+      openReview: openBuildReview, arrange: function () { return !!S.mayArrange; },
       openBuild: function (model) { openSiloBuild(model); },
       ask: function (t) { submitCanvasQuestion(t); },
       rowWork: function (node, board) { state.work = rowWork(node, board); return pickable(function () { return placeOf(state); }, state.work.table).table; },
@@ -6656,7 +6656,10 @@
       var got = await S.db.from('entities').select('meta').eq('id', S.company.id).maybeSingle();
       var meta = !got.error && got.data && got.data.meta;
       var on = function (k) { return meta[k] === 'on'; };
-      if (!meta || !(on('ask_about') || on('tracker_notices') || on('handoffs'))) return;
+      if (!meta) return;
+      S.mayArrange = on('build_arrange');
+      if (S.mayArrange) [S.siloBuild, S.ask].forEach(function (s) { if (s && s.buildCtl) s.buildCtl.head(); });
+      if (!(on('ask_about') || on('tracker_notices') || on('handoffs'))) return;
       if (document.readyState === 'loading') await new Promise(function (go) { document.addEventListener('DOMContentLoaded', go, { once: true }); });
       if (window.SiloItems) S.on = window.SiloItems.switches(meta);
       if (on('ask_about') && window.SiloAskAbout) S.about = window.SiloAskAbout.create({ open: aboutOpen, changed: paintAbout, say: function (m) { status(m, 'info', 4000); } });
@@ -6693,6 +6696,7 @@
     S.board = null;
     S.about = S.side = S.items = S.itemWork = S.cameBy = null;
     S.on = { notices: false, handoffs: false };
+    S.mayArrange = false;
     S.keptBoard = null;
     S.nativeWork = null;
     S.found = S.control = S.moreUi = S.asked = S.mapUi = S.libraryUi = null;

@@ -295,3 +295,15 @@ test('a change keeps each block\'s id and rule; a new one never takes the id of 
   assert.deepEqual(again.spec.blocks.map((x) => [x.type, x.title, x.id]), [['kpi', 'Asked for', 'b1'], ['kpi', 'Open', 'b5'], ['cards', 'Needs a reply', 'b3'], ['grid', 'Executive watch', 'b4']]);
   assert.deepEqual([again.spec.blocks[0].view.column, again.spec.blocks[2].show], ['Total', ['Due', 'Total']], 'under the column\'s new name');
 });
+
+test('a change keeps every block where the person put it, and never tells the model where that is', () => {
+  const spec = { sources: [{ id: 'R1', kind: 'sql', sql: 'select store, net from sales' }], blocks: [
+    { type: 'kpi', id: 'b2', title: 'Total net', source: 'R1', value: 'net', sum: true, at: { x: 0, y: 0, w: 4, h: 2 } },
+    { type: 'notes', id: 'b1', title: 'Notes', text: 'x', at: { x: 9, y: 0, w: 9, h: 2 } }] };
+  const context = cleanBuildContext({ title: 'Stores', mode: 'revise', spec, rows: [] });
+  assert.ok(!/"at"/.test(buildContextMessage(context)), 'the model is not shown places');
+  const made = cleanBuild({ title: 'Stores', blocks: [{ type: 'kpi', id: 'b2', title: 'All net', source: 'S1', value: 'net', at: { x: 8, y: 8, w: 4, h: 4 } }, { type: 'notes', id: 'b1', title: 'Notes', text: 'y' }, { type: 'checklist', title: 'Next', items: [{ text: 'Call' }], at: { x: 0, y: 0, w: 12, h: 9 } }] }, { context });
+  const by = Object.fromEntries(made.spec.blocks.map((b) => [b.title, b]));
+  assert.deepEqual([by['All net'].at, by['All net'].sum], [{ x: 0, y: 0, w: 4, h: 2 }, true], 'renamed, it stays, and stays a total');
+  assert.equal(by.Notes.at, undefined, 'a place off the grid is none'); assert.equal(by.Next.at, undefined, 'a new block has no place of its own');
+});

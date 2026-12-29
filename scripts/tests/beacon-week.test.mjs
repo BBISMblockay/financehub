@@ -73,6 +73,7 @@ const MUTATIONS = {
   livekeptonly: ['right && there[i][1]', 'right', 'live/ask-about.mjs'],
   livegives: ['users.includes(body?.p_to) && ', '', 'live/findings.mjs'],
   liveanybill: [' && ours.includes(body.p_key)', '', 'live/findings.mjs'],
+  liveplaces: ['Object.values(a).every(Boolean) && flat(a) === flat(b)', 'true', 'live/arrange.mjs'],
   livefailedread: ['!theirs.error && Array.isArray(theirs.data) && theirs.data.length === 0', '!(theirs.data || []).length', 'live/tracker-views.mjs'],
   livewide: ['OWNED.filter((x) => tables.includes(x))', 'OWNED'],
   livetwice: ['holds.length === ids.length && ', '', 'live.mjs'],
@@ -82,7 +83,7 @@ assert.ok(!mutation || MUTATIONS[mutation], `Unknown mutation ${mutation}`);
 
 const dir = join(mkdtempSync(join(tmpdir(), 'beacon-week-')), 'scripts/beacon-bank');
 mkdirSync(join(dir, 'live'), { recursive: true });
-for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs', 'live.mjs', 'live/ask-about.mjs', 'live/tracker-views.mjs', 'live/findings.mjs']) copyFileSync(join(BANK, f), join(dir, f));
+for (const f of ['scenarios.mjs', 'score.mjs', 'run.mjs', 'week.mjs', 'week-run.mjs', 'look.mjs', 'live.mjs', 'live/ask-about.mjs', 'live/tracker-views.mjs', 'live/findings.mjs', 'live/arrange.mjs']) copyFileSync(join(BANK, f), join(dir, f));
 writeFileSync(join(dir, 'run.mjs'), readFileSync(join(dir, 'run.mjs'), 'utf8')
   .replace("'../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
 writeFileSync(join(dir, 'live/tracker-views.mjs'), readFileSync(join(dir, 'live/tracker-views.mjs'), 'utf8').replaceAll("'../../../supabase/", `'${pathToFileURL(ROOT).href}/supabase/`));
@@ -470,6 +471,18 @@ test('a read that failed is not a colleague who can read nothing', async () => {
   const me = { data: [{ id: 'u' }], error: null };
   assert.equal(nothingRead(me, { data: [], error: null }), true);
   for (const [a, b] of [[me, { data: null, error: { message: 'x' } }], [me, { data: [{}], error: null }], [{ data: [], error: null }, { data: [], error: null }], [{ data: null, error: {} }, { data: [], error: null }]]) assert.equal(nothingRead(a, b), false);
+});
+
+test('live arrange: places are the same only where every block has its own, and its tracker is a build the page would take', async () => {
+  const A = await import(pathToFileURL(join(dir, 'live/arrange.mjs')).href);
+  const at = { b1: { x: 0, y: 2, w: 12, h: 7 }, b2: { x: 0, y: 0, w: 4, h: 2 } };
+  assert.equal(A.samePlaces(at, { b2: { h: 2, w: 4, y: 0, x: 0 }, b1: at.b1 }), true);
+  assert.equal(A.samePlaces(at, { ...at, b2: { ...at.b2, x: 1 } }), false);
+  assert.equal(A.samePlaces({ b1: null }, { b1: null }), false, 'a block nobody placed is not one in place');
+  assert.equal(A.samePlaces({}, {}), false);
+  const b = A.build(new Date('2026-12-29T20:00:00Z')), grid = b.spec.blocks.at(-1);
+  assert.equal(b.rows.length, 10); assert.ok(b.rows.every((r) => grid.columns.every((c) => c.name in r) && !('_full' in r)));
+  assert.ok(!grid.detail && grid.columns.every((c) => !c.fill), 'nothing in it is left for a model to fill');
 });
 
 test('an answer that was kept right and drawn wrong is wrong', async () => {
