@@ -56,7 +56,7 @@ test('a newer answer takes the old one\'s place, date and all; what a person typ
   const ai = { 'Vendor said': 'arrives Jan 19', 'New date': '2027-01-19' };
   const was = asked(row('PO-7', { ...ai, _ai: ai })), now = look(was, { words: 'It slipped again', date: null, url: '' });
   const [r] = R.applyReplies([was], CFG, now).rows;
-  assert.deepEqual([r['Vendor said'], r['New date'], r._ai, r._look.at], ['It slipped again', '', { 'Vendor said': 'It slipped again' }, 1]);
+  assert.deepEqual([r['Vendor said'], r['New date'], r._ai, r._look.at], ['It slipped again', '', { 'Vendor said': 'It slipped again' }, 2]);
   const [mine] = R.applyReplies([{ ...was, 'New date': '2027-02-01' }], CFG, now).rows;
   assert.deepEqual([mine['Vendor said'], mine['New date']], ['It slipped again', '2027-02-01']);
   const [none] = R.applyReplies([was], CFG, look(was, null)).rows;
@@ -130,4 +130,31 @@ test('a row known only by its place in the list is never looked for, and keeps n
   assert.equal(got.unread, 1);
   const ai = { 'Vendor said': 'arrives Jan 19' };
   assert.equal(R.applyReplies([{ ...rows[0], ...ai, _ai: ai }], CFG, got).rows[0]['Vendor said'], '');
+});
+
+test('an answer a person took out stays out until there is another', () => {
+  const ai = { 'Vendor said': 'arrives Jan 19', 'New date': '2027-01-19' }, was = asked(row('PO-7', { ...ai, 'New date': '', _ai: ai }));
+  const same = { words: 'arrives Jan 19', date: '2027-01-19', url: '' };
+  assert.equal(R.applyReplies([was], CFG, look(was, same)).rows[0]['New date'], '');
+  assert.equal(R.applyReplies([was], CFG, look(was, { ...same, date: '2027-02-02' })).rows[0]['New date'], '2027-02-02');
+});
+
+test('two saves of one row: whichever looked last is kept, and what a person did goes over both', () => {
+  const said = (words, at, over = {}) => ({ ...asked(row('PO-7', { 'Vendor said': words, ...(words ? { _ai: { 'Vendor said': words } } : {}), ...over })), _look: { of: R.askedOf(row('PO-7', over), CFG), at } });
+  const base = said('first', 1), of = (theirs, mine, b = base) => { const r = R.laterReplies(theirs, mine, b, CFG); return [r['Vendor said'], (r._ai || {})['Vendor said'], r._look && r._look.at]; };
+  assert.deepEqual(of(base, said('later', 5)), ['later', 'later', 5]);
+  assert.deepEqual(of(said('later', 5), said('older', 3)), ['later', 'later', 5]);
+  assert.deepEqual(of(base, said('', 5)), ['', undefined, 5], 'a later look that found none');
+  // The turn alone counts, on a row with no answer.
+  assert.deepEqual(of(row('PO-7'), said('', 5), row('PO-7')), ['', undefined, 5]);
+  // An answer to another email than the stored row asks about is not taken.
+  const resent = row('PO-7', { Sent: '2026-12-26T10:00:00Z' });
+  assert.deepEqual(of(resent, said('later', 5)), ['', undefined, undefined]);
+  // Taken out or typed over by a person, here or there.
+  assert.deepEqual(of(base, { ...base, 'Vendor said': '' }), ['', 'first', 1]);
+  assert.deepEqual(of(base, { ...base, 'Vendor said': 'I rang' })[0], 'I rang');
+  assert.deepEqual(of({ ...base, 'Vendor said': 'I rang' }, said('later', 5))[0], 'I rang');
+  assert.deepEqual(of({ ...base, 'Vendor said': '' }, said('later', 5))[0], '');
+  const typed = row('PO-7', { 'Vendor said': 'I rang' });
+  assert.deepEqual(of(typed, row('PO-7'), typed)[0], '');
 });

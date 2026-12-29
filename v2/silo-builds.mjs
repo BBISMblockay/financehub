@@ -16,7 +16,7 @@
  * the schedule runs (a verbatim copy, pinned by a test).
  */
 import * as C from './silo-build-core.mjs?v=7';
-import * as R from './silo-reply-match.mjs?v=2';
+import * as R from './silo-reply-match.mjs?v=3';
 
 const CHART = { kpi: 1, line: 1, bars: 1, table: 1 };
 const SOURCE_ID = /^[RCS][1-9]\d{0,2}$/;
@@ -467,18 +467,16 @@ export function laidOver(base, mine, now) {
   const own = g.columns.filter((c) => !c.field).map((c) => c.name);
   const mg = mine.spec.blocks.find((b) => b.type === 'grid') || {};
   const answer = (n) => !!g.replies && [g.replies.words, g.replies.date, g.replies.link].includes(n);
+  const sameReplies = !!g.replies && JSON.stringify(sorted(mg.replies || null)) === JSON.stringify(sorted(g.replies));
   const sameAsk = fillAsk(mine) === fillAsk(now), same = (a, b) => JSON.stringify(sorted(a ?? null)) === JSON.stringify(sorted(b ?? null));
   out.rows = (out.rows || []).filter((r) => here.has(String(r._key)) || !was.has(String(r._key))).map((r) => {
     const m = here.get(String(r._key)), w = was.get(String(r._key)) || C.newRow({ _key: r._key }, g.columns, g.detail || null);
     if (!m) return r;
-    const row = { ...r };
-    for (const n of own) if (n in m && String(m[n] ?? '') !== String(w[n] ?? '')) {
-      if (answer(n) && (m[n] ?? '') === '' && C.siloWrote(w, n)) continue;
+    // Reply cells go by which side looked last, not by which was typed in.
+    const row = sameReplies ? R.laterReplies(r, m, w, g.replies) : { ...r };
+    for (const n of own) if (!(sameReplies && answer(n)) && n in m && String(m[n] ?? '') !== String(w[n] ?? '')) {
       if (!C.siloWrote(m, n)) { row[n] = m[n]; continue; }
-      // An answer from the mailbox only while the row still asks the same.
-      const at = answer(n) && R.askedOf(row, g.replies);
-      if (answer(n) && !(at && m._look && m._look.of === at && m._look.at >= ((r._look && r._look.of === at && r._look.at) || 0))) continue;
-      if (at) row._look = m._look;
+      if (answer(n)) continue;
       // What SILO wrote goes only where a fill may: a cell still blank, for the same instruction.
       if (sameAsk && (row[n] ?? '') === '') { row[n] = m[n]; row._ai = { ...row._ai, [n]: m[n] }; }
     }

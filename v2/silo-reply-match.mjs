@@ -143,15 +143,18 @@ export function applyReplies(rows, replies, looked = null) {
     const key = String(r._key), of = PLACE.test(key) ? null : askedOf(r, replies);
     const lay = (row, said) => {
       const next = { ...row, _ai: { ...row._ai } };
+      let moved = false;
       for (const [n, v] of Object.entries(said)) {
         const was = row[n] ?? '', ai = row._ai && row._ai[n];
-        if (was === v || (was !== '' && ai !== was)) continue;
-        next[n] = v;
+        if (was !== '' && (was === v || ai !== was)) continue;
+        // Blank where SILO had written this very answer: somebody took it out.
+        if (was === '' && (ai === undefined ? v === '' : ai === v)) continue;
+        next[n] = v; moved = true;
         if (v === '') delete next._ai[n]; else next._ai[n] = v;
         if (n === replies.words && v !== '') fresh += 1;
       }
       if (!Object.keys(next._ai).length) delete next._ai;
-      return Object.keys(said).some((n) => next[n] !== row[n]) ? next : row;
+      return moved ? next : row;
     };
     const said = (got) => ({ [replies.words]: got ? got.words : '', ...(replies.date ? { [replies.date]: (got && got.date) || '' } : {}), ...(replies.link ? { [replies.link]: (got && got.url) || '' } : {}) });
     let row = r;
@@ -160,11 +163,40 @@ export function applyReplies(rows, replies, looked = null) {
       if (found.has(key)) row = lay(row, said(found.get(key)));
       // The turn matters only where some had to wait: a look that reached
       // every row and found nothing new leaves them exactly as they were.
-      if (waiting || !row._look) row = { ...row, _look: { of, at } };
+      if (waiting || !row._look || row !== r) row = { ...row, _look: { of, at } };
     }
     return row;
   });
   return { rows: out, fresh };
+}
+
+/** Two saves of one row, `theirs` stored and `mine` not yet: the reply cells and
+ *  the turn come from whichever looked last, for what the stored row asks. What
+ *  a person typed or took out since `base` goes over both. */
+export function laterReplies(theirs, mine, base, replies) {
+  const row = { ...theirs, _ai: { ...theirs._ai } }, of = askedOf(theirs, replies);
+  const at = (r) => (of && r && r._look && r._look.of === of ? Number(r._look.at) || 0 : -1);
+  const later = at(mine) > at(theirs), blank = (v) => (v ?? '') === '';
+  // Its own mark says whether SILO holds a cell; a mark over a blank is a person's clearing.
+  const held = (r, n) => { const ai = r && r._ai && r._ai[n]; return blank(r && r[n]) ? ai !== undefined : ai !== r[n]; };
+  for (const n of [replies.words, replies.date, replies.link].filter(Boolean)) {
+    // Blank with no mark, over what a person had typed: SILO never does that.
+    const person = held(mine, n) || (blank(mine[n]) && !blank(base && base[n]) && held(base, n));
+    if (person && (mine[n] ?? '') !== ((base && base[n]) ?? '')) { row[n] = mine[n] ?? ''; continue; }
+    if (!later || held(theirs, n)) continue;
+    row[n] = mine[n] ?? '';
+    if (blank(mine[n]) || held(mine, n)) delete row._ai[n]; else row._ai[n] = mine[n];
+  }
+  if (later) row._look = mine._look;
+  if (!Object.keys(row._ai).length) delete row._ai;
+  return row;
+}
+
+/** What a look or a read left on a grid's rows, without what people typed: the
+ *  same string means nobody read them again meanwhile. */
+export function readState(rows, columns, replies) {
+  const from = (columns || []).filter((c) => c.field).map((c) => c.name), to = [replies.words, replies.date, replies.link].filter(Boolean);
+  return JSON.stringify((rows || []).filter((r) => r && !r._manual).map((r) => [String(r._key), from.map((n) => r[n] ?? ''), to.map((n) => (r._ai && r._ai[n]) ?? ''), r._look ? [r._look.of, r._look.at] : null]).sort((a, b) => (a[0] < b[0] ? -1 : 1)));
 }
 
 /** What a look came to, in a few words; '' when it found nothing new. */

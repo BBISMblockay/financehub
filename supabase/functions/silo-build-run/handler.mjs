@@ -26,7 +26,7 @@
 // 2026-12-29, builds that look for replies).
 import { mergeRows, rowsFromSource, appResultRows, requireRowArray, needsFill, applyFill } from '../_shared/silo-build-core.mjs';
 import { fillRows, fillWords } from '../_shared/silo-build-fill.mjs';
-import { lookForReplies, applyReplies, repliesWords } from '../_shared/silo-reply-match.mjs';
+import { lookForReplies, applyReplies, repliesWords, readState } from '../_shared/silo-reply-match.mjs';
 import { readVisibleConnection, Refusal } from '../silo-action-run/handler.mjs';
 
 export const RUN_BUDGET_MS = 100000;
@@ -167,6 +167,11 @@ export async function runBuild({ db, build, fetchImpl, now, read, ai = {}, deadl
     // Otherwise this read is stale; the next run reads the build as it is now.
     if (!sameRead(spec, build.schedule, again.spec, again.schedule, grid)) {
       await store(null, 'skipped', 'The build changed while it ran; it will read again next time.', 0);
+      return 'skipped';
+    }
+    // Read and searched again since this began: the newer reading stands.
+    if (grid.replies && readState(again.rows, grid.columns, grid.replies) !== readState(build.rows, grid.columns, grid.replies)) {
+      await store(null, 'skipped', 'It was refreshed while this ran; the newer one was kept.', 0);
       return 'skipped';
     }
     current = { rows: again.rows, version: again.version };

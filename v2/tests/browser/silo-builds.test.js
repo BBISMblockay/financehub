@@ -40,6 +40,8 @@ const MUTATIONS = {
   otherbox: ['/silo-builds.mjs', "(!build.created_by || build.created_by === o.userId)", "true"],
   // Only a look in the mailbox takes away an answer to an email since sent again.
   replystale: ['/silo-builds.mjs', "build.rows = R.applyReplies(build.rows, grid.replies, looked).rows;", "if (looked) build.rows = R.applyReplies(build.rows, grid.replies, looked).rows;"],
+  // A save from another tab loses which rows were just looked for.
+  replyturns: ['/silo-reply-match.mjs', "  if (later) row._look = mine._look;", ""],
   // A renamed column is no longer the one replies go in.
   replyrename: ['/silo-builds.mjs', "keepReplies(g, was.name, col.name)", "keepReplies(g)"],
   // A mailbox that could not be searched reads as checked.
@@ -1327,9 +1329,9 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
         replies: { connection: 'Gmail', to: 'Sent to', name: 'PO', since: 'Sent', words: 'Vendor said', date: 'New date' } }] },
       rows: [{ _key: 'PO-7', PO: 'PO-7', 'Sent to': 'mia@harbor.example', Sent: '2026-12-20T10:00:00Z', 'Vendor said': '', 'New date': '' }], ...over });
     const ANSWERED = { body: { ok: true, structured: { threads: [{ messages: [{ subject: 'Re: PO-7', snippet: 'PO-7 arrives Jan 19', sender: 'mia@harbor.example', date: '2026-12-22T10:00:00Z' }] }] } } };
-    const openLate = async (build, edge) => {
-      const p = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [build] }, { cachedCompany: CO, ready: READY, edge: { 'silo-action-run': edge },
-        rpc: { ...RPC, chat_run_readonly_query: (a) => String((a && a.query) || '').includes('late_pos') ? [{ po_name: 'PO-7', sent_to: 'mia@harbor.example', sent_at: '2026-12-20T10:00:00Z' }] : [],
+    const openLate = async (build, edge, pos = [{ po_name: 'PO-7', sent_to: 'mia@harbor.example', sent_at: '2026-12-20T10:00:00Z' }]) => {
+      const p = await suite.open('/v2/today.html?canvas=beacon', { ...BASE(), silo_builds: [build], late_pos: pos }, { cachedCompany: CO, ready: READY, edge: { 'silo-action-run': edge },
+        rpc: { ...RPC, chat_run_readonly_query: (a) => String((a && a.query) || '').includes('late_pos') ? window.__FIXTURE_TABLES__.late_pos : [],
           silo_builds_shared: () => window.__FIXTURE_TABLES__.silo_builds.filter((b) => b.shared) } });
       await keeps(p);
       await p.getByRole('button', { name: 'Workflows', exact: true }).click(); await p.getByRole('button', { name: 'Boards', exact: true }).click();
@@ -1371,6 +1373,24 @@ const cellsOf = (page) => page.$$eval('[data-build-grid] tbody tr', (trs) => trs
     await until(tk, () => /nothing new/.test((document.querySelector('[data-build-checked]') || {}).textContent || ''));
     await tk.waitForTimeout(1500);
     R.eq([(await stored(tk)).version, (await edges(tk, 'silo-action-run')).length], [once, 2]);
+    await tk.close();
+
+    R.test('another tab saves while a long list is searched: the turns taken are kept, and a cleared answer stays cleared', async () => {});
+    const MANY = Array.from({ length: 45 }, (_, i) => ({ po_name: 'PO-' + (100 + i), sent_to: 'mia@harbor.example', sent_at: new Date(Date.UTC(2026, 10, 1 + i)).toISOString() }));
+    const LONG = LATE({ rows: MANY.map((r) => ({ _key: r.po_name, PO: r.po_name, 'Sent to': r.sent_to, Sent: r.sent_at, 'Vendor said': '', 'New date': '' })) });
+    { const r = LONG.rows[0]; r['Vendor said'] = 'on its way'; r._ai = { 'Vendor said': 'on its way' }; r._look = { of: JSON.stringify(['Gmail', ['mia@harbor.example'], r.PO, Date.parse(r.Sent)]), at: 1 }; }
+    tk = await openLate(LONG, { body: { ok: true, structured: {} } }, MANY);
+    await tk.fill('[data-row="PO-100"] [aria-label="Vendor said"]', '');
+    await tk.evaluate(() => { const b = window.__FIXTURE_TABLES__.silo_builds[0]; window.__FIXTURE_TABLES__.silo_builds[0] = { ...b, version: 4, rows: b.rows.map((r) => r._key === 'PO-120' ? { ...r, 'Vendor said': 'typed there' } : r) }; });
+    await tk.click('[data-build-run]');
+    await until(tk, () => window.__FIXTURE_TABLES__.silo_builds[0].version > 4 && window.__FIXTURE_TABLES__.silo_builds[0].rows.filter((r) => r._look).length >= 40);
+    { const rows = (await stored(tk)).rows, at = (k) => rows.find((r) => r._key === k);
+      R.eq([at('PO-100')['Vendor said'], at('PO-120')['Vendor said']], ['', 'typed there']); }
+    const searched = (await edges(tk, 'silo-action-run')).length;
+    await tk.click('[data-build-run]');
+    await until(tk, () => !document.querySelector('[data-build-run]:disabled') && window.__FIXTURE_TABLES__.silo_builds[0].rows.every((r) => r._look));
+    { const po = (b) => /"(PO-\d+)"/.exec(b.arguments.query)[1], all = (await edges(tk, 'silo-action-run')).map(po), had = new Set(all.slice(0, searched));
+      R.eq([searched, all.slice(searched, searched + 5).filter((k) => !had.has(k)).length], [40, 5]); }
     await tk.close();
 
     R.test('a reply column goes on being filled under its new name', async () => {});
