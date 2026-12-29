@@ -48,6 +48,33 @@ export function namesAnother(words, own, known = []) {
 /** One mailbox, written one way: Gmail ignores dots, and may hand the address back without them. */
 const address = (s) => { const [who, at] = String(s).trim().toLowerCase().split('@'); return at === 'gmail.com' || at === 'googlemail.com' ? who.replace(/\./g, '') + '@gmail.com' : who + '@' + at; };
 
+const ABOUT_WHOM = /\b(?:us(?:e|ing)|contacts?|recipient|consignee|attn|attention|send|ship to|label|address|e?mail|call|phone|reach|write|ask|tell|cc|copy|forward|via|person|approver|owner|below|following|details?)\b/i;
+/** The words without the sender's own name and address after them (the search
+ *  hands a message over as one line, so a signature runs straight on). Only when
+ *  nothing but contact details follows and the words before it are finished. */
+export function withoutSignature(words, sender, called = '') {
+  const own = address(sender), spelt = String(sender).split('@')[0].split(/[._-]+/).filter(Boolean);
+  for (const m of words.matchAll(/[^\s<>()"',;]+@[^\s<>()"',;]+/g)) {
+    if (address(m[0].replace(/[.:]+$/, '')) !== own) continue;
+    const after = words.slice(m.index + m[0].length).replace(/[^\s<>()"',;]+@[^\s<>()"',;]+|(?:https?:\/\/|www\.)\S+|\+?\(?\d[\d\s().-]{6,}\d/gi, ' ').replace(/\b(?:cell|mobile|phone|office|direct|tel|fax|ext|e?mail|[cdfmoptw])\b/gi, ' ');
+    if (/[\p{L}\p{N}]/u.test(after)) continue;
+    const before = words.slice(0, m.index).replace(/(?:\be?mail:?|[<|\s·-])*$/i, '');
+    for (const name of [String(called).trim().split(/\s+/).filter(Boolean), spelt.length > 1 ? spelt : []]) {
+      if (!name.length) continue;
+      const at = before.search(new RegExp('(?:^|\\s)' + name.map(safe).join('\\s+') + '$', 'i'));
+      if (at < 1) continue;
+      const told = before.slice(0, at).trim(), said = told.replace(/(?:^|\s)(?:best|thanks|thank you|many thanks|regards|(?:kind|best|warm) regards|sincerely|cheers)[,.!]*$/i, '').trim();
+      if (!said) continue;
+      // A name with an address can be what they are telling you ("use Mia Stone
+      // mia@..."). It is a signature only after a sign-off, or after
+      // words that end on a date and say nothing about whom to use or write to.
+      const done = new RegExp(`\\b(?:${MONTHS})[a-z]*\\.? \\d{1,2}(?:st|nd|rd|th)?(?:,? \\d{4})?[.!]?$|\\b\\d{4}-\\d\\d-\\d\\d[.!]?$`, 'i').test(said);
+      if (said !== told || (done && !ABOUT_WHOM.test(said.split(/(?<=[.!?])\s+/).pop()))) return said;
+    }
+  }
+  return words;
+}
+
 /** The newest answer among what the mailbox gave back, or null. */
 export function matchReply(threads, w, others = []) {
   const from = new Set((w.from || []).map(address)), since = Date.parse(w.since);
@@ -56,13 +83,15 @@ export function matchReply(threads, w, others = []) {
     const sender = (String(m.sender || '').match(/[^\s<>"',;]+@[^\s<>"',;]+/) || [''])[0], at = Date.parse(m.date);
     const said = String(m.subject || '') + '\n' + String(m.snippet || '');
     if (!from.has(address(sender)) || !(at > since) || !(w.names || []).some((n) => names(said, n))) continue;
-    if (!best || at > best.at) best = { at, m };
+    if (!best || at > best.at) best = { at, m, sender };
   }
   if (!best) return null;
   const words = decode(best.m.snippet).split(/\bOn .{5,80} wrote:|\bFrom: /)[0].trim(), url = String(best.m.viewUrl || '');
   // Another order named in the same words: the date could be that one's.
   const both = namesAnother(words, w.names || [], others);
-  return { words: words.length > 160 ? words.slice(0, 157).trimEnd() + '…' : words, date: both ? null : arrivalIn(words, best.m.date), url: /^https:\/\/mail\.google\.com\//.test(url) ? url : '' };
+  const called = ((best.m.addressDisplayNames || []).find((n) => n && address(n.emailAddress || '') === address(best.sender)) || {}).displayName || (String(best.m.sender).match(/^\s*"?([^"<>@]+?)"?\s*</) || [])[1];
+  const said = withoutSignature(words, best.sender, called);
+  return { words: said.length > 160 ? said.slice(0, 157).trimEnd() + '…' : said, date: both ? null : arrivalIn(words, best.m.date), url: /^https:\/\/mail\.google\.com\//.test(url) ? url : '' };
 }
 const decode = (s) => String(s || '').replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/\s+/g, ' ');
 
