@@ -615,7 +615,7 @@ jobs:
     if: ${{ !cancelled() && (needs.scope.result != 'success' || needs.scope.outputs.shared == 'true' || needs.scope.outputs.board == 'true') }}
     runs-on: ubuntu-latest
     # One job of all of these passed 60 minutes on 2026-12-29 and was cancelled
-    # on main before its last guards ran. Three parts of 15 to 25 minutes; the
+    # on main before its last guards ran. Three parts of under 30 minutes; the
     # heaviest sweeps run three at a time. Every suite step names its part, and
     # ci-scope-gate.test.mjs fails on one that names none or an unknown one.
     timeout-minutes: 45
