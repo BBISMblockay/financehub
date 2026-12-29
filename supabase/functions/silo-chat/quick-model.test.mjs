@@ -19,6 +19,10 @@ test('changes, builds, go-aheads and what-ifs do not', () => {
     ['yes', 'go_ahead'], ['go ahead please', 'go_ahead'], ['2', 'go_ahead'], ['what if freight goes up', 'what_if'], ['', 'length'], ['x'.repeat(601), 'length']]) {
     assert.deepEqual(start(q), { quick: false, reason }, q);
   }
+  for (const q of ['what has Sam been working on?', 'What products should I buy more of for spring? Where are the gaps?', 'why did sales fall last week', 'do you think this is right',
+    'Which products should be reordered this spring?', 'How many units of the cap should be ordered?', 'Which invoices should be paid first?',
+    'is it worth reordering the cap', 'what would you recommend for the slow sellers']) assert.deepEqual(start(q), { quick: false, reason: 'weighs_up' }, q);
+  for (const q of ['how many POs are open', 'sales yesterday by location', 'who is working today', 'what is on hand for the cap']) assert.equal(start(q).quick, true, q);
   assert.equal(start('sales last week', { needsFull: true }).reason, 'needs_full');
   assert.equal(start('sales last week', { on: false }).reason, 'off');
 });
@@ -27,6 +31,10 @@ test('a question for a connected app starts on the full model, by the workspace 
   const connectionLabels = ['Linear', 'monday.com'];
   for (const q of ['what is open in linear?', 'which items are late on Monday.com', 'any new emails from the factory?']) assert.equal(start(q, { connectionLabels }).reason, 'connected_app', q);
   assert.equal(start('what is open in linear?').quick, true, 'nothing is connected, so there is nothing to read');
+});
+
+test('the small model is told not to disown an earlier answer for want of its look-up, to list every row, and to look twice', () => {
+  for (const words of [/absence here is not evidence that they were not run/, /Keep any estimate or doubt an earlier answer stated/, /look it up again or call hand_over/, /means every row, in a table/, /look a second way/, /never call an item out of stock from one location/]) assert.match(Q.QUICK_RULE, words);
 });
 
 test('on by the workspace, or by a bank ask that says so', () => {
